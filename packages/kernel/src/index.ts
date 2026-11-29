@@ -5,3 +5,4 @@ export { canonicalJson, CanonicalJsonError } from './canonical-json.js';
 export { type Uuid, type IdGen, type RandomSource, createUuidV7Generator, isUuid } from './ids.js';
 export { EU27_ISO2, type Eu27Iso2, isEu27 } from './eu27.js';
 export { stripInvisible } from './text.js';
+export { hostMatchesPattern, hostAllowed, parseHostPatterns } from './host-pattern.js';

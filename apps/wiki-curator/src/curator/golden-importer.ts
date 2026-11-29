@@ -5,6 +5,7 @@ import type { SliceCard, VerificationDepth, WikiLayer } from '@prometheus/contra
 import type { WikiLayerRepository } from '../persistence/wiki-layer-repository.js';
 import { openFixture } from './golden-fixture.js';
 import { planGoldenImport, type GoldenPlan, type PendingRuling } from './golden-mapping.js';
+import { citationAllowlistReport } from './golden-provenance.js';
 import { LAYERS, parseFields } from './layers.js';
 import { pathsOverlap } from './paths.js';
 import { cardCacheKey } from './slice-cards.js';
@@ -18,6 +19,8 @@ import { applyLocks, type LockConflict } from './validators.js';
  *  - every node is validated against its Zod layer schema and its own node key;
  *  - one wiki_writer transaction for all nodes, revisions and cards; the DEEP_VERIFIED citation trigger
  *    (GR-AI-007) runs on every row — there is no bypass for fixtures;
+ *  - Q4 (ENG-T3 §0.2): 100% of citation `source_url` hosts must pass `wiki.official_domain_allowlist`, else
+ *    nothing is written;
  *  - idempotent: an unchanged node is not rewritten (no version bump, no revision); LOCKED_BY_HUMAN pins win.
  */
 
@@ -61,6 +64,8 @@ export interface GoldenImportDeps {
   readonly materializer: Materializer;
   readonly cards: SliceCardCache;
   readonly clock: ClockPort;
+  /** `wiki.official_domain_allowlist` matcher (Q4). */
+  readonly isAllowlisted: (url: URL) => boolean;
 }
 
 export async function readGoldenPlan(path: string): Promise<GoldenPlan> {
@@ -112,6 +117,14 @@ export function assertImportable(plan: GoldenPlan): void {
 
 export async function importGolden(deps: GoldenImportDeps, plan: GoldenPlan): Promise<GoldenImportResult> {
   assertImportable(plan);
+  const allowlist = citationAllowlistReport([plan], deps.isAllowlisted);
+  if (allowlist.failing.length > 0) {
+    throw new GoldenNodeInvalidError(
+      `${plan.file}: ${allowlist.failing.length} citation source(s) not on wiki.official_domain_allowlist: ${allowlist.failing
+        .map((f) => `${f.nodeKey} ${f.sourceUrl}`)
+        .join(', ')}`,
+    );
+  }
   const outcome = await deps.layers.transaction(async (store) => {
     const nodes: GoldenNodeResult[] = [];
     const conflicts: Array<LockConflict & { nodeKey: string }> = [];

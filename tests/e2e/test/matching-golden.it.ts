@@ -9,9 +9,15 @@ import {
   type WikiServices,
 } from '../../../apps/wiki-curator/src/bootstrap.js';
 import { importGolden, readGoldenPlan } from '../../../apps/wiki-curator/src/curator/golden-importer.js';
-import { openCoreRuntime, type CoreRuntime } from '../../../apps/core/src/bootstrap.js';
+import { openDevRuntime, type DevRuntime } from '../../../apps/core/src/composition/dev.js';
 import { evaluateL1, KyselyMatchCatalog } from '../../../apps/core/src/modules/matching/index.js';
-import { GOLDEN_FILES, gate7Violations, goldenPath, loadGate7Profiles } from './support/golden.js';
+import {
+  GOLDEN_FILES,
+  gate7Violations,
+  goldenPath,
+  loadGate7Profiles,
+  seedAllowlist,
+} from './support/golden.js';
 
 /**
  * [T2-G6][T2-G7] Golden records end to end on real Postgres + Valkey: import both fixtures as wiki_writer
@@ -21,17 +27,18 @@ import { GOLDEN_FILES, gate7Violations, goldenPath, loadGate7Profiles } from './
 describe('[T2-G6][T2-G7] golden import -> 8 Slice Cards -> $0 matching (Profiles 1-3)', () => {
   let curator: CuratorRuntime;
   let services: WikiServices;
-  let core: CoreRuntime;
+  let core: DevRuntime;
   const cards: SliceCard[] = [];
 
   beforeAll(async () => {
     curator = await openRuntime(loadWikiCuratorConfig(process.env));
     services = openWikiServices(curator, loadCacheConfig(process.env));
+    const isAllowlisted = await seedAllowlist();
     for (const file of GOLDEN_FILES) {
       const plan = await readGoldenPlan(goldenPath(file));
-      cards.push(...(await importGolden({ ...services, clock: curator.clock }, plan)).cards);
+      cards.push(...(await importGolden({ ...services, clock: curator.clock, isAllowlisted }, plan)).cards);
     }
-    core = await openCoreRuntime(loadCoreConfig(process.env), loadAiConfig(process.env));
+    core = await openDevRuntime(loadCoreConfig(process.env), loadAiConfig(process.env));
   });
 
   afterAll(async () => {

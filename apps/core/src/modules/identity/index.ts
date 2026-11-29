@@ -1,0 +1,16 @@
+/**
+ * Public API of the `identity` module (ENG-T3 §3): sign-in (OIDC + email OTP / magic link), ES256 sessions with
+ * refresh-family rotation, the 15s Profile Gate, consents, Telegram link and U-2 account deletion.
+ * Infra adapters are exported for the composition root only.
+ */
+export { AuthService, type AuthServiceDeps, type RequestContext } from './app/auth-service.js';
+export { ProfileService, type ProfileServiceDeps } from './app/profile-service.js';
+export { IdentityCrypto, type IdentityPeppers, sha256Hex } from './app/crypto.js';
+export type { AccountCleanupHook, AccessTokenPort, IdentityStore, IdempotencyStore } from './app/ports.js';
+export { isMinor, adultCutoffDate } from './domain/age.js';
+export { canonicalEmail, firstName } from './domain/email.js';
+export { KyselyIdentityStore, KyselyIdempotencyStore } from './infra/kysely-identity-store.js';
+export { Es256AccessTokens, ACCESS_TOKEN_TTL_SECONDS } from './infra/jwt-es256.js';
+export { identityRoutes, REFRESH_COOKIE } from './http/routes.js';
+export { authenticate, requireCompletedProfile, idempotency } from './http/middleware.js';
+export { PROFILE_GATE_EXEMPTIONS, isProfileGateExempt } from './http/profile-gate-exemptions.js';

@@ -5,5 +5,15 @@
     "rootDir": ".",
     "outDir": "dist"
   },
-  "include": ["local", "azure"]
+  "include": [
+    "local",
+    "azure",
+    "oidc",
+    "google-oidc",
+    "apple-oidc",
+    "cloudflare",
+    "mail",
+    "elevenlabs",
+    "valkey"
+  ]
 }

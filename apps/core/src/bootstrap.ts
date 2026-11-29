@@ -1,11 +1,37 @@
 import type { AiConfig, CoreConfig } from '@prometheus/config';
 import { buildAdapters, KyselyEconomics, ModelRouter } from '@prometheus/ai';
 import { connectAs, type Database } from '@prometheus/db';
-import { FileSecretsAdapter } from '@prometheus/infra-adapters/local';
 import { createUuidV7Generator, systemClock, type ClockPort } from '@prometheus/kernel';
+import type { CoreAdapters } from './composition/adapters.js';
+import { launchCoreDurable, shutdownCoreDurable } from './durable/dbos.js';
+import {
+  AuthService,
+  Es256AccessTokens,
+  IdentityCrypto,
+  KyselyIdempotencyStore,
+  KyselyIdentityStore,
+  ProfileService,
+  type AccessTokenPort,
+  type IdempotencyStore,
+  type IdentityStore,
+} from './modules/identity/index.js';
+import {
+  IntakeService,
+  KyselyIntakeStore,
+  PostCallSteps,
+  RouterIntakeChat,
+  RouterSlotExtractor,
+  SessionRefSigner,
+  VoiceWebhooks,
+  registerPostCallWorkflow,
+  voiceCleanupHook,
+  type IntakeStore,
+} from './modules/intake/index.js';
 import {
   KyselyMatchCatalog,
+  KyselyPersistedMatches,
   MatchService,
+  PersistedMatchesService,
   RouterQueryEmbedder,
   RouterTriage,
   SqlSimilarity,
@@ -13,9 +39,10 @@ import {
 } from './modules/matching/index.js';
 
 /**
- * Composition root of apps/core (the only place adapters are chosen). The core connects EXCLUSIVELY as
- * `app_core`: `connectAs` verifies `current_user`, and app_core holds SELECT-only access to `wiki.*` through
- * `wiki_reader`. It never imports wiki-curator code or a write-role adapter (dependency-cruiser enforced).
+ * Wiring of apps/core (the only place services are assembled; adapters come from composition/dev.ts or
+ * composition/prod.ts). The core connects EXCLUSIVELY as `app_core` (`connectAs` verifies `current_user`) with
+ * SELECT-only access to `wiki.*`; its durable workflows run on DBOS schema `dbos_core`. It never imports
+ * wiki-curator code or a write-role adapter (dependency-cruiser enforced).
  */
 export interface CoreRuntime {
   readonly db: Database;
@@ -23,20 +50,42 @@ export interface CoreRuntime {
   readonly programs: ProgramListingPort;
   readonly clock: ClockPort;
   readonly devEndpoints: boolean;
+  readonly clientIpHeader: string | undefined;
+  readonly auth: AuthService;
+  readonly profile: ProfileService;
+  readonly intake: IntakeService;
+  readonly webhooks: VoiceWebhooks;
+  readonly matches: PersistedMatchesService;
+  readonly tokens: AccessTokenPort;
+  readonly identityStore: IdentityStore;
+  readonly idempotencyStore: IdempotencyStore;
+  readonly intakeStore: IntakeStore;
   close(): Promise<void>;
 }
 
-export async function openCoreRuntime(config: CoreConfig, ai: AiConfig): Promise<CoreRuntime> {
-  const secrets = new FileSecretsAdapter(config.secretsDir);
+function log(event: Record<string, unknown>): void {
+  // structured operational events only: ids and codes, never applicant data
+  console.warn(JSON.stringify({ service: 'core', ...event }));
+}
+
+export async function openCoreRuntime(
+  config: CoreConfig,
+  ai: AiConfig,
+  adapters: CoreAdapters,
+): Promise<CoreRuntime> {
+  const { secrets } = adapters;
+  const password = await secrets.getSecret('app_core_db_password');
   const db = await connectAs('app_core', {
     ...config.postgres,
-    password: await secrets.getSecret('app_core_db_password'),
+    password,
     applicationName: 'core',
+    maxConnections: 20,
   });
   const clock = systemClock;
+  const ids = createUuidV7Generator(clock);
   const router = new ModelRouter({
     adapters: await buildAdapters(ai, secrets),
-    economics: new KyselyEconomics(db, createUuidV7Generator(clock)),
+    economics: new KyselyEconomics(db, ids),
   });
   const catalog = new KyselyMatchCatalog(db);
   const matching = new MatchService({
@@ -46,12 +95,91 @@ export async function openCoreRuntime(config: CoreConfig, ai: AiConfig): Promise
     triage: new RouterTriage(router),
     clock,
   });
+
+  const identityStore = new KyselyIdentityStore(db, ids);
+  const idempotencyStore = new KyselyIdempotencyStore(db);
+  const intakeStore = new KyselyIntakeStore(db, ids);
+  const crypto = new IdentityCrypto({
+    email: await secrets.getSecret('identity_email_pepper'),
+    anchor: await secrets.getSecret('identity_anchor_pepper'),
+    ip: await secrets.getSecret('identity_ip_pepper'),
+  });
+  const tokens = await Es256AccessTokens.fromPrivateJwk(
+    await secrets.getSecret('jwt_es256_private_jwk'),
+    () => Math.floor(clock.now().getTime() / 1000),
+  );
+  const auth = new AuthService({
+    store: identityStore,
+    crypto,
+    tokens,
+    providers: adapters.identityProviders,
+    bot: adapters.bot,
+    mail: adapters.mail,
+    rateLimit: adapters.rateLimit,
+    ids,
+    clock,
+    appPublicOrigin: config.appPublicOrigin,
+  });
+  const profile = new ProfileService({
+    store: identityStore,
+    crypto,
+    rateLimit: adapters.rateLimit,
+    clock,
+    cleanupHooks: [voiceCleanupHook(intakeStore, adapters.voice)],
+  });
+  const sessionRef = new SessionRefSigner(await secrets.getSecret('voice_session_ref_key'));
+  const intake = new IntakeService({
+    store: intakeStore,
+    chat: new RouterIntakeChat(router),
+    matcher: matching,
+    bot: adapters.bot,
+    voice: adapters.voice,
+    sessionRef,
+    ids,
+    config: {
+      maxConcurrent: config.voice.maxConcurrent,
+      planConcurrency: config.voice.planConcurrency,
+      coldTrafficMode: config.voice.coldTrafficMode,
+      activeSeason: config.voice.activeSeason,
+    },
+  });
+  // WF-11 is registered before DBOS launches (DBOS requirement)
+  const workflow = registerPostCallWorkflow(new PostCallSteps(intakeStore, adapters.voice, log));
+  const webhooks = new VoiceWebhooks({
+    store: intakeStore,
+    voice: adapters.voice,
+    sessionRef,
+    toolSecret: await secrets.getSecret('voice_tool_shared_secret'),
+    matcher: matching,
+    extractor: new RouterSlotExtractor(router),
+    workflow,
+    nowMs: () => clock.now().getTime(),
+  });
+  const pg = config.postgres;
+  await launchCoreDurable(
+    `postgres://app_core:${encodeURIComponent(password)}@${pg.host}:${pg.port}/${pg.database}?sslmode=${pg.sslmode}`,
+  );
+
   return {
     db,
     matching,
     programs: catalog,
     clock,
     devEndpoints: config.devEndpoints,
-    close: () => db.destroy(),
+    clientIpHeader: config.clientIpHeader,
+    auth,
+    profile,
+    intake,
+    webhooks,
+    matches: new PersistedMatchesService(new KyselyPersistedMatches(db)),
+    tokens,
+    identityStore,
+    idempotencyStore,
+    intakeStore,
+    async close() {
+      await shutdownCoreDurable();
+      await adapters.close();
+      await db.destroy();
+    },
   };
 }

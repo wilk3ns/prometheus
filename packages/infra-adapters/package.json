@@ -13,17 +13,57 @@
       "@prometheus/source": "./azure/index.ts",
       "types": "./dist/azure/index.d.ts",
       "default": "./dist/azure/index.js"
+    },
+    "./oidc": {
+      "@prometheus/source": "./oidc/index.ts",
+      "types": "./dist/oidc/index.d.ts",
+      "default": "./dist/oidc/index.js"
+    },
+    "./google-oidc": {
+      "@prometheus/source": "./google-oidc/index.ts",
+      "types": "./dist/google-oidc/index.d.ts",
+      "default": "./dist/google-oidc/index.js"
+    },
+    "./apple-oidc": {
+      "@prometheus/source": "./apple-oidc/index.ts",
+      "types": "./dist/apple-oidc/index.d.ts",
+      "default": "./dist/apple-oidc/index.js"
+    },
+    "./cloudflare": {
+      "@prometheus/source": "./cloudflare/index.ts",
+      "types": "./dist/cloudflare/index.d.ts",
+      "default": "./dist/cloudflare/index.js"
+    },
+    "./mail": {
+      "@prometheus/source": "./mail/index.ts",
+      "types": "./dist/mail/index.d.ts",
+      "default": "./dist/mail/index.js"
+    },
+    "./elevenlabs": {
+      "@prometheus/source": "./elevenlabs/index.ts",
+      "types": "./dist/elevenlabs/index.d.ts",
+      "default": "./dist/elevenlabs/index.js"
+    },
+    "./valkey": {
+      "@prometheus/source": "./valkey/index.ts",
+      "types": "./dist/valkey/index.d.ts",
+      "default": "./dist/valkey/index.js"
     }
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "lint": "eslint local azure test"
+    "lint": "eslint local azure oidc google-oidc apple-oidc cloudflare mail elevenlabs valkey test"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1177.0",
     "@azure/storage-blob": "^12.34.0",
     "@prometheus/infra-ports": "workspace:*",
-    "iovalkey": "^0.4.0"
+    "iovalkey": "^0.4.0",
+    "jose": "^6.2.18",
+    "nodemailer": "^10.6.1"
+  },
+  "devDependencies": {
+    "@types/nodemailer": "^8.0.2"
   }
 }

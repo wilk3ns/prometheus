@@ -1,19 +1,25 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
 import { isAbsolute, join } from 'node:path';
-import { AdmissionSeason } from '@prometheus/contracts';
+import { AdmissionSeason, WikiLayer } from '@prometheus/contracts';
 import { loadAiConfig, loadCacheConfig, loadWikiCuratorConfig } from '@prometheus/config';
 import {
+  loadDomainAllowlist,
   openCrawlSession,
+  openCurator,
   openDurableCurator,
   openModelRouter,
   openRuntime,
   openWikiServices,
   type CuratorRuntime,
 } from './bootstrap.js';
+import { DomainAllowlist } from './crawler/allowlist.js';
+import { evaluateLiveAgainstGolden, type LiveEvalTarget } from './curator/eval-live.js';
 import { importGolden, readGoldenPlan } from './curator/golden-importer.js';
-import { goldenProvenanceReport } from './curator/golden-provenance.js';
+import type { GoldenPlan } from './curator/golden-mapping.js';
+import { citationAllowlistReport, goldenProvenanceReport } from './curator/golden-provenance.js';
 import { layerForHint } from './curator/layers.js';
+import { unquarantine, validateUnquarantineRequest } from './curator/unquarantine.js';
 import type { BaselineTargetSpec } from './curator/workflows.js';
 import { runCrawlBatch } from './ops/crawl-batch.js';
 import { applySeed, readSeedFile } from './seed/seed.js';
@@ -24,7 +30,11 @@ const USAGE = `usage:
   wiki-curator import-golden  --file <absolute path to a wiki-v2.0 golden JSON>
   wiki-curator verify-target  --target <target_key> [--node-key <key>] [--season <YYYY-FALL>]
   wiki-curator build-baseline --season <YYYY-FALL> --batch <id> (--target <target_key> | --all)
-  wiki-curator golden-provenance-report [--fixture <abs golden JSON> ...]  (default: both vault golden fixtures)`;
+  wiki-curator golden-provenance-report [--fixture <abs golden JSON> ...] [--seed <abs seed JSON>]
+                              (default: both vault golden fixtures + the vault seed allowlist)
+  wiki-curator unquarantine   --layer <LAYER> --node <KEY> [--season <SEASON>] --depth <DEEP_VERIFIED|BASELINE>
+                              [--activate] --actor <admin_handle> --reason "<>= 20 chars>"
+  wiki-curator eval-wiki-live [--target <program target_key>]   (AI_MODE=live only; dry run, writes nothing)`;
 
 class UsageError extends Error {
   override readonly name = 'UsageError';
@@ -42,6 +52,13 @@ async function main(argv: readonly string[]): Promise<void> {
       batch: { type: 'string' },
       'node-key': { type: 'string' },
       fixture: { type: 'string', multiple: true },
+      seed: { type: 'string' },
+      layer: { type: 'string' },
+      node: { type: 'string' },
+      depth: { type: 'string' },
+      activate: { type: 'boolean', default: false },
+      actor: { type: 'string' },
+      reason: { type: 'string' },
     },
     strict: true,
   });
@@ -96,7 +113,14 @@ async function main(argv: readonly string[]): Promise<void> {
     const files = values.fixture ?? defaultGoldenFiles();
     for (const f of files) if (!isAbsolute(f)) throw new UsageError(`--fixture must be absolute: ${f}`);
     const plans = await Promise.all(files.map((f) => readGoldenPlan(f)));
-    console.log(JSON.stringify(goldenProvenanceReport(plans), null, 2));
+    const seedPath = values.seed ?? defaultVaultFile('seed-5country-targets.json');
+    if (!isAbsolute(seedPath)) throw new UsageError(`--seed must be absolute: ${seedPath}`);
+    const allowlist = new DomainAllowlist((await readSeedFile(seedPath)).allowlisted_domains);
+    const report = goldenProvenanceReport(plans);
+    const citations = citationAllowlistReport(plans, (url) => allowlist.allows(url));
+    console.log(JSON.stringify({ ...report, citationAllowlist: citations }, null, 2));
+    // ENG-T3 Gate 8: 0 FIXTURE_VALUE_UNCITED (Q1/B4) and 100% allowlisted citation hosts (Q4)
+    if (report.totals.FIXTURE_VALUE_UNCITED > 0 || citations.failing.length > 0) process.exitCode = 1;
     return;
   }
 
@@ -106,7 +130,11 @@ async function main(argv: readonly string[]): Promise<void> {
     // map + validate (and fail on any TODO_RULING) before opening a single connection
     const plan = await readGoldenPlan(values.file);
     await withWiki(async (runtime, services) => {
-      const result = await importGolden({ ...services, clock: runtime.clock }, plan);
+      const allowlist = await loadDomainAllowlist(runtime);
+      const result = await importGolden(
+        { ...services, clock: runtime.clock, isAllowlisted: (url) => allowlist.allows(url) },
+        plan,
+      );
       console.log(
         JSON.stringify({
           command: 'import-golden',
@@ -180,6 +208,53 @@ async function main(argv: readonly string[]): Promise<void> {
     return;
   }
 
+  if (command === 'unquarantine') {
+    const layer = WikiLayer.safeParse(values.layer);
+    if (!layer.success || values.node === undefined)
+      throw new UsageError('unquarantine requires --layer and --node');
+    const depth = values.depth;
+    if (depth !== 'DEEP_VERIFIED' && depth !== 'BASELINE') {
+      throw new UsageError('unquarantine requires --depth DEEP_VERIFIED|BASELINE');
+    }
+    const actor = values.actor ?? '';
+    const reason = values.reason ?? '';
+    validateUnquarantineRequest({ actor, reason }); // before opening any connection
+    const nodeKey = values.node;
+    const season = AdmissionSeason.parse(values.season ?? nodeKey.slice(nodeKey.lastIndexOf(':') + 1));
+    await withWiki(async (runtime, services) => {
+      const result = await unquarantine(
+        { ...services, clock: runtime.clock },
+        { layer: layer.data, nodeKey, season, depth, activate: values.activate, actor, reason },
+      );
+      console.log(JSON.stringify({ command: 'unquarantine', ...result, cards: result.cards.length }));
+    });
+    return;
+  }
+
+  if (command === 'eval-wiki-live') {
+    if (process.env['AI_MODE'] !== 'live') {
+      throw new UsageError('eval-wiki-live is a manual benchmark: set AI_MODE=live');
+    }
+    const plans = await Promise.all(defaultGoldenFiles().map((f) => readGoldenPlan(f)));
+    const targets = liveEvalTargets(plans).filter(
+      (t) => values.target === undefined || t.targetKey === values.target,
+    );
+    await withWiki(async (runtime, services) => {
+      const router = await openModelRouter(runtime, loadAiConfig(process.env));
+      const curator = await openCurator(runtime, services, router);
+      const runId = runtime.ids.next();
+      for (const t of targets) {
+        console.log(
+          JSON.stringify({
+            command: 'eval-wiki-live',
+            ...(await evaluateLiveAgainstGolden(curator, plans, t, runId)),
+          }),
+        );
+      }
+    });
+    return;
+  }
+
   throw new UsageError(`unknown command ${command ?? ''}`);
 }
 
@@ -195,14 +270,33 @@ function bindNodeKey(layer: string, targetKey: string, opsKey: string | undefine
   return opsKey;
 }
 
-function defaultGoldenFiles(): string[] {
+function defaultVaultFile(name: string): string {
   const vault = process.env['PROMETHEUS_VAULT_DIR'];
   if (vault === undefined || !isAbsolute(vault)) {
-    throw new UsageError('golden-provenance-report needs --fixture or an absolute PROMETHEUS_VAULT_DIR');
+    throw new UsageError('this command needs explicit absolute files or an absolute PROMETHEUS_VAULT_DIR');
   }
-  return ['golden-polimi-msc-cse-2027.json', 'golden-wut-bsc-cs-2027.json'].map((f) =>
-    join(vault, 'engineering', 'fixtures', f),
-  );
+  return join(vault, 'engineering', 'fixtures', name);
+}
+
+function defaultGoldenFiles(): string[] {
+  return ['golden-polimi-msc-cse-2027.json', 'golden-wut-bsc-cs-2027.json'].map((f) => defaultVaultFile(f));
+}
+
+/** The golden plans' DEEP_VERIFIED program specs (PROGRAM crawl targets are keyed like their node). */
+function liveEvalTargets(plans: readonly GoldenPlan[]): LiveEvalTarget[] {
+  return plans.flatMap((p) => {
+    const uni = p.nodes.find((u) => u.layer === 'UNIVERSITY');
+    const country = uni?.fields['country_iso2'];
+    return p.nodes
+      .filter((n) => n.layer === 'PROGRAM_SPEC' && n.depth === 'DEEP_VERIFIED')
+      .map((n) => ({
+        targetKey: n.nodeKey,
+        nodeKey: n.nodeKey,
+        layer: n.layer,
+        season: p.season,
+        countryIso2: typeof country === 'string' ? country : '',
+      }));
+  });
 }
 
 async function withWiki(

@@ -1,0 +1,30 @@
+import type { HttpMethod } from '../../../http/context.js';
+
+/**
+ * ENG-T3 §3.3: the COMPLETE T3 list of `aud=app` routes exempt from `requireCompletedProfile`. Every other
+ * authenticated route is gated (enforced by the route table, proven by the route-table fitness test).
+ *   POST /api/v1/auth/*, GET|DELETE /api/v1/auth/sessions[/:id], GET|PUT /api/v1/profile/completion,
+ *   PUT /api/v1/account/consents, DELETE /api/v1/account
+ */
+export interface GateExemption {
+  readonly method: HttpMethod;
+  /** Exact route pattern, or a prefix ending in `/*`. */
+  readonly path: string;
+}
+
+export const PROFILE_GATE_EXEMPTIONS: readonly GateExemption[] = [
+  { method: 'POST', path: '/api/v1/auth/*' },
+  { method: 'GET', path: '/api/v1/auth/sessions' },
+  { method: 'DELETE', path: '/api/v1/auth/sessions/:id' },
+  { method: 'GET', path: '/api/v1/profile/completion' },
+  { method: 'PUT', path: '/api/v1/profile/completion' },
+  { method: 'PUT', path: '/api/v1/account/consents' },
+  { method: 'DELETE', path: '/api/v1/account' },
+];
+
+export function isProfileGateExempt(method: HttpMethod, path: string): boolean {
+  return PROFILE_GATE_EXEMPTIONS.some(
+    (e) =>
+      e.method === method && (e.path.endsWith('/*') ? path.startsWith(e.path.slice(0, -1)) : e.path === path),
+  );
+}

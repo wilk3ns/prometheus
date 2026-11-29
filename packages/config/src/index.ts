@@ -5,6 +5,13 @@ export {
   type LocalInfraConfig,
   type AzureInfraConfig,
 } from './env.js';
-export { loadAiConfig, type AiConfig } from './ai.js';
+export {
+  loadAiConfig,
+  vertexHost,
+  DEFAULT_OPENAI_PII_ALLOWED_HOSTS,
+  DEFAULT_VERTEX_PII_ALLOWED_HOSTS,
+  GEMINI_CONSUMER_HOST,
+  type AiConfig,
+} from './ai.js';
 export { loadCacheConfig, type CacheConfig } from './cache.js';
-export { loadCoreConfig, type CoreConfig } from './core.js';
+export { loadCoreConfig, loadProdAdapterConfig, type CoreConfig, type ProdAdapterConfig } from './core.js';

@@ -1,0 +1,97 @@
+import { createHash } from 'node:crypto';
+import { ApiError } from '@prometheus/contracts';
+import type { AppMiddleware } from '../../../http/context.js';
+import { problemResponse } from '../../../http/problem.js';
+import type { AccessTokenPort, IdempotencyStore, IdentityStore } from '../app/ports.js';
+
+/**
+ * Identity guards for the route table:
+ *  - `authenticate`: Bearer ES256 access token (aud=app) + a LIVE session row (not revoked, applicant exists), so
+ *    logout, family revocation and U-2 deletion take effect immediately, not after the 15-minute expiry;
+ *  - `requireCompletedProfile`: 403 PROFILE_COMPLETION_REQUIRED (`detail: '/profile/completion'`) while
+ *    `profile_completed_at IS NULL` (runs before any body parsing or DB write of the handler);
+ *  - `idempotency`: `Idempotency-Key: <uuid>`, 24 h replay of 2xx outcomes, 409 IDEMPOTENCY_KEY_REUSED on a
+ *    different method/path/body under the same key.
+ */
+export function authenticate(tokens: AccessTokenPort, store: IdentityStore): AppMiddleware {
+  return async (c, next) => {
+    const header = c.req.header('authorization');
+    const match = header === undefined ? null : /^Bearer ([A-Za-z0-9._-]{20,4096})$/.exec(header);
+    const claims = match?.[1] === undefined ? undefined : await tokens.verify(match[1]);
+    const state =
+      claims === undefined ? undefined : await store.findAuthState(claims.applicantId, claims.sessionId);
+    if (state === undefined) return problemResponse(c, new ApiError('UNAUTHENTICATED'));
+    c.set('auth', {
+      applicantId: state.applicantId,
+      sessionId: state.sessionId,
+      profileCompleted: state.profileCompletedAt !== null,
+    });
+    await next();
+    return undefined;
+  };
+}
+
+export const requireCompletedProfile: AppMiddleware = async (c, next) => {
+  const auth = c.get('auth');
+  if (auth === undefined) return problemResponse(c, new ApiError('UNAUTHENTICATED'));
+  if (!auth.profileCompleted) {
+    return problemResponse(c, new ApiError('PROFILE_COMPLETION_REQUIRED', '/profile/completion'));
+  }
+  await next();
+  return undefined;
+};
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function idempotency(store: IdempotencyStore): AppMiddleware {
+  return async (c, next) => {
+    const auth = c.get('auth');
+    if (auth === undefined) return problemResponse(c, new ApiError('UNAUTHENTICATED'));
+    const key = c.req.header('idempotency-key');
+    if (key === undefined || !UUID.test(key)) {
+      return problemResponse(
+        c,
+        new ApiError('VALIDATION_FAILED', 'Idempotency-Key header (UUID) is required', {
+          fieldErrors: [{ path: 'header.Idempotency-Key', message: 'required UUID' }],
+        }),
+      );
+    }
+    const route = c.get('routeKey');
+    const requestSha256 = createHash('sha256')
+      .update(`${c.req.method} ${c.req.path}\n`)
+      .update(await c.req.text())
+      .digest('hex');
+    const begin = await store.begin(auth.applicantId, route, key.toLowerCase(), requestSha256);
+    switch (begin.kind) {
+      case 'MISMATCH':
+        return problemResponse(c, new ApiError('IDEMPOTENCY_KEY_REUSED'));
+      case 'IN_PROGRESS':
+        return problemResponse(
+          c,
+          new ApiError('STATE_CONFLICT', 'a request with this Idempotency-Key is in flight'),
+        );
+      case 'REPLAY':
+        return c.json(begin.body as object, begin.status as 200, { 'idempotent-replayed': 'true' });
+      case 'NEW':
+        break;
+    }
+    try {
+      await next();
+    } catch (error) {
+      await store.abandon(auth.applicantId, route, key.toLowerCase());
+      throw error;
+    }
+    const res = c.res;
+    // only successful outcomes are replayed; errors release the key so a corrected retry can proceed
+    if (res.status < 200 || res.status >= 300) {
+      await store.abandon(auth.applicantId, route, key.toLowerCase());
+      return undefined;
+    }
+    const body: unknown = await res
+      .clone()
+      .json()
+      .catch(() => null);
+    await store.finish(auth.applicantId, route, key.toLowerCase(), res.status, body);
+    return undefined;
+  };
+}

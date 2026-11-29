@@ -3,15 +3,56 @@
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
-      "inputs": ["src/**", "local/**", "azure/**", "tsconfig*.json", "package.json"],
+      "inputs": [
+        "src/**",
+        "local/**",
+        "azure/**",
+        "tsconfig*.json",
+        "package.json",
+        "oidc/**",
+        "google-oidc/**",
+        "apple-oidc/**",
+        "cloudflare/**",
+        "mail/**",
+        "elevenlabs/**",
+        "valkey/**"
+      ],
       "outputs": ["dist/**"]
     },
     "typecheck": {
       "dependsOn": [],
-      "inputs": ["src/**", "local/**", "azure/**", "test/**", "tsconfig*.json", "package.json"]
+      "inputs": [
+        "src/**",
+        "local/**",
+        "azure/**",
+        "test/**",
+        "tsconfig*.json",
+        "package.json",
+        "oidc/**",
+        "google-oidc/**",
+        "apple-oidc/**",
+        "cloudflare/**",
+        "mail/**",
+        "elevenlabs/**",
+        "valkey/**"
+      ]
     },
     "lint": {
-      "inputs": ["src/**", "local/**", "azure/**", "test/**", "package.json"]
+      "inputs": [
+        "src/**",
+        "local/**",
+        "azure/**",
+        "test/**",
+        "package.json",
+        "oidc/**",
+        "google-oidc/**",
+        "apple-oidc/**",
+        "cloudflare/**",
+        "mail/**",
+        "elevenlabs/**",
+        "valkey/**"
+      ],
+      "dependsOn": ["build"]
     }
   }
 }

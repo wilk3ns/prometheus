@@ -1,0 +1,249 @@
+import { randomInt, randomUUID } from 'node:crypto';
+import { loadAiConfig, loadCoreConfig } from '@prometheus/config';
+import { copySha256, type Locale } from '@prometheus/copy';
+import { TURNSTILE_TEST_PASS_TOKEN } from '@prometheus/infra-adapters/local';
+import type { Hono } from 'hono';
+import { openDevRuntime, type DevRuntime } from '../../src/composition/dev.js';
+import { buildApp, type BuiltApp } from '../../src/http/app.js';
+import type { AppEnv } from '../../src/http/context.js';
+
+/**
+ * Shared harness of the T3 core ITs: the LOCAL composition (mock-oidc, Mailpit, Turnstile test fake, voice fake)
+ * against the compose stack, driven in-process through the Hono app. Client IPs come from `cf-connecting-ip`
+ * (CLIENT_IP_HEADER), so each test can use its own IP for the Valkey rate limits.
+ */
+export interface Harness {
+  readonly runtime: DevRuntime;
+  readonly built: BuiltApp;
+  readonly app: Hono<AppEnv>;
+  close(): Promise<void>;
+}
+
+export async function openHarness(env: Record<string, string> = {}): Promise<Harness> {
+  const merged = { ...process.env, CLIENT_IP_HEADER: 'cf-connecting-ip', ...env };
+  const runtime = await openDevRuntime(loadCoreConfig(merged), loadAiConfig(merged));
+  const built = buildApp(runtime);
+  return { runtime, built, app: built.app, close: () => runtime.close() };
+}
+
+export const PASS = TURNSTILE_TEST_PASS_TOKEN;
+
+export function randomIp(): string {
+  return `10.${randomInt(0, 255)}.${randomInt(0, 255)}.${randomInt(1, 254)}`;
+}
+
+export function uniqueEmail(tag: string): string {
+  return `${tag}.${randomUUID().slice(0, 12)}@example.test`;
+}
+
+export interface CallOptions {
+  readonly token?: string;
+  readonly body?: unknown;
+  readonly rawBody?: string;
+  readonly idem?: string | true;
+  readonly ip?: string;
+  readonly headers?: Record<string, string>;
+}
+
+export interface CallResult {
+  readonly status: number;
+  readonly body: Record<string, unknown>;
+  readonly headers: Headers;
+}
+
+export async function call(
+  h: Harness,
+  method: string,
+  path: string,
+  o: CallOptions = {},
+): Promise<CallResult> {
+  const headers: Record<string, string> = { 'cf-connecting-ip': o.ip ?? randomIp(), ...o.headers };
+  if (o.token !== undefined) headers['authorization'] = `Bearer ${o.token}`;
+  if (o.idem !== undefined) headers['idempotency-key'] = o.idem === true ? randomUUID() : o.idem;
+  let body: string | undefined = o.rawBody;
+  if (o.body !== undefined) {
+    body = JSON.stringify(o.body);
+    headers['content-type'] = 'application/json';
+  }
+  const res = await h.app.request(path, { method, headers, ...(body === undefined ? {} : { body }) });
+  const text = await res.text();
+  let parsed: Record<string, unknown> = {};
+  if (text !== '') {
+    try {
+      parsed = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      parsed = { raw: text };
+    }
+  }
+  return { status: res.status, body: parsed, headers: res.headers };
+}
+
+// ---- mock-oidc ---------------------------------------------------------------------------------------------
+
+const MOCK = (): string => process.env['MOCK_OIDC_URL'] ?? 'http://localhost:8090';
+
+export const CLIENT_IDS = {
+  GOOGLE: (process.env['GOOGLE_OIDC_CLIENT_IDS'] ?? 'prometheus-local-google-client').split(',')[0] ?? '',
+  APPLE: (process.env['APPLE_OIDC_CLIENT_IDS'] ?? 'app.prometheus.local').split(',')[0] ?? '',
+} as const;
+
+export async function mintIdToken(
+  provider: 'GOOGLE' | 'APPLE',
+  claims: Record<string, unknown>,
+  signWith: 'issuer' | 'rogue' = 'issuer',
+): Promise<string> {
+  const res = await fetch(`${MOCK()}/${provider.toLowerCase()}/mint`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ claims: { aud: CLIENT_IDS[provider], ...claims }, sign_with: signWith }),
+  });
+  if (!res.ok) throw new Error(`mock-oidc mint failed: ${res.status}`);
+  return ((await res.json()) as { id_token: string }).id_token;
+}
+
+export async function serverNonce(h: Harness, provider: 'GOOGLE' | 'APPLE'): Promise<string> {
+  const r = await call(h, 'POST', '/api/v1/auth/nonce', { body: { provider } });
+  if (r.status !== 201) throw new Error(`nonce: ${r.status}`);
+  return String(r.body['nonce']);
+}
+
+export interface Session {
+  readonly accessToken: string;
+  readonly refreshToken: string;
+  readonly applicantId: string;
+}
+
+function session(r: CallResult): Session {
+  if (r.status !== 200) throw new Error(`sign-in failed: ${r.status} ${JSON.stringify(r.body)}`);
+  return {
+    accessToken: String(r.body['access_token']),
+    refreshToken: String(r.body['refresh_token']),
+    applicantId: String(r.body['applicant_id']),
+  };
+}
+
+export async function signInOidc(
+  h: Harness,
+  provider: 'GOOGLE' | 'APPLE',
+  sub: string,
+  email: string,
+  emailVerified = true,
+): Promise<Session> {
+  const nonce = await serverNonce(h, provider);
+  const idToken = await mintIdToken(provider, { sub, email, email_verified: emailVerified, nonce });
+  return session(
+    await call(h, 'POST', `/api/v1/auth/oauth/${provider.toLowerCase()}`, {
+      body: { id_token: idToken, turnstile_token: PASS },
+    }),
+  );
+}
+
+// ---- Mailpit ---------------------------------------------------------------------------------------------
+
+const MAILPIT = (): string => process.env['MAILPIT_HTTP_URL'] ?? 'http://localhost:8025';
+
+export interface MailpitMessage {
+  readonly Subject: string;
+  readonly HTML: string;
+}
+
+/** Latest message delivered to `to` (polls Mailpit's HTTP API). */
+export async function latestMail(
+  to: string,
+  afterCount = 0,
+): Promise<MailpitMessage & { readonly count: number }> {
+  for (let i = 0; i < 50; i += 1) {
+    const res = await fetch(`${MAILPIT()}/api/v1/search?query=${encodeURIComponent(`to:"${to}"`)}`);
+    const list = (await res.json()) as { messages: Array<{ ID: string }>; messages_count: number };
+    if (list.messages.length > afterCount) {
+      const newest = list.messages[0];
+      if (newest === undefined) break;
+      const msg = (await (await fetch(`${MAILPIT()}/api/v1/message/${newest.ID}`)).json()) as MailpitMessage;
+      return { ...msg, count: list.messages.length };
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`no mail for ${to}`);
+}
+
+export function otpOf(mail: MailpitMessage): string {
+  const m = /(\d{6})/.exec(mail.Subject);
+  if (m?.[1] === undefined) throw new Error('no OTP in subject');
+  return m[1];
+}
+
+export function magicTokenOf(mail: MailpitMessage): string {
+  const m = /#token=([A-Za-z0-9_-]{43})/.exec(mail.HTML);
+  if (m?.[1] === undefined) throw new Error('no magic link in body');
+  return m[1];
+}
+
+export async function signInEmail(h: Harness, email: string, language: Locale = 'en'): Promise<Session> {
+  const start = await call(h, 'POST', '/api/v1/auth/email/start', {
+    body: { email, turnstile_token: PASS, preferred_language: language },
+  });
+  if (start.status !== 202) throw new Error(`email/start: ${start.status} ${JSON.stringify(start.body)}`);
+  const mail = await latestMail(email);
+  return session(await call(h, 'POST', '/api/v1/auth/email/verify', { body: { email, otp: otpOf(mail) } }));
+}
+
+// ---- profile completion ------------------------------------------------------------------------------------
+
+export function completionBody(
+  over: Record<string, unknown> = {},
+  locale: Locale = 'en',
+): Record<string, unknown> {
+  return {
+    full_name_latin: 'Aysel Mammadova',
+    dob: '2000-05-01',
+    citizenship_country: 'AZ',
+    residence_country: 'AZ',
+    preferred_language: locale,
+    consents: [
+      {
+        kind: 'TERMS_PRIVACY',
+        copy_key: 'auth.signup.terms',
+        copy_sha256: copySha256(locale, 'auth.signup.terms'),
+      },
+      {
+        kind: 'NON_EU_CONFIRM',
+        copy_key: 'auth.signup.non_eu_confirm',
+        copy_sha256: copySha256(locale, 'auth.signup.non_eu_confirm'),
+      },
+    ],
+    ...over,
+  };
+}
+
+export function minorAck(locale: Locale = 'en'): { copy_sha256: string } {
+  return { copy_sha256: copySha256(locale, 'auth.signup.minor_notice') };
+}
+
+export async function completedAccount(
+  h: Harness,
+  tag: string,
+  over: Record<string, unknown> = {},
+): Promise<Session> {
+  const s = await signInOidc(h, 'GOOGLE', `sub-${tag}-${randomUUID()}`, uniqueEmail(tag));
+  const r = await call(h, 'PUT', '/api/v1/profile/completion', {
+    token: s.accessToken,
+    body: completionBody(over),
+  });
+  if (r.status !== 200) throw new Error(`completion: ${r.status} ${JSON.stringify(r.body)}`);
+  return s;
+}
+
+export function voiceSessionBody(
+  over: Record<string, unknown> = {},
+  locale: Locale = 'en',
+): Record<string, unknown> {
+  return {
+    modality: 'VOICE',
+    language: locale,
+    ai_disclosure_acknowledged: true,
+    disclosure_copy_sha256: copySha256(locale, 'intake.voice.ai_banner'),
+    store_audio: false,
+    turnstile_token: PASS,
+    ...over,
+  };
+}

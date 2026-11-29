@@ -4,43 +4,159 @@ import { ConfigError } from './env.js';
 
 /**
  * apps/core configuration. The core connects to Postgres ONLY as `app_core` (password from SecretsPort).
- * Dev/test HTTP endpoints exist only in the local profile and bind to loopback.
+ * Before T8 only the local composition (`INFRA_PROFILE=local`, composition/dev.ts) is runnable; the production
+ * adapter wiring (composition/prod.ts) is validated by `loadProdAdapterConfig` and unit-tested.
  */
+const Port = z.coerce.number().int().min(1).max(65535);
+const CsvIds = z
+  .string()
+  .transform((v) =>
+    v
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s !== ''),
+  )
+  .pipe(z.array(z.string().min(1).max(256)).min(1));
+
 const CoreEnv = z.object({
   INFRA_PROFILE: z.literal('local', {
     message: 'apps/core is composable only with INFRA_PROFILE=local before T8',
   }),
   PG_HOST: z.string().min(1),
-  PG_PORT: z.coerce.number().int().min(1).max(65535),
+  PG_PORT: Port,
   PG_DATABASE: z.string().min(1),
+  PG_SSLMODE: z.enum(['disable', 'require', 'verify-full']).default('disable'),
   SECRETS_DIR: z.string().refine((p) => isAbsolute(p), { message: 'must be an absolute path' }),
-  CORE_HTTP_PORT: z.coerce.number().int().min(1).max(65535).default(8787),
+  CORE_HTTP_PORT: Port.default(8787),
   /** L2 query embeddings through RTE-matching.embed (off: pg_trgm only, zero model calls). */
   MATCHING_EMBEDDINGS: z.enum(['on', 'off']).default('off'),
+  VALKEY_URL: z.url({ protocol: /^rediss?$/ }),
+  /** Public origin of the student app (magic links point at `${origin}/auth/magic#token=...`). */
+  APP_PUBLIC_ORIGIN: z.url({ protocol: /^https?$/ }).default('http://localhost:5173'),
+  /** Header carrying the client IP when behind a trusted proxy (Cloudflare: `cf-connecting-ip`); unset = socket. */
+  CLIENT_IP_HEADER: z
+    .string()
+    .regex(/^[a-z0-9-]+$/)
+    .optional(),
+  MOCK_OIDC_URL: z.url({ protocol: /^http$/ }),
+  GOOGLE_OIDC_CLIENT_IDS: CsvIds,
+  APPLE_OIDC_CLIENT_IDS: CsvIds,
+  MAILPIT_SMTP_HOST: z.string().min(1).default('localhost'),
+  MAILPIT_SMTP_PORT: Port.default(1025),
+  VOICE_MAX_CONCURRENT: z.coerce.number().int().min(1).max(1000).default(25),
+  VOICE_PLAN_CONCURRENCY: z.coerce.number().int().min(1).max(1000).default(25),
+  /** CB-01 hook: `CHAT_REDIRECT_COLD` sends cold paid traffic to chat instead of voice. */
+  VOICE_COLD_TRAFFIC_MODE: z.enum(['ALLOW', 'CHAT_REDIRECT_COLD']).default('ALLOW'),
+  ACTIVE_SEASON: z
+    .string()
+    .regex(/^\d{4}-(FALL|SPRING)$/)
+    .default('2027-FALL'),
 });
 
 export interface CoreConfig {
-  readonly postgres: { readonly host: string; readonly port: number; readonly database: string };
+  readonly postgres: {
+    readonly host: string;
+    readonly port: number;
+    readonly database: string;
+    readonly sslmode: 'disable' | 'require' | 'verify-full';
+  };
   readonly secretsDir: string;
   readonly httpPort: number;
   readonly embeddings: boolean;
   /** Dev/test endpoints (`/api/v1/dev/*`): local profile only (LOW-5). */
   readonly devEndpoints: boolean;
+  readonly valkeyUrl: string;
+  readonly appPublicOrigin: string;
+  readonly clientIpHeader: string | undefined;
+  readonly mockOidcUrl: string;
+  readonly oidcClientIds: { readonly GOOGLE: readonly string[]; readonly APPLE: readonly string[] };
+  readonly mailpit: { readonly host: string; readonly port: number };
+  readonly voice: {
+    readonly maxConcurrent: number;
+    readonly planConcurrency: number;
+    readonly coldTrafficMode: 'ALLOW' | 'CHAT_REDIRECT_COLD';
+    readonly activeSeason: string;
+  };
+}
+
+function issues(error: z.ZodError, fallback: string): ConfigError {
+  return new ConfigError(error.issues.map((i) => `${i.path.join('.') || fallback}: ${i.message}`));
 }
 
 export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>): CoreConfig {
   const parsed = CoreEnv.safeParse(env);
-  if (!parsed.success) {
-    throw new ConfigError(
-      parsed.error.issues.map((i) => `${i.path.join('.') || 'INFRA_PROFILE'}: ${i.message}`),
-    );
-  }
+  if (!parsed.success) throw issues(parsed.error, 'INFRA_PROFILE');
   const e = parsed.data;
   return {
-    postgres: { host: e.PG_HOST, port: e.PG_PORT, database: e.PG_DATABASE },
+    postgres: { host: e.PG_HOST, port: e.PG_PORT, database: e.PG_DATABASE, sslmode: e.PG_SSLMODE },
     secretsDir: e.SECRETS_DIR,
     httpPort: e.CORE_HTTP_PORT,
     embeddings: e.MATCHING_EMBEDDINGS === 'on',
     devEndpoints: e.INFRA_PROFILE === 'local',
+    valkeyUrl: e.VALKEY_URL,
+    appPublicOrigin: e.APP_PUBLIC_ORIGIN.replace(/\/$/, ''),
+    clientIpHeader: e.CLIENT_IP_HEADER,
+    mockOidcUrl: e.MOCK_OIDC_URL,
+    oidcClientIds: { GOOGLE: e.GOOGLE_OIDC_CLIENT_IDS, APPLE: e.APPLE_OIDC_CLIENT_IDS },
+    mailpit: { host: e.MAILPIT_SMTP_HOST, port: e.MAILPIT_SMTP_PORT },
+    voice: {
+      maxConcurrent: e.VOICE_MAX_CONCURRENT,
+      planConcurrency: e.VOICE_PLAN_CONCURRENCY,
+      coldTrafficMode: e.VOICE_COLD_TRAFFIC_MODE,
+      activeSeason: e.ACTIVE_SEASON,
+    },
+  };
+}
+
+/**
+ * Production adapter configuration (composition/prod.ts). Secrets themselves (Turnstile secret, ElevenLabs key,
+ * webhook secrets, mail credentials) are read through SecretsPort, never from the environment.
+ */
+const ProdAdapterEnv = z.object({
+  VALKEY_URL: z.url({ protocol: /^rediss$/, message: 'production Valkey requires TLS (rediss://)' }),
+  GOOGLE_OIDC_CLIENT_IDS: CsvIds,
+  APPLE_OIDC_CLIENT_IDS: CsvIds,
+  MAIL_PROVIDER: z.enum(['SMTP', 'RESEND']),
+  MAIL_FROM: z.string().min(3).max(256),
+  SMTP_HOST: z.string().min(1).optional(),
+  SMTP_PORT: Port.default(587),
+  ELEVENLABS_BASE_URL: z.url({ protocol: /^https$/ }).default('https://api.elevenlabs.io'),
+  ELEVENLABS_AGENT_ID_NO_AUDIO: z.string().min(1),
+  ELEVENLABS_AGENT_ID_QA_AUDIO_30D: z.string().min(1),
+});
+
+export interface ProdAdapterConfig {
+  readonly valkeyUrl: string;
+  readonly oidcClientIds: { readonly GOOGLE: readonly string[]; readonly APPLE: readonly string[] };
+  readonly mail:
+    | { readonly provider: 'SMTP'; readonly from: string; readonly host: string; readonly port: number }
+    | { readonly provider: 'RESEND'; readonly from: string };
+  readonly elevenlabs: {
+    readonly baseUrl: string;
+    readonly agentIds: { readonly NO_AUDIO: string; readonly QA_AUDIO_30D: string };
+  };
+}
+
+export function loadProdAdapterConfig(env: Readonly<Record<string, string | undefined>>): ProdAdapterConfig {
+  const parsed = ProdAdapterEnv.safeParse(env);
+  if (!parsed.success) throw issues(parsed.error, 'MAIL_PROVIDER');
+  const e = parsed.data;
+  if (e.MAIL_PROVIDER === 'SMTP' && e.SMTP_HOST === undefined) {
+    throw new ConfigError(['SMTP_HOST: required when MAIL_PROVIDER=SMTP']);
+  }
+  return {
+    valkeyUrl: e.VALKEY_URL,
+    oidcClientIds: { GOOGLE: e.GOOGLE_OIDC_CLIENT_IDS, APPLE: e.APPLE_OIDC_CLIENT_IDS },
+    mail:
+      e.MAIL_PROVIDER === 'SMTP' && e.SMTP_HOST !== undefined
+        ? { provider: 'SMTP', from: e.MAIL_FROM, host: e.SMTP_HOST, port: e.SMTP_PORT }
+        : { provider: 'RESEND', from: e.MAIL_FROM },
+    elevenlabs: {
+      baseUrl: e.ELEVENLABS_BASE_URL,
+      agentIds: {
+        NO_AUDIO: e.ELEVENLABS_AGENT_ID_NO_AUDIO,
+        QA_AUDIO_30D: e.ELEVENLABS_AGENT_ID_QA_AUDIO_30D,
+      },
+    },
   };
 }

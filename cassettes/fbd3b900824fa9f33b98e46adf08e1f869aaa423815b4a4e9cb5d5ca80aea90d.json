@@ -1,0 +1,17 @@
+{
+  "key": "fbd3b900824fa9f33b98e46adf08e1f869aaa423815b4a4e9cb5d5ca80aea90d",
+  "material": {
+    "route": "RTE-intake.chat",
+    "promptHash": "2d4c96a14389ef00cf1511b4054a4f62511c2ffd964a8fb8d213b1839a80e53e",
+    "tier": "oa.mini",
+    "excludeFamily": null,
+    "inputHash": "066e78bd9ca51fe7556671ba91a9b939e7ebd8effde0d4f1252751a463ce0784"
+  },
+  "note": "intake-chat wut: first turn of a fresh applicant (RTE-intake.chat, oa.mini)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"reply\":\"Great, your profile is ready. Shall I show your matching universities?\",\"slot_patches\":[{\"key\":\"diploma_country\",\"value\":\"AZ\"},{\"key\":\"diploma_type\",\"value\":\"CIS_11YR_ATTESTAT\"},{\"key\":\"years_of_schooling\",\"value\":11},{\"key\":\"diploma_status\",\"value\":\"IN_PROGRESS\"},{\"key\":\"expected_diploma_month\",\"value\":\"2027-06\"},{\"key\":\"prior_instruction_language\",\"value\":\"ru\"},{\"key\":\"prior_emi_pct\",\"value\":0},{\"key\":\"prior_field_code\",\"value\":\"STEM_QRUP_1\"},{\"key\":\"gpa_normalized_100\",\"value\":88},{\"key\":\"math_grade_100\",\"value\":95},{\"key\":\"target_degree\",\"value\":\"BACHELOR\"},{\"key\":\"target_season\",\"value\":\"2027-FALL\"},{\"key\":\"target_fields\",\"value\":[\"computer science\",\"engineering\"]},{\"key\":\"preferred_countries\",\"value\":[]},{\"key\":\"instruction_languages\",\"value\":[\"en\"]},{\"key\":\"annual_budget_eur\",\"value\":12000},{\"key\":\"open_to_scholarships\",\"value\":false},{\"key\":\"household_income_under_25k_eur\",\"value\":\"UNKNOWN\"},{\"key\":\"exams\",\"value\":[{\"type\":\"IELTS_ACADEMIC\",\"status\":\"OBTAINED\",\"score\":6.5}]}]}",
+    "inputTokens": 1200,
+    "outputTokens": 400
+  }
+}

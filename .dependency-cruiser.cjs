@@ -37,7 +37,7 @@ const VENDOR_OWNERS = [
   {
     sdk: 'iovalkey',
     path: '(^|/)node_modules/iovalkey/',
-    owner: '^packages/infra-adapters/local/valkey-cache[.]ts$',
+    owner: '^packages/infra-adapters/(local/valkey-cache|valkey/valkey-rate-limiter)[.]ts$',
   },
   { sdk: '@azure', path: '(^|/)node_modules/@azure/', owner: '^packages/infra-adapters/azure/' },
   { sdk: 'pg', path: '(^|/)node_modules/pg/', owner: '^packages/db/src/factory[.]ts$' },
@@ -56,12 +56,25 @@ const VENDOR_OWNERS = [
   {
     sdk: '@dbos-inc',
     path: '(^|/)node_modules/@dbos-inc/',
-    owner: '^apps/wiki-curator/src/curator/(workflows|durable)[.]ts$',
+    owner:
+      '^(apps/wiki-curator/src/curator/(workflows|durable)|apps/core/src/(durable/dbos|modules/intake/infra/post-call-workflow))[.]ts$',
   },
   {
     sdk: 'hono',
     path: '(^|/)node_modules/(hono|@hono)/',
-    owner: '^apps/core/(src/(http/app|server)[.]ts|test/)',
+    // apps/core HTTP adapters: the app shell, the route table and each module's http/ folder (ENG-T3 §1)
+    owner: '^apps/core/(src/(http/|server[.]ts|modules/[^/]+/http/)|test/)',
+  },
+  {
+    sdk: 'jose',
+    path: '(^|/)node_modules/jose/',
+    owner:
+      '^(packages/infra-adapters/oidc/oidc-verifier|apps/core/src/modules/identity/infra/jwt-es256)[.]ts$',
+  },
+  {
+    sdk: 'nodemailer',
+    path: '(^|/)node_modules/nodemailer/',
+    owner: '^packages/infra-adapters/mail/smtp-or-resend[.]ts$',
   },
 ];
 
@@ -113,6 +126,32 @@ module.exports = {
       severity: 'error',
       from: { path: '^packages/infra-adapters/azure/' },
       to: { path: '^packages/infra-adapters/local/' },
+    },
+    {
+      name: 'prod-composition-never-local',
+      comment:
+        'ENG-T3 Gate 1: the production composition can never reach local adapters (mock-oidc, mailpit, turnstile-test, voice-fake) or the compose mock services, directly or transitively',
+      severity: 'error',
+      from: { path: '^apps/core/src/composition/prod[.]ts$' },
+      to: { path: '^(packages/infra-adapters/local/|deploy/)|mock-oidc', reachable: true },
+    },
+    {
+      name: 'copy-only-kernel',
+      comment: 'packages/copy holds verbatim COPY-U1 strings; it depends on kernel (hashing) only',
+      severity: 'error',
+      from: { path: '^packages/copy/' },
+      to: { path: '^(packages|apps)/', pathNot: '^packages/(copy|kernel)/' },
+    },
+    {
+      name: 'core-modules-talk-via-index',
+      comment:
+        'a core module may use another module only through its public modules/<m>/index.ts (ENG-01 §1)',
+      severity: 'error',
+      from: { path: '^apps/core/src/modules/([^/]+)/' },
+      to: {
+        path: '^apps/core/src/modules/[^/]+/',
+        pathNot: ['^apps/core/src/modules/$1/', '^apps/core/src/modules/[^/]+/index[.]ts$'],
+      },
     },
     {
       name: 'packages-never-import-apps',

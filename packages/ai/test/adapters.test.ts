@@ -35,23 +35,25 @@ describe('[T2-G4][HIGH-3] provider usage metering', () => {
   });
 });
 
-describe('[T2-G4][MEDIUM-6] endpoint-bound PII approval', () => {
-  it('the default (US) OpenAI endpoint can never carry APPLICANT_PII', () => {
-    expect(new OpenAiAdapter({ apiKey: 'k', piiApproved: true }).piiApproved).toBe(false);
+describe('[T3-G8] endpoint-bound PII approval (OPENAI_PII_ALLOWED_HOSTS / VERTEX_PII_ALLOWED_HOSTS)', () => {
+  it('the OpenAI adapter carries exactly the host-derived approval computed by loadAiConfig', () => {
+    expect(new OpenAiAdapter({ apiKey: 'k', piiApproved: false }).piiApproved).toBe(false);
     expect(
-      new OpenAiAdapter({ apiKey: 'k', piiApproved: true, baseURL: 'https://eu.api.openai.com/v1' })
+      new OpenAiAdapter({ apiKey: 'k', piiApproved: true, baseURL: 'https://acme.openai.azure.com/v1' })
         .piiApproved,
     ).toBe(true);
   });
 
-  it('Gemini direct API is never approved; Vertex only in an EU location', () => {
+  it('the consumer Gemini API is never approved; Vertex follows its allowlisted host', () => {
     expect(new GeminiAdapter({ mode: 'direct', apiKey: 'k' }).piiApproved).toBe(false);
-    expect(new GeminiAdapter({ mode: 'vertex', project: 'p', location: 'europe-west3' }).piiApproved).toBe(
-      true,
-    );
-    expect(new GeminiAdapter({ mode: 'vertex', project: 'p', location: 'us-central1' }).piiApproved).toBe(
-      false,
-    );
+    expect(
+      new GeminiAdapter({ mode: 'vertex', project: 'p', location: 'europe-west3', piiApproved: true })
+        .piiApproved,
+    ).toBe(true);
+    expect(
+      new GeminiAdapter({ mode: 'vertex', project: 'p', location: 'us-central1', piiApproved: false })
+        .piiApproved,
+    ).toBe(false);
   });
 });
 

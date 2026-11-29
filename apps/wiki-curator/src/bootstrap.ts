@@ -110,16 +110,21 @@ export interface DurableCurator {
   close(): Promise<void>;
 }
 
-/** Registers WF-03 / WF-19 and launches DBOS (system schema `dbos`, connecting as wiki_writer). */
-export async function openDurableCurator(
+/** The stored `wiki.official_domain_allowlist` as a matcher (crawler port policy applied). */
+export async function loadDomainAllowlist(runtime: CuratorRuntime): Promise<DomainAllowlist> {
+  return new DomainAllowlist(await runtime.repo.loadAllowlist(), {
+    nonDefaultPortHosts: new Set(runtime.config.crawler.localFixtureHosts),
+  });
+}
+
+/** The dual-pass curator over the stored snapshots (no durable runtime: DBOS is added by openDurableCurator). */
+export async function openCurator(
   runtime: CuratorRuntime,
   services: WikiServices,
   router: ModelRouter,
-): Promise<DurableCurator> {
-  const allowlist = new DomainAllowlist(await runtime.repo.loadAllowlist(), {
-    nonDefaultPortHosts: new Set(runtime.config.crawler.localFixtureHosts),
-  });
-  const curator = new DualPassCurator({
+): Promise<DualPassCurator> {
+  const allowlist = await loadDomainAllowlist(runtime);
+  return new DualPassCurator({
     router,
     layers: services.layers,
     snapshots: new KyselySnapshotReader(runtime.db, runtime.blobs),
@@ -128,6 +133,15 @@ export async function openDurableCurator(
     clock: runtime.clock,
     useModelLinkHealer: false,
   });
+}
+
+/** Registers WF-03 / WF-19 and launches DBOS (system schema `dbos`, connecting as wiki_writer). */
+export async function openDurableCurator(
+  runtime: CuratorRuntime,
+  services: WikiServices,
+  router: ModelRouter,
+): Promise<DurableCurator> {
+  const curator = await openCurator(runtime, services, router);
   const workflows = registerCuratorWorkflows(curator, services.cards);
   const pg = runtime.config.postgres;
   const password = encodeURIComponent(await runtime.secrets.getSecret('wiki_writer_db_password'));

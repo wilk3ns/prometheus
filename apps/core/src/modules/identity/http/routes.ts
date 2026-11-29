@@ -1,0 +1,248 @@
+import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
+import { z } from 'zod';
+import {
+  AccountConsentsRequest,
+  ApiError,
+  DeleteAccountRequest,
+  EmailStartRequest,
+  EmailVerifyRequest,
+  Locale,
+  NonceRequest,
+  OidcSignInRequest,
+  ProfileCompletionRequest,
+  ProfileUpdateRequest,
+  RefreshRequest,
+} from '@prometheus/contracts';
+import { pathId, readBody, readQuery } from '../../../http/body.js';
+import { principal, type AppContext, type RouteSpec } from '../../../http/context.js';
+import type { AuthService, IssuedSession, RequestContext } from '../app/auth-service.js';
+import type { ProfileService } from '../app/profile-service.js';
+
+/** `/api/v1/auth/*`, `/api/v1/profile*`, `/api/v1/account*` (ENG-T3 §3). */
+export const REFRESH_COOKIE = 'prom_rt';
+const REFRESH_COOKIE_PATH = '/api/v1/auth';
+
+function requestContext(c: AppContext): RequestContext {
+  return { ip: c.get('clientIp'), userAgent: c.req.header('user-agent') };
+}
+
+function sessionResponse(c: AppContext, issued: IssuedSession): Response {
+  setCookie(c, REFRESH_COOKIE, issued.tokens.refresh_token, {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'Lax',
+    path: REFRESH_COOKIE_PATH,
+    expires: issued.refreshExpiresAt,
+  });
+  c.header('cache-control', 'no-store');
+  return c.json(issued.tokens, 200);
+}
+
+function clearRefreshCookie(c: AppContext): void {
+  deleteCookie(c, REFRESH_COOKIE, {
+    path: REFRESH_COOKIE_PATH,
+    secure: true,
+    httpOnly: true,
+    sameSite: 'Lax',
+  });
+}
+
+/** Refresh token from the HttpOnly cookie, or the JSON / header fallback for pure-API clients (ENG-T3 §3.1). */
+async function presentedRefreshToken(c: AppContext): Promise<string | undefined> {
+  const header = c.req.header('x-refresh-token');
+  const text = await c.req.text();
+  let fromBody: string | undefined;
+  if (text.trim() !== '') {
+    const parsed = RefreshRequest.safeParse(JSON.parse(text) as unknown);
+    if (!parsed.success) throw new ApiError('VALIDATION_FAILED', 'unexpected refresh body');
+    fromBody = parsed.data.refresh_token;
+  }
+  return fromBody ?? header ?? getCookie(c, REFRESH_COOKIE);
+}
+
+const CompletionQuery = z.strictObject({ locale: Locale.optional() });
+
+export function identityRoutes(auth: AuthService, profile: ProfileService): RouteSpec[] {
+  return [
+    {
+      method: 'POST',
+      path: '/api/v1/auth/nonce',
+      audience: 'public',
+      handler: async (c) => {
+        const body = await readBody(c, NonceRequest);
+        return c.json(await auth.mintNonce(body.provider), 201);
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/v1/auth/oauth/google',
+      audience: 'public',
+      handler: async (c) => {
+        const body = await readBody(c, OidcSignInRequest);
+        return sessionResponse(
+          c,
+          await auth.signInWithOidc('GOOGLE', body.id_token, body.turnstile_token, requestContext(c)),
+        );
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/v1/auth/oauth/apple',
+      audience: 'public',
+      handler: async (c) => {
+        const body = await readBody(c, OidcSignInRequest);
+        return sessionResponse(
+          c,
+          await auth.signInWithOidc('APPLE', body.id_token, body.turnstile_token, requestContext(c)),
+        );
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/v1/auth/email/start',
+      audience: 'public',
+      handler: async (c) => {
+        const body = await readBody(c, EmailStartRequest);
+        return c.json(
+          await auth.startEmail(body.email, body.preferred_language, body.turnstile_token, requestContext(c)),
+          202,
+        );
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/v1/auth/email/verify',
+      audience: 'public',
+      handler: async (c) => {
+        const body = await readBody(c, EmailVerifyRequest);
+        const issued =
+          'magic_token' in body
+            ? await auth.verifyMagicToken(body.magic_token, requestContext(c))
+            : await auth.verifyEmailOtp(body.email, body.otp, requestContext(c));
+        return sessionResponse(c, issued);
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/v1/auth/refresh',
+      audience: 'public',
+      handler: async (c) => {
+        let token: string | undefined;
+        try {
+          token = await presentedRefreshToken(c);
+        } catch {
+          throw new ApiError('VALIDATION_FAILED', 'body must be JSON');
+        }
+        try {
+          return sessionResponse(c, await auth.refresh(token, requestContext(c)));
+        } catch (error) {
+          clearRefreshCookie(c);
+          throw error;
+        }
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/v1/auth/logout',
+      audience: 'public',
+      handler: async (c) => {
+        let token: string | undefined;
+        try {
+          token = await presentedRefreshToken(c);
+        } catch {
+          throw new ApiError('VALIDATION_FAILED', 'body must be JSON');
+        }
+        await auth.logout(token);
+        clearRefreshCookie(c);
+        return c.body(null, 204);
+      },
+    },
+    {
+      method: 'GET',
+      path: '/api/v1/auth/sessions',
+      audience: 'app',
+      handler: async (c) => {
+        const me = principal(c);
+        const sessions = await auth.listSessions(me.applicantId);
+        return c.json({
+          sessions: sessions.map((s) => ({
+            id: s.id,
+            created_at: s.createdAt.toISOString(),
+            expires_at: s.expiresAt.toISOString(),
+            user_agent_summary: s.userAgentSummary,
+            current: s.id === me.sessionId,
+          })),
+        });
+      },
+    },
+    {
+      method: 'DELETE',
+      path: '/api/v1/auth/sessions/:id',
+      audience: 'app',
+      handler: async (c) => {
+        await auth.revokeSession(principal(c).applicantId, pathId(c, 'id'));
+        return c.body(null, 204);
+      },
+    },
+    {
+      method: 'GET',
+      path: '/api/v1/profile/completion',
+      audience: 'app',
+      handler: async (c) => {
+        const q = readQuery(c, CompletionQuery);
+        return c.json(await profile.completionForm(principal(c).applicantId, q.locale));
+      },
+    },
+    {
+      method: 'PUT',
+      path: '/api/v1/profile/completion',
+      audience: 'app',
+      handler: async (c) => {
+        const body = await readBody(c, ProfileCompletionRequest);
+        return c.json(await profile.completeProfile(principal(c).applicantId, body));
+      },
+    },
+    {
+      method: 'GET',
+      path: '/api/v1/profile',
+      audience: 'app',
+      handler: async (c) => c.json(await profile.getProfile(principal(c).applicantId)),
+    },
+    {
+      method: 'PUT',
+      path: '/api/v1/profile',
+      audience: 'app',
+      handler: async (c) => {
+        const body = await readBody(c, ProfileUpdateRequest);
+        return c.json(await profile.updateProfile(principal(c).applicantId, body));
+      },
+    },
+    {
+      method: 'PUT',
+      path: '/api/v1/account/consents',
+      audience: 'app',
+      handler: async (c) => {
+        const body = await readBody(c, AccountConsentsRequest);
+        return c.json(await profile.updateConsents(principal(c).applicantId, body));
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/v1/account/telegram-link',
+      audience: 'app',
+      idempotent: true,
+      handler: async (c) => c.json(await profile.telegramLink(principal(c).applicantId), 201),
+    },
+    {
+      method: 'DELETE',
+      path: '/api/v1/account',
+      audience: 'app',
+      handler: async (c) => {
+        await readBody(c, DeleteAccountRequest);
+        await profile.deleteAccount(principal(c).applicantId);
+        clearRefreshCookie(c);
+        return c.body(null, 204);
+      },
+    },
+  ];
+}

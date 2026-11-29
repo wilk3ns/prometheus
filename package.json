@@ -23,7 +23,10 @@
     "stack:down": "docker compose -f deploy/compose/compose.yaml down",
     "smoke:t1": "pnpm run build && node scripts/init-local-secrets.mjs && pnpm --filter @prometheus/wiki-curator smoke:t1",
     "test:golden": "vitest run --project golden",
-    "smoke:t2": "pnpm run build && node scripts/init-local-secrets.mjs && node scripts/with-local-env.mjs node --conditions=@prometheus/source --import tsx tests/e2e/smoke-t2.ts"
+    "smoke:t2": "pnpm run build && node scripts/init-local-secrets.mjs && node scripts/with-local-env.mjs node --conditions=@prometheus/source --import tsx tests/e2e/smoke-t2.ts",
+    "smoke:t3": "pnpm run build && node scripts/init-local-secrets.mjs && node scripts/with-local-env.mjs node --conditions=@prometheus/source --import tsx tests/e2e/smoke-t3.ts",
+    "copy:import": "node scripts/import-copy-u1.mjs",
+    "copy:check": "node scripts/import-copy-u1.mjs --check"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -31,6 +34,7 @@
     "dbmate": "^2.38.2",
     "dependency-cruiser": "^18.9.0",
     "eslint": "^10.15.0",
+    "fast-check": "^4.11.0",
     "kysely-codegen": "^0.20.0",
     "pg": "^8.23.1",
     "prettier": "^3.10.1",

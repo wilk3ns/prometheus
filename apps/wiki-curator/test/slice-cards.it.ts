@@ -8,12 +8,24 @@ import type { GoldenNode, GoldenPlan } from '../src/curator/golden-mapping.js';
 import { goodFields } from './support/curator-scenarios.js';
 import { LAYERS } from '../src/curator/layers.js';
 import { pathsOverlap } from '../src/curator/paths.js';
+import { DomainAllowlist } from '../src/crawler/allowlist.js';
 
 /**
  * [T2-G6] Slice Card <350-token invariant + Valkey latency, via the golden importer pipeline on a SYNTHETIC
  * two-university plan (the real golden fixtures run in the `golden` project: `pnpm test:golden`).
  */
 const SEASON = '2027-FALL';
+/** Q4: the synthetic plan cites only these official hosts (allowlisted like the seed). */
+const ALLOWLIST = new DomainAllowlist(
+  ['pw.edu.pl', 'uw.edu.pl'].map((host) => ({
+    host,
+    country_iso2: 'PL',
+    org_kind: 'UNIVERSITY' as const,
+    allow_subdomains: true,
+    default_fetch_mode: 'HTTP_FIRST' as const,
+  })),
+);
+const isAllowlisted = (url: URL): boolean => ALLOWLIST.allows(url);
 const cite = (path: string, host: string): Citation => ({
   field_path: path,
   snapshot_id: null,
@@ -158,7 +170,7 @@ describe('[T2-G6] Slice Cards: 8 cards <= 350 tokens in PG and Valkey (< 5 ms re
   });
 
   it('import compiles docs / tuition_aid / city / dorms for both universities, each <= 350 tokens', async () => {
-    const result = await importGolden({ ...services, clock: runtime.clock }, plan);
+    const result = await importGolden({ ...services, clock: runtime.clock, isAllowlisted }, plan);
     expect(result.nodes.every((n) => n.status === 'WRITTEN')).toBe(true);
     const kinds = result.cards.map((c) => `${c.kind}:${c.node_id}`).sort();
     expect(kinds).toEqual([
@@ -186,7 +198,7 @@ describe('[T2-G6] Slice Cards: 8 cards <= 350 tokens in PG and Valkey (< 5 ms re
   });
 
   it('Valkey returns every card in < 5 ms (median and max over 20 reads each)', async () => {
-    const cards = (await importGolden({ ...services, clock: runtime.clock }, plan)).cards;
+    const cards = (await importGolden({ ...services, clock: runtime.clock, isAllowlisted }, plan)).cards;
     const samples: number[] = [];
     for (const card of cards) {
       for (let i = 0; i < 20; i += 1) {
@@ -212,7 +224,7 @@ describe('[T2-G6] Slice Cards: 8 cards <= 350 tokens in PG and Valkey (< 5 ms re
     }>`SELECT count(*) AS n FROM wiki.node_revision WHERE node_key LIKE 'cards%' OR node_key LIKE 'PL-CARDS%'`.execute(
       runtime.db,
     );
-    const result = await importGolden({ ...services, clock: runtime.clock }, plan);
+    const result = await importGolden({ ...services, clock: runtime.clock, isAllowlisted }, plan);
     expect(result.nodes.every((n) => n.status === 'UNCHANGED' && n.version === 1)).toBe(true);
     const after = await sql<{
       n: string;
@@ -233,9 +245,9 @@ describe('[T2-G6] Slice Cards: 8 cards <= 350 tokens in PG and Valkey (< 5 ms re
         },
       ],
     };
-    await expect(importGolden({ ...services, clock: runtime.clock }, pendingPlan)).rejects.toBeInstanceOf(
-      PendingRulingsError,
-    );
+    await expect(
+      importGolden({ ...services, clock: runtime.clock, isAllowlisted }, pendingPlan),
+    ).rejects.toBeInstanceOf(PendingRulingsError);
     const rows = await runtime.db
       .selectFrom('wiki.university')
       .select('id')
@@ -249,18 +261,18 @@ describe('[T2-G6] Slice Cards: 8 cards <= 350 tokens in PG and Valkey (< 5 ms re
       ...plan,
       nodes: universityPlan('cardsd', 'PL-CARDSD', 'pw.edu.pl').map((n) => ({ ...n, citations: [] })),
     };
-    await expect(importGolden({ ...services, clock: runtime.clock }, bad)).rejects.toBeInstanceOf(
-      GoldenNodeInvalidError,
-    );
+    await expect(
+      importGolden({ ...services, clock: runtime.clock, isAllowlisted }, bad),
+    ).rejects.toBeInstanceOf(GoldenNodeInvalidError);
   });
 
   it('P1 golden provenance: an uncited required path without a ruling entry fails the import loudly', async () => {
     const nodes = universityPlan('cardse', 'PL-CARDSE', 'pw.edu.pl').map((n) =>
       n.layer === 'UNIVERSITY' ? { ...n, uncitedBasis: n.uncitedBasis.slice(1) } : n,
     );
-    await expect(importGolden({ ...services, clock: runtime.clock }, { ...plan, nodes })).rejects.toThrow(
-      /uncited required path\(s\) without a stated basis/,
-    );
+    await expect(
+      importGolden({ ...services, clock: runtime.clock, isAllowlisted }, { ...plan, nodes }),
+    ).rejects.toThrow(/uncited required path\(s\) without a stated basis/);
   });
 
   it('golden revisions record evidence_basis GOLDEN_FIXTURE + the uncited-value bases', async () => {

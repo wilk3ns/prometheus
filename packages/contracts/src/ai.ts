@@ -25,6 +25,8 @@ export const RouteId = z.enum([
   'RTE-wiki.deep_verify',
   'RTE-matching.embed',
   'RTE-matching.triage',
+  'RTE-intake.chat',
+  'RTE-intake.extract_slots',
 ]);
 export type RouteId = z.infer<typeof RouteId>;
 

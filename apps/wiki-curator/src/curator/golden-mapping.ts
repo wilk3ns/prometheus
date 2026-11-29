@@ -62,7 +62,12 @@ export interface GoldenNode {
 }
 
 export type UncitedBasisCode =
-  'FIXTURE_VALUE_UNCITED' | 'RULING_B3' | 'RULING_D_A' | 'RULING_D_F' | 'SPEC_G7' | 'PROVISIONAL_D_N';
+  | 'FIXTURE_VALUE_UNCITED'
+  | 'ARCHITECT_RATIFIED_GOLDEN_V2'
+  | 'RULING_B3'
+  | 'RULING_D_A'
+  | 'RULING_D_F'
+  | 'SPEC_G7';
 
 /** Why a required golden value carries no verbatim citation on its own node (MEDIUM-2, cycle 2: no overstatement). */
 export interface UncitedBasis {
@@ -72,13 +77,15 @@ export interface UncitedBasis {
 }
 
 /**
- * Honest provenance for uncited required golden values. Only RULING_* codes are Architect rulings; the rest say
- * exactly what backs the value, and FIXTURE_VALUE_UNCITED / PROVISIONAL_D_N await Architect ratification
- * (`golden-provenance-report`).
+ * Honest provenance for uncited required golden values. RULING_* and ARCHITECT_RATIFIED_GOLDEN_V2 are Architect
+ * rulings; SPEC_G7 is spec text. FIXTURE_VALUE_UNCITED marks a value nobody has ratified yet: the
+ * `golden-provenance-report` exits non-zero while any remains (ENG-T3 Gate 8).
  */
 export const BASIS: Readonly<Record<UncitedBasisCode, string>> = {
   FIXTURE_VALUE_UNCITED:
     'Value present in the Architect-supplied golden fixture without a verbatim quote; imported per ENG-T2 §4 (golden import depth). Pending Architect ratification.',
+  ARCHITECT_RATIFIED_GOLDEN_V2:
+    'ENG-T3 §0.2 Q1 + B4 (ARCHITECT_RATIFIED_GOLDEN_V2): ratified from the crawled PoliMi / WUT / NAWA corpus (15 matcher inputs + 12 non-matcher paths + PoliMi primary_portal_type = DIRECT).',
   RULING_B3:
     'COMM-ARCH-T2-RULINGS B3: accepted_prior_fields lists ruled by the Architect and written into the fixture.',
   RULING_D_A: 'COMM-ARCH-T2-RULINGS D-a: NAWA statement policy maps to DIRECT_WITH_NATIONAL_STATEMENT.',
@@ -86,8 +93,6 @@ export const BASIS: Readonly<Record<UncitedBasisCode, string>> = {
     'COMM-ARCH-T2-RULINGS D-f: comparator inherits the university-wide B.Sc. rules (BASELINE + ACTIVE, NULL score).',
   SPEC_G7:
     'ENG-T2 §6 Gate 7 states the scholarship values (PoliMi DSU_LOMBARDIA; WUT B.Sc. no scholarships).',
-  PROVISIONAL_D_N:
-    'D-n: builder mapping choice accepted PROVISIONALLY by the coordinator; NOT an Architect ruling. Pending confirmation.',
 };
 
 function ruled(basis: UncitedBasisCode, ...paths: string[]): UncitedBasis[] {
@@ -247,7 +252,7 @@ function mapPolimi(f: FixtureNode, file: string): GoldenNode[] {
     score,
     citations: l1b.citations(pathMapper('attributes_json')),
     slots: slots('CITY'),
-    uncitedBasis: ruled('FIXTURE_VALUE_UNCITED', 'city_name_en', 'minor_consents_json'),
+    uncitedBasis: ruled('ARCHITECT_RATIFIED_GOLDEN_V2', 'city_name_en', 'minor_consents_json'),
     wikiStatus: null,
   };
 
@@ -286,7 +291,7 @@ function mapPolimi(f: FixtureNode, file: string): GoldenNode[] {
     ),
     slots: slots('ORIGIN_EQUIVALENCY'),
     uncitedBasis: ruled(
-      'FIXTURE_VALUE_UNCITED',
+      'ARCHITECT_RATIFIED_GOLDEN_V2',
       'equivalency_policy',
       'national_recognition_lead_days',
       'ru_sector_translation_exempt',
@@ -309,7 +314,7 @@ function mapPolimi(f: FixtureNode, file: string): GoldenNode[] {
       institution_type: l3.str('institution_type'),
       official_domain: l3.str('official_domain'),
       official_email_domains_json: l3.strings('official_email_domains'),
-      primary_portal_type: 'DIRECT', // D-n: applications go through PoliMi Online Services (Universitaly is visa pre-enrolment)
+      primary_portal_type: 'DIRECT', // ENG-T3 §0.1 item 3 (D-n confirmed): PoliMi Online Services; Universitaly is visa pre-enrolment
       portal_url: l3.str('online_services_url'),
       sends_email_notifications: true, // column default; fixture silent
       credit_card_accepted: true, // column default; fixture silent (no BANK_TRANSFER_ONLY claim)
@@ -322,8 +327,13 @@ function mapPolimi(f: FixtureNode, file: string): GoldenNode[] {
     citations: l3.citations(pathMapper('general_rules_json')),
     slots: slots('UNIVERSITY'),
     uncitedBasis: [
-      ...ruled('FIXTURE_VALUE_UNCITED', 'institution_type', 'credit_card_accepted', 'minor_consents_json'),
-      ...ruled('PROVISIONAL_D_N', 'primary_portal_type'),
+      ...ruled(
+        'ARCHITECT_RATIFIED_GOLDEN_V2',
+        'institution_type',
+        'credit_card_accepted',
+        'minor_consents_json',
+        'primary_portal_type',
+      ),
     ],
     wikiStatus: null,
   };
@@ -354,7 +364,7 @@ function mapPolimi(f: FixtureNode, file: string): GoldenNode[] {
       }),
     ),
     slots: slots('HOUSING'),
-    uncitedBasis: ruled('FIXTURE_VALUE_UNCITED', 'official_info_url', 'critical_rules_json'),
+    uncitedBasis: ruled('ARCHITECT_RATIFIED_GOLDEN_V2', 'official_info_url', 'critical_rules_json'),
     wikiStatus: null,
   };
 
@@ -463,7 +473,7 @@ function mapPolimi(f: FixtureNode, file: string): GoldenNode[] {
       ...ruled('SPEC_G7', 'scholarship_waiver_codes_json'),
       ...ruled('RULING_B3', 'accepted_prior_fields_json'),
       ...ruled(
-        'FIXTURE_VALUE_UNCITED',
+        'ARCHITECT_RATIFIED_GOLDEN_V2',
         'required_entrance_exams_json',
         'program.degree_level',
         'program.instruction_language',
@@ -582,7 +592,7 @@ function mapWut(f: FixtureNode, file: string): GoldenNode[] {
       }),
     ),
     slots: slots('CITY'),
-    uncitedBasis: ruled('FIXTURE_VALUE_UNCITED', 'city_name_en'),
+    uncitedBasis: ruled('ARCHITECT_RATIFIED_GOLDEN_V2', 'city_name_en'),
     wikiStatus: null,
   };
 
@@ -630,7 +640,7 @@ function mapWut(f: FixtureNode, file: string): GoldenNode[] {
     uncitedBasis: [
       ...ruled('RULING_D_A', 'equivalency_policy'),
       ...ruled(
-        'FIXTURE_VALUE_UNCITED',
+        'ARCHITECT_RATIFIED_GOLDEN_V2',
         'national_recognition_lead_days',
         'paper_apostille_accepted',
         'e_apostille_accepted',
@@ -684,7 +694,7 @@ function mapWut(f: FixtureNode, file: string): GoldenNode[] {
       }),
     ),
     slots: slots('UNIVERSITY'),
-    uncitedBasis: ruled('FIXTURE_VALUE_UNCITED', 'institution_type', 'primary_portal_type'),
+    uncitedBasis: ruled('ARCHITECT_RATIFIED_GOLDEN_V2', 'institution_type', 'primary_portal_type'),
     wikiStatus: null,
   };
 
@@ -715,7 +725,7 @@ function mapWut(f: FixtureNode, file: string): GoldenNode[] {
       pathMapper('critical_rules_json', { warsaw_halls_2026_2027_pln_monthly: 'halls_json' }),
     ),
     slots: slots('HOUSING'),
-    uncitedBasis: ruled('FIXTURE_VALUE_UNCITED', 'official_info_url', 'non_refundable_on_visa_denial'),
+    uncitedBasis: ruled('ARCHITECT_RATIFIED_GOLDEN_V2', 'official_info_url', 'non_refundable_on_visa_denial'),
     wikiStatus: null,
   };
 
@@ -828,7 +838,7 @@ function mapWut(f: FixtureNode, file: string): GoldenNode[] {
       ...ruled('SPEC_G7', 'scholarship_waiver_codes_json'),
       ...ruled('RULING_B3', 'accepted_prior_fields_json'),
       ...ruled(
-        'FIXTURE_VALUE_UNCITED',
+        'ARCHITECT_RATIFIED_GOLDEN_V2',
         'required_entrance_exams_json',
         'program.degree_level',
         'program.instruction_language',

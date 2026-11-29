@@ -62,7 +62,7 @@ export interface ProvenanceReport {
   readonly entries: readonly ProvenanceEntry[];
 }
 
-const PENDING: ReadonlySet<UncitedBasisCode> = new Set(['FIXTURE_VALUE_UNCITED', 'PROVISIONAL_D_N']);
+const PENDING: ReadonlySet<UncitedBasisCode> = new Set(['FIXTURE_VALUE_UNCITED']);
 
 export function goldenProvenanceReport(plans: readonly GoldenPlan[]): ProvenanceReport {
   const entries: ProvenanceEntry[] = [];
@@ -92,11 +92,11 @@ export function goldenProvenanceReport(plans: readonly GoldenPlan[]): Provenance
   );
   const totals: Record<UncitedBasisCode, number> = {
     FIXTURE_VALUE_UNCITED: 0,
+    ARCHITECT_RATIFIED_GOLDEN_V2: 0,
     RULING_B3: 0,
     RULING_D_A: 0,
     RULING_D_F: 0,
     SPEC_G7: 0,
-    PROVISIONAL_D_N: 0,
   };
   for (const e of entries) totals[e.basis] += 1;
   return {
@@ -106,4 +106,42 @@ export function goldenProvenanceReport(plans: readonly GoldenPlan[]): Provenance
     matcherInputsPendingRatification: entries.filter((e) => e.pendingRatification && e.matcherInput).length,
     entries,
   };
+}
+
+export interface CitationAllowlistReport {
+  readonly checked: number;
+  readonly failing: ReadonlyArray<{
+    readonly file: string;
+    readonly nodeKey: string;
+    readonly sourceUrl: string;
+  }>;
+}
+
+/**
+ * Q4 (ENG-T3 §0.2): every golden citation `source_url` host must pass `wiki.official_domain_allowlist`
+ * (the report checks against the seed allowlist, `import-golden` against the stored table).
+ */
+export function citationAllowlistReport(
+  plans: readonly GoldenPlan[],
+  isAllowlisted: (url: URL) => boolean,
+): CitationAllowlistReport {
+  const failing: Array<{ file: string; nodeKey: string; sourceUrl: string }> = [];
+  let checked = 0;
+  for (const plan of plans) {
+    for (const node of plan.nodes) {
+      for (const c of node.citations) {
+        checked += 1;
+        let url: URL | undefined;
+        try {
+          url = new URL(c.source_url);
+        } catch {
+          url = undefined;
+        }
+        if (url === undefined || !isAllowlisted(url)) {
+          failing.push({ file: plan.file, nodeKey: node.nodeKey, sourceUrl: c.source_url });
+        }
+      }
+    }
+  }
+  return { checked, failing };
 }

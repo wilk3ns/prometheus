@@ -10,3 +10,5 @@ deploy/compose/fixture-sites/public/
 packages/ai/src/prompts/**/*.md
 packages/ai/src/prompts/**/*.tmpl
 cassettes
+# Verbatim COPY-U1 import (scripts/import-copy-u1.mjs): drift-checked byte for byte, never reformat
+packages/copy/src/generated

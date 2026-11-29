@@ -5,6 +5,8 @@ import { meta as baselineExtract } from './wiki.baseline_extract/meta.js';
 import { meta as deepExtract } from './wiki.deep_extract/meta.js';
 import { meta as deepVerify } from './wiki.deep_verify/meta.js';
 import { meta as triage } from './matching.triage/meta.js';
+import { meta as intakeChat } from './intake.chat/meta.js';
+import { meta as extractSlots } from './intake.extract_slots/meta.js';
 import type { PromptMeta } from './prompt-meta.js';
 
 export type { PromptMeta } from './prompt-meta.js';
@@ -33,7 +35,15 @@ export class PromptRenderError extends Error {
   override readonly name = 'PromptRenderError';
 }
 
-const METAS: readonly PromptMeta[] = [linkHealer, baselineExtract, deepExtract, deepVerify, triage];
+const METAS: readonly PromptMeta[] = [
+  linkHealer,
+  baselineExtract,
+  deepExtract,
+  deepVerify,
+  triage,
+  intakeChat,
+  extractSlots,
+];
 
 /** Hash over both files, NUL-separated (the value stored in each `meta.ts`). */
 export function promptContentHash(system: string, userTemplate: string): string {

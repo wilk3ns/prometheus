@@ -1,0 +1,75 @@
+import type { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
+import { ApiError } from '@prometheus/contracts';
+import type { AppEnv, AppMiddleware, Audience, HttpMethod, RouteSpec } from './context.js';
+
+/**
+ * The ONLY way apps/core registers API routes (ENG-T3 §3.3 fitness rule). The middleware chain is derived from
+ * the declared audience, so a route can never opt out of authentication or the 15s Profile Gate by accident:
+ *   body limit -> [app] authenticate -> [app, unless exempt] requireCompletedProfile -> [idempotent] -> handler
+ * The table keeps every registration so the route-table fitness test can enumerate them.
+ */
+export interface RouteGuards {
+  readonly authenticate: AppMiddleware;
+  readonly requireCompletedProfile: AppMiddleware;
+  readonly idempotency: AppMiddleware;
+  /** `profile-gate-exemptions.ts` (identity module). */
+  readonly isProfileGateExempt: (method: HttpMethod, path: string) => boolean;
+}
+
+export interface RegisteredRoute {
+  readonly method: HttpMethod;
+  readonly path: string;
+  readonly audience: Audience;
+  readonly profileGated: boolean;
+  readonly idempotent: boolean;
+}
+
+export const DEFAULT_BODY_LIMIT = 64 * 1024;
+
+export class RouteTable {
+  private readonly routes: RegisteredRoute[] = [];
+
+  constructor(
+    private readonly app: Hono<AppEnv>,
+    private readonly guards: RouteGuards,
+  ) {}
+
+  add(spec: RouteSpec): void {
+    const gated = spec.audience === 'app' && !this.guards.isProfileGateExempt(spec.method, spec.path);
+    const routeKey = `${spec.method} ${spec.path}`;
+    const chain: AppMiddleware[] = [
+      async (c, next) => {
+        c.set('routeKey', routeKey);
+        await next();
+      },
+      bodyLimit({
+        maxSize: spec.bodyLimitBytes ?? DEFAULT_BODY_LIMIT,
+        // rendered as problem+json (with the trace id) by the app error handler
+        onError: () => {
+          throw new ApiError('PAYLOAD_TOO_LARGE');
+        },
+      }),
+    ];
+    if (spec.audience === 'app') chain.push(this.guards.authenticate);
+    if (gated) chain.push(this.guards.requireCompletedProfile);
+    if (spec.idempotent === true) {
+      if (spec.audience !== 'app')
+        throw new Error(`${routeKey}: idempotency needs an authenticated principal`);
+      chain.push(this.guards.idempotency);
+    }
+    const handler: AppMiddleware = (c) => spec.handler(c);
+    this.app.on([spec.method], [spec.path], ...chain, handler);
+    this.routes.push({
+      method: spec.method,
+      path: spec.path,
+      audience: spec.audience,
+      profileGated: gated,
+      idempotent: spec.idempotent === true,
+    });
+  }
+
+  list(): readonly RegisteredRoute[] {
+    return this.routes;
+  }
+}

@@ -16,7 +16,9 @@
     "import-golden": "node ../../scripts/with-local-env.mjs node dist/cli.js import-golden",
     "verify-target": "node ../../scripts/with-local-env.mjs node dist/cli.js verify-target",
     "build-baseline": "node ../../scripts/with-local-env.mjs node dist/cli.js build-baseline",
-    "golden-provenance-report": "node ../../scripts/with-local-env.mjs node dist/cli.js golden-provenance-report"
+    "golden-provenance-report": "node ../../scripts/with-local-env.mjs node dist/cli.js golden-provenance-report",
+    "unquarantine": "node ../../scripts/with-local-env.mjs node dist/cli.js unquarantine",
+    "eval:wiki-live": "node ../../scripts/with-local-env.mjs AI_MODE=live node dist/cli.js eval-wiki-live"
   },
   "dependencies": {
     "@dbos-inc/dbos-sdk": "^5.7.0",

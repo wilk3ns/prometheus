@@ -25,6 +25,14 @@ export const LOCAL_DEFAULTS = {
   AI_MODE: 'replay',
   AI_CASSETTE_DIR: join(REPO_ROOT, 'cassettes'),
   CORE_HTTP_PORT: '8787',
+  // ENG-T3 local identity / mail / voice stand-ins (compose services mock-oidc + mailpit; voice-fake in-process)
+  MOCK_OIDC_URL: 'http://localhost:8090',
+  GOOGLE_OIDC_CLIENT_IDS: 'prometheus-local-google-client',
+  APPLE_OIDC_CLIENT_IDS: 'app.prometheus.local',
+  MAILPIT_SMTP_HOST: 'localhost',
+  MAILPIT_SMTP_PORT: '1025',
+  MAILPIT_HTTP_URL: 'http://localhost:8025',
+  APP_PUBLIC_ORIGIN: 'http://localhost:5173',
 };
 
 export function applyLocalDefaults(env = process.env) {
@@ -35,6 +43,10 @@ export function applyLocalDefaults(env = process.env) {
   const derived = {
     ...(env.MINIO_PORT === undefined ? {} : { S3_ENDPOINT: `http://localhost:${env.MINIO_PORT}` }),
     ...(env.VALKEY_PORT === undefined ? {} : { VALKEY_URL: `redis://localhost:${env.VALKEY_PORT}` }),
+    ...(env.MOCK_OIDC_PORT === undefined ? {} : { MOCK_OIDC_URL: `http://localhost:${env.MOCK_OIDC_PORT}` }),
+    ...(env.MAILPIT_HTTP_PORT === undefined
+      ? {}
+      : { MAILPIT_HTTP_URL: `http://localhost:${env.MAILPIT_HTTP_PORT}` }),
     ...(env.FIXTURE_SITES_PORT === undefined
       ? {}
       : { FIXTURE_SITES_ORIGIN: `http://localhost:${env.FIXTURE_SITES_PORT}` }),

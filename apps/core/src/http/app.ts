@@ -1,15 +1,42 @@
+import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
-import { bodyLimit } from 'hono/body-limit';
+import { getConnInfo } from '@hono/node-server/conninfo';
+import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
-import { AdmissionSeason, ApplicantMatchInput, Iso2 } from '@prometheus/contracts';
-import type { MatchService, ProgramListingPort } from '../modules/matching/index.js';
+import { AdmissionSeason, ApiError, ApplicantMatchInput, Iso2 } from '@prometheus/contracts';
+import {
+  authenticate,
+  identityRoutes,
+  idempotency,
+  isProfileGateExempt,
+  requireCompletedProfile,
+  type AccessTokenPort,
+  type AuthService,
+  type IdempotencyStore,
+  type IdentityStore,
+  type ProfileService,
+} from '../modules/identity/index.js';
+import { intakeRoutes, type IntakeService, type VoiceWebhooks } from '../modules/intake/index.js';
+import {
+  matchingRoutes,
+  type MatchService,
+  type PersistedMatchesService,
+  type ProgramListingPort,
+} from '../modules/matching/index.js';
+import { readBody, readQuery } from './body.js';
+import type { AppContext, AppEnv } from './context.js';
+import { problemResponse } from './problem.js';
+import { RouteTable } from './route-table.js';
 
 /**
- * Minimal HTTP surface of apps/core for T2 (ENG-T2 §1): health + read-only dev/test endpoints.
- * Every body / query is Zod-validated at the boundary; errors are typed JSON, never stack traces.
+ * HTTP surface of apps/core (Hono). Every API route is registered through the RouteTable (audience-derived auth,
+ * 15s Profile Gate and idempotency). Errors are RFC 9457 problem+json with a trace id; nothing logged carries
+ * request bodies, tokens or applicant data.
  *   GET  /healthz
- *   GET  /api/v1/wiki/programs?season=2027-FALL[&country=PL]   matchable programs (read-only)
- *   POST /api/v1/dev/match  { input: ApplicantMatchInput, asOf?: ISO datetime }   $0 deterministic match
+ *   GET  /api/v1/wiki/programs (public, read-only)       POST /api/v1/dev/match (local profile only)
+ *   /api/v1/auth/*, /api/v1/profile*, /api/v1/account*   (identity)
+ *   /api/v1/intake/*, /api/v1/webhooks/elevenlabs/*      (intake)
+ *   /api/v1/matches*                                     (matching)
  */
 const MatchRequest = z.strictObject({
   input: ApplicantMatchInput,
@@ -24,48 +51,96 @@ export interface AppDeps {
   readonly matching: MatchService;
   /** LOW-5: dev/test routes exist only when explicitly enabled (INFRA_PROFILE=local). */
   readonly devEndpoints: boolean;
+  readonly clientIpHeader: string | undefined;
+  readonly auth: AuthService;
+  readonly profile: ProfileService;
+  readonly intake: IntakeService;
+  readonly webhooks: VoiceWebhooks;
+  readonly matches: PersistedMatchesService;
+  readonly tokens: AccessTokenPort;
+  readonly identityStore: IdentityStore;
+  readonly idempotencyStore: IdempotencyStore;
 }
 
-const MAX_BODY_BYTES = 64 * 1024;
+export interface BuiltApp {
+  readonly app: Hono<AppEnv>;
+  readonly routes: RouteTable;
+  readonly fetch: Hono<AppEnv>['fetch'];
+}
 
-export function buildApp(deps: AppDeps): Hono {
-  const app = new Hono();
-  app.onError((error, c) => {
-    console.error(error instanceof Error ? `${error.name}: ${error.message}` : error);
-    return c.json({ error: 'INTERNAL' }, 500);
+function clientIp(c: AppContext, header: string | undefined): string | undefined {
+  if (header !== undefined) {
+    const v = c.req.header(header)?.split(',')[0]?.trim();
+    return v === undefined || v === '' ? undefined : v.slice(0, 64);
+  }
+  try {
+    return getConnInfo(c).remote.address;
+  } catch {
+    return undefined; // in-process requests (tests) have no socket
+  }
+}
+
+export function buildApp(deps: AppDeps): BuiltApp {
+  const app = new Hono<AppEnv>();
+  app.use(async (c, next) => {
+    const traceId = randomUUID();
+    c.set('traceId', traceId);
+    c.set('clientIp', clientIp(c, deps.clientIpHeader));
+    c.set('auth', undefined);
+    await next();
+    c.header('x-trace-id', traceId);
   });
+  app.onError((error, c) => {
+    if (error instanceof ApiError) return problemResponse(c, error);
+    if (error instanceof HTTPException && error.status === 413) {
+      return problemResponse(c, new ApiError('PAYLOAD_TOO_LARGE'));
+    }
+    console.error(JSON.stringify({ event: 'UNHANDLED_ERROR', error: error.name, traceId: c.get('traceId') }));
+    return problemResponse(c, new ApiError('INTERNAL'));
+  });
+  app.notFound((c) => problemResponse(c, new ApiError('NOT_FOUND')));
 
   app.get('/healthz', (c) => c.json({ status: 'ok' }));
 
-  app.get('/api/v1/wiki/programs', async (c) => {
-    const parsed = ProgramsQuery.safeParse(c.req.query());
-    if (!parsed.success) return c.json({ error: 'INVALID_QUERY', issues: parsed.error.issues }, 400);
-    return c.json({ programs: await deps.programs.listMatchable(parsed.data.season, parsed.data.country) });
+  const routes = new RouteTable(app, {
+    authenticate: authenticate(deps.tokens, deps.identityStore),
+    requireCompletedProfile,
+    idempotency: idempotency(deps.idempotencyStore),
+    isProfileGateExempt,
+  });
+  for (const spec of [
+    ...identityRoutes(deps.auth, deps.profile),
+    ...intakeRoutes(deps.intake, deps.webhooks),
+    ...matchingRoutes(deps.matches),
+  ]) {
+    routes.add(spec);
+  }
+
+  routes.add({
+    method: 'GET',
+    path: '/api/v1/wiki/programs',
+    audience: 'public',
+    handler: async (c) => {
+      const q = readQuery(c, ProgramsQuery);
+      return c.json({ programs: await deps.programs.listMatchable(q.season, q.country) });
+    },
   });
 
-  if (!deps.devEndpoints) return app;
+  if (deps.devEndpoints) {
+    routes.add({
+      method: 'POST',
+      path: '/api/v1/dev/match',
+      audience: 'public',
+      handler: async (c) => {
+        const body = await readBody(c, MatchRequest);
+        const result = await deps.matching.match(
+          body.input,
+          body.asOf === undefined ? {} : { asOf: new Date(body.asOf) },
+        );
+        return c.json(result);
+      },
+    });
+  }
 
-  // LOW-5: the cap is enforced on the streamed body (chunked uploads included), not on Content-Length alone
-  const capped = bodyLimit({
-    maxSize: MAX_BODY_BYTES,
-    onError: (c) => c.json({ error: 'BODY_TOO_LARGE' }, 413),
-  });
-
-  app.post('/api/v1/dev/match', capped, async (c) => {
-    let body: unknown;
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json({ error: 'INVALID_JSON' }, 400);
-    }
-    const parsed = MatchRequest.safeParse(body);
-    if (!parsed.success) return c.json({ error: 'INVALID_INPUT', issues: parsed.error.issues }, 400);
-    const result = await deps.matching.match(
-      parsed.data.input,
-      parsed.data.asOf === undefined ? {} : { asOf: new Date(parsed.data.asOf) },
-    );
-    return c.json(result);
-  });
-
-  return app;
+  return { app, routes, fetch: app.fetch };
 }

@@ -35,9 +35,12 @@ export function meterOpenAi(usage: OpenAiUsage | undefined): { inputTokens: numb
 
 export interface OpenAiAdapterOptions {
   readonly apiKey: string;
-  /** Azure OpenAI / EU data-zone base URL; `undefined` = api.openai.com. */
+  /** Azure OpenAI / other base URL; `undefined` = api.openai.com. */
   readonly baseURL?: string;
-  /** True only for an endpoint approved for applicant data (EU data zone). */
+  /**
+   * True only when the endpoint host matches OPENAI_PII_ALLOWED_HOSTS (computed by `loadAiConfig` from the
+   * effective host; ENG-T3 §0.1 item 4).
+   */
   readonly piiApproved: boolean;
 }
 
@@ -53,9 +56,8 @@ export class OpenAiAdapter implements ModelAdapterPort {
       maxRetries: 0,
       ...(options.baseURL === undefined ? {} : { baseURL: options.baseURL }),
     });
-    this.provider = options.baseURL === undefined ? 'openai' : 'openai-compatible-eu';
-    // MEDIUM-6: the default (US) endpoint can never carry applicant data, whatever the option says
-    this.piiApproved = options.baseURL !== undefined && options.piiApproved;
+    this.provider = options.baseURL === undefined ? 'openai' : 'openai-compatible';
+    this.piiApproved = options.piiApproved;
   }
 
   async generate(request: GenerateRequest): Promise<GenerateResponse> {

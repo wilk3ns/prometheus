@@ -11,6 +11,8 @@ import {
   type MatchResult,
 } from '@prometheus/contracts';
 import type { GoldenPlan } from '../../../../apps/wiki-curator/src/curator/golden-mapping.js';
+import { DomainAllowlist } from '../../../../apps/wiki-curator/src/crawler/allowlist.js';
+import { readSeedFile } from '../../../../apps/wiki-curator/src/seed/seed.js';
 import type {
   MatchCatalog,
   OriginRuleView,
@@ -32,6 +34,18 @@ export function goldenPath(file: (typeof GOLDEN_FILES)[number]): string {
     );
   }
   return join(vault, 'engineering', 'fixtures', file);
+}
+
+/** The vault seed allowlist (the same list `seed` writes to wiki.official_domain_allowlist), for Q4 checks. */
+export function seedPath(): string {
+  const vault = process.env['PROMETHEUS_VAULT_DIR'];
+  if (vault === undefined || !isAbsolute(vault)) throw new Error('PROMETHEUS_VAULT_DIR is required');
+  return join(vault, 'engineering', 'fixtures', 'seed-5country-targets.json');
+}
+
+export async function seedAllowlist(): Promise<(url: URL) => boolean> {
+  const allowlist = new DomainAllowlist((await readSeedFile(seedPath())).allowlisted_domains);
+  return (url) => allowlist.allows(url);
 }
 
 const Profiles = z.strictObject({

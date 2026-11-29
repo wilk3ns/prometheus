@@ -61,6 +61,8 @@ function dumpSchema(database) {
       '--restrict-key=prometheusschemadump',
       // DBOS owns and versions its own system schema (scripts/dbos-migrate.mjs); it is not a dbmate artifact.
       '--exclude-schema=dbos',
+      // same for the core's DBOS schema (ENG-T3 Q5): created + owned by app_core in 0003, filled by DBOS.migrate
+      '--exclude-schema=dbos_core',
       database,
     ],
     { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
@@ -110,7 +112,7 @@ function codegen(database, outFile) {
       '--url',
       adminUrl(database),
       '--include-pattern',
-      '(wiki|econ).*',
+      '(wiki|econ|identity|intake|matching).*',
       // `date` columns stay 'YYYY-MM-DD' strings (packages/db registers the matching pg type parser), so
       // calendar dates never pick up a local-timezone shift.
       '--date-parser',
@@ -190,11 +192,20 @@ if (command === 'migrate') {
     for (let i = 0; i < migrationCount(); i += 1) dbmate(scratch, 'rollback');
     const leftover = psql(
       scratch,
-      "SELECT count(*) FROM pg_namespace WHERE nspname IN ('wiki','econ','matching')",
+      "SELECT count(*) FROM pg_namespace WHERE nspname IN ('wiki','econ','matching','identity','intake','dbos_core')",
     );
-    if (leftover !== '0') throw new Error('migrate:down left schema wiki/econ/matching in place');
+    if (leftover !== '0')
+      throw new Error('migrate:down left schema wiki/econ/matching/identity/intake/dbos_core in place');
     dbmate(scratch, 'up');
     const second = dumpSchema(scratch);
+    // ENG-T3 Gate 2: the core's DBOS schema exists and is owned by app_core; the official rate card is seeded
+    const owner = psql(
+      scratch,
+      "SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = 'dbos_core'",
+    );
+    if (owner !== 'app_core') throw new Error(`dbos_core is owned by '${owner}', expected app_core`);
+    const rates = psql(scratch, "SELECT count(*) FROM econ.rate_card WHERE valid_from = '2026-01-01'");
+    if (rates !== '12') throw new Error(`econ.rate_card has ${rates} official 2026-01-01 rows, expected 12`);
     if (first !== second) throw new Error('schema differs between first up and up-after-down');
     const committed = readFileSync(SCHEMA_FILE, 'utf8').replace(/\r\n/g, '\n');
     if (committed !== first)

@@ -1,16 +1,19 @@
 #!/usr/bin/env node
 import { serve } from '@hono/node-server';
 import { loadAiConfig, loadCoreConfig } from '@prometheus/config';
-import { openCoreRuntime } from './bootstrap.js';
+import { openDevRuntime } from './composition/dev.js';
 import { buildApp } from './http/app.js';
 
-/** apps/core entry: Hono on @hono/node-server, loopback only (dev/test endpoints; ENG-T2 §1). */
+/**
+ * apps/core entry: Hono on @hono/node-server, loopback only. Before T8 only the local composition (dev.ts) is
+ * runnable (`loadCoreConfig` requires INFRA_PROFILE=local); prod.ts is wired and unit-tested, composed in T8.
+ */
 async function main(): Promise<void> {
   const config = loadCoreConfig(process.env);
-  const runtime = await openCoreRuntime(config, loadAiConfig(process.env));
-  const server = serve(
-    { fetch: buildApp(runtime).fetch, port: config.httpPort, hostname: '127.0.0.1' },
-    (info) => console.log(JSON.stringify({ service: 'core', listening: `http://127.0.0.1:${info.port}` })),
+  const runtime = await openDevRuntime(config, loadAiConfig(process.env));
+  const { fetch } = buildApp(runtime);
+  const server = serve({ fetch, port: config.httpPort, hostname: '127.0.0.1' }, (info) =>
+    console.log(JSON.stringify({ service: 'core', listening: `http://127.0.0.1:${info.port}` })),
   );
   const stop = (): void => {
     server.close();

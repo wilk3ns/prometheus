@@ -1,4 +1,15 @@
 {
   "extends": "../../tsconfig.base.json",
-  "include": ["local", "azure", "test"]
+  "include": [
+    "local",
+    "azure",
+    "oidc",
+    "google-oidc",
+    "apple-oidc",
+    "cloudflare",
+    "mail",
+    "elevenlabs",
+    "valkey",
+    "test"
+  ]
 }

@@ -64,6 +64,191 @@ export interface EconRateCard {
   valid_from: Generated<string>;
 }
 
+export interface IdentityApplicant {
+  apple_sub: string | null;
+  attribution_json: Generated<Json>;
+  citizenship_country: string | null;
+  created_at: Generated<Timestamp>;
+  dob: string | null;
+  email_canonical_hmac: string;
+  email_verified_at: Timestamp | null;
+  full_name_latin: string | null;
+  google_sub: string | null;
+  human_takeover_active: Generated<boolean>;
+  id: string;
+  identity_anchor_hmac: string;
+  last_login_at: Timestamp | null;
+  minor_notice_ack_at: Timestamp | null;
+  minor_notice_copy_sha256: string | null;
+  personal_email: string;
+  phone_e164: string | null;
+  preferred_channel: Generated<string>;
+  preferred_language: Generated<string>;
+  profile_completed_at: Timestamp | null;
+  profile_version: Generated<number>;
+  residence_country: string | null;
+  status: Generated<string>;
+  telegram_chat_id: Int8 | null;
+  telegram_link_expires_at: Timestamp | null;
+  telegram_link_token_sha256: string | null;
+}
+
+export interface IdentityAuthSession {
+  applicant_id: string;
+  created_at: Generated<Timestamp>;
+  expires_at: Timestamp;
+  family_id: string;
+  id: string;
+  ip_hash: string | null;
+  refresh_token_sha256: string;
+  replaced_by_session_id: string | null;
+  revoke_reason: string | null;
+  revoked_at: Timestamp | null;
+  user_agent_summary: string | null;
+}
+
+export interface IdentityConsentRecord {
+  applicant_id: string;
+  consent_kind: string;
+  copy_key: string;
+  copy_sha256: string;
+  created_at: Generated<Timestamp>;
+  granted: boolean;
+  id: string;
+  locale: string;
+}
+
+export interface IdentityEmailOtpChallenge {
+  attempts: Generated<number>;
+  code_hash: string;
+  consumed_at: Timestamp | null;
+  created_at: Generated<Timestamp>;
+  expires_at: Timestamp;
+  email_canonical_hmac: string;
+  email_raw: string;
+  id: string;
+  ip_hash: string;
+  magic_token_sha256: string;
+  preferred_language: Generated<string>;
+}
+
+export interface IdentityIdempotencyRecord {
+  applicant_id: string;
+  created_at: Generated<Timestamp>;
+  expires_at: Timestamp;
+  idempotency_key: string;
+  request_sha256: string;
+  response_body_json: Json;
+  response_status: number;
+  route: string;
+}
+
+export interface IdentityOidcNonce {
+  consumed_at: Timestamp | null;
+  created_at: Generated<Timestamp>;
+  expires_at: Timestamp;
+  nonce_sha256: string;
+  provider: string;
+}
+
+export interface IdentityPrivilegedOpGuard {
+  op: string;
+  target_id: string;
+}
+
+export interface IntakeAcademicProfile {
+  annual_budget_eur: number;
+  applicant_id: string;
+  completeness_pct: number;
+  confirmed_at: Generated<Timestamp>;
+  diploma_country: string;
+  diploma_status: string;
+  diploma_type: string;
+  exams_json: Generated<Json>;
+  expected_diploma_month: string | null;
+  gpa_normalized_100: Numeric;
+  household_income_under_25k_eur: Generated<string>;
+  instruction_languages_json: Generated<Json>;
+  math_grade_100: Numeric | null;
+  monthly_living_budget_eur: number | null;
+  open_to_scholarships: Generated<boolean>;
+  preferred_countries_json: Generated<Json>;
+  prior_emi_pct: Generated<number>;
+  prior_field_code: string;
+  prior_instruction_language: string;
+  profile_version: Generated<number>;
+  target_degree: string;
+  target_fields_json: Generated<Json>;
+  target_season: string;
+  unstructured_preferences_json: Generated<Json>;
+  updated_at: Generated<Timestamp>;
+  years_of_schooling: number;
+}
+
+export interface IntakeIntakeSession {
+  applicant_id: string;
+  created_at: Generated<Timestamp>;
+  disclosure_ack_at: Timestamp | null;
+  disclosure_copy_sha256: string | null;
+  duration_seconds: number | null;
+  ended_reason: string | null;
+  id: string;
+  language: string;
+  modality: string;
+  provider_conversation_id: string | null;
+  status: Generated<string>;
+  store_audio: Generated<boolean>;
+  vendor_audio_checked_at: Timestamp | null;
+  vendor_audio_present: boolean | null;
+  vendor_deleted_at: Timestamp | null;
+  voice_agent_profile: Generated<string>;
+}
+
+export interface IntakeSlotValue {
+  applicant_id: string;
+  session_id: string | null;
+  slot_key: string;
+  source: string;
+  updated_at: Generated<Timestamp>;
+  value_json: Json;
+}
+
+export interface IntakeVoiceQuota {
+  abuse_banned_at: Timestamp | null;
+  applicant_id: string;
+  calls_used: Generated<number>;
+  identity_anchor_hmac: string;
+  paid_bonus_available: Generated<boolean>;
+  retry_used: Generated<boolean>;
+  seconds_used: Generated<number>;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface IntakeVoiceSlot {
+  acquired_at: Generated<Timestamp>;
+  applicant_id: string;
+  conversation_id: string | null;
+  expires_at: Timestamp;
+  id: string;
+  identity_anchor_hmac: string;
+  release_reason: string | null;
+  released_at: Timestamp | null;
+}
+
+export interface MatchingEligibilityMatch {
+  action_flags_json: Generated<Json>;
+  applicant_id: string;
+  created_at: Generated<Timestamp>;
+  fit_tier: string;
+  id: string;
+  is_shortlisted: Generated<boolean>;
+  l3_boost: Generated<number>;
+  match_score: number;
+  profile_version: number;
+  program_season_spec_id: string;
+  reasons_json: Generated<Json>;
+}
+
 export interface WikiCityProfile {
   agent_slice_card_json: Json | null;
   attributes_json: Json;
@@ -283,6 +468,19 @@ export interface DB {
   "econ.ai_usage_ledger": EconAiUsageLedger;
   "econ.call_budget": EconCallBudget;
   "econ.rate_card": EconRateCard;
+  "identity.applicant": IdentityApplicant;
+  "identity.auth_session": IdentityAuthSession;
+  "identity.consent_record": IdentityConsentRecord;
+  "identity.email_otp_challenge": IdentityEmailOtpChallenge;
+  "identity.idempotency_record": IdentityIdempotencyRecord;
+  "identity.oidc_nonce": IdentityOidcNonce;
+  "identity.privileged_op_guard": IdentityPrivilegedOpGuard;
+  "intake.academic_profile": IntakeAcademicProfile;
+  "intake.intake_session": IntakeIntakeSession;
+  "intake.slot_value": IntakeSlotValue;
+  "intake.voice_quota": IntakeVoiceQuota;
+  "intake.voice_slot": IntakeVoiceSlot;
+  "matching.eligibility_match": MatchingEligibilityMatch;
   "wiki.city_profile": WikiCityProfile;
   "wiki.crawl_target": WikiCrawlTarget;
   "wiki.destination_country_rule": WikiDestinationCountryRule;
