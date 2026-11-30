@@ -16,11 +16,24 @@ import { sql, type Transaction } from 'kysely';
 import type { DB } from '@prometheus/db';
 import { insertEligibilityMatches } from '../../matching/index.js';
 import type { AcademicProfileValues } from '../domain/slots.js';
-import { decideVoiceCall, quotaAfterCall, type QuotaState } from '../domain/voice-rules.js';
+import {
+  decideVoiceCall,
+  reconcileCall,
+  refundCall,
+  reserveCall,
+  voiceCallKey,
+  VOICE_CALL_CAP_USD,
+  type CallKind,
+  type QuotaState,
+} from '../domain/voice-rules.js';
 import type {
   ApplicantGate,
   BindOutcome,
+  ChatSessionOutcome,
   CompletionResult,
+  ExpiredSlot,
+  ReconcileMode,
+  VendorPurgeTarget,
   IntakeStore,
   NewSessionRecord,
   PostCallApplied,
@@ -38,6 +51,12 @@ import type {
  */
 const UNIQUE_VIOLATION = '23505';
 const VOICE_PROMPT_HASH = sha256Hex('voice:elevenlabs:agents-standard');
+const VOICE_ROUTE = 'VOICE.post_call';
+
+/** Rounds UP to the 6-decimal econ precision, ignoring binary floating-point noise below 1e-9 USD. */
+function usd6(n: number): number {
+  return Math.ceil(n * 1_000_000 - 1e-3) / 1_000_000;
+}
 
 /** SQL twin of identity `isMinor` (`chk_completed_minor_ack` semantics). */
 const MINOR_SQL = sql<boolean>`(a.dob > ((now() AT TIME ZONE 'UTC')::date - INTERVAL '18 years'))`;
@@ -176,8 +195,46 @@ export class KyselyIntakeStore implements IntakeStore {
     }
   }
 
-  async createChatSession(record: NewSessionRecord): Promise<void> {
-    await this.db.transaction().execute((trx) => this.insertSession(trx, record));
+  async createChatSession(record: NewSessionRecord, dailyCap: number): Promise<ChatSessionOutcome> {
+    return withSerializable(
+      this.db,
+      async (trx): Promise<ChatSessionOutcome> => {
+        const today = await trx
+          .selectFrom('intake.intake_session')
+          .select((eb) => eb.fn.countAll<string>().as('n'))
+          .where('applicant_id', '=', record.applicantId)
+          .where('modality', '=', 'TEXT_CHAT')
+          .where(
+            'created_at',
+            '>=',
+            sql<Date>`date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`,
+          )
+          .executeTakeFirstOrThrow();
+        if (Number(today.n) >= dailyCap) return 'DAILY_SESSION_CAP';
+        await this.insertSession(trx, record);
+        return 'CREATED';
+      },
+      { maxAttempts: 4 },
+    );
+  }
+
+  async nextChatTurn(sessionId: string, maxTurns: number): Promise<number | undefined> {
+    const r = await this.db
+      .updateTable('intake.intake_session')
+      .set({ chat_turns: sql`chat_turns + 1` })
+      .where('id', '=', sessionId)
+      .where('chat_turns', '<', maxTurns)
+      .returning('chat_turns')
+      .executeTakeFirst();
+    return r?.chat_turns;
+  }
+
+  async allowlistedHosts(): Promise<Array<{ host: string; allowSubdomains: boolean }>> {
+    const rows = await this.db
+      .selectFrom('wiki.official_domain_allowlist')
+      .select(['host', 'allow_subdomains'])
+      .execute();
+    return rows.map((r) => ({ host: r.host, allowSubdomains: r.allow_subdomains }));
   }
 
   async acquireVoiceSlot(
@@ -206,7 +263,7 @@ export class KyselyIntakeStore implements IntakeStore {
           ) {
             return { kind: 'PROFILE_INCOMPLETE' };
           }
-          // 2. lazily expire this principal's stale slots (applicant OR identity anchor)
+          // 2. lazily expire this principal's stale slots (applicant OR identity anchor); their reservation stays
           await trx
             .updateTable('intake.voice_slot')
             .set({ released_at: sql`now()`, release_reason: 'EXPIRED' })
@@ -222,7 +279,7 @@ export class KyselyIntakeStore implements IntakeStore {
           // 3. quota under a row lock (B5 mint caps)
           const quota = await this.lockQuota(trx, record.applicantId);
           const decision = quota === undefined ? ({ allowed: false } as const) : decideVoiceCall(quota);
-          if (!decision.allowed) return { kind: 'QUOTA_EXHAUSTED' };
+          if (quota === undefined || !decision.allowed) return { kind: 'QUOTA_EXHAUSTED' };
           // 4. global concurrency cap (SERIALIZABLE predicate locks make the count exact under races)
           const active = await trx
             .selectFrom('intake.voice_slot')
@@ -231,7 +288,7 @@ export class KyselyIntakeStore implements IntakeStore {
             .where('expires_at', '>', sql<Date>`now()`)
             .executeTakeFirstOrThrow();
           if (Number(active.n) >= limits.maxConcurrent) return { kind: 'CONCURRENCY' };
-          // 5. session + slot (slot id = session id: the 1:1 link WF-11 releases by)
+          // 5. session + slot (slot id = session id: the opaque correlation id the vendor reports back)
           await this.insertSession(trx, record);
           const slot = await trx
             .insertInto('intake.voice_slot')
@@ -240,9 +297,33 @@ export class KyselyIntakeStore implements IntakeStore {
               applicant_id: record.applicantId,
               identity_anchor_hmac: a.identity_anchor_hmac,
               expires_at: sql`now() + make_interval(secs => ${limits.slotTtlSeconds})`,
+              call_kind: decision.kind,
+              reserved_seconds: decision.maxDurationSeconds,
             })
             .returning('expires_at')
             .executeTakeFirstOrThrow();
+          // V1: reserve the call NOW (calls + worst-case seconds on the quota, worst-case USD on the call budget)
+          const next = reserveCall(quota, decision.kind, decision.maxDurationSeconds);
+          await trx
+            .updateTable('intake.voice_quota')
+            .set({
+              calls_used: next.callsUsed,
+              seconds_used: next.secondsUsed,
+              retry_used: next.retryUsed,
+              updated_at: sql`now()`,
+            })
+            .where('applicant_id', '=', record.applicantId)
+            .execute();
+          const rate = await this.voiceMinuteRateIn(trx);
+          await trx
+            .insertInto('econ.call_budget')
+            .values({
+              call_key: voiceCallKey(record.id),
+              route: VOICE_ROUTE,
+              cap_usd: VOICE_CALL_CAP_USD.toFixed(6),
+              reserved_usd: usd6((decision.maxDurationSeconds / 60) * rate).toFixed(6),
+            })
+            .execute();
           const stored = await trx
             .selectFrom('intake.intake_session')
             .select('voice_agent_profile')
@@ -253,6 +334,7 @@ export class KyselyIntakeStore implements IntakeStore {
             slotExpiresAt: slot.expires_at,
             maxDurationSeconds: decision.maxDurationSeconds,
             storedProfile: stored.voice_agent_profile as VoiceAgentProfile,
+            callKind: decision.kind,
           };
         },
         { maxAttempts: 4 },
@@ -266,12 +348,35 @@ export class KyselyIntakeStore implements IntakeStore {
 
   async releaseAfterMintFailure(sessionId: string): Promise<void> {
     await this.db.transaction().execute(async (trx) => {
-      await trx
+      const slot = await trx
         .updateTable('intake.voice_slot')
-        .set({ released_at: sql`now()`, release_reason: 'MINT_FAILED' })
+        .set({ released_at: sql`now()`, release_reason: 'MINT_FAILED', reconciled_at: sql`now()` })
         .where('id', '=', sessionId)
         .where('released_at', 'is', null)
-        .execute();
+        .returning(['applicant_id', 'call_kind', 'reserved_seconds'])
+        .executeTakeFirst();
+      if (slot !== undefined && slot.call_kind !== null && slot.reserved_seconds !== null) {
+        // no call happened: the reservation is refunded exactly
+        const quota = await this.lockQuota(trx, slot.applicant_id);
+        if (quota !== undefined) {
+          const next = refundCall(quota, slot.call_kind as CallKind, slot.reserved_seconds);
+          await trx
+            .updateTable('intake.voice_quota')
+            .set({
+              calls_used: next.callsUsed,
+              seconds_used: next.secondsUsed,
+              retry_used: next.retryUsed,
+              updated_at: sql`now()`,
+            })
+            .where('applicant_id', '=', slot.applicant_id)
+            .execute();
+        }
+        await trx
+          .updateTable('econ.call_budget')
+          .set({ reserved_usd: '0' })
+          .where('call_key', '=', voiceCallKey(sessionId))
+          .execute();
+      }
       await trx
         .updateTable('intake.intake_session')
         .set({ status: 'ABANDONED', ended_reason: 'MINT_FAILED' })
@@ -320,7 +425,7 @@ export class KyselyIntakeStore implements IntakeStore {
           .where('id', '=', sessionId)
           .forUpdate()
           .executeTakeFirst();
-        if (s === undefined || s.modality !== 'WEBRTC_VOICE' || s.status !== 'ACTIVE') return 'INACTIVE';
+        if (s === undefined || s.modality !== 'WEBRTC_VOICE' || s.status === 'ABANDONED') return 'INACTIVE';
         if (s.provider_conversation_id === conversationId) return 'ALREADY_BOUND';
         if (s.provider_conversation_id !== null) return 'MISMATCH';
         await trx
@@ -451,54 +556,65 @@ export class KyselyIntakeStore implements IntakeStore {
   }
 
   async applyPostCall(
-    sessionId: string,
+    slotId: string,
     durationSeconds: number,
     endedReason: string,
+    mode: ReconcileMode,
   ): Promise<PostCallApplied> {
     return this.db.transaction().execute(async (trx) => {
-      const s = await trx
-        .selectFrom('intake.intake_session')
-        .select(['id', 'applicant_id', 'voice_agent_profile', 'duration_seconds'])
-        .where('id', '=', sessionId)
+      const slot = await trx
+        .selectFrom('intake.voice_slot as v')
+        .innerJoin('intake.intake_session as s', 's.id', 'v.id')
+        .select(['v.applicant_id', 'v.reserved_seconds', 'v.reconciled_at', 's.voice_agent_profile'])
+        .where('v.id', '=', slotId)
         .forUpdate()
         .executeTakeFirst();
-      if (s === undefined) throw new Error(`post-call for unknown session ${sessionId}`);
-      const base = {
-        sessionId,
-        applicantId: s.applicant_id,
-        profile: s.voice_agent_profile as VoiceAgentProfile,
-      };
-      if (s.duration_seconds !== null) return { ...base, applied: false }; // already applied (idempotent)
+      if (slot === undefined) throw new Error('post-call for an unknown voice slot');
+      const profile = slot.voice_agent_profile as VoiceAgentProfile;
+      const reserved = slot.reserved_seconds ?? 0;
+      const actual = Math.max(0, Math.round(durationSeconds));
+      const charged = mode === 'VERIFIED' ? actual : Math.max(reserved, actual);
+      if (slot.reconciled_at !== null) return { applied: false, profile, chargedSeconds: charged };
       await trx
         .updateTable('intake.intake_session')
-        .set({ duration_seconds: Math.max(0, Math.round(durationSeconds)), ended_reason: endedReason })
-        .where('id', '=', sessionId)
+        .set({ duration_seconds: actual, ended_reason: endedReason })
+        .where('id', '=', slotId)
+        .where('duration_seconds', 'is', null)
         .execute();
       await trx
         .updateTable('intake.voice_slot')
-        .set({ released_at: sql`now()`, release_reason: 'POST_CALL' })
-        .where('id', '=', sessionId)
-        .where('released_at', 'is', null)
+        .set({ released_at: sql`coalesce(released_at, now())`, reconciled_at: sql`now()` })
+        .where('id', '=', slotId)
         .execute();
-      const quota = await this.lockQuota(trx, s.applicant_id);
+      await trx
+        .updateTable('intake.voice_slot')
+        .set({ release_reason: mode === 'VERIFIED' ? 'POST_CALL' : 'EXPIRED' })
+        .where('id', '=', slotId)
+        .where('release_reason', 'is', null)
+        .execute();
+      const quota = await this.lockQuota(trx, slot.applicant_id);
       if (quota !== undefined) {
-        const next = quotaAfterCall(quota, durationSeconds);
+        const next = reconcileCall(quota, reserved, actual, mode);
         await trx
           .updateTable('intake.voice_quota')
-          .set({
-            calls_used: next.callsUsed,
-            seconds_used: next.secondsUsed,
-            retry_used: next.retryUsed,
-            updated_at: sql`now()`,
-          })
-          .where('applicant_id', '=', s.applicant_id)
+          .set({ seconds_used: next.secondsUsed, updated_at: sql`now()` })
+          .where('applicant_id', '=', slot.applicant_id)
           .execute();
       }
-      return { ...base, applied: true };
+      // the worst-case USD reservation is released; the metering step books the actual spend
+      await trx
+        .updateTable('econ.call_budget')
+        .set({ reserved_usd: '0' })
+        .where('call_key', '=', voiceCallKey(slotId))
+        .execute();
+      return { applied: true, profile, chargedSeconds: charged };
     });
   }
 
-  async recordVendorAudio(sessionId: string, facts: { present: boolean; deleted: boolean }): Promise<void> {
+  async recordVendorAudio(
+    conversationId: string,
+    facts: { present: boolean; deleted: boolean },
+  ): Promise<void> {
     await this.db
       .updateTable('intake.intake_session')
       .set({
@@ -506,12 +622,83 @@ export class KyselyIntakeStore implements IntakeStore {
         vendor_audio_present: facts.present,
         vendor_deleted_at: facts.deleted ? sql`now()` : null,
       })
-      .where('id', '=', sessionId)
+      .where('provider_conversation_id', '=', conversationId)
       .execute();
   }
 
+  async expireStaleSlots(): Promise<number> {
+    const rows = await this.db
+      .updateTable('intake.voice_slot')
+      .set({ released_at: sql`now()`, release_reason: 'EXPIRED' })
+      .where('released_at', 'is', null)
+      .where('expires_at', '<=', sql<Date>`now()`)
+      .returning('id')
+      .execute();
+    return rows.length;
+  }
+
+  async unreconciledExpiredSlots(graceSeconds: number): Promise<ExpiredSlot[]> {
+    const rows = await this.db
+      .selectFrom('intake.voice_slot as v')
+      .innerJoin('intake.intake_session as s', 's.id', 'v.id')
+      .select(['v.id', 'v.acquired_at', 'v.expires_at', 'v.conversation_id', 's.voice_agent_profile'])
+      .where('v.release_reason', '=', 'EXPIRED')
+      .where('v.reconciled_at', 'is', null)
+      .where('v.expires_at', '<=', sql<Date>`now() - make_interval(secs => ${graceSeconds})`)
+      .orderBy('v.expires_at')
+      .limit(200)
+      .execute();
+    return rows.map((r) => ({
+      slotId: r.id,
+      profile: r.voice_agent_profile as VoiceAgentProfile,
+      acquiredAt: r.acquired_at,
+      expiresAt: r.expires_at,
+      conversationId: r.conversation_id,
+    }));
+  }
+
+  async markReconciledWithoutConversation(slotId: string): Promise<void> {
+    await this.db.transaction().execute(async (trx) => {
+      await trx
+        .updateTable('intake.voice_slot')
+        .set({ reconciled_at: sql`now()` })
+        .where('id', '=', slotId)
+        .where('reconciled_at', 'is', null)
+        .execute();
+      await trx
+        .updateTable('intake.intake_session')
+        .set({ ended_reason: 'NO_VENDOR_CONVERSATION' })
+        .where('id', '=', slotId)
+        .where('ended_reason', 'is', null)
+        .execute();
+      await trx
+        .updateTable('econ.call_budget')
+        .set({ reserved_usd: '0' })
+        .where('call_key', '=', voiceCallKey(slotId))
+        .execute();
+    });
+  }
+
+  async pendingVendorDeletions(olderThanSeconds: number): Promise<string[]> {
+    const rows = await this.db
+      .selectFrom('intake.intake_session as s')
+      .innerJoin('intake.voice_slot as v', 'v.id', 's.id')
+      .select('s.provider_conversation_id')
+      .where('s.voice_agent_profile', '=', 'NO_AUDIO')
+      .where('s.provider_conversation_id', 'is not', null)
+      .where('s.vendor_deleted_at', 'is', null)
+      .where('v.reconciled_at', '<=', sql<Date>`now() - make_interval(secs => ${olderThanSeconds})`)
+      .limit(200)
+      .execute();
+    return rows.map((r) => r.provider_conversation_id).filter((c): c is string => c !== null);
+  }
+
   async voiceMinuteRate(): Promise<number> {
-    const r = await this.db
+    return this.voiceMinuteRateIn(this.db);
+  }
+
+  private async voiceMinuteRateIn(db: Database | Trx): Promise<number> {
+    const r = await db
       .selectFrom('econ.rate_card')
       .select('usd_per_unit')
       .where('provider', '=', 'elevenlabs')
@@ -525,8 +712,17 @@ export class KyselyIntakeStore implements IntakeStore {
     return Number(r.usd_per_unit);
   }
 
-  async meterVoice(rows: readonly VoiceLedgerRow[]): Promise<number> {
-    if (rows.length === 0) return 0;
+  async meterVoice(callKey: string, rows: readonly VoiceLedgerRow[]): Promise<number> {
+    if (rows.length > 0) await this.insertLedger(rows);
+    const total = await this.db
+      .selectFrom('econ.ai_usage_ledger')
+      .select((eb) => eb.fn.coalesce(eb.fn.sum<string>('estimated_cost_usd'), sql<string>`0`).as('total'))
+      .where('call_key', '=', callKey)
+      .executeTakeFirstOrThrow();
+    return Number(total.total);
+  }
+
+  private async insertLedger(rows: readonly VoiceLedgerRow[]): Promise<void> {
     await this.db
       .insertInto('econ.ai_usage_ledger')
       .values(
@@ -551,23 +747,33 @@ export class KyselyIntakeStore implements IntakeStore {
       )
       .onConflict((oc) => oc.column('idempotency_key').doNothing())
       .execute();
-    const callKey = rows[0]?.callKey ?? '';
-    const total = await this.db
-      .selectFrom('econ.ai_usage_ledger')
-      .select((eb) => eb.fn.coalesce(eb.fn.sum<string>('estimated_cost_usd'), sql<string>`0`).as('total'))
-      .where('call_key', '=', callKey)
-      .executeTakeFirstOrThrow();
-    return Number(total.total);
   }
 
-  async undeletedConversations(applicantId: string): Promise<string[]> {
+  async vendorPurgeTargets(applicantId: string): Promise<VendorPurgeTarget[]> {
     const rows = await this.db
-      .selectFrom('intake.intake_session')
-      .select('provider_conversation_id')
-      .where('applicant_id', '=', applicantId)
-      .where('provider_conversation_id', 'is not', null)
-      .where('vendor_deleted_at', 'is', null)
+      .selectFrom('intake.voice_slot as v')
+      .innerJoin('intake.intake_session as s', 's.id', 'v.id')
+      .select([
+        'v.id',
+        'v.acquired_at',
+        'v.expires_at',
+        's.provider_conversation_id',
+        's.voice_agent_profile',
+      ])
+      .where('v.applicant_id', '=', applicantId)
+      .where('s.vendor_deleted_at', 'is', null)
+      .where((eb) => eb.or([eb('v.release_reason', 'is', null), eb('v.release_reason', '<>', 'MINT_FAILED')]))
       .execute();
-    return rows.map((r) => r.provider_conversation_id).filter((c): c is string => c !== null);
+    return rows.map((r): VendorPurgeTarget =>
+      r.provider_conversation_id !== null
+        ? { kind: 'CONVERSATION', conversationId: r.provider_conversation_id }
+        : {
+            kind: 'SLOT_WINDOW',
+            slotId: r.id,
+            profile: r.voice_agent_profile as VoiceAgentProfile,
+            acquiredAt: r.acquired_at.toISOString(),
+            expiresAt: r.expires_at.toISOString(),
+          },
+    );
   }
 }

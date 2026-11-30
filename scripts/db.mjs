@@ -204,6 +204,19 @@ if (command === 'migrate') {
       "SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = 'dbos_core'",
     );
     if (owner !== 'app_core') throw new Error(`dbos_core is owned by '${owner}', expected app_core`);
+    // T3 review HIGH-1: every app function pins search_path with pg_catalog first (no shadowing via dbos_core)
+    const unpinned = psql(
+      scratch,
+      "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname IN ('wiki','econ','identity','intake','matching') AND NOT coalesce(array_to_string(p.proconfig, ',') LIKE 'search_path=pg_catalog,%', false)",
+    );
+    if (unpinned !== '0')
+      throw new Error(`${unpinned} app function(s) without a pinned pg_catalog-first search_path`);
+    const opsGrant = psql(
+      scratch,
+      "SELECT has_function_privilege('app_core', 'identity.ops_correct_applicant_profile(uuid,date,char,char,timestamptz,char)', 'EXECUTE')",
+    );
+    if (opsGrant !== 'f')
+      throw new Error('app_core can still EXECUTE identity.ops_correct_applicant_profile');
     const rates = psql(scratch, "SELECT count(*) FROM econ.rate_card WHERE valid_from = '2026-01-01'");
     if (rates !== '12') throw new Error(`econ.rate_card has ${rates} official 2026-01-01 rows, expected 12`);
     if (first !== second) throw new Error('schema differs between first up and up-after-down');

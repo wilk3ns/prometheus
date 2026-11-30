@@ -29,10 +29,9 @@ const devSecrets = {
   identity_anchor_pepper: random,
   identity_ip_pepper: random,
   jwt_es256_private_jwk: es256Jwk,
-  // ENG-T3 voice: ElevenLabs post-call HMAC secret, server-tool shared secret, session_ref MAC key
+  // ENG-T3 voice: ElevenLabs post-call HMAC secret, server-tool shared secret
   voice_webhook_hmac_secret: random,
   voice_tool_shared_secret: random,
-  voice_session_ref_key: random,
 };
 
 mkdirSync(secretsDir, { recursive: true });

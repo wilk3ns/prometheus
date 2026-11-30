@@ -19,6 +19,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { copySha256 } from '@prometheus/copy';
 import { signPostCall } from '@prometheus/infra-adapters/elevenlabs';
+import { conversationIdFor } from '@prometheus/infra-adapters/local';
 import { GOLDEN_FILES, goldenPath, seedPath } from './test/support/golden.js';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -184,9 +185,11 @@ async function voiceIntake(
     'voice mint',
   );
   const sessionId = String(start.body['session_id']);
-  const ref = String((start.body['dynamic_variables'] as Record<string, unknown>)['session_ref']);
+  // V1: the client gets only the token; the (fake) vendor creates the conversation for it and reports the
+  // server-side correlation back, so the post-call below carries no client-supplied reference at all
+  const conversationToken = String(start.body['conversation_token']);
   log(
-    `  ${profile}: voice session ${sessionId} (${String(start.body['voice_agent_profile'])}, cap ${String(start.body['max_duration_seconds'])} s)`,
+    `  ${profile}: voice session ${sessionId} (${String(start.body['voice_agent_profile'])}; response keys: ${Object.keys(start.body).sort().join(',')})`,
   );
   expectStatus(
     await api('PATCH', `/api/v1/intake/sessions/${sessionId}/slots`, {
@@ -196,7 +199,7 @@ async function voiceIntake(
     200,
     'USER_EDITED slot patch',
   );
-  const conversationId = `conv_smoke_${randomUUID().replace(/-/g, '')}`;
+  const conversationId = conversationIdFor(conversationToken);
   const raw = JSON.stringify({
     type: 'post_call_transcription',
     event_timestamp: Math.floor(Date.now() / 1000),
@@ -205,7 +208,6 @@ async function voiceIntake(
       status: 'done',
       metadata: { call_duration_secs: 287 },
       analysis: { data_collection_results: collected(profile) },
-      conversation_initiation_client_data: { dynamic_variables: { session_ref: ref } },
     },
   });
   const signature = signPostCall(secret('voice_webhook_hmac_secret'), raw, Math.floor(Date.now() / 1000));

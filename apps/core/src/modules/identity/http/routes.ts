@@ -14,7 +14,7 @@ import {
   RefreshRequest,
 } from '@prometheus/contracts';
 import { pathId, readBody, readQuery } from '../../../http/body.js';
-import { principal, type AppContext, type RouteSpec } from '../../../http/context.js';
+import { principal, replayPick, type AppContext, type RouteSpec } from '../../../http/context.js';
 import type { AuthService, IssuedSession, RequestContext } from '../app/auth-service.js';
 import type { ProfileService } from '../app/profile-service.js';
 
@@ -70,7 +70,7 @@ export function identityRoutes(auth: AuthService, profile: ProfileService): Rout
       audience: 'public',
       handler: async (c) => {
         const body = await readBody(c, NonceRequest);
-        return c.json(await auth.mintNonce(body.provider), 201);
+        return c.json(await auth.mintNonce(body.provider, requestContext(c)), 201);
       },
     },
     {
@@ -231,6 +231,8 @@ export function identityRoutes(auth: AuthService, profile: ProfileService): Rout
       path: '/api/v1/account/telegram-link',
       audience: 'app',
       idempotent: true,
+      // the deep-link token is a bearer secret: only its expiry is replayable
+      replayView: replayPick('expires_at'),
       handler: async (c) => c.json(await profile.telegramLink(principal(c).applicantId), 201),
     },
     {

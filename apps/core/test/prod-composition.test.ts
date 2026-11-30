@@ -16,6 +16,7 @@ const env = {
   VALKEY_URL: 'rediss://cache.internal:6380',
   GOOGLE_OIDC_CLIENT_IDS: 'web.apps.googleusercontent.com',
   APPLE_OIDC_CLIENT_IDS: 'app.prometheus.web',
+  TURNSTILE_HOSTNAMES: 'prometheus.app,pay.prometheus.app',
   MAIL_PROVIDER: 'SMTP',
   MAIL_FROM: 'Prometheus <no-reply@prometheus.app>',
   SMTP_HOST: 'smtp.eu.example.com',

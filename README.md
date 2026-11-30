@@ -27,11 +27,25 @@ pnpm --filter @prometheus/wiki-curator eval:wiki-live   # manual AI_MODE=live be
 T3 environment (local defaults in `scripts/env.mjs`): `MOCK_OIDC_URL`, `GOOGLE_OIDC_CLIENT_IDS`, `APPLE_OIDC_CLIENT_IDS`,
 `MAILPIT_SMTP_HOST` / `MAILPIT_SMTP_PORT` / `MAILPIT_HTTP_URL`, `APP_PUBLIC_ORIGIN` (magic links), `CLIENT_IP_HEADER`
 (trusted proxy IP header, e.g. `cf-connecting-ip`), `VOICE_MAX_CONCURRENT` / `VOICE_PLAN_CONCURRENCY` (25),
-`VOICE_COLD_TRAFFIC_MODE` (`ALLOW`), `ACTIVE_SEASON` (`2027-FALL`). APPLICANT_PII model endpoints are host-bound:
+`VOICE_COLD_TRAFFIC_MODE` (`ALLOW`, enforced at session start too), `ACTIVE_SEASON` (`2027-FALL`), voice
+reconciliation (review cycle 2): `VOICE_RECONCILE_GRACE_SECONDS` (300), `VOICE_REDRIVE_AFTER_SECONDS` (90000),
+`VOICE_VENDOR_RETRY_BASE_MS` / `_MAX_MS` / `_TOTAL_MS` (1 s doubling, <= 1 h per wait, ~24 h), `VOICE_WEBHOOK_AWAIT_MS`
+(5000), `CORE_SWEEP_INTERVAL_MS` (60000: reconciler + credential TTL purge in the server process).
+
+Voice accounting (T3 review V1): a call is RESERVED inside the SERIALIZABLE slot acquisition (calls + worst-case
+seconds + USD on `econ.call_budget` `voice:<slot id>`), refunded only on MINT_FAILED, reconciled by WF-11 from the
+HMAC-verified post-call, and charged as a FULL call when no verified post-call arrives (the sweeper then finds the
+conversation through the vendor by its server-side correlation id, meters and deletes it). The client receives only
+`{ session_id, conversation_token, voice_agent_profile, slot_expires_at }`; the duration cap is the vendor agent
+setting (client overrides disabled, asserted at boot). Chat: 40 turns per session, 3 sessions and $0.25 per applicant
+per UTC day. Migration `2026112900004_t3_hardening.sql` (additive; 0003 stays verbatim) pins `search_path` on every
+app function, makes the minor-notice hash immutable and grants `ops_correct_applicant_profile` to `ops_admin` only.
+
+APPLICANT_PII model endpoints are host-bound:
 `OPENAI_PII_ALLOWED_HOSTS` (default `*.openai.azure.com,*.cognitiveservices.azure.com`; `api.openai.com` only if listed)
 and `VERTEX_PII_ALLOWED_HOSTS` (default `*-aiplatform.googleapis.com,aiplatform.googleapis.com`); the consumer Gemini
 API is always refused for applicant data. Production adapter config (`loadProdAdapterConfig`): `MAIL_PROVIDER`,
-`MAIL_FROM`, `SMTP_HOST`, `ELEVENLABS_BASE_URL`, `ELEVENLABS_AGENT_ID_NO_AUDIO`, `ELEVENLABS_AGENT_ID_QA_AUDIO_30D`,
+`MAIL_FROM`, `SMTP_HOST`, `TURNSTILE_HOSTNAMES`, `ELEVENLABS_BASE_URL`, `ELEVENLABS_AGENT_ID_NO_AUDIO`, `ELEVENLABS_AGENT_ID_QA_AUDIO_30D`,
 TLS `VALKEY_URL`; secrets via SecretsPort only.
 
 ## T2 at a glance

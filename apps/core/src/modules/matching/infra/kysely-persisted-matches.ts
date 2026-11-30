@@ -88,7 +88,11 @@ export class KyselyPersistedMatches implements PersistedMatchesPort {
         's.app_window_close_at',
       ])
       .where('m.applicant_id', '=', applicantId)
-      .where('m.profile_version', '=', profileVersion);
+      .where('m.profile_version', '=', profileVersion)
+      // MEDIUM-6: a programme that left the matchable set (archived, closed, quarantined) is never served
+      .where('s.wiki_status', '=', 'ACTIVE')
+      .where('s.verification_depth', 'in', ['BASELINE', 'DEEP_VERIFIED'])
+      .where('u.verification_depth', '<>', 'QUARANTINED');
     if (filter.fitTier !== undefined) q = q.where('m.fit_tier', '=', filter.fitTier);
     if (filter.country !== undefined) q = q.where('u.country_iso2', '=', filter.country);
     if (filter.shortlistedOnly) q = q.where('m.is_shortlisted', '=', true);
@@ -122,13 +126,22 @@ export class KyselyPersistedMatches implements PersistedMatchesPort {
   }
 
   async setShortlisted(applicantId: string, matchId: string, on: boolean): Promise<boolean> {
-    const r = await this.db
-      .updateTable('matching.eligibility_match')
-      .set({ is_shortlisted: on })
-      .where('id', '=', matchId)
-      .where('applicant_id', '=', applicantId)
-      .returning('id')
-      .executeTakeFirst();
-    return r !== undefined;
+    // MEDIUM-6: only a match whose programme is still matchable can be shortlisted
+    const { rows } = await sql<{ id: string }>`
+      UPDATE matching.eligibility_match m
+         SET is_shortlisted = ${on}
+       WHERE m.id = ${matchId}::uuid
+         AND m.applicant_id = ${applicantId}::uuid
+         AND EXISTS (
+           SELECT 1
+             FROM wiki.program_season_spec s
+             JOIN wiki.program p ON p.id = s.program_id
+             JOIN wiki.university u ON u.id = p.university_id
+            WHERE s.id = m.program_season_spec_id
+              AND s.wiki_status = 'ACTIVE'
+              AND s.verification_depth IN ('BASELINE', 'DEEP_VERIFIED')
+              AND u.verification_depth <> 'QUARANTINED')
+      RETURNING m.id`.execute(this.db);
+    return rows.length === 1;
   }
 }

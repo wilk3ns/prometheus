@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { signPostCall, verifyPostCallSignature } from '../elevenlabs/index.js';
 import { SmtpMailTransport } from '../mail/index.js';
-import { TURNSTILE_TEST_PASS_TOKEN, TurnstileTestFake, VoiceAgentFake } from '../local/index.js';
+import {
+  TURNSTILE_TEST_PASS_TOKEN,
+  TurnstileTestFake,
+  VoiceAgentFake,
+  conversationIdFor,
+} from '../local/index.js';
 
 const SECRET = 'whsec_test_secret_value_for_unit_tests_only';
 const BODY = '{"type":"post_call_transcription","data":{"conversation_id":"c1"}}';
@@ -42,15 +47,33 @@ describe('[T3-G3] local fakes and transport guards', () => {
     expect(await fake.verify({ token: 'anything-else', remoteIp: undefined, action: 'signin' })).toBe(false);
   });
 
-  it('the voice fake forgets deleted conversations and can simulate vendor failures', async () => {
+  it('the voice fake reports the SERVER-SIDE correlation of the token a conversation was started with', async () => {
     const voice = new VoiceAgentFake(SECRET);
+    const mint = {
+      profile: 'NO_AUDIO' as const,
+      maxDurationSeconds: 480,
+      correlationId: 'slot-1',
+      dynamicVariables: {},
+    };
     voice.failNextMints(1);
-    await expect(
-      voice.mintConversationToken({ profile: 'NO_AUDIO', maxDurationSeconds: 480, dynamicVariables: {} }),
-    ).rejects.toThrow();
-    expect((await voice.getConversationFacts('c1')).found).toBe(true);
-    await voice.deleteConversation('c1');
-    expect((await voice.getConversationFacts('c1')).found).toBe(false);
+    await expect(voice.mintConversationToken(mint)).rejects.toThrow();
+    const { conversationToken } = await voice.mintConversationToken(mint);
+    expect((await voice.getConversationFacts('fakeconv.unknown')).found).toBe(false);
+    const id = voice.connect(conversationToken, 120);
+    expect(id).toBe(conversationIdFor(conversationToken));
+    expect(await voice.getConversationFacts(id)).toMatchObject({
+      found: true,
+      correlationId: 'slot-1',
+      durationSeconds: 120,
+    });
+    const listed = await voice.listConversations({
+      profile: 'NO_AUDIO',
+      startedAfter: new Date(Date.now() - 60_000),
+      startedBefore: new Date(Date.now() + 60_000),
+    });
+    expect(listed).toEqual([{ conversationId: id, correlationId: 'slot-1' }]);
+    await voice.deleteConversation(id);
+    expect((await voice.getConversationFacts(id)).found).toBe(false);
   });
 
   it('plaintext SMTP is refused for any non-local host', () => {

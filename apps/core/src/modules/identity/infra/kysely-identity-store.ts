@@ -477,9 +477,62 @@ export class KyselyIdentityStore implements IdentityStore {
   }
 
   async deleteAccount(applicantId: string): Promise<boolean> {
-    const { rows } = await sql<{ deleted: boolean }>`
-      SELECT identity.delete_account_cascade(${applicantId}::uuid) AS deleted`.execute(this.db);
-    return rows[0]?.deleted === true;
+    return this.db.transaction().execute(async (trx) => {
+      await sql`
+        DELETE FROM identity.email_otp_challenge
+         WHERE email_canonical_hmac = (SELECT email_canonical_hmac FROM identity.applicant WHERE id = ${applicantId}::uuid)`.execute(
+        trx,
+      );
+      const { rows } = await sql<{ deleted: boolean }>`
+        SELECT identity.delete_account_cascade(${applicantId}::uuid) AS deleted`.execute(trx);
+      return rows[0]?.deleted === true;
+    });
+  }
+
+  async unlinkSubjectsAndRevokeSessions(applicantId: string): Promise<void> {
+    await this.db.transaction().execute(async (trx) => {
+      await trx
+        .updateTable('identity.applicant')
+        .set({ google_sub: null, apple_sub: null })
+        .where('id', '=', applicantId)
+        .execute();
+      await trx
+        .updateTable('identity.auth_session')
+        .set({ revoked_at: sql`now()`, revoke_reason: 'OIDC_LINK_REVOKED_EMAIL_PROOF' })
+        .where('applicant_id', '=', applicantId)
+        .where('revoked_at', 'is', null)
+        .execute();
+    });
+  }
+
+  async purgeExpiredCredentials(): Promise<{ challenges: number; nonces: number; idempotency: number }> {
+    const challenges = await this.db
+      .deleteFrom('identity.email_otp_challenge')
+      .where((eb) =>
+        eb.or([
+          eb('consumed_at', '<', sql<Date>`now() - interval '1 hour'`),
+          eb('expires_at', '<', sql<Date>`now() - interval '1 hour'`),
+        ]),
+      )
+      .executeTakeFirst();
+    const nonces = await this.db
+      .deleteFrom('identity.oidc_nonce')
+      .where((eb) =>
+        eb.or([
+          eb('consumed_at', '<', sql<Date>`now() - interval '1 hour'`),
+          eb('expires_at', '<', sql<Date>`now() - interval '1 hour'`),
+        ]),
+      )
+      .executeTakeFirst();
+    const idempotency = await this.db
+      .deleteFrom('identity.idempotency_record')
+      .where('expires_at', '<=', sql<Date>`now()`)
+      .executeTakeFirst();
+    return {
+      challenges: Number(challenges.numDeletedRows),
+      nonces: Number(nonces.numDeletedRows),
+      idempotency: Number(idempotency.numDeletedRows),
+    };
   }
 }
 
@@ -496,13 +549,22 @@ export class KyselyIdempotencyStore implements IdempotencyStore {
     key: string,
     requestSha256: string,
   ): Promise<IdempotencyBegin> {
-    // an expired record no longer protects anything: drop it first
+    // an expired record no longer protects anything, and an in-flight placeholder older than 60 s belongs to a
+    // crashed request (LOW-3): drop both first
     await this.db
       .deleteFrom('identity.idempotency_record')
       .where('applicant_id', '=', applicantId)
       .where('route', '=', route)
       .where('idempotency_key', '=', key)
-      .where('expires_at', '<=', sql<Date>`now()`)
+      .where((eb) =>
+        eb.or([
+          eb('expires_at', '<=', sql<Date>`now()`),
+          eb.and([
+            eb('response_status', '=', IN_FLIGHT),
+            eb('created_at', '<', sql<Date>`now() - interval '60 seconds'`),
+          ]),
+        ]),
+      )
       .execute();
     const inserted = await this.db
       .insertInto('identity.idempotency_record')

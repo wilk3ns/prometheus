@@ -7,8 +7,14 @@ import {
   type StartSessionRequest,
 } from '@prometheus/contracts';
 import { copySha256, renderCopy } from '@prometheus/copy';
-import { VoiceVendorError, type BotProtectionPort, type VoiceAgentPort } from '@prometheus/infra-ports';
-import type { IdGen } from '@prometheus/kernel';
+import {
+  VoiceVendorError,
+  type BotProtectionPort,
+  type RateLimitPort,
+  type VoiceAgentPort,
+} from '@prometheus/infra-ports';
+import type { ClockPort, IdGen } from '@prometheus/kernel';
+import { screenReply } from '../domain/reply-filter.js';
 import {
   completeness,
   toAcademicProfile,
@@ -18,6 +24,7 @@ import {
 } from '../domain/slots.js';
 import {
   SLOT_TTL_SECONDS,
+  coldTrafficBlocksVoice,
   decideDisclosure,
   decideIntentRoute,
   decideVoiceCall,
@@ -26,6 +33,7 @@ import {
 } from '../domain/voice-rules.js';
 import type {
   ApplicantGate,
+  ChatBudgetPort,
   IntakeChatPort,
   IntakeStore,
   NewSessionRecord,
@@ -33,7 +41,6 @@ import type {
   SlotAcquisition,
   StoredSlot,
 } from './ports.js';
-import type { SessionRefSigner } from './session-ref.js';
 
 /**
  * Intake application service (ENG-T3 §4.1-§4.3): Gate 2 intent router, session start (chat or SERIALIZABLE voice
@@ -51,15 +58,32 @@ export interface IntakeConfig {
   readonly activeSeason: string;
 }
 
+/**
+ * C1 chat ceilings (T3 review HIGH-3, coordinator ruling): server-side turn index, 40 turns per session, 3 chat
+ * sessions per applicant per UTC day, $0.25 per applicant per UTC day on top of the per-turn $0.02 route cap.
+ */
+export const CHAT_LIMITS = {
+  maxTurnsPerSession: 40,
+  maxSessionsPerDay: 3,
+  dailyUsdPerApplicant: 0.25,
+  /** Worst case of one turn (the RTE-intake.chat per-call cap), reserved against the daily budget. */
+  perTurnReserveUsd: 0.02,
+  turnsPerMinute: 10,
+} as const;
+
 export interface IntakeServiceDeps {
   readonly store: IntakeStore;
   readonly chat: IntakeChatPort;
   readonly matcher: Matcher;
   readonly bot: BotProtectionPort;
   readonly voice: VoiceAgentPort;
-  readonly sessionRef: SessionRefSigner;
   readonly ids: IdGen;
+  readonly clock: ClockPort;
   readonly config: IntakeConfig;
+  readonly rateLimit: RateLimitPort;
+  readonly chatBudget: ChatBudgetPort;
+  /** Opaque, non-reversible per-applicant reference for budget / rate-limit keys (HIGH-4: no ids at rest). */
+  readonly opaqueApplicantRef: (applicantId: string) => string;
 }
 
 export const COMPLETION_THRESHOLD_PCT = 90;
@@ -140,6 +164,13 @@ export class IntakeService {
       throw new ApiError('TURNSTILE_FAILED');
     }
     const gate = await this.gate(applicantId);
+    if (
+      request.modality === 'VOICE' &&
+      coldTrafficBlocksVoice(this.deps.config.coldTrafficMode, gate.utmClass)
+    ) {
+      // MEDIUM-2: CB-01 is enforced here, not only advised by the intent router
+      throw new ApiError('STATE_CONFLICT', 'CHAT_REDIRECT:COLD_TRAFFIC_CHAT_ONLY');
+    }
     const disclosure = decideDisclosure(
       {
         modality: request.modality,
@@ -170,7 +201,8 @@ export class IntakeService {
     const firstName = gate.fullNameLatin?.trim().split(/\s+/)[0] ?? '';
 
     if (disclosure.modality === 'TEXT_CHAT') {
-      await this.deps.store.createChatSession(record);
+      const created = await this.deps.store.createChatSession(record, CHAT_LIMITS.maxSessionsPerDay);
+      if (created === 'DAILY_SESSION_CAP') throw new ApiError('RATE_LIMITED', 'CHAT_DAILY_SESSION_CAP');
       return {
         status: 201 as const,
         body: {
@@ -189,22 +221,24 @@ export class IntakeService {
       maxConcurrent: Math.min(this.deps.config.maxConcurrent, this.deps.config.planConcurrency),
       slotTtlSeconds: SLOT_TTL_SECONDS,
     });
+    // V1: personalisation goes to the vendor server-side only; the slot id is the server-side correlation the
+    // vendor reports back on the conversation (never a value the client can omit or forge)
     const dynamicVariables = {
       first_name: firstName,
       preferred_language: gate.preferredLanguage,
       citizenship_country: gate.citizenshipCountry ?? '',
       active_season: this.deps.config.activeSeason,
-      session_ref: this.deps.sessionRef.sign(sessionId),
     };
     let token: string;
     try {
       ({ conversationToken: token } = await this.deps.voice.mintConversationToken({
         profile: acquired.storedProfile,
         maxDurationSeconds: acquired.maxDurationSeconds,
+        correlationId: sessionId,
         dynamicVariables,
       }));
     } catch (error) {
-      // compensation in the same request: the student can retry immediately (quota untouched)
+      // compensation in the same request: the reservation is refunded, the student can retry immediately
       await this.deps.store.releaseAfterMintFailure(sessionId);
       if (error instanceof VoiceVendorError)
         throw new ApiError('DEPENDENCY_DEGRADED', 'voice provider unavailable');
@@ -217,30 +251,53 @@ export class IntakeService {
         conversation_token: token,
         voice_agent_profile: acquired.storedProfile,
         slot_expires_at: acquired.slotExpiresAt.toISOString(),
-        max_duration_seconds: acquired.maxDurationSeconds,
-        dynamic_variables: dynamicVariables,
       },
     };
   }
 
-  async chatTurn(applicantId: string, sessionId: string, text: string, turnKey: string) {
+  async chatTurn(applicantId: string, sessionId: string, text: string) {
     const session = await this.ownSession(applicantId, sessionId);
     if (session.modality === 'WEBRTC_VOICE') throw new ApiError('STATE_CONFLICT', 'not a chat session');
     if (session.status !== 'ACTIVE') throw new ApiError('STATE_CONFLICT', 'session is not active');
+    const ref = this.deps.opaqueApplicantRef(applicantId);
+    const limit = await this.deps.rateLimit.hit(`intake-chat:${ref}`, CHAT_LIMITS.turnsPerMinute, 60);
+    if (!limit.allowed) {
+      throw new ApiError('RATE_LIMITED', undefined, { retryAfterSeconds: limit.retryAfterSeconds });
+    }
+    // C1: the turn index is a server-side row-locked counter; the client's key never shapes a budget
+    const turnIdx = await this.deps.store.nextChatTurn(sessionId, CHAT_LIMITS.maxTurnsPerSession);
+    if (turnIdx === undefined) throw new ApiError('RATE_LIMITED', 'CHAT_TURN_CAP');
+    const dayKey = `chat:${ref}:${this.deps.clock.now().toISOString().slice(0, 10)}`;
+    const reserved = CHAT_LIMITS.perTurnReserveUsd;
+    if (!(await this.deps.chatBudget.reserve(dayKey, CHAT_LIMITS.dailyUsdPerApplicant, reserved))) {
+      throw new ApiError('RATE_LIMITED', 'CHAT_DAILY_BUDGET');
+    }
     const current = slotMap(await this.deps.store.listSlots(applicantId));
-    const out = await this.deps.chat.turn({
-      language: session.language,
-      currentSlots: current,
-      text,
-      idempotencyKey: `chat:${sessionId}:${turnKey}`,
-      callKey: `chat:${sessionId}:${turnKey}`,
-    });
+    const callKey = `chat:${sessionId}:${turnIdx}`;
+    let out: Awaited<ReturnType<IntakeChatPort['turn']>>;
+    try {
+      out = await this.deps.chat.turn({
+        language: session.language,
+        currentSlots: current,
+        text,
+        idempotencyKey: callKey,
+        callKey,
+      });
+    } catch (error) {
+      await this.deps.chatBudget.settle(dayKey, reserved, reserved);
+      throw error;
+    }
+    await this.deps.chatBudget.settle(dayKey, reserved, out?.costUsd ?? 0);
     if (out === undefined) throw new ApiError('DEPENDENCY_DEGRADED', 'intake assistant unavailable');
     const { valid, rejected } = validatePatches(out.patches);
     if (valid.length > 0) await this.deps.store.upsertSlots(applicantId, sessionId, valid, 'CHAT');
     const slots = await this.deps.store.listSlots(applicantId);
+    // MEDIUM-7: an unsafe reply (foreign link, money, deadline) is withheld; the extracted slots still count
+    const verdict = screenReply(out.reply, await this.deps.store.allowlistedHosts());
     return {
-      reply: out.reply,
+      reply: verdict.ok ? out.reply : null,
+      reply_withheld: verdict.ok ? null : verdict.reason,
+      turn: turnIdx,
       slot_patches: valid.map((p) => ({ key: p.key, value: p.value })),
       rejected_patches: rejected,
       current_slots: slotView(slots),

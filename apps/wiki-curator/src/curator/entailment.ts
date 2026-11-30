@@ -89,9 +89,27 @@ export function dateEntailed(iso: string, quote: string): boolean {
 
 export type EntailmentVerdict = 'ENTAILED' | 'NOT_ENTAILED' | 'NOT_CHECKED';
 
-export function valueEntailment(value: unknown, quote: string): EntailmentVerdict {
+function scalarEntailment(value: unknown, quote: string): EntailmentVerdict {
   if (typeof value === 'number') return numberEntailed(value, quote) ? 'ENTAILED' : 'NOT_ENTAILED';
   if (typeof value === 'string' && ISO_DATE.test(value))
     return dateEntailed(value, quote) ? 'ENTAILED' : 'NOT_ENTAILED';
   return 'NOT_CHECKED';
+}
+
+/**
+ * T3 review MEDIUM-5: a citation on a JSON field (`min_english_requirements_json`, `rules_payload_json`, ...) backs
+ * EVERY numeric and ISO-date leaf under it, so each leaf must be entailed by the quote; booleans, enums and free
+ * text inside stay unchecked (Agent B semantic entailment).
+ */
+export function valueEntailment(value: unknown, quote: string): EntailmentVerdict {
+  if (Array.isArray(value) || (typeof value === 'object' && value !== null)) {
+    let checked = false;
+    for (const child of Object.values(value as Record<string, unknown>)) {
+      const verdict = valueEntailment(child, quote);
+      if (verdict === 'NOT_ENTAILED') return 'NOT_ENTAILED';
+      if (verdict === 'ENTAILED') checked = true;
+    }
+    return checked ? 'ENTAILED' : 'NOT_CHECKED';
+  }
+  return scalarEntailment(value, quote);
 }

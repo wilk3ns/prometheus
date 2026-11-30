@@ -24,6 +24,13 @@ export type AppContext = Context<AppEnv>;
 export type AppMiddleware = MiddlewareHandler<AppEnv>;
 
 export type Audience = 'public' | 'app' | 'webhook';
+
+export type ReplayView = (body: Readonly<Record<string, unknown>>) => Record<string, unknown>;
+
+/** Replay view keeping only the listed (non-sensitive) members. */
+export function replayPick(...keys: readonly string[]): ReplayView {
+  return (body) => Object.fromEntries(keys.filter((k) => Object.hasOwn(body, k)).map((k) => [k, body[k]]));
+}
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
 export interface RouteSpec {
@@ -33,6 +40,11 @@ export interface RouteSpec {
   readonly audience: Audience;
   /** Requires `Idempotency-Key: <uuid>` (ENG-T3 §3.1). */
   readonly idempotent?: boolean;
+  /**
+   * T3 review MEDIUM-3: the ONLY part of a 2xx response stored for idempotent replay. It must contain no bearer
+   * secret (conversation tokens, deep-link tokens) and no personal data; the full body is kept as a hash only.
+   */
+  readonly replayView?: ReplayView;
   readonly bodyLimitBytes?: number;
   readonly handler: (c: AppContext) => Promise<Response>;
 }

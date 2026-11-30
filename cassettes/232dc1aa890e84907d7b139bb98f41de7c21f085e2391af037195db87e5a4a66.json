@@ -1,11 +1,11 @@
 {
-  "key": "3caa02ecab2c4cf776dd1ec9f62c7a9691c5063730077f39a69fcf04560b2316",
+  "key": "232dc1aa890e84907d7b139bb98f41de7c21f085e2391af037195db87e5a4a66",
   "material": {
     "route": "RTE-wiki.deep_verify",
     "promptHash": "192e93c82259d2fd901a58620b364ea389b8b194f4fcf131affdbf2d2ca42ea6",
     "tier": "oa.flagship",
     "excludeFamily": "google-gemini",
-    "inputHash": "c93a70d8472934e5c5ba4febd5aeac5814d1ddb910f7ec20ae13b27901391aed"
+    "inputHash": "0bac728744815394cfe85a1e3e05b5521a6af239cd3eade20dac3d3b1fadc3fc"
   },
   "note": "curator-verify locked round 1: Agent B (deep_verify, oa.flagship, excludes google-gemini)",
   "response": {

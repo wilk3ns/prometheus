@@ -24,6 +24,7 @@ export {
   type MintRequest,
   type MintedConversation,
   type ConversationFacts,
+  type ConversationSummary,
   VoiceVendorError,
 } from './voice-agent.js';
 export { type RateLimitPort, type RateLimitDecision } from './rate-limit.js';

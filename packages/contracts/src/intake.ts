@@ -117,10 +117,9 @@ export type ExtractSlotsResult = z.infer<typeof ExtractSlotsResult>;
 
 // ---- ElevenLabs webhooks ------------------------------------------------------------------------------
 
-/** Server-tool call: ElevenLabs fills `conversation_id` / `session_ref` from its dynamic variables. */
+/** Server-tool call: ElevenLabs fills `conversation_id` (system variable); binding is resolved server-side. */
 export const VoiceToolCall = z.strictObject({
   conversation_id: z.string().min(1).max(128),
-  session_ref: z.string().min(1).max(256),
   slots: z
     .array(z.strictObject({ key: z.string(), value: z.unknown() }))
     .max(25)

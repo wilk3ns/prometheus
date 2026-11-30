@@ -157,8 +157,11 @@ describe('[T3-G6] intake-voice-chat: WF-11, UZ NO_AUDIO, USER_EDITED precedence,
     const started = await startVoice(s);
     expect(started.status).toBe(201);
     const sessionId = String(started.body['session_id']);
-    const sessionRef = String((started.body['dynamic_variables'] as Record<string, unknown>)['session_ref']);
-    const conversationId = `conv_${randomUUID().replace(/-/g, '')}`;
+    // the client connects with its token; the vendor reports the server-side correlation (no session_ref exists)
+    const conversationId = h.runtime.adapters.voiceFake.connect(
+      String(started.body['conversation_token']),
+      312,
+    );
 
     const patch = await call(h, 'PATCH', `/api/v1/intake/sessions/${sessionId}/slots`, {
       token: s.accessToken,
@@ -169,7 +172,7 @@ describe('[T3-G6] intake-voice-chat: WF-11, UZ NO_AUDIO, USER_EDITED precedence,
     const tool = (secretValue: string, conv: string, slots: unknown[]) =>
       call(h, 'POST', '/api/v1/webhooks/elevenlabs/tools/save_profile_slots', {
         headers: { 'x-prometheus-tool-secret': secretValue },
-        body: { conversation_id: conv, session_ref: sessionRef, slots },
+        body: { conversation_id: conv, slots },
       });
     expect((await tool('wrong-secret', conversationId, [])).status).toBe(401);
     const saved = await tool(secret('voice_tool_shared_secret'), conversationId, [
@@ -177,11 +180,11 @@ describe('[T3-G6] intake-voice-chat: WF-11, UZ NO_AUDIO, USER_EDITED precedence,
       { key: 'gpa_normalized_100', value: 84 },
     ]);
     expect(saved.status).toBe(200);
-    // the conversation is now bound: another conversation id for the same session_ref is refused
-    expect((await tool(secret('voice_tool_shared_secret'), 'conv_other', [])).status).toBe(401);
+    // a conversation the vendor does not attribute to a held slot is refused
+    expect((await tool(secret('voice_tool_shared_secret'), `conv_${randomUUID()}`, [])).status).toBe(401);
     const preview = await call(h, 'POST', '/api/v1/webhooks/elevenlabs/tools/preview_match_count', {
       headers: { 'x-prometheus-tool-secret': secret('voice_tool_shared_secret') },
-      body: { conversation_id: conversationId, session_ref: sessionRef },
+      body: { conversation_id: conversationId },
     });
     expect(preview.status).toBe(200);
     expect(preview.body['match_count']).toBeNull(); // slots incomplete -> no count, never a guess
@@ -200,7 +203,6 @@ describe('[T3-G6] intake-voice-chat: WF-11, UZ NO_AUDIO, USER_EDITED precedence,
             prior_field_code: { value: 'CS_IT' },
           },
         },
-        conversation_initiation_client_data: { dynamic_variables: { session_ref: sessionRef } },
       },
     });
     const post = (signature: string) =>
@@ -268,7 +270,7 @@ describe('[T3-G6] intake-voice-chat: WF-11, UZ NO_AUDIO, USER_EDITED precedence,
     const ledger = () =>
       sql<{ n: string; total: string }>`
         SELECT count(*) AS n, coalesce(sum(estimated_cost_usd), 0) AS total FROM econ.ai_usage_ledger
-         WHERE call_key = ${`voice:${conversationId}`} AND subsystem = 'VOICE'`.execute(h.runtime.db);
+         WHERE call_key = ${`voice:${sessionId}`} AND subsystem = 'VOICE'`.execute(h.runtime.db);
     const metered = (await ledger()).rows[0];
     expect(Number(metered?.total)).toBeLessThanOrEqual(0.79);
 

@@ -6,7 +6,7 @@ import {
   VoiceToolCall,
 } from '@prometheus/contracts';
 import { pathId, readBody } from '../../../http/body.js';
-import { principal, type RouteSpec } from '../../../http/context.js';
+import { principal, replayPick, type RouteSpec } from '../../../http/context.js';
 import type { IntakeService } from '../app/intake-service.js';
 import type { VoiceWebhooks } from '../app/voice-webhooks.js';
 
@@ -28,6 +28,7 @@ export function intakeRoutes(intake: IntakeService, webhooks: VoiceWebhooks): Ro
       path: '/api/v1/intake/sessions',
       audience: 'app',
       idempotent: true,
+      replayView: replayPick('session_id', 'voice_agent_profile', 'slot_expires_at'),
       handler: async (c) => {
         const body = await readBody(c, StartSessionRequest);
         const out = await intake.startSession(principal(c).applicantId, body, c.get('clientIp'));
@@ -45,11 +46,11 @@ export function intakeRoutes(intake: IntakeService, webhooks: VoiceWebhooks): Ro
       path: '/api/v1/intake/sessions/:id/messages',
       audience: 'app',
       idempotent: true,
+      replayView: replayPick('turn', 'completeness_pct'),
       handler: async (c) => {
         const id = pathId(c, 'id');
         const body = await readBody(c, ChatTurnRequest);
-        const turnKey = (c.req.header('idempotency-key') ?? '').toLowerCase();
-        return c.json(await intake.chatTurn(principal(c).applicantId, id, body.text, turnKey));
+        return c.json(await intake.chatTurn(principal(c).applicantId, id, body.text));
       },
     },
     {
@@ -67,6 +68,7 @@ export function intakeRoutes(intake: IntakeService, webhooks: VoiceWebhooks): Ro
       path: '/api/v1/intake/sessions/:id/complete',
       audience: 'app',
       idempotent: true,
+      replayView: replayPick('profile_status', 'profile_version', 'match_count'),
       handler: async (c) => c.json(await intake.complete(principal(c).applicantId, pathId(c, 'id'))),
     },
     {

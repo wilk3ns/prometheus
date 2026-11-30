@@ -25,6 +25,23 @@ describe('[T3-G8] Q2 value entailment (numbers, ISO dates; booleans / enums not 
     expect(dateEntailed('2027-07-15', 'Deadline: 15 June 2027')).toBe(false);
   });
 
+  it('[MEDIUM-5] JSON-valued citations: every numeric / ISO-date leaf must be entailed by the quote', () => {
+    const english = {
+      min_cefr: 'B2',
+      accepted_tests: [
+        { exam: 'IELTS_ACADEMIC', min_score: 6.5, valid_from: null },
+        { exam: 'TOEFL_IBT', min_score: 87, valid_from: null },
+      ],
+    };
+    expect(valueEntailment(english, 'IELTS Academic 6.5 or TOEFL iBT 87 (B2)')).toBe('ENTAILED');
+    expect(valueEntailment(english, 'IELTS Academic 5.5 or TOEFL iBT 87 (B2)')).toBe('NOT_ENTAILED');
+    expect(valueEntailment({ deadline: '2027-07-15' }, 'Applications close on 15 July 2027')).toBe(
+      'ENTAILED',
+    );
+    expect(valueEntailment({ deadline: '2027-07-15' }, 'Applications close in summer')).toBe('NOT_ENTAILED');
+    expect(valueEntailment({ note: 'text', flag: true }, 'anything at all')).toBe('NOT_CHECKED');
+  });
+
   it('booleans and enums are left to quote presence + Agent B (negated prose is never false-quarantined)', () => {
     expect(valueEntailment(false, 'Payment by credit card is currently unavailable')).toBe('NOT_CHECKED');
     expect(valueEntailment('MASTER', 'Laurea Magistrale')).toBe('NOT_CHECKED');

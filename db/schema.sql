@@ -116,7 +116,7 @@ COMMENT ON EXTENSION vector IS 'vector data type and ivfflat and hnsw access met
 
 CREATE FUNCTION identity.applicant_completion_guard() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'identity', 'pg_temp'
+    SET search_path TO 'pg_catalog', 'identity', 'pg_temp'
     AS $$
 BEGIN
   IF OLD.identity_anchor_hmac <> NEW.identity_anchor_hmac THEN
@@ -128,7 +128,8 @@ BEGIN
        OR NEW.citizenship_country IS DISTINCT FROM OLD.citizenship_country
        OR NEW.residence_country IS DISTINCT FROM OLD.residence_country
        OR NEW.profile_completed_at IS DISTINCT FROM OLD.profile_completed_at
-       OR NEW.minor_notice_ack_at IS DISTINCT FROM OLD.minor_notice_ack_at THEN
+       OR NEW.minor_notice_ack_at IS DISTINCT FROM OLD.minor_notice_ack_at
+       OR NEW.minor_notice_copy_sha256 IS DISTINCT FROM OLD.minor_notice_copy_sha256 THEN
       RAISE EXCEPTION 'COMPLETED_PROFILE_FIELDS_IMMUTABLE' USING ERRCODE = '23514';
     END IF;
   END IF;
@@ -142,6 +143,7 @@ END $$;
 
 CREATE FUNCTION identity.assert_applicant_profile_completed() RETURNS trigger
     LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'identity', 'pg_temp'
     AS $$
 DECLARE
   v_completed timestamptz;
@@ -160,7 +162,7 @@ END $$;
 
 CREATE FUNCTION identity.delete_account_cascade(p_applicant_id uuid) RETURNS boolean
     LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'identity', 'pg_temp'
+    SET search_path TO 'pg_catalog', 'identity', 'pg_temp'
     AS $$
 DECLARE
   v_deleted integer;
@@ -179,6 +181,7 @@ END $$;
 
 CREATE FUNCTION identity.eu27() RETURNS character[]
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    SET search_path TO 'pg_catalog', 'identity', 'pg_temp'
     AS $$
   SELECT ARRAY[
     'AT','BE','BG','HR','CY','CZ','DK','EE','FI','FR','DE','GR','HU','IE',
@@ -193,7 +196,7 @@ $$;
 
 CREATE FUNCTION identity.forbid_consent_mutation() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'identity', 'pg_temp'
+    SET search_path TO 'pg_catalog', 'identity', 'pg_temp'
     AS $$
 BEGIN
   IF TG_OP = 'DELETE'
@@ -210,7 +213,7 @@ END $$;
 
 CREATE FUNCTION identity.ops_correct_applicant_profile(p_applicant_id uuid, p_dob date, p_citizenship character, p_residence character, p_minor_ack_at timestamp with time zone, p_minor_copy_sha256 character) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'identity', 'pg_temp'
+    SET search_path TO 'pg_catalog', 'identity', 'pg_temp'
     AS $$
 BEGIN
   INSERT INTO identity.privileged_op_guard (op, target_id) VALUES ('OPS_CORRECTION', p_applicant_id);
@@ -232,6 +235,7 @@ END $$;
 
 CREATE FUNCTION intake.enforce_uz_no_audio() RETURNS trigger
     LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'intake', 'identity', 'pg_temp'
     AS $$
 DECLARE
   v_cit char(2);
@@ -253,6 +257,7 @@ END $$;
 
 CREATE FUNCTION wiki.assert_deep_verified_citations() RETURNS trigger
     LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'wiki', 'pg_temp'
     AS $$
 DECLARE
   c jsonb;
@@ -279,6 +284,7 @@ END $$;
 
 CREATE FUNCTION wiki.forbid_revision_mutation() RETURNS trigger
     LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'wiki', 'pg_temp'
     AS $$
 BEGIN
   RAISE EXCEPTION 'NODE_REVISION_APPEND_ONLY' USING ERRCODE = '42501';
@@ -558,8 +564,10 @@ CREATE TABLE intake.intake_session (
     duration_seconds integer,
     ended_reason text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    chat_turns smallint DEFAULT 0 NOT NULL,
     CONSTRAINT chk_audio_profile_sync CHECK ((store_audio = (voice_agent_profile = 'QA_AUDIO_30D'::text))),
     CONSTRAINT chk_voice_requires_disclosure CHECK (((modality <> 'WEBRTC_VOICE'::text) OR (disclosure_ack_at IS NOT NULL))),
+    CONSTRAINT intake_session_chat_turns_check CHECK (((chat_turns >= 0) AND (chat_turns <= 40))),
     CONSTRAINT intake_session_duration_seconds_check CHECK ((duration_seconds >= 0)),
     CONSTRAINT intake_session_language_check CHECK ((language = ANY (ARRAY['az'::bpchar, 'ru'::bpchar, 'en'::bpchar]))),
     CONSTRAINT intake_session_modality_check CHECK ((modality = ANY (ARRAY['WEBRTC_VOICE'::text, 'TEXT_CHAT'::text, 'HYBRID'::text]))),
@@ -618,7 +626,12 @@ CREATE TABLE intake.voice_slot (
     expires_at timestamp with time zone NOT NULL,
     released_at timestamp with time zone,
     release_reason text,
-    CONSTRAINT voice_slot_release_reason_check CHECK ((release_reason = ANY (ARRAY['POST_CALL'::text, 'EXPIRED'::text, 'MINT_FAILED'::text, 'OPS'::text])))
+    call_kind text,
+    reserved_seconds integer,
+    reconciled_at timestamp with time zone,
+    CONSTRAINT voice_slot_call_kind_check CHECK ((call_kind = ANY (ARRAY['FREE'::text, 'RETRY'::text, 'BONUS'::text]))),
+    CONSTRAINT voice_slot_release_reason_check CHECK ((release_reason = ANY (ARRAY['POST_CALL'::text, 'EXPIRED'::text, 'MINT_FAILED'::text, 'OPS'::text]))),
+    CONSTRAINT voice_slot_reserved_seconds_check CHECK (((reserved_seconds >= 0) AND (reserved_seconds <= 480)))
 );
 
 
@@ -1724,7 +1737,7 @@ GRANT ALL ON FUNCTION identity.delete_account_cascade(p_applicant_id uuid) TO ap
 --
 
 REVOKE ALL ON FUNCTION identity.ops_correct_applicant_profile(p_applicant_id uuid, p_dob date, p_citizenship character, p_residence character, p_minor_ack_at timestamp with time zone, p_minor_copy_sha256 character) FROM PUBLIC;
-GRANT ALL ON FUNCTION identity.ops_correct_applicant_profile(p_applicant_id uuid, p_dob date, p_citizenship character, p_residence character, p_minor_ack_at timestamp with time zone, p_minor_copy_sha256 character) TO app_core;
+GRANT ALL ON FUNCTION identity.ops_correct_applicant_profile(p_applicant_id uuid, p_dob date, p_citizenship character, p_residence character, p_minor_ack_at timestamp with time zone, p_minor_copy_sha256 character) TO ops_admin;
 
 
 --
@@ -1949,3 +1962,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 202611260001
 -- 202611270002
 -- 202611270003
+-- 2026112900004

@@ -187,6 +187,7 @@ export interface IntakeAcademicProfile {
 
 export interface IntakeIntakeSession {
   applicant_id: string;
+  chat_turns: Generated<number>;
   created_at: Generated<Timestamp>;
   disclosure_ack_at: Timestamp | null;
   disclosure_copy_sha256: string | null;
@@ -227,12 +228,15 @@ export interface IntakeVoiceQuota {
 export interface IntakeVoiceSlot {
   acquired_at: Generated<Timestamp>;
   applicant_id: string;
+  call_kind: string | null;
   conversation_id: string | null;
   expires_at: Timestamp;
   id: string;
   identity_anchor_hmac: string;
+  reconciled_at: Timestamp | null;
   release_reason: string | null;
   released_at: Timestamp | null;
+  reserved_seconds: number | null;
 }
 
 export interface MatchingEligibilityMatch {

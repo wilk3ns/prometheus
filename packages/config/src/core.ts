@@ -47,6 +47,26 @@ const CoreEnv = z.object({
   VOICE_PLAN_CONCURRENCY: z.coerce.number().int().min(1).max(1000).default(25),
   /** CB-01 hook: `CHAT_REDIRECT_COLD` sends cold paid traffic to chat instead of voice. */
   VOICE_COLD_TRAFFIC_MODE: z.enum(['ALLOW', 'CHAT_REDIRECT_COLD']).default('ALLOW'),
+  /** V1 sweeper: seconds after slot expiry before an unverified call is reconciled through the vendor. */
+  VOICE_RECONCILE_GRACE_SECONDS: z.coerce.number().int().min(0).max(86_400).default(300),
+  /** HIGH-5: age of an unconfirmed NO_AUDIO deletion before the sweeper re-drives it (> the WF-11 retry budget). */
+  VOICE_REDRIVE_AFTER_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .default(25 * 3600),
+  /** HIGH-5: WF-11 vendor-deletion backoff (base doubles; each wait <= max; total budget ~24 h). */
+  VOICE_VENDOR_RETRY_BASE_MS: z.coerce.number().int().min(1).default(1_000),
+  VOICE_VENDOR_RETRY_MAX_MS: z.coerce.number().int().min(1).max(3_600_000).default(3_600_000),
+  VOICE_VENDOR_RETRY_TOTAL_MS: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .default(24 * 3_600_000),
+  /** How long the post-call webhook waits for WF-11 before acknowledging (the run continues durably). */
+  VOICE_WEBHOOK_AWAIT_MS: z.coerce.number().int().min(0).max(30_000).default(5_000),
+  /** Period of the reconciler / TTL-purge sweeper in the server process (0 = disabled). */
+  CORE_SWEEP_INTERVAL_MS: z.coerce.number().int().min(0).default(60_000),
   ACTIVE_SEASON: z
     .string()
     .regex(/^\d{4}-(FALL|SPRING)$/)
@@ -76,7 +96,16 @@ export interface CoreConfig {
     readonly planConcurrency: number;
     readonly coldTrafficMode: 'ALLOW' | 'CHAT_REDIRECT_COLD';
     readonly activeSeason: string;
+    readonly reconcileGraceSeconds: number;
+    readonly redriveAfterSeconds: number;
+    readonly vendorRetry: {
+      readonly baseDelayMs: number;
+      readonly maxDelayMs: number;
+      readonly totalBudgetMs: number;
+    };
+    readonly webhookAwaitMs: number;
   };
+  readonly sweepIntervalMs: number;
 }
 
 function issues(error: z.ZodError, fallback: string): ConfigError {
@@ -104,7 +133,16 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
       planConcurrency: e.VOICE_PLAN_CONCURRENCY,
       coldTrafficMode: e.VOICE_COLD_TRAFFIC_MODE,
       activeSeason: e.ACTIVE_SEASON,
+      reconcileGraceSeconds: e.VOICE_RECONCILE_GRACE_SECONDS,
+      redriveAfterSeconds: e.VOICE_REDRIVE_AFTER_SECONDS,
+      vendorRetry: {
+        baseDelayMs: e.VOICE_VENDOR_RETRY_BASE_MS,
+        maxDelayMs: e.VOICE_VENDOR_RETRY_MAX_MS,
+        totalBudgetMs: e.VOICE_VENDOR_RETRY_TOTAL_MS,
+      },
+      webhookAwaitMs: e.VOICE_WEBHOOK_AWAIT_MS,
     },
+    sweepIntervalMs: e.CORE_SWEEP_INTERVAL_MS,
   };
 }
 
@@ -116,6 +154,8 @@ const ProdAdapterEnv = z.object({
   VALKEY_URL: z.url({ protocol: /^rediss$/, message: 'production Valkey requires TLS (rediss://)' }),
   GOOGLE_OIDC_CLIENT_IDS: CsvIds,
   APPLE_OIDC_CLIENT_IDS: CsvIds,
+  /** Hostnames Turnstile tokens must have been solved on (LOW-1). */
+  TURNSTILE_HOSTNAMES: CsvIds,
   MAIL_PROVIDER: z.enum(['SMTP', 'RESEND']),
   MAIL_FROM: z.string().min(3).max(256),
   SMTP_HOST: z.string().min(1).optional(),
@@ -128,6 +168,7 @@ const ProdAdapterEnv = z.object({
 export interface ProdAdapterConfig {
   readonly valkeyUrl: string;
   readonly oidcClientIds: { readonly GOOGLE: readonly string[]; readonly APPLE: readonly string[] };
+  readonly turnstileHostnames: readonly string[];
   readonly mail:
     | { readonly provider: 'SMTP'; readonly from: string; readonly host: string; readonly port: number }
     | { readonly provider: 'RESEND'; readonly from: string };
@@ -147,6 +188,7 @@ export function loadProdAdapterConfig(env: Readonly<Record<string, string | unde
   return {
     valkeyUrl: e.VALKEY_URL,
     oidcClientIds: { GOOGLE: e.GOOGLE_OIDC_CLIENT_IDS, APPLE: e.APPLE_OIDC_CLIENT_IDS },
+    turnstileHostnames: e.TURNSTILE_HOSTNAMES,
     mail:
       e.MAIL_PROVIDER === 'SMTP' && e.SMTP_HOST !== undefined
         ? { provider: 'SMTP', from: e.MAIL_FROM, host: e.SMTP_HOST, port: e.SMTP_PORT }

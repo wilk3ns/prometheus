@@ -118,6 +118,10 @@ export interface IdentityStore {
   /** Sets `google_sub` / `apple_sub` only when still NULL; the identity anchor is never touched. */
   linkSubject(applicantId: string, provider: OidcProvider, subject: string): Promise<boolean>;
   markEmailVerified(applicantId: string): Promise<void>;
+  /** HIGH-2: clears google_sub / apple_sub and revokes every session family of the applicant. */
+  unlinkSubjectsAndRevokeSessions(applicantId: string): Promise<void>;
+  /** TTL purge (HIGH-4 / MEDIUM-4): consumed or expired challenges / nonces (> 1 h) and expired idempotency rows. */
+  purgeExpiredCredentials(): Promise<{ challenges: number; nonces: number; idempotency: number }>;
   touchLogin(applicantId: string): Promise<void>;
 
   // ---- email OTP / magic link ----
@@ -155,7 +159,10 @@ export interface IdentityStore {
   setTelegramLink(applicantId: string, tokenSha256: string, expiresAt: Date): Promise<void>;
 
   // ---- U-2 ----
-  /** `SELECT identity.delete_account_cascade($id)` (SECURITY DEFINER, S1); true when a row was deleted. */
+  /**
+   * One transaction: purge the applicant's OTP challenges (no FK: matched by email HMAC, HIGH-4), then
+   * `SELECT identity.delete_account_cascade($id)` (SECURITY DEFINER, S1); true when a row was deleted.
+   */
   deleteAccount(applicantId: string): Promise<boolean>;
 }
 

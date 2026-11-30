@@ -215,7 +215,90 @@ describe('[T3-G3] auth-identity: OIDC, email OTP / magic link, linking, refresh 
       email_verified: false,
       nonce: await serverNonce(h, 'GOOGLE'),
     });
-    expect((await oidc('google', unverified)).status).toBe(409);
+    expect((await oidc('google', unverified)).status).toBe(401);
+  });
+
+  it('[HIGH-2] pre-account takeover: unverified IdP emails create nothing; an email proof evicts squatted OIDC links', async () => {
+    // 1. an IdP asserting an address it has not verified can neither create nor link an account
+    const victim = uniqueEmail('victim');
+    const squat = await mintIdToken('GOOGLE', {
+      sub: `attacker-${randomUUID()}`,
+      email: victim,
+      email_verified: false,
+      nonce: await serverNonce(h, 'GOOGLE'),
+    });
+    const refused = await oidc('google', squat);
+    expect(refused.status).toBe(401);
+    expect(refused.body['code']).toBe('OIDC_TOKEN_INVALID');
+    // 2. defence in depth for rows created before the fix: an unverified account carrying an attacker's sub
+    const attackerSub = `legacy-${randomUUID()}`;
+    const attacker = await signInOidc(h, 'GOOGLE', attackerSub, uniqueEmail('legacy'));
+    const legacyEmail = (
+      await h.runtime.db
+        .selectFrom('identity.applicant')
+        .select('personal_email')
+        .where('id', '=', attacker.applicantId)
+        .executeTakeFirstOrThrow()
+    ).personal_email;
+    await h.runtime.db
+      .updateTable('identity.applicant')
+      .set({ email_verified_at: null })
+      .where('id', '=', attacker.applicantId)
+      .execute();
+    // the real owner proves the inbox by OTP and lands in the row: the foreign link and all sessions are gone
+    const owner = await signInEmail(h, legacyEmail);
+    expect(owner.applicantId).toBe(attacker.applicantId);
+    const row = await h.runtime.db
+      .selectFrom('identity.applicant')
+      .select(['google_sub', 'apple_sub', 'email_verified_at'])
+      .where('id', '=', owner.applicantId)
+      .executeTakeFirstOrThrow();
+    expect(row.google_sub).toBeNull();
+    expect(row.apple_sub).toBeNull();
+    expect(row.email_verified_at).not.toBeNull();
+    expect((await call(h, 'GET', '/api/v1/auth/sessions', { token: attacker.accessToken })).status).toBe(401);
+    expect(
+      (await call(h, 'POST', '/api/v1/auth/refresh', { body: { refresh_token: attacker.refreshToken } }))
+        .status,
+    ).toBe(401);
+    expect((await call(h, 'GET', '/api/v1/auth/sessions', { token: owner.accessToken })).status).toBe(200);
+    // the attacker's IdP identity no longer reaches the owner's data
+    const back = await mintIdToken('GOOGLE', {
+      sub: attackerSub,
+      email: legacyEmail,
+      email_verified: false,
+      nonce: await serverNonce(h, 'GOOGLE'),
+    });
+    expect((await oidc('google', back)).status).toBe(401);
+  });
+
+  it('[MEDIUM-4] POST /auth/nonce is rate limited per IP', async () => {
+    const ip = randomIp();
+    const statuses: number[] = [];
+    for (let i = 0; i < 31; i += 1) {
+      statuses.push(
+        (await call(h, 'POST', '/api/v1/auth/nonce', { ip, body: { provider: 'GOOGLE' } })).status,
+      );
+    }
+    expect(statuses.slice(0, 30).every((x) => x === 201)).toBe(true);
+    expect(statuses[30]).toBe(429);
+  });
+
+  it('[HIGH-4][MEDIUM-4] the TTL purge removes spent challenges and nonces', async () => {
+    await sql`UPDATE identity.email_otp_challenge SET consumed_at = now() - interval '2 hours' WHERE consumed_at IS NOT NULL`.execute(
+      h.runtime.db,
+    );
+    await sql`UPDATE identity.oidc_nonce SET expires_at = now() - interval '2 hours' WHERE consumed_at IS NOT NULL`.execute(
+      h.runtime.db,
+    );
+    const purged = await h.runtime.auth.purgeExpired();
+    expect(purged.challenges).toBeGreaterThan(0);
+    expect(purged.nonces).toBeGreaterThan(0);
+    const left = await sql<{ n: string }>`
+      SELECT count(*) AS n FROM identity.email_otp_challenge WHERE consumed_at < now() - interval '1 hour'`.execute(
+      h.runtime.db,
+    );
+    expect(left.rows[0]?.n).toBe('0');
   });
 
   it('presenting an already-rotated refresh token revokes the ENTIRE family (401)', async () => {

@@ -46,14 +46,59 @@ export function secondsCap(paidBonusAvailable: boolean): number {
   return paidBonusAvailable ? 980 : 495;
 }
 
-/** WF-11 step 1 quota update (B5 a): the LEAST clamp keeps teardown jitter from tripping the CHECK. */
-export function quotaAfterCall(q: QuotaState, durationSeconds: number): QuotaState {
-  const wasShortDropRetry = q.callsUsed === 1 && !q.retryUsed && q.secondsUsed < SHORT_DROP_SECONDS;
+export type CallKind = 'FREE' | 'RETRY' | 'BONUS';
+
+/** GR-CB-008: USD cap of one voice call (platform + conversation LLM). */
+export const VOICE_CALL_CAP_USD = 0.79;
+
+/** Opaque budget / ledger key of one voice call: the slot id, meaningless once the account is deleted. */
+export function voiceCallKey(slotId: string): string {
+  return 'voice:' + slotId;
+}
+
+/**
+ * V1 (T3 review CRITICAL): a call is RESERVED inside the SERIALIZABLE slot acquisition, before any vendor token
+ * exists: `calls_used + 1` and the worst-case seconds (the mint cap) are charged up front, so a client that never
+ * lets the post-call webhook arrive still consumed its call. The short-drop retry flag is set at reservation.
+ */
+export function reserveCall(q: QuotaState, kind: CallKind, reservedSeconds: number): QuotaState {
   return {
     ...q,
     callsUsed: q.callsUsed + 1,
-    secondsUsed: Math.min(secondsCap(q.paidBonusAvailable), q.secondsUsed + Math.max(0, durationSeconds)),
-    retryUsed: q.retryUsed || wasShortDropRetry,
+    secondsUsed: Math.min(secondsCap(q.paidBonusAvailable), q.secondsUsed + reservedSeconds),
+    retryUsed: q.retryUsed || kind === 'RETRY',
+  };
+}
+
+/** MINT_FAILED compensation: the reservation is returned exactly (no call happened). */
+export function refundCall(q: QuotaState, kind: CallKind, reservedSeconds: number): QuotaState {
+  return {
+    ...q,
+    callsUsed: Math.max(0, q.callsUsed - 1),
+    secondsUsed: Math.max(0, q.secondsUsed - reservedSeconds),
+    retryUsed: kind === 'RETRY' ? false : q.retryUsed,
+  };
+}
+
+/**
+ * Reconciliation of a reserved call (B5 LEAST clamp kept):
+ *  - VERIFIED (HMAC-verified post-call): the reservation is replaced by the actual duration;
+ *  - EXPIRED (no verified post-call before the slot expired): charged as a FULL call, i.e. never below the
+ *    reservation (the vendor-reported duration only counts when it is larger).
+ */
+export function reconcileCall(
+  q: QuotaState,
+  reservedSeconds: number,
+  actualSeconds: number,
+  mode: 'VERIFIED' | 'EXPIRED',
+): QuotaState {
+  const charged = mode === 'VERIFIED' ? Math.max(0, actualSeconds) : Math.max(reservedSeconds, actualSeconds);
+  return {
+    ...q,
+    secondsUsed: Math.min(
+      secondsCap(q.paidBonusAvailable),
+      Math.max(0, q.secondsUsed - reservedSeconds + charged),
+    ),
   };
 }
 
@@ -179,9 +224,14 @@ export interface IntentDecision {
   readonly reason: 'VOICE_AVAILABLE' | 'COLD_TRAFFIC_CHAT_ONLY' | 'VOICE_QUOTA_EXHAUSTED';
 }
 
+/** CB-01: cold paid traffic is chat-only while the breaker mode says so (enforced at session start too). */
+export function coldTrafficBlocksVoice(mode: ColdTrafficMode, utmClass: string | undefined): boolean {
+  return mode === 'CHAT_REDIRECT_COLD' && utmClass === 'COLD';
+}
+
 /** The three taps are recorded by the caller; routing depends only on CB-01 and the voice quota (ENG-T3 §4.1). */
 export function decideIntentRoute(_taps: IntentRouteRequest, ctx: IntentContext): IntentDecision {
-  if (ctx.coldTrafficMode === 'CHAT_REDIRECT_COLD' && ctx.utmClass === 'COLD') {
+  if (coldTrafficBlocksVoice(ctx.coldTrafficMode, ctx.utmClass)) {
     return { route: 'CHAT_REDIRECT', reason: 'COLD_TRAFFIC_CHAT_ONLY' };
   }
   if (!ctx.quota.allowed) return { route: 'CHAT_REDIRECT', reason: 'VOICE_QUOTA_EXHAUSTED' };

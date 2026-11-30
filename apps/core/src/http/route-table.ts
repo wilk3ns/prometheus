@@ -1,7 +1,7 @@
 import type { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { ApiError } from '@prometheus/contracts';
-import type { AppEnv, AppMiddleware, Audience, HttpMethod, RouteSpec } from './context.js';
+import type { AppEnv, AppMiddleware, Audience, HttpMethod, ReplayView, RouteSpec } from './context.js';
 
 /**
  * The ONLY way apps/core registers API routes (ENG-T3 §3.3 fitness rule). The middleware chain is derived from
@@ -12,7 +12,8 @@ import type { AppEnv, AppMiddleware, Audience, HttpMethod, RouteSpec } from './c
 export interface RouteGuards {
   readonly authenticate: AppMiddleware;
   readonly requireCompletedProfile: AppMiddleware;
-  readonly idempotency: AppMiddleware;
+  /** Builds the idempotency middleware of one route from its (non-sensitive) replay view. */
+  readonly idempotency: (replayView: ReplayView | undefined) => AppMiddleware;
   /** `profile-gate-exemptions.ts` (identity module). */
   readonly isProfileGateExempt: (method: HttpMethod, path: string) => boolean;
 }
@@ -56,7 +57,7 @@ export class RouteTable {
     if (spec.idempotent === true) {
       if (spec.audience !== 'app')
         throw new Error(`${routeKey}: idempotency needs an authenticated principal`);
-      chain.push(this.guards.idempotency);
+      chain.push(this.guards.idempotency(spec.replayView));
     }
     const handler: AppMiddleware = (c) => spec.handler(c);
     this.app.on([spec.method], [spec.path], ...chain, handler);

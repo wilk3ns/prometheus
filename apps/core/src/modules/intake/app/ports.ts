@@ -1,6 +1,6 @@
 import type { Locale, ProgramMatch, SlotKey, VoiceAgentProfile } from '@prometheus/contracts';
 import type { AcademicProfileValues, SlotMap } from '../domain/slots.js';
-import type { ConsentToLog, QuotaState } from '../domain/voice-rules.js';
+import type { CallKind, ConsentToLog, QuotaState } from '../domain/voice-rules.js';
 
 /** Ports of the intake module (implemented in ../infra over the app_core connection / ModelRouter / DBOS). */
 
@@ -39,6 +39,7 @@ export type SlotAcquisition =
       readonly slotExpiresAt: Date;
       readonly maxDurationSeconds: number;
       readonly storedProfile: VoiceAgentProfile;
+      readonly callKind: CallKind;
     }
   | { readonly kind: 'PROFILE_INCOMPLETE' }
   | { readonly kind: 'QUOTA_EXHAUSTED' }
@@ -72,13 +73,30 @@ export interface CompletionResult {
   readonly matchCount: number;
 }
 
+/**
+ * Output of WF-11 step 1. HIGH-4: durable step outputs are checkpointed in `dbos_core`, so they carry only the
+ * opaque slot id and booleans, never an applicant id or other personal data.
+ */
 export interface PostCallApplied {
-  /** False when this conversation's post-call was already applied (idempotent re-execution). */
+  /** False when this call was already reconciled (idempotent re-execution). */
   readonly applied: boolean;
-  readonly sessionId: string;
-  readonly applicantId: string;
   readonly profile: VoiceAgentProfile;
+  /** Platform USD for the duration that was charged (VERIFIED: actual; EXPIRED: >= the reservation). */
+  readonly chargedSeconds: number;
 }
+
+export type ReconcileMode = 'VERIFIED' | 'EXPIRED';
+
+/** An expired, not yet reconciled voice slot (sweeper input; opaque ids only). */
+export interface ExpiredSlot {
+  readonly slotId: string;
+  readonly profile: VoiceAgentProfile;
+  readonly acquiredAt: Date;
+  readonly expiresAt: Date;
+  readonly conversationId: string | null;
+}
+
+export type ChatSessionOutcome = 'CREATED' | 'DAILY_SESSION_CAP';
 
 export interface VoiceLedgerRow {
   readonly idempotencyKey: string;
@@ -93,20 +111,27 @@ export interface VoiceLedgerRow {
 export interface IntakeStore {
   readGate(applicantId: string): Promise<ApplicantGate | undefined>;
   readQuota(applicantId: string): Promise<QuotaState | undefined>;
-  createChatSession(record: NewSessionRecord): Promise<void>;
+  /** C1: at most `dailyCap` chat sessions per applicant per UTC day (SERIALIZABLE count + insert). */
+  createChatSession(record: NewSessionRecord, dailyCap: number): Promise<ChatSessionOutcome>;
+  /** C1: server-side turn index (1-based) under the 40-turn cap; `undefined` once the cap is reached. */
+  nextChatTurn(sessionId: string, maxTurns: number): Promise<number | undefined>;
+  /** Hosts of `wiki.official_domain_allowlist` (read via wiki_reader) for the chat reply filter (M7). */
+  allowlistedHosts(): Promise<ReadonlyArray<{ readonly host: string; readonly allowSubdomains: boolean }>>;
   /**
    * ENG-T3 §4.2 `acquireVoiceSlot`, SERIALIZABLE with bounded retries on 40001/40P01: gate re-assertion, lazy
    * expiry, quota lock + decision, global concurrency count, session + slot insert (slot id = session id).
+   * V1: the call is RESERVED in the same transaction (calls_used + 1, worst-case seconds on the quota, worst-case
+   * USD on `econ.call_budget` `voice:<slot id>`).
    */
   acquireVoiceSlot(
     record: NewSessionRecord,
     limits: { readonly maxConcurrent: number; readonly slotTtlSeconds: number },
   ): Promise<SlotAcquisition>;
-  /** Compensation for a failed vendor mint: releases the slot (`MINT_FAILED`) and abandons the session. */
+  /** Compensation for a failed vendor mint: refunds the reservation, releases the slot (`MINT_FAILED`), abandons. */
   releaseAfterMintFailure(sessionId: string): Promise<void>;
   findSession(applicantId: string, sessionId: string): Promise<SessionRow | undefined>;
   findSessionById(sessionId: string): Promise<SessionRow | undefined>;
-  /** Binds the vendor conversation id to an ACTIVE voice session whose slot is still held. */
+  /** Binds the vendor conversation id (vendor-reported correlation) to a non-abandoned voice session. */
   bindConversation(sessionId: string, conversationId: string): Promise<BindOutcome>;
   /** GR-AI-031: never overwrites a USER_EDITED value unless the new source is USER_EDITED too. */
   upsertSlots(
@@ -127,17 +152,41 @@ export interface IntakeStore {
     readonly completenessPct: number;
     readonly matches: readonly ProgramMatch[];
   }): Promise<CompletionResult>;
-  /** WF-11 step 1 (one transaction, idempotent on `duration_seconds IS NULL`). */
-  applyPostCall(sessionId: string, durationSeconds: number, endedReason: string): Promise<PostCallApplied>;
+  /**
+   * WF-11 step 1 (one transaction, idempotent on `voice_slot.reconciled_at`): release the slot, record the raw
+   * duration, reconcile the reservation (VERIFIED: actual; EXPIRED: full call) and settle the USD reservation.
+   */
+  applyPostCall(
+    slotId: string,
+    durationSeconds: number,
+    endedReason: string,
+    mode: ReconcileMode,
+  ): Promise<PostCallApplied>;
+  /** Records the NO_AUDIO verification on the session bound to `conversationId` (no-op once the account is gone). */
   recordVendorAudio(
-    sessionId: string,
+    conversationId: string,
     facts: { readonly present: boolean; readonly deleted: boolean },
   ): Promise<void>;
+  /** Sweeper: releases every expired held slot as EXPIRED (the reservation stays charged). */
+  expireStaleSlots(): Promise<number>;
+  /** Sweeper: expired slots without a reconciliation, older than `graceSeconds` past expiry. */
+  unreconciledExpiredSlots(graceSeconds: number): Promise<ExpiredSlot[]>;
+  /** Sweeper: no vendor conversation exists for the slot; the reserved call stays charged. */
+  markReconciledWithoutConversation(slotId: string): Promise<void>;
+  /** Sweeper: reconciled NO_AUDIO conversations whose vendor deletion was not confirmed (re-drive). */
+  pendingVendorDeletions(olderThanSeconds: number): Promise<string[]>;
   /** USD per minute of `elevenlabs` / `agents-standard` from `econ.rate_card` (latest valid row). */
   voiceMinuteRate(): Promise<number>;
-  meterVoice(rows: readonly VoiceLedgerRow[]): Promise<number>;
-  /** Vendor conversations of an applicant that were not confirmed deleted (U-2 cleanup hook). */
-  undeletedConversations(applicantId: string): Promise<string[]>;
+  /** Appends VOICE ledger rows (idempotent per key) and returns the call's total metered USD. */
+  meterVoice(callKey: string, rows: readonly VoiceLedgerRow[]): Promise<number>;
+  /** U-2: every vendor footprint of the applicant not confirmed deleted (bound conversations + unbound slots). */
+  vendorPurgeTargets(applicantId: string): Promise<VendorPurgeTarget[]>;
+}
+
+/** Per-applicant daily chat budget (atomic reservation on `econ.call_budget`; the cap is never exceeded). */
+export interface ChatBudgetPort {
+  reserve(key: string, capUsd: number, amountUsd: number): Promise<boolean>;
+  settle(key: string, reservedUsd: number, actualUsd: number): Promise<void>;
 }
 
 export interface ChatTurnOutput {
@@ -165,14 +214,35 @@ export interface SlotExtractorPort {
   }): Promise<ReadonlyArray<{ readonly key: string; readonly value: unknown }> | undefined>;
 }
 
-/** Durable WF-11 starter (single-flight id `voice-post-call:${conversation_id}`). */
+/** A vendor footprint to purge (opaque ids only). */
+export type VendorPurgeTarget =
+  | { readonly kind: 'CONVERSATION'; readonly conversationId: string }
+  | {
+      readonly kind: 'SLOT_WINDOW';
+      readonly slotId: string;
+      readonly profile: VoiceAgentProfile;
+      readonly acquiredAt: string;
+      readonly expiresAt: string;
+    };
+
+/** Durable voice workflows on DBOS `dbos_core` (inputs and outputs carry opaque ids only). */
 export interface PostCallWorkflowPort {
+  /** WF-11, single-flight id `voice-post-call:${conversation_id}`. */
   start(args: {
     readonly conversationId: string;
-    readonly sessionId: string;
+    readonly slotId: string;
     readonly durationSeconds: number;
     readonly endedReason: string;
-  }): Promise<PostCallSummary>;
+    readonly mode: ReconcileMode;
+  }): Promise<StartedPostCall>;
+  /** Durable vendor deletion with long backoff (sweeper re-drive / U-2), not awaited by the caller. */
+  enqueueVendorPurge(target: VendorPurgeTarget, tag: string): Promise<void>;
+}
+
+/** A started (or joined) WF-11 run; `result` settles when the run finishes (the vendor step may retry for hours). */
+export interface StartedPostCall {
+  readonly workflowId: string;
+  readonly result: Promise<PostCallSummary>;
 }
 
 export interface PostCallSummary {

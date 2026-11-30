@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { FitTier, Iso2 } from '@prometheus/contracts';
 import { pathId, readBody, readQuery } from '../../../http/body.js';
-import { principal, type RouteSpec } from '../../../http/context.js';
+import { principal, replayPick, type RouteSpec } from '../../../http/context.js';
 import type { PersistedMatchesService } from '../app/persisted-matches.js';
 
 /** `GET /api/v1/matches`, `POST /api/v1/matches/:id/shortlist` (ENG-T3 §5; gated, scoped by jwt.sub). */
@@ -35,6 +35,7 @@ export function matchingRoutes(service: PersistedMatchesService): RouteSpec[] {
       path: '/api/v1/matches/:id/shortlist',
       audience: 'app',
       idempotent: true,
+      replayView: replayPick('match_id', 'is_shortlisted'),
       handler: async (c) => {
         const id = pathId(c, 'id');
         const body = await readBody(c, ShortlistRequest);

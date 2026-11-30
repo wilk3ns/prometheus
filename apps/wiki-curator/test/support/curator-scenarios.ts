@@ -41,7 +41,7 @@ const RETRIEVED = '2026-11-20T10:00:00.000Z';
 
 const PAGE = (tuition: string) =>
   [
-    'T2 Verify University of Technology - Computer Science (B.Sc.), taught in English.',
+    'T2 Verify University of Technology - Computer Science (B.Sc.), taught in English: 7 semesters, 210 ECTS.',
     `Tuition fee for non-EU students: EUR ${tuition} per year.`,
     'No tuition waivers or scholarships are offered to non-EU Bachelor candidates.',
     'Application deadline for non-EU candidates: 15 July 2027 (23:59 CEST).',
@@ -119,8 +119,10 @@ const GOOD_QUOTES: Readonly<Record<string, string>> = {
     'Applicants must hold an English B2 certificate: IELTS Academic 6.0 or TOEFL iBT 87.',
   required_entrance_exams_json: 'No entrance examination is required.',
   app_window_close_at: 'Application deadline for non-EU candidates: 15 July 2027',
-  // the ancestor path covers program.degree_level and program.instruction_language
-  program: 'T2 Verify University of Technology - Computer Science (B.Sc.), taught in English.',
+  // the ancestor path covers program.degree_level and program.instruction_language; T3 MEDIUM-5: its numeric
+  // leaves (duration_semesters, ects_total) must be stated by the same quote
+  program:
+    'T2 Verify University of Technology - Computer Science (B.Sc.), taught in English: 7 semesters, 210 ECTS.',
 };
 
 function proposal(

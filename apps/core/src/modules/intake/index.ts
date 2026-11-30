@@ -8,14 +8,22 @@ export {
   acquireVoiceSlot,
   slotMap,
   COMPLETION_THRESHOLD_PCT,
+  CHAT_LIMITS,
   type IntakeServiceDeps,
   type IntakeConfig,
   type Matcher,
 } from './app/intake-service.js';
 export { VoiceWebhooks, type VoiceWebhookDeps } from './app/voice-webhooks.js';
-export { PostCallSteps, VOICE_CALL_BUDGET_USD } from './app/post-call.js';
-export { SessionRefSigner } from './app/session-ref.js';
-export type { IntakeStore, NewSessionRecord, PostCallSummary } from './app/ports.js';
+export { PostCallSteps } from './app/post-call.js';
+export { VoiceReconciler, type ReconcilerConfig, type SweepReport } from './app/voice-reconciler.js';
+export type {
+  ChatBudgetPort,
+  IntakeStore,
+  NewSessionRecord,
+  PostCallSummary,
+  PostCallWorkflowPort,
+} from './app/ports.js';
+export { screenReply } from './domain/reply-filter.js';
 export {
   completeness,
   validatePatches,
@@ -28,14 +36,26 @@ export {
   decideVoiceCall,
   decideDisclosure,
   decideIntentRoute,
-  quotaAfterCall,
+  reserveCall,
+  refundCall,
+  reconcileCall,
   secondsCap,
   isUzbekistan,
   SLOT_TTL_SECONDS,
+  VOICE_CALL_CAP_USD,
+  voiceCallKey,
+  coldTrafficBlocksVoice,
   type QuotaState,
+  type CallKind,
 } from './domain/voice-rules.js';
 export { KyselyIntakeStore } from './infra/kysely-intake-store.js';
 export { RouterIntakeChat, RouterSlotExtractor, intakeChatVars } from './infra/router-intake.js';
-export { registerPostCallWorkflow, postCallWorkflowId } from './infra/post-call-workflow.js';
+export {
+  registerPostCallWorkflow,
+  postCallWorkflowId,
+  retryDelays,
+  DEFAULT_VENDOR_RETRY,
+  type VendorRetryPolicy,
+} from './infra/post-call-workflow.js';
 export { intakeRoutes, TOOL_SECRET_HEADER, POST_CALL_SIGNATURE_HEADER } from './http/routes.js';
 export { voiceCleanupHook } from './app/cleanup-hook.js';

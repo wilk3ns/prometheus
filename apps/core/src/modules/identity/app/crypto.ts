@@ -76,6 +76,14 @@ export class IdentityCrypto {
     return expected.length === actual.length && timingSafeEqual(expected, actual);
   }
 
+  /**
+   * HIGH-4: a non-reversible reference to an internal id for keys that outlive the row (budget / rate-limit keys):
+   * meaningless once the account is deleted.
+   */
+  opaqueRef(namespace: string, value: string): string {
+    return this.hmac(this.peppers.ip, `${namespace}|${value}`).slice(0, 32);
+  }
+
   /** 256-bit opaque token (43 base64url chars). */
   newToken(): string {
     return randomBytes(32).toString('base64url');

@@ -39,7 +39,7 @@ export async function buildProdAdapters(
       APPLE: appleIdentityProvider(config.oidcClientIds.APPLE),
     },
     mail,
-    bot: new CloudflareTurnstile(await secrets.getSecret('turnstile_secret_key')),
+    bot: new CloudflareTurnstile(await secrets.getSecret('turnstile_secret_key'), config.turnstileHostnames),
     voice: new ElevenLabsVoiceAgent({
       apiKey: await secrets.getSecret('elevenlabs_api_key'),
       baseUrl: config.elevenlabs.baseUrl,

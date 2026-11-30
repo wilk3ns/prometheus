@@ -55,11 +55,21 @@ describe('[T3-G5] voice-slot-race: 50-way race, global cap, mint compensation', 
     console.log(`[T3-G5] 50-way race: ${created} x 201, ${limited} x 429 (${codes.join(', ')})`);
     expect(created).toBe(1);
     expect(limited).toBe(49);
-    expect(codes.every((c) => ['VOICE_SLOT_HELD', 'VOICE_CONCURRENCY'].includes(c))).toBe(true);
+    // V1: the winner reserved the call inside the SERIALIZABLE transaction, so losers also see the quota spent
+    expect(
+      codes.every((c) => ['VOICE_SLOT_HELD', 'VOICE_CONCURRENCY', 'VOICE_QUOTA_EXHAUSTED'].includes(c)),
+    ).toBe(true);
     expect(await activeSlots(s.applicantId)).toBe(1);
     const winner = results.find((r) => r.status === 201);
-    expect(winner?.body).toMatchObject({ voice_agent_profile: 'NO_AUDIO', max_duration_seconds: 480 });
+    expect(winner?.body).toMatchObject({ voice_agent_profile: 'NO_AUDIO' });
     expect(typeof winner?.body['conversation_token']).toBe('string');
+    // V1: the confirmed response shape only; no dynamic variables / session_ref ever reach the client
+    expect(Object.keys(winner?.body ?? {}).sort()).toEqual([
+      'conversation_token',
+      'session_id',
+      'slot_expires_at',
+      'voice_agent_profile',
+    ]);
     expect(typeof winner?.body['slot_expires_at']).toBe('string');
   });
 
@@ -135,7 +145,16 @@ describe('[T3-G5] voice-slot-race: 50-way race, global cap, mint compensation', 
     expect(first.status).toBe(201);
     expect(again.status).toBe(201);
     expect(again.body['session_id']).toBe(first.body['session_id']);
-    expect(again.headers.get('idempotent-replayed')).toBe('true');
+    // MEDIUM-3: the replay is the redacted view; the bearer token is never stored nor replayed
+    expect(again.headers.get('idempotent-replayed')).toBe('redacted');
+    expect(again.body['conversation_token']).toBeUndefined();
+    const stored = await h.runtime.db
+      .selectFrom('identity.idempotency_record')
+      .select('response_body_json')
+      .where('applicant_id', '=', s.applicantId)
+      .executeTakeFirstOrThrow();
+    expect(JSON.stringify(stored.response_body_json)).not.toContain(String(first.body['conversation_token']));
+    expect(stored.response_body_json).toMatchObject({ sha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
     const reused = await call(h, 'POST', '/api/v1/intake/sessions', {
       token: s.accessToken,
       idem: key,
@@ -143,6 +162,33 @@ describe('[T3-G5] voice-slot-race: 50-way race, global cap, mint compensation', 
     });
     expect(reused.status).toBe(409);
     expect(reused.body['code']).toBe('IDEMPOTENCY_KEY_REUSED');
+    // LOW-3: a placeholder left by a crashed request (in flight > 60 s) no longer blocks its key for 24 h
+    await releaseAll();
+    const stuckKey = '0193f2a0-0000-7000-8000-00000000beef';
+    await h.runtime.db
+      .insertInto('identity.idempotency_record')
+      .values({
+        applicant_id: s.applicantId,
+        route: 'POST /api/v1/intake/sessions',
+        idempotency_key: stuckKey,
+        request_sha256: 'a'.repeat(64),
+        response_status: 102,
+        response_body_json: JSON.stringify({}),
+        expires_at: sql`now() + interval '24 hours'`,
+        created_at: sql`now() - interval '2 minutes'`,
+      })
+      .execute();
+    await h.runtime.db
+      .updateTable('intake.voice_quota')
+      .set({ calls_used: 0, seconds_used: 0 })
+      .where('applicant_id', '=', s.applicantId)
+      .execute();
+    const recovered = await call(h, 'POST', '/api/v1/intake/sessions', {
+      token: s.accessToken,
+      idem: stuckKey,
+      body: voiceSessionBody(),
+    });
+    expect(recovered.status).toBe(201);
     const missing = await call(h, 'POST', '/api/v1/intake/sessions', {
       token: s.accessToken,
       body: voiceSessionBody(),

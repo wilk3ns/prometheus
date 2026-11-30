@@ -2,16 +2,33 @@ import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
 import { copySha256 } from '@prometheus/copy';
 import {
-  SessionRefSigner,
   completeness,
+  coldTrafficBlocksVoice,
   decideDisclosure,
   decideIntentRoute,
   decideVoiceCall,
-  quotaAfterCall,
+  reconcileCall,
+  refundCall,
+  reserveCall,
+  retryDelays,
+  screenReply,
   secondsCap,
   validatePatches,
+  DEFAULT_VENDOR_RETRY,
   type QuotaState,
 } from '../src/modules/intake/index.js';
+
+/** A verified call: reserved at acquisition, reconciled to the actual seconds by WF-11. */
+function verifiedCall(q: QuotaState, actual: number): QuotaState {
+  const d = decideVoiceCall(q);
+  if (!d.allowed) throw new Error('call not allowed');
+  return reconcileCall(
+    reserveCall(q, d.kind, d.maxDurationSeconds),
+    d.maxDurationSeconds,
+    actual,
+    'VERIFIED',
+  );
+}
 
 const fresh: QuotaState = {
   callsUsed: 0,
@@ -24,22 +41,49 @@ const fresh: QuotaState = {
 describe('[T3-G5] voice quota & B5 mint caps', () => {
   it('first call 480 s; <45 s short-drop retry = 480 - used; then exhausted', () => {
     expect(decideVoiceCall(fresh)).toEqual({ allowed: true, kind: 'FREE', maxDurationSeconds: 480 });
-    const dropped = quotaAfterCall(fresh, 40);
+    const dropped = verifiedCall(fresh, 40);
     expect(dropped).toMatchObject({ callsUsed: 1, secondsUsed: 40, retryUsed: false });
     expect(decideVoiceCall(dropped)).toEqual({ allowed: true, kind: 'RETRY', maxDurationSeconds: 440 });
-    const afterRetry = quotaAfterCall(dropped, 440);
+    const afterRetry = verifiedCall(dropped, 440);
     expect(afterRetry).toMatchObject({ callsUsed: 2, secondsUsed: 480, retryUsed: true });
     expect(decideVoiceCall(afterRetry)).toEqual({ allowed: false });
-    expect(decideVoiceCall(quotaAfterCall(fresh, 45))).toEqual({ allowed: false });
+    expect(decideVoiceCall(verifiedCall(fresh, 45))).toEqual({ allowed: false });
+  });
+
+  it('[V1] the call is charged at reservation: no post-call means a full call, and no second free call', () => {
+    const reserved = reserveCall(fresh, 'FREE', 480);
+    expect(reserved).toMatchObject({ callsUsed: 1, secondsUsed: 480 });
+    expect(decideVoiceCall(reserved)).toEqual({ allowed: false }); // re-acquire after expiry is denied
+    // EXPIRED reconciliation never charges less than the reservation
+    expect(reconcileCall(reserved, 480, 30, 'EXPIRED').secondsUsed).toBe(480);
+    // MINT_FAILED refunds exactly
+    expect(refundCall(reserved, 'FREE', 480)).toEqual(fresh);
+    const retry = reserveCall(verifiedCall(fresh, 20), 'RETRY', 460);
+    expect(refundCall(retry, 'RETRY', 460)).toMatchObject({
+      callsUsed: 1,
+      secondsUsed: 20,
+      retryUsed: false,
+    });
+  });
+
+  it('[HIGH-5] the vendor-deletion backoff doubles, never waits > 1 h, and stays within ~24 h', () => {
+    const delays = retryDelays(DEFAULT_VENDOR_RETRY);
+    expect(delays[0]).toBe(1_000);
+    expect(Math.max(...delays)).toBeLessThanOrEqual(3_600_000);
+    const total = delays.reduce((a, b) => a + b, 0);
+    expect(total).toBeLessThanOrEqual(24 * 3_600_000);
+    expect(total).toBeGreaterThan(20 * 3_600_000);
   });
 
   it('[B5] a retry after a 40 s drop never overflows chk_voice_seconds_cap, even with teardown jitter', () => {
     fc.assert(
       fc.property(fc.integer({ min: 0, max: 44 }), fc.integer({ min: 0, max: 60 }), (drop, jitter) => {
-        const first = quotaAfterCall(fresh, drop);
+        const first = verifiedCall(fresh, drop);
         const d = decideVoiceCall(first);
         if (!d.allowed) throw new Error('retry expected');
-        const after = quotaAfterCall(first, d.maxDurationSeconds + jitter);
+        const held = reserveCall(first, d.kind, d.maxDurationSeconds);
+        expect(held.secondsUsed).toBeLessThanOrEqual(secondsCap(false));
+        const after = reconcileCall(held, d.maxDurationSeconds, d.maxDurationSeconds + jitter, 'VERIFIED');
         expect(after.secondsUsed).toBeLessThanOrEqual(secondsCap(false));
         expect(first.secondsUsed + d.maxDurationSeconds).toBeLessThanOrEqual(480);
       }),
@@ -55,7 +99,8 @@ describe('[T3-G5] voice quota & B5 mint caps', () => {
       paidBonusAvailable: true,
     };
     expect(decideVoiceCall(q)).toEqual({ allowed: true, kind: 'BONUS', maxDurationSeconds: 260 });
-    expect(quotaAfterCall(q, 400).secondsUsed).toBe(980); // LEAST clamp
+    const held = reserveCall(q, 'BONUS', 260);
+    expect(reconcileCall(held, 260, 400, 'VERIFIED').secondsUsed).toBe(980); // LEAST clamp
     expect(decideVoiceCall({ ...q, secondsUsed: 960 })).toEqual({ allowed: false });
     expect(decideVoiceCall({ ...fresh, abuseBanned: true })).toEqual({ allowed: false });
   });
@@ -139,13 +184,24 @@ describe('[T3-G6] slots, intent router and session_ref', () => {
     });
   });
 
-  it('session_ref is unforgeable and binds exactly one session id', () => {
-    const signer = new SessionRefSigner('k'.repeat(40));
-    const id = '0193f2a0-0000-7000-8000-0000000000aa';
-    const ref = signer.sign(id);
-    expect(signer.verify(ref)).toBe(id);
-    expect(signer.verify(ref.replace(/.$/, ref.endsWith('A') ? 'B' : 'A'))).toBeUndefined();
-    expect(signer.verify(`0193f2a0-0000-7000-8000-0000000000ab${ref.slice(36)}`)).toBeUndefined();
-    expect(new SessionRefSigner('x'.repeat(40)).verify(ref)).toBeUndefined();
+  it('[MEDIUM-2] CB-01 blocks voice for cold traffic only while the breaker mode says so', () => {
+    expect(coldTrafficBlocksVoice('CHAT_REDIRECT_COLD', 'COLD')).toBe(true);
+    expect(coldTrafficBlocksVoice('CHAT_REDIRECT_COLD', 'WARM')).toBe(false);
+    expect(coldTrafficBlocksVoice('ALLOW', 'COLD')).toBe(false);
+  });
+
+  it('[MEDIUM-7] chat replies with foreign links, money amounts or dates are withheld', () => {
+    const allowed = [{ host: 'polimi.it', allowSubdomains: true }];
+    expect(screenReply('Which field did you study?', allowed)).toEqual({ ok: true });
+    expect(screenReply('See https://www.polimi.it/en/international for details.', allowed)).toEqual({
+      ok: true,
+    });
+    expect(screenReply('Apply at https://cheap-agency.example.com now', allowed)).toMatchObject({
+      reason: 'URL',
+    });
+    expect(screenReply('Tuition is only €3,943 per year!', allowed)).toMatchObject({ reason: 'MONEY' });
+    expect(screenReply('The fee is 3943 EUR.', allowed)).toMatchObject({ reason: 'MONEY' });
+    expect(screenReply('The deadline is 15 July.', allowed)).toMatchObject({ reason: 'DATE' });
+    expect(screenReply('Deadline 2027-07-15', allowed)).toMatchObject({ reason: 'DATE' });
   });
 });

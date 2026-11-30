@@ -1,11 +1,11 @@
 {
-  "key": "8be612907c4624641d39c4b663a56bd2dc7e93ff53a9d82122c05c87b6a06e6e",
+  "key": "1f7d22bb1b37f02ee050c128678b77d1d25032d5fd0c824eeceb63cfeb9b23c7",
   "material": {
     "route": "RTE-wiki.baseline_extract",
     "promptHash": "adf3a7fcde67f0a60628a4b3f008082aa6f236b8ef709a6bebbb7114aff7ffa1",
     "tier": "gg.flash",
     "excludeFamily": null,
-    "inputHash": "8078fdf6f5227fb41417fb458acef639c9a313de944f1da21791f6447f1bb54a"
+    "inputHash": "383fe3546372fbf35aaff2711314d3f72c855c867fa38e652cf40c5947b61c1a"
   },
   "note": "curator-verify baseabstain: WF-19 baseline_extract (gg.flash)",
   "response": {

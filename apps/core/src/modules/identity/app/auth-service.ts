@@ -76,7 +76,12 @@ export class AuthService {
 
   // ---- OIDC -----------------------------------------------------------------------------------------------
 
-  async mintNonce(provider: OidcProvider): Promise<{ nonce: string; expires_at: string }> {
+  async mintNonce(
+    provider: OidcProvider,
+    ctx: RequestContext,
+  ): Promise<{ nonce: string; expires_at: string }> {
+    // MEDIUM-4: unauthenticated endpoint -> per-IP rate limit (rows are purged by `purgeExpired`)
+    await this.limit(`oidc-nonce:ip:${this.deps.crypto.ipHash(ctx.ip ?? 'unknown')}`, 30, 60);
     const nonce = this.deps.crypto.newToken();
     const expiresAt = new Date(this.deps.clock.now().getTime() + NONCE_TTL_MS);
     await this.deps.store.insertNonce(sha256Hex(nonce), provider, expiresAt);
@@ -107,11 +112,13 @@ export class AuthService {
     let applicant = await this.deps.store.findApplicantBySub(provider, verified.subject);
     if (applicant === undefined) {
       if (verified.email === undefined) throw new ApiError('OIDC_TOKEN_INVALID', 'id_token carries no email');
+      // HIGH-2: an identity provider that has not verified the address may neither create nor link an account
+      if (!verified.emailVerified) throw new ApiError('OIDC_TOKEN_INVALID', 'id_token email is not verified');
       const email = canonicalEmail(verified.email);
       const byEmail = await this.deps.store.findApplicantByEmailHmac(this.deps.crypto.emailHmac(email));
       if (byEmail !== undefined) {
         // link ONLY to a verified-email account, and only through a provider-verified email; anchor untouched
-        if (!verified.emailVerified || byEmail.emailVerifiedAt === null) {
+        if (byEmail.emailVerifiedAt === null) {
           throw new ApiError(
             'STATE_CONFLICT',
             'this email belongs to an account that must sign in by email first',
@@ -128,7 +135,7 @@ export class AuthService {
         applicant = await this.createApplicant({
           email,
           anchor: this.deps.crypto.anchorHmac(provider === 'GOOGLE' ? 'g' : 'a', verified.subject),
-          emailVerified: verified.emailVerified,
+          emailVerified: true,
           googleSub: provider === 'GOOGLE' ? verified.subject : null,
           appleSub: provider === 'APPLE' ? verified.subject : null,
           language: 'az',
@@ -250,7 +257,14 @@ export class AuthService {
   ): Promise<IssuedSession> {
     const existing = await this.deps.store.findApplicantByEmailHmac(this.deps.crypto.emailHmac(email));
     if (existing !== undefined) {
-      if (existing.emailVerifiedAt === null) await this.deps.store.markEmailVerified(existing.id);
+      if (existing.emailVerifiedAt === null) {
+        // HIGH-2 defence in depth: an unverified account that carries an OIDC link may have been squatted; the
+        // email owner proves control now, so the foreign links are dropped and every earlier session is revoked
+        if (existing.googleSub !== null || existing.appleSub !== null) {
+          await this.deps.store.unlinkSubjectsAndRevokeSessions(existing.id);
+        }
+        await this.deps.store.markEmailVerified(existing.id);
+      }
       return this.issueSession(existing, ctx);
     }
     const created = await this.createApplicant({
@@ -333,6 +347,11 @@ export class AuthService {
     if (refreshToken !== undefined && refreshToken !== '') {
       await this.deps.store.revokeFamilyByRefreshToken(sha256Hex(refreshToken), 'LOGOUT');
     }
+  }
+
+  /** HIGH-4 / MEDIUM-4 TTL purge: spent or expired OTP challenges, OIDC nonces and idempotency records. */
+  purgeExpired(): Promise<{ challenges: number; nonces: number; idempotency: number }> {
+    return this.deps.store.purgeExpiredCredentials();
   }
 
   listSessions(applicantId: string): Promise<SessionSummary[]> {
