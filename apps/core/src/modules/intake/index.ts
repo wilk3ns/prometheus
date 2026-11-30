@@ -15,7 +15,20 @@ export {
 } from './app/intake-service.js';
 export { VoiceWebhooks, type VoiceWebhookDeps } from './app/voice-webhooks.js';
 export { PostCallSteps } from './app/post-call.js';
-export { VoiceReconciler, type ReconcilerConfig, type SweepReport } from './app/voice-reconciler.js';
+export { VoiceMeter, type MeterOutcome, type StructuredLog } from './app/voice-meter.js';
+export { VoicePolicyGate } from './app/voice-policy.js';
+export {
+  ConversationAttribution,
+  type Attribution,
+  type UnattributedReason,
+} from './app/voice-attribution.js';
+export { UnattributedCalls, type UnattributedSettlement } from './app/unattributed-call.js';
+export {
+  VoiceReconciler,
+  type ReconcilerConfig,
+  type ReconcilerDeps,
+  type SweepReport,
+} from './app/voice-reconciler.js';
 export type {
   ChatBudgetPort,
   IntakeStore,
@@ -39,11 +52,16 @@ export {
   reserveCall,
   refundCall,
   reconcileCall,
+  chargeExtraCall,
+  unpaidWorstCaseSeconds,
+  AGENT_VARIANT_SECONDS,
   secondsCap,
   isUzbekistan,
   SLOT_TTL_SECONDS,
   VOICE_CALL_CAP_USD,
+  voicePlatformUsd,
   voiceCallKey,
+  unattributedCallKey,
   coldTrafficBlocksVoice,
   type QuotaState,
   type CallKind,

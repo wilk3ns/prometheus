@@ -22,6 +22,9 @@ import {
   refundCall,
   reserveCall,
   voiceCallKey,
+  unattributedCallKey,
+  chargeExtraCall,
+  voicePlatformUsd,
   VOICE_CALL_CAP_USD,
   type CallKind,
   type QuotaState,
@@ -40,6 +43,7 @@ import type {
   SessionRow,
   SlotAcquisition,
   StoredSlot,
+  UnattributedOpened,
   VoiceLedgerRow,
 } from '../app/ports.js';
 
@@ -52,11 +56,6 @@ import type {
 const UNIQUE_VIOLATION = '23505';
 const VOICE_PROMPT_HASH = sha256Hex('voice:elevenlabs:agents-standard');
 const VOICE_ROUTE = 'VOICE.post_call';
-
-/** Rounds UP to the 6-decimal econ precision, ignoring binary floating-point noise below 1e-9 USD. */
-function usd6(n: number): number {
-  return Math.ceil(n * 1_000_000 - 1e-3) / 1_000_000;
-}
 
 /** SQL twin of identity `isMinor` (`chk_completed_minor_ack` semantics). */
 const MINOR_SQL = sql<boolean>`(a.dob > ((now() AT TIME ZONE 'UTC')::date - INTERVAL '18 years'))`;
@@ -321,7 +320,7 @@ export class KyselyIntakeStore implements IntakeStore {
               call_key: voiceCallKey(record.id),
               route: VOICE_ROUTE,
               cap_usd: VOICE_CALL_CAP_USD.toFixed(6),
-              reserved_usd: usd6((decision.maxDurationSeconds / 60) * rate).toFixed(6),
+              reserved_usd: voicePlatformUsd(decision.maxDurationSeconds, rate).toFixed(6),
             })
             .execute();
           const stored = await trx
@@ -414,6 +413,49 @@ export class KyselyIntakeStore implements IntakeStore {
   async findSessionById(sessionId: string): Promise<SessionRow | undefined> {
     const r = await this.sessionQuery().where('s.id', '=', sessionId).executeTakeFirst();
     return r === undefined ? undefined : toSession(r);
+  }
+
+  async findSessionByConversation(conversationId: string): Promise<SessionRow | undefined> {
+    const r = await this.sessionQuery()
+      .where('s.provider_conversation_id', '=', conversationId)
+      .executeTakeFirst();
+    return r === undefined ? undefined : toSession(r);
+  }
+
+  async openUnattributedCall(
+    conversationId: string,
+    chargeExtraCallToSlot: string | undefined,
+  ): Promise<UnattributedOpened> {
+    return this.db.transaction().execute(async (trx): Promise<UnattributedOpened> => {
+      // the call budget row is the idempotency gate: a replayed webhook never charges the extra call twice
+      const opened = await trx
+        .insertInto('econ.call_budget')
+        .values({
+          call_key: unattributedCallKey(conversationId),
+          route: VOICE_ROUTE,
+          cap_usd: VOICE_CALL_CAP_USD.toFixed(6),
+          reserved_usd: '0',
+        })
+        .onConflict((oc) => oc.column('call_key').doNothing())
+        .returning('call_key')
+        .executeTakeFirst();
+      if (opened === undefined) return { firstSeen: false, extraCallCharged: false };
+      if (chargeExtraCallToSlot === undefined) return { firstSeen: true, extraCallCharged: false };
+      const slot = await trx
+        .selectFrom('intake.voice_slot')
+        .select('applicant_id')
+        .where('id', '=', chargeExtraCallToSlot)
+        .executeTakeFirst();
+      const quota = slot === undefined ? undefined : await this.lockQuota(trx, slot.applicant_id);
+      if (slot === undefined || quota === undefined) return { firstSeen: true, extraCallCharged: false };
+      const next = chargeExtraCall(quota);
+      await trx
+        .updateTable('intake.voice_quota')
+        .set({ calls_used: next.callsUsed, seconds_used: next.secondsUsed, updated_at: sql`now()` })
+        .where('applicant_id', '=', slot.applicant_id)
+        .execute();
+      return { firstSeen: true, extraCallCharged: true };
+    });
   }
 
   async bindConversation(sessionId: string, conversationId: string): Promise<BindOutcome> {
@@ -641,7 +683,14 @@ export class KyselyIntakeStore implements IntakeStore {
     const rows = await this.db
       .selectFrom('intake.voice_slot as v')
       .innerJoin('intake.intake_session as s', 's.id', 'v.id')
-      .select(['v.id', 'v.acquired_at', 'v.expires_at', 'v.conversation_id', 's.voice_agent_profile'])
+      .select([
+        'v.id',
+        'v.acquired_at',
+        'v.expires_at',
+        'v.conversation_id',
+        'v.reserved_seconds',
+        's.voice_agent_profile',
+      ])
       .where('v.release_reason', '=', 'EXPIRED')
       .where('v.reconciled_at', 'is', null)
       .where('v.expires_at', '<=', sql<Date>`now() - make_interval(secs => ${graceSeconds})`)
@@ -654,6 +703,7 @@ export class KyselyIntakeStore implements IntakeStore {
       acquiredAt: r.acquired_at,
       expiresAt: r.expires_at,
       conversationId: r.conversation_id,
+      reservedSeconds: r.reserved_seconds ?? 0,
     }));
   }
 

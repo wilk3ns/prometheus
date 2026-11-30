@@ -161,9 +161,20 @@ const ProdAdapterEnv = z.object({
   SMTP_HOST: z.string().min(1).optional(),
   SMTP_PORT: Port.default(587),
   ELEVENLABS_BASE_URL: z.url({ protocol: /^https$/ }).default('https://api.elevenlabs.io'),
+  // one fixed-duration vendor agent per profile x call variant (T3 cycle-3 ruling: FREE 480 s, RETRY 435 s, BONUS 465 s)
   ELEVENLABS_AGENT_ID_NO_AUDIO: z.string().min(1),
+  ELEVENLABS_AGENT_ID_NO_AUDIO_RETRY: z.string().min(1),
+  ELEVENLABS_AGENT_ID_NO_AUDIO_BONUS: z.string().min(1),
   ELEVENLABS_AGENT_ID_QA_AUDIO_30D: z.string().min(1),
+  ELEVENLABS_AGENT_ID_QA_AUDIO_30D_RETRY: z.string().min(1),
+  ELEVENLABS_AGENT_ID_QA_AUDIO_30D_BONUS: z.string().min(1),
 });
+
+export interface VoiceAgentVariantIds {
+  readonly FREE: string;
+  readonly RETRY: string;
+  readonly BONUS: string;
+}
 
 export interface ProdAdapterConfig {
   readonly valkeyUrl: string;
@@ -174,7 +185,10 @@ export interface ProdAdapterConfig {
     | { readonly provider: 'RESEND'; readonly from: string };
   readonly elevenlabs: {
     readonly baseUrl: string;
-    readonly agentIds: { readonly NO_AUDIO: string; readonly QA_AUDIO_30D: string };
+    readonly agentIds: {
+      readonly NO_AUDIO: VoiceAgentVariantIds;
+      readonly QA_AUDIO_30D: VoiceAgentVariantIds;
+    };
   };
 }
 
@@ -196,8 +210,16 @@ export function loadProdAdapterConfig(env: Readonly<Record<string, string | unde
     elevenlabs: {
       baseUrl: e.ELEVENLABS_BASE_URL,
       agentIds: {
-        NO_AUDIO: e.ELEVENLABS_AGENT_ID_NO_AUDIO,
-        QA_AUDIO_30D: e.ELEVENLABS_AGENT_ID_QA_AUDIO_30D,
+        NO_AUDIO: {
+          FREE: e.ELEVENLABS_AGENT_ID_NO_AUDIO,
+          RETRY: e.ELEVENLABS_AGENT_ID_NO_AUDIO_RETRY,
+          BONUS: e.ELEVENLABS_AGENT_ID_NO_AUDIO_BONUS,
+        },
+        QA_AUDIO_30D: {
+          FREE: e.ELEVENLABS_AGENT_ID_QA_AUDIO_30D,
+          RETRY: e.ELEVENLABS_AGENT_ID_QA_AUDIO_30D_RETRY,
+          BONUS: e.ELEVENLABS_AGENT_ID_QA_AUDIO_30D_BONUS,
+        },
       },
     },
   };

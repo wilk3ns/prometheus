@@ -37,7 +37,14 @@ seconds + USD on `econ.call_budget` `voice:<slot id>`), refunded only on MINT_FA
 HMAC-verified post-call, and charged as a FULL call when no verified post-call arrives (the sweeper then finds the
 conversation through the vendor by its server-side correlation id, meters and deletes it). The client receives only
 `{ session_id, conversation_token, voice_agent_profile, slot_expires_at }`; the duration cap is the vendor agent
-setting (client overrides disabled, asserted at boot). Chat: 40 turns per session, 3 sessions and $0.25 per applicant
+setting: one fixed agent per profile x call kind (FREE 480 s, RETRY 435 s, BONUS 465 s), picked server-side at mint,
+client overrides disabled. An unverifiable agent policy disables VOICE only (`503 VOICE_UNAVAILABLE`, P1
+`VOICE_POLICY_UNVERIFIED`, re-verified every sweep); the core, auth and chat stay up. Attribution reads only the
+server-set `metadata.participant_name`, never the client SDK `user_id`. A verified conversation that cannot be
+attributed to its own slot fails closed: metered under `voice:unattributed:<conversation id>`, purged at the vendor
+(durable workflow) and raised as P1 `VOICE_UNATTRIBUTED_CONVERSATION`; a second conversation on one token also
+charges the applicant one extra full call. A slot with no vendor conversation meters its reservation (P1
+`VOICE_NO_VENDOR_CONVERSATION`). The sweeper lists each profile once per sweep, following the vendor cursor. Chat: 40 turns per session, 3 sessions and $0.25 per applicant
 per UTC day. Migration `2026112900004_t3_hardening.sql` (additive; 0003 stays verbatim) pins `search_path` on every
 app function, makes the minor-notice hash immutable and grants `ops_correct_applicant_profile` to `ops_admin` only.
 
@@ -45,7 +52,7 @@ APPLICANT_PII model endpoints are host-bound:
 `OPENAI_PII_ALLOWED_HOSTS` (default `*.openai.azure.com,*.cognitiveservices.azure.com`; `api.openai.com` only if listed)
 and `VERTEX_PII_ALLOWED_HOSTS` (default `*-aiplatform.googleapis.com,aiplatform.googleapis.com`); the consumer Gemini
 API is always refused for applicant data. Production adapter config (`loadProdAdapterConfig`): `MAIL_PROVIDER`,
-`MAIL_FROM`, `SMTP_HOST`, `TURNSTILE_HOSTNAMES`, `ELEVENLABS_BASE_URL`, `ELEVENLABS_AGENT_ID_NO_AUDIO`, `ELEVENLABS_AGENT_ID_QA_AUDIO_30D`,
+`MAIL_FROM`, `SMTP_HOST`, `TURNSTILE_HOSTNAMES`, `ELEVENLABS_BASE_URL`, `ELEVENLABS_AGENT_ID_{NO_AUDIO,QA_AUDIO_30D}` plus their `_RETRY` / `_BONUS` variants (six fixed-duration agents: 480 / 435 / 465 s),
 TLS `VALKEY_URL`; secrets via SecretsPort only.
 
 ## T2 at a glance

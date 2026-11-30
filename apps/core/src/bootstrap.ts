@@ -16,11 +16,15 @@ import {
   type IdentityStore,
 } from './modules/identity/index.js';
 import {
+  ConversationAttribution,
   IntakeService,
   KyselyIntakeStore,
   PostCallSteps,
   RouterIntakeChat,
   RouterSlotExtractor,
+  UnattributedCalls,
+  VoiceMeter,
+  VoicePolicyGate,
   VoiceReconciler,
   VoiceWebhooks,
   registerPostCallWorkflow,
@@ -61,7 +65,12 @@ export interface CoreRuntime {
   readonly idempotencyStore: IdempotencyStore;
   readonly intakeStore: IntakeStore;
   readonly reconciler: VoiceReconciler;
-  /** One sweep: voice reconciliation + vendor re-drive (V1 / HIGH-5) and the credential TTL purge (HIGH-4). */
+  /** LOW-1: voice availability (vendor agent policy verified); re-verified on every sweep. */
+  readonly voicePolicy: VoicePolicyGate;
+  /**
+   * One sweep: voice policy re-verification (LOW-1), voice reconciliation + vendor re-drive (V1 / HIGH-5) and the
+   * credential TTL purge (HIGH-4).
+   */
   sweep(): Promise<Record<string, unknown>>;
   close(): Promise<void>;
 }
@@ -88,8 +97,10 @@ export async function openCoreRuntime(
   const ids = createUuidV7Generator(clock);
   const economics = new KyselyEconomics(db, ids);
   const router = new ModelRouter({ adapters: await buildAdapters(ai, secrets), economics });
-  // V1: refuse to start unless the vendor enforces the duration cap server-side with client overrides disabled
-  await adapters.voice.verifyServerSidePolicy();
+  // V1 + LOW-1: voice starts only once the vendor enforces the per-variant duration caps server-side with client
+  // overrides disabled; an unverifiable policy disables VOICE only (the core, auth and chat stay up)
+  const voicePolicy = new VoicePolicyGate(adapters.voice, log);
+  await voicePolicy.verify();
   const catalog = new KyselyMatchCatalog(db);
   const matching = new MatchService({
     catalog,
@@ -124,10 +135,12 @@ export async function openCoreRuntime(
     appPublicOrigin: config.appPublicOrigin,
   });
   // durable voice workflows are registered before DBOS launches (DBOS requirement)
+  const meter = new VoiceMeter(intakeStore, adapters.voice, log);
   const workflow = registerPostCallWorkflow(
-    new PostCallSteps(intakeStore, adapters.voice, log),
+    new PostCallSteps(intakeStore, adapters.voice, meter, log),
     config.voice.vendorRetry,
   );
+  const unattributed = new UnattributedCalls(intakeStore, meter, workflow, log);
   const profile = new ProfileService({
     store: identityStore,
     crypto,
@@ -141,6 +154,7 @@ export async function openCoreRuntime(
     matcher: matching,
     bot: adapters.bot,
     voice: adapters.voice,
+    voicePolicy,
     ids,
     clock,
     rateLimit: adapters.rateLimit,
@@ -165,13 +179,18 @@ export async function openCoreRuntime(
     matcher: matching,
     extractor: new RouterSlotExtractor(router),
     workflow,
+    attribution: new ConversationAttribution(intakeStore, adapters.voice),
+    unattributed,
     nowMs: () => clock.now().getTime(),
     awaitWorkflowMs: config.voice.webhookAwaitMs,
   });
-  const reconciler = new VoiceReconciler(intakeStore, adapters.voice, workflow, clock, {
-    graceSeconds: config.voice.reconcileGraceSeconds,
-    redriveAfterSeconds: config.voice.redriveAfterSeconds,
-  });
+  const reconciler = new VoiceReconciler(
+    { store: intakeStore, voice: adapters.voice, workflow, meter, unattributed, clock, log },
+    {
+      graceSeconds: config.voice.reconcileGraceSeconds,
+      redriveAfterSeconds: config.voice.redriveAfterSeconds,
+    },
+  );
   const pg = config.postgres;
   await launchCoreDurable(
     `postgres://app_core:${encodeURIComponent(password)}@${pg.host}:${pg.port}/${pg.database}?sslmode=${pg.sslmode}`,
@@ -194,10 +213,12 @@ export async function openCoreRuntime(
     idempotencyStore,
     intakeStore,
     reconciler,
+    voicePolicy,
     async sweep() {
+      const voiceAvailable = await voicePolicy.verify();
       const voice = await reconciler.runOnce();
       const purged = await auth.purgeExpired();
-      return { ...voice, purged };
+      return { ...voice, voiceAvailable, purged };
     },
     async close() {
       await shutdownCoreDurable();

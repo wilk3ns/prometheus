@@ -94,6 +94,15 @@ export interface ExpiredSlot {
   readonly acquiredAt: Date;
   readonly expiresAt: Date;
   readonly conversationId: string | null;
+  /** Seconds reserved at acquisition (the full-call charge basis). */
+  readonly reservedSeconds: number;
+}
+
+/** Outcome of opening the budget of an unattributable conversation (idempotent per conversation id). */
+export interface UnattributedOpened {
+  /** False on a replay: the conversation was already opened (and any extra call already charged). */
+  readonly firstSeen: boolean;
+  readonly extraCallCharged: boolean;
 }
 
 export type ChatSessionOutcome = 'CREATED' | 'DAILY_SESSION_CAP';
@@ -131,6 +140,17 @@ export interface IntakeStore {
   releaseAfterMintFailure(sessionId: string): Promise<void>;
   findSession(applicantId: string, sessionId: string): Promise<SessionRow | undefined>;
   findSessionById(sessionId: string): Promise<SessionRow | undefined>;
+  /** LOW-2: the session a conversation is already bound to (no vendor round trip). */
+  findSessionByConversation(conversationId: string): Promise<SessionRow | undefined>;
+  /**
+   * T3 cycle-2 HIGH: opens `econ.call_budget` `voice:unattributed:<conversation>` for a verified conversation that
+   * cannot be attributed to its own slot and, on a slot MISMATCH, charges that slot's applicant one extra FULL call
+   * in the same transaction. Idempotent: the budget row gates the charge.
+   */
+  openUnattributedCall(
+    conversationId: string,
+    chargeExtraCallToSlot: string | undefined,
+  ): Promise<UnattributedOpened>;
   /** Binds the vendor conversation id (vendor-reported correlation) to a non-abandoned voice session. */
   bindConversation(sessionId: string, conversationId: string): Promise<BindOutcome>;
   /** GR-AI-031: never overwrites a USER_EDITED value unless the new source is USER_EDITED too. */
@@ -171,7 +191,10 @@ export interface IntakeStore {
   expireStaleSlots(): Promise<number>;
   /** Sweeper: expired slots without a reconciliation, older than `graceSeconds` past expiry. */
   unreconciledExpiredSlots(graceSeconds: number): Promise<ExpiredSlot[]>;
-  /** Sweeper: no vendor conversation exists for the slot; the reserved call stays charged. */
+  /**
+   * Sweeper: no vendor conversation was found for the slot. Called only AFTER the reservation was metered (cycle-2
+   * HIGH): the reserved call stays charged on the quota and the USD reservation is settled into the ledger row.
+   */
   markReconciledWithoutConversation(slotId: string): Promise<void>;
   /** Sweeper: reconciled NO_AUDIO conversations whose vendor deletion was not confirmed (re-drive). */
   pendingVendorDeletions(olderThanSeconds: number): Promise<string[]>;
@@ -181,6 +204,11 @@ export interface IntakeStore {
   meterVoice(callKey: string, rows: readonly VoiceLedgerRow[]): Promise<number>;
   /** U-2: every vendor footprint of the applicant not confirmed deleted (bound conversations + unbound slots). */
   vendorPurgeTargets(applicantId: string): Promise<VendorPurgeTarget[]>;
+}
+
+/** LOW-1: whether voice may start (the vendor agent policy was verified); chat never depends on it. */
+export interface VoiceAvailability {
+  isAvailable(): boolean;
 }
 
 /** Per-applicant daily chat budget (atomic reservation on `econ.call_budget`; the cap is never exceeded). */

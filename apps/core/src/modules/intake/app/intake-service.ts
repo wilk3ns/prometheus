@@ -40,6 +40,7 @@ import type {
   SessionRow,
   SlotAcquisition,
   StoredSlot,
+  VoiceAvailability,
 } from './ports.js';
 
 /**
@@ -77,6 +78,8 @@ export interface IntakeServiceDeps {
   readonly matcher: Matcher;
   readonly bot: BotProtectionPort;
   readonly voice: VoiceAgentPort;
+  /** LOW-1: voice is refused (503 VOICE_UNAVAILABLE) while the vendor agent policy is unverified; chat stays up. */
+  readonly voicePolicy: VoiceAvailability;
   readonly ids: IdGen;
   readonly clock: ClockPort;
   readonly config: IntakeConfig;
@@ -217,6 +220,7 @@ export class IntakeService {
       };
     }
 
+    if (!this.deps.voicePolicy.isAvailable()) throw new ApiError('VOICE_UNAVAILABLE');
     const acquired = await acquireVoiceSlot(this.deps.store, record, {
       maxConcurrent: Math.min(this.deps.config.maxConcurrent, this.deps.config.planConcurrency),
       slotTtlSeconds: SLOT_TTL_SECONDS,
@@ -233,7 +237,8 @@ export class IntakeService {
     try {
       ({ conversationToken: token } = await this.deps.voice.mintConversationToken({
         profile: acquired.storedProfile,
-        maxDurationSeconds: acquired.maxDurationSeconds,
+        // MEDIUM-1: the call kind picks the fixed-duration vendor agent server-side (480 / 435 / 465 s)
+        variant: acquired.callKind,
         correlationId: sessionId,
         dynamicVariables,
       }));

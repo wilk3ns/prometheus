@@ -51,7 +51,7 @@ describe('[T3-G3] local fakes and transport guards', () => {
     const voice = new VoiceAgentFake(SECRET);
     const mint = {
       profile: 'NO_AUDIO' as const,
-      maxDurationSeconds: 480,
+      variant: 'FREE' as const,
       correlationId: 'slot-1',
       dynamicVariables: {},
     };

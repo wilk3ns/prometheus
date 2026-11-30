@@ -3,13 +3,9 @@ import { ApiError, ElevenLabsPostCall, type VoiceToolCall } from '@prometheus/co
 import type { VoiceAgentPort } from '@prometheus/infra-ports';
 import { completeness, toAcademicProfile, toMatchInput, validatePatches } from '../domain/slots.js';
 import { slotMap, type Matcher } from './intake-service.js';
-import type {
-  IntakeStore,
-  PostCallSummary,
-  PostCallWorkflowPort,
-  SessionRow,
-  SlotExtractorPort,
-} from './ports.js';
+import type { IntakeStore, PostCallSummary, PostCallWorkflowPort, SlotExtractorPort } from './ports.js';
+import type { UnattributedCalls } from './unattributed-call.js';
+import type { ConversationAttribution } from './voice-attribution.js';
 
 /**
  * ElevenLabs webhooks (ENG-T3 §4.4; T3 review V1). Binding is SERVER-SIDE: the vendor reports, for a conversation
@@ -19,7 +15,9 @@ import type {
  *    `save_profile_slots` (STT, never over USER_EDITED) and `preview_match_count` ($0 L1 + L2 count);
  *  - post-call: HMAC over the RAW body with timestamp tolerance (401 otherwise); Data Collection slots reconciled
  *    as STT while the session is still ACTIVE (LOW-7); then the single-flight durable WF-11.
- * A verified post-call the vendor cannot attribute is acknowledged and left to the reconciler sweeper.
+ * A verified post-call that cannot be attributed to its own slot (no / unknown correlation, a second conversation
+ * on a slot, an inactive session) FAILS CLOSED (T3 cycle-2 HIGH): it is metered as our cost, purged at the vendor
+ * and raised as P1, and a second conversation on a slot is charged to that slot's applicant as an extra call.
  */
 export interface VoiceWebhookDeps {
   readonly store: IntakeStore;
@@ -28,6 +26,8 @@ export interface VoiceWebhookDeps {
   readonly matcher: Matcher;
   readonly extractor: SlotExtractorPort;
   readonly workflow: PostCallWorkflowPort;
+  readonly attribution: ConversationAttribution;
+  readonly unattributed: UnattributedCalls;
   readonly nowMs: () => number;
   /** How long the webhook waits for WF-11 before acknowledging (the run continues durably). */
   readonly awaitWorkflowMs: number;
@@ -45,22 +45,14 @@ const unauthorized = () => new ApiError('WEBHOOK_SIGNATURE_INVALID');
 export class VoiceWebhooks {
   constructor(private readonly deps: VoiceWebhookDeps) {}
 
-  /** The voice session the vendor attributes `conversationId` to, bound to it; `undefined` when not attributable. */
-  private async attributedSession(conversationId: string): Promise<SessionRow | undefined> {
-    const facts = await this.deps.voice.getConversationFacts(conversationId);
-    if (!facts.found || facts.correlationId === undefined) return undefined;
-    const session = await this.deps.store.findSessionById(facts.correlationId);
-    if (session === undefined) return undefined;
-    const bound = await this.deps.store.bindConversation(session.id, conversationId);
-    if (bound === 'MISMATCH' || bound === 'INACTIVE') return undefined;
-    return (await this.deps.store.findSessionById(session.id)) ?? undefined;
-  }
-
   async tool(tool: string, secretHeader: string | undefined, call: VoiceToolCall) {
     if (!secretEquals(secretHeader, this.deps.toolSecret)) throw unauthorized();
-    const session = await this.attributedSession(call.conversation_id);
-    // tools run only while the call holds its slot (the conversation is live)
-    if (session === undefined || !session.slotActive || session.status !== 'ACTIVE') throw unauthorized();
+    const attributed = await this.deps.attribution.resolve(call.conversation_id);
+    // tools run only for an attributed call that holds its slot (the conversation is live); the post-call webhook
+    // settles anything unattributed
+    if (attributed.kind !== 'ATTRIBUTED') throw unauthorized();
+    const session = attributed.session;
+    if (!session.slotActive || session.status !== 'ACTIVE') throw unauthorized();
 
     if (tool === 'save_profile_slots') {
       const { valid, rejected } = validatePatches(call.slots ?? []);
@@ -112,9 +104,24 @@ export class VoiceWebhooks {
       return { status: 'IGNORED' as const, type: event.type.slice(0, 64) };
     }
     const conversationId = event.data.conversation_id;
-    const session = await this.attributedSession(conversationId);
-    // verified but not attributable to a slot: acknowledged; the reconciler sweeper owns the call (charged as full)
-    if (session === undefined) return { status: 'UNATTRIBUTED' as const };
+    const durationSeconds = Math.round(event.data.metadata.call_duration_secs);
+    const attributed = await this.deps.attribution.resolve(conversationId);
+    if (attributed.kind === 'UNATTRIBUTED') {
+      const settled = await this.deps.unattributed.settle({
+        conversationId,
+        reason: attributed.reason,
+        durationSeconds,
+        llmCostUsd: attributed.facts.llmCostUsd,
+        mismatchedSlotId: attributed.mismatchedSlotId,
+      });
+      return {
+        status: 'UNATTRIBUTED' as const,
+        reason: attributed.reason,
+        call_cost_usd: settled.callCostUsd,
+        extra_call_charged: settled.extraCallCharged,
+      };
+    }
+    const session = attributed.session;
 
     // WF-11 step 2 (before the durable run: no applicant data is ever a workflow input in dbos_core); LOW-7: never
     // after the intake was completed
@@ -143,7 +150,7 @@ export class VoiceWebhooks {
     const started = await this.deps.workflow.start({
       conversationId,
       slotId: session.id,
-      durationSeconds: Math.round(event.data.metadata.call_duration_secs),
+      durationSeconds,
       endedReason: (event.data.status ?? 'done').slice(0, 64),
       mode: 'VERIFIED',
     });

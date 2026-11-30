@@ -9,6 +9,10 @@ import {
   decideVoiceCall,
   reconcileCall,
   refundCall,
+  chargeExtraCall,
+  unpaidWorstCaseSeconds,
+  AGENT_VARIANT_SECONDS,
+  VOICE_CALL_CAP_USD,
   reserveCall,
   retryDelays,
   screenReply,
@@ -39,13 +43,13 @@ const fresh: QuotaState = {
 };
 
 describe('[T3-G5] voice quota & B5 mint caps', () => {
-  it('first call 480 s; <45 s short-drop retry = 480 - used; then exhausted', () => {
+  it('[MEDIUM-1-cycle2] first call 480 s; <45 s short-drop retry = the fixed 435 s agent; then exhausted', () => {
     expect(decideVoiceCall(fresh)).toEqual({ allowed: true, kind: 'FREE', maxDurationSeconds: 480 });
     const dropped = verifiedCall(fresh, 40);
     expect(dropped).toMatchObject({ callsUsed: 1, secondsUsed: 40, retryUsed: false });
-    expect(decideVoiceCall(dropped)).toEqual({ allowed: true, kind: 'RETRY', maxDurationSeconds: 440 });
-    const afterRetry = verifiedCall(dropped, 440);
-    expect(afterRetry).toMatchObject({ callsUsed: 2, secondsUsed: 480, retryUsed: true });
+    expect(decideVoiceCall(dropped)).toEqual({ allowed: true, kind: 'RETRY', maxDurationSeconds: 435 });
+    const afterRetry = verifiedCall(dropped, 435);
+    expect(afterRetry).toMatchObject({ callsUsed: 2, secondsUsed: 475, retryUsed: true });
     expect(decideVoiceCall(afterRetry)).toEqual({ allowed: false });
     expect(decideVoiceCall(verifiedCall(fresh, 45))).toEqual({ allowed: false });
   });
@@ -58,8 +62,8 @@ describe('[T3-G5] voice quota & B5 mint caps', () => {
     expect(reconcileCall(reserved, 480, 30, 'EXPIRED').secondsUsed).toBe(480);
     // MINT_FAILED refunds exactly
     expect(refundCall(reserved, 'FREE', 480)).toEqual(fresh);
-    const retry = reserveCall(verifiedCall(fresh, 20), 'RETRY', 460);
-    expect(refundCall(retry, 'RETRY', 460)).toMatchObject({
+    const retry = reserveCall(verifiedCall(fresh, 20), 'RETRY', 435);
+    expect(refundCall(retry, 'RETRY', 435)).toMatchObject({
       callsUsed: 1,
       secondsUsed: 20,
       retryUsed: false,
@@ -90,19 +94,63 @@ describe('[T3-G5] voice quota & B5 mint caps', () => {
     );
   });
 
-  it('paid bonus: min(480, 960 - used), CHECK cap 980 with the bonus', () => {
+  it('[MEDIUM-1-cycle2] paid bonus: the fixed 465 s agent, only while it fits 960 s; CHECK cap 980', () => {
     const q: QuotaState = {
       ...fresh,
-      callsUsed: 2,
-      secondsUsed: 700,
-      retryUsed: true,
+      callsUsed: 1,
+      secondsUsed: 480,
+      retryUsed: false,
       paidBonusAvailable: true,
     };
-    expect(decideVoiceCall(q)).toEqual({ allowed: true, kind: 'BONUS', maxDurationSeconds: 260 });
-    const held = reserveCall(q, 'BONUS', 260);
-    expect(reconcileCall(held, 260, 400, 'VERIFIED').secondsUsed).toBe(980); // LEAST clamp
+    expect(decideVoiceCall(q)).toEqual({ allowed: true, kind: 'BONUS', maxDurationSeconds: 465 });
+    expect(decideVoiceCall({ ...q, secondsUsed: 495 })).toEqual({
+      allowed: true,
+      kind: 'BONUS',
+      maxDurationSeconds: 465,
+    });
+    const held = reserveCall(q, 'BONUS', 465);
+    expect(reconcileCall(held, 465, 600, 'VERIFIED').secondsUsed).toBe(980); // LEAST clamp
+    // a bonus that no longer fits the 960 s total is refused (never a shorter, client-visible cap)
+    expect(decideVoiceCall({ ...q, secondsUsed: 496 })).toEqual({ allowed: false });
     expect(decideVoiceCall({ ...q, secondsUsed: 960 })).toEqual({ allowed: false });
     expect(decideVoiceCall({ ...fresh, abuseBanned: true })).toEqual({ allowed: false });
+  });
+});
+
+describe('[T3-G5][MEDIUM-1-cycle2] B5 unpaid worst case under the fixed agent variants', () => {
+  /** ENG-T3 §4.4 step 4 platform rate (econ.rate_card elevenlabs / agents-standard VOICE_MINUTE). */
+  const PLATFORM_USD_PER_MINUTE = 0.08;
+
+  it('the variants are 480 / 435 / 465 s and an unpaid applicant can never exceed 480 vendor seconds', () => {
+    expect(AGENT_VARIANT_SECONDS).toEqual({ FREE: 480, RETRY: 435, BONUS: 465 });
+    expect(unpaidWorstCaseSeconds()).toBe(480);
+    // exhaustive over every short drop: drop + the retry agent cap stays within 480 s
+    for (let drop = 0; drop < 45; drop += 1) {
+      const d = decideVoiceCall(verifiedCall(fresh, drop));
+      expect(d.allowed && d.kind === 'RETRY' && drop + d.maxDurationSeconds <= 480).toBe(true);
+    }
+    // an unpaid applicant never reaches a bonus call
+    expect(decideVoiceCall(verifiedCall(verifiedCall(fresh, 44), 435))).toEqual({ allowed: false });
+  });
+
+  it('the unpaid worst case stays within the $0.79 call cap with the conversation LLM headroom', () => {
+    const platformUsd = (unpaidWorstCaseSeconds() / 60) * PLATFORM_USD_PER_MINUTE;
+    expect(platformUsd).toBeCloseTo(0.64, 6);
+    // [DERIVED] headroom left for the vendor-reported conversation LLM cost (no LLM estimate is specified
+    // upstream; the runtime VOICE_CALL_BUDGET_BREACH P1 meters the real LLM rows against the same cap)
+    const llmHeadroomUsd = VOICE_CALL_CAP_USD - platformUsd;
+    expect(llmHeadroomUsd).toBeCloseTo(0.15, 6);
+    expect(platformUsd + llmHeadroomUsd).toBeLessThanOrEqual(VOICE_CALL_CAP_USD);
+  });
+
+  it('[HIGH-cycle2] a second conversation on a slot is charged as one extra full call (CHECK-clamped)', () => {
+    const used = verifiedCall(fresh, 100);
+    expect(chargeExtraCall(used)).toMatchObject({ callsUsed: 2, secondsUsed: 495 });
+    expect(chargeExtraCall({ ...used, paidBonusAvailable: true })).toMatchObject({
+      callsUsed: 2,
+      secondsUsed: 580,
+    });
+    expect(decideVoiceCall(chargeExtraCall(verifiedCall(fresh, 10)))).toEqual({ allowed: false });
   });
 });
 

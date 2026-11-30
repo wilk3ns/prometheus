@@ -27,6 +27,7 @@ const TITLES: Readonly<Record<ErrorCode, string>> = {
   VOICE_QUOTA_EXHAUSTED: 'Voice quota exhausted',
   VOICE_CONCURRENCY: 'Voice capacity reached',
   VOICE_SLOT_HELD: 'A voice session is already active',
+  VOICE_UNAVAILABLE: 'Voice is unavailable',
   WEBHOOK_SIGNATURE_INVALID: 'Webhook signature invalid',
   DEPENDENCY_DEGRADED: 'A dependency is unavailable',
   INTERNAL: 'Internal error',

@@ -21,6 +21,7 @@ export { type BotProtectionPort, type BotCheck } from './bot-protection.js';
 export {
   type VoiceAgentPort,
   type VoiceAgentProfileName,
+  type VoiceCallVariant,
   type MintRequest,
   type MintedConversation,
   type ConversationFacts,

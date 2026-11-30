@@ -6,52 +6,49 @@ import {
   type MintedConversation,
   type VoiceAgentPort,
   type VoiceAgentProfileName,
+  type VoiceCallVariant,
 } from '@prometheus/infra-ports';
+import { CONVERSATION_NOT_FOUND, bodyPath, parseConversationFacts } from './conversation-body.js';
 import { verifyPostCallSignature } from './signature.js';
 
 /**
- * ElevenLabs Agents Standard REST adapter (prod). Two agents: `NO_AUDIO` (audio retention disabled) and
- * `QA_AUDIO_30D` (30-day retention).
+ * ElevenLabs Agents Standard REST adapter (prod). One agent per profile (NO_AUDIO: audio retention disabled,
+ * QA_AUDIO_30D: 30-day retention) x call variant (FREE / RETRY / BONUS: fixed agent-level duration caps).
  *
  * [ASSUMPTION] Endpoint and field shapes follow the public ElevenLabs Conversational AI API and must be confirmed
- * against the vendor docs before T8:
+ * against the vendor docs before T8 (UPSTREAM-1):
  *  - GET    /v1/convai/conversation/token?agent_id=&participant_name=<correlationId>  -> { token }
- *  - GET    /v1/convai/conversations/{id}  -> { has_audio, user_id | metadata.participant_name,
+ *  - GET    /v1/convai/conversations/{id}  -> { has_audio, metadata.participant_name (server-set),
  *                                               metadata.call_duration_secs, metadata.charging.llm_price } | 404
- *  - GET    /v1/convai/conversations?agent_id=&call_start_after_unix=&call_start_before_unix=  -> { conversations }
+ *  - GET    /v1/convai/conversations?agent_id=&call_start_after_unix=&call_start_before_unix=&page_size=&cursor=
+ *                                            -> { conversations: [{ conversation_id }], has_more, next_cursor }
  *  - DELETE /v1/convai/conversations/{id}  -> 2xx | 404 (already gone)
  *  - GET    /v1/convai/agents/{id}  -> conversation_config.conversation.max_duration_seconds,
  *                                      platform_settings.overrides (client overrides must all be disabled)
- * The duration cap is enforced by the vendor at AGENT level (<= 480 s, asserted by `verifyServerSidePolicy`); the
- * client receives only the token, never dynamic variables or overrides.
+ * The duration cap is enforced by the vendor at AGENT level (asserted by verifyServerSidePolicy); the client
+ * receives only the token, never dynamic variables or overrides.
  */
+export type ElevenLabsAgentIds = Readonly<
+  Record<VoiceAgentProfileName, Readonly<Record<VoiceCallVariant, string>>>
+>;
+
 export interface ElevenLabsOptions {
   readonly apiKey: string;
   readonly baseUrl: string;
-  readonly agentIds: Readonly<Record<VoiceAgentProfileName, string>>;
+  readonly agentIds: ElevenLabsAgentIds;
   readonly webhookSecret: string;
   readonly timeoutMs?: number;
+  /** Upper bound of listing pages per agent and query; exceeding it fails the listing (never a partial list). */
+  readonly maxListPages?: number;
 }
 
-export const AGENT_MAX_DURATION_SECONDS = 480;
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
-
-function path(root: unknown, ...keys: string[]): unknown {
-  let node = root;
-  for (const k of keys) {
-    if (!isRecord(node)) return undefined;
-    node = node[k];
-  }
-  return node;
-}
+const VARIANTS: readonly VoiceCallVariant[] = ['FREE', 'RETRY', 'BONUS'];
+const PAGE_SIZE = 100;
 
 /** True when any client override switch in the agent's platform settings is enabled. */
 function anyOverrideEnabled(node: unknown): boolean {
   if (node === true) return true;
-  if (!isRecord(node)) return false;
+  if (typeof node !== 'object' || node === null) return false;
   return Object.values(node).some((v) => anyOverrideEnabled(v));
 }
 
@@ -84,60 +81,76 @@ export class ElevenLabsVoiceAgent implements VoiceAgentPort {
     return body;
   }
 
-  async verifyServerSidePolicy(): Promise<void> {
-    for (const [profile, agent] of Object.entries(this.options.agentIds)) {
-      const body = await this.json(
-        await this.call('GET', `/v1/convai/agents/${encodeURIComponent(agent)}`),
-        'agent lookup',
-      );
-      const max = path(body, 'conversation_config', 'conversation', 'max_duration_seconds');
-      if (typeof max !== 'number' || max > AGENT_MAX_DURATION_SECONDS) {
-        throw new VoiceVendorError(
-          `${profile} agent max duration must be <= ${AGENT_MAX_DURATION_SECONDS} s`,
+  async verifyServerSidePolicy(
+    maxSecondsByVariant: Readonly<Record<VoiceCallVariant, number>>,
+  ): Promise<void> {
+    for (const [profile, variants] of Object.entries(this.options.agentIds)) {
+      for (const variant of VARIANTS) {
+        const body = await this.json(
+          await this.call('GET', `/v1/convai/agents/${encodeURIComponent(variants[variant])}`),
+          'agent lookup',
         );
-      }
-      if (anyOverrideEnabled(path(body, 'platform_settings', 'overrides'))) {
-        throw new VoiceVendorError(`${profile} agent allows client overrides`);
+        const max = bodyPath(body, 'conversation_config', 'conversation', 'max_duration_seconds');
+        const limit = maxSecondsByVariant[variant];
+        if (typeof max !== 'number' || !Number.isFinite(max) || max <= 0 || max > limit) {
+          throw new VoiceVendorError(`${profile}/${variant} agent max duration must be <= ${limit} s`);
+        }
+        if (anyOverrideEnabled(bodyPath(body, 'platform_settings', 'overrides'))) {
+          throw new VoiceVendorError(`${profile}/${variant} agent allows client overrides`);
+        }
       }
     }
   }
 
   async mintConversationToken(request: MintRequest): Promise<MintedConversation> {
-    const agent = this.options.agentIds[request.profile];
+    const agent = this.options.agentIds[request.profile][request.variant];
     const query = new URLSearchParams({ agent_id: agent, participant_name: request.correlationId });
     const body = await this.json(
       await this.call('GET', `/v1/convai/conversation/token?${query.toString()}`),
       'token mint',
     );
-    const token = path(body, 'token');
+    const token = bodyPath(body, 'token');
     if (typeof token !== 'string' || token === '') throw new VoiceVendorError('token mint returned no token');
     return { conversationToken: token };
   }
 
   async getConversationFacts(conversationId: string): Promise<ConversationFacts> {
     const res = await this.call('GET', `/v1/convai/conversations/${encodeURIComponent(conversationId)}`);
-    if (res.status === 404) {
-      return {
-        found: false,
-        hasAudio: false,
-        llmCostUsd: undefined,
-        correlationId: undefined,
-        durationSeconds: undefined,
-      };
+    if (res.status === 404) return CONVERSATION_NOT_FOUND;
+    return parseConversationFacts(await this.json(res, 'conversation lookup'));
+  }
+
+  /** Every conversation id of one agent in the window, following the cursor to the end (bounded page count). */
+  private async listAgentConversationIds(agent: string, after: Date, before: Date): Promise<string[]> {
+    const ids: string[] = [];
+    const maxPages = this.options.maxListPages ?? 50;
+    let cursor: string | undefined;
+    for (let page = 0; page < maxPages; page += 1) {
+      const params = new URLSearchParams({
+        agent_id: agent,
+        call_start_after_unix: String(Math.floor(after.getTime() / 1000)),
+        call_start_before_unix: String(Math.ceil(before.getTime() / 1000)),
+        page_size: String(PAGE_SIZE),
+      });
+      if (cursor !== undefined) params.set('cursor', cursor);
+      const body = await this.json(
+        await this.call('GET', `/v1/convai/conversations?${params.toString()}`),
+        'conversation list',
+      );
+      const list = bodyPath(body, 'conversations');
+      if (!Array.isArray(list)) throw new VoiceVendorError('conversation list returned an unexpected body');
+      for (const item of list) {
+        const id = bodyPath(item, 'conversation_id');
+        if (typeof id === 'string' && id !== '') ids.push(id);
+      }
+      if (bodyPath(body, 'has_more') !== true) return ids;
+      const next = bodyPath(body, 'next_cursor');
+      if (typeof next !== 'string' || next === '' || next === cursor) {
+        throw new VoiceVendorError('conversation list has more pages but no usable cursor');
+      }
+      cursor = next;
     }
-    const body = await this.json(res, 'conversation lookup');
-    const hasAudio = path(body, 'has_audio');
-    const llm = path(body, 'metadata', 'charging', 'llm_price');
-    const duration = path(body, 'metadata', 'call_duration_secs');
-    const correlation = path(body, 'user_id') ?? path(body, 'metadata', 'participant_name');
-    return {
-      found: true,
-      // an unknown audio state counts as PRESENT (fail closed for the NO_AUDIO verification)
-      hasAudio: typeof hasAudio === 'boolean' ? hasAudio : true,
-      llmCostUsd: typeof llm === 'number' && llm >= 0 ? llm : undefined,
-      correlationId: typeof correlation === 'string' ? correlation : undefined,
-      durationSeconds: typeof duration === 'number' && duration >= 0 ? duration : undefined,
-    };
+    throw new VoiceVendorError(`conversation list exceeds ${maxPages} pages`);
   }
 
   async listConversations(query: {
@@ -145,23 +158,16 @@ export class ElevenLabsVoiceAgent implements VoiceAgentPort {
     startedAfter: Date;
     startedBefore: Date;
   }): Promise<ConversationSummary[]> {
-    const params = new URLSearchParams({
-      agent_id: this.options.agentIds[query.profile],
-      call_start_after_unix: String(Math.floor(query.startedAfter.getTime() / 1000)),
-      call_start_before_unix: String(Math.ceil(query.startedBefore.getTime() / 1000)),
-      page_size: '100',
-    });
-    const body = await this.json(
-      await this.call('GET', `/v1/convai/conversations?${params.toString()}`),
-      'conversation list',
-    );
-    const list = path(body, 'conversations');
-    if (!Array.isArray(list)) throw new VoiceVendorError('conversation list returned an unexpected body');
+    const agents = new Set(VARIANTS.map((v) => this.options.agentIds[query.profile][v]));
+    const seen = new Set<string>();
     const out: ConversationSummary[] = [];
-    for (const item of list) {
-      const id = path(item, 'conversation_id');
-      if (typeof id !== 'string') continue;
-      out.push({ conversationId: id, correlationId: (await this.getConversationFacts(id)).correlationId });
+    for (const agent of agents) {
+      for (const id of await this.listAgentConversationIds(agent, query.startedAfter, query.startedBefore)) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        // the listing carries no server-set correlation [ASSUMPTION]: one lookup per conversation per listing
+        out.push({ conversationId: id, correlationId: (await this.getConversationFacts(id)).correlationId });
+      }
     }
     return out;
   }

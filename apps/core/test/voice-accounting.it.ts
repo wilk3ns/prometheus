@@ -1,20 +1,10 @@
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { sql } from 'kysely';
 import { copySha256 } from '@prometheus/copy';
-import { signPostCall } from '@prometheus/infra-adapters/elevenlabs';
 import { conversationIdFor } from '@prometheus/infra-adapters/local';
 import { CHAT_LIMITS, voiceCallKey } from '../src/modules/intake/index.js';
-import {
-  PASS,
-  call,
-  completedAccount,
-  openHarness,
-  voiceSessionBody,
-  type Harness,
-  type Session,
-} from './support/core-it.js';
+import { PASS, call, completedAccount, openHarness, type Harness, type Session } from './support/core-it.js';
+import { captureEvents, voiceIt } from './support/voice-it.js';
 
 /**
  * [T3-G5][V1][HIGH-5][HIGH-3][MEDIUM-2] Voice accounting no longer rests on anything the client controls:
@@ -25,9 +15,6 @@ import {
  *    that never succeeds alerts and is re-driven by the sweeper;
  *  - chat: server-side turn cap, per-day session cap and per-applicant daily USD budget; CB-01 enforced at start.
  */
-const secret = (name: string): string =>
-  readFileSync(join(process.env['SECRETS_DIR'] ?? '', name), 'utf8').trimEnd();
-
 describe('[T3-G5][V1] voice accounting, sweeper, durable vendor deletion, chat ceilings, CB-01', () => {
   let h: Harness;
   beforeAll(async () => {
@@ -45,88 +32,9 @@ describe('[T3-G5][V1] voice accounting, sweeper, durable vendor deletion, chat c
     await h?.close();
   });
 
-  const releaseAll = () =>
-    h.runtime.db
-      .updateTable('intake.voice_slot')
-      .set({ released_at: sql`now()`, release_reason: 'OPS' })
-      .where('released_at', 'is', null)
-      .execute();
-
-  const expire = (sessionId: string) =>
-    h.runtime.db
-      .updateTable('intake.voice_slot')
-      .set({ expires_at: sql`now() - interval '1 second'` })
-      .where('id', '=', sessionId)
-      .execute();
-
-  const startVoice = async (s: Session) => {
-    await releaseAll();
-    const r = await call(h, 'POST', '/api/v1/intake/sessions', {
-      token: s.accessToken,
-      idem: true,
-      body: voiceSessionBody(),
-    });
-    expect(r.status, JSON.stringify(r.body)).toBe(201);
-    return { sessionId: String(r.body['session_id']), token: String(r.body['conversation_token']) };
-  };
-
-  const quota = (s: Session) =>
-    h.runtime.db
-      .selectFrom('intake.voice_quota')
-      .select(['calls_used', 'seconds_used', 'retry_used'])
-      .where('applicant_id', '=', s.applicantId)
-      .executeTakeFirstOrThrow();
-
-  const ledger = async (sessionId: string) =>
-    (
-      await sql<{ n: string; total: string }>`
-        SELECT count(*) AS n, coalesce(sum(estimated_cost_usd), 0) AS total FROM econ.ai_usage_ledger
-         WHERE call_key = ${voiceCallKey(sessionId)}`.execute(h.runtime.db)
-    ).rows[0];
-
-  const vendorDeletedAt = async (sessionId: string) => {
-    for (let i = 0; i < 100; i += 1) {
-      const row = await h.runtime.db
-        .selectFrom('intake.intake_session')
-        .select('vendor_deleted_at')
-        .where('id', '=', sessionId)
-        .executeTakeFirstOrThrow();
-      if (row.vendor_deleted_at !== null) return row.vendor_deleted_at;
-      await new Promise((r) => setTimeout(r, 50));
-    }
-    return null;
-  };
-
-  /** A post-call exactly as the vendor sends it: NO client-supplied reference of any kind. */
-  const postCall = (conversationId: string, durationSeconds: number) => {
-    const raw = JSON.stringify({
-      type: 'post_call_transcription',
-      event_timestamp: Math.floor(Date.now() / 1000),
-      data: {
-        conversation_id: conversationId,
-        status: 'done',
-        metadata: { call_duration_secs: durationSeconds },
-      },
-    });
-    return call(h, 'POST', '/api/v1/webhooks/elevenlabs/post-call', {
-      rawBody: raw,
-      headers: {
-        'content-type': 'application/json',
-        'elevenlabs-signature': signPostCall(
-          secret('voice_webhook_hmac_secret'),
-          raw,
-          Math.floor(Date.now() / 1000),
-        ),
-      },
-    });
-  };
-
-  const voiceAgain = (s: Session) =>
-    call(h, 'POST', '/api/v1/intake/sessions', {
-      token: s.accessToken,
-      idem: true,
-      body: voiceSessionBody(),
-    });
+  const { releaseAll, expire, startVoice, quota, ledger, vendorDeletedAt, postCall, voiceAgain } = voiceIt(
+    () => h,
+  );
 
   it('the call is reserved at acquisition (calls + worst-case seconds + USD), before any vendor contact', async () => {
     const s = await completedAccount(h, 'reserve');
@@ -155,16 +63,14 @@ describe('[T3-G5][V1] voice accounting, sweeper, durable vendor deletion, chat c
     expect(r.body).toMatchObject({ status: 'ACCEPTED', applied: true, vendorDeleted: true });
     expect(await quota(s)).toEqual({ calls_used: 1, seconds_used: 30, retry_used: false });
     expect(Number((await ledger(sessionId))?.total)).toBeCloseTo((30 / 60) * 0.08, 6);
-    // short drop (< 45 s): exactly one retry, capped at 480 - 30, then nothing
+    // short drop (< 45 s): exactly one retry on the fixed 435 s agent (MEDIUM-1 cycle 2), then nothing
     const retry = await startVoice(s);
-    expect(await quota(s)).toEqual({ calls_used: 2, seconds_used: 480, retry_used: true });
+    expect(h.runtime.adapters.voiceFake.mints.at(-1)?.variant).toBe('RETRY');
+    expect(await quota(s)).toEqual({ calls_used: 2, seconds_used: 465, retry_used: true });
     h.runtime.adapters.voiceFake.connect(retry.token, 200);
     expect((await postCall(conversationIdFor(retry.token), 200)).status).toBe(200);
     expect(await quota(s)).toEqual({ calls_used: 2, seconds_used: 230, retry_used: true });
-    await releaseAll();
     expect((await voiceAgain(s)).status).toBe(429);
-    // a conversation the vendor cannot attribute binds and charges nothing
-    expect((await postCall('conv_not_from_this_vendor', 400)).body).toMatchObject({ status: 'UNATTRIBUTED' });
   });
 
   it('a post-call that never arrives: charged as a full call, swept via the vendor (found, metered, deleted)', async () => {
@@ -190,11 +96,21 @@ describe('[T3-G5][V1] voice accounting, sweeper, durable vendor deletion, chat c
     expect((await voiceAgain(s)).status).toBe(429);
   });
 
-  it('an expired slot without any vendor conversation is closed by the sweeper and stays charged', async () => {
+  it('[HIGH-cycle2] an expired slot without any vendor conversation: reservation METERED, P1, stays charged', async () => {
     const s = await completedAccount(h, 'noconv');
     const { sessionId } = await startVoice(s);
     await expire(sessionId);
-    await h.runtime.reconciler.runOnce();
+    const events = captureEvents();
+    try {
+      await h.runtime.reconciler.runOnce();
+    } finally {
+      events.restore();
+    }
+    // the 480 s reservation is booked as spend (never zeroed silently) and alerted
+    expect(await ledger(sessionId)).toEqual({ n: 1, total: 0.64 });
+    expect(events.named('VOICE_NO_VENDOR_CONVERSATION')).toContainEqual(
+      expect.objectContaining({ severity: 'P1', slotId: sessionId, reservedSeconds: 480 }),
+    );
     const row = await h.runtime.db
       .selectFrom('intake.intake_session as x')
       .innerJoin('intake.voice_slot as v', 'v.id', 'x.id')

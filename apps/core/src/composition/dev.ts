@@ -49,8 +49,14 @@ export interface DevRuntime extends CoreRuntime {
   readonly adapters: DevAdapters;
 }
 
-export async function openDevRuntime(config: CoreConfig, ai: AiConfig): Promise<DevRuntime> {
+/** `prepare` lets tests put the local fakes into a failure mode BEFORE the runtime boots (e.g. LOW-1). */
+export async function openDevRuntime(
+  config: CoreConfig,
+  ai: AiConfig,
+  prepare: (adapters: DevAdapters) => void = () => undefined,
+): Promise<DevRuntime> {
   const adapters = await buildDevAdapters(config);
+  prepare(adapters);
   const runtime = await openCoreRuntime(config, ai, adapters);
   return { ...runtime, adapters };
 }

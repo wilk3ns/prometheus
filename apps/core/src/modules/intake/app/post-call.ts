@@ -1,6 +1,7 @@
 import type { VoiceAgentPort, VoiceAgentProfileName } from '@prometheus/infra-ports';
-import { VOICE_CALL_CAP_USD, voiceCallKey } from '../domain/voice-rules.js';
+import { voiceCallKey } from '../domain/voice-rules.js';
 import type { IntakeStore, PostCallApplied, ReconcileMode } from './ports.js';
+import type { MeterOutcome, StructuredLog, VoiceMeter } from './voice-meter.js';
 
 /**
  * Step bodies of the durable voice workflows (ENG-T3 §4.4; T3 review V1 / HIGH-4 / HIGH-5). Each step is
@@ -20,25 +21,15 @@ export interface VendorAudioOutcome {
   readonly llmCostUsd: number;
 }
 
-export interface MeterOutcome {
-  readonly callCostUsd: number;
-  readonly budgetBreached: boolean;
-}
-
 export class VendorDeletionIncompleteError extends Error {
   override readonly name = 'VendorDeletionIncompleteError';
 }
-
-function usd6(n: number): number {
-  return Math.ceil(n * 1_000_000 - 1e-3) / 1_000_000;
-}
-
-export type StructuredLog = (event: Record<string, unknown>) => void;
 
 export class PostCallSteps {
   constructor(
     private readonly store: IntakeStore,
     private readonly voice: VoiceAgentPort,
+    private readonly meter: VoiceMeter,
     private readonly log: StructuredLog,
   ) {}
 
@@ -51,49 +42,12 @@ export class PostCallSteps {
     return this.store.applyPostCall(slotId, durationSeconds, endedReason, mode);
   }
 
-  async meterPlatform(slotId: string, durationSeconds: number): Promise<MeterOutcome> {
-    const rate = await this.store.voiceMinuteRate();
-    const callKey = voiceCallKey(slotId);
-    const total = await this.store.meterVoice(callKey, [
-      {
-        idempotencyKey: `${callKey}:platform`,
-        callKey,
-        provider: this.voice.ledgerProvider,
-        family: this.voice.ledgerFamily,
-        modelOrSku: 'agents-standard',
-        costUsd: usd6((durationSeconds / 60) * rate),
-        latencyMs: Math.round(durationSeconds * 1000),
-      },
-    ]);
-    return this.budgetCheck(slotId, total);
+  meterPlatform(slotId: string, durationSeconds: number): Promise<MeterOutcome> {
+    return this.meter.platform(voiceCallKey(slotId), durationSeconds);
   }
 
-  async meterLlm(slotId: string, llmCostUsd: number): Promise<MeterOutcome> {
-    const callKey = voiceCallKey(slotId);
-    const total = await this.store.meterVoice(
-      callKey,
-      llmCostUsd > 0
-        ? [
-            {
-              idempotencyKey: `${callKey}:llm`,
-              callKey,
-              provider: this.voice.ledgerProvider,
-              family: this.voice.ledgerFamily,
-              modelOrSku: 'agents-standard:llm',
-              costUsd: usd6(llmCostUsd),
-              latencyMs: 0,
-            },
-          ]
-        : [],
-    );
-    return this.budgetCheck(slotId, total);
-  }
-
-  private budgetCheck(slotId: string, total: number): MeterOutcome {
-    const budgetBreached = total > VOICE_CALL_CAP_USD;
-    if (budgetBreached)
-      this.log({ event: 'VOICE_CALL_BUDGET_BREACH', severity: 'P1', slotId, totalUsd: total });
-    return { callCostUsd: total, budgetBreached };
+  meterLlm(slotId: string, llmCostUsd: number): Promise<MeterOutcome> {
+    return this.meter.llm(voiceCallKey(slotId), llmCostUsd);
   }
 
   /**

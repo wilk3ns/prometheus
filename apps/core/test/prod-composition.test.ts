@@ -21,7 +21,11 @@ const env = {
   MAIL_FROM: 'Prometheus <no-reply@prometheus.app>',
   SMTP_HOST: 'smtp.eu.example.com',
   ELEVENLABS_AGENT_ID_NO_AUDIO: 'agent_no_audio',
+  ELEVENLABS_AGENT_ID_NO_AUDIO_RETRY: 'agent_no_audio_retry',
+  ELEVENLABS_AGENT_ID_NO_AUDIO_BONUS: 'agent_no_audio_bonus',
   ELEVENLABS_AGENT_ID_QA_AUDIO_30D: 'agent_qa_30d',
+  ELEVENLABS_AGENT_ID_QA_AUDIO_30D_RETRY: 'agent_qa_30d_retry',
+  ELEVENLABS_AGENT_ID_QA_AUDIO_30D_BONUS: 'agent_qa_30d_bonus',
 };
 
 const secrets: SecretsPort = {

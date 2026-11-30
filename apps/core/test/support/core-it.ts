@@ -3,7 +3,7 @@ import { loadAiConfig, loadCoreConfig } from '@prometheus/config';
 import { copySha256, type Locale } from '@prometheus/copy';
 import { TURNSTILE_TEST_PASS_TOKEN } from '@prometheus/infra-adapters/local';
 import type { Hono } from 'hono';
-import { openDevRuntime, type DevRuntime } from '../../src/composition/dev.js';
+import { openDevRuntime, type DevAdapters, type DevRuntime } from '../../src/composition/dev.js';
 import { buildApp, type BuiltApp } from '../../src/http/app.js';
 import type { AppEnv } from '../../src/http/context.js';
 
@@ -19,9 +19,12 @@ export interface Harness {
   close(): Promise<void>;
 }
 
-export async function openHarness(env: Record<string, string> = {}): Promise<Harness> {
+export async function openHarness(
+  env: Record<string, string> = {},
+  prepare?: (adapters: DevAdapters) => void,
+): Promise<Harness> {
   const merged = { ...process.env, CLIENT_IP_HEADER: 'cf-connecting-ip', ...env };
-  const runtime = await openDevRuntime(loadCoreConfig(merged), loadAiConfig(merged));
+  const runtime = await openDevRuntime(loadCoreConfig(merged), loadAiConfig(merged), prepare);
   const built = buildApp(runtime);
   return { runtime, built, app: built.app, close: () => runtime.close() };
 }

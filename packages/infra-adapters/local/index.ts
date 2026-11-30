@@ -4,4 +4,4 @@ export { ValkeyCacheAdapter } from './valkey-cache.js';
 export { mockOidcIdentityProvider, mockOidcIssuer } from './mock-oidc.js';
 export { mailpitTransport } from './mailpit.js';
 export { TurnstileTestFake, TURNSTILE_TEST_PASS_TOKEN } from './turnstile-test.js';
-export { VoiceAgentFake, conversationIdFor } from './voice-fake.js';
+export { VoiceAgentFake, conversationIdFor, type VoiceFakeBehaviour } from './voice-fake.js';
