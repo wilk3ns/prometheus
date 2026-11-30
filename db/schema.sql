@@ -27,6 +27,20 @@ CREATE SCHEMA econ;
 
 
 --
+-- Name: identity; Type: SCHEMA; Schema: -; Owner: -
+--
+
+CREATE SCHEMA identity;
+
+
+--
+-- Name: intake; Type: SCHEMA; Schema: -; Owner: -
+--
+
+CREATE SCHEMA intake;
+
+
+--
 -- Name: matching; Type: SCHEMA; Schema: -; Owner: -
 --
 
@@ -97,11 +111,153 @@ COMMENT ON EXTENSION vector IS 'vector data type and ivfflat and hnsw access met
 
 
 --
+-- Name: applicant_completion_guard(); Type: FUNCTION; Schema: identity; Owner: -
+--
+
+CREATE FUNCTION identity.applicant_completion_guard() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'identity', 'pg_temp'
+    AS $$
+BEGIN
+  IF OLD.identity_anchor_hmac <> NEW.identity_anchor_hmac THEN
+    RAISE EXCEPTION 'IDENTITY_ANCHOR_IMMUTABLE' USING ERRCODE = '23514';
+  END IF;
+  IF OLD.profile_completed_at IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM identity.privileged_op_guard WHERE op = 'OPS_CORRECTION' AND target_id = NEW.id) THEN
+    IF NEW.dob IS DISTINCT FROM OLD.dob
+       OR NEW.citizenship_country IS DISTINCT FROM OLD.citizenship_country
+       OR NEW.residence_country IS DISTINCT FROM OLD.residence_country
+       OR NEW.profile_completed_at IS DISTINCT FROM OLD.profile_completed_at
+       OR NEW.minor_notice_ack_at IS DISTINCT FROM OLD.minor_notice_ack_at
+       OR NEW.minor_notice_copy_sha256 IS DISTINCT FROM OLD.minor_notice_copy_sha256 THEN
+      RAISE EXCEPTION 'COMPLETED_PROFILE_FIELDS_IMMUTABLE' USING ERRCODE = '23514';
+    END IF;
+  END IF;
+  RETURN NEW;
+END $$;
+
+
+--
+-- Name: assert_applicant_profile_completed(); Type: FUNCTION; Schema: identity; Owner: -
+--
+
+CREATE FUNCTION identity.assert_applicant_profile_completed() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'identity', 'pg_temp'
+    AS $$
+DECLARE
+  v_completed timestamptz;
+BEGIN
+  SELECT profile_completed_at INTO v_completed FROM identity.applicant WHERE id = NEW.applicant_id;
+  IF v_completed IS NULL THEN
+    RAISE EXCEPTION 'PROFILE_INCOMPLETE' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END $$;
+
+
+--
+-- Name: delete_account_cascade(uuid); Type: FUNCTION; Schema: identity; Owner: -
+--
+
+CREATE FUNCTION identity.delete_account_cascade(p_applicant_id uuid) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'identity', 'pg_temp'
+    AS $$
+DECLARE
+  v_deleted integer;
+BEGIN
+  INSERT INTO identity.privileged_op_guard (op, target_id) VALUES ('DELETE_ACCOUNT', p_applicant_id);
+  DELETE FROM identity.applicant WHERE id = p_applicant_id;
+  GET DIAGNOSTICS v_deleted = ROW_COUNT;
+  DELETE FROM identity.privileged_op_guard WHERE op = 'DELETE_ACCOUNT' AND target_id = p_applicant_id;
+  RETURN v_deleted > 0;
+END $$;
+
+
+--
+-- Name: eu27(); Type: FUNCTION; Schema: identity; Owner: -
+--
+
+CREATE FUNCTION identity.eu27() RETURNS character[]
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    SET search_path TO 'pg_catalog', 'identity', 'pg_temp'
+    AS $$
+  SELECT ARRAY[
+    'AT','BE','BG','HR','CY','CZ','DK','EE','FI','FR','DE','GR','HU','IE',
+    'IT','LV','LT','LU','MT','NL','PL','PT','RO','SK','SI','ES','SE'
+  ]::char(2)[];
+$$;
+
+
+--
+-- Name: forbid_consent_mutation(); Type: FUNCTION; Schema: identity; Owner: -
+--
+
+CREATE FUNCTION identity.forbid_consent_mutation() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'identity', 'pg_temp'
+    AS $$
+BEGIN
+  IF TG_OP = 'DELETE'
+     AND EXISTS (SELECT 1 FROM identity.privileged_op_guard WHERE op = 'DELETE_ACCOUNT' AND target_id = OLD.applicant_id) THEN
+    RETURN OLD;
+  END IF;
+  RAISE EXCEPTION 'CONSENT_RECORD_APPEND_ONLY' USING ERRCODE = '42501';
+END $$;
+
+
+--
+-- Name: ops_correct_applicant_profile(uuid, date, character, character, timestamp with time zone, character); Type: FUNCTION; Schema: identity; Owner: -
+--
+
+CREATE FUNCTION identity.ops_correct_applicant_profile(p_applicant_id uuid, p_dob date, p_citizenship character, p_residence character, p_minor_ack_at timestamp with time zone, p_minor_copy_sha256 character) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'identity', 'pg_temp'
+    AS $$
+BEGIN
+  INSERT INTO identity.privileged_op_guard (op, target_id) VALUES ('OPS_CORRECTION', p_applicant_id);
+  UPDATE identity.applicant
+     SET dob = p_dob,
+         citizenship_country = p_citizenship,
+         residence_country = p_residence,
+         minor_notice_ack_at = p_minor_ack_at,
+         minor_notice_copy_sha256 = p_minor_copy_sha256,
+         profile_version = profile_version + 1
+   WHERE id = p_applicant_id;
+  DELETE FROM identity.privileged_op_guard WHERE op = 'OPS_CORRECTION' AND target_id = p_applicant_id;
+END $$;
+
+
+--
+-- Name: enforce_uz_no_audio(); Type: FUNCTION; Schema: intake; Owner: -
+--
+
+CREATE FUNCTION intake.enforce_uz_no_audio() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'intake', 'identity', 'pg_temp'
+    AS $$
+DECLARE
+  v_cit char(2);
+  v_res char(2);
+BEGIN
+  SELECT citizenship_country, residence_country INTO v_cit, v_res
+    FROM identity.applicant WHERE id = NEW.applicant_id;
+  IF v_cit = 'UZ' OR v_res = 'UZ' THEN
+    NEW.store_audio := false;
+    NEW.voice_agent_profile := 'NO_AUDIO';
+  END IF;
+  RETURN NEW;
+END $$;
+
+
+--
 -- Name: assert_deep_verified_citations(); Type: FUNCTION; Schema: wiki; Owner: -
 --
 
 CREATE FUNCTION wiki.assert_deep_verified_citations() RETURNS trigger
     LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'wiki', 'pg_temp'
     AS $$
 DECLARE
   c jsonb;
@@ -128,6 +284,7 @@ END $$;
 
 CREATE FUNCTION wiki.forbid_revision_mutation() RETURNS trigger
     LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'wiki', 'pg_temp'
     AS $$
 BEGIN
   RAISE EXCEPTION 'NODE_REVISION_APPEND_ONLY' USING ERRCODE = '42501';
@@ -194,6 +351,309 @@ CREATE TABLE econ.rate_card (
     valid_from date DEFAULT '2026-01-01'::date NOT NULL,
     CONSTRAINT rate_card_unit_check CHECK ((unit = ANY (ARRAY['INPUT_1M_TOKENS'::text, 'OUTPUT_1M_TOKENS'::text, 'EMBED_1M_TOKENS'::text, 'VOICE_MINUTE'::text]))),
     CONSTRAINT rate_card_usd_per_unit_check CHECK ((usd_per_unit >= (0)::numeric))
+);
+
+
+--
+-- Name: applicant; Type: TABLE; Schema: identity; Owner: -
+--
+
+CREATE TABLE identity.applicant (
+    id uuid NOT NULL,
+    full_name_latin text,
+    personal_email text NOT NULL,
+    email_canonical_hmac character(64) NOT NULL,
+    email_verified_at timestamp with time zone,
+    google_sub text,
+    apple_sub text,
+    identity_anchor_hmac character(64) NOT NULL,
+    phone_e164 text,
+    dob date,
+    citizenship_country character(2),
+    residence_country character(2),
+    profile_completed_at timestamp with time zone,
+    minor_notice_ack_at timestamp with time zone,
+    minor_notice_copy_sha256 character(64),
+    preferred_channel text DEFAULT 'EMAIL'::text NOT NULL,
+    preferred_language character(2) DEFAULT 'az'::bpchar NOT NULL,
+    status text DEFAULT 'PROFILE_INCOMPLETE'::text NOT NULL,
+    human_takeover_active boolean DEFAULT false NOT NULL,
+    telegram_chat_id bigint,
+    telegram_link_token_sha256 character(64),
+    telegram_link_expires_at timestamp with time zone,
+    attribution_json jsonb DEFAULT '{}'::jsonb NOT NULL,
+    profile_version integer DEFAULT 1 NOT NULL,
+    last_login_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT applicant_preferred_channel_check CHECK ((preferred_channel = ANY (ARRAY['EMAIL'::text, 'TELEGRAM'::text, 'WHATSAPP'::text]))),
+    CONSTRAINT applicant_preferred_language_check CHECK ((preferred_language = ANY (ARRAY['az'::bpchar, 'ru'::bpchar, 'en'::bpchar]))),
+    CONSTRAINT applicant_status_check CHECK ((status = ANY (ARRAY['PROFILE_INCOMPLETE'::text, 'INTAKE_IN_PROGRESS'::text, 'PROFILE_READY'::text, 'ACTIVE_APPLICANT'::text, 'OFFBOARDED'::text]))),
+    CONSTRAINT chk_citizenship_not_eu CHECK (((citizenship_country IS NULL) OR (citizenship_country <> ALL (identity.eu27())))),
+    CONSTRAINT chk_completed_has_fields CHECK (((profile_completed_at IS NULL) OR ((dob IS NOT NULL) AND (citizenship_country IS NOT NULL) AND (residence_country IS NOT NULL)))),
+    CONSTRAINT chk_completed_minor_ack CHECK (((profile_completed_at IS NULL) OR (dob <= (((profile_completed_at AT TIME ZONE 'UTC'::text))::date - '18 years'::interval)) OR (minor_notice_ack_at IS NOT NULL))),
+    CONSTRAINT chk_minor_ack_copy CHECK (((minor_notice_ack_at IS NULL) OR (minor_notice_copy_sha256 IS NOT NULL))),
+    CONSTRAINT chk_residence_not_eu CHECK (((residence_country IS NULL) OR (residence_country <> ALL (identity.eu27())))),
+    CONSTRAINT chk_status_gate CHECK (((status = 'PROFILE_INCOMPLETE'::text) = (profile_completed_at IS NULL)))
+);
+
+
+--
+-- Name: auth_session; Type: TABLE; Schema: identity; Owner: -
+--
+
+CREATE TABLE identity.auth_session (
+    id uuid NOT NULL,
+    applicant_id uuid NOT NULL,
+    family_id uuid NOT NULL,
+    refresh_token_sha256 character(64) NOT NULL,
+    replaced_by_session_id uuid,
+    ip_hash character(64),
+    user_agent_summary character varying(256),
+    expires_at timestamp with time zone NOT NULL,
+    revoked_at timestamp with time zone,
+    revoke_reason text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: consent_record; Type: TABLE; Schema: identity; Owner: -
+--
+
+CREATE TABLE identity.consent_record (
+    id uuid NOT NULL,
+    applicant_id uuid NOT NULL,
+    consent_kind text NOT NULL,
+    granted boolean NOT NULL,
+    copy_key text NOT NULL,
+    copy_sha256 character(64) NOT NULL,
+    locale character(2) NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT consent_record_consent_kind_check CHECK ((consent_kind = ANY (ARRAY['TERMS_PRIVACY'::text, 'NON_EU_CONFIRM'::text, 'MINOR_NOTICE'::text, 'AI_VOICE_DISCLOSURE'::text, 'AI_CHAT_DISCLOSURE'::text, 'VOICE_QA_AUDIO_30D'::text, 'MARKETING_TELEGRAM'::text, 'MARKETING_WHATSAPP'::text, 'MARKETING_EMAIL'::text]))),
+    CONSTRAINT consent_record_locale_check CHECK ((locale = ANY (ARRAY['az'::bpchar, 'ru'::bpchar, 'en'::bpchar])))
+);
+
+
+--
+-- Name: email_otp_challenge; Type: TABLE; Schema: identity; Owner: -
+--
+
+CREATE TABLE identity.email_otp_challenge (
+    id uuid NOT NULL,
+    email_canonical_hmac character(64) NOT NULL,
+    email_raw text NOT NULL,
+    preferred_language character(2) DEFAULT 'az'::bpchar NOT NULL,
+    code_hash text NOT NULL,
+    magic_token_sha256 character(64) NOT NULL,
+    attempts smallint DEFAULT 0 NOT NULL,
+    ip_hash character(64) NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    consumed_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT email_otp_challenge_attempts_check CHECK (((attempts >= 0) AND (attempts <= 5))),
+    CONSTRAINT email_otp_challenge_preferred_language_check CHECK ((preferred_language = ANY (ARRAY['az'::bpchar, 'ru'::bpchar, 'en'::bpchar])))
+);
+
+
+--
+-- Name: idempotency_record; Type: TABLE; Schema: identity; Owner: -
+--
+
+CREATE TABLE identity.idempotency_record (
+    applicant_id uuid NOT NULL,
+    route text NOT NULL,
+    idempotency_key uuid NOT NULL,
+    request_sha256 character(64) NOT NULL,
+    response_status smallint NOT NULL,
+    response_body_json jsonb NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: oidc_nonce; Type: TABLE; Schema: identity; Owner: -
+--
+
+CREATE TABLE identity.oidc_nonce (
+    nonce_sha256 character(64) NOT NULL,
+    provider text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    consumed_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT oidc_nonce_provider_check CHECK ((provider = ANY (ARRAY['GOOGLE'::text, 'APPLE'::text])))
+);
+
+
+--
+-- Name: privileged_op_guard; Type: TABLE; Schema: identity; Owner: -
+--
+
+CREATE TABLE identity.privileged_op_guard (
+    op text NOT NULL,
+    target_id uuid NOT NULL,
+    CONSTRAINT privileged_op_guard_op_check CHECK ((op = ANY (ARRAY['DELETE_ACCOUNT'::text, 'OPS_CORRECTION'::text])))
+);
+
+
+--
+-- Name: academic_profile; Type: TABLE; Schema: intake; Owner: -
+--
+
+CREATE TABLE intake.academic_profile (
+    applicant_id uuid NOT NULL,
+    diploma_country character(2) NOT NULL,
+    diploma_type character varying(64) NOT NULL,
+    years_of_schooling smallint NOT NULL,
+    diploma_status text NOT NULL,
+    expected_diploma_month character(7),
+    prior_instruction_language character(2) NOT NULL,
+    prior_emi_pct smallint DEFAULT 0 NOT NULL,
+    prior_field_code character varying(64) NOT NULL,
+    gpa_normalized_100 numeric(5,2) NOT NULL,
+    math_grade_100 numeric(5,2),
+    target_degree text NOT NULL,
+    target_season character varying(32) NOT NULL,
+    target_fields_json jsonb DEFAULT '[]'::jsonb NOT NULL,
+    preferred_countries_json jsonb DEFAULT '[]'::jsonb NOT NULL,
+    instruction_languages_json jsonb DEFAULT '["en"]'::jsonb NOT NULL,
+    annual_budget_eur integer NOT NULL,
+    open_to_scholarships boolean DEFAULT true NOT NULL,
+    household_income_under_25k_eur text DEFAULT 'UNKNOWN'::text NOT NULL,
+    monthly_living_budget_eur integer,
+    exams_json jsonb DEFAULT '[]'::jsonb NOT NULL,
+    unstructured_preferences_json jsonb DEFAULT '[]'::jsonb NOT NULL,
+    profile_version integer DEFAULT 1 NOT NULL,
+    completeness_pct smallint NOT NULL,
+    confirmed_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT academic_profile_annual_budget_eur_check CHECK ((annual_budget_eur >= 0)),
+    CONSTRAINT academic_profile_completeness_pct_check CHECK (((completeness_pct >= 0) AND (completeness_pct <= 100))),
+    CONSTRAINT academic_profile_diploma_status_check CHECK ((diploma_status = ANY (ARRAY['ISSUED'::text, 'IN_PROGRESS'::text]))),
+    CONSTRAINT academic_profile_diploma_type_check CHECK (((diploma_type)::text = ANY ((ARRAY['CIS_11YR_ATTESTAT'::character varying, 'BACHELOR_DEGREE'::character varying, 'UNI_1YR_COMPLETED'::character varying, 'IB'::character varying, 'A_LEVEL'::character varying])::text[]))),
+    CONSTRAINT academic_profile_gpa_normalized_100_check CHECK (((gpa_normalized_100 >= (0)::numeric) AND (gpa_normalized_100 <= (100)::numeric))),
+    CONSTRAINT academic_profile_household_income_under_25k_eur_check CHECK ((household_income_under_25k_eur = ANY (ARRAY['YES'::text, 'NO'::text, 'UNKNOWN'::text]))),
+    CONSTRAINT academic_profile_math_grade_100_check CHECK (((math_grade_100 >= (0)::numeric) AND (math_grade_100 <= (100)::numeric))),
+    CONSTRAINT academic_profile_monthly_living_budget_eur_check CHECK ((monthly_living_budget_eur >= 0)),
+    CONSTRAINT academic_profile_prior_emi_pct_check CHECK (((prior_emi_pct >= 0) AND (prior_emi_pct <= 100))),
+    CONSTRAINT academic_profile_prior_instruction_language_check CHECK ((prior_instruction_language = ANY (ARRAY['az'::bpchar, 'ru'::bpchar, 'en'::bpchar, 'tr'::bpchar]))),
+    CONSTRAINT academic_profile_target_degree_check CHECK ((target_degree = ANY (ARRAY['BACHELOR'::text, 'MASTER'::text]))),
+    CONSTRAINT academic_profile_years_of_schooling_check CHECK (((years_of_schooling >= 9) AND (years_of_schooling <= 20))),
+    CONSTRAINT chk_expected_month_when_in_progress CHECK (((diploma_status <> 'IN_PROGRESS'::text) OR (expected_diploma_month ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'::text)))
+);
+
+
+--
+-- Name: intake_session; Type: TABLE; Schema: intake; Owner: -
+--
+
+CREATE TABLE intake.intake_session (
+    id uuid NOT NULL,
+    applicant_id uuid NOT NULL,
+    modality text NOT NULL,
+    language character(2) NOT NULL,
+    provider_conversation_id text,
+    disclosure_ack_at timestamp with time zone,
+    disclosure_copy_sha256 character(64),
+    store_audio boolean DEFAULT false NOT NULL,
+    voice_agent_profile text DEFAULT 'NO_AUDIO'::text NOT NULL,
+    vendor_audio_checked_at timestamp with time zone,
+    vendor_audio_present boolean,
+    vendor_deleted_at timestamp with time zone,
+    status text DEFAULT 'ACTIVE'::text NOT NULL,
+    duration_seconds integer,
+    ended_reason text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    chat_turns smallint DEFAULT 0 NOT NULL,
+    CONSTRAINT chk_audio_profile_sync CHECK ((store_audio = (voice_agent_profile = 'QA_AUDIO_30D'::text))),
+    CONSTRAINT chk_voice_requires_disclosure CHECK (((modality <> 'WEBRTC_VOICE'::text) OR (disclosure_ack_at IS NOT NULL))),
+    CONSTRAINT intake_session_chat_turns_check CHECK (((chat_turns >= 0) AND (chat_turns <= 40))),
+    CONSTRAINT intake_session_duration_seconds_check CHECK ((duration_seconds >= 0)),
+    CONSTRAINT intake_session_language_check CHECK ((language = ANY (ARRAY['az'::bpchar, 'ru'::bpchar, 'en'::bpchar]))),
+    CONSTRAINT intake_session_modality_check CHECK ((modality = ANY (ARRAY['WEBRTC_VOICE'::text, 'TEXT_CHAT'::text, 'HYBRID'::text]))),
+    CONSTRAINT intake_session_status_check CHECK ((status = ANY (ARRAY['ACTIVE'::text, 'COMPLETED'::text, 'ABANDONED'::text]))),
+    CONSTRAINT intake_session_voice_agent_profile_check CHECK ((voice_agent_profile = ANY (ARRAY['NO_AUDIO'::text, 'QA_AUDIO_30D'::text])))
+);
+
+
+--
+-- Name: slot_value; Type: TABLE; Schema: intake; Owner: -
+--
+
+CREATE TABLE intake.slot_value (
+    applicant_id uuid NOT NULL,
+    slot_key character varying(64) NOT NULL,
+    value_json jsonb NOT NULL,
+    source text NOT NULL,
+    session_id uuid,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT slot_value_source_check CHECK ((source = ANY (ARRAY['STT'::text, 'CHAT'::text, 'USER_EDITED'::text])))
+);
+
+
+--
+-- Name: voice_quota; Type: TABLE; Schema: intake; Owner: -
+--
+
+CREATE TABLE intake.voice_quota (
+    applicant_id uuid NOT NULL,
+    identity_anchor_hmac character(64) NOT NULL,
+    calls_used smallint DEFAULT 0 NOT NULL,
+    seconds_used integer DEFAULT 0 NOT NULL,
+    retry_used boolean DEFAULT false NOT NULL,
+    paid_bonus_available boolean DEFAULT false NOT NULL,
+    abuse_banned_at timestamp with time zone,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chk_voice_seconds_cap CHECK (((seconds_used >= 0) AND (seconds_used <=
+CASE
+    WHEN paid_bonus_available THEN 980
+    ELSE 495
+END))),
+    CONSTRAINT voice_quota_calls_used_check CHECK ((calls_used >= 0))
+);
+
+
+--
+-- Name: voice_slot; Type: TABLE; Schema: intake; Owner: -
+--
+
+CREATE TABLE intake.voice_slot (
+    id uuid NOT NULL,
+    applicant_id uuid NOT NULL,
+    identity_anchor_hmac character(64) NOT NULL,
+    conversation_id text,
+    acquired_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    released_at timestamp with time zone,
+    release_reason text,
+    call_kind text,
+    reserved_seconds integer,
+    reconciled_at timestamp with time zone,
+    CONSTRAINT voice_slot_call_kind_check CHECK ((call_kind = ANY (ARRAY['FREE'::text, 'RETRY'::text, 'BONUS'::text]))),
+    CONSTRAINT voice_slot_release_reason_check CHECK ((release_reason = ANY (ARRAY['POST_CALL'::text, 'EXPIRED'::text, 'MINT_FAILED'::text, 'OPS'::text]))),
+    CONSTRAINT voice_slot_reserved_seconds_check CHECK (((reserved_seconds >= 0) AND (reserved_seconds <= 480)))
+);
+
+
+--
+-- Name: eligibility_match; Type: TABLE; Schema: matching; Owner: -
+--
+
+CREATE TABLE matching.eligibility_match (
+    id uuid NOT NULL,
+    applicant_id uuid NOT NULL,
+    program_season_spec_id uuid NOT NULL,
+    profile_version integer NOT NULL,
+    fit_tier text NOT NULL,
+    match_score smallint NOT NULL,
+    l3_boost smallint DEFAULT 0 NOT NULL,
+    reasons_json jsonb DEFAULT '[]'::jsonb NOT NULL,
+    action_flags_json jsonb DEFAULT '[]'::jsonb NOT NULL,
+    is_shortlisted boolean DEFAULT false NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT eligibility_match_fit_tier_check CHECK ((fit_tier = ANY (ARRAY['ELIGIBLE_NOW'::text, 'CONDITIONAL'::text, 'REACH'::text]))),
+    CONSTRAINT eligibility_match_l3_boost_check CHECK (((l3_boost >= 0) AND (l3_boost <= 10))),
+    CONSTRAINT eligibility_match_match_score_check CHECK (((match_score >= 0) AND (match_score <= 100)))
 );
 
 
@@ -564,6 +1024,214 @@ ALTER TABLE ONLY econ.rate_card
 
 
 --
+-- Name: applicant applicant_apple_sub_key; Type: CONSTRAINT; Schema: identity; Owner: -
+--
+
+ALTER TABLE ONLY identity.applicant
+    ADD CONSTRAINT applicant_apple_sub_key UNIQUE (apple_sub);
+
+
+--
+-- Name: applicant applicant_email_canonical_hmac_key; Type: CONSTRAINT; Schema: identity; Owner: -
+--
+
+ALTER TABLE ONLY identity.applicant
+    ADD CONSTRAINT applicant_email_canonical_hmac_key UNIQUE (email_canonical_hmac);
+
+
+--
+-- Name: applicant applicant_google_sub_key; Type: CONSTRAINT; Schema: identity; Owner: -
+--
+
+ALTER TABLE ONLY identity.applicant
+    ADD CONSTRAINT applicant_google_sub_key UNIQUE (google_sub);
+
+
+--
+-- Name: applicant applicant_identity_anchor_hmac_key; Type: CONSTRAINT; Schema: identity; Owner: -
+--
+
+ALTER TABLE ONLY identity.applicant
+    ADD CONSTRAINT applicant_identity_anchor_hmac_key UNIQUE (identity_anchor_hmac);
+
+
+--
+-- Name: applicant applicant_personal_email_key; Type: CONSTRAINT; Schema: identity; Owner: -
+--
+
+ALTER TABLE ONLY identity.applicant
+    ADD CONSTRAINT applicant_personal_email_key UNIQUE (personal_email);
+
+
+--
+-- Name: applicant applicant_pkey; Type: CONSTRAINT; Schema: identity; Owner: -
+--
+
+ALTER TABLE ONLY identity.applicant
+    ADD CONSTRAINT applicant_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: applicant applicant_telegram_chat_id_key; Type: CONSTRAINT; Schema: identity; Owner: -
+--
+
+ALTER TABLE ONLY identity.applicant
+    ADD CONSTRAINT applicant_telegram_chat_id_key UNIQUE (telegram_chat_id);
+
+
+--
+-- Name: applicant applicant_telegram_link_token_sha256_key; Type: CONSTRAINT; Schema: identity; Owner: -
+--
+
+ALTER TABLE ONLY identity.applicant
+    ADD CONSTRAINT applicant_telegram_link_token_sha256_key UNIQUE (telegram_link_token_sha256);
+
+
+--
+-- Name: auth_session auth_session_pkey; Type: CONSTRAINT; Schema: identity; Owner: -
+--
+
+ALTER TABLE ONLY identity.auth_session
+    ADD CONSTRAINT auth_session_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: auth_session auth_session_refresh_token_sha256_key; Type: CONSTRAINT; Schema: identity; Owner: -
+--
+
+ALTER TABLE ONLY identity.auth_session
+    ADD CONSTRAINT auth_session_refresh_token_sha256_key UNIQUE (refresh_token_sha256);
+
+
+--
+-- Name: consent_record consent_record_pkey; Type: CONSTRAINT; Schema: identity; Owner: -
+--
+
+ALTER TABLE ONLY identity.consent_record
+    ADD CONSTRAINT consent_record_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: email_otp_challenge email_otp_challenge_magic_token_sha256_key; Type: CONSTRAINT; Schema: identity; Owner: -
+--
+
+ALTER TABLE ONLY identity.email_otp_challenge
+    ADD CONSTRAINT email_otp_challenge_magic_token_sha256_key UNIQUE (magic_token_sha256);
+
+
+--
+-- Name: email_otp_challenge email_otp_challenge_pkey; Type: CONSTRAINT; Schema: identity; Owner: -
+--
+
+ALTER TABLE ONLY identity.email_otp_challenge
+    ADD CONSTRAINT email_otp_challenge_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: idempotency_record idempotency_record_pkey; Type: CONSTRAINT; Schema: identity; Owner: -
+--
+
+ALTER TABLE ONLY identity.idempotency_record
+    ADD CONSTRAINT idempotency_record_pkey PRIMARY KEY (applicant_id, route, idempotency_key);
+
+
+--
+-- Name: oidc_nonce oidc_nonce_pkey; Type: CONSTRAINT; Schema: identity; Owner: -
+--
+
+ALTER TABLE ONLY identity.oidc_nonce
+    ADD CONSTRAINT oidc_nonce_pkey PRIMARY KEY (nonce_sha256);
+
+
+--
+-- Name: privileged_op_guard privileged_op_guard_pkey; Type: CONSTRAINT; Schema: identity; Owner: -
+--
+
+ALTER TABLE ONLY identity.privileged_op_guard
+    ADD CONSTRAINT privileged_op_guard_pkey PRIMARY KEY (op, target_id);
+
+
+--
+-- Name: academic_profile academic_profile_pkey; Type: CONSTRAINT; Schema: intake; Owner: -
+--
+
+ALTER TABLE ONLY intake.academic_profile
+    ADD CONSTRAINT academic_profile_pkey PRIMARY KEY (applicant_id);
+
+
+--
+-- Name: intake_session intake_session_pkey; Type: CONSTRAINT; Schema: intake; Owner: -
+--
+
+ALTER TABLE ONLY intake.intake_session
+    ADD CONSTRAINT intake_session_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: intake_session intake_session_provider_conversation_id_key; Type: CONSTRAINT; Schema: intake; Owner: -
+--
+
+ALTER TABLE ONLY intake.intake_session
+    ADD CONSTRAINT intake_session_provider_conversation_id_key UNIQUE (provider_conversation_id);
+
+
+--
+-- Name: slot_value slot_value_pkey; Type: CONSTRAINT; Schema: intake; Owner: -
+--
+
+ALTER TABLE ONLY intake.slot_value
+    ADD CONSTRAINT slot_value_pkey PRIMARY KEY (applicant_id, slot_key);
+
+
+--
+-- Name: voice_quota voice_quota_identity_anchor_hmac_key; Type: CONSTRAINT; Schema: intake; Owner: -
+--
+
+ALTER TABLE ONLY intake.voice_quota
+    ADD CONSTRAINT voice_quota_identity_anchor_hmac_key UNIQUE (identity_anchor_hmac);
+
+
+--
+-- Name: voice_quota voice_quota_pkey; Type: CONSTRAINT; Schema: intake; Owner: -
+--
+
+ALTER TABLE ONLY intake.voice_quota
+    ADD CONSTRAINT voice_quota_pkey PRIMARY KEY (applicant_id);
+
+
+--
+-- Name: voice_slot voice_slot_conversation_id_key; Type: CONSTRAINT; Schema: intake; Owner: -
+--
+
+ALTER TABLE ONLY intake.voice_slot
+    ADD CONSTRAINT voice_slot_conversation_id_key UNIQUE (conversation_id);
+
+
+--
+-- Name: voice_slot voice_slot_pkey; Type: CONSTRAINT; Schema: intake; Owner: -
+--
+
+ALTER TABLE ONLY intake.voice_slot
+    ADD CONSTRAINT voice_slot_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: eligibility_match eligibility_match_applicant_id_profile_version_program_seas_key; Type: CONSTRAINT; Schema: matching; Owner: -
+--
+
+ALTER TABLE ONLY matching.eligibility_match
+    ADD CONSTRAINT eligibility_match_applicant_id_profile_version_program_seas_key UNIQUE (applicant_id, profile_version, program_season_spec_id);
+
+
+--
+-- Name: eligibility_match eligibility_match_pkey; Type: CONSTRAINT; Schema: matching; Owner: -
+--
+
+ALTER TABLE ONLY matching.eligibility_match
+    ADD CONSTRAINT eligibility_match_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: schema_migrations schema_migrations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -708,6 +1376,48 @@ ALTER TABLE ONLY wiki.university
 
 
 --
+-- Name: idx_auth_session_applicant; Type: INDEX; Schema: identity; Owner: -
+--
+
+CREATE INDEX idx_auth_session_applicant ON identity.auth_session USING btree (applicant_id);
+
+
+--
+-- Name: idx_auth_session_family; Type: INDEX; Schema: identity; Owner: -
+--
+
+CREATE INDEX idx_auth_session_family ON identity.auth_session USING btree (family_id);
+
+
+--
+-- Name: idx_email_otp_active; Type: INDEX; Schema: identity; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_email_otp_active ON identity.email_otp_challenge USING btree (email_canonical_hmac) WHERE (consumed_at IS NULL);
+
+
+--
+-- Name: idx_voice_slot_active_anchor; Type: INDEX; Schema: intake; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_voice_slot_active_anchor ON intake.voice_slot USING btree (identity_anchor_hmac) WHERE (released_at IS NULL);
+
+
+--
+-- Name: idx_voice_slot_active_applicant; Type: INDEX; Schema: intake; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_voice_slot_active_applicant ON intake.voice_slot USING btree (applicant_id) WHERE (released_at IS NULL);
+
+
+--
+-- Name: idx_eligibility_match_lookup; Type: INDEX; Schema: matching; Owner: -
+--
+
+CREATE INDEX idx_eligibility_match_lookup ON matching.eligibility_match USING btree (applicant_id, profile_version, fit_tier);
+
+
+--
 -- Name: idx_program_embedding_trgm; Type: INDEX; Schema: wiki; Owner: -
 --
 
@@ -733,6 +1443,48 @@ CREATE INDEX idx_source_snapshot_raw_sha256 ON wiki.source_snapshot USING btree 
 --
 
 CREATE INDEX idx_source_snapshot_target ON wiki.source_snapshot USING btree (target_id, fetched_at DESC);
+
+
+--
+-- Name: applicant trg_applicant_completion_guard; Type: TRIGGER; Schema: identity; Owner: -
+--
+
+CREATE TRIGGER trg_applicant_completion_guard BEFORE UPDATE ON identity.applicant FOR EACH ROW EXECUTE FUNCTION identity.applicant_completion_guard();
+
+
+--
+-- Name: consent_record trg_consent_append_only; Type: TRIGGER; Schema: identity; Owner: -
+--
+
+CREATE TRIGGER trg_consent_append_only BEFORE DELETE OR UPDATE ON identity.consent_record FOR EACH ROW EXECUTE FUNCTION identity.forbid_consent_mutation();
+
+
+--
+-- Name: intake_session trg_gate_intake_session; Type: TRIGGER; Schema: intake; Owner: -
+--
+
+CREATE TRIGGER trg_gate_intake_session BEFORE INSERT ON intake.intake_session FOR EACH ROW EXECUTE FUNCTION identity.assert_applicant_profile_completed();
+
+
+--
+-- Name: voice_slot trg_gate_voice_slot; Type: TRIGGER; Schema: intake; Owner: -
+--
+
+CREATE TRIGGER trg_gate_voice_slot BEFORE INSERT ON intake.voice_slot FOR EACH ROW EXECUTE FUNCTION identity.assert_applicant_profile_completed();
+
+
+--
+-- Name: intake_session trg_intake_uz_no_audio; Type: TRIGGER; Schema: intake; Owner: -
+--
+
+CREATE TRIGGER trg_intake_uz_no_audio BEFORE INSERT OR UPDATE ON intake.intake_session FOR EACH ROW EXECUTE FUNCTION intake.enforce_uz_no_audio();
+
+
+--
+-- Name: eligibility_match trg_gate_match; Type: TRIGGER; Schema: matching; Owner: -
+--
+
+CREATE TRIGGER trg_gate_match BEFORE INSERT ON matching.eligibility_match FOR EACH ROW EXECUTE FUNCTION identity.assert_applicant_profile_completed();
 
 
 --
@@ -792,6 +1544,102 @@ CREATE TRIGGER trg_node_revision_no_trunc BEFORE TRUNCATE ON wiki.node_revision 
 
 
 --
+-- Name: auth_session auth_session_applicant_id_fkey; Type: FK CONSTRAINT; Schema: identity; Owner: -
+--
+
+ALTER TABLE ONLY identity.auth_session
+    ADD CONSTRAINT auth_session_applicant_id_fkey FOREIGN KEY (applicant_id) REFERENCES identity.applicant(id) ON DELETE CASCADE;
+
+
+--
+-- Name: auth_session auth_session_replaced_by_session_id_fkey; Type: FK CONSTRAINT; Schema: identity; Owner: -
+--
+
+ALTER TABLE ONLY identity.auth_session
+    ADD CONSTRAINT auth_session_replaced_by_session_id_fkey FOREIGN KEY (replaced_by_session_id) REFERENCES identity.auth_session(id) ON DELETE SET NULL;
+
+
+--
+-- Name: consent_record consent_record_applicant_id_fkey; Type: FK CONSTRAINT; Schema: identity; Owner: -
+--
+
+ALTER TABLE ONLY identity.consent_record
+    ADD CONSTRAINT consent_record_applicant_id_fkey FOREIGN KEY (applicant_id) REFERENCES identity.applicant(id) ON DELETE CASCADE;
+
+
+--
+-- Name: idempotency_record idempotency_record_applicant_id_fkey; Type: FK CONSTRAINT; Schema: identity; Owner: -
+--
+
+ALTER TABLE ONLY identity.idempotency_record
+    ADD CONSTRAINT idempotency_record_applicant_id_fkey FOREIGN KEY (applicant_id) REFERENCES identity.applicant(id) ON DELETE CASCADE;
+
+
+--
+-- Name: academic_profile academic_profile_applicant_id_fkey; Type: FK CONSTRAINT; Schema: intake; Owner: -
+--
+
+ALTER TABLE ONLY intake.academic_profile
+    ADD CONSTRAINT academic_profile_applicant_id_fkey FOREIGN KEY (applicant_id) REFERENCES identity.applicant(id) ON DELETE CASCADE;
+
+
+--
+-- Name: intake_session intake_session_applicant_id_fkey; Type: FK CONSTRAINT; Schema: intake; Owner: -
+--
+
+ALTER TABLE ONLY intake.intake_session
+    ADD CONSTRAINT intake_session_applicant_id_fkey FOREIGN KEY (applicant_id) REFERENCES identity.applicant(id) ON DELETE CASCADE;
+
+
+--
+-- Name: slot_value slot_value_applicant_id_fkey; Type: FK CONSTRAINT; Schema: intake; Owner: -
+--
+
+ALTER TABLE ONLY intake.slot_value
+    ADD CONSTRAINT slot_value_applicant_id_fkey FOREIGN KEY (applicant_id) REFERENCES identity.applicant(id) ON DELETE CASCADE;
+
+
+--
+-- Name: slot_value slot_value_session_id_fkey; Type: FK CONSTRAINT; Schema: intake; Owner: -
+--
+
+ALTER TABLE ONLY intake.slot_value
+    ADD CONSTRAINT slot_value_session_id_fkey FOREIGN KEY (session_id) REFERENCES intake.intake_session(id) ON DELETE SET NULL;
+
+
+--
+-- Name: voice_quota voice_quota_applicant_id_fkey; Type: FK CONSTRAINT; Schema: intake; Owner: -
+--
+
+ALTER TABLE ONLY intake.voice_quota
+    ADD CONSTRAINT voice_quota_applicant_id_fkey FOREIGN KEY (applicant_id) REFERENCES identity.applicant(id) ON DELETE CASCADE;
+
+
+--
+-- Name: voice_slot voice_slot_applicant_id_fkey; Type: FK CONSTRAINT; Schema: intake; Owner: -
+--
+
+ALTER TABLE ONLY intake.voice_slot
+    ADD CONSTRAINT voice_slot_applicant_id_fkey FOREIGN KEY (applicant_id) REFERENCES identity.applicant(id) ON DELETE CASCADE;
+
+
+--
+-- Name: eligibility_match eligibility_match_applicant_id_fkey; Type: FK CONSTRAINT; Schema: matching; Owner: -
+--
+
+ALTER TABLE ONLY matching.eligibility_match
+    ADD CONSTRAINT eligibility_match_applicant_id_fkey FOREIGN KEY (applicant_id) REFERENCES identity.applicant(id) ON DELETE CASCADE;
+
+
+--
+-- Name: eligibility_match eligibility_match_program_season_spec_id_fkey; Type: FK CONSTRAINT; Schema: matching; Owner: -
+--
+
+ALTER TABLE ONLY matching.eligibility_match
+    ADD CONSTRAINT eligibility_match_program_season_spec_id_fkey FOREIGN KEY (program_season_spec_id) REFERENCES wiki.program_season_spec(id);
+
+
+--
 -- Name: program_embedding program_embedding_program_id_fkey; Type: FK CONSTRAINT; Schema: wiki; Owner: -
 --
 
@@ -848,6 +1696,20 @@ GRANT USAGE ON SCHEMA econ TO wiki_writer;
 
 
 --
+-- Name: SCHEMA identity; Type: ACL; Schema: -; Owner: -
+--
+
+GRANT USAGE ON SCHEMA identity TO app_core;
+
+
+--
+-- Name: SCHEMA intake; Type: ACL; Schema: -; Owner: -
+--
+
+GRANT USAGE ON SCHEMA intake TO app_core;
+
+
+--
 -- Name: SCHEMA matching; Type: ACL; Schema: -; Owner: -
 --
 
@@ -860,6 +1722,22 @@ GRANT USAGE ON SCHEMA matching TO app_core;
 
 GRANT USAGE ON SCHEMA wiki TO wiki_reader;
 GRANT USAGE ON SCHEMA wiki TO wiki_writer;
+
+
+--
+-- Name: FUNCTION delete_account_cascade(p_applicant_id uuid); Type: ACL; Schema: identity; Owner: -
+--
+
+REVOKE ALL ON FUNCTION identity.delete_account_cascade(p_applicant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION identity.delete_account_cascade(p_applicant_id uuid) TO app_core;
+
+
+--
+-- Name: FUNCTION ops_correct_applicant_profile(p_applicant_id uuid, p_dob date, p_citizenship character, p_residence character, p_minor_ack_at timestamp with time zone, p_minor_copy_sha256 character); Type: ACL; Schema: identity; Owner: -
+--
+
+REVOKE ALL ON FUNCTION identity.ops_correct_applicant_profile(p_applicant_id uuid, p_dob date, p_citizenship character, p_residence character, p_minor_ack_at timestamp with time zone, p_minor_copy_sha256 character) FROM PUBLIC;
+GRANT ALL ON FUNCTION identity.ops_correct_applicant_profile(p_applicant_id uuid, p_dob date, p_citizenship character, p_residence character, p_minor_ack_at timestamp with time zone, p_minor_copy_sha256 character) TO ops_admin;
 
 
 --
@@ -884,6 +1762,90 @@ GRANT SELECT,INSERT,UPDATE ON TABLE econ.call_budget TO wiki_writer;
 
 GRANT SELECT ON TABLE econ.rate_card TO app_core;
 GRANT SELECT,INSERT,UPDATE ON TABLE econ.rate_card TO wiki_writer;
+
+
+--
+-- Name: TABLE applicant; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT,INSERT,UPDATE ON TABLE identity.applicant TO app_core;
+
+
+--
+-- Name: TABLE auth_session; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE identity.auth_session TO app_core;
+
+
+--
+-- Name: TABLE consent_record; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT,INSERT ON TABLE identity.consent_record TO app_core;
+
+
+--
+-- Name: TABLE email_otp_challenge; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE identity.email_otp_challenge TO app_core;
+
+
+--
+-- Name: TABLE idempotency_record; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE identity.idempotency_record TO app_core;
+
+
+--
+-- Name: TABLE oidc_nonce; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE identity.oidc_nonce TO app_core;
+
+
+--
+-- Name: TABLE academic_profile; Type: ACL; Schema: intake; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE intake.academic_profile TO app_core;
+
+
+--
+-- Name: TABLE intake_session; Type: ACL; Schema: intake; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE intake.intake_session TO app_core;
+
+
+--
+-- Name: TABLE slot_value; Type: ACL; Schema: intake; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE intake.slot_value TO app_core;
+
+
+--
+-- Name: TABLE voice_quota; Type: ACL; Schema: intake; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE intake.voice_quota TO app_core;
+
+
+--
+-- Name: TABLE voice_slot; Type: ACL; Schema: intake; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE intake.voice_slot TO app_core;
+
+
+--
+-- Name: TABLE eligibility_match; Type: ACL; Schema: matching; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE matching.eligibility_match TO app_core;
 
 
 --
@@ -999,3 +1961,5 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- dbmate schema_migrations
 -- 202611260001
 -- 202611270002
+-- 202611270003
+-- 2026112900004

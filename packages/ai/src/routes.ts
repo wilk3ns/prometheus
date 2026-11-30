@@ -93,4 +93,30 @@ export const ROUTES: Readonly<Record<RouteId, RouteSpec>> = {
     requiresExcludeFamily: false,
     promptId: 'matching.triage',
   },
+  // ENG-T3 §4.3: chat intake turn (reply + slot patches) and the post-call transcript fallback extractor.
+  // Applicant text is APPLICANT_PII: served only by endpoints on the PII host allowlists (or replay).
+  'RTE-intake.chat': {
+    id: 'RTE-intake.chat',
+    subsystem: 'VOICE',
+    allowedDataClasses: ['APPLICANT_PII'],
+    primary: 'oa.mini',
+    fallback: 'gg.flash',
+    costCapUsd: 0.02,
+    maxOutputTokens: 800,
+    timeoutMs: 20_000,
+    requiresExcludeFamily: false,
+    promptId: 'intake.chat',
+  },
+  'RTE-intake.extract_slots': {
+    id: 'RTE-intake.extract_slots',
+    subsystem: 'VOICE',
+    allowedDataClasses: ['APPLICANT_PII'],
+    primary: 'oa.mini',
+    fallback: 'gg.flash',
+    costCapUsd: 0.02,
+    maxOutputTokens: 1_200,
+    timeoutMs: 30_000,
+    requiresExcludeFamily: false,
+    promptId: 'intake.extract_slots',
+  },
 };

@@ -4,3 +4,6 @@ export * from './crawl.js';
 export * from './wiki.js';
 export * from './ai.js';
 export * from './matching.js';
+export * from './errors.js';
+export * from './identity.js';
+export * from './intake.js';

@@ -15,3 +15,17 @@ export {
   type HtmlExtractorPort,
   HtmlExtractionError,
 } from './fetchers.js';
+export { type IdentityProviderPort, type VerifiedIdToken, IdTokenInvalidError } from './identity-provider.js';
+export { type MailTransportPort, type OutboundMail, MailDeliveryError } from './mail-transport.js';
+export { type BotProtectionPort, type BotCheck } from './bot-protection.js';
+export {
+  type VoiceAgentPort,
+  type VoiceAgentProfileName,
+  type VoiceCallVariant,
+  type MintRequest,
+  type MintedConversation,
+  type ConversationFacts,
+  type ConversationSummary,
+  VoiceVendorError,
+} from './voice-agent.js';
+export { type RateLimitPort, type RateLimitDecision } from './rate-limit.js';

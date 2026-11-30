@@ -5,12 +5,13 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "lint": "eslint test smoke-t2.ts"
+    "lint": "eslint test smoke-t2.ts smoke-t3.ts"
   },
   "dependencies": {
     "@prometheus/ai": "workspace:*",
     "@prometheus/config": "workspace:*",
     "@prometheus/contracts": "workspace:*",
+    "@prometheus/copy": "workspace:*",
     "@prometheus/db": "workspace:*",
     "@prometheus/infra-adapters": "workspace:*",
     "@prometheus/kernel": "workspace:*",

@@ -1,0 +1,17 @@
+{
+  "key": "232dc1aa890e84907d7b139bb98f41de7c21f085e2391af037195db87e5a4a66",
+  "material": {
+    "route": "RTE-wiki.deep_verify",
+    "promptHash": "192e93c82259d2fd901a58620b364ea389b8b194f4fcf131affdbf2d2ca42ea6",
+    "tier": "oa.flagship",
+    "excludeFamily": "google-gemini",
+    "inputHash": "0bac728744815394cfe85a1e3e05b5521a6af239cd3eade20dac3d3b1fadc3fc"
+  },
+  "note": "curator-verify locked round 1: Agent B (deep_verify, oa.flagship, excludes google-gemini)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"verification_score\":0.98,\"checked_paths\":[\"tuition_annual_eur\",\"scholarship_waiver_codes_json\",\"accepted_prior_fields_json\",\"predicted_grades_accepted\",\"min_english_requirements_json\",\"required_entrance_exams_json\",\"app_window_close_at\",\"program.degree_level\",\"program.instruction_language\"],\"discrepancies\":[]}",
+    "inputTokens": 2900,
+    "outputTokens": 300
+  }
+}

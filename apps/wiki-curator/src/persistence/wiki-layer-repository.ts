@@ -50,9 +50,10 @@ export interface NodeWrite<L extends WikiLayer = WikiLayer> {
   readonly verifiedAt: Date;
   /**
    * Provenance of the evidence (P1, recorded in the revision): `VERIFIED_CITATIONS` for AI-curated nodes
-   * (every required path cited and validated), `GOLDEN_FIXTURE` for Architect-supplied golden records.
+   * (every required path cited and validated), `GOLDEN_FIXTURE` for Architect-supplied golden records,
+   * `HUMAN_CLEARANCE` for an ops `unquarantine` (Q3) over the node's stored citations.
    */
-  readonly evidenceBasis: 'VERIFIED_CITATIONS' | 'GOLDEN_FIXTURE';
+  readonly evidenceBasis: 'VERIFIED_CITATIONS' | 'GOLDEN_FIXTURE' | 'HUMAN_CLEARANCE';
   /** Golden only: required paths not carried by a citation, each with the exact basis of its value. */
   readonly uncitedBasis?: ReadonlyArray<{
     readonly path: string;

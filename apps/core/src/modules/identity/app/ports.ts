@@ -1,0 +1,195 @@
+import type { ConsentKind, Locale, OidcProvider } from '@prometheus/contracts';
+import type { ConsentToRecord } from '../domain/profile-completion.js';
+
+/** Persistence ports of the identity module (implemented in ../infra over the app_core connection). */
+
+export interface ApplicantRow {
+  readonly id: string;
+  readonly fullNameLatin: string | null;
+  readonly personalEmail: string;
+  readonly emailVerifiedAt: Date | null;
+  readonly googleSub: string | null;
+  readonly appleSub: string | null;
+  readonly identityAnchorHmac: string;
+  readonly phoneE164: string | null;
+  readonly dob: string | null;
+  readonly citizenshipCountry: string | null;
+  readonly residenceCountry: string | null;
+  readonly profileCompletedAt: Date | null;
+  readonly minorNoticeAckAt: Date | null;
+  readonly preferredChannel: 'EMAIL' | 'TELEGRAM' | 'WHATSAPP';
+  readonly preferredLanguage: Locale;
+  readonly status: string;
+  readonly profileVersion: number;
+  readonly attribution: Readonly<Record<string, unknown>>;
+}
+
+export interface NewApplicant {
+  readonly id: string;
+  readonly personalEmail: string;
+  readonly emailCanonicalHmac: string;
+  readonly identityAnchorHmac: string;
+  readonly emailVerifiedAt: Date | null;
+  readonly googleSub: string | null;
+  readonly appleSub: string | null;
+  readonly preferredLanguage: Locale;
+  readonly fullNameLatin: string | null;
+}
+
+export interface OtpChallenge {
+  readonly id: string;
+  readonly emailCanonicalHmac: string;
+  readonly emailRaw: string;
+  readonly preferredLanguage: Locale;
+  readonly codeHash: string;
+  readonly attempts: number;
+  readonly expiresAt: Date;
+}
+
+export interface NewSession {
+  readonly id: string;
+  readonly applicantId: string;
+  readonly familyId: string;
+  readonly refreshTokenSha256: string;
+  readonly ipHash: string | null;
+  readonly userAgentSummary: string | null;
+  readonly expiresAt: Date;
+}
+
+export type RotateOutcome =
+  | { readonly kind: 'ROTATED'; readonly applicantId: string }
+  | { readonly kind: 'REUSE_DETECTED' }
+  | { readonly kind: 'INVALID' };
+
+export interface SessionSummary {
+  readonly id: string;
+  readonly familyId: string;
+  readonly createdAt: Date;
+  readonly expiresAt: Date;
+  readonly userAgentSummary: string | null;
+}
+
+/** What the auth middleware needs per request (one query): the live session + the applicant's gate state. */
+export interface AuthState {
+  readonly applicantId: string;
+  readonly sessionId: string;
+  readonly familyId: string;
+  readonly profileCompletedAt: Date | null;
+}
+
+export interface CompletionWrite {
+  readonly applicantId: string;
+  readonly fullNameLatin: string;
+  readonly dob: string;
+  readonly citizenshipCountry: string;
+  readonly residenceCountry: string;
+  readonly preferredLanguage: Locale;
+  readonly minorNoticeCopySha256: string | null;
+  readonly consents: readonly ConsentToRecord[];
+}
+
+export interface ConsentRecordWrite {
+  readonly kind: ConsentKind;
+  readonly granted: boolean;
+  readonly copyKey: string;
+  readonly copySha256: string;
+  readonly locale: Locale;
+}
+
+export interface ProfilePatch {
+  readonly fullNameLatin?: string;
+  readonly phoneE164?: string | null;
+  readonly preferredLanguage?: Locale;
+  readonly preferredChannel?: 'EMAIL' | 'TELEGRAM' | 'WHATSAPP';
+}
+
+export interface IdentityStore {
+  // ---- OIDC nonces ----
+  insertNonce(nonceSha256: string, provider: OidcProvider, expiresAt: Date): Promise<void>;
+  /** Atomically consumes an unexpired, unconsumed nonce of `provider`; false on replay / unknown / expired. */
+  consumeNonce(nonceSha256: string, provider: OidcProvider): Promise<boolean>;
+
+  // ---- applicants ----
+  findApplicant(id: string): Promise<ApplicantRow | undefined>;
+  findApplicantBySub(provider: OidcProvider, subject: string): Promise<ApplicantRow | undefined>;
+  findApplicantByEmailHmac(emailCanonicalHmac: string): Promise<ApplicantRow | undefined>;
+  /** Inserts; returns false on a unique conflict (email / sub / anchor already taken). */
+  insertApplicant(applicant: NewApplicant): Promise<boolean>;
+  /** Sets `google_sub` / `apple_sub` only when still NULL; the identity anchor is never touched. */
+  linkSubject(applicantId: string, provider: OidcProvider, subject: string): Promise<boolean>;
+  markEmailVerified(applicantId: string): Promise<void>;
+  /** HIGH-2: clears google_sub / apple_sub and revokes every session family of the applicant. */
+  unlinkSubjectsAndRevokeSessions(applicantId: string): Promise<void>;
+  /** TTL purge (HIGH-4 / MEDIUM-4): consumed or expired challenges / nonces (> 1 h) and expired idempotency rows. */
+  purgeExpiredCredentials(): Promise<{ challenges: number; nonces: number; idempotency: number }>;
+  touchLogin(applicantId: string): Promise<void>;
+
+  // ---- email OTP / magic link ----
+  /** Consumes any unconsumed challenge for the email, then inserts the new one (one transaction). */
+  replaceChallenge(
+    challenge: OtpChallenge & { readonly magicTokenSha256: string; readonly ipHash: string },
+  ): Promise<void>;
+  findActiveChallenge(emailCanonicalHmac: string): Promise<OtpChallenge | undefined>;
+  /** Counts one attempt if the challenge is alive and below the cap; returns the new count, or undefined. */
+  registerAttempt(challengeId: string, maxAttempts: number): Promise<number | undefined>;
+  /** Single-use consumption; false if it was already consumed. */
+  consumeChallenge(challengeId: string): Promise<boolean>;
+  /** Consumes the alive challenge carrying this magic token (single use); returns it, or undefined. */
+  consumeMagicToken(magicTokenSha256: string): Promise<OtpChallenge | undefined>;
+
+  // ---- sessions ----
+  insertSession(session: NewSession): Promise<void>;
+  /** Rotation with reuse detection: a replaced or revoked token revokes its whole family. */
+  rotateSession(
+    refreshTokenSha256: string,
+    next: Omit<NewSession, 'applicantId' | 'familyId'>,
+  ): Promise<RotateOutcome & { readonly familyId?: string }>;
+  revokeFamilyByRefreshToken(refreshTokenSha256: string, reason: string): Promise<void>;
+  revokeFamily(applicantId: string, sessionId: string, reason: string): Promise<boolean>;
+  listActiveSessions(applicantId: string): Promise<SessionSummary[]>;
+  findAuthState(applicantId: string, sessionId: string): Promise<AuthState | undefined>;
+
+  // ---- profile / consents ----
+  /** One SERIALIZABLE transaction; false when the profile was already completed. */
+  completeProfile(write: CompletionWrite): Promise<boolean>;
+  updateProfile(applicantId: string, patch: ProfilePatch): Promise<ApplicantRow | undefined>;
+  appendConsents(applicantId: string, records: readonly ConsentRecordWrite[]): Promise<void>;
+  /** Latest consent record of `kind` (append-only history; the newest decides). */
+  latestConsent(applicantId: string, kind: ConsentKind): Promise<{ readonly granted: boolean } | undefined>;
+  setTelegramLink(applicantId: string, tokenSha256: string, expiresAt: Date): Promise<void>;
+
+  // ---- U-2 ----
+  /**
+   * One transaction: purge the applicant's OTP challenges (no FK: matched by email HMAC, HIGH-4), then
+   * `SELECT identity.delete_account_cascade($id)` (SECURITY DEFINER, S1); true when a row was deleted.
+   */
+  deleteAccount(applicantId: string): Promise<boolean>;
+}
+
+export type IdempotencyBegin =
+  | { readonly kind: 'NEW' }
+  | { readonly kind: 'REPLAY'; readonly status: number; readonly body: unknown }
+  | { readonly kind: 'MISMATCH' }
+  | { readonly kind: 'IN_PROGRESS' };
+
+export interface IdempotencyStore {
+  begin(applicantId: string, route: string, key: string, requestSha256: string): Promise<IdempotencyBegin>;
+  finish(applicantId: string, route: string, key: string, status: number, body: unknown): Promise<void>;
+  abandon(applicantId: string, route: string, key: string): Promise<void>;
+}
+
+/** Hooks run by U-2 before the cascade (e.g. vendor voice recordings now, vault blobs in T5). */
+export interface AccountCleanupHook {
+  readonly name: string;
+  run(applicantId: string): Promise<void>;
+}
+
+/** Access-token issuer (ES256 JWT, aud=app, 15 min). */
+export interface AccessTokenPort {
+  issue(
+    applicantId: string,
+    sessionId: string,
+  ): Promise<{ readonly token: string; readonly expiresIn: number }>;
+  /** `undefined` for any invalid / expired / foreign token. */
+  verify(token: string): Promise<{ readonly applicantId: string; readonly sessionId: string } | undefined>;
+}

@@ -1,0 +1,17 @@
+{
+  "key": "22b38b39d7ad326e73d1a9c5895a743c5298aad31b31879a14aa5278177fc433",
+  "material": {
+    "route": "RTE-wiki.deep_verify",
+    "promptHash": "192e93c82259d2fd901a58620b364ea389b8b194f4fcf131affdbf2d2ca42ea6",
+    "tier": "oa.flagship",
+    "excludeFamily": "google-gemini",
+    "inputHash": "64e4b7ecf589bc84691901eab86bdbd0e135ce97e86e8676f24e0660b6c68a05"
+  },
+  "note": "curator-verify euvsnoneu round 1: Agent B (deep_verify, oa.flagship, excludes google-gemini) + euvsnoneu round 2: Agent B (deep_verify, oa.flagship, excludes google-gemini)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"verification_score\":0.7,\"checked_paths\":[\"tuition_annual_eur\",\"scholarship_waiver_codes_json\",\"accepted_prior_fields_json\",\"predicted_grades_accepted\",\"min_english_requirements_json\",\"required_entrance_exams_json\",\"app_window_close_at\",\"program.degree_level\",\"program.instruction_language\"],\"discrepancies\":[{\"field_path\":\"app_window_close_at\",\"kind\":\"EU_VS_NONEU\",\"detail\":\"31 August 2027 is the EU deadline; the Non-EU deadline is 15 July 2027.\"}]}",
+    "inputTokens": 2900,
+    "outputTokens": 300
+  }
+}

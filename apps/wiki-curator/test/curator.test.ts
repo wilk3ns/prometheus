@@ -69,7 +69,11 @@ describe('[T2-G5] deterministic post-validator (EG-004 / GR-AI-007 / GR-OPS-014)
         input({
           proposal: {
             ...input().proposal,
-            citations: [cite({ verbatim_quote: 'The "official" deadline - 15 July.' })],
+            // [T3-G8] Q2: a text field, so only quote normalisation is under test (no value entailment)
+            fields: { ...input().proposal.fields, deadline_note: 'official deadline' },
+            citations: [
+              cite({ field_path: 'deadline_note', verbatim_quote: 'The "official" deadline - 15 July.' }),
+            ],
           },
         }),
       ),
@@ -86,7 +90,8 @@ describe('[T2-G5] deterministic post-validator (EG-004 / GR-AI-007 / GR-OPS-014)
           },
         }),
       ),
-    ).toEqual(['QUOTE_NOT_FOUND']);
+      // [T3-G8] Q2: the quote also states 3 000, not the proposed 6000
+    ).toEqual(['QUOTE_NOT_FOUND', 'VALUE_NOT_ENTAILED']);
   });
 
   it('a paraphrase or case change never matches', () => {
@@ -250,7 +255,7 @@ describe('[T2-G5][HIGH-1] P1: every required path must carry a validator-passing
         citations: [cite({ verbatim_quote: 'Tuition fee for non-EU students: EUR 3 000 per year.' })],
       },
     });
-    expect(codes(r)).toEqual(['QUOTE_NOT_FOUND', 'REQUIRED_PATH_UNCITED']);
+    expect(codes(r)).toEqual(['QUOTE_NOT_FOUND', 'VALUE_NOT_ENTAILED', 'REQUIRED_PATH_UNCITED']);
   });
 });
 
@@ -625,7 +630,15 @@ describe('[T2-G5][cycle-2 MEDIUM-1] quote normaliser strips exactly what the san
   ]);
   const withQuote = (verbatim_quote: string) =>
     codes(
-      input({ snapshots: snap, proposal: { ...input().proposal, citations: [cite({ verbatim_quote })] } }),
+      input({
+        snapshots: snap,
+        proposal: {
+          ...input().proposal,
+          // [T3-G8] Q2: the cited value is the date the quote states
+          fields: { ...input().proposal.fields, app_window_close_at: '2027-02-25T22:59:00Z' },
+          citations: [cite({ field_path: 'app_window_close_at', verbatim_quote })],
+        },
+      }),
     );
 
   it('a faithful quote of the model-visible text (LRM / ZWSP removed) passes', () => {
@@ -638,7 +651,10 @@ describe('[T2-G5][cycle-2 MEDIUM-1] quote normaliser strips exactly what the san
   });
 
   it('a hallucinated quote still fails', () => {
-    expect(withQuote('Deadline 25 March 2027 for non-EU applicants.')).toEqual(['QUOTE_NOT_FOUND']);
+    expect(withQuote('Deadline 25 March 2027 for non-EU applicants.')).toEqual([
+      'QUOTE_NOT_FOUND',
+      'VALUE_NOT_ENTAILED',
+    ]);
   });
 });
 

@@ -1,0 +1,136 @@
+import { z } from 'zod';
+import { Iso2, IsoDate } from './wiki.js';
+
+/** ENG-T3 §3 identity DTOs (request bodies are strict: unknown members are rejected). */
+
+export const Locale = z.enum(['az', 'ru', 'en']);
+export type Locale = z.infer<typeof Locale>;
+
+export const OidcProvider = z.enum(['GOOGLE', 'APPLE']);
+export type OidcProvider = z.infer<typeof OidcProvider>;
+
+const Sha256Hex = z.string().regex(/^[0-9a-f]{64}$/, { message: 'must be lower-case hex SHA-256' });
+const TurnstileToken = z.string().min(1).max(2048);
+
+export const NonceRequest = z.strictObject({ provider: OidcProvider });
+export const NonceResponse = z.strictObject({ nonce: z.string(), expires_at: z.iso.datetime() });
+
+export const OidcSignInRequest = z.strictObject({
+  id_token: z.string().min(1).max(8192),
+  turnstile_token: TurnstileToken,
+});
+
+export const EmailStartRequest = z.strictObject({
+  email: z.email().max(254),
+  turnstile_token: TurnstileToken,
+  preferred_language: Locale,
+});
+export const EmailStartResponse = z.strictObject({ challenge_expires_at: z.iso.datetime() });
+
+export const EmailVerifyRequest = z.union([
+  z.strictObject({ email: z.email().max(254), otp: z.string().regex(/^\d{6}$/) }),
+  z.strictObject({ magic_token: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }),
+]);
+
+export const RefreshRequest = z.strictObject({ refresh_token: z.string().min(1).max(256).optional() });
+
+export const SessionTokens = z.strictObject({
+  access_token: z.string(),
+  token_type: z.literal('Bearer'),
+  expires_in: z.int(),
+  /** JSON fallback of the HttpOnly refresh cookie for pure-API clients / tests (ENG-T3 §3.1). */
+  refresh_token: z.string(),
+  applicant_id: z.uuid(),
+  profile_completed: z.boolean(),
+});
+export type SessionTokens = z.infer<typeof SessionTokens>;
+
+export const SessionView = z.strictObject({
+  id: z.uuid(),
+  created_at: z.iso.datetime(),
+  expires_at: z.iso.datetime(),
+  current: z.boolean(),
+  user_agent_summary: z.string().nullable(),
+});
+
+export const ConsentKind = z.enum([
+  'TERMS_PRIVACY',
+  'NON_EU_CONFIRM',
+  'MINOR_NOTICE',
+  'AI_VOICE_DISCLOSURE',
+  'AI_CHAT_DISCLOSURE',
+  'VOICE_QA_AUDIO_30D',
+  'MARKETING_TELEGRAM',
+  'MARKETING_WHATSAPP',
+  'MARKETING_EMAIL',
+]);
+export type ConsentKind = z.infer<typeof ConsentKind>;
+
+export const ConsentEntry = z.strictObject({
+  kind: ConsentKind,
+  copy_key: z.string().min(1).max(128),
+  copy_sha256: Sha256Hex,
+});
+export type ConsentEntry = z.infer<typeof ConsentEntry>;
+
+/** `\p{Script=Latin}` names (az Latin letters ə ş ç ğ ı ö ü included), spaces, hyphen, apostrophe, dot. */
+export const FullNameLatin = z
+  .string()
+  .trim()
+  .min(2)
+  .max(200)
+  .regex(/^\p{Script=Latin}[\p{Script=Latin} .'-]*$/u, { message: 'must be written in Latin script' });
+
+export const ProfileCompletionRequest = z.strictObject({
+  full_name_latin: FullNameLatin,
+  dob: IsoDate,
+  citizenship_country: Iso2,
+  residence_country: Iso2,
+  preferred_language: Locale,
+  consents: z.array(ConsentEntry).min(2).max(8),
+  minor_notice_ack: z.strictObject({ copy_sha256: Sha256Hex }).optional(),
+  marketing_opt_in: z
+    .strictObject({
+      telegram: z.boolean().default(false),
+      whatsapp: z.boolean().default(false),
+      email: z.boolean().default(false),
+    })
+    .optional(),
+});
+export type ProfileCompletionRequest = z.infer<typeof ProfileCompletionRequest>;
+
+export const ProfileUpdateRequest = z
+  .strictObject({
+    full_name_latin: FullNameLatin.optional(),
+    phone_e164: z
+      .string()
+      .regex(/^\+[1-9]\d{6,14}$/)
+      .nullable()
+      .optional(),
+    preferred_language: Locale.optional(),
+    preferred_channel: z.enum(['EMAIL', 'TELEGRAM', 'WHATSAPP']).optional(),
+  })
+  .refine((v) => Object.keys(v).length > 0, { message: 'at least one field is required' });
+export type ProfileUpdateRequest = z.infer<typeof ProfileUpdateRequest>;
+
+/** Marketing consents may be granted or withdrawn after sign-up; withdrawal re-binds the shown copy hash. */
+export const MarketingConsentKind = z.enum(['MARKETING_TELEGRAM', 'MARKETING_WHATSAPP', 'MARKETING_EMAIL']);
+export type MarketingConsentKind = z.infer<typeof MarketingConsentKind>;
+
+export const AccountConsentsRequest = z.strictObject({
+  locale: Locale,
+  consents: z
+    .array(
+      z.strictObject({
+        kind: MarketingConsentKind,
+        granted: z.boolean(),
+        copy_key: z.string().min(1).max(128),
+        copy_sha256: Sha256Hex,
+      }),
+    )
+    .min(1)
+    .max(3),
+});
+export type AccountConsentsRequest = z.infer<typeof AccountConsentsRequest>;
+
+export const DeleteAccountRequest = z.strictObject({ confirm: z.literal(true) });

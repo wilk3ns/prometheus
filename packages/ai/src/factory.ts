@@ -10,8 +10,13 @@ export type AdapterMode =
       readonly mode: 'live';
       readonly openai: { readonly baseURL: string | undefined; readonly piiApproved: boolean };
       readonly gemini:
-        | { readonly mode: 'direct' }
-        | { readonly mode: 'vertex'; readonly project: string; readonly location: string };
+        | { readonly mode: 'direct'; readonly piiApproved: false }
+        | {
+            readonly mode: 'vertex';
+            readonly project: string;
+            readonly location: string;
+            readonly piiApproved: boolean;
+          };
     };
 
 export async function buildAdapters(
@@ -35,6 +40,11 @@ export async function buildAdapters(
   const gemini =
     mode.gemini.mode === 'direct'
       ? new GeminiAdapter({ mode: 'direct', apiKey: await secrets.getSecret('gemini_api_key') })
-      : new GeminiAdapter({ mode: 'vertex', project: mode.gemini.project, location: mode.gemini.location });
+      : new GeminiAdapter({
+          mode: 'vertex',
+          project: mode.gemini.project,
+          location: mode.gemini.location,
+          piiApproved: mode.gemini.piiApproved,
+        });
   return { 'openai-gpt': openai, 'google-gemini': gemini };
 }

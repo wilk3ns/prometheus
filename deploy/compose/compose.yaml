@@ -87,6 +87,41 @@ services:
       timeout: 3s
       retries: 30
 
+  # ENG-T3: outbound-mail sink (SMTP 1025, HTTP API/UI 8025). Local / test only.
+  mailpit:
+    image: axllent/mailpit:v1.27
+    environment:
+      MP_SMTP_AUTH_ACCEPT_ANY: 'true'
+      MP_SMTP_AUTH_ALLOW_INSECURE: 'true'
+      MP_MAX_MESSAGES: '5000'
+    ports:
+      - '127.0.0.1:${MAILPIT_SMTP_PORT:-1025}:1025'
+      - '127.0.0.1:${MAILPIT_HTTP_PORT:-8025}:8025'
+    healthcheck:
+      test: ['CMD', '/mailpit', 'readyz']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # ENG-T3: mock Google / Apple OpenID Provider (JWKS + test-only ID-token minting). Local / test only: the prod
+  # composition can never reach its adapter (dependency-cruiser), and it is never deployed.
+  mock-oidc:
+    image: node:24-alpine
+    working_dir: /srv
+    command: ['node', 'server.mjs']
+    environment:
+      PORT: '8090'
+      ISSUER_BASE: 'http://localhost:${MOCK_OIDC_PORT:-8090}'
+    ports:
+      - '127.0.0.1:${MOCK_OIDC_PORT:-8090}:8090'
+    volumes:
+      - ./mock-oidc:/srv:ro
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:8090/healthz']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
 volumes:
   pg_data:
   minio_data:

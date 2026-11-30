@@ -82,33 +82,51 @@ describe('[T1-G1] config loader', () => {
   });
 });
 
-describe('[T2-G4][MEDIUM-6] loadAiConfig: APPLICANT_PII approval is bound to an EU endpoint', () => {
+describe('[T3-G8] loadAiConfig: APPLICANT_PII approval is bound to allowlisted endpoint hosts', () => {
   const live = { AI_MODE: 'live' };
-  const openai = (env: Record<string, string>) => {
-    const cfg = loadAiConfig({ ...live, ...env });
-    if (cfg.mode !== 'live') throw new Error('expected live');
-    return cfg.openai;
+  const cfg = (env: Record<string, string>) => {
+    const c = loadAiConfig({ ...live, ...env });
+    if (c.mode !== 'live') throw new Error('expected live');
+    return c;
   };
 
-  it('denies by default (no base URL = the US endpoint)', () => {
-    expect(openai({}).piiApproved).toBe(false);
-    expect(openai({ OPENAI_PII_EU_HOSTS: 'eu.api.openai.com' }).piiApproved).toBe(false);
+  it('OpenAI: Azure OpenAI hosts are approved by default; api.openai.com only when explicitly listed', () => {
+    expect(cfg({ OPENAI_BASE_URL: 'https://acme.openai.azure.com/openai/v1' }).openai.piiApproved).toBe(true);
+    expect(cfg({ OPENAI_BASE_URL: 'https://acme.cognitiveservices.azure.com/v1' }).openai.piiApproved).toBe(
+      true,
+    );
+    expect(cfg({}).openai.piiApproved).toBe(false); // default host api.openai.com is not in the default list
+    expect(cfg({ OPENAI_PII_ALLOWED_HOSTS: 'api.openai.com' }).openai.piiApproved).toBe(true);
+    expect(cfg({ OPENAI_BASE_URL: 'https://other.example.com/v1' }).openai.piiApproved).toBe(false);
   });
 
-  it('approves only a base URL whose host is explicitly listed as an EU endpoint', () => {
+  it('an explicitly empty allowlist denies everything; wildcards never span a dot', () => {
     expect(
-      openai({ OPENAI_BASE_URL: 'https://eu.api.openai.com/v1', OPENAI_PII_EU_HOSTS: 'eu.api.openai.com' })
+      cfg({ OPENAI_BASE_URL: 'https://acme.openai.azure.com/v1', OPENAI_PII_ALLOWED_HOSTS: '' }).openai
         .piiApproved,
-    ).toBe(true);
-    expect(openai({ OPENAI_BASE_URL: 'https://eu.api.openai.com/v1' }).piiApproved).toBe(false);
+    ).toBe(false);
+    expect(cfg({ OPENAI_BASE_URL: 'https://a.b.openai.azure.com/v1' }).openai.piiApproved).toBe(false);
+  });
+
+  it('Vertex: approved when its regional host matches VERTEX_PII_ALLOWED_HOSTS (default incl. global)', () => {
+    const vertex = (location: string, extra: Record<string, string> = {}) =>
+      cfg({ GEMINI_MODE: 'vertex', VERTEX_PROJECT: 'p', VERTEX_LOCATION: location, ...extra }).gemini;
+    expect(vertex('europe-west3').piiApproved).toBe(true);
+    expect(vertex('global').piiApproved).toBe(true);
     expect(
-      openai({ OPENAI_BASE_URL: 'https://other.example.com/v1', OPENAI_PII_EU_HOSTS: 'eu.api.openai.com' })
+      vertex('europe-west3', { VERTEX_PII_ALLOWED_HOSTS: 'europe-west4-aiplatform.googleapis.com' })
         .piiApproved,
     ).toBe(false);
   });
 
-  it('refuses to list the US endpoint as PII-approved', () => {
-    expect(() => loadAiConfig({ ...live, OPENAI_PII_EU_HOSTS: 'api.openai.com' })).toThrow(ConfigError);
+  it('the consumer Gemini API is hard-refused for APPLICANT_PII and can never be allowlisted', () => {
+    expect(cfg({}).gemini).toEqual({ mode: 'direct', piiApproved: false });
+    expect(() =>
+      loadAiConfig({ ...live, VERTEX_PII_ALLOWED_HOSTS: 'generativelanguage.googleapis.com' }),
+    ).toThrow(ConfigError);
+    expect(() => loadAiConfig({ ...live, VERTEX_PII_ALLOWED_HOSTS: '*.googleapis.com' })).toThrow(
+      ConfigError,
+    );
   });
 
   it('replay mode needs no keys and no endpoint', () => {

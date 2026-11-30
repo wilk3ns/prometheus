@@ -1,0 +1,21 @@
+/**
+ * MailTransportPort (ENG-T3 §3.2): outbound transactional email only (Students use their own inbox; no inbound
+ * MX). The message is already rendered from verbatim COPY-U1 strings by the caller; transports never compose copy.
+ */
+export interface OutboundMail {
+  readonly to: string;
+  readonly subject: string;
+  readonly html: string;
+  readonly language: 'az' | 'ru' | 'en';
+  /** Stable id for provider-side de-duplication (e.g. the OTP challenge id). */
+  readonly idempotencyKey: string;
+}
+
+export class MailDeliveryError extends Error {
+  override readonly name = 'MailDeliveryError';
+}
+
+export interface MailTransportPort {
+  /** @throws MailDeliveryError when the provider did not accept the message. */
+  send(mail: OutboundMail): Promise<void>;
+}

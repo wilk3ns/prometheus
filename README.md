@@ -1,8 +1,59 @@
-# Prometheus — monorepo (Tranches T1 + T2)
+# Prometheus — monorepo (Tranches T1 + T2 + T3)
 
 Build spec: vault `engineering/02-active-tranche.md`. T1 = official crawler & snapshot engine; T2 = Knowledge
 Wiki wiki-v2.0 (6 layers), cross-family ModelRouter + dual-pass verifier (DBOS WF-03 / WF-19), <350-token Slice
 Cards, and the $0 deterministic matcher in `apps/core`.
+
+## T3 at a glance (pure backend)
+
+| Path                                | Purpose                                                                                                                                                                                                                                                                     |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/copy`                     | COPY-U1 v1.1 imported VERBATIM (`pnpm copy:import` / drift check `pnpm copy:check`, both need `PROMETHEUS_VAULT_DIR`): source path, section and SHA-256 per locale string; `copySha256()`, `renderCopy()`; `i18n-lint` runs in `pnpm lint`                                  |
+| `apps/core/src/modules/identity`    | Google / Apple OIDC (single-use server nonces), email OTP + magic link (Mailpit locally), ES256 access JWT + rotated refresh families, 15s Profile Gate (`http/profile-gate-exemptions.ts`), consents, Telegram link, U-2 delete via `identity.delete_account_cascade` (S1) |
+| `apps/core/src/modules/intake`      | intent router, SERIALIZABLE voice slot / quota (B5 caps), ElevenLabs mint + tool / post-call webhooks, durable WF-11 on DBOS `dbos_core`, chat intake (`RTE-intake.chat`), USER_EDITED precedence, `/complete` -> persisted matches                                         |
+| `apps/core/src/modules/matching`    | persisted `matching.eligibility_match`: `GET /api/v1/matches`, `POST /api/v1/matches/:id/shortlist`                                                                                                                                                                         |
+| `apps/core/src/composition`         | `prod.ts` (real adapters; can never reach `infra-adapters/local/**`, dependency-cruiser) and `dev.ts` (mock-oidc, Mailpit, Turnstile test fake, voice fake)                                                                                                                 |
+| `apps/core/src/http/route-table.ts` | the only way routes are registered: audience-derived auth, profile gate and idempotency                                                                                                                                                                                     |
+| `deploy/compose`                    | adds `mailpit` (SMTP 1025 / HTTP 8025) and `mock-oidc` (8090; JWKS + test-only ID-token minting)                                                                                                                                                                            |
+
+```sh
+pnpm secrets:init-local       # also generates the T3 peppers, ES256 JWK and voice webhook / tool secrets
+PROMETHEUS_VAULT_DIR=/abs/vault pnpm test:golden   # incl. intake-voice-chat.it.ts + curator-t3-upgrades.it.ts
+PROMETHEUS_VAULT_DIR=/abs/vault pnpm smoke:t3      # gate 9: OTP + OIDC -> profile gate -> voice WF-11 -> matches -> U-2
+pnpm --filter @prometheus/wiki-curator unquarantine --layer CITY --node PL-WARSAW --depth BASELINE --actor ops.alice --reason "verified on the official page by ops"
+pnpm --filter @prometheus/wiki-curator eval:wiki-live   # manual AI_MODE=live benchmark (dry run), never in CI
+```
+
+T3 environment (local defaults in `scripts/env.mjs`): `MOCK_OIDC_URL`, `GOOGLE_OIDC_CLIENT_IDS`, `APPLE_OIDC_CLIENT_IDS`,
+`MAILPIT_SMTP_HOST` / `MAILPIT_SMTP_PORT` / `MAILPIT_HTTP_URL`, `APP_PUBLIC_ORIGIN` (magic links), `CLIENT_IP_HEADER`
+(trusted proxy IP header, e.g. `cf-connecting-ip`), `VOICE_MAX_CONCURRENT` / `VOICE_PLAN_CONCURRENCY` (25),
+`VOICE_COLD_TRAFFIC_MODE` (`ALLOW`, enforced at session start too), `ACTIVE_SEASON` (`2027-FALL`), voice
+reconciliation (review cycle 2): `VOICE_RECONCILE_GRACE_SECONDS` (300), `VOICE_REDRIVE_AFTER_SECONDS` (90000),
+`VOICE_VENDOR_RETRY_BASE_MS` / `_MAX_MS` / `_TOTAL_MS` (1 s doubling, <= 1 h per wait, ~24 h), `VOICE_WEBHOOK_AWAIT_MS`
+(5000), `CORE_SWEEP_INTERVAL_MS` (60000: reconciler + credential TTL purge in the server process).
+
+Voice accounting (T3 review V1): a call is RESERVED inside the SERIALIZABLE slot acquisition (calls + worst-case
+seconds + USD on `econ.call_budget` `voice:<slot id>`), refunded only on MINT_FAILED, reconciled by WF-11 from the
+HMAC-verified post-call, and charged as a FULL call when no verified post-call arrives (the sweeper then finds the
+conversation through the vendor by its server-side correlation id, meters and deletes it). The client receives only
+`{ session_id, conversation_token, voice_agent_profile, slot_expires_at }`; the duration cap is the vendor agent
+setting: one fixed agent per profile x call kind (FREE 480 s, RETRY 435 s, BONUS 465 s), picked server-side at mint,
+client overrides disabled. An unverifiable agent policy disables VOICE only (`503 VOICE_UNAVAILABLE`, P1
+`VOICE_POLICY_UNVERIFIED`, re-verified every sweep); the core, auth and chat stay up. Attribution reads only the
+server-set `metadata.participant_name`, never the client SDK `user_id`. A verified conversation that cannot be
+attributed to its own slot fails closed: metered under `voice:unattributed:<conversation id>`, purged at the vendor
+(durable workflow) and raised as P1 `VOICE_UNATTRIBUTED_CONVERSATION`; a second conversation on one token also
+charges the applicant one extra full call. A slot with no vendor conversation meters its reservation (P1
+`VOICE_NO_VENDOR_CONVERSATION`). The sweeper lists each profile once per sweep, following the vendor cursor. Chat: 40 turns per session, 3 sessions and $0.25 per applicant
+per UTC day. Migration `2026112900004_t3_hardening.sql` (additive; 0003 stays verbatim) pins `search_path` on every
+app function, makes the minor-notice hash immutable and grants `ops_correct_applicant_profile` to `ops_admin` only.
+
+APPLICANT_PII model endpoints are host-bound:
+`OPENAI_PII_ALLOWED_HOSTS` (default `*.openai.azure.com,*.cognitiveservices.azure.com`; `api.openai.com` only if listed)
+and `VERTEX_PII_ALLOWED_HOSTS` (default `*-aiplatform.googleapis.com,aiplatform.googleapis.com`); the consumer Gemini
+API is always refused for applicant data. Production adapter config (`loadProdAdapterConfig`): `MAIL_PROVIDER`,
+`MAIL_FROM`, `SMTP_HOST`, `TURNSTILE_HOSTNAMES`, `ELEVENLABS_BASE_URL`, `ELEVENLABS_AGENT_ID_{NO_AUDIO,QA_AUDIO_30D}` plus their `_RETRY` / `_BONUS` variants (six fixed-duration agents: 480 / 435 / 465 s),
+TLS `VALKEY_URL`; secrets via SecretsPort only.
 
 ## T2 at a glance
 
@@ -40,8 +91,8 @@ Wiki evidence rules (review cycle 2, coordinator rulings P1/P2):
 
 T2 environment (defaults applied by `scripts/env.mjs`): `AI_MODE` (`replay` | `live`; live keys come from
 `.secrets/openai_api_key` / `gemini_api_key`), `AI_CASSETTE_DIR` (`<repo>/cassettes`), `VALKEY_URL`,
-`CORE_HTTP_PORT` (8787), `MATCHING_EMBEDDINGS` (`off`), `OPENAI_PII_EU_HOSTS` (EU endpoint hosts allowed to
-receive applicant data; default none), `PG_SSLMODE` (`disable` locally, `verify-full` elsewhere). `pnpm db:migrate` also provisions the DBOS system schema
+`CORE_HTTP_PORT` (8787), `MATCHING_EMBEDDINGS` (`off`), `OPENAI_PII_ALLOWED_HOSTS` / `VERTEX_PII_ALLOWED_HOSTS`
+(see T3 above; replaces the T2 `OPENAI_PII_EU_HOSTS`), `PG_SSLMODE` (`disable` locally, `verify-full` elsewhere). `pnpm db:migrate` also provisions the DBOS system schema
 `dbos` with the migrator role (runtime roles never run DDL).
 
 ## Layout

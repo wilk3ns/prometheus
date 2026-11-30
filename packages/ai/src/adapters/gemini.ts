@@ -9,8 +9,9 @@ import {
 
 /**
  * Google Gemini adapter (`AI_MODE=live` only), the only file that may import `@google/genai`.
- * Two endpoint modes (ENG-01 §1): direct Gemini API (allowed for OFFICIAL_SOURCE_ONLY wiki routes only) or
- * Vertex AI in an EU region (approved for APPLICANT_PII). JSON output via `responseJsonSchema`.
+ * Two endpoint modes (ENG-01 §1): the consumer Gemini API (`generativelanguage.googleapis.com`, OFFICIAL_SOURCE_ONLY
+ * wiki routes only: NEVER approved for APPLICANT_PII, ADR-010 rule 6) or Vertex AI, approved for APPLICANT_PII only
+ * when its regional host matches VERTEX_PII_ALLOWED_HOSTS (ENG-T3 §0.1 item 4). JSON output via `responseJsonSchema`.
  * T2 passes PDFs as `[PAGE N]` text from the snapshot store, not as native PDF parts.
  */
 /** The usage fields Gemini bills (subset of `GenerateContentResponseUsageMetadata`). */
@@ -34,7 +35,12 @@ export function meterGemini(usage: GeminiUsage | undefined): { inputTokens: numb
 
 export type GeminiAdapterOptions =
   | { readonly mode: 'direct'; readonly apiKey: string }
-  | { readonly mode: 'vertex'; readonly project: string; readonly location: string };
+  | {
+      readonly mode: 'vertex';
+      readonly project: string;
+      readonly location: string;
+      readonly piiApproved: boolean;
+    };
 
 export class GeminiAdapter implements ModelAdapterPort {
   readonly provider: string;
@@ -50,7 +56,7 @@ export class GeminiAdapter implements ModelAdapterPort {
     } else {
       this.client = new GoogleGenAI({ vertexai: true, project: options.project, location: options.location });
       this.provider = 'google-vertex';
-      this.piiApproved = options.location.startsWith('europe-');
+      this.piiApproved = options.piiApproved;
     }
   }
 

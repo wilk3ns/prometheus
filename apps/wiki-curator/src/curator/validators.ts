@@ -1,5 +1,6 @@
 import { stripInvisible } from '@prometheus/kernel';
 import type { ProposalCitation } from '@prometheus/contracts';
+import { valueEntailment } from './entailment.js';
 import { getPath, hasPath, pathsOverlap, sameValue, withPath } from './paths.js';
 
 /**
@@ -11,6 +12,8 @@ import { getPath, hasPath, pathsOverlap, sameValue, withPath } from './paths.js'
  *    path, (d) has a normalised verbatim quote of >= 12 chars that occurs in that snapshot's clean text
  *    (EG-004 / GR-AI-007); `retrieved_at` is rewritten from the snapshot (LOW-3);
  *  - every REQUIRED path is backed by at least one such citation (exact, ancestor or descendant; P1);
+ *  - Q2 (ENG-T3 §0.2): a cited NUMBER or ISO DATE value must appear in its own quote (value entailment,
+ *    entailment.ts); booleans / enums stay with quote presence + Agent B semantic entailment;
  *  - its date windows are ordered (open < close).
  * LOCKED_BY_HUMAN pins (GR-OPS-014) are applied here too: a pinned path keeps its stored value, and a
  * differing proposed value is reported as a lock conflict (not an error).
@@ -29,6 +32,8 @@ export type ValidationErrorCode =
   | 'QUOTE_TOO_SHORT'
   | 'QUOTE_NOT_FOUND'
   | 'DATE_WINDOW_INVERTED'
+  /** Q2: the cited numeric / date value does not occur in the citation's verbatim quote. */
+  | 'VALUE_NOT_ENTAILED'
   /** P1: a required path is not backed by any validator-passing citation (exact, ancestor or descendant). */
   | 'REQUIRED_PATH_UNCITED'
   /** HIGH-2: the proposal's identity differs from the identity bound to the crawl target / stored node. */
@@ -189,6 +194,17 @@ function checkCitation(
   }
   if (quote.length >= MIN_QUOTE_CHARS && !text.includes(quote)) {
     errors.push({ code: 'QUOTE_NOT_FOUND', path: at, detail: c.verbatim_quote.slice(0, 200) });
+  }
+  // Q2: a real quote may only back the value it actually states
+  if (hasPath(input.proposal.fields, c.field_path)) {
+    const value = getPath(input.proposal.fields, c.field_path);
+    if (valueEntailment(value, quote) === 'NOT_ENTAILED') {
+      errors.push({
+        code: 'VALUE_NOT_ENTAILED',
+        path: at,
+        detail: `${c.field_path} = ${JSON.stringify(value)} does not occur in the quote`,
+      });
+    }
   }
   return errors;
 }

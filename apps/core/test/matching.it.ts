@@ -5,7 +5,7 @@ import { loadAiConfig, loadCoreConfig } from '@prometheus/config';
 import type { ApplicantMatchInput, MatchResult } from '@prometheus/contracts';
 import { connectAs, PG_INSUFFICIENT_PRIVILEGE, pgErrorCode, type Database } from '@prometheus/db';
 import { itConnection } from '../../../packages/db/test/it-env.js';
-import { openCoreRuntime, type CoreRuntime } from '../src/bootstrap.js';
+import { openDevRuntime, type DevRuntime } from '../src/composition/dev.js';
 import { buildApp } from '../src/http/app.js';
 
 /**
@@ -15,7 +15,7 @@ import { buildApp } from '../src/http/app.js';
  */
 describe('[T2-G7] $0 matching as app_core (SQL catalog + L2 pg_trgm + HTTP dev endpoint)', () => {
   let writer: Database;
-  let core: CoreRuntime;
+  let core: DevRuntime;
   const tag = randomUUID().slice(0, 6);
   const uni = `mit${tag}`;
   const city = `PL-MIT${tag.toUpperCase()}`;
@@ -155,7 +155,7 @@ describe('[T2-G7] $0 matching as app_core (SQL catalog + L2 pg_trgm + HTTP dev e
         verification_depth: 'BASELINE',
       })
       .execute();
-    core = await openCoreRuntime(loadCoreConfig(process.env), loadAiConfig(process.env));
+    core = await openDevRuntime(loadCoreConfig(process.env), loadAiConfig(process.env));
   });
 
   afterAll(async () => {
@@ -212,7 +212,7 @@ describe('[T2-G7] $0 matching as app_core (SQL catalog + L2 pg_trgm + HTTP dev e
   });
 
   it('POST /api/v1/dev/match validates input, pins asOf, and returns the same $0 result', async () => {
-    const app = buildApp(core);
+    const app = buildApp(core).app;
     const ok = await app.request('/api/v1/dev/match', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -254,7 +254,7 @@ describe('[T2-G7] $0 matching as app_core (SQL catalog + L2 pg_trgm + HTTP dev e
   });
 
   it('GET /api/v1/wiki/programs lists matchable programs only', async () => {
-    const res = await buildApp(core).request(`/api/v1/wiki/programs?season=${season}&country=PL`);
+    const res = await buildApp(core).app.request(`/api/v1/wiki/programs?season=${season}&country=PL`);
     expect(res.status).toBe(200);
     const { programs } = (await res.json()) as { programs: Array<{ id: string }> };
     const mine = programs
@@ -262,11 +262,11 @@ describe('[T2-G7] $0 matching as app_core (SQL catalog + L2 pg_trgm + HTTP dev e
       .filter((id) => id.startsWith(uni))
       .sort();
     expect(mine).toEqual([ids.active, ids.baseline].sort());
-    expect((await buildApp(core).request('/api/v1/wiki/programs?season=bad')).status).toBe(400);
+    expect((await buildApp(core).app.request('/api/v1/wiki/programs?season=bad')).status).toBe(400);
   });
 
   it('LOW-5: the body cap holds for a chunked (no Content-Length) upload, and dev routes do not exist unless enabled', async () => {
-    const app = buildApp(core);
+    const app = buildApp(core).app;
     const big = new ReadableStream<Uint8Array>({
       start(controller) {
         for (let i = 0; i < 10; i += 1) controller.enqueue(new Uint8Array(16 * 1024).fill(0x20));
@@ -280,7 +280,7 @@ describe('[T2-G7] $0 matching as app_core (SQL catalog + L2 pg_trgm + HTTP dev e
       duplex: 'half',
     });
     expect(res.status).toBe(413);
-    const prod = buildApp({ ...core, devEndpoints: false });
+    const prod = buildApp({ ...core, devEndpoints: false }).app;
     expect((await prod.request('/api/v1/dev/match', { method: 'POST', body: '{}' })).status).toBe(404);
     expect((await prod.request('/healthz')).status).toBe(200);
   });

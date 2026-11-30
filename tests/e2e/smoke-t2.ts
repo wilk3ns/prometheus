@@ -5,6 +5,8 @@
  *   4. verify the 8 primary Slice Cards in Valkey (<= 350 tokens, < 5 ms reads)
  *   5. start apps/core (dist) and POST /api/v1/dev/match for Profiles 1-3 with the ruled params + asOf
  *   6. one replay WF-03 verification cycle through the `verify-target` CLI (DBOS + cassettes)
+ *   7. ENG-T3 carried LOW: the synthetic WF-03 program is ARCHIVED (versioned + revision), 0 synthetic ACTIVE left
+ * Step 2 also seeds the vault allowlist + targets: import-golden asserts Q4 (100% allowlisted citation hosts).
  * Exits 0 only when every step passes. Runs the built `dist/` entry points exactly as production would.
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
@@ -18,7 +20,13 @@ import {
   seedScenarioContext,
   seedScenarioSnapshot,
 } from '../../apps/wiki-curator/test/support/scenario-seed.js';
-import { GOLDEN_FILES, gate7Violations, goldenPath, loadGate7Profiles } from './test/support/golden.js';
+import {
+  GOLDEN_FILES,
+  gate7Violations,
+  goldenPath,
+  loadGate7Profiles,
+  seedPath,
+} from './test/support/golden.js';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const CLI = `${ROOT}apps/wiki-curator/dist/cli.js`;
@@ -91,6 +99,11 @@ async function main(): Promise<void> {
   await step(2, 'migrations (dbmate + DBOS schema)', () =>
     run(process.execPath, ['scripts/db.mjs', 'migrate']),
   );
+
+  await step(2, 'seed vault allowlist + crawl targets', () => {
+    const out = lastJson(run(process.execPath, [CLI, 'seed', '--file', seedPath()]));
+    log(`  seed: ${JSON.stringify(out)}`);
+  });
 
   await step(3, 'import-golden x 2', () => {
     for (const file of GOLDEN_FILES) {
@@ -195,6 +208,49 @@ async function main(): Promise<void> {
     log(
       `  ${String(out['workflowId'])}: ${String(out['status'])} v${String(out['version'])}, agentA ${JSON.stringify(out['agentA'])}, agentB ${JSON.stringify(out['agentB'])}, cards ${String(out['cards'])}`,
     );
+  });
+
+  await step(7, 'archive the synthetic WF-03 program (0 synthetic ACTIVE programs left)', async () => {
+    const runtime = await openRuntime(loadWikiCuratorConfig(process.env));
+    const services = openWikiServices(runtime, loadCacheConfig(process.env));
+    try {
+      const node = await services.layers.findNode('PROGRAM_SPEC', SCENARIOS.good.nodeKey);
+      if (node === undefined) throw new StepFailed('synthetic program missing');
+      if (node.wikiStatus !== 'ARCHIVED') {
+        await services.layers.transaction(async (store) => {
+          await store.writeNode({
+            layer: 'PROGRAM_SPEC',
+            nodeKey: node.nodeKey,
+            fields: node.fields,
+            depth: node.depth,
+            score: node.score,
+            citations: node.citations,
+            slotCompleteness: node.slotCompleteness,
+            wikiStatus: 'ARCHIVED',
+            lockedPaths: node.lockedPaths,
+            expectedVersion: node.version,
+            actor: 'HUMAN',
+            reason: '[smoke:t2] archive the synthetic WF-03 scenario program after the replay cycle',
+            verifiedAt: runtime.clock.now(),
+            evidenceBasis: 'VERIFIED_CITATIONS',
+          });
+          await services.materializer.materialize(store, 'PROGRAM_SPEC', node.nodeKey, SEASON);
+        });
+      }
+      const synthetic = Object.values(SCENARIOS).map((sc) => sc.programId);
+      const active = await runtime.db
+        .selectFrom('wiki.program_season_spec')
+        .select('program_id')
+        .where('program_id', 'in', synthetic)
+        .where('wiki_status', '=', 'ACTIVE')
+        .execute();
+      if (active.length > 0)
+        throw new StepFailed(`synthetic ACTIVE programs left: ${active.map((r) => r.program_id).join(', ')}`);
+      log(`  synthetic ACTIVE programs: ${active.length}`);
+    } finally {
+      await services.close();
+      await runtime.close();
+    }
   });
 
   log('SMOKE T2 PASSED');

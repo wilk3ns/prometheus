@@ -1,0 +1,41 @@
+import { Valkey } from 'iovalkey';
+import type { RateLimitDecision, RateLimitPort } from '@prometheus/infra-ports';
+
+/**
+ * Fixed-window rate limiter on Valkey (ENG-01 §1: ephemeral, never authoritative). One atomic Lua call per hit:
+ * INCR, set the window TTL on the first hit, return count + remaining TTL.
+ */
+const SCRIPT = [
+  "local c = redis.call('INCR', KEYS[1])",
+  "if c == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end",
+  "local ttl = redis.call('TTL', KEYS[1])",
+  "if ttl < 0 then redis.call('EXPIRE', KEYS[1], ARGV[1]); ttl = tonumber(ARGV[1]) end",
+  'return {c, ttl}',
+].join('\n');
+
+export class ValkeyRateLimiter implements RateLimitPort {
+  private readonly client: Valkey;
+
+  constructor(
+    url: string,
+    private readonly prefix = 'rl:',
+  ) {
+    this.client = new Valkey(url, { lazyConnect: true, maxRetriesPerRequest: 2 });
+  }
+
+  async hit(key: string, limit: number, windowSeconds: number): Promise<RateLimitDecision> {
+    if (!Number.isInteger(windowSeconds) || windowSeconds <= 0)
+      throw new RangeError('windowSeconds must be > 0');
+    const reply: unknown = await this.client.eval(SCRIPT, 1, `${this.prefix}${key}`, windowSeconds);
+    if (!Array.isArray(reply) || typeof reply[0] !== 'number' || typeof reply[1] !== 'number') {
+      throw new Error('unexpected rate limiter reply');
+    }
+    const count = reply[0];
+    const ttl = reply[1];
+    return { allowed: count <= limit, retryAfterSeconds: count <= limit ? 0 : Math.max(1, ttl) };
+  }
+
+  async close(): Promise<void> {
+    await this.client.quit();
+  }
+}

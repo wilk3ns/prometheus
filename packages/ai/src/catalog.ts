@@ -4,7 +4,8 @@ import type { ModelFamily, ModelTier } from '@prometheus/contracts';
  * Model tiers (ENG-T2 §1 catalog.ts). Callers name a tier, never a vendor model id, so a model swap is a
  * one-line catalog change. Prices drive the worst-case budget reservation and the ledger cost estimate;
  * they are mirrored into `econ.rate_card` at bootstrap so every ledger row is auditable against them.
- * [ASSUMPTION] list prices (USD per 1M tokens) as published by the vendors for these model ids.
+ * Prices are the official ENG-T3 §0.1 item 5 rate card (`econ.rate_card`, valid_from 2026-01-01, seeded by migration
+ * 0003); `catalog-rate-card.test.ts` keeps this table and the migration seed identical.
  */
 export interface TierSpec {
   readonly tier: ModelTier;
@@ -43,18 +44,18 @@ export const CATALOG: Readonly<Record<ModelTier, TierSpec>> = {
   'oa.mini': {
     tier: 'oa.mini',
     family: 'openai-gpt',
-    model: 'gpt-5-mini',
+    model: 'gpt-4.1-mini',
     kind: 'GENERATE',
-    inputUsdPer1M: 0.25,
-    outputUsdPer1M: 2,
+    inputUsdPer1M: 0.4,
+    outputUsdPer1M: 1.6,
   },
   'oa.flagship': {
     tier: 'oa.flagship',
     family: 'openai-gpt',
-    model: 'gpt-5',
+    model: 'gpt-4.1',
     kind: 'GENERATE',
-    inputUsdPer1M: 1.25,
-    outputUsdPer1M: 10,
+    inputUsdPer1M: 2,
+    outputUsdPer1M: 8,
   },
   emb: {
     tier: 'emb',

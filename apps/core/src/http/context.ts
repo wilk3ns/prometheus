@@ -1,0 +1,57 @@
+import type { Context, MiddlewareHandler } from 'hono';
+
+/**
+ * Shared HTTP request context of apps/core. Module HTTP adapters (`modules/<m>/http`) and the route table use it;
+ * it imports nothing from the modules, so there is no dependency cycle.
+ */
+export interface AuthContext {
+  readonly applicantId: string;
+  readonly sessionId: string;
+  readonly profileCompleted: boolean;
+}
+
+export interface AppEnv {
+  Variables: {
+    traceId: string;
+    clientIp: string | undefined;
+    auth: AuthContext | undefined;
+    /** Route pattern (`POST /api/v1/intake/sessions/:id/messages`) set by the route table. */
+    routeKey: string;
+  };
+}
+
+export type AppContext = Context<AppEnv>;
+export type AppMiddleware = MiddlewareHandler<AppEnv>;
+
+export type Audience = 'public' | 'app' | 'webhook';
+
+export type ReplayView = (body: Readonly<Record<string, unknown>>) => Record<string, unknown>;
+
+/** Replay view keeping only the listed (non-sensitive) members. */
+export function replayPick(...keys: readonly string[]): ReplayView {
+  return (body) => Object.fromEntries(keys.filter((k) => Object.hasOwn(body, k)).map((k) => [k, body[k]]));
+}
+export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+
+export interface RouteSpec {
+  readonly method: HttpMethod;
+  readonly path: string;
+  /** `app`: requires an `aud=app` access token; the profile gate applies unless the route is exempt. */
+  readonly audience: Audience;
+  /** Requires `Idempotency-Key: <uuid>` (ENG-T3 §3.1). */
+  readonly idempotent?: boolean;
+  /**
+   * T3 review MEDIUM-3: the ONLY part of a 2xx response stored for idempotent replay. It must contain no bearer
+   * secret (conversation tokens, deep-link tokens) and no personal data; the full body is kept as a hash only.
+   */
+  readonly replayView?: ReplayView;
+  readonly bodyLimitBytes?: number;
+  readonly handler: (c: AppContext) => Promise<Response>;
+}
+
+/** The authenticated principal of an `app` route (set by the identity module's authenticate middleware). */
+export function principal(c: AppContext): AuthContext {
+  const auth = c.get('auth');
+  if (auth === undefined) throw new Error('principal() used on a route without authentication');
+  return auth;
+}

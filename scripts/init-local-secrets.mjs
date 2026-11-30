@@ -1,5 +1,7 @@
-// Creates the local-only .secrets/ files (one file per secret name, read by FileSecretsAdapter). Idempotent: never overwrites existing files.
-// The values are the dev-only defaults already public in the T1 migration and deploy/compose/compose.yaml.
+// Creates the local-only .secrets/ files (one file per secret name, read by FileSecretsAdapter). Idempotent: never
+// overwrites existing files. DB / MinIO values are the dev-only defaults already public in the T1 migration and
+// deploy/compose/compose.yaml; the T3 identity / webhook secrets are generated fresh (CSPRNG) per checkout.
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { REPO_ROOT } from './env.mjs';
@@ -10,17 +12,33 @@ if (process.env.INFRA_PROFILE && process.env.INFRA_PROFILE !== 'local') {
 }
 
 const secretsDir = join(REPO_ROOT, '.secrets');
+const random = () => randomBytes(32).toString('base64url');
+const es256Jwk = () => {
+  const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  return JSON.stringify({
+    ...privateKey.export({ format: 'jwk' }),
+    kid: `local-${randomBytes(6).toString('hex')}`,
+  });
+};
 const devSecrets = {
-  wiki_writer_db_password: 'dev_wiki_writer',
-  app_core_db_password: 'dev_app_core',
-  s3_secret_access_key: 'minio-dev-secret',
+  wiki_writer_db_password: () => 'dev_wiki_writer',
+  app_core_db_password: () => 'dev_app_core',
+  s3_secret_access_key: () => 'minio-dev-secret',
+  // ENG-T3 identity: HMAC peppers (email canonical / identity anchor / IP), ES256 access-token signing key
+  identity_email_pepper: random,
+  identity_anchor_pepper: random,
+  identity_ip_pepper: random,
+  jwt_es256_private_jwk: es256Jwk,
+  // ENG-T3 voice: ElevenLabs post-call HMAC secret, server-tool shared secret
+  voice_webhook_hmac_secret: random,
+  voice_tool_shared_secret: random,
 };
 
 mkdirSync(secretsDir, { recursive: true });
 for (const [name, value] of Object.entries(devSecrets)) {
   const file = join(secretsDir, name);
   if (!existsSync(file)) {
-    writeFileSync(file, value, { mode: 0o600 });
+    writeFileSync(file, value(), { mode: 0o600 });
     console.log(`created .secrets/${name}`);
   }
 }

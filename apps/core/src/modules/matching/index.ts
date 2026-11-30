@@ -26,3 +26,12 @@ export {
 export type { MatchCatalog, ProgramCandidate, OriginRuleView } from './domain/catalog.js';
 export { KyselyMatchCatalog, SqlSimilarity } from './infra/kysely-match-catalog.js';
 export { RouterTriage, RouterQueryEmbedder } from './infra/router-adapters.js';
+export {
+  PersistedMatchesService,
+  toEligibilityRow,
+  type PersistedMatchesPort,
+  type PersistedMatchView,
+  type MatchListFilter,
+} from './app/persisted-matches.js';
+export { insertEligibilityMatches, KyselyPersistedMatches } from './infra/kysely-persisted-matches.js';
+export { matchingRoutes } from './http/routes.js';

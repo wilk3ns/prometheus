@@ -1,0 +1,366 @@
+import { ApiError, type Locale, type OidcProvider, type SessionTokens } from '@prometheus/contracts';
+import { renderCopy } from '@prometheus/copy';
+import {
+  IdTokenInvalidError,
+  MailDeliveryError,
+  type BotProtectionPort,
+  type IdentityProviderPort,
+  type MailTransportPort,
+  type RateLimitPort,
+} from '@prometheus/infra-ports';
+import type { ClockPort, IdGen } from '@prometheus/kernel';
+import { canonicalEmail } from '../domain/email.js';
+import { sha256Hex, type IdentityCrypto } from './crypto.js';
+import type { AccessTokenPort, ApplicantRow, IdentityStore, SessionSummary } from './ports.js';
+
+/**
+ * Sign-in & sessions (ENG-T3 §3.1-§3.2):
+ *  - OIDC (Google / Apple): Turnstile -> ID token (signature / iss / aud / exp via IdentityProviderPort) -> the
+ *    token's nonce must be a server-minted, unexpired, UNCONSUMED `identity.oidc_nonce` of the same provider
+ *    (consumed atomically: replay = 401). Linking to an existing verified-email account never touches the anchor.
+ *  - Email: Turnstile + Valkey rate limits (5/h per email HMAC, 10/min per IP); one live challenge per email;
+ *    6-digit OTP (scrypt) + 256-bit magic link (SHA-256), 10 min; max 5 attempts then the challenge is dead.
+ *  - Sessions: ES256 access JWT (15 min) + opaque refresh token (30 d, SHA-256 at rest) rotated on every use;
+ *    presenting a rotated / revoked refresh token revokes the whole family.
+ * Every error is a typed ApiError; responses never reveal whether an email has an account.
+ */
+
+export const OTP_TTL_MINUTES = 10;
+export const OTP_MAX_ATTEMPTS = 5;
+export const NONCE_TTL_MS = 10 * 60_000;
+export const REFRESH_TTL_MS = 30 * 24 * 3_600_000;
+
+export interface RequestContext {
+  readonly ip: string | undefined;
+  readonly userAgent: string | undefined;
+}
+
+export interface AuthServiceDeps {
+  readonly store: IdentityStore;
+  readonly crypto: IdentityCrypto;
+  readonly tokens: AccessTokenPort;
+  readonly providers: Readonly<Record<OidcProvider, IdentityProviderPort>>;
+  readonly bot: BotProtectionPort;
+  readonly mail: MailTransportPort;
+  readonly rateLimit: RateLimitPort;
+  readonly ids: IdGen;
+  readonly clock: ClockPort;
+  readonly appPublicOrigin: string;
+}
+
+export interface IssuedSession {
+  readonly tokens: SessionTokens;
+  readonly refreshExpiresAt: Date;
+}
+
+function uaSummary(ua: string | undefined): string | null {
+  if (ua === undefined || ua === '') return null;
+  // a coarse, length-capped summary is enough to recognise a device in the session list
+  return ua.replace(/[^\x20-\x7e]/g, '').slice(0, 256);
+}
+
+export class AuthService {
+  constructor(private readonly deps: AuthServiceDeps) {}
+
+  private async requireHuman(token: string, ctx: RequestContext, action: string): Promise<void> {
+    if (!(await this.deps.bot.verify({ token, remoteIp: ctx.ip, action })))
+      throw new ApiError('TURNSTILE_FAILED');
+  }
+
+  private async limit(key: string, limit: number, windowSeconds: number): Promise<void> {
+    const decision = await this.deps.rateLimit.hit(key, limit, windowSeconds);
+    if (!decision.allowed) {
+      throw new ApiError('RATE_LIMITED', undefined, { retryAfterSeconds: decision.retryAfterSeconds });
+    }
+  }
+
+  // ---- OIDC -----------------------------------------------------------------------------------------------
+
+  async mintNonce(
+    provider: OidcProvider,
+    ctx: RequestContext,
+  ): Promise<{ nonce: string; expires_at: string }> {
+    // MEDIUM-4: unauthenticated endpoint -> per-IP rate limit (rows are purged by `purgeExpired`)
+    await this.limit(`oidc-nonce:ip:${this.deps.crypto.ipHash(ctx.ip ?? 'unknown')}`, 30, 60);
+    const nonce = this.deps.crypto.newToken();
+    const expiresAt = new Date(this.deps.clock.now().getTime() + NONCE_TTL_MS);
+    await this.deps.store.insertNonce(sha256Hex(nonce), provider, expiresAt);
+    return { nonce, expires_at: expiresAt.toISOString() };
+  }
+
+  async signInWithOidc(
+    provider: OidcProvider,
+    idToken: string,
+    turnstileToken: string,
+    ctx: RequestContext,
+  ): Promise<IssuedSession> {
+    await this.requireHuman(turnstileToken, ctx, 'signin');
+    let verified;
+    try {
+      verified = await this.deps.providers[provider].verifyIdToken(idToken);
+    } catch (error) {
+      if (error instanceof IdTokenInvalidError) throw new ApiError('OIDC_TOKEN_INVALID');
+      throw error;
+    }
+    if (
+      verified.nonce === undefined ||
+      !(await this.deps.store.consumeNonce(sha256Hex(verified.nonce), provider))
+    ) {
+      throw new ApiError('OIDC_TOKEN_INVALID', 'nonce missing, unknown, expired or already used');
+    }
+
+    let applicant = await this.deps.store.findApplicantBySub(provider, verified.subject);
+    if (applicant === undefined) {
+      if (verified.email === undefined) throw new ApiError('OIDC_TOKEN_INVALID', 'id_token carries no email');
+      // HIGH-2: an identity provider that has not verified the address may neither create nor link an account
+      if (!verified.emailVerified) throw new ApiError('OIDC_TOKEN_INVALID', 'id_token email is not verified');
+      const email = canonicalEmail(verified.email);
+      const byEmail = await this.deps.store.findApplicantByEmailHmac(this.deps.crypto.emailHmac(email));
+      if (byEmail !== undefined) {
+        // link ONLY to a verified-email account, and only through a provider-verified email; anchor untouched
+        if (byEmail.emailVerifiedAt === null) {
+          throw new ApiError(
+            'STATE_CONFLICT',
+            'this email belongs to an account that must sign in by email first',
+          );
+        }
+        if (!(await this.deps.store.linkSubject(byEmail.id, provider, verified.subject))) {
+          throw new ApiError(
+            'STATE_CONFLICT',
+            'the account is already linked to another identity of this provider',
+          );
+        }
+        applicant = byEmail;
+      } else {
+        applicant = await this.createApplicant({
+          email,
+          anchor: this.deps.crypto.anchorHmac(provider === 'GOOGLE' ? 'g' : 'a', verified.subject),
+          emailVerified: true,
+          googleSub: provider === 'GOOGLE' ? verified.subject : null,
+          appleSub: provider === 'APPLE' ? verified.subject : null,
+          language: 'az',
+        });
+      }
+    }
+    return this.issueSession(applicant, ctx);
+  }
+
+  private async createApplicant(args: {
+    email: string;
+    anchor: string;
+    emailVerified: boolean;
+    googleSub: string | null;
+    appleSub: string | null;
+    language: Locale;
+  }): Promise<ApplicantRow> {
+    const id = this.deps.ids.next();
+    const inserted = await this.deps.store.insertApplicant({
+      id,
+      personalEmail: args.email,
+      emailCanonicalHmac: this.deps.crypto.emailHmac(args.email),
+      identityAnchorHmac: args.anchor,
+      emailVerifiedAt: args.emailVerified ? this.deps.clock.now() : null,
+      googleSub: args.googleSub,
+      appleSub: args.appleSub,
+      preferredLanguage: args.language,
+      fullNameLatin: null,
+    });
+    if (!inserted) throw new ApiError('STATE_CONFLICT', 'account already exists; sign in again');
+    const created = await this.deps.store.findApplicant(id);
+    if (created === undefined) throw new Error('applicant vanished after insert');
+    return created;
+  }
+
+  // ---- email OTP / magic link ------------------------------------------------------------------------------
+
+  async startEmail(
+    emailInput: string,
+    language: Locale,
+    turnstileToken: string,
+    ctx: RequestContext,
+  ): Promise<{ challenge_expires_at: string }> {
+    await this.requireHuman(turnstileToken, ctx, 'signin');
+    const email = canonicalEmail(emailInput);
+    const emailHmac = this.deps.crypto.emailHmac(email);
+    const ipHash = this.deps.crypto.ipHash(ctx.ip ?? 'unknown');
+    await this.limit(`email-start:ip:${ipHash}`, 10, 60);
+    await this.limit(`email-start:email:${emailHmac}`, 5, 3_600);
+
+    const otp = this.deps.crypto.newOtp();
+    const magicToken = this.deps.crypto.newToken();
+    const id = this.deps.ids.next();
+    const expiresAt = new Date(this.deps.clock.now().getTime() + OTP_TTL_MINUTES * 60_000);
+    const vars = {
+      otp,
+      magic_link_url: `${this.deps.appPublicOrigin}/auth/magic#token=${magicToken}`,
+      expires_minutes: OTP_TTL_MINUTES,
+    };
+    await this.deps.store.replaceChallenge({
+      id,
+      emailCanonicalHmac: emailHmac,
+      emailRaw: email,
+      preferredLanguage: language,
+      codeHash: await this.deps.crypto.hashOtp(otp),
+      attempts: 0,
+      expiresAt,
+      magicTokenSha256: sha256Hex(magicToken),
+      ipHash,
+    });
+    try {
+      await this.deps.mail.send({
+        to: email,
+        language,
+        idempotencyKey: id,
+        subject: renderCopy(language, 'email.signin_otp.subject', { otp }, { escape: 'none' }),
+        html: renderCopy(language, 'email.signin_otp.body', vars, { escape: 'html' }),
+      });
+    } catch (error) {
+      if (error instanceof MailDeliveryError)
+        throw new ApiError('DEPENDENCY_DEGRADED', 'mail delivery failed');
+      throw error;
+    }
+    return { challenge_expires_at: expiresAt.toISOString() };
+  }
+
+  async verifyEmailOtp(emailInput: string, otp: string, ctx: RequestContext): Promise<IssuedSession> {
+    const email = canonicalEmail(emailInput);
+    const challenge = await this.deps.store.findActiveChallenge(this.deps.crypto.emailHmac(email));
+    if (challenge === undefined || challenge.expiresAt <= this.deps.clock.now()) {
+      throw new ApiError('UNAUTHENTICATED', 'no valid sign-in code');
+    }
+    const attempts = await this.deps.store.registerAttempt(challenge.id, OTP_MAX_ATTEMPTS);
+    if (attempts === undefined) {
+      await this.deps.store.consumeChallenge(challenge.id); // attempt cap reached: the challenge is dead
+      throw new ApiError('UNAUTHENTICATED', 'no valid sign-in code');
+    }
+    const ok = await this.deps.crypto.verifyOtp(otp, challenge.codeHash);
+    if (!ok) {
+      if (attempts >= OTP_MAX_ATTEMPTS) await this.deps.store.consumeChallenge(challenge.id);
+      throw new ApiError('UNAUTHENTICATED', 'no valid sign-in code');
+    }
+    if (!(await this.deps.store.consumeChallenge(challenge.id))) {
+      throw new ApiError('UNAUTHENTICATED', 'no valid sign-in code');
+    }
+    return this.signInVerifiedEmail(challenge.emailRaw, challenge.preferredLanguage, ctx);
+  }
+
+  async verifyMagicToken(magicToken: string, ctx: RequestContext): Promise<IssuedSession> {
+    const challenge = await this.deps.store.consumeMagicToken(sha256Hex(magicToken));
+    if (challenge === undefined) throw new ApiError('UNAUTHENTICATED', 'invalid or expired sign-in link');
+    return this.signInVerifiedEmail(challenge.emailRaw, challenge.preferredLanguage, ctx);
+  }
+
+  private async signInVerifiedEmail(
+    email: string,
+    language: Locale,
+    ctx: RequestContext,
+  ): Promise<IssuedSession> {
+    const existing = await this.deps.store.findApplicantByEmailHmac(this.deps.crypto.emailHmac(email));
+    if (existing !== undefined) {
+      if (existing.emailVerifiedAt === null) {
+        // HIGH-2 defence in depth: an unverified account that carries an OIDC link may have been squatted; the
+        // email owner proves control now, so the foreign links are dropped and every earlier session is revoked
+        if (existing.googleSub !== null || existing.appleSub !== null) {
+          await this.deps.store.unlinkSubjectsAndRevokeSessions(existing.id);
+        }
+        await this.deps.store.markEmailVerified(existing.id);
+      }
+      return this.issueSession(existing, ctx);
+    }
+    const created = await this.createApplicant({
+      email,
+      anchor: this.deps.crypto.anchorHmac('e', email),
+      emailVerified: true,
+      googleSub: null,
+      appleSub: null,
+      language,
+    });
+    return this.issueSession(created, ctx);
+  }
+
+  // ---- sessions ---------------------------------------------------------------------------------------------
+
+  private async tokensFor(
+    applicantId: string,
+    sessionId: string,
+    refreshToken: string,
+    profileCompleted: boolean,
+  ): Promise<SessionTokens> {
+    const access = await this.deps.tokens.issue(applicantId, sessionId);
+    return {
+      access_token: access.token,
+      token_type: 'Bearer',
+      expires_in: access.expiresIn,
+      refresh_token: refreshToken,
+      applicant_id: applicantId,
+      profile_completed: profileCompleted,
+    };
+  }
+
+  private async issueSession(applicant: ApplicantRow, ctx: RequestContext): Promise<IssuedSession> {
+    const refreshToken = this.deps.crypto.newToken();
+    const sessionId = this.deps.ids.next();
+    const refreshExpiresAt = new Date(this.deps.clock.now().getTime() + REFRESH_TTL_MS);
+    await this.deps.store.insertSession({
+      id: sessionId,
+      applicantId: applicant.id,
+      familyId: this.deps.ids.next(),
+      refreshTokenSha256: sha256Hex(refreshToken),
+      ipHash: ctx.ip === undefined ? null : this.deps.crypto.ipHash(ctx.ip),
+      userAgentSummary: uaSummary(ctx.userAgent),
+      expiresAt: refreshExpiresAt,
+    });
+    await this.deps.store.touchLogin(applicant.id);
+    return {
+      tokens: await this.tokensFor(
+        applicant.id,
+        sessionId,
+        refreshToken,
+        applicant.profileCompletedAt !== null,
+      ),
+      refreshExpiresAt,
+    };
+  }
+
+  async refresh(refreshToken: string | undefined, ctx: RequestContext): Promise<IssuedSession> {
+    if (refreshToken === undefined || refreshToken === '') throw new ApiError('UNAUTHENTICATED');
+    const nextToken = this.deps.crypto.newToken();
+    const sessionId = this.deps.ids.next();
+    const refreshExpiresAt = new Date(this.deps.clock.now().getTime() + REFRESH_TTL_MS);
+    const outcome = await this.deps.store.rotateSession(sha256Hex(refreshToken), {
+      id: sessionId,
+      refreshTokenSha256: sha256Hex(nextToken),
+      ipHash: ctx.ip === undefined ? null : this.deps.crypto.ipHash(ctx.ip),
+      userAgentSummary: uaSummary(ctx.userAgent),
+      expiresAt: refreshExpiresAt,
+    });
+    if (outcome.kind !== 'ROTATED') throw new ApiError('UNAUTHENTICATED');
+    const applicant = await this.deps.store.findApplicant(outcome.applicantId);
+    if (applicant === undefined) throw new ApiError('UNAUTHENTICATED');
+    return {
+      tokens: await this.tokensFor(applicant.id, sessionId, nextToken, applicant.profileCompletedAt !== null),
+      refreshExpiresAt,
+    };
+  }
+
+  async logout(refreshToken: string | undefined): Promise<void> {
+    if (refreshToken !== undefined && refreshToken !== '') {
+      await this.deps.store.revokeFamilyByRefreshToken(sha256Hex(refreshToken), 'LOGOUT');
+    }
+  }
+
+  /** HIGH-4 / MEDIUM-4 TTL purge: spent or expired OTP challenges, OIDC nonces and idempotency records. */
+  purgeExpired(): Promise<{ challenges: number; nonces: number; idempotency: number }> {
+    return this.deps.store.purgeExpiredCredentials();
+  }
+
+  listSessions(applicantId: string): Promise<SessionSummary[]> {
+    return this.deps.store.listActiveSessions(applicantId);
+  }
+
+  async revokeSession(applicantId: string, sessionId: string): Promise<void> {
+    // ADR-026: a foreign or unknown session id is NOT_FOUND (never 403)
+    if (!(await this.deps.store.revokeFamily(applicantId, sessionId, 'USER_REVOKED')))
+      throw new ApiError('NOT_FOUND');
+  }
+}
