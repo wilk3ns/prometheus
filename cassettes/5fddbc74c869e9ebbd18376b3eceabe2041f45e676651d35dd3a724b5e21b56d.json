@@ -1,0 +1,17 @@
+{
+  "key": "5fddbc74c869e9ebbd18376b3eceabe2041f45e676651d35dd3a724b5e21b56d",
+  "material": {
+    "route": "RTE-intake.chat",
+    "promptHash": "2d4c96a14389ef00cf1511b4054a4f62511c2ffd964a8fb8d213b1839a80e53e",
+    "tier": "oa.mini",
+    "excludeFamily": null,
+    "inputHash": "e94f540899dce4e6a79c3096ad9c1a794e6e6c5b1807873832bbcbc98680cfe6"
+  },
+  "note": "intake-eval ru-01-ru-sector-attestat-poland: synthesized from the Q6 corpus (RTE-intake.chat, oa.mini)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"reply\":\"Спасибо, я записал ваши данные. Какие направления обучения вас интересуют больше всего?\",\"slot_patches\":[{\"key\":\"diploma_country\",\"value\":\"AZ\"},{\"key\":\"diploma_type\",\"value\":\"CIS_11YR_ATTESTAT\"},{\"key\":\"years_of_schooling\",\"value\":11},{\"key\":\"diploma_status\",\"value\":\"IN_PROGRESS\"},{\"key\":\"expected_diploma_month\",\"value\":\"2027-06\"},{\"key\":\"prior_instruction_language\",\"value\":\"ru\"},{\"key\":\"prior_emi_pct\",\"value\":0},{\"key\":\"prior_field_code\",\"value\":\"STEM_QRUP_1\"},{\"key\":\"gpa_normalized_100\",\"value\":85},{\"key\":\"math_grade_100\",\"value\":90},{\"key\":\"target_degree\",\"value\":\"BACHELOR\"},{\"key\":\"preferred_countries\",\"value\":[\"PL\"]},{\"key\":\"annual_budget_eur\",\"value\":6000}]}",
+    "inputTokens": 900,
+    "outputTokens": 300
+  }
+}

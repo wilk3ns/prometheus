@@ -1,0 +1,17 @@
+{
+  "key": "2eb2571684be71c6d325f14cfa4756c7538c9ec5852f9bfee96e77b1f4cc323e",
+  "material": {
+    "route": "RTE-intake.chat",
+    "promptHash": "2d4c96a14389ef00cf1511b4054a4f62511c2ffd964a8fb8d213b1839a80e53e",
+    "tier": "oa.mini",
+    "excludeFamily": null,
+    "inputHash": "05c7a97f725e62cf7a6735480ddfe2325c10d745164736196842f904420fb4b6"
+  },
+  "note": "intake-eval az-08-sat-turkey-bsc: synthesized from the Q6 corpus (RTE-intake.chat, oa.mini)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"reply\":\"Təşəkkür edirəm, məlumatlarınızı qeyd etdim. Hansı ixtisas sahələri sizi daha çox maraqlandırır?\",\"slot_patches\":[{\"key\":\"target_degree\",\"value\":\"BACHELOR\"},{\"key\":\"preferred_countries\",\"value\":[\"TR\"]},{\"key\":\"annual_budget_eur\",\"value\":3000},{\"key\":\"exams\",\"value\":[{\"type\":\"SAT\",\"status\":\"OBTAINED\",\"score\":1420}]}]}",
+    "inputTokens": 900,
+    "outputTokens": 300
+  }
+}

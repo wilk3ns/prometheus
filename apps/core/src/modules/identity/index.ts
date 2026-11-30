@@ -6,10 +6,17 @@
 export { AuthService, type AuthServiceDeps, type RequestContext } from './app/auth-service.js';
 export { ProfileService, type ProfileServiceDeps } from './app/profile-service.js';
 export { IdentityCrypto, type IdentityPeppers, sha256Hex } from './app/crypto.js';
-export type { AccountCleanupHook, AccessTokenPort, IdentityStore, IdempotencyStore } from './app/ports.js';
+export type {
+  AccountCleanupHook,
+  AccessTokenPort,
+  IdentityStore,
+  IdempotencyStore,
+  IdempotencyBegin,
+} from './app/ports.js';
 export { isMinor, adultCutoffDate } from './domain/age.js';
 export { canonicalEmail, firstName } from './domain/email.js';
 export { KyselyIdentityStore, KyselyIdempotencyStore } from './infra/kysely-identity-store.js';
+export { markActiveApplicantIn } from './infra/applicant-status.js';
 export { Es256AccessTokens, ACCESS_TOKEN_TTL_SECONDS } from './infra/jwt-es256.js';
 export { identityRoutes, REFRESH_COOKIE } from './http/routes.js';
 export { authenticate, requireCompletedProfile, idempotency } from './http/middleware.js';

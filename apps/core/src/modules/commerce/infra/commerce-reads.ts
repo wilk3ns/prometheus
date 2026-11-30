@@ -1,0 +1,191 @@
+import type { CartItem, CreditType, PricingCatalog } from '@prometheus/contracts';
+import type { Database, DB } from '@prometheus/db';
+import { sql, type Transaction } from 'kysely';
+import { catalogKey, type CatalogEntry, type PricingState } from '../domain/cart-pricing.js';
+import type { PromoKind } from '../domain/pricing.js';
+
+/**
+ * Reads behind the pure waterfall, taking the caller's executor so a re-price inside a SERIALIZABLE transaction
+ * sees one consistent snapshot of wiki (via the `wiki_reader` SELECT grant), catalog prices, promo codes, the
+ * Founding Beta counter and the applicant's credit heads.
+ */
+export type Executor = Database | Transaction<DB>;
+
+/**
+ * Retry policy of the commerce SERIALIZABLE units of work: concurrent checkouts conflict through the ledger's
+ * predicate reads (conservation trigger, head view); jittered backoff keeps retries from colliding again.
+ */
+export const COMMERCE_TX = { maxAttempts: 12, backoffMs: 8 } as const;
+
+export async function loadCatalogEntries(
+  ex: Executor,
+  items: readonly CartItem[],
+): Promise<Map<string, CatalogEntry>> {
+  const entries = new Map<string, CatalogEntry>();
+  if (items.length === 0) return entries;
+  const rows = await ex
+    .selectFrom('wiki.program_season_spec as s')
+    .innerJoin('wiki.program as p', 'p.id', 's.program_id')
+    .innerJoin('wiki.university as u', 'u.id', 'p.university_id')
+    .select([
+      's.id as spec_id',
+      's.program_id',
+      's.admission_season',
+      's.wiki_status',
+      's.verification_depth',
+      's.app_window_close_at',
+      's.official_portal_fee_eur_cents',
+      'p.degree_level',
+      'p.name_en as program_name',
+      'u.name_en as university_name',
+      'u.country_iso2',
+      'u.pricing_tier_code',
+    ])
+    .where((eb) =>
+      eb.or(
+        items.map((i) =>
+          eb.and([eb('s.program_id', '=', i.program_id), eb('s.admission_season', '=', i.admission_season)]),
+        ),
+      ),
+    )
+    .execute();
+  for (const r of rows) {
+    entries.set(catalogKey(r.program_id, r.admission_season), {
+      programId: r.program_id,
+      admissionSeason: r.admission_season,
+      programSeasonSpecId: r.spec_id,
+      programName: r.program_name,
+      universityName: r.university_name,
+      wikiStatus: r.wiki_status,
+      verificationDepth: r.verification_depth,
+      countryIso2: r.country_iso2,
+      degreeLevel: r.degree_level,
+      appWindowCloseAt: r.app_window_close_at,
+      pricingTier: r.pricing_tier_code,
+      officialPortalFeeEurCents:
+        r.official_portal_fee_eur_cents === null ? null : BigInt(r.official_portal_fee_eur_cents),
+    });
+  }
+  return entries;
+}
+
+export async function loadPrices(
+  ex: Executor,
+  catalog: PricingCatalog,
+): Promise<{ T1: bigint; T2: bigint; T3: bigint }> {
+  const rows = await ex
+    .selectFrom('commerce.catalog_price')
+    .selectAll()
+    .where('catalog', '=', catalog)
+    .execute();
+  const price = (tier: string) => {
+    const r = rows.find((x) => x.tier === tier);
+    if (r === undefined) throw new Error(`commerce.catalog_price has no ${catalog}/${tier} row`);
+    return BigInt(r.price_eur_cents);
+  };
+  return { T1: price('T1'), T2: price('T2'), T3: price('T3') };
+}
+
+export interface PromoRow {
+  readonly code: string;
+  readonly kind: PromoKind;
+  readonly active: boolean;
+  readonly ownerApplicantId: string | null;
+  readonly beneficiaryRef: string | null;
+  readonly partnerBountyCents: bigint | null;
+}
+
+export async function loadPromo(ex: Executor, code: string): Promise<PromoRow | undefined> {
+  const r = await ex
+    .selectFrom('commerce.promo_code')
+    .selectAll()
+    .where('code', '=', code)
+    .executeTakeFirst();
+  return r === undefined
+    ? undefined
+    : {
+        code: r.code,
+        kind: r.kind as PromoKind,
+        active: r.active,
+        ownerApplicantId: r.owner_applicant_id,
+        beneficiaryRef: r.beneficiary_ref,
+        partnerBountyCents: r.partner_bounty_cents === null ? null : BigInt(r.partner_bounty_cents),
+      };
+}
+
+/** Founding Beta seats taken: orders that were ever paid with the 30% beta discount. */
+export async function countPaidFoundingBeta(ex: Executor): Promise<number> {
+  const r = await ex
+    .selectFrom('commerce.order')
+    .select((eb) => eb.fn.countAll<string>().as('n'))
+    .where('founding_beta_applied', '=', true)
+    .where('paid_at', 'is not', null)
+    .executeTakeFirstOrThrow();
+  return Number(r.n);
+}
+
+/**
+ * Credit heads a new price may use: the applicant's unexpired AVAILABLE heads, plus the unexpired RESERVED heads of
+ * the given orders (the order being re-priced, or the open orders a new order replaces).
+ */
+export async function loadUsableHeads(
+  ex: Executor,
+  applicantId: string,
+  reservedFor: readonly string[],
+): Promise<Array<{ id: string; type: CreditType; amount: bigint; expiresAtMs: number }>> {
+  const rows = await ex
+    .selectFrom('commerce.credit_head')
+    .select(['id', 'credit_type', 'amount_eur_cents', 'expires_at', 'status', 'order_id'])
+    .where('applicant_id', '=', applicantId)
+    .where('expires_at', '>', sql<Date>`now()`)
+    .where((eb) =>
+      reservedFor.length === 0
+        ? eb('status', '=', 'AVAILABLE')
+        : eb.or([
+            eb('status', '=', 'AVAILABLE'),
+            eb.and([eb('status', '=', 'RESERVED'), eb('order_id', 'in', [...reservedFor])]),
+          ]),
+    )
+    .execute();
+  return rows.flatMap((r) =>
+    r.id === null || r.credit_type === null || r.amount_eur_cents === null || r.expires_at === null
+      ? []
+      : [
+          {
+            id: r.id,
+            type: r.credit_type as CreditType,
+            amount: BigInt(r.amount_eur_cents),
+            expiresAtMs: r.expires_at.getTime(),
+          },
+        ],
+  );
+}
+
+export async function loadPricingState(
+  ex: Executor,
+  args: {
+    readonly items: readonly CartItem[];
+    readonly catalog: PricingCatalog;
+    readonly promoCode: string | null;
+    readonly applicantId: string;
+    readonly reservedFor: readonly string[];
+  },
+): Promise<PricingState> {
+  const promo = args.promoCode === null ? undefined : await loadPromo(ex, args.promoCode);
+  return {
+    entries: await loadCatalogEntries(ex, args.items),
+    prices: await loadPrices(ex, args.catalog),
+    promo:
+      promo === undefined
+        ? undefined
+        : {
+            code: promo.code,
+            kind: promo.kind,
+            active: promo.active,
+            ownerApplicantId: promo.ownerApplicantId,
+          },
+    promoUnknown: args.promoCode !== null && promo === undefined,
+    paidBetaOrdersCount: await countPaidFoundingBeta(ex),
+    credits: await loadUsableHeads(ex, args.applicantId, args.reservedFor),
+  };
+}

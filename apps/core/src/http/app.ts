@@ -4,6 +4,14 @@ import { getConnInfo } from '@hono/node-server/conninfo';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { AdmissionSeason, ApiError, ApplicantMatchInput, Iso2 } from '@prometheus/contracts';
+import type { EdgeContextPort } from '@prometheus/infra-ports';
+import {
+  commerceRoutes,
+  type CheckoutService,
+  type PayService,
+  type PostPaymentService,
+  type StripeWebhooks,
+} from '../modules/commerce/index.js';
 import {
   authenticate,
   identityRoutes,
@@ -24,7 +32,7 @@ import {
   type ProgramListingPort,
 } from '../modules/matching/index.js';
 import { readBody, readQuery } from './body.js';
-import type { AppContext, AppEnv } from './context.js';
+import type { AppContext, AppEnv, RouteSpec } from './context.js';
 import { problemResponse } from './problem.js';
 import { RouteTable } from './route-table.js';
 
@@ -37,6 +45,7 @@ import { RouteTable } from './route-table.js';
  *   /api/v1/auth/*, /api/v1/profile*, /api/v1/account*   (identity)
  *   /api/v1/intake/*, /api/v1/webhooks/elevenlabs/*      (intake)
  *   /api/v1/matches*                                     (matching)
+ *   /api/v1/cart/*, /orders*, /credits, /applications/*, /pay/*, /webhooks/stripe   (commerce, ENG-T4)
  */
 const MatchRequest = z.strictObject({
   input: ApplicantMatchInput,
@@ -60,6 +69,15 @@ export interface AppDeps {
   readonly tokens: AccessTokenPort;
   readonly identityStore: IdentityStore;
   readonly idempotencyStore: IdempotencyStore;
+  readonly commerce: {
+    readonly checkout: CheckoutService;
+    readonly pay: PayService;
+    readonly post: PostPaymentService;
+    readonly webhooks: StripeWebhooks;
+  };
+  readonly edge: EdgeContextPort;
+  /** Local-profile-only routes contributed by the dev composition (e.g. driving stripe-fake); ignored otherwise. */
+  readonly devRoutes?: readonly RouteSpec[];
 }
 
 export interface BuiltApp {
@@ -112,6 +130,13 @@ export function buildApp(deps: AppDeps): BuiltApp {
     ...identityRoutes(deps.auth, deps.profile),
     ...intakeRoutes(deps.intake, deps.webhooks),
     ...matchingRoutes(deps.matches),
+    ...commerceRoutes({
+      checkout: deps.commerce.checkout,
+      pay: deps.commerce.pay,
+      post: deps.commerce.post,
+      webhooks: deps.commerce.webhooks,
+      edge: deps.edge,
+    }),
   ]) {
     routes.add(spec);
   }
@@ -127,6 +152,7 @@ export function buildApp(deps: AppDeps): BuiltApp {
   });
 
   if (deps.devEndpoints) {
+    for (const spec of deps.devRoutes ?? []) routes.add(spec);
     routes.add({
       method: 'POST',
       path: '/api/v1/dev/match',

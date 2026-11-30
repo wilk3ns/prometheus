@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { ConfigError, loadProdAdapterConfig } from '@prometheus/config';
 import { SecretNotFoundError, type SecretsPort } from '@prometheus/infra-ports';
 import { ElevenLabsVoiceAgent } from '@prometheus/infra-adapters/elevenlabs';
-import { CloudflareTurnstile } from '@prometheus/infra-adapters/cloudflare';
+import { CloudflareEdgeContext, CloudflareTurnstile } from '@prometheus/infra-adapters/cloudflare';
+import { StripePayments } from '@prometheus/infra-adapters/stripe';
 import { OidcIdTokenVerifier } from '@prometheus/infra-adapters/oidc';
 import { SmtpMailTransport } from '@prometheus/infra-adapters/mail';
 import { buildProdAdapters } from '../src/composition/prod.js';
@@ -36,12 +37,24 @@ const secrets: SecretsPort = {
       'turnstile_secret_key',
       'elevenlabs_api_key',
       'voice_webhook_hmac_secret',
+      'stripe_webhook_secret',
     ].includes(name)
       ? Promise.resolve(`test-${name}`)
-      : Promise.reject(new SecretNotFoundError(name)),
+      : name === 'stripe_secret_key'
+        ? Promise.resolve('sk_test_never_used_offline')
+        : Promise.reject(new SecretNotFoundError(name)),
 };
 
-describe('[T3-G1] production composition', () => {
+describe('[T3-G1][T4-G1] production composition', () => {
+  it('[CARRY-B3][Item4a] the six voice agent ids must be distinct (NO_AUDIO / QA_AUDIO_30D disjoint)', () => {
+    expect(() =>
+      loadProdAdapterConfig({ ...env, ELEVENLABS_AGENT_ID_QA_AUDIO_30D: 'agent_no_audio' }),
+    ).toThrow(/disjoint/);
+    expect(() =>
+      loadProdAdapterConfig({ ...env, ELEVENLABS_AGENT_ID_NO_AUDIO_BONUS: 'agent_no_audio_retry' }),
+    ).toThrow(/distinct/);
+  });
+
   it('builds every production adapter from config + SecretsPort', async () => {
     const adapters = await buildProdAdapters(loadProdAdapterConfig(env), secrets);
     expect(adapters.identityProviders.GOOGLE).toBeInstanceOf(OidcIdTokenVerifier);
@@ -50,6 +63,9 @@ describe('[T3-G1] production composition', () => {
     expect(adapters.mail).toBeInstanceOf(SmtpMailTransport);
     expect(adapters.voice).toBeInstanceOf(ElevenLabsVoiceAgent);
     expect(adapters.voice.ledgerFamily).toBe('elevenlabs');
+    // [T4-G1] Stripe (official SDK, prod adapter only) and the Cloudflare edge headers
+    expect(adapters.payments).toBeInstanceOf(StripePayments);
+    expect(adapters.edge).toBeInstanceOf(CloudflareEdgeContext);
     await adapters.close();
   });
 

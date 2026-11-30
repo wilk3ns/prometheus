@@ -2,6 +2,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { Cassette, writeCassette } from '@prometheus/ai';
+import { synthesizeEvalCassettes } from './support/intake-eval.js';
 import { CASSETTE_DIR, synthesizeIntakeCassettes } from './support/intake-scenarios.js';
 
 /**
@@ -9,7 +10,8 @@ import { CASSETTE_DIR, synthesizeIntakeCassettes } from './support/intake-scenar
  * schema or adapter change alters the keys and fails here). Regenerate deliberately: `UPDATE_CASSETTES=1 pnpm test`.
  */
 describe('[T3-G6] intake chat replay cassettes are committed and current', () => {
-  const synthesized = synthesizeIntakeCassettes();
+  // T3 chat scenarios + the ENG-T4 Q6 eval corpus (30 cases, synthesized: see support/intake-eval.ts)
+  const synthesized = [...synthesizeIntakeCassettes(), ...synthesizeEvalCassettes()];
   if (process.env['UPDATE_CASSETTES'] === '1') for (const c of synthesized) writeCassette(CASSETTE_DIR, c);
 
   it('every cassette a chat scenario needs is committed with identical content', () => {
@@ -25,8 +27,8 @@ describe('[T3-G6] intake chat replay cassettes are committed and current', () =>
     const stale = readdirSync(CASSETTE_DIR)
       .filter((f) => f.endsWith('.json'))
       .filter((f) =>
-        Cassette.parse(JSON.parse(readFileSync(join(CASSETTE_DIR, f), 'utf8'))).note.startsWith(
-          'intake-chat ',
+        /^intake-(chat|eval) /.test(
+          Cassette.parse(JSON.parse(readFileSync(join(CASSETTE_DIR, f), 'utf8'))).note,
         ),
       )
       .filter((f) => !wanted.has(f));

@@ -11,6 +11,7 @@ import {
   withSerializable,
   type Database,
 } from '@prometheus/db';
+import { EconLedger } from '@prometheus/ai';
 import { sha256Hex, type IdGen } from '@prometheus/kernel';
 import { sql, type Transaction } from 'kysely';
 import type { DB } from '@prometheus/db';
@@ -32,6 +33,7 @@ import {
 import type {
   ApplicantGate,
   BindOutcome,
+  ChatInheritance,
   ChatSessionOutcome,
   CompletionResult,
   ExpiredSlot,
@@ -51,7 +53,8 @@ import type {
  * IntakeStore over the app_core connection. The spec'd intake transactions touch three schemas on purpose
  * (ENG-T3 §4.2 step 1 re-reads the identity gate; §4.3 completion sets `identity.applicant.status` and writes the
  * matching module's rows through its exported writer); every other identity / matching access goes through
- * those modules' public APIs.
+ * those modules' public APIs. Every `econ.*` write goes through the transaction-scoped `EconLedger` (carry-in A4),
+ * inside the same transaction as the intake write it accounts for.
  */
 const UNIQUE_VIOLATION = '23505';
 const VOICE_PROMPT_HASH = sha256Hex('voice:elevenlabs:agents-standard');
@@ -61,6 +64,28 @@ const VOICE_ROUTE = 'VOICE.post_call';
 const MINOR_SQL = sql<boolean>`(a.dob > ((now() AT TIME ZONE 'UTC')::date - INTERVAL '18 years'))`;
 
 type Trx = Transaction<DB>;
+
+function toQuota(q: {
+  calls_used: number;
+  seconds_used: number;
+  retry_used: boolean;
+  paid_bonus_available: boolean;
+  paid_bonus_used: boolean;
+  abuse_banned_at: Date | null;
+}): QuotaState {
+  return {
+    callsUsed: q.calls_used,
+    secondsUsed: q.seconds_used,
+    retryUsed: q.retry_used,
+    paidBonusAvailable: q.paid_bonus_available,
+    paidBonusUsed: q.paid_bonus_used,
+    abuseBanned: q.abuse_banned_at !== null,
+  };
+}
+
+/** Start of the current UTC day (the chat caps' calendar day). */
+const UTC_DAY_START = sql<Date>`date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`;
+const UTC_TODAY = sql<string>`(now() AT TIME ZONE 'UTC')::date`;
 
 function toSession(r: {
   id: string;
@@ -89,10 +114,14 @@ function toSession(r: {
 }
 
 export class KyselyIntakeStore implements IntakeStore {
+  private readonly econ: EconLedger;
+
   constructor(
     private readonly db: Database,
     private readonly ids: IdGen,
-  ) {}
+  ) {
+    this.econ = new EconLedger(ids);
+  }
 
   async readGate(applicantId: string): Promise<ApplicantGate | undefined> {
     const r = await this.db
@@ -105,6 +134,7 @@ export class KyselyIntakeStore implements IntakeStore {
         'a.citizenship_country',
         'a.residence_country',
         'a.identity_anchor_hmac',
+        'a.email_canonical_hmac',
         'a.full_name_latin',
         'a.preferred_language',
         sql<string | null>`a.attribution_json->>'utm_class'`.as('utm_class'),
@@ -121,6 +151,7 @@ export class KyselyIntakeStore implements IntakeStore {
       citizenshipCountry: r.citizenship_country,
       residenceCountry: r.residence_country,
       identityAnchorHmac: r.identity_anchor_hmac,
+      emailCanonicalHmac: r.email_canonical_hmac,
       fullNameLatin: r.full_name_latin,
       preferredLanguage: r.preferred_language as Locale,
       utmClass: r.utm_class ?? undefined,
@@ -134,15 +165,7 @@ export class KyselyIntakeStore implements IntakeStore {
       .where('applicant_id', '=', applicantId)
       .forUpdate()
       .executeTakeFirst();
-    return q === undefined
-      ? undefined
-      : {
-          callsUsed: q.calls_used,
-          secondsUsed: q.seconds_used,
-          retryUsed: q.retry_used,
-          paidBonusAvailable: q.paid_bonus_available,
-          abuseBanned: q.abuse_banned_at !== null,
-        };
+    return q === undefined ? undefined : toQuota(q);
   }
 
   async readQuota(applicantId: string): Promise<QuotaState | undefined> {
@@ -151,15 +174,7 @@ export class KyselyIntakeStore implements IntakeStore {
       .selectAll()
       .where('applicant_id', '=', applicantId)
       .executeTakeFirst();
-    return q === undefined
-      ? undefined
-      : {
-          callsUsed: q.calls_used,
-          secondsUsed: q.seconds_used,
-          retryUsed: q.retry_used,
-          paidBonusAvailable: q.paid_bonus_available,
-          abuseBanned: q.abuse_banned_at !== null,
-        };
+    return q === undefined ? undefined : toQuota(q);
   }
 
   private async insertSession(trx: Trx, record: NewSessionRecord): Promise<void> {
@@ -194,7 +209,11 @@ export class KyselyIntakeStore implements IntakeStore {
     }
   }
 
-  async createChatSession(record: NewSessionRecord, dailyCap: number): Promise<ChatSessionOutcome> {
+  async createChatSession(
+    record: NewSessionRecord,
+    dailyCap: number,
+    inheritedSessions: number,
+  ): Promise<ChatSessionOutcome> {
     return withSerializable(
       this.db,
       async (trx): Promise<ChatSessionOutcome> => {
@@ -203,13 +222,10 @@ export class KyselyIntakeStore implements IntakeStore {
           .select((eb) => eb.fn.countAll<string>().as('n'))
           .where('applicant_id', '=', record.applicantId)
           .where('modality', '=', 'TEXT_CHAT')
-          .where(
-            'created_at',
-            '>=',
-            sql<Date>`date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`,
-          )
+          .where('created_at', '>=', UTC_DAY_START)
           .executeTakeFirstOrThrow();
-        if (Number(today.n) >= dailyCap) return 'DAILY_SESSION_CAP';
+        // ENG-T4 §0.3 Item 1: sessions of a deleted account with the same anchor / email count for the same day
+        if (Number(today.n) + inheritedSessions >= dailyCap) return 'DAILY_SESSION_CAP';
         await this.insertSession(trx, record);
         return 'CREATED';
       },
@@ -309,20 +325,18 @@ export class KyselyIntakeStore implements IntakeStore {
               calls_used: next.callsUsed,
               seconds_used: next.secondsUsed,
               retry_used: next.retryUsed,
+              paid_bonus_used: next.paidBonusUsed,
               updated_at: sql`now()`,
             })
             .where('applicant_id', '=', record.applicantId)
             .execute();
           const rate = await this.voiceMinuteRateIn(trx);
-          await trx
-            .insertInto('econ.call_budget')
-            .values({
-              call_key: voiceCallKey(record.id),
-              route: VOICE_ROUTE,
-              cap_usd: VOICE_CALL_CAP_USD.toFixed(6),
-              reserved_usd: voicePlatformUsd(decision.maxDurationSeconds, rate).toFixed(6),
-            })
-            .execute();
+          await this.econ.openBudgetIn(trx, {
+            callKey: voiceCallKey(record.id),
+            route: VOICE_ROUTE,
+            capUsd: VOICE_CALL_CAP_USD,
+            reservedUsd: voicePlatformUsd(decision.maxDurationSeconds, rate),
+          });
           const stored = await trx
             .selectFrom('intake.intake_session')
             .select('voice_agent_profile')
@@ -365,16 +379,13 @@ export class KyselyIntakeStore implements IntakeStore {
               calls_used: next.callsUsed,
               seconds_used: next.secondsUsed,
               retry_used: next.retryUsed,
+              paid_bonus_used: next.paidBonusUsed,
               updated_at: sql`now()`,
             })
             .where('applicant_id', '=', slot.applicant_id)
             .execute();
         }
-        await trx
-          .updateTable('econ.call_budget')
-          .set({ reserved_usd: '0' })
-          .where('call_key', '=', voiceCallKey(sessionId))
-          .execute();
+        await this.econ.releaseIn(trx, voiceCallKey(sessionId));
       }
       await trx
         .updateTable('intake.intake_session')
@@ -428,18 +439,13 @@ export class KyselyIntakeStore implements IntakeStore {
   ): Promise<UnattributedOpened> {
     return this.db.transaction().execute(async (trx): Promise<UnattributedOpened> => {
       // the call budget row is the idempotency gate: a replayed webhook never charges the extra call twice
-      const opened = await trx
-        .insertInto('econ.call_budget')
-        .values({
-          call_key: unattributedCallKey(conversationId),
-          route: VOICE_ROUTE,
-          cap_usd: VOICE_CALL_CAP_USD.toFixed(6),
-          reserved_usd: '0',
-        })
-        .onConflict((oc) => oc.column('call_key').doNothing())
-        .returning('call_key')
-        .executeTakeFirst();
-      if (opened === undefined) return { firstSeen: false, extraCallCharged: false };
+      const opened = await this.econ.openBudgetIn(trx, {
+        callKey: unattributedCallKey(conversationId),
+        route: VOICE_ROUTE,
+        capUsd: VOICE_CALL_CAP_USD,
+        reservedUsd: 0,
+      });
+      if (!opened) return { firstSeen: false, extraCallCharged: false };
       if (chargeExtraCallToSlot === undefined) return { firstSeen: true, extraCallCharged: false };
       const slot = await trx
         .selectFrom('intake.voice_slot')
@@ -644,11 +650,7 @@ export class KyselyIntakeStore implements IntakeStore {
           .execute();
       }
       // the worst-case USD reservation is released; the metering step books the actual spend
-      await trx
-        .updateTable('econ.call_budget')
-        .set({ reserved_usd: '0' })
-        .where('call_key', '=', voiceCallKey(slotId))
-        .execute();
+      await this.econ.releaseIn(trx, voiceCallKey(slotId));
       return { applied: true, profile, chargedSeconds: charged };
     });
   }
@@ -721,11 +723,7 @@ export class KyselyIntakeStore implements IntakeStore {
         .where('id', '=', slotId)
         .where('ended_reason', 'is', null)
         .execute();
-      await trx
-        .updateTable('econ.call_budget')
-        .set({ reserved_usd: '0' })
-        .where('call_key', '=', voiceCallKey(slotId))
-        .execute();
+      await this.econ.releaseIn(trx, voiceCallKey(slotId));
     });
   }
 
@@ -747,56 +745,85 @@ export class KyselyIntakeStore implements IntakeStore {
     return this.voiceMinuteRateIn(this.db);
   }
 
-  private async voiceMinuteRateIn(db: Database | Trx): Promise<number> {
-    const r = await db
-      .selectFrom('econ.rate_card')
-      .select('usd_per_unit')
-      .where('provider', '=', 'elevenlabs')
-      .where('model_or_sku', '=', 'agents-standard')
-      .where('unit', '=', 'VOICE_MINUTE')
-      .where('valid_from', '<=', sql<string>`current_date`)
-      .orderBy('valid_from', 'desc')
-      .limit(1)
-      .executeTakeFirst();
-    if (r === undefined) throw new Error('econ.rate_card has no elevenlabs VOICE_MINUTE rate');
-    return Number(r.usd_per_unit);
+  private voiceMinuteRateIn(db: Database | Trx): Promise<number> {
+    return this.econ.rateIn(db, {
+      provider: 'elevenlabs',
+      modelOrSku: 'agents-standard',
+      unit: 'VOICE_MINUTE',
+    });
   }
 
   async meterVoice(callKey: string, rows: readonly VoiceLedgerRow[]): Promise<number> {
-    if (rows.length > 0) await this.insertLedger(rows);
-    const total = await this.db
-      .selectFrom('econ.ai_usage_ledger')
-      .select((eb) => eb.fn.coalesce(eb.fn.sum<string>('estimated_cost_usd'), sql<string>`0`).as('total'))
-      .where('call_key', '=', callKey)
-      .executeTakeFirstOrThrow();
-    return Number(total.total);
+    await this.econ.meterIn(
+      this.db,
+      rows.map((r) => ({
+        idempotencyKey: r.idempotencyKey,
+        callKey: r.callKey,
+        subsystem: 'VOICE' as const,
+        route: VOICE_ROUTE,
+        provider: r.provider,
+        family: r.family,
+        modelOrSku: r.modelOrSku,
+        promptId: 'none',
+        promptVersion: '0',
+        promptHash: VOICE_PROMPT_HASH,
+        inputTokens: 0,
+        outputTokens: 0,
+        estimatedCostUsd: r.costUsd,
+        latencyMs: r.latencyMs,
+        outcome: 'OK' as const,
+        costBasis: r.costBasis,
+      })),
+    );
+    return this.econ.callTotalIn(this.db, callKey);
   }
 
-  private async insertLedger(rows: readonly VoiceLedgerRow[]): Promise<void> {
-    await this.db
-      .insertInto('econ.ai_usage_ledger')
-      .values(
-        rows.map((r) => ({
-          id: this.ids.next(),
-          idempotency_key: r.idempotencyKey,
-          call_key: r.callKey,
-          subsystem: 'VOICE',
-          route: 'VOICE.post_call',
-          provider: r.provider,
-          family: r.family,
-          model_or_sku: r.modelOrSku,
-          prompt_id: 'none',
-          prompt_version: '0',
-          prompt_hash: VOICE_PROMPT_HASH,
-          input_tokens: 0,
-          output_tokens: 0,
-          estimated_cost_usd: r.costUsd.toFixed(6),
-          latency_ms: r.latencyMs,
-          outcome: 'OK',
-        })),
-      )
-      .onConflict((oc) => oc.column('idempotency_key').doNothing())
-      .execute();
+  // ---- ENG-T4 §0.3 Item 1: 180-day anti-abuse tombstones (chat side; the voice side is the DB trigger) ---------
+
+  async chatInheritance(applicantId: string): Promise<ChatInheritance> {
+    const { rows } = await sql<{ sessions: number | null; spend: string | null }>`
+      SELECT max(t.chat_sessions_today)::int AS sessions, max(t.chat_spend_usd_today)::text AS spend
+        FROM identity.applicant a
+        JOIN intake.quota_tombstone t
+          ON (t.signal_kind = 'ANCHOR' AND t.signal_hmac = a.identity_anchor_hmac)
+          OR (t.signal_kind = 'EMAIL' AND t.signal_hmac = a.email_canonical_hmac)
+       WHERE a.id = ${applicantId}::uuid AND t.expires_at > now() AND t.chat_day_utc = ${UTC_TODAY}`.execute(
+      this.db,
+    );
+    const r = rows[0];
+    return { sessions: r?.sessions ?? 0, spendUsd: Number(r?.spend ?? 0) };
+  }
+
+  async recordChatTombstone(applicantId: string, dailyBudgetKey: string): Promise<boolean> {
+    const gate = await this.readGate(applicantId);
+    if (gate === undefined) return false;
+    const inherited = await this.chatInheritance(applicantId);
+    return this.db.transaction().execute(async (trx) => {
+      const own = await trx
+        .selectFrom('intake.intake_session')
+        .select((eb) => eb.fn.countAll<string>().as('n'))
+        .where('applicant_id', '=', applicantId)
+        .where('modality', '=', 'TEXT_CHAT')
+        .where('created_at', '>=', UTC_DAY_START)
+        .executeTakeFirstOrThrow();
+      const sessions = Math.min(32_767, Number(own.n) + inherited.sessions);
+      const spend = (await this.econ.heldIn(trx, dailyBudgetKey)) + inherited.spendUsd;
+      if (sessions === 0 && spend === 0) return false;
+      await sql`SELECT intake.record_chat_tombstone_spend(
+          ${gate.identityAnchorHmac}::char(64), ${gate.emailCanonicalHmac}::char(64), ${UTC_TODAY},
+          ${sessions}::smallint, ${Math.min(spend, 9_999).toFixed(6)}::numeric(10,6))`.execute(trx);
+      // the day's spend now lives in the tombstone: the anchor-keyed budget restarts at 0, so a later account on the
+      // same anchor counts it exactly once (through the tombstone)
+      await this.econ.releaseIn(trx, dailyBudgetKey);
+      return true;
+    });
+  }
+
+  async purgeExpiredTombstones(): Promise<number> {
+    const { rows } = await sql<{
+      n: number;
+    }>`SELECT intake.purge_expired_quota_tombstones() AS n`.execute(this.db);
+    return rows[0]?.n ?? 0;
   }
 
   async vendorPurgeTargets(applicantId: string): Promise<VendorPurgeTarget[]> {

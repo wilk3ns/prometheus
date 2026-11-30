@@ -1,8 +1,44 @@
-# Prometheus — monorepo (Tranches T1 + T2 + T3)
+# Prometheus — monorepo (Tranches T1 + T2 + T3 + T4)
 
 Build spec: vault `engineering/02-active-tranche.md`. T1 = official crawler & snapshot engine; T2 = Knowledge
 Wiki wiki-v2.0 (6 layers), cross-family ModelRouter + dual-pass verifier (DBOS WF-03 / WF-19), <350-token Slice
 Cards, and the $0 deterministic matcher in `apps/core`.
+
+## T4 at a glance (pure backend: commerce, credit ledger, compliance, Stripe, parent pay)
+
+| Path                                           | Purpose                                                                                                                                                                                                                                                                                                             |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `db/migrations/2026113000005_*.sql`            | ENG-T4 §2 verbatim (+ one additive grant): commerce, `credit_ledger` (append-only, SECURITY DEFINER API, deferred leaf conservation, 150 EUR / season cap), hash-chained `compliance.*`, `apps.application` / `due_timer`, 180-day `intake.quota_tombstone`, `cost_basis`, `paid_bonus_used`, widened ledger CHECKs |
+| `apps/core/src/modules/commerce`               | `domain/pricing.ts` pure bigint 3-tier non-stacking waterfall + VAT; quotes, orders, parent pay links, `/pay/*`, swaps, Scenario A; DBOS WF-01 / closeUnpaidOrder / WF-07 / WF-09 / WF-10 / WF-18; `/webhooks/stripe`                                                                                               |
+| `apps/core/src/modules/compliance`             | keyed per-field digests (survive GDPR redaction), append-only writers, `verifyChain`; CLI `pnpm --filter @prometheus/core chain-verify`                                                                                                                                                                             |
+| `apps/core/src/modules/apps`                   | Stage 3 -> 4 application stub + data-driven `due_timer`, WF-21 sweep (`runDueTimersNow(asOf)` for time travel)                                                                                                                                                                                                      |
+| `packages/infra-adapters/stripe`               | official `stripe` SDK (prod only, dependency-cruiser), shared `Stripe-Signature` verifier + event allowlist                                                                                                                                                                                                         |
+| `packages/infra-adapters/local/stripe-fake.ts` | stateful PaymentIntent machine + real HMAC signer; `local-edge.ts` (`x-test-ip-country`, `x-test-asn`, `x-test-vpn`)                                                                                                                                                                                                |
+| `packages/ai/src/econ/kysely-econ-ledger.ts`   | the ONE transaction-scoped econ port (carry-in A4): every `econ.*` write goes through it                                                                                                                                                                                                                            |
+
+Money is `bigint` euro cents end to end. Every commerce money / credit change is ONE SERIALIZABLE transaction (jittered
+retry) that re-reads prices, promo codes and credit heads and re-runs the pure waterfall. `closeUnpaidOrder` (the only
+path to CANCELLED / credit release) releases nothing before Stripe confirmed the cancel; WF-01 owns succeeded payments
+(late success re-reserves or refunds). Raw Stripe client secrets and capability tokens are never stored (Q7: replay
+re-reads the secret; tokens are SHA-256 at rest, body-only).
+
+T4 environment (local defaults in `packages/config`): `PRICING_CATALOG` (`BETA_PRE_VAT` | `OPTION_C_VAT_INCLUSIVE`),
+`AZ_VAT_REGIME` (`PRE_STS_BETA` | `POST_STS_INCLUSIVE`), `FOUNDING_BETA_ENABLED` (`true`), `VAT_REGISTRATIONS_JSON`
+(`{}`: KZ / GE / UZ refused with 422 VAT_REGISTRATION_PENDING), `PAY_PUBLIC_ORIGIN` (`https://pay.prometheus.app`),
+`STRIPE_WEBHOOK_AWAIT_MS` (5000), `VOICE_SWEEP_ESCALATE_AFTER_DEFERRALS` (10). New local secrets (`pnpm
+secrets:init-local`): `stripe_webhook_secret`, `compliance_digest_key`, `commerce_signal_pepper`; prod additionally
+`stripe_secret_key`.
+
+```sh
+PROMETHEUS_VAULT_DIR=/abs/vault pnpm smoke:t4     # gate 9: <18 student -> intake -> quote -> parent link -> pay -> receipt -> chain-verify
+pnpm --filter @prometheus/core chain-verify        # exit 0 only when both compliance chains verify
+PROMETHEUS_VAULT_DIR=/abs/vault pnpm --filter @prometheus/core eval:intake-live   # Q6 live eval (AI_MODE=live, opt-in, never CI)
+UPDATE_CASSETTES=1 pnpm test                       # regenerates T3 chat + Q6 eval replay cassettes
+```
+
+The Q6 replay eval (`apps/core/test/intake-eval.it.ts`) runs the vendored 30-case corpus (byte-identical to the vault,
+SHA-256 pinned, drift-checked by `pnpm test:golden`) through the real chat pipeline against SYNTHESIZED cassettes: it
+proves schema / validators / language / safety screens, not model extraction quality (that is `eval:intake-live`).
 
 ## T3 at a glance (pure backend)
 

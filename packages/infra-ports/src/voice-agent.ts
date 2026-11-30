@@ -39,6 +39,22 @@ export interface ConversationFacts {
   readonly correlationId: string | undefined;
   /** Vendor-reported call duration (seconds), when the call has ended. */
   readonly durationSeconds: number | undefined;
+  /**
+   * T4 carry-in A3: the vendor reports the conversation as finished (`done` / `failed`). Unknown = NOT terminal, so
+   * the sweeper defers a conversation that may still be running instead of settling a partial call.
+   */
+  readonly terminal: boolean;
+}
+
+/**
+ * What the six fixed agents must satisfy before voice may start (T3 V1 + ENG-T4 §0.3 Item 4 + Q2): duration cap per
+ * variant, client overrides off, NO_AUDIO never records / QA_AUDIO_30D records for 30 days, an allowlisted cheap
+ * LLM with bounded output and burst off, and one identical template across all six clones.
+ */
+export interface VoiceAgentPolicy {
+  readonly maxSecondsByVariant: Readonly<Record<VoiceCallVariant, number>>;
+  readonly llmAllowlist: readonly string[];
+  readonly maxLlmTokens: number;
 }
 
 export interface ConversationSummary {
@@ -54,11 +70,8 @@ export interface VoiceAgentPort {
   /** `econ.ai_usage_ledger.provider` / `family` for VOICE rows. */
   readonly ledgerProvider: string;
   readonly ledgerFamily: 'replay' | 'elevenlabs';
-  /**
-   * Asserts, for every profile x variant agent, an agent-level duration cap <= `maxSecondsByVariant[variant]` and
-   * disabled client overrides. @throws VoiceVendorError
-   */
-  verifyServerSidePolicy(maxSecondsByVariant: Readonly<Record<VoiceCallVariant, number>>): Promise<void>;
+  /** Asserts `policy` on all six profile x variant agents. @throws VoiceVendorError */
+  verifyServerSidePolicy(policy: VoiceAgentPolicy): Promise<void>;
   /** @throws VoiceVendorError when the vendor refuses or is unreachable. */
   mintConversationToken(request: MintRequest): Promise<MintedConversation>;
   /** @throws VoiceVendorError when the vendor is unreachable (a missing conversation is `found: false`). */

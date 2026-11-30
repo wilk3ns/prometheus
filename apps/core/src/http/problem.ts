@@ -31,6 +31,15 @@ const TITLES: Readonly<Record<ErrorCode, string>> = {
   WEBHOOK_SIGNATURE_INVALID: 'Webhook signature invalid',
   DEPENDENCY_DEGRADED: 'A dependency is unavailable',
   INTERNAL: 'Internal error',
+  OUT_OF_CATALOG: 'Programme is not in the sellable catalog',
+  DEADLINE_BUFFER: 'Application window closes too soon',
+  MIN_CART_2_APPS_115_EUR: 'Minimum initial order not met',
+  QUOTE_EXPIRED: 'Quote expired',
+  PRICE_CHANGED: 'Price changed; re-confirm the new totals',
+  GUARDIAN_REQUIRED: 'Parent or guardian details required',
+  ATTESTATION_MISSING: 'Mandatory attestation missing',
+  LINK_GONE: 'Payment link is no longer valid',
+  SWAP_LOCKED: 'Application can no longer be swapped',
 };
 
 export function problemBody(error: ApiError, traceId: string): ProblemDetails {
@@ -42,6 +51,12 @@ export function problemBody(error: ApiError, traceId: string): ProblemDetails {
     ...(error.detail === undefined ? {} : { detail: error.detail }),
     ...(error.extras.fieldErrors === undefined ? {} : { field_errors: [...error.extras.fieldErrors] }),
     ...(error.extras.noticeCopyKey === undefined ? {} : { notice_copy_key: error.extras.noticeCopyKey }),
+    ...(error.extras.priceChange === undefined
+      ? {}
+      : {
+          new_totals: { ...error.extras.priceChange.newTotals },
+          new_priced_sha256: error.extras.priceChange.newPricedSha256,
+        }),
     trace_id: traceId,
   };
 }

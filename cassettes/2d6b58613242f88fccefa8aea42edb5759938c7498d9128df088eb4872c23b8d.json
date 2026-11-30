@@ -1,0 +1,17 @@
+{
+  "key": "2d6b58613242f88fccefa8aea42edb5759938c7498d9128df088eb4872c23b8d",
+  "material": {
+    "route": "RTE-intake.chat",
+    "promptHash": "2d4c96a14389ef00cf1511b4054a4f62511c2ffd964a8fb8d213b1839a80e53e",
+    "tier": "oa.mini",
+    "excludeFamily": null,
+    "inputHash": "7b24d203d622cffe6925b50e38157457fff0e5f8af011aae8a20972b6d7973db"
+  },
+  "note": "intake-eval en-02-wut-bsc-power-golden: synthesized from the Q6 corpus (RTE-intake.chat, oa.mini)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"reply\":\"Thank you, I have noted your details. Which fields of study interest you most?\",\"slot_patches\":[{\"key\":\"diploma_country\",\"value\":\"AZ\"},{\"key\":\"diploma_type\",\"value\":\"CIS_11YR_ATTESTAT\"},{\"key\":\"years_of_schooling\",\"value\":11},{\"key\":\"diploma_status\",\"value\":\"ISSUED\"},{\"key\":\"prior_instruction_language\",\"value\":\"az\"},{\"key\":\"prior_emi_pct\",\"value\":0},{\"key\":\"prior_field_code\",\"value\":\"STEM_QRUP_1\"},{\"key\":\"gpa_normalized_100\",\"value\":86},{\"key\":\"math_grade_100\",\"value\":91},{\"key\":\"target_degree\",\"value\":\"BACHELOR\"},{\"key\":\"target_season\",\"value\":\"2027-FALL\"},{\"key\":\"preferred_countries\",\"value\":[\"PL\"]},{\"key\":\"instruction_languages\",\"value\":[\"en\"]},{\"key\":\"annual_budget_eur\",\"value\":5000},{\"key\":\"monthly_living_budget_eur\",\"value\":550},{\"key\":\"open_to_scholarships\",\"value\":false}]}",
+    "inputTokens": 900,
+    "outputTokens": 300
+  }
+}

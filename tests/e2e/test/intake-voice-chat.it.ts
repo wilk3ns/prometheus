@@ -72,7 +72,7 @@ describe('[T3-G6] intake-voice-chat: WF-11, UZ NO_AUDIO, USER_EDITED precedence,
     });
   };
 
-  it('UZ citizenship or residence + store_audio=true is forced to NO_AUDIO (service layer), consents stay truthful', async () => {
+  it('[T4-G8][Q5] UZ citizenship or residence + store_audio=true is forced to NO_AUDIO; consents bind only the banner shown', async () => {
     const byCitizenship = await completedAccount(h, 'uzc', {
       citizenship_country: 'UZ',
       residence_country: 'AZ',
@@ -93,10 +93,11 @@ describe('[T3-G6] intake-voice-chat: WF-11, UZ NO_AUDIO, USER_EDITED precedence,
         .select(['store_audio', 'voice_agent_profile', 'disclosure_copy_sha256'])
         .where('id', '=', String(r.body['session_id']))
         .executeTakeFirstOrThrow();
+      // ENG-T4 Q5: never a copy hash the user did not see
       expect(row).toEqual({
         store_audio: false,
         voice_agent_profile: 'NO_AUDIO',
-        disclosure_copy_sha256: copySha256('en', 'intake.voice.ai_banner'),
+        disclosure_copy_sha256: copySha256('en', banner),
       });
       const consents = await h.runtime.db
         .selectFrom('identity.consent_record')
@@ -106,8 +107,10 @@ describe('[T3-G6] intake-voice-chat: WF-11, UZ NO_AUDIO, USER_EDITED precedence,
         .orderBy('consent_kind')
         .execute();
       expect(consents).toEqual([
-        { consent_kind: 'AI_VOICE_DISCLOSURE', granted: true, copy_key: 'intake.voice.ai_banner' },
-        { consent_kind: 'VOICE_QA_AUDIO_30D', granted: false, copy_key: 'intake.voice.qa_audio_banner' },
+        { consent_kind: 'AI_VOICE_DISCLOSURE', granted: true, copy_key: banner },
+        ...(banner === 'intake.voice.qa_audio_banner'
+          ? [{ consent_kind: 'VOICE_QA_AUDIO_30D', granted: false, copy_key: 'intake.voice.qa_audio_banner' }]
+          : []),
       ]);
       expect(h.runtime.adapters.voiceFake.mints.at(-1)?.profile).toBe('NO_AUDIO');
     }

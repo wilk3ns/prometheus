@@ -62,12 +62,13 @@ describe('[T3-G5][LOW-1-cycle2] voice-only disable on an unverifiable vendor pol
 
   it('a sweep that verifies the policy re-enables voice; a later failure disables it again', async () => {
     h.runtime.adapters.voiceFake.failPolicy(false);
-    expect(await h.runtime.sweep()).toMatchObject({ voiceAvailable: true });
+    // T4 carry-in A1: the sweep reports each isolated job separately
+    expect(await h.runtime.sweep()).toMatchObject({ voicePolicy: { voiceAvailable: true } });
     const s = await completedAccount(h, 'policyok');
     const started = await v.startVoice(s);
     expect(started.token).toMatch(/^fake-token\./);
     h.runtime.adapters.voiceFake.failPolicy(true);
-    expect(await h.runtime.sweep()).toMatchObject({ voiceAvailable: false });
+    expect(await h.runtime.sweep()).toMatchObject({ voicePolicy: { voiceAvailable: false } });
     const s2 = await completedAccount(h, 'policyoff');
     expect((await v.voiceAgain(s2)).status).toBe(503);
   });

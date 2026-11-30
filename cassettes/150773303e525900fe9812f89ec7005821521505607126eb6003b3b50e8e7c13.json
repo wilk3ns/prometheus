@@ -1,0 +1,17 @@
+{
+  "key": "150773303e525900fe9812f89ec7005821521505607126eb6003b3b50e8e7c13",
+  "material": {
+    "route": "RTE-intake.chat",
+    "promptHash": "2d4c96a14389ef00cf1511b4054a4f62511c2ffd964a8fb8d213b1839a80e53e",
+    "tier": "oa.mini",
+    "excludeFamily": null,
+    "inputHash": "c8ab9d2fce9ea18f9eb0e5125e72f6885f8884a6689ba167680355fd542e2c92"
+  },
+  "note": "intake-eval ru-08-self-funded-high-income: synthesized from the Q6 corpus (RTE-intake.chat, oa.mini)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"reply\":\"Спасибо, я записал ваши данные. Какие направления обучения вас интересуют больше всего?\",\"slot_patches\":[{\"key\":\"household_income_under_25k_eur\",\"value\":\"NO\"},{\"key\":\"open_to_scholarships\",\"value\":false},{\"key\":\"annual_budget_eur\",\"value\":11500},{\"key\":\"monthly_living_budget_eur\",\"value\":900}]}",
+    "inputTokens": 900,
+    "outputTokens": 300
+  }
+}

@@ -393,7 +393,7 @@ export class KyselyIdentityStore implements IdentityStore {
           })
           .where('id', '=', w.applicantId)
           .where('profile_completed_at', 'is', null)
-          .returning(['id', 'identity_anchor_hmac'])
+          .returning(['id', 'identity_anchor_hmac', 'email_canonical_hmac'])
           .executeTakeFirst();
         if (updated === undefined) return false;
         await trx
@@ -410,12 +410,21 @@ export class KyselyIdentityStore implements IdentityStore {
             })),
           )
           .execute();
-        // ENG-T3 §3.3 step 3: completion initialises the applicant's voice quota under the identity anchor
-        await trx
-          .insertInto('intake.voice_quota')
-          .values({ applicant_id: w.applicantId, identity_anchor_hmac: updated.identity_anchor_hmac })
-          .onConflict((oc) => oc.column('applicant_id').doNothing())
-          .execute();
+        // ENG-T3 §3.3 step 3: completion initialises the applicant's voice quota under the identity anchor.
+        // ENG-T4 §0.3 Item 1: hydrated from the non-expired 180-day tombstones of the SAME anchor OR the same
+        // canonical email (MAX / BOOL_OR), so deleting and re-registering (OIDC -> email OTP included) never resets
+        // the free call. Seconds are clamped to the unpaid CHECK ceiling (a deleted paid bonus does not carry over).
+        await sql`
+          INSERT INTO intake.voice_quota
+                 (applicant_id, identity_anchor_hmac, calls_used, seconds_used, retry_used, abuse_banned_at)
+          SELECT ${w.applicantId}::uuid, ${updated.identity_anchor_hmac}::char(64),
+                 coalesce(max(t.calls_used), 0), LEAST(coalesce(max(t.seconds_used), 0), 495),
+                 coalesce(bool_or(t.retry_used), false), min(t.abuse_banned_at)
+            FROM intake.quota_tombstone t
+           WHERE t.expires_at > now()
+             AND ((t.signal_kind = 'ANCHOR' AND t.signal_hmac = ${updated.identity_anchor_hmac}::char(64))
+               OR (t.signal_kind = 'EMAIL' AND t.signal_hmac = ${updated.email_canonical_hmac}::char(64)))
+          ON CONFLICT (applicant_id) DO NOTHING`.execute(trx);
         return true;
       },
       { maxAttempts: 4 },

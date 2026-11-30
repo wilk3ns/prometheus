@@ -7,5 +7,7 @@ export interface RateLimitDecision {
 export interface RateLimitPort {
   /** Counts one hit on `key` within a `windowSeconds` window; denies once the count exceeds `limit`. */
   hit(key: string, limit: number, windowSeconds: number): Promise<RateLimitDecision>;
+  /** Reads `key`'s current window WITHOUT counting a hit (e.g. a tarpit of misses checked on every request). */
+  peek(key: string, limit: number): Promise<RateLimitDecision>;
   close(): Promise<void>;
 }

@@ -1,0 +1,171 @@
+import type { Database, DB } from '@prometheus/db';
+import type { IdGen } from '@prometheus/kernel';
+import { sql, type Selectable, type Transaction } from 'kysely';
+import type { DueTimer, DueTimerStore, NewTimer, TimerKind } from '../app/due-timers.js';
+
+/**
+ * `apps.application` (Stage 3 -> 4 stub, ENG-T4 §2.6) and `apps.due_timer` over app_core. The `*In(trx, ...)`
+ * functions join the caller's transaction (commerce creates applications and timers inside its SERIALIZABLE
+ * OrderPaid / checkout commits).
+ */
+type Trx = Transaction<DB>;
+
+/** Statuses from which a pre-submission swap is still allowed (ENG-T4 §4.1). */
+export const SWAPPABLE_STATUSES = ['PAID_RESOLVING_REQ', 'COLLECTING_DOCS', 'READY_TO_SUBMIT'] as const;
+
+export interface NewApplication {
+  readonly applicantId: string;
+  readonly orderId: string;
+  readonly orderItemId: string;
+  readonly programId: string;
+  readonly programSeasonSpecId: string;
+  readonly admissionSeason: string;
+}
+
+export interface ApplicationRow {
+  readonly id: string;
+  readonly applicantId: string;
+  readonly orderId: string;
+  readonly orderItemId: string;
+  readonly programId: string;
+  readonly admissionSeason: string;
+  readonly status: string;
+  readonly swapLockedAt: Date | null;
+}
+
+/** Creates one `PAID_RESOLVING_REQ` application per paid item (idempotent per order item). */
+export async function insertApplicationsIn(
+  trx: Trx,
+  ids: IdGen,
+  rows: readonly NewApplication[],
+): Promise<string[]> {
+  const out: string[] = [];
+  for (const r of rows) {
+    const inserted = await trx
+      .insertInto('apps.application')
+      .values({
+        id: ids.next(),
+        applicant_id: r.applicantId,
+        order_id: r.orderId,
+        order_item_id: r.orderItemId,
+        program_id: r.programId,
+        program_season_spec_id: r.programSeasonSpecId,
+        admission_season: r.admissionSeason,
+        status: 'PAID_RESOLVING_REQ',
+      })
+      .onConflict((oc) => oc.column('order_item_id').doNothing())
+      .returning('id')
+      .executeTakeFirst();
+    if (inserted !== undefined) out.push(inserted.id);
+  }
+  return out;
+}
+
+/** The applicant's application under a row lock (foreign / unknown -> undefined). */
+export async function lockApplicationIn(
+  trx: Trx,
+  applicationId: string,
+  applicantId: string,
+): Promise<ApplicationRow | undefined> {
+  const r = await trx
+    .selectFrom('apps.application')
+    .selectAll()
+    .where('id', '=', applicationId)
+    .where('applicant_id', '=', applicantId)
+    .forUpdate()
+    .executeTakeFirst();
+  return r === undefined
+    ? undefined
+    : {
+        id: r.id,
+        applicantId: r.applicant_id,
+        orderId: r.order_id,
+        orderItemId: r.order_item_id,
+        programId: r.program_id,
+        admissionSeason: r.admission_season,
+        status: r.status,
+        swapLockedAt: r.swap_locked_at,
+      };
+}
+
+export async function setApplicationStatusIn(trx: Trx, applicationId: string, status: string): Promise<void> {
+  await trx
+    .updateTable('apps.application')
+    .set({ status, updated_at: sql`now()` })
+    .where('id', '=', applicationId)
+    .execute();
+}
+
+/** Schedules a timer; a second schedule with the same `dedupeKey` is a no-op. */
+export async function scheduleTimerIn(trx: Trx | Database, ids: IdGen, t: NewTimer): Promise<void> {
+  await trx
+    .insertInto('apps.due_timer')
+    .values({
+      id: ids.next(),
+      kind: t.kind,
+      dedupe_key: t.dedupeKey,
+      target_id: t.targetId,
+      payload_json: JSON.stringify(t.payload ?? {}),
+      run_at: t.runAt,
+    })
+    .onConflict((oc) => oc.column('dedupe_key').doNothing())
+    .execute();
+}
+
+/** Cancels the pending timers of `targetId` (optionally of some kinds only). */
+export async function cancelTimersIn(
+  trx: Trx | Database,
+  targetId: string,
+  kinds?: readonly TimerKind[],
+): Promise<void> {
+  let q = trx
+    .updateTable('apps.due_timer')
+    .set({ cancelled_at: sql`now()` })
+    .where('target_id', '=', targetId)
+    .where('fired_at', 'is', null)
+    .where('cancelled_at', 'is', null);
+  if (kinds !== undefined && kinds.length > 0) q = q.where('kind', 'in', [...kinds]);
+  await q.execute();
+}
+
+function toTimer(r: Selectable<DB['apps.due_timer']>): DueTimer {
+  const payload = r.payload_json;
+  return {
+    id: r.id,
+    kind: r.kind as TimerKind,
+    dedupeKey: r.dedupe_key,
+    targetId: r.target_id,
+    payload: typeof payload === 'object' && payload !== null && !Array.isArray(payload) ? payload : {},
+    runAt: r.run_at,
+  };
+}
+
+export class KyselyDueTimerStore implements DueTimerStore {
+  constructor(private readonly db: Database) {}
+
+  async claimDue(asOfUtc: Date, limit: number): Promise<DueTimer[]> {
+    const { rows } = await sql<Selectable<DB['apps.due_timer']>>`
+      UPDATE apps.due_timer t SET claimed_at = now()
+        FROM (SELECT id FROM apps.due_timer
+               WHERE run_at <= ${asOfUtc} AND fired_at IS NULL AND cancelled_at IS NULL
+                 AND (claimed_at IS NULL OR claimed_at < now() - interval '5 minutes')
+               ORDER BY run_at, id
+               LIMIT ${limit}
+               FOR UPDATE SKIP LOCKED) due
+       WHERE t.id = due.id
+   RETURNING t.*`.execute(this.db);
+    return rows.map(toTimer).sort((a, b) => a.runAt.getTime() - b.runAt.getTime());
+  }
+
+  async markFired(id: string): Promise<void> {
+    await this.db
+      .updateTable('apps.due_timer')
+      .set({ fired_at: sql`now()` })
+      .where('id', '=', id)
+      .execute();
+  }
+
+  async releaseClaim(id: string): Promise<void> {
+    await this.db.updateTable('apps.due_timer').set({ claimed_at: null }).where('id', '=', id).execute();
+  }
+}

@@ -14,4 +14,10 @@ export {
   type AiConfig,
 } from './ai.js';
 export { loadCacheConfig, type CacheConfig } from './cache.js';
-export { loadCoreConfig, loadProdAdapterConfig, type CoreConfig, type ProdAdapterConfig } from './core.js';
+export {
+  loadCoreConfig,
+  loadProdAdapterConfig,
+  type CoreConfig,
+  type CommerceSettings,
+  type ProdAdapterConfig,
+} from './core.js';

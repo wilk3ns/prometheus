@@ -7,3 +7,5 @@ export * from './matching.js';
 export * from './errors.js';
 export * from './identity.js';
 export * from './intake.js';
+export * from './commerce.js';
+export * from './compliance.js';

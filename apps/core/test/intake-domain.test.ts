@@ -39,6 +39,7 @@ const fresh: QuotaState = {
   secondsUsed: 0,
   retryUsed: false,
   paidBonusAvailable: false,
+  paidBonusUsed: false,
   abuseBanned: false,
 };
 
@@ -181,20 +182,30 @@ describe('[T3-G6] B3 disclosure rules per modality and UZ (zero false disclosure
     ]);
   });
 
-  it('UZ voice: either banner accepted, always NO_AUDIO, VOICE_QA_AUDIO_30D logged as granted=false', () => {
-    for (const key of ['intake.voice.ai_banner', 'intake.voice.qa_audio_banner'] as const) {
-      const d = decide('VOICE', true, key, true);
-      expect(d).toMatchObject({
-        ok: true,
-        profile: 'NO_AUDIO',
-        storeAudio: false,
-        disclosureKey: 'intake.voice.ai_banner',
-      });
-      expect(d.ok && d.consents.map((c) => `${c.kind}:${c.granted}:${c.copyKey}`)).toEqual([
-        'AI_VOICE_DISCLOSURE:true:intake.voice.ai_banner',
-        'VOICE_QA_AUDIO_30D:false:intake.voice.qa_audio_banner',
-      ]);
-    }
+  it('[T4-G8][Q5] UZ voice: either banner accepted, always NO_AUDIO, consents bind ONLY the banner submitted', () => {
+    // ai_banner shown (even with store_audio requested): only AI_VOICE_DISCLOSURE on ai_banner, nothing unseen
+    const ai = decide('VOICE', true, 'intake.voice.ai_banner', true);
+    expect(ai).toMatchObject({
+      ok: true,
+      profile: 'NO_AUDIO',
+      storeAudio: false,
+      disclosureKey: 'intake.voice.ai_banner',
+    });
+    expect(ai.ok && ai.consents.map((c) => `${c.kind}:${c.granted}:${c.copyKey}`)).toEqual([
+      'AI_VOICE_DISCLOSURE:true:intake.voice.ai_banner',
+    ]);
+    // qa_audio_banner shown with store_audio=true: both records bind the qa banner; QA audio refused (granted=false)
+    const qa = decide('VOICE', true, 'intake.voice.qa_audio_banner', true);
+    expect(qa).toMatchObject({
+      ok: true,
+      profile: 'NO_AUDIO',
+      storeAudio: false,
+      disclosureKey: 'intake.voice.qa_audio_banner',
+    });
+    expect(qa.ok && qa.consents.map((c) => `${c.kind}:${c.granted}:${c.copyKey}`)).toEqual([
+      'AI_VOICE_DISCLOSURE:true:intake.voice.qa_audio_banner',
+      'VOICE_QA_AUDIO_30D:false:intake.voice.qa_audio_banner',
+    ]);
   });
 });
 
@@ -218,14 +229,25 @@ describe('[T3-G6] slots, intent router and session_ref', () => {
       exam_readiness: 'PREPARING',
     } as const;
     const quota = decideVoiceCall(fresh);
-    expect(decideIntentRoute(taps, { utmClass: 'COLD', coldTrafficMode: 'ALLOW', quota }).route).toBe(
-      'VOICE_ELIGIBLE',
-    );
     expect(
-      decideIntentRoute(taps, { utmClass: 'COLD', coldTrafficMode: 'CHAT_REDIRECT_COLD', quota }).route,
+      decideIntentRoute(taps, { utmClass: 'COLD', coldTrafficMode: 'ALLOW', quota, voiceAvailable: true })
+        .route,
+    ).toBe('VOICE_ELIGIBLE');
+    expect(
+      decideIntentRoute(taps, {
+        utmClass: 'COLD',
+        coldTrafficMode: 'CHAT_REDIRECT_COLD',
+        quota,
+        voiceAvailable: true,
+      }).route,
     ).toBe('CHAT_REDIRECT');
     expect(
-      decideIntentRoute(taps, { utmClass: undefined, coldTrafficMode: 'ALLOW', quota: { allowed: false } }),
+      decideIntentRoute(taps, {
+        utmClass: undefined,
+        coldTrafficMode: 'ALLOW',
+        quota: { allowed: false },
+        voiceAvailable: true,
+      }),
     ).toEqual({
       route: 'CHAT_REDIRECT',
       reason: 'VOICE_QUOTA_EXHAUSTED',

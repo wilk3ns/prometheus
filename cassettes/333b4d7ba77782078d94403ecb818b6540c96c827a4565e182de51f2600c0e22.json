@@ -1,0 +1,17 @@
+{
+  "key": "333b4d7ba77782078d94403ecb818b6540c96c827a4565e182de51f2600c0e22",
+  "material": {
+    "route": "RTE-intake.chat",
+    "promptHash": "2d4c96a14389ef00cf1511b4054a4f62511c2ffd964a8fb8d213b1839a80e53e",
+    "tier": "oa.mini",
+    "excludeFamily": null,
+    "inputHash": "5b52127e4ce42c233e1c9999a90f799397738f0f4098b7e0666b9e6b47d676ea"
+  },
+  "note": "intake-eval en-01-ada-msc-cse-golden: synthesized from the Q6 corpus (RTE-intake.chat, oa.mini)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"reply\":\"Thank you, I have noted your details. Which fields of study interest you most?\",\"slot_patches\":[{\"key\":\"diploma_country\",\"value\":\"AZ\"},{\"key\":\"diploma_type\",\"value\":\"BACHELOR_DEGREE\"},{\"key\":\"diploma_status\",\"value\":\"IN_PROGRESS\"},{\"key\":\"expected_diploma_month\",\"value\":\"2027-06\"},{\"key\":\"prior_instruction_language\",\"value\":\"en\"},{\"key\":\"prior_emi_pct\",\"value\":100},{\"key\":\"prior_field_code\",\"value\":\"CS_IT\"},{\"key\":\"gpa_normalized_100\",\"value\":84},{\"key\":\"target_degree\",\"value\":\"MASTER\"},{\"key\":\"target_season\",\"value\":\"2027-FALL\"},{\"key\":\"preferred_countries\",\"value\":[\"IT\"]},{\"key\":\"annual_budget_eur\",\"value\":2000},{\"key\":\"open_to_scholarships\",\"value\":true},{\"key\":\"household_income_under_25k_eur\",\"value\":\"YES\"}]}",
+    "inputTokens": 900,
+    "outputTokens": 300
+  }
+}

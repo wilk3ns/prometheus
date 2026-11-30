@@ -5,3 +5,5 @@ export { mockOidcIdentityProvider, mockOidcIssuer } from './mock-oidc.js';
 export { mailpitTransport } from './mailpit.js';
 export { TurnstileTestFake, TURNSTILE_TEST_PASS_TOKEN } from './turnstile-test.js';
 export { VoiceAgentFake, conversationIdFor, type VoiceFakeBehaviour } from './voice-fake.js';
+export { StripeFake, type FakeConfirmation, type SignedStripeEvent } from './stripe-fake.js';
+export { LocalEdgeContext } from './local-edge.js';

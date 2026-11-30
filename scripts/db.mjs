@@ -17,6 +17,8 @@ const SCHEMA_FILE = `${REPO_ROOT}db/schema.sql`;
 const TYPES_FILE = `${REPO_ROOT}packages/db/src/generated/db.ts`;
 const COMPOSE_FILE = `${REPO_ROOT}deploy/compose/compose.yaml`;
 const requireFromRoot = createRequire(`${REPO_ROOT}package.json`);
+/** Application schemas covered by the function-hygiene fitness checks (C1). */
+const APP_SCHEMAS_SQL = "'wiki','econ','identity','intake','matching','commerce','compliance','apps'";
 
 /** Absolute path of a package's JS bin entry, run with the current node (no shell, path-with-spaces safe). */
 function binScript(pkg, name) {
@@ -112,7 +114,7 @@ function codegen(database, outFile) {
       '--url',
       adminUrl(database),
       '--include-pattern',
-      '(wiki|econ|identity|intake|matching).*',
+      '(wiki|econ|identity|intake|matching|commerce|compliance|apps).*',
       // `date` columns stay 'YYYY-MM-DD' strings (packages/db registers the matching pg type parser), so
       // calendar dates never pick up a local-timezone shift.
       '--date-parser',
@@ -192,10 +194,9 @@ if (command === 'migrate') {
     for (let i = 0; i < migrationCount(); i += 1) dbmate(scratch, 'rollback');
     const leftover = psql(
       scratch,
-      "SELECT count(*) FROM pg_namespace WHERE nspname IN ('wiki','econ','matching','identity','intake','dbos_core')",
+      "SELECT count(*) FROM pg_namespace WHERE nspname IN ('wiki','econ','matching','identity','intake','commerce','compliance','apps','dbos_core')",
     );
-    if (leftover !== '0')
-      throw new Error('migrate:down left schema wiki/econ/matching/identity/intake/dbos_core in place');
+    if (leftover !== '0') throw new Error('migrate:down left an app schema (or dbos_core) in place');
     dbmate(scratch, 'up');
     const second = dumpSchema(scratch);
     // ENG-T3 Gate 2: the core's DBOS schema exists and is owned by app_core; the official rate card is seeded
@@ -204,13 +205,21 @@ if (command === 'migrate') {
       "SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = 'dbos_core'",
     );
     if (owner !== 'app_core') throw new Error(`dbos_core is owned by '${owner}', expected app_core`);
-    // T3 review HIGH-1: every app function pins search_path with pg_catalog first (no shadowing via dbos_core)
+    // T3 review HIGH-1 + ENG-T4 §0.3 5(c) / carry-in C1: every app function pins search_path with pg_catalog FIRST
+    // (no shadowing via dbos_core), and every SECURITY DEFINER function is owned by the migrator (the role that runs
+    // the migrations), never by a runtime role that could CREATE OR REPLACE it.
     const unpinned = psql(
       scratch,
-      "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname IN ('wiki','econ','identity','intake','matching') AND NOT coalesce(array_to_string(p.proconfig, ',') LIKE 'search_path=pg_catalog,%', false)",
+      `SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname IN (${APP_SCHEMAS_SQL}) AND NOT coalesce(array_to_string(p.proconfig, ',') LIKE 'search_path=pg_catalog,%', false)`,
     );
     if (unpinned !== '0')
       throw new Error(`${unpinned} app function(s) without a pinned pg_catalog-first search_path`);
+    const foreignDefiners = psql(
+      scratch,
+      `SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname IN (${APP_SCHEMAS_SQL}) AND p.prosecdef AND pg_get_userbyid(p.proowner) <> current_user`,
+    );
+    if (foreignDefiners !== '0')
+      throw new Error(`${foreignDefiners} SECURITY DEFINER function(s) not owned by the migrator role`);
     const opsGrant = psql(
       scratch,
       "SELECT has_function_privilege('app_core', 'identity.ops_correct_applicant_profile(uuid,date,char,char,timestamptz,char)', 'EXECUTE')",

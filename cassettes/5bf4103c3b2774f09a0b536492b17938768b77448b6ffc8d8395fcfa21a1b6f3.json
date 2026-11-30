@@ -1,0 +1,17 @@
+{
+  "key": "5bf4103c3b2774f09a0b536492b17938768b77448b6ffc8d8395fcfa21a1b6f3",
+  "material": {
+    "route": "RTE-intake.chat",
+    "promptHash": "2d4c96a14389ef00cf1511b4054a4f62511c2ffd964a8fb8d213b1839a80e53e",
+    "tier": "oa.mini",
+    "excludeFamily": null,
+    "inputHash": "0ffb8c0069d2cace9eb7c4016c9e827ba8306143009e5af4a75690cea2f2ec76"
+  },
+  "note": "intake-eval ru-03-a-level-germany-direct: synthesized from the Q6 corpus (RTE-intake.chat, oa.mini)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"reply\":\"Спасибо, я записал ваши данные. Какие направления обучения вас интересуют больше всего?\",\"slot_patches\":[{\"key\":\"diploma_type\",\"value\":\"A_LEVEL\"},{\"key\":\"years_of_schooling\",\"value\":12},{\"key\":\"diploma_status\",\"value\":\"IN_PROGRESS\"},{\"key\":\"expected_diploma_month\",\"value\":\"2027-05\"},{\"key\":\"prior_instruction_language\",\"value\":\"en\"},{\"key\":\"prior_emi_pct\",\"value\":100},{\"key\":\"gpa_normalized_100\",\"value\":93},{\"key\":\"math_grade_100\",\"value\":95},{\"key\":\"target_degree\",\"value\":\"BACHELOR\"},{\"key\":\"preferred_countries\",\"value\":[\"DE\"]},{\"key\":\"annual_budget_eur\",\"value\":3000}]}",
+    "inputTokens": 900,
+    "outputTokens": 300
+  }
+}

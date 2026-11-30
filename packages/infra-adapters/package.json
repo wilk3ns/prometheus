@@ -48,20 +48,27 @@
       "@prometheus/source": "./valkey/index.ts",
       "types": "./dist/valkey/index.d.ts",
       "default": "./dist/valkey/index.js"
+    },
+    "./stripe": {
+      "@prometheus/source": "./stripe/index.ts",
+      "types": "./dist/stripe/index.d.ts",
+      "default": "./dist/stripe/index.js"
     }
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "lint": "eslint local azure oidc google-oidc apple-oidc cloudflare mail elevenlabs valkey test"
+    "lint": "eslint local azure oidc google-oidc apple-oidc cloudflare mail elevenlabs valkey stripe test"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1177.0",
     "@azure/storage-blob": "^12.34.0",
     "@prometheus/infra-ports": "workspace:*",
+    "@prometheus/kernel": "workspace:*",
     "iovalkey": "^0.4.0",
     "jose": "^6.2.18",
-    "nodemailer": "^10.6.1"
+    "nodemailer": "^10.6.1",
+    "stripe": "^23.2.0"
   },
   "devDependencies": {
     "@types/nodemailer": "^8.0.2"

@@ -2,6 +2,7 @@
 import { serve } from '@hono/node-server';
 import { loadAiConfig, loadCoreConfig } from '@prometheus/config';
 import { openDevRuntime } from './composition/dev.js';
+import { stripeFakeDevRoutes } from './composition/dev-routes.js';
 import { buildApp } from './http/app.js';
 
 /**
@@ -11,11 +12,11 @@ import { buildApp } from './http/app.js';
 async function main(): Promise<void> {
   const config = loadCoreConfig(process.env);
   const runtime = await openDevRuntime(config, loadAiConfig(process.env));
-  const { fetch } = buildApp(runtime);
+  const { fetch } = buildApp({ ...runtime, devRoutes: stripeFakeDevRoutes(runtime.adapters.stripeFake) });
   const server = serve({ fetch, port: config.httpPort, hostname: '127.0.0.1' }, (info) =>
     console.log(JSON.stringify({ service: 'core', listening: `http://127.0.0.1:${info.port}` })),
   );
-  // V1 / HIGH-4 / HIGH-5: the reconciler + TTL purge sweeper (idempotent; overlapping runs are skipped)
+  // the 60 s sweep (A1 isolated jobs): voice reconcile / re-drive, TTL + tombstone purges, WF-21 due timers
   let sweeping = false;
   const timer =
     config.sweepIntervalMs > 0

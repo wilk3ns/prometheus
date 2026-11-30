@@ -1,17 +1,18 @@
 import type { ProdAdapterConfig } from '@prometheus/config';
 import type { MailTransportPort, SecretsPort } from '@prometheus/infra-ports';
 import { appleIdentityProvider } from '@prometheus/infra-adapters/apple-oidc';
-import { CloudflareTurnstile } from '@prometheus/infra-adapters/cloudflare';
+import { CloudflareEdgeContext, CloudflareTurnstile } from '@prometheus/infra-adapters/cloudflare';
 import { ElevenLabsVoiceAgent } from '@prometheus/infra-adapters/elevenlabs';
 import { googleIdentityProvider } from '@prometheus/infra-adapters/google-oidc';
 import { ResendMailTransport, SmtpMailTransport } from '@prometheus/infra-adapters/mail';
+import { StripePayments } from '@prometheus/infra-adapters/stripe';
 import { ValkeyRateLimiter } from '@prometheus/infra-adapters/valkey';
 import type { CoreAdapters } from './adapters.js';
 
 /**
  * PRODUCTION composition (ENG-T3 §1 `prod.ts`): compile-time pinned Google / Apple issuers + JWKS, Cloudflare
- * Turnstile siteverify, SMTP (TLS required) or Resend, ElevenLabs Agents Standard (NO_AUDIO / QA_AUDIO_30D agents)
- * and TLS Valkey. Secrets come from the caller's SecretsPort (Azure Key Vault in T8). dependency-cruiser forbids
+ * Turnstile siteverify + edge headers, SMTP (TLS required) or Resend, ElevenLabs Agents Standard (NO_AUDIO /
+ * QA_AUDIO_30D agents), Stripe (official SDK; secret key + webhook secret from SecretsPort) and TLS Valkey. Secrets come from the caller's SecretsPort (Azure Key Vault in T8). dependency-cruiser forbids
  * this file from reaching `packages/infra-adapters/local/**` (mock-oidc, Mailpit, fakes).
  */
 export async function buildProdAdapters(
@@ -47,6 +48,11 @@ export async function buildProdAdapters(
       webhookSecret: await secrets.getSecret('voice_webhook_hmac_secret'),
     }),
     rateLimit,
+    payments: new StripePayments({
+      secretKey: await secrets.getSecret('stripe_secret_key'),
+      webhookSecret: await secrets.getSecret('stripe_webhook_secret'),
+    }),
+    edge: new CloudflareEdgeContext(),
     async close() {
       mail.close?.();
       await rateLimit.close();

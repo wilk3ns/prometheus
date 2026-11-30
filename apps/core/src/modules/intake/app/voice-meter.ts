@@ -1,5 +1,5 @@
 import type { VoiceAgentPort } from '@prometheus/infra-ports';
-import { VOICE_CALL_CAP_USD, usd6, voicePlatformUsd } from '../domain/voice-rules.js';
+import { VOICE_CALL_CAP_USD, VOICE_LLM_CEILING_USD, usd6, voicePlatformUsd } from '../domain/voice-rules.js';
 import type { IntakeStore } from './ports.js';
 
 export type StructuredLog = (event: Record<string, unknown>) => void;
@@ -22,8 +22,15 @@ export class VoiceMeter {
     private readonly log: StructuredLog,
   ) {}
 
-  /** Platform cost: duration / 60 x the `econ.rate_card` VOICE_MINUTE rate. */
-  async platform(callKey: string, durationSeconds: number): Promise<MeterOutcome> {
+  /**
+   * Platform cost: duration / 60 x the `econ.rate_card` VOICE_MINUTE rate. `RESERVATION` (B1 / ENG-T4 5(b)) books a
+   * reservation as spend when no measurement can ever arrive (e.g. no vendor conversation exists).
+   */
+  async platform(
+    callKey: string,
+    durationSeconds: number,
+    costBasis: 'MEASURED' | 'RESERVATION' = 'MEASURED',
+  ): Promise<MeterOutcome> {
     const rate = await this.store.voiceMinuteRate();
     const total = await this.store.meterVoice(callKey, [
       {
@@ -34,6 +41,7 @@ export class VoiceMeter {
         modelOrSku: 'agents-standard',
         costUsd: voicePlatformUsd(durationSeconds, rate),
         latencyMs: Math.round(Math.max(0, durationSeconds) * 1000),
+        costBasis,
       },
     ]);
     return this.budgetCheck(callKey, total);
@@ -53,10 +61,15 @@ export class VoiceMeter {
               modelOrSku: 'agents-standard:llm',
               costUsd: usd6(llmCostUsd),
               latencyMs: 0,
+              costBasis: 'MEASURED' as const,
             },
           ]
         : [],
     );
+    // ENG-T4 Q2: the agent LLM alone must stay within $0.15 per call (pre-call allowlist + this post-call check)
+    if (llmCostUsd > VOICE_LLM_CEILING_USD) {
+      this.log({ event: 'VOICE_LLM_BUDGET_BREACH', severity: 'P1', callKey, llmCostUsd });
+    }
     return this.budgetCheck(callKey, total);
   }
 

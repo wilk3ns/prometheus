@@ -387,6 +387,9 @@ importers:
       '@prometheus/infra-ports':
         specifier: workspace:*
         version: link:../infra-ports
+      '@prometheus/kernel':
+        specifier: workspace:*
+        version: link:../kernel
       iovalkey:
         specifier: ^0.4.0
         version: 0.4.0(supports-color@7.2.0)
@@ -396,6 +399,9 @@ importers:
       nodemailer:
         specifier: ^10.6.1
         version: 10.6.1
+      stripe:
+        specifier: ^23.2.0
+        version: 23.2.0(@types/node@26.6.10)
     devDependencies:
       '@types/nodemailer':
         specifier: ^8.0.2
@@ -2221,6 +2227,15 @@ packages:
   strip-bom@3.0.0:
     resolution: {integrity: sha512-vavAMRXOgBVNF6nyEEmL3DBK19iRpDcoIwW+swQ+CbGiu7lju6t+JklA1MHweoWtadgt4ISVUsXLyDq34ddcwA==}
     engines: {node: '>=4'}
+
+  stripe@23.2.0:
+    resolution: {integrity: sha512-0W0J4yA9qFO2rnF61v8Y62OiO2SmAR+Cv04VJaFUMpCxiq8lG5bxEYbeSMSpMDR9ofFZGd+Z/iUIgSFbOolmUw==}
+    engines: {node: '>=20'}
+    peerDependencies:
+      '@types/node': '>=20'
+    peerDependenciesMeta:
+      '@types/node':
+        optional: true
 
   strnum@2.5.1:
     resolution: {integrity: sha512-UM4nTLWzQiDBseVxUGxN0wJzIk0UU89Qi7pKXz9qISo+lhviJikTuikBsK/oFRlpvYHvSdz0TVoLyQ+sEpYwxA==}
@@ -4191,6 +4206,10 @@ snapshots:
   std-env@4.3.0: {}
 
   strip-bom@3.0.0: {}
+
+  stripe@23.2.0(@types/node@26.6.10):
+    optionalDependencies:
+      '@types/node': 26.6.10
 
   strnum@2.5.1:
     dependencies:

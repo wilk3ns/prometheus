@@ -6,7 +6,14 @@ const DEADLOCK_DETECTED = '40P01';
 export interface SerializableOptions {
   /** Total attempts including the first (default 5). */
   readonly maxAttempts?: number;
+  /**
+   * Base of a jittered exponential backoff between attempts (0 = retry immediately, the default). Contended
+   * multi-writer transactions (commerce) use it so concurrent retries stop re-colliding in lock step.
+   */
+  readonly backoffMs?: number;
 }
+
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export class SerializableRetriesExhaustedError extends Error {
   override readonly name = 'SerializableRetriesExhaustedError';
@@ -35,6 +42,8 @@ export async function withSerializable<DBT, T>(
     } catch (error) {
       if (!isRetryable(error)) throw error;
       lastError = error;
+      const base = options.backoffMs ?? 0;
+      if (base > 0 && attempt < maxAttempts) await pause(Math.random() * base * 2 ** Math.min(attempt, 6));
     }
   }
   throw new SerializableRetriesExhaustedError(
