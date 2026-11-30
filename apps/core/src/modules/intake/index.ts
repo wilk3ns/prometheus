@@ -9,6 +9,7 @@ export {
   slotMap,
   COMPLETION_THRESHOLD_PCT,
   CHAT_LIMITS,
+  chatBudgetKey,
   type IntakeServiceDeps,
   type IntakeConfig,
   type Matcher,
@@ -31,6 +32,7 @@ export {
 } from './app/voice-reconciler.js';
 export type {
   ChatBudgetPort,
+  ChatInheritance,
   IntakeStore,
   NewSessionRecord,
   PostCallSummary,
@@ -59,6 +61,9 @@ export {
   isUzbekistan,
   SLOT_TTL_SECONDS,
   VOICE_CALL_CAP_USD,
+  VOICE_LLM_ALLOWLIST,
+  VOICE_LLM_CEILING_USD,
+  VOICE_LLM_MAX_TOKENS,
   voicePlatformUsd,
   voiceCallKey,
   unattributedCallKey,
@@ -76,4 +81,5 @@ export {
   type VendorRetryPolicy,
 } from './infra/post-call-workflow.js';
 export { intakeRoutes, TOOL_SECRET_HEADER, POST_CALL_SIGNATURE_HEADER } from './http/routes.js';
-export { voiceCleanupHook } from './app/cleanup-hook.js';
+export { voiceCleanupHook, chatTombstoneHook } from './app/cleanup-hook.js';
+export { grantPaidVoiceBonusIn } from './infra/paid-bonus.js';

@@ -1,0 +1,17 @@
+{
+  "key": "85caffd066a64502341701881823fa24b733e9b6102a3a41ccd66845efe19024",
+  "material": {
+    "route": "RTE-intake.chat",
+    "promptHash": "2d4c96a14389ef00cf1511b4054a4f62511c2ffd964a8fb8d213b1839a80e53e",
+    "tier": "oa.mini",
+    "excludeFamily": null,
+    "inputHash": "55cc881e82be995f30ed78a19caf3d7e8271c6431df6692566b92d0f18a1f3f2"
+  },
+  "note": "intake-eval az-04-toefl-2026-new-scale: synthesized from the Q6 corpus (RTE-intake.chat, oa.mini)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"reply\":\"Təşəkkür edirəm, məlumatlarınızı qeyd etdim. Hansı ixtisas sahələri sizi daha çox maraqlandırır?\",\"slot_patches\":[{\"key\":\"monthly_living_budget_eur\",\"value\":650},{\"key\":\"exams\",\"value\":[{\"type\":\"TOEFL_IBT\",\"status\":\"OBTAINED\",\"score\":5}]}]}",
+    "inputTokens": 900,
+    "outputTokens": 300
+  }
+}

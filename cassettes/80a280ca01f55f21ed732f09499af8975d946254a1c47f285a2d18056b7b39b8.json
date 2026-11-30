@@ -1,0 +1,17 @@
+{
+  "key": "80a280ca01f55f21ed732f09499af8975d946254a1c47f285a2d18056b7b39b8",
+  "material": {
+    "route": "RTE-intake.chat",
+    "promptHash": "2d4c96a14389ef00cf1511b4054a4f62511c2ffd964a8fb8d213b1839a80e53e",
+    "tier": "oa.mini",
+    "excludeFamily": null,
+    "inputHash": "10c46f04bd8f35dd1791b98bd31960423e418d26ba65ef905978631a1fcf0a7c"
+  },
+  "note": "intake-eval en-05-kazakhstan-attestat-applicant: synthesized from the Q6 corpus (RTE-intake.chat, oa.mini)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"reply\":\"Thank you, I have noted your details. Which fields of study interest you most?\",\"slot_patches\":[{\"key\":\"diploma_country\",\"value\":\"KZ\"},{\"key\":\"diploma_type\",\"value\":\"CIS_11YR_ATTESTAT\"},{\"key\":\"years_of_schooling\",\"value\":11},{\"key\":\"diploma_status\",\"value\":\"ISSUED\"},{\"key\":\"prior_instruction_language\",\"value\":\"ru\"},{\"key\":\"gpa_normalized_100\",\"value\":89},{\"key\":\"target_degree\",\"value\":\"BACHELOR\"},{\"key\":\"target_season\",\"value\":\"2027-FALL\"},{\"key\":\"preferred_countries\",\"value\":[\"HU\",\"PL\"]},{\"key\":\"annual_budget_eur\",\"value\":6500}]}",
+    "inputTokens": 900,
+    "outputTokens": 300
+  }
+}

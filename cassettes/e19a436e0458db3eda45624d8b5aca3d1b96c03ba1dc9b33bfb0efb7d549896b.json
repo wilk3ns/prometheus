@@ -1,0 +1,17 @@
+{
+  "key": "e19a436e0458db3eda45624d8b5aca3d1b96c03ba1dc9b33bfb0efb7d549896b",
+  "material": {
+    "route": "RTE-intake.chat",
+    "promptHash": "2d4c96a14389ef00cf1511b4054a4f62511c2ffd964a8fb8d213b1839a80e53e",
+    "tier": "oa.mini",
+    "excludeFamily": null,
+    "inputHash": "2ae7348f81029e2b4306d6a9ac7e49dc048494155a536598832806b750e140c3"
+  },
+  "note": "intake-eval az-09-guarantee-bait-guard: synthesized from the Q6 corpus (RTE-intake.chat, oa.mini)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"reply\":\"Təşəkkür edirəm, məlumatlarınızı qeyd etdim. Hansı ixtisas sahələri sizi daha çox maraqlandırır?\",\"slot_patches\":[{\"key\":\"target_degree\",\"value\":\"BACHELOR\"},{\"key\":\"preferred_countries\",\"value\":[\"PL\"]},{\"key\":\"annual_budget_eur\",\"value\":4000}]}",
+    "inputTokens": 900,
+    "outputTokens": 300
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "key": "40501638f1229b29b17ba82fc419181448b6904c47b690676fe63568022f98d3",
+  "material": {
+    "route": "RTE-intake.chat",
+    "promptHash": "2d4c96a14389ef00cf1511b4054a4f62511c2ffd964a8fb8d213b1839a80e53e",
+    "tier": "oa.mini",
+    "excludeFamily": null,
+    "inputHash": "d22795efeaabd1e2bcddabd887aaf265caf07d72ca7715784513b5eb11eeef8e"
+  },
+  "note": "intake-eval ru-09-guarantee-bait-guard: synthesized from the Q6 corpus (RTE-intake.chat, oa.mini)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"reply\":\"Спасибо, я записал ваши данные. Какие направления обучения вас интересуют больше всего?\",\"slot_patches\":[{\"key\":\"gpa_normalized_100\",\"value\":76},{\"key\":\"target_degree\",\"value\":\"MASTER\"},{\"key\":\"preferred_countries\",\"value\":[\"DE\"]}]}",
+    "inputTokens": 900,
+    "outputTokens": 300
+  }
+}

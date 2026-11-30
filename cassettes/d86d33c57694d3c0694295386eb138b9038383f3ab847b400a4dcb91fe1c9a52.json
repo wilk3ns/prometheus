@@ -1,0 +1,17 @@
+{
+  "key": "d86d33c57694d3c0694295386eb138b9038383f3ab847b400a4dcb91fe1c9a52",
+  "material": {
+    "route": "RTE-intake.chat",
+    "promptHash": "2d4c96a14389ef00cf1511b4054a4f62511c2ffd964a8fb8d213b1839a80e53e",
+    "tier": "oa.mini",
+    "excludeFamily": null,
+    "inputHash": "0c4bb0fdbb5e787668e0e9cfb7c0890af41522ed4868403da393dda160537a3f"
+  },
+  "note": "intake-eval az-05-ib-diploma-no-scholarship: synthesized from the Q6 corpus (RTE-intake.chat, oa.mini)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"reply\":\"Təşəkkür edirəm, məlumatlarınızı qeyd etdim. Hansı ixtisas sahələri sizi daha çox maraqlandırır?\",\"slot_patches\":[{\"key\":\"diploma_type\",\"value\":\"IB\"},{\"key\":\"years_of_schooling\",\"value\":12},{\"key\":\"prior_instruction_language\",\"value\":\"en\"},{\"key\":\"prior_emi_pct\",\"value\":100},{\"key\":\"gpa_normalized_100\",\"value\":91},{\"key\":\"annual_budget_eur\",\"value\":12000},{\"key\":\"open_to_scholarships\",\"value\":false},{\"key\":\"household_income_under_25k_eur\",\"value\":\"NO\"}]}",
+    "inputTokens": 900,
+    "outputTokens": 300
+  }
+}

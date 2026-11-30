@@ -1,0 +1,17 @@
+{
+  "key": "074c0e0b7f57405a8fb303d95b55491f992174a90a8280551ff32938c43b4b9d",
+  "material": {
+    "route": "RTE-intake.chat",
+    "promptHash": "2d4c96a14389ef00cf1511b4054a4f62511c2ffd964a8fb8d213b1839a80e53e",
+    "tier": "oa.mini",
+    "excludeFamily": null,
+    "inputHash": "33608595aa8db5b90c218afede2e81fe2efcadd89fdc429c40e93129d7116c71"
+  },
+  "note": "intake-eval az-02-ada-msc-100-emi: synthesized from the Q6 corpus (RTE-intake.chat, oa.mini)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"reply\":\"Təşəkkür edirəm, məlumatlarınızı qeyd etdim. Hansı ixtisas sahələri sizi daha çox maraqlandırır?\",\"slot_patches\":[{\"key\":\"diploma_country\",\"value\":\"AZ\"},{\"key\":\"diploma_type\",\"value\":\"BACHELOR_DEGREE\"},{\"key\":\"years_of_schooling\",\"value\":15},{\"key\":\"diploma_status\",\"value\":\"IN_PROGRESS\"},{\"key\":\"expected_diploma_month\",\"value\":\"2027-06\"},{\"key\":\"prior_instruction_language\",\"value\":\"en\"},{\"key\":\"prior_emi_pct\",\"value\":100},{\"key\":\"prior_field_code\",\"value\":\"CS_IT\"},{\"key\":\"gpa_normalized_100\",\"value\":84},{\"key\":\"target_degree\",\"value\":\"MASTER\"},{\"key\":\"preferred_countries\",\"value\":[\"IT\",\"DE\"]},{\"key\":\"annual_budget_eur\",\"value\":2000},{\"key\":\"open_to_scholarships\",\"value\":true},{\"key\":\"household_income_under_25k_eur\",\"value\":\"YES\"}]}",
+    "inputTokens": 900,
+    "outputTokens": 300
+  }
+}

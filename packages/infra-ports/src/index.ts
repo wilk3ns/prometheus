@@ -22,6 +22,7 @@ export {
   type VoiceAgentPort,
   type VoiceAgentProfileName,
   type VoiceCallVariant,
+  type VoiceAgentPolicy,
   type MintRequest,
   type MintedConversation,
   type ConversationFacts,
@@ -29,3 +30,14 @@ export {
   VoiceVendorError,
 } from './voice-agent.js';
 export { type RateLimitPort, type RateLimitDecision } from './rate-limit.js';
+export {
+  type PaymentPort,
+  type PaymentFacts,
+  type PaymentIntentStatus,
+  type IntentRequest,
+  type MintedIntent,
+  type StripeWebhookEvent,
+  PaymentProviderError,
+  PaymentUnexpectedStateError,
+} from './payment.js';
+export { type EdgeContextPort, type EdgeContext } from './edge-context.js';

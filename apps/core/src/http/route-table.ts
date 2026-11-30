@@ -1,19 +1,28 @@
 import type { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { ApiError } from '@prometheus/contracts';
-import type { AppEnv, AppMiddleware, Audience, HttpMethod, ReplayView, RouteSpec } from './context.js';
+import type {
+  AppEnv,
+  AppMiddleware,
+  Audience,
+  HttpMethod,
+  ReplayHydrate,
+  ReplayView,
+  RouteSpec,
+} from './context.js';
 
 /**
  * The ONLY way apps/core registers API routes (ENG-T3 §3.3 fitness rule). The middleware chain is derived from
  * the declared audience, so a route can never opt out of authentication or the 15s Profile Gate by accident:
  *   body limit -> [app] authenticate -> [app, unless exempt] requireCompletedProfile -> [idempotent] -> handler
+ * `pay` routes additionally get `Cache-Control: no-store` + `Referrer-Policy: no-referrer` on every response.
  * The table keeps every registration so the route-table fitness test can enumerate them.
  */
 export interface RouteGuards {
   readonly authenticate: AppMiddleware;
   readonly requireCompletedProfile: AppMiddleware;
   /** Builds the idempotency middleware of one route from its (non-sensitive) replay view. */
-  readonly idempotency: (replayView: ReplayView | undefined) => AppMiddleware;
+  readonly idempotency: (replayView: ReplayView | undefined, hydrate?: ReplayHydrate) => AppMiddleware;
   /** `profile-gate-exemptions.ts` (identity module). */
   readonly isProfileGateExempt: (method: HttpMethod, path: string) => boolean;
 }
@@ -27,6 +36,16 @@ export interface RegisteredRoute {
 }
 
 export const DEFAULT_BODY_LIMIT = 64 * 1024;
+
+/** ENG-T4 §4.2: capability-token responses are never cached and never leak a referrer (errors included). */
+const payHeaders: AppMiddleware = async (c, next) => {
+  try {
+    await next();
+  } finally {
+    c.header('cache-control', 'no-store');
+    c.header('referrer-policy', 'no-referrer');
+  }
+};
 
 export class RouteTable {
   private readonly routes: RegisteredRoute[] = [];
@@ -52,12 +71,13 @@ export class RouteTable {
         },
       }),
     ];
+    if (spec.audience === 'pay') chain.unshift(payHeaders);
     if (spec.audience === 'app') chain.push(this.guards.authenticate);
     if (gated) chain.push(this.guards.requireCompletedProfile);
     if (spec.idempotent === true) {
       if (spec.audience !== 'app')
         throw new Error(`${routeKey}: idempotency needs an authenticated principal`);
-      chain.push(this.guards.idempotency(spec.replayView));
+      chain.push(this.guards.idempotency(spec.replayView, spec.replayHydrate));
     }
     const handler: AppMiddleware = (c) => spec.handler(c);
     this.app.on([spec.method], [spec.path], ...chain, handler);

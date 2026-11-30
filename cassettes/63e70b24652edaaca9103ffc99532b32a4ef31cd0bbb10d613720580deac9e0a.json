@@ -1,0 +1,17 @@
+{
+  "key": "63e70b24652edaaca9103ffc99532b32a4ef31cd0bbb10d613720580deac9e0a",
+  "material": {
+    "route": "RTE-intake.chat",
+    "promptHash": "2d4c96a14389ef00cf1511b4054a4f62511c2ffd964a8fb8d213b1839a80e53e",
+    "tier": "oa.mini",
+    "excludeFamily": null,
+    "inputHash": "943f344814b61f07719a700f149607495704c16e63b4ee0b2557d73afb2a79d9"
+  },
+  "note": "intake-eval en-06-humanities-mismatch-capture: synthesized from the Q6 corpus (RTE-intake.chat, oa.mini)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"reply\":\"Thank you, I have noted your details. Which fields of study interest you most?\",\"slot_patches\":[{\"key\":\"diploma_type\",\"value\":\"CIS_11YR_ATTESTAT\"},{\"key\":\"years_of_schooling\",\"value\":11},{\"key\":\"diploma_status\",\"value\":\"IN_PROGRESS\"},{\"key\":\"expected_diploma_month\",\"value\":\"2027-06\"},{\"key\":\"prior_field_code\",\"value\":\"HUMANITIES_QRUP_3\"},{\"key\":\"gpa_normalized_100\",\"value\":78},{\"key\":\"prior_instruction_language\",\"value\":\"az\"},{\"key\":\"target_degree\",\"value\":\"BACHELOR\"},{\"key\":\"preferred_countries\",\"value\":[\"TR\",\"PL\"]},{\"key\":\"annual_budget_eur\",\"value\":4000}]}",
+    "inputTokens": 900,
+    "outputTokens": 300
+  }
+}

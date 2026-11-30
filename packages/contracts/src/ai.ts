@@ -42,12 +42,15 @@ export const CallOutcome = z.enum([
 ]);
 export type CallOutcome = z.infer<typeof CallOutcome>;
 
+/** `econ.ai_usage_ledger.subsystem` values (ENG-T4 Q3: widened by migration 0005). */
 export const AiSubsystem = z.enum([
   'WIKI_BASELINE',
   'WIKI_DEEP_VERIFY',
   'MATCHING',
   'VOICE',
+  'INTAKE_CHAT',
   'DOC_VLM',
+  'ESSAY_REVIEW',
   'COUNSELOR',
 ]);
 export type AiSubsystem = z.infer<typeof AiSubsystem>;

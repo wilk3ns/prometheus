@@ -1,0 +1,17 @@
+{
+  "key": "234c1c732977d8f529d99b6974bd04d49f3339b5095fd2fba6465be936d86c27",
+  "material": {
+    "route": "RTE-intake.chat",
+    "promptHash": "2d4c96a14389ef00cf1511b4054a4f62511c2ffd964a8fb8d213b1839a80e53e",
+    "tier": "oa.mini",
+    "excludeFamily": null,
+    "inputHash": "d4300f8f03b1f81a90a804de38e33132ebdc32b170334198dcd1d58371266d94"
+  },
+  "note": "intake-eval ru-06-duolingo-only-trap: synthesized from the Q6 corpus (RTE-intake.chat, oa.mini)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"reply\":\"Спасибо, я записал ваши данные. Какие направления обучения вас интересуют больше всего?\",\"slot_patches\":[{\"key\":\"diploma_type\",\"value\":\"CIS_11YR_ATTESTAT\"},{\"key\":\"diploma_status\",\"value\":\"ISSUED\"},{\"key\":\"gpa_normalized_100\",\"value\":80},{\"key\":\"target_degree\",\"value\":\"BACHELOR\"},{\"key\":\"preferred_countries\",\"value\":[\"PL\"]},{\"key\":\"annual_budget_eur\",\"value\":12000},{\"key\":\"exams\",\"value\":[{\"type\":\"DUOLINGO\",\"status\":\"OBTAINED\",\"score\":120}]}]}",
+    "inputTokens": 900,
+    "outputTokens": 300
+  }
+}

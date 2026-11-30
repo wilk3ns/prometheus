@@ -1,0 +1,187 @@
+import {
+  ApiError,
+  CreateOrderRequest,
+  ParentLinkRequest,
+  PayCheckoutRequest,
+  PayDeclineHelpRequest,
+  PayResolveRequest,
+  QuoteRequest,
+  ScenarioAChoiceRequest,
+  SwapRequest,
+} from '@prometheus/contracts';
+import type { EdgeContextPort } from '@prometheus/infra-ports';
+import { pathId, readBody } from '../../../http/body.js';
+import { principal, replayPick, type AppContext, type RouteSpec } from '../../../http/context.js';
+import type { CheckoutService, RequestFacts } from '../app/checkout-service.js';
+import type { PayService } from '../app/pay-service.js';
+import type { StripeWebhooks } from '../app/payment-lifecycle.js';
+import type { PostPaymentService } from '../app/post-payment-service.js';
+
+/**
+ * Commerce HTTP surface (ENG-T4 §4):
+ *   student (`aud=app`, profile-gated): POST /cart/quote, POST /orders, POST /orders/parent-link,
+ *     POST /orders/:id/share-link/regenerate, GET /orders/:id, GET /credits, POST /applications/:id/swap,
+ *     POST /orders/:id/items/:itemId/scenario-a-choice
+ *   parent (`aud=pay`, capability token in the body): POST /pay/resolve, /pay/checkout, /pay/decline-help
+ *   vendor: POST /webhooks/stripe (raw-body signature)
+ * Idempotent replays store only non-secret views; the order client secret is re-read from Stripe (Q7).
+ */
+export const STRIPE_SIGNATURE_HEADER = 'stripe-signature';
+
+export interface CommerceRouteDeps {
+  readonly checkout: CheckoutService;
+  readonly pay: PayService;
+  readonly post: PostPaymentService;
+  readonly webhooks: StripeWebhooks;
+  readonly edge: EdgeContextPort;
+}
+
+export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
+  const facts = (c: AppContext): RequestFacts => ({
+    edge: d.edge.read((name) => c.req.header(name)),
+    userAgent: c.req.header('user-agent'),
+  });
+  return [
+    {
+      method: 'POST',
+      path: '/api/v1/cart/quote',
+      audience: 'app',
+      idempotent: true,
+      replayView: replayPick('quote_id', 'priced_sha256', 'gross_eur_cents', 'expires_at'),
+      handler: async (c) =>
+        c.json(await d.checkout.quote(principal(c).applicantId, await readBody(c, QuoteRequest)), 201),
+    },
+    {
+      method: 'POST',
+      path: '/api/v1/orders',
+      audience: 'app',
+      idempotent: true,
+      replayView: replayPick('order_id', 'order_ref', 'status', 'priced_sha256'),
+      replayHydrate: async (c, view) => ({
+        ...view,
+        payment_intent_client_secret: await d.checkout.replaySecret(
+          principal(c).applicantId,
+          String(view['order_id']),
+        ),
+      }),
+      handler: async (c) =>
+        c.json(
+          await d.checkout.createOrder(
+            principal(c).applicantId,
+            await readBody(c, CreateOrderRequest),
+            facts(c),
+          ),
+          201,
+        ),
+    },
+    {
+      method: 'POST',
+      path: '/api/v1/orders/parent-link',
+      audience: 'app',
+      idempotent: true,
+      // the share URL carries the capability token: only the order id and expiry are replayable
+      replayView: replayPick('order_id', 'order_ref', 'expires_at'),
+      handler: async (c) =>
+        c.json(
+          await d.checkout.createParentLink(principal(c).applicantId, await readBody(c, ParentLinkRequest)),
+          201,
+        ),
+    },
+    {
+      method: 'POST',
+      path: '/api/v1/orders/:id/share-link/regenerate',
+      audience: 'app',
+      idempotent: true,
+      replayView: replayPick('order_id', 'expires_at'),
+      handler: async (c) =>
+        c.json(await d.checkout.regenerateLink(principal(c).applicantId, pathId(c, 'id')), 201),
+    },
+    {
+      method: 'GET',
+      path: '/api/v1/orders/:id',
+      audience: 'app',
+      handler: async (c) => c.json(await d.checkout.order(principal(c).applicantId, pathId(c, 'id'))),
+    },
+    {
+      method: 'GET',
+      path: '/api/v1/credits',
+      audience: 'app',
+      handler: async (c) => c.json(await d.checkout.credits(principal(c).applicantId)),
+    },
+    {
+      method: 'POST',
+      path: '/api/v1/applications/:id/swap',
+      audience: 'app',
+      idempotent: true,
+      replayView: replayPick('result', 'application_id', 'swap_credit_eur_cents', 'delta_quote_id'),
+      handler: async (c) =>
+        c.json(await d.post.swap(principal(c).applicantId, pathId(c, 'id'), await readBody(c, SwapRequest))),
+    },
+    {
+      method: 'POST',
+      path: '/api/v1/orders/:id/items/:itemId/scenario-a-choice',
+      audience: 'app',
+      idempotent: true,
+      replayView: replayPick('item_id', 'choice', 'result'),
+      handler: async (c) => {
+        const body = await readBody(c, ScenarioAChoiceRequest);
+        return c.json(
+          await d.post.scenarioAChoice(
+            principal(c).applicantId,
+            pathId(c, 'id'),
+            pathId(c, 'itemId'),
+            body.choice,
+          ),
+        );
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/v1/pay/resolve',
+      audience: 'pay',
+      bodyLimitBytes: 4 * 1024,
+      handler: async (c) => {
+        const body = await readBody(c, PayResolveRequest);
+        return c.json(await d.pay.resolve(body.token, facts(c).edge.clientIp ?? c.get('clientIp')));
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/v1/pay/checkout',
+      audience: 'pay',
+      bodyLimitBytes: 16 * 1024,
+      handler: async (c) => {
+        const body = await readBody(c, PayCheckoutRequest);
+        const f = facts(c);
+        const withIp: RequestFacts = {
+          ...f,
+          edge: { ...f.edge, clientIp: f.edge.clientIp ?? c.get('clientIp') },
+        };
+        return c.json(await d.pay.checkout(body, withIp));
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/v1/pay/decline-help',
+      audience: 'pay',
+      bodyLimitBytes: 4 * 1024,
+      handler: async (c) => {
+        const body = await readBody(c, PayDeclineHelpRequest);
+        return c.json(await d.pay.declineHelp(body.locale, facts(c).edge.clientIp ?? c.get('clientIp')));
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/v1/webhooks/stripe',
+      audience: 'webhook',
+      bodyLimitBytes: 512 * 1024,
+      handler: async (c) => {
+        // the signature covers the RAW body: read it once, verify, then parse (inside the dispatcher)
+        const raw = await c.req.text();
+        const signature = c.req.header(STRIPE_SIGNATURE_HEADER);
+        if (signature === undefined) throw new ApiError('WEBHOOK_SIGNATURE_INVALID');
+        return c.json(await d.webhooks.handle(raw, signature));
+      },
+    },
+  ];
+}

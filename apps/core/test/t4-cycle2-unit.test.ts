@@ -1,0 +1,82 @@
+import { describe, expect, it } from 'vitest';
+import { ApiError } from '@prometheus/contracts';
+import { SerializableRetriesExhaustedError, type Database } from '@prometheus/db';
+import { apiErrorOf } from '../src/http/problem.js';
+import { commerceTx } from '../src/modules/commerce/infra/commerce-reads.js';
+import { priceSwapDelta, type PricingContext, type PricingState } from '../src/modules/commerce/index.js';
+
+/** [T4-REVIEW-C1] review cycle 1: M-11 (Stripe minimum on swap deltas) and NIT-2 (error mapping). */
+const ctx: PricingContext = {
+  applicantId: 'a',
+  isAddOn: true,
+  residenceCountry: 'AZ',
+  nowUtc: new Date('2026-12-01T00:00:00Z'),
+  catalog: 'OPTION_C_VAT_INCLUSIVE',
+  azVatRegime: 'POST_STS_INCLUSIVE',
+  foundingBetaEnabled: false,
+  vatRegistrations: {},
+};
+const state = (): PricingState => ({
+  entries: new Map([
+    [
+      'p|2027-FALL',
+      {
+        programId: 'p',
+        admissionSeason: '2027-FALL',
+        programSeasonSpecId: 's',
+        programName: 'P',
+        universityName: 'U',
+        officialPortalFeeEurCents: null,
+        wikiStatus: 'ACTIVE',
+        verificationDepth: 'BASELINE',
+        countryIso2: 'PL',
+        degreeLevel: 'BACHELOR',
+        appWindowCloseAt: new Date('2027-07-15T00:00:00Z'),
+        pricingTier: 'T2',
+      },
+    ],
+  ]),
+  prices: { T1: 4900n, T2: 7200n, T3: 9500n },
+  promo: undefined,
+  promoUnknown: false,
+  paidBetaOrdersCount: 0,
+  credits: [],
+});
+const item = { program_id: 'p', admission_season: '2027-FALL' };
+
+describe('[T4-REVIEW-C1][M-11] swap delta below the Stripe minimum', () => {
+  it('a 1..49 cent delta is waived (gross 0, never a sub-minimum charge)', () => {
+    for (const delta of [1n, 30n, 49n]) {
+      const r = priceSwapDelta(item, 7200n - delta, state(), ctx);
+      expect(r.ok).toBe(true);
+      if (!r.ok) return;
+      expect(r.cart.priced.totals.gross).toBe(0n);
+      expect(r.cart.priced.waivedBelowMinimumCents).toBe(delta);
+    }
+  });
+
+  it('a delta of 50 cents or more is charged in full', () => {
+    const r = priceSwapDelta(item, 7150n, state(), ctx);
+    expect(r.ok && r.cart.priced.totals.gross).toBe(50n);
+    expect(r.ok && r.cart.priced.waivedBelowMinimumCents).toBe(0n);
+  });
+});
+
+describe('[T4-REVIEW-C1][NIT-2] error mapping', () => {
+  it('exhausted SERIALIZABLE retries are 503 with Retry-After; other errors stay untyped (500)', () => {
+    const mapped = apiErrorOf(new SerializableRetriesExhaustedError('x'));
+    expect(mapped?.status).toBe(503);
+    expect(mapped?.extras.retryAfterSeconds).toBe(1);
+    expect(apiErrorOf(new Error('boom'))).toBeUndefined();
+  });
+
+  it('a concurrent duplicate (23505) inside a commerce unit of work is 409 STATE_CONFLICT', async () => {
+    const duplicate = Object.assign(new Error('duplicate key'), { code: '23505' });
+    const db = {
+      transaction: () => ({ setIsolationLevel: () => ({ execute: () => Promise.reject(duplicate) }) }),
+    } as unknown as Database;
+    const error: unknown = await commerceTx(db, () => Promise.resolve(1)).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(409);
+  });
+});

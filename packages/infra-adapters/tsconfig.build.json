@@ -14,6 +14,7 @@
     "cloudflare",
     "mail",
     "elevenlabs",
-    "valkey"
+    "valkey",
+    "stripe"
   ]
 }

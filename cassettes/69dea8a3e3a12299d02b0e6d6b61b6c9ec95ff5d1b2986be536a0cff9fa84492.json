@@ -1,0 +1,17 @@
+{
+  "key": "69dea8a3e3a12299d02b0e6d6b61b6c9ec95ff5d1b2986be536a0cff9fa84492",
+  "material": {
+    "route": "RTE-intake.chat",
+    "promptHash": "2d4c96a14389ef00cf1511b4054a4f62511c2ffd964a8fb8d213b1839a80e53e",
+    "tier": "oa.mini",
+    "excludeFamily": null,
+    "inputHash": "ae7f1b182291f6842f28517de58edf9323eb5c320a9f605254c38a0485fbc65c"
+  },
+  "note": "intake-eval az-01-bsc-attestat-in-progress: synthesized from the Q6 corpus (RTE-intake.chat, oa.mini)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"reply\":\"Təşəkkür edirəm, məlumatlarınızı qeyd etdim. Hansı ixtisas sahələri sizi daha çox maraqlandırır?\",\"slot_patches\":[{\"key\":\"diploma_country\",\"value\":\"AZ\"},{\"key\":\"diploma_type\",\"value\":\"CIS_11YR_ATTESTAT\"},{\"key\":\"years_of_schooling\",\"value\":11},{\"key\":\"diploma_status\",\"value\":\"IN_PROGRESS\"},{\"key\":\"expected_diploma_month\",\"value\":\"2027-06\"},{\"key\":\"prior_instruction_language\",\"value\":\"az\"},{\"key\":\"prior_emi_pct\",\"value\":0},{\"key\":\"target_degree\",\"value\":\"BACHELOR\"},{\"key\":\"gpa_normalized_100\",\"value\":88},{\"key\":\"math_grade_100\",\"value\":92}]}",
+    "inputTokens": 900,
+    "outputTokens": 300
+  }
+}

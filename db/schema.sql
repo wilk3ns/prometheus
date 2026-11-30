@@ -20,6 +20,27 @@ SET client_min_messages = warning;
 SET row_security = off;
 
 --
+-- Name: apps; Type: SCHEMA; Schema: -; Owner: -
+--
+
+CREATE SCHEMA apps;
+
+
+--
+-- Name: commerce; Type: SCHEMA; Schema: -; Owner: -
+--
+
+CREATE SCHEMA commerce;
+
+
+--
+-- Name: compliance; Type: SCHEMA; Schema: -; Owner: -
+--
+
+CREATE SCHEMA compliance;
+
+
+--
 -- Name: econ; Type: SCHEMA; Schema: -; Owner: -
 --
 
@@ -108,6 +129,345 @@ CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
 --
 
 COMMENT ON EXTENSION vector IS 'vector data type and ivfflat and hnsw access methods';
+
+
+--
+-- Name: assert_credit_conservation(); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.assert_credit_conservation() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'commerce', 'pg_temp'
+    AS $$
+DECLARE
+  v_root_amt bigint;
+  v_leaf_sum bigint;
+BEGIN
+  SELECT amount_eur_cents INTO v_root_amt FROM commerce.credit_ledger WHERE id = NEW.root_id;
+  SELECT coalesce(sum(r.amount_eur_cents), 0) INTO v_leaf_sum
+    FROM commerce.credit_ledger r
+   WHERE r.root_id = NEW.root_id
+     AND NOT EXISTS (
+       SELECT 1 FROM commerce.credit_ledger c
+        WHERE c.supersedes_id = r.id OR c.split_from_id = r.id
+     );
+  IF v_leaf_sum <> v_root_amt THEN
+    RAISE EXCEPTION 'CREDIT_CONSERVATION_VIOLATION: root=% expected=% got=%', NEW.root_id, v_root_amt, v_leaf_sum
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NULL;
+END $$;
+
+
+--
+-- Name: credit_before_insert_guard(); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.credit_before_insert_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'commerce', 'pg_temp'
+    AS $$
+DECLARE
+  v_parent commerce.credit_ledger%ROWTYPE;
+  v_season_sum bigint;
+BEGIN
+  IF NEW.root_id = NEW.id THEN
+    NEW.expires_at := NEW.created_at + INTERVAL '12 months';
+    -- GR-TAX-008: €150/season cap over originating PROMO_CREDIT roots only
+    IF NEW.credit_type = 'PROMO_CREDIT' THEN
+      SELECT coalesce(sum(amount_eur_cents), 0) INTO v_season_sum
+        FROM commerce.credit_ledger
+       WHERE applicant_id = NEW.applicant_id
+         AND season_code = NEW.season_code
+         AND credit_type = 'PROMO_CREDIT'
+         AND root_id = id;
+      IF v_season_sum + NEW.amount_eur_cents > 15000 THEN
+        RAISE EXCEPTION 'PROMO_SEASON_CAP_EXCEEDED' USING ERRCODE = '23514';
+      END IF;
+    END IF;
+  ELSE
+    SELECT * INTO v_parent FROM commerce.credit_ledger WHERE id = coalesce(NEW.supersedes_id, NEW.split_from_id) FOR UPDATE;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'CREDIT_PARENT_NOT_FOUND' USING ERRCODE = '23503';
+    END IF;
+    -- Terminal states can never produce children
+    IF v_parent.status IN ('CONSUMED','EXPIRED','CLAWED_BACK') THEN
+      RAISE EXCEPTION 'CREDIT_TERMINAL_STATE' USING ERRCODE = '23514';
+    END IF;
+    -- Inherit immutable root invariants
+    IF NEW.root_id <> v_parent.root_id
+       OR NEW.applicant_id <> v_parent.applicant_id
+       OR NEW.credit_type <> v_parent.credit_type
+       OR NEW.season_code <> v_parent.season_code THEN
+      RAISE EXCEPTION 'CREDIT_LINEAGE_MISMATCH' USING ERRCODE = '23514';
+    END IF;
+    NEW.expires_at := v_parent.expires_at;
+  END IF;
+  RETURN NEW;
+END $$;
+
+
+--
+-- Name: credit_consume_for_order(uuid); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.credit_consume_for_order(p_order_id uuid) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'commerce', 'pg_temp'
+    AS $$
+DECLARE
+  r commerce.credit_ledger%ROWTYPE;
+  v_count integer := 0;
+BEGIN
+  FOR r IN
+    SELECT h.* FROM commerce.credit_head h
+     WHERE h.order_id = p_order_id AND h.status = 'RESERVED'
+     ORDER BY h.id
+  LOOP
+    INSERT INTO commerce.credit_ledger (
+      id, applicant_id, credit_type, status, amount_eur_cents, root_id, supersedes_id,
+      season_code, reason_code, order_id, expires_at
+    ) VALUES (
+      pg_catalog.gen_random_uuid(), r.applicant_id, r.credit_type, 'CONSUMED', r.amount_eur_cents,
+      r.root_id, r.id, r.season_code, 'APPLIED_TO_ORDER', p_order_id, r.expires_at
+    );
+    v_count := v_count + 1;
+  END LOOP;
+  RETURN v_count;
+END $$;
+
+
+--
+-- Name: credit_earn(uuid, uuid, text, text, bigint, character varying, text, uuid, uuid, text); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.credit_earn(p_id uuid, p_applicant_id uuid, p_credit_type text, p_initial_status text, p_amount_eur_cents bigint, p_season_code character varying, p_reason_code text, p_order_id uuid DEFAULT NULL::uuid, p_order_item_id uuid DEFAULT NULL::uuid, p_justification text DEFAULT NULL::text) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'commerce', 'pg_temp'
+    AS $$
+BEGIN
+  INSERT INTO commerce.credit_ledger (
+    id, applicant_id, credit_type, status, amount_eur_cents, root_id,
+    season_code, reason_code, order_id, order_item_id, justification
+  ) VALUES (
+    p_id, p_applicant_id, p_credit_type, p_initial_status, p_amount_eur_cents, p_id,
+    p_season_code, p_reason_code, p_order_id, p_order_item_id, p_justification
+  );
+  RETURN p_id;
+END $$;
+
+
+--
+-- Name: credit_release_for_order(uuid); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.credit_release_for_order(p_order_id uuid) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'commerce', 'pg_temp'
+    AS $$
+DECLARE
+  r commerce.credit_ledger%ROWTYPE;
+  v_count integer := 0;
+  v_next_status text;
+  v_reason text;
+BEGIN
+  FOR r IN
+    SELECT h.* FROM commerce.credit_head h
+     WHERE h.order_id = p_order_id AND h.status = 'RESERVED'
+     ORDER BY h.id
+  LOOP
+    IF now() >= r.expires_at THEN
+      v_next_status := 'EXPIRED';
+      v_reason := 'EXPIRY';
+    ELSE
+      v_next_status := 'AVAILABLE';
+      v_reason := 'RESERVATION_RELEASED';
+    END IF;
+    INSERT INTO commerce.credit_ledger (
+      id, applicant_id, credit_type, status, amount_eur_cents, root_id, supersedes_id,
+      season_code, reason_code, order_id, expires_at
+    ) VALUES (
+      pg_catalog.gen_random_uuid(), r.applicant_id, r.credit_type, v_next_status, r.amount_eur_cents,
+      r.root_id, r.id, r.season_code, v_reason, p_order_id, r.expires_at
+    );
+    v_count := v_count + 1;
+  END LOOP;
+  RETURN v_count;
+END $$;
+
+
+--
+-- Name: credit_reserve(uuid, uuid, uuid, bigint, uuid); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.credit_reserve(p_head_id uuid, p_reserve_id uuid, p_remainder_id uuid, p_amount_eur_cents bigint, p_order_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'commerce', 'pg_temp'
+    AS $$
+DECLARE
+  v_head commerce.credit_ledger%ROWTYPE;
+BEGIN
+  SELECT * INTO v_head FROM commerce.credit_ledger WHERE id = p_head_id FOR UPDATE;
+  IF NOT FOUND OR v_head.status <> 'AVAILABLE' OR v_head.expires_at <= now() THEN
+    RAISE EXCEPTION 'CREDIT_HEAD_NOT_AVAILABLE' USING ERRCODE = '23514';
+  END IF;
+  IF p_amount_eur_cents <= 0 OR p_amount_eur_cents > v_head.amount_eur_cents THEN
+    RAISE EXCEPTION 'INVALID_RESERVE_AMOUNT' USING ERRCODE = '23514';
+  END IF;
+
+  INSERT INTO commerce.credit_ledger (
+    id, applicant_id, credit_type, status, amount_eur_cents, root_id, supersedes_id,
+    season_code, reason_code, order_id, expires_at
+  ) VALUES (
+    p_reserve_id, v_head.applicant_id, v_head.credit_type, 'RESERVED', p_amount_eur_cents,
+    v_head.root_id, v_head.id, v_head.season_code, 'RESERVED_FOR_ORDER', p_order_id, v_head.expires_at
+  );
+
+  IF p_amount_eur_cents < v_head.amount_eur_cents THEN
+    IF p_remainder_id IS NULL THEN
+      RAISE EXCEPTION 'REMAINDER_ID_REQUIRED_ON_SPLIT' USING ERRCODE = '23514';
+    END IF;
+    INSERT INTO commerce.credit_ledger (
+      id, applicant_id, credit_type, status, amount_eur_cents, root_id, split_from_id,
+      season_code, reason_code, expires_at
+    ) VALUES (
+      p_remainder_id, v_head.applicant_id, v_head.credit_type, 'AVAILABLE',
+      v_head.amount_eur_cents - p_amount_eur_cents, v_head.root_id, v_head.id,
+      v_head.season_code, 'PARTIAL_REMAINDER', v_head.expires_at
+    );
+  END IF;
+END $$;
+
+
+--
+-- Name: credit_transition(uuid, uuid, text, text, text); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.credit_transition(p_head_id uuid, p_new_id uuid, p_to_status text, p_reason_code text, p_justification text DEFAULT NULL::text) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'commerce', 'pg_temp'
+    AS $$
+DECLARE
+  v_head commerce.credit_ledger%ROWTYPE;
+  v_allowed boolean := false;
+BEGIN
+  SELECT * INTO v_head FROM commerce.credit_ledger WHERE id = p_head_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'CREDIT_HEAD_NOT_FOUND' USING ERRCODE = '23503';
+  END IF;
+  v_allowed := (v_head.status = 'PENDING_VEST'         AND p_to_status IN ('AVAILABLE','CLAWED_BACK','PENDING_PASSPORT_MRZ'))
+            OR (v_head.status = 'PENDING_PASSPORT_MRZ' AND p_to_status IN ('HELD_SIBLING_REVIEW','AVAILABLE','CLAWED_BACK'))
+            OR (v_head.status = 'HELD_SIBLING_REVIEW'  AND p_to_status IN ('AVAILABLE','CLAWED_BACK'))
+            OR (v_head.status = 'AVAILABLE'            AND p_to_status IN ('EXPIRED','CLAWED_BACK'));
+  IF NOT v_allowed THEN
+    RAISE EXCEPTION 'INVALID_CREDIT_TRANSITION: % -> %', v_head.status, p_to_status USING ERRCODE = '23514';
+  END IF;
+
+  INSERT INTO commerce.credit_ledger (
+    id, applicant_id, credit_type, status, amount_eur_cents, root_id, supersedes_id,
+    season_code, reason_code, order_id, order_item_id, justification, expires_at
+  ) VALUES (
+    p_new_id, v_head.applicant_id, v_head.credit_type, p_to_status, v_head.amount_eur_cents,
+    v_head.root_id, v_head.id, v_head.season_code, p_reason_code, v_head.order_id,
+    v_head.order_item_id, p_justification, v_head.expires_at
+  );
+  RETURN p_new_id;
+END $$;
+
+
+--
+-- Name: forbid_ledger_mutation(); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.forbid_ledger_mutation() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'commerce', 'pg_temp'
+    AS $$
+BEGIN
+  RAISE EXCEPTION 'CREDIT_LEDGER_APPEND_ONLY' USING ERRCODE = '42501';
+END $$;
+
+
+--
+-- Name: chain_before_insert(); Type: FUNCTION; Schema: compliance; Owner: -
+--
+
+CREATE FUNCTION compliance.chain_before_insert() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'compliance', 'pg_temp'
+    AS $$
+DECLARE
+  v_prev char(64);
+BEGIN
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('compliance:' || TG_TABLE_NAME));
+  SELECT record_sha256 INTO v_prev FROM compliance.chain_head WHERE table_name = TG_TABLE_NAME FOR UPDATE;
+  NEW.prev_record_sha256 := coalesce(v_prev, repeat('0', 64));
+  NEW.record_sha256 := pg_catalog.encode(
+    pg_catalog.sha256(pg_catalog.convert_to(NEW.prev_record_sha256 || NEW.field_digests_json::text, 'UTF8')),
+    'hex'
+  );
+  UPDATE compliance.chain_head SET record_sha256 = NEW.record_sha256 WHERE table_name = TG_TABLE_NAME;
+  RETURN NEW;
+END $$;
+
+
+--
+-- Name: forbid_mutation(); Type: FUNCTION; Schema: compliance; Owner: -
+--
+
+CREATE FUNCTION compliance.forbid_mutation() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'compliance', 'pg_temp'
+    AS $$
+BEGIN
+  IF TG_OP = 'UPDATE'
+     AND OLD.redacted_at IS NULL
+     AND NEW.redacted_at IS NOT NULL
+     AND NEW.record_sha256 = OLD.record_sha256
+     AND NEW.prev_record_sha256 = OLD.prev_record_sha256
+     AND NEW.field_digests_json = OLD.field_digests_json
+     AND EXISTS (SELECT 1 FROM compliance.privileged_redaction_guard WHERE table_name = TG_TABLE_NAME AND row_id = OLD.id) THEN
+    RETURN NEW;
+  END IF;
+  RAISE EXCEPTION 'WORM_VIOLATION' USING ERRCODE = '42501';
+END $$;
+
+
+--
+-- Name: redact_order_pii(uuid, text); Type: FUNCTION; Schema: compliance; Owner: -
+--
+
+CREATE FUNCTION compliance.redact_order_pii(p_order_id uuid, p_reason text) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'compliance', 'pg_temp'
+    AS $$
+DECLARE
+  r record;
+  v_count integer := 0;
+BEGIN
+  IF length(coalesce(trim(p_reason), '')) < 10 THEN
+    RAISE EXCEPTION 'REDACTION_REASON_TOO_SHORT' USING ERRCODE = '23514';
+  END IF;
+  FOR r IN SELECT id FROM compliance.checkout_attestation_log WHERE order_id = p_order_id AND redacted_at IS NULL LOOP
+    INSERT INTO compliance.privileged_redaction_guard (table_name, row_id) VALUES ('checkout_attestation_log', r.id);
+    UPDATE compliance.checkout_attestation_log
+       SET client_ip = NULL, user_agent = NULL, cardholder_email = NULL,
+           guardian_name = NULL, guardian_email = NULL,
+           redacted_at = now(), redaction_reason = p_reason
+     WHERE id = r.id;
+    DELETE FROM compliance.privileged_redaction_guard WHERE table_name = 'checkout_attestation_log' AND row_id = r.id;
+    v_count := v_count + 1;
+  END LOOP;
+  FOR r IN SELECT id FROM compliance.non_eu_vat_evidence WHERE order_id = p_order_id AND redacted_at IS NULL LOOP
+    INSERT INTO compliance.privileged_redaction_guard (table_name, row_id) VALUES ('non_eu_vat_evidence', r.id);
+    UPDATE compliance.non_eu_vat_evidence
+       SET client_ip = NULL, redacted_at = now(), redaction_reason = p_reason
+     WHERE id = r.id;
+    DELETE FROM compliance.privileged_redaction_guard WHERE table_name = 'non_eu_vat_evidence' AND row_id = r.id;
+    v_count := v_count + 1;
+  END LOOP;
+  RETURN v_count;
+END $$;
 
 
 --
@@ -230,6 +590,44 @@ END $$;
 
 
 --
+-- Name: snapshot_quota_tombstone_before_delete(); Type: FUNCTION; Schema: identity; Owner: -
+--
+
+CREATE FUNCTION identity.snapshot_quota_tombstone_before_delete() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'identity', 'intake', 'pg_temp'
+    AS $$
+DECLARE
+  v_calls  smallint := 0;
+  v_secs   integer  := 0;
+  v_retry  boolean  := false;
+  v_ban    timestamptz := NULL;
+  v_exp    timestamptz := now() + INTERVAL '180 days';
+BEGIN
+  SELECT coalesce(q.calls_used, 0), coalesce(q.seconds_used, 0),
+         coalesce(q.retry_used, false), q.abuse_banned_at
+    INTO v_calls, v_secs, v_retry, v_ban
+    FROM intake.voice_quota q
+   WHERE q.applicant_id = OLD.id;
+
+  IF v_calls > 0 OR v_secs > 0 OR v_retry OR v_ban IS NOT NULL THEN
+    INSERT INTO intake.quota_tombstone (signal_kind, signal_hmac, calls_used, seconds_used, retry_used, abuse_banned_at, expires_at, updated_at)
+    VALUES
+      ('ANCHOR', OLD.identity_anchor_hmac, v_calls, v_secs, v_retry, v_ban, v_exp, now()),
+      ('EMAIL',  OLD.email_canonical_hmac, v_calls, v_secs, v_retry, v_ban, v_exp, now())
+    ON CONFLICT (signal_kind, signal_hmac) DO UPDATE SET
+      calls_used      = GREATEST(intake.quota_tombstone.calls_used, EXCLUDED.calls_used),
+      seconds_used    = GREATEST(intake.quota_tombstone.seconds_used, EXCLUDED.seconds_used),
+      retry_used      = intake.quota_tombstone.retry_used OR EXCLUDED.retry_used,
+      abuse_banned_at = coalesce(intake.quota_tombstone.abuse_banned_at, EXCLUDED.abuse_banned_at),
+      expires_at      = GREATEST(intake.quota_tombstone.expires_at, EXCLUDED.expires_at),
+      updated_at      = now();
+  END IF;
+  RETURN OLD;
+END $$;
+
+
+--
 -- Name: enforce_uz_no_audio(); Type: FUNCTION; Schema: intake; Owner: -
 --
 
@@ -248,6 +646,51 @@ BEGIN
     NEW.voice_agent_profile := 'NO_AUDIO';
   END IF;
   RETURN NEW;
+END $$;
+
+
+--
+-- Name: purge_expired_quota_tombstones(); Type: FUNCTION; Schema: intake; Owner: -
+--
+
+CREATE FUNCTION intake.purge_expired_quota_tombstones() RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'intake', 'pg_temp'
+    AS $$
+DECLARE
+  v_count integer;
+BEGIN
+  DELETE FROM intake.quota_tombstone WHERE expires_at <= now();
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  RETURN v_count;
+END $$;
+
+
+--
+-- Name: record_chat_tombstone_spend(character, character, date, smallint, numeric); Type: FUNCTION; Schema: intake; Owner: -
+--
+
+CREATE FUNCTION intake.record_chat_tombstone_spend(p_anchor_hmac character, p_email_hmac character, p_day_utc date, p_sessions smallint, p_spend_usd numeric) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'intake', 'pg_temp'
+    AS $$
+DECLARE
+  v_exp timestamptz := now() + INTERVAL '180 days';
+BEGIN
+  INSERT INTO intake.quota_tombstone (signal_kind, signal_hmac, chat_day_utc, chat_sessions_today, chat_spend_usd_today, expires_at, updated_at)
+  VALUES
+    ('ANCHOR', p_anchor_hmac, p_day_utc, p_sessions, p_spend_usd, v_exp, now()),
+    ('EMAIL',  p_email_hmac,  p_day_utc, p_sessions, p_spend_usd, v_exp, now())
+  ON CONFLICT (signal_kind, signal_hmac) DO UPDATE SET
+    chat_sessions_today  = CASE WHEN intake.quota_tombstone.chat_day_utc = EXCLUDED.chat_day_utc
+                                THEN GREATEST(intake.quota_tombstone.chat_sessions_today, EXCLUDED.chat_sessions_today)
+                                ELSE EXCLUDED.chat_sessions_today END,
+    chat_spend_usd_today = CASE WHEN intake.quota_tombstone.chat_day_utc = EXCLUDED.chat_day_utc
+                                THEN GREATEST(intake.quota_tombstone.chat_spend_usd_today, EXCLUDED.chat_spend_usd_today)
+                                ELSE EXCLUDED.chat_spend_usd_today END,
+    chat_day_utc         = EXCLUDED.chat_day_utc,
+    expires_at           = GREATEST(intake.quota_tombstone.expires_at, EXCLUDED.expires_at),
+    updated_at           = now();
 END $$;
 
 
@@ -296,6 +739,375 @@ SET default_tablespace = '';
 SET default_table_access_method = heap;
 
 --
+-- Name: application; Type: TABLE; Schema: apps; Owner: -
+--
+
+CREATE TABLE apps.application (
+    id uuid NOT NULL,
+    applicant_id uuid NOT NULL,
+    order_id uuid NOT NULL,
+    order_item_id uuid NOT NULL,
+    program_id text NOT NULL,
+    program_season_spec_id uuid NOT NULL,
+    admission_season character varying(32) NOT NULL,
+    status text DEFAULT 'PAID_RESOLVING_REQ'::text NOT NULL,
+    swap_locked_at timestamp with time zone,
+    external_application_ref text,
+    submitted_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT application_status_check CHECK ((status = ANY (ARRAY['PAID_RESOLVING_REQ'::text, 'OPS_REVIEW_REQ'::text, 'COLLECTING_DOCS'::text, 'READY_TO_SUBMIT'::text, 'SUBMITTED'::text, 'DECISION_RECEIVED'::text, 'HANDED_OVER'::text, 'SWAPPED_CLOSED'::text, 'CANCELLED_INELIGIBLE'::text, 'EXPIRED_MISSED_DEADLINE'::text])))
+);
+
+
+--
+-- Name: due_timer; Type: TABLE; Schema: apps; Owner: -
+--
+
+CREATE TABLE apps.due_timer (
+    id uuid NOT NULL,
+    kind text NOT NULL,
+    dedupe_key text NOT NULL,
+    target_id uuid NOT NULL,
+    payload_json jsonb DEFAULT '{}'::jsonb NOT NULL,
+    run_at timestamp with time zone NOT NULL,
+    claimed_at timestamp with time zone,
+    fired_at timestamp with time zone,
+    cancelled_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT due_timer_kind_check CHECK ((kind = ANY (ARRAY['ORDER_PAYMENT_WINDOW'::text, 'PARENT_LINK_EXPIRY'::text, 'REWARD_VEST_72H'::text, 'SCENARIO_A_REMINDER_48H'::text, 'CREDIT_EXPIRY'::text, 'DISPUTE_REVIEW_20H'::text, 'PORTAL_CHECK_7D'::text, 'DEADLINE_14D'::text, 'DEADLINE_72H'::text, 'APP_DEADLINE'::text])))
+);
+
+
+--
+-- Name: cac_payout; Type: TABLE; Schema: commerce; Owner: -
+--
+
+CREATE TABLE commerce.cac_payout (
+    id uuid NOT NULL,
+    referee_order_id uuid NOT NULL,
+    beneficiary_kind text NOT NULL,
+    beneficiary_ref text NOT NULL,
+    amount_eur_cents bigint NOT NULL,
+    status text DEFAULT 'PENDING_VEST'::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT cac_payout_amount_eur_cents_check CHECK (((amount_eur_cents > 0) AND (amount_eur_cents <= 3500))),
+    CONSTRAINT cac_payout_beneficiary_kind_check CHECK ((beneficiary_kind = ANY (ARRAY['IELTS_PARTNER'::text, 'AMBASSADOR'::text]))),
+    CONSTRAINT cac_payout_status_check CHECK ((status = ANY (ARRAY['PENDING_VEST'::text, 'APPROVED'::text, 'CLAWED_BACK'::text, 'PAID'::text])))
+);
+
+
+--
+-- Name: catalog_price; Type: TABLE; Schema: commerce; Owner: -
+--
+
+CREATE TABLE commerce.catalog_price (
+    catalog text NOT NULL,
+    tier text NOT NULL,
+    price_eur_cents bigint NOT NULL,
+    CONSTRAINT catalog_price_catalog_check CHECK ((catalog = ANY (ARRAY['BETA_PRE_VAT'::text, 'OPTION_C_VAT_INCLUSIVE'::text]))),
+    CONSTRAINT catalog_price_price_eur_cents_check CHECK ((price_eur_cents > 0)),
+    CONSTRAINT catalog_price_tier_check CHECK ((tier = ANY (ARRAY['T1'::text, 'T2'::text, 'T3'::text])))
+);
+
+
+--
+-- Name: credit_ledger; Type: TABLE; Schema: commerce; Owner: -
+--
+
+CREATE TABLE commerce.credit_ledger (
+    id uuid NOT NULL,
+    applicant_id uuid NOT NULL,
+    credit_type text NOT NULL,
+    status text NOT NULL,
+    amount_eur_cents bigint NOT NULL,
+    root_id uuid NOT NULL,
+    supersedes_id uuid,
+    split_from_id uuid,
+    season_code character varying(32) NOT NULL,
+    reason_code text NOT NULL,
+    justification text,
+    order_id uuid,
+    order_item_id uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    CONSTRAINT credit_ledger_amount_eur_cents_check CHECK ((amount_eur_cents > 0)),
+    CONSTRAINT credit_ledger_check CHECK (((reason_code <> 'OPS_CORRECTION'::text) OR (length(justification) >= 20))),
+    CONSTRAINT credit_ledger_check1 CHECK (((root_id = id) = ((supersedes_id IS NULL) AND (split_from_id IS NULL)))),
+    CONSTRAINT credit_ledger_check2 CHECK (((supersedes_id IS NULL) OR (split_from_id IS NULL))),
+    CONSTRAINT credit_ledger_check3 CHECK (((status <> 'RESERVED'::text) OR (order_id IS NOT NULL))),
+    CONSTRAINT credit_ledger_credit_type_check CHECK ((credit_type = ANY (ARRAY['SWAP_CREDIT'::text, 'PROMO_CREDIT'::text]))),
+    CONSTRAINT credit_ledger_reason_code_check CHECK ((reason_code = ANY (ARRAY['PRE_PREFILL_SWAP_CREDIT'::text, 'INELIGIBLE_POST_PAYMENT'::text, 'REFERRAL_EARNED'::text, 'SCENARIO_A'::text, 'SCENARIO_D'::text, 'OPS_CORRECTION'::text, 'RESERVED_FOR_ORDER'::text, 'APPLIED_TO_ORDER'::text, 'RESERVATION_RELEASED'::text, 'PARTIAL_REMAINDER'::text, 'EXPIRY'::text, 'VEST_RESULT'::text]))),
+    CONSTRAINT credit_ledger_status_check CHECK ((status = ANY (ARRAY['PENDING_VEST'::text, 'PENDING_PASSPORT_MRZ'::text, 'HELD_SIBLING_REVIEW'::text, 'AVAILABLE'::text, 'RESERVED'::text, 'CONSUMED'::text, 'CLAWED_BACK'::text, 'EXPIRED'::text])))
+);
+
+
+--
+-- Name: credit_head; Type: VIEW; Schema: commerce; Owner: -
+--
+
+CREATE VIEW commerce.credit_head AS
+ SELECT id,
+    applicant_id,
+    credit_type,
+    status,
+    amount_eur_cents,
+    root_id,
+    supersedes_id,
+    split_from_id,
+    season_code,
+    reason_code,
+    justification,
+    order_id,
+    order_item_id,
+    created_at,
+    expires_at
+   FROM commerce.credit_ledger r
+  WHERE (NOT (EXISTS ( SELECT 1
+           FROM commerce.credit_ledger c
+          WHERE ((c.supersedes_id = r.id) OR (c.split_from_id = r.id)))));
+
+
+--
+-- Name: fraud_identity_signal; Type: TABLE; Schema: commerce; Owner: -
+--
+
+CREATE TABLE commerce.fraud_identity_signal (
+    applicant_id uuid NOT NULL,
+    email_canonical_hmac character(64) NOT NULL,
+    phone_hmac character(64),
+    card_fingerprint_hmac character(64),
+    icao_mrz_hmac character(64),
+    pepper_version smallint DEFAULT 1 NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: order; Type: TABLE; Schema: commerce; Owner: -
+--
+
+CREATE TABLE commerce."order" (
+    id uuid NOT NULL,
+    order_ref character varying(32) NOT NULL,
+    applicant_id uuid,
+    quote_id uuid,
+    season_code character varying(32) NOT NULL,
+    catalog_used text NOT NULL,
+    founding_beta_applied boolean DEFAULT false NOT NULL,
+    promo_code character varying(64),
+    priced_inputs_json jsonb NOT NULL,
+    priced_sha256 character(64) NOT NULL,
+    status text NOT NULL,
+    paid_by_role text,
+    currency character(3) DEFAULT 'EUR'::bpchar NOT NULL,
+    tax_jurisdiction character(2) NOT NULL,
+    az_vat_regime text NOT NULL,
+    list_subtotal_eur_cents bigint NOT NULL,
+    tier1_discount_eur_cents bigint DEFAULT 0 NOT NULL,
+    promo_discount_eur_cents bigint DEFAULT 0 NOT NULL,
+    swap_credit_used_eur_cents bigint DEFAULT 0 NOT NULL,
+    promo_credit_used_eur_cents bigint DEFAULT 0 NOT NULL,
+    gross_eur_cents bigint NOT NULL,
+    vat_eur_cents bigint DEFAULT 0 NOT NULL,
+    net_eur_cents bigint NOT NULL,
+    provider_payment_intent_id text,
+    requires_guardian boolean DEFAULT false NOT NULL,
+    guardian_name text,
+    guardian_email text,
+    payment_window_expires_at timestamp with time zone NOT NULL,
+    close_reason text,
+    processing_rearm_count smallint DEFAULT 0 NOT NULL,
+    paid_at timestamp with time zone,
+    vos_55_email_delivered_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT order_az_vat_regime_check CHECK ((az_vat_regime = ANY (ARRAY['PRE_STS_BETA'::text, 'POST_STS_INCLUSIVE'::text]))),
+    CONSTRAINT order_catalog_used_check CHECK ((catalog_used = ANY (ARRAY['BETA_PRE_VAT'::text, 'OPTION_C_VAT_INCLUSIVE'::text]))),
+    CONSTRAINT order_check CHECK ((gross_eur_cents = (vat_eur_cents + net_eur_cents))),
+    CONSTRAINT order_check1 CHECK (((NOT founding_beta_applied) OR (promo_discount_eur_cents = 0))),
+    CONSTRAINT order_check2 CHECK (((status <> 'PAID'::text) OR (NOT requires_guardian) OR ((guardian_name IS NOT NULL) AND (guardian_email IS NOT NULL)))),
+    CONSTRAINT order_close_reason_check CHECK ((close_reason = ANY (ARRAY['WINDOW_EXPIRED'::text, 'LINK_EXPIRED'::text, 'CART_EDIT'::text, 'PI_CANCELED'::text, 'OPS'::text]))),
+    CONSTRAINT order_currency_check CHECK ((currency = 'EUR'::bpchar)),
+    CONSTRAINT order_gross_eur_cents_check CHECK ((gross_eur_cents >= 0)),
+    CONSTRAINT order_list_subtotal_eur_cents_check CHECK ((list_subtotal_eur_cents >= 0)),
+    CONSTRAINT order_net_eur_cents_check CHECK ((net_eur_cents >= 0)),
+    CONSTRAINT order_paid_by_role_check CHECK ((paid_by_role = ANY (ARRAY['STUDENT'::text, 'PARENT'::text]))),
+    CONSTRAINT order_processing_rearm_count_check CHECK ((processing_rearm_count >= 0)),
+    CONSTRAINT order_promo_credit_used_eur_cents_check CHECK ((promo_credit_used_eur_cents >= 0)),
+    CONSTRAINT order_promo_discount_eur_cents_check CHECK ((promo_discount_eur_cents = ANY (ARRAY[(0)::bigint, (2000)::bigint]))),
+    CONSTRAINT order_status_check CHECK ((status = ANY (ARRAY['PENDING_PAYMENT'::text, 'PENDING_PARENT'::text, 'PAID'::text, 'FAILED'::text, 'CANCELLED'::text, 'PARTIALLY_REFUNDED'::text, 'REFUNDED'::text, 'DISPUTED'::text]))),
+    CONSTRAINT order_swap_credit_used_eur_cents_check CHECK ((swap_credit_used_eur_cents >= 0)),
+    CONSTRAINT order_tier1_discount_eur_cents_check CHECK ((tier1_discount_eur_cents >= 0)),
+    CONSTRAINT order_vat_eur_cents_check CHECK ((vat_eur_cents >= 0))
+);
+
+
+--
+-- Name: order_item; Type: TABLE; Schema: commerce; Owner: -
+--
+
+CREATE TABLE commerce.order_item (
+    id uuid NOT NULL,
+    order_id uuid NOT NULL,
+    program_id text NOT NULL,
+    program_season_spec_id uuid NOT NULL,
+    admission_season character varying(32) NOT NULL,
+    pricing_tier_code text NOT NULL,
+    unit_price_eur_cents bigint NOT NULL,
+    discount_eur_cents bigint DEFAULT 0 NOT NULL,
+    effective_cash_eur_cents bigint NOT NULL,
+    refunded_eur_cents bigint DEFAULT 0 NOT NULL,
+    item_status text DEFAULT 'ACTIVE'::text NOT NULL,
+    scenario_a_choice_pending boolean DEFAULT false NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT order_item_check CHECK (((discount_eur_cents >= 0) AND (discount_eur_cents <= unit_price_eur_cents))),
+    CONSTRAINT order_item_check1 CHECK (((refunded_eur_cents >= 0) AND (refunded_eur_cents <= effective_cash_eur_cents))),
+    CONSTRAINT order_item_effective_cash_eur_cents_check CHECK ((effective_cash_eur_cents >= 0)),
+    CONSTRAINT order_item_item_status_check CHECK ((item_status = ANY (ARRAY['ACTIVE'::text, 'SWAPPED_PRE_PREFILL'::text, 'CREDITED_INELIGIBLE'::text, 'REFUNDED'::text]))),
+    CONSTRAINT order_item_pricing_tier_code_check CHECK ((pricing_tier_code = ANY (ARRAY['T1'::text, 'T2'::text, 'T3'::text]))),
+    CONSTRAINT order_item_unit_price_eur_cents_check CHECK ((unit_price_eur_cents > 0))
+);
+
+
+--
+-- Name: parent_pay_link; Type: TABLE; Schema: commerce; Owner: -
+--
+
+CREATE TABLE commerce.parent_pay_link (
+    id uuid NOT NULL,
+    order_id uuid NOT NULL,
+    token_sha256 character(64) NOT NULL,
+    status text DEFAULT 'ACTIVE'::text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    consumed_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT parent_pay_link_status_check CHECK ((status = ANY (ARRAY['ACTIVE'::text, 'CONSUMED'::text, 'REVOKED'::text, 'EXPIRED'::text])))
+);
+
+
+--
+-- Name: promo_code; Type: TABLE; Schema: commerce; Owner: -
+--
+
+CREATE TABLE commerce.promo_code (
+    code character varying(64) NOT NULL,
+    kind text NOT NULL,
+    owner_applicant_id uuid,
+    beneficiary_ref text,
+    partner_bounty_cents bigint,
+    discount_eur_cents bigint DEFAULT 2000 NOT NULL,
+    active boolean DEFAULT true NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT promo_code_check CHECK (((kind = 'PEER_REFERRAL'::text) = (owner_applicant_id IS NOT NULL))),
+    CONSTRAINT promo_code_discount_eur_cents_check CHECK ((discount_eur_cents = 2000)),
+    CONSTRAINT promo_code_kind_check CHECK ((kind = ANY (ARRAY['PEER_REFERRAL'::text, 'IELTS_PARTNER'::text, 'AMBASSADOR'::text]))),
+    CONSTRAINT promo_code_partner_bounty_cents_check CHECK (((partner_bounty_cents IS NULL) OR ((partner_bounty_cents > 0) AND (partner_bounty_cents <= 3500))))
+);
+
+
+--
+-- Name: quote; Type: TABLE; Schema: commerce; Owner: -
+--
+
+CREATE TABLE commerce.quote (
+    id uuid NOT NULL,
+    applicant_id uuid NOT NULL,
+    inputs_json jsonb NOT NULL,
+    result_json jsonb NOT NULL,
+    priced_sha256 character(64) NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: stripe_event; Type: TABLE; Schema: commerce; Owner: -
+--
+
+CREATE TABLE commerce.stripe_event (
+    id text NOT NULL,
+    event_type text NOT NULL,
+    payload_allowlisted jsonb NOT NULL,
+    received_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: chain_head; Type: TABLE; Schema: compliance; Owner: -
+--
+
+CREATE TABLE compliance.chain_head (
+    table_name text NOT NULL,
+    record_sha256 character(64) NOT NULL
+);
+
+
+--
+-- Name: checkout_attestation_log; Type: TABLE; Schema: compliance; Owner: -
+--
+
+CREATE TABLE compliance.checkout_attestation_log (
+    id uuid NOT NULL,
+    order_id uuid NOT NULL,
+    kind text NOT NULL,
+    items_json jsonb DEFAULT '[]'::jsonb NOT NULL,
+    locale character(2) NOT NULL,
+    signed_at_utc timestamp with time zone DEFAULT now() NOT NULL,
+    client_ip text,
+    user_agent text,
+    cardholder_email text,
+    guardian_name text,
+    guardian_email text,
+    vos_55_email_delivered_at timestamp with time zone,
+    field_digests_json jsonb NOT NULL,
+    redacted_at timestamp with time zone,
+    redaction_reason text,
+    prev_record_sha256 character(64) NOT NULL,
+    record_sha256 character(64) NOT NULL,
+    CONSTRAINT checkout_attestation_log_kind_check CHECK ((kind = ANY (ARRAY['ATTESTATION'::text, 'DELIVERY_PROOF'::text]))),
+    CONSTRAINT checkout_attestation_log_locale_check CHECK ((locale = ANY (ARRAY['az'::bpchar, 'ru'::bpchar, 'en'::bpchar])))
+);
+
+
+--
+-- Name: non_eu_vat_evidence; Type: TABLE; Schema: compliance; Owner: -
+--
+
+CREATE TABLE compliance.non_eu_vat_evidence (
+    id uuid NOT NULL,
+    order_id uuid,
+    attempt_id uuid NOT NULL,
+    ip_country character(2),
+    card_bin_country character(2),
+    declared_residency character(2) NOT NULL,
+    vpn_detected boolean DEFAULT false NOT NULL,
+    asn integer,
+    fx_rate_source text DEFAULT 'ECB'::text NOT NULL,
+    fx_rate numeric(10,4) DEFAULT 1.8800 NOT NULL,
+    outcome text NOT NULL,
+    client_ip text,
+    field_digests_json jsonb NOT NULL,
+    redacted_at timestamp with time zone,
+    redaction_reason text,
+    prev_record_sha256 character(64) NOT NULL,
+    record_sha256 character(64) NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT non_eu_vat_evidence_fx_rate_source_check CHECK ((fx_rate_source = ANY (ARRAY['CBAR'::text, 'ECB'::text]))),
+    CONSTRAINT non_eu_vat_evidence_outcome_check CHECK ((outcome = ANY (ARRAY['ACCEPTED'::text, 'REJECTED'::text])))
+);
+
+
+--
+-- Name: privileged_redaction_guard; Type: TABLE; Schema: compliance; Owner: -
+--
+
+CREATE TABLE compliance.privileged_redaction_guard (
+    table_name text NOT NULL,
+    row_id uuid NOT NULL
+);
+
+
+--
 -- Name: ai_usage_ledger; Type: TABLE; Schema: econ; Owner: -
 --
 
@@ -317,9 +1129,11 @@ CREATE TABLE econ.ai_usage_ledger (
     latency_ms integer DEFAULT 0 NOT NULL,
     outcome text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT ai_usage_ledger_family_check CHECK ((family = ANY (ARRAY['openai-gpt'::text, 'google-gemini'::text, 'replay'::text]))),
+    cost_basis text DEFAULT 'MEASURED'::text NOT NULL,
+    CONSTRAINT ai_usage_ledger_cost_basis_check CHECK ((cost_basis = ANY (ARRAY['MEASURED'::text, 'RESERVATION'::text]))),
+    CONSTRAINT ai_usage_ledger_family_check CHECK ((family = ANY (ARRAY['openai-gpt'::text, 'google-gemini'::text, 'elevenlabs'::text, 'replay'::text]))),
     CONSTRAINT ai_usage_ledger_outcome_check CHECK ((outcome = ANY (ARRAY['OK'::text, 'SCHEMA_INVALID'::text, 'ABSTAIN'::text, 'BUDGET'::text, 'DEADLINE'::text, 'POLICY_DENIED'::text, 'ERROR'::text]))),
-    CONSTRAINT ai_usage_ledger_subsystem_check CHECK ((subsystem = ANY (ARRAY['WIKI_BASELINE'::text, 'WIKI_DEEP_VERIFY'::text, 'MATCHING'::text, 'VOICE'::text, 'DOC_VLM'::text, 'COUNSELOR'::text])))
+    CONSTRAINT ai_usage_ledger_subsystem_check CHECK ((subsystem = ANY (ARRAY['WIKI_BASELINE'::text, 'WIKI_DEEP_VERIFY'::text, 'MATCHING'::text, 'VOICE'::text, 'INTAKE_CHAT'::text, 'DOC_VLM'::text, 'ESSAY_REVIEW'::text, 'COUNSELOR'::text])))
 );
 
 
@@ -577,6 +1391,30 @@ CREATE TABLE intake.intake_session (
 
 
 --
+-- Name: quota_tombstone; Type: TABLE; Schema: intake; Owner: -
+--
+
+CREATE TABLE intake.quota_tombstone (
+    signal_kind text NOT NULL,
+    signal_hmac character(64) NOT NULL,
+    calls_used smallint DEFAULT 0 NOT NULL,
+    seconds_used integer DEFAULT 0 NOT NULL,
+    retry_used boolean DEFAULT false NOT NULL,
+    chat_sessions_today smallint DEFAULT 0 NOT NULL,
+    chat_spend_usd_today numeric(10,6) DEFAULT 0 NOT NULL,
+    chat_day_utc date,
+    abuse_banned_at timestamp with time zone,
+    expires_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT quota_tombstone_calls_used_check CHECK ((calls_used >= 0)),
+    CONSTRAINT quota_tombstone_chat_sessions_today_check CHECK ((chat_sessions_today >= 0)),
+    CONSTRAINT quota_tombstone_chat_spend_usd_today_check CHECK ((chat_spend_usd_today >= (0)::numeric)),
+    CONSTRAINT quota_tombstone_seconds_used_check CHECK ((seconds_used >= 0)),
+    CONSTRAINT quota_tombstone_signal_kind_check CHECK ((signal_kind = ANY (ARRAY['ANCHOR'::text, 'EMAIL'::text])))
+);
+
+
+--
 -- Name: slot_value; Type: TABLE; Schema: intake; Owner: -
 --
 
@@ -604,6 +1442,7 @@ CREATE TABLE intake.voice_quota (
     paid_bonus_available boolean DEFAULT false NOT NULL,
     abuse_banned_at timestamp with time zone,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    paid_bonus_used boolean DEFAULT false NOT NULL,
     CONSTRAINT chk_voice_seconds_cap CHECK (((seconds_used >= 0) AND (seconds_used <=
 CASE
     WHEN paid_bonus_available THEN 980
@@ -992,6 +1831,198 @@ CREATE TABLE wiki.university_housing (
 
 
 --
+-- Name: application application_order_item_id_key; Type: CONSTRAINT; Schema: apps; Owner: -
+--
+
+ALTER TABLE ONLY apps.application
+    ADD CONSTRAINT application_order_item_id_key UNIQUE (order_item_id);
+
+
+--
+-- Name: application application_pkey; Type: CONSTRAINT; Schema: apps; Owner: -
+--
+
+ALTER TABLE ONLY apps.application
+    ADD CONSTRAINT application_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: due_timer due_timer_dedupe_key_key; Type: CONSTRAINT; Schema: apps; Owner: -
+--
+
+ALTER TABLE ONLY apps.due_timer
+    ADD CONSTRAINT due_timer_dedupe_key_key UNIQUE (dedupe_key);
+
+
+--
+-- Name: due_timer due_timer_pkey; Type: CONSTRAINT; Schema: apps; Owner: -
+--
+
+ALTER TABLE ONLY apps.due_timer
+    ADD CONSTRAINT due_timer_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: cac_payout cac_payout_pkey; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.cac_payout
+    ADD CONSTRAINT cac_payout_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: cac_payout cac_payout_referee_order_id_key; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.cac_payout
+    ADD CONSTRAINT cac_payout_referee_order_id_key UNIQUE (referee_order_id);
+
+
+--
+-- Name: catalog_price catalog_price_pkey; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.catalog_price
+    ADD CONSTRAINT catalog_price_pkey PRIMARY KEY (catalog, tier);
+
+
+--
+-- Name: credit_ledger credit_ledger_pkey; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.credit_ledger
+    ADD CONSTRAINT credit_ledger_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: credit_ledger credit_ledger_split_from_id_key; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.credit_ledger
+    ADD CONSTRAINT credit_ledger_split_from_id_key UNIQUE (split_from_id);
+
+
+--
+-- Name: credit_ledger credit_ledger_supersedes_id_key; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.credit_ledger
+    ADD CONSTRAINT credit_ledger_supersedes_id_key UNIQUE (supersedes_id);
+
+
+--
+-- Name: fraud_identity_signal fraud_identity_signal_pkey; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.fraud_identity_signal
+    ADD CONSTRAINT fraud_identity_signal_pkey PRIMARY KEY (applicant_id);
+
+
+--
+-- Name: order_item order_item_pkey; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.order_item
+    ADD CONSTRAINT order_item_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: order order_order_ref_key; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce."order"
+    ADD CONSTRAINT order_order_ref_key UNIQUE (order_ref);
+
+
+--
+-- Name: order order_pkey; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce."order"
+    ADD CONSTRAINT order_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: order order_provider_payment_intent_id_key; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce."order"
+    ADD CONSTRAINT order_provider_payment_intent_id_key UNIQUE (provider_payment_intent_id);
+
+
+--
+-- Name: parent_pay_link parent_pay_link_pkey; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.parent_pay_link
+    ADD CONSTRAINT parent_pay_link_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: parent_pay_link parent_pay_link_token_sha256_key; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.parent_pay_link
+    ADD CONSTRAINT parent_pay_link_token_sha256_key UNIQUE (token_sha256);
+
+
+--
+-- Name: promo_code promo_code_pkey; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.promo_code
+    ADD CONSTRAINT promo_code_pkey PRIMARY KEY (code);
+
+
+--
+-- Name: quote quote_pkey; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.quote
+    ADD CONSTRAINT quote_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: stripe_event stripe_event_pkey; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.stripe_event
+    ADD CONSTRAINT stripe_event_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: chain_head chain_head_pkey; Type: CONSTRAINT; Schema: compliance; Owner: -
+--
+
+ALTER TABLE ONLY compliance.chain_head
+    ADD CONSTRAINT chain_head_pkey PRIMARY KEY (table_name);
+
+
+--
+-- Name: checkout_attestation_log checkout_attestation_log_pkey; Type: CONSTRAINT; Schema: compliance; Owner: -
+--
+
+ALTER TABLE ONLY compliance.checkout_attestation_log
+    ADD CONSTRAINT checkout_attestation_log_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: non_eu_vat_evidence non_eu_vat_evidence_pkey; Type: CONSTRAINT; Schema: compliance; Owner: -
+--
+
+ALTER TABLE ONLY compliance.non_eu_vat_evidence
+    ADD CONSTRAINT non_eu_vat_evidence_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: privileged_redaction_guard privileged_redaction_guard_pkey; Type: CONSTRAINT; Schema: compliance; Owner: -
+--
+
+ALTER TABLE ONLY compliance.privileged_redaction_guard
+    ADD CONSTRAINT privileged_redaction_guard_pkey PRIMARY KEY (table_name, row_id);
+
+
+--
 -- Name: ai_usage_ledger ai_usage_ledger_idempotency_key_key; Type: CONSTRAINT; Schema: econ; Owner: -
 --
 
@@ -1173,6 +2204,14 @@ ALTER TABLE ONLY intake.intake_session
 
 ALTER TABLE ONLY intake.intake_session
     ADD CONSTRAINT intake_session_provider_conversation_id_key UNIQUE (provider_conversation_id);
+
+
+--
+-- Name: quota_tombstone quota_tombstone_pkey; Type: CONSTRAINT; Schema: intake; Owner: -
+--
+
+ALTER TABLE ONLY intake.quota_tombstone
+    ADD CONSTRAINT quota_tombstone_pkey PRIMARY KEY (signal_kind, signal_hmac);
 
 
 --
@@ -1376,6 +2415,48 @@ ALTER TABLE ONLY wiki.university
 
 
 --
+-- Name: idx_application_applicant; Type: INDEX; Schema: apps; Owner: -
+--
+
+CREATE INDEX idx_application_applicant ON apps.application USING btree (applicant_id, status);
+
+
+--
+-- Name: idx_due_timer_pending; Type: INDEX; Schema: apps; Owner: -
+--
+
+CREATE INDEX idx_due_timer_pending ON apps.due_timer USING btree (run_at) WHERE ((fired_at IS NULL) AND (cancelled_at IS NULL));
+
+
+--
+-- Name: idx_credit_ledger_applicant; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE INDEX idx_credit_ledger_applicant ON commerce.credit_ledger USING btree (applicant_id, credit_type, status);
+
+
+--
+-- Name: idx_credit_ledger_root; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE INDEX idx_credit_ledger_root ON commerce.credit_ledger USING btree (root_id);
+
+
+--
+-- Name: idx_order_applicant; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE INDEX idx_order_applicant ON commerce."order" USING btree (applicant_id);
+
+
+--
+-- Name: idx_parent_link_one_active; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_parent_link_one_active ON commerce.parent_pay_link USING btree (order_id) WHERE (status = 'ACTIVE'::text);
+
+
+--
 -- Name: idx_auth_session_applicant; Type: INDEX; Schema: identity; Owner: -
 --
 
@@ -1394,6 +2475,13 @@ CREATE INDEX idx_auth_session_family ON identity.auth_session USING btree (famil
 --
 
 CREATE UNIQUE INDEX idx_email_otp_active ON identity.email_otp_challenge USING btree (email_canonical_hmac) WHERE (consumed_at IS NULL);
+
+
+--
+-- Name: idx_quota_tombstone_expires; Type: INDEX; Schema: intake; Owner: -
+--
+
+CREATE INDEX idx_quota_tombstone_expires ON intake.quota_tombstone USING btree (expires_at);
 
 
 --
@@ -1446,10 +2534,87 @@ CREATE INDEX idx_source_snapshot_target ON wiki.source_snapshot USING btree (tar
 
 
 --
+-- Name: credit_ledger trg_credit_before_insert; Type: TRIGGER; Schema: commerce; Owner: -
+--
+
+CREATE TRIGGER trg_credit_before_insert BEFORE INSERT ON commerce.credit_ledger FOR EACH ROW EXECUTE FUNCTION commerce.credit_before_insert_guard();
+
+
+--
+-- Name: credit_ledger trg_credit_conservation; Type: TRIGGER; Schema: commerce; Owner: -
+--
+
+CREATE CONSTRAINT TRIGGER trg_credit_conservation AFTER INSERT ON commerce.credit_ledger DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION commerce.assert_credit_conservation();
+
+
+--
+-- Name: credit_ledger trg_credit_ledger_no_mut; Type: TRIGGER; Schema: commerce; Owner: -
+--
+
+CREATE TRIGGER trg_credit_ledger_no_mut BEFORE DELETE OR UPDATE ON commerce.credit_ledger FOR EACH ROW EXECUTE FUNCTION commerce.forbid_ledger_mutation();
+
+
+--
+-- Name: credit_ledger trg_credit_ledger_no_trunc; Type: TRIGGER; Schema: commerce; Owner: -
+--
+
+CREATE TRIGGER trg_credit_ledger_no_trunc BEFORE TRUNCATE ON commerce.credit_ledger FOR EACH STATEMENT EXECUTE FUNCTION commerce.forbid_ledger_mutation();
+
+
+--
+-- Name: checkout_attestation_log trg_chain_attestation; Type: TRIGGER; Schema: compliance; Owner: -
+--
+
+CREATE TRIGGER trg_chain_attestation BEFORE INSERT ON compliance.checkout_attestation_log FOR EACH ROW EXECUTE FUNCTION compliance.chain_before_insert();
+
+
+--
+-- Name: non_eu_vat_evidence trg_chain_vat_evidence; Type: TRIGGER; Schema: compliance; Owner: -
+--
+
+CREATE TRIGGER trg_chain_vat_evidence BEFORE INSERT ON compliance.non_eu_vat_evidence FOR EACH ROW EXECUTE FUNCTION compliance.chain_before_insert();
+
+
+--
+-- Name: checkout_attestation_log trg_worm_attestation; Type: TRIGGER; Schema: compliance; Owner: -
+--
+
+CREATE TRIGGER trg_worm_attestation BEFORE DELETE OR UPDATE ON compliance.checkout_attestation_log FOR EACH ROW EXECUTE FUNCTION compliance.forbid_mutation();
+
+
+--
+-- Name: checkout_attestation_log trg_worm_attestation_trunc; Type: TRIGGER; Schema: compliance; Owner: -
+--
+
+CREATE TRIGGER trg_worm_attestation_trunc BEFORE TRUNCATE ON compliance.checkout_attestation_log FOR EACH STATEMENT EXECUTE FUNCTION compliance.forbid_mutation();
+
+
+--
+-- Name: non_eu_vat_evidence trg_worm_vat; Type: TRIGGER; Schema: compliance; Owner: -
+--
+
+CREATE TRIGGER trg_worm_vat BEFORE DELETE OR UPDATE ON compliance.non_eu_vat_evidence FOR EACH ROW EXECUTE FUNCTION compliance.forbid_mutation();
+
+
+--
+-- Name: non_eu_vat_evidence trg_worm_vat_trunc; Type: TRIGGER; Schema: compliance; Owner: -
+--
+
+CREATE TRIGGER trg_worm_vat_trunc BEFORE TRUNCATE ON compliance.non_eu_vat_evidence FOR EACH STATEMENT EXECUTE FUNCTION compliance.forbid_mutation();
+
+
+--
 -- Name: applicant trg_applicant_completion_guard; Type: TRIGGER; Schema: identity; Owner: -
 --
 
 CREATE TRIGGER trg_applicant_completion_guard BEFORE UPDATE ON identity.applicant FOR EACH ROW EXECUTE FUNCTION identity.applicant_completion_guard();
+
+
+--
+-- Name: applicant trg_applicant_quota_tombstone; Type: TRIGGER; Schema: identity; Owner: -
+--
+
+CREATE TRIGGER trg_applicant_quota_tombstone BEFORE DELETE ON identity.applicant FOR EACH ROW EXECUTE FUNCTION identity.snapshot_quota_tombstone_before_delete();
 
 
 --
@@ -1541,6 +2706,190 @@ CREATE TRIGGER trg_node_revision_immutable BEFORE DELETE OR UPDATE ON wiki.node_
 --
 
 CREATE TRIGGER trg_node_revision_no_trunc BEFORE TRUNCATE ON wiki.node_revision FOR EACH STATEMENT EXECUTE FUNCTION wiki.forbid_revision_mutation();
+
+
+--
+-- Name: application application_applicant_id_fkey; Type: FK CONSTRAINT; Schema: apps; Owner: -
+--
+
+ALTER TABLE ONLY apps.application
+    ADD CONSTRAINT application_applicant_id_fkey FOREIGN KEY (applicant_id) REFERENCES identity.applicant(id) ON DELETE CASCADE;
+
+
+--
+-- Name: application application_order_id_fkey; Type: FK CONSTRAINT; Schema: apps; Owner: -
+--
+
+ALTER TABLE ONLY apps.application
+    ADD CONSTRAINT application_order_id_fkey FOREIGN KEY (order_id) REFERENCES commerce."order"(id) ON DELETE CASCADE;
+
+
+--
+-- Name: application application_order_item_id_fkey; Type: FK CONSTRAINT; Schema: apps; Owner: -
+--
+
+ALTER TABLE ONLY apps.application
+    ADD CONSTRAINT application_order_item_id_fkey FOREIGN KEY (order_item_id) REFERENCES commerce.order_item(id) ON DELETE CASCADE;
+
+
+--
+-- Name: application application_program_id_fkey; Type: FK CONSTRAINT; Schema: apps; Owner: -
+--
+
+ALTER TABLE ONLY apps.application
+    ADD CONSTRAINT application_program_id_fkey FOREIGN KEY (program_id) REFERENCES wiki.program(id);
+
+
+--
+-- Name: application application_program_season_spec_id_fkey; Type: FK CONSTRAINT; Schema: apps; Owner: -
+--
+
+ALTER TABLE ONLY apps.application
+    ADD CONSTRAINT application_program_season_spec_id_fkey FOREIGN KEY (program_season_spec_id) REFERENCES wiki.program_season_spec(id);
+
+
+--
+-- Name: cac_payout cac_payout_referee_order_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.cac_payout
+    ADD CONSTRAINT cac_payout_referee_order_id_fkey FOREIGN KEY (referee_order_id) REFERENCES commerce."order"(id);
+
+
+--
+-- Name: credit_ledger credit_ledger_order_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.credit_ledger
+    ADD CONSTRAINT credit_ledger_order_id_fkey FOREIGN KEY (order_id) REFERENCES commerce."order"(id) ON DELETE SET NULL;
+
+
+--
+-- Name: credit_ledger credit_ledger_order_item_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.credit_ledger
+    ADD CONSTRAINT credit_ledger_order_item_id_fkey FOREIGN KEY (order_item_id) REFERENCES commerce.order_item(id) ON DELETE SET NULL;
+
+
+--
+-- Name: credit_ledger credit_ledger_root_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.credit_ledger
+    ADD CONSTRAINT credit_ledger_root_id_fkey FOREIGN KEY (root_id) REFERENCES commerce.credit_ledger(id);
+
+
+--
+-- Name: credit_ledger credit_ledger_split_from_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.credit_ledger
+    ADD CONSTRAINT credit_ledger_split_from_id_fkey FOREIGN KEY (split_from_id) REFERENCES commerce.credit_ledger(id);
+
+
+--
+-- Name: credit_ledger credit_ledger_supersedes_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.credit_ledger
+    ADD CONSTRAINT credit_ledger_supersedes_id_fkey FOREIGN KEY (supersedes_id) REFERENCES commerce.credit_ledger(id);
+
+
+--
+-- Name: fraud_identity_signal fraud_identity_signal_applicant_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.fraud_identity_signal
+    ADD CONSTRAINT fraud_identity_signal_applicant_id_fkey FOREIGN KEY (applicant_id) REFERENCES identity.applicant(id) ON DELETE CASCADE;
+
+
+--
+-- Name: order order_applicant_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce."order"
+    ADD CONSTRAINT order_applicant_id_fkey FOREIGN KEY (applicant_id) REFERENCES identity.applicant(id) ON DELETE SET NULL;
+
+
+--
+-- Name: order_item order_item_order_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.order_item
+    ADD CONSTRAINT order_item_order_id_fkey FOREIGN KEY (order_id) REFERENCES commerce."order"(id) ON DELETE CASCADE;
+
+
+--
+-- Name: order_item order_item_program_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.order_item
+    ADD CONSTRAINT order_item_program_id_fkey FOREIGN KEY (program_id) REFERENCES wiki.program(id);
+
+
+--
+-- Name: order_item order_item_program_season_spec_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.order_item
+    ADD CONSTRAINT order_item_program_season_spec_id_fkey FOREIGN KEY (program_season_spec_id) REFERENCES wiki.program_season_spec(id);
+
+
+--
+-- Name: order order_promo_code_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce."order"
+    ADD CONSTRAINT order_promo_code_fkey FOREIGN KEY (promo_code) REFERENCES commerce.promo_code(code);
+
+
+--
+-- Name: order order_quote_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce."order"
+    ADD CONSTRAINT order_quote_id_fkey FOREIGN KEY (quote_id) REFERENCES commerce.quote(id) ON DELETE SET NULL;
+
+
+--
+-- Name: parent_pay_link parent_pay_link_order_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.parent_pay_link
+    ADD CONSTRAINT parent_pay_link_order_id_fkey FOREIGN KEY (order_id) REFERENCES commerce."order"(id) ON DELETE CASCADE;
+
+
+--
+-- Name: promo_code promo_code_owner_applicant_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.promo_code
+    ADD CONSTRAINT promo_code_owner_applicant_id_fkey FOREIGN KEY (owner_applicant_id) REFERENCES identity.applicant(id) ON DELETE SET NULL;
+
+
+--
+-- Name: quote quote_applicant_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.quote
+    ADD CONSTRAINT quote_applicant_id_fkey FOREIGN KEY (applicant_id) REFERENCES identity.applicant(id) ON DELETE CASCADE;
+
+
+--
+-- Name: checkout_attestation_log checkout_attestation_log_order_id_fkey; Type: FK CONSTRAINT; Schema: compliance; Owner: -
+--
+
+ALTER TABLE ONLY compliance.checkout_attestation_log
+    ADD CONSTRAINT checkout_attestation_log_order_id_fkey FOREIGN KEY (order_id) REFERENCES commerce."order"(id);
+
+
+--
+-- Name: non_eu_vat_evidence non_eu_vat_evidence_order_id_fkey; Type: FK CONSTRAINT; Schema: compliance; Owner: -
+--
+
+ALTER TABLE ONLY compliance.non_eu_vat_evidence
+    ADD CONSTRAINT non_eu_vat_evidence_order_id_fkey FOREIGN KEY (order_id) REFERENCES commerce."order"(id);
 
 
 --
@@ -1688,6 +3037,28 @@ ALTER TABLE ONLY wiki.university_housing
 
 
 --
+-- Name: SCHEMA apps; Type: ACL; Schema: -; Owner: -
+--
+
+GRANT USAGE ON SCHEMA apps TO app_core;
+
+
+--
+-- Name: SCHEMA commerce; Type: ACL; Schema: -; Owner: -
+--
+
+GRANT USAGE ON SCHEMA commerce TO app_core;
+
+
+--
+-- Name: SCHEMA compliance; Type: ACL; Schema: -; Owner: -
+--
+
+GRANT USAGE ON SCHEMA compliance TO app_core;
+GRANT USAGE ON SCHEMA compliance TO ops_admin;
+
+
+--
 -- Name: SCHEMA econ; Type: ACL; Schema: -; Owner: -
 --
 
@@ -1725,6 +3096,55 @@ GRANT USAGE ON SCHEMA wiki TO wiki_writer;
 
 
 --
+-- Name: FUNCTION credit_consume_for_order(p_order_id uuid); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.credit_consume_for_order(p_order_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.credit_consume_for_order(p_order_id uuid) TO app_core;
+
+
+--
+-- Name: FUNCTION credit_earn(p_id uuid, p_applicant_id uuid, p_credit_type text, p_initial_status text, p_amount_eur_cents bigint, p_season_code character varying, p_reason_code text, p_order_id uuid, p_order_item_id uuid, p_justification text); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.credit_earn(p_id uuid, p_applicant_id uuid, p_credit_type text, p_initial_status text, p_amount_eur_cents bigint, p_season_code character varying, p_reason_code text, p_order_id uuid, p_order_item_id uuid, p_justification text) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.credit_earn(p_id uuid, p_applicant_id uuid, p_credit_type text, p_initial_status text, p_amount_eur_cents bigint, p_season_code character varying, p_reason_code text, p_order_id uuid, p_order_item_id uuid, p_justification text) TO app_core;
+
+
+--
+-- Name: FUNCTION credit_release_for_order(p_order_id uuid); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.credit_release_for_order(p_order_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.credit_release_for_order(p_order_id uuid) TO app_core;
+
+
+--
+-- Name: FUNCTION credit_reserve(p_head_id uuid, p_reserve_id uuid, p_remainder_id uuid, p_amount_eur_cents bigint, p_order_id uuid); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.credit_reserve(p_head_id uuid, p_reserve_id uuid, p_remainder_id uuid, p_amount_eur_cents bigint, p_order_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.credit_reserve(p_head_id uuid, p_reserve_id uuid, p_remainder_id uuid, p_amount_eur_cents bigint, p_order_id uuid) TO app_core;
+
+
+--
+-- Name: FUNCTION credit_transition(p_head_id uuid, p_new_id uuid, p_to_status text, p_reason_code text, p_justification text); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.credit_transition(p_head_id uuid, p_new_id uuid, p_to_status text, p_reason_code text, p_justification text) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.credit_transition(p_head_id uuid, p_new_id uuid, p_to_status text, p_reason_code text, p_justification text) TO app_core;
+
+
+--
+-- Name: FUNCTION redact_order_pii(p_order_id uuid, p_reason text); Type: ACL; Schema: compliance; Owner: -
+--
+
+REVOKE ALL ON FUNCTION compliance.redact_order_pii(p_order_id uuid, p_reason text) FROM PUBLIC;
+GRANT ALL ON FUNCTION compliance.redact_order_pii(p_order_id uuid, p_reason text) TO app_core;
+GRANT ALL ON FUNCTION compliance.redact_order_pii(p_order_id uuid, p_reason text) TO ops_admin;
+
+
+--
 -- Name: FUNCTION delete_account_cascade(p_applicant_id uuid); Type: ACL; Schema: identity; Owner: -
 --
 
@@ -1738,6 +3158,134 @@ GRANT ALL ON FUNCTION identity.delete_account_cascade(p_applicant_id uuid) TO ap
 
 REVOKE ALL ON FUNCTION identity.ops_correct_applicant_profile(p_applicant_id uuid, p_dob date, p_citizenship character, p_residence character, p_minor_ack_at timestamp with time zone, p_minor_copy_sha256 character) FROM PUBLIC;
 GRANT ALL ON FUNCTION identity.ops_correct_applicant_profile(p_applicant_id uuid, p_dob date, p_citizenship character, p_residence character, p_minor_ack_at timestamp with time zone, p_minor_copy_sha256 character) TO ops_admin;
+
+
+--
+-- Name: FUNCTION purge_expired_quota_tombstones(); Type: ACL; Schema: intake; Owner: -
+--
+
+REVOKE ALL ON FUNCTION intake.purge_expired_quota_tombstones() FROM PUBLIC;
+GRANT ALL ON FUNCTION intake.purge_expired_quota_tombstones() TO app_core;
+
+
+--
+-- Name: FUNCTION record_chat_tombstone_spend(p_anchor_hmac character, p_email_hmac character, p_day_utc date, p_sessions smallint, p_spend_usd numeric); Type: ACL; Schema: intake; Owner: -
+--
+
+REVOKE ALL ON FUNCTION intake.record_chat_tombstone_spend(p_anchor_hmac character, p_email_hmac character, p_day_utc date, p_sessions smallint, p_spend_usd numeric) FROM PUBLIC;
+GRANT ALL ON FUNCTION intake.record_chat_tombstone_spend(p_anchor_hmac character, p_email_hmac character, p_day_utc date, p_sessions smallint, p_spend_usd numeric) TO app_core;
+
+
+--
+-- Name: TABLE application; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE apps.application TO app_core;
+
+
+--
+-- Name: TABLE due_timer; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE apps.due_timer TO app_core;
+
+
+--
+-- Name: TABLE cac_payout; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE commerce.cac_payout TO app_core;
+
+
+--
+-- Name: TABLE catalog_price; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE commerce.catalog_price TO app_core;
+
+
+--
+-- Name: TABLE credit_ledger; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT ON TABLE commerce.credit_ledger TO app_core;
+
+
+--
+-- Name: TABLE credit_head; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT ON TABLE commerce.credit_head TO app_core;
+
+
+--
+-- Name: TABLE fraud_identity_signal; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE commerce.fraud_identity_signal TO app_core;
+
+
+--
+-- Name: TABLE "order"; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE commerce."order" TO app_core;
+
+
+--
+-- Name: TABLE order_item; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE commerce.order_item TO app_core;
+
+
+--
+-- Name: TABLE parent_pay_link; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE commerce.parent_pay_link TO app_core;
+
+
+--
+-- Name: TABLE promo_code; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE commerce.promo_code TO app_core;
+
+
+--
+-- Name: TABLE quote; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE commerce.quote TO app_core;
+
+
+--
+-- Name: TABLE stripe_event; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT,INSERT ON TABLE commerce.stripe_event TO app_core;
+
+
+--
+-- Name: TABLE chain_head; Type: ACL; Schema: compliance; Owner: -
+--
+
+GRANT SELECT ON TABLE compliance.chain_head TO app_core;
+
+
+--
+-- Name: TABLE checkout_attestation_log; Type: ACL; Schema: compliance; Owner: -
+--
+
+GRANT SELECT,INSERT ON TABLE compliance.checkout_attestation_log TO app_core;
+
+
+--
+-- Name: TABLE non_eu_vat_evidence; Type: ACL; Schema: compliance; Owner: -
+--
+
+GRANT SELECT,INSERT ON TABLE compliance.non_eu_vat_evidence TO app_core;
 
 
 --
@@ -1818,6 +3366,13 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE intake.academic_profile TO app_core;
 --
 
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE intake.intake_session TO app_core;
+
+
+--
+-- Name: TABLE quota_tombstone; Type: ACL; Schema: intake; Owner: -
+--
+
+GRANT SELECT ON TABLE intake.quota_tombstone TO app_core;
 
 
 --
@@ -1963,3 +3518,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 202611270002
 -- 202611270003
 -- 2026112900004
+-- 2026113000005

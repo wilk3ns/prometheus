@@ -1,0 +1,17 @@
+{
+  "key": "cd7b2854eb483adbc4277e2e43c01560d28dedfe445bba0efdb94c8c614583e8",
+  "material": {
+    "route": "RTE-intake.chat",
+    "promptHash": "2d4c96a14389ef00cf1511b4054a4f62511c2ffd964a8fb8d213b1839a80e53e",
+    "tier": "oa.mini",
+    "excludeFamily": null,
+    "inputHash": "5be39ef5c46b1b6ef64e678419c22c3f1fc56423237d5a8927fc2c8e06fa7548"
+  },
+  "note": "intake-eval az-07-ielts-planned-hungary: synthesized from the Q6 corpus (RTE-intake.chat, oa.mini)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"reply\":\"Təşəkkür edirəm, məlumatlarınızı qeyd etdim. Hansı ixtisas sahələri sizi daha çox maraqlandırır?\",\"slot_patches\":[{\"key\":\"target_degree\",\"value\":\"MASTER\"},{\"key\":\"target_season\",\"value\":\"2027-FALL\"},{\"key\":\"preferred_countries\",\"value\":[\"HU\"]},{\"key\":\"annual_budget_eur\",\"value\":1500},{\"key\":\"open_to_scholarships\",\"value\":true}]}",
+    "inputTokens": 900,
+    "outputTokens": 300
+  }
+}

@@ -23,9 +23,23 @@ export interface AppEnv {
 export type AppContext = Context<AppEnv>;
 export type AppMiddleware = MiddlewareHandler<AppEnv>;
 
-export type Audience = 'public' | 'app' | 'webhook';
+/**
+ * `public`: anonymous; `app`: aud=app access token (+ profile gate unless exempt); `webhook`: vendor-authenticated in
+ * the handler; `pay` (ENG-T4 §4.2): parent payment API authorised by a capability token in the BODY, answered with
+ * `Cache-Control: no-store` and `Referrer-Policy: no-referrer` on every response.
+ */
+export type Audience = 'public' | 'app' | 'webhook' | 'pay';
 
 export type ReplayView = (body: Readonly<Record<string, unknown>>) => Record<string, unknown>;
+
+/**
+ * ENG-T4 Q7: re-derives the secret parts of a replayed response (e.g. a PaymentIntent client secret re-read from
+ * the provider) from the stored non-sensitive view; nothing secret is ever stored for replay.
+ */
+export type ReplayHydrate = (
+  c: Context<AppEnv>,
+  view: Readonly<Record<string, unknown>>,
+) => Promise<Record<string, unknown>>;
 
 /** Replay view keeping only the listed (non-sensitive) members. */
 export function replayPick(...keys: readonly string[]): ReplayView {
@@ -45,6 +59,7 @@ export interface RouteSpec {
    * secret (conversation tokens, deep-link tokens) and no personal data; the full body is kept as a hash only.
    */
   readonly replayView?: ReplayView;
+  readonly replayHydrate?: ReplayHydrate;
   readonly bodyLimitBytes?: number;
   readonly handler: (c: AppContext) => Promise<Response>;
 }

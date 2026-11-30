@@ -26,7 +26,8 @@
     "smoke:t2": "pnpm run build && node scripts/init-local-secrets.mjs && node scripts/with-local-env.mjs node --conditions=@prometheus/source --import tsx tests/e2e/smoke-t2.ts",
     "smoke:t3": "pnpm run build && node scripts/init-local-secrets.mjs && node scripts/with-local-env.mjs node --conditions=@prometheus/source --import tsx tests/e2e/smoke-t3.ts",
     "copy:import": "node scripts/import-copy-u1.mjs",
-    "copy:check": "node scripts/import-copy-u1.mjs --check"
+    "copy:check": "node scripts/import-copy-u1.mjs --check",
+    "smoke:t4": "pnpm run build && node scripts/init-local-secrets.mjs && node scripts/with-local-env.mjs node --conditions=@prometheus/source --import tsx tests/e2e/smoke-t4.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

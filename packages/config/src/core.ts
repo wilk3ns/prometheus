@@ -49,6 +49,8 @@ const CoreEnv = z.object({
   VOICE_COLD_TRAFFIC_MODE: z.enum(['ALLOW', 'CHAT_REDIRECT_COLD']).default('ALLOW'),
   /** V1 sweeper: seconds after slot expiry before an unverified call is reconciled through the vendor. */
   VOICE_RECONCILE_GRACE_SECONDS: z.coerce.number().int().min(0).max(86_400).default(300),
+  /** T4 carry-in A1: consecutive sweeps a slot may be deferred before the P1 VOICE_SWEEP_SLOT_STUCK. */
+  VOICE_SWEEP_ESCALATE_AFTER_DEFERRALS: z.coerce.number().int().min(1).max(10_000).default(10),
   /** HIGH-5: age of an unconfirmed NO_AUDIO deletion before the sweeper re-drives it (> the WF-11 retry budget). */
   VOICE_REDRIVE_AFTER_SECONDS: z.coerce
     .number()
@@ -71,7 +73,36 @@ const CoreEnv = z.object({
     .string()
     .regex(/^\d{4}-(FALL|SPRING)$/)
     .default('2027-FALL'),
+  // ---- ENG-T4 commerce ----
+  /** Active price catalog: Beta (45 / 65 / 85 EUR, pre-VAT) or Option C (49 / 72 / 95 EUR, VAT inclusive). */
+  PRICING_CATALOG: z.enum(['BETA_PRE_VAT', 'OPTION_C_VAT_INCLUSIVE']).default('BETA_PRE_VAT'),
+  /** AZ VAT regime: before the STS registration (0 VAT, bank-withholding notice) or 18% inclusive. */
+  AZ_VAT_REGIME: z.enum(['PRE_STS_BETA', 'POST_STS_INCLUSIVE']).default('PRE_STS_BETA'),
+  FOUNDING_BETA_ENABLED: z.enum(['true', 'false']).default('true'),
+  /**
+   * VAT registrations of the $0-threshold residence countries, e.g. `{"KZ":{"tin":"...","rate_bps":1200}}`. Absent
+   * (default): KZ / GE / UZ checkouts are refused with 422 VAT_REGISTRATION_PENDING (fail closed).
+   */
+  VAT_REGISTRATIONS_JSON: z.string().default('{}'),
+  PAY_PUBLIC_ORIGIN: z.url({ protocol: /^https?$/ }).default('https://pay.prometheus.app'),
+  /** How long the Stripe webhook waits for the workflow before acknowledging (the run continues durably). */
+  STRIPE_WEBHOOK_AWAIT_MS: z.coerce.number().int().min(0).max(30_000).default(5_000),
 });
+
+const VatRegistrations = z.partialRecord(
+  z.enum(['KZ', 'GE', 'UZ']),
+  z.strictObject({ tin: z.string().min(3).max(64), rate_bps: z.int().min(1).max(5_000) }),
+);
+
+export interface CommerceSettings {
+  readonly catalog: 'BETA_PRE_VAT' | 'OPTION_C_VAT_INCLUSIVE';
+  readonly azVatRegime: 'PRE_STS_BETA' | 'POST_STS_INCLUSIVE';
+  readonly foundingBetaEnabled: boolean;
+  readonly vatRegistrations: Readonly<Record<string, { readonly rateBps: bigint }>>;
+  readonly seasonCode: string;
+  readonly payPublicOrigin: string;
+  readonly webhookAwaitMs: number;
+}
 
 export interface CoreConfig {
   readonly postgres: {
@@ -98,6 +129,7 @@ export interface CoreConfig {
     readonly activeSeason: string;
     readonly reconcileGraceSeconds: number;
     readonly redriveAfterSeconds: number;
+    readonly escalateAfterDeferrals: number;
     readonly vendorRetry: {
       readonly baseDelayMs: number;
       readonly maxDelayMs: number;
@@ -106,6 +138,7 @@ export interface CoreConfig {
     readonly webhookAwaitMs: number;
   };
   readonly sweepIntervalMs: number;
+  readonly commerce: CommerceSettings;
 }
 
 function issues(error: z.ZodError, fallback: string): ConfigError {
@@ -135,6 +168,7 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
       activeSeason: e.ACTIVE_SEASON,
       reconcileGraceSeconds: e.VOICE_RECONCILE_GRACE_SECONDS,
       redriveAfterSeconds: e.VOICE_REDRIVE_AFTER_SECONDS,
+      escalateAfterDeferrals: e.VOICE_SWEEP_ESCALATE_AFTER_DEFERRALS,
       vendorRetry: {
         baseDelayMs: e.VOICE_VENDOR_RETRY_BASE_MS,
         maxDelayMs: e.VOICE_VENDOR_RETRY_MAX_MS,
@@ -143,7 +177,30 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
       webhookAwaitMs: e.VOICE_WEBHOOK_AWAIT_MS,
     },
     sweepIntervalMs: e.CORE_SWEEP_INTERVAL_MS,
+    commerce: {
+      catalog: e.PRICING_CATALOG,
+      azVatRegime: e.AZ_VAT_REGIME,
+      foundingBetaEnabled: e.FOUNDING_BETA_ENABLED === 'true',
+      vatRegistrations: parseVatRegistrations(e.VAT_REGISTRATIONS_JSON),
+      seasonCode: e.ACTIVE_SEASON,
+      payPublicOrigin: e.PAY_PUBLIC_ORIGIN.replace(/\/$/, ''),
+      webhookAwaitMs: e.STRIPE_WEBHOOK_AWAIT_MS,
+    },
   };
+}
+
+function parseVatRegistrations(raw: string): Readonly<Record<string, { readonly rateBps: bigint }>> {
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch {
+    throw new ConfigError(['VAT_REGISTRATIONS_JSON: must be JSON']);
+  }
+  const parsed = VatRegistrations.safeParse(json);
+  if (!parsed.success) throw issues(parsed.error, 'VAT_REGISTRATIONS_JSON');
+  return Object.fromEntries(
+    Object.entries(parsed.data).map(([country, r]) => [country, { rateBps: BigInt(r.rate_bps) }]),
+  );
 }
 
 /**
@@ -199,6 +256,24 @@ export function loadProdAdapterConfig(env: Readonly<Record<string, string | unde
   if (e.MAIL_PROVIDER === 'SMTP' && e.SMTP_HOST === undefined) {
     throw new ConfigError(['SMTP_HOST: required when MAIL_PROVIDER=SMTP']);
   }
+  // T4 carry-in B3 / ENG-T4 §0.3 Item 4(a): the six fixed agents are distinct, so NO_AUDIO and QA_AUDIO_30D are disjoint
+  const noAudio = [
+    e.ELEVENLABS_AGENT_ID_NO_AUDIO,
+    e.ELEVENLABS_AGENT_ID_NO_AUDIO_RETRY,
+    e.ELEVENLABS_AGENT_ID_NO_AUDIO_BONUS,
+  ];
+  const qaAudio = [
+    e.ELEVENLABS_AGENT_ID_QA_AUDIO_30D,
+    e.ELEVENLABS_AGENT_ID_QA_AUDIO_30D_RETRY,
+    e.ELEVENLABS_AGENT_ID_QA_AUDIO_30D_BONUS,
+  ];
+  const agentProblems: string[] = [];
+  if (new Set([...noAudio, ...qaAudio]).size !== 6)
+    agentProblems.push('ELEVENLABS_AGENT_ID_*: the 6 agent ids must be distinct');
+  if (noAudio.some((id) => qaAudio.includes(id))) {
+    agentProblems.push('ELEVENLABS_AGENT_ID_*: NO_AUDIO and QA_AUDIO_30D agent sets must be disjoint');
+  }
+  if (agentProblems.length > 0) throw new ConfigError(agentProblems);
   return {
     valkeyUrl: e.VALKEY_URL,
     oidcClientIds: { GOOGLE: e.GOOGLE_OIDC_CLIENT_IDS, APPLE: e.APPLE_OIDC_CLIENT_IDS },

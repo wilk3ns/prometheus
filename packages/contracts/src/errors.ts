@@ -26,6 +26,18 @@ export const ErrorCode = z.enum([
   'WEBHOOK_SIGNATURE_INVALID',
   'DEPENDENCY_DEGRADED',
   'INTERNAL',
+  // ENG-T4 commerce
+  'OUT_OF_CATALOG',
+  'DEADLINE_BUFFER',
+  'MIN_CART_2_APPS_115_EUR',
+  'QUOTE_EXPIRED',
+  'PRICE_CHANGED',
+  'GUARDIAN_REQUIRED',
+  'ATTESTATION_MISSING',
+  'LINK_GONE',
+  'SWAP_LOCKED',
+  // ENG-T4 architect ruling (U-2 pre-merge): retryable, nothing was deleted
+  'ACCOUNT_DELETE_PAYMENT_IN_FLIGHT',
 ]);
 export type ErrorCode = z.infer<typeof ErrorCode>;
 
@@ -41,6 +53,9 @@ export const ProblemDetails = z.strictObject({
   field_errors: z.array(FieldError).optional(),
   /** Extra machine-readable members (RFC 9457 §3.2 extension members), e.g. `notice_copy_key`. */
   notice_copy_key: z.string().optional(),
+  /** ENG-T4 409 PRICE_CHANGED: the re-validated totals the payer must re-confirm, and their hash. */
+  new_totals: z.record(z.string(), z.unknown()).optional(),
+  new_priced_sha256: z.string().optional(),
   trace_id: z.string(),
 });
 export type ProblemDetails = z.infer<typeof ProblemDetails>;
@@ -67,6 +82,16 @@ export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   WEBHOOK_SIGNATURE_INVALID: 401,
   DEPENDENCY_DEGRADED: 503,
   INTERNAL: 500,
+  OUT_OF_CATALOG: 422,
+  DEADLINE_BUFFER: 422,
+  MIN_CART_2_APPS_115_EUR: 422,
+  QUOTE_EXPIRED: 409,
+  PRICE_CHANGED: 409,
+  GUARDIAN_REQUIRED: 422,
+  ATTESTATION_MISSING: 422,
+  LINK_GONE: 410,
+  SWAP_LOCKED: 409,
+  ACCOUNT_DELETE_PAYMENT_IN_FLIGHT: 409,
 };
 
 /** Typed domain/application error carried to the HTTP boundary and rendered as problem+json. */
@@ -80,6 +105,11 @@ export class ApiError extends Error {
       readonly fieldErrors?: readonly FieldError[];
       readonly noticeCopyKey?: string;
       readonly retryAfterSeconds?: number;
+      /** 409 PRICE_CHANGED extension members. */
+      readonly priceChange?: {
+        readonly newTotals: Readonly<Record<string, unknown>>;
+        readonly newPricedSha256: string;
+      };
       /** Overrides the default status (e.g. 422 VALIDATION_FAILED for an incomplete intake). */
       readonly status?: number;
     } = {},

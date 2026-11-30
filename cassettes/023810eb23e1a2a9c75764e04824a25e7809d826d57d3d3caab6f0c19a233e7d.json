@@ -1,0 +1,17 @@
+{
+  "key": "023810eb23e1a2a9c75764e04824a25e7809d826d57d3d3caab6f0c19a233e7d",
+  "material": {
+    "route": "RTE-intake.chat",
+    "promptHash": "2d4c96a14389ef00cf1511b4054a4f62511c2ffd964a8fb8d213b1839a80e53e",
+    "tier": "oa.mini",
+    "excludeFamily": null,
+    "inputHash": "d0b4699797207af98cf82d22252342a2c2639dca4a522a53047c5a187c21ee77"
+  },
+  "note": "intake-eval en-07-unstructured-preferences-capture: synthesized from the Q6 corpus (RTE-intake.chat, oa.mini)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"reply\":\"Thank you, I have noted your details. Which fields of study interest you most?\",\"slot_patches\":[{\"key\":\"annual_budget_eur\",\"value\":7500},{\"key\":\"target_season\",\"value\":\"2027-FALL\"},{\"key\":\"target_degree\",\"value\":\"BACHELOR\"},{\"key\":\"preferred_countries\",\"value\":[\"PL\",\"IT\"]}]}",
+    "inputTokens": 900,
+    "outputTokens": 300
+  }
+}

@@ -32,6 +32,10 @@ const devSecrets = {
   // ENG-T3 voice: ElevenLabs post-call HMAC secret, server-tool shared secret
   voice_webhook_hmac_secret: random,
   voice_tool_shared_secret: random,
+  // ENG-T4 commerce: stripe-fake webhook signing secret, compliance keyed-digest key, fraud-signal pepper
+  stripe_webhook_secret: () => `whsec_local_${random()}`,
+  compliance_digest_key: random,
+  commerce_signal_pepper: random,
 };
 
 mkdirSync(secretsDir, { recursive: true });

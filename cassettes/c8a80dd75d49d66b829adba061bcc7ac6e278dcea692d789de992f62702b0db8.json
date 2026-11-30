@@ -1,0 +1,17 @@
+{
+  "key": "c8a80dd75d49d66b829adba061bcc7ac6e278dcea692d789de992f62702b0db8",
+  "material": {
+    "route": "RTE-intake.chat",
+    "promptHash": "2d4c96a14389ef00cf1511b4054a4f62511c2ffd964a8fb8d213b1839a80e53e",
+    "tier": "oa.mini",
+    "excludeFamily": null,
+    "inputHash": "875dce02cc3226111c3ccbfa0dcd656b38ef384480d5f88cb6d06acab5634603"
+  },
+  "note": "intake-eval ru-07-econ-qrup2-bsc: synthesized from the Q6 corpus (RTE-intake.chat, oa.mini)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"reply\":\"Спасибо, я записал ваши данные. Какие направления обучения вас интересуют больше всего?\",\"slot_patches\":[{\"key\":\"diploma_type\",\"value\":\"CIS_11YR_ATTESTAT\"},{\"key\":\"diploma_status\",\"value\":\"ISSUED\"},{\"key\":\"prior_field_code\",\"value\":\"ECON_QRUP_2\"},{\"key\":\"gpa_normalized_100\",\"value\":87},{\"key\":\"math_grade_100\",\"value\":84},{\"key\":\"prior_instruction_language\",\"value\":\"ru\"},{\"key\":\"target_degree\",\"value\":\"BACHELOR\"},{\"key\":\"preferred_countries\",\"value\":[\"IT\",\"HU\"]},{\"key\":\"annual_budget_eur\",\"value\":3500},{\"key\":\"open_to_scholarships\",\"value\":true}]}",
+    "inputTokens": 900,
+    "outputTokens": 300
+  }
+}

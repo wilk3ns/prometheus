@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { ApiError } from '@prometheus/contracts';
-import type { AppMiddleware, ReplayView } from '../../../http/context.js';
+import type { AppMiddleware, ReplayHydrate, ReplayView } from '../../../http/context.js';
 import { problemResponse } from '../../../http/problem.js';
 import type { AccessTokenPort, IdempotencyStore, IdentityStore } from '../app/ports.js';
 
@@ -46,7 +46,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const idempotency =
   (store: IdempotencyStore) =>
-  (replayView: ReplayView | undefined): AppMiddleware => {
+  (replayView: ReplayView | undefined, hydrate?: ReplayHydrate): AppMiddleware => {
     return async (c, next) => {
       const auth = c.get('auth');
       if (auth === undefined) return problemResponse(c, new ApiError('UNAUTHENTICATED'));
@@ -84,7 +84,9 @@ export const idempotency =
               ),
             );
           }
-          return c.json(stored.replay, begin.status as 200, { 'idempotent-replayed': 'redacted' });
+          const view = stored.replay as Record<string, unknown>;
+          const body = hydrate === undefined ? view : await hydrate(c, view);
+          return c.json(body, begin.status as 200, { 'idempotent-replayed': 'redacted' });
         }
         case 'NEW':
           break;

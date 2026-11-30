@@ -47,6 +47,18 @@ export type {
   EmbedResponse,
   CassetteKeyMaterial,
 } from './adapters/types.js';
-export { type EconomicsPort, type UsageRecord, usd6 } from './econ/economics.js';
+export {
+  type EconomicsPort,
+  type UsageRecord,
+  type LedgerFamily,
+  type CostBasis,
+  usd6,
+} from './econ/economics.js';
+export {
+  EconLedger,
+  type EconExecutor,
+  type BudgetOpening,
+  type RateLookup,
+} from './econ/kysely-econ-ledger.js';
 export { KyselyEconomics } from './econ/kysely-economics.js';
 export { buildAdapters, type AdapterMode } from './factory.js';

@@ -1,0 +1,17 @@
+{
+  "key": "d21f804ee3af77d2080ad775e457c41c464660da9931b83ff45759f5a1b55364",
+  "material": {
+    "route": "RTE-intake.chat",
+    "promptHash": "2d4c96a14389ef00cf1511b4054a4f62511c2ffd964a8fb8d213b1839a80e53e",
+    "tier": "oa.mini",
+    "excludeFamily": null,
+    "inputHash": "95ee8276a96243c70048609e9194bcb4ef965204eeeec941bd7107710e845863"
+  },
+  "note": "intake-eval ru-04-uzbekistan-bsc-applicant: synthesized from the Q6 corpus (RTE-intake.chat, oa.mini)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"reply\":\"Спасибо, я записал ваши данные. Какие направления обучения вас интересуют больше всего?\",\"slot_patches\":[{\"key\":\"diploma_country\",\"value\":\"UZ\"},{\"key\":\"diploma_type\",\"value\":\"CIS_11YR_ATTESTAT\"},{\"key\":\"years_of_schooling\",\"value\":11},{\"key\":\"diploma_status\",\"value\":\"ISSUED\"},{\"key\":\"prior_instruction_language\",\"value\":\"ru\"},{\"key\":\"gpa_normalized_100\",\"value\":83},{\"key\":\"target_degree\",\"value\":\"BACHELOR\"},{\"key\":\"target_season\",\"value\":\"2027-FALL\"},{\"key\":\"preferred_countries\",\"value\":[\"HU\",\"PL\"]},{\"key\":\"annual_budget_eur\",\"value\":4500},{\"key\":\"monthly_living_budget_eur\",\"value\":500}]}",
+    "inputTokens": 900,
+    "outputTokens": 300
+  }
+}

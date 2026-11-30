@@ -1,0 +1,17 @@
+{
+  "key": "c4568667af8e29f169a0401a1c10ec77cf0497f64044fe5f2cfa15c855b05817",
+  "material": {
+    "route": "RTE-intake.chat",
+    "promptHash": "2d4c96a14389ef00cf1511b4054a4f62511c2ffd964a8fb8d213b1839a80e53e",
+    "tier": "oa.mini",
+    "excludeFamily": null,
+    "inputHash": "760420298894438a9fffd110b200a9b58deb0dcbf18dd7476b6b1b86940e1919"
+  },
+  "note": "intake-eval az-03-ielts-obtained-poland-turkey: synthesized from the Q6 corpus (RTE-intake.chat, oa.mini)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"reply\":\"Təşəkkür edirəm, məlumatlarınızı qeyd etdim. Hansı ixtisas sahələri sizi daha çox maraqlandırır?\",\"slot_patches\":[{\"key\":\"diploma_status\",\"value\":\"ISSUED\"},{\"key\":\"diploma_type\",\"value\":\"CIS_11YR_ATTESTAT\"},{\"key\":\"years_of_schooling\",\"value\":11},{\"key\":\"gpa_normalized_100\",\"value\":79},{\"key\":\"prior_field_code\",\"value\":\"STEM_QRUP_1\"},{\"key\":\"target_degree\",\"value\":\"BACHELOR\"},{\"key\":\"preferred_countries\",\"value\":[\"PL\",\"TR\"]},{\"key\":\"annual_budget_eur\",\"value\":5500}]}",
+    "inputTokens": 900,
+    "outputTokens": 300
+  }
+}

@@ -1,11 +1,13 @@
 import { VoiceVendorError, type VoiceAgentPort } from '@prometheus/infra-ports';
-import { AGENT_VARIANT_SECONDS } from '../domain/voice-rules.js';
+import { AGENT_VARIANT_SECONDS, VOICE_LLM_ALLOWLIST, VOICE_LLM_MAX_TOKENS } from '../domain/voice-rules.js';
 import type { StructuredLog } from './voice-meter.js';
 import type { VoiceAvailability } from './ports.js';
 
 /**
- * Voice policy gate (V1 + T3 cycle-2 LOW-1). Voice may start only after the vendor confirmed, for every profile x
- * variant agent, the fixed duration cap (480 / 435 / 465 s) with client overrides disabled. An unverifiable policy
+ * Voice policy gate (V1 + T3 cycle-2 LOW-1 + ENG-T4 Q2 / Item 4). Voice may start only after the vendor confirmed,
+ * for all six profile x variant agents: the fixed duration cap (480 / 435 / 465 s), client overrides disabled,
+ * distinct ids, NO_AUDIO `record_voice === false` (QA_AUDIO_30D: true, 30 days), an allowlisted <= $0.15 LLM with
+ * `max_tokens <= 250` and burst off, and one identical template hash (drift => 503). An unverifiable policy
  * fails closed on VOICE ONLY: the core still boots, voice start returns 503 VOICE_UNAVAILABLE, chat and auth stay
  * up, a P1 `VOICE_POLICY_UNVERIFIED` is raised. Every sweep re-verifies, so a vendor-side policy change disables voice
  * within one sweep and a restored policy re-enables it.
@@ -25,7 +27,11 @@ export class VoicePolicyGate implements VoiceAvailability {
   /** Never throws: the outcome is the availability state. */
   async verify(): Promise<boolean> {
     try {
-      await this.voice.verifyServerSidePolicy(AGENT_VARIANT_SECONDS);
+      await this.voice.verifyServerSidePolicy({
+        maxSecondsByVariant: AGENT_VARIANT_SECONDS,
+        llmAllowlist: VOICE_LLM_ALLOWLIST,
+        maxLlmTokens: VOICE_LLM_MAX_TOKENS,
+      });
       this.verified = true;
     } catch (error) {
       this.verified = false;

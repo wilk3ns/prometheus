@@ -11,6 +11,8 @@ export interface QuotaState {
   readonly secondsUsed: number;
   readonly retryUsed: boolean;
   readonly paidBonusAvailable: boolean;
+  /** ENG-T4 Q4: the ONE paid bonus call was taken (monotonic `paid_bonus_available` stays the entitlement flag). */
+  readonly paidBonusUsed: boolean;
   readonly abuseBanned: boolean;
 }
 
@@ -40,7 +42,10 @@ export type QuotaDecision =
   | { readonly allowed: true; readonly kind: CallKind; readonly maxDurationSeconds: number }
   | { readonly allowed: false };
 
-/** ENG-T3 §4.2 step 3: free first call, one `<45 s` short-drop retry, or a paid bonus call (fixed variants). */
+/**
+ * ENG-T3 §4.2 step 3: free first call, one `<45 s` short-drop retry, or a paid bonus call (fixed variants).
+ * ENG-T4 Q4: the bonus needs `paid_bonus_available AND NOT paid_bonus_used` (exactly one paid bonus call).
+ */
 export function decideVoiceCall(q: QuotaState): QuotaDecision {
   if (q.abuseBanned) return { allowed: false };
   if (q.callsUsed === 0)
@@ -48,7 +53,11 @@ export function decideVoiceCall(q: QuotaState): QuotaDecision {
   if (q.callsUsed === 1 && !q.retryUsed && q.secondsUsed < SHORT_DROP_SECONDS) {
     return { allowed: true, kind: 'RETRY', maxDurationSeconds: AGENT_VARIANT_SECONDS.RETRY };
   }
-  if (q.paidBonusAvailable && q.secondsUsed + AGENT_VARIANT_SECONDS.BONUS <= BONUS_TOTAL_SECONDS) {
+  if (
+    q.paidBonusAvailable &&
+    !q.paidBonusUsed &&
+    q.secondsUsed + AGENT_VARIANT_SECONDS.BONUS <= BONUS_TOTAL_SECONDS
+  ) {
     return { allowed: true, kind: 'BONUS', maxDurationSeconds: AGENT_VARIANT_SECONDS.BONUS };
   }
   return { allowed: false };
@@ -80,6 +89,18 @@ export function voicePlatformUsd(seconds: number, usdPerMinute: number): number 
 /** GR-CB-008: USD cap of one voice call (platform + conversation LLM). */
 export const VOICE_CALL_CAP_USD = 0.79;
 
+/** ENG-T4 Q2: per-call ceiling of the vendor-side conversation LLM ($0.64 platform for 480 s + $0.15 <= $0.79). */
+export const VOICE_LLM_CEILING_USD = 0.15;
+
+/** ENG-T4 Q2: the only agent LLMs voice may run on (fast mini / flash tiers), with bounded output and burst off. */
+export const VOICE_LLM_ALLOWLIST: readonly string[] = [
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
+  'gpt-4.1-mini',
+  'gpt-4o-mini',
+];
+export const VOICE_LLM_MAX_TOKENS = 250;
+
 /** Opaque budget / ledger key of one voice call: the slot id, meaningless once the account is deleted. */
 export function voiceCallKey(slotId: string): string {
   return 'voice:' + slotId;
@@ -104,16 +125,18 @@ export function reserveCall(q: QuotaState, kind: CallKind, reservedSeconds: numb
     callsUsed: q.callsUsed + 1,
     secondsUsed: Math.min(secondsCap(q.paidBonusAvailable), q.secondsUsed + reservedSeconds),
     retryUsed: q.retryUsed || kind === 'RETRY',
+    paidBonusUsed: q.paidBonusUsed || kind === 'BONUS',
   };
 }
 
-/** MINT_FAILED compensation: the reservation is returned exactly (no call happened). */
+/** MINT_FAILED compensation: the reservation is returned exactly (no call happened; Q4 resets the bonus flag). */
 export function refundCall(q: QuotaState, kind: CallKind, reservedSeconds: number): QuotaState {
   return {
     ...q,
     callsUsed: Math.max(0, q.callsUsed - 1),
     secondsUsed: Math.max(0, q.secondsUsed - reservedSeconds),
     retryUsed: kind === 'RETRY' ? false : q.retryUsed,
+    paidBonusUsed: kind === 'BONUS' ? false : q.paidBonusUsed,
   };
 }
 
@@ -185,8 +208,10 @@ export type DisclosureDecision =
 /**
  * ENG-T3 §4.2 (B3):
  *  - CHAT: `intake.chat.ai_banner` -> TEXT_CHAT / NO_AUDIO, AI_CHAT_DISCLOSURE;
- *  - VOICE, UZ citizenship or residence (GR-PRV-006): either voice banner accepted, coerced to NO_AUDIO; logs
- *    AI_VOICE_DISCLOSURE (`intake.voice.ai_banner`) + VOICE_QA_AUDIO_30D granted=false when audio was requested;
+ *  - VOICE, UZ citizenship or residence (GR-PRV-006): either voice banner accepted, coerced to NO_AUDIO. ENG-T4 Q5:
+ *    never a hash the user did not see: AI_VOICE_DISCLOSURE (granted) binds the banner the client SUBMITTED; if that
+ *    was `intake.voice.qa_audio_banner` with `store_audio: true`, VOICE_QA_AUDIO_30D is recorded granted=false
+ *    with that same banner (the call still runs on NO_AUDIO);
  *  - VOICE, non-UZ: store_audio=false needs `intake.voice.ai_banner` (NO_AUDIO); store_audio=true needs
  *    `intake.voice.qa_audio_banner` (QA_AUDIO_30D, AI_VOICE_DISCLOSURE + VOICE_QA_AUDIO_30D granted=true).
  */
@@ -207,23 +232,22 @@ export function decideDisclosure(
     };
   }
   if (input.uzbekistan) {
-    if (!matches('intake.voice.ai_banner') && !matches('intake.voice.qa_audio_banner')) return { ok: false };
+    const shown: DisclosureKey | undefined = matches('intake.voice.ai_banner')
+      ? 'intake.voice.ai_banner'
+      : matches('intake.voice.qa_audio_banner')
+        ? 'intake.voice.qa_audio_banner'
+        : undefined;
+    if (shown === undefined) return { ok: false };
     return {
       ok: true,
       modality: 'WEBRTC_VOICE',
       profile: 'NO_AUDIO',
       storeAudio: false,
-      disclosureKey: 'intake.voice.ai_banner',
+      disclosureKey: shown,
       consents: [
-        { kind: 'AI_VOICE_DISCLOSURE', granted: true, copyKey: 'intake.voice.ai_banner' },
-        ...(input.storeAudioRequested
-          ? [
-              {
-                kind: 'VOICE_QA_AUDIO_30D' as const,
-                granted: false,
-                copyKey: 'intake.voice.qa_audio_banner' as const,
-              },
-            ]
+        { kind: 'AI_VOICE_DISCLOSURE', granted: true, copyKey: shown },
+        ...(input.storeAudioRequested && shown === 'intake.voice.qa_audio_banner'
+          ? [{ kind: 'VOICE_QA_AUDIO_30D' as const, granted: false, copyKey: shown }]
           : []),
       ],
     };
@@ -266,11 +290,14 @@ export interface IntentContext {
   readonly utmClass: string | undefined;
   readonly coldTrafficMode: ColdTrafficMode;
   readonly quota: QuotaDecision;
+  /** ENG-T4 §0.3 5(a): the vendor agent policy is verified (voice not degraded / killed). */
+  readonly voiceAvailable: boolean;
 }
 
 export interface IntentDecision {
   readonly route: 'VOICE_ELIGIBLE' | 'CHAT_REDIRECT';
-  readonly reason: 'VOICE_AVAILABLE' | 'COLD_TRAFFIC_CHAT_ONLY' | 'VOICE_QUOTA_EXHAUSTED';
+  readonly reason:
+    'VOICE_AVAILABLE' | 'COLD_TRAFFIC_CHAT_ONLY' | 'VOICE_QUOTA_EXHAUSTED' | 'VOICE_UNAVAILABLE';
 }
 
 /** CB-01: cold paid traffic is chat-only while the breaker mode says so (enforced at session start too). */
@@ -278,8 +305,12 @@ export function coldTrafficBlocksVoice(mode: ColdTrafficMode, utmClass: string |
   return mode === 'CHAT_REDIRECT_COLD' && utmClass === 'COLD';
 }
 
-/** The three taps are recorded by the caller; routing depends only on CB-01 and the voice quota (ENG-T3 §4.1). */
+/**
+ * The three taps are recorded by the caller; routing depends only on voice availability (ENG-T4 5(a): degraded or
+ * killed voice redirects to chat), CB-01 and the voice quota (ENG-T3 §4.1).
+ */
 export function decideIntentRoute(_taps: IntentRouteRequest, ctx: IntentContext): IntentDecision {
+  if (!ctx.voiceAvailable) return { route: 'CHAT_REDIRECT', reason: 'VOICE_UNAVAILABLE' };
   if (coldTrafficBlocksVoice(ctx.coldTrafficMode, ctx.utmClass)) {
     return { route: 'CHAT_REDIRECT', reason: 'COLD_TRAFFIC_CHAT_ONLY' };
   }
