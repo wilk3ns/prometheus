@@ -185,10 +185,12 @@ export async function openCoreRuntime(
     crypto,
     rateLimit: adapters.rateLimit,
     clock,
+    // ORDER MATTERS: the commerce hook runs first because it may refuse the deletion (409
+    // ACCOUNT_DELETE_PAYMENT_IN_FLIGHT) before any destructive step (vendor purge, tombstone, redaction)
     cleanupHooks: [
+      commerce.cleanupHook,
       voiceCleanupHook(intakeStore, workflow),
       chatTombstoneHook(intakeStore, chatAnchorRef, clock),
-      commerce.cleanupHook,
     ],
   });
   const intake = new IntakeService({

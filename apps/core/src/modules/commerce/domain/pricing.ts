@@ -132,6 +132,8 @@ export interface PricedOrder {
   readonly allocations: readonly CreditAllocation[];
   readonly taxJurisdiction: string;
   readonly azVatRegime: AzVatRegime;
+  /** Swap deltas only (review M-11): cents below the Stripe minimum that were waived instead of charged. */
+  readonly waivedBelowMinimumCents?: bigint;
 }
 
 export type WaterfallError = 'MIN_CART_2_APPS_115_EUR' | 'VAT_REGISTRATION_PENDING' | 'EMPTY_CART';

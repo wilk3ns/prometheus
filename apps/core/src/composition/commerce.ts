@@ -119,8 +119,9 @@ export async function wireCommerce(deps: {
     clock,
     isMinor,
     ipRef: deps.ipRef,
+    log,
   });
-  const post = new PostPaymentService({ orders, post: postStore, checkout, workflows, config });
+  const post = new PostPaymentService({ orders, post: postStore, checkout, workflows, config, log });
   const webhooks = new StripeWebhooks({
     vendor: adapters.payments,
     payments,

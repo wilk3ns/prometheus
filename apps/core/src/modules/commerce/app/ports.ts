@@ -142,6 +142,9 @@ export interface NewOrderRequest {
 export type NewOrderOutcome =
   | { readonly kind: 'CREATED'; readonly order: OrderView }
   | { readonly kind: 'QUOTE_EXPIRED' }
+  /** Review H-1: the quoted swap no longer holds (application changed, item swapped, another delta order). */
+  | { readonly kind: 'SWAP_STALE' }
+  | { readonly kind: 'SWAP_LOCKED' }
   | { readonly kind: 'PRICE_CHANGED'; readonly cart: PricedCart }
   | { readonly kind: 'PRICING_FAILED'; readonly failure: PricingFailure };
 
@@ -154,7 +157,13 @@ export interface PayLinkView {
 
 export type PayCheckoutOutcome =
   | { readonly kind: 'READY'; readonly order: OrderView }
-  | { readonly kind: 'PRICE_CHANGED'; readonly order: OrderView; readonly repriced: boolean }
+  | {
+      readonly kind: 'PRICE_CHANGED';
+      readonly order: OrderView;
+      readonly repriced: boolean;
+      /** M-3: the intent detached by the re-price (to cancel at Stripe), if any. */
+      readonly detachedIntentId: string | null;
+    }
   | { readonly kind: 'GONE' }
   | { readonly kind: 'PRICING_FAILED'; readonly failure: PricingFailure };
 
@@ -180,12 +189,14 @@ export interface OrderStore {
   /** SERIALIZABLE: re-price (hash must match the quote), insert order + items, reserve credits, timers, logs, link. */
   createOrder(request: NewOrderRequest): Promise<NewOrderOutcome>;
   /** Stores the PaymentIntent id while the order is still open and has none; false otherwise. */
-  attachIntent(orderId: string, intentId: string): Promise<boolean>;
+  attachIntent(orderId: string, intentId: string, pricedSha256: string): Promise<boolean>;
   findOrder(orderId: string): Promise<OrderView | undefined>;
   /** `University — Programme` display names per order item (wiki read; receipts). */
   lineNames(orderId: string): Promise<Map<string, string>>;
   findOrderByIntent(intentId: string): Promise<OrderView | undefined>;
   openOrderIds(applicantId: string): Promise<string[]>;
+  /** Paid orders whose VÕS § 55 receipt is not recorded as delivered (its run may still be active). */
+  undeliveredReceiptOrderIds(applicantId: string): Promise<string[]>;
   findLink(tokenSha256: string): Promise<PayLinkView | undefined>;
   /** Revokes the active link and inserts a fresh 24 h one (same order, intent and reservation). */
   regenerateLink(orderId: string, applicantId: string, tokenSha256: string): Promise<PayLinkView | undefined>;
@@ -205,6 +216,8 @@ export type PaidCommit =
   | { readonly kind: 'PAID'; readonly lateSuccess: boolean; readonly applicationIds: readonly string[] }
   | { readonly kind: 'ALREADY_PAID' }
   | { readonly kind: 'LATE_SUCCESS_UNFUNDED' }
+  /** Review H-1: a swap-delta payment whose quoted swap no longer holds (nothing was written). */
+  | { readonly kind: 'SWAP_STALE' }
   | { readonly kind: 'NOT_PAYABLE'; readonly status: OrderStatus };
 
 export interface PaidFacts {
@@ -229,6 +242,8 @@ export interface PaymentStore {
   /** SERIALIZABLE WF-01 commit (incl. the late-success re-reservation of a CANCELLED order). */
   paidCommit(orderId: string, facts: PaidFacts): Promise<PaidCommit>;
   markFailed(orderId: string): Promise<void>;
+  /** H-2: after a confirmed full refund: FAILED + credit reservations released (one SERIALIZABLE transaction). */
+  failAndRelease(orderId: string): Promise<number>;
   /** Checkout IP country of the order's ACCEPTED Non-EU evidence. */
   checkoutIpCountry(orderId: string): Promise<string | null>;
   /** VÕS § 55: `vos_55_email_delivered_at` + the chained DELIVERY_PROOF row (idempotent per order). */
@@ -296,6 +311,8 @@ export interface CommerceWorkflowsPort {
   vest(targetId: string, target: 'CREDIT' | 'CAC_PAYOUT'): Promise<string>;
   /** WF-10 `dispute:${disputeId}`. */
   dispute(disputeId: string, intentId: string): Promise<string>;
+  /** True while the asynchronous VÕS § 55 receipt run of an order (`order-receipt:${orderId}`) is still active. */
+  receiptPending(orderId: string): Promise<boolean>;
   /** WF-18 `parent-link-expiry:${linkId}`. */
   linkExpiry(linkId: string): Promise<string>;
 }

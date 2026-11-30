@@ -137,17 +137,25 @@ function toTimer(r: Selectable<DB['apps.due_timer']>): DueTimer {
     targetId: r.target_id,
     payload: typeof payload === 'object' && payload !== null && !Array.isArray(payload) ? payload : {},
     runAt: r.run_at,
+    attempts:
+      typeof payload === 'object' &&
+      payload !== null &&
+      !Array.isArray(payload) &&
+      typeof payload['_attempts'] === 'number'
+        ? payload['_attempts']
+        : 0,
   };
 }
 
 export class KyselyDueTimerStore implements DueTimerStore {
   constructor(private readonly db: Database) {}
 
-  async claimDue(asOfUtc: Date, limit: number): Promise<DueTimer[]> {
+  async claimDue(asOfUtc: Date, limit: number, kinds: readonly TimerKind[]): Promise<DueTimer[]> {
     const { rows } = await sql<Selectable<DB['apps.due_timer']>>`
       UPDATE apps.due_timer t SET claimed_at = now()
         FROM (SELECT id FROM apps.due_timer
                WHERE run_at <= ${asOfUtc} AND fired_at IS NULL AND cancelled_at IS NULL
+                 AND kind = ANY(${[...kinds]}::text[])
                  AND (claimed_at IS NULL OR claimed_at < now() - interval '5 minutes')
                ORDER BY run_at, id
                LIMIT ${limit}
@@ -165,7 +173,16 @@ export class KyselyDueTimerStore implements DueTimerStore {
       .execute();
   }
 
-  async releaseClaim(id: string): Promise<void> {
-    await this.db.updateTable('apps.due_timer').set({ claimed_at: null }).where('id', '=', id).execute();
+  async recordFailure(id: string, attempts: number, nextRunAt: Date, deadLetter: boolean): Promise<void> {
+    await sql`
+      UPDATE apps.due_timer
+         SET claimed_at = NULL,
+             run_at = ${nextRunAt},
+             cancelled_at = CASE WHEN ${deadLetter}::boolean THEN now() ELSE cancelled_at END,
+             payload_json = payload_json
+               || jsonb_build_object('_attempts', ${attempts}::int,
+                                     '_first_run_at', coalesce(payload_json->'_first_run_at', to_jsonb(run_at)),
+                                     '_dead_letter', ${deadLetter}::boolean)
+       WHERE id = ${id}::uuid`.execute(this.db);
   }
 }

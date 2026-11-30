@@ -14,7 +14,85 @@ const MAIL_RETRY = { retriesAllowed: true, maxAttempts: 5, intervalSeconds: 2, b
 
 export const orderPaidWorkflowId = (intentId: string): string => `order-paid:${intentId}`;
 
+/**
+ * The run id to start or join for `base`. A deterministic id makes a replay join the same run, but a run that ended
+ * in ERROR would replay its recorded error forever (a retried timer / webhook could never make progress), so the next
+ * attempt gets `base:r1`, `base:r2`, ... Every step is idempotent (vendor keys, conditional commits).
+ */
+async function liveRunId(base: string): Promise<string> {
+  for (let n = 0; ; n += 1) {
+    const id = n === 0 ? base : `${base}:r${n}`;
+    const status = await DBOS.getWorkflowStatus(id);
+    if (status === null || (status.status !== 'ERROR' && status.status !== 'MAX_RECOVERY_ATTEMPTS_EXCEEDED'))
+      return id;
+  }
+}
+
+/** The newest existing run of `base` (`base` itself when none exists). */
+async function latestRunId(base: string): Promise<string> {
+  let latest = base;
+  for (let n = 1; (await DBOS.getWorkflowStatus(`${base}:r${n}`)) !== null; n += 1) latest = `${base}:r${n}`;
+  return latest;
+}
+
 export function registerCommerceWorkflows(steps: PaymentLifecycle): CommerceWorkflowsPort {
+  const alert = (
+    event: string,
+    severity: 'P0' | 'P1' | 'P2',
+    fields: Record<string, unknown>,
+    name = 'alert',
+  ) => DBOS.runStep(() => Promise.resolve(steps.alert(event, severity, fields)), { name });
+
+  /**
+   * VÕS § 55 receipt as its OWN durable workflow (`order-receipt:${orderId}`), started and NOT awaited by WF-01:
+   * mail retries never hold up WF-01, `closeUnpaidOrder` or the WF-21 timer sweep (review M-6). Idempotent: a
+   * delivered order is never mailed twice.
+   */
+  const receipt = DBOS.registerWorkflow(
+    async (orderId: string, intentId: string | null): Promise<boolean> => {
+      try {
+        return await DBOS.runStep(() => steps.sendReceipt(orderId, intentId), {
+          name: 'vos55-receipt',
+          ...MAIL_RETRY,
+        });
+      } catch (error) {
+        await alert('RECEIPT_DELIVERY_FAILED', 'P0', { orderId });
+        throw error;
+      }
+    },
+    { name: 'WF-01R.OrderReceipt' },
+  );
+  const startReceipt = async (orderId: string, intentId: string | null) => {
+    await DBOS.startWorkflow(receipt, { workflowID: await liveRunId(`order-receipt:${orderId}`) })(
+      orderId,
+      intentId,
+    );
+  };
+
+  /**
+   * Full refund FIRST; only once the vendor confirmed it does the order become FAILED with its credit reservations
+   * released (one SERIALIZABLE transaction, review H-2 / ruling item 4). A refund that keeps failing leaves the order
+   * FAILED with its credits RESERVED and raises P0 `PAYMENT_REFUND_FAILED` (ops).
+   */
+  const refundThenRelease = async (
+    intentId: string,
+    orderId: string,
+    key: string,
+    event: string,
+    severity: 'P0' | 'P1',
+  ): Promise<string> => {
+    try {
+      await DBOS.runStep(() => steps.refund(intentId, key), { name: 'refund', ...VENDOR_RETRY });
+    } catch {
+      await DBOS.runStep(() => steps.markFailed(orderId), { name: 'mark-failed' });
+      await alert('PAYMENT_REFUND_FAILED', 'P0', { intentId, orderId, refundKey: key, creditsKept: true });
+      return 'FAILED';
+    }
+    const released = await DBOS.runStep(() => steps.failAndRelease(orderId), { name: 'fail-and-release' });
+    await alert(event, severity, { intentId, orderId, refunded: true, creditsReleased: released });
+    return 'FAILED';
+  };
+
   const paid = DBOS.registerWorkflow(
     async (intentId: string): Promise<string> => {
       const verdict = await DBOS.runStep(() => steps.verifyPaid(intentId), {
@@ -25,34 +103,38 @@ export function registerCommerceWorkflows(steps: PaymentLifecycle): CommerceWork
         case 'NOT_SUCCEEDED':
           return 'NOT_SUCCEEDED';
         case 'UNKNOWN_ORDER':
-          await DBOS.runStep(
-            () =>
-              Promise.resolve(steps.alert('PAYMENT_MISMATCH', 'P0', { intentId, reason: 'UNKNOWN_ORDER' })),
-            { name: 'alert' },
-          );
+          await alert('PAYMENT_MISMATCH', 'P0', { intentId, reason: 'UNKNOWN_ORDER' });
           return 'UNKNOWN_ORDER';
         case 'MISMATCH':
+          // credits stay RESERVED: released only by an audited ops action (architect ruling item 4, T6)
           await DBOS.runStep(() => steps.markFailed(verdict.orderId), { name: 'mark-failed' });
-          await DBOS.runStep(
-            () =>
-              Promise.resolve(steps.alert('PAYMENT_MISMATCH', 'P0', { intentId, orderId: verdict.orderId })),
-            { name: 'alert' },
-          );
+          await alert('PAYMENT_MISMATCH', 'P0', { intentId, orderId: verdict.orderId, creditsKept: true });
           return 'FAILED';
+        case 'FOREIGN_INTENT':
+          // review M-4: a second / detached / orphaned payment never touches the order; it is refunded in full
+          try {
+            await DBOS.runStep(() => steps.refund(intentId, `foreign-intent-refund:${intentId}`), {
+              name: 'refund',
+              ...VENDOR_RETRY,
+            });
+          } catch {
+            await alert('PAYMENT_REFUND_FAILED', 'P0', {
+              intentId,
+              orderId: verdict.orderId,
+              reason: 'FOREIGN_INTENT',
+            });
+            return 'FOREIGN_INTENT';
+          }
+          await alert('PAYMENT_FOREIGN_INTENT_REFUNDED', 'P0', { intentId, orderId: verdict.orderId });
+          return 'FOREIGN_INTENT_REFUNDED';
         case 'EU_RESIDENCY':
-          await DBOS.runStep(() => steps.markFailed(verdict.orderId), { name: 'mark-failed' });
-          await DBOS.runStep(() => steps.refund(intentId, `eu-residency-refund:${intentId}`), {
-            name: 'refund',
-            ...VENDOR_RETRY,
-          });
-          await DBOS.runStep(
-            () =>
-              Promise.resolve(
-                steps.alert('EU_RESIDENCY_NOT_SUPPORTED', 'P1', { intentId, orderId: verdict.orderId }),
-              ),
-            { name: 'alert' },
+          return refundThenRelease(
+            intentId,
+            verdict.orderId,
+            `eu-residency-refund:${intentId}`,
+            'EU_RESIDENCY_NOT_SUPPORTED',
+            'P1',
           );
-          return 'FAILED';
         case 'OK':
           break;
       }
@@ -60,47 +142,32 @@ export function registerCommerceWorkflows(steps: PaymentLifecycle): CommerceWork
       const commit = await DBOS.runStep(() => steps.commitPaid(orderId, intentId), { name: 'commit-paid' });
       switch (commit.kind) {
         case 'LATE_SUCCESS_UNFUNDED':
-          await DBOS.runStep(() => steps.markFailed(orderId), { name: 'mark-failed' });
-          await DBOS.runStep(() => steps.refund(intentId, `late-success-refund:${intentId}`), {
-            name: 'refund',
-            ...VENDOR_RETRY,
-          });
-          await DBOS.runStep(
-            () =>
-              Promise.resolve(
-                steps.alert('PAYMENT_LATE_SUCCESS', 'P0', { intentId, orderId, refunded: true }),
-              ),
-            { name: 'alert' },
+          return refundThenRelease(
+            intentId,
+            orderId,
+            `late-success-refund:${intentId}`,
+            'PAYMENT_LATE_SUCCESS',
+            'P0',
           );
-          return 'FAILED';
+        case 'SWAP_STALE':
+          return refundThenRelease(
+            intentId,
+            orderId,
+            `swap-stale-refund:${intentId}`,
+            'PAYMENT_SWAP_STALE',
+            'P0',
+          );
         case 'NOT_PAYABLE':
-          await DBOS.runStep(
-            () =>
-              Promise.resolve(
-                steps.alert('PAYMENT_ON_CLOSED_ORDER', 'P0', { intentId, orderId, status: commit.status }),
-              ),
-            { name: 'alert' },
-          );
+          await alert('PAYMENT_ON_CLOSED_ORDER', 'P0', { intentId, orderId, status: commit.status });
           return commit.status;
         case 'PAID':
-          if (commit.lateSuccess) {
-            await DBOS.runStep(
-              () =>
-                Promise.resolve(
-                  steps.alert('PAYMENT_LATE_SUCCESS', 'P1', { intentId, orderId, refunded: false }),
-                ),
-              { name: 'alert' },
-            );
-          }
+          if (commit.lateSuccess)
+            await alert('PAYMENT_LATE_SUCCESS', 'P1', { intentId, orderId, refunded: false });
           break;
         case 'ALREADY_PAID':
           break;
       }
-      // VÕS § 55: the receipt goes out in the same run (<= 60 s), with its chained delivery proof
-      await DBOS.runStep(() => steps.sendReceipt(orderId, intentId), {
-        name: 'vos55-receipt',
-        ...MAIL_RETRY,
-      });
+      await startReceipt(orderId, intentId);
       return 'PAID';
     },
     { name: 'WF-01.OrderPaid' },
@@ -109,8 +176,16 @@ export function registerCommerceWorkflows(steps: PaymentLifecycle): CommerceWork
   const zeroPaid = DBOS.registerWorkflow(
     async (orderId: string): Promise<string> => {
       const commit = await DBOS.runStep(() => steps.commitPaid(orderId, null), { name: 'commit-paid' });
+      if (commit.kind === 'SWAP_STALE') {
+        // nothing was charged: FAILED + release, P0
+        const released = await DBOS.runStep(() => steps.failAndRelease(orderId), {
+          name: 'fail-and-release',
+        });
+        await alert('PAYMENT_SWAP_STALE', 'P0', { orderId, refunded: false, creditsReleased: released });
+        return 'FAILED';
+      }
       if (commit.kind !== 'PAID' && commit.kind !== 'ALREADY_PAID') return commit.kind;
-      await DBOS.runStep(() => steps.sendReceipt(orderId, null), { name: 'vos55-receipt', ...MAIL_RETRY });
+      await startReceipt(orderId, null);
       return 'PAID';
     },
     { name: 'WF-01.OrderPaidZero' },
@@ -131,9 +206,9 @@ export function registerCommerceWorkflows(steps: PaymentLifecycle): CommerceWork
           if (state === 'succeeded') {
             // WF-01 owns a succeeded payment: the close never touches the order; it makes sure WF-01 runs even if
             // the webhook is late or lost (same deterministic id as the webhook's run) and waits for it to commit
-            const child = await DBOS.startWorkflow(paid, { workflowID: orderPaidWorkflowId(intentId) })(
-              intentId,
-            );
+            const child = await DBOS.startWorkflow(paid, {
+              workflowID: await liveRunId(orderPaidWorkflowId(intentId)),
+            })(intentId);
             await child.getResult();
             return 'SUCCEEDED_NOOP';
           }
@@ -169,7 +244,7 @@ export function registerCommerceWorkflows(steps: PaymentLifecycle): CommerceWork
     const snap = await steps.snapshot(orderId);
     if (!snap.open) return 'NOT_OPEN';
     const handle = await DBOS.startWorkflow(close, {
-      workflowID: `close-order:${orderId}:${reason}:${snap.rearmCount}`,
+      workflowID: await liveRunId(`close-order:${orderId}:${reason}:${snap.rearmCount}`),
     })(orderId, reason);
     return handle.getResult();
   };
@@ -241,7 +316,7 @@ export function registerCommerceWorkflows(steps: PaymentLifecycle): CommerceWork
       if (orderId === null) return 'NOOP';
       const snap = await DBOS.runStep(() => steps.snapshot(orderId), { name: 'snapshot' });
       const handle = await DBOS.startWorkflow(close, {
-        workflowID: `close-order:${orderId}:LINK_EXPIRED:${snap.rearmCount}`,
+        workflowID: await liveRunId(`close-order:${orderId}:LINK_EXPIRED:${snap.rearmCount}`),
       })(orderId, 'LINK_EXPIRED');
       return handle.getResult();
     },
@@ -252,19 +327,27 @@ export function registerCommerceWorkflows(steps: PaymentLifecycle): CommerceWork
     wf: (...args: A) => Promise<string>,
     workflowID: string,
     ...args: A
-  ): Promise<string> => (await DBOS.startWorkflow(wf, { workflowID })(...args)).getResult();
+  ): Promise<string> =>
+    (await DBOS.startWorkflow(wf, { workflowID: await liveRunId(workflowID) })(...args)).getResult();
 
   return {
     closeUnpaidOrder: closeOrder,
     async orderPaid(intentId) {
-      const handle = await DBOS.startWorkflow(paid, { workflowID: orderPaidWorkflowId(intentId) })(intentId);
+      const handle = await DBOS.startWorkflow(paid, {
+        workflowID: await liveRunId(orderPaidWorkflowId(intentId)),
+      })(intentId);
       return { workflowId: handle.workflowID, result: handle.getResult() };
     },
     async zeroOrderPaid(orderId) {
-      const handle = await DBOS.startWorkflow(zeroPaid, { workflowID: `order-paid:zero:${orderId}` })(
-        orderId,
-      );
+      const handle = await DBOS.startWorkflow(zeroPaid, {
+        workflowID: await liveRunId(`order-paid:zero:${orderId}`),
+      })(orderId);
       return { workflowId: handle.workflowID, result: handle.getResult() };
+    },
+    async receiptPending(orderId) {
+      const status = await DBOS.getWorkflowStatus(await latestRunId(`order-receipt:${orderId}`));
+      // no run yet: WF-01 committed PAID and is about to start it
+      return status === null || ['PENDING', 'ENQUEUED', 'DELAYED', 'SUSPENDED'].includes(status.status);
     },
     scenarioA: (orderId, itemId, choice) =>
       run(scenarioA, `scenario-a-exec:${itemId}`, orderId, itemId, choice),

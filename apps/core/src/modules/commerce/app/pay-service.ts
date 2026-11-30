@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { ApiError, type Locale, type PayCheckoutRequest } from '@prometheus/contracts';
-import type { PaymentPort, RateLimitPort } from '@prometheus/infra-ports';
+import { PaymentUnexpectedStateError, type PaymentPort, type RateLimitPort } from '@prometheus/infra-ports';
 import type { ClockPort } from '@prometheus/kernel';
 import { assertAttestations, declineHelp } from './copy-bound.js';
 import {
@@ -52,6 +52,7 @@ export interface PayServiceDeps {
   readonly isMinor: (dob: string, nowUtc: Date) => boolean;
   /** Opaque per-IP reference for the Valkey buckets (no raw IP at rest, even ephemeral). */
   readonly ipRef: (ip: string) => string;
+  readonly log: (event: Record<string, unknown>) => void;
 }
 
 export class PayService {
@@ -162,10 +163,18 @@ export class PayService {
       order.applicantId === null ? undefined : await this.deps.orders.readBuyer(order.applicantId);
     if (buyer === undefined) throw new ApiError('LINK_GONE');
     // the card country is known once the payer tried a card on this order's intent (a failed / pending attempt)
-    const priorCard =
+    const prior =
       order.providerPaymentIntentId === null
         ? undefined
-        : (await this.deps.payments.retrievePaymentFacts(order.providerPaymentIntentId)).cardBinCountry;
+        : await this.deps.payments.retrievePaymentFacts(order.providerPaymentIntentId);
+    // review M-3: while the attached intent is processing or already succeeded nothing may be re-priced or re-signed
+    if (prior?.status === 'processing' || prior?.status === 'succeeded') {
+      throw new ApiError(
+        'STATE_CONFLICT',
+        'PAYMENT_IN_PROGRESS: a payment for this order is being processed',
+      );
+    }
+    const priorCard = prior?.cardBinCountry;
     await this.deps.checkout.assertNonEu(buyer, facts, order.id, priorCard);
     const minor = buyer.dob !== null && this.deps.isMinor(buyer.dob, this.deps.clock.now());
     assertAttestations(body.locale, body.attestations, minor, body.guardian);
@@ -182,16 +191,7 @@ export class PayService {
         throw pricingError(outcome.failure);
       case 'PRICE_CHANGED': {
         const o = outcome.order;
-        if (outcome.repriced && o.providerPaymentIntentId !== null && o.gross > 0n) {
-          // keep the intent's amount equal to the re-validated totals (vendor idempotency per new hash)
-          await this.deps.payments.createOrUpdatePaymentIntent({
-            orderId: o.id,
-            amountCents: o.gross,
-            pricedSha256: o.pricedSha256,
-            existingIntentId: o.providerPaymentIntentId,
-            idempotencyKey: `reprice:${o.id}:${o.pricedSha256}`,
-          });
-        }
+        if (outcome.detachedIntentId !== null) await this.cancelDetached(outcome.detachedIntentId, o.id);
         throw new ApiError('PRICE_CHANGED', undefined, {
           priceChange: { newTotals: orderTotalsView(o, vatBlockStateOf(o)), newPricedSha256: o.pricedSha256 },
         });
@@ -209,6 +209,19 @@ export class PayService {
       gross_eur_cents: Number(ready.gross),
       payment_intent_client_secret: settled.clientSecret,
     };
+  }
+
+  /**
+   * M-3: the intent detached by a re-price is CANCELLED at Stripe (never re-amounted), so its client secret is dead.
+   * If it succeeded in the race window, WF-01 refunds it in full as a foreign intent (it is no longer attached).
+   */
+  private async cancelDetached(intentId: string, orderId: string): Promise<void> {
+    try {
+      await this.deps.payments.cancelPaymentIntent(intentId, `reprice-cancel:${intentId}`);
+    } catch (error) {
+      if (!(error instanceof PaymentUnexpectedStateError)) throw error;
+      this.deps.log({ event: 'REPRICE_CANCEL_LOST_RACE', severity: 'P1', orderId, intentId });
+    }
   }
 
   async declineHelp(locale: Locale, ip: string | undefined) {

@@ -306,6 +306,10 @@ export class CheckoutService {
     switch (outcome.kind) {
       case 'QUOTE_EXPIRED':
         throw new ApiError('QUOTE_EXPIRED');
+      case 'SWAP_LOCKED':
+        throw new ApiError('SWAP_LOCKED');
+      case 'SWAP_STALE':
+        throw new ApiError('STATE_CONFLICT', 'SWAP_STALE: this swap quote no longer matches the application');
       case 'PRICE_CHANGED':
         throw priceChanged(outcome.cart);
       case 'PRICING_FAILED':
@@ -319,19 +323,25 @@ export class CheckoutService {
   async mintIntent(order: OrderView): Promise<string> {
     let minted: { intentId: string; clientSecret: string };
     try {
-      minted = await this.deps.payments.createOrUpdatePaymentIntent({
-        orderId: order.id,
-        amountCents: order.gross,
-        pricedSha256: order.pricedSha256,
-        existingIntentId: order.providerPaymentIntentId ?? undefined,
-        idempotencyKey: `pi:${order.id}:${order.pricedSha256}`,
-      });
+      if (order.providerPaymentIntentId !== null) {
+        // an attached intent is reused as is: its amount is never mutated (M-3)
+        const intentId = order.providerPaymentIntentId;
+        minted = { intentId, clientSecret: await this.deps.payments.retrieveClientSecret(intentId) };
+      } else
+        minted = await this.deps.payments.createOrUpdatePaymentIntent({
+          orderId: order.id,
+          amountCents: order.gross,
+          pricedSha256: order.pricedSha256,
+          existingIntentId: undefined,
+          // a fresh intent per attempt: a re-priced order never revives a cancelled intent (review M-3)
+          idempotencyKey: `pi:${order.id}:${order.pricedSha256}:${this.deps.ids.next()}`,
+        });
     } catch (error) {
       if (!(error instanceof PaymentProviderError)) throw error;
       if (order.status === 'PENDING_PAYMENT') await this.deps.workflows.closeUnpaidOrder(order.id, 'OPS');
       throw new ApiError('DEPENDENCY_DEGRADED', 'payment provider unavailable');
     }
-    if (!(await this.deps.orders.attachIntent(order.id, minted.intentId))) {
+    if (!(await this.deps.orders.attachIntent(order.id, minted.intentId, order.pricedSha256))) {
       // the order was closed while the intent was being created: the intent must never be payable
       await this.deps.payments
         .cancelPaymentIntent(minted.intentId, `cancel-orphan:${minted.intentId}`)

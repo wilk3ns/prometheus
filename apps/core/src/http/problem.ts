@@ -40,6 +40,7 @@ const TITLES: Readonly<Record<ErrorCode, string>> = {
   ATTESTATION_MISSING: 'Mandatory attestation missing',
   LINK_GONE: 'Payment link is no longer valid',
   SWAP_LOCKED: 'Application can no longer be swapped',
+  ACCOUNT_DELETE_PAYMENT_IN_FLIGHT: 'A payment is still being processed; retry the deletion later',
 };
 
 export function problemBody(error: ApiError, traceId: string): ProblemDetails {
@@ -82,3 +83,16 @@ export function validationError(error: z.ZodError, detail = 'request body is inv
 }
 
 export const INTERNAL_STATUS = ERROR_STATUS.INTERNAL;
+
+/**
+ * Typed infrastructure failures that are a client-visible condition, not a bug (architect ruling item 6): a
+ * SERIALIZABLE unit of work that kept losing to concurrent writers is `503` with `Retry-After` (a retry is safe:
+ * nothing was committed). Everything else stays an INTERNAL 500.
+ */
+export function apiErrorOf(error: unknown): ApiError | undefined {
+  if (error instanceof ApiError) return error;
+  if (error instanceof Error && error.name === 'SerializableRetriesExhaustedError') {
+    return new ApiError('DEPENDENCY_DEGRADED', 'contention: retry', { retryAfterSeconds: 1 });
+  }
+  return undefined;
+}

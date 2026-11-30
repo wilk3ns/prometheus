@@ -5,6 +5,9 @@
  */
 export {
   DueTimerRunner,
+  DEFAULT_TIMER_RETRY,
+  timerBackoffMs,
+  type TimerRetryPolicy,
   type DueTimer,
   type DueTimerStore,
   type NewTimer,

@@ -1,5 +1,5 @@
 import type { CloseReason, CreditType, Locale } from '@prometheus/contracts';
-import { withSerializable, type Database, type DB } from '@prometheus/db';
+import type { Database, DB } from '@prometheus/db';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
 import { sql, type Transaction } from 'kysely';
 import {
@@ -25,7 +25,7 @@ import {
 } from '../domain/rules.js';
 import type { CreditAllocation } from '../domain/pricing.js';
 import type { CloseCommit, PaidCommit, PaidFacts, PaymentStore } from '../app/ports.js';
-import { COMMERCE_TX, loadPromo, loadUsableHeads } from './commerce-reads.js';
+import { commerceTx, loadPromo, loadUsableHeads } from './commerce-reads.js';
 import {
   consumeForOrderIn,
   creditEarnIn,
@@ -35,6 +35,7 @@ import {
   seasonPromoRootsIn,
 } from './credit-ledger.js';
 import { loadOrder } from './order-views.js';
+import { checkSwapDeltaIn } from './swap-delta-guard.js';
 
 /**
  * Payment lifecycle units of work (ENG-T4 §4.3). Race safety of `closeUnpaidOrder` vs `WF-01 OrderPaid` rests on:
@@ -103,35 +104,31 @@ export class KyselyPaymentStore implements PaymentStore {
   }
 
   closeCommit(orderId: string, reason: CloseReason): Promise<CloseCommit> {
-    return withSerializable(
-      this.db,
-      async (trx): Promise<CloseCommit> => {
-        const order = await trx
-          .selectFrom('commerce.order')
-          .select(['status'])
-          .where('id', '=', orderId)
-          .forUpdate()
-          .executeTakeFirst();
-        if (order === undefined || !OPEN_ORDER_STATUSES.some((s) => s === order.status)) return 'NOT_OPEN';
-        await releaseForOrderIn(trx, orderId);
-        await trx
-          .updateTable('commerce.order')
-          .set({ status: 'CANCELLED', close_reason: reason })
-          .where('id', '=', orderId)
-          .execute();
-        const links = await trx
-          .updateTable('commerce.parent_pay_link')
-          .set({ status: reason === 'LINK_EXPIRED' || reason === 'WINDOW_EXPIRED' ? 'EXPIRED' : 'REVOKED' })
-          .where('order_id', '=', orderId)
-          .where('status', '=', 'ACTIVE')
-          .returning('id')
-          .execute();
-        await cancelTimersIn(trx, orderId, ['ORDER_PAYMENT_WINDOW']);
-        for (const l of links) await cancelTimersIn(trx, l.id, ['PARENT_LINK_EXPIRY']);
-        return 'CLOSED';
-      },
-      COMMERCE_TX,
-    );
+    return commerceTx(this.db, async (trx): Promise<CloseCommit> => {
+      const order = await trx
+        .selectFrom('commerce.order')
+        .select(['status'])
+        .where('id', '=', orderId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (order === undefined || !OPEN_ORDER_STATUSES.some((s) => s === order.status)) return 'NOT_OPEN';
+      await releaseForOrderIn(trx, orderId);
+      await trx
+        .updateTable('commerce.order')
+        .set({ status: 'CANCELLED', close_reason: reason })
+        .where('id', '=', orderId)
+        .execute();
+      const links = await trx
+        .updateTable('commerce.parent_pay_link')
+        .set({ status: reason === 'LINK_EXPIRED' || reason === 'WINDOW_EXPIRED' ? 'EXPIRED' : 'REVOKED' })
+        .where('order_id', '=', orderId)
+        .where('status', '=', 'ACTIVE')
+        .returning('id')
+        .execute();
+      await cancelTimersIn(trx, orderId, ['ORDER_PAYMENT_WINDOW']);
+      for (const l of links) await cancelTimersIn(trx, l.id, ['PARENT_LINK_EXPIRY']);
+      return 'CLOSED';
+    });
   }
 
   async rearmProcessing(orderId: string): Promise<number> {
@@ -156,82 +153,84 @@ export class KyselyPaymentStore implements PaymentStore {
   }
 
   paidCommit(orderId: string, facts: PaidFacts): Promise<PaidCommit> {
-    return withSerializable(
-      this.db,
-      async (trx): Promise<PaidCommit> => {
-        const order = await loadOrder(trx, orderId, true);
-        if (order === undefined) return { kind: 'NOT_PAYABLE', status: 'FAILED' };
-        if (PAID_LIKE.has(order.status)) return { kind: 'ALREADY_PAID' };
-        if (order.status === 'FAILED') return { kind: 'NOT_PAYABLE', status: order.status };
-        const lateSuccess = order.status === 'CANCELLED';
-        if (lateSuccess) {
-          // the window closed before the payment landed: re-reserve the SAME amounts from AVAILABLE heads
-          const used = order.swapCreditUsed + order.promoCreditUsed;
-          if (used > 0n) {
-            if (order.applicantId === null) return { kind: 'LATE_SUCCESS_UNFUNDED' };
-            const heads = await loadUsableHeads(trx, order.applicantId, []);
-            const swap = reallocate(heads, 'SWAP_CREDIT', order.swapCreditUsed);
-            const promo = reallocate(heads, 'PROMO_CREDIT', order.promoCreditUsed);
-            if (swap === undefined || promo === undefined) return { kind: 'LATE_SUCCESS_UNFUNDED' };
-            await reserveAllocationsIn(trx, this.ids, order.id, [...swap, ...promo]);
-          }
+    return commerceTx(this.db, async (trx): Promise<PaidCommit> => {
+      const order = await loadOrder(trx, orderId, true);
+      if (order === undefined) return { kind: 'NOT_PAYABLE', status: 'FAILED' };
+      if (PAID_LIKE.has(order.status)) return { kind: 'ALREADY_PAID' };
+      if (order.status === 'FAILED') return { kind: 'NOT_PAYABLE', status: order.status };
+      const swap = order.inputs.swap;
+      if (order.inputs.kind === 'SWAP_DELTA' && swap !== undefined) {
+        // review H-1: the swap is performed only if it still holds exactly as quoted (nothing written otherwise)
+        if ((await checkSwapDeltaIn(trx, order.applicantId, swap, order.id)) !== 'OK')
+          return { kind: 'SWAP_STALE' };
+      }
+      const lateSuccess = order.status === 'CANCELLED';
+      if (lateSuccess) {
+        // the window closed before the payment landed: re-reserve the SAME amounts from AVAILABLE heads
+        const used = order.swapCreditUsed + order.promoCreditUsed;
+        if (used > 0n) {
+          if (order.applicantId === null) return { kind: 'LATE_SUCCESS_UNFUNDED' };
+          const heads = await loadUsableHeads(trx, order.applicantId, []);
+          const swap = reallocate(heads, 'SWAP_CREDIT', order.swapCreditUsed);
+          const promo = reallocate(heads, 'PROMO_CREDIT', order.promoCreditUsed);
+          if (swap === undefined || promo === undefined) return { kind: 'LATE_SUCCESS_UNFUNDED' };
+          await reserveAllocationsIn(trx, this.ids, order.id, [...swap, ...promo]);
         }
-        await consumeForOrderIn(trx, order.id);
-        await trx
-          .updateTable('commerce.order')
-          .set({ status: 'PAID', paid_at: sql`now()` })
-          .where('id', '=', order.id)
-          .execute();
-        await trx
-          .updateTable('commerce.parent_pay_link')
-          .set({ status: 'CONSUMED', consumed_at: sql`now()` })
-          .where('order_id', '=', order.id)
-          .where('status', '=', 'ACTIVE')
-          .execute();
-        await cancelTimersIn(trx, order.id, ['ORDER_PAYMENT_WINDOW']);
-        let applicationIds: string[] = [];
-        if (order.applicantId !== null) {
-          const applicantId = order.applicantId;
-          await markActiveApplicantIn(trx, applicantId);
-          await grantPaidVoiceBonusIn(trx, applicantId);
-          await this.upsertFraudSignalIn(trx, applicantId, facts);
-          if (order.inputs.kind === 'SWAP_DELTA' && order.inputs.swap !== undefined) {
-            await setApplicationStatusIn(trx, order.inputs.swap.applicationId, 'SWAPPED_CLOSED');
-            await trx
-              .updateTable('commerce.order_item')
-              .set({ item_status: 'SWAPPED_PRE_PREFILL' })
-              .where('id', '=', order.inputs.swap.oldItemId)
-              .execute();
-          }
-          applicationIds = await insertApplicationsIn(
-            trx,
-            this.ids,
-            order.items
-              .filter((i) => i.itemStatus === 'ACTIVE')
-              .map((i) => ({
-                applicantId,
-                orderId: order.id,
-                orderItemId: i.id,
-                programId: i.programId,
-                programSeasonSpecId: i.programSeasonSpecId,
-                admissionSeason: i.admissionSeason,
-              })),
-          );
-          if (order.promoCode !== null && !order.foundingBetaApplied) {
-            await this.rewardIn(
-              trx,
-              order.id,
-              order.promoCode,
+      }
+      await consumeForOrderIn(trx, order.id);
+      await trx
+        .updateTable('commerce.order')
+        .set({ status: 'PAID', paid_at: sql`now()` })
+        .where('id', '=', order.id)
+        .execute();
+      await trx
+        .updateTable('commerce.parent_pay_link')
+        .set({ status: 'CONSUMED', consumed_at: sql`now()` })
+        .where('order_id', '=', order.id)
+        .where('status', '=', 'ACTIVE')
+        .execute();
+      await cancelTimersIn(trx, order.id, ['ORDER_PAYMENT_WINDOW']);
+      let applicationIds: string[] = [];
+      if (order.applicantId !== null) {
+        const applicantId = order.applicantId;
+        await markActiveApplicantIn(trx, applicantId);
+        await grantPaidVoiceBonusIn(trx, applicantId);
+        await this.upsertFraudSignalIn(trx, applicantId, facts);
+        if (order.inputs.kind === 'SWAP_DELTA' && order.inputs.swap !== undefined) {
+          await setApplicationStatusIn(trx, order.inputs.swap.applicationId, 'SWAPPED_CLOSED');
+          await trx
+            .updateTable('commerce.order_item')
+            .set({ item_status: 'SWAPPED_PRE_PREFILL' })
+            .where('id', '=', order.inputs.swap.oldItemId)
+            .execute();
+        }
+        applicationIds = await insertApplicationsIn(
+          trx,
+          this.ids,
+          order.items
+            .filter((i) => i.itemStatus === 'ACTIVE')
+            .map((i) => ({
               applicantId,
-              order.seasonCode,
-              order.items.length,
-            );
-          }
+              orderId: order.id,
+              orderItemId: i.id,
+              programId: i.programId,
+              programSeasonSpecId: i.programSeasonSpecId,
+              admissionSeason: i.admissionSeason,
+            })),
+        );
+        if (order.promoCode !== null && !order.foundingBetaApplied) {
+          await this.rewardIn(
+            trx,
+            order.id,
+            order.promoCode,
+            applicantId,
+            order.seasonCode,
+            order.items.length,
+          );
         }
-        return { kind: 'PAID', lateSuccess, applicationIds };
-      },
-      COMMERCE_TX,
-    );
+      }
+      return { kind: 'PAID', lateSuccess, applicationIds };
+    });
   }
 
   private async upsertFraudSignalIn(trx: Trx, applicantId: string, facts: PaidFacts): Promise<void> {
@@ -330,6 +329,26 @@ export class KyselyPaymentStore implements PaymentStore {
       .execute();
   }
 
+  /**
+   * Review H-2 / architect ruling item 4: AFTER the vendor confirmed the full refund, the order becomes FAILED and
+   * its credit reservations are released, in ONE SERIALIZABLE transaction (a refunded payment must never keep the
+   * applicant's credits locked). Never called when the refund failed (credits then stay reserved for ops).
+   */
+  failAndRelease(orderId: string): Promise<number> {
+    return commerceTx(this.db, async (trx) => {
+      const order = await trx
+        .selectFrom('commerce.order')
+        .select('status')
+        .where('id', '=', orderId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (order === undefined || PAID_LIKE.has(order.status)) return 0;
+      await trx.updateTable('commerce.order').set({ status: 'FAILED' }).where('id', '=', orderId).execute();
+      await cancelTimersIn(trx, orderId, ['ORDER_PAYMENT_WINDOW']);
+      return releaseForOrderIn(trx, orderId);
+    });
+  }
+
   checkoutIpCountry(orderId: string): Promise<string | null> {
     return acceptedCheckoutIpCountryIn(this.db, orderId);
   }
@@ -343,107 +362,97 @@ export class KyselyPaymentStore implements PaymentStore {
       readonly receipt: Readonly<Record<string, unknown>>;
     },
   ): Promise<boolean> {
-    return withSerializable(
-      this.db,
-      async (trx) => {
-        const order = await trx
-          .selectFrom('commerce.order')
-          .select(['vos_55_email_delivered_at', 'guardian_name', 'guardian_email'])
-          .where('id', '=', orderId)
-          .forUpdate()
-          .executeTakeFirst();
-        if (order === undefined || order.vos_55_email_delivered_at !== null) return false;
-        await trx
-          .updateTable('commerce.order')
-          .set({ vos_55_email_delivered_at: proof.deliveredAt })
-          .where('id', '=', orderId)
-          .execute();
-        await appendAttestationIn(trx, this.digester, {
-          id: this.ids.next(),
-          orderId,
-          kind: 'DELIVERY_PROOF',
-          items: [proof.receipt],
-          locale: proof.locale,
-          signedAtUtc: proof.deliveredAt,
-          clientIp: null,
-          userAgent: null,
-          cardholderEmail: proof.payerEmail,
-          guardianName: order.guardian_name,
-          guardianEmail: order.guardian_email,
-          vos55EmailDeliveredAt: proof.deliveredAt,
-        });
-        return true;
-      },
-      COMMERCE_TX,
-    );
+    return commerceTx(this.db, async (trx) => {
+      const order = await trx
+        .selectFrom('commerce.order')
+        .select(['vos_55_email_delivered_at', 'guardian_name', 'guardian_email', 'applicant_id'])
+        .where('id', '=', orderId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (order === undefined || order.vos_55_email_delivered_at !== null) return false;
+      await trx
+        .updateTable('commerce.order')
+        .set({ vos_55_email_delivered_at: proof.deliveredAt })
+        .where('id', '=', orderId)
+        .execute();
+      await appendAttestationIn(trx, this.digester, {
+        id: this.ids.next(),
+        orderId,
+        kind: 'DELIVERY_PROOF',
+        items: [proof.receipt],
+        locale: proof.locale,
+        signedAtUtc: proof.deliveredAt,
+        clientIp: null,
+        userAgent: null,
+        // the receipt workflow is asynchronous: if the account was erased (U-2) meanwhile, the legally required proof
+        // is still chained but carries NO personal data (the order row lock serialises this with the cascade)
+        cardholderEmail: order.applicant_id === null ? null : proof.payerEmail,
+        guardianName: order.applicant_id === null ? null : order.guardian_name,
+        guardianEmail: order.applicant_id === null ? null : order.guardian_email,
+        vos55EmailDeliveredAt: proof.deliveredAt,
+      });
+      return true;
+    });
   }
 
   disputeCommit(orderId: string, disputeId: string): Promise<{ readonly clawedBack: number }> {
-    return withSerializable(
-      this.db,
-      async (trx) => {
-        await trx
-          .updateTable('commerce.order')
-          .set({ status: 'DISPUTED' })
-          .where('id', '=', orderId)
-          .where('status', 'in', ['PAID', 'PARTIALLY_REFUNDED'])
-          .execute();
-        let clawedBack = 0;
-        const rewards = await trx
-          .selectFrom('commerce.credit_head')
-          .select(['id'])
-          .where('order_id', '=', orderId)
-          .where('reason_code', 'in', ['REFERRAL_EARNED', 'VEST_RESULT'])
-          .where('status', 'in', ['PENDING_VEST', 'PENDING_PASSPORT_MRZ', 'HELD_SIBLING_REVIEW'])
-          .execute();
-        for (const r of rewards) {
-          if (r.id === null) continue;
-          await creditTransitionIn(trx, this.ids, r.id, 'CLAWED_BACK', 'VEST_RESULT');
-          clawedBack += 1;
-        }
-        const payouts = await trx
-          .updateTable('commerce.cac_payout')
-          .set({ status: 'CLAWED_BACK' })
-          .where('referee_order_id', '=', orderId)
-          .where('status', '=', 'PENDING_VEST')
-          .returning('id')
-          .execute();
-        clawedBack += payouts.length;
-        await scheduleTimerIn(trx, this.ids, {
-          kind: 'DISPUTE_REVIEW_20H',
-          dedupeKey: `dispute-review:${disputeId}`,
-          targetId: orderId,
-          payload: { dispute_id: disputeId },
-          runAt: new Date(this.clock.now().getTime() + DISPUTE_REVIEW_MS),
-        });
-        return { clawedBack };
-      },
-      COMMERCE_TX,
-    );
+    return commerceTx(this.db, async (trx) => {
+      await trx
+        .updateTable('commerce.order')
+        .set({ status: 'DISPUTED' })
+        .where('id', '=', orderId)
+        .where('status', 'in', ['PAID', 'PARTIALLY_REFUNDED'])
+        .execute();
+      let clawedBack = 0;
+      const rewards = await trx
+        .selectFrom('commerce.credit_head')
+        .select(['id'])
+        .where('order_id', '=', orderId)
+        .where('reason_code', 'in', ['REFERRAL_EARNED', 'VEST_RESULT'])
+        .where('status', 'in', ['PENDING_VEST', 'PENDING_PASSPORT_MRZ', 'HELD_SIBLING_REVIEW'])
+        .execute();
+      for (const r of rewards) {
+        if (r.id === null) continue;
+        await creditTransitionIn(trx, this.ids, r.id, 'CLAWED_BACK', 'VEST_RESULT');
+        clawedBack += 1;
+      }
+      const payouts = await trx
+        .updateTable('commerce.cac_payout')
+        .set({ status: 'CLAWED_BACK' })
+        .where('referee_order_id', '=', orderId)
+        .where('status', '=', 'PENDING_VEST')
+        .returning('id')
+        .execute();
+      clawedBack += payouts.length;
+      await scheduleTimerIn(trx, this.ids, {
+        kind: 'DISPUTE_REVIEW_20H',
+        dedupeKey: `dispute-review:${disputeId}`,
+        targetId: orderId,
+        payload: { dispute_id: disputeId },
+        runAt: new Date(this.clock.now().getTime() + DISPUTE_REVIEW_MS),
+      });
+      return { clawedBack };
+    });
   }
 
   expireLink(linkId: string): Promise<string | null> {
-    return withSerializable(
-      this.db,
-      async (trx) => {
-        const link = await trx
-          .updateTable('commerce.parent_pay_link')
-          .set({ status: 'EXPIRED' })
-          .where('id', '=', linkId)
-          .where('status', '=', 'ACTIVE')
-          .returning('order_id')
-          .executeTakeFirst();
-        if (link === undefined) return null;
-        const order = await trx
-          .selectFrom('commerce.order')
-          .select('status')
-          .where('id', '=', link.order_id)
-          .executeTakeFirst();
-        return order !== undefined && OPEN_ORDER_STATUSES.some((s) => s === order.status)
-          ? link.order_id
-          : null;
-      },
-      COMMERCE_TX,
-    );
+    return commerceTx(this.db, async (trx) => {
+      const link = await trx
+        .updateTable('commerce.parent_pay_link')
+        .set({ status: 'EXPIRED' })
+        .where('id', '=', linkId)
+        .where('status', '=', 'ACTIVE')
+        .returning('order_id')
+        .executeTakeFirst();
+      if (link === undefined) return null;
+      const order = await trx
+        .selectFrom('commerce.order')
+        .select('status')
+        .where('id', '=', link.order_id)
+        .executeTakeFirst();
+      return order !== undefined && OPEN_ORDER_STATUSES.some((s) => s === order.status)
+        ? link.order_id
+        : null;
+    });
   }
 }

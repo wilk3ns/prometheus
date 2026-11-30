@@ -33,7 +33,7 @@ import {
 } from '../modules/matching/index.js';
 import { readBody, readQuery } from './body.js';
 import type { AppContext, AppEnv, RouteSpec } from './context.js';
-import { problemResponse } from './problem.js';
+import { apiErrorOf, problemResponse } from './problem.js';
 import { RouteTable } from './route-table.js';
 
 /**
@@ -109,7 +109,8 @@ export function buildApp(deps: AppDeps): BuiltApp {
     c.header('x-trace-id', traceId);
   });
   app.onError((error, c) => {
-    if (error instanceof ApiError) return problemResponse(c, error);
+    const typed = apiErrorOf(error);
+    if (typed !== undefined) return problemResponse(c, typed);
     if (error instanceof HTTPException && error.status === 413) {
       return problemResponse(c, new ApiError('PAYLOAD_TOO_LARGE'));
     }

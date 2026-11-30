@@ -42,6 +42,8 @@ export type PaidVerdict =
   | { readonly kind: 'NOT_SUCCEEDED' }
   | { readonly kind: 'UNKNOWN_ORDER' }
   | { readonly kind: 'MISMATCH'; readonly orderId: string }
+  /** Review M-4: the intent is not the order's attached one (duplicate / detached / orphaned payment). */
+  | { readonly kind: 'FOREIGN_INTENT'; readonly orderId: string }
   | { readonly kind: 'EU_RESIDENCY'; readonly orderId: string };
 
 export interface PaymentLifecycleDeps {
@@ -125,6 +127,9 @@ export class PaymentLifecycle {
         ? undefined
         : await this.deps.orders.findOrder(facts.metadataOrderId));
     if (order === undefined) return { kind: 'UNKNOWN_ORDER' };
+    // M-4: only the order's ATTACHED intent can pay it; any other succeeded intent (a second payment on a PAID
+    // order, an intent detached by a re-price, an orphan of a closed order) is refunded in full by the workflow
+    if (order.providerPaymentIntentId !== intentId) return { kind: 'FOREIGN_INTENT', orderId: order.id };
     if (
       facts.amountCents !== order.gross ||
       facts.currency !== 'eur' ||
@@ -156,6 +161,11 @@ export class PaymentLifecycle {
       cardBinCountry: facts?.cardBinCountry ?? null,
       payerEmail: null,
     });
+  }
+
+  /** H-2: FAILED + credits released, only after a confirmed full refund. */
+  failAndRelease(orderId: string): Promise<number> {
+    return this.deps.payments.failAndRelease(orderId);
   }
 
   markFailed(orderId: string): Promise<void> {

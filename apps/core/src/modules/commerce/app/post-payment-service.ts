@@ -13,6 +13,7 @@ export interface PostPaymentServiceDeps {
   readonly checkout: CheckoutService;
   readonly workflows: CommerceWorkflowsPort;
   readonly config: CommerceConfig;
+  readonly log: (event: Record<string, unknown>) => void;
 }
 
 export class PostPaymentService {
@@ -55,6 +56,16 @@ export class PostPaymentService {
           await this.deps.orders.openOrderIds(applicantId),
         );
         if (!priced.ok) throw pricingError(priced.failure);
+        const waived = priced.cart.priced.waivedBelowMinimumCents ?? 0n;
+        if (waived > 0n) {
+          // M-11: below Stripe's 50-cent minimum the delta is waived (gross 0), logged for finance
+          this.deps.log({
+            event: 'SWAP_DELTA_WAIVED',
+            severity: 'P3',
+            applicationId,
+            waivedCents: Number(waived),
+          });
+        }
         const quote = await this.deps.checkout.persistQuote(applicantId, inputs, priced.cart);
         return {
           result: 'PAYMENT_REQUIRED' as const,
@@ -110,6 +121,16 @@ export function commerceCleanupHook(deps: {
     async run(applicantId: string): Promise<void> {
       for (const id of await deps.orders.openOrderIds(applicantId))
         await deps.workflows.closeUnpaidOrder(id, 'OPS');
+      // architect ruling (pre-merge): a payment still in flight (processing, or a cancel that did not land) could
+      // settle onto an erased account. Refuse BEFORE any destructive step; retryable once the payment resolved.
+      const receiptsInFlight = await Promise.all(
+        (await deps.orders.undeliveredReceiptOrderIds(applicantId)).map((id) =>
+          deps.workflows.receiptPending(id),
+        ),
+      );
+      if ((await deps.orders.openOrderIds(applicantId)).length > 0 || receiptsInFlight.some(Boolean)) {
+        throw new ApiError('ACCOUNT_DELETE_PAYMENT_IN_FLIGHT', undefined, { retryAfterSeconds: 900 });
+      }
       for (const id of await deps.post.prepareAccountDeletion(applicantId)) {
         await deps.redaction.redactOrderPii(id, 'U2_ACCOUNT_DELETE');
       }

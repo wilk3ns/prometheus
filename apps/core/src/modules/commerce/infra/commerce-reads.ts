@@ -1,5 +1,5 @@
-import type { CartItem, CreditType, PricingCatalog } from '@prometheus/contracts';
-import type { Database, DB } from '@prometheus/db';
+import { ApiError, type CartItem, type CreditType, type PricingCatalog } from '@prometheus/contracts';
+import { pgErrorCode, withSerializable, type Database, type DB } from '@prometheus/db';
 import { sql, type Transaction } from 'kysely';
 import { catalogKey, type CatalogEntry, type PricingState } from '../domain/cart-pricing.js';
 import type { PromoKind } from '../domain/pricing.js';
@@ -16,6 +16,23 @@ export type Executor = Database | Transaction<DB>;
  * predicate reads (conservation trigger, head view); jittered backoff keeps retries from colliding again.
  */
 export const COMMERCE_TX = { maxAttempts: 12, backoffMs: 8 } as const;
+
+/**
+ * One commerce SERIALIZABLE unit of work with the commerce retry policy. A unique violation can only come from two
+ * requests racing for the same credit head / link / order (`supersedes_id`, `split_from_id`, `token_sha256`, ...):
+ * the loser gets `409 STATE_CONFLICT` (retryable), never a 500 (review NIT-2). Exhausted serialization retries
+ * surface as 503 + Retry-After at the HTTP edge (`apiErrorOf`).
+ */
+export async function commerceTx<T>(db: Database, work: (trx: Transaction<DB>) => Promise<T>): Promise<T> {
+  try {
+    return await withSerializable(db, work, COMMERCE_TX);
+  } catch (error) {
+    if (pgErrorCode(error) === '23505') {
+      throw new ApiError('STATE_CONFLICT', 'a concurrent request changed the same order or credit; retry');
+    }
+    throw error;
+  }
+}
 
 export async function loadCatalogEntries(
   ex: Executor,

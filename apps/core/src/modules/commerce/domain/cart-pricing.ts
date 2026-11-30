@@ -1,6 +1,7 @@
 import type { AzVatRegime, CartItem, PricingCatalog } from '@prometheus/contracts';
 import {
   applyCredits,
+  STRIPE_MIN_CHARGE_CENTS,
   approxAzn,
   priceCart,
   pricedSha256,
@@ -160,7 +161,12 @@ export function priceSwapDelta(
     return { ok: false, failure: { kind: 'OUT_OF_CATALOG', programId: item.program_id } };
   }
   const unitPrice = state.prices[entry.pricingTier];
-  const discount = paidCash < unitPrice ? paidCash : unitPrice;
+  const rawDiscount = paidCash < unitPrice ? paidCash : unitPrice;
+  // review M-11: Stripe cannot charge 1..49 cents and there is no credit to trim back (the spec's guard only trims
+  // CREDITS up to a 50-cent charge): a delta below the minimum is WAIVED (gross 0, no charge), never charged
+  const rawCash = unitPrice - rawDiscount;
+  const waived = rawCash > 0n && rawCash < STRIPE_MIN_CHARGE_CENTS ? rawCash : 0n;
+  const discount = rawDiscount + waived;
   const cash = unitPrice - discount;
   const credits = applyCredits(cash, cash, ctx.isAddOn, state.credits);
   const vat = splitVat(credits.gross, {
@@ -204,6 +210,7 @@ export function priceSwapDelta(
     allocations: credits.allocations,
     taxJurisdiction: ctx.residenceCountry,
     azVatRegime: ctx.azVatRegime,
+    waivedBelowMinimumCents: waived,
   };
   return { ok: true, cart: { priced, pricedSha256: pricedSha256(priced), lines: [describe(entry)] } };
 }

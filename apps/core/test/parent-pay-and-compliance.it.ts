@@ -209,12 +209,24 @@ describe('[T4-G6] parent pay, price re-validation and the compliance WORM chain'
     const newTotals = changed.body['new_totals'] as Record<string, number>;
     expect(newTotals['swap_credit_used_eur_cents']).toBe(0);
     expect(newTotals['gross_eur_cents']).toBe(Number(before.amountCents) + 2000);
-    // the intent amount and the reservations follow the re-validated price
-    expect((await c.fake().retrievePaymentFacts(intentId)).amountCents).toBe(before.amountCents + 2000n);
+    // [T4-REVIEW-C1][M-3] the old intent is never re-amounted: it is CANCELLED (its client secret is dead) and
+    // detached; the reservations follow the re-validated price
+    expect(c.fake().status(intentId)).toBe('canceled');
+    expect((await c.fake().retrievePaymentFacts(intentId)).amountCents).toBe(before.amountCents);
+    expect((await c.orderRow(link.orderId)).provider_payment_intent_id).toBeNull();
+    expect(c.fake().confirm(intentId, { outcome: 'succeeded' })).toBe('canceled');
     expect((await c.heads(s.applicantId)).map((x) => x.status)).toEqual(['EXPIRED']);
     const confirmed = await checkout(link.token, newSha);
     expect(confirmed.status, JSON.stringify(confirmed.body)).toBe(200);
     expect(confirmed.body['priced_sha256']).toBe(newSha);
+    const fresh = (await c.orderRow(link.orderId)).provider_payment_intent_id ?? '';
+    expect(fresh).not.toBe(intentId);
+    expect((await c.fake().retrievePaymentFacts(fresh)).amountCents).toBe(before.amountCents + 2000n);
+    // [M-3] while the payment is processing, nothing can be re-priced or re-signed
+    c.fake().confirm(fresh, { outcome: 'processing' });
+    const busy = await checkout(link.token, newSha);
+    expect(busy.status).toBe(409);
+    expect(String(busy.body['detail'])).toContain('PAYMENT_IN_PROGRESS');
   });
 
   it('compliance.* is WORM for app_core (42501); chain-verify passes before and after redaction', async () => {
@@ -282,6 +294,11 @@ describe('[T4-G6] parent pay, price re-validation and the compliance WORM chain'
       .execute();
     const { orderId, intentId, gross } = await c.placeOrder(s, [cat.t2, cat.t3]);
     await c.pay(intentId, { payerEmail: email });
+    // the receipt run is asynchronous and blocks deletion (409) until it finished: wait for that exact condition
+    for (let i = 0; i < 100 && (await h.runtime.commerce.workflows.receiptPending(orderId)); i += 1) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect((await c.orderRow(orderId)).vos_55_email_delivered_at).not.toBeNull();
     expect((await c.orderRow(orderId)).status).toBe('PAID');
     const del = await call(h, 'DELETE', '/api/v1/account', { token: s.accessToken, body: { confirm: true } });
     expect(del.status).toBe(204);

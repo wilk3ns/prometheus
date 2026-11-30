@@ -36,6 +36,8 @@ export const ErrorCode = z.enum([
   'ATTESTATION_MISSING',
   'LINK_GONE',
   'SWAP_LOCKED',
+  // ENG-T4 architect ruling (U-2 pre-merge): retryable, nothing was deleted
+  'ACCOUNT_DELETE_PAYMENT_IN_FLIGHT',
 ]);
 export type ErrorCode = z.infer<typeof ErrorCode>;
 
@@ -89,6 +91,7 @@ export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   ATTESTATION_MISSING: 422,
   LINK_GONE: 410,
   SWAP_LOCKED: 409,
+  ACCOUNT_DELETE_PAYMENT_IN_FLIGHT: 409,
 };
 
 /** Typed domain/application error carried to the HTTP boundary and rendered as problem+json. */

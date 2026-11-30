@@ -473,12 +473,18 @@ async function main(): Promise<void> {
         const receipt = await mailTo(email, `order #${String(order['order_ref'])}`, 60_000);
         const delivered = Date.now() - paidAt;
         await mailTo(`guardian.${email}`, `order #${String(order['order_ref'])}`, 10_000);
-        const proof = await sql<{ n: string }>`
-        SELECT count(*) AS n FROM compliance.checkout_attestation_log
-         WHERE order_id = ${link.orderId}::uuid AND kind = 'DELIVERY_PROOF' AND vos_55_email_delivered_at IS NOT NULL`.execute(
-          db,
-        );
-        if (Number(proof.rows[0]?.n) !== 1) throw new StepFailed('no DELIVERY_PROOF row');
+        // the receipt is its own durable workflow: the proof commits right after the mail was accepted
+        let proofs = 0;
+        for (let i = 0; i < 100 && proofs === 0; i += 1) {
+          const proof = await sql<{ n: string }>`
+            SELECT count(*) AS n FROM compliance.checkout_attestation_log
+             WHERE order_id = ${link.orderId}::uuid AND kind = 'DELIVERY_PROOF' AND vos_55_email_delivered_at IS NOT NULL`.execute(
+            db,
+          );
+          proofs = Number(proof.rows[0]?.n ?? 0);
+          if (proofs === 0) await new Promise((r) => setTimeout(r, 100));
+        }
+        if (proofs !== 1) throw new StepFailed(`expected one DELIVERY_PROOF row, found ${proofs}`);
         log(
           `  receipt "${receipt.subject}" delivered ${delivered} ms after the webhook; applications: ${apps.map((a) => a.program_id).join(', ')}`,
         );

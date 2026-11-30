@@ -1,6 +1,6 @@
 import { randomInt } from 'node:crypto';
 import type { Locale } from '@prometheus/contracts';
-import { withSerializable, type Database, type DB } from '@prometheus/db';
+import type { Database, DB } from '@prometheus/db';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
 import type { Transaction } from 'kysely';
 import { scheduleTimerIn } from '../../apps/index.js';
@@ -28,9 +28,10 @@ import type {
   QuoteInputs,
   QuoteRow,
 } from '../app/ports.js';
-import { COMMERCE_TX, loadPricingState, type Executor } from './commerce-reads.js';
+import { commerceTx, loadPricingState, type Executor } from './commerce-reads.js';
 import { releaseForOrderIn, reserveAllocationsIn } from './credit-ledger.js';
 import { inputsFromJson, inputsToJson, loadOrder } from './order-views.js';
+import { checkSwapDeltaIn } from './swap-delta-guard.js';
 
 /**
  * OrderStore over app_core. Order creation and `/pay/checkout` re-validation are single SERIALIZABLE transactions
@@ -207,79 +208,83 @@ export class KyselyOrderStore implements OrderStore {
   }
 
   createOrder(request: NewOrderRequest): Promise<NewOrderOutcome> {
-    return withSerializable(
-      this.db,
-      async (trx): Promise<NewOrderOutcome> => {
-        const now = this.clock.now();
-        if (request.quote.expiresAt.getTime() <= now.getTime()) return { kind: 'QUOTE_EXPIRED' };
-        const priced = await this.priceIn(trx, request.buyer, request.quote.inputs, []);
-        if (!priced.ok) return { kind: 'PRICING_FAILED', failure: priced.failure };
-        if (priced.cart.pricedSha256 !== request.quote.pricedSha256)
-          return { kind: 'PRICE_CHANGED', cart: priced.cart };
-        const orderId = this.ids.next();
-        const parent = request.mode === 'PARENT';
-        const window = new Date(now.getTime() + (parent ? PARENT_LINK_TTL_MS : STUDENT_PAYMENT_WINDOW_MS));
+    return commerceTx(this.db, async (trx): Promise<NewOrderOutcome> => {
+      const now = this.clock.now();
+      if (request.quote.expiresAt.getTime() <= now.getTime()) return { kind: 'QUOTE_EXPIRED' };
+      const priced = await this.priceIn(trx, request.buyer, request.quote.inputs, []);
+      if (!priced.ok) return { kind: 'PRICING_FAILED', failure: priced.failure };
+      if (priced.cart.pricedSha256 !== request.quote.pricedSha256)
+        return { kind: 'PRICE_CHANGED', cart: priced.cart };
+      const swap = request.quote.inputs.swap;
+      if (request.quote.inputs.kind === 'SWAP_DELTA' && swap !== undefined) {
+        // review H-1: exactly one open / paid delta order per application, only while the quoted swap still holds
+        const verdict = await checkSwapDeltaIn(trx, request.buyer.applicantId, swap, null);
+        if (verdict !== 'OK') return { kind: verdict === 'LOCKED' ? 'SWAP_LOCKED' : 'SWAP_STALE' };
+      }
+      const orderId = this.ids.next();
+      const parent = request.mode === 'PARENT';
+      const window = new Date(now.getTime() + (parent ? PARENT_LINK_TTL_MS : STUDENT_PAYMENT_WINDOW_MS));
+      await trx
+        .insertInto('commerce.order')
+        .values({
+          id: orderId,
+          order_ref: orderRef(this.config.seasonCode),
+          applicant_id: request.buyer.applicantId,
+          quote_id: request.quote.id,
+          season_code: this.config.seasonCode,
+          priced_inputs_json: inputsToJson(request.quote.inputs),
+          status: parent ? 'PENDING_PARENT' : 'PENDING_PAYMENT',
+          paid_by_role: parent ? 'PARENT' : 'STUDENT',
+          requires_guardian: request.requiresGuardian,
+          guardian_name: request.logs?.guardian?.name ?? null,
+          guardian_email: request.logs?.guardian?.email ?? null,
+          payment_window_expires_at: window,
+          ...this.totalsColumns(priced.cart),
+        })
+        .execute();
+      await this.insertItemsIn(trx, orderId, priced.cart);
+      await reserveAllocationsIn(trx, this.ids, orderId, priced.cart.priced.allocations);
+      if (parent) {
+        if (request.linkTokenSha256 === null) throw new Error('a parent order needs a link token hash');
+        const linkId = this.ids.next();
         await trx
-          .insertInto('commerce.order')
+          .insertInto('commerce.parent_pay_link')
           .values({
-            id: orderId,
-            order_ref: orderRef(this.config.seasonCode),
-            applicant_id: request.buyer.applicantId,
-            quote_id: request.quote.id,
-            season_code: this.config.seasonCode,
-            priced_inputs_json: inputsToJson(request.quote.inputs),
-            status: parent ? 'PENDING_PARENT' : 'PENDING_PAYMENT',
-            paid_by_role: parent ? 'PARENT' : 'STUDENT',
-            requires_guardian: request.requiresGuardian,
-            guardian_name: request.logs?.guardian?.name ?? null,
-            guardian_email: request.logs?.guardian?.email ?? null,
-            payment_window_expires_at: window,
-            ...this.totalsColumns(priced.cart),
+            id: linkId,
+            order_id: orderId,
+            token_sha256: request.linkTokenSha256,
+            expires_at: window,
           })
           .execute();
-        await this.insertItemsIn(trx, orderId, priced.cart);
-        await reserveAllocationsIn(trx, this.ids, orderId, priced.cart.priced.allocations);
-        if (parent) {
-          if (request.linkTokenSha256 === null) throw new Error('a parent order needs a link token hash');
-          const linkId = this.ids.next();
-          await trx
-            .insertInto('commerce.parent_pay_link')
-            .values({
-              id: linkId,
-              order_id: orderId,
-              token_sha256: request.linkTokenSha256,
-              expires_at: window,
-            })
-            .execute();
-          await scheduleTimerIn(trx, this.ids, {
-            kind: 'PARENT_LINK_EXPIRY',
-            dedupeKey: `link-expiry:${linkId}`,
-            targetId: linkId,
-            runAt: window,
-          });
-        } else {
-          await scheduleTimerIn(trx, this.ids, {
-            kind: 'ORDER_PAYMENT_WINDOW',
-            dedupeKey: `order-window:${orderId}:0`,
-            targetId: orderId,
-            runAt: window,
-          });
-          if (request.logs === null) throw new Error('a student order needs its checkout logs');
-          await this.writeLogsIn(trx, orderId, request.logs);
-        }
-        const order = await loadOrder(trx, orderId);
-        if (order === undefined) throw new Error('order vanished inside its own transaction');
-        return { kind: 'CREATED', order };
-      },
-      COMMERCE_TX,
-    );
+        await scheduleTimerIn(trx, this.ids, {
+          kind: 'PARENT_LINK_EXPIRY',
+          dedupeKey: `link-expiry:${linkId}`,
+          targetId: linkId,
+          runAt: window,
+        });
+      } else {
+        await scheduleTimerIn(trx, this.ids, {
+          kind: 'ORDER_PAYMENT_WINDOW',
+          dedupeKey: `order-window:${orderId}:0`,
+          targetId: orderId,
+          runAt: window,
+        });
+        if (request.logs === null) throw new Error('a student order needs its checkout logs');
+        await this.writeLogsIn(trx, orderId, request.logs);
+      }
+      const order = await loadOrder(trx, orderId);
+      if (order === undefined) throw new Error('order vanished inside its own transaction');
+      return { kind: 'CREATED', order };
+    });
   }
 
-  async attachIntent(orderId: string, intentId: string): Promise<boolean> {
+  async attachIntent(orderId: string, intentId: string, pricedSha256: string): Promise<boolean> {
     const r = await this.db
       .updateTable('commerce.order')
       .set({ provider_payment_intent_id: intentId })
       .where('id', '=', orderId)
+      // M-3: an intent minted for totals that a concurrent re-price replaced can never be attached
+      .where('priced_sha256', '=', pricedSha256)
       .where('status', 'in', [...OPEN_ORDER_STATUSES])
       .where((eb) =>
         eb.or([
@@ -326,6 +331,17 @@ export class KyselyOrderStore implements OrderStore {
     return rows.map((r) => r.id);
   }
 
+  async undeliveredReceiptOrderIds(applicantId: string): Promise<string[]> {
+    const rows = await this.db
+      .selectFrom('commerce.order')
+      .select('id')
+      .where('applicant_id', '=', applicantId)
+      .where('paid_at', 'is not', null)
+      .where('vos_55_email_delivered_at', 'is', null)
+      .execute();
+    return rows.map((r) => r.id);
+  }
+
   async findLink(tokenSha256: string): Promise<PayLinkView | undefined> {
     const r = await this.db
       .selectFrom('commerce.parent_pay_link')
@@ -347,44 +363,40 @@ export class KyselyOrderStore implements OrderStore {
     applicantId: string,
     tokenSha256: string,
   ): Promise<PayLinkView | undefined> {
-    return withSerializable(
-      this.db,
-      async (trx) => {
-        const order = await trx
-          .selectFrom('commerce.order')
-          .select(['id', 'status'])
-          .where('id', '=', orderId)
-          .where('applicant_id', '=', applicantId)
-          .forUpdate()
-          .executeTakeFirst();
-        if (order === undefined || order.status !== 'PENDING_PARENT') return undefined;
-        await trx
-          .updateTable('commerce.parent_pay_link')
-          .set({ status: 'REVOKED' })
-          .where('order_id', '=', orderId)
-          .where('status', '=', 'ACTIVE')
-          .execute();
-        const linkId = this.ids.next();
-        const expiresAt = new Date(this.clock.now().getTime() + PARENT_LINK_TTL_MS);
-        await trx
-          .insertInto('commerce.parent_pay_link')
-          .values({ id: linkId, order_id: orderId, token_sha256: tokenSha256, expires_at: expiresAt })
-          .execute();
-        await trx
-          .updateTable('commerce.order')
-          .set({ payment_window_expires_at: expiresAt })
-          .where('id', '=', orderId)
-          .execute();
-        await scheduleTimerIn(trx, this.ids, {
-          kind: 'PARENT_LINK_EXPIRY',
-          dedupeKey: `link-expiry:${linkId}`,
-          targetId: linkId,
-          runAt: expiresAt,
-        });
-        return { linkId, orderId, status: 'ACTIVE' as const, expiresAt };
-      },
-      COMMERCE_TX,
-    );
+    return commerceTx(this.db, async (trx) => {
+      const order = await trx
+        .selectFrom('commerce.order')
+        .select(['id', 'status'])
+        .where('id', '=', orderId)
+        .where('applicant_id', '=', applicantId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (order === undefined || order.status !== 'PENDING_PARENT') return undefined;
+      await trx
+        .updateTable('commerce.parent_pay_link')
+        .set({ status: 'REVOKED' })
+        .where('order_id', '=', orderId)
+        .where('status', '=', 'ACTIVE')
+        .execute();
+      const linkId = this.ids.next();
+      const expiresAt = new Date(this.clock.now().getTime() + PARENT_LINK_TTL_MS);
+      await trx
+        .insertInto('commerce.parent_pay_link')
+        .values({ id: linkId, order_id: orderId, token_sha256: tokenSha256, expires_at: expiresAt })
+        .execute();
+      await trx
+        .updateTable('commerce.order')
+        .set({ payment_window_expires_at: expiresAt })
+        .where('id', '=', orderId)
+        .execute();
+      await scheduleTimerIn(trx, this.ids, {
+        kind: 'PARENT_LINK_EXPIRY',
+        dedupeKey: `link-expiry:${linkId}`,
+        targetId: linkId,
+        runAt: expiresAt,
+      });
+      return { linkId, orderId, status: 'ACTIVE' as const, expiresAt };
+    });
   }
 
   payCheckout(
@@ -393,61 +405,68 @@ export class KyselyOrderStore implements OrderStore {
     logs: CheckoutLogs,
     requiresGuardian: boolean,
   ): Promise<PayCheckoutOutcome> {
-    return withSerializable(
-      this.db,
-      async (trx): Promise<PayCheckoutOutcome> => {
-        const link = await trx
-          .selectFrom('commerce.parent_pay_link')
-          .select(['order_id', 'status', 'expires_at'])
-          .where('id', '=', linkId)
-          .forUpdate()
-          .executeTakeFirst();
-        if (
-          link === undefined ||
-          link.status !== 'ACTIVE' ||
-          link.expires_at.getTime() <= this.clock.now().getTime()
-        ) {
-          return { kind: 'GONE' };
-        }
-        const order = await loadOrder(trx, link.order_id, true);
-        if (order === undefined || order.status !== 'PENDING_PARENT' || order.applicantId === null)
-          return { kind: 'GONE' };
-        const buyer = await this.readBuyerIn(trx, order.applicantId);
-        if (buyer === undefined) return { kind: 'GONE' };
-        // live price re-validation: this order's own (unexpired) reservations count as usable
-        const priced = await this.priceIn(trx, buyer, order.inputs, [order.id]);
-        if (!priced.ok) return { kind: 'PRICING_FAILED', failure: priced.failure };
-        if (priced.cart.pricedSha256 !== order.pricedSha256) {
-          await releaseForOrderIn(trx, order.id);
-          await reserveAllocationsIn(trx, this.ids, order.id, priced.cart.priced.allocations);
-          await trx.deleteFrom('commerce.order_item').where('order_id', '=', order.id).execute();
-          await this.insertItemsIn(trx, order.id, priced.cart);
-          await trx
-            .updateTable('commerce.order')
-            .set(this.totalsColumns(priced.cart))
-            .where('id', '=', order.id)
-            .execute();
-          const repriced = await loadOrder(trx, order.id);
-          if (repriced === undefined) throw new Error('order vanished');
-          return { kind: 'PRICE_CHANGED', order: repriced, repriced: true };
-        }
-        if (confirmedSha256 !== order.pricedSha256) return { kind: 'PRICE_CHANGED', order, repriced: false };
-        await this.writeLogsIn(trx, order.id, logs);
+    return commerceTx(this.db, async (trx): Promise<PayCheckoutOutcome> => {
+      const link = await trx
+        .selectFrom('commerce.parent_pay_link')
+        .select(['order_id', 'status', 'expires_at'])
+        .where('id', '=', linkId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (
+        link === undefined ||
+        link.status !== 'ACTIVE' ||
+        link.expires_at.getTime() <= this.clock.now().getTime()
+      ) {
+        return { kind: 'GONE' };
+      }
+      const order = await loadOrder(trx, link.order_id, true);
+      if (order === undefined || order.status !== 'PENDING_PARENT' || order.applicantId === null)
+        return { kind: 'GONE' };
+      const buyer = await this.readBuyerIn(trx, order.applicantId);
+      if (buyer === undefined) return { kind: 'GONE' };
+      // live price re-validation: this order's own (unexpired) reservations count as usable
+      const current = await this.priceIn(trx, buyer, order.inputs, [order.id]);
+      if (!current.ok) return { kind: 'PRICING_FAILED', failure: current.failure };
+      if (current.cart.pricedSha256 !== order.pricedSha256) {
+        await releaseForOrderIn(trx, order.id);
+        // the release supersedes the reserved heads (new ids): allocate from the heads that exist NOW
+        const priced = await this.priceIn(trx, buyer, order.inputs, []);
+        if (!priced.ok) throw new Error('re-price failed after releasing its own reservation');
+        await reserveAllocationsIn(trx, this.ids, order.id, priced.cart.priced.allocations);
+        await trx.deleteFrom('commerce.order_item').where('order_id', '=', order.id).execute();
+        await this.insertItemsIn(trx, order.id, priced.cart);
         await trx
           .updateTable('commerce.order')
-          .set({
-            requires_guardian: requiresGuardian,
-            guardian_name: logs.guardian?.name ?? null,
-            guardian_email: logs.guardian?.email ?? null,
-          })
+          // review M-3: the old PaymentIntent is DETACHED here (never re-amounted); the caller cancels it at Stripe,
+          // so its client secret is dead, and the next confirmed checkout mints a fresh intent for the new totals
+          .set({ ...this.totalsColumns(priced.cart), provider_payment_intent_id: null })
           .where('id', '=', order.id)
           .execute();
-        const ready = await loadOrder(trx, order.id);
-        if (ready === undefined) throw new Error('order vanished');
-        return { kind: 'READY', order: ready };
-      },
-      COMMERCE_TX,
-    );
+        const repriced = await loadOrder(trx, order.id);
+        if (repriced === undefined) throw new Error('order vanished');
+        return {
+          kind: 'PRICE_CHANGED',
+          order: repriced,
+          repriced: true,
+          detachedIntentId: order.providerPaymentIntentId,
+        };
+      }
+      if (confirmedSha256 !== order.pricedSha256)
+        return { kind: 'PRICE_CHANGED', order, repriced: false, detachedIntentId: null };
+      await this.writeLogsIn(trx, order.id, logs);
+      await trx
+        .updateTable('commerce.order')
+        .set({
+          requires_guardian: requiresGuardian,
+          guardian_name: logs.guardian?.name ?? null,
+          guardian_email: logs.guardian?.email ?? null,
+        })
+        .where('id', '=', order.id)
+        .execute();
+      const ready = await loadOrder(trx, order.id);
+      if (ready === undefined) throw new Error('order vanished');
+      return { kind: 'READY', order: ready };
+    });
   }
 
   private async readBuyerIn(trx: Executor, applicantId: string): Promise<Buyer | undefined> {
