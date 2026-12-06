@@ -15,7 +15,8 @@
         "cloudflare/**",
         "mail/**",
         "elevenlabs/**",
-        "valkey/**"
+        "valkey/**",
+        "sandbox/**"
       ],
       "outputs": ["dist/**"]
     },
@@ -34,7 +35,8 @@
         "cloudflare/**",
         "mail/**",
         "elevenlabs/**",
-        "valkey/**"
+        "valkey/**",
+        "sandbox/**"
       ]
     },
     "lint": {
@@ -50,7 +52,8 @@
         "cloudflare/**",
         "mail/**",
         "elevenlabs/**",
-        "valkey/**"
+        "valkey/**",
+        "sandbox/**"
       ],
       "dependsOn": ["build"]
     }

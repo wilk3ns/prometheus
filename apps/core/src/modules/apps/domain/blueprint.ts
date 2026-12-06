@@ -78,6 +78,7 @@ export interface BlueprintSources {
     readonly minGpa100: number | null;
     readonly acceptedPriorFields: { readonly exact: readonly string[]; readonly adjacent: readonly string[] };
     readonly schooling11yrOverride: EquivalencyPolicy | null;
+    readonly predictedGradesAccepted: boolean;
     readonly requiredEntranceExams: ReadonlyArray<{
       readonly code: string;
       readonly mandatory: boolean;
@@ -133,6 +134,7 @@ export interface BlueprintPayload {
         readonly adjacent: readonly string[];
       };
       readonly schooling_11yr_override: EquivalencyPolicy | null;
+      readonly predicted_grades_accepted: boolean;
       readonly required_entrance_exams: BlueprintSources['spec']['requiredEntranceExams'];
     };
   };
@@ -268,6 +270,7 @@ export function compileBlueprint(sources: BlueprintSources): BlueprintArtifact {
         min_gpa_100: spec.minGpa100,
         accepted_prior_fields: spec.acceptedPriorFields,
         schooling_11yr_override: spec.schooling11yrOverride,
+        predicted_grades_accepted: spec.predictedGradesAccepted,
         required_entrance_exams: spec.requiredEntranceExams,
       },
     },

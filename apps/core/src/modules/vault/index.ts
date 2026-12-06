@@ -1,6 +1,8 @@
 /**
- * Public API of the `vault` module (ENG-T5): the zero-biometric document vault. M-A lands the part every later milestone
- * depends on: the transactional blob-erasure outbox drainer. WF-04, the sandbox client, MRZ and the essay review follow in M-C.
+ * Public API of the `vault` module (ENG-T5): the zero-biometric document vault. WF-04 `DocumentValidate` (sandbox job, CDR hash
+ * check, `$0` dedupe, blind vision read, deterministic judge, checklist link, passport fraud check), the upload / confirm /
+ * status routes, the essay review (`RTE-essay.review`), the retention purge and the transactional blob-erasure outbox drainer.
+ * Infra adapters are exported for the composition root only.
  */
 export {
   BlobErasureDrainer,
@@ -8,3 +10,22 @@ export {
   STUCK_AFTER_ATTEMPTS,
   type DrainReport,
 } from './infra/blob-erasure-drainer.js';
+export {
+  DocumentService,
+  LINK_TTL_SECONDS,
+  type DocumentStore,
+  type DocumentValidationPort,
+} from './app/document-service.js';
+export { EssayService, ESSAY_PROMPT_VERSION, type EssayStore } from './app/essay-service.js';
+export { DocumentValidator, type ValidateDeps, type ValidateOutcome } from './app/validate-document.js';
+export type { DocVlmPort, EssayModelPort, MrzReferralPort, ValidationStore } from './app/ports.js';
+export { KyselyDocumentStore } from './infra/kysely-document-store.js';
+export { KyselyValidationStore } from './infra/kysely-validation-store.js';
+export { KyselyEssayStore } from './infra/kysely-essay-store.js';
+export { RouterDocVlm, RouterEssayModel } from './infra/router-models.js';
+export {
+  registerDocumentWorkflow,
+  documentWorkflowId,
+  type DocumentWorkflowPort,
+} from './infra/dbos-validate.js';
+export { vaultRoutes } from './http/routes.js';

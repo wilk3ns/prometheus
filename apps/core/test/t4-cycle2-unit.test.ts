@@ -143,6 +143,25 @@ describe('[T4-B17][M-3][A6] eligibility match gate (no bypass)', () => {
     );
     expect(r).toEqual({ ok: false, failure: { kind: 'OUT_OF_CATALOG', programId: 'p' } });
   });
+  it('[T5-M-C][TC-13 Q2] no profile version is checked ONCE, before any line: OUT_OF_CATALOG for a cart AND for an empty cart (never a version 0)', () => {
+    const noProfile = {
+      ...state(),
+      eligibility: { profileVersion: null, matched: new Set(['p|2027-FALL']) },
+    };
+    expect(priceFromState([item], null, noProfile, ctx)).toEqual({
+      ok: false,
+      failure: { kind: 'OUT_OF_CATALOG', programId: 'p' },
+    });
+    expect(priceFromState([], null, noProfile, ctx)).toEqual({
+      ok: false,
+      failure: { kind: 'OUT_OF_CATALOG', programId: '' },
+    });
+    // CONTROL: with a version, an empty cart is the cart's own refusal, and the priced version is the real one (3), not a fallback
+    expect(priceFromState([], null, state(), ctx)).toMatchObject({
+      ok: false,
+      failure: { kind: 'EMPTY_CART' },
+    });
+  });
   it('refuses everything when the applicant has no profile at all', () => {
     const r = priceFromState(
       [item],

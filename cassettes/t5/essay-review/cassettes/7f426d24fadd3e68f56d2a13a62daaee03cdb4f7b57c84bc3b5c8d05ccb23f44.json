@@ -1,0 +1,17 @@
+{
+  "key": "7f426d24fadd3e68f56d2a13a62daaee03cdb4f7b57c84bc3b5c8d05ccb23f44",
+  "material": {
+    "route": "RTE-essay.review",
+    "promptHash": "c78b164834c87c0e899878d846d52fe74edccb030f31357738d760b48f25008b",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "a35af733734fef20c7bb81fa58c6fbb058e0794b95fcd99efce6d0017acbe32f"
+  },
+  "note": "t5 essay-review er-006",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"comments\":[{\"start\":0,\"end\":97,\"quote\":\"My interest in engineering began when I repaired my grandfather's old radio at the age of twelve.\",\"category\":\"CLARITY\",\"comment\":\"What exactly drew you to this, and when did you first notice it?\"},{\"start\":98,\"end\":183,\"quote\":\"Last summer I worked on a solar-powered irrigation controller for my uncle's orchard.\",\"category\":\"SPECIFICITY\",\"comment\":\"What was your own part in this, and what did you learn from it?\"}],\"overall\":[]}",
+    "inputTokens": 900,
+    "outputTokens": 420
+  }
+}

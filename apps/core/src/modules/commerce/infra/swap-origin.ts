@@ -1,6 +1,6 @@
 import type { CartItem, PricingCatalog, PricingTier } from '@prometheus/contracts';
 import type { DB } from '@prometheus/db';
-import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
+import { type Kysely, type Selectable, type Transaction } from 'kysely';
 import { SWAPPABLE_STATUSES, lockApplicationIn, type ApplicationRow } from '../../apps/index.js';
 import { catalogKey, type CatalogEntry } from '../domain/cart-pricing.js';
 import { checkCartItem, isPricingTier } from '../domain/rules.js';
@@ -231,24 +231,6 @@ export async function priceSwapIn(
     originCatalog,
     matchedProfileVersion: eligibility.profileVersion,
   };
-}
-
-/**
- * A free swap (equal tier / downgrade / waived delta) creates its replacement application on the ORIGIN order, whose
- * `priced_inputs_json` may predate `matched_profile_version` (TECH_CONSULT-12 MEDIUM-3). WF-02 compares the application's frozen
- * snapshot with that version, so a missing one would make its drift gate vacuous: stamp the version the swap was matched at.
- * Only a MISSING version is written: an order priced at a version keeps it (history is never rewritten).
- */
-export async function stampMatchedProfileVersionIn(
-  trx: Transaction<DB>,
-  orderId: string,
-  version: number,
-): Promise<void> {
-  await sql`UPDATE commerce."order"
-               SET priced_inputs_json = priced_inputs_json || jsonb_build_object('matched_profile_version', ${version}::int)
-             WHERE id = ${orderId}::uuid AND NOT (priced_inputs_json ? 'matched_profile_version')`.execute(
-    trx,
-  );
 }
 
 export const isPricing = (x: SwapPricing | SwapRefusal): x is SwapPricing => 'plan' in x;

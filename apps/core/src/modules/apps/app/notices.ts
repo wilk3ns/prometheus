@@ -31,9 +31,25 @@ export interface ScenarioAData {
   readonly choicePending: boolean;
 }
 
+export interface ApplicationNoticeData {
+  readonly recipient: NoticeRecipient;
+  readonly universityName: string;
+  readonly portalUrl: string | null;
+  /** The reminder is still wanted (submitted, reminders on, the university sends no mail of its own). */
+  readonly portalCheckWanted: boolean;
+}
+
+export interface DocIssueData {
+  readonly recipient: NoticeRecipient;
+  readonly documentType: string;
+  readonly reasonCodes: readonly string[];
+}
+
 export interface NoticeSource {
   checklistReady(applicationIds: readonly string[]): Promise<ChecklistReadyData | null>;
   scenarioA(orderItemId: string): Promise<ScenarioAData | null>;
+  application(applicationId: string): Promise<ApplicationNoticeData | null>;
+  docIssue(documentId: string): Promise<DocIssueData | null>;
 }
 
 export type NoticeResult = 'SENT' | 'SKIPPED_NO_RECIPIENT' | 'SKIPPED_NOT_PENDING' | 'BOUNCED';
@@ -93,6 +109,50 @@ export class NoticeSender {
           `${escapeText(subject)}<br><br>${body}`,
           request.dedupeKey,
         );
+      }
+      case 'READY_TO_SUBMIT': {
+        const data = await this.source.application(request.applicationId);
+        if (data === null || data.recipient.email === null) return 'SKIPPED_NO_RECIPIENT';
+        const language = data.recipient.language;
+        const text = renderCopy(
+          language,
+          'msg.ready_to_submit',
+          {
+            university_name: data.universityName,
+            submission_pack_url: `${this.appPublicOrigin}/applications/${request.applicationId}`,
+          },
+          { escape: 'html' },
+        );
+        return this.deliver(data.recipient.email, language, text, text, request.dedupeKey);
+      }
+      case 'PORTAL_CHECK_REMINDER': {
+        const data = await this.source.application(request.applicationId);
+        if (data === null || data.recipient.email === null) return 'SKIPPED_NO_RECIPIENT';
+        if (!data.portalCheckWanted) return 'SKIPPED_NOT_PENDING';
+        const language = data.recipient.language;
+        const text = renderCopy(
+          language,
+          'msg.portal_check_reminder',
+          { university_name: data.universityName, uni_portal_url: data.portalUrl ?? '' },
+          { escape: 'html' },
+        );
+        return this.deliver(data.recipient.email, language, text, text, request.dedupeKey);
+      }
+      case 'DOC_ISSUE': {
+        const data = await this.source.docIssue(request.documentId);
+        if (data === null || data.recipient.email === null) return 'SKIPPED_NO_RECIPIENT';
+        const language = data.recipient.language;
+        const text = renderCopy(
+          language,
+          'msg.doc_issue',
+          {
+            document_type: data.documentType,
+            issue_summary: data.reasonCodes.map((code) => reasonLabel(code, language)).join(', '),
+            vault_url: `${this.appPublicOrigin}/applications`,
+          },
+          { escape: 'html' },
+        );
+        return this.deliver(data.recipient.email, language, text, text, request.dedupeKey);
       }
     }
   }

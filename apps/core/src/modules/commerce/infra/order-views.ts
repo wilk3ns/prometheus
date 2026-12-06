@@ -121,10 +121,22 @@ export function toOrderView(o: OrderDb, items: readonly ItemDb[]): OrderView {
     swapTargetApplicationId: o.swap_target_application_id,
     vatCreditNote: BigInt(o.vat_credit_note_eur_cents),
     processingRearmCount: o.processing_rearm_count,
+    createdAt: o.created_at,
     paidAt: o.paid_at,
     vos55DeliveredAt: o.vos_55_email_delivered_at,
     items: items.map(toItemView),
   };
+}
+
+/**
+ * What an application created by this order is judged against (TECH_CONSULT-13 Q1): the profile version T-CREATE froze (B17) and
+ * the moment it did. An order that lacks the version cannot occur (T-CREATE always writes it), so a missing one is a defect
+ * that must not become a self-comparison later: it fails the payment commit loudly instead.
+ */
+export function pricedFacts(order: OrderView): { pricedProfileVersion: number; pricedAt: Date } {
+  const version = order.inputs.matchedProfileVersion;
+  if (version === undefined) throw new Error('an order was priced without its matched profile version');
+  return { pricedProfileVersion: version, pricedAt: order.createdAt };
 }
 
 /** The order (and its items) matching `id`. Never locks: take L2 through `lockOrder` first. */

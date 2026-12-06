@@ -46,6 +46,7 @@ export type {
   EmbedRequest,
   EmbedResponse,
   CassetteKeyMaterial,
+  ImageInput,
 } from './adapters/types.js';
 export {
   type EconomicsPort,

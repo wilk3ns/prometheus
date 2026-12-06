@@ -2,6 +2,7 @@ import { ConfigError, type AiConfig, type CoreConfig } from '@prometheus/config'
 import {
   FileSecretsAdapter,
   S3BlobEraserAdapter,
+  S3VaultBlobStore,
   LocalEdgeContext,
   StripeFake,
   ValkeyCacheAdapter,
@@ -10,6 +11,7 @@ import {
   mailpitTransport,
   mockOidcIdentityProvider,
 } from '@prometheus/infra-adapters/local';
+import { HttpSandboxClient } from '@prometheus/infra-adapters/sandbox';
 import { ValkeyRateLimiter } from '@prometheus/infra-adapters/valkey';
 import { openCoreRuntime, type CoreRuntime, type CoreRuntimeOptions } from '../bootstrap.js';
 import type { CoreAdapters } from './adapters.js';
@@ -45,6 +47,19 @@ export async function buildDevAdapters(config: CoreConfig): Promise<DevAdapters>
   };
   const quarantine = new S3BlobEraserAdapter({ ...s3, bucket: vault.quarantineBucket });
   const cleanVault = new S3BlobEraserAdapter({ ...s3, bucket: vault.cleanVaultBucket });
+  const vaultStore = new S3VaultBlobStore({
+    ...s3,
+    sandboxEndpoint: vault.sandboxEndpoint,
+    quarantineBucket: vault.quarantineBucket,
+    cleanVaultBucket: vault.cleanVaultBucket,
+  });
+  const sandbox =
+    config.sandboxUrl === undefined
+      ? undefined
+      : new HttpSandboxClient({
+          baseUrl: config.sandboxUrl,
+          privateJwk: await secrets.getSecret('sandbox_job_signing_private_jwk'),
+        });
   return {
     secrets,
     identityProviders: {
@@ -61,10 +76,13 @@ export async function buildDevAdapters(config: CoreConfig): Promise<DevAdapters>
     stripeFake,
     edge: new LocalEdgeContext(config.clientIpHeader ?? 'cf-connecting-ip'),
     vaultBlobs: { quarantine, cleanVault },
+    vaultStore,
+    ...(sandbox === undefined ? {} : { sandbox }),
     blueprintCache,
     async close() {
       await blueprintCache.close();
       quarantine.destroy();
+      vaultStore.destroy();
       cleanVault.destroy();
       mail.close();
       await rateLimit.close();

@@ -55,6 +55,7 @@ export const BlueprintPayloadSchema: z.ZodType<BlueprintPayload> = z.object({
       min_gpa_100: Nullable(z.number()),
       accepted_prior_fields: AcceptedPriorFields,
       schooling_11yr_override: EquivalencyPolicy.nullable(),
+      predicted_grades_accepted: z.boolean(),
       required_entrance_exams: z.array(EntranceRequirement),
     }),
   }),
@@ -72,7 +73,7 @@ export const BlueprintPayloadSchema: z.ZodType<BlueprintPayload> = z.object({
 
 /** What the Valkey cache holds per composite key and node-version set. */
 export const CachedBlueprintSchema = z.object({
-  cache_version: z.literal(1),
+  cache_version: z.literal(2),
   payload: BlueprintPayloadSchema,
   specId: z.string(),
   originRuleId: z.string(),

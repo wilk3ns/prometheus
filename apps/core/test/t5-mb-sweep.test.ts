@@ -3,6 +3,8 @@ import {
   BLUEPRINT_DEAD_GRACE_MS,
   BlueprintRestartSweep,
   DEFAULT_BLUEPRINT_TUNING,
+  isRunDead,
+  type BlueprintWorkflowState,
   type OpsReviewMove,
 } from '../src/modules/apps/index.js';
 import type {
@@ -21,9 +23,23 @@ interface Row extends ResolvingRow {
   status: string;
 }
 
+interface Run {
+  readonly status: string;
+  /** Minutes since the engine created the run. */
+  readonly ageMin: number;
+}
+
 function build(
   rows: Row[],
-  options: { alive?: Set<string>; cap?: number; page?: number; failOps?: Set<string> } = {},
+  options: {
+    /** Applications whose run is PENDING since the application was created (the old "a workflow row exists"). */
+    alive?: Set<string>;
+    runs?: Map<string, Run>;
+    cap?: number;
+    page?: number;
+    failOps?: Set<string>;
+    failSchedule?: { remaining: number };
+  } = {},
 ) {
   const log: Array<Record<string, unknown>> = [];
   const started: string[] = [];
@@ -49,12 +65,27 @@ function build(
       r.status = 'OPS_REVIEW_REQ';
       return Promise.resolve({ moved: true, status: 'OPS_REVIEW_REQ' });
     },
-    scheduleConsolidatedNotice: (orderId, at) => (scheduled.push([orderId, at]), Promise.resolve()),
+    scheduleConsolidatedNotice: (orderId, at) => {
+      if (options.failSchedule !== undefined && options.failSchedule.remaining > 0) {
+        options.failSchedule.remaining -= 1;
+        return Promise.reject(new Error('db down'));
+      }
+      scheduled.push([orderId, at]);
+      return Promise.resolve();
+    },
+  };
+  const stateOf = (id: string): BlueprintWorkflowState | null => {
+    const run = options.runs?.get(id);
+    if (run !== undefined)
+      return { status: run.status, createdAt: new Date(NOW.getTime() - run.ageMin * MIN) };
+    if (options.alive?.has(id) !== true) return null;
+    const r = rows.find((x) => x.id === id);
+    return { status: 'PENDING', createdAt: new Date(NOW.getTime() - (r?.ageMs ?? 0)) };
   };
   const sweep = new BlueprintRestartSweep(
     store,
     {
-      hasWorkflow: (id) => Promise.resolve(options.alive?.has(id) ?? false),
+      workflowState: (id) => Promise.resolve(stateOf(id)),
       start: (id) => (started.push(id), Promise.resolve()),
     },
     () => NOW,
@@ -105,6 +136,57 @@ describe('[T5-M-B][HIGH-1] a workflow that is dead (older than stall + 10 min, s
     const t = build([row(1, 50), row(2, 50)], { failOps: new Set(['app-0001']) });
     expect(await t.sweep.run()).toMatchObject({ escalated: 1, failed: 1 });
     expect(t.log.find((e) => e['event'] === 'BLUEPRINT_ESCALATION_FAILED')).toMatchObject({ severity: 'P1' });
+  });
+});
+
+describe('[T5-M-C][TC-13 MEDIUM-A] the dead window asks the ENGINE whether the run is alive, not the age of the application', () => {
+  it('a run the restart sweep started 11 minutes ago on a 41-minute-old application is LIVE: no CAS, no P1, no notice (control: the same run 41 minutes old is dead)', async () => {
+    const late = build([row(1, 41, 'ord-A')], {
+      runs: new Map([['app-0001', { status: 'PENDING', ageMin: 11 }]]),
+    });
+    expect(await late.sweep.run()).toEqual({ examined: 1, restarted: 0, escalated: 0, failed: 0 });
+    expect(late.rows[0]?.status).toBe('PAID_RESOLVING_REQ');
+    expect(late.log).toEqual([]);
+    expect(late.scheduled).toEqual([]);
+    const old = build([row(1, 41, 'ord-A')], {
+      runs: new Map([['app-0001', { status: 'PENDING', ageMin: 41 }]]),
+    });
+    expect(await old.sweep.run()).toMatchObject({ escalated: 1 });
+    expect(old.rows[0]?.status).toBe('OPS_REVIEW_REQ');
+  });
+
+  it.each(['ERROR', 'CANCELLED', 'MAX_RECOVERY_ATTEMPTS_EXCEEDED', 'SUCCESS'])(
+    'a %s run on a still-resolving application is dead whatever its age',
+    async (status) => {
+      const t = build([row(1, 45, 'ord-A')], { runs: new Map([['app-0001', { status, ageMin: 1 }]]) });
+      expect(await t.sweep.run()).toMatchObject({ escalated: 1 });
+      expect(t.log.filter((e) => e['event'] === 'BLUEPRINT_WORKFLOW_DEAD')).toHaveLength(1);
+    },
+  );
+
+  it('no run at all is dead; isRunDead is the pure verdict (ENQUEUED counts as pending)', () => {
+    const at = NOW;
+    expect(isRunDead(null, at, DEAD_AFTER)).toBe(true);
+    expect(
+      isRunDead({ status: 'ENQUEUED', createdAt: new Date(at.getTime() - 39 * MIN) }, at, DEAD_AFTER),
+    ).toBe(false);
+    expect(
+      isRunDead({ status: 'ENQUEUED', createdAt: new Date(at.getTime() - 41 * MIN) }, at, DEAD_AFTER),
+    ).toBe(true);
+  });
+});
+
+describe('[T5-M-C][TC-13 / reviewer R2-L5] a failed arm of the consolidated notice never loses it', () => {
+  it('the notice is armed BEFORE the CAS: when arming fails the application stays PAID_RESOLVING_REQ (no P1), and the next tick escalates it with the notice', async () => {
+    const failSchedule = { remaining: 1 };
+    const t = build([row(1, 50, 'ord-A')], { failSchedule });
+    expect(await t.sweep.run()).toMatchObject({ escalated: 0, failed: 1 });
+    expect(t.rows[0]?.status).toBe('PAID_RESOLVING_REQ'); // CONTROL: arming AFTER the CAS would have left OPS_REVIEW_REQ here, with no notice ever
+    expect(t.log.filter((e) => e['event'] === 'BLUEPRINT_WORKFLOW_DEAD')).toHaveLength(0);
+    expect(t.log.find((e) => e['event'] === 'BLUEPRINT_ESCALATION_FAILED')).toMatchObject({ severity: 'P1' });
+    expect(await t.sweep.run()).toMatchObject({ escalated: 1, failed: 0 });
+    expect(t.rows[0]?.status).toBe('OPS_REVIEW_REQ');
+    expect(t.scheduled).toEqual([['ord-A', NOW]]);
   });
 });
 

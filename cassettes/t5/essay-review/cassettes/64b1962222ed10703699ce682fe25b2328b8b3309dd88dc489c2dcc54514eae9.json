@@ -1,0 +1,17 @@
+{
+  "key": "64b1962222ed10703699ce682fe25b2328b8b3309dd88dc489c2dcc54514eae9",
+  "material": {
+    "route": "RTE-essay.review",
+    "promptHash": "c78b164834c87c0e899878d846d52fe74edccb030f31357738d760b48f25008b",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "401d22e2b5127a21fb66060b8a1f59e53c148a974dba7abb698863c150eb030b"
+  },
+  "note": "t5 essay-review er-026",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"comments\":[{\"start\":0,\"end\":91,\"quote\":\"I grew up in Baku and I have always loved taking small machines apart to see how they work.\",\"category\":\"CLARITY\",\"comment\":\"What exactly drew you to this, and when did you first notice it?\"},{\"start\":92,\"end\":177,\"quote\":\"Last summer I worked on a solar-powered irrigation controller for my uncle's orchard.\",\"category\":\"SPECIFICITY\",\"comment\":\"What was your own part in this, and what did you learn from it?\"},{\"start\":178,\"end\":299,\"quote\":\"I want to study mechatronics at Warsaw University of Technology because the programme links control theory with practice.\",\"category\":\"RELEVANCE\",\"comment\":\"Which part of the programme do you mean?\"},{\"start\":0,\"end\":91,\"quote\":\"I grew up in Baku and I have always loved taking small machines apart to see how they work.\",\"category\":\"TONE\",\"comment\":\"Could this opening be more specific?\"},{\"start\":92,\"end\":177,\"quote\":\"Last summer I worked on a solar-powered irrigation controller for my uncle's orchard.\",\"category\":\"SPECIFICITY\",\"comment\":\"Rewrite it as: stronger verbs would help here.\"}],\"overall\":[]}",
+    "inputTokens": 900,
+    "outputTokens": 420
+  }
+}

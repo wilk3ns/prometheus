@@ -20,6 +20,9 @@ export interface NewApplication {
   readonly programId: string;
   readonly programSeasonSpecId: string;
   readonly admissionSeason: string;
+  /** The profile version the buyer was matched and charged at, and when (TECH_CONSULT-13 Q1): WF-02's drift gate and as-of date. */
+  readonly pricedProfileVersion: number;
+  readonly pricedAt: Date;
   /** Frozen PII-free profile snapshot (ENG-T5 M4): `undefined` leaves the column NULL. */
   readonly matchedProfileSnapshot?: object;
 }
@@ -54,6 +57,8 @@ export async function insertApplicationsIn(
         program_season_spec_id: r.programSeasonSpecId,
         admission_season: r.admissionSeason,
         status: 'PAID_RESOLVING_REQ',
+        priced_profile_version: r.pricedProfileVersion,
+        priced_at: r.pricedAt,
         ...(r.matchedProfileSnapshot === undefined
           ? {}
           : { matched_profile_snapshot_json: JSON.stringify(r.matchedProfileSnapshot) }),
@@ -68,6 +73,9 @@ export async function insertApplicationsIn(
 
 export interface PackLock {
   readonly applicationId: string;
+  readonly applicantId: string;
+  readonly orderId: string;
+  readonly status: string;
   readonly swapLockedAt: Date | null;
   /** A SWAP_DELTA order for this application is still payable: the pack must not lock the swap (M2). */
   readonly openSwapDelta: boolean;
@@ -84,7 +92,7 @@ export async function lockApplicationForPackIn(
 ): Promise<PackLock | undefined> {
   const app = await trx
     .selectFrom('apps.application')
-    .select(['id', 'swap_locked_at'])
+    .select(['id', 'applicant_id', 'order_id', 'status', 'swap_locked_at'])
     .where('id', '=', applicationId)
     .forUpdate()
     .executeTakeFirst();
@@ -96,7 +104,14 @@ export async function lockApplicationForPackIn(
     .where('swap_target_application_id', '=', app.id)
     .where('status', 'in', ['PENDING_PAYMENT', 'PENDING_PARENT'])
     .executeTakeFirst();
-  return { applicationId: app.id, swapLockedAt: app.swap_locked_at, openSwapDelta: open !== undefined };
+  return {
+    applicationId: app.id,
+    applicantId: app.applicant_id,
+    orderId: app.order_id,
+    status: app.status,
+    swapLockedAt: app.swap_locked_at,
+    openSwapDelta: open !== undefined,
+  };
 }
 
 /** The applicant's application under a row lock (foreign / unknown -> undefined). */

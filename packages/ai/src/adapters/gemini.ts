@@ -64,7 +64,18 @@ export class GeminiAdapter implements ModelAdapterPort {
     try {
       const response = await this.client.models.generateContent({
         model: request.model,
-        contents: request.user,
+        contents:
+          request.images === undefined || request.images.length === 0
+            ? request.user
+            : [
+                {
+                  role: 'user',
+                  parts: [
+                    { text: request.user },
+                    ...request.images.map((i) => ({ inlineData: { mimeType: i.mime, data: i.base64 } })),
+                  ],
+                },
+              ],
         config: {
           systemInstruction: request.system,
           responseMimeType: 'application/json',

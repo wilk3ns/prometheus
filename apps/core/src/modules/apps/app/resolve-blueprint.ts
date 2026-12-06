@@ -246,7 +246,7 @@ export class BlueprintResolver {
         artifactPayload = artifact.payload;
         blueprintId = await this.d.store.persistBlueprint(artifact, loaded.specId, loaded.originRuleId);
         cached = {
-          cache_version: 1,
+          cache_version: 2,
           payload: artifact.payload,
           specId: loaded.specId,
           originRuleId: loaded.originRuleId,
@@ -269,10 +269,11 @@ export class BlueprintResolver {
         min_gpa_100: program.min_gpa_100,
         accepted_prior_fields: program.accepted_prior_fields,
         schooling_11yr_override: program.schooling_11yr_override,
+        predicted_grades_accepted: program.predicted_grades_accepted,
         equivalency_policy: payload.layers.origin.equivalency_policy,
         required_entrance_exams: program.required_entrance_exams,
       },
-      facts.orderCreatedAt.getTime(),
+      (facts.pricedAt ?? facts.createdAt).getTime(),
     );
   }
 

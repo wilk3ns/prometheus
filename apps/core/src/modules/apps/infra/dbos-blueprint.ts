@@ -1,5 +1,5 @@
 import { DBOS } from '@dbos-inc/dbos-sdk';
-import type { BlueprintResolutionPort } from '../app/blueprint-port.js';
+import type { BlueprintLiveness, BlueprintResolutionPort } from '../app/blueprint-port.js';
 import type { NoticePort, NoticeRequest } from '../app/blueprint-ports.js';
 import type { NoticeSender } from '../app/notices.js';
 import {
@@ -33,10 +33,7 @@ const ioWith = (retry: StepRetry): DurableIo => ({
 export const blueprintWorkflowId = (applicationId: string, attempt: number): string =>
   `blueprint:${applicationId}:${attempt}`;
 
-export interface BlueprintStarter extends BlueprintResolutionPort {
-  /** Does a `dbos_core` workflow row exist for this application's current attempt? (WF-21 restart sweep.) */
-  hasWorkflow(applicationId: string): Promise<boolean>;
-}
+export interface BlueprintStarter extends BlueprintResolutionPort, BlueprintLiveness {}
 
 export function registerBlueprintWorkflow(
   resolver: BlueprintResolver,
@@ -57,10 +54,11 @@ export function registerBlueprintWorkflow(
         applicationId,
       );
     },
-    async hasWorkflow(applicationId) {
+    async workflowState(applicationId) {
       const attempt = await attemptOf(applicationId);
-      if (attempt === null) return true; // nothing to start
-      return (await DBOS.getWorkflowStatus(blueprintWorkflowId(applicationId, attempt))) !== null;
+      if (attempt === null) return null;
+      const status = await DBOS.getWorkflowStatus(blueprintWorkflowId(applicationId, attempt));
+      return status === null ? null : { status: status.status, createdAt: new Date(status.createdAt) };
     },
   };
 }

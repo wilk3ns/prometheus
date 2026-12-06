@@ -1,0 +1,17 @@
+{
+  "key": "45f6dca79125ba23893d76f066bc3f1a944c89ecc0337be4e1761ad565ac1349",
+  "material": {
+    "route": "RTE-essay.review",
+    "promptHash": "c78b164834c87c0e899878d846d52fe74edccb030f31357738d760b48f25008b",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "be35e82021d43cbd95d39cf04f4039acff371e54a80a2410495b706597fd31c6"
+  },
+  "note": "t5 essay-review er-023",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"comments\":[{\"start\":0,\"end\":86,\"quote\":\"During secondary school in Ganja I joined the robotics club and stayed for four years.\",\"category\":\"CLARITY\",\"comment\":\"What exactly drew you to this, and when did you first notice it?\"},{\"start\":87,\"end\":175,\"quote\":\"In 2023 I built a line-following robot with two teammates and we won a regional contest.\",\"category\":\"SPECIFICITY\",\"comment\":\"What was your own part in this, and what did you learn from it?\"}],\"overall\":[]}",
+    "inputTokens": 900,
+    "outputTokens": 420
+  }
+}

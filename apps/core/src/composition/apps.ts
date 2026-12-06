@@ -9,6 +9,8 @@ import {
   KyselyBlueprintStore,
   KyselyBlueprintWiki,
   KyselyNoticeSource,
+  KyselyStage6Store,
+  Stage6Service,
   NoticeSender,
   applicationTimerHandlers,
   registerBlueprintWorkflow,
@@ -20,6 +22,7 @@ import {
   type IneligibilityPort,
   withTuningDefaults,
 } from '../modules/apps/index.js';
+import type { FieldDigester } from '../modules/compliance/index.js';
 import type { CoreAdapters } from './adapters.js';
 
 const VERIFY_REQUEST_TTL_MS = 7 * 86_400_000;
@@ -36,6 +39,8 @@ export function wireApps(deps: {
   readonly config: CoreConfig;
   readonly adapters: CoreAdapters;
   readonly ineligibility: IneligibilityPort;
+  /** The compliance digest key owner (the Stage 6 WORM row is keyed-digested like every other). */
+  readonly digester: FieldDigester;
   readonly log: (event: Record<string, unknown>) => void;
   /** Test seam for the wait loop timings (production uses the defaults of ENG-T5 4.1). */
   readonly tuning?: Partial<BlueprintTuning>;
@@ -73,9 +78,12 @@ export function wireApps(deps: {
   const sweep = new BlueprintRestartSweep(store, starter, now, log, {
     deadAfterMs: tuning.stallAfterMs + BLUEPRINT_DEAD_GRACE_MS,
   });
+  const stage6Store = new KyselyStage6Store(db, ids, now, deps.digester);
   return {
     blueprint: starter,
-    timerHandlers: applicationTimerHandlers({ store, notices, log }),
+    stage6: new Stage6Service({ store: stage6Store, blobs: deps.adapters.vaultStore, now }),
+    notices,
+    timerHandlers: applicationTimerHandlers({ store, notices, log, portalCheck: stage6Store, now }),
     restartSweep: () => sweep.run(),
     pruneVerifyRequests: async () => ({
       pruned: await store.pruneVerifyRequests(new Date(now().getTime() - VERIFY_REQUEST_TTL_MS)),

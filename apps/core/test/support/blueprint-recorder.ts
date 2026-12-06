@@ -1,4 +1,4 @@
-import type { BlueprintStarter } from '../../src/modules/apps/index.js';
+import type { BlueprintStarter, BlueprintWorkflowState } from '../../src/modules/apps/index.js';
 
 /** Most recent application ids the recorder remembers (oldest dropped). */
 export const RECORDING_CAPACITY = 1000;
@@ -20,9 +20,11 @@ export class RecordingBlueprint implements BlueprintStarter {
     return Promise.resolve();
   }
 
-  /** The WF-21 sweep asks whether WF-02 already ran: here, whether a payment commit handed the application over. */
-  hasWorkflow(applicationId: string): Promise<boolean> {
-    return Promise.resolve(this.started.has(applicationId));
+  /** The WF-21 sweep asks whether WF-02 is alive: here, a payment commit that handed the application over is a run that never ends. */
+  workflowState(applicationId: string): Promise<BlueprintWorkflowState | null> {
+    return Promise.resolve(
+      this.started.has(applicationId) ? { status: 'PENDING', createdAt: new Date() } : null,
+    );
   }
 
   get requests(): readonly string[] {

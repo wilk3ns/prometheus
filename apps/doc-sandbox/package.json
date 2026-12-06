@@ -1,0 +1,21 @@
+{
+  "name": "@prometheus/doc-sandbox",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint src test",
+    "start": "node dist/main.js"
+  },
+  "dependencies": {
+    "jpeg-js": "^0.4.4"
+  },
+  "devDependencies": {
+    "@prometheus/contracts": "workspace:*",
+    "@prometheus/infra-adapters": "workspace:*",
+    "@prometheus/infra-ports": "workspace:*",
+    "jpeg-js": "^0.4.4"
+  }
+}

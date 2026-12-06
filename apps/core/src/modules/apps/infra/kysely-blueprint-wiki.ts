@@ -314,6 +314,7 @@ export class KyselyBlueprintWiki implements BlueprintWikiPort {
           spec.schooling_11yr_override === null
             ? null
             : EquivalencyPolicy.parse(spec.schooling_11yr_override),
+        predictedGradesAccepted: spec.predicted_grades_accepted,
         requiredEntranceExams: Exams.parse(spec.required_entrance_exams_json),
         programRequirements: asObject(spec.program_requirements_json),
       },

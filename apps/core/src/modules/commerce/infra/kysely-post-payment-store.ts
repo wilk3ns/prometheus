@@ -19,6 +19,7 @@ import {
 } from './credit-ledger.js';
 import { lineageHeadsIn } from './cfo-guards.js';
 import { lockScope } from './lock-scope.js';
+import { collides, signalsIn } from './fraud-signals.js';
 import { lockOrder } from './locks.js';
 
 /**
@@ -33,42 +34,6 @@ import { lockOrder } from './locks.js';
 type Trx = Transaction<DB>;
 
 const PRIORITY = 8;
-
-interface Signals {
-  readonly email: string | null;
-  readonly phone: string | null;
-  readonly card: string | null;
-  readonly mrz: string | null;
-}
-
-async function signalsIn(trx: Trx, applicantId: string | null): Promise<Signals> {
-  if (applicantId === null) return { email: null, phone: null, card: null, mrz: null };
-  const s = await trx
-    .selectFrom('commerce.fraud_identity_signal')
-    .selectAll()
-    .where('applicant_id', '=', applicantId)
-    .executeTakeFirst();
-  if (s !== undefined) {
-    return {
-      email: s.email_canonical_hmac,
-      phone: s.phone_hmac,
-      card: s.card_fingerprint_hmac,
-      mrz: s.icao_mrz_hmac,
-    };
-  }
-  const a = await trx
-    .selectFrom('identity.applicant')
-    .select('email_canonical_hmac')
-    .where('id', '=', applicantId)
-    .executeTakeFirst();
-  return { email: a?.email_canonical_hmac ?? null, phone: null, card: null, mrz: null };
-}
-
-/** Two applicants collide when ANY non-null dedupe signal is equal (NULL never collides). */
-function collides(a: Signals, b: Signals): boolean {
-  const eq = (x: string | null, y: string | null) => x !== null && y !== null && x === y;
-  return eq(a.email, b.email) || eq(a.phone, b.phone) || eq(a.card, b.card) || eq(a.mrz, b.mrz);
-}
 
 export class KyselyPostPaymentStore implements PostPaymentStore {
   constructor(

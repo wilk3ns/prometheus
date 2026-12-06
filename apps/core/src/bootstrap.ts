@@ -5,6 +5,7 @@ import { createUuidV7Generator, systemClock, type ClockPort } from '@prometheus/
 import type { CoreAdapters } from './composition/adapters.js';
 import { wireApps } from './composition/apps.js';
 import { wireCommerce, type CommerceWiring } from './composition/commerce.js';
+import { wireVault, type VaultWiring } from './composition/vault.js';
 import { launchCoreDurable, shutdownCoreDurable } from './durable/dbos.js';
 import {
   AuthService,
@@ -44,7 +45,13 @@ import {
   SqlSimilarity,
   type ProgramListingPort,
 } from './modules/matching/index.js';
-import type { BlueprintStarter, BlueprintTuning, BlueprintWikiPort } from './modules/apps/index.js';
+import type {
+  BlueprintStarter,
+  BlueprintTuning,
+  BlueprintWikiPort,
+  Stage6Service,
+} from './modules/apps/index.js';
+import type { RouteSpec } from './http/context.js';
 import { BlobErasureDrainer } from './modules/vault/index.js';
 
 /**
@@ -74,6 +81,11 @@ export interface CoreRuntime {
   readonly voicePolicy: VoicePolicyGate;
   /** ENG-T4: commerce services, durable workflows, the WF-21 due-timer runner and the compliance store. */
   readonly commerce: CommerceWiring;
+  /** ENG-T5 M-C: the document vault (WF-04, upload / confirm / status / essay review routes, WF-21 sweeps). */
+  readonly vault: VaultWiring;
+  /** Stage 6 (`/applications`) and the vault routes, handed to `buildApp`. */
+  readonly stage6: Stage6Service;
+  readonly vaultRoutes: readonly RouteSpec[];
   readonly edge: CoreAdapters['edge'];
   /**
    * One sweep, as independent isolated jobs (A1): voice policy re-verification (LOW-1), voice reconciliation,
@@ -194,7 +206,7 @@ export async function openCoreRuntime(
     idempotency: idempotencyStore,
     ipRef: (ip) => crypto.opaqueRef('pay-ip', ip),
     log,
-    wireApps: (ineligibility) =>
+    wireApps: (ineligibility, digester) =>
       wireApps({
         db,
         ids,
@@ -202,12 +214,26 @@ export async function openCoreRuntime(
         config,
         adapters,
         ineligibility,
+        digester,
         log,
         ...(options.blueprintTuning === undefined ? {} : { tuning: options.blueprintTuning }),
         ...(adapters.blueprintCache === undefined ? {} : { cache: adapters.blueprintCache }),
         ...(options.blueprintStarter === undefined ? {} : { wrapStarter: options.blueprintStarter }),
         ...(options.blueprintWiki === undefined ? {} : { wrapWiki: options.blueprintWiki }),
       }),
+  });
+  // ENG-T5 M-C: WF-04 is registered before DBOS launches too
+  const vault = wireVault({
+    db,
+    ids,
+    clock,
+    config,
+    adapters,
+    router,
+    notices: commerce.apps.notices,
+    referrals: commerce.mrzReferrals,
+    mrzPepper: adapters.sandbox === undefined ? '' : await secrets.getSecret('commerce_mrz_pepper'),
+    log,
   });
   // D1: chat caps are keyed on an opaque reference of the identity anchor (aligned with the 180-day tombstone)
   const chatAnchorRef = (anchorHmac: string) => crypto.opaqueRef('chat-anchor', anchorHmac);
@@ -299,6 +325,9 @@ export async function openCoreRuntime(
     reconciler,
     voicePolicy,
     commerce,
+    vault,
+    stage6: commerce.apps.stage6,
+    vaultRoutes: vault.routes(),
     edge: adapters.edge,
     async sweep() {
       // T4 carry-in A1: independent jobs, each isolated, so one vendor error never halts the purges
@@ -312,6 +341,9 @@ export async function openCoreRuntime(
         // ENG-T5 M-3: applications still PAID_RESOLVING_REQ after 2 min without a WF-02 run get one
         blueprintRestart: () => commerce.apps.restartSweep(),
         wikiVerifyPrune: () => commerce.apps.pruneVerifyRequests(),
+        // ENG-T5 M-C: confirmed uploads whose WF-04 never started; blob retention past `purge_after`
+        vaultRestart: () => vault.restartSweep(),
+        vaultRetention: () => vault.retentionSweep(),
         settlementAudit: () => commerce.audit.run(clock.now()),
         // U-T4-1: paused erasure requests whose D3a blocks have cleared are executed by the system
         accountAutoErase: () => profile.autoErasePending(),

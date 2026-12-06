@@ -46,6 +46,8 @@ export interface AppsApplication {
   order_item_id: string;
   portal_reminders_enabled: Generated<boolean>;
   portal_url: string | null;
+  priced_at: Timestamp | null;
+  priced_profile_version: number | null;
   program_id: string;
   program_season_spec_id: string;
   receipt_document_id: string | null;

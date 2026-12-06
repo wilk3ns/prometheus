@@ -54,6 +54,10 @@ describe('[T5-M-B][HIGH-3] vendor-sdk-confined rules are live: a non-owner impor
     ],
     ['hono', 'apps/core/src/composition', "import { Hono } from 'hono';\nexport const x = Hono;\n"],
     ['jose', 'apps/core/test', "import { SignJWT } from 'jose';\nexport const x = SignJWT;\n"],
+    // [T5-M-C][R2-L3] kysely has a non-owner negative control too: a domain file may never reach the query builder
+    ['kysely', 'apps/core/src/modules/apps/domain', "import { sql } from 'kysely';\nexport const x = sql;\n"],
+    // [T5-M-C][TC-9 H8] the independent ICAO oracle belongs to the test tree only
+    ['mrz', 'apps/core/src/modules/vault/domain', "import { parse } from 'mrz';\nexport const x = parse;\n"],
   ])('%s', (sdk, dir, source) => {
     const result = cruise(fixture(dir, `dc-fixture-${sdk.replace(/\W/g, '')}.ts`, source));
     expect(result.status).not.toBe(0);
@@ -75,6 +79,46 @@ describe('[T5-M-B][HIGH-3] vendor-sdk-confined rules are live: a non-owner impor
     const rules = readRules();
     expect(rules).not.toContain('commerce-workflows');
     expect(rules).toContain('modules/apps/infra/dbos-blueprint');
+  });
+});
+
+describe('[T5-M-C][R2-L3] the frozen kysely exception list cannot grow', () => {
+  const EXPECTED = [
+    'audit',
+    'deletion-audit',
+    'orphan-intents',
+    'reservation-healer',
+    'resolution',
+    'webhooks',
+  ];
+
+  it('names exactly the 6 settlement files and identity/app/ports.ts (R-T6.0 deletes them, nothing adds to them)', () => {
+    const rules = readRules();
+    const settlement = /modules\/commerce\/settlement\/\(([^)]*)\)\[\.\]ts\$/.exec(rules)?.[1];
+    expect((settlement ?? '').split('|').sort()).toEqual([...EXPECTED].sort());
+    expect(rules).toContain("'apps/core/src/modules/identity/app/ports[.]ts$)'");
+    // the WHOLE owner list is pinned: any new prefix, file or alternation changes this literal and fails here
+    const owner = /sdk: 'kysely'[\s\S]*?owner:([\s\S]*?)\},/.exec(rules)?.[1] ?? '';
+    const flat = [...owner.matchAll(/'([^']*)'/g)].map((m) => m[1]).join('');
+    expect(flat).toBe(
+      '^(packages/db/(src|test)/|packages/ai/src/econ/kysely-|packages/ai/test/|apps/wiki-curator/src/persistence/|apps/wiki-curator/test/|apps/core/src/modules/[^/]+/infra/|apps/core/test/|' +
+        'apps/core/src/modules/commerce/settlement/(audit|deletion-audit|orphan-intents|reservation-healer|resolution|webhooks)[.]ts$|' +
+        'apps/core/src/modules/identity/app/ports[.]ts$)',
+    );
+  });
+
+  it('a NEW file beside the six in commerce/settlement is refused (control: an enumerated one passes)', () => {
+    const fresh = fixture(
+      'apps/core/src/modules/commerce/settlement',
+      'dc-fixture-new-settlement.ts',
+      "import { sql } from 'kysely';\nexport const x = sql;\n",
+    );
+    const bad = cruise(fresh);
+    expect(bad.status).not.toBe(0);
+    expect(bad.out).toContain('vendor-sdk-confined:kysely');
+    expect(cruise(join(ROOT, 'apps/core/src/modules/commerce/settlement/audit.ts')).out).not.toContain(
+      'vendor-sdk-confined',
+    );
   });
 });
 

@@ -1,0 +1,17 @@
+{
+  "key": "4c7c7993c5b8ec9c69f8190c79a6c8a1537ef82222b93bbf7413748704168416",
+  "material": {
+    "route": "RTE-essay.review",
+    "promptHash": "c78b164834c87c0e899878d846d52fe74edccb030f31357738d760b48f25008b",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "d8aa46c8773fb84321df280b7a402173bbf9e0f5f5689a0fcb271867fc4d90af"
+  },
+  "note": "t5 essay-review er-027",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"comments\":[{\"start\":0,\"end\":97,\"quote\":\"My interest in engineering began when I repaired my grandfather's old radio at the age of twelve.\",\"category\":\"CLARITY\",\"comment\":\"What exactly drew you to this, and when did you first notice it?\"},{\"start\":98,\"end\":193,\"quote\":\"I taught myself control theory from open lectures and applied it to a self-balancing prototype.\",\"category\":\"SPECIFICITY\",\"comment\":\"What was your own part in this, and what did you learn from it?\"},{\"start\":194,\"end\":315,\"quote\":\"I want to study mechatronics at Warsaw University of Technology because the programme links control theory with practice.\",\"category\":\"RELEVANCE\",\"comment\":\"Which part of the programme do you mean?\"},{\"start\":0,\"end\":97,\"quote\":\"My interest in engineering began when I repaired my grandfather's old radio at the age of twelve.\",\"category\":\"TONE\",\"comment\":\"Could this opening be more specific?\"},{\"start\":98,\"end\":193,\"quote\":\"I taught myself control theory from open lectures and applied it to a self-balancing prototype.\",\"category\":\"SPECIFICITY\",\"comment\":\"Rewrite it as: stronger verbs would help here.\"}],\"overall\":[]}",
+    "inputTokens": 900,
+    "outputTokens": 420
+  }
+}

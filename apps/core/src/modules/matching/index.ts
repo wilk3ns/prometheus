@@ -20,6 +20,7 @@ export {
   evaluateL1,
   defaultSeasonStart,
   isMinorOnDate,
+  predictedGradesBlocked,
   type L1Result,
   type L1Match,
 } from './domain/l1-rules.js';

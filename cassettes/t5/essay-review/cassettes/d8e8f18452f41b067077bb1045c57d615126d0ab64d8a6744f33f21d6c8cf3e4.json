@@ -1,0 +1,17 @@
+{
+  "key": "d8e8f18452f41b067077bb1045c57d615126d0ab64d8a6744f33f21d6c8cf3e4",
+  "material": {
+    "route": "RTE-essay.review",
+    "promptHash": "c78b164834c87c0e899878d846d52fe74edccb030f31357738d760b48f25008b",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "3443c55885f6904e199bef72fa1d22cc0ad133e52243788a014865df7674cecd"
+  },
+  "note": "t5 essay-review er-015",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"comments\":[{\"start\":0,\"end\":98,\"quote\":\"Mathematics was my favourite subject because it let me describe motion with a few clean equations.\",\"category\":\"CLARITY\",\"comment\":\"What exactly drew you to this, and when did you first notice it?\"},{\"start\":99,\"end\":194,\"quote\":\"I taught myself control theory from open lectures and applied it to a self-balancing prototype.\",\"category\":\"SPECIFICITY\",\"comment\":\"What was your own part in this, and what did you learn from it?\"}],\"overall\":[]}",
+    "inputTokens": 900,
+    "outputTokens": 420
+  }
+}

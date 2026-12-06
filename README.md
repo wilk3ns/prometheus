@@ -1,8 +1,33 @@
-# Prometheus — monorepo (Tranches T1 + T2 + T3 + T4 + T5 M-A + M-B)
+# Prometheus — monorepo (Tranches T1 + T2 + T3 + T4 + T5 M-A + M-B + M-C)
 
 Build spec: vault `engineering/02-active-tranche.md`. T1 = official crawler & snapshot engine; T2 = Knowledge
 Wiki wiki-v2.0 (6 layers), cross-family ModelRouter + dual-pass verifier (DBOS WF-03 / WF-19), <350-token Slice
 Cards, and the $0 deterministic matcher in `apps/core`.
+
+## T5 M-C at a glance (pure backend: doc-sandbox, WF-04, vision + MRZ, essay review, Stage 6 pack)
+
+Spec: vault `engineering/02-active-tranche.md` section 5 (M-C) as amended by `TECH_CONSULT-9` / `-10` / `-13` (binding).
+
+- **Migration `2026120700012`** (additive; `0011` stays as is): `apps.application.priced_profile_version` + `priced_at`
+  (both-or-neither CHECK; backfilled from the order). WF-02's drift gate and as-of date read the APPLICATION, so a free swap
+  after a profile edit is judged against its own version (TC-13 Q1). Down guard `MIGRATION_0012_DOWN_UNSAFE_DATA_PRESENT`.
+- **`apps/doc-sandbox`** (zero DB / DBOS / Valkey; depcruise enforced): `POST /v1/jobs`, ES256-signed (`X-Job-Issued-At`,
+  `X-Job-Signature`, 30 s window, replay-refused), one job at a time (`503 SANDBOX_BUSY`), byte-capped download from a
+  presigned `quarantine` URL, hash + offset-0 magic check, ClamAV `INSTREAM`, then `qpdf` / `mutool` / `pdfsig` as
+  `prlimit`-ed process groups. Track 1 rebuilds the document from 200-DPI pixels; Track 2 keeps a verified, clean PAdES PDF
+  byte for byte. A passport preview is the MRZ band only (everything above is opaque black). Recycles every 25 jobs or on
+  any anomaly. Compose: `sbx_internal` (`internal: true`), `clamd`, `doc-sandbox`, `sbx-gateway` (the dual-homed forwarder
+  that publishes `127.0.0.1:${SANDBOX_GATEWAY_PORT:-8099}`); build the image with `pnpm build` then
+  `docker compose -f deploy/compose/compose.yaml build doc-sandbox`.
+- **`apps/core` vault**: `POST /documents/upload-url` (presigned PUT, type + size signed), `POST /documents/:id/confirm` (202,
+  WF-04), `GET /documents/:id`; WF-04 = sandbox -> CDR hash check -> `$0` dedupe -> deterministic pre-checks -> metering ->
+  blind `RTE-doc.vlm` -> deterministic judge (`document-judge.ts`, `mrz.ts`, `transliteration.ts`) -> persist -> checklist link
+  (`READY_TO_SUBMIT`) -> passport fraud reconcile (`commerce.mrzReferrals`). `RTE-essay.review` behind `FEATURE_ESSAY_REVIEW`.
+- **Stage 6** (`/applications`, `submission-pack`, `mark-submitted` with the `STAGE6_SUBMITTED` WORM row, `reminders`,
+  `decision` with the 180 / 90 day retention clock): non-commerce transactions through `lockApplicationForPackIn` (L4 first).
+- New env: `SANDBOX_URL`, `S3_SANDBOX_ENDPOINT`, `FEATURE_ESSAY_REVIEW`; new local secrets `commerce_mrz_pepper`,
+  `sandbox_job_signing_private_jwk` (+ the public half `sandbox_job_public_jwk` mounted into the sandbox):
+  `pnpm secrets:init-local`.
 
 ## T5 M-A at a glance (pure backend: migrator, SWAP_DELTA, Scenario A, vault erasure outbox)
 

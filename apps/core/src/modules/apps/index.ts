@@ -1,5 +1,7 @@
 import type { BlueprintResolutionPort } from './app/blueprint-port.js';
 import type { BlueprintSweepOutcome } from './app/blueprint-sweep.js';
+import type { NoticePort } from './app/blueprint-ports.js';
+import type { Stage6Service } from './app/stage6-service.js';
 import type { TimerHandler, TimerKind } from './app/due-timers.js';
 
 /**
@@ -33,7 +35,11 @@ export {
   type PackLock,
   type NewApplication,
 } from './infra/kysely-apps-store.js';
-export { type BlueprintResolutionPort } from './app/blueprint-port.js';
+export type {
+  BlueprintLiveness,
+  BlueprintResolutionPort,
+  BlueprintWorkflowState,
+} from './app/blueprint-port.js';
 export {
   BlueprintResolver,
   DEFAULT_BLUEPRINT_TUNING,
@@ -64,6 +70,7 @@ export { reasonLabel } from './app/reason-label.js';
 export {
   BlueprintRestartSweep,
   BLUEPRINT_DEAD_GRACE_MS,
+  isRunDead,
   BLUEPRINT_RESTART_AFTER_MS,
   type BlueprintSweepOutcome,
 } from './app/blueprint-sweep.js';
@@ -96,6 +103,10 @@ export {
 /** What the composition root receives from the apps module: the WF-02 starter, the WF-21 handlers and the restart sweep. */
 export interface AppsWiring {
   readonly blueprint: BlueprintResolutionPort;
+  /** Stage 6 guided self-submission (the HTTP routes and the vault's checklist notices use it). */
+  readonly stage6: Stage6Service;
+  /** WF-07 sender (the vault's WF-04 notifies through the same port). */
+  readonly notices: NoticePort;
   readonly timerHandlers: Partial<Record<TimerKind, TimerHandler>>;
   readonly restartSweep: () => Promise<BlueprintSweepOutcome>;
   /** WF-21: deletes `apps.wiki_verify_request` rows older than 7 days. */
@@ -109,3 +120,20 @@ export {
 } from './app/ineligibility-port.js';
 export { readProfileSnapshotIn } from './infra/profile-snapshot.js';
 export { projectExams, type MatchedProfileSnapshot, type SnapshotExam } from './domain/profile-snapshot.js';
+
+export {
+  countOpenMandatoryIn,
+  linkDocumentIn,
+  type LinkOutcome,
+  type LinkRequest,
+} from './infra/checklist-store.js';
+export { Stage6Service, DOWNLOAD_TTL_SECONDS, packFilename } from './app/stage6-service.js';
+export type {
+  ApplicationRecord,
+  PackResult,
+  PortalCheckPort,
+  Stage6Store,
+  SubmitResult,
+} from './app/stage6-ports.js';
+export { KyselyStage6Store } from './infra/kysely-stage6-store.js';
+export { applicationRoutes } from './http/routes.js';

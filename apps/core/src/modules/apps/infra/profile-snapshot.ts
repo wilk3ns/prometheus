@@ -27,6 +27,7 @@ export async function readProfileSnapshotIn(
       'p.prior_instruction_language',
       'p.target_degree',
       'p.exams_json',
+      'p.expected_diploma_month',
     ])
     .where('a.id', '=', applicantId)
     .executeTakeFirst();
@@ -47,5 +48,6 @@ export async function readProfileSnapshotIn(
     target_degree: a.target_degree,
     exams: projectExams(a.exams_json),
     is_minor: isMinor(a.dob, asOfUtc),
+    expected_diploma_month: a.diploma_status === 'IN_PROGRESS' ? a.expected_diploma_month : null,
   };
 }

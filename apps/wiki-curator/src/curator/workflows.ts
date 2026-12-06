@@ -102,9 +102,17 @@ export interface CuratorWorkflows {
    * Starts WF-03 under its deterministic id WITHOUT waiting for the result (ADR-S-T5-01): a second start of the same
    * `wiki-verify:{layer}:{node}:{season}:{version}` joins the one run (DBOS dedupe = single-flight, `$0.50` / node).
    */
-  startVerify(target: NodeTarget, currentVersion: number): Promise<{ readonly workflowId: string }>;
+  startVerify(target: NodeTarget, currentVersion: number): Promise<VerifyStartResult>;
   baseline(season: string, batchId: string, targets: readonly BaselineTargetSpec[]): Promise<BaselineResult>;
 }
+
+/**
+ * What `startVerify` did: `STARTED` = a new run (a paid unit of work), `EXISTS` = the deterministic id already had a run
+ * (in flight, finished or failed) that this call joined at no cost (TECH_CONSULT-13 MEDIUM-C).
+ */
+export type VerifyStartResult =
+  | { readonly workflowId: string; readonly outcome: 'STARTED' }
+  | { readonly workflowId: string; readonly outcome: 'EXISTS'; readonly status: string };
 
 /** Registers WF-03 and WF-19 against the given curator. Call once per process, before `launchDurable`. */
 export function registerCuratorWorkflows(curator: DualPassCurator, cards: SliceCardCache): CuratorWorkflows {
@@ -360,8 +368,12 @@ export function registerCuratorWorkflows(curator: DualPassCurator, cards: SliceC
     },
     async startVerify(target, currentVersion) {
       const workflowId = verifyWorkflowId(target, currentVersion);
+      // read first: a run that already exists is joined, not paid for twice, and its status tells the server whether it FAILED
+      const existing = await DBOS.getWorkflowStatus(workflowId);
       await DBOS.startWorkflow(wf03, { workflowID: workflowId })(target, currentVersion);
-      return { workflowId };
+      return existing === null
+        ? { workflowId, outcome: 'STARTED' }
+        : { workflowId, outcome: 'EXISTS', status: existing.status };
     },
     async baseline(season, batchId, targets) {
       const handle = await DBOS.startWorkflow(wf19, { workflowID: baselineWorkflowId(season, batchId) })(

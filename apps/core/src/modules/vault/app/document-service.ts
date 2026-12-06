@@ -1,0 +1,148 @@
+import {
+  ApiError,
+  type ConfirmRequest,
+  type DocumentMime,
+  type DocumentView,
+  type UploadUrlRequest,
+} from '@prometheus/contracts';
+import type { VaultBlobStorePort } from '@prometheus/infra-ports';
+import type { IdGen } from '@prometheus/kernel';
+
+/** `<= 5 min` for every link the vault hands out (ENG-T5 5.2). */
+export const LINK_TTL_SECONDS = 300;
+
+export interface DocumentRow {
+  readonly id: string;
+  readonly applicantId: string;
+  readonly slotGroupId: string;
+  readonly documentType: string;
+  readonly status: string;
+  readonly mime: DocumentMime;
+  readonly sizeBytes: number;
+  readonly quarantineKey: string | null;
+  readonly cleanKey: string | null;
+  readonly sha256: string | null;
+  readonly outSha256: string | null;
+  readonly padesPresent: boolean;
+  readonly reasonCodes: readonly string[];
+}
+
+export type ConfirmResult = 'OK' | 'NOT_FOUND' | 'WRONG_STATUS' | 'HASH_CONFLICT';
+
+export interface DocumentStore {
+  /** Creates the PENDING row of a slot the applicant owns; `undefined` for a foreign or unknown slot group. */
+  createUpload(args: {
+    readonly id: string;
+    readonly applicantId: string;
+    readonly slotGroupId: string;
+    readonly mime: DocumentMime;
+    readonly sizeBytes: number;
+  }): Promise<{ readonly documentType: string; readonly quarantineKey: string } | undefined>;
+  find(applicantId: string, documentId: string): Promise<DocumentRow | undefined>;
+  /** Stores the client's hash once (a different second hash is a conflict). */
+  confirm(applicantId: string, documentId: string, sha256: string): Promise<ConfirmResult>;
+}
+
+/** Starts WF-04 under the deterministic id `wf04:{document_id}` (a second start joins the run). */
+export interface DocumentValidationPort {
+  start(documentId: string): Promise<void>;
+}
+
+export interface DocumentServiceDeps {
+  readonly store: DocumentStore;
+  readonly blobs: VaultBlobStorePort;
+  readonly validation: DocumentValidationPort;
+  readonly ids: IdGen;
+  readonly now: () => Date;
+}
+
+/**
+ * The applicant-facing side of the vault: a presigned PUT into `quarantine`, a confirm that starts WF-04, and the status read
+ * with a short-lived link to the sanitised document. Ownership is enforced by the store (a foreign id is a 404).
+ */
+export class DocumentService {
+  constructor(private readonly d: DocumentServiceDeps) {}
+
+  async uploadUrl(applicantId: string, body: UploadUrlRequest): Promise<Record<string, unknown>> {
+    const id = this.d.ids.next();
+    const slot = await this.d.store.createUpload({
+      id,
+      applicantId,
+      slotGroupId: body.slot_group_id,
+      mime: body.mime,
+      sizeBytes: body.size_bytes,
+    });
+    if (slot === undefined) throw new ApiError('NOT_FOUND');
+    const url = await this.d.blobs.presign({
+      op: 'PUT',
+      bucket: 'quarantine',
+      key: slot.quarantineKey,
+      ttlSeconds: LINK_TTL_SECONDS,
+      audience: 'CLIENT',
+      contentType: body.mime,
+      contentLength: body.size_bytes,
+    });
+    return {
+      document_id: id,
+      upload_url: url,
+      method: 'PUT',
+      headers: { 'content-type': body.mime },
+      expires_at: new Date(this.d.now().getTime() + LINK_TTL_SECONDS * 1000).toISOString(),
+    };
+  }
+
+  async confirm(
+    applicantId: string,
+    documentId: string,
+    body: ConfirmRequest,
+  ): Promise<Record<string, unknown>> {
+    const doc = await this.d.store.find(applicantId, documentId);
+    if (doc === undefined) throw new ApiError('NOT_FOUND');
+    if (doc.status !== 'PENDING' && doc.status !== 'VALIDATING')
+      throw new ApiError('STATE_CONFLICT', `the document is ${doc.status}`);
+    if (doc.quarantineKey === null) throw new ApiError('STATE_CONFLICT', 'the upload slot is closed');
+    const stored = await this.d.blobs.head('quarantine', doc.quarantineKey);
+    if (stored === undefined) throw new ApiError('STATE_CONFLICT', 'no upload was received');
+    if (stored.sizeBytes !== doc.sizeBytes)
+      throw new ApiError('VALIDATION_FAILED', 'the uploaded size differs from the declared size');
+    const confirmed = await this.d.store.confirm(applicantId, documentId, body.sha256);
+    if (confirmed === 'NOT_FOUND') throw new ApiError('NOT_FOUND');
+    if (confirmed === 'WRONG_STATUS')
+      throw new ApiError('STATE_CONFLICT', 'the document already has a verdict');
+    if (confirmed === 'HASH_CONFLICT')
+      throw new ApiError('STATE_CONFLICT', 'the document was confirmed with another hash');
+    await this.d.validation.start(documentId);
+    return { document_id: documentId, status: 'VALIDATING' };
+  }
+
+  async get(applicantId: string, documentId: string): Promise<DocumentView> {
+    const doc = await this.d.store.find(applicantId, documentId);
+    if (doc === undefined) throw new ApiError('NOT_FOUND');
+    const downloadable =
+      (doc.status === 'VALIDATED' || doc.status === 'NEEDS_HUMAN_GLANCE') && doc.cleanKey !== null;
+    const url = downloadable
+      ? await this.d.blobs.presign({
+          op: 'GET',
+          bucket: 'clean-vault',
+          key: doc.cleanKey ?? '',
+          ttlSeconds: LINK_TTL_SECONDS,
+          audience: 'CLIENT',
+        })
+      : null;
+    return {
+      id: doc.id,
+      slot_group_id: doc.slotGroupId,
+      document_type: doc.documentType,
+      validation_status: doc.status as DocumentView['validation_status'],
+      reason_codes: [...doc.reasonCodes],
+      size_bytes: doc.sizeBytes,
+      mime: doc.mime,
+      pades_present: doc.padesPresent,
+      download_url: url,
+      download_expires_at:
+        url === null ? null : new Date(this.d.now().getTime() + LINK_TTL_SECONDS * 1000).toISOString(),
+      sha256: doc.sha256,
+      out_sha256: doc.outSha256,
+    };
+  }
+}

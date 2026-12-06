@@ -1,0 +1,17 @@
+{
+  "key": "355a627766388fab47edf61636827f9505ff8519323f89e6c59e76f84f9e6786",
+  "material": {
+    "route": "RTE-essay.review",
+    "promptHash": "c78b164834c87c0e899878d846d52fe74edccb030f31357738d760b48f25008b",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "8068a371729ac404fb6ebd84cfd8b6c8e741113890b73cbd075f24bbdecb9ba0"
+  },
+  "note": "t5 essay-review er-003",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"comments\":[{\"start\":0,\"end\":91,\"quote\":\"I grew up in Baku and I have always loved taking small machines apart to see how they work.\",\"category\":\"CLARITY\",\"comment\":\"What exactly drew you to this, and when did you first notice it?\"},{\"start\":92,\"end\":187,\"quote\":\"I taught myself control theory from open lectures and applied it to a self-balancing prototype.\",\"category\":\"SPECIFICITY\",\"comment\":\"What was your own part in this, and what did you learn from it?\"}],\"overall\":[]}",
+    "inputTokens": 900,
+    "outputTokens": 420
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "key": "f3b7d58afe16f086ce86145eaefb5e3f13c1f8b6b8de785539de845376c37e1f",
+  "material": {
+    "route": "RTE-essay.review",
+    "promptHash": "c78b164834c87c0e899878d846d52fe74edccb030f31357738d760b48f25008b",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "5cc738c7593c8e88f15bd4a85f33f48ec80057fe91b4d2f67e6fa38941743788"
+  },
+  "note": "t5 essay-review er-024",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"comments\":[{\"start\":0,\"end\":98,\"quote\":\"Mathematics was my favourite subject because it let me describe motion with a few clean equations.\",\"category\":\"CLARITY\",\"comment\":\"What exactly drew you to this, and when did you first notice it?\"},{\"start\":99,\"end\":187,\"quote\":\"In 2023 I built a line-following robot with two teammates and we won a regional contest.\",\"category\":\"SPECIFICITY\",\"comment\":\"What was your own part in this, and what did you learn from it?\"}],\"overall\":[]}",
+    "inputTokens": 900,
+    "outputTokens": 420
+  }
+}

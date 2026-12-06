@@ -1,0 +1,17 @@
+{
+  "key": "364e85668d68dec85ab45ba8f19eeda8e80767cd4647bdb3fb4af422ff6fdb6f",
+  "material": {
+    "route": "RTE-essay.review",
+    "promptHash": "c78b164834c87c0e899878d846d52fe74edccb030f31357738d760b48f25008b",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "fe45bd6ff86a998e0d92f9a27a69354f6a82a073e1f12ea1aa11958952fad495"
+  },
+  "note": "t5 essay-review er-030",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"comments\":[{\"start\":0,\"end\":92,\"quote\":\"When our school lab received its first 3D printer I volunteered to learn how to maintain it.\",\"category\":\"CLARITY\",\"comment\":\"What exactly drew you to this, and when did you first notice it?\"},{\"start\":93,\"end\":178,\"quote\":\"Last summer I worked on a solar-powered irrigation controller for my uncle's orchard.\",\"category\":\"SPECIFICITY\",\"comment\":\"What was your own part in this, and what did you learn from it?\"},{\"start\":179,\"end\":300,\"quote\":\"I want to study mechatronics at Warsaw University of Technology because the programme links control theory with practice.\",\"category\":\"RELEVANCE\",\"comment\":\"Which part of the programme do you mean?\"},{\"start\":0,\"end\":92,\"quote\":\"When our school lab received its first 3D printer I volunteered to learn how to maintain it.\",\"category\":\"TONE\",\"comment\":\"Could this opening be more specific?\"},{\"start\":93,\"end\":178,\"quote\":\"Last summer I worked on a solar-powered irrigation controller for my uncle's orchard.\",\"category\":\"SPECIFICITY\",\"comment\":\"Did the team place in the top 3 of 40 entrants at Siemens?\"}],\"overall\":[]}",
+    "inputTokens": 900,
+    "outputTokens": 420
+  }
+}

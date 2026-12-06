@@ -7,6 +7,8 @@ import { meta as deepVerify } from './wiki.deep_verify/meta.js';
 import { meta as triage } from './matching.triage/meta.js';
 import { meta as intakeChat } from './intake.chat/meta.js';
 import { meta as extractSlots } from './intake.extract_slots/meta.js';
+import { meta as docVlm } from './doc.vlm/meta.js';
+import { meta as essayReview } from './essay.review/meta.js';
 import type { PromptMeta } from './prompt-meta.js';
 
 export type { PromptMeta } from './prompt-meta.js';
@@ -43,6 +45,8 @@ const METAS: readonly PromptMeta[] = [
   triage,
   intakeChat,
   extractSlots,
+  docVlm,
+  essayReview,
 ];
 
 /** Hash over both files, NUL-separated (the value stored in each `meta.ts`). */

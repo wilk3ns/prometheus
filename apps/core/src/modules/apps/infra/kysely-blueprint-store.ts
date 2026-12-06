@@ -25,6 +25,7 @@ import {
   type DocumentConstraints as Constraints,
   type StoredDocumentFacts,
 } from '../domain/constraints.js';
+import { countOpenMandatoryIn } from './checklist-store.js';
 import { scheduleTimerIn, scheduleTimersIn } from './kysely-apps-store.js';
 import type { MatchedProfileSnapshot } from '../domain/profile-snapshot.js';
 
@@ -58,7 +59,6 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
   async loadFacts(applicationId: string): Promise<ApplicationFacts | null> {
     const r = await this.db
       .selectFrom('apps.application as a')
-      .innerJoin('commerce.order as o', 'o.id', 'a.order_id')
       .select([
         'a.id',
         'a.applicant_id',
@@ -69,8 +69,9 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
         'a.program_season_spec_id',
         'a.admission_season',
         'a.matched_profile_snapshot_json',
-        'o.created_at as order_created_at',
-        sql<number | null>`(o.priced_inputs_json ->> 'matched_profile_version')::int`.as('priced_version'),
+        'a.priced_profile_version',
+        'a.priced_at',
+        'a.created_at',
       ])
       .where('a.id', '=', applicationId)
       .executeTakeFirst();
@@ -89,8 +90,9 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
         typeof snap === 'object' && snap !== null && !Array.isArray(snap)
           ? (snap as unknown as MatchedProfileSnapshot)
           : null,
-      pricedProfileVersion: r.priced_version,
-      orderCreatedAt: r.order_created_at,
+      pricedProfileVersion: r.priced_profile_version,
+      pricedAt: r.priced_at,
+      createdAt: r.created_at,
     };
   }
 
@@ -220,7 +222,9 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
 
   /**
    * One compare-and-set (TECH_CONSULT-12 MEDIUM-1): only a timer NO handler has claimed or fired can be withdrawn. The handler's
-   * claim (`claimed_at`) precedes its send, so "cancel won" proves the handler never ran for this order.
+   * claim (`claimed_at`) precedes its send, so "cancel won" proves the handler never ran for this order. A handler whose dispatch
+   * FAILED released its claim (`recordFailure` clears `claimed_at`) but left `_attempts` in the payload (TECH_CONSULT-13 MEDIUM-B):
+   * it may already have started the notice workflow with the applications it saw, so such a timer is as lost as a claimed one.
    */
   async cancelConsolidatedNotice(orderId: string): Promise<ConsolidatedCancel> {
     const key = `blueprint-consolidate:${orderId}`;
@@ -231,17 +235,25 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
       .where('fired_at', 'is', null)
       .where('cancelled_at', 'is', null)
       .where('claimed_at', 'is', null)
+      .where(sql<boolean>`payload_json -> '_attempts' IS NULL`)
       .returning('id')
       .executeTakeFirst();
     if (won !== undefined) return 'CANCELLED';
     const row = await this.db
       .selectFrom('apps.due_timer')
-      .select(['claimed_at', 'fired_at'])
+      .select([
+        'claimed_at',
+        'fired_at',
+        'cancelled_at',
+        sql<boolean>`payload_json -> '_attempts' IS NOT NULL`.as('attempted'),
+      ])
       .where('dedupe_key', '=', key)
       .executeTakeFirst();
     if (row === undefined) return 'NO_TIMER';
     // cancelled earlier by this order's last sibling (a replay or a racing sibling): that one owns the consolidated notice
-    return row.claimed_at === null && row.fired_at === null ? 'CANCELLED' : 'LOST';
+    return row.cancelled_at !== null && row.claimed_at === null && row.fired_at === null && !row.attempted
+      ? 'CANCELLED'
+      : 'LOST';
   }
 
   async siblings(orderId: string): Promise<OrderSiblingState> {
@@ -254,7 +266,11 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
         .execute(),
       this.db
         .selectFrom('apps.due_timer')
-        .select(['claimed_at', 'fired_at'])
+        .select([
+          'claimed_at',
+          'fired_at',
+          sql<boolean>`payload_json -> '_attempts' IS NOT NULL`.as('attempted'),
+        ])
         .where('dedupe_key', '=', `blueprint-consolidate:${orderId}`)
         .executeTakeFirst(),
     ]);
@@ -262,7 +278,8 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
       total: apps.length,
       settled: apps.filter((a) => a.status !== 'PAID_RESOLVING_REQ').length,
       ready: apps.filter((a) => (READY_STATUSES as readonly string[]).includes(a.status)).map((a) => a.id),
-      consolidatedTimerFired: timer?.fired_at != null || timer?.claimed_at != null,
+      consolidatedTimerFired:
+        timer?.fired_at != null || timer?.claimed_at != null || timer?.attempted === true,
     };
   }
 
@@ -312,14 +329,8 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
     for (const item of draft) await this.mergeItem(trx, app.applicant_id, app.id, item, deadline);
     await this.relinkDocuments(trx, app.applicant_id, app.id, draft, asOf);
 
-    const open = await trx
-      .selectFrom('apps.checklist_item')
-      .select(({ fn }) => fn.countAll<string>().as('n'))
-      .where('application_id', '=', app.id)
-      .where('is_mandatory', '=', true)
-      .where('status', 'not in', ['VALIDATED', 'WAIVED'])
-      .executeTakeFirstOrThrow();
-    const status = Number(open.n) === 0 ? 'READY_TO_SUBMIT' : 'COLLECTING_DOCS';
+    const open = await countOpenMandatoryIn(trx, app.id);
+    const status = open === 0 ? 'READY_TO_SUBMIT' : 'COLLECTING_DOCS';
     await trx
       .updateTable('apps.application')
       .set({

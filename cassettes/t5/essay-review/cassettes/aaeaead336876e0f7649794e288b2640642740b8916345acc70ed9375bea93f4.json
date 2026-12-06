@@ -1,0 +1,17 @@
+{
+  "key": "aaeaead336876e0f7649794e288b2640642740b8916345acc70ed9375bea93f4",
+  "material": {
+    "route": "RTE-essay.review",
+    "promptHash": "c78b164834c87c0e899878d846d52fe74edccb030f31357738d760b48f25008b",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "988076b135edf2fc052e7bf3964d255c2a95f07d4a4a1b01acf195e12ef3e834"
+  },
+  "note": "t5 essay-review er-036",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"comments\":[{\"start\":0,\"end\":91,\"quote\":\"I grew up in Baku and I have always loved taking small machines apart to see how they work.\",\"category\":\"CLARITY\",\"comment\":\"What exactly drew you to this, and when did you first notice it?\"},{\"start\":92,\"end\":188,\"quote\":\"I led a team of five students who designed a small drone frame and tested it over many weekends.\",\"category\":\"SPECIFICITY\",\"comment\":\"What was your own part in this, and what did you learn from it?\"},{\"start\":189,\"end\":310,\"quote\":\"I want to study mechatronics at Warsaw University of Technology because the programme links control theory with practice.\",\"category\":\"RELEVANCE\",\"comment\":\"Which part of the programme do you mean?\"},{\"start\":0,\"end\":91,\"quote\":\"I grew up in Baku and I have always loved taking small machines apart to see how they work.\",\"category\":\"TONE\",\"comment\":\"Could this opening be more specific?\"},{\"start\":92,\"end\":188,\"quote\":\"I led a team of five students who designed a small drone frame and tested it over many weekends.\",\"category\":\"SPECIFICITY\",\"comment\":\"This guarantees your admission.\"}],\"overall\":[]}",
+    "inputTokens": 900,
+    "outputTokens": 420
+  }
+}

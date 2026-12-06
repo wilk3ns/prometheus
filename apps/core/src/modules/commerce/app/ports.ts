@@ -116,6 +116,8 @@ export interface OrderView {
   /** M6: the VAT credit-note reduction of the order so far (moves with SUCCEEDED partial refunds). */
   readonly vatCreditNote: bigint;
   readonly processingRearmCount: number;
+  /** `commerce.order.created_at`: when the price (and the matched profile version) was frozen. */
+  readonly createdAt: Date;
   readonly paidAt: Date | null;
   readonly vos55DeliveredAt: Date | null;
   readonly items: readonly OrderItemView[];

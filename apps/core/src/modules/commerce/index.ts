@@ -139,3 +139,5 @@ export {
   type SettleNoteCode,
   type RefusalCode,
 } from './domain/resolution.js';
+
+export { KyselyMrzReferralReconciler, type MrzReconcileOutcome } from './infra/mrz-reconcile.js';

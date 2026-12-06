@@ -56,6 +56,7 @@ describe('[T5-G3][M4] Blueprint resolution port and the frozen profile snapshot'
           'diploma_status',
           'diploma_type',
           'exams',
+          'expected_diploma_month', // TC-13 L-4: the month an IN_PROGRESS diploma is expected (no PII)
           'gpa_normalized_100',
           'is_minor',
           'math_grade_100',

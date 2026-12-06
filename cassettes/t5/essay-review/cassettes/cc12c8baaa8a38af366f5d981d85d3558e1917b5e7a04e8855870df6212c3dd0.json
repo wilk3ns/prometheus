@@ -1,0 +1,17 @@
+{
+  "key": "cc12c8baaa8a38af366f5d981d85d3558e1917b5e7a04e8855870df6212c3dd0",
+  "material": {
+    "route": "RTE-essay.review",
+    "promptHash": "c78b164834c87c0e899878d846d52fe74edccb030f31357738d760b48f25008b",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "12884d64e2272c0798bd229b1bc94516994f3e9528019799da71cf773e27ab02"
+  },
+  "note": "t5 essay-review er-011",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"comments\":[{\"start\":0,\"end\":86,\"quote\":\"During secondary school in Ganja I joined the robotics club and stayed for four years.\",\"category\":\"CLARITY\",\"comment\":\"What exactly drew you to this, and when did you first notice it?\"},{\"start\":87,\"end\":182,\"quote\":\"I taught myself control theory from open lectures and applied it to a self-balancing prototype.\",\"category\":\"SPECIFICITY\",\"comment\":\"What was your own part in this, and what did you learn from it?\"}],\"overall\":[]}",
+    "inputTokens": 900,
+    "outputTokens": 420
+  }
+}

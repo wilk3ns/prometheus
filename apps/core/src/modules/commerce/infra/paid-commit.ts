@@ -44,7 +44,7 @@ import {
 } from './credit-ledger.js';
 import { lockScope } from './lock-scope.js';
 import { lineageRefsOf } from './lineage.js';
-import { loadOrder } from './order-views.js';
+import { loadOrder, pricedFacts } from './order-views.js';
 import { closeItemForSwapIn } from './swap-guards.js';
 import { isRefusal, loadSwapSubjectIn, swapRefusalIn, type SwapSubject } from './swap-origin.js';
 import type { Claimed, ObligationWriter } from './obligation-store.js';
@@ -436,6 +436,7 @@ export class PaidCommitter {
           programId: i.programId,
           programSeasonSpecId: i.programSeasonSpecId,
           admissionSeason: i.admissionSeason,
+          ...pricedFacts(order),
           ...(snapshot === undefined ? {} : { matchedProfileSnapshot: snapshot }),
         })),
       );
@@ -524,6 +525,7 @@ export class PaidCommitter {
         programId: entry.programId,
         programSeasonSpecId: entry.programSeasonSpecId,
         admissionSeason: entry.admissionSeason,
+        ...pricedFacts(order),
         ...(snapshot === undefined ? {} : { matchedProfileSnapshot: snapshot }),
       },
     ]);

@@ -1,10 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { SwapPaymentRequiredResponse } from '@prometheus/contracts';
-import { runTx } from '@prometheus/db';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type * as SwapOrigin from '../src/modules/commerce/infra/swap-origin.js';
-import { lockApplicationForPackIn } from '../src/modules/apps/index.js';
 import { call, openHarness, type Harness, type Session } from './support/core-it.js';
 import {
   attestations,
@@ -189,6 +187,17 @@ describe('[T5-G3][S-3] SWAP_DELTA paid upgrades', () => {
     );
     expect(priced.rows[0]?.v).toBe(
       (newApp.matched_profile_snapshot_json as { profile_version: number }).profile_version,
+    );
+    // [TC-13 Q1][SWAP_DELTA path] the application carries the DELTA order's version and its creation time
+    expect(newApp.priced_profile_version).toBe(priced.rows[0]?.v);
+    expect(newApp.priced_at?.getTime()).toBe(
+      (
+        await db()
+          .selectFrom('commerce.order')
+          .select('created_at')
+          .where('id', '=', deltaOrder.id)
+          .executeTakeFirstOrThrow()
+      ).created_at.getTime(),
     );
     const snapshot = JSON.stringify(newApp.matched_profile_snapshot_json);
     expect(snapshot).toContain('profile_version');
@@ -513,28 +522,30 @@ describe('[T5-G3][S-3] SWAP_DELTA paid upgrades', () => {
   });
 
   describe('[M2] swap lock vs T-CREATE(SWAP_DELTA): exactly one of {submission-pack, open delta} wins', () => {
-    /** The non-commerce side (Stage 6 `submission-pack`, M-C): the apps module's `lockApplicationForPackIn`, then the write. */
-    const pack = (appId: string): Promise<'LOCKED' | 'OPEN_DELTA'> =>
-      runTx(db(), 'DEFAULT', async (trx) => {
-        const lock = await lockApplicationForPackIn(trx, appId);
-        if (lock === undefined) throw new Error('no such application');
-        if (lock.openSwapDelta) return 'OPEN_DELTA';
-        await sql`UPDATE apps.application SET swap_locked_at = coalesce(swap_locked_at, now()) WHERE id = ${appId}::uuid`.execute(
-          trx,
-        );
-        return 'LOCKED';
+    /** The non-commerce side IS the real Stage 6 `submission-pack` route (M-C: the former test-local transaction is deleted). */
+    const pack = async (s: Session, appId: string): Promise<'LOCKED' | 'OPEN_DELTA'> => {
+      const r = await call(h, 'POST', `/api/v1/applications/${appId}/submission-pack`, {
+        token: s.accessToken,
+        idem: true,
       });
+      if (r.status === 200) return 'LOCKED';
+      if (r.status === 409) return 'OPEN_DELTA';
+      throw new Error(`submission-pack answered ${r.status}: ${JSON.stringify(r.body)}`);
+    };
 
     const race = async (
       tag: string,
       packDelayMs: number,
     ): Promise<{ created: boolean; packed: 'LOCKED' | 'OPEN_DELTA' }> => {
       const { s, app } = await referred(tag);
+      await sql`UPDATE apps.application SET status = 'READY_TO_SUBMIT' WHERE id = ${app.id}::uuid`.execute(
+        db(),
+      );
       await c.eligible(s.applicantId, [cat.t3]);
       const q = await quoteDelta(s, (await swapCall(s, app.id, cat.t3)).body['swap_quote_inputs']);
       const [o, packed] = await Promise.all([
         c.order(s, q.body['quote_id']),
-        new Promise((r) => setTimeout(r, packDelayMs)).then(() => pack(app.id)),
+        new Promise((r) => setTimeout(r, packDelayMs)).then(() => pack(s, app.id)),
       ]);
       return { created: o.status === 201, packed };
     };

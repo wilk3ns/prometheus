@@ -15,9 +15,11 @@ export interface ApplicationFacts {
   readonly admissionSeason: string;
   /** `null` for an application that was not created by a payment commit (an ops matter, never compiled). */
   readonly snapshot: MatchedProfileSnapshot | null;
-  /** `order.priced_inputs_json.matched_profile_version`: the profile version the buyer was matched and charged at (M12). */
+  /** The profile version the buyer was matched and charged at (M12, TECH_CONSULT-13 Q1): `null` only for a legacy row. */
   readonly pricedProfileVersion: number | null;
-  readonly orderCreatedAt: Date;
+  /** When that price was frozen: the as-of of the verdict (`null` with `pricedProfileVersion`). */
+  readonly pricedAt: Date | null;
+  readonly createdAt: Date;
 }
 
 export interface ResolvedRefs {
@@ -122,7 +124,13 @@ export type NoticeRequest =
       readonly zeroCash: boolean;
     }
   /** WF-07: the 48 h reminder, sent only while the choice is still pending. */
-  | { readonly kind: 'SCENARIO_A_REMINDER'; readonly dedupeKey: string; readonly orderItemId: string };
+  | { readonly kind: 'SCENARIO_A_REMINDER'; readonly dedupeKey: string; readonly orderItemId: string }
+  /** Every mandatory document of the application is validated (WF-04 moved it to READY_TO_SUBMIT). */
+  | { readonly kind: 'READY_TO_SUBMIT'; readonly dedupeKey: string; readonly applicationId: string }
+  /** A document was rejected or needs a human glance: tell the applicant what to fix. */
+  | { readonly kind: 'DOC_ISSUE'; readonly dedupeKey: string; readonly documentId: string }
+  /** WF-21 `PORTAL_CHECK_7D`: look at the university portal / the personal inbox (sent only while the reminder is still wanted). */
+  | { readonly kind: 'PORTAL_CHECK_REMINDER'; readonly dedupeKey: string; readonly applicationId: string };
 
 /** Starts the durable WF-07 notice sender under the request's dedupe key (a second start of the same key joins it). */
 export interface NoticePort {

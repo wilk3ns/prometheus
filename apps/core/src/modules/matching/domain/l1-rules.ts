@@ -56,6 +56,26 @@ export function endOfMonth(month: string): number {
   return Date.UTC(y, m, 1) - 1;
 }
 
+/**
+ * A university rule shared by L1 matching and the WF-02 verdict (TECH_CONSULT-13 L-4): an applicant whose diploma is still in
+ * progress cannot apply to a programme that refuses predicted grades when the application window closes before the diploma is
+ * expected. Without an expected month nothing is known and the rule does not fire.
+ */
+export function predictedGradesBlocked(
+  diplomaStatus: string,
+  expectedDiplomaMonth: string | null | undefined,
+  predictedGradesAccepted: boolean,
+  closeMs: number,
+): boolean {
+  return (
+    diplomaStatus === 'IN_PROGRESS' &&
+    !predictedGradesAccepted &&
+    expectedDiplomaMonth !== undefined &&
+    expectedDiplomaMonth !== null &&
+    closeMs < endOfMonth(expectedDiplomaMonth)
+  );
+}
+
 /** `YYYY-FALL` -> `YYYY-09-15`, `YYYY-SPRING` -> `YYYY-02-15` (ruling B2). */
 export function defaultSeasonStart(season: string): string {
   const [year, term] = season.split('-');
@@ -232,13 +252,14 @@ export function evaluateCandidate(
   const adjacentField = fieldFit === 'ADJACENT';
   if (fieldFit === 'NONE') reasons.push('PRIOR_FIELD_MISMATCH');
   if (
-    input.diplomaStatus === 'IN_PROGRESS' &&
-    !spec.predicted_grades_accepted &&
-    input.expectedDiplomaMonth !== undefined &&
-    closeMs < endOfMonth(input.expectedDiplomaMonth)
-  ) {
+    predictedGradesBlocked(
+      input.diplomaStatus,
+      input.expectedDiplomaMonth,
+      spec.predicted_grades_accepted,
+      closeMs,
+    )
+  )
     reasons.push('PREDICTED_GRADES_NOT_ACCEPTED');
-  }
   if (gpaBelowHardMinimum(spec.min_gpa_100, input.gpaNormalized100)) reasons.push('GPA_BELOW_MIN');
   const tuition = spec.tuition_annual_eur;
   const budget = input.annualBudgetEur;

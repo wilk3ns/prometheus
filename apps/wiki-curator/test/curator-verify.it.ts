@@ -629,9 +629,11 @@ describe('[T2-G5] WF-03 WikiDeepVerify: publish gate + seeded-error quarantine',
           start: (t, v) => durable.workflows.startVerify(t, v),
           log: (e) => console.warn(JSON.stringify({ service: 'wiki-curator', ...e })),
         });
-        const [first, second] = await Promise.all([server.tick(), server.tick()]);
-        const started = first.started + second.started;
-        expect(started).toBe(2); // each tick starts it; DBOS dedupe makes the second a join (below)
+        const first = await server.tick();
+        const second = await server.tick();
+        // TC-13 MEDIUM-C: the first tick CREATES the run, the second joins it (DBOS dedupe) and is not charged a start
+        expect([first.started, first.joined]).toEqual([1, 0]);
+        expect([second.started, second.joined]).toEqual([0, 1]);
         expect(first.unbound + second.unbound).toBe(2);
         await server.tick();
         expect(events.named('WIKI_VERIFY_UNBOUND')).toHaveLength(1); // reported once per node, not once per poll

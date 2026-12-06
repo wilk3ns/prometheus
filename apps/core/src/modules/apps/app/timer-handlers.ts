@@ -1,5 +1,6 @@
 import type { NoticePort, BlueprintStorePort } from './blueprint-ports.js';
 import type { TimerHandler, TimerKind } from './due-timers.js';
+import type { PortalCheckPort } from './stage6-ports.js';
 
 /**
  * WF-21 handlers of the application timers (ENG-T5 4.1):
@@ -15,6 +16,9 @@ export interface ApplicationTimerDeps {
   readonly store: Pick<BlueprintStorePort, 'siblings' | 'statusOf'>;
   readonly notices: NoticePort;
   readonly log: (event: Record<string, unknown>) => void;
+  /** Stage 6: when composed, `PORTAL_CHECK_7D` is handled (reminder + re-arm); otherwise that kind is never claimed. */
+  readonly portalCheck?: PortalCheckPort;
+  readonly now?: () => Date;
 }
 
 export function applicationTimerHandlers(
@@ -43,8 +47,32 @@ export function applicationTimerHandlers(
         dedupeKey: `wf07:${t.targetId}:${t.id}`,
         orderItemId: t.targetId,
       }),
+    ...(deps.portalCheck === undefined
+      ? {}
+      : {
+          PORTAL_CHECK_7D: portalCheckHandler(deps.portalCheck, deps.notices, deps.now ?? (() => new Date())),
+        }),
     DEADLINE_14D: deadline('APPLICATION_DEADLINE_14D_DUE'),
     DEADLINE_72H: deadline('APPLICATION_DEADLINE_72H_DUE'),
     APP_DEADLINE: deadline('APPLICATION_DEADLINE_REACHED'),
+  };
+}
+
+/**
+ * `PORTAL_CHECK_7D` (ENG-T5 5.4): while the application is submitted, reminders are on and the university sends no e-mail of its own,
+ * ONE reminder per fire (workflow id = `wf07:portal-check:{application}:{timer}` = its dedupe key), then the next one 7 days on.
+ * A muted / decided application fires harmlessly into nothing: no notice, no re-arm.
+ */
+function portalCheckHandler(port: PortalCheckPort, notices: NoticePort, now: () => Date): TimerHandler {
+  return async (t) => {
+    const state = await port.portalCheckState(t.targetId);
+    if (state === undefined || !state.wanted) return;
+    await notices.send({
+      kind: 'PORTAL_CHECK_REMINDER',
+      dedupeKey: `wf07:portal-check:${t.targetId}:${t.id}`,
+      applicationId: t.targetId,
+    });
+    const n = typeof t.payload['n'] === 'number' ? t.payload['n'] : 1;
+    await port.rearmPortalCheck(t.targetId, n + 1, now());
   };
 }

@@ -1,0 +1,151 @@
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { SandboxConfig } from './config.js';
+import { jobsDirResidue, runJob, type JobRequest } from './job.js';
+import type { Kind } from './magic.js';
+import type { JobVerifier } from './signature.js';
+import { survivors } from './tools.js';
+
+const MAX_BODY_BYTES = 64 * 1024;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const KINDS: readonly string[] = ['application/pdf', 'image/jpeg', 'image/png'];
+
+/** Hand validation of the job envelope (same shape as `SandboxJobRequest` of the contracts; a contract test in core keeps them equal). */
+export function parseJob(raw: unknown): JobRequest | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined;
+  const j = raw as Record<string, unknown>;
+  const url = (v: unknown): v is string =>
+    typeof v === 'string' && /^https?:\/\/[^\s]+$/.test(v) && v.length <= 4096;
+  const allowed = new Set([
+    'job_id',
+    'input_url',
+    'declared_sha256',
+    'declared_mime',
+    'declared_type',
+    'clean_put_url',
+    'preview_put_url',
+    'want_text',
+    'max_pages',
+  ]);
+  if (Object.keys(j).some((k) => !allowed.has(k))) return undefined;
+  if (typeof j['job_id'] !== 'string' || !UUID.test(j['job_id'])) return undefined;
+  if (!url(j['input_url']) || !url(j['clean_put_url'])) return undefined;
+  if (j['preview_put_url'] !== undefined && !url(j['preview_put_url'])) return undefined;
+  if (typeof j['declared_sha256'] !== 'string' || !/^[0-9a-f]{64}$/.test(j['declared_sha256']))
+    return undefined;
+  if (typeof j['declared_mime'] !== 'string' || !KINDS.includes(j['declared_mime'])) return undefined;
+  if (typeof j['declared_type'] !== 'string' || !/^[A-Z][A-Z0-9_]{1,63}$/.test(j['declared_type']))
+    return undefined;
+  if (typeof j['want_text'] !== 'boolean') return undefined;
+  if (
+    typeof j['max_pages'] !== 'number' ||
+    !Number.isInteger(j['max_pages']) ||
+    j['max_pages'] < 1 ||
+    j['max_pages'] > 50
+  )
+    return undefined;
+  return {
+    job_id: j['job_id'],
+    input_url: j['input_url'],
+    declared_sha256: j['declared_sha256'],
+    declared_mime: j['declared_mime'] as Kind,
+    declared_type: j['declared_type'],
+    clean_put_url: j['clean_put_url'],
+    preview_put_url: j['preview_put_url'],
+    want_text: j['want_text'],
+    max_pages: j['max_pages'],
+  };
+}
+
+async function readBody(req: IncomingMessage): Promise<Buffer | undefined> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const part = chunk as Buffer;
+    size += part.length;
+    if (size > MAX_BODY_BYTES) return undefined;
+    chunks.push(part);
+  }
+  return Buffer.concat(chunks);
+}
+
+function send(
+  res: ServerResponse,
+  status: number,
+  body: unknown,
+  headers: Record<string, string> = {},
+): Promise<void> {
+  return new Promise((resolve) => {
+    res.writeHead(status, { 'content-type': 'application/json', ...headers });
+    res.end(JSON.stringify(body), () => resolve());
+  });
+}
+
+/**
+ * The doc-sandbox HTTP surface: `POST /v1/jobs` (ES256-authenticated, one job at a time) and `GET /healthz`. Any anomaly
+ * (a scanner that does not answer, a parser that had to be killed, a process that outlived its job, residue in /jobs) answers
+ * 500 and recycles the process; so does the 25th job. The container restarts clean (`restart: unless-stopped`).
+ */
+export function createSandboxServer(
+  config: SandboxConfig,
+  verifier: JobVerifier,
+  exit: () => void = () => process.exit(0),
+): Server {
+  let busy = false;
+  let jobs = 0;
+  const server = createServer((req, res) => {
+    void handle(req, res).catch(() => {
+      void send(res, 500, { code: 'INTERNAL' }).finally(exit);
+    });
+  });
+
+  async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (req.method === 'GET' && req.url === '/healthz') return send(res, 200, { status: 'ok' });
+    if (req.method !== 'POST' || req.url !== '/v1/jobs') return send(res, 404, { code: 'NOT_FOUND' });
+    const body = await readBody(req);
+    if (body === undefined) return send(res, 413, { code: 'PAYLOAD_TOO_LARGE' });
+    const verdict = verifier.verify(body, header(req, 'x-job-issued-at'), header(req, 'x-job-signature'));
+    if (verdict !== 'OK') return send(res, 401, { code: 'UNAUTHENTICATED', reason: verdict });
+    if (busy) return send(res, 503, { code: 'SANDBOX_BUSY' }, { 'retry-after': '1' });
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(body.toString('utf8'));
+    } catch {
+      return send(res, 400, { code: 'VALIDATION_FAILED' });
+    }
+    const job = parseJob(parsed);
+    if (job === undefined) return send(res, 400, { code: 'VALIDATION_FAILED' });
+    if (!verifier.firstSight(job.job_id))
+      return send(res, 401, { code: 'UNAUTHENTICATED', reason: 'REPLAYED' });
+    busy = true;
+    let anomaly = false;
+    try {
+      const result = await runJob(config, job);
+      jobs += 1;
+      anomaly = survivors().length > 0 || (await jobsDirResidue(config.jobsDir)).length > 0;
+      const recycled = anomaly || jobs >= config.recycleAfterJobs;
+      await send(res, 200, { job_id: job.job_id, ...result, recycled });
+      if (recycled) exit();
+    } catch (error) {
+      anomaly = true;
+      // the class and a short message only: the job's URLs and bytes never reach a log
+      console.error(
+        JSON.stringify({
+          service: 'doc-sandbox',
+          event: 'JOB_ANOMALY',
+          error: error instanceof Error ? `${error.name}: ${error.message.slice(0, 200)}` : 'unknown',
+        }),
+      );
+      await send(res, 500, { code: 'INTERNAL', error: error instanceof Error ? error.name : 'unknown' });
+      exit();
+    } finally {
+      if (!anomaly) busy = false;
+    }
+  }
+
+  return server;
+}
+
+function header(req: IncomingMessage, name: string): string | undefined {
+  const v = req.headers[name];
+  return Array.isArray(v) ? v[0] : v;
+}

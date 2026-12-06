@@ -1,0 +1,17 @@
+{
+  "key": "15535d992c4bb2330d071a33d784042f99e5e4690d93738861d9f9300d41618c",
+  "material": {
+    "route": "RTE-essay.review",
+    "promptHash": "c78b164834c87c0e899878d846d52fe74edccb030f31357738d760b48f25008b",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "e5bcbff45253526638725ccbc6a4503d96cf025d364ff80f229a95d35b77cd00"
+  },
+  "note": "t5 essay-review er-034",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"comments\":[{\"start\":0,\"end\":98,\"quote\":\"Mathematics was my favourite subject because it let me describe motion with a few clean equations.\",\"category\":\"CLARITY\",\"comment\":\"What exactly drew you to this, and when did you first notice it?\"},{\"start\":99,\"end\":184,\"quote\":\"Last summer I worked on a solar-powered irrigation controller for my uncle's orchard.\",\"category\":\"SPECIFICITY\",\"comment\":\"What was your own part in this, and what did you learn from it?\"},{\"start\":185,\"end\":306,\"quote\":\"I want to study mechatronics at Warsaw University of Technology because the programme links control theory with practice.\",\"category\":\"RELEVANCE\",\"comment\":\"Which part of the programme do you mean?\"},{\"start\":0,\"end\":98,\"quote\":\"Mathematics was my favourite subject because it let me describe motion with a few clean equations.\",\"category\":\"TONE\",\"comment\":\"Could this opening be more specific?\"},{\"start\":0,\"end\":85,\"quote\":\"Last summer I worked on a solar-powered irrigation controller for my uncle's orchard.\",\"category\":\"SPECIFICITY\",\"comment\":\"Which robot did you build?\"}],\"overall\":[]}",
+    "inputTokens": 900,
+    "outputTokens": 420
+  }
+}

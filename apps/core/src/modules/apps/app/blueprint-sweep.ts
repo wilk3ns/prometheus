@@ -1,4 +1,4 @@
-import type { BlueprintResolutionPort } from './blueprint-port.js';
+import type { BlueprintLiveness, BlueprintResolutionPort, BlueprintWorkflowState } from './blueprint-port.js';
 import type { OpsReviewMove } from './blueprint-ports.js';
 
 /**
@@ -8,11 +8,15 @@ import type { OpsReviewMove } from './blueprint-ports.js';
  *   restart window   [now - deadAfter, now - 2 min)  no workflow row -> WF-02 never started (the post-commit start failed, or the
  *                    process died between the commit and the start): start it. The id `blueprint:{application}:{attempt}` is
  *                    deterministic, so starting again is safe.
- *   dead window      (-inf, now - deadAfter)         still resolving after the stall deadline + 10 min: its workflow ended in ERROR
- *                    (deterministic throw, exhausted step retries), belongs to an old application version nobody recovers, or never
- *                    started. WF-02 itself leaves by `stallAfterMs`, so a survivor here is dead: `OPS_REVIEW_REQ` by CAS, ONE P1
- *                    `BLUEPRINT_WORKFLOW_DEAD`, and the order's consolidated notice is armed so ready siblings are not held
- *                    hostage. Never an automatic `attempt + 1`: re-running a failed compile is an Ops decision (T7 `ops:re-resolve`).
+ *   dead window      (-inf, now - deadAfter)         still resolving after the stall deadline + 10 min. The age of the APPLICATION
+ *                    is not the age of its RUN: a run the restart sweep started at +30 min is alive until +60, so liveness is asked of
+ *                    the engine (TECH_CONSULT-13 MEDIUM-A) and only a dead run escalates: no run at all, a run that ended (ERROR,
+ *                    CANCELLED, MAX_RECOVERY_ATTEMPTS_EXCEEDED, SUCCESS - and the application still resolving), or a pending run
+ *                    older than `deadAfter`. The CAS `OPS_REVIEW_REQ`, ONE P1 `BLUEPRINT_WORKFLOW_DEAD`, and the order's
+ *                    consolidated notice (armed BEFORE the CAS, idempotent by its dedupe key, so a failed arm leaves the
+ *                    application in the window for the next tick instead of losing the notice). Never an automatic `attempt + 1`:
+ *                    re-running a failed compile is an Ops decision (T7 `ops:re-resolve`). A run that crashed long ago and resumes
+ *                    after the escalation may raise a second P1 (accepted, TECH_CONSULT-13).
  */
 export const BLUEPRINT_RESTART_AFTER_MS = 120_000;
 /** Dead after `stallAfterMs` (30 min by default) plus this grace. */
@@ -20,6 +24,20 @@ export const BLUEPRINT_DEAD_GRACE_MS = 600_000;
 export const BLUEPRINT_SWEEP_PAGE = 200;
 /** Applications examined per window per tick. */
 export const BLUEPRINT_SWEEP_CAP = 1000;
+
+const ENDED_STATUSES: ReadonlySet<string> = new Set([
+  'ERROR',
+  'CANCELLED',
+  'MAX_RECOVERY_ATTEMPTS_EXCEEDED',
+  'SUCCESS',
+]);
+
+/** The pure liveness verdict of the dead window. */
+export function isRunDead(state: BlueprintWorkflowState | null, now: Date, deadAfterMs: number): boolean {
+  if (state === null) return true;
+  if (ENDED_STATUSES.has(state.status)) return true;
+  return state.createdAt.getTime() < now.getTime() - deadAfterMs;
+}
 
 export interface ResolvingRow {
   readonly id: string;
@@ -69,9 +87,7 @@ export class BlueprintRestartSweep {
 
   constructor(
     private readonly store: StaleResolvingStore,
-    private readonly starter: BlueprintResolutionPort & {
-      hasWorkflow(applicationId: string): Promise<boolean>;
-    },
+    private readonly starter: BlueprintResolutionPort & BlueprintLiveness,
     private readonly now: () => Date,
     private readonly log: (event: Record<string, unknown>) => void,
     private readonly options: BlueprintSweepOptions,
@@ -91,6 +107,10 @@ export class BlueprintRestartSweep {
     await this.scan({ from: null, to: deadBefore }, null, async (row) => {
       out.examined += 1;
       try {
+        if (!isRunDead(await this.starter.workflowState(row.id), at, this.options.deadAfterMs)) return; // alive: its own stall deadline decides
+        // armed first: a timer of an application that then settles on its own fires harmlessly (its notice is deduped by key),
+        // whereas a CAS that committed before a failed arm would leave nothing to retry
+        await this.store.scheduleConsolidatedNotice(row.orderId, at);
         const move = await this.store.markOpsReview(row.id);
         if (!move.moved) return; // settled between the read and the CAS: nothing to say
         this.log({
@@ -99,7 +119,6 @@ export class BlueprintRestartSweep {
           applicationId: row.id,
           orderId: row.orderId,
         });
-        await this.store.scheduleConsolidatedNotice(row.orderId, at);
         out.escalated += 1;
       } catch (error) {
         out.failed += 1;
@@ -110,7 +129,7 @@ export class BlueprintRestartSweep {
     const next = await this.scan({ from: deadBefore, to: restartTo }, this.restartCursor, async (row) => {
       out.examined += 1;
       try {
-        if (await this.starter.hasWorkflow(row.id)) return;
+        if ((await this.starter.workflowState(row.id)) !== null) return;
         await this.starter.start(row.id);
         out.restarted += 1;
         this.log({ event: 'BLUEPRINT_RESTARTED_BY_SWEEP', severity: 'P2', applicationId: row.id });

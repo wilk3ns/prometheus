@@ -8,3 +8,16 @@
 export interface BlueprintResolutionPort {
   start(applicationId: string): Promise<void>;
 }
+
+/** What the durable engine knows of the WF-02 run of an application's current attempt. */
+export interface BlueprintWorkflowState {
+  /** DBOS status string (`PENDING`, `ENQUEUED`, `SUCCESS`, `ERROR`, `CANCELLED`, `MAX_RECOVERY_ATTEMPTS_EXCEEDED`, ...). */
+  readonly status: string;
+  /** When the run was created (a sweep that starts a late run makes this later than the application's `created_at`). */
+  readonly createdAt: Date;
+}
+
+/** Read side of the engine the WF-21 sweep needs: liveness of one application's run, `null` = no run was ever created. */
+export interface BlueprintLiveness {
+  workflowState(applicationId: string): Promise<BlueprintWorkflowState | null>;
+}

@@ -22,6 +22,8 @@ export interface MatchedProfileSnapshot {
   readonly target_degree: string;
   readonly exams: readonly SnapshotExam[];
   readonly is_minor: boolean;
+  /** `YYYY-MM` for an `IN_PROGRESS` diploma, else `null`. Absent on a snapshot frozen before TECH_CONSULT-13 (L-4): not checked then. */
+  readonly expected_diploma_month?: string | null;
 }
 
 /** The only exam fields a matching rule reads (type, status, score, date); anything else an exam row carries is dropped. */

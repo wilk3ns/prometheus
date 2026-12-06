@@ -192,6 +192,7 @@ describe('[T3-G8] curator-t3-upgrades: Q1 / Q2 / Q3 / Q4', () => {
       expectedVersion: written.version,
       actor: 'AI_CURATOR',
       reason: 'WF-03 quarantine',
+      reasonCode: 'OTHER',
       evidence: {},
     });
     const req = {

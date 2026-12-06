@@ -252,8 +252,11 @@ async function main(argv: readonly string[]): Promise<void> {
         layers: services.layers,
         targets: runtime.repo,
         // `--once` waits for each run (an IT / a manual drain); the server never waits: DBOS dedupe is the single-flight
-        start: (target, version) =>
-          once ? durable.workflows.verify(target, version) : durable.workflows.startVerify(target, version),
+        start: async (target, version) => {
+          if (!once) return durable.workflows.startVerify(target, version);
+          await durable.workflows.verify(target, version);
+          return { outcome: 'STARTED' };
+        },
         log: logEvent,
       });
       try {

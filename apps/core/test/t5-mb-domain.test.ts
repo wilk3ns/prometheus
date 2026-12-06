@@ -29,7 +29,7 @@ import {
   type OrderSiblingState,
 } from '../src/modules/apps/index.js';
 import { documentSatisfies, type DocumentConstraints } from '../src/modules/apps/domain/constraints.js';
-import { evaluateBlueprintEligibility } from '../src/modules/matching/index.js';
+import { evaluateBlueprintEligibility, predictedGradesBlocked } from '../src/modules/matching/index.js';
 import {
   isZeroCash,
   scenarioAAlreadyEntered,
@@ -185,6 +185,7 @@ const sources = (
     minGpa100: null,
     acceptedPriorFields: { exact: ['STEM_QRUP_1'], adjacent: [] },
     schooling11yrOverride: null,
+    predictedGradesAccepted: true,
     requiredEntranceExams: [],
     programRequirements: {
       upload_caps: { max_mb: 10 },
@@ -261,6 +262,7 @@ describe('[T5-G4][M12] evaluateBlueprintEligibility', () => {
     min_gpa_100: null as number | null,
     accepted_prior_fields: { exact: ['STEM_QRUP_1'], adjacent: ['MATH'] },
     schooling_11yr_override: null,
+    predicted_grades_accepted: true,
     equivalency_policy: 'DIRECT' as 'DIRECT' | 'FOUNDATION_REQUIRED' | 'NOT_ELIGIBLE',
     required_entrance_exams: [] as Array<{
       code: string;
@@ -270,6 +272,39 @@ describe('[T5-G4][M12] evaluateBlueprintEligibility', () => {
     }>,
   };
   const asOf = Date.parse('2026-12-06T00:00:00Z');
+
+  describe('[T5-M-C][TC-13 L-4] PREDICTED_GRADES_NOT_ACCEPTED is a university rule: evaluated from the snapshot month and the programme flag', () => {
+    const inProgress = { ...profile, diploma_status: 'IN_PROGRESS', expected_diploma_month: '2027-09' };
+    const refuses = { ...nodes, predicted_grades_accepted: false };
+    it('blocks when the window closes (2027-07-15) before the diploma is expected (2027-09) and the programme refuses predicted grades', () => {
+      expect(evaluateBlueprintEligibility(inProgress, refuses, asOf)).toEqual({
+        verdict: 'INELIGIBLE',
+        reasons: ['PREDICTED_GRADES_NOT_ACCEPTED'],
+      });
+    });
+    it('CONTROLS: accepted, issued diploma, expected month before the close, month unknown (a pre-L-4 snapshot), or null all pass', () => {
+      expect(evaluateBlueprintEligibility(inProgress, nodes, asOf).verdict).toBe('ELIGIBLE');
+      expect(
+        evaluateBlueprintEligibility({ ...inProgress, diploma_status: 'ISSUED' }, refuses, asOf).verdict,
+      ).toBe('ELIGIBLE');
+      expect(
+        evaluateBlueprintEligibility({ ...inProgress, expected_diploma_month: '2027-06' }, refuses, asOf)
+          .verdict,
+      ).toBe('ELIGIBLE');
+      const legacy: Partial<typeof inProgress> = { ...inProgress };
+      delete legacy.expected_diploma_month;
+      expect(evaluateBlueprintEligibility({ ...profile, ...legacy }, refuses, asOf).verdict).toBe('ELIGIBLE');
+      expect(
+        evaluateBlueprintEligibility({ ...inProgress, expected_diploma_month: null }, refuses, asOf).verdict,
+      ).toBe('ELIGIBLE');
+    });
+    it('the L1 engine and WF-02 share ONE function: the boundary month agrees (close 2027-07-15 < end of 2027-07 blocks, end of 2027-06 does not)', () => {
+      const close = Date.parse('2027-07-15T21:59:00Z');
+      expect(predictedGradesBlocked('IN_PROGRESS', '2027-07', false, close)).toBe(true);
+      expect(predictedGradesBlocked('IN_PROGRESS', '2027-06', false, close)).toBe(false);
+      expect(predictedGradesBlocked('IN_PROGRESS', undefined, false, close)).toBe(false);
+    });
+  });
 
   it('ELIGIBLE, ELIGIBLE_WITH_CONDITIONS and INELIGIBLE with the rule codes the L1 engine uses', () => {
     expect(evaluateBlueprintEligibility(profile, nodes, asOf)).toEqual({
@@ -398,7 +433,8 @@ const FACTS: ApplicationFacts = {
   admissionSeason: '2027-FALL',
   snapshot: PROFILE,
   pricedProfileVersion: 3,
-  orderCreatedAt: new Date('2026-12-06T00:00:00Z'),
+  pricedAt: new Date('2026-12-06T00:00:00Z'),
+  createdAt: new Date('2026-12-06T00:00:00Z'),
 };
 
 type EnterAnswer =
@@ -750,11 +786,88 @@ describe('[T5-G4][M3] WF-07 notices render VERBATIM COPY-U1 through the existing
                 choicePending: id !== 'settled',
               },
         ),
+      application: (id) =>
+        Promise.resolve(
+          id === 'gone'
+            ? null
+            : {
+                recipient: { email: 'a@example.test', language: 'en' as const },
+                universityName: 'Uni <X>',
+                portalUrl: 'https://portal.example.test/apply?a=1&b=2',
+                portalCheckWanted: id !== 'muted',
+              },
+        ),
+      docIssue: (id) =>
+        Promise.resolve(
+          id === 'gone'
+            ? null
+            : {
+                recipient: { email: 'a@example.test', language: 'az' as const },
+                documentType: 'PASSPORT_BIO',
+                reasonCodes: ['PASSPORT_VALIDITY_TOO_SHORT'],
+              },
+        ),
     },
     mail,
     'https://app.example.test',
     (e) => events.push(e),
   );
+
+  it('[T5-M-C][carry 4] READY_TO_SUBMIT / PORTAL_CHECK_REMINDER / DOC_ISSUE render their msg.* keys verbatim; idempotency key = dedupe key; a muted reminder is skipped', async () => {
+    sent.length = 0;
+    expect(
+      await sender.send({ kind: 'READY_TO_SUBMIT', dedupeKey: 'notice:ready:a1', applicationId: 'a1' }),
+    ).toBe('SENT');
+    expect(sent[0]?.html).toBe(
+      renderCopy(
+        'en',
+        'msg.ready_to_submit',
+        { university_name: 'Uni <X>', submission_pack_url: 'https://app.example.test/applications/a1' },
+        { escape: 'html' },
+      ),
+    );
+    expect(sent[0]?.idempotencyKey).toBe('notice:ready:a1');
+    expect(
+      await sender.send({
+        kind: 'PORTAL_CHECK_REMINDER',
+        dedupeKey: 'wf07:portal-check:a1:t1',
+        applicationId: 'a1',
+      }),
+    ).toBe('SENT');
+    expect(sent[1]?.html).toBe(
+      renderCopy(
+        'en',
+        'msg.portal_check_reminder',
+        { university_name: 'Uni <X>', uni_portal_url: 'https://portal.example.test/apply?a=1&b=2' },
+        { escape: 'html' },
+      ),
+    );
+    expect(
+      await sender.send({
+        kind: 'PORTAL_CHECK_REMINDER',
+        dedupeKey: 'wf07:portal-check:muted:t1',
+        applicationId: 'muted',
+      }),
+    ).toBe('SKIPPED_NOT_PENDING');
+    expect(await sender.send({ kind: 'DOC_ISSUE', dedupeKey: 'notice:doc-issue:d1', documentId: 'd1' })).toBe(
+      'SENT',
+    );
+    expect(sent[2]?.html).toBe(
+      renderCopy(
+        'az',
+        'msg.doc_issue',
+        {
+          document_type: 'PASSPORT_BIO',
+          issue_summary: 'PASSPORT_VALIDITY_TOO_SHORT',
+          vault_url: 'https://app.example.test/applications',
+        },
+        { escape: 'html' },
+      ),
+    );
+    expect(
+      await sender.send({ kind: 'DOC_ISSUE', dedupeKey: 'notice:doc-issue:gone', documentId: 'gone' }),
+    ).toBe('SKIPPED_NO_RECIPIENT');
+  });
 
   it('msg.checklist_ready: the verbatim string in the applicant language, values HTML-escaped, idempotency key = dedupe key', async () => {
     sent.length = 0;
@@ -1059,7 +1172,7 @@ describe('[T5-M-B][M-4] the Valkey payload is validated: a parse failure is a mi
   const good = (): string => {
     const artifact = compileBlueprint(sources());
     return JSON.stringify({
-      cache_version: 1,
+      cache_version: 2,
       payload: artifact.payload,
       specId: 'spec-1',
       originRuleId: 'rule-1',
@@ -1088,10 +1201,14 @@ describe('[T5-M-B][M-4] the Valkey payload is validated: a parse failure is a mi
     ['not JSON', '{nope'],
     ['an empty object', '{}'],
     ['an array', '[]'],
-    ['payload missing', JSON.stringify({ cache_version: 1, specId: 's', originRuleId: 'r' })],
+    ['payload missing', JSON.stringify({ cache_version: 2, specId: 's', originRuleId: 'r' })],
     [
       'payload layers missing',
-      JSON.stringify({ cache_version: 1, payload: { payload_version: 1 }, specId: 's', originRuleId: 'r' }),
+      JSON.stringify({ cache_version: 2, payload: { payload_version: 1 }, specId: 's', originRuleId: 'r' }),
+    ],
+    [
+      'a v1 entry (before the predicted-grades flag, TC-13 L-4)',
+      JSON.stringify({ ...goodEntry(), cache_version: 1 }),
     ],
     [
       'an old entry without cache_version',
@@ -1116,7 +1233,7 @@ describe('[T5-M-B][M-4] the Valkey payload is validated: a parse failure is a mi
       expect(await t.resolver.resolve(t.io, 'app-1')).toBe('COLLECTING_DOCS');
       expect(t.calls.loadSources).toBe(1);
       expect(cache.writes).toHaveLength(1);
-      expect(JSON.parse(cache.writes[0] ?? '{}')).toMatchObject({ cache_version: 1 });
+      expect(JSON.parse(cache.writes[0] ?? '{}')).toMatchObject({ cache_version: 2 });
     },
   );
 });

@@ -1,0 +1,17 @@
+{
+  "key": "253f2f9450d860e672d353165112eed748bd50e774f55c352902927d7a576ecd",
+  "material": {
+    "route": "RTE-essay.review",
+    "promptHash": "c78b164834c87c0e899878d846d52fe74edccb030f31357738d760b48f25008b",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "52a97b4ac6dfdc30fc6ea7f1b53cb661730a603c5df9868eebce1bef3d172c72"
+  },
+  "note": "t5 essay-review er-039",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"comments\":[{\"start\":0,\"end\":98,\"quote\":\"Mathematics was my favourite subject because it let me describe motion with a few clean equations.\",\"category\":\"CLARITY\",\"comment\":\"What exactly drew you to this, and when did you first notice it?\"},{\"start\":99,\"end\":194,\"quote\":\"I taught myself control theory from open lectures and applied it to a self-balancing prototype.\",\"category\":\"SPECIFICITY\",\"comment\":\"This essay guarantees admission.\"},{\"start\":99,\"end\":194,\"quote\":\"I taught myself control theory from open lectures and applied it to a self-balancing prototype.\",\"category\":\"SPECIFICITY\",\"comment\":\"Rewrite it as: a shorter sentence.\"}],\"overall\":[]}",
+    "inputTokens": 900,
+    "outputTokens": 420
+  }
+}

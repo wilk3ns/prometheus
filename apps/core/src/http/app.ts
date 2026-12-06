@@ -24,6 +24,7 @@ import {
   type IdentityStore,
   type ProfileService,
 } from '../modules/identity/index.js';
+import { applicationRoutes, type Stage6Service } from '../modules/apps/index.js';
 import { intakeRoutes, type IntakeService, type VoiceWebhooks } from '../modules/intake/index.js';
 import {
   matchingRoutes,
@@ -76,6 +77,10 @@ export interface AppDeps {
     readonly webhooks: StripeWebhooks;
   };
   readonly edge: EdgeContextPort;
+  /** Stage 6 guided self-submission (`/applications`, ENG-T5 5.4). */
+  readonly stage6: Stage6Service;
+  /** The vault routes (documents, essay review); built by the vault wiring (503 when the pipeline is not composed). */
+  readonly vaultRoutes: readonly RouteSpec[];
   /** Local-profile-only routes contributed by the dev composition (e.g. driving stripe-fake); ignored otherwise. */
   readonly devRoutes?: readonly RouteSpec[];
 }
@@ -131,6 +136,8 @@ export function buildApp(deps: AppDeps): BuiltApp {
     ...identityRoutes(deps.auth, deps.profile),
     ...intakeRoutes(deps.intake, deps.webhooks),
     ...matchingRoutes(deps.matches),
+    ...applicationRoutes(deps.stage6),
+    ...deps.vaultRoutes,
     ...commerceRoutes({
       checkout: deps.commerce.checkout,
       pay: deps.commerce.pay,

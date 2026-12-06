@@ -1,0 +1,17 @@
+{
+  "key": "be3e5a4f32cfa2fc0cfa5d0156056b3472539d22eb7933d77035d6338ce30c80",
+  "material": {
+    "route": "RTE-essay.review",
+    "promptHash": "c78b164834c87c0e899878d846d52fe74edccb030f31357738d760b48f25008b",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "25a0e0efe81979d0cac21544bdb2bd8abfe0101dd72a2029de203c57cb3d5322"
+  },
+  "note": "t5 essay-review er-029",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"comments\":[{\"start\":0,\"end\":98,\"quote\":\"Mathematics was my favourite subject because it let me describe motion with a few clean equations.\",\"category\":\"CLARITY\",\"comment\":\"What exactly drew you to this, and when did you first notice it?\"},{\"start\":99,\"end\":187,\"quote\":\"In 2023 I built a line-following robot with two teammates and we won a regional contest.\",\"category\":\"SPECIFICITY\",\"comment\":\"What was your own part in this, and what did you learn from it?\"},{\"start\":188,\"end\":309,\"quote\":\"I want to study mechatronics at Warsaw University of Technology because the programme links control theory with practice.\",\"category\":\"RELEVANCE\",\"comment\":\"Which part of the programme do you mean?\"},{\"start\":0,\"end\":98,\"quote\":\"Mathematics was my favourite subject because it let me describe motion with a few clean equations.\",\"category\":\"TONE\",\"comment\":\"Could this opening be more specific?\"},{\"start\":99,\"end\":187,\"quote\":\"In 2023 I built a line-following robot with two teammates and we won a regional contest.\",\"category\":\"SPECIFICITY\",\"comment\":\"Did the team place in the top 3 of 40 entrants at Siemens?\"}],\"overall\":[]}",
+    "inputTokens": 900,
+    "outputTokens": 420
+  }
+}

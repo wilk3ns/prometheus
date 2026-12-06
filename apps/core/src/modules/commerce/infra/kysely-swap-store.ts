@@ -17,7 +17,6 @@ import {
   loadSwapSubjectIn,
   priceSwapIn,
   readSwapSeed,
-  stampMatchedProfileVersionIn,
   swapRefusalIn,
 } from './swap-origin.js';
 
@@ -109,11 +108,12 @@ export class KyselySwapStore implements SwapStore {
         programId: entry.programId,
         programSeasonSpecId: entry.programSeasonSpecId,
         admissionSeason: entry.admissionSeason,
+        pricedProfileVersion: priced.matchedProfileVersion,
+        pricedAt: this.clock.now(),
         ...(snapshot === undefined ? {} : { matchedProfileSnapshot: snapshot }),
       },
     ]);
     if (newApplicationId === undefined) throw new Error('swap: the replacement application was not created');
-    await stampMatchedProfileVersionIn(trx, order.id, priced.matchedProfileVersion);
     if (plan.credit > 0n) {
       const rootId = await creditEarnIn(trx, this.ids, {
         applicantId,

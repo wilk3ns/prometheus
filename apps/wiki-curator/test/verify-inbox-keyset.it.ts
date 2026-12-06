@@ -63,7 +63,7 @@ describe('[T5-M-B][HIGH-2] apps.wiki_verify_request keyset source', () => {
             )) as never,
         },
         targets: { findTargetByKey: (k) => Promise.resolve({ targetKey: k, countryIso2: 'TR' } as never) },
-        start: (t) => (started.push(t.nodeKey), Promise.resolve()),
+        start: (t) => (started.push(t.nodeKey), Promise.resolve({ outcome: 'STARTED' as const })),
         log: () => undefined,
         ...(bounds === undefined ? {} : { bounds }),
       });
@@ -94,5 +94,39 @@ describe('[T5-M-B][HIGH-2] apps.wiki_verify_request keyset source', () => {
        VALUES ('CITY', 'old', '2027-FALL', 1, now() - interval '25 hours'), ('CITY', 'new', '2027-FALL', 1, now())`,
     );
     expect((await walk(10)).map((r) => r.nodeKey)).toEqual(['new']);
+  });
+
+  it('[TC-13 MEDIUM-C] 60 ERROR requests (run exists) ahead of one fresh node: the fresh one starts in ONE tick over the real table; counting joins as starts (control) does not reach it', async () => {
+    adminSql('DELETE FROM apps.wiki_verify_request');
+    insertDone(60);
+    adminSql(
+      `INSERT INTO apps.wiki_verify_request (layer, node_key, season, expected_version) VALUES ('PROGRAM_SPEC', 'zz-fresh', '2027-FALL', 1)`,
+    );
+    const run = async (joinCounts: boolean) => {
+      const started: string[] = [];
+      const alerts: string[] = [];
+      const server = new VerifyRequestServer({
+        source: new KyselyVerifyRequestSource(db),
+        layers: { findNode: (() => Promise.resolve({ depth: 'BASELINE', version: 1 })) as never },
+        targets: { findTargetByKey: (k) => Promise.resolve({ targetKey: k, countryIso2: 'TR' } as never) },
+        start: (t) => {
+          started.push(t.nodeKey);
+          return Promise.resolve(
+            t.nodeKey === 'zz-fresh' || joinCounts
+              ? ({ outcome: 'STARTED' } as const)
+              : ({ outcome: 'EXISTS', status: 'ERROR' } as const),
+          );
+        },
+        log: (e) => {
+          if (e['event'] === 'WIKI_VERIFY_FAILED_PENDING') alerts.push(String(e['node_id']));
+        },
+      });
+      await server.tick();
+      return { started, alerts };
+    };
+    const fixed = await run(false);
+    expect(fixed.started).toContain('zz-fresh');
+    expect(fixed.alerts).toHaveLength(60);
+    expect((await run(true)).started).not.toContain('zz-fresh');
   });
 });

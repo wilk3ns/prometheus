@@ -15,6 +15,7 @@ import {
   CheckoutService,
   CommerceRunner,
   KyselyErasureStore,
+  KyselyMrzReferralReconciler,
   KyselyOrderStore,
   KyselyPostPaymentStore,
   KyselyScenarioAEntryStore,
@@ -68,6 +69,8 @@ export interface CommerceWiring {
   readonly audit: SettlementAudit;
   readonly dueTimers: DueTimerRunner;
   readonly compliance: KyselyComplianceStore;
+  /** The retroactive 4-factor passport check of a validated PASSPORT_BIO (consumed by the vault's WF-04). */
+  readonly mrzReferrals: KyselyMrzReferralReconciler;
   /** The payment side of U-2: D1 / D2 / D3a before the cleanup hooks, the locked atomic D3b after them. */
   readonly eraser: AccountEraser;
   /** Runs freshly enqueued obligations now (best effort). */
@@ -90,7 +93,7 @@ export async function wireCommerce(deps: {
    * Builds the apps wiring around the money port this function owns (apps never imports commerce): the WF-02 workflow
    * calls `IneligibilityPort`, and the settlement handlers call the resulting `BlueprintResolutionPort` after payment.
    */
-  readonly wireApps: (ineligibility: IneligibilityPort) => AppsWiring;
+  readonly wireApps: (ineligibility: IneligibilityPort, digester: FieldDigester) => AppsWiring;
 }): Promise<CommerceWiring> {
   const { db, ids, clock, adapters, log } = deps;
   const settings = deps.config.commerce;
@@ -128,7 +131,7 @@ export async function wireCommerce(deps: {
     log,
   });
   const ineligibility = new KyselyScenarioAEntryStore(runner, ids, () => clock.now(), log);
-  const apps = deps.wireApps(ineligibility);
+  const apps = deps.wireApps(ineligibility, digester);
   const blueprint = apps.blueprint;
   const handlers = new SettlementHandlers({
     db,
@@ -247,6 +250,7 @@ export async function wireCommerce(deps: {
     audit,
     dueTimers,
     compliance,
+    mrzReferrals: new KyselyMrzReferralReconciler(runner, ids, log),
     eraser: new AccountErasureService({
       store: new KyselyErasureStore(db, runner, ids),
       orders,

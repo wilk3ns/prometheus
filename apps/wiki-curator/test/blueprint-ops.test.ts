@@ -13,6 +13,7 @@ import {
   VerifyRequestServer,
   type VerifyRequestRow,
   type VerifyServerDeps,
+  type VerifyStartOutcome,
 } from '../src/ops/verify-requests.js';
 
 /** [T5-M-B][ENG-T5 4.2][TECH_CONSULT-9 H4] reason codes, the verification inbox server and the revalidation CLI (pure parts, fakes). */
@@ -81,6 +82,7 @@ describe('[T5-M-B] workflow ids: a revalidation is never the same run as the aut
 });
 
 /** A keyset-aware in-memory inbox (the Kysely source's contract): rows strictly after the cursor, in list order. */
+const STARTED = { outcome: 'STARTED' } as const;
 const pagedSource = (rows: readonly VerifyRequestRow[]) => ({
   page: (after: Pick<VerifyRequestRow, 'layer' | 'nodeKey' | 'expectedVersion'> | null, limit: number) => {
     const from =
@@ -127,7 +129,7 @@ describe('[T5-M-B] VerifyRequestServer', () => {
       },
       start: (t, v) => {
         started.push([t, v]);
-        return Promise.resolve();
+        return Promise.resolve(STARTED);
       },
       log: (e) => events.push(e),
     };
@@ -140,7 +142,15 @@ describe('[T5-M-B] VerifyRequestServer', () => {
       { a: node('BASELINE', 2), b: node('BASELINE', 2), c: node('DEEP_VERIFIED', 1), d: undefined },
       { a: 'PL' },
     );
-    expect(await t.server.tick()).toEqual({ seen: 4, started: 1, skipped: 3, unbound: 0, failed: 0 });
+    expect(await t.server.tick()).toEqual({
+      seen: 4,
+      started: 1,
+      skipped: 3,
+      unbound: 0,
+      joined: 0,
+      failed: 0,
+      wrapped: true,
+    });
     expect(t.started).toEqual([
       [{ layer: 'PROGRAM_SPEC', nodeKey: 'a', season: '2027-FALL', targetKey: 'a', countryIso2: 'PL' }, 2],
     ]);
@@ -165,7 +175,7 @@ describe('[T5-M-B] VerifyRequestServer', () => {
       targets: { findTargetByKey: (k) => Promise.resolve({ targetKey: k, countryIso2: 'PL' } as never) },
       start: () => {
         calls += 1;
-        return calls === 1 ? Promise.reject(new Error('boom')) : Promise.resolve();
+        return calls === 1 ? Promise.reject(new Error('boom')) : Promise.resolve(STARTED);
       },
       log: (e) => events.push(e),
     });
@@ -209,7 +219,7 @@ describe('[T5-M-B][HIGH-2] verification inbox: a keyset walk over the whole 24 h
           )) as never,
       },
       targets: { findTargetByKey: (k) => Promise.resolve({ targetKey: k, countryIso2: 'PL' } as never) },
-      start: (t) => (started.push(t.nodeKey), Promise.resolve()),
+      start: (t) => (started.push(t.nodeKey), Promise.resolve(STARTED)),
       log: (e) => events.push(e),
       ...(bounds === undefined ? {} : { bounds }),
       ...(now === undefined ? {} : { now }),
@@ -220,7 +230,15 @@ describe('[T5-M-B][HIGH-2] verification inbox: a keyset walk over the whole 24 h
 
   it('25 handled requests ahead of one fresh BASELINE request: ONE tick starts it', async () => {
     const t = harness(rows25());
-    expect(await t.server.tick()).toEqual({ seen: 26, started: 1, skipped: 25, unbound: 0, failed: 0 });
+    expect(await t.server.tick()).toEqual({
+      seen: 26,
+      started: 1,
+      skipped: 25,
+      unbound: 0,
+      joined: 0,
+      failed: 0,
+      wrapped: true,
+    });
     expect(t.started).toEqual(['fresh']);
   });
 
@@ -264,7 +282,7 @@ describe('[T5-M-B][HIGH-2] verification inbox: a keyset walk over the whole 24 h
       source: pagedSource(cities(3)),
       layers: { findNode: (() => Promise.resolve({ depth: 'BASELINE', version: 1 })) as never },
       targets: { findTargetByKey: () => Promise.resolve(undefined) },
-      start: () => Promise.resolve(),
+      start: () => Promise.resolve(STARTED),
       log: (e) => events.push(e),
       now: () => at,
     });
@@ -280,7 +298,7 @@ describe('[T5-M-B][HIGH-2] verification inbox: a keyset walk over the whole 24 h
       source: pagedSource(cities(1001)),
       layers: { findNode: (() => Promise.resolve({ depth: 'BASELINE', version: 1 })) as never },
       targets: { findTargetByKey: () => Promise.resolve(undefined) },
-      start: () => Promise.resolve(),
+      start: () => Promise.resolve(STARTED),
       log: (e) => events.push(e),
       bounds: { maxExamined: 2000 },
     });
@@ -288,6 +306,67 @@ describe('[T5-M-B][HIGH-2] verification inbox: a keyset walk over the whole 24 h
     await flood.tick();
     await flood.tick();
     expect(events).toHaveLength(1001 + 1); // second tick: only the 1001st (never remembered) is reported again
+  });
+});
+
+describe('[T5-M-C][TC-13 MEDIUM-C] the start budget is spent on runs this tick CREATED; the scan position is carried across ticks', () => {
+  const req = (key: string, i: number): VerifyRequestRow => ({
+    layer: 'PROGRAM_SPEC',
+    nodeKey: key,
+    season: '2027-FALL',
+    expectedVersion: 1,
+    requestedAt: new Date(i),
+  });
+  const errored = Array.from({ length: 60 }, (_, i) => req(`err-${String(i).padStart(3, '0')}`, i));
+  const rows = [...errored, req('zz-fresh', 1000)];
+  const harness = (outcomeOf: (key: string) => VerifyStartOutcome, bounds?: VerifyServerDeps['bounds']) => {
+    const started: string[] = [];
+    const events: Array<Record<string, unknown>> = [];
+    const server = new VerifyRequestServer({
+      source: pagedSource(rows),
+      layers: { findNode: (() => Promise.resolve({ depth: 'BASELINE', version: 1 })) as never },
+      targets: { findTargetByKey: (k) => Promise.resolve({ targetKey: k, countryIso2: 'PL' } as never) },
+      start: (t) => (started.push(t.nodeKey), Promise.resolve(outcomeOf(t.nodeKey))),
+      log: (e) => events.push(e),
+      ...(bounds === undefined ? {} : { bounds }),
+    });
+    return { server, started, events };
+  };
+  const existing =
+    (status: string) =>
+    (key: string): VerifyStartOutcome =>
+      key === 'zz-fresh' ? STARTED : { outcome: 'EXISTS', status };
+
+  it('60 requests whose run already exists (ERROR) ahead of ONE fresh node: the fresh one starts in the SAME tick; ONE P1 per failed node', async () => {
+    const t = harness(existing('ERROR'));
+    expect(await t.server.tick()).toMatchObject({ started: 1, joined: 60, seen: 61 });
+    expect(t.started.at(-1)).toBe('zz-fresh');
+    const failed = t.events.filter((e) => e['event'] === 'WIKI_VERIFY_FAILED_PENDING');
+    expect(failed).toHaveLength(60);
+    expect(failed[0]).toMatchObject({ severity: 'P1', layer: 'PROGRAM_SPEC', node_id: 'err-000' });
+    await t.server.tick(); // the next day-less tick re-joins them without a second P1 each
+    expect(t.events.filter((e) => e['event'] === 'WIKI_VERIFY_FAILED_PENDING')).toHaveLength(60);
+  });
+
+  it('CONTROL: counting a joined run as a start (the former behaviour) exhausts the 50-start budget on the ERROR rows and the fresh node waits', async () => {
+    const t = harness(() => STARTED);
+    expect(await t.server.tick()).toMatchObject({ started: 50 });
+    expect(t.started).not.toContain('zz-fresh');
+  });
+
+  it('a run still IN FLIGHT or finished (PENDING / SUCCESS) is joined at no cost and raises no alert', async () => {
+    const t = harness(existing('PENDING'));
+    expect(await t.server.tick()).toMatchObject({ started: 1, joined: 60 });
+    expect(t.events).toEqual([]);
+  });
+
+  it('the cursor is carried: ticks bounded to 20 rows walk the window and the SAME fresh node is reached on the 4th tick; the end wraps to the head', async () => {
+    const t = harness(existing('SUCCESS'), { page: 20, maxExamined: 20 });
+    const reports = [];
+    for (let i = 0; i < 4; i += 1) reports.push(await t.server.tick());
+    expect(reports.map((r) => r.started)).toEqual([0, 0, 0, 1]);
+    expect(reports.map((r) => r.wrapped)).toEqual([false, false, false, true]);
+    expect((await t.server.tick()).seen).toBe(20); // wrapped: back at the head
   });
 });
 

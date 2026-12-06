@@ -32,7 +32,7 @@ const VENDOR_OWNERS = [
   {
     sdk: '@aws-sdk',
     path: '(^|/)node_modules/@aws-sdk/',
-    owner: '^packages/infra-adapters/local/s3-blob-store[.]ts$',
+    owner: '^packages/infra-adapters/local/s3-(blob|vault)-store[.]ts$',
   },
   {
     sdk: 'iovalkey',
@@ -60,6 +60,8 @@ const VENDOR_OWNERS = [
       'apps/core/src/modules/commerce/settlement/(audit|deletion-audit|orphan-intents|reservation-healer|resolution|webhooks)[.]ts$|' +
       'apps/core/src/modules/identity/app/ports[.]ts$)',
   },
+  // TECH_CONSULT-9 H8: the independent ICAO oracle exists for the test tree only; src/ must never import it
+  { sdk: 'mrz', path: '(^|/)node_modules/mrz/', owner: '^apps/core/test/' },
   { sdk: 'openai', path: '(^|/)node_modules/openai/', owner: '^packages/ai/src/adapters/openai[.]ts$' },
   {
     sdk: '@google/genai',
@@ -70,7 +72,7 @@ const VENDOR_OWNERS = [
     sdk: '@dbos-inc',
     path: '(^|/)node_modules/@dbos-inc/',
     owner:
-      '^(apps/wiki-curator/src/curator/(workflows|durable)|apps/core/src/(durable/dbos|modules/intake/infra/post-call-workflow|modules/apps/infra/dbos-blueprint)|apps/core/test/support/dbos-survival-child)[.]ts$',
+      '^(apps/wiki-curator/src/curator/(workflows|durable)|apps/core/src/(durable/dbos|modules/intake/infra/post-call-workflow|modules/apps/infra/dbos-blueprint|modules/vault/infra/dbos-validate)|apps/core/test/support/dbos-survival-child)[.]ts$',
   },
   {
     sdk: 'hono',
@@ -247,6 +249,23 @@ module.exports = {
       severity: 'error',
       from: { path: '^apps/wiki-curator/src/crawler/' },
       to: { path: '^apps/wiki-curator/src/persistence/kysely-' },
+    },
+    {
+      name: 'doc-sandbox-is-air-gapped-code',
+      comment:
+        'ENG-T5 5.1 / Gate 1: the only process that parses an untrusted document has ZERO database, durable-workflow, cache or vendor-SDK code, and imports nothing from the monorepo',
+      severity: 'error',
+      from: { path: '^apps/doc-sandbox/src/' },
+      to: {
+        path: '^(packages|apps)/(?!doc-sandbox/)|(^|/)node_modules/(pg|pg-[a-z]+|kysely|@dbos-inc|iovalkey|ioredis|redis|@aws-sdk|@smithy|stripe|openai|@google|@azure|hono|jose|nodemailer)(/|$)',
+      },
+    },
+    {
+      name: 'nothing-imports-doc-sandbox',
+      comment: 'the sandbox is reached over its signed HTTP envelope only, never imported',
+      severity: 'error',
+      from: { path: '^(apps/core|apps/wiki-curator|packages)/', pathNot: '/test/' },
+      to: { path: '^apps/doc-sandbox/' },
     },
     {
       name: 'no-test-imports-in-src',

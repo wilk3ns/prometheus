@@ -66,7 +66,22 @@ export class OpenAiAdapter implements ModelAdapterPort {
         {
           model: request.model,
           instructions: request.system,
-          input: request.user,
+          input:
+            request.images === undefined || request.images.length === 0
+              ? request.user
+              : [
+                  {
+                    role: 'user' as const,
+                    content: [
+                      { type: 'input_text' as const, text: request.user },
+                      ...request.images.map((i) => ({
+                        type: 'input_image' as const,
+                        image_url: `data:${i.mime};base64,${i.base64}`,
+                        detail: 'high' as const,
+                      })),
+                    ],
+                  },
+                ],
           max_output_tokens: request.maxOutputTokens,
           store: false,
           text: {

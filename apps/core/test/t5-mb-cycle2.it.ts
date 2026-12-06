@@ -325,13 +325,14 @@ describe('[T5-M-B][cycle 2] WF-02 / WF-07 hardening', () => {
   }, 60_000);
 
   // ---- MEDIUM-3: priced version ----------------------------------------------------------------------------
-  it('[MEDIUM-3] an INELIGIBLE application whose order carries no matched_profile_version is OPS_REVIEW_REQ + ONE P1 BLUEPRINT_PRICED_VERSION_MISSING; the money port is never called', async () => {
+  it('[MEDIUM-3][Q1] an INELIGIBLE application that carries no priced_profile_version is OPS_REVIEW_REQ + ONE P1 BLUEPRINT_PRICED_VERSION_MISSING; the money port is never called', async () => {
     const cat = await seed('pv', { spec: 'BASELINE', minGpa100: 95 });
     // the payment commit withholds the WF-02 start: the facts are read when the workflow starts, after the version is gone
     const { s, orderId } = await withheld(() => pay('pv', [cat]));
     const app = await oneApp(s.applicantId);
-    expect(await pricedVersion(orderId)).not.toBeNull(); // [CART path] the paid order is stamped
-    await sql`UPDATE commerce."order" SET priced_inputs_json = priced_inputs_json - 'matched_profile_version' WHERE id = ${orderId}::uuid`.execute(
+    expect(app.priced_profile_version).toBe(await pricedVersion(orderId)); // [CART path] the application carries the order's version
+    expect(app.priced_profile_version).not.toBeNull();
+    await sql`UPDATE apps.application SET priced_profile_version = NULL, priced_at = NULL WHERE id = ${app.id}::uuid`.execute(
       db(),
     );
     const port = h.runtime.commerce.ineligibility;
@@ -355,16 +356,22 @@ describe('[T5-M-B][cycle 2] WF-02 / WF-07 hardening', () => {
     }
   }, 60_000);
 
-  it('[MEDIUM-3] a FREE swap stamps a missing matched_profile_version on the origin order its new application references, and never rewrites one that is there', async () => {
+  it('[Q1] a FREE swap puts its OWN profile version and time on the replacement application, and never rewrites the origin order (superseded: the former order stamp)', async () => {
     const a = await seed('swa');
     const b = await seed('swb');
     const { s, orderId } = await pay('swap-stamp', [a]);
     const old = await leaves(s.applicantId);
     expect(old.order_id).toBe(orderId);
-    await sql`UPDATE commerce."order" SET priced_inputs_json = priced_inputs_json - 'matched_profile_version' WHERE id = ${orderId}::uuid`.execute(
+    const orderBefore = await db()
+      .selectFrom('commerce.order')
+      .select(['created_at', 'priced_inputs_json'])
+      .where('id', '=', orderId)
+      .executeTakeFirstOrThrow();
+    const orderVersion = await pricedVersion(orderId);
+    // a profile edit between the payment and the swap: the swap is matched (and its application frozen) at the NEW version
+    await sql`UPDATE intake.academic_profile SET gpa_normalized_100 = 80, profile_version = profile_version + 1 WHERE applicant_id = ${s.applicantId}::uuid`.execute(
       db(),
     );
-    expect(await pricedVersion(orderId)).toBeNull();
     await c.eligible(s.applicantId, [b.item]);
     const swap = await call(h, 'POST', `/api/v1/applications/${old.id}/swap`, {
       token: s.accessToken,
@@ -375,25 +382,18 @@ describe('[T5-M-B][cycle 2] WF-02 / WF-07 hardening', () => {
     expect(swap.body['result']).toBe('SWAPPED');
     const fresh = (await appOf(s.applicantId)).find((r) => r.program_id === b.item.program_id);
     expect(fresh?.order_id).toBe(orderId); // the replacement references the ORIGIN order
-    const stamped = await pricedVersion(orderId);
     const frozen = (fresh?.matched_profile_snapshot_json as { profile_version: number }).profile_version;
-    expect(stamped).toBe(frozen);
-    // CONTROL: an order priced at another version keeps it
-    const c2 = await seed('swc');
-    const d2 = await seed('swd');
-    const second = await pay('swap-keep', [c2]);
-    const old2 = await leaves(second.s.applicantId);
-    await sql`UPDATE commerce."order" SET priced_inputs_json = jsonb_set(priced_inputs_json, '{matched_profile_version}', '777') WHERE id = ${second.orderId}::uuid`.execute(
-      db(),
-    );
-    await c.eligible(second.s.applicantId, [d2.item]);
-    const swap2 = await call(h, 'POST', `/api/v1/applications/${old2.id}/swap`, {
-      token: second.s.accessToken,
-      idem: true,
-      body: { new_program_id: d2.item.program_id, admission_season: d2.item.admission_season },
-    });
-    expect(swap2.status, JSON.stringify(swap2.body)).toBe(200);
-    expect(await pricedVersion(second.orderId)).toBe(777);
+    expect(frozen).toBe((orderVersion ?? 0) + 1);
+    expect(fresh?.priced_profile_version).toBe(frozen); // the swap's own version, not the order's
+    expect(fresh?.priced_at?.getTime()).toBeGreaterThan(orderBefore.created_at.getTime());
+    // the origin order is untouched
+    const orderAfter = await db()
+      .selectFrom('commerce.order')
+      .select(['created_at', 'priced_inputs_json'])
+      .where('id', '=', orderId)
+      .executeTakeFirstOrThrow();
+    expect(orderAfter).toEqual(orderBefore);
+    expect(await pricedVersion(orderId)).toBe(orderVersion);
   }, 90_000);
 
   // ---- MEDIUM-5: swap close cancels the deadline timers ------------------------------------------------------

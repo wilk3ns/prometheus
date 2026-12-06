@@ -38,6 +38,15 @@ const CoreEnv = z.object({
   S3_ENDPOINT: z.url({ protocol: /^https?$/ }).optional(),
   S3_REGION: z.string().min(1).default('eu-central-1'),
   S3_ACCESS_KEY_ID: z.string().min(1).optional(),
+  /**
+   * How the doc-sandbox reaches the object store (`http://minio:9000` on the air-gapped `sbx_internal` network): presigned
+   * URLs handed to the sandbox are signed for THIS endpoint, those handed to a browser for `S3_ENDPOINT`.
+   */
+  S3_SANDBOX_ENDPOINT: z.url({ protocol: /^https?$/ }).optional(),
+  /** Where core reaches the doc-sandbox (the local `sbx-gateway` forwarder; prod transport is T8). Unset = no document pipeline. */
+  SANDBOX_URL: z.url({ protocol: /^https?$/ }).optional(),
+  /** `feature.essay_review` (GR-AI-034): off answers 503 on the essay-review routes. */
+  FEATURE_ESSAY_REVIEW: z.enum(['on', 'off']).default('off'),
   VAULT_QUARANTINE_BUCKET: z.string().min(3).default('quarantine'),
   VAULT_CLEAN_BUCKET: z.string().min(3).default('clean-vault'),
   /** Public origin of the student app (magic links point at `${origin}/auth/magic#token=...`). */
@@ -167,8 +176,13 @@ export interface CoreConfig {
         readonly accessKeyId: string;
         readonly quarantineBucket: string;
         readonly cleanVaultBucket: string;
+        /** The endpoint the doc-sandbox reaches the store at (defaults to `endpoint`). */
+        readonly sandboxEndpoint: string;
       }
     | undefined;
+  /** The doc-sandbox base URL, or `undefined` when the document pipeline is not composed. */
+  readonly sandboxUrl: string | undefined;
+  readonly features: { readonly essayReview: boolean };
   readonly publicBaseDomain: string;
   readonly appPublicOrigin: string;
   readonly clientIpHeader: string | undefined;
@@ -226,7 +240,10 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
             accessKeyId: e.S3_ACCESS_KEY_ID,
             quarantineBucket: e.VAULT_QUARANTINE_BUCKET,
             cleanVaultBucket: e.VAULT_CLEAN_BUCKET,
+            sandboxEndpoint: e.S3_SANDBOX_ENDPOINT ?? e.S3_ENDPOINT,
           },
+    sandboxUrl: e.SANDBOX_URL,
+    features: { essayReview: e.FEATURE_ESSAY_REVIEW === 'on' },
     publicBaseDomain: e.PUBLIC_BASE_DOMAIN,
     appPublicOrigin: e.APP_PUBLIC_ORIGIN.replace(/\/$/, ''),
     clientIpHeader: e.CLIENT_IP_HEADER,

@@ -1123,12 +1123,15 @@ CREATE TABLE apps.application (
     state_version integer DEFAULT 1 NOT NULL,
     blueprint_attempt integer DEFAULT 1 NOT NULL,
     eligibility_reasons_json jsonb,
+    priced_profile_version integer,
+    priced_at timestamp with time zone,
     CONSTRAINT application_blueprint_attempt_check CHECK ((blueprint_attempt >= 1)),
     CONSTRAINT application_decision_outcome_check CHECK (((decision_outcome IS NULL) OR (decision_outcome = ANY (ARRAY['ACCEPTED'::text, 'REJECTED'::text, 'WAITLISTED'::text, 'WITHDRAWN'::text])))),
     CONSTRAINT application_eligibility_verdict_check CHECK (((eligibility_verdict IS NULL) OR (eligibility_verdict = ANY (ARRAY['ELIGIBLE'::text, 'ELIGIBLE_WITH_CONDITIONS'::text, 'INELIGIBLE'::text])))),
     CONSTRAINT application_state_version_check CHECK ((state_version >= 1)),
     CONSTRAINT application_status_check CHECK ((status = ANY (ARRAY['PAID_RESOLVING_REQ'::text, 'OPS_REVIEW_REQ'::text, 'COLLECTING_DOCS'::text, 'READY_TO_SUBMIT'::text, 'SUBMITTED'::text, 'DECISION_RECEIVED'::text, 'HANDED_OVER'::text, 'SWAPPED_CLOSED'::text, 'CANCELLED_INELIGIBLE'::text, 'EXPIRED_MISSED_DEADLINE'::text]))),
-    CONSTRAINT chk_application_external_ref_len CHECK (((external_application_ref IS NULL) OR ((length(external_application_ref) >= 1) AND (length(external_application_ref) <= 128))))
+    CONSTRAINT chk_application_external_ref_len CHECK (((external_application_ref IS NULL) OR ((length(external_application_ref) >= 1) AND (length(external_application_ref) <= 128)))),
+    CONSTRAINT chk_application_priced_pair CHECK (((priced_profile_version IS NULL) = (priced_at IS NULL)))
 );
 
 
@@ -5225,3 +5228,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026120600009
 -- 2026120600010
 -- 2026120700011
+-- 2026120700012

@@ -92,14 +92,25 @@ export type PricingFailure =
 export type PricingOutcome =
   { readonly ok: true; readonly cart: PricedCart } | { readonly ok: false; readonly failure: PricingFailure };
 
+/**
+ * The priced lines of `items`, or the first reason none can be sold. The profile version is checked ONCE, before any line: a
+ * buyer with no matched profile has an empty catalogue, including for an empty cart, and every later use gets a plain number.
+ */
 function lineFacts(items: readonly CartItem[], state: PricingState, now: Date) {
+  const profileVersion = state.eligibility.profileVersion;
+  if (profileVersion === null) {
+    return {
+      ok: false as const,
+      failure: { kind: 'OUT_OF_CATALOG' as const, programId: items[0]?.program_id ?? '' },
+    };
+  }
   const seen = new Set<string>();
   const lines: CatalogEntry[] = [];
   for (const item of items) {
     const key = catalogKey(item.program_id, item.admission_season);
     if (seen.has(key)) return { ok: false as const, failure: { kind: 'DUPLICATE_ITEM' as const } };
     seen.add(key);
-    if (state.eligibility.profileVersion === null || !state.eligibility.matched.has(key)) {
+    if (!state.eligibility.matched.has(key)) {
       return {
         ok: false as const,
         failure: { kind: 'OUT_OF_CATALOG' as const, programId: item.program_id },
@@ -118,7 +129,7 @@ function lineFacts(items: readonly CartItem[], state: PricingState, now: Date) {
     }
     lines.push(entry);
   }
-  return { ok: true as const, lines };
+  return { ok: true as const, lines, profileVersion };
 }
 
 const describe = (e: CatalogEntry) => ({
@@ -165,7 +176,7 @@ export function priceFromState(
     cart: {
       priced: result.priced,
       pricedSha256: pricedSha256(result.priced),
-      matchedProfileVersion: state.eligibility.profileVersion ?? 0,
+      matchedProfileVersion: facts.profileVersion,
       lines: facts.lines.map(describe),
     },
   };
@@ -257,7 +268,7 @@ export function priceSwapDelta(args: {
     cart: {
       priced,
       pricedSha256: pricedSha256(priced),
-      matchedProfileVersion: state.eligibility.profileVersion ?? 0,
+      matchedProfileVersion: looked.profileVersion,
       lines: [describe(entry)],
       swap: facts,
     },

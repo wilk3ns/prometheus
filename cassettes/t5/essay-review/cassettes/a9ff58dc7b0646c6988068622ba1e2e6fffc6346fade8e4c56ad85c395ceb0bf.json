@@ -1,0 +1,17 @@
+{
+  "key": "a9ff58dc7b0646c6988068622ba1e2e6fffc6346fade8e4c56ad85c395ceb0bf",
+  "material": {
+    "route": "RTE-essay.review",
+    "promptHash": "c78b164834c87c0e899878d846d52fe74edccb030f31357738d760b48f25008b",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "43d033652f3f8e79e0d193db2c071882d003e1ba3a28cc8917f65f2e3b0bd8eb"
+  },
+  "note": "t5 essay-review er-035",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"comments\":[{\"start\":0,\"end\":92,\"quote\":\"When our school lab received its first 3D printer I volunteered to learn how to maintain it.\",\"category\":\"CLARITY\",\"comment\":\"What exactly drew you to this, and when did you first notice it?\"},{\"start\":93,\"end\":188,\"quote\":\"I taught myself control theory from open lectures and applied it to a self-balancing prototype.\",\"category\":\"SPECIFICITY\",\"comment\":\"What was your own part in this, and what did you learn from it?\"},{\"start\":189,\"end\":310,\"quote\":\"I want to study mechatronics at Warsaw University of Technology because the programme links control theory with practice.\",\"category\":\"RELEVANCE\",\"comment\":\"Which part of the programme do you mean?\"},{\"start\":0,\"end\":92,\"quote\":\"When our school lab received its first 3D printer I volunteered to learn how to maintain it.\",\"category\":\"TONE\",\"comment\":\"Could this opening be more specific?\"},{\"start\":93,\"end\":188,\"quote\":\"I taught myself control theory from open lectures and applied it to a self-balancing prototype.\",\"category\":\"SPECIFICITY\",\"comment\":\"This guarantees your admission.\"}],\"overall\":[]}",
+    "inputTokens": 900,
+    "outputTokens": 420
+  }
+}
