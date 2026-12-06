@@ -1,25 +1,72 @@
 import type { BlueprintResolutionPort } from './blueprint-port.js';
+import type { OpsReviewMove } from './blueprint-ports.js';
 
 /**
- * WF-21 restart sweep (TECH_CONSULT-10 M-3): an application that is still `PAID_RESOLVING_REQ` more than two minutes after
- * payment and has NO workflow row never had WF-02 started (the post-commit start failed, or the process died between the
- * commit and the start). Starting it again is safe: the workflow id `blueprint:{application_id}:{attempt}` is deterministic.
+ * WF-21 sweep over applications still `PAID_RESOLVING_REQ` (TECH_CONSULT-10 M-3, TECH_CONSULT-12 HIGH-1 / MEDIUM-4). Two
+ * windows over `created_at`, both walked by keyset (never "the oldest N", which starves everything behind a stuck head):
+ *
+ *   restart window   [now - deadAfter, now - 2 min)  no workflow row -> WF-02 never started (the post-commit start failed, or the
+ *                    process died between the commit and the start): start it. The id `blueprint:{application}:{attempt}` is
+ *                    deterministic, so starting again is safe.
+ *   dead window      (-inf, now - deadAfter)         still resolving after the stall deadline + 10 min: its workflow ended in ERROR
+ *                    (deterministic throw, exhausted step retries), belongs to an old application version nobody recovers, or never
+ *                    started. WF-02 itself leaves by `stallAfterMs`, so a survivor here is dead: `OPS_REVIEW_REQ` by CAS, ONE P1
+ *                    `BLUEPRINT_WORKFLOW_DEAD`, and the order's consolidated notice is armed so ready siblings are not held
+ *                    hostage. Never an automatic `attempt + 1`: re-running a failed compile is an Ops decision (T7 `ops:re-resolve`).
  */
 export const BLUEPRINT_RESTART_AFTER_MS = 120_000;
-export const BLUEPRINT_SWEEP_BATCH = 200;
+/** Dead after `stallAfterMs` (30 min by default) plus this grace. */
+export const BLUEPRINT_DEAD_GRACE_MS = 600_000;
+export const BLUEPRINT_SWEEP_PAGE = 200;
+/** Applications examined per window per tick. */
+export const BLUEPRINT_SWEEP_CAP = 1000;
+
+export interface ResolvingRow {
+  readonly id: string;
+  readonly orderId: string;
+}
+
+export interface ResolvingWindow {
+  /** Inclusive lower bound of `created_at`; `null` = unbounded. */
+  readonly from: Date | null;
+  /** Exclusive upper bound of `created_at`. */
+  readonly to: Date;
+}
 
 export interface StaleResolvingStore {
-  /** Ids of applications `PAID_RESOLVING_REQ` since before `olderThan`, oldest first. */
-  staleResolving(olderThan: Date, limit: number): Promise<readonly string[]>;
+  /** `PAID_RESOLVING_REQ` applications of `window`, ascending by id, strictly after `after` (keyset). */
+  resolvingWindow(
+    window: ResolvingWindow,
+    after: string | null,
+    limit: number,
+  ): Promise<readonly ResolvingRow[]>;
+  markOpsReview(applicationId: string): Promise<OpsReviewMove>;
+  scheduleConsolidatedNotice(orderId: string, runAt: Date): Promise<void>;
 }
 
 export interface BlueprintSweepOutcome {
   readonly examined: number;
   readonly restarted: number;
+  /** Dead workflows moved to `OPS_REVIEW_REQ`. */
+  readonly escalated: number;
   readonly failed: number;
 }
 
+export interface BlueprintSweepOptions {
+  readonly restartAfterMs?: number;
+  /** Age after which a still-resolving application is dead: `tuning.stallAfterMs + BLUEPRINT_DEAD_GRACE_MS`. */
+  readonly deadAfterMs: number;
+  readonly cap?: number;
+  readonly page?: number;
+}
+
 export class BlueprintRestartSweep {
+  private readonly restartAfterMs: number;
+  private readonly cap: number;
+  private readonly page: number;
+  /** Where the next restart-window scan resumes: applications with a live workflow stay in the window, so a fixed head would starve the rest. */
+  private restartCursor: string | null = null;
+
   constructor(
     private readonly store: StaleResolvingStore,
     private readonly starter: BlueprintResolutionPort & {
@@ -27,29 +74,81 @@ export class BlueprintRestartSweep {
     },
     private readonly now: () => Date,
     private readonly log: (event: Record<string, unknown>) => void,
-  ) {}
+    private readonly options: BlueprintSweepOptions,
+  ) {
+    this.restartAfterMs = options.restartAfterMs ?? BLUEPRINT_RESTART_AFTER_MS;
+    this.cap = options.cap ?? BLUEPRINT_SWEEP_CAP;
+    this.page = options.page ?? BLUEPRINT_SWEEP_PAGE;
+  }
 
   async run(): Promise<BlueprintSweepOutcome> {
-    const cutoff = new Date(this.now().getTime() - BLUEPRINT_RESTART_AFTER_MS);
-    const ids = await this.store.staleResolving(cutoff, BLUEPRINT_SWEEP_BATCH);
-    let restarted = 0;
-    let failed = 0;
-    for (const id of ids) {
+    const at = this.now();
+    const deadBefore = new Date(at.getTime() - this.options.deadAfterMs);
+    const restartTo = new Date(at.getTime() - this.restartAfterMs);
+    const out = { examined: 0, restarted: 0, escalated: 0, failed: 0 };
+
+    // dead first: each success leaves the window (the CAS changes the status), so the scan needs no cursor across ticks
+    await this.scan({ from: null, to: deadBefore }, null, async (row) => {
+      out.examined += 1;
       try {
-        if (await this.starter.hasWorkflow(id)) continue;
-        await this.starter.start(id);
-        restarted += 1;
-        this.log({ event: 'BLUEPRINT_RESTARTED_BY_SWEEP', severity: 'P2', applicationId: id });
-      } catch (error) {
-        failed += 1;
+        const move = await this.store.markOpsReview(row.id);
+        if (!move.moved) return; // settled between the read and the CAS: nothing to say
         this.log({
-          event: 'BLUEPRINT_RESTART_FAILED',
+          event: 'BLUEPRINT_WORKFLOW_DEAD',
           severity: 'P1',
-          applicationId: id,
-          error: error instanceof Error ? error.name : 'unknown',
+          applicationId: row.id,
+          orderId: row.orderId,
         });
+        await this.store.scheduleConsolidatedNotice(row.orderId, at);
+        out.escalated += 1;
+      } catch (error) {
+        out.failed += 1;
+        this.failure('BLUEPRINT_ESCALATION_FAILED', row.id, error);
       }
+    });
+
+    const next = await this.scan({ from: deadBefore, to: restartTo }, this.restartCursor, async (row) => {
+      out.examined += 1;
+      try {
+        if (await this.starter.hasWorkflow(row.id)) return;
+        await this.starter.start(row.id);
+        out.restarted += 1;
+        this.log({ event: 'BLUEPRINT_RESTARTED_BY_SWEEP', severity: 'P2', applicationId: row.id });
+      } catch (error) {
+        out.failed += 1;
+        this.failure('BLUEPRINT_RESTART_FAILED', row.id, error);
+      }
+    });
+    this.restartCursor = next;
+    return out;
+  }
+
+  /** Visits up to `cap` rows in pages; returns the cursor to resume from, or `null` when the window was exhausted. */
+  private async scan(
+    window: ResolvingWindow,
+    from: string | null,
+    visit: (row: ResolvingRow) => Promise<void>,
+  ): Promise<string | null> {
+    let cursor = from;
+    let seen = 0;
+    while (seen < this.cap) {
+      const want = Math.min(this.page, this.cap - seen);
+      const rows = await this.store.resolvingWindow(window, cursor, want);
+      for (const row of rows) await visit(row);
+      seen += rows.length;
+      const last = rows.at(-1);
+      if (last === undefined || rows.length < want) return null; // a short page: the window is exhausted
+      cursor = last.id;
     }
-    return { examined: ids.length, restarted, failed };
+    return cursor;
+  }
+
+  private failure(event: string, applicationId: string, error: unknown): void {
+    this.log({
+      event,
+      severity: 'P1',
+      applicationId,
+      error: error instanceof Error ? error.name : 'unknown',
+    });
   }
 }

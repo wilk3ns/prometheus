@@ -5,7 +5,7 @@ import { copySha256, type Locale } from '@prometheus/copy';
 import { TURNSTILE_TEST_PASS_TOKEN } from '@prometheus/infra-adapters/local';
 import type { Hono } from 'hono';
 import { adminSql } from '@prometheus/db/testing';
-import type { BlueprintTuning } from '../../src/modules/apps/index.js';
+import type { BlueprintTuning, BlueprintWikiPort } from '../../src/modules/apps/index.js';
 import { openDevRuntime, type DevAdapters, type DevRuntime } from '../../src/composition/dev.js';
 import { RecordingBlueprint } from './blueprint-recorder.js';
 import { buildApp, type BuiltApp } from '../../src/http/app.js';
@@ -50,7 +50,9 @@ export interface HarnessOptions {
    * workflow runs as in production (with `blueprintTuning` shortening its wait loop).
    */
   readonly blueprint?: 'RECORD' | 'REAL';
-  readonly blueprintTuning?: BlueprintTuning;
+  readonly blueprintTuning?: Partial<BlueprintTuning>;
+  /** Wraps the wiki reader of the REAL WF-02 (an IT that must fail the compile permanently). */
+  readonly blueprintWiki?: (real: BlueprintWikiPort) => BlueprintWikiPort;
   /** `false` skips the once-per-file orphan quiesce: ONLY for the failing control of `quiesce-orphans.it.ts`. */
   readonly quiesceOrphans?: boolean;
 }
@@ -71,6 +73,7 @@ export async function openHarness(
   const runtime = await openDevRuntime(loadCoreConfig(merged), loadAiConfig(merged), prepare, {
     ...(recorder === undefined ? {} : { blueprintStarter: () => recorder }),
     ...(options.blueprintTuning === undefined ? {} : { blueprintTuning: options.blueprintTuning }),
+    ...(options.blueprintWiki === undefined ? {} : { blueprintWiki: options.blueprintWiki }),
   });
   if (!orphansQuiesced && options.quiesceOrphans !== false) {
     orphansQuiesced = true;

@@ -134,7 +134,11 @@ export async function setApplicationStatusIn(trx: Trx, applicationId: string, st
     .execute();
 }
 
-/** CAS close of a swapped application: only a still-swappable, unlocked application moves. */
+/**
+ * CAS close of a swapped application: only a still-swappable, unlocked application moves, and in the SAME transaction every
+ * pending timer targeting it (its `DEADLINE_*` timers) is cancelled (TECH_CONSULT-12 MEDIUM-5), so a closed application never
+ * reminds anyone of a deadline. The two swap paths used to cancel after the close; the owner of the close now does it once.
+ */
 export async function closeApplicationForSwapIn(trx: Trx, applicationId: string): Promise<boolean> {
   const r = await trx
     .updateTable('apps.application')
@@ -143,7 +147,9 @@ export async function closeApplicationForSwapIn(trx: Trx, applicationId: string)
     .where('status', 'in', [...SWAPPABLE_STATUSES])
     .where('swap_locked_at', 'is', null)
     .executeTakeFirst();
-  return r.numUpdatedRows === 1n;
+  if (r.numUpdatedRows !== 1n) return false;
+  await cancelTimersIn(trx, applicationId);
+  return true;
 }
 
 /** Schedules a timer; a second schedule with the same `dedupeKey` is a no-op. */

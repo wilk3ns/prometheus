@@ -22,7 +22,8 @@ import {
   validateRevalidateRequest,
   type RevalidateDeps,
 } from '../src/ops/revalidate-quarantined.js';
-import { KyselyVerifyRequestSource, VerifyRequestServer } from '../src/ops/verify-requests.js';
+import { VerifyRequestServer } from '../src/ops/verify-requests.js';
+import { KyselyVerifyRequestSource } from '../src/persistence/kysely-verify-request-source.js';
 import {
   CASSETTE_DIR,
   CITY_ID,
@@ -514,6 +515,50 @@ describe('[T2-G5] WF-03 WikiDeepVerify: publish gate + seeded-error quarantine',
       );
       expect(sticky.status).toBe('KEPT_QUARANTINED');
     }, 60_000);
+
+    it('[MEDIUM-6] two revalidations of one quarantined node version are TWO runs: the workflow id carries the HUMAN receipt id, each run has its own ledger rows', async () => {
+      const deps: RevalidateDeps = {
+        layers: services.layers,
+        targets: runtime.repo,
+        verify: (t, v) => durable.workflows.verify(t, v),
+        log: () => undefined,
+      };
+      const key = SCENARIOS.halluc.nodeKey;
+      const ids = (): string[] =>
+        adminSql(
+          `SELECT workflow_uuid FROM dbos.workflow_status WHERE workflow_uuid LIKE 'wiki-revalidate:PROGRAM_SPEC:${key}:%' ORDER BY workflow_uuid`,
+        )
+          .split(/\s+/)
+          .filter((l) => l !== '');
+      const before = ids().length;
+      const request = {
+        actor: 'ops-admin',
+        reason: 'another look by a human',
+        layer: 'PROGRAM_SPEC' as const,
+        nodeKey: key,
+        dryRun: false,
+      };
+      const first = await revalidateQuarantined(deps, request);
+      const second = await revalidateQuarantined(deps, request);
+      expect(first[0]).toMatchObject({ outcome: 'RERUN' });
+      expect(second[0]).toMatchObject({ outcome: 'RERUN' });
+      const created = ids().slice(before === 0 ? 0 : -2);
+      expect(created).toHaveLength(2);
+      expect(new Set(created).size).toBe(2);
+      // the id ends in the revision id of the HUMAN receipt of ITS request: that suffix is what makes a repeat a new run
+      const receiptIds = adminSql(
+        `SELECT id FROM wiki.node_revision WHERE node_key = '${key}' AND actor = 'HUMAN'`,
+      ).split(/\s+/);
+      for (const id of created) expect(receiptIds).toContain(id.slice(id.lastIndexOf(':') + 1));
+      for (const id of created) {
+        const calls = await runtime.db
+          .selectFrom('econ.ai_usage_ledger')
+          .select('route')
+          .where('call_key', '=', `verify:PROGRAM_SPEC:${key}:${id}`)
+          .execute();
+        expect(calls.length).toBeGreaterThan(0); // each run metered its own calls
+      }
+    }, 90_000);
 
     it('serve-verify-requests: ONE WF-03 per node version however many buyers asked, only for a node still BASELINE at the requested version, never an unbound target, P1 WIKI_VERIFY_UNBOUND once', async () => {
       // demote `good` to BASELINE (a cold node the core's compiler is waiting on)

@@ -488,7 +488,6 @@ export class PaidCommitter {
       throw new Error('the upgrade target left the catalog');
     if (!(await closeItemForSwapIn(trx, old.id)) || !(await closeApplicationForSwapIn(trx, app.id)))
       throw new Error('SWAP_DELTA rule 10: the old application moved under its locks');
-    await cancelTimersIn(trx, app.id);
     const legs = [
       ...subject.legs,
       ...(order.gross > 0n ? [{ orderId: order.id, paymentIntentId: pi, cardCents: order.gross }] : []),

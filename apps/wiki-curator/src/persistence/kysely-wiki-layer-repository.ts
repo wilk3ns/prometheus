@@ -717,11 +717,12 @@ class KyselyLayerStore implements WikiLayerStore {
     after: unknown,
     reason: string,
     quarantineReasonCode?: QuarantineReasonCode,
-  ): Promise<void> {
+  ): Promise<string> {
+    const id = this.ids.next();
     await this.db
       .insertInto('wiki.node_revision')
       .values({
-        id: this.ids.next(),
+        id,
         layer,
         node_key: nodeKey,
         version,
@@ -732,6 +733,7 @@ class KyselyLayerStore implements WikiLayerStore {
         quarantine_reason_code: quarantineReasonCode ?? null,
       })
       .execute();
+    return id;
   }
 
   async countActiveSpecsHiddenBy(layer: WikiLayer, nodeKey: string, season: string): Promise<number> {
@@ -839,8 +841,8 @@ class KyselyLayerStore implements WikiLayerStore {
     readonly nodeKey: string;
     readonly version: number;
     readonly reason: string;
-  }): Promise<void> {
-    await this.revision(
+  }): Promise<string> {
+    return this.revision(
       r.layer,
       r.nodeKey,
       r.version,

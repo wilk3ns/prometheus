@@ -563,6 +563,11 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
     const reminder = (await timers(item.id)).find((t) => t.kind === 'SCENARIO_A_REMINDER_48H');
     expect(reminder).toBeDefined();
     expect((reminder?.run_at.getTime() ?? 0) - Date.now()).toBeGreaterThan(47 * 3_600_000);
+    // [MEDIUM-2] the choice notice goes out at entry (one send under notice:scenario-a:{item}); settle it before counting the reminder's
+    await waitFor(
+      'the immediate choice notice',
+      () => workflowStatus(`notice:scenario-a:${item.id}`) === 'SUCCESS',
+    );
 
     const email = await emailOf(s.applicantId);
     const subject = await scenarioSubject(cat);
@@ -804,6 +809,10 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
     expect(item).toMatchObject({ item_status: 'CREDITED_INELIGIBLE', scenario_a_choice_pending: true });
     const reminder = (await timers(item.id)).find((t) => t.kind === 'SCENARIO_A_REMINDER_48H');
     expect(reminder).toBeDefined();
+    await waitFor(
+      'the immediate choice notice',
+      () => workflowStatus(`notice:scenario-a:${item.id}`) === 'SUCCESS',
+    );
     // a pending choice is not a D3a block: the paused request is executed by the system (U-T4-1) ...
     expect(await h.runtime.commerce.eraser.isBlocked(s.applicantId)).toBe(false);
     await h.runtime.profile.autoErasePending();

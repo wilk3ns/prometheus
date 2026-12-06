@@ -6,8 +6,11 @@ import type {
   ApplicationFacts,
   ApplyOutcome,
   BlueprintStorePort,
+  ConsolidatedCancel,
+  OpsReviewMove,
   OrderSiblingState,
 } from '../app/blueprint-ports.js';
+import type { ResolvingRow, ResolvingWindow, StaleResolvingStore } from '../app/blueprint-sweep.js';
 import {
   checklistFor,
   type BlueprintArtifact,
@@ -22,8 +25,8 @@ import {
   type DocumentConstraints as Constraints,
   type StoredDocumentFacts,
 } from '../domain/constraints.js';
-import { cancelTimersIn, scheduleTimerIn, scheduleTimersIn } from './kysely-apps-store.js';
-import type { MatchedProfileSnapshot } from './profile-snapshot.js';
+import { scheduleTimerIn, scheduleTimersIn } from './kysely-apps-store.js';
+import type { MatchedProfileSnapshot } from '../domain/profile-snapshot.js';
 
 type Trx = Transaction<DB>;
 
@@ -44,7 +47,7 @@ const DAY_MS = 86_400_000;
  * `requirement_code`), so a sibling WF-02, a swap that closed the application, or a replay can never move it twice. None
  * of it touches commerce tables, so none of it takes L0 / L1 / L2 (TECH_CONSULT-9 M2).
  */
-export class KyselyBlueprintStore implements BlueprintStorePort {
+export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingStore {
   constructor(
     private readonly db: Database,
     private readonly ids: IdGen,
@@ -91,6 +94,15 @@ export class KyselyBlueprintStore implements BlueprintStorePort {
     };
   }
 
+  async statusOf(applicationId: string): Promise<string | null> {
+    const r = await this.db
+      .selectFrom('apps.application')
+      .select('status')
+      .where('id', '=', applicationId)
+      .executeTakeFirst();
+    return r?.status ?? null;
+  }
+
   async attemptOf(applicationId: string): Promise<number | null> {
     const r = await this.db
       .selectFrom('apps.application')
@@ -100,16 +112,21 @@ export class KyselyBlueprintStore implements BlueprintStorePort {
     return r?.blueprint_attempt ?? null;
   }
 
-  async staleResolving(olderThan: Date, limit: number): Promise<readonly string[]> {
-    const rows = await this.db
+  /** Keyset by `id` (UUIDv7: creation order): an exact, microsecond-safe cursor, unlike a `created_at` timestamp rounded to ms in JS. */
+  async resolvingWindow(
+    window: ResolvingWindow,
+    after: string | null,
+    limit: number,
+  ): Promise<readonly ResolvingRow[]> {
+    let q = this.db
       .selectFrom('apps.application')
-      .select('id')
+      .select(['id', 'order_id'])
       .where('status', '=', 'PAID_RESOLVING_REQ')
-      .where('created_at', '<', olderThan)
-      .orderBy('created_at')
-      .limit(limit)
-      .execute();
-    return rows.map((r) => r.id);
+      .where('created_at', '<', window.to);
+    if (window.from !== null) q = q.where('created_at', '>=', window.from);
+    if (after !== null) q = q.where('id', '>', after);
+    const rows = await q.orderBy('id').limit(limit).execute();
+    return rows.map((r) => ({ id: r.id, orderId: r.order_id }));
   }
 
   /** WF-21: inbox rows older than 7 days are dead (the curator only reads the last 24 h; a stalled WF-02 has left by 30 min). */
@@ -175,14 +192,21 @@ export class KyselyBlueprintStore implements BlueprintStorePort {
       .execute();
   }
 
-  async markOpsReview(applicationId: string): Promise<boolean> {
-    const r = await this.db
+  async markOpsReview(applicationId: string): Promise<OpsReviewMove> {
+    const moved = await this.db
       .updateTable('apps.application')
       .set({ status: 'OPS_REVIEW_REQ', updated_at: sql`now()` })
       .where('id', '=', applicationId)
       .where('status', '=', 'PAID_RESOLVING_REQ')
+      .returning('id')
       .executeTakeFirst();
-    return r.numUpdatedRows === 1n;
+    if (moved !== undefined) return { moved: true, status: 'OPS_REVIEW_REQ' };
+    const now = await this.db
+      .selectFrom('apps.application')
+      .select('status')
+      .where('id', '=', applicationId)
+      .executeTakeFirst();
+    return { moved: false, status: now?.status ?? 'MISSING' };
   }
 
   async scheduleConsolidatedNotice(orderId: string, runAt: Date): Promise<void> {
@@ -194,8 +218,30 @@ export class KyselyBlueprintStore implements BlueprintStorePort {
     });
   }
 
-  async cancelConsolidatedNotice(orderId: string): Promise<void> {
-    await cancelTimersIn(this.db, orderId, ['BLUEPRINT_CONSOLIDATE_3M']);
+  /**
+   * One compare-and-set (TECH_CONSULT-12 MEDIUM-1): only a timer NO handler has claimed or fired can be withdrawn. The handler's
+   * claim (`claimed_at`) precedes its send, so "cancel won" proves the handler never ran for this order.
+   */
+  async cancelConsolidatedNotice(orderId: string): Promise<ConsolidatedCancel> {
+    const key = `blueprint-consolidate:${orderId}`;
+    const won = await this.db
+      .updateTable('apps.due_timer')
+      .set({ cancelled_at: sql`now()` })
+      .where('dedupe_key', '=', key)
+      .where('fired_at', 'is', null)
+      .where('cancelled_at', 'is', null)
+      .where('claimed_at', 'is', null)
+      .returning('id')
+      .executeTakeFirst();
+    if (won !== undefined) return 'CANCELLED';
+    const row = await this.db
+      .selectFrom('apps.due_timer')
+      .select(['claimed_at', 'fired_at'])
+      .where('dedupe_key', '=', key)
+      .executeTakeFirst();
+    if (row === undefined) return 'NO_TIMER';
+    // cancelled earlier by this order's last sibling (a replay or a racing sibling): that one owns the consolidated notice
+    return row.claimed_at === null && row.fired_at === null ? 'CANCELLED' : 'LOST';
   }
 
   async siblings(orderId: string): Promise<OrderSiblingState> {
@@ -208,7 +254,7 @@ export class KyselyBlueprintStore implements BlueprintStorePort {
         .execute(),
       this.db
         .selectFrom('apps.due_timer')
-        .select('fired_at')
+        .select(['claimed_at', 'fired_at'])
         .where('dedupe_key', '=', `blueprint-consolidate:${orderId}`)
         .executeTakeFirst(),
     ]);
@@ -216,7 +262,7 @@ export class KyselyBlueprintStore implements BlueprintStorePort {
       total: apps.length,
       settled: apps.filter((a) => a.status !== 'PAID_RESOLVING_REQ').length,
       ready: apps.filter((a) => (READY_STATUSES as readonly string[]).includes(a.status)).map((a) => a.id),
-      consolidatedTimerFired: timer?.fired_at != null,
+      consolidatedTimerFired: timer?.fired_at != null || timer?.claimed_at != null,
     };
   }
 

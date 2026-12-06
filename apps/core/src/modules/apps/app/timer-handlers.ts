@@ -6,11 +6,13 @@ import type { TimerHandler, TimerKind } from './due-timers.js';
  *  - `BLUEPRINT_CONSOLIDATE_3M`: the 3-minute mark of a cold order: ONE notice for the applications that are ready by now
  *    (`notice:blueprint:{order_id}`); applications that finish later are told individually by their own WF-02.
  *  - `SCENARIO_A_REMINDER_48H`: starts WF-07 `wf07:{order_item_id}:{timer_id}`, which sends only while the choice is pending.
- *  - `DEADLINE_14D` / `DEADLINE_72H` / `APP_DEADLINE`: a structured log line (P2) until the T6 messaging layer; COPY-U1 holds
- *    no deadline copy and the spec attaches no state change to them, so nothing is sent and no status moves.
+ *  - `DEADLINE_14D` / `DEADLINE_72H` / `APP_DEADLINE`: an INFO log line until the T6 messaging layer; COPY-U1 holds no deadline
+ *    copy and the spec attaches no state change to them, so nothing is sent and no status moves. A no-op unless the application
+ *    is still collecting documents or ready to submit (TECH_CONSULT-12 Q4): a closed, submitted or ops-held application has no
+ *    deadline to remind about. T6 carry: suppress a stale fire (now > runAt + 24 h) once these send something.
  */
 export interface ApplicationTimerDeps {
-  readonly store: Pick<BlueprintStorePort, 'siblings'>;
+  readonly store: Pick<BlueprintStorePort, 'siblings' | 'statusOf'>;
   readonly notices: NoticePort;
   readonly log: (event: Record<string, unknown>) => void;
 }
@@ -20,9 +22,10 @@ export function applicationTimerHandlers(
 ): Partial<Record<TimerKind, TimerHandler>> {
   const deadline =
     (event: string): TimerHandler =>
-    (t) => {
-      deps.log({ event, severity: 'P2', applicationId: t.targetId, runAt: t.runAt.toISOString() });
-      return Promise.resolve();
+    async (t) => {
+      const status = await deps.store.statusOf(t.targetId);
+      if (status !== 'COLLECTING_DOCS' && status !== 'READY_TO_SUBMIT') return;
+      deps.log({ event, severity: 'INFO', applicationId: t.targetId, runAt: t.runAt.toISOString() });
     };
   return {
     BLUEPRINT_CONSOLIDATE_3M: async (t) => {

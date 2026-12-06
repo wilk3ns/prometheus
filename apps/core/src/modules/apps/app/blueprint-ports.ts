@@ -1,7 +1,7 @@
 import type { BlueprintLayer, BlueprintSources, NodeRef } from '../domain/blueprint.js';
 import type { BlueprintArtifact } from '../domain/blueprint.js';
 import type { EnterScenarioAResult } from './ineligibility-port.js';
-import type { MatchedProfileSnapshot } from '../infra/profile-snapshot.js';
+import type { MatchedProfileSnapshot } from '../domain/profile-snapshot.js';
 
 /** What WF-02 needs to know about one application; read once, never trusted past a CAS. */
 export interface ApplicationFacts {
@@ -49,7 +49,23 @@ export interface OrderSiblingState {
   /** Applications that finished WF-02 (ready, ops review, ineligible) vs still resolving. */
   readonly settled: number;
   readonly ready: readonly string[];
+  /** The 3-minute timer was claimed by a handler OR already fired: the order's consolidated notice is no longer ours to send. */
   readonly consolidatedTimerFired: boolean;
+}
+
+/** Result of the CAS that withdraws an order's pending `BLUEPRINT_CONSOLIDATE_3M` timer. */
+export type ConsolidatedCancel =
+  /** This call (or a sibling's earlier one) cancelled the still-unclaimed timer: the caller sends the one consolidated notice. */
+  | 'CANCELLED'
+  /** The order never armed the timer (all nodes were warm): the caller sends the one consolidated notice. */
+  | 'NO_TIMER'
+  /** A handler claimed or fired it first: it notifies the applications it saw, a later one is told individually. */
+  | 'LOST';
+
+/** Outcome of the `PAID_RESOLVING_REQ -> OPS_REVIEW_REQ` CAS: `status` is the status AFTER the attempt. */
+export interface OpsReviewMove {
+  readonly moved: boolean;
+  readonly status: string;
 }
 
 export type OpsReviewReason =
@@ -63,6 +79,8 @@ export type OpsReviewReason =
 /** Persistence of WF-02 over `apps.*` (every write is a CAS on the application status; none is a commerce write). */
 export interface BlueprintStorePort {
   loadFacts(applicationId: string): Promise<ApplicationFacts | null>;
+  /** The application's current status, `null` when it does not exist (a timer handler's gate). */
+  statusOf(applicationId: string): Promise<string | null>;
   /** The stored artifact of a composite key at a wiki-version hash (id + merged payload in one read), or `null`. */
   findBlueprint(
     compositeKey: string,
@@ -80,10 +98,10 @@ export interface BlueprintStorePort {
   /** INELIGIBLE: remember which blueprint decided it (only while the application is still resolving / in ops review). */
   linkBlueprint(applicationId: string, blueprintId: string): Promise<void>;
   recordIneligibleReasons(applicationId: string, reasons: readonly string[]): Promise<void>;
-  /** CAS `PAID_RESOLVING_REQ -> OPS_REVIEW_REQ`; `false` when the application is no longer resolving. */
-  markOpsReview(applicationId: string): Promise<boolean>;
+  /** CAS `PAID_RESOLVING_REQ -> OPS_REVIEW_REQ`; `moved: false` when the application is no longer resolving (with its status). */
+  markOpsReview(applicationId: string): Promise<OpsReviewMove>;
   scheduleConsolidatedNotice(orderId: string, runAt: Date): Promise<void>;
-  cancelConsolidatedNotice(orderId: string): Promise<void>;
+  cancelConsolidatedNotice(orderId: string): Promise<ConsolidatedCancel>;
   siblings(orderId: string): Promise<OrderSiblingState>;
 }
 
@@ -93,8 +111,16 @@ export type NoticeRequest =
       readonly dedupeKey: string;
       readonly applicationIds: readonly string[];
     }
-  /** Q5 / M11: ZERO_CASH has no choice to make: one generic Scenario A notice, no reminder timer. */
-  | { readonly kind: 'SCENARIO_A_GENERIC'; readonly dedupeKey: string; readonly orderItemId: string }
+  /**
+   * The immediate Scenario A notice, sent once when the item enters `CREDITED_INELIGIBLE` (TECH_CONSULT-12 MEDIUM-2).
+   * `zeroCash` (Q5 / M11): there is no choice to make and no reminder timer, so it carries the title only (Q2).
+   */
+  | {
+      readonly kind: 'SCENARIO_A_GENERIC';
+      readonly dedupeKey: string;
+      readonly orderItemId: string;
+      readonly zeroCash: boolean;
+    }
   /** WF-07: the 48 h reminder, sent only while the choice is still pending. */
   | { readonly kind: 'SCENARIO_A_REMINDER'; readonly dedupeKey: string; readonly orderItemId: string };
 

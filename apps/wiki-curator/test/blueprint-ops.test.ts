@@ -59,10 +59,41 @@ describe('[T5-M-B] workflow ids: a revalidation is never the same run as the aut
   };
   it('wiki-verify:{layer}:{node}:{season}:{version} vs wiki-revalidate:...', () => {
     expect(verifyWorkflowId(target, 3)).toBe('wiki-verify:PROGRAM_SPEC:u:bsc:2027-FALL:2027-FALL:3');
-    expect(verifyWorkflowId({ ...target, revalidation: { actor: 'ops-admin' } }, 3)).toBe(
-      'wiki-revalidate:PROGRAM_SPEC:u:bsc:2027-FALL:2027-FALL:3',
+    const reval = (receiptRevisionId: string): NodeTarget => ({
+      ...target,
+      revalidation: { actor: 'ops-admin', receiptRevisionId },
+    });
+    expect(verifyWorkflowId(reval('rev-1'), 3)).toBe(
+      'wiki-revalidate:PROGRAM_SPEC:u:bsc:2027-FALL:2027-FALL:3:rev-1',
     );
   });
+
+  it('[MEDIUM-6] two revalidations of one node version have different ids (each HUMAN receipt is its own run); the same receipt joins', () => {
+    const reval = (id: string): NodeTarget => ({
+      ...target,
+      revalidation: { actor: 'ops-admin', receiptRevisionId: id },
+    });
+    expect(verifyWorkflowId(reval('rev-1'), 3)).not.toBe(verifyWorkflowId(reval('rev-2'), 3));
+    expect(verifyWorkflowId(reval('rev-1'), 3)).toBe(verifyWorkflowId(reval('rev-1'), 3));
+    // control: the automatic verification stays version-keyed (single-flight per node version, no receipt)
+    expect(verifyWorkflowId(target, 3)).toBe(verifyWorkflowId({ ...target }, 3));
+  });
+});
+
+/** A keyset-aware in-memory inbox (the Kysely source's contract): rows strictly after the cursor, in list order. */
+const pagedSource = (rows: readonly VerifyRequestRow[]) => ({
+  page: (after: Pick<VerifyRequestRow, 'layer' | 'nodeKey' | 'expectedVersion'> | null, limit: number) => {
+    const from =
+      after === null
+        ? 0
+        : rows.findIndex(
+            (r) =>
+              r.layer === after.layer &&
+              r.nodeKey === after.nodeKey &&
+              r.expectedVersion === after.expectedVersion,
+          ) + 1;
+    return Promise.resolve(rows.slice(from, from + limit));
+  },
 });
 
 describe('[T5-M-B] VerifyRequestServer', () => {
@@ -86,7 +117,7 @@ describe('[T5-M-B] VerifyRequestServer', () => {
     const started: Array<[NodeTarget, number]> = [];
     const events: Array<Record<string, unknown>> = [];
     const deps: VerifyServerDeps = {
-      source: { pending: () => Promise.resolve(rows) },
+      source: pagedSource(rows),
       layers: { findNode: ((_l: string, k: string) => Promise.resolve(nodes[k])) as never },
       targets: {
         findTargetByKey: (k) =>
@@ -129,7 +160,7 @@ describe('[T5-M-B] VerifyRequestServer', () => {
     const events: Array<Record<string, unknown>> = [];
     let calls = 0;
     const server = new VerifyRequestServer({
-      source: { pending: () => Promise.resolve([row('a', 1), row('b', 1)]) },
+      source: pagedSource([row('a', 1), row('b', 1)]),
       layers: { findNode: (() => Promise.resolve(node('BASELINE', 1))) as never },
       targets: { findTargetByKey: (k) => Promise.resolve({ targetKey: k, countryIso2: 'PL' } as never) },
       start: () => {
@@ -149,6 +180,117 @@ describe('[T5-M-B] VerifyRequestServer', () => {
   });
 });
 
+describe('[T5-M-B][HIGH-2] verification inbox: a keyset walk over the whole 24 h window, bounded by examined rows and by starts', () => {
+  const baseline = () => ({ depth: 'BASELINE' as const, version: 1 });
+  const satisfied = (i: number): VerifyRequestRow => ({
+    layer: 'PROGRAM_SPEC',
+    nodeKey: `done-${String(i).padStart(4, '0')}`,
+    season: '2027-FALL',
+    expectedVersion: 1,
+    requestedAt: new Date(i),
+  });
+  const fresh = (): VerifyRequestRow => ({
+    layer: 'PROGRAM_SPEC',
+    nodeKey: 'fresh',
+    season: '2027-FALL',
+    expectedVersion: 1,
+    requestedAt: new Date(999_999),
+  });
+  const harness = (rows: VerifyRequestRow[], bounds?: VerifyServerDeps['bounds'], now?: () => number) => {
+    const started: string[] = [];
+    const events: Array<Record<string, unknown>> = [];
+    const server = new VerifyRequestServer({
+      source: pagedSource(rows),
+      layers: {
+        // every `done-*` node was already promoted by an earlier tick; only the fresh request is still BASELINE
+        findNode: ((_l: string, k: string) =>
+          Promise.resolve(
+            k.startsWith('done-') ? { depth: 'DEEP_VERIFIED', version: 2 } : baseline(),
+          )) as never,
+      },
+      targets: { findTargetByKey: (k) => Promise.resolve({ targetKey: k, countryIso2: 'PL' } as never) },
+      start: (t) => (started.push(t.nodeKey), Promise.resolve()),
+      log: (e) => events.push(e),
+      ...(bounds === undefined ? {} : { bounds }),
+      ...(now === undefined ? {} : { now }),
+    });
+    return { server, started, events };
+  };
+  const rows25 = (): VerifyRequestRow[] => [...Array.from({ length: 25 }, (_, i) => satisfied(i)), fresh()];
+
+  it('25 handled requests ahead of one fresh BASELINE request: ONE tick starts it', async () => {
+    const t = harness(rows25());
+    expect(await t.server.tick()).toEqual({ seen: 26, started: 1, skipped: 25, unbound: 0, failed: 0 });
+    expect(t.started).toEqual(['fresh']);
+  });
+
+  it('CONTROL: the former single LIMIT-20 page starves the same request (page 20, at most 20 rows examined)', async () => {
+    const t = harness(rows25(), { page: 20, maxExamined: 20 });
+    expect(await t.server.tick()).toMatchObject({ seen: 20, started: 0, skipped: 20 });
+    expect(t.started).toEqual([]);
+  });
+
+  it('examines at most 500 rows per tick (the rest is the next tick) and never reads past a short page', async () => {
+    const many = Array.from({ length: 700 }, (_, i) => satisfied(i));
+    const t = harness(many);
+    expect((await t.server.tick()).seen).toBe(500);
+    const few = harness(many.slice(0, 120));
+    expect((await few.server.tick()).seen).toBe(120);
+  });
+
+  it('caps STARTS per tick, not rows: 60 cold requests start 50, the other 10 wait for the next tick', async () => {
+    const cold = Array.from({ length: 60 }, (_, i) => ({
+      ...fresh(),
+      nodeKey: `cold-${String(i).padStart(3, '0')}`,
+    }));
+    const t = harness(cold);
+    expect((await t.server.tick()).started).toBe(50);
+    expect(t.started).toHaveLength(50);
+    expect(t.started.at(0)).toBe('cold-000');
+  });
+
+  it('[L-3] the already-reported unbound set is forgotten daily and holds at most 1000 keys', async () => {
+    let at = 0;
+    const cities = (n: number): VerifyRequestRow[] =>
+      Array.from({ length: n }, (_, i) => ({
+        layer: 'CITY' as const,
+        nodeKey: `PL-${String(i).padStart(5, '0')}`,
+        season: '2027-FALL',
+        expectedVersion: 1,
+        requestedAt: new Date(i),
+      }));
+    const events: Array<Record<string, unknown>> = [];
+    const server = new VerifyRequestServer({
+      source: pagedSource(cities(3)),
+      layers: { findNode: (() => Promise.resolve({ depth: 'BASELINE', version: 1 })) as never },
+      targets: { findTargetByKey: () => Promise.resolve(undefined) },
+      start: () => Promise.resolve(),
+      log: (e) => events.push(e),
+      now: () => at,
+    });
+    await server.tick();
+    await server.tick();
+    expect(events).toHaveLength(3); // once per node
+    at = 86_400_001; // a day later the memory is gone: the still-unbound nodes are reported again
+    await server.tick();
+    expect(events).toHaveLength(6);
+
+    // the memory never grows past 1000 keys: beyond it a node is re-reported every tick (loud, never a leak)
+    const flood = new VerifyRequestServer({
+      source: pagedSource(cities(1001)),
+      layers: { findNode: (() => Promise.resolve({ depth: 'BASELINE', version: 1 })) as never },
+      targets: { findTargetByKey: () => Promise.resolve(undefined) },
+      start: () => Promise.resolve(),
+      log: (e) => events.push(e),
+      bounds: { maxExamined: 2000 },
+    });
+    events.length = 0;
+    await flood.tick();
+    await flood.tick();
+    expect(events).toHaveLength(1001 + 1); // second tick: only the 1001st (never remembered) is reported again
+  });
+});
+
 describe('[T5-M-B] revalidate-quarantined (pure parts)', () => {
   it('reason >= 10 characters and an admin handle are required before anything runs', () => {
     expect(() => validateRevalidateRequest({ actor: 'ops-admin', reason: '123456789' })).toThrow(
@@ -164,8 +306,9 @@ describe('[T5-M-B] revalidate-quarantined (pure parts)', () => {
     const d: RevalidateDeps = {
       layers: {
         listQuarantined: () => Promise.resolve(quarantined),
-        recordHumanReceipt: (r) => (receipts.push(r), Promise.resolve()),
-        transaction: (work) => work({ recordHumanReceipt: (r) => (receipts.push(r), Promise.resolve()) }),
+        recordHumanReceipt: (r) => (receipts.push(r), Promise.resolve(`rev-${receipts.length}`)),
+        transaction: (work) =>
+          work({ recordHumanReceipt: (r) => (receipts.push(r), Promise.resolve(`rev-${receipts.length}`)) }),
       },
       targets: {
         findTargetByKey: (k) =>
@@ -197,7 +340,7 @@ describe('[T5-M-B] revalidate-quarantined (pure parts)', () => {
     ]);
     expect(real.verified[0]?.[0]).toMatchObject({
       season: '2027-FALL',
-      revalidation: { actor: 'ops-admin' },
+      revalidation: { actor: 'ops-admin', receiptRevisionId: 'rev-1' },
     });
     expect(real.verified[0]?.[1]).toBe(4);
   });

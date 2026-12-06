@@ -24,7 +24,8 @@ import { unquarantine, validateUnquarantineRequest } from './curator/unquarantin
 import type { BaselineTargetSpec } from './curator/workflows.js';
 import { runCrawlBatch } from './ops/crawl-batch.js';
 import { revalidateQuarantined, validateRevalidateRequest } from './ops/revalidate-quarantined.js';
-import { KyselyVerifyRequestSource, VerifyRequestServer } from './ops/verify-requests.js';
+import { VerifyRequestServer } from './ops/verify-requests.js';
+import { KyselyVerifyRequestSource } from './persistence/kysely-verify-request-source.js';
 import { applySeed, readSeedFile } from './seed/seed.js';
 
 const USAGE = `usage:

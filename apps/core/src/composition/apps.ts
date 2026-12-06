@@ -4,6 +4,7 @@ import type { CachePort } from '@prometheus/infra-ports';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
 import {
   BlueprintResolver,
+  BLUEPRINT_DEAD_GRACE_MS,
   BlueprintRestartSweep,
   KyselyBlueprintStore,
   KyselyBlueprintWiki,
@@ -15,7 +16,9 @@ import {
   type AppsWiring,
   type BlueprintStarter,
   type BlueprintTuning,
+  type BlueprintWikiPort,
   type IneligibilityPort,
+  withTuningDefaults,
 } from '../modules/apps/index.js';
 import type { CoreAdapters } from './adapters.js';
 
@@ -35,8 +38,10 @@ export function wireApps(deps: {
   readonly ineligibility: IneligibilityPort;
   readonly log: (event: Record<string, unknown>) => void;
   /** Test seam for the wait loop timings (production uses the defaults of ENG-T5 4.1). */
-  readonly tuning?: BlueprintTuning;
+  readonly tuning?: Partial<BlueprintTuning>;
   readonly cache?: CachePort;
+  /** Test seam: wraps the wiki reader WF-02 uses (an IT that makes the compile fail permanently, or moves a node mid-read). */
+  readonly wrapWiki?: (real: BlueprintWikiPort) => BlueprintWikiPort;
   /** Test seam: wraps the starter the settlement handlers AND the restart sweep use (an IT that must withhold or observe starts). */
   readonly wrapStarter?: (real: BlueprintStarter) => BlueprintStarter;
 }): AppsWiring {
@@ -49,20 +54,25 @@ export function wireApps(deps: {
     deps.config.appPublicOrigin,
     log,
   );
-  const notices = registerNoticeWorkflow(sender);
+  const tuning = withTuningDefaults(deps.tuning);
+  const notices = registerNoticeWorkflow(sender, log, tuning.noticeRetry);
+  const realWiki = new KyselyBlueprintWiki(db);
   const resolver = new BlueprintResolver({
-    wiki: new KyselyBlueprintWiki(db),
+    wiki: deps.wrapWiki === undefined ? realWiki : deps.wrapWiki(realWiki),
     store,
     ineligibility: deps.ineligibility,
     notices,
     cache: deps.cache,
     now,
     log,
-    ...(deps.tuning === undefined ? {} : { tuning: deps.tuning }),
+    tuning,
   });
-  const real = registerBlueprintWorkflow(resolver, (id) => store.attemptOf(id));
+  const real = registerBlueprintWorkflow(resolver, (id) => store.attemptOf(id), tuning.stepRetry);
   const starter = deps.wrapStarter === undefined ? real : deps.wrapStarter(real);
-  const sweep = new BlueprintRestartSweep(store, starter, now, log);
+  // WF-02 leaves by its own stall deadline: a workflow still resolving 10 minutes after that is dead (TECH_CONSULT-12 HIGH-1)
+  const sweep = new BlueprintRestartSweep(store, starter, now, log, {
+    deadAfterMs: tuning.stallAfterMs + BLUEPRINT_DEAD_GRACE_MS,
+  });
   return {
     blueprint: starter,
     timerHandlers: applicationTimerHandlers({ store, notices, log }),

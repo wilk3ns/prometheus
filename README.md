@@ -43,8 +43,10 @@ Tests carry `[T5-G3]` (exit gate 3), `[T5-G2]` / `[A6]` (gate 2); every invarian
 ## T5 M-B at a glance (pure backend: WF-02 Blueprint Compiler, checklist dedupe, quarantine blast radius)
 
 - **WF-02 `ResolveBlueprint`** (`apps/core/src/modules/apps`, DBOS id `blueprint:{application_id}:{blueprint_attempt}`): started after
-  every paying commit and by the WF-21 `blueprintRestart` sweep job (an application still `PAID_RESOLVING_REQ` after 2 minutes with
-  no `dbos_core` workflow row). It resolves the 4+2 layers read-only as `app_core`; a `QUARANTINED` / missing node sends only that
+  every paying commit and by the WF-21 `blueprintRestart` sweep job (two keyset windows over `PAID_RESOLVING_REQ`: 2-40 minutes old
+  with no `dbos_core` workflow row -> start it; older than the stall deadline + 10 minutes = dead (ERROR / old app version) ->
+  `OPS_REVIEW_REQ` + one P1 `BLUEPRINT_WORKFLOW_DEAD`, never an automatic `attempt + 1`). Database-lane steps retry 8 x (2 s x1.75),
+  mail-lane steps 10 x (10 s x1.6) then P1 `NOTICE_SEND_EXHAUSTED` (re-drive tool: T7). It resolves the 4+2 layers read-only as `app_core`; a `QUARANTINED` / missing node sends only that
   application to `OPS_REVIEW_REQ` (P1); a `BASELINE` node is REQUESTED through the core-owned PII-free inbox `apps.wiki_verify_request`
   (never a wiki write) and WF-02 polls every 15 s, at most 30 minutes (`WIKI_VERIFY_STALLED`); only when every node is `DEEP_VERIFIED`
   does it compile (deterministic merge, `$0`, `apps.compiled_blueprint` keyed by `wiki_versions_hash`), evaluate
@@ -54,8 +56,8 @@ Tests carry `[T5-G3]` (exit gate 3), `[T5-G2]` / `[A6]` (gate 2); every invarian
 - **WF-07 notices** (`wf07:{item}:{timer}`, `notice:blueprint:{order|application}`, `notice:scenario-a:{item}`): verbatim COPY-U1
   (`msg.checklist_ready`, `scenario_a.title` / `scenario_a.body`) through the existing mail port; the `BLUEPRINT_CONSOLIDATE_3M`
   timer sends one notice for the applications ready at the 3-minute mark.
-- **Curator** (`apps/wiki-curator`): `pnpm --filter @prometheus/wiki-curator serve-verify-requests [--once]` reads the inbox every 10 s
-  and starts WF-03 (`startVerify`, deterministic id = single-flight); every quarantine writes `quarantine_reason_code` on the
+- **Curator** (`apps/wiki-curator`): `pnpm --filter @prometheus/wiki-curator serve-verify-requests [--once]` walks the inbox every 10 s
+  (keyset over the 24 h window, 50 per page, <= 500 rows examined and <= 50 starts per tick) and starts WF-03 (`startVerify`, deterministic id = single-flight); every quarantine writes `quarantine_reason_code` on the
   `node_revision` and raises P1 `WIKI_QUARANTINE_BLAST_RADIUS`; `pnpm --filter @prometheus/wiki-curator revalidate-quarantined
 --actor <id> --reason "<>= 10 chars>" [--layer <L>] [--node-id <key>] [--season <S>] [--dry-run]` writes the HUMAN receipt and re-runs
   the full dual pass.
@@ -63,6 +65,8 @@ Tests carry `[T5-G3]` (exit gate 3), `[T5-G2]` / `[A6]` (gate 2); every invarian
   (`commerce-runner-lanes.test.ts` greps `src/`).
 - **IT harness**: `openHarness()` records the WF-02 start instead of running it (the commerce / swap / erasure catalogs hold BASELINE
   nodes); `openHarness({}, undefined, { blueprint: 'REAL', blueprintTuning })` runs the real workflow (`t5-wf02.it.ts`).
+- **Lint integrity**: `pnpm lint:deps` has a negative control (`apps/core/test/depcruise-rules.test.ts`): a non-owner import of a vendor SDK must
+  exit non-zero. (`exclude` must anchor `dist` to the workspace: an unanchored one silently erased every edge into `node_modules/<sdk>/dist`.)
 - The compiled blueprint cache (`wiki_blueprint:{composite_key}:{wiki_versions_hash}`) uses the optional `CoreAdapters.blueprintCache`
   (Valkey in the local composition; the T8 prod composition wires its TLS Valkey).
 

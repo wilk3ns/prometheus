@@ -16,6 +16,7 @@ import type {
   NoticePort,
   NoticeRequest,
 } from './blueprint-ports.js';
+import { CachedBlueprintSchema, type CachedBlueprint } from '../domain/blueprint-schema.js';
 import type { IneligibilityPort } from './ineligibility-port.js';
 
 /**
@@ -35,6 +36,21 @@ export interface DurableIo {
   sleep(ms: number): Promise<void>;
 }
 
+/** DBOS step retry: waits `intervalSeconds * backoffRate^(n-1)` between attempt n and n+1 (DBOS has no max-interval knob). */
+export interface StepRetry {
+  readonly maxAttempts: number;
+  readonly intervalSeconds: number;
+  readonly backoffRate: number;
+}
+
+/**
+ * Database-lane steps (WF-02): 8 attempts, waits 2 / 3.5 / 6.1 / 10.7 / 18.8 / 32.9 / 57.6 s (largest ~58 s, ~131 s in all):
+ * a Postgres failover or a busy pool rides out; anything longer ends in the WF-21 dead-workflow sweep, never silently.
+ */
+export const DEFAULT_STEP_RETRY: StepRetry = { maxAttempts: 8, intervalSeconds: 2, backoffRate: 1.75 };
+/** Mail-lane steps (WF-07): 10 attempts, waits 10 s growing x1.6 (largest ~7 min, ~19 min in all): a mail outage is minutes, not seconds. */
+export const DEFAULT_NOTICE_RETRY: StepRetry = { maxAttempts: 10, intervalSeconds: 10, backoffRate: 1.6 };
+
 export interface BlueprintTuning {
   /** Pause between wiki re-reads while a node is still BASELINE (never above 1 h: a single durable sleep). */
   readonly pollMs: number;
@@ -46,6 +62,10 @@ export interface BlueprintTuning {
   readonly consolidateAfterMs: number;
   /** Cache TTL of the merged payload. */
   readonly cacheTtlSeconds: number;
+  /** Wiki re-reads that found a node moved between the poll and the compile before the application goes to ops review. */
+  readonly maxRechecks: number;
+  readonly stepRetry: StepRetry;
+  readonly noticeRetry: StepRetry;
 }
 
 export const DEFAULT_BLUEPRINT_TUNING: BlueprintTuning = {
@@ -54,7 +74,16 @@ export const DEFAULT_BLUEPRINT_TUNING: BlueprintTuning = {
   maxReRequests: 2,
   consolidateAfterMs: 3 * 60_000,
   cacheTtlSeconds: 3600,
+  maxRechecks: 5,
+  stepRetry: DEFAULT_STEP_RETRY,
+  noticeRetry: DEFAULT_NOTICE_RETRY,
 };
+
+/** Test seam: a partial tuning (an IT shortening the wait loop) over the production defaults. */
+export const withTuningDefaults = (partial?: Partial<BlueprintTuning>): BlueprintTuning => ({
+  ...DEFAULT_BLUEPRINT_TUNING,
+  ...partial,
+});
 
 export type BlueprintOutcome =
   | 'NOT_FOUND'
@@ -65,6 +94,7 @@ export type BlueprintOutcome =
   | 'OPS_STALLED'
   | 'OPS_ITEM_NOT_ACTIVE'
   | 'OPS_PROFILE_DRIFT'
+  | 'OPS_PRICED_VERSION_MISSING'
   | 'COLLECTING_DOCS'
   | 'READY_TO_SUBMIT'
   | 'INELIGIBLE_CHOICE_PENDING'
@@ -87,24 +117,18 @@ export interface BlueprintResolverDeps {
   readonly cache?: CachePort | undefined;
   readonly now: () => Date;
   readonly log: Log;
-  readonly tuning?: BlueprintTuning;
+  readonly tuning?: Partial<BlueprintTuning>;
 }
 
 /** One Wiki-cache key per composite key and node-version set (ENG-T5 4.1 step 3). */
 export const blueprintCacheKey = (compositeKey: string, versionsHash: string): string =>
   `wiki_blueprint:${compositeKey}:${versionsHash}`;
 
-interface CachedBlueprint {
-  readonly payload: BlueprintPayload;
-  readonly specId: string;
-  readonly originRuleId: string;
-}
-
 export class BlueprintResolver {
   private readonly tuning: BlueprintTuning;
 
   constructor(private readonly d: BlueprintResolverDeps) {
-    this.tuning = d.tuning ?? DEFAULT_BLUEPRINT_TUNING;
+    this.tuning = withTuningDefaults(d.tuning);
   }
 
   async resolve(io: DurableIo, applicationId: string): Promise<BlueprintOutcome> {
@@ -119,6 +143,7 @@ export class BlueprintResolver {
 
     const started = await io.step('t0', () => Promise.resolve(this.d.now().getTime()));
     const requested = new Map<string, Set<number>>();
+    let rechecks = 0;
     for (let round = 0; ; round += 1) {
       const resolved = await io.step(`resolve-${round}`, () => this.d.wiki.resolveRefs(facts));
       if (resolved.missing.length > 0) {
@@ -143,7 +168,17 @@ export class BlueprintResolver {
       if (baseline.length === 0) {
         const compiled = await io.step(`compile-${round}`, () => this.compile(facts, resolved.refs));
         if (compiled.kind === 'COMPILED') return this.decide(io, facts, compiled);
-        continue; // a node moved between the read and the compile: look again
+        // a node moved between the poll and the compile: look again after a durable pause, never in a hot loop
+        rechecks += 1;
+        if (rechecks > this.tuning.maxRechecks)
+          return this.opsReview(io, facts, 'OPS_STALLED', `recheck-${round}`, {
+            event: 'BLUEPRINT_RECHECK_EXHAUSTED',
+            severity: 'P1',
+            applicationId,
+            rechecks,
+          });
+        await io.sleep(Math.min(this.tuning.pollMs, 3_600_000));
+        continue;
       }
       // cold nodes: ask the curator (inbox), arm the consolidated notice, wait
       const fresh = baseline.filter((r) => {
@@ -210,7 +245,12 @@ export class BlueprintResolver {
         const artifact: BlueprintArtifact = compileBlueprint(loaded.sources);
         artifactPayload = artifact.payload;
         blueprintId = await this.d.store.persistBlueprint(artifact, loaded.specId, loaded.originRuleId);
-        cached = { payload: artifact.payload, specId: loaded.specId, originRuleId: loaded.originRuleId };
+        cached = {
+          cache_version: 1,
+          payload: artifact.payload,
+          specId: loaded.specId,
+          originRuleId: loaded.originRuleId,
+        };
         await this.writeCache(cacheKey, cached);
       }
     }
@@ -240,9 +280,13 @@ export class BlueprintResolver {
     if (this.d.cache === undefined) return undefined;
     try {
       const raw = await this.d.cache.get(key);
-      return raw === undefined ? undefined : (JSON.parse(raw) as CachedBlueprint);
+      if (raw === undefined) return undefined;
+      const parsed = CachedBlueprintSchema.safeParse(JSON.parse(raw));
+      if (parsed.success) return parsed.data;
+      this.d.log({ event: 'BLUEPRINT_CACHE_ENTRY_INVALID', severity: 'P2' });
+      return undefined; // a payload of another shape or version is a miss: the cache is never authoritative
     } catch {
-      return undefined; // the cache is never authoritative: a miss or a corrupt entry falls through to the database
+      return undefined; // an unreadable or corrupt entry falls through to the database
     }
   }
 
@@ -259,14 +303,36 @@ export class BlueprintResolver {
 
   private async decide(io: DurableIo, facts: ApplicationFacts, c: Compiled): Promise<BlueprintOutcome> {
     if (c.verdict.verdict !== 'INELIGIBLE') return this.eligible(io, facts, c.blueprintId, c.verdict);
-    await io.step('link-blueprint', async () => {
+    await this.linkIneligible(io, facts, c, 'link-blueprint');
+    return this.enterScenarioA(io, facts);
+  }
+
+  private linkIneligible(
+    io: DurableIo,
+    facts: ApplicationFacts,
+    c: Compiled,
+    stepName: string,
+  ): Promise<void> {
+    return io.step(stepName, async () => {
       await this.d.store.linkBlueprint(facts.id, c.blueprintId);
       await this.d.store.recordIneligibleReasons(
         facts.id,
         c.verdict.verdict === 'INELIGIBLE' ? c.verdict.reasons : [],
       );
     });
-    return this.enterScenarioA(io, facts);
+  }
+
+  /**
+   * The immediate Scenario A notice (TECH_CONSULT-12 MEDIUM-2): started from the workflow body (DBOS forbids starting a workflow
+   * from a step) under `notice:scenario-a:{item}`, so the first run, a replay and a second sender all join one send.
+   */
+  private noticeScenarioA(itemId: string, zeroCash: boolean): Promise<void> {
+    return this.d.notices.send({
+      kind: 'SCENARIO_A_GENERIC',
+      dedupeKey: `notice:scenario-a:${itemId}`,
+      orderItemId: itemId,
+      zeroCash,
+    });
   }
 
   private async eligible(
@@ -283,7 +349,14 @@ export class BlueprintResolver {
         conditions: verdict.conditions,
       }),
     );
-    if (applied.kind === 'NOT_RESOLVING') return 'NOT_RESOLVING';
+    if (applied.kind === 'NOT_RESOLVING') {
+      // commit-then-crash replay: the first run committed COLLECTING_DOCS / READY_TO_SUBMIT and died before the notice. Only THIS
+      // workflow produces those states from PAID_RESOLVING_REQ, so finish what it started; any other status is not ours.
+      if (applied.status !== 'COLLECTING_DOCS' && applied.status !== 'READY_TO_SUBMIT')
+        return 'NOT_RESOLVING';
+      await this.settleOrder(io, facts, true);
+      return applied.status;
+    }
     await this.settleOrder(io, facts, true);
     return applied.status;
   }
@@ -291,28 +364,31 @@ export class BlueprintResolver {
   private async enterScenarioA(io: DurableIo, facts: ApplicationFacts): Promise<BlueprintOutcome> {
     let current = facts;
     for (let call = 1; call <= 2; call += 1) {
-      const expected = current.pricedProfileVersion ?? current.snapshot?.profile_version ?? 0;
+      // M12 / TECH_CONSULT-12 MEDIUM-3: the version the buyer was matched and charged at. Without it the drift gate would compare the
+      // snapshot with itself, so the verdict is never entered against money: an ops matter, no port call.
+      const expected = current.pricedProfileVersion;
+      if (expected === null)
+        return this.opsReview(io, facts, 'OPS_PRICED_VERSION_MISSING', 'priced-version-missing', {
+          event: 'BLUEPRINT_PRICED_VERSION_MISSING',
+          severity: 'P1',
+          applicationId: facts.id,
+          orderId: facts.orderId,
+        });
       const r = await io.step(`enter-${call}`, () =>
         this.d.ineligibility.enterScenarioA({ applicationId: facts.id, expectedProfileVersion: expected }),
       );
       switch (r.kind) {
         case 'CHOICE_PENDING':
+          await this.noticeScenarioA(r.itemId, false);
           await this.settleOrder(io, facts, false);
           return 'INELIGIBLE_CHOICE_PENDING';
         case 'ZERO_CASH':
-        case 'ALREADY_ENTERED':
-          if (r.kind === 'ZERO_CASH' || r.zeroCash) {
-            // started from the workflow body, not from a step (DBOS forbids it); the dedupe key is the workflow id
-            await this.d.notices.send({
-              kind: 'SCENARIO_A_GENERIC',
-              dedupeKey: `notice:scenario-a:${r.itemId}`,
-              orderItemId: r.itemId,
-            });
-            await this.settleOrder(io, facts, false);
-            return 'INELIGIBLE_ZERO_CASH';
-          }
+        case 'ALREADY_ENTERED': {
+          const zeroCash = r.kind === 'ZERO_CASH' || r.zeroCash;
+          await this.noticeScenarioA(r.itemId, zeroCash);
           await this.settleOrder(io, facts, false);
-          return 'INELIGIBLE_CHOICE_PENDING';
+          return zeroCash ? 'INELIGIBLE_ZERO_CASH' : 'INELIGIBLE_CHOICE_PENDING';
+        }
         case 'NOT_FOUND':
           this.d.log({ event: 'BLUEPRINT_APPLICATION_NOT_FOUND', severity: 'P2', applicationId: facts.id });
           return 'NOT_FOUND';
@@ -347,6 +423,8 @@ export class BlueprintResolver {
                 });
                 if (again.kind === 'COMPILED' && again.verdict.verdict !== 'INELIGIBLE')
                   return this.eligible(io, fresh, again.blueprintId, again.verdict);
+                // still INELIGIBLE: the recompile may have found another blueprint and other reasons; record those, not the stale ones
+                if (again.kind === 'COMPILED') await this.linkIneligible(io, fresh, again, 'relink');
               }
               current = fresh;
               break;
@@ -379,8 +457,10 @@ export class BlueprintResolver {
     stepKey: string,
     event: Record<string, unknown>,
   ): Promise<BlueprintOutcome> {
-    const moved = await io.step(`ops-review-${stepKey}`, () => this.d.store.markOpsReview(facts.id));
-    if (!moved) return 'NOT_RESOLVING';
+    const move = await io.step(`ops-review-${stepKey}`, () => this.d.store.markOpsReview(facts.id));
+    // commit-then-crash replay: the CAS committed and the answer was lost, so the status already IS `OPS_REVIEW_REQ`; the alert
+    // and the order check still have to run once. Any other status means another actor decided: not ours to alert on.
+    if (!move.moved && move.status !== 'OPS_REVIEW_REQ') return 'NOT_RESOLVING';
     await io.step(`alert-${stepKey}`, () => {
       this.d.log(event);
       return Promise.resolve();
@@ -390,20 +470,23 @@ export class BlueprintResolver {
   }
 
   /**
-   * Consolidated unlock notice (M1): when the last sibling application of the order has left WF-02, ONE notice for the
-   * ready applications and the 3-minute timer is cancelled; once the timer already fired, a late application is told
-   * individually. Dedupe keys `notice:blueprint:{order_id}` / `notice:blueprint:{application_id}` make a replay a no-op.
+   * Consolidated unlock notice (M1, TECH_CONSULT-12 MEDIUM-1): when the last sibling application of the order has left WF-02
+   * the order's pending 3-minute timer is withdrawn by a compare-and-set that only an UNCLAIMED, unfired timer can lose to nobody:
+   * won (or never armed) -> ONE consolidated notice for the ready applications; lost to a handler that already claimed it ->
+   * that handler notifies the applications it saw and this one is told individually. Dedupe keys `notice:blueprint:{order_id}` /
+   * `notice:blueprint:{application_id}` make a replay a no-op.
    */
   private async settleOrder(io: DurableIo, facts: ApplicationFacts, ready: boolean): Promise<void> {
     // the step reads and cancels (idempotent); the notice workflow is started from the workflow body, which DBOS requires
     const notice = await io.step('notify-plan', async (): Promise<NoticeRequest | null> => {
-      const state = await this.d.store.siblings(facts.orderId);
-      if (state.consolidatedTimerFired)
-        return ready
+      const individual = (): NoticeRequest | null =>
+        ready
           ? { kind: 'CHECKLIST_READY', dedupeKey: `notice:blueprint:${facts.id}`, applicationIds: [facts.id] }
           : null;
+      const state = await this.d.store.siblings(facts.orderId);
+      if (state.consolidatedTimerFired) return individual();
       if (state.settled < state.total) return null;
-      await this.d.store.cancelConsolidatedNotice(facts.orderId);
+      if ((await this.d.store.cancelConsolidatedNotice(facts.orderId)) === 'LOST') return individual();
       return state.ready.length > 0
         ? {
             kind: 'CHECKLIST_READY',

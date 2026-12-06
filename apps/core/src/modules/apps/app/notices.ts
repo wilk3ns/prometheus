@@ -1,6 +1,7 @@
 import { renderCopy, type Locale } from '@prometheus/copy';
 import { MailDeliveryError, type MailTransportPort } from '@prometheus/infra-ports';
 import type { NoticeRequest } from './blueprint-ports.js';
+import { reasonLabel } from './reason-label.js';
 
 /**
  * WF-07 notice sender (ENG-T5 4.1, TECH_CONSULT-9 M3): renders VERBATIM COPY-U1 strings (placeholders filled with
@@ -8,9 +9,10 @@ import type { NoticeRequest } from './blueprint-ports.js';
  * workflow whose id IS the dedupe key) makes `send` run once per key; a transient mail failure is rethrown so the
  * workflow step retries it, a permanent bounce is logged and dropped.
  *
- * Copy bindings (no invented text): `msg.checklist_ready` for the unlock notice; `scenario_a.title` + `scenario_a.body`
- * for both the 48 h reminder and the ZERO_CASH generic notice (COPY-U1 has no dedicated reminder or zero-cash key:
- * UPSTREAM marketing/product).
+ * Copy bindings (no invented text): `msg.checklist_ready` for the unlock notice; for Scenario A the subject is
+ * `scenario_a.title` and the body `scenario_a.body` verbatim (`{reason}` filled by `reasonLabel`) for the immediate notice and the
+ * 48 h reminder. A ZERO_CASH item has no refund choice to offer, which `scenario_a.body` promises, so it carries
+ * `scenario_a.title` as subject AND body (TECH_CONSULT-12 Q2; UPSTREAM marketing + legal: a ZERO_CASH key and reason labels).
  */
 export interface NoticeRecipient {
   readonly email: string | null;
@@ -70,10 +72,18 @@ export class NoticeSender {
         const language = data.recipient.language;
         const vars = { university_name: data.universityName };
         const subject = renderCopy(language, 'scenario_a.title', vars, { escape: 'none' });
+        if (request.kind === 'SCENARIO_A_GENERIC' && request.zeroCash)
+          return this.deliver(
+            data.recipient.email,
+            language,
+            subject,
+            escapeText(subject),
+            request.dedupeKey,
+          );
         const body = renderCopy(
           language,
           'scenario_a.body',
-          { reason: data.reasons.join(', ') },
+          { reason: data.reasons.map((code) => reasonLabel(code, language)).join(', ') },
           { escape: 'html' },
         );
         return this.deliver(

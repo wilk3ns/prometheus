@@ -181,6 +181,15 @@ describe('[T5-G3][S-3] SWAP_DELTA paid upgrades', () => {
       .where('order_item_id', '=', fresh.id)
       .executeTakeFirstOrThrow();
     expect(newApp.status).toBe('PAID_RESOLVING_REQ');
+    // [MEDIUM-3][SWAP_DELTA path] the order the replacement references carries the profile version it was matched and priced at
+    expect(newApp.order_id).toBe(deltaOrder.id);
+    const priced = await sql<{ v: number | null }>`
+      SELECT (priced_inputs_json ->> 'matched_profile_version')::int AS v FROM commerce."order" WHERE id = ${newApp.order_id}::uuid`.execute(
+      db(),
+    );
+    expect(priced.rows[0]?.v).toBe(
+      (newApp.matched_profile_snapshot_json as { profile_version: number }).profile_version,
+    );
     const snapshot = JSON.stringify(newApp.matched_profile_snapshot_json);
     expect(snapshot).toContain('profile_version');
     expect(snapshot).not.toMatch(/dob|full_name|email|phone/i);

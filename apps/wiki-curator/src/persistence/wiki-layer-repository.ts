@@ -114,13 +114,16 @@ export interface WikiLayerStore {
     readonly layer?: WikiLayer;
     readonly nodeKey?: string;
   }): Promise<Array<{ readonly layer: WikiLayer; readonly nodeKey: string; readonly version: number }>>;
-  /** Appends the HUMAN `node_revision` receipt of an ops revalidation request (no node column changes, no version bump). */
+  /**
+   * Appends the HUMAN `node_revision` receipt of an ops revalidation request (no node column changes, no version bump) and
+   * returns the receipt's revision id: it is part of the revalidation's workflow id, so each request is its own run.
+   */
   recordHumanReceipt(receipt: {
     readonly layer: WikiLayer;
     readonly nodeKey: string;
     readonly version: number;
     readonly reason: string;
-  }): Promise<void>;
+  }): Promise<string>;
   /** Housing rows of a university, newest rates season first. */
   listHousing(universityId: string): Promise<StoredNode<'HOUSING'>[]>;
   /** Program specs of a university for one season. */

@@ -2,7 +2,7 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { renderCopy } from '@prometheus/copy';
 import { canonicalJson, sha256Hex } from '@prometheus/kernel';
-import type { MailTransportPort, OutboundMail } from '@prometheus/infra-ports';
+import type { CachePort, MailTransportPort, OutboundMail } from '@prometheus/infra-ports';
 import { MailDeliveryError } from '@prometheus/infra-ports';
 import {
   BlueprintResolver,
@@ -15,7 +15,10 @@ import {
   strictestOf,
   tightens,
   NoticeSender,
+  reasonLabel,
   type ApplicationFacts,
+  type ConsolidatedCancel,
+  type OpsReviewMove,
   type BlueprintSources,
   type BlueprintStorePort,
   type BlueprintWikiPort,
@@ -411,7 +414,19 @@ interface BuildOptions {
   src?: BlueprintSources;
   siblings?: Partial<OrderSiblingState>;
   enter?: EnterAnswer[];
-  tuning?: Partial<{ pollMs: number; stallAfterMs: number }>;
+  tuning?: Partial<{ pollMs: number; stallAfterMs: number; maxRechecks: number }>;
+  /** Answers of `loadSources` in order (the last repeats); default: the sources of the compile. */
+  load?: Array<'CHANGED' | 'SOURCES'>;
+  /** Answers of `applyEligible` / `markOpsReview` / `cancelConsolidatedNotice` (default: this run won each CAS). */
+  apply?: Array<
+    | { kind: 'APPLIED'; status: 'COLLECTING_DOCS' | 'READY_TO_SUBMIT' }
+    | { kind: 'NOT_RESOLVING'; status: string }
+  >;
+  /** Facts the SECOND and later `loadFacts` calls return (a profile edit between two reads). */
+  reload?: ApplicationFacts;
+  opsMove?: OpsReviewMove;
+  cancel?: ConsolidatedCancel;
+  cache?: CachePort;
 }
 
 function build(opts: BuildOptions) {
@@ -428,6 +443,8 @@ function build(opts: BuildOptions) {
     schedule: 0,
     enter: 0,
     link: 0,
+    loads: 0,
+    linked: [] as string[],
   };
   let round = 0;
   const rounds = opts.rounds ?? [{ refs: REFS }];
@@ -438,8 +455,14 @@ function build(opts: BuildOptions) {
       return Promise.resolve({ refs: r?.refs ?? [], missing: r?.missing ?? [] });
     },
     loadSources: () => {
+      const script = opts.load ?? ['SOURCES'];
+      const answer = script[Math.min(calls.loadSources, script.length - 1)];
       calls.loadSources += 1;
-      return Promise.resolve({ sources: opts.src ?? sources(), specId: 'spec-1', originRuleId: 'rule-1' });
+      return Promise.resolve(
+        answer === 'CHANGED'
+          ? ('CHANGED' as const)
+          : { sources: opts.src ?? sources(), specId: 'spec-1', originRuleId: 'rule-1' },
+      );
     },
     requestVerify: (refs) => {
       calls.requests.push(...refs.map((r) => `${r.layer}:${r.nodeKey}:${r.version}`));
@@ -447,21 +470,29 @@ function build(opts: BuildOptions) {
     },
   };
   const store: BlueprintStorePort = {
-    loadFacts: () => Promise.resolve(opts.facts === undefined ? FACTS : opts.facts),
+    loadFacts: () => {
+      calls.loads += 1;
+      if (calls.loads > 1 && opts.reload !== undefined) return Promise.resolve(opts.reload);
+      return Promise.resolve(opts.facts === undefined ? FACTS : opts.facts);
+    },
+    statusOf: () => Promise.resolve('PAID_RESOLVING_REQ'),
     findBlueprint: () => Promise.resolve(null),
     persistBlueprint: () => Promise.resolve('bp-1'),
     applyEligible: () => {
+      const script = opts.apply ?? [{ kind: 'APPLIED' as const, status: 'COLLECTING_DOCS' as const }];
+      const answer = script[Math.min(calls.applied, script.length - 1)];
       calls.applied += 1;
-      return Promise.resolve({ kind: 'APPLIED' as const, status: 'COLLECTING_DOCS' as const });
+      return Promise.resolve(answer ?? { kind: 'APPLIED' as const, status: 'COLLECTING_DOCS' as const });
     },
-    linkBlueprint: () => {
+    linkBlueprint: (_id, blueprintId) => {
       calls.link += 1;
+      calls.linked.push(blueprintId);
       return Promise.resolve();
     },
     recordIneligibleReasons: () => Promise.resolve(),
     markOpsReview: () => {
       calls.ops += 1;
-      return Promise.resolve(true);
+      return Promise.resolve(opts.opsMove ?? { moved: true, status: 'OPS_REVIEW_REQ' });
     },
     scheduleConsolidatedNotice: () => {
       calls.schedule += 1;
@@ -469,7 +500,7 @@ function build(opts: BuildOptions) {
     },
     cancelConsolidatedNotice: () => {
       calls.cancel += 1;
-      return Promise.resolve();
+      return Promise.resolve(opts.cancel ?? ('CANCELLED' as const));
     },
     siblings: () =>
       Promise.resolve({
@@ -497,6 +528,7 @@ function build(opts: BuildOptions) {
       },
     },
     notices: notices_,
+    ...(opts.cache === undefined ? {} : { cache: opts.cache }),
     now: () => new Date(clock),
     log: (e) => events.push(e),
     tuning: {
@@ -630,16 +662,22 @@ describe('[T5-G4][TECH_CONSULT-11 Q3,Q5,MEDIUM-1] per-reason handling of the Sce
     expect(t.calls.ops).toBe(1);
   });
 
-  it('CHOICE_PENDING and a replayed ALREADY_ENTERED (choice still open) send no mail; the reminder timer lives in the commerce commit', async () => {
+  it('[MEDIUM-2] CHOICE_PENDING and a replayed ALREADY_ENTERED (choice still open) request the immediate choice notice under notice:scenario-a:{item}; the 48 h reminder timer stays in the commerce commit', async () => {
     const a = run([{ kind: 'CHOICE_PENDING', itemId: 'item-1' }]);
     expect(await a.outcome).toBe('INELIGIBLE_CHOICE_PENDING');
     const b = run([{ kind: 'ALREADY_ENTERED', itemId: 'item-1', zeroCash: false }]);
     expect(await b.outcome).toBe('INELIGIBLE_CHOICE_PENDING');
-    expect(a.t.notices.filter((n) => n.kind === 'SCENARIO_A_GENERIC')).toEqual([]);
-    expect(b.t.notices.filter((n) => n.kind === 'SCENARIO_A_GENERIC')).toEqual([]);
+    const choice = {
+      kind: 'SCENARIO_A_GENERIC',
+      dedupeKey: 'notice:scenario-a:item-1',
+      orderItemId: 'item-1',
+      zeroCash: false,
+    };
+    expect(a.t.notices.filter((n) => n.kind === 'SCENARIO_A_GENERIC')).toEqual([choice]);
+    expect(b.t.notices.filter((n) => n.kind === 'SCENARIO_A_GENERIC')).toEqual([choice]);
   });
 
-  it('ZERO_CASH, and a replay of it (ALREADY_ENTERED zeroCash), request the same single generic notice key', async () => {
+  it('ZERO_CASH, and a replay of it (ALREADY_ENTERED zeroCash), request the same single notice key (title only: there is no choice to offer)', async () => {
     const answers: EnterAnswer[] = [
       { kind: 'ZERO_CASH', itemId: 'item-1' },
       { kind: 'ALREADY_ENTERED', itemId: 'item-1', zeroCash: true },
@@ -648,7 +686,12 @@ describe('[T5-G4][TECH_CONSULT-11 Q3,Q5,MEDIUM-1] per-reason handling of the Sce
       const { t, outcome } = run([answer]);
       expect(await outcome).toBe('INELIGIBLE_ZERO_CASH');
       expect(t.notices.filter((n) => n.kind === 'SCENARIO_A_GENERIC')).toEqual([
-        { kind: 'SCENARIO_A_GENERIC', dedupeKey: 'notice:scenario-a:item-1', orderItemId: 'item-1' },
+        {
+          kind: 'SCENARIO_A_GENERIC',
+          dedupeKey: 'notice:scenario-a:item-1',
+          orderItemId: 'item-1',
+          zeroCash: true,
+        },
       ]);
     }
   });
@@ -753,6 +796,7 @@ describe('[T5-G4][M3] WF-07 notices render VERBATIM COPY-U1 through the existing
         kind: 'SCENARIO_A_GENERIC',
         dedupeKey: 'notice:scenario-a:settled',
         orderItemId: 'settled',
+        zeroCash: false,
       }),
     ).toBe('SENT');
     expect(
@@ -760,26 +804,60 @@ describe('[T5-G4][M3] WF-07 notices render VERBATIM COPY-U1 through the existing
     ).toBe('SKIPPED_NO_RECIPIENT');
   });
 
+  it('[Q2] the immediate choice notice carries scenario_a.title + scenario_a.body verbatim; ZERO_CASH (no choice to offer) carries scenario_a.title as subject AND body', async () => {
+    sent.length = 0;
+    expect(
+      await sender.send({
+        kind: 'SCENARIO_A_GENERIC',
+        dedupeKey: 'notice:scenario-a:i',
+        orderItemId: 'i',
+        zeroCash: false,
+      }),
+    ).toBe('SENT');
+    const title = renderCopy('en', 'scenario_a.title', { university_name: 'Uni' }, { escape: 'none' });
+    const body = renderCopy('en', 'scenario_a.body', { reason: 'GPA_BELOW_MIN' }, { escape: 'html' });
+    expect(sent[0]).toMatchObject({ subject: title, html: `${title}<br><br>${body}` });
+    sent.length = 0;
+    expect(
+      await sender.send({
+        kind: 'SCENARIO_A_GENERIC',
+        dedupeKey: 'notice:scenario-a:z',
+        orderItemId: 'i',
+        zeroCash: true,
+      }),
+    ).toBe('SENT');
+    expect(sent[0]).toMatchObject({ subject: title, html: title });
+    expect(sent[0]?.html).not.toContain(body); // control: the refund-choice body is absent
+  });
+
   it('a transient mail failure is rethrown (the durable step retries); a permanent bounce is dropped with a P1', async () => {
     fail = 'TRANSIENT';
     await expect(
-      sender.send({ kind: 'SCENARIO_A_GENERIC', dedupeKey: 'k', orderItemId: 'i' }),
+      sender.send({ kind: 'SCENARIO_A_GENERIC', dedupeKey: 'k', orderItemId: 'i', zeroCash: false }),
     ).rejects.toBeInstanceOf(MailDeliveryError);
     fail = 'PERMANENT';
-    expect(await sender.send({ kind: 'SCENARIO_A_GENERIC', dedupeKey: 'k', orderItemId: 'i' })).toBe(
-      'BOUNCED',
-    );
+    expect(
+      await sender.send({ kind: 'SCENARIO_A_GENERIC', dedupeKey: 'k', orderItemId: 'i', zeroCash: false }),
+    ).toBe('BOUNCED');
     expect(events).toEqual([{ event: 'NOTICE_MAIL_BOUNCED', severity: 'P1', idempotencyKey: 'k' }]);
     fail = 'NONE';
   });
 });
 
 describe('[T5-G4][WF-21] application timer handlers', () => {
+  const statuses: Record<string, string> = {
+    'app-1': 'COLLECTING_DOCS',
+    'app-ready': 'READY_TO_SUBMIT',
+    'app-closed': 'SWAPPED_CLOSED',
+    'app-ops': 'OPS_REVIEW_REQ',
+    'app-submitted': 'SUBMITTED',
+  };
   const sent: NoticeRequest[] = [];
   const logs: Array<Record<string, unknown>> = [];
   const handlers = applicationTimerHandlers({
     store: {
       siblings: () => Promise.resolve({ total: 2, settled: 1, ready: ['a'], consolidatedTimerFired: false }),
+      statusOf: (id: string) => Promise.resolve(statuses[id] ?? null),
     },
     notices: {
       send: (r) => {
@@ -814,5 +892,256 @@ describe('[T5-G4][WF-21] application timer handlers', () => {
       'APPLICATION_DEADLINE_72H_DUE',
       'APPLICATION_DEADLINE_REACHED',
     ]);
+    // [Q4] informational, never a P2 page: nothing is wrong when a deadline passes
+    expect(logs.every((l) => l['severity'] === 'INFO')).toBe(true);
+  });
+
+  it('[Q4] a deadline handler is a no-op unless the application is COLLECTING_DOCS / READY_TO_SUBMIT (control: those two log)', async () => {
+    logs.length = 0;
+    for (const id of ['app-closed', 'app-ops', 'app-submitted', 'app-gone'])
+      for (const k of ['DEADLINE_14D', 'DEADLINE_72H', 'APP_DEADLINE'] as const)
+        await handlers[k]?.(timer(k, id));
+    expect(logs).toEqual([]);
+    await handlers.DEADLINE_72H?.(timer('DEADLINE_72H', 'app-ready'));
+    await handlers.DEADLINE_72H?.(timer('DEADLINE_72H', 'app-1'));
+    expect(logs).toHaveLength(2);
+  });
+});
+
+// ---- review cycle 2 (TECH_CONSULT-12) ----------------------------------------------------------------------------
+describe('[T5-M-B][M-2] commit-then-crash replay of apply / markOpsReview finishes the alert and the order notice', () => {
+  it('apply: the first run committed COLLECTING_DOCS and died; the replay (NOT_RESOLVING + a state THIS workflow produces) still settles the order -> ONE notice', async () => {
+    const t = build({
+      siblings: { total: 1, settled: 1, ready: ['app-1'] },
+      apply: [{ kind: 'NOT_RESOLVING', status: 'COLLECTING_DOCS' }],
+    });
+    expect(await t.resolver.resolve(t.io, 'app-1')).toBe('COLLECTING_DOCS');
+    expect(t.notices).toEqual([
+      { kind: 'CHECKLIST_READY', dedupeKey: 'notice:blueprint:ord-1', applicationIds: ['app-1'] },
+    ]);
+  });
+
+  it('CONTROL: NOT_RESOLVING with a status this workflow does not produce (swapped away, ops) stays a silent NOT_RESOLVING', async () => {
+    for (const status of ['SWAPPED_CLOSED', 'OPS_REVIEW_REQ', 'SUBMITTED', 'MISSING']) {
+      const t = build({ apply: [{ kind: 'NOT_RESOLVING', status }] });
+      expect(await t.resolver.resolve(t.io, 'app-1')).toBe('NOT_RESOLVING');
+      expect(t.notices).toEqual([]);
+    }
+  });
+
+  const quarantined = (): NodeRef[] =>
+    REFS.map((r, i) => (i === 3 ? { ...r, depth: 'QUARANTINED' as const } : r));
+  it('markOpsReview: the CAS committed and the answer was lost (moved:false, status OPS_REVIEW_REQ) -> the one P1 and the order check still run', async () => {
+    const t = build({
+      rounds: [{ refs: quarantined() }],
+      opsMove: { moved: false, status: 'OPS_REVIEW_REQ' },
+    });
+    expect(await t.resolver.resolve(t.io, 'app-1')).toBe('OPS_QUARANTINED');
+    expect(t.events.filter((e) => e['event'] === 'WIKI_QUARANTINE_BLUEPRINT_BLOCKED')).toHaveLength(1);
+    expect(t.calls.cancel).toBe(1); // settleOrder ran
+  });
+
+  it('CONTROL: another actor moved it (moved:false, any other status) -> no alert, no order check', async () => {
+    const t = build({
+      rounds: [{ refs: quarantined() }],
+      opsMove: { moved: false, status: 'COLLECTING_DOCS' },
+    });
+    expect(await t.resolver.resolve(t.io, 'app-1')).toBe('NOT_RESOLVING');
+    expect(t.events).toEqual([]);
+    expect(t.calls.cancel).toBe(0);
+  });
+});
+
+describe('[T5-M-B][MEDIUM-1] consolidated-notice claim race: the last sibling only wins the CAS if no handler claimed the timer', () => {
+  const settled = { total: 2, settled: 2, ready: ['app-1', 'app-2'] };
+  it.each<[ConsolidatedCancel, boolean, string]>([
+    ['CANCELLED', false, 'notice:blueprint:ord-1'],
+    ['NO_TIMER', false, 'notice:blueprint:ord-1'],
+    ['LOST', false, 'notice:blueprint:app-1'],
+  ])('cancel answer %s -> %s: the notice key is %s', async (cancel, _x, key) => {
+    const t = build({ siblings: settled, cancel });
+    await t.resolver.resolve(t.io, 'app-1');
+    expect(t.notices).toEqual([
+      {
+        kind: 'CHECKLIST_READY',
+        dedupeKey: key,
+        applicationIds: key === 'notice:blueprint:app-1' ? ['app-1'] : ['app-1', 'app-2'],
+      },
+    ]);
+  });
+
+  it('a handler that CLAIMED the timer (not yet fired) counts as fired: no CAS is even tried, the late application is told individually', async () => {
+    const t = build({ siblings: { ...settled, consolidatedTimerFired: true } });
+    await t.resolver.resolve(t.io, 'app-1');
+    expect(t.calls.cancel).toBe(0);
+    expect(t.notices.map((n) => n.dedupeKey)).toEqual(['notice:blueprint:app-1']);
+  });
+
+  it('a LOST CAS for an application that is not ready (ops review) sends nothing', async () => {
+    const t = build({
+      siblings: settled,
+      cancel: 'LOST',
+      rounds: [{ refs: REFS.map((r, i) => (i === 3 ? { ...r, depth: 'QUARANTINED' as const } : r)) }],
+    });
+    await t.resolver.resolve(t.io, 'app-1');
+    expect(t.notices).toEqual([]);
+  });
+});
+
+describe('[T5-M-B][MEDIUM-3] a priced order without matched_profile_version is an ops matter, never a self-comparison', () => {
+  const ineligible = sources(REFS, { minGpa100: 95 });
+  it('null -> OPS_REVIEW_REQ + ONE P1 BLUEPRINT_PRICED_VERSION_MISSING, the money port is never called', async () => {
+    const t = build({ src: ineligible, facts: { ...FACTS, pricedProfileVersion: null } });
+    expect(await t.resolver.resolve(t.io, 'app-1')).toBe('OPS_PRICED_VERSION_MISSING');
+    expect(t.calls.enter).toBe(0);
+    expect(t.events.filter((e) => e['event'] === 'BLUEPRINT_PRICED_VERSION_MISSING')).toEqual([
+      { event: 'BLUEPRINT_PRICED_VERSION_MISSING', severity: 'P1', applicationId: 'app-1', orderId: 'ord-1' },
+    ]);
+    expect(t.calls.ops).toBe(1);
+  });
+
+  it("CONTROL: with the version present the port is called with exactly that version (never the snapshot's own)", async () => {
+    const seen: number[] = [];
+    const t = build({ src: ineligible, enter: [{ kind: 'CHOICE_PENDING', itemId: 'item-1' }] });
+    const facts = { ...FACTS, pricedProfileVersion: 2 }; // priced at 2, snapshot says 3: the port must be asked for 2
+    const resolver = new BlueprintResolver({
+      wiki: {
+        resolveRefs: () => Promise.resolve({ refs: REFS, missing: [] }),
+        loadSources: () => Promise.resolve({ sources: ineligible, specId: 's', originRuleId: 'r' }),
+        requestVerify: () => Promise.resolve(),
+      },
+      store: {
+        loadFacts: () => Promise.resolve(facts),
+        statusOf: () => Promise.resolve(null),
+        findBlueprint: () => Promise.resolve(null),
+        persistBlueprint: () => Promise.resolve('bp'),
+        applyEligible: () => Promise.resolve({ kind: 'NOT_RESOLVING', status: 'X' }),
+        linkBlueprint: () => Promise.resolve(),
+        recordIneligibleReasons: () => Promise.resolve(),
+        markOpsReview: () => Promise.resolve({ moved: true, status: 'OPS_REVIEW_REQ' }),
+        scheduleConsolidatedNotice: () => Promise.resolve(),
+        cancelConsolidatedNotice: () => Promise.resolve('NO_TIMER'),
+        siblings: () => Promise.resolve({ total: 1, settled: 1, ready: [], consolidatedTimerFired: false }),
+      },
+      ineligibility: {
+        enterScenarioA: (i) => (
+          seen.push(i.expectedProfileVersion),
+          Promise.resolve({ kind: 'CHOICE_PENDING', itemId: 'item-1' })
+        ),
+      },
+      notices: { send: () => Promise.resolve() },
+      now: () => new Date(),
+      log: () => undefined,
+    });
+    expect(await resolver.resolve(t.io, 'app-1')).toBe('INELIGIBLE_CHOICE_PENDING');
+    expect(seen).toEqual([2]);
+  });
+});
+
+describe('[T5-M-B][L-1] a node that keeps moving between the poll and the compile cannot spin the workflow', () => {
+  it('RECHECK sleeps durably and gives up after maxRechecks with OPS_STALLED + one P1 (never compiles)', async () => {
+    const t = build({ load: ['CHANGED'], tuning: { maxRechecks: 3 } });
+    expect(await t.resolver.resolve(t.io, 'app-1')).toBe('OPS_STALLED');
+    expect(t.calls.loadSources).toBe(4); // the first look and three rechecks, then the fourth CHANGED ends it
+    expect(t.sleeps).toEqual([15_000, 15_000, 15_000]);
+    expect(t.calls.applied).toBe(0);
+    expect(t.events.filter((e) => e['event'] === 'BLUEPRINT_RECHECK_EXHAUSTED')).toHaveLength(1);
+  });
+
+  it('CONTROL: a node that settles after two moves compiles on the third look', async () => {
+    const t = build({ load: ['CHANGED', 'CHANGED', 'SOURCES'] });
+    expect(await t.resolver.resolve(t.io, 'app-1')).toBe('COLLECTING_DOCS');
+    expect(t.sleeps).toEqual([15_000, 15_000]);
+  });
+});
+
+describe('[T5-M-B][M-4] the Valkey payload is validated: a parse failure is a miss, never a TypeError that kills the workflow', () => {
+  const good = (): string => {
+    const artifact = compileBlueprint(sources());
+    return JSON.stringify({
+      cache_version: 1,
+      payload: artifact.payload,
+      specId: 'spec-1',
+      originRuleId: 'rule-1',
+    });
+  };
+  const goodEntry = (): { payload: Record<string, unknown> } & Record<string, unknown> =>
+    JSON.parse(good()) as { payload: Record<string, unknown> } & Record<string, unknown>;
+  const cacheOf = (value: string | undefined): CachePort & { writes: string[] } => {
+    const writes: string[] = [];
+    return {
+      writes,
+      get: () => Promise.resolve(value),
+      set: (_k, v) => (writes.push(v), Promise.resolve()),
+      delete: () => Promise.resolve(),
+      close: () => Promise.resolve(),
+    };
+  };
+
+  it('a valid entry is a hit: no wiki source load', async () => {
+    const t = build({ cache: cacheOf(good()) });
+    expect(await t.resolver.resolve(t.io, 'app-1')).toBe('COLLECTING_DOCS');
+    expect(t.calls.loadSources).toBe(0);
+  });
+
+  it.each([
+    ['not JSON', '{nope'],
+    ['an empty object', '{}'],
+    ['an array', '[]'],
+    ['payload missing', JSON.stringify({ cache_version: 1, specId: 's', originRuleId: 'r' })],
+    [
+      'payload layers missing',
+      JSON.stringify({ cache_version: 1, payload: { payload_version: 1 }, specId: 's', originRuleId: 'r' }),
+    ],
+    [
+      'an old entry without cache_version',
+      JSON.stringify({ payload: goodEntry().payload, specId: 's', originRuleId: 'r' }),
+    ],
+    [
+      'payload_version 2',
+      JSON.stringify({
+        ...goodEntry(),
+        payload: { ...goodEntry().payload, payload_version: 2 },
+      }),
+    ],
+    [
+      'a documents entry of the wrong type',
+      JSON.stringify({ ...goodEntry(), payload: { ...goodEntry().payload, documents: 'x' } }),
+    ],
+  ])(
+    '%s -> a miss: the workflow falls through to the database, compiles, and rewrites a valid entry',
+    async (_name, raw) => {
+      const cache = cacheOf(raw);
+      const t = build({ cache });
+      expect(await t.resolver.resolve(t.io, 'app-1')).toBe('COLLECTING_DOCS');
+      expect(t.calls.loadSources).toBe(1);
+      expect(cache.writes).toHaveLength(1);
+      expect(JSON.parse(cache.writes[0] ?? '{}')).toMatchObject({ cache_version: 1 });
+    },
+  );
+});
+
+describe('[T5-M-B][L-5] a drift recompile that is still INELIGIBLE relinks the blueprint and the reasons it found', () => {
+  it('the second blueprint (and its reasons) replaces the first before the second port call', async () => {
+    const ineligible = sources(REFS, { minGpa100: 95 });
+    const moved = { ...FACTS, snapshot: { ...PROFILE, profile_version: 4 } };
+    const t = build({
+      src: ineligible,
+      reload: moved,
+      enter: [
+        { kind: 'STALE', reason: 'PROFILE_DRIFT' },
+        { kind: 'CHOICE_PENDING', itemId: 'item-1' },
+      ],
+    });
+    expect(await t.resolver.resolve(t.io, 'app-1')).toBe('INELIGIBLE_CHOICE_PENDING');
+    expect(t.calls.link).toBe(2); // the first verdict, then the recompiled one
+  });
+});
+
+describe('[T5-M-B][Q2] reasonLabel is the one place a reason code becomes text', () => {
+  it('returns the raw code in every locale until marketing binds labels (control: the table is per locale, not shared)', () => {
+    for (const locale of ['az', 'ru', 'en'] as const)
+      expect(reasonLabel('GPA_BELOW_MIN', locale)).toBe('GPA_BELOW_MIN');
+    expect(reasonLabel('', 'en')).toBe('');
   });
 });

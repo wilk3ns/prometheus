@@ -2,12 +2,7 @@ import type { CartItem } from '@prometheus/contracts';
 import type { DB } from '@prometheus/db';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
 import type { Transaction } from 'kysely';
-import {
-  cancelTimersIn,
-  insertApplicationsIn,
-  closeApplicationForSwapIn,
-  readProfileSnapshotIn,
-} from '../../apps/index.js';
+import { insertApplicationsIn, closeApplicationForSwapIn, readProfileSnapshotIn } from '../../apps/index.js';
 import type { SwapOutcome, SwapStore } from '../app/ports.js';
 import type { SwapItemMoney } from '../domain/swap.js';
 import { legsJson } from '../domain/swap-legs.js';
@@ -22,6 +17,7 @@ import {
   loadSwapSubjectIn,
   priceSwapIn,
   readSwapSeed,
+  stampMatchedProfileVersionIn,
   swapRefusalIn,
 } from './swap-origin.js';
 
@@ -104,7 +100,6 @@ export class KyselySwapStore implements SwapStore {
     // every lock finds 0 rows, rolls back and answers SWAP_LOCKED)
     if (!(await closeItemForSwapIn(trx, old.id)) || !(await closeApplicationForSwapIn(trx, app.id)))
       throw new SwapLostError();
-    await cancelTimersIn(trx, app.id);
     const snapshot = await readProfileSnapshotIn(trx, applicantId, this.clock.now());
     const [newApplicationId] = await insertApplicationsIn(trx, this.ids, [
       {
@@ -118,6 +113,7 @@ export class KyselySwapStore implements SwapStore {
       },
     ]);
     if (newApplicationId === undefined) throw new Error('swap: the replacement application was not created');
+    await stampMatchedProfileVersionIn(trx, order.id, priced.matchedProfileVersion);
     if (plan.credit > 0n) {
       const rootId = await creditEarnIn(trx, this.ids, {
         applicantId,

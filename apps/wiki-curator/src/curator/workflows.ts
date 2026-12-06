@@ -85,8 +85,10 @@ export function verifyWorkflowId(
   target: Pick<NodeTarget, 'layer' | 'nodeKey' | 'season' | 'revalidation'>,
   version: number,
 ): string {
-  const kind = target.revalidation === undefined ? 'wiki-verify' : 'wiki-revalidate';
-  return `${kind}:${target.layer}:${target.nodeKey}:${target.season}:${version}`;
+  const base = `${target.layer}:${target.nodeKey}:${target.season}:${version}`;
+  return target.revalidation === undefined
+    ? `wiki-verify:${base}`
+    : `wiki-revalidate:${base}:${target.revalidation.receiptRevisionId}`;
 }
 
 export function baselineWorkflowId(season: string, batchId: string): string {

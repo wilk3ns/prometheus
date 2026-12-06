@@ -4,7 +4,8 @@ import {
   EquivalencyPolicy,
   MinorConsent,
 } from '@prometheus/contracts';
-import type { Database } from '@prometheus/db';
+import { runTx, type DB, type Database } from '@prometheus/db';
+import type { Kysely } from 'kysely';
 import { z } from 'zod';
 import type { ApplicationFacts, BlueprintWikiPort, ResolvedRefs } from '../app/blueprint-ports.js';
 import type { BlueprintLayer, BlueprintSources, NodeDepth, NodeRef } from '../domain/blueprint.js';
@@ -31,7 +32,7 @@ export class KyselyBlueprintWiki implements BlueprintWikiPort {
   constructor(private readonly db: Database) {}
 
   async resolveRefs(facts: ApplicationFacts): Promise<ResolvedRefs> {
-    const light = await this.refsOf(facts);
+    const light = await this.refsOf(this.db, facts);
     return { refs: light.refs, missing: light.missing };
   }
 
@@ -70,7 +71,10 @@ export class KyselyBlueprintWiki implements BlueprintWikiPort {
   }
 
   /** The node refs only (ids, versions, depths): what every 15 s poll of a waiting WF-02 reads. */
-  private async refsOf(facts: ApplicationFacts): Promise<{
+  private async refsOf(
+    q: Kysely<DB>,
+    facts: ApplicationFacts,
+  ): Promise<{
     refs: NodeRef[];
     missing: BlueprintLayer[];
     keys?: {
@@ -88,12 +92,12 @@ export class KyselyBlueprintWiki implements BlueprintWikiPort {
     const season = facts.admissionSeason;
     const refs: NodeRef[] = [];
     const missing: BlueprintLayer[] = [];
-    const spec = await this.db
+    const spec = await q
       .selectFrom('wiki.program_season_spec')
       .select(['id', 'program_id', 'admission_season', 'version', 'verification_depth'])
       .where('id', '=', facts.specId)
       .executeTakeFirst();
-    const program = await this.db
+    const program = await q
       .selectFrom('wiki.program')
       .select('university_id')
       .where('id', '=', facts.programId)
@@ -105,7 +109,7 @@ export class KyselyBlueprintWiki implements BlueprintWikiPort {
       version: spec.version,
       depth: depth(spec.verification_depth),
     });
-    const uni = await this.db
+    const uni = await q
       .selectFrom('wiki.university')
       .select(['id', 'city_id', 'country_iso2', 'version', 'verification_depth'])
       .where('id', '=', program.university_id)
@@ -119,19 +123,19 @@ export class KyselyBlueprintWiki implements BlueprintWikiPort {
     });
     // the four layers hang off the university only: read them side by side (a poll is a latency, not a load, question)
     const [city, country, origin, housing] = await Promise.all([
-      this.db
+      q
         .selectFrom('wiki.city_profile')
         .select(['id', 'version', 'verification_depth'])
         .where('id', '=', uni.city_id)
         .executeTakeFirst(),
-      this.db
+      q
         .selectFrom('wiki.destination_country_rule')
         .select(['id', 'country_iso2', 'admission_season', 'version', 'verification_depth'])
         .where('country_iso2', '=', uni.country_iso2)
         .where('admission_season', '=', season)
         .executeTakeFirst(),
-      this.findOrigin(uni.country_iso2, season, snapshot),
-      this.db
+      this.findOrigin(q, uni.country_iso2, season, snapshot),
+      q
         .selectFrom('wiki.university_housing')
         .select(['id', 'university_id', 'rates_season', 'version', 'verification_depth'])
         .where('university_id', '=', uni.id)
@@ -192,8 +196,22 @@ export class KyselyBlueprintWiki implements BlueprintWikiPort {
     };
   }
 
-  /** The full node facts of a compile (the heavy columns), for refs that `refsOf` just resolved. */
-  private async read(facts: ApplicationFacts): Promise<{
+  /**
+   * The node refs AND the full node facts of a compile (the heavy columns) from ONE snapshot: a REPEATABLE READ transaction, so a
+   * node the curator promotes or demotes while this runs can never put a v3 BASELINE row's content under a v2 DEEP ref
+   * (TECH_CONSULT-12 / reviewer M-1). The caller still compares the refs with the ones it polled (`CHANGED`).
+   */
+  private read(facts: ApplicationFacts): ReturnType<KyselyBlueprintWiki['readIn']> {
+    return runTx(this.db, 'DEFAULT', (trx) => this.readIn(trx, facts), {
+      isolation: 'repeatable read',
+      label: 'blueprint-wiki-read',
+    });
+  }
+
+  private async readIn(
+    q: Kysely<DB>,
+    facts: ApplicationFacts,
+  ): Promise<{
     refs: NodeRef[];
     missing: BlueprintLayer[];
     sources?: { sources: BlueprintSources; specId: string; originRuleId: string };
@@ -201,36 +219,36 @@ export class KyselyBlueprintWiki implements BlueprintWikiPort {
     const snapshot = facts.snapshot;
     if (snapshot === null)
       throw new RangeError('a blueprint is never read for an application without a snapshot');
-    const light = await this.refsOf(facts);
+    const light = await this.refsOf(q, facts);
     const { refs, missing, keys } = light;
     if (keys === undefined) return { refs, missing };
     const season = facts.admissionSeason;
-    const spec = await this.db
+    const spec = await q
       .selectFrom('wiki.program_season_spec')
       .selectAll()
       .where('id', '=', keys.specId)
       .executeTakeFirstOrThrow();
-    const program = await this.db
+    const program = await q
       .selectFrom('wiki.program')
       .select(['degree_level', 'instruction_language'])
       .where('id', '=', facts.programId)
       .executeTakeFirstOrThrow();
-    const uni = await this.db
+    const uni = await q
       .selectFrom('wiki.university')
       .selectAll()
       .where('id', '=', keys.universityId)
       .executeTakeFirstOrThrow();
-    const city = await this.db
+    const city = await q
       .selectFrom('wiki.city_profile')
       .selectAll()
       .where('id', '=', keys.cityId)
       .executeTakeFirstOrThrow();
-    const country = await this.db
+    const country = await q
       .selectFrom('wiki.destination_country_rule')
       .selectAll()
       .where('id', '=', keys.countryKey)
       .executeTakeFirstOrThrow();
-    const origin = await this.db
+    const origin = await q
       .selectFrom('wiki.origin_equivalency_rule')
       .selectAll()
       .where('id', '=', keys.originId)
@@ -238,7 +256,7 @@ export class KyselyBlueprintWiki implements BlueprintWikiPort {
     const housing =
       keys.housingId === null
         ? undefined
-        : await this.db
+        : await q
             .selectFrom('wiki.university_housing')
             .selectAll()
             .where('id', '=', keys.housingId)
@@ -304,12 +322,13 @@ export class KyselyBlueprintWiki implements BlueprintWikiPort {
   }
 
   private async findOrigin(
+    q0: Kysely<DB>,
     destination: string,
     season: string,
     s: { citizenship_country: string; diploma_country: string; diploma_type: string },
   ) {
     const q = (citizenship: string) =>
-      this.db
+      q0
         .selectFrom('wiki.origin_equivalency_rule')
         .select([
           'id',

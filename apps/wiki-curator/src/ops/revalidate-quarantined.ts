@@ -84,7 +84,7 @@ export async function revalidateQuarantined(
       lines.push({ ...base, outcome: 'DRY_RUN' });
       continue;
     }
-    await deps.layers.transaction((store) =>
+    const receiptRevisionId = await deps.layers.transaction((store) =>
       store.recordHumanReceipt({
         ...base,
         reason: `[CLI:${req.actor}] revalidate-quarantined: ${req.reason.trim()}`,
@@ -98,7 +98,7 @@ export async function revalidateQuarantined(
           season,
           targetKey: target.targetKey,
           countryIso2: target.countryIso2,
-          revalidation: { actor: req.actor },
+          revalidation: { actor: req.actor, receiptRevisionId },
         },
         node.version,
       );

@@ -60,9 +60,10 @@ export interface NodeTarget {
   readonly countryIso2: string;
   /**
    * Ops revalidation of a sticky QUARANTINED node (`revalidate-quarantined`): the ONLY way WF-03 may pass over a
-   * quarantine. The full dual-pass, validators and publish gate still decide; the actor is recorded in the HUMAN receipt.
+   * quarantine. The full dual-pass, validators and publish gate still decide; the actor is recorded in the HUMAN receipt, whose
+   * revision id is part of the workflow id (a second revalidation of the same node version is a new run, not a join of the finished one).
    */
-  readonly revalidation?: { readonly actor: string };
+  readonly revalidation?: { readonly actor: string; readonly receiptRevisionId: string };
 }
 
 export interface SourceDocument {

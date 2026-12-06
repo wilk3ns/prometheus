@@ -44,7 +44,7 @@ import {
   SqlSimilarity,
   type ProgramListingPort,
 } from './modules/matching/index.js';
-import type { BlueprintStarter, BlueprintTuning } from './modules/apps/index.js';
+import type { BlueprintStarter, BlueprintTuning, BlueprintWikiPort } from './modules/apps/index.js';
 import { BlobErasureDrainer } from './modules/vault/index.js';
 
 /**
@@ -115,7 +115,9 @@ function log(event: Record<string, unknown>): void {
  */
 export interface CoreRuntimeOptions {
   /** Shortens the WF-02 wait loop (an IT that exercises the stall deadline). */
-  readonly blueprintTuning?: BlueprintTuning;
+  readonly blueprintTuning?: Partial<BlueprintTuning>;
+  /** Wraps the wiki reader of WF-02 (an IT that must fail the compile or move a node mid-read). */
+  readonly blueprintWiki?: (real: BlueprintWikiPort) => BlueprintWikiPort;
   /** Wraps the WF-02 starter that the settlement handlers and the restart sweep use (an IT that must observe or withhold starts). */
   readonly blueprintStarter?: (real: BlueprintStarter) => BlueprintStarter;
 }
@@ -204,6 +206,7 @@ export async function openCoreRuntime(
         ...(options.blueprintTuning === undefined ? {} : { tuning: options.blueprintTuning }),
         ...(adapters.blueprintCache === undefined ? {} : { cache: adapters.blueprintCache }),
         ...(options.blueprintStarter === undefined ? {} : { wrapStarter: options.blueprintStarter }),
+        ...(options.blueprintWiki === undefined ? {} : { wrapWiki: options.blueprintWiki }),
       }),
   });
   // D1: chat caps are keyed on an opaque reference of the identity anchor (aligned with the 180-day tombstone)

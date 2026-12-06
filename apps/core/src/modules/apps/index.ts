@@ -37,16 +37,22 @@ export { type BlueprintResolutionPort } from './app/blueprint-port.js';
 export {
   BlueprintResolver,
   DEFAULT_BLUEPRINT_TUNING,
+  DEFAULT_NOTICE_RETRY,
+  DEFAULT_STEP_RETRY,
   blueprintCacheKey,
+  withTuningDefaults,
   type BlueprintOutcome,
   type BlueprintTuning,
   type DurableIo,
+  type StepRetry,
 } from './app/resolve-blueprint.js';
 export type {
   ApplicationFacts,
   ApplyOutcome,
   BlueprintStorePort,
   BlueprintWikiPort,
+  ConsolidatedCancel,
+  OpsReviewMove,
   NoticePort,
   NoticeRequest,
   OrderSiblingState,
@@ -54,8 +60,10 @@ export type {
 } from './app/blueprint-ports.js';
 export { NoticeSender, type NoticeSource } from './app/notices.js';
 export { applicationTimerHandlers } from './app/timer-handlers.js';
+export { reasonLabel } from './app/reason-label.js';
 export {
   BlueprintRestartSweep,
+  BLUEPRINT_DEAD_GRACE_MS,
   BLUEPRINT_RESTART_AFTER_MS,
   type BlueprintSweepOutcome,
 } from './app/blueprint-sweep.js';
@@ -99,9 +107,5 @@ export {
   type IneligibilityPort,
   type ScenarioAStaleReason,
 } from './app/ineligibility-port.js';
-export {
-  projectExams,
-  readProfileSnapshotIn,
-  type MatchedProfileSnapshot,
-  type SnapshotExam,
-} from './infra/profile-snapshot.js';
+export { readProfileSnapshotIn } from './infra/profile-snapshot.js';
+export { projectExams, type MatchedProfileSnapshot, type SnapshotExam } from './domain/profile-snapshot.js';
