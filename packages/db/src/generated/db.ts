@@ -30,11 +30,13 @@ export type Timestamp = ColumnType<Date, Date | string, Date | string>;
 export interface AppsApplication {
   admission_season: string;
   applicant_id: string;
+  blueprint_attempt: Generated<number>;
   compiled_blueprint_id: string | null;
   created_at: Generated<Timestamp>;
   decided_at: Timestamp | null;
   decision_outcome: string | null;
   external_application_ref: string | null;
+  eligibility_reasons_json: Json | null;
   eligibility_verdict: string | null;
   id: string;
   matched_profile_snapshot_json: Json | null;

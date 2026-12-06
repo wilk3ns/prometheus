@@ -11,7 +11,8 @@ import {
 } from '../src/modules/commerce/domain/cfo-guards.js';
 import { scenarioAStaleReason } from '../src/modules/commerce/domain/scenario-a.js';
 import { planSwap, type SwapOrigin } from '../src/modules/commerce/domain/swap.js';
-import { RECORDING_CAPACITY, RecordingBlueprintResolution, projectExams } from '../src/modules/apps/index.js';
+import { projectExams } from '../src/modules/apps/index.js';
+import { RECORDING_CAPACITY, RecordingBlueprint } from './support/blueprint-recorder.js';
 import { PRM_ALPHABET, peerCodeFromBytes } from '../src/modules/commerce/domain/prm-code.js';
 import { computeVatCreditNoteReduction } from '../src/modules/commerce/domain/vat-credit-note.js';
 
@@ -167,7 +168,7 @@ describe('[T5-G3][H-1] scenarioAStaleReason (the state CAS of enterScenarioA)', 
     for (const itemStatus of ['SWAPPED_PRE_PREFILL', 'CREDITED_INELIGIBLE', 'REFUND_PENDING', 'REFUNDED'])
       expect(scenarioAStaleReason({ ...facts, itemStatus }), itemStatus).toBe('ITEM_NOT_ACTIVE');
     expect(scenarioAStaleReason({ ...facts, frozenProfileVersion: 4 })).toBe('PROFILE_DRIFT');
-    expect(scenarioAStaleReason({ ...facts, frozenProfileVersion: null })).toBe('PROFILE_DRIFT');
+    expect(scenarioAStaleReason({ ...facts, frozenProfileVersion: null })).toBe('SNAPSHOT_MISSING'); // TECH_CONSULT-11 Q1: no snapshot is not a drift
   });
 });
 
@@ -197,9 +198,9 @@ describe('[T5-G3][M-5] projectExams: the profile snapshot keeps a typed whitelis
   });
 });
 
-describe('[T5-G3][M-3] RecordingBlueprintResolution is bounded', () => {
+describe('[T5-G3][M-3] RecordingBlueprint (test double) is bounded', () => {
   it('remembers each application once, in order, and at most RECORDING_CAPACITY of them (the oldest are dropped)', async () => {
-    const port = new RecordingBlueprintResolution();
+    const port = new RecordingBlueprint();
     await port.start('a');
     await port.start('b');
     await port.start('a');

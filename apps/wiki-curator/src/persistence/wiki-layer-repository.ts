@@ -1,3 +1,4 @@
+import type { QuarantineReasonCode } from '../curator/quarantine-reason.js';
 import type {
   Citation,
   DiscoveredLink,
@@ -48,6 +49,8 @@ export interface NodeWrite<L extends WikiLayer = WikiLayer> {
   readonly actor: RevisionActor;
   readonly reason: string;
   readonly verifiedAt: Date;
+  /** Required when `depth = 'QUARANTINED'` (the revision row carries it); ignored otherwise. */
+  readonly quarantineReasonCode?: QuarantineReasonCode;
   /**
    * Provenance of the evidence (P1, recorded in the revision): `VERIFIED_CITATIONS` for AI-curated nodes
    * (every required path cited and validated), `GOLDEN_FIXTURE` for Architect-supplied golden records,
@@ -68,6 +71,8 @@ export interface QuarantineWrite {
   readonly expectedVersion: number;
   readonly actor: RevisionActor;
   readonly reason: string;
+  /** Stored on the `node_revision` row (ENG-T5 4.2): why the node left the matchable set. */
+  readonly reasonCode: QuarantineReasonCode;
   /** The rejected proposal / evidence, kept in the revision ledger for review. */
   readonly evidence: unknown;
 }
@@ -99,6 +104,23 @@ export interface WikiLayerStore {
   recordRejectedProposal(write: QuarantineWrite): Promise<void>;
   setCard(target: CardTarget, card: SliceCard | null): Promise<void>;
   upsertProgramSearchText(programId: string, searchText: string): Promise<void>;
+  /**
+   * ACTIVE program season specs of `season` that stop being matchable when this node is QUARANTINED (the spec itself; the
+   * specs of a university / city / country / origin rule's destination). Read BEFORE the node is written.
+   */
+  countActiveSpecsHiddenBy(layer: WikiLayer, nodeKey: string, season: string): Promise<number>;
+  /** Every QUARANTINED node (optionally of one layer / one key): the worklist of the `revalidate-quarantined` ops CLI. */
+  listQuarantined(filter?: {
+    readonly layer?: WikiLayer;
+    readonly nodeKey?: string;
+  }): Promise<Array<{ readonly layer: WikiLayer; readonly nodeKey: string; readonly version: number }>>;
+  /** Appends the HUMAN `node_revision` receipt of an ops revalidation request (no node column changes, no version bump). */
+  recordHumanReceipt(receipt: {
+    readonly layer: WikiLayer;
+    readonly nodeKey: string;
+    readonly version: number;
+    readonly reason: string;
+  }): Promise<void>;
   /** Housing rows of a university, newest rates season first. */
   listHousing(universityId: string): Promise<StoredNode<'HOUSING'>[]>;
   /** Program specs of a university for one season. */

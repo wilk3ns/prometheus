@@ -1,0 +1,221 @@
+import { describe, expect, it } from 'vitest';
+import type { WikiLayer } from '@prometheus/contracts';
+import type { GateFailure } from '../src/curator/publish-gate.js';
+import { quarantineReasonCode } from '../src/curator/quarantine-reason.js';
+import { verifyWorkflowId } from '../src/curator/workflows.js';
+import type { NodeTarget } from '../src/curator/pipeline.js';
+import {
+  revalidateQuarantined,
+  validateRevalidateRequest,
+  type RevalidateDeps,
+} from '../src/ops/revalidate-quarantined.js';
+import {
+  VerifyRequestServer,
+  type VerifyRequestRow,
+  type VerifyServerDeps,
+} from '../src/ops/verify-requests.js';
+
+/** [T5-M-B][ENG-T5 4.2][TECH_CONSULT-9 H4] reason codes, the verification inbox server and the revalidation CLI (pure parts, fakes). */
+const err = (code: string) => ({ code, path: 'p', detail: 'd' }) as never;
+
+describe('[T5-M-B] quarantine reason code: a fixed priority over validator errors, lock conflicts and gate failures', () => {
+  const none = { errors: [], lockConflicts: [], gateFailures: [] as GateFailure[] };
+  it('maps each failure to its stored code', () => {
+    expect(quarantineReasonCode({ ...none, lockConflicts: [{ path: 'x', pinned: 1, proposed: 2 }] })).toBe(
+      'LOCK_CONFLICT',
+    );
+    expect(quarantineReasonCode({ ...none, errors: [err('VALUE_NOT_ENTAILED')] })).toBe('ENTAILMENT_FAILED');
+    for (const c of ['QUOTE_NOT_FOUND', 'QUOTE_TOO_SHORT', 'REQUIRED_PATH_UNCITED', 'NO_CITATIONS'])
+      expect(quarantineReasonCode({ ...none, errors: [err(c)] }), c).toBe('QUOTE_MISSING');
+    expect(quarantineReasonCode({ ...none, gateFailures: ['DISCREPANCIES'] })).toBe('VERIFIER_DISCREPANCY');
+    expect(quarantineReasonCode({ ...none, gateFailures: ['SCORE_BELOW_THRESHOLD'] })).toBe(
+      'SCORE_BELOW_THRESHOLD',
+    );
+    expect(quarantineReasonCode({ ...none, errors: [err('DATE_WINDOW_INVERTED')] })).toBe('OTHER');
+    expect(quarantineReasonCode(none)).toBe('OTHER');
+  });
+  it('priority: a lock conflict beats entailment beats a missing quote beats the verifier', () => {
+    const all = {
+      errors: [err('VALUE_NOT_ENTAILED'), err('QUOTE_NOT_FOUND')],
+      lockConflicts: [{ path: 'x', pinned: 1, proposed: 2 }],
+      gateFailures: ['DISCREPANCIES'] as GateFailure[],
+    };
+    expect(quarantineReasonCode(all)).toBe('LOCK_CONFLICT');
+    expect(quarantineReasonCode({ ...all, lockConflicts: [] })).toBe('ENTAILMENT_FAILED');
+    expect(quarantineReasonCode({ ...all, lockConflicts: [], errors: [err('QUOTE_NOT_FOUND')] })).toBe(
+      'QUOTE_MISSING',
+    );
+    expect(quarantineReasonCode({ ...all, lockConflicts: [], errors: [] })).toBe('VERIFIER_DISCREPANCY');
+  });
+});
+
+describe('[T5-M-B] workflow ids: a revalidation is never the same run as the automatic verification', () => {
+  const target: NodeTarget = {
+    layer: 'PROGRAM_SPEC',
+    nodeKey: 'u:bsc:2027-FALL',
+    season: '2027-FALL',
+    targetKey: 'u:bsc:2027-FALL',
+    countryIso2: 'PL',
+  };
+  it('wiki-verify:{layer}:{node}:{season}:{version} vs wiki-revalidate:...', () => {
+    expect(verifyWorkflowId(target, 3)).toBe('wiki-verify:PROGRAM_SPEC:u:bsc:2027-FALL:2027-FALL:3');
+    expect(verifyWorkflowId({ ...target, revalidation: { actor: 'ops-admin' } }, 3)).toBe(
+      'wiki-revalidate:PROGRAM_SPEC:u:bsc:2027-FALL:2027-FALL:3',
+    );
+  });
+});
+
+describe('[T5-M-B] VerifyRequestServer', () => {
+  const row = (
+    nodeKey: string,
+    expectedVersion: number,
+    layer: WikiLayer = 'PROGRAM_SPEC',
+  ): VerifyRequestRow => ({
+    layer,
+    nodeKey,
+    season: '2027-FALL',
+    expectedVersion,
+    requestedAt: new Date(),
+  });
+  const node = (depth: 'BASELINE' | 'DEEP_VERIFIED' | 'QUARANTINED', version: number) => ({ depth, version });
+  const build = (
+    rows: VerifyRequestRow[],
+    nodes: Record<string, ReturnType<typeof node> | undefined>,
+    targets: Record<string, string>,
+  ) => {
+    const started: Array<[NodeTarget, number]> = [];
+    const events: Array<Record<string, unknown>> = [];
+    const deps: VerifyServerDeps = {
+      source: { pending: () => Promise.resolve(rows) },
+      layers: { findNode: ((_l: string, k: string) => Promise.resolve(nodes[k])) as never },
+      targets: {
+        findTargetByKey: (k) =>
+          Promise.resolve(
+            targets[k] === undefined ? undefined : ({ targetKey: k, countryIso2: targets[k] } as never),
+          ),
+      },
+      start: (t, v) => {
+        started.push([t, v]);
+        return Promise.resolve();
+      },
+      log: (e) => events.push(e),
+    };
+    return { server: new VerifyRequestServer(deps), started, events };
+  };
+
+  it('starts WF-03 only for a node still BASELINE at the requested version, with the target bound to the node key', async () => {
+    const t = build(
+      [row('a', 2), row('b', 1), row('c', 1), row('d', 4)],
+      { a: node('BASELINE', 2), b: node('BASELINE', 2), c: node('DEEP_VERIFIED', 1), d: undefined },
+      { a: 'PL' },
+    );
+    expect(await t.server.tick()).toEqual({ seen: 4, started: 1, skipped: 3, unbound: 0, failed: 0 });
+    expect(t.started).toEqual([
+      [{ layer: 'PROGRAM_SPEC', nodeKey: 'a', season: '2027-FALL', targetKey: 'a', countryIso2: 'PL' }, 2],
+    ]);
+  });
+
+  it('an unbound node (no crawl target) is never started and reported ONCE as P1 WIKI_VERIFY_UNBOUND across polls', async () => {
+    const t = build([row('PL-X', 1, 'CITY')], { 'PL-X': node('BASELINE', 1) }, {});
+    expect((await t.server.tick()).unbound).toBe(1);
+    expect((await t.server.tick()).unbound).toBe(1);
+    expect(t.started).toEqual([]);
+    expect(t.events).toEqual([
+      { event: 'WIKI_VERIFY_UNBOUND', severity: 'P1', layer: 'CITY', node_id: 'PL-X' },
+    ]);
+  });
+
+  it('a failing row is reported (P2) and does not stop the batch; serve() stops on abort', async () => {
+    const events: Array<Record<string, unknown>> = [];
+    let calls = 0;
+    const server = new VerifyRequestServer({
+      source: { pending: () => Promise.resolve([row('a', 1), row('b', 1)]) },
+      layers: { findNode: (() => Promise.resolve(node('BASELINE', 1))) as never },
+      targets: { findTargetByKey: (k) => Promise.resolve({ targetKey: k, countryIso2: 'PL' } as never) },
+      start: () => {
+        calls += 1;
+        return calls === 1 ? Promise.reject(new Error('boom')) : Promise.resolve();
+      },
+      log: (e) => events.push(e),
+    });
+    expect(await server.tick()).toMatchObject({ started: 1, failed: 1 });
+    expect(events[0]).toMatchObject({ event: 'WIKI_VERIFY_REQUEST_FAILED', severity: 'P2', node_id: 'a' });
+    const stop = new AbortController();
+    const done = server.serve(stop.signal, 5);
+    await new Promise((r) => setTimeout(r, 30));
+    stop.abort();
+    await done;
+    expect(calls).toBeGreaterThan(2);
+  });
+});
+
+describe('[T5-M-B] revalidate-quarantined (pure parts)', () => {
+  it('reason >= 10 characters and an admin handle are required before anything runs', () => {
+    expect(() => validateRevalidateRequest({ actor: 'ops-admin', reason: '123456789' })).toThrow(
+      /at least 10/,
+    );
+    expect(() => validateRevalidateRequest({ actor: 'x', reason: '1234567890' })).toThrow(/admin handle/);
+    expect(() => validateRevalidateRequest({ actor: 'ops-admin', reason: '1234567890' })).not.toThrow();
+  });
+
+  const deps = (quarantined: Array<{ layer: WikiLayer; nodeKey: string; version: number }>) => {
+    const receipts: unknown[] = [];
+    const verified: Array<[NodeTarget, number]> = [];
+    const d: RevalidateDeps = {
+      layers: {
+        listQuarantined: () => Promise.resolve(quarantined),
+        recordHumanReceipt: (r) => (receipts.push(r), Promise.resolve()),
+        transaction: (work) => work({ recordHumanReceipt: (r) => (receipts.push(r), Promise.resolve()) }),
+      },
+      targets: {
+        findTargetByKey: (k) =>
+          Promise.resolve(k.startsWith('bound') ? ({ targetKey: k, countryIso2: 'PL' } as never) : undefined),
+      },
+      verify: (t, v) => {
+        verified.push([t, v]);
+        return Promise.resolve({ status: 'DEEP_VERIFIED' });
+      },
+      log: () => undefined,
+    };
+    return { d, receipts, verified };
+  };
+  const req = { actor: 'ops-admin', reason: 'a long enough reason', dryRun: false };
+
+  it('a dry run writes no receipt and starts nothing; a real run writes the HUMAN receipt first and marks the target as a revalidation', async () => {
+    const q = [{ layer: 'PROGRAM_SPEC' as const, nodeKey: 'bound:p:2027-FALL', version: 4 }];
+    const dry = deps(q);
+    expect(await revalidateQuarantined(dry.d, { ...req, dryRun: true })).toEqual([
+      { ...q[0], outcome: 'DRY_RUN' },
+    ]);
+    expect(dry.receipts).toEqual([]);
+    expect(dry.verified).toEqual([]);
+    const real = deps(q);
+    const lines = await revalidateQuarantined(real.d, req);
+    expect(lines[0]).toMatchObject({ outcome: 'RERUN', status: 'DEEP_VERIFIED' });
+    expect(real.receipts).toEqual([
+      { ...q[0], reason: '[CLI:ops-admin] revalidate-quarantined: a long enough reason' },
+    ]);
+    expect(real.verified[0]?.[0]).toMatchObject({
+      season: '2027-FALL',
+      revalidation: { actor: 'ops-admin' },
+    });
+    expect(real.verified[0]?.[1]).toBe(4);
+  });
+
+  it('a node with no crawl target (UNBOUND_TARGET) or no season in its key (NEEDS_SEASON) is reported and left alone; --season supplies it', async () => {
+    const q = [
+      { layer: 'PROGRAM_SPEC' as const, nodeKey: 'other:p:2027-FALL', version: 1 },
+      { layer: 'CITY' as const, nodeKey: 'bound-city', version: 1 },
+    ];
+    const t = deps(q);
+    expect((await revalidateQuarantined(t.d, req)).map((l) => l.outcome)).toEqual([
+      'UNBOUND_TARGET',
+      'NEEDS_SEASON',
+    ]);
+    expect(t.receipts).toEqual([]);
+    const withSeason = deps(q);
+    expect(
+      (await revalidateQuarantined(withSeason.d, { ...req, season: '2027-FALL' })).map((l) => l.outcome),
+    ).toEqual(['UNBOUND_TARGET', 'RERUN']);
+  });
+});

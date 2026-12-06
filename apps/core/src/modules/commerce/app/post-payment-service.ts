@@ -21,7 +21,7 @@ export class PostPaymentService {
     try {
       await this.blueprint.start(applicationId);
     } catch {
-      // never undo a committed swap / payment (M-B adds the WF-21 sweep that restarts applications stuck PAID_RESOLVING_REQ; none exists yet)
+      // never undo a committed swap / payment (the WF-21 `blueprintRestart` sweep starts WF-02 for any application still PAID_RESOLVING_REQ after 2 min with no workflow row)
       this.log({ event: 'BLUEPRINT_START_FAILED', severity: 'P1', applicationId });
     }
   }

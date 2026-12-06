@@ -1,0 +1,340 @@
+import {
+  AcceptedPriorFields,
+  EntranceRequirement,
+  EquivalencyPolicy,
+  MinorConsent,
+} from '@prometheus/contracts';
+import type { Database } from '@prometheus/db';
+import { z } from 'zod';
+import type { ApplicationFacts, BlueprintWikiPort, ResolvedRefs } from '../app/blueprint-ports.js';
+import type { BlueprintLayer, BlueprintSources, NodeDepth, NodeRef } from '../domain/blueprint.js';
+
+/**
+ * `BlueprintWikiPort` over `app_core` (SELECT on `wiki.*`, INSERT on the core-owned `apps.wiki_verify_request` inbox).
+ * The core never writes the wiki: a BASELINE node is only ever REQUESTED here; the curator (`serve-verify-requests`)
+ * reads the inbox and is the single writer (ENG-T5 ADR-S-T5-01).
+ *
+ * Node keys follow the curator's layer descriptors: COUNTRY `{iso2}:{season}`, CITY `{city_id}`, ORIGIN_EQUIVALENCY
+ * `{dest}:{citizenship}:{diploma_country}:{diploma_type}:{season}` (`'**'` citizenship only for IB / A_LEVEL), UNIVERSITY
+ * `{id}`, HOUSING `{university_id}:{rates_season}` (the newest rates season; optional), PROGRAM_SPEC `{program_id}:{season}`.
+ */
+const UNIVERSAL_DIPLOMAS: ReadonlySet<string> = new Set(['IB', 'A_LEVEL']);
+const depth = (value: string): NodeDepth => {
+  if (value === 'BASELINE' || value === 'DEEP_VERIFIED' || value === 'QUARANTINED') return value;
+  throw new RangeError(`unknown verification_depth ${value}`);
+};
+
+const Consents = z.array(MinorConsent);
+const Exams = z.array(EntranceRequirement);
+
+export class KyselyBlueprintWiki implements BlueprintWikiPort {
+  constructor(private readonly db: Database) {}
+
+  async resolveRefs(facts: ApplicationFacts): Promise<ResolvedRefs> {
+    const light = await this.refsOf(facts);
+    return { refs: light.refs, missing: light.missing };
+  }
+
+  async loadSources(
+    facts: ApplicationFacts,
+    refs: readonly NodeRef[],
+  ): ReturnType<BlueprintWikiPort['loadSources']> {
+    const read = await this.read(facts);
+    const same =
+      read.missing.length === 0 &&
+      read.refs.length === refs.length &&
+      refs.every((r) =>
+        read.refs.some(
+          (x) =>
+            x.layer === r.layer && x.nodeKey === r.nodeKey && x.version === r.version && x.depth === r.depth,
+        ),
+      );
+    if (!same || read.sources === undefined) return 'CHANGED';
+    return read.sources;
+  }
+
+  async requestVerify(refs: readonly NodeRef[], season: string): Promise<void> {
+    if (refs.length === 0) return;
+    await this.db
+      .insertInto('apps.wiki_verify_request')
+      .values(
+        refs.map((r) => ({
+          layer: r.layer,
+          node_key: r.nodeKey,
+          season,
+          expected_version: r.version,
+        })),
+      )
+      .onConflict((oc) => oc.doNothing())
+      .execute();
+  }
+
+  /** The node refs only (ids, versions, depths): what every 15 s poll of a waiting WF-02 reads. */
+  private async refsOf(facts: ApplicationFacts): Promise<{
+    refs: NodeRef[];
+    missing: BlueprintLayer[];
+    keys?: {
+      specId: string;
+      universityId: string;
+      cityId: string;
+      countryKey: string;
+      originId: string;
+      housingId: string | null;
+    };
+  }> {
+    const snapshot = facts.snapshot;
+    if (snapshot === null)
+      throw new RangeError('a blueprint is never read for an application without a snapshot');
+    const season = facts.admissionSeason;
+    const refs: NodeRef[] = [];
+    const missing: BlueprintLayer[] = [];
+    const spec = await this.db
+      .selectFrom('wiki.program_season_spec')
+      .select(['id', 'program_id', 'admission_season', 'version', 'verification_depth'])
+      .where('id', '=', facts.specId)
+      .executeTakeFirst();
+    const program = await this.db
+      .selectFrom('wiki.program')
+      .select('university_id')
+      .where('id', '=', facts.programId)
+      .executeTakeFirst();
+    if (spec === undefined || program === undefined) return { refs, missing: ['PROGRAM_SPEC'] };
+    refs.push({
+      layer: 'PROGRAM_SPEC',
+      nodeKey: `${spec.program_id}:${spec.admission_season}`,
+      version: spec.version,
+      depth: depth(spec.verification_depth),
+    });
+    const uni = await this.db
+      .selectFrom('wiki.university')
+      .select(['id', 'city_id', 'country_iso2', 'version', 'verification_depth'])
+      .where('id', '=', program.university_id)
+      .executeTakeFirst();
+    if (uni === undefined) return { refs, missing: ['UNIVERSITY'] };
+    refs.push({
+      layer: 'UNIVERSITY',
+      nodeKey: uni.id,
+      version: uni.version,
+      depth: depth(uni.verification_depth),
+    });
+    // the four layers hang off the university only: read them side by side (a poll is a latency, not a load, question)
+    const [city, country, origin, housing] = await Promise.all([
+      this.db
+        .selectFrom('wiki.city_profile')
+        .select(['id', 'version', 'verification_depth'])
+        .where('id', '=', uni.city_id)
+        .executeTakeFirst(),
+      this.db
+        .selectFrom('wiki.destination_country_rule')
+        .select(['id', 'country_iso2', 'admission_season', 'version', 'verification_depth'])
+        .where('country_iso2', '=', uni.country_iso2)
+        .where('admission_season', '=', season)
+        .executeTakeFirst(),
+      this.findOrigin(uni.country_iso2, season, snapshot),
+      this.db
+        .selectFrom('wiki.university_housing')
+        .select(['id', 'university_id', 'rates_season', 'version', 'verification_depth'])
+        .where('university_id', '=', uni.id)
+        .orderBy('rates_season', 'desc')
+        .limit(1)
+        .executeTakeFirst(),
+    ]);
+    if (city === undefined) missing.push('CITY');
+    else
+      refs.push({
+        layer: 'CITY',
+        nodeKey: city.id,
+        version: city.version,
+        depth: depth(city.verification_depth),
+      });
+    if (country === undefined) missing.push('COUNTRY');
+    else
+      refs.push({
+        layer: 'COUNTRY',
+        nodeKey: `${country.country_iso2}:${country.admission_season}`,
+        version: country.version,
+        depth: depth(country.verification_depth),
+      });
+    if (origin === undefined) missing.push('ORIGIN_EQUIVALENCY');
+    else
+      refs.push({
+        layer: 'ORIGIN_EQUIVALENCY',
+        nodeKey: [
+          origin.destination_country_iso2,
+          origin.citizenship_country,
+          origin.diploma_origin_country,
+          origin.diploma_type,
+          origin.admission_season,
+        ].join(':'),
+        version: origin.version,
+        depth: depth(origin.verification_depth),
+      });
+    if (housing !== undefined)
+      refs.push({
+        layer: 'HOUSING',
+        nodeKey: `${housing.university_id}:${housing.rates_season}`,
+        version: housing.version,
+        depth: depth(housing.verification_depth),
+      });
+    if (missing.length > 0 || country === undefined || city === undefined || origin === undefined)
+      return { refs, missing };
+    return {
+      refs,
+      missing,
+      keys: {
+        specId: spec.id,
+        universityId: uni.id,
+        cityId: city.id,
+        countryKey: country.id,
+        originId: origin.id,
+        housingId: housing?.id ?? null,
+      },
+    };
+  }
+
+  /** The full node facts of a compile (the heavy columns), for refs that `refsOf` just resolved. */
+  private async read(facts: ApplicationFacts): Promise<{
+    refs: NodeRef[];
+    missing: BlueprintLayer[];
+    sources?: { sources: BlueprintSources; specId: string; originRuleId: string };
+  }> {
+    const snapshot = facts.snapshot;
+    if (snapshot === null)
+      throw new RangeError('a blueprint is never read for an application without a snapshot');
+    const light = await this.refsOf(facts);
+    const { refs, missing, keys } = light;
+    if (keys === undefined) return { refs, missing };
+    const season = facts.admissionSeason;
+    const spec = await this.db
+      .selectFrom('wiki.program_season_spec')
+      .selectAll()
+      .where('id', '=', keys.specId)
+      .executeTakeFirstOrThrow();
+    const program = await this.db
+      .selectFrom('wiki.program')
+      .select(['degree_level', 'instruction_language'])
+      .where('id', '=', facts.programId)
+      .executeTakeFirstOrThrow();
+    const uni = await this.db
+      .selectFrom('wiki.university')
+      .selectAll()
+      .where('id', '=', keys.universityId)
+      .executeTakeFirstOrThrow();
+    const city = await this.db
+      .selectFrom('wiki.city_profile')
+      .selectAll()
+      .where('id', '=', keys.cityId)
+      .executeTakeFirstOrThrow();
+    const country = await this.db
+      .selectFrom('wiki.destination_country_rule')
+      .selectAll()
+      .where('id', '=', keys.countryKey)
+      .executeTakeFirstOrThrow();
+    const origin = await this.db
+      .selectFrom('wiki.origin_equivalency_rule')
+      .selectAll()
+      .where('id', '=', keys.originId)
+      .executeTakeFirstOrThrow();
+    const housing =
+      keys.housingId === null
+        ? undefined
+        : await this.db
+            .selectFrom('wiki.university_housing')
+            .selectAll()
+            .where('id', '=', keys.housingId)
+            .executeTakeFirstOrThrow();
+    const sources: BlueprintSources = {
+      season,
+      programId: facts.programId,
+      citizenship: snapshot.citizenship_country,
+      diplomaOrigin: snapshot.diploma_country,
+      diplomaType: snapshot.diploma_type,
+      refs,
+      country: { rulesPayload: asObject(country.rules_payload_json) },
+      city: {
+        id: city.id,
+        monthlyLivingMinEur: city.monthly_living_min_eur,
+        minorConsents: Consents.parse(city.minor_consents_json),
+      },
+      origin: {
+        policy: EquivalencyPolicy.parse(origin.equivalency_policy),
+        leadDays: origin.national_recognition_lead_days,
+        ruSectorTranslationExempt: origin.ru_sector_translation_exempt,
+        paperApostilleAccepted: origin.paper_apostille_accepted,
+        eApostilleAccepted: origin.e_apostille_accepted,
+        minorConsents: Consents.parse(origin.minor_consents_json),
+        legalization: asObject(origin.legalization_rules_json),
+      },
+      university: {
+        id: uni.id,
+        portalUrl: uni.portal_url,
+        sendsEmailNotifications: uni.sends_email_notifications,
+        primaryPortalType: uni.primary_portal_type,
+        creditCardAccepted: uni.credit_card_accepted,
+        minorConsents: Consents.parse(uni.minor_consents_json),
+      },
+      housing:
+        housing === undefined
+          ? null
+          : {
+              ratesSeason: housing.rates_season,
+              portalUrl: housing.portal_url,
+              monthlyMinEur: housing.monthly_min_eur,
+              monthlyMaxEur: housing.monthly_max_eur,
+            },
+      spec: {
+        degreeLevel: program.degree_level,
+        instructionLanguage: program.instruction_language,
+        closeAt: new Date(spec.app_window_close_at).toISOString(),
+        qualifiedDocsDeadlineAt:
+          spec.qualified_docs_deadline_at === null
+            ? null
+            : new Date(spec.qualified_docs_deadline_at).toISOString(),
+        minGpa100: spec.min_gpa_100 === null ? null : Number(spec.min_gpa_100),
+        acceptedPriorFields: AcceptedPriorFields.parse(spec.accepted_prior_fields_json),
+        schooling11yrOverride:
+          spec.schooling_11yr_override === null
+            ? null
+            : EquivalencyPolicy.parse(spec.schooling_11yr_override),
+        requiredEntranceExams: Exams.parse(spec.required_entrance_exams_json),
+        programRequirements: asObject(spec.program_requirements_json),
+      },
+    };
+    return { refs, missing, sources: { sources, specId: spec.id, originRuleId: origin.id } };
+  }
+
+  private async findOrigin(
+    destination: string,
+    season: string,
+    s: { citizenship_country: string; diploma_country: string; diploma_type: string },
+  ) {
+    const q = (citizenship: string) =>
+      this.db
+        .selectFrom('wiki.origin_equivalency_rule')
+        .select([
+          'id',
+          'destination_country_iso2',
+          'citizenship_country',
+          'diploma_origin_country',
+          'diploma_type',
+          'admission_season',
+          'version',
+          'verification_depth',
+        ])
+        .where('destination_country_iso2', '=', destination)
+        .where('citizenship_country', '=', citizenship)
+        .where('diploma_origin_country', '=', s.diploma_country)
+        .where('diploma_type', '=', s.diploma_type)
+        .where('admission_season', '=', season)
+        .executeTakeFirst();
+    const exact = await q(s.citizenship_country);
+    if (exact !== undefined || !UNIVERSAL_DIPLOMAS.has(s.diploma_type)) return exact;
+    return q('**'); // only the citizenship may be universal (ENG-T2 5.2 / LOW-2)
+  }
+}
+
+function asObject(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}

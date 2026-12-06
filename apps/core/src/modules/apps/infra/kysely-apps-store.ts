@@ -162,6 +162,29 @@ export async function scheduleTimerIn(trx: Trx | Database, ids: IdGen, t: NewTim
     .execute();
 }
 
+/** Several timers in ONE statement (each `dedupeKey` is still a no-op the second time). */
+export async function scheduleTimersIn(
+  trx: Trx | Database,
+  ids: IdGen,
+  timers: readonly NewTimer[],
+): Promise<void> {
+  if (timers.length === 0) return;
+  await trx
+    .insertInto('apps.due_timer')
+    .values(
+      timers.map((t) => ({
+        id: ids.next(),
+        kind: t.kind,
+        dedupe_key: t.dedupeKey,
+        target_id: t.targetId,
+        payload_json: JSON.stringify(t.payload ?? {}),
+        run_at: t.runAt,
+      })),
+    )
+    .onConflict((oc) => oc.column('dedupe_key').doNothing())
+    .execute();
+}
+
 /** Cancels the pending timers of `targetId` (optionally of some kinds only). */
 export async function cancelTimersIn(
   trx: Trx | Database,

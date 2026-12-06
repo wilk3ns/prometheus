@@ -8,7 +8,7 @@ import {
   type EnterScenarioAResult,
   type IneligibilityPort,
 } from '../../apps/index.js';
-import { scenarioAStaleReason } from '../domain/scenario-a.js';
+import { isZeroCash, scenarioAAlreadyEntered, scenarioAStaleReason } from '../domain/scenario-a.js';
 import { parseLegs } from '../domain/swap-legs.js';
 import type { CommerceRunner } from './commerce-runner.js';
 import { LockSetChanged } from './lock-set.js';
@@ -25,7 +25,7 @@ const LOCK_SET_RETRIES = 2;
  * `IneligibilityPort` over commerce (ENG-T5 4.1, TECH_CONSULT-9 M4 / M11, TECH_CONSULT-10 H-1): the WF-02 transition
  * "the compiled blueprint turned this application INELIGIBLE". It owns its transaction and the whole lock order, as
  * T-SWAP and T-SCEN do: L0 (runner), L1 buyer + referrers and L2 every lineage order (`lockScope`), L4 application, L5
- * item; then ONE state CAS (`scenarioAStaleReason`) before any write. A swap that won, a replay, a settled item or a
+ * item; then the replay check (`ALREADY_ENTERED`) and ONE state CAS (`scenarioAStaleReason`) before any write. A swap that won, a replay, a settled item or a
  * changed profile answer `STALE` and write nothing, arm no timer.
  *
  *  - application -> `CANCELLED_INELIGIBLE`, `eligibility_verdict = 'INELIGIBLE'`;
@@ -43,7 +43,7 @@ export class KyselyScenarioAEntryStore implements IneligibilityPort {
   async enterScenarioA(input: EnterScenarioAInput): Promise<EnterScenarioAResult> {
     for (let attempt = 0; ; attempt += 1) {
       try {
-        return await this.runner.ops((trx) => this.enterIn(trx, input));
+        return await this.runner.workflow((trx) => this.enterIn(trx, input));
       } catch (error) {
         if (!(error instanceof LockSetChanged) || attempt >= LOCK_SET_RETRIES) throw error;
         this.log({ event: 'LOCK_SET_CHANGED', severity: 'P1', applicationId: input.applicationId });
@@ -69,6 +69,23 @@ export class KyselyScenarioAEntryStore implements IneligibilityPort {
     if (app === undefined) return { kind: 'NOT_FOUND' };
     const item = await lockItem(trx, app.orderItemId);
     if (item === undefined) return { kind: 'NOT_FOUND' };
+    const entitled = BigInt(item.entitled_value_eur_cents);
+    const promoBacked = BigInt(item.promo_credit_backed_eur_cents);
+    const entered = await trx
+      .selectFrom('apps.application')
+      .select('eligibility_verdict')
+      .where('id', '=', app.id)
+      .executeTakeFirstOrThrow();
+    // MEDIUM-1: a replay after a commit whose answer was lost is the first-time result, not a stale verdict
+    if (
+      scenarioAAlreadyEntered({
+        appStatus: app.status,
+        eligibilityVerdict: entered.eligibility_verdict,
+        appItemId: app.orderItemId,
+        lockedItemId: item.id,
+      })
+    )
+      return { kind: 'ALREADY_ENTERED', itemId: item.id, zeroCash: isZeroCash(entitled, promoBacked) };
     const frozen = await trx
       .selectFrom('apps.application')
       .select(sql<number | null>`(matched_profile_snapshot_json ->> 'profile_version')::int`.as('v'))
@@ -84,13 +101,12 @@ export class KyselyScenarioAEntryStore implements IneligibilityPort {
     });
     if (stale !== undefined) return { kind: 'STALE', reason: stale };
 
-    const cash = BigInt(item.entitled_value_eur_cents) - BigInt(item.promo_credit_backed_eur_cents);
     await trx
       .updateTable('apps.application')
       .set({ status: 'CANCELLED_INELIGIBLE', eligibility_verdict: 'INELIGIBLE', updated_at: sql`now()` })
       .where('id', '=', app.id)
       .execute();
-    if (cash <= 0n) {
+    if (isZeroCash(entitled, promoBacked)) {
       await trx
         .updateTable('commerce.order_item')
         .set({ item_status: 'CREDITED_INELIGIBLE', scenario_a_choice_pending: false })

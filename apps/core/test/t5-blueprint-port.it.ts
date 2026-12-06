@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { RecordingBlueprintResolution } from '../src/modules/apps/index.js';
 import { openHarness, type Harness } from './support/core-it.js';
 import { commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
 import { captureEvents } from './support/voice-it.js';
@@ -9,7 +8,7 @@ import { captureEvents } from './support/voice-it.js';
 /**
  * [T5-G3][TECH_CONSULT-9 M4] `BlueprintResolutionPort`: T-PAID (CART) freezes the PII-free `matched_profile_snapshot_json`
  * (incl. `profile_version`) on every application it creates and hands the application ids to the port AFTER the commit;
- * a port failure never undoes a payment. M-B swaps the recording implementation for the WF-02 starter.
+ * a port failure never undoes a payment. The harness hands the commit a test-local recording double; the production composition runs the DBOS WF-02 starter (t5-wf02.it.ts).
  */
 describe('[T5-G3][M4] Blueprint resolution port and the frozen profile snapshot', () => {
   let h: Harness;
@@ -24,7 +23,10 @@ describe('[T5-G3][M4] Blueprint resolution port and the frozen profile snapshot'
     await h?.close();
   });
   const db = () => h.runtime.db;
-  const port = () => h.runtime.commerce.blueprint as RecordingBlueprintResolution;
+  const port = () => {
+    if (h.blueprintRecorder === undefined) throw new Error('this IT runs on the recording WF-02 double');
+    return h.blueprintRecorder;
+  };
 
   it('every application of a paid CART carries the snapshot (profile_version, derived is_minor, NO dob / name / contact) and is handed to the port once', async () => {
     const s = await c.buyer('bp-snapshot');

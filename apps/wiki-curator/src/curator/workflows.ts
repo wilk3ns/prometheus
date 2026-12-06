@@ -21,6 +21,7 @@ import {
   type Validated,
 } from './pipeline.js';
 import type { GateDecision } from './publish-gate.js';
+import { quarantineReasonCode } from './quarantine-reason.js';
 import type { LockConflict, ValidationError } from './validators.js';
 
 /**
@@ -81,10 +82,11 @@ export interface BaselineTargetSpec {
 }
 
 export function verifyWorkflowId(
-  target: Pick<NodeTarget, 'layer' | 'nodeKey' | 'season'>,
+  target: Pick<NodeTarget, 'layer' | 'nodeKey' | 'season' | 'revalidation'>,
   version: number,
 ): string {
-  return `wiki-verify:${target.layer}:${target.nodeKey}:${target.season}:${version}`;
+  const kind = target.revalidation === undefined ? 'wiki-verify' : 'wiki-revalidate';
+  return `${kind}:${target.layer}:${target.nodeKey}:${target.season}:${version}`;
 }
 
 export function baselineWorkflowId(season: string, batchId: string): string {
@@ -94,6 +96,11 @@ export function baselineWorkflowId(season: string, batchId: string): string {
 export interface CuratorWorkflows {
   /** Starts (or joins) WF-03 for `target` at the node's current version and waits for its result. */
   verify(target: NodeTarget, currentVersion: number): Promise<VerifyResult>;
+  /**
+   * Starts WF-03 under its deterministic id WITHOUT waiting for the result (ADR-S-T5-01): a second start of the same
+   * `wiki-verify:{layer}:{node}:{season}:{version}` joins the one run (DBOS dedupe = single-flight, `$0.50` / node).
+   */
+  startVerify(target: NodeTarget, currentVersion: number): Promise<{ readonly workflowId: string }>;
   baseline(season: string, batchId: string, targets: readonly BaselineTargetSpec[]): Promise<BaselineResult>;
 }
 
@@ -128,7 +135,8 @@ export function registerCuratorWorkflows(curator: DualPassCurator, cards: SliceC
       if (version !== expectedVersion)
         return idle('ABORTED', `node is at version ${version}, not ${expectedVersion}`);
       // P2: quarantine is sticky; only a human / ops action clears it (no model spend)
-      if (context.existing?.depth === 'QUARANTINED') return idle('KEPT_QUARANTINED', null);
+      if (context.existing?.depth === 'QUARANTINED' && target.revalidation === undefined)
+        return idle('KEPT_QUARANTINED', null);
 
       const gathered: Gathered = await step('gather', () => curator.gather(target.targetKey, workflowId));
       let feedback: string | null = null;
@@ -177,6 +185,11 @@ export function registerCuratorWorkflows(curator: DualPassCurator, cards: SliceC
                 mode === 'DEEP_VERIFIED'
                   ? `WF-03 ${workflowId}: publish gate PASS`
                   : `WF-03 ${workflowId}: ${gate.failures.join(',')}`,
+              reasonCode: quarantineReasonCode({
+                errors: validated.errors,
+                lockConflicts: validated.lockConflicts,
+                gateFailures: gate.failures,
+              }),
             }),
           );
           await step('cache-cards', () => cards.publish(outcome.materialized));
@@ -313,6 +326,11 @@ export function registerCuratorWorkflows(curator: DualPassCurator, cards: SliceC
             reason: gate.pass
               ? `WF-19 ${workflowId}: baseline`
               : `WF-19 ${workflowId}: ${gate.failures.join(',')}`,
+            reasonCode: quarantineReasonCode({
+              errors: validated.errors,
+              lockConflicts: validated.lockConflicts,
+              gateFailures: gate.failures,
+            }),
           }),
         );
         await step(`cache-cards-${i}`, () => cards.publish(outcome.materialized));
@@ -337,6 +355,11 @@ export function registerCuratorWorkflows(curator: DualPassCurator, cards: SliceC
         currentVersion,
       );
       return handle.getResult();
+    },
+    async startVerify(target, currentVersion) {
+      const workflowId = verifyWorkflowId(target, currentVersion);
+      await DBOS.startWorkflow(wf03, { workflowID: workflowId })(target, currentVersion);
+      return { workflowId };
     },
     async baseline(season, batchId, targets) {
       const handle = await DBOS.startWorkflow(wf19, { workflowID: baselineWorkflowId(season, batchId) })(

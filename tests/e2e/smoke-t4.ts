@@ -10,7 +10,7 @@
  *   9. POST /orders/parent-link -> POST /pay/resolve (no-store / no-referrer)
  *  10. POST /pay/checkout with the <18 guardian attestation (422 without it)
  *  11. the payer confirms (stripe-fake) -> signed `payment_intent.succeeded` -> POST /webhooks/stripe (401 unsigned)
- *  12. order PAID, applications PAID_RESOLVING_REQ, VÕS § 55 receipt in Mailpit (<= 60 s), DELIVERY_PROOF logged
+ *  12. order PAID, applications resolved by WF-02 (ENG-T5 M-B), VÕS § 55 receipt in Mailpit (<= 60 s), DELIVERY_PROOF logged
  *  13. chain-verify exit 0
  * Exits 0 only when every step passes. Runs the built `dist/` entry points exactly as production would.
  */
@@ -458,7 +458,7 @@ async function main(): Promise<void> {
 
     await step(
       12,
-      'order PAID, applications PAID_RESOLVING_REQ, VÕS § 55 receipt (<= 60 s), DELIVERY_PROOF',
+      'order PAID, applications resolved by WF-02, VÕS § 55 receipt (<= 60 s), DELIVERY_PROOF',
       async () => {
         const order = expectStatus(
           await api('GET', `/api/v1/orders/${link.orderId}`, { token }),
@@ -466,14 +466,42 @@ async function main(): Promise<void> {
           'GET /orders/:id',
         ).body;
         if (order['status'] !== 'PAID') throw new StepFailed(`order is ${String(order['status'])}`);
-        const apps = await db
-          .selectFrom('apps.application')
-          .select(['program_id', 'status'])
-          .where('order_id', '=', link.orderId)
-          .execute();
-        if (apps.length !== 2 || apps.some((a) => a.status !== 'PAID_RESOLVING_REQ')) {
-          throw new StepFailed(`applications ${JSON.stringify(apps)}`);
+        // T5 M-B: the payment commit starts WF-02 (the Blueprint Compiler). An application whose spec is DEEP_VERIFIED leaves
+        // PAID_RESOLVING_REQ within seconds; one whose spec is still BASELINE correctly WAITS and leaves an inbox request for
+        // the curator (it never compiles from BASELINE). T4 asserted PAID_RESOLVING_REQ before WF-02 existed.
+        const WF02_SETTLED = new Set([
+          'COLLECTING_DOCS',
+          'READY_TO_SUBMIT',
+          'OPS_REVIEW_REQ',
+          'CANCELLED_INELIGIBLE',
+        ]);
+        const read = () =>
+          db
+            .selectFrom('apps.application as a')
+            .innerJoin('wiki.program_season_spec as s', 's.id', 'a.program_season_spec_id')
+            .select(['a.program_id', 'a.status', 's.verification_depth as depth'])
+            .where('a.order_id', '=', link.orderId)
+            .execute();
+        const expectedOk = (rows: Awaited<ReturnType<typeof read>>) =>
+          rows.length === 2 &&
+          rows.every((a) =>
+            a.depth === 'DEEP_VERIFIED' ? WF02_SETTLED.has(a.status) : a.status === 'PAID_RESOLVING_REQ',
+          );
+        let apps = await read();
+        for (let i = 0; i < 150 && !expectedOk(apps); i += 1) {
+          await new Promise((r) => setTimeout(r, 200));
+          apps = await read();
         }
+        if (!expectedOk(apps)) throw new StepFailed(`WF-02 outcome unexpected: ${JSON.stringify(apps)}`);
+        for (const a of apps.filter((x) => x.depth !== 'DEEP_VERIFIED')) {
+          const req = await sql<{ n: string }>`
+            SELECT count(*) AS n FROM apps.wiki_verify_request WHERE node_key = ${`${a.program_id}:2027-FALL`}`.execute(
+            db,
+          );
+          if (Number(req.rows[0]?.n ?? 0) < 1)
+            throw new StepFailed(`no curator inbox request for ${a.program_id}`);
+        }
+        log(`  WF-02: ${apps.map((a) => `${a.program_id}=${a.status} (${a.depth})`).join(', ')}`);
         const receipt = await mailTo(email, `order #${String(order['order_ref'])}`, 60_000);
         const delivered = Date.now() - paidAt;
         await mailTo(`guardian.${email}`, `order #${String(order['order_ref'])}`, 10_000);

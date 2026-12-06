@@ -1,6 +1,10 @@
+import type { BlueprintResolutionPort } from './app/blueprint-port.js';
+import type { BlueprintSweepOutcome } from './app/blueprint-sweep.js';
+import type { TimerHandler, TimerKind } from './app/due-timers.js';
+
 /**
  * Public API of the `apps` module (ENG-T4 §1, §5): the Stage 3 -> 4 `apps.application` stub (PAID_RESOLVING_REQ;
- * the blueprint compiler is M-B of ENG-T5, reached through `BlueprintResolutionPort`) and the data-driven `apps.due_timer` with the WF-21 sweep. Other modules register
+ * the WF-02 blueprint compiler reached through `BlueprintResolutionPort`) and the data-driven `apps.due_timer` with the WF-21 sweep. Other modules register
  * their timer handlers at composition time; `apps` never imports them.
  */
 export {
@@ -29,11 +33,66 @@ export {
   type PackLock,
   type NewApplication,
 } from './infra/kysely-apps-store.js';
+export { type BlueprintResolutionPort } from './app/blueprint-port.js';
 export {
-  RecordingBlueprintResolution,
-  RECORDING_CAPACITY,
-  type BlueprintResolutionPort,
-} from './app/blueprint-port.js';
+  BlueprintResolver,
+  DEFAULT_BLUEPRINT_TUNING,
+  blueprintCacheKey,
+  type BlueprintOutcome,
+  type BlueprintTuning,
+  type DurableIo,
+} from './app/resolve-blueprint.js';
+export type {
+  ApplicationFacts,
+  ApplyOutcome,
+  BlueprintStorePort,
+  BlueprintWikiPort,
+  NoticePort,
+  NoticeRequest,
+  OrderSiblingState,
+  ResolvedRefs,
+} from './app/blueprint-ports.js';
+export { NoticeSender, type NoticeSource } from './app/notices.js';
+export { applicationTimerHandlers } from './app/timer-handlers.js';
+export {
+  BlueprintRestartSweep,
+  BLUEPRINT_RESTART_AFTER_MS,
+  type BlueprintSweepOutcome,
+} from './app/blueprint-sweep.js';
+export { KyselyBlueprintStore } from './infra/kysely-blueprint-store.js';
+export { KyselyBlueprintWiki } from './infra/kysely-blueprint-wiki.js';
+export { KyselyNoticeSource } from './infra/kysely-notice-source.js';
+export {
+  blueprintWorkflowId,
+  registerBlueprintWorkflow,
+  registerNoticeWorkflow,
+  type BlueprintStarter,
+} from './infra/dbos-blueprint.js';
+export {
+  compileBlueprint,
+  checklistFor,
+  extractDocuments,
+  type BlueprintArtifact,
+  type BlueprintPayload,
+  type BlueprintSources,
+  type NodeRef,
+} from './domain/blueprint.js';
+export {
+  strictest,
+  strictestOf,
+  DocumentConstraints,
+  isSatisfiable,
+  tightens,
+} from './domain/constraints.js';
+
+/** What the composition root receives from the apps module: the WF-02 starter, the WF-21 handlers and the restart sweep. */
+export interface AppsWiring {
+  readonly blueprint: BlueprintResolutionPort;
+  readonly timerHandlers: Partial<Record<TimerKind, TimerHandler>>;
+  readonly restartSweep: () => Promise<BlueprintSweepOutcome>;
+  /** WF-21: deletes `apps.wiki_verify_request` rows older than 7 days. */
+  readonly pruneVerifyRequests: () => Promise<{ readonly pruned: number }>;
+}
 export {
   type EnterScenarioAInput,
   type EnterScenarioAResult,

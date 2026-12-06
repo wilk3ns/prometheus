@@ -36,6 +36,8 @@ const BRANCHES: Record<string, string> = {
   blueprint_timer: `INSERT INTO apps.due_timer (id, kind, dedupe_key, target_id, run_at) VALUES ('${U}', 'BLUEPRINT_CONSOLIDATE_3M', 'k', '${U}', now())`,
   application_blueprint: `INSERT INTO apps.application (id, applicant_id, order_id, order_item_id, program_id, program_season_spec_id, admission_season, state_version) VALUES ('${U}', '${U}', '${U}', '${U}', 'p', '${U}', 's', 2)`,
   application_portal_url: `INSERT INTO apps.application (id, applicant_id, order_id, order_item_id, program_id, program_season_spec_id, admission_season, portal_url) VALUES ('${U}', '${U}', '${U}', '${U}', 'p', '${U}', 's', 'https://x')`,
+  application_attempt: `INSERT INTO apps.application (id, applicant_id, order_id, order_item_id, program_id, program_season_spec_id, admission_season, blueprint_attempt) VALUES ('${U}', '${U}', '${U}', '${U}', 'p', '${U}', 's', 2)`,
+  application_reasons: `INSERT INTO apps.application (id, applicant_id, order_id, order_item_id, program_id, program_season_spec_id, admission_season, eligibility_reasons_json) VALUES ('${U}', '${U}', '${U}', '${U}', 'p', '${U}', 's', '["GPA_BELOW_MIN"]')`,
   quarantine_reason: `INSERT INTO wiki.node_revision (id, layer, node_key, version, actor, after_json, reason, quarantine_reason_code) VALUES ('${U}', 'CITY', 'k', 1, 'HUMAN', '{}', 'r', 'OTHER')`,
 };
 
@@ -57,7 +59,8 @@ const CLEAN = [
   "DELETE FROM apps.due_timer WHERE kind = 'BLUEPRINT_CONSOLIDATE_3M'",
   `UPDATE apps.application SET compiled_blueprint_id = NULL, eligibility_verdict = NULL, matched_profile_snapshot_json = NULL,
      portal_url = NULL, sends_email_notifications = true, official_deadline_at = NULL, receipt_document_id = NULL,
-     portal_reminders_enabled = true, next_portal_reminder_at = NULL, decision_outcome = NULL, decided_at = NULL, state_version = 1`,
+     portal_reminders_enabled = true, next_portal_reminder_at = NULL, decision_outcome = NULL, decided_at = NULL, state_version = 1,
+     blueprint_attempt = 1, eligibility_reasons_json = NULL`,
   'UPDATE wiki.node_revision SET quarantine_reason_code = NULL WHERE quarantine_reason_code IS NOT NULL',
 ];
 

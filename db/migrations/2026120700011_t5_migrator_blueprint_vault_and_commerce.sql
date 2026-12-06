@@ -366,7 +366,11 @@ ALTER TABLE apps.application
   ADD COLUMN next_portal_reminder_at       timestamptz,
   ADD COLUMN decision_outcome              text CHECK (decision_outcome IS NULL OR decision_outcome IN ('ACCEPTED','REJECTED','WAITLISTED','WITHDRAWN')),
   ADD COLUMN decided_at                    timestamptz,
-  ADD COLUMN state_version                 integer NOT NULL DEFAULT 1 CHECK (state_version >= 1);
+  ADD COLUMN state_version                 integer NOT NULL DEFAULT 1 CHECK (state_version >= 1),
+  -- TECH_CONSULT-10 M-3: WF-02 runs as `blueprint:{application_id}:{attempt}`; only an Ops re-resolve raises the attempt
+  ADD COLUMN blueprint_attempt             integer NOT NULL DEFAULT 1 CHECK (blueprint_attempt >= 1),
+  -- WF-02 verdict detail (rule / condition codes only, no PII): the Scenario A notice and the checklist UI read it
+  ADD COLUMN eligibility_reasons_json      jsonb;
 CREATE INDEX idx_application_blueprint   ON apps.application (compiled_blueprint_id) WHERE compiled_blueprint_id IS NOT NULL;
 CREATE INDEX idx_application_receipt_doc ON apps.application (receipt_document_id) WHERE receipt_document_id IS NOT NULL;
 -- H11: the raw reference (the column exists since 0005) is bounded here and removed by the U-2 cascade;
@@ -446,7 +450,8 @@ BEGIN
            OR NOT sends_email_notifications OR official_deadline_at IS NOT NULL
            OR receipt_document_id IS NOT NULL OR NOT portal_reminders_enabled
            OR next_portal_reminder_at IS NOT NULL OR decision_outcome IS NOT NULL
-           OR decided_at IS NOT NULL OR state_version > 1
+           OR decided_at IS NOT NULL OR state_version > 1 OR blueprint_attempt > 1
+           OR eligibility_reasons_json IS NOT NULL
      )
      OR EXISTS (SELECT 1 FROM wiki.node_revision WHERE quarantine_reason_code IS NOT NULL) THEN
     RAISE EXCEPTION 'MIGRATION_0011_DOWN_UNSAFE_DATA_PRESENT' USING ERRCODE = '23514';
@@ -488,6 +493,8 @@ ALTER TABLE apps.application DROP CONSTRAINT IF EXISTS chk_application_external_
 DROP INDEX IF EXISTS apps.idx_application_receipt_doc;
 DROP INDEX IF EXISTS apps.idx_application_blueprint;
 ALTER TABLE apps.application
+  DROP COLUMN IF EXISTS eligibility_reasons_json,
+  DROP COLUMN IF EXISTS blueprint_attempt,
   DROP COLUMN IF EXISTS state_version,
   DROP COLUMN IF EXISTS decided_at,
   DROP COLUMN IF EXISTS decision_outcome,

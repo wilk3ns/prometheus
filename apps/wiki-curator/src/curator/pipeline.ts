@@ -19,8 +19,10 @@ import type {
 import { acceptHealerChoice, planSources } from './healer.js';
 import { boundIdentityFor, LAYERS, parseFields, safeParseFields } from './layers.js';
 import type { MaterializeResult, Materializer } from './materializer.js';
+import { logEvent } from './log.js';
 import { getPath, hasPath, withPath } from './paths.js';
 import { decideBaselinePublish, decidePublish, type GateDecision } from './publish-gate.js';
+import type { QuarantineReasonCode } from './quarantine-reason.js';
 import {
   validateProposal,
   type LockConflict,
@@ -56,6 +58,11 @@ export interface NodeTarget {
   readonly targetKey: string;
   /** `crawl_target.country_iso2`: the destination country the node must belong to. */
   readonly countryIso2: string;
+  /**
+   * Ops revalidation of a sticky QUARANTINED node (`revalidate-quarantined`): the ONLY way WF-03 may pass over a
+   * quarantine. The full dual-pass, validators and publish gate still decide; the actor is recorded in the HUMAN receipt.
+   */
+  readonly revalidation?: { readonly actor: string };
 }
 
 export interface SourceDocument {
@@ -105,10 +112,20 @@ export type CommitStatus =
   | 'REJECTED_IDENTITY'
   | 'NEEDS_OPS_INPUT';
 
+/** ENG-T5 4.2: what a QUARANTINE commit hides from matching, read before the node was written. */
+export interface BlastRadius {
+  readonly layer: WikiLayer;
+  readonly nodeKey: string;
+  readonly quarantineReasonCode: QuarantineReasonCode;
+  readonly hiddenActiveProgramsCount: number;
+}
+
 export interface CommitOutcome {
   readonly status: CommitStatus;
   readonly version: number | null;
   readonly materialized: MaterializeResult;
+  /** Set when this commit moved a node to QUARANTINED (the caller of `commit` raises the P1 after the transaction). */
+  readonly blastRadius?: BlastRadius;
 }
 
 export interface CuratorDeps {
@@ -120,6 +137,8 @@ export interface CuratorDeps {
   readonly clock: ClockPort;
   /** Optional model tie-break for ambiguous 404 siblings (RTE-wiki.link_healer). */
   readonly useModelLinkHealer: boolean;
+  /** Structured operational events (P1 `WIKI_QUARANTINE_BLAST_RADIUS`); ids and codes only. Default: JSON on stderr. */
+  readonly log?: (event: Record<string, unknown>) => void;
 }
 
 export type ExtractRoute = 'RTE-wiki.deep_extract' | 'RTE-wiki.baseline_extract';
@@ -359,6 +378,19 @@ function universityIdOf(layer: WikiLayer, nodeKey: string): string | undefined {
   return undefined;
 }
 
+export interface CommitArgs {
+  readonly target: NodeTarget;
+  readonly mode: 'DEEP_VERIFIED' | 'BASELINE' | 'QUARANTINE';
+  readonly expectedVersion: number;
+  readonly proposal: WikiNodeProposal | null;
+  readonly validated: Validated | null;
+  readonly report: VerificationReport | null;
+  readonly gathered: Gathered;
+  readonly reason: string;
+  /** Why a QUARANTINE commit quarantines (stored on the revision; default `OTHER`). */
+  readonly reasonCode?: QuarantineReasonCode;
+}
+
 export class DualPassCurator {
   constructor(private readonly deps: CuratorDeps) {}
 
@@ -481,16 +513,23 @@ export class DualPassCurator {
    * A promotion (DEEP_VERIFIED / BASELINE) re-evaluates its gate here, so no caller can publish around it.
    * Sticky quarantine (P2): an existing QUARANTINED node stays QUARANTINED whatever the mode.
    */
-  async commit(args: {
-    readonly target: NodeTarget;
-    readonly mode: 'DEEP_VERIFIED' | 'BASELINE' | 'QUARANTINE';
-    readonly expectedVersion: number;
-    readonly proposal: WikiNodeProposal | null;
-    readonly validated: Validated | null;
-    readonly report: VerificationReport | null;
-    readonly gathered: Gathered;
-    readonly reason: string;
-  }): Promise<CommitOutcome> {
+  async commit(args: CommitArgs): Promise<CommitOutcome> {
+    const outcome = await this.commitInTransaction(args);
+    // P1 after the commit, never inside it: a log failure cannot undo a quarantine, a rolled-back one never alerts
+    if (outcome.blastRadius !== undefined) {
+      (this.deps.log ?? logEvent)({
+        event: 'WIKI_QUARANTINE_BLAST_RADIUS',
+        severity: 'P1',
+        layer: outcome.blastRadius.layer,
+        node_id: outcome.blastRadius.nodeKey,
+        quarantine_reason_code: outcome.blastRadius.quarantineReasonCode,
+        hidden_active_programs_count: outcome.blastRadius.hiddenActiveProgramsCount,
+      });
+    }
+    return outcome;
+  }
+
+  private async commitInTransaction(args: CommitArgs): Promise<CommitOutcome> {
     const { target, proposal, validated } = args;
     if (args.mode !== 'QUARANTINE') {
       if (proposal === null || validated === null)
@@ -505,7 +544,11 @@ export class DualPassCurator {
     const empty: MaterializeResult = { cards: [], evict: [], searchTexts: [] };
     return this.deps.layers.transaction(async (store) => {
       const existing = await store.findNode(target.layer, target.nodeKey);
-      if (existing?.depth === 'QUARANTINED' && args.mode !== 'QUARANTINE') {
+      if (
+        existing?.depth === 'QUARANTINED' &&
+        args.mode !== 'QUARANTINE' &&
+        target.revalidation === undefined
+      ) {
         return { status: 'KEPT_QUARANTINED', version: existing.version, materialized: empty };
       }
       if (args.mode !== 'QUARANTINE' && target.layer === 'UNIVERSITY') {
@@ -518,6 +561,7 @@ export class DualPassCurator {
             expectedVersion: args.expectedVersion,
             actor: 'AI_CURATOR',
             reason: `${args.reason}: city ${String(cityId)} missing or quarantined`,
+            reasonCode: 'OTHER',
             evidence: { proposal, validator_errors: validated?.errors ?? [] },
           });
           return { status: 'REJECTED_IDENTITY', version: existing?.version ?? null, materialized: empty };
@@ -566,13 +610,17 @@ export class DualPassCurator {
       }
 
       // FAIL path: never expose the node to ACTIVE matching
+      const reasonCode = args.reasonCode ?? 'OTHER';
       if (existing !== undefined) {
+        // read BEFORE the write: a quarantined spec stops being ACTIVE in the same statement
+        const hidden = await store.countActiveSpecsHiddenBy(target.layer, target.nodeKey, target.season);
         const version = await store.quarantineNode({
           layer: target.layer,
           nodeKey: target.nodeKey,
           expectedVersion: args.expectedVersion,
           actor: 'AI_CURATOR',
           reason: args.reason,
+          reasonCode,
           evidence,
         });
         const materialized = await this.deps.materializer.materialize(
@@ -581,7 +629,21 @@ export class DualPassCurator {
           target.nodeKey,
           target.season,
         );
-        return { status: 'QUARANTINED', version, materialized };
+        return {
+          status: 'QUARANTINED',
+          version,
+          materialized,
+          ...(existing.depth === 'QUARANTINED'
+            ? {}
+            : {
+                blastRadius: {
+                  layer: target.layer,
+                  nodeKey: target.nodeKey,
+                  quarantineReasonCode: reasonCode,
+                  hiddenActiveProgramsCount: hidden,
+                },
+              }),
+        };
       }
       // a proposal about ANOTHER node (foreign key, wrong country, wildcard) writes no row under any key
       const foreign = (validated?.errors ?? []).some((e) => IDENTITY_CODES.has(e.code));
@@ -601,9 +663,20 @@ export class DualPassCurator {
           actor: 'AI_CURATOR',
           reason: args.reason,
           verifiedAt: this.deps.clock.now(),
+          quarantineReasonCode: reasonCode,
           evidenceBasis: 'VERIFIED_CITATIONS',
         });
-        return { status: 'QUARANTINED', version: version.version, materialized: empty };
+        return {
+          status: 'QUARANTINED',
+          version: version.version,
+          materialized: empty,
+          blastRadius: {
+            layer: target.layer,
+            nodeKey: target.nodeKey,
+            quarantineReasonCode: reasonCode,
+            hiddenActiveProgramsCount: 0,
+          },
+        };
       }
       await store.recordRejectedProposal({
         layer: target.layer,
@@ -611,6 +684,7 @@ export class DualPassCurator {
         expectedVersion: 0,
         actor: 'AI_CURATOR',
         reason: args.reason,
+        reasonCode,
         evidence,
       });
       if (foreign) return { status: 'REJECTED_IDENTITY', version: null, materialized: empty };

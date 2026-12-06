@@ -94,6 +94,7 @@ export {
   HTTP_SEMAPHORE,
   COOLDOWN_MS,
   RESERVED_LANE,
+  WORKFLOW_LANE,
   type Trx,
 } from './infra/commerce-runner.js';
 export {

@@ -13,6 +13,9 @@ vi.mock('../src/modules/commerce/domain/scenario-a.js', async (importOriginal) =
     ...real,
     scenarioAStaleReason: (...a: Parameters<typeof real.scenarioAStaleReason>) =>
       casOff.on ? undefined : real.scenarioAStaleReason(...a),
+    // the replay answer (MEDIUM-1) is part of the same guard: a hand-written UPDATE has neither
+    scenarioAAlreadyEntered: (...a: Parameters<typeof real.scenarioAAlreadyEntered>) =>
+      casOff.on ? false : real.scenarioAAlreadyEntered(...a),
   };
 });
 
@@ -173,10 +176,14 @@ describe('[T5-G3][H-1] enterScenarioA: CAS, replay and the swap race', () => {
     expect(await timersOf(item.id)).toHaveLength(1);
   });
 
-  it('replay: the same verdict twice is one transition (second = STALE, one timer); after a completed CARD_REFUND it changes nothing and no second choice exists', async () => {
+  it('replay: the same verdict twice is one transition (second = ALREADY_ENTERED, one timer); after a completed CARD_REFUND it changes nothing and no second choice exists', async () => {
     const { s, orderId, app, item } = await student('h1-replay');
     expect((await c.enterIneligible(app.id)).kind).toBe('CHOICE_PENDING');
-    expect(await c.enterIneligible(app.id)).toEqual({ kind: 'STALE', reason: 'APP_NOT_RESOLVING' });
+    expect(await c.enterIneligible(app.id)).toEqual({
+      kind: 'ALREADY_ENTERED',
+      itemId: item.id,
+      zeroCash: false,
+    });
     expect(await timersOf(item.id)).toHaveLength(1);
 
     const refunds0 = c.fake().refunds.length;
@@ -190,7 +197,12 @@ describe('[T5-G3][H-1] enterScenarioA: CAS, replay and the swap race', () => {
     expect(refundsAfter).toBeGreaterThan(refunds0);
     const creditsBefore = (await c.heads(s.applicantId)).length;
 
-    expect(await c.enterIneligible(app.id)).toEqual({ kind: 'STALE', reason: 'APP_NOT_RESOLVING' }); // the replayed WF-02 step
+    // the replayed WF-02 step: the verdict was entered before, whatever the item became since
+    expect(await c.enterIneligible(app.id)).toEqual({
+      kind: 'ALREADY_ENTERED',
+      itemId: item.id,
+      zeroCash: false,
+    });
     expect(await itemOf(item.id)).toEqual(done);
     expect((await appById(app.id)).status).toBe('CANCELLED_INELIGIBLE');
     expect((await choose(s, orderId, item.id, 'SWAP_CREDIT')).status).toBe(409); // no second choice
@@ -198,7 +210,7 @@ describe('[T5-G3][H-1] enterScenarioA: CAS, replay and the swap race', () => {
     expect((await c.heads(s.applicantId)).length).toBe(creditsBefore);
   });
 
-  it('control: with the CAS removed the replay after a completed CARD_REFUND resurrects the settled item and its choice (the double payout)', async () => {
+  it('control: with the CAS and the replay guard removed the replay after a completed CARD_REFUND resurrects the settled item and its choice (the double payout)', async () => {
     const { s, orderId, app, item } = await student('h1-replay-control');
     expect((await c.enterIneligible(app.id)).kind).toBe('CHOICE_PENDING');
     expect((await choose(s, orderId, item.id, 'CARD_REFUND')).status).toBe(200);

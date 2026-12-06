@@ -130,6 +130,34 @@ export function resolveOriginRule(
   return index.get(originKey(destination, '**', input.diplomaCountry, input.diplomaType, input.targetSeason));
 }
 
+/** How the applicant's prior field relates to a spec's accepted fields (one rule, shared with the blueprint verdict). */
+export type PriorFieldFit = 'EXACT' | 'ADJACENT' | 'NONE';
+
+export function priorFieldFit(
+  accepted: { readonly exact: readonly string[]; readonly adjacent: readonly string[] },
+  priorFieldCode: string,
+): PriorFieldFit {
+  if (accepted.exact.includes(priorFieldCode)) return 'EXACT';
+  return accepted.adjacent.includes(priorFieldCode) ? 'ADJACENT' : 'NONE';
+}
+
+/** The application window closes within the 72 h safety margin of `nowMs` (hard exclusion DEADLINE_TOO_CLOSE). */
+export function deadlineTooClose(closeMs: number, nowMs: number): boolean {
+  return closeMs <= nowMs + DEADLINE_SAFETY_MS;
+}
+
+/** GPA more than the stretch band (3 points) below the spec minimum (hard exclusion GPA_BELOW_MIN). */
+export function gpaBelowHardMinimum(minGpa100: number | null, gpa100: number): boolean {
+  return minGpa100 !== null && gpa100 < minGpa100 - GPA_STRETCH_POINTS;
+}
+
+/** Mandatory entrance exams the applicant has not obtained (a spec's `required_entrance_exams_json`). */
+export function unmetEntranceExams<
+  E extends { readonly mandatory: boolean; readonly satisfied_by: readonly string[] },
+>(required: readonly E[], obtained: ReadonlySet<string>): E[] {
+  return required.filter((r) => r.mandatory && !r.satisfied_by.some((t) => obtained.has(t)));
+}
+
 function withinWindow(examDate: string | undefined, from: string | null, until: string | null): boolean {
   if (from === null && until === null) return true;
   if (examDate === undefined) return false; // a dated scale cannot be applied to an undated score
@@ -194,15 +222,15 @@ export function evaluateCandidate(
   // 1. hard exclusions
   if (program.degree_level !== input.targetDegree) reasons.push('DEGREE_MISMATCH');
   if (!input.instructionLanguages.includes(program.instruction_language)) reasons.push('LANGUAGE_MISMATCH');
-  if (closeMs <= nowMs + DEADLINE_SAFETY_MS) reasons.push('DEADLINE_TOO_CLOSE');
+  if (deadlineTooClose(closeMs, nowMs)) reasons.push('DEADLINE_TOO_CLOSE');
   const origin = resolveOriginRule(originIndex, c.university.countryIso2, input);
   if (origin === undefined) reasons.push('ORIGIN_RULE_UNVERIFIED'); // fail closed: never borrow another rule
   const policy = spec.schooling_11yr_override ?? origin?.equivalencyPolicy;
   if (policy === 'NOT_ELIGIBLE') reasons.push('NOT_ELIGIBLE_EQUIVALENCY');
-  const fields = spec.accepted_prior_fields_json;
-  const exactField = fields.exact.includes(input.priorFieldCode);
-  const adjacentField = !exactField && fields.adjacent.includes(input.priorFieldCode);
-  if (!exactField && !adjacentField) reasons.push('PRIOR_FIELD_MISMATCH');
+  const fieldFit = priorFieldFit(spec.accepted_prior_fields_json, input.priorFieldCode);
+  const exactField = fieldFit === 'EXACT';
+  const adjacentField = fieldFit === 'ADJACENT';
+  if (fieldFit === 'NONE') reasons.push('PRIOR_FIELD_MISMATCH');
   if (
     input.diplomaStatus === 'IN_PROGRESS' &&
     !spec.predicted_grades_accepted &&
@@ -211,8 +239,7 @@ export function evaluateCandidate(
   ) {
     reasons.push('PREDICTED_GRADES_NOT_ACCEPTED');
   }
-  if (spec.min_gpa_100 !== null && input.gpaNormalized100 < spec.min_gpa_100 - GPA_STRETCH_POINTS)
-    reasons.push('GPA_BELOW_MIN');
+  if (gpaBelowHardMinimum(spec.min_gpa_100, input.gpaNormalized100)) reasons.push('GPA_BELOW_MIN');
   const tuition = spec.tuition_annual_eur;
   const budget = input.annualBudgetEur;
   const codes = spec.scholarship_waiver_codes_json;
@@ -253,8 +280,7 @@ export function evaluateCandidate(
   if (english === 'MISSING') flags.push(flag('MISSING_ENGLISH_B2_CERT', 'CONDITIONAL'));
 
   const obtained = new Set(input.exams.filter((e) => e.status === 'OBTAINED').map((e) => e.type));
-  for (const req of spec.required_entrance_exams_json) {
-    if (!req.mandatory || req.satisfied_by.some((t) => obtained.has(t))) continue;
+  for (const req of unmetEntranceExams(spec.required_entrance_exams_json, obtained)) {
     flags.push(
       flag('ENTRANCE_EXAM_OR_INTERVIEW_REQUIRED', req.stage === 'PRE_ADMISSION' ? 'CONDITIONAL' : 'INFO', [
         req.code,

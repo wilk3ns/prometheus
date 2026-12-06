@@ -4,7 +4,10 @@ import { loadAiConfig, loadCoreConfig } from '@prometheus/config';
 import { copySha256, type Locale } from '@prometheus/copy';
 import { TURNSTILE_TEST_PASS_TOKEN } from '@prometheus/infra-adapters/local';
 import type { Hono } from 'hono';
+import { adminSql } from '@prometheus/db/testing';
+import type { BlueprintTuning } from '../../src/modules/apps/index.js';
 import { openDevRuntime, type DevAdapters, type DevRuntime } from '../../src/composition/dev.js';
+import { RecordingBlueprint } from './blueprint-recorder.js';
 import { buildApp, type BuiltApp } from '../../src/http/app.js';
 import type { AppEnv } from '../../src/http/context.js';
 
@@ -15,6 +18,8 @@ import type { AppEnv } from '../../src/http/context.js';
  */
 export interface Harness {
   readonly runtime: DevRuntime;
+  /** Present unless the harness runs the REAL WF-02 workflow (`blueprint: 'REAL'`): the starts the payment commit made. */
+  readonly blueprintRecorder: RecordingBlueprint | undefined;
   readonly built: BuiltApp;
   readonly app: Hono<AppEnv>;
   close(): Promise<void>;
@@ -39,6 +44,13 @@ async function quiesceOrphans(runtime: DevRuntime): Promise<void> {
 }
 
 export interface HarnessOptions {
+  /**
+   * `RECORD` (default): the settlement handlers' WF-02 start is recorded and NOT run, so ITs of commerce / swaps / erasure
+   * keep their applications `PAID_RESOLVING_REQ` (their catalogs hold BASELINE nodes that WF-02 would wait on). `REAL`: the DBOS
+   * workflow runs as in production (with `blueprintTuning` shortening its wait loop).
+   */
+  readonly blueprint?: 'RECORD' | 'REAL';
+  readonly blueprintTuning?: BlueprintTuning;
   /** `false` skips the once-per-file orphan quiesce: ONLY for the failing control of `quiesce-orphans.it.ts`. */
   readonly quiesceOrphans?: boolean;
 }
@@ -49,13 +61,23 @@ export async function openHarness(
   options: HarnessOptions = {},
 ): Promise<Harness> {
   const merged = { ...process.env, CLIENT_IP_HEADER: 'cf-connecting-ip', ...env };
-  const runtime = await openDevRuntime(loadCoreConfig(merged), loadAiConfig(merged), prepare);
+  const recorder = options.blueprint === 'REAL' ? undefined : new RecordingBlueprint();
+  const first = !orphansQuiesced && options.quiesceOrphans !== false;
+  // WF-02 / WF-07 runs of earlier files wait on nodes of catalogs no curator serves: cancel them before this file's DBOS launches
+  if (first)
+    adminSql(
+      `UPDATE dbos_core.workflow_status SET status = 'CANCELLED' WHERE status IN ('PENDING','ENQUEUED') AND name LIKE 'WF-0%'`,
+    );
+  const runtime = await openDevRuntime(loadCoreConfig(merged), loadAiConfig(merged), prepare, {
+    ...(recorder === undefined ? {} : { blueprintStarter: () => recorder }),
+    ...(options.blueprintTuning === undefined ? {} : { blueprintTuning: options.blueprintTuning }),
+  });
   if (!orphansQuiesced && options.quiesceOrphans !== false) {
     orphansQuiesced = true;
     await quiesceOrphans(runtime);
   }
   const built = buildApp(runtime);
-  return { runtime, built, app: built.app, close: () => runtime.close() };
+  return { runtime, blueprintRecorder: recorder, built, app: built.app, close: () => runtime.close() };
 }
 
 export const PASS = TURNSTILE_TEST_PASS_TOKEN;

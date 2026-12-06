@@ -4,13 +4,14 @@ import {
   S3BlobEraserAdapter,
   LocalEdgeContext,
   StripeFake,
+  ValkeyCacheAdapter,
   TurnstileTestFake,
   VoiceAgentFake,
   mailpitTransport,
   mockOidcIdentityProvider,
 } from '@prometheus/infra-adapters/local';
 import { ValkeyRateLimiter } from '@prometheus/infra-adapters/valkey';
-import { openCoreRuntime, type CoreRuntime } from '../bootstrap.js';
+import { openCoreRuntime, type CoreRuntime, type CoreRuntimeOptions } from '../bootstrap.js';
 import type { CoreAdapters } from './adapters.js';
 
 /**
@@ -32,6 +33,7 @@ export async function buildDevAdapters(config: CoreConfig): Promise<DevAdapters>
   const voiceFake = new VoiceAgentFake(await secrets.getSecret('voice_webhook_hmac_secret'));
   const turnstile = new TurnstileTestFake();
   const stripeFake = new StripeFake(await secrets.getSecret('stripe_webhook_secret'));
+  const blueprintCache = new ValkeyCacheAdapter(config.valkeyUrl);
   const vault = config.vaultBlobs;
   if (vault === undefined)
     throw new ConfigError(['S3_ENDPOINT / S3_ACCESS_KEY_ID: required by the local composition (MinIO)']);
@@ -59,7 +61,9 @@ export async function buildDevAdapters(config: CoreConfig): Promise<DevAdapters>
     stripeFake,
     edge: new LocalEdgeContext(config.clientIpHeader ?? 'cf-connecting-ip'),
     vaultBlobs: { quarantine, cleanVault },
+    blueprintCache,
     async close() {
+      await blueprintCache.close();
       quarantine.destroy();
       cleanVault.destroy();
       mail.close();
@@ -77,9 +81,10 @@ export async function openDevRuntime(
   config: CoreConfig,
   ai: AiConfig,
   prepare: (adapters: DevAdapters) => void = () => undefined,
+  options: CoreRuntimeOptions = {},
 ): Promise<DevRuntime> {
   const adapters = await buildDevAdapters(config);
   prepare(adapters);
-  const runtime = await openCoreRuntime(config, ai, adapters);
+  const runtime = await openCoreRuntime(config, ai, adapters, options);
   return { ...runtime, adapters };
 }

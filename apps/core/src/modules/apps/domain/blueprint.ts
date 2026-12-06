@@ -1,0 +1,310 @@
+import type { EquivalencyPolicy } from '@prometheus/contracts';
+import { canonicalJson, sha256Hex } from '@prometheus/kernel';
+import { DocumentConstraints, strictest, type DocumentConstraints as Constraints } from './constraints.js';
+
+/**
+ * The deterministic 4+2 layer merge of WF-02 (ENG-T5 4.1 step 3): zero model calls, zero I/O. Input: the DEEP_VERIFIED
+ * wiki nodes of one application (as plain facts read by the infra adapter). Output: a profile-independent
+ * {@link BlueprintArtifact} (the same artifact serves every applicant of the same composite key and wiki versions), whose
+ * `payload` carries everything the eligibility verdict, the checklist and the portal hand-off need. Nothing here reads a
+ * date of birth; the per-applicant parts (minor consents, the verdict) are derived from the artifact and the frozen snapshot.
+ */
+export const WIKI_LAYERS = [
+  'COUNTRY',
+  'CITY',
+  'ORIGIN_EQUIVALENCY',
+  'UNIVERSITY',
+  'HOUSING',
+  'PROGRAM_SPEC',
+] as const;
+export type BlueprintLayer = (typeof WIKI_LAYERS)[number];
+export type NodeDepth = 'BASELINE' | 'DEEP_VERIFIED' | 'QUARANTINED';
+
+export interface NodeRef {
+  readonly layer: BlueprintLayer;
+  readonly nodeKey: string;
+  readonly version: number;
+  readonly depth: NodeDepth;
+}
+
+export interface MinorConsentFact {
+  readonly code: string;
+  readonly authority: string;
+  readonly description: string;
+  readonly form_url: string | null;
+}
+
+export interface BlueprintSources {
+  readonly season: string;
+  readonly programId: string;
+  readonly citizenship: string;
+  readonly diplomaOrigin: string;
+  readonly diplomaType: string;
+  readonly refs: readonly NodeRef[];
+  readonly country: { readonly rulesPayload: Readonly<Record<string, unknown>> };
+  readonly city: {
+    readonly id: string;
+    readonly monthlyLivingMinEur: number | null;
+    readonly minorConsents: readonly MinorConsentFact[];
+  };
+  readonly origin: {
+    readonly policy: EquivalencyPolicy;
+    readonly leadDays: number;
+    readonly ruSectorTranslationExempt: boolean;
+    readonly paperApostilleAccepted: boolean;
+    readonly eApostilleAccepted: boolean;
+    readonly minorConsents: readonly MinorConsentFact[];
+    readonly legalization: Readonly<Record<string, unknown>>;
+  };
+  readonly university: {
+    readonly id: string;
+    readonly portalUrl: string | null;
+    readonly sendsEmailNotifications: boolean;
+    readonly primaryPortalType: string;
+    readonly creditCardAccepted: boolean;
+    readonly minorConsents: readonly MinorConsentFact[];
+  };
+  readonly housing: {
+    readonly ratesSeason: string;
+    readonly portalUrl: string | null;
+    readonly monthlyMinEur: number | null;
+    readonly monthlyMaxEur: number | null;
+  } | null;
+  readonly spec: {
+    readonly degreeLevel: string;
+    readonly instructionLanguage: string;
+    readonly closeAt: string;
+    readonly qualifiedDocsDeadlineAt: string | null;
+    readonly minGpa100: number | null;
+    readonly acceptedPriorFields: { readonly exact: readonly string[]; readonly adjacent: readonly string[] };
+    readonly schooling11yrOverride: EquivalencyPolicy | null;
+    readonly requiredEntranceExams: ReadonlyArray<{
+      readonly code: string;
+      readonly mandatory: boolean;
+      readonly satisfied_by: readonly string[];
+      readonly stage: 'PRE_ADMISSION' | 'POST_ADMISSION';
+    }>;
+    readonly programRequirements: Readonly<Record<string, unknown>>;
+  };
+}
+
+export interface BlueprintDocument {
+  readonly requirement_code: string;
+  readonly stage: string;
+  readonly is_mandatory: boolean;
+  readonly constraints: Constraints;
+}
+
+export interface BlueprintPayload {
+  readonly payload_version: 1;
+  readonly season: string;
+  readonly program_id: string;
+  readonly destination_country_iso2: string | null;
+  readonly layers: {
+    readonly country: Readonly<Record<string, unknown>>;
+    readonly city: { readonly id: string; readonly monthly_living_min_eur: number | null };
+    readonly origin: {
+      readonly equivalency_policy: EquivalencyPolicy;
+      readonly national_recognition_lead_days: number;
+      readonly ru_sector_translation_exempt: boolean;
+      readonly paper_apostille_accepted: boolean;
+      readonly e_apostille_accepted: boolean;
+      readonly legalization_rules: Readonly<Record<string, unknown>>;
+    };
+    readonly university: {
+      readonly id: string;
+      readonly primary_portal_type: string;
+      readonly credit_card_accepted: boolean;
+    };
+    readonly housing: {
+      readonly rates_season: string;
+      readonly portal_url: string | null;
+      readonly monthly_min_eur: number | null;
+      readonly monthly_max_eur: number | null;
+    } | null;
+    readonly program: {
+      readonly degree_level: string;
+      readonly instruction_language: string;
+      readonly app_window_close_at: string;
+      readonly qualified_docs_deadline_at: string | null;
+      readonly min_gpa_100: number | null;
+      readonly accepted_prior_fields: {
+        readonly exact: readonly string[];
+        readonly adjacent: readonly string[];
+      };
+      readonly schooling_11yr_override: EquivalencyPolicy | null;
+      readonly required_entrance_exams: BlueprintSources['spec']['requiredEntranceExams'];
+    };
+  };
+  /** The university's portal url (`wiki.program_season_spec` has no `portal_url` column: ENG-T5 M5 coalesce reduces to it) and flag, copied onto the application (M5). */
+  readonly portal: { readonly portal_url: string | null; readonly sends_email_notifications: boolean };
+  readonly documents: readonly BlueprintDocument[];
+  readonly minor_consents: ReadonlyArray<
+    MinorConsentFact & { readonly source: 'ORIGIN' | 'UNIVERSITY' | 'CITY' }
+  >;
+}
+
+export interface BlueprintArtifact {
+  /** `{season}:{program_id}:{citizenship}:{diploma_origin}:{diploma_type}` */
+  readonly compositeKey: string;
+  /** `{"<layer>:<node_key>": version}` */
+  readonly versionsJson: Readonly<Record<string, number>>;
+  /** sha256 of the canonical JSON of {@link versionsJson}. */
+  readonly versionsHash: string;
+  readonly payload: BlueprintPayload;
+}
+
+export class BlueprintCompileError extends Error {
+  override readonly name = 'BlueprintCompileError';
+}
+
+export function compositeKeyOf(
+  s: Pick<BlueprintSources, 'season' | 'programId' | 'citizenship' | 'diplomaOrigin' | 'diplomaType'>,
+): string {
+  return `${s.season}:${s.programId}:${s.citizenship}:${s.diplomaOrigin}:${s.diplomaType}`;
+}
+
+export function versionsOf(refs: readonly NodeRef[]): Readonly<Record<string, number>> {
+  return Object.fromEntries(refs.map((r) => [`${r.layer}:${r.nodeKey}`, r.version]));
+}
+
+export function versionsHashOf(versions: Readonly<Record<string, number>>): string {
+  return sha256Hex(canonicalJson(versions));
+}
+
+/** The caps every document of a program inherits (`program_requirements_json.upload_caps`), when it states any. */
+function baseCaps(requirements: Readonly<Record<string, unknown>>): Constraints {
+  const parsed = DocumentConstraints.safeParse(requirements['upload_caps'] ?? {});
+  return parsed.success ? parsed.data : {};
+}
+
+const REQUIREMENT_CODE = /^[A-Z0-9_]{2,64}$/;
+
+/**
+ * Documents of the program: every `document_stages.<stage>[]` entry with a well-formed `code`. A malformed entry is
+ * skipped (it can never become a checklist item the applicant cannot satisfy); a code listed in several stages is one
+ * requirement (mandatory if any stage says so, strictest constraints).
+ */
+export function extractDocuments(requirements: Readonly<Record<string, unknown>>): BlueprintDocument[] {
+  const caps = baseCaps(requirements);
+  const stages = requirements['document_stages'];
+  const byCode = new Map<string, BlueprintDocument>();
+  if (typeof stages === 'object' && stages !== null && !Array.isArray(stages)) {
+    for (const stage of Object.keys(stages).sort()) {
+      const list: unknown = (stages as Record<string, unknown>)[stage];
+      if (!Array.isArray(list)) continue;
+      for (const entry of list as unknown[]) {
+        if (typeof entry !== 'object' || entry === null) continue;
+        const e = entry as Record<string, unknown>;
+        const code = e['code'];
+        if (typeof code !== 'string' || !REQUIREMENT_CODE.test(code)) continue;
+        const own = DocumentConstraints.safeParse(e['constraints'] ?? {});
+        const constraints = strictest(caps, own.success ? own.data : {});
+        const mandatory = e['mandatory'] !== false;
+        const prev = byCode.get(code);
+        byCode.set(code, {
+          requirement_code: code,
+          stage: prev?.stage ?? stage,
+          is_mandatory: (prev?.is_mandatory ?? false) || mandatory,
+          constraints: prev === undefined ? constraints : strictest(prev.constraints, constraints),
+        });
+      }
+    }
+  }
+  return [...byCode.values()].sort((a, b) => a.requirement_code.localeCompare(b.requirement_code));
+}
+
+export function compileBlueprint(sources: BlueprintSources): BlueprintArtifact {
+  const notVerified = sources.refs.filter((r) => r.depth !== 'DEEP_VERIFIED');
+  if (notVerified.length > 0)
+    throw new BlueprintCompileError(
+      `refusing to compile from ${notVerified.map((r) => `${r.layer}:${r.nodeKey}=${r.depth}`).join(', ')}`,
+    );
+  const { spec, university, origin, city, housing } = sources;
+  const versionsJson = versionsOf(sources.refs);
+  const consents: BlueprintPayload['minor_consents'] = [
+    ...origin.minorConsents.map((c) => ({ ...c, source: 'ORIGIN' as const })),
+    ...university.minorConsents.map((c) => ({ ...c, source: 'UNIVERSITY' as const })),
+    ...city.minorConsents.map((c) => ({ ...c, source: 'CITY' as const })),
+  ];
+  const payload: BlueprintPayload = {
+    payload_version: 1,
+    season: sources.season,
+    program_id: sources.programId,
+    destination_country_iso2:
+      typeof sources.country.rulesPayload['country_iso2'] === 'string'
+        ? sources.country.rulesPayload['country_iso2']
+        : null,
+    layers: {
+      country: sources.country.rulesPayload,
+      city: { id: city.id, monthly_living_min_eur: city.monthlyLivingMinEur },
+      origin: {
+        equivalency_policy: origin.policy,
+        national_recognition_lead_days: origin.leadDays,
+        ru_sector_translation_exempt: origin.ruSectorTranslationExempt,
+        paper_apostille_accepted: origin.paperApostilleAccepted,
+        e_apostille_accepted: origin.eApostilleAccepted,
+        legalization_rules: origin.legalization,
+      },
+      university: {
+        id: university.id,
+        primary_portal_type: university.primaryPortalType,
+        credit_card_accepted: university.creditCardAccepted,
+      },
+      housing:
+        housing === null
+          ? null
+          : {
+              rates_season: housing.ratesSeason,
+              portal_url: housing.portalUrl,
+              monthly_min_eur: housing.monthlyMinEur,
+              monthly_max_eur: housing.monthlyMaxEur,
+            },
+      program: {
+        degree_level: spec.degreeLevel,
+        instruction_language: spec.instructionLanguage,
+        app_window_close_at: spec.closeAt,
+        qualified_docs_deadline_at: spec.qualifiedDocsDeadlineAt,
+        min_gpa_100: spec.minGpa100,
+        accepted_prior_fields: spec.acceptedPriorFields,
+        schooling_11yr_override: spec.schooling11yrOverride,
+        required_entrance_exams: spec.requiredEntranceExams,
+      },
+    },
+    portal: {
+      portal_url: university.portalUrl,
+      sends_email_notifications: university.sendsEmailNotifications,
+    },
+    documents: extractDocuments(spec.programRequirements),
+    minor_consents: consents,
+  };
+  return {
+    compositeKey: compositeKeyOf(sources),
+    versionsJson,
+    versionsHash: versionsHashOf(versionsJson),
+    payload,
+  };
+}
+
+export interface ChecklistDraft {
+  readonly requirement_code: string;
+  readonly is_mandatory: boolean;
+  readonly constraints: Constraints;
+}
+
+/** The per-applicant checklist: the program's documents plus, for a minor, each consent form the layers demand. */
+export function checklistFor(payload: BlueprintPayload, isMinor: boolean): ChecklistDraft[] {
+  const items = new Map<string, ChecklistDraft>(
+    payload.documents.map((d) => [
+      d.requirement_code,
+      { requirement_code: d.requirement_code, is_mandatory: d.is_mandatory, constraints: d.constraints },
+    ]),
+  );
+  if (isMinor) {
+    for (const c of payload.minor_consents) {
+      if (!REQUIREMENT_CODE.test(c.code) || items.has(c.code)) continue;
+      items.set(c.code, { requirement_code: c.code, is_mandatory: true, constraints: {} });
+    }
+  }
+  return [...items.values()].sort((a, b) => a.requirement_code.localeCompare(b.requirement_code));
+}

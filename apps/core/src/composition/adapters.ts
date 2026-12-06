@@ -1,6 +1,7 @@
 import type { OidcProvider } from '@prometheus/contracts';
 import type {
   BotProtectionPort,
+  CachePort,
   EdgeContextPort,
   IdentityProviderPort,
   MailTransportPort,
@@ -25,6 +26,8 @@ export interface CoreAdapters {
   readonly rateLimit: RateLimitPort;
   readonly payments: PaymentPort;
   readonly edge: EdgeContextPort;
+  /** Valkey cache of compiled blueprints (non-authoritative; absent = every WF-02 compile reads the database). */
+  readonly blueprintCache?: CachePort;
   /** The vault's object buckets, deletion side only (the blob-erasure outbox drainer). */
   readonly vaultBlobs: VaultBlobs;
   close(): Promise<void>;

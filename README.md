@@ -1,4 +1,4 @@
-# Prometheus — monorepo (Tranches T1 + T2 + T3 + T4 + T5 M-A)
+# Prometheus — monorepo (Tranches T1 + T2 + T3 + T4 + T5 M-A + M-B)
 
 Build spec: vault `engineering/02-active-tranche.md`. T1 = official crawler & snapshot engine; T2 = Knowledge
 Wiki wiki-v2.0 (6 layers), cross-family ModelRouter + dual-pass verifier (DBOS WF-03 / WF-19), <350-token Slice
@@ -29,9 +29,8 @@ Spec: vault `engineering/02-active-tranche.md` (ENG-T5) as amended by the studio
   the vault `BlobErasureDrainer` (`vaultBlobErasure` sweep job + the identity `afterErasure` listener list), orphan
   reservation auto-heal (`ReservationHealer`).
 - **Ops**: `ops:resolve-obligation --help` text (`lhv:` carries only the LHV archive id) and the mod-97 IBAN window scan.
-- **Blueprint seam**: `BlueprintResolutionPort` (`modules/apps`); M-A wires `RecordingBlueprintResolution` (bounded to the last
-  1000 applications; it must never reach merged master), M-B swaps in WF-02 and adds the WF-21 sweep that restarts applications
-  stuck in `PAID_RESOLVING_REQ` (it does not exist yet).
+- **Blueprint seam**: `BlueprintResolutionPort` (`modules/apps`), implemented since M-B by the DBOS WF-02 starter
+  (`registerBlueprintWorkflow`); the M-A recording placeholder is gone from `src/` (the IT harness keeps a test-local double).
 - **Verdict seam**: `IneligibilityPort.enterScenarioA` (`modules/apps`, implemented by commerce's `KyselyScenarioAEntryStore`, wired as
   `commerce.ineligibility`): WF-02's INELIGIBLE transition owns its transaction (L0, H6 lock set, L4, L5) and one state CAS; a swap that
   won, a replay or a drifted profile version answer `STALE` and write nothing. `lockApplicationForPackIn` (`modules/apps`) is the
@@ -40,6 +39,32 @@ Spec: vault `engineering/02-active-tranche.md` (ENG-T5) as amended by the studio
 
 Tests carry `[T5-G3]` (exit gate 3), `[T5-G2]` / `[A6]` (gate 2); every invariant test has a failing control (a test-local
 `vi.mock` switch, no production toggles). Run `pnpm test:it` with the compose stack up (`pnpm stack:up`).
+
+## T5 M-B at a glance (pure backend: WF-02 Blueprint Compiler, checklist dedupe, quarantine blast radius)
+
+- **WF-02 `ResolveBlueprint`** (`apps/core/src/modules/apps`, DBOS id `blueprint:{application_id}:{blueprint_attempt}`): started after
+  every paying commit and by the WF-21 `blueprintRestart` sweep job (an application still `PAID_RESOLVING_REQ` after 2 minutes with
+  no `dbos_core` workflow row). It resolves the 4+2 layers read-only as `app_core`; a `QUARANTINED` / missing node sends only that
+  application to `OPS_REVIEW_REQ` (P1); a `BASELINE` node is REQUESTED through the core-owned PII-free inbox `apps.wiki_verify_request`
+  (never a wiki write) and WF-02 polls every 15 s, at most 30 minutes (`WIKI_VERIFY_STALLED`); only when every node is `DEEP_VERIFIED`
+  does it compile (deterministic merge, `$0`, `apps.compiled_blueprint` keyed by `wiki_versions_hash`), evaluate
+  `evaluateBlueprintEligibility` against the FROZEN `matched_profile_snapshot_json`, and either apply the checklist
+  (`slot_group` strictest constraints, auto-linked documents, 3 deadline `due_timer`s, `COLLECTING_DOCS` / `READY_TO_SUBMIT`) or enter
+  Scenario A through `IneligibilityPort` (per-reason `STALE` handling of TECH_CONSULT-11 Q3).
+- **WF-07 notices** (`wf07:{item}:{timer}`, `notice:blueprint:{order|application}`, `notice:scenario-a:{item}`): verbatim COPY-U1
+  (`msg.checklist_ready`, `scenario_a.title` / `scenario_a.body`) through the existing mail port; the `BLUEPRINT_CONSOLIDATE_3M`
+  timer sends one notice for the applications ready at the 3-minute mark.
+- **Curator** (`apps/wiki-curator`): `pnpm --filter @prometheus/wiki-curator serve-verify-requests [--once]` reads the inbox every 10 s
+  and starts WF-03 (`startVerify`, deterministic id = single-flight); every quarantine writes `quarantine_reason_code` on the
+  `node_revision` and raises P1 `WIKI_QUARANTINE_BLAST_RADIUS`; `pnpm --filter @prometheus/wiki-curator revalidate-quarantined
+--actor <id> --reason "<>= 10 chars>" [--layer <L>] [--node-id <key>] [--season <S>] [--dry-run]` writes the HUMAN receipt and re-runs
+  the full dual pass.
+- **Runner lanes**: `CommerceRunner.workflow` (2 permits, queue 64, 3 s) is the durable-step lane; `runner.ops` is the ops CLI's only
+  (`commerce-runner-lanes.test.ts` greps `src/`).
+- **IT harness**: `openHarness()` records the WF-02 start instead of running it (the commerce / swap / erasure catalogs hold BASELINE
+  nodes); `openHarness({}, undefined, { blueprint: 'REAL', blueprintTuning })` runs the real workflow (`t5-wf02.it.ts`).
+- The compiled blueprint cache (`wiki_blueprint:{composite_key}:{wiki_versions_hash}`) uses the optional `CoreAdapters.blueprintCache`
+  (Valkey in the local composition; the T8 prod composition wires its TLS Valkey).
 
 ## T4 at a glance (pure backend: commerce, credit ledger, compliance, Stripe, parent pay)
 

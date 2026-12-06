@@ -5,7 +5,7 @@ import type { ClockPort, IdGen } from '@prometheus/kernel';
 import {
   DueTimerRunner,
   KyselyDueTimerStore,
-  RecordingBlueprintResolution,
+  type AppsWiring,
   type BlueprintResolutionPort,
   type IneligibilityPort,
 } from '../modules/apps/index.js';
@@ -54,10 +54,12 @@ export interface CommerceWiring {
   readonly checkout: CheckoutService;
   readonly pay: PayService;
   readonly post: PostPaymentService;
-  /** The WF-02 -> money transition for an INELIGIBLE verdict (M-B's compiler workflow calls it). */
+  /** The WF-02 -> money transition for an INELIGIBLE verdict (the compiler workflow calls it). */
   readonly ineligibility: IneligibilityPort;
-  /** M-A: the recording resolver; M-B swaps in the WF-02 starter behind the same port. */
+  /** The DBOS WF-02 starter (`blueprint:{application_id}:{attempt}`), built by the apps wiring. */
   readonly blueprint: BlueprintResolutionPort;
+  /** WF-02 / WF-07 wiring: the starter, the WF-21 application-timer handlers and the restart sweep. */
+  readonly apps: AppsWiring;
   readonly webhooks: StripeWebhooks;
   readonly orders: OrderStore;
   readonly driver: SettlementDriver;
@@ -84,6 +86,11 @@ export async function wireCommerce(deps: {
   readonly idempotency: IdempotencyStore;
   readonly ipRef: (ip: string) => string;
   readonly log: (event: Record<string, unknown>) => void;
+  /**
+   * Builds the apps wiring around the money port this function owns (apps never imports commerce): the WF-02 workflow
+   * calls `IneligibilityPort`, and the settlement handlers call the resulting `BlueprintResolutionPort` after payment.
+   */
+  readonly wireApps: (ineligibility: IneligibilityPort) => AppsWiring;
 }): Promise<CommerceWiring> {
   const { db, ids, clock, adapters, log } = deps;
   const settings = deps.config.commerce;
@@ -120,7 +127,9 @@ export async function wireCommerce(deps: {
     config,
     log,
   });
-  const blueprint = new RecordingBlueprintResolution();
+  const ineligibility = new KyselyScenarioAEntryStore(runner, ids, () => clock.now(), log);
+  const apps = deps.wireApps(ineligibility);
+  const blueprint = apps.blueprint;
   const handlers = new SettlementHandlers({
     db,
     runner,
@@ -198,7 +207,7 @@ export async function wireCommerce(deps: {
   });
   const dueTimers = new DueTimerRunner(
     new KyselyDueTimerStore(db),
-    commerceTimerHandlers({ db, writer, post: postStore, kick, log }),
+    { ...commerceTimerHandlers({ db, writer, post: postStore, kick, log }), ...apps.timerHandlers },
     log,
   );
   const audit = new SettlementAudit({
@@ -228,7 +237,8 @@ export async function wireCommerce(deps: {
       log,
     ),
     blueprint,
-    ineligibility: new KyselyScenarioAEntryStore(runner, ids, () => clock.now(), log),
+    apps,
+    ineligibility,
     webhooks,
     orders,
     driver,

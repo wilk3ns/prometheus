@@ -109,7 +109,7 @@ export class SettlementHandlers {
           try {
             await this.d.blueprint.start(applicationId);
           } catch {
-            // the payment is committed and final (M-B adds the WF-21 sweep for applications stuck PAID_RESOLVING_REQ; none exists yet)
+            // the payment is committed and final (the WF-21 `blueprintRestart` sweep starts WF-02 for any application still PAID_RESOLVING_REQ after 2 min with no workflow row)
             this.d.log({ event: 'BLUEPRINT_START_FAILED', severity: 'P1', applicationId });
           }
         }

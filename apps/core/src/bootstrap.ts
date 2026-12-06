@@ -3,6 +3,7 @@ import { buildAdapters, KyselyEconomics, ModelRouter } from '@prometheus/ai';
 import { connectAs, type Database } from '@prometheus/db';
 import { createUuidV7Generator, systemClock, type ClockPort } from '@prometheus/kernel';
 import type { CoreAdapters } from './composition/adapters.js';
+import { wireApps } from './composition/apps.js';
 import { wireCommerce, type CommerceWiring } from './composition/commerce.js';
 import { launchCoreDurable, shutdownCoreDurable } from './durable/dbos.js';
 import {
@@ -43,6 +44,7 @@ import {
   SqlSimilarity,
   type ProgramListingPort,
 } from './modules/matching/index.js';
+import type { BlueprintStarter, BlueprintTuning } from './modules/apps/index.js';
 import { BlobErasureDrainer } from './modules/vault/index.js';
 
 /**
@@ -107,10 +109,22 @@ function log(event: Record<string, unknown>): void {
   console.warn(JSON.stringify({ service: 'core', ...event }));
 }
 
+/**
+ * Test seams of the composition. Production passes none: WF-02 always runs the DBOS workflow with the defaults of ENG-T5
+ * 4.1 (15 s poll, 30 min stall deadline).
+ */
+export interface CoreRuntimeOptions {
+  /** Shortens the WF-02 wait loop (an IT that exercises the stall deadline). */
+  readonly blueprintTuning?: BlueprintTuning;
+  /** Wraps the WF-02 starter that the settlement handlers and the restart sweep use (an IT that must observe or withhold starts). */
+  readonly blueprintStarter?: (real: BlueprintStarter) => BlueprintStarter;
+}
+
 export async function openCoreRuntime(
   config: CoreConfig,
   ai: AiConfig,
   adapters: CoreAdapters,
+  options: CoreRuntimeOptions = {},
 ): Promise<CoreRuntime> {
   const { secrets } = adapters;
   const password = await secrets.getSecret('app_core_db_password');
@@ -178,6 +192,19 @@ export async function openCoreRuntime(
     idempotency: idempotencyStore,
     ipRef: (ip) => crypto.opaqueRef('pay-ip', ip),
     log,
+    wireApps: (ineligibility) =>
+      wireApps({
+        db,
+        ids,
+        clock,
+        config,
+        adapters,
+        ineligibility,
+        log,
+        ...(options.blueprintTuning === undefined ? {} : { tuning: options.blueprintTuning }),
+        ...(adapters.blueprintCache === undefined ? {} : { cache: adapters.blueprintCache }),
+        ...(options.blueprintStarter === undefined ? {} : { wrapStarter: options.blueprintStarter }),
+      }),
   });
   // D1: chat caps are keyed on an opaque reference of the identity anchor (aligned with the 180-day tombstone)
   const chatAnchorRef = (anchorHmac: string) => crypto.opaqueRef('chat-anchor', anchorHmac);
@@ -279,6 +306,9 @@ export async function openCoreRuntime(
         credentialPurge: async () => ({ purged: await auth.purgeExpired() }),
         tombstonePurge: async () => ({ tombstonesPurged: await intakeStore.purgeExpiredTombstones() }),
         dueTimers: () => commerce.dueTimers.runDueTimersNow(clock.now()),
+        // ENG-T5 M-3: applications still PAID_RESOLVING_REQ after 2 min without a WF-02 run get one
+        blueprintRestart: () => commerce.apps.restartSweep(),
+        wikiVerifyPrune: () => commerce.apps.pruneVerifyRequests(),
         settlementAudit: () => commerce.audit.run(clock.now()),
         // U-T4-1: paused erasure requests whose D3a blocks have cleared are executed by the system
         accountAutoErase: () => profile.autoErasePending(),

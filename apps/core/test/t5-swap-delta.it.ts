@@ -4,7 +4,7 @@ import { SwapPaymentRequiredResponse } from '@prometheus/contracts';
 import { runTx } from '@prometheus/db';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type * as SwapOrigin from '../src/modules/commerce/infra/swap-origin.js';
-import { lockApplicationForPackIn, type RecordingBlueprintResolution } from '../src/modules/apps/index.js';
+import { lockApplicationForPackIn } from '../src/modules/apps/index.js';
 import { call, openHarness, type Harness, type Session } from './support/core-it.js';
 import {
   attestations,
@@ -185,7 +185,7 @@ describe('[T5-G3][S-3] SWAP_DELTA paid upgrades', () => {
     expect(snapshot).toContain('profile_version');
     expect(snapshot).not.toMatch(/dob|full_name|email|phone/i);
     // M4: the Blueprint port was told about the new application, after the commit (and once)
-    const started = (h.runtime.commerce.blueprint as RecordingBlueprintResolution).requests;
+    const started = h.blueprintRecorder?.requests ?? [];
     expect(started.filter((id) => id === newApp.id)).toHaveLength(1);
     // a SWAP_DELTA never mints a referral reward or a partner bounty
     expect(await c.heads(referrer.applicantId)).toEqual(before.apps);
