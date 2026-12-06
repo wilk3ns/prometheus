@@ -2,6 +2,7 @@ import { ApiError } from '@prometheus/contracts';
 import { DbBusyError, DbSessionLostError, pgErrorCode, runTx, type Database, type DB } from '@prometheus/db';
 import type { RateLimitPort } from '@prometheus/infra-ports';
 import type { Transaction } from 'kysely';
+import { LockSetChanged } from './lock-set.js';
 
 /**
  * The only way commerce code opens an L0 transaction (ENG-T4 §4.1, consult items 1, 5, 6). Three entry points, one
@@ -173,8 +174,12 @@ export class CommerceRunner {
         return await this.httpGate.run(0, () => runTx(this.db, 'COMMERCE', work));
       } catch (error) {
         const mapped = this.mapHttp(error);
-        if (mapped.retry && attempt === 1) {
-          if (!cooled) {
+        // H6: a changed lock set cannot happen under L0; if it ever does the whole unit of work re-runs, at most twice
+        const retries = error instanceof LockSetChanged ? 2 : 1;
+        if (mapped.retry && attempt <= retries) {
+          if (error instanceof LockSetChanged) {
+            this.log({ event: 'LOCK_SET_CHANGED', severity: 'P1', attempt });
+          } else if (!cooled) {
             cooled = true;
             await this.startCooldown(applicantId);
           }
@@ -211,6 +216,11 @@ export class CommerceRunner {
   }
 
   private mapHttp(error: unknown): { readonly error: unknown; readonly retry: boolean } {
+    if (error instanceof LockSetChanged)
+      return {
+        error: new ApiError('STATE_CONFLICT', 'the lock set of the request changed; retry'),
+        retry: true,
+      };
     if (error instanceof SemaphoreTimeoutError)
       return { error: unavailable('commerce queue full'), retry: false };
     if (error instanceof DbBusyError) {

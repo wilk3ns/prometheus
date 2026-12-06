@@ -24,8 +24,12 @@ export function inputsToJson(i: QuoteInputs, matchedProfileVersion?: number): st
       : {
           swap: {
             application_id: i.swap.applicationId,
-            old_item_id: i.swap.oldItemId,
-            paid_cash_cents: i.swap.paidCashCents,
+            ...(i.swap.oldItemId === undefined ? {} : { old_item_id: i.swap.oldItemId }),
+            ...(i.swap.oldEntitledCents === undefined
+              ? {}
+              : { old_entitled_value_eur_cents: i.swap.oldEntitledCents }),
+            ...(i.swap.newPriceCents === undefined ? {} : { new_price_eur_cents: i.swap.newPriceCents }),
+            ...(i.swap.deltaCents === undefined ? {} : { delta_eur_cents: i.swap.deltaCents }),
           },
         }),
   });
@@ -46,12 +50,21 @@ export function inputsFromJson(v: unknown): QuoteInputs {
     }),
     promoCode: typeof r['promo_code'] === 'string' ? r['promo_code'] : null,
     seasonCode: typeof r['season_code'] === 'string' ? r['season_code'] : '',
+    ...(typeof r['matched_profile_version'] === 'number'
+      ? { matchedProfileVersion: r['matched_profile_version'] }
+      : {}),
     ...(r['kind'] === 'SWAP_DELTA'
       ? {
           swap: {
             applicationId: String(swap['application_id']),
-            oldItemId: String(swap['old_item_id']),
-            paidCashCents: String(swap['paid_cash_cents']),
+            ...(typeof swap['old_item_id'] === 'string' ? { oldItemId: swap['old_item_id'] } : {}),
+            ...(typeof swap['old_entitled_value_eur_cents'] === 'string'
+              ? { oldEntitledCents: swap['old_entitled_value_eur_cents'] }
+              : {}),
+            ...(typeof swap['new_price_eur_cents'] === 'string'
+              ? { newPriceCents: swap['new_price_eur_cents'] }
+              : {}),
+            ...(typeof swap['delta_eur_cents'] === 'string' ? { deltaCents: swap['delta_eur_cents'] } : {}),
           },
         }
       : {}),
@@ -103,6 +116,10 @@ export function toOrderView(o: OrderDb, items: readonly ItemDb[]): OrderView {
     guardianEmail: o.guardian_email,
     paymentWindowExpiresAt: o.payment_window_expires_at,
     closeReason: o.close_reason as CloseReason | null,
+    orderKind: o.order_kind === 'SWAP_DELTA' ? 'SWAP_DELTA' : 'CART',
+    swapFromOrderItemId: o.swap_from_order_item_id,
+    swapTargetApplicationId: o.swap_target_application_id,
+    vatCreditNote: BigInt(o.vat_credit_note_eur_cents),
     processingRearmCount: o.processing_rearm_count,
     paidAt: o.paid_at,
     vos55DeliveredAt: o.vos_55_email_delivered_at,

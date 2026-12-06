@@ -10,7 +10,14 @@ import type { RateLimitPort } from '@prometheus/infra-ports';
 import type { ClockPort } from '@prometheus/kernel';
 import { CONSENT_COPY_KEY, decideProfileCompletion } from '../domain/profile-completion.js';
 import { sha256Hex, type IdentityCrypto } from './crypto.js';
-import type { AccountCleanupHook, AccountEraser, ApplicantRow, IdentityStore } from './ports.js';
+import { announceOnce } from './announce-once.js';
+import type {
+  AccountCleanupHook,
+  AccountEraser,
+  AfterErasureListener,
+  ApplicantRow,
+  IdentityStore,
+} from './ports.js';
 
 /**
  * 15s Profile Gate completion, profile edits, consents, Telegram link and U-2 deletion (ENG-T3 §3.3-§3.4).
@@ -23,6 +30,16 @@ export interface ProfileServiceDeps {
   readonly cleanupHooks: readonly AccountCleanupHook[];
   /** The payment side of U-2 (see {@link AccountEraser}). */
   readonly eraser: AccountEraser;
+  /** Run after a successful erasure (the vault drains its blob-erasure outbox here: ENG-T5 H5). */
+  readonly afterErasure: readonly AfterErasureListener[];
+  readonly log: (event: Record<string, unknown>) => void;
+}
+
+/** Outcome of one WF-21 pass over the paused erasure requests (U-T4-1). */
+export interface AutoEraseReport {
+  readonly erased: number;
+  readonly stillBlocked: number;
+  readonly failed: number;
 }
 
 export const TELEGRAM_LINK_TTL_MS = 15 * 60_000;
@@ -174,17 +191,82 @@ export class ProfileService {
   /**
    * U-2 (5 / 15 min per applicant): the eraser's `prepare` first (D1, quotes, D2, D3a: refusals before anything is
    * destroyed), then the cleanup hooks (vendor data), then the atomic erasure (D3b) with identity's SECURITY DEFINER
-   * cascade (S1: no GUC, no direct DELETE) executed inside the eraser's transaction.
+   * cascade (S1: no GUC, no direct DELETE) executed inside the eraser's transaction, then the after-erasure listeners.
    */
   async deleteAccount(applicantId: string): Promise<void> {
     const limit = await this.deps.rateLimit.hit(`account-delete:${applicantId}`, 5, 900);
     if (!limit.allowed)
       throw new ApiError('RATE_LIMITED', undefined, { retryAfterSeconds: limit.retryAfterSeconds });
+    await this.erase(applicantId);
+  }
+
+  private async erase(applicantId: string): Promise<void> {
     await this.deps.eraser.prepare(applicantId);
     for (const hook of this.deps.cleanupHooks) await hook.run(applicantId);
     const deleted = await this.deps.eraser.finalize(applicantId, (trx) =>
       this.deps.store.eraseIn(trx, applicantId),
     );
     if (!deleted) throw new ApiError('UNAUTHENTICATED');
+    await this.afterErasure(applicantId);
+  }
+
+  /** The listeners run only after the commit; a failing one is reported and left to its own sweep (the data is gone). */
+  private async afterErasure(applicantId: string): Promise<void> {
+    for (const listener of this.deps.afterErasure) {
+      try {
+        await listener.run(applicantId);
+      } catch {
+        this.deps.log({ event: 'AFTER_ERASURE_LISTENER_FAILED', severity: 'P1', listener: listener.name });
+      }
+    }
+  }
+
+  /**
+   * U-T4-1 (GDPR Art. 17(1), Art. 12(2)-(3)): an erasure request that was PAUSED by a D3a block (a manual refund still
+   * owed) is executed by the system once every block has cleared, so the data subject never has to ask a second time.
+   * Run by the 60 s sweep. The P1 `ACCOUNT_DELETE_BLOCK_RESOLVED` is announced once per applicant (M-C-3) for Ops' 24 h
+   * confirmation runbook; a request that cannot complete this tick is simply tried again on the next one.
+   */
+  async autoErasePending(limit = 20): Promise<AutoEraseReport> {
+    let erased = 0;
+    let stillBlocked = 0;
+    let failed = 0;
+    for (const { applicantId, firstRequestedAt } of await this.deps.store.listPendingDeletion(limit)) {
+      if (await this.deps.eraser.isBlocked(applicantId)) {
+        stillBlocked += 1;
+        continue;
+      }
+      announceOnce('ACCOUNT_DELETE_BLOCK_RESOLVED', applicantId, () =>
+        this.deps.log({
+          event: 'ACCOUNT_DELETE_BLOCK_RESOLVED',
+          severity: 'P1',
+          applicantId,
+          firstRequestedAt: firstRequestedAt.toISOString(),
+          daysOpen: Math.floor((this.deps.clock.now().getTime() - firstRequestedAt.getTime()) / 86_400_000),
+        }),
+      );
+      try {
+        await this.erase(applicantId);
+        erased += 1;
+      } catch (error) {
+        if (error instanceof ApiError && error.code === 'ACCOUNT_DELETE_PAYMENT_IN_FLIGHT') {
+          stillBlocked += 1;
+        } else {
+          failed += 1;
+          this.deps.log({
+            event: 'ACCOUNT_AUTO_ERASE_FAILED',
+            severity: 'P1',
+            applicantId,
+            error: error instanceof Error ? error.name : 'unknown',
+          });
+        }
+      }
+    }
+    return { erased, stillBlocked, failed };
+  }
+
+  /** `POST /account/delete-cancel` (U-T4-1): one tap withdraws a paused or pending deletion request. */
+  async cancelDeletion(applicantId: string): Promise<{ readonly cancelled: boolean }> {
+    return { cancelled: await this.deps.store.cancelDeletion(applicantId) };
   }
 }

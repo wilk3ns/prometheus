@@ -53,6 +53,11 @@ const NOTICE: Readonly<Partial<Record<ErasureBlockReason, string>>> = {
 export class AccountErasureService {
   constructor(private readonly d: ErasureDeps) {}
 
+  /** U-T4-1: `true` while a D3a block still holds (advisory, lock-free; D3b repeats the check under the locks). */
+  async isBlocked(applicantId: string): Promise<boolean> {
+    return decideErasure(await this.d.store.facts(applicantId)) !== undefined;
+  }
+
   /** D1, quote cleanup (outside L0), D2, D3a. Throws a typed 409 when the account cannot be erased now. */
   async prepare(applicantId: string): Promise<void> {
     if (!(await this.d.store.markRequested(applicantId))) throw new ApiError('UNAUTHENTICATED');

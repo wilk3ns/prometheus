@@ -174,6 +174,7 @@ describe('[T4-G6] settlement alerts (M-3)', () => {
         kick: () => Promise.resolve(),
         claimStaleAfterMs: 24 * 3_600_000,
         orphanIntents: { run: () => Promise.resolve({ ordersSwept: 0, cancelsEnqueued: 0 }) },
+        healer: { run: () => Promise.resolve({ healed: 0, unexplained: 0 }) },
       });
       await replica.run(new Date(now.getTime() + 25 * 3_600_000));
       expect(staleFor(events, stale)).toHaveLength(3);

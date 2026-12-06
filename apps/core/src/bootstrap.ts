@@ -43,6 +43,7 @@ import {
   SqlSimilarity,
   type ProgramListingPort,
 } from './modules/matching/index.js';
+import { BlobErasureDrainer } from './modules/vault/index.js';
 
 /**
  * Wiring of apps/core (the only place services are assembled; adapters come from composition/dev.ts or
@@ -180,6 +181,7 @@ export async function openCoreRuntime(
   });
   // D1: chat caps are keyed on an opaque reference of the identity anchor (aligned with the 180-day tombstone)
   const chatAnchorRef = (anchorHmac: string) => crypto.opaqueRef('chat-anchor', anchorHmac);
+  const blobDrainer = new BlobErasureDrainer(db, adapters.vaultBlobs, log);
   const profile = new ProfileService({
     store: identityStore,
     crypto,
@@ -191,6 +193,9 @@ export async function openCoreRuntime(
       chatTombstoneHook(intakeStore, chatAnchorRef, clock),
     ],
     eraser: commerce.eraser,
+    // ENG-T5 H5: listeners that run AFTER the erasure committed (the vault drains its blob-erasure outbox)
+    afterErasure: [{ name: 'vault-blob-erasure', run: async () => void (await blobDrainer.drain()) }],
+    log,
   });
   const intake = new IntakeService({
     store: intakeStore,
@@ -275,6 +280,10 @@ export async function openCoreRuntime(
         tombstonePurge: async () => ({ tombstonesPurged: await intakeStore.purgeExpiredTombstones() }),
         dueTimers: () => commerce.dueTimers.runDueTimersNow(clock.now()),
         settlementAudit: () => commerce.audit.run(clock.now()),
+        // U-T4-1: paused erasure requests whose D3a blocks have cleared are executed by the system
+        accountAutoErase: () => profile.autoErasePending(),
+        // ENG-T5 H5: the vault's transactional blob-erasure outbox (also kicked after every erasure)
+        vaultBlobErasure: () => blobDrainer.drain(),
       });
     },
     async close() {

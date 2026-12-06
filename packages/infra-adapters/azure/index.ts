@@ -1,1 +1,1 @@
-export { AzureBlobStoreAdapter } from './azure-blob-store.js';
+export { AzureBlobStoreAdapter, AzureBlobEraserAdapter } from './azure-blob-store.js';

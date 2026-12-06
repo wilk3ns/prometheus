@@ -1,0 +1,485 @@
+import { randomUUID } from 'node:crypto';
+import { sql } from 'kysely';
+import { runTx } from '@prometheus/db';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import type * as SwapOrigin from '../src/modules/commerce/infra/swap-origin.js';
+import type { RecordingBlueprintResolution } from '../src/modules/apps/index.js';
+import { call, openHarness, type Harness, type Session } from './support/core-it.js';
+import {
+  attestations,
+  commerceIt,
+  ensurePeerCode,
+  seedCatalog,
+  type Catalog,
+} from './support/commerce-it.js';
+import { captureEvents } from './support/voice-it.js';
+
+/** Control switch (M2): T-CREATE(SWAP_DELTA) reads the swap lock WITHOUT L4 and checks it slowly (the decision outlives the row). */
+const unlockedRead = vi.hoisted(() => ({ on: false }));
+vi.mock('../src/modules/commerce/infra/swap-origin.js', async (importOriginal) => {
+  const real = await importOriginal<typeof SwapOrigin>();
+  return {
+    ...real,
+    loadSwapSubjectIn: (...a: Parameters<typeof real.loadSwapSubjectIn>) =>
+      real.loadSwapSubjectIn(a[0], a[1], a[2], unlockedRead.on ? false : a[3]),
+    swapRefusalIn: async (...a: Parameters<typeof real.swapRefusalIn>) => {
+      const r = await real.swapRefusalIn(...a);
+      if (unlockedRead.on) await new Promise((res) => setTimeout(res, 150));
+      return r;
+    },
+  };
+});
+
+/**
+ * [T5-G3][ENG-T5 section 3.2][S-3] SWAP_DELTA paid upgrades. Option C catalog (T1 49 / T2 72 / T3 95 EUR). The student of most
+ * flows pays [T1, T2] with a EUR 20 peer-referral code, so the T1 item carries a discount (E < 49.00): that gives a lineage with
+ * a referrer (rewards, H6 lock sets) and an odd delta in cents. T1 -> T3 is then a PAID upgrade of `95.00 - E`.
+ */
+describe('[T5-G3][S-3] SWAP_DELTA paid upgrades', () => {
+  let h: Harness;
+  let cat: Catalog;
+  let c: ReturnType<typeof commerceIt>;
+  beforeAll(async () => {
+    h = await openHarness({
+      PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE',
+      AZ_VAT_REGIME: 'POST_STS_INCLUSIVE',
+      VAT_REGISTRATIONS_JSON: JSON.stringify({ AZ: 'AZ1234567890' }),
+      FOUNDING_BETA_ENABLED: 'false',
+      STRIPE_WEBHOOK_AWAIT_MS: '15000',
+    });
+    cat = await seedCatalog(randomUUID().slice(0, 6));
+    c = commerceIt(() => h);
+  });
+  afterAll(async () => {
+    unlockedRead.on = false;
+    await h?.close();
+  });
+  const db = () => h.runtime.db;
+
+  const appRow = (id: string) =>
+    db().selectFrom('apps.application').selectAll().where('id', '=', id).executeTakeFirstOrThrow();
+  const itemRow = (id: string) =>
+    db().selectFrom('commerce.order_item').selectAll().where('id', '=', id).executeTakeFirstOrThrow();
+  const swapCall = (s: Session, appId: string, target: { program_id: string; admission_season: string }) =>
+    call(h, 'POST', `/api/v1/applications/${appId}/swap`, {
+      token: s.accessToken,
+      idem: true,
+      body: { new_program_id: target.program_id, admission_season: target.admission_season },
+    });
+
+  /** A student who paid [T1, T2] with a peer-referral code: the T1 item carries a EUR 10 discount (E = 39.00). */
+  const referred = async (tag: string) => {
+    const referrer = await c.buyer(`${tag}-ref`);
+    const first = await c.placeOrder(referrer, [cat.t3, cat.t2]);
+    expect(await c.payStatus(first.intentId)).toBe('PAID');
+    const code = await ensurePeerCode(
+      db(),
+      referrer.applicantId,
+      `REF${randomUUID().slice(0, 8).toUpperCase()}`,
+    );
+    const s = await c.buyer(tag);
+    const q = await c.quoteOk(s, [cat.t1, cat.t2], code);
+    expect(q['promo_status']).toBe('APPLIED');
+    const o = await c.order(s, q['quote_id']);
+    expect(o.status, JSON.stringify(o.body)).toBe(201);
+    const row = await c.orderRow(String(o.body['order_id']));
+    expect(await c.payStatus(row.provider_payment_intent_id ?? '')).toBe('PAID');
+    const app = await db()
+      .selectFrom('apps.application')
+      .selectAll()
+      .where('applicant_id', '=', s.applicantId)
+      .where('program_id', '=', cat.t1.program_id)
+      .executeTakeFirstOrThrow();
+    return { s, app, originOrderId: row.id, referrer };
+  };
+
+  const quoteDelta = async (s: Session, inputs: unknown) => {
+    await c.eligible(s.applicantId, [cat.t3]);
+    return call(h, 'POST', '/api/v1/cart/quote', { token: s.accessToken, idem: true, body: inputs });
+  };
+
+  it("PAYMENT_REQUIRED -> quote -> order -> PAID: rule 10 swaps the lineage, E' = E + delta, legs append, snapshot frozen, no reward minted", async () => {
+    const { s, app, originOrderId, referrer } = await referred('sd-flow');
+    const oldItem = await itemRow(app.order_item_id);
+    const E = BigInt(oldItem.entitled_value_eur_cents);
+    expect(E).toBeLessThan(4900n); // the peer-referral discount lowered E
+    const delta = 9500n - E;
+    const before = { apps: await c.heads(referrer.applicantId) };
+    await c.eligible(s.applicantId, [cat.t3]);
+    const r = await swapCall(s, app.id, cat.t3);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body['result']).toBe('PAYMENT_REQUIRED');
+    expect(r.body['delta_eur_cents']).toBe(Number(delta));
+    expect((await appRow(app.id)).status).not.toBe('SWAPPED_CLOSED'); // nothing changed yet
+    const inputs = r.body['swap_quote_inputs'];
+
+    const q = await quoteDelta(s, inputs);
+    expect(q.status, JSON.stringify(q.body)).toBe(201);
+    expect(q.body).toMatchObject({
+      gross_eur_cents: Number(delta),
+      founding_beta_applied: false,
+      promo_code: null,
+      swap_credit_used_eur_cents: 0,
+      promo_credit_used_eur_cents: 0,
+    });
+    const o = await c.order(s, q.body['quote_id']);
+    expect(o.status, JSON.stringify(o.body)).toBe(201);
+    const deltaOrder = await c.orderRow(String(o.body['order_id']));
+    expect(deltaOrder).toMatchObject({
+      order_kind: 'SWAP_DELTA',
+      swap_from_order_item_id: app.order_item_id,
+      swap_target_application_id: app.id,
+      gross_eur_cents: delta.toString(),
+      promo_code: null,
+      founding_beta_applied: false,
+    });
+    expect(
+      await db()
+        .selectFrom('commerce.order_item')
+        .select('id')
+        .where('order_id', '=', deltaOrder.id)
+        .execute(),
+    ).toEqual([]);
+    expect(await c.payStatus(deltaOrder.provider_payment_intent_id ?? '')).toBe('PAID');
+
+    expect((await itemRow(app.order_item_id)).item_status).toBe('SWAPPED_PRE_PREFILL');
+    expect((await appRow(app.id)).status).toBe('SWAPPED_CLOSED');
+    const fresh = await db()
+      .selectFrom('commerce.order_item')
+      .selectAll()
+      .where('order_id', '=', deltaOrder.id)
+      .executeTakeFirstOrThrow();
+    expect(fresh).toMatchObject({
+      program_id: cat.t3.program_id,
+      pricing_tier_code: 'T3',
+      item_status: 'ACTIVE',
+      effective_cash_eur_cents: delta.toString(),
+      entitled_value_eur_cents: '9500',
+      promo_credit_backed_eur_cents: '0',
+    });
+    expect(fresh.source_payment_legs_json).toEqual([
+      ...(oldItem.source_payment_legs_json as unknown[]),
+      {
+        order_id: deltaOrder.id,
+        payment_intent_id: deltaOrder.provider_payment_intent_id,
+        card_cents: Number(delta),
+      },
+    ]);
+    const newApp = await db()
+      .selectFrom('apps.application')
+      .selectAll()
+      .where('order_item_id', '=', fresh.id)
+      .executeTakeFirstOrThrow();
+    expect(newApp.status).toBe('PAID_RESOLVING_REQ');
+    const snapshot = JSON.stringify(newApp.matched_profile_snapshot_json);
+    expect(snapshot).toContain('profile_version');
+    expect(snapshot).not.toMatch(/dob|full_name|email|phone/i);
+    // M4: the Blueprint port was told about the new application, after the commit (and once)
+    const started = (h.runtime.commerce.blueprint as RecordingBlueprintResolution).requests;
+    expect(started.filter((id) => id === newApp.id)).toHaveLength(1);
+    // a SWAP_DELTA never mints a referral reward or a partner bounty
+    expect(await c.heads(referrer.applicantId)).toEqual(before.apps);
+    expect(
+      await db()
+        .selectFrom('commerce.cac_payout')
+        .select('id')
+        .where('referee_order_id', '=', deltaOrder.id)
+        .execute(),
+    ).toEqual([]);
+    expect(originOrderId).not.toBe(deltaOrder.id);
+  });
+
+  it("multi-leg: upgrade then swap back down trims the legs OLDEST FIRST (72 -> 95 -> 49 shape): legs[0] stays at 0, sum <= E' - Pb', credit = the rest", async () => {
+    const { s, app } = await referred('sd-trim');
+    await c.eligible(s.applicantId, [cat.t3]);
+    const q1 = await quoteDelta(s, (await swapCall(s, app.id, cat.t3)).body['swap_quote_inputs']);
+    const o = await c.order(s, q1.body['quote_id']);
+    const deltaOrder = await c.orderRow(String(o.body['order_id']));
+    expect(await c.payStatus(deltaOrder.provider_payment_intent_id ?? '')).toBe('PAID');
+    const upgraded = await db()
+      .selectFrom('apps.application')
+      .select(['id', 'order_item_id'])
+      .where('applicant_id', '=', s.applicantId)
+      .where('program_id', '=', cat.t3.program_id)
+      .where('status', '=', 'PAID_RESOLVING_REQ')
+      .executeTakeFirstOrThrow();
+    await c.eligible(s.applicantId, [cat.t1]);
+    const down = await swapCall(s, upgraded.id, cat.t1);
+    expect(down.status, JSON.stringify(down.body)).toBe(200);
+    expect(down.body).toMatchObject({
+      swap_kind: 'DOWNGRADE',
+      swap_credit_eur_cents: 4600,
+      new_price_eur_cents: 4900,
+    });
+    const item = await itemRow(String(down.body['order_item_id']));
+    const legs = item.source_payment_legs_json as Array<{ order_id: string; card_cents: number }>;
+    expect(legs.map((l) => l.card_cents)).toEqual([0, 4900]); // 39.00 + 56.00 = 95.00 trimmed to 49.00, oldest first
+    expect(legs.reduce((a, l) => a + l.card_cents, 0)).toBeLessThanOrEqual(
+      Number(BigInt(item.entitled_value_eur_cents) - BigInt(item.promo_credit_backed_eur_cents)),
+    );
+    expect(legs[1]?.order_id).toBe(deltaOrder.id);
+  });
+
+  it('H10: swap credit and promo credit fund the delta; gross never lands in 1..49 cents; promo credit backs the new item', async () => {
+    const { s, app } = await referred('sd-credits');
+    const oldE = BigInt((await itemRow(app.order_item_id)).entitled_value_eur_cents);
+    const delta = Number(9500n - oldE);
+    await c.earn(s.applicantId, 'SWAP_CREDIT', delta - 25); // leaves 25 cents: backed off to a chargeable 50
+    await c.earn(s.applicantId, 'PROMO_CREDIT', 2000);
+    await c.eligible(s.applicantId, [cat.t3]);
+    const q = await quoteDelta(s, (await swapCall(s, app.id, cat.t3)).body['swap_quote_inputs']);
+    expect(q.status, JSON.stringify(q.body)).toBe(201);
+    const gross = q.body['gross_eur_cents'] as number;
+    const sw = q.body['swap_credit_used_eur_cents'] as number;
+    const pr = q.body['promo_credit_used_eur_cents'] as number;
+    expect(gross === 0 || gross >= 50).toBe(true);
+    expect(sw + pr + gross).toBe(delta);
+    expect(sw).toBe(delta - 50); // the back-off line
+    expect(gross).toBe(50);
+    expect(pr).toBe(0); // rem = 50: promo <= rem - 50
+  });
+
+  it('rule 10 stale: the old application got locked while the order was open -> FAILED, FULL_REFUND(SWAP_STALE), P0; nothing swapped (decidePayment)', async () => {
+    const { s, app } = await referred('sd-stale');
+    await c.eligible(s.applicantId, [cat.t3]);
+    const q = await quoteDelta(s, (await swapCall(s, app.id, cat.t3)).body['swap_quote_inputs']);
+    const o = await c.order(s, q.body['quote_id']);
+    const deltaOrder = await c.orderRow(String(o.body['order_id']));
+    await sql`UPDATE apps.application SET swap_locked_at = now() WHERE id = ${app.id}::uuid`.execute(db());
+    const events = captureEvents();
+    try {
+      c.fake().confirm(deltaOrder.provider_payment_intent_id ?? '', { outcome: 'succeeded' });
+      await c.webhook(
+        c.fake().signedEvent('payment_intent.succeeded', deltaOrder.provider_payment_intent_id ?? ''),
+      );
+      await h.runtime.commerce.driver.drainOnce();
+    } finally {
+      events.restore();
+    }
+    expect((await c.orderRow(deltaOrder.id)).status).toBe('FAILED');
+    const refunds = (await c.obligations(deltaOrder.id)).filter((x) => x.kind === 'FULL_REFUND');
+    expect(refunds).toHaveLength(1);
+    expect(c.fake().refunds.some((r) => r.intentId === (deltaOrder.provider_payment_intent_id ?? ''))).toBe(
+      true,
+    );
+    expect(events.named('PAYMENT_SWAP_STALE')).toHaveLength(1);
+    expect(events.named('PAYMENT_SWAP_STALE')[0]).toMatchObject({ severity: 'P0', reason: 'SWAP_STALE' });
+    expect((await itemRow(app.order_item_id)).item_status).toBe('ACTIVE');
+    expect((await appRow(app.id)).status).not.toBe('SWAPPED_CLOSED');
+    expect(
+      await db()
+        .selectFrom('commerce.order_item')
+        .select('id')
+        .where('order_id', '=', deltaOrder.id)
+        .execute(),
+    ).toEqual([]);
+  });
+
+  it('rule 10 stale with NO charge (credit-only delta): credits released, order CANCELLED(OPS), P0 (decideZero)', async () => {
+    const { s, app } = await referred('sd-zero');
+    await c.earn(s.applicantId, 'SWAP_CREDIT', 6000);
+    await c.eligible(s.applicantId, [cat.t3]);
+    const quote = await quoteDelta(s, (await swapCall(s, app.id, cat.t3)).body['swap_quote_inputs']);
+    expect(quote.body['gross_eur_cents']).toBe(0);
+    const buyer = await h.runtime.commerce.orders.readBuyer(s.applicantId);
+    const stored = await h.runtime.commerce.orders.findQuote(String(quote.body['quote_id']), s.applicantId);
+    if (buyer === undefined || stored === undefined) throw new Error('no buyer / quote');
+    // create the order WITHOUT the inline kick (the store call), lock the application, then let the driver run it
+    const created = await h.runtime.commerce.orders.createOrder({
+      buyer,
+      quote: stored,
+      mode: 'STUDENT',
+      logs: h.runtime.commerce.checkout.logsOf(
+        buyer,
+        {
+          edge: { clientIp: '10.0.0.1', ipCountry: 'AZ', asn: undefined, vpnDetected: false },
+          userAgent: 'it',
+        },
+        { attestations: attestations() },
+        'en',
+        undefined,
+      ),
+      requiresGuardian: false,
+      linkTokenSha256: null,
+    });
+    if (created.kind !== 'CREATED') throw new Error(`order not created: ${created.kind}`);
+    expect((await c.heads(s.applicantId)).filter((x) => x.status === 'RESERVED')).not.toEqual([]);
+    await sql`UPDATE apps.application SET swap_locked_at = now() WHERE id = ${app.id}::uuid`.execute(db());
+    const events = captureEvents();
+    try {
+      await c.settle();
+    } finally {
+      events.restore();
+    }
+    const row = await c.orderRow(created.order.id);
+    expect(row.status).toBe('CANCELLED');
+    expect(row.close_reason).toBe('OPS');
+    expect((await c.heads(s.applicantId)).filter((x) => x.status === 'RESERVED')).toEqual([]);
+    expect(events.named('PAYMENT_SWAP_STALE').length).toBe(1);
+    expect((await c.obligations(created.order.id)).filter((x) => x.kind === 'FULL_REFUND')).toEqual([]);
+  });
+
+  it('a stale open SWAP_DELTA of the SAME application is closed by a new quote; a CART order never closes it, and vice versa', async () => {
+    const { s, app } = await referred('sd-close');
+    await c.eligible(s.applicantId, [cat.t3, cat.t3b]);
+    const inputs = (await swapCall(s, app.id, cat.t3)).body['swap_quote_inputs'];
+    const first = await c.order(s, (await quoteDelta(s, inputs)).body['quote_id']);
+    expect(first.status).toBe(201);
+    const firstId = String(first.body['order_id']);
+    // an unrelated CART order does not touch the open delta
+    const cart = await c.placeOrder(s, [cat.t3b]);
+    expect((await c.orderRow(firstId)).status).toBe('PENDING_PAYMENT');
+    expect((await c.orderRow(cart.orderId)).status).toBe('PENDING_PAYMENT');
+    // a second quote + order for the same application supersedes the delta
+    const second = await c.order(s, (await quoteDelta(s, inputs)).body['quote_id']);
+    expect(second.status, JSON.stringify(second.body)).toBe(201);
+    expect((await c.orderRow(firstId)).status).toBe('CANCELLED');
+    expect((await c.orderRow(cart.orderId)).status).toBe('PENDING_PAYMENT');
+    const open = await db()
+      .selectFrom('commerce.order')
+      .select('id')
+      .where('order_kind', '=', 'SWAP_DELTA')
+      .where('swap_target_application_id', '=', app.id)
+      .where('status', 'in', ['PENDING_PAYMENT', 'PENDING_PARENT'])
+      .execute();
+    expect(open.map((x) => x.id)).toEqual([String(second.body['order_id'])]);
+  });
+
+  it('multi-leg lineageDisputed: a dispute on the DELTA payment locks the swap, the quote and the order with 409 SWAP_LOCKED', async () => {
+    const { s, app } = await referred('sd-disp');
+    await c.eligible(s.applicantId, [cat.t3, cat.t1]);
+    const q = await quoteDelta(s, (await swapCall(s, app.id, cat.t3)).body['swap_quote_inputs']);
+    const o = await c.order(s, q.body['quote_id']);
+    const deltaOrder = await c.orderRow(String(o.body['order_id']));
+    expect(await c.payStatus(deltaOrder.provider_payment_intent_id ?? '')).toBe('PAID');
+    const upgraded = await db()
+      .selectFrom('apps.application')
+      .select('id')
+      .where('applicant_id', '=', s.applicantId)
+      .where('program_id', '=', cat.t3.program_id)
+      .where('status', '=', 'PAID_RESOLVING_REQ')
+      .executeTakeFirstOrThrow();
+    await c.webhook(
+      c.fake().signedDispute(deltaOrder.provider_payment_intent_id ?? '', {
+        status: 'needs_response',
+        amountCents: 5600n,
+      }),
+    );
+    await c.settle();
+    const swap = await swapCall(s, upgraded.id, cat.t1);
+    expect([swap.status, swap.body['code']]).toEqual([409, 'SWAP_LOCKED']);
+    const quote = await call(h, 'POST', '/api/v1/cart/quote', {
+      token: s.accessToken,
+      idem: true,
+      body: {
+        kind: 'SWAP_DELTA',
+        application_id: upgraded.id,
+        program_ids: [cat.t3b.program_id],
+        admission_season: cat.t3b.admission_season,
+      },
+    });
+    expect(quote.status).toBe(409);
+    expect(quote.body['code']).toBe('SWAP_LOCKED');
+  });
+
+  it('parent-pay: a SWAP_DELTA can be paid by a parent link (the payer sees the upgrade, not a cart), and the upgrade is applied on payment', async () => {
+    const { s, app } = await referred('sd-parent');
+    await c.eligible(s.applicantId, [cat.t3]);
+    const sw = await swapCall(s, app.id, cat.t3);
+    const q = await quoteDelta(s, sw.body['swap_quote_inputs']);
+    expect(q.status).toBe(201);
+    const link = await call(h, 'POST', '/api/v1/orders/parent-link', {
+      token: s.accessToken,
+      idem: true,
+      body: { quote_id: q.body['quote_id'] },
+    });
+    expect(link.status, JSON.stringify(link.body)).toBe(201);
+    const token = String(link.body['share_url']).split('#')[1] ?? '';
+    const seen = await call(h, 'POST', '/api/v1/pay/resolve', { body: { token } });
+    expect(seen.status, JSON.stringify(seen.body)).toBe(200);
+    const lines = seen.body['lines'] as Array<Record<string, unknown>>;
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({
+      program_id: cat.t3.program_id,
+      effective_cash_eur_cents: q.body['gross_eur_cents'],
+    });
+    const ready = await call(h, 'POST', '/api/v1/pay/checkout', {
+      body: {
+        token,
+        locale: 'en',
+        priced_sha256: q.body['priced_sha256'],
+        attestations: attestations('en'),
+        idempotency_key: randomUUID(),
+      },
+      headers: { 'x-test-ip-country': 'AZ' },
+    });
+    expect(ready.status, JSON.stringify(ready.body)).toBe(200);
+    const order = await c.orderRow(String(link.body['order_id']));
+    expect(await c.payStatus(order.provider_payment_intent_id ?? '')).toBe('PAID');
+    expect((await appRow(app.id)).status).toBe('SWAPPED_CLOSED');
+  });
+
+  describe('[M2] swap lock vs T-CREATE(SWAP_DELTA): exactly one of {submission-pack, open delta} wins', () => {
+    /** The non-commerce side (Stage 6 `submission-pack`, M-C): L4 FIRST, then a plain read of the open delta, then the write. */
+    const pack = (appId: string): Promise<'LOCKED' | 'OPEN_DELTA'> =>
+      runTx(db(), 'DEFAULT', async (trx) => {
+        const a = await trx
+          .selectFrom('apps.application')
+          .select(['id', 'swap_locked_at'])
+          .where('id', '=', appId)
+          .forUpdate()
+          .executeTakeFirstOrThrow();
+        const open = await trx
+          .selectFrom('commerce.order')
+          .select('id')
+          .where('order_kind', '=', 'SWAP_DELTA')
+          .where('swap_target_application_id', '=', a.id)
+          .where('status', 'in', ['PENDING_PAYMENT', 'PENDING_PARENT'])
+          .executeTakeFirst();
+        if (open !== undefined) return 'OPEN_DELTA';
+        await sql`UPDATE apps.application SET swap_locked_at = coalesce(swap_locked_at, now()) WHERE id = ${appId}::uuid`.execute(
+          trx,
+        );
+        return 'LOCKED';
+      });
+
+    const race = async (
+      tag: string,
+      packDelayMs: number,
+    ): Promise<{ created: boolean; packed: 'LOCKED' | 'OPEN_DELTA' }> => {
+      const { s, app } = await referred(tag);
+      await c.eligible(s.applicantId, [cat.t3]);
+      const q = await quoteDelta(s, (await swapCall(s, app.id, cat.t3)).body['swap_quote_inputs']);
+      const [o, packed] = await Promise.all([
+        c.order(s, q.body['quote_id']),
+        new Promise((r) => setTimeout(r, packDelayMs)).then(() => pack(app.id)),
+      ]);
+      return { created: o.status === 201, packed };
+    };
+
+    it('both interleavings: never (order created AND swap locked); 409 SWAP_LOCKED when the pack won, OPEN_DELTA when the order won', async () => {
+      const seen = new Set<string>();
+      for (let i = 0; i < 6; i += 1) {
+        const r = await race(`m2-${i}`, [0, 15, 40, 90, 150, 250][i] ?? 0);
+        expect(r.created && r.packed === 'LOCKED').toBe(false);
+        expect(r.created || r.packed === 'LOCKED').toBe(true);
+        seen.add(r.created ? 'ORDER_WON' : 'PACK_WON');
+      }
+      expect(seen.size).toBeGreaterThan(0);
+    }, 240_000);
+
+    it('control: reading swap_locked_at BEFORE L4 lets the order and the pack both commit', async () => {
+      unlockedRead.on = true;
+      let both = false;
+      try {
+        for (let i = 0; i < 8 && !both; i += 1) {
+          const r = await race(`m2c-${i}`, 250);
+          both = r.created && r.packed === 'LOCKED';
+        }
+      } finally {
+        unlockedRead.on = false;
+      }
+      expect(both).toBe(true);
+    }, 300_000);
+  });
+});

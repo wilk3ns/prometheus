@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   evaluateSettle,
+  containsValidIban,
   isValidExternalRef,
   type ObligationSnapshot,
   type Resolution,
@@ -195,8 +196,18 @@ describe('[T4-G2][R-6][M-s] resolution vs obligation kind, and the IBAN filter',
     'lhv:EE382200221020145685',
     'lhv:ee38_2200_2210_2014_5685',
     'wise:EE382200221020145685',
+    // L1 (TECH_CONSULT-9): an IBAN hidden behind a prefix is found by the mod-97 window scan
+    'lhv:wire-EE382200221020145685',
+    // U-T4-6: the colon-less prefixes carry the same guard
+    're_EE382200221012345678',
+    'dp_EE38-2200-2210-1234-5678',
   ])('refuses the bank identifier %s however it is grouped', (ref) => {
     expect(isValidExternalRef(ref)).toBe(false);
+  });
+  it('L1: a 15..34 character window that fails mod-97 is NOT an IBAN (control for the scan)', () => {
+    expect(containsValidIban('wire-EE382200221020145685')).toBe(true);
+    expect(containsValidIban('wire-EE382200221020145686')).toBe(false);
+    expect(isValidExternalRef('lhv:2026120612345')).toBe(true);
   });
   it.each(['wise:123456789', 'lhv:REF20261206', 're_abcdefgh12', 'pi_abcdefgh12', 'dp_abcdefgh12'])(
     'accepts the reference %s',

@@ -30,17 +30,54 @@ export type Timestamp = ColumnType<Date, Date | string, Date | string>;
 export interface AppsApplication {
   admission_season: string;
   applicant_id: string;
+  compiled_blueprint_id: string | null;
   created_at: Generated<Timestamp>;
+  decided_at: Timestamp | null;
+  decision_outcome: string | null;
   external_application_ref: string | null;
+  eligibility_verdict: string | null;
   id: string;
+  matched_profile_snapshot_json: Json | null;
+  next_portal_reminder_at: Timestamp | null;
+  official_deadline_at: Timestamp | null;
   order_id: string;
   order_item_id: string;
+  portal_reminders_enabled: Generated<boolean>;
+  portal_url: string | null;
   program_id: string;
   program_season_spec_id: string;
+  receipt_document_id: string | null;
+  sends_email_notifications: Generated<boolean>;
+  state_version: Generated<number>;
   status: Generated<string>;
   submitted_at: Timestamp | null;
   swap_locked_at: Timestamp | null;
   updated_at: Generated<Timestamp>;
+}
+
+export interface AppsChecklistItem {
+  application_id: string;
+  constraints_json: Generated<Json>;
+  created_at: Generated<Timestamp>;
+  due_at: Timestamp | null;
+  id: string;
+  is_mandatory: Generated<boolean>;
+  linked_document_id: string | null;
+  requirement_code: string;
+  slot_group_id: string;
+  status: Generated<string>;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface AppsCompiledBlueprint {
+  compiled_at: Generated<Timestamp>;
+  composite_key: string;
+  id: string;
+  origin_equivalency_rule_id: string;
+  payload_json: Json;
+  program_season_spec_id: string;
+  wiki_versions_hash: string;
+  wiki_versions_json: Json;
 }
 
 export interface AppsDueTimer {
@@ -54,6 +91,23 @@ export interface AppsDueTimer {
   payload_json: Generated<Json>;
   run_at: Timestamp;
   target_id: string;
+}
+
+export interface AppsSlotGroup {
+  applicant_id: string;
+  created_at: Generated<Timestamp>;
+  id: string;
+  requirement_code: string;
+  strictest_constraints_json: Generated<Json>;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface AppsWikiVerifyRequest {
+  expected_version: number;
+  layer: string;
+  node_key: string;
+  requested_at: Generated<Timestamp>;
+  season: string;
 }
 
 export interface CommerceCacPayout {
@@ -159,6 +213,7 @@ export interface CommerceOrder {
   quote_id: string | null;
   list_subtotal_eur_cents: Int8;
   net_eur_cents: Int8;
+  order_kind: Generated<string>;
   order_ref: string;
   paid_at: Timestamp | null;
   paid_by_role: string | null;
@@ -176,8 +231,11 @@ export interface CommerceOrder {
   season_code: string;
   status: string;
   swap_credit_used_eur_cents: Generated<Int8>;
+  swap_from_order_item_id: string | null;
+  swap_target_application_id: string | null;
   tax_jurisdiction: string;
   tier1_discount_eur_cents: Generated<Int8>;
+  vat_credit_note_eur_cents: Generated<Int8>;
   vat_eur_cents: Generated<Int8>;
   vos_55_email_delivered_at: Timestamp | null;
 }
@@ -236,6 +294,7 @@ export interface CommerceSettlementMutex {
 export interface CommerceSettlementObligation {
   amount_eur_cents: Int8 | null;
   attempts: Generated<number>;
+  chargeback_activated_at: Timestamp | null;
   consecutive_failures: Generated<number>;
   created_at: Generated<Timestamp>;
   dedupe_key: string;
@@ -578,6 +637,71 @@ export interface MatchingEligibilityMatch {
   reasons_json: Generated<Json>;
 }
 
+export interface VaultBlobErasureQueue {
+  attempts: Generated<number>;
+  bucket: string;
+  enqueued_at: Generated<Timestamp>;
+  not_before: Generated<Timestamp>;
+  object_key: string;
+}
+
+export interface VaultCdrOutput {
+  created_at: Generated<Timestamp>;
+  input_sha256: string;
+  out_sha256: string;
+}
+
+export interface VaultCdrPreview {
+  created_at: Generated<Timestamp>;
+  input_sha256: string;
+  preview_sha256: string;
+}
+
+export interface VaultDocument {
+  applicant_id: string;
+  clean_blob: string | null;
+  created_at: Generated<Timestamp>;
+  document_type: string;
+  expires_on: string | null;
+  extracted_text: string | null;
+  id: string;
+  quarantine_blob: string | null;
+  mime: string;
+  out_sha256: string | null;
+  pades_present: Generated<boolean>;
+  preview_blob: string | null;
+  preview_sha256: string | null;
+  purge_after: Timestamp | null;
+  report_json: Generated<Json>;
+  sha256: string | null;
+  size_bytes: Int8;
+  slot_group_id: string;
+  updated_at: Generated<Timestamp>;
+  validation_status: Generated<string>;
+}
+
+export interface VaultEssayReview {
+  applicant_id: string;
+  application_id: string | null;
+  comments_json: Json;
+  created_at: Generated<Timestamp>;
+  document_id: string;
+  draft_sha256: string;
+  id: string;
+  overall_json: Generated<Json>;
+  prompt_version: string;
+}
+
+export interface VaultMeteredCall {
+  applicant_id: string;
+  application_id: string | null;
+  created_at: Generated<Timestamp>;
+  idempotency_key: string;
+  season_code: string;
+  slot_group_id: string | null;
+  subsystem: string;
+}
+
 export interface WikiCityProfile {
   agent_slice_card_json: Json | null;
   attributes_json: Json;
@@ -629,6 +753,7 @@ export interface WikiNodeRevision {
   before_json: Json | null;
   created_at: Generated<Timestamp>;
   id: string;
+  quarantine_reason_code: string | null;
   layer: string;
   node_key: string;
   reason: string;
@@ -795,7 +920,11 @@ export interface WikiUniversityHousing {
 
 export interface DB {
   "apps.application": AppsApplication;
+  "apps.checklist_item": AppsChecklistItem;
+  "apps.compiled_blueprint": AppsCompiledBlueprint;
   "apps.due_timer": AppsDueTimer;
+  "apps.slot_group": AppsSlotGroup;
+  "apps.wiki_verify_request": AppsWikiVerifyRequest;
   "commerce.cac_payout": CommerceCacPayout;
   "commerce.catalog_price": CommerceCatalogPrice;
   "commerce.credit_head": CommerceCreditHead;
@@ -835,6 +964,12 @@ export interface DB {
   "intake.voice_quota": IntakeVoiceQuota;
   "intake.voice_slot": IntakeVoiceSlot;
   "matching.eligibility_match": MatchingEligibilityMatch;
+  "vault.blob_erasure_queue": VaultBlobErasureQueue;
+  "vault.cdr_output": VaultCdrOutput;
+  "vault.cdr_preview": VaultCdrPreview;
+  "vault.document": VaultDocument;
+  "vault.essay_review": VaultEssayReview;
+  "vault.metered_call": VaultMeteredCall;
   "wiki.city_profile": WikiCityProfile;
   "wiki.crawl_target": WikiCrawlTarget;
   "wiki.destination_country_rule": WikiDestinationCountryRule;

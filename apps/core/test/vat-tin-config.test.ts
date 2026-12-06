@@ -17,6 +17,8 @@ const env = {
   PG_DATABASE: 'p',
   SECRETS_DIR: resolve(tmpdir(), 'prometheus-secrets'),
   VALKEY_URL: 'redis://localhost:6379',
+  S3_ENDPOINT: 'http://localhost:9000',
+  S3_ACCESS_KEY_ID: 'minio-dev',
   MOCK_OIDC_URL: 'http://localhost:9999',
   GOOGLE_OIDC_CLIENT_IDS: 'g',
   APPLE_OIDC_CLIENT_IDS: 'a',

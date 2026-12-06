@@ -259,6 +259,7 @@ describe('[T4-G5][M-B] CANCEL_INTENT split, reserved lane and orphan-intent swee
       kick: () => Promise.resolve(),
       claimStaleAfterMs: 24 * 3_600_000,
       orphanIntents: { run: () => Promise.resolve({ ordersSwept: 0, cancelsEnqueued: 0 }) },
+      healer: { run: () => Promise.resolve({ healed: 0, unexplained: 0 }) },
     });
     await noSweep.run(await firstPass(orderId));
     await c.settle();

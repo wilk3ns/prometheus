@@ -69,6 +69,13 @@ CREATE SCHEMA matching;
 
 
 --
+-- Name: vault; Type: SCHEMA; Schema: -; Owner: -
+--
+
+CREATE SCHEMA vault;
+
+
+--
 -- Name: wiki; Type: SCHEMA; Schema: -; Owner: -
 --
 
@@ -265,6 +272,9 @@ BEGIN
   SELECT * INTO v_head FROM commerce.credit_ledger WHERE id = p_head_id FOR UPDATE;
   IF NOT FOUND OR v_head.status <> 'AVAILABLE' THEN
     RAISE EXCEPTION 'CREDIT_HEAD_NOT_AVAILABLE' USING ERRCODE = '23514';
+  END IF;
+  IF v_head.credit_type <> 'SWAP_CREDIT' THEN
+    RAISE EXCEPTION 'CLAWBACK_CAP_SWAP_CREDIT_ONLY' USING ERRCODE = '23514';
   END IF;
   v_take := LEAST(v_head.amount_eur_cents, p_cap_cents);
 
@@ -1011,6 +1021,33 @@ END $$;
 
 
 --
+-- Name: document_blob_lifecycle(); Type: FUNCTION; Schema: vault; Owner: -
+--
+
+CREATE FUNCTION vault.document_blob_lifecycle() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'vault', 'pg_temp'
+    AS $$
+DECLARE nq text; nc text; np text;
+BEGIN
+  IF TG_OP = 'UPDATE' THEN nq := NEW.quarantine_blob; nc := NEW.clean_blob; np := NEW.preview_blob; END IF;
+  INSERT INTO vault.blob_erasure_queue (bucket, object_key, not_before)
+  SELECT b.bucket, b.k, CASE WHEN b.bucket = 'quarantine' THEN now() + interval '10 minutes' ELSE now() END
+    FROM (VALUES ('quarantine', OLD.quarantine_blob, nq), ('clean-vault', OLD.clean_blob, nc),
+                 ('clean-vault', OLD.preview_blob, np)) AS b(bucket, k, nk)
+   WHERE b.k IS NOT NULL AND b.k IS DISTINCT FROM b.nk
+  ON CONFLICT (bucket, object_key) DO NOTHING;
+  IF TG_OP = 'DELETE' THEN  -- H11: hash rows die with the last document that references them
+    DELETE FROM vault.cdr_output c WHERE c.out_sha256 = OLD.out_sha256
+       AND NOT EXISTS (SELECT 1 FROM vault.document d WHERE d.out_sha256 = OLD.out_sha256);
+    DELETE FROM vault.cdr_preview c WHERE c.preview_sha256 = OLD.preview_sha256
+       AND NOT EXISTS (SELECT 1 FROM vault.document d WHERE d.preview_sha256 = OLD.preview_sha256);
+  END IF;
+  RETURN NULL;
+END $$;
+
+
+--
 -- Name: assert_deep_verified_citations(); Type: FUNCTION; Schema: wiki; Owner: -
 --
 
@@ -1072,7 +1109,59 @@ CREATE TABLE apps.application (
     submitted_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT application_status_check CHECK ((status = ANY (ARRAY['PAID_RESOLVING_REQ'::text, 'OPS_REVIEW_REQ'::text, 'COLLECTING_DOCS'::text, 'READY_TO_SUBMIT'::text, 'SUBMITTED'::text, 'DECISION_RECEIVED'::text, 'HANDED_OVER'::text, 'SWAPPED_CLOSED'::text, 'CANCELLED_INELIGIBLE'::text, 'EXPIRED_MISSED_DEADLINE'::text])))
+    compiled_blueprint_id uuid,
+    eligibility_verdict text,
+    matched_profile_snapshot_json jsonb,
+    portal_url text,
+    sends_email_notifications boolean DEFAULT true NOT NULL,
+    official_deadline_at timestamp with time zone,
+    receipt_document_id uuid,
+    portal_reminders_enabled boolean DEFAULT true NOT NULL,
+    next_portal_reminder_at timestamp with time zone,
+    decision_outcome text,
+    decided_at timestamp with time zone,
+    state_version integer DEFAULT 1 NOT NULL,
+    CONSTRAINT application_decision_outcome_check CHECK (((decision_outcome IS NULL) OR (decision_outcome = ANY (ARRAY['ACCEPTED'::text, 'REJECTED'::text, 'WAITLISTED'::text, 'WITHDRAWN'::text])))),
+    CONSTRAINT application_eligibility_verdict_check CHECK (((eligibility_verdict IS NULL) OR (eligibility_verdict = ANY (ARRAY['ELIGIBLE'::text, 'ELIGIBLE_WITH_CONDITIONS'::text, 'INELIGIBLE'::text])))),
+    CONSTRAINT application_state_version_check CHECK ((state_version >= 1)),
+    CONSTRAINT application_status_check CHECK ((status = ANY (ARRAY['PAID_RESOLVING_REQ'::text, 'OPS_REVIEW_REQ'::text, 'COLLECTING_DOCS'::text, 'READY_TO_SUBMIT'::text, 'SUBMITTED'::text, 'DECISION_RECEIVED'::text, 'HANDED_OVER'::text, 'SWAPPED_CLOSED'::text, 'CANCELLED_INELIGIBLE'::text, 'EXPIRED_MISSED_DEADLINE'::text]))),
+    CONSTRAINT chk_application_external_ref_len CHECK (((external_application_ref IS NULL) OR ((length(external_application_ref) >= 1) AND (length(external_application_ref) <= 128))))
+);
+
+
+--
+-- Name: checklist_item; Type: TABLE; Schema: apps; Owner: -
+--
+
+CREATE TABLE apps.checklist_item (
+    id uuid NOT NULL,
+    application_id uuid NOT NULL,
+    slot_group_id uuid NOT NULL,
+    requirement_code text NOT NULL,
+    is_mandatory boolean DEFAULT true NOT NULL,
+    constraints_json jsonb DEFAULT '{}'::jsonb NOT NULL,
+    linked_document_id uuid,
+    status text DEFAULT 'MISSING'::text NOT NULL,
+    due_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT checklist_item_status_check CHECK ((status = ANY (ARRAY['MISSING'::text, 'NEEDS_REVISION'::text, 'VALIDATED'::text, 'WAIVED'::text])))
+);
+
+
+--
+-- Name: compiled_blueprint; Type: TABLE; Schema: apps; Owner: -
+--
+
+CREATE TABLE apps.compiled_blueprint (
+    id uuid NOT NULL,
+    composite_key text NOT NULL,
+    program_season_spec_id uuid NOT NULL,
+    origin_equivalency_rule_id uuid NOT NULL,
+    wiki_versions_json jsonb NOT NULL,
+    wiki_versions_hash character(64) NOT NULL,
+    payload_json jsonb NOT NULL,
+    compiled_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 
@@ -1091,7 +1180,36 @@ CREATE TABLE apps.due_timer (
     fired_at timestamp with time zone,
     cancelled_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT due_timer_kind_check CHECK ((kind = ANY (ARRAY['COMMERCE_DRIVE'::text, 'ORDER_PAYMENT_WINDOW'::text, 'PARENT_LINK_EXPIRY'::text, 'REWARD_VEST_72H'::text, 'SCENARIO_A_REMINDER_48H'::text, 'CREDIT_EXPIRY'::text, 'DISPUTE_REVIEW_20H'::text, 'PORTAL_CHECK_7D'::text, 'DEADLINE_14D'::text, 'DEADLINE_72H'::text, 'APP_DEADLINE'::text])))
+    CONSTRAINT due_timer_kind_check CHECK ((kind = ANY (ARRAY['COMMERCE_DRIVE'::text, 'ORDER_PAYMENT_WINDOW'::text, 'PARENT_LINK_EXPIRY'::text, 'REWARD_VEST_72H'::text, 'SCENARIO_A_REMINDER_48H'::text, 'CREDIT_EXPIRY'::text, 'DISPUTE_REVIEW_20H'::text, 'PORTAL_CHECK_7D'::text, 'DEADLINE_14D'::text, 'DEADLINE_72H'::text, 'APP_DEADLINE'::text, 'BLUEPRINT_CONSOLIDATE_3M'::text])))
+);
+
+
+--
+-- Name: slot_group; Type: TABLE; Schema: apps; Owner: -
+--
+
+CREATE TABLE apps.slot_group (
+    id uuid NOT NULL,
+    applicant_id uuid NOT NULL,
+    requirement_code text NOT NULL,
+    strictest_constraints_json jsonb DEFAULT '{}'::jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: wiki_verify_request; Type: TABLE; Schema: apps; Owner: -
+--
+
+CREATE TABLE apps.wiki_verify_request (
+    layer text NOT NULL,
+    node_key text NOT NULL,
+    season text NOT NULL,
+    expected_version integer NOT NULL,
+    requested_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT wiki_verify_request_expected_version_check CHECK ((expected_version >= 1)),
+    CONSTRAINT wiki_verify_request_layer_check CHECK ((layer = ANY (ARRAY['COUNTRY'::text, 'CITY'::text, 'ORIGIN_EQUIVALENCY'::text, 'UNIVERSITY'::text, 'HOUSING'::text, 'PROGRAM_SPEC'::text])))
 );
 
 
@@ -1269,6 +1387,12 @@ CREATE TABLE commerce."order" (
     card_bin_country character(2),
     receipt_snapshot_json jsonb,
     closed_at timestamp with time zone,
+    order_kind text DEFAULT 'CART'::text NOT NULL,
+    swap_from_order_item_id uuid,
+    swap_target_application_id uuid,
+    vat_credit_note_eur_cents bigint DEFAULT 0 NOT NULL,
+    CONSTRAINT chk_order_swap_delta_shape CHECK ((((order_kind = 'CART'::text) AND (swap_from_order_item_id IS NULL) AND (swap_target_application_id IS NULL)) OR ((order_kind = 'SWAP_DELTA'::text) AND (swap_from_order_item_id IS NOT NULL) AND (NOT founding_beta_applied) AND (promo_code IS NULL)))),
+    CONSTRAINT chk_order_vat_credit_note_le_vat CHECK ((vat_credit_note_eur_cents <= vat_eur_cents)),
     CONSTRAINT order_az_vat_regime_check CHECK ((az_vat_regime = ANY (ARRAY['PRE_STS_BETA'::text, 'POST_STS_INCLUSIVE'::text]))),
     CONSTRAINT order_catalog_used_check CHECK ((catalog_used = ANY (ARRAY['BETA_PRE_VAT'::text, 'OPTION_C_VAT_INCLUSIVE'::text]))),
     CONSTRAINT order_check CHECK ((gross_eur_cents = (vat_eur_cents + net_eur_cents))),
@@ -1279,6 +1403,7 @@ CREATE TABLE commerce."order" (
     CONSTRAINT order_gross_eur_cents_check CHECK ((gross_eur_cents >= 0)),
     CONSTRAINT order_list_subtotal_eur_cents_check CHECK ((list_subtotal_eur_cents >= 0)),
     CONSTRAINT order_net_eur_cents_check CHECK ((net_eur_cents >= 0)),
+    CONSTRAINT order_order_kind_check CHECK ((order_kind = ANY (ARRAY['CART'::text, 'SWAP_DELTA'::text]))),
     CONSTRAINT order_paid_by_role_check CHECK ((paid_by_role = ANY (ARRAY['STUDENT'::text, 'PARENT'::text]))),
     CONSTRAINT order_processing_rearm_count_check CHECK ((processing_rearm_count >= 0)),
     CONSTRAINT order_promo_credit_used_eur_cents_check CHECK ((promo_credit_used_eur_cents >= 0)),
@@ -1286,6 +1411,7 @@ CREATE TABLE commerce."order" (
     CONSTRAINT order_status_check CHECK ((status = ANY (ARRAY['PENDING_PAYMENT'::text, 'PENDING_PARENT'::text, 'PAID'::text, 'FAILED'::text, 'CANCELLED'::text, 'PARTIALLY_REFUNDED'::text, 'REFUNDED'::text, 'DISPUTED'::text]))),
     CONSTRAINT order_swap_credit_used_eur_cents_check CHECK ((swap_credit_used_eur_cents >= 0)),
     CONSTRAINT order_tier1_discount_eur_cents_check CHECK ((tier1_discount_eur_cents >= 0)),
+    CONSTRAINT order_vat_credit_note_eur_cents_check CHECK ((vat_credit_note_eur_cents >= 0)),
     CONSTRAINT order_vat_eur_cents_check CHECK ((vat_eur_cents >= 0))
 );
 
@@ -1420,6 +1546,8 @@ CREATE TABLE commerce.settlement_obligation (
     last_error text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    chargeback_activated_at timestamp with time zone,
+    CONSTRAINT chk_so_chargeback_activated_kind CHECK (((chargeback_activated_at IS NULL) OR (kind = 'DISPUTE'::text))),
     CONSTRAINT settlement_obligation_amount_eur_cents_check CHECK (((amount_eur_cents IS NULL) OR (amount_eur_cents > 0))),
     CONSTRAINT settlement_obligation_attempts_check CHECK ((attempts >= 0)),
     CONSTRAINT settlement_obligation_consecutive_failures_check CHECK ((consecutive_failures >= 0)),
@@ -1448,9 +1576,10 @@ CREATE TABLE commerce.settlement_resolution_audit (
     payee_verified_same_as_payer boolean DEFAULT false NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     login_role text DEFAULT SESSION_USER,
+    CONSTRAINT chk_settlement_res_audit_external_ref CHECK ((((action = ANY (ARRAY['CLAIM'::text, 'ABORT_CLAIM'::text])) AND (external_ref IS NULL)) OR ((action = 'SETTLE'::text) AND (external_ref ~ '^(wise:[0-9]{6,32}|lhv:[A-Za-z0-9_-]{6,64}|re_[A-Za-z0-9]{8,64}|dp_[A-Za-z0-9]{8,64}|pi_[A-Za-z0-9]{8,64})$'::text) AND (regexp_replace(regexp_replace(external_ref, '^(wise:|lhv:|re_|dp_|pi_)'::text, ''::text), '[^A-Za-z0-9]'::text, ''::text, 'g'::text) !~* '^[a-z]{2}[0-9]{2}[a-z0-9]{11,30}$'::text)))),
+    CONSTRAINT chk_settlement_res_audit_login_role CHECK (((login_role IS NULL) OR (login_role <> ALL (ARRAY['app_core'::text, 'wiki_writer'::text, 'dbos_sys'::text, 'PUBLIC'::text])))),
     CONSTRAINT settlement_resolution_audit_action_check CHECK ((action = ANY (ARRAY['CLAIM'::text, 'ABORT_CLAIM'::text, 'SETTLE'::text]))),
     CONSTRAINT settlement_resolution_audit_check CHECK ((((action = ANY (ARRAY['CLAIM'::text, 'ABORT_CLAIM'::text])) AND (resolution IS NULL)) OR ((action = 'SETTLE'::text) AND (resolution = ANY (ARRAY['PAID_MANUALLY'::text, 'SETTLED_VIA_CHARGEBACK'::text, 'DISPUTE_WON_REFUND_ISSUED'::text, 'UNKNOWN_ORDER_REFUNDED'::text, 'UNKNOWN_ORDER_RETAINED'::text]))))),
-    CONSTRAINT settlement_resolution_audit_check1 CHECK ((((action = ANY (ARRAY['CLAIM'::text, 'ABORT_CLAIM'::text])) AND (external_ref IS NULL)) OR ((action = 'SETTLE'::text) AND (external_ref ~ '^(wise:[0-9]{6,32}|lhv:[A-Za-z0-9_-]{6,64}|re_[A-Za-z0-9]{8,64}|dp_[A-Za-z0-9]{8,64}|pi_[A-Za-z0-9]{8,64})$'::text) AND (split_part(external_ref, ':'::text, 2) !~* '^[a-z]{2}[0-9]{2}[a-z0-9]{11,30}$'::text)))),
     CONSTRAINT settlement_resolution_audit_check2 CHECK (((resolution IS DISTINCT FROM 'PAID_MANUALLY'::text) OR (payee_verified_same_as_payer = true))),
     CONSTRAINT settlement_resolution_audit_note_code_check CHECK ((note_code = ANY (ARRAY['CLAIM_FOR_WIRE_EXECUTION'::text, 'CLAIM_RELEASED_BY_OPERATOR'::text, 'BANK_TRANSFER_CONFIRMED_BY_FINANCE'::text, 'STRIPE_REFUND_CONFIRMED_ON_DASHBOARD'::text, 'CHARGEBACK_LOSS_ACCEPTED'::text, 'DUPLICATE_OR_TEST_UNKNOWN_ORDER'::text]))),
     CONSTRAINT settlement_resolution_audit_operator_id_check CHECK ((operator_id ~ '^[a-z0-9][a-z0-9._-]{2,63}$'::text)),
@@ -1512,7 +1641,7 @@ CREATE TABLE compliance.checkout_attestation_log (
     redaction_reason text,
     prev_record_sha256 character(64) NOT NULL,
     record_sha256 character(64) NOT NULL,
-    CONSTRAINT checkout_attestation_log_kind_check CHECK ((kind = ANY (ARRAY['ATTESTATION'::text, 'DELIVERY_PROOF'::text]))),
+    CONSTRAINT checkout_attestation_log_kind_check CHECK ((kind = ANY (ARRAY['ATTESTATION'::text, 'DELIVERY_PROOF'::text, 'STAGE6_SUBMITTED'::text]))),
     CONSTRAINT checkout_attestation_log_locale_check CHECK ((locale = ANY (ARRAY['az'::bpchar, 'ru'::bpchar, 'en'::bpchar])))
 );
 
@@ -1959,6 +2088,109 @@ CREATE TABLE public.schema_migrations (
 
 
 --
+-- Name: blob_erasure_queue; Type: TABLE; Schema: vault; Owner: -
+--
+
+CREATE TABLE vault.blob_erasure_queue (
+    bucket text NOT NULL,
+    object_key text NOT NULL,
+    not_before timestamp with time zone DEFAULT now() NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    enqueued_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT blob_erasure_queue_attempts_check CHECK ((attempts >= 0)),
+    CONSTRAINT blob_erasure_queue_bucket_check CHECK ((bucket = ANY (ARRAY['quarantine'::text, 'clean-vault'::text]))),
+    CONSTRAINT blob_erasure_queue_object_key_check CHECK ((object_key ~ '^doc/[0-9a-f-]{36}/'::text))
+);
+
+
+--
+-- Name: cdr_output; Type: TABLE; Schema: vault; Owner: -
+--
+
+CREATE TABLE vault.cdr_output (
+    out_sha256 character(64) NOT NULL,
+    input_sha256 character(64) NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: cdr_preview; Type: TABLE; Schema: vault; Owner: -
+--
+
+CREATE TABLE vault.cdr_preview (
+    preview_sha256 character(64) NOT NULL,
+    input_sha256 character(64) NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: document; Type: TABLE; Schema: vault; Owner: -
+--
+
+CREATE TABLE vault.document (
+    id uuid NOT NULL,
+    applicant_id uuid NOT NULL,
+    slot_group_id uuid NOT NULL,
+    document_type text NOT NULL,
+    quarantine_blob text,
+    clean_blob text,
+    preview_blob text,
+    sha256 character(64),
+    out_sha256 character(64),
+    preview_sha256 character(64),
+    size_bytes bigint NOT NULL,
+    mime text NOT NULL,
+    pades_present boolean DEFAULT false NOT NULL,
+    extracted_text text,
+    validation_status text DEFAULT 'PENDING'::text NOT NULL,
+    report_json jsonb DEFAULT '{}'::jsonb NOT NULL,
+    expires_on date,
+    purge_after timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT document_mime_check CHECK ((mime = ANY (ARRAY['application/pdf'::text, 'image/jpeg'::text, 'image/png'::text]))),
+    CONSTRAINT document_size_bytes_check CHECK (((size_bytes > 0) AND (size_bytes <= 15728640))),
+    CONSTRAINT document_validation_status_check CHECK ((validation_status = ANY (ARRAY['PENDING'::text, 'VALIDATING'::text, 'VALIDATED'::text, 'REJECTED'::text, 'NEEDS_HUMAN_GLANCE'::text])))
+);
+
+
+--
+-- Name: essay_review; Type: TABLE; Schema: vault; Owner: -
+--
+
+CREATE TABLE vault.essay_review (
+    id uuid NOT NULL,
+    document_id uuid NOT NULL,
+    applicant_id uuid NOT NULL,
+    application_id uuid,
+    draft_sha256 character(64) NOT NULL,
+    comments_json jsonb NOT NULL,
+    overall_json jsonb DEFAULT '[]'::jsonb NOT NULL,
+    prompt_version text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: metered_call; Type: TABLE; Schema: vault; Owner: -
+--
+
+CREATE TABLE vault.metered_call (
+    idempotency_key text NOT NULL,
+    applicant_id uuid NOT NULL,
+    subsystem text NOT NULL,
+    slot_group_id uuid,
+    application_id uuid,
+    season_code text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT metered_call_check CHECK ((((subsystem = 'DOC_VLM'::text) AND (slot_group_id IS NOT NULL)) OR ((subsystem = 'ESSAY_REVIEW'::text) AND (application_id IS NOT NULL)))),
+    CONSTRAINT metered_call_subsystem_check CHECK ((subsystem = ANY (ARRAY['DOC_VLM'::text, 'ESSAY_REVIEW'::text])))
+);
+
+
+--
 -- Name: city_profile; Type: TABLE; Schema: wiki; Owner: -
 --
 
@@ -2045,8 +2277,10 @@ CREATE TABLE wiki.node_revision (
     after_json jsonb NOT NULL,
     reason text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    quarantine_reason_code text,
     CONSTRAINT node_revision_actor_check CHECK ((actor = ANY (ARRAY['AI_CURATOR'::text, 'GOLDEN_FIXTURE'::text, 'HUMAN'::text]))),
-    CONSTRAINT node_revision_layer_check CHECK ((layer = ANY (ARRAY['COUNTRY'::text, 'CITY'::text, 'ORIGIN_EQUIVALENCY'::text, 'UNIVERSITY'::text, 'HOUSING'::text, 'PROGRAM_SPEC'::text])))
+    CONSTRAINT node_revision_layer_check CHECK ((layer = ANY (ARRAY['COUNTRY'::text, 'CITY'::text, 'ORIGIN_EQUIVALENCY'::text, 'UNIVERSITY'::text, 'HOUSING'::text, 'PROGRAM_SPEC'::text]))),
+    CONSTRAINT node_revision_quarantine_reason_code_check CHECK (((quarantine_reason_code IS NULL) OR (quarantine_reason_code = ANY (ARRAY['QUOTE_MISSING'::text, 'ENTAILMENT_FAILED'::text, 'VERIFIER_DISCREPANCY'::text, 'SCORE_BELOW_THRESHOLD'::text, 'WRONG_SEASON'::text, 'EU_VS_NONEU_MISMATCH'::text, 'LOCK_CONFLICT'::text, 'MANUAL_QUARANTINE'::text, 'OTHER'::text]))))
 );
 
 
@@ -2300,6 +2534,38 @@ ALTER TABLE ONLY apps.application
 
 
 --
+-- Name: checklist_item checklist_item_application_id_requirement_code_key; Type: CONSTRAINT; Schema: apps; Owner: -
+--
+
+ALTER TABLE ONLY apps.checklist_item
+    ADD CONSTRAINT checklist_item_application_id_requirement_code_key UNIQUE (application_id, requirement_code);
+
+
+--
+-- Name: checklist_item checklist_item_pkey; Type: CONSTRAINT; Schema: apps; Owner: -
+--
+
+ALTER TABLE ONLY apps.checklist_item
+    ADD CONSTRAINT checklist_item_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: compiled_blueprint compiled_blueprint_composite_key_wiki_versions_hash_key; Type: CONSTRAINT; Schema: apps; Owner: -
+--
+
+ALTER TABLE ONLY apps.compiled_blueprint
+    ADD CONSTRAINT compiled_blueprint_composite_key_wiki_versions_hash_key UNIQUE (composite_key, wiki_versions_hash);
+
+
+--
+-- Name: compiled_blueprint compiled_blueprint_pkey; Type: CONSTRAINT; Schema: apps; Owner: -
+--
+
+ALTER TABLE ONLY apps.compiled_blueprint
+    ADD CONSTRAINT compiled_blueprint_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: due_timer due_timer_dedupe_key_key; Type: CONSTRAINT; Schema: apps; Owner: -
 --
 
@@ -2313,6 +2579,30 @@ ALTER TABLE ONLY apps.due_timer
 
 ALTER TABLE ONLY apps.due_timer
     ADD CONSTRAINT due_timer_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: slot_group slot_group_applicant_id_requirement_code_key; Type: CONSTRAINT; Schema: apps; Owner: -
+--
+
+ALTER TABLE ONLY apps.slot_group
+    ADD CONSTRAINT slot_group_applicant_id_requirement_code_key UNIQUE (applicant_id, requirement_code);
+
+
+--
+-- Name: slot_group slot_group_pkey; Type: CONSTRAINT; Schema: apps; Owner: -
+--
+
+ALTER TABLE ONLY apps.slot_group
+    ADD CONSTRAINT slot_group_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: wiki_verify_request wiki_verify_request_pkey; Type: CONSTRAINT; Schema: apps; Owner: -
+--
+
+ALTER TABLE ONLY apps.wiki_verify_request
+    ADD CONSTRAINT wiki_verify_request_pkey PRIMARY KEY (layer, node_key, season, expected_version);
 
 
 --
@@ -2796,6 +3086,54 @@ ALTER TABLE ONLY public.schema_migrations
 
 
 --
+-- Name: blob_erasure_queue blob_erasure_queue_pkey; Type: CONSTRAINT; Schema: vault; Owner: -
+--
+
+ALTER TABLE ONLY vault.blob_erasure_queue
+    ADD CONSTRAINT blob_erasure_queue_pkey PRIMARY KEY (bucket, object_key);
+
+
+--
+-- Name: cdr_output cdr_output_pkey; Type: CONSTRAINT; Schema: vault; Owner: -
+--
+
+ALTER TABLE ONLY vault.cdr_output
+    ADD CONSTRAINT cdr_output_pkey PRIMARY KEY (out_sha256);
+
+
+--
+-- Name: cdr_preview cdr_preview_pkey; Type: CONSTRAINT; Schema: vault; Owner: -
+--
+
+ALTER TABLE ONLY vault.cdr_preview
+    ADD CONSTRAINT cdr_preview_pkey PRIMARY KEY (preview_sha256);
+
+
+--
+-- Name: document document_pkey; Type: CONSTRAINT; Schema: vault; Owner: -
+--
+
+ALTER TABLE ONLY vault.document
+    ADD CONSTRAINT document_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: essay_review essay_review_pkey; Type: CONSTRAINT; Schema: vault; Owner: -
+--
+
+ALTER TABLE ONLY vault.essay_review
+    ADD CONSTRAINT essay_review_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: metered_call metered_call_pkey; Type: CONSTRAINT; Schema: vault; Owner: -
+--
+
+ALTER TABLE ONLY vault.metered_call
+    ADD CONSTRAINT metered_call_pkey PRIMARY KEY (idempotency_key);
+
+
+--
 -- Name: city_profile city_profile_pkey; Type: CONSTRAINT; Schema: wiki; Owner: -
 --
 
@@ -2939,10 +3277,45 @@ CREATE INDEX idx_application_applicant ON apps.application USING btree (applican
 
 
 --
+-- Name: idx_application_blueprint; Type: INDEX; Schema: apps; Owner: -
+--
+
+CREATE INDEX idx_application_blueprint ON apps.application USING btree (compiled_blueprint_id) WHERE (compiled_blueprint_id IS NOT NULL);
+
+
+--
 -- Name: idx_application_order; Type: INDEX; Schema: apps; Owner: -
 --
 
 CREATE INDEX idx_application_order ON apps.application USING btree (order_id);
+
+
+--
+-- Name: idx_application_receipt_doc; Type: INDEX; Schema: apps; Owner: -
+--
+
+CREATE INDEX idx_application_receipt_doc ON apps.application USING btree (receipt_document_id) WHERE (receipt_document_id IS NOT NULL);
+
+
+--
+-- Name: idx_checklist_item_doc; Type: INDEX; Schema: apps; Owner: -
+--
+
+CREATE INDEX idx_checklist_item_doc ON apps.checklist_item USING btree (linked_document_id) WHERE (linked_document_id IS NOT NULL);
+
+
+--
+-- Name: idx_checklist_item_slot_group; Type: INDEX; Schema: apps; Owner: -
+--
+
+CREATE INDEX idx_checklist_item_slot_group ON apps.checklist_item USING btree (slot_group_id);
+
+
+--
+-- Name: idx_compiled_blueprint_spec; Type: INDEX; Schema: apps; Owner: -
+--
+
+CREATE INDEX idx_compiled_blueprint_spec ON apps.compiled_blueprint USING btree (program_season_spec_id);
 
 
 --
@@ -2957,6 +3330,13 @@ CREATE INDEX idx_due_timer_pending ON apps.due_timer USING btree (run_at) WHERE 
 --
 
 CREATE INDEX idx_due_timer_target_all ON apps.due_timer USING btree (target_id);
+
+
+--
+-- Name: idx_wiki_verify_request_requested; Type: INDEX; Schema: apps; Owner: -
+--
+
+CREATE INDEX idx_wiki_verify_request_requested ON apps.wiki_verify_request USING btree (requested_at);
 
 
 --
@@ -2978,6 +3358,13 @@ CREATE INDEX idx_credit_ledger_order ON commerce.credit_ledger USING btree (orde
 --
 
 CREATE INDEX idx_credit_ledger_root ON commerce.credit_ledger USING btree (root_id);
+
+
+--
+-- Name: idx_fraud_signal_mrz; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE INDEX idx_fraud_signal_mrz ON commerce.fraud_identity_signal USING btree (pepper_version, icao_mrz_hmac) WHERE (icao_mrz_hmac IS NOT NULL);
 
 
 --
@@ -3013,6 +3400,20 @@ CREATE INDEX idx_order_promo_code ON commerce."order" USING btree (promo_code) W
 --
 
 CREATE INDEX idx_order_quote ON commerce."order" USING btree (quote_id);
+
+
+--
+-- Name: idx_order_swap_from_item; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE INDEX idx_order_swap_from_item ON commerce."order" USING btree (swap_from_order_item_id) WHERE (swap_from_order_item_id IS NOT NULL);
+
+
+--
+-- Name: idx_order_swap_target_app; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE INDEX idx_order_swap_target_app ON commerce."order" USING btree (swap_target_application_id) WHERE (swap_target_application_id IS NOT NULL);
 
 
 --
@@ -3093,6 +3494,20 @@ CREATE INDEX idx_settlement_res_audit_ob ON commerce.settlement_resolution_audit
 
 
 --
+-- Name: uq_order_open_swap_delta_item; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE UNIQUE INDEX uq_order_open_swap_delta_item ON commerce."order" USING btree (swap_from_order_item_id) WHERE ((order_kind = 'SWAP_DELTA'::text) AND (status = ANY (ARRAY['PENDING_PAYMENT'::text, 'PENDING_PARENT'::text])));
+
+
+--
+-- Name: uq_promo_code_peer_owner; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE UNIQUE INDEX uq_promo_code_peer_owner ON commerce.promo_code USING btree (owner_applicant_id) WHERE ((kind = 'PEER_REFERRAL'::text) AND (owner_applicant_id IS NOT NULL));
+
+
+--
 -- Name: idx_attestation_log_order; Type: INDEX; Schema: compliance; Owner: -
 --
 
@@ -3118,6 +3533,13 @@ CREATE INDEX idx_vat_evidence_order ON compliance.non_eu_vat_evidence USING btre
 --
 
 CREATE UNIQUE INDEX uq_vat_evidence_post_payment_order ON compliance.non_eu_vat_evidence USING btree (order_id) WHERE (evidence_phase = 'POST_PAYMENT'::text);
+
+
+--
+-- Name: idx_applicant_pending_deletion; Type: INDEX; Schema: identity; Owner: -
+--
+
+CREATE INDEX idx_applicant_pending_deletion ON identity.applicant USING btree (first_deletion_requested_at) WHERE (first_deletion_requested_at IS NOT NULL);
 
 
 --
@@ -3167,6 +3589,90 @@ CREATE UNIQUE INDEX idx_voice_slot_active_applicant ON intake.voice_slot USING b
 --
 
 CREATE INDEX idx_eligibility_match_lookup ON matching.eligibility_match USING btree (applicant_id, profile_version, fit_tier);
+
+
+--
+-- Name: idx_blob_erasure_queue_due; Type: INDEX; Schema: vault; Owner: -
+--
+
+CREATE INDEX idx_blob_erasure_queue_due ON vault.blob_erasure_queue USING btree (not_before, enqueued_at);
+
+
+--
+-- Name: idx_essay_review_applicant; Type: INDEX; Schema: vault; Owner: -
+--
+
+CREATE INDEX idx_essay_review_applicant ON vault.essay_review USING btree (applicant_id);
+
+
+--
+-- Name: idx_essay_review_application; Type: INDEX; Schema: vault; Owner: -
+--
+
+CREATE INDEX idx_essay_review_application ON vault.essay_review USING btree (application_id) WHERE (application_id IS NOT NULL);
+
+
+--
+-- Name: idx_essay_review_doc; Type: INDEX; Schema: vault; Owner: -
+--
+
+CREATE INDEX idx_essay_review_doc ON vault.essay_review USING btree (document_id);
+
+
+--
+-- Name: idx_metered_call_app; Type: INDEX; Schema: vault; Owner: -
+--
+
+CREATE INDEX idx_metered_call_app ON vault.metered_call USING btree (application_id) WHERE (subsystem = 'ESSAY_REVIEW'::text);
+
+
+--
+-- Name: idx_metered_call_applicant; Type: INDEX; Schema: vault; Owner: -
+--
+
+CREATE INDEX idx_metered_call_applicant ON vault.metered_call USING btree (applicant_id, season_code, subsystem);
+
+
+--
+-- Name: idx_metered_call_slot; Type: INDEX; Schema: vault; Owner: -
+--
+
+CREATE INDEX idx_metered_call_slot ON vault.metered_call USING btree (slot_group_id) WHERE (subsystem = 'DOC_VLM'::text);
+
+
+--
+-- Name: idx_vault_document_applicant; Type: INDEX; Schema: vault; Owner: -
+--
+
+CREATE INDEX idx_vault_document_applicant ON vault.document USING btree (applicant_id, validation_status);
+
+
+--
+-- Name: idx_vault_document_out_sha; Type: INDEX; Schema: vault; Owner: -
+--
+
+CREATE INDEX idx_vault_document_out_sha ON vault.document USING btree (out_sha256) WHERE (out_sha256 IS NOT NULL);
+
+
+--
+-- Name: idx_vault_document_preview_sha; Type: INDEX; Schema: vault; Owner: -
+--
+
+CREATE INDEX idx_vault_document_preview_sha ON vault.document USING btree (preview_sha256) WHERE (preview_sha256 IS NOT NULL);
+
+
+--
+-- Name: idx_vault_document_purge; Type: INDEX; Schema: vault; Owner: -
+--
+
+CREATE INDEX idx_vault_document_purge ON vault.document USING btree (purge_after) WHERE (purge_after IS NOT NULL);
+
+
+--
+-- Name: idx_vault_document_slot; Type: INDEX; Schema: vault; Owner: -
+--
+
+CREATE INDEX idx_vault_document_slot ON vault.document USING btree (slot_group_id);
 
 
 --
@@ -3359,6 +3865,20 @@ CREATE TRIGGER trg_gate_match BEFORE INSERT ON matching.eligibility_match FOR EA
 
 
 --
+-- Name: document trg_document_blob_del; Type: TRIGGER; Schema: vault; Owner: -
+--
+
+CREATE TRIGGER trg_document_blob_del AFTER DELETE ON vault.document FOR EACH ROW EXECUTE FUNCTION vault.document_blob_lifecycle();
+
+
+--
+-- Name: document trg_document_blob_upd; Type: TRIGGER; Schema: vault; Owner: -
+--
+
+CREATE TRIGGER trg_document_blob_upd AFTER UPDATE OF quarantine_blob, clean_blob, preview_blob ON vault.document FOR EACH ROW EXECUTE FUNCTION vault.document_blob_lifecycle();
+
+
+--
 -- Name: city_profile trg_cit_city; Type: TRIGGER; Schema: wiki; Owner: -
 --
 
@@ -3423,6 +3943,14 @@ ALTER TABLE ONLY apps.application
 
 
 --
+-- Name: application application_compiled_blueprint_id_fkey; Type: FK CONSTRAINT; Schema: apps; Owner: -
+--
+
+ALTER TABLE ONLY apps.application
+    ADD CONSTRAINT application_compiled_blueprint_id_fkey FOREIGN KEY (compiled_blueprint_id) REFERENCES apps.compiled_blueprint(id) ON DELETE RESTRICT;
+
+
+--
 -- Name: application application_order_id_fkey; Type: FK CONSTRAINT; Schema: apps; Owner: -
 --
 
@@ -3452,6 +3980,62 @@ ALTER TABLE ONLY apps.application
 
 ALTER TABLE ONLY apps.application
     ADD CONSTRAINT application_program_season_spec_id_fkey FOREIGN KEY (program_season_spec_id) REFERENCES wiki.program_season_spec(id);
+
+
+--
+-- Name: application application_receipt_document_id_fkey; Type: FK CONSTRAINT; Schema: apps; Owner: -
+--
+
+ALTER TABLE ONLY apps.application
+    ADD CONSTRAINT application_receipt_document_id_fkey FOREIGN KEY (receipt_document_id) REFERENCES vault.document(id) ON DELETE SET NULL;
+
+
+--
+-- Name: checklist_item checklist_item_application_id_fkey; Type: FK CONSTRAINT; Schema: apps; Owner: -
+--
+
+ALTER TABLE ONLY apps.checklist_item
+    ADD CONSTRAINT checklist_item_application_id_fkey FOREIGN KEY (application_id) REFERENCES apps.application(id) ON DELETE CASCADE;
+
+
+--
+-- Name: checklist_item checklist_item_linked_document_id_fkey; Type: FK CONSTRAINT; Schema: apps; Owner: -
+--
+
+ALTER TABLE ONLY apps.checklist_item
+    ADD CONSTRAINT checklist_item_linked_document_id_fkey FOREIGN KEY (linked_document_id) REFERENCES vault.document(id) ON DELETE SET NULL;
+
+
+--
+-- Name: checklist_item checklist_item_slot_group_id_fkey; Type: FK CONSTRAINT; Schema: apps; Owner: -
+--
+
+ALTER TABLE ONLY apps.checklist_item
+    ADD CONSTRAINT checklist_item_slot_group_id_fkey FOREIGN KEY (slot_group_id) REFERENCES apps.slot_group(id) ON DELETE CASCADE;
+
+
+--
+-- Name: compiled_blueprint compiled_blueprint_origin_equivalency_rule_id_fkey; Type: FK CONSTRAINT; Schema: apps; Owner: -
+--
+
+ALTER TABLE ONLY apps.compiled_blueprint
+    ADD CONSTRAINT compiled_blueprint_origin_equivalency_rule_id_fkey FOREIGN KEY (origin_equivalency_rule_id) REFERENCES wiki.origin_equivalency_rule(id);
+
+
+--
+-- Name: compiled_blueprint compiled_blueprint_program_season_spec_id_fkey; Type: FK CONSTRAINT; Schema: apps; Owner: -
+--
+
+ALTER TABLE ONLY apps.compiled_blueprint
+    ADD CONSTRAINT compiled_blueprint_program_season_spec_id_fkey FOREIGN KEY (program_season_spec_id) REFERENCES wiki.program_season_spec(id);
+
+
+--
+-- Name: slot_group slot_group_applicant_id_fkey; Type: FK CONSTRAINT; Schema: apps; Owner: -
+--
+
+ALTER TABLE ONLY apps.slot_group
+    ADD CONSTRAINT slot_group_applicant_id_fkey FOREIGN KEY (applicant_id) REFERENCES identity.applicant(id) ON DELETE CASCADE;
 
 
 --
@@ -3556,6 +4140,22 @@ ALTER TABLE ONLY commerce."order"
 
 ALTER TABLE ONLY commerce."order"
     ADD CONSTRAINT order_quote_id_fkey FOREIGN KEY (quote_id) REFERENCES commerce.quote(id) ON DELETE SET NULL;
+
+
+--
+-- Name: order order_swap_from_order_item_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce."order"
+    ADD CONSTRAINT order_swap_from_order_item_id_fkey FOREIGN KEY (swap_from_order_item_id) REFERENCES commerce.order_item(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: order order_swap_target_application_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce."order"
+    ADD CONSTRAINT order_swap_target_application_id_fkey FOREIGN KEY (swap_target_application_id) REFERENCES apps.application(id) ON DELETE SET NULL;
 
 
 --
@@ -3735,6 +4335,70 @@ ALTER TABLE ONLY matching.eligibility_match
 
 
 --
+-- Name: document document_applicant_id_fkey; Type: FK CONSTRAINT; Schema: vault; Owner: -
+--
+
+ALTER TABLE ONLY vault.document
+    ADD CONSTRAINT document_applicant_id_fkey FOREIGN KEY (applicant_id) REFERENCES identity.applicant(id) ON DELETE CASCADE;
+
+
+--
+-- Name: document document_slot_group_id_fkey; Type: FK CONSTRAINT; Schema: vault; Owner: -
+--
+
+ALTER TABLE ONLY vault.document
+    ADD CONSTRAINT document_slot_group_id_fkey FOREIGN KEY (slot_group_id) REFERENCES apps.slot_group(id) ON DELETE CASCADE;
+
+
+--
+-- Name: essay_review essay_review_applicant_id_fkey; Type: FK CONSTRAINT; Schema: vault; Owner: -
+--
+
+ALTER TABLE ONLY vault.essay_review
+    ADD CONSTRAINT essay_review_applicant_id_fkey FOREIGN KEY (applicant_id) REFERENCES identity.applicant(id) ON DELETE CASCADE;
+
+
+--
+-- Name: essay_review essay_review_application_id_fkey; Type: FK CONSTRAINT; Schema: vault; Owner: -
+--
+
+ALTER TABLE ONLY vault.essay_review
+    ADD CONSTRAINT essay_review_application_id_fkey FOREIGN KEY (application_id) REFERENCES apps.application(id) ON DELETE CASCADE;
+
+
+--
+-- Name: essay_review essay_review_document_id_fkey; Type: FK CONSTRAINT; Schema: vault; Owner: -
+--
+
+ALTER TABLE ONLY vault.essay_review
+    ADD CONSTRAINT essay_review_document_id_fkey FOREIGN KEY (document_id) REFERENCES vault.document(id) ON DELETE CASCADE;
+
+
+--
+-- Name: metered_call metered_call_applicant_id_fkey; Type: FK CONSTRAINT; Schema: vault; Owner: -
+--
+
+ALTER TABLE ONLY vault.metered_call
+    ADD CONSTRAINT metered_call_applicant_id_fkey FOREIGN KEY (applicant_id) REFERENCES identity.applicant(id) ON DELETE CASCADE;
+
+
+--
+-- Name: metered_call metered_call_application_id_fkey; Type: FK CONSTRAINT; Schema: vault; Owner: -
+--
+
+ALTER TABLE ONLY vault.metered_call
+    ADD CONSTRAINT metered_call_application_id_fkey FOREIGN KEY (application_id) REFERENCES apps.application(id) ON DELETE CASCADE;
+
+
+--
+-- Name: metered_call metered_call_slot_group_id_fkey; Type: FK CONSTRAINT; Schema: vault; Owner: -
+--
+
+ALTER TABLE ONLY vault.metered_call
+    ADD CONSTRAINT metered_call_slot_group_id_fkey FOREIGN KEY (slot_group_id) REFERENCES apps.slot_group(id) ON DELETE CASCADE;
+
+
+--
 -- Name: program_embedding program_embedding_program_id_fkey; Type: FK CONSTRAINT; Schema: wiki; Owner: -
 --
 
@@ -3788,6 +4452,7 @@ ALTER TABLE ONLY wiki.university_housing
 
 GRANT USAGE ON SCHEMA apps TO app_core;
 GRANT USAGE ON SCHEMA apps TO ops_admin;
+GRANT USAGE ON SCHEMA apps TO wiki_writer;
 
 
 --
@@ -3833,6 +4498,13 @@ GRANT USAGE ON SCHEMA intake TO app_core;
 --
 
 GRANT USAGE ON SCHEMA matching TO app_core;
+
+
+--
+-- Name: SCHEMA vault; Type: ACL; Schema: -; Owner: -
+--
+
+GRANT USAGE ON SCHEMA vault TO app_core;
 
 
 --
@@ -3972,10 +4644,31 @@ GRANT ALL ON FUNCTION intake.record_chat_tombstone_spend(p_anchor_hmac character
 
 
 --
+-- Name: FUNCTION document_blob_lifecycle(); Type: ACL; Schema: vault; Owner: -
+--
+
+REVOKE ALL ON FUNCTION vault.document_blob_lifecycle() FROM PUBLIC;
+
+
+--
 -- Name: TABLE application; Type: ACL; Schema: apps; Owner: -
 --
 
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE apps.application TO app_core;
+
+
+--
+-- Name: TABLE checklist_item; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE apps.checklist_item TO app_core;
+
+
+--
+-- Name: TABLE compiled_blueprint; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT SELECT,INSERT ON TABLE apps.compiled_blueprint TO app_core;
 
 
 --
@@ -3984,6 +4677,21 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE apps.application TO app_core;
 
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE apps.due_timer TO app_core;
 GRANT SELECT,INSERT,UPDATE ON TABLE apps.due_timer TO ops_admin;
+
+
+--
+-- Name: TABLE slot_group; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE apps.slot_group TO app_core;
+
+
+--
+-- Name: TABLE wiki_verify_request; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE ON TABLE apps.wiki_verify_request TO app_core;
+GRANT SELECT ON TABLE apps.wiki_verify_request TO wiki_writer;
 
 
 --
@@ -4326,6 +5034,62 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE matching.eligibility_match TO app_cor
 
 
 --
+-- Name: TABLE blob_erasure_queue; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT,DELETE ON TABLE vault.blob_erasure_queue TO app_core;
+
+
+--
+-- Name: COLUMN blob_erasure_queue.not_before; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT UPDATE(not_before) ON TABLE vault.blob_erasure_queue TO app_core;
+
+
+--
+-- Name: COLUMN blob_erasure_queue.attempts; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT UPDATE(attempts) ON TABLE vault.blob_erasure_queue TO app_core;
+
+
+--
+-- Name: TABLE cdr_output; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT,INSERT ON TABLE vault.cdr_output TO app_core;
+
+
+--
+-- Name: TABLE cdr_preview; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT,INSERT ON TABLE vault.cdr_preview TO app_core;
+
+
+--
+-- Name: TABLE document; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE vault.document TO app_core;
+
+
+--
+-- Name: TABLE essay_review; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE vault.essay_review TO app_core;
+
+
+--
+-- Name: TABLE metered_call; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT,INSERT ON TABLE vault.metered_call TO app_core;
+
+
+--
 -- Name: TABLE city_profile; Type: ACL; Schema: wiki; Owner: -
 --
 
@@ -4446,3 +5210,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026120600008
 -- 2026120600009
 -- 2026120600010
+-- 2026120700011

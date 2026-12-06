@@ -1,19 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type * as DisputeCredits from '../src/modules/commerce/infra/dispute-credits.js';
+import type * as Lineage from '../src/modules/commerce/infra/lineage.js';
 import { call, openHarness, type Harness } from './support/core-it.js';
 import { commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
 import { captureEvents } from './support/voice-it.js';
 
 /** Control switch: the swap hold (`lineageDisputed`) answers "no dispute" while this is set. */
 const holdRemoved = vi.hoisted(() => ({ on: false }));
-vi.mock('../src/modules/commerce/infra/dispute-credits.js', async (importOriginal) => {
-  const real = await importOriginal<typeof DisputeCredits>();
+vi.mock('../src/modules/commerce/infra/lineage.js', async (importOriginal) => {
+  const real = await importOriginal<typeof Lineage>();
   return {
     ...real,
-    lineageSwapLockedIn: (...a: Parameters<typeof real.lineageSwapLockedIn>) =>
-      holdRemoved.on ? Promise.resolve(false) : real.lineageSwapLockedIn(...a),
+    lineageDisputedIn: (...a: Parameters<typeof real.lineageDisputedIn>) =>
+      holdRemoved.on ? Promise.resolve(false) : real.lineageDisputedIn(...a),
   };
 });
 
@@ -258,7 +258,7 @@ describe('[T4-G7][M-B][R-14] dispute clawback cap, warning hold and won restore'
     }
   });
 
-  it('[R-14][B7] a `won` dispute keeps the lineage swap-locked (until the T7 Ops unlock); only warning_closed releases', async () => {
+  it('[T5-G3][R-14][B7][H3] a `won` AFTER a chargeback keeps the lineage swap-locked (until the T7 Ops unlock); a first-seen `won` and warning_closed do not', async () => {
     const s = await c.buyer('won-locked');
     const { orderId, intentId } = await c.placeOrder(s, [cat.t3, cat.t2]);
     expect(await c.payStatus(intentId)).toBe('PAID');
@@ -275,6 +275,9 @@ describe('[T4-G7][M-B][R-14] dispute clawback cap, warning hold and won restore'
         idem: true,
         body: { new_program_id: cat.t1.program_id, admission_season: cat.t1.admission_season },
       });
+    // the chargeback is ACTIVE first (stamps chargeback_activated_at), then it is won: the order returns to PAID, the lock stays
+    await dispute(intentId, { status: 'needs_response', amountCents: 9500n });
+    expect((await c.orderRow(orderId)).status).toBe('DISPUTED');
     await dispute(intentId, { type: 'charge.dispute.closed', status: 'won', amountCents: 9500n });
     expect((await c.orderRow(orderId)).status).toBe('PAID');
     const locked = await attempt();

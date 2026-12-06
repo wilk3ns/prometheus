@@ -55,21 +55,37 @@ const state = (): PricingState => ({
 });
 const item = { program_id: 'p', admission_season: '2027-FALL' };
 
-describe('[T4-REVIEW-C1][M-11] swap delta below the Stripe minimum', () => {
-  it('a 1..49 cent delta is waived (gross 0, never a sub-minimum charge)', () => {
+describe('[T5-G3][B10][M-11 superseded by ENG-T5 section 3.2] swap delta pricing', () => {
+  const facts = (delta: bigint) => ({
+    applicationId: 'app',
+    oldItemId: 'item',
+    oldEntitledCents: 7200n - delta,
+    newPriceCents: 7200n,
+    deltaCents: delta,
+  });
+  const head = (id: string, amount: bigint) => ({ id, type: 'SWAP_CREDIT' as const, amount, expiresAtMs: 1 });
+
+  it('a 1..49 cent delta is never priced: planSwap waives it (UPGRADE_WAIVED), priceSwapDelta refuses it', () => {
     for (const delta of [1n, 30n, 49n]) {
-      const r = priceSwapDelta(item, 7200n - delta, state(), ctx);
-      expect(r.ok).toBe(true);
-      if (!r.ok) return;
-      expect(r.cart.priced.totals.gross).toBe(0n);
-      expect(r.cart.priced.waivedBelowMinimumCents).toBe(delta);
+      const r = priceSwapDelta({ item, facts: facts(delta), listPriceCents: 7200n, state: state(), ctx });
+      expect(r.ok).toBe(false);
+      expect(!r.ok && r.failure.kind).toBe('SWAP_REFUSED');
     }
   });
 
-  it('a delta of 50 cents or more is charged in full', () => {
-    const r = priceSwapDelta(item, 7150n, state(), ctx);
+  it('a delta of 50 cents or more is charged in full, with no promo, no Beta and no cart floor', () => {
+    const r = priceSwapDelta({ item, facts: facts(50n), listPriceCents: 7200n, state: state(), ctx });
     expect(r.ok && r.cart.priced.totals.gross).toBe(50n);
-    expect(r.ok && r.cart.priced.waivedBelowMinimumCents).toBe(0n);
+    expect(r.ok && r.cart.priced.foundingBetaApplied).toBe(false);
+    expect(r.ok && r.cart.priced.promoCode).toBe(null);
+    expect(r.ok && r.cart.swap?.deltaCents).toBe(50n);
+  });
+
+  it('H10: 30 cents of swap credit on a delta of 60 is backed off to 10, leaving a chargeable 50 cents', () => {
+    const st: PricingState = { ...state(), credits: [head('c1', 30n)] };
+    const r = priceSwapDelta({ item, facts: facts(60n), listPriceCents: 7200n, state: st, ctx });
+    expect(r.ok && r.cart.priced.totals.swapCreditUsed).toBe(10n);
+    expect(r.ok && r.cart.priced.totals.gross).toBe(50n);
   });
 });
 

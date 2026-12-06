@@ -49,7 +49,9 @@ export type FailReason =
   | 'EU_RESIDENCY'
   | 'APPLICANT_ERASED'
   | 'BETA_CAP_EXCEEDED'
-  | 'LATE_UNFUNDED';
+  | 'LATE_UNFUNDED'
+  /** Rule 10: the application a SWAP_DELTA upgrades was locked / swapped / disputed while the order was open. */
+  | 'SWAP_STALE';
 
 export type VatEvidenceVerdict = 'ACCEPTED' | 'REJECTED';
 
@@ -57,6 +59,8 @@ export type Decision =
   | { readonly kind: 'DONE'; readonly reason: string; readonly severity?: 'P0' | 'P1' }
   | { readonly kind: 'TRANSIENT'; readonly reason: string }
   | { readonly kind: 'UNKNOWN_ORDER' }
+  /** Rule 10, zero-gross order (credit-only delta): nothing to refund, the reserved credits go back and the order closes. */
+  | { readonly kind: 'CANCEL_STALE_ZERO' }
   | {
       readonly kind: 'REFUND_ONLY';
       readonly refundReason: 'FOREIGN_INTENT' | 'FAILED_ORDER';
@@ -142,4 +146,20 @@ export function decidePayment(i: DecideInput): Decision {
   }
   // 13
   return { kind: 'PAY', late: false, evidence };
+}
+
+/**
+ * Rule 10 (ENG-T5 section 3.2): a `PAY` decision for a SWAP_DELTA order whose old application is no longer swappable.
+ * `decideZero` (no charge): release the credits and cancel; `decidePayment` (a charge exists): fail the order and refund
+ * the card in full. Every other decision passes through untouched.
+ */
+export function applySwapStaleness(
+  d: Decision,
+  order: { readonly grossCents: bigint },
+  stale: boolean,
+): Decision {
+  if (!stale || d.kind !== 'PAY') return d;
+  return order.grossCents === 0n
+    ? { kind: 'CANCEL_STALE_ZERO' }
+    : { kind: 'FAIL', reason: 'SWAP_STALE', evidence: d.evidence };
 }

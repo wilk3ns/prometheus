@@ -20,6 +20,8 @@ export interface NewApplication {
   readonly programId: string;
   readonly programSeasonSpecId: string;
   readonly admissionSeason: string;
+  /** Frozen PII-free profile snapshot (ENG-T5 M4): `undefined` leaves the column NULL. */
+  readonly matchedProfileSnapshot?: object;
 }
 
 export interface ApplicationRow {
@@ -52,6 +54,9 @@ export async function insertApplicationsIn(
         program_season_spec_id: r.programSeasonSpecId,
         admission_season: r.admissionSeason,
         status: 'PAID_RESOLVING_REQ',
+        ...(r.matchedProfileSnapshot === undefined
+          ? {}
+          : { matched_profile_snapshot_json: JSON.stringify(r.matchedProfileSnapshot) }),
       })
       .onConflict((oc) => oc.column('order_item_id').doNothing())
       .returning('id')

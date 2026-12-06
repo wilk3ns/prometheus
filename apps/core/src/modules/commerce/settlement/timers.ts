@@ -35,7 +35,8 @@ export function commerceTimerHandlers(deps: CommerceTimerDeps): Partial<Record<T
       if (link?.status === 'ACTIVE') await close(link.order_id, 'LINK_EXPIRED');
     },
     REWARD_VEST_72H: async (t) => {
-      await deps.post.vest(t.targetId, t.payload['target'] === 'CAC_PAYOUT' ? 'CAC_PAYOUT' : 'CREDIT');
+      const rearm = typeof t.payload['rearm'] === 'number' ? t.payload['rearm'] : 0;
+      await deps.post.vest(t.targetId, t.payload['target'] === 'CAC_PAYOUT' ? 'CAC_PAYOUT' : 'CREDIT', rearm);
     },
     CREDIT_EXPIRY: async (t) => {
       await deps.post.expireCreditRoot(t.targetId);

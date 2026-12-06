@@ -55,6 +55,38 @@ export interface PayServiceDeps {
   readonly log: (event: Record<string, unknown>) => void;
 }
 
+/**
+ * What the payer is shown. A SWAP_DELTA order has no items until it is paid (rule 10 creates them): its single line is the
+ * programme the student upgrades to, priced as the order froze it (list price, the value already paid as discount, the delta).
+ */
+function payerLines(order: OrderView) {
+  if (order.orderKind === 'SWAP_DELTA') {
+    const target = order.inputs.items[0];
+    return target === undefined
+      ? []
+      : [
+          {
+            program_id: target.program_id,
+            admission_season: target.admission_season,
+            pricing_tier: null,
+            unit_price_eur_cents: Number(order.listSubtotal),
+            discount_eur_cents: Number(order.tier1Discount),
+            effective_cash_eur_cents: Number(order.listSubtotal - order.tier1Discount),
+          },
+        ];
+  }
+  return order.items
+    .filter((i) => i.itemStatus === 'ACTIVE')
+    .map((i) => ({
+      program_id: i.programId,
+      admission_season: i.admissionSeason,
+      pricing_tier: i.pricingTier,
+      unit_price_eur_cents: Number(i.unitPrice),
+      discount_eur_cents: Number(i.discount),
+      effective_cash_eur_cents: Number(i.effectiveCash),
+    }));
+}
+
 export class PayService {
   constructor(private readonly deps: PayServiceDeps) {}
 
@@ -99,16 +131,7 @@ export class PayService {
     return {
       order_ref: order.orderRef,
       student_full_name: buyer.fullNameLatin,
-      lines: order.items
-        .filter((i) => i.itemStatus === 'ACTIVE')
-        .map((i) => ({
-          program_id: i.programId,
-          admission_season: i.admissionSeason,
-          pricing_tier: i.pricingTier,
-          unit_price_eur_cents: Number(i.unitPrice),
-          discount_eur_cents: Number(i.discount),
-          effective_cash_eur_cents: Number(i.effectiveCash),
-        })),
+      lines: payerLines(order),
       totals: orderTotalsView(order, vatBlockStateOf(order)),
       priced_sha256: order.pricedSha256,
       vat_block_state: vatBlockStateOf(order),

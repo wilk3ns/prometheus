@@ -48,3 +48,4 @@ export {
   PaymentUnexpectedStateError,
 } from './payment.js';
 export { type EdgeContextPort, type EdgeContext } from './edge-context.js';
+export { type BlobEraserPort, type EraseOutcome, type VaultBlobs } from './blob-eraser.js';

@@ -7,6 +7,7 @@ import type {
   PaymentPort,
   RateLimitPort,
   SecretsPort,
+  VaultBlobs,
   VoiceAgentPort,
 } from '@prometheus/infra-ports';
 
@@ -24,5 +25,7 @@ export interface CoreAdapters {
   readonly rateLimit: RateLimitPort;
   readonly payments: PaymentPort;
   readonly edge: EdgeContextPort;
+  /** The vault's object buckets, deletion side only (the blob-erasure outbox drainer). */
+  readonly vaultBlobs: VaultBlobs;
   close(): Promise<void>;
 }

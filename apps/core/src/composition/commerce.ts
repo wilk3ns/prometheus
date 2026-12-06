@@ -2,7 +2,12 @@ import { createHmac } from 'node:crypto';
 import type { CoreConfig } from '@prometheus/config';
 import type { Database } from '@prometheus/db';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
-import { DueTimerRunner, KyselyDueTimerStore } from '../modules/apps/index.js';
+import {
+  DueTimerRunner,
+  KyselyDueTimerStore,
+  RecordingBlueprintResolution,
+  type BlueprintResolutionPort,
+} from '../modules/apps/index.js';
 import {
   ACCOUNT_DELETE_CLOSE_WAIT_MS,
   AccountErasureService,
@@ -11,6 +16,7 @@ import {
   KyselyErasureStore,
   KyselyOrderStore,
   KyselyPostPaymentStore,
+  KyselyScenarioAStore,
   KyselySwapStore,
   ObligationQueue,
   ObligationWriter,
@@ -20,6 +26,7 @@ import {
   PayService,
   PostPaymentService,
   ReceiptSender,
+  ReservationHealer,
   SettlementAudit,
   SettlementDriver,
   SettlementHandlers,
@@ -45,6 +52,8 @@ export interface CommerceWiring {
   readonly checkout: CheckoutService;
   readonly pay: PayService;
   readonly post: PostPaymentService;
+  /** M-A: the recording resolver; M-B swaps in the WF-02 starter behind the same port. */
+  readonly blueprint: BlueprintResolutionPort;
   readonly webhooks: StripeWebhooks;
   readonly orders: OrderStore;
   readonly driver: SettlementDriver;
@@ -107,6 +116,7 @@ export async function wireCommerce(deps: {
     config,
     log,
   });
+  const blueprint = new RecordingBlueprintResolution();
   const handlers = new SettlementHandlers({
     db,
     runner,
@@ -114,6 +124,7 @@ export async function wireCommerce(deps: {
     paid,
     writer,
     receipts,
+    blueprint,
     vendor: payments,
     log,
   });
@@ -128,7 +139,7 @@ export async function wireCommerce(deps: {
   };
 
   const orders = new KyselyOrderStore(db, runner, writer, ids, clock, config, digester);
-  const postStore = new KyselyPostPaymentStore(runner, ids, clock);
+  const postStore = new KyselyPostPaymentStore(runner, ids, clock, log);
   const checkout = new CheckoutService({
     orders,
     settle: kick,
@@ -192,6 +203,7 @@ export async function wireCommerce(deps: {
     log,
     kick,
     claimStaleAfterMs: settings.claimStaleAfterHours * 3_600_000,
+    healer: new ReservationHealer({ db, runner, ids, log }),
     orphanIntents: new OrphanIntentSweep({
       db,
       vendor: payments,
@@ -204,7 +216,14 @@ export async function wireCommerce(deps: {
   return {
     checkout,
     pay,
-    post: new PostPaymentService(new KyselySwapStore(runner, ids, clock)),
+    post: new PostPaymentService(
+      new KyselySwapStore(runner, ids, clock, writer, log),
+      new KyselyScenarioAStore(runner, ids, writer, log),
+      blueprint,
+      kick,
+      log,
+    ),
+    blueprint,
     webhooks,
     orders,
     driver,

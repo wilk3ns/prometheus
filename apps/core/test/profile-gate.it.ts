@@ -24,6 +24,7 @@ import {
  * [T3-G4] 15s Profile Gate: route-table fitness, the 7 spec cases, and the TS / SQL `<18` boundary agreement.
  */
 const SPEC_EXEMPTIONS = [
+  'POST /api/v1/account/delete-cancel', // ENG-T5 U-T4-1
   'POST /api/v1/auth/*',
   'GET /api/v1/auth/sessions',
   'DELETE /api/v1/auth/sessions/:id',

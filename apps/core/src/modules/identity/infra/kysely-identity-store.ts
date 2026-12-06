@@ -4,6 +4,7 @@ import type { IdGen } from '@prometheus/kernel';
 import { sql, type Selectable, type Transaction } from 'kysely';
 import type { DB } from '@prometheus/db';
 import type {
+  PendingDeletion,
   ApplicantRow,
   AuthState,
   CompletionWrite,
@@ -494,6 +495,36 @@ export class KyselyIdentityStore implements IdentityStore {
     const { rows } = await sql<{ deleted: boolean }>`
       SELECT identity.delete_account_cascade(${applicantId}::uuid) AS deleted`.execute(trx);
     return rows[0]?.deleted === true;
+  }
+
+  async listPendingDeletion(limit: number): Promise<PendingDeletion[]> {
+    const rows = await this.db
+      .selectFrom('identity.applicant')
+      .select(['id', 'first_deletion_requested_at'])
+      .where('first_deletion_requested_at', 'is not', null)
+      .orderBy('first_deletion_requested_at')
+      .limit(limit)
+      .execute();
+    return rows.flatMap((r) =>
+      r.first_deletion_requested_at === null
+        ? []
+        : [{ applicantId: r.id, firstRequestedAt: r.first_deletion_requested_at }],
+    );
+  }
+
+  async cancelDeletion(applicantId: string): Promise<boolean> {
+    const r = await this.db
+      .updateTable('identity.applicant')
+      .set({ deletion_requested_at: null, first_deletion_requested_at: null })
+      .where('id', '=', applicantId)
+      .where((eb) =>
+        eb.or([
+          eb('deletion_requested_at', 'is not', null),
+          eb('first_deletion_requested_at', 'is not', null),
+        ]),
+      )
+      .executeTakeFirst();
+    return r.numUpdatedRows > 0n;
   }
 
   async unlinkSubjectsAndRevokeSessions(applicantId: string): Promise<void> {

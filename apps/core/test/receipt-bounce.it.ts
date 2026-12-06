@@ -65,9 +65,17 @@ describe('[T4-G6] VOS55 receipt bounce handling', () => {
     adminSql(
       `UPDATE commerce.order SET paid_by_role = 'PARENT', payer_email = '${parent}' WHERE id = '${orderId}'`,
     );
+    const applicantEmail = (
+      await h.runtime.db
+        .selectFrom('identity.applicant')
+        .select('personal_email')
+        .where('id', '=', s.applicantId)
+        .executeTakeFirstOrThrow()
+    ).personal_email;
     const sent: string[] = [];
     const send = vi.spyOn(h.runtime.adapters.mail, 'send').mockImplementation((m) => {
-      sent.push(m.to);
+      // only THIS order's receipt recipients: a still-pending receipt of an earlier test may fall due in the same drain
+      if (m.to === parent || m.to === applicantEmail) sent.push(m.to);
       const b = behaviour(m.to === parent);
       if (b === 'ok') return Promise.resolve();
       return Promise.reject(new MailDeliveryError(b, { permanent: b === 'permanent' }));

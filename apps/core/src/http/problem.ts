@@ -42,8 +42,9 @@ const TITLES: Readonly<Record<ErrorCode, string>> = {
   SWAP_LOCKED: 'Application can no longer be swapped',
   ACCOUNT_DELETE_PAYMENT_IN_FLIGHT: 'A payment is still being processed; retry the deletion later',
   SERVICE_UNAVAILABLE: 'Service temporarily unavailable; retry shortly',
-  UPGRADE_SWAP_DEFERRED_TO_T5: 'Upgrade swaps are not available yet',
-  SCENARIO_A_DEFERRED_TO_T5: 'The Scenario A choice is not available yet',
+  REFUND_NOT_ALLOWED: 'Nothing is refundable for this choice',
+  ESSAY_REVIEW_CAP_REACHED: 'The essay review limit has been reached',
+  SANDBOX_BUSY: 'The document sandbox is busy; retry shortly',
 };
 
 export function problemBody(error: ApiError, traceId: string): ProblemDetails {

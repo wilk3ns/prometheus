@@ -11,7 +11,14 @@ import type { ClockPort, IdGen } from '@prometheus/kernel';
 import { sql, type Transaction } from 'kysely';
 import { cancelTimersIn, scheduleTimerIn } from '../../apps/index.js';
 import { appendAttestationIn, appendVatEvidenceIn, type FieldDigester } from '../../compliance/index.js';
-import { catalogKey, priceFromState, type PricedCart, type PricingContext } from '../domain/cart-pricing.js';
+import {
+  catalogKey,
+  priceFromState,
+  priceSwapDelta,
+  type PricedCart,
+  type PricingContext,
+  type SwapFacts,
+} from '../domain/cart-pricing.js';
 import { pricedView } from '../domain/pricing.js';
 import {
   OPEN_ORDER_STATUSES,
@@ -26,6 +33,7 @@ import type {
   CreditHeadView,
   NewOrderOutcome,
   NewOrderRequest,
+  OpenOrderScope,
   OrderStore,
   OrderView,
   PayCheckoutOutcome,
@@ -40,9 +48,18 @@ import { requestClose } from '../settlement/close-requests.js';
 import type { CommerceRunner } from './commerce-runner.js';
 import { loadCatalogEntries, loadPricingState, type Executor } from './commerce-reads.js';
 import { reserveAllocationsIn } from './credit-ledger.js';
+import { lockScope } from './lock-scope.js';
 import { applicantOfOrder, lockApplicant, lockOrder, lockPayLink } from './locks.js';
 import type { ObligationWriter } from './obligation-store.js';
 import { inputsFromJson, inputsToJson, loadOrder } from './order-views.js';
+import {
+  isPricing,
+  isRefusal,
+  loadSwapSubjectIn,
+  priceSwapIn,
+  readSwapSeed,
+  swapRefusalIn,
+} from './swap-origin.js';
 
 /**
  * OrderStore over app_core. T-CREATE, T-ATTACH, T-REGEN and T-PAYCHECKOUT are single `commerceTx` units (READ COMMITTED
@@ -95,6 +112,7 @@ export class KyselyOrderStore implements OrderStore {
     inputs: QuoteInputs,
     reservedFor: readonly string[],
   ): Promise<PricingOutcome> {
+    if (inputs.kind === 'SWAP_DELTA') return this.priceSwapDeltaIn(ex, buyer, inputs, reservedFor);
     const state = await loadPricingState(ex, {
       items: inputs.items,
       catalog: this.config.catalog,
@@ -103,6 +121,56 @@ export class KyselyOrderStore implements OrderStore {
       reservedFor,
     });
     return priceFromState(inputs.items, inputs.promoCode, state, this.context(buyer));
+  }
+
+  /**
+   * ENG-T5 section 3.2: the paid upgrade of one application. The delta is derived from the frozen origin (`planSwap`) and
+   * the swap's own refusals apply; credits (H10) are the buyer's usable heads, minus those reserved by `reservedFor`.
+   */
+  private async priceSwapDeltaIn(
+    ex: Executor,
+    buyer: Buyer,
+    inputs: QuoteInputs,
+    reservedFor: readonly string[],
+  ): Promise<PricingOutcome> {
+    const target = inputs.items[0];
+    if (inputs.items.length !== 1 || target === undefined || inputs.swap === undefined)
+      return { ok: false, failure: { kind: 'EMPTY_CART' } };
+    const refuse = (
+      code: 'NOT_FOUND' | 'SWAP_LOCKED' | 'STATE_CONFLICT' | 'OUT_OF_CATALOG' | 'DEADLINE_BUFFER',
+      detail?: string,
+    ): PricingOutcome => ({
+      ok: false,
+      failure: { kind: 'SWAP_REFUSED', code, ...(detail === undefined ? {} : { detail }) },
+    });
+    const subject = await loadSwapSubjectIn(ex, buyer.applicantId, inputs.swap.applicationId, false);
+    if (isRefusal(subject)) return refuse(subject.kind, 'detail' in subject ? subject.detail : undefined);
+    const refused = await swapRefusalIn(ex, subject);
+    if (refused !== undefined) return refuse(refused.kind, 'detail' in refused ? refused.detail : undefined);
+    const priced = await priceSwapIn(ex, subject, buyer.applicantId, target, this.clock.now());
+    if (!isPricing(priced)) return refuse(priced.kind, 'detail' in priced ? priced.detail : undefined);
+    if (priced.plan.kind !== 'UPGRADE_PAID') return refuse('STATE_CONFLICT', 'not a paid upgrade');
+    const facts: SwapFacts = {
+      applicationId: subject.app.id,
+      oldItemId: subject.item.id,
+      oldEntitledCents: BigInt(subject.item.entitled_value_eur_cents),
+      newPriceCents: priced.plan.newPrice,
+      deltaCents: priced.plan.delta,
+    };
+    const state = await loadPricingState(ex, {
+      items: [target],
+      catalog: this.config.catalog,
+      promoCode: null,
+      applicantId: buyer.applicantId,
+      reservedFor,
+    });
+    return priceSwapDelta({
+      item: target,
+      facts,
+      listPriceCents: priced.listPrice,
+      state,
+      ctx: this.context(buyer),
+    });
   }
 
   readBuyer(applicantId: string): Promise<Buyer | undefined> {
@@ -239,12 +307,7 @@ export class KyselyOrderStore implements OrderStore {
     for (const id of ids) {
       if (!(await lockApplicant(trx, id)) && id === buyerId) return false;
     }
-    const del = await trx
-      .selectFrom('identity.applicant')
-      .select('deletion_requested_at')
-      .where('id', '=', buyerId)
-      .executeTakeFirst();
-    return del !== undefined && del.deletion_requested_at === null;
+    return this.buyerLiveIn(trx, buyerId);
   }
 
   createOrder(request: NewOrderRequest): Promise<NewOrderOutcome> {
@@ -254,31 +317,80 @@ export class KyselyOrderStore implements OrderStore {
         trx,
       );
       if (quoteLive.rows[0]?.live !== true) return { kind: 'QUOTE_EXPIRED' };
-      const promoCode = request.quote.inputs.promoCode;
-      const promoOwner =
-        promoCode === null
-          ? null
-          : ((
-              await trx
-                .selectFrom('commerce.promo_code')
-                .select('owner_applicant_id')
-                .where('code', '=', promoCode)
-                .executeTakeFirst()
-            )?.owner_applicant_id ?? null);
-      if (!(await this.lockBuyerIn(trx, request.buyer.applicantId, promoOwner)))
-        return { kind: 'APPLICANT_GONE' };
+      const inputs = request.quote.inputs;
+      const swapApplicationId = inputs.kind === 'SWAP_DELTA' ? inputs.swap?.applicationId : undefined;
+      if (inputs.kind === 'SWAP_DELTA') {
+        // ENG-T5 3.2: L0 -> L1 (buyer + referrers) -> L2 (every lineage order) -> L4 -> L5, then the price
+        const seed =
+          swapApplicationId === undefined
+            ? undefined
+            : await readSwapSeed(trx, request.buyer.applicantId, swapApplicationId);
+        if (seed === undefined || swapApplicationId === undefined)
+          return { kind: 'PRICING_FAILED', failure: { kind: 'SWAP_REFUSED', code: 'NOT_FOUND' } };
+        await lockScope(trx, seed.orderIds, [request.buyer.applicantId], () => undefined);
+        if (!(await this.buyerLiveIn(trx, request.buyer.applicantId))) return { kind: 'APPLICANT_GONE' };
+        const subject = await loadSwapSubjectIn(trx, request.buyer.applicantId, swapApplicationId, true);
+        if (isRefusal(subject))
+          return {
+            kind: 'PRICING_FAILED',
+            failure: {
+              kind: 'SWAP_REFUSED',
+              code: subject.kind,
+              ...('detail' in subject ? { detail: subject.detail } : {}),
+            },
+          };
+        // M2: swap_locked_at is read only AFTER L4 (inside swapRefusalIn on the locked subject)
+        const refused = await swapRefusalIn(trx, subject);
+        if (refused !== undefined)
+          return {
+            kind: 'PRICING_FAILED',
+            failure: {
+              kind: 'SWAP_REFUSED',
+              code: refused.kind,
+              ...('detail' in refused ? { detail: refused.detail } : {}),
+            },
+          };
+      } else {
+        const promoCode = inputs.promoCode;
+        const promoOwner =
+          promoCode === null
+            ? null
+            : ((
+                await trx
+                  .selectFrom('commerce.promo_code')
+                  .select('owner_applicant_id')
+                  .where('code', '=', promoCode)
+                  .executeTakeFirst()
+              )?.owner_applicant_id ?? null);
+        if (!(await this.lockBuyerIn(trx, request.buyer.applicantId, promoOwner)))
+          return { kind: 'APPLICANT_GONE' };
+      }
       await sql`UPDATE identity.applicant SET first_deletion_requested_at = NULL
                  WHERE id = ${request.buyer.applicantId}::uuid AND first_deletion_requested_at IS NOT NULL`.execute(
         trx,
       ); // M-k: a new order withdraws the erasure request (the sticky DSR clock stops)
       const now = this.clock.now();
-      const priced = await this.priceIn(trx, request.buyer, request.quote.inputs, []);
+      const priced = await this.priceIn(trx, request.buyer, inputs, []);
       if (!priced.ok) return { kind: 'PRICING_FAILED', failure: priced.failure };
       if (priced.cart.pricedSha256 !== request.quote.pricedSha256)
         return { kind: 'PRICE_CHANGED', cart: priced.cart };
       const orderId = this.ids.next();
       const parent = request.mode === 'PARENT';
       const window = new Date(now.getTime() + (parent ? PARENT_LINK_TTL_MS : STUDENT_PAYMENT_WINDOW_MS));
+      const swap = priced.cart.swap;
+      const frozenInputs: QuoteInputs =
+        swap === undefined
+          ? inputs
+          : {
+              ...inputs,
+              swap: {
+                applicationId: swap.applicationId,
+                oldItemId: swap.oldItemId,
+                oldEntitledCents: swap.oldEntitledCents.toString(),
+                newPriceCents: swap.newPriceCents.toString(),
+                deltaCents: swap.deltaCents.toString(),
+              },
+            };
       await trx
         .insertInto('commerce.order')
         .values({
@@ -287,7 +399,7 @@ export class KyselyOrderStore implements OrderStore {
           applicant_id: request.buyer.applicantId,
           quote_id: request.quote.id,
           season_code: this.config.seasonCode,
-          priced_inputs_json: inputsToJson(request.quote.inputs, priced.cart.matchedProfileVersion),
+          priced_inputs_json: inputsToJson(frozenInputs, priced.cart.matchedProfileVersion),
           status: parent ? 'PENDING_PARENT' : 'PENDING_PAYMENT',
           paid_by_role: parent ? 'PARENT' : 'STUDENT',
           payer_email: parent ? null : request.buyer.personalEmail,
@@ -295,10 +407,18 @@ export class KyselyOrderStore implements OrderStore {
           guardian_name: request.logs?.guardian?.name ?? null,
           guardian_email: request.logs?.guardian?.email ?? null,
           payment_window_expires_at: window,
+          ...(swap === undefined
+            ? {}
+            : {
+                order_kind: 'SWAP_DELTA' as const,
+                swap_from_order_item_id: swap.oldItemId,
+                swap_target_application_id: swap.applicationId,
+              }),
           ...this.totalsColumns(priced.cart),
         })
         .execute();
-      await this.insertItemsIn(trx, orderId, priced.cart);
+      // a SWAP_DELTA order has no items: the new item and application are created when it is PAID (T-PAID rule 10)
+      if (swap === undefined) await this.insertItemsIn(trx, orderId, priced.cart);
       await reserveAllocationsIn(trx, this.ids, orderId, priced.cart.priced.allocations);
       if (parent) {
         if (request.linkTokenSha256 === null) throw new Error('a parent order needs a link token hash');
@@ -333,6 +453,16 @@ export class KyselyOrderStore implements OrderStore {
       if (order === undefined) throw new Error('order vanished inside its own transaction');
       return { kind: 'CREATED', order, obligationId };
     });
+  }
+
+  /** The buyer exists and is not mid-deletion (L1 is already held by the caller). */
+  private async buyerLiveIn(trx: Trx, buyerId: string): Promise<boolean> {
+    const del = await trx
+      .selectFrom('identity.applicant')
+      .select('deletion_requested_at')
+      .where('id', '=', buyerId)
+      .executeTakeFirst();
+    return del !== undefined && del.deletion_requested_at === null;
   }
 
   /** A 100%-credit order has no PaymentIntent: its `ORDER_PAID` obligation is written with the order itself. */
@@ -432,12 +562,21 @@ export class KyselyOrderStore implements OrderStore {
     return r === undefined ? undefined : loadOrder(this.db, r.id);
   }
 
-  async openOrderIds(applicantId: string): Promise<string[]> {
+  async openOrderIds(applicantId: string, scope?: OpenOrderScope): Promise<string[]> {
     const rows = await this.db
       .selectFrom('commerce.order')
       .select('id')
       .where('applicant_id', '=', applicantId)
       .where('status', 'in', [...OPEN_ORDER_STATUSES])
+      .$call((q) =>
+        scope === undefined
+          ? q
+          : scope.kind === 'CART'
+            ? q.where('order_kind', '=', 'CART')
+            : q
+                .where('order_kind', '=', 'SWAP_DELTA')
+                .where('swap_target_application_id', '=', scope.applicationId),
+      )
       .execute();
     return rows.map((r) => r.id);
   }
@@ -552,7 +691,6 @@ export class KyselyOrderStore implements OrderStore {
         .executeTakeFirst();
       if (deleting?.deletion_requested_at != null || (await this.closingIn(trx, order.id)))
         return { kind: 'STATE_CONFLICT' };
-      if (order.inputs.kind === 'SWAP_DELTA') return { kind: 'STATE_CONFLICT' };
       // S-2b: the confirmed offer is honoured as frozen (price, catalog, credits): nothing is re-priced; only the
       // live catalog (ACTIVE wiki, > 72 h to the deadline) is re-checked
       const entries = await loadCatalogEntries(trx, order.inputs.items);
@@ -595,6 +733,7 @@ export class KyselyOrderStore implements OrderStore {
         'full_name_latin',
         'personal_email',
         'preferred_language',
+        'deletion_requested_at',
       ])
       .where('id', '=', applicantId)
       .executeTakeFirst();
@@ -609,6 +748,7 @@ export class KyselyOrderStore implements OrderStore {
           fullNameLatin: r.full_name_latin,
           personalEmail: r.personal_email,
           preferredLanguage: r.preferred_language as Locale,
+          deletionRequested: r.deletion_requested_at !== null,
         };
   }
 

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import type * as LockSet from '../src/modules/commerce/infra/lock-set.js';
 import type * as Locks from '../src/modules/commerce/infra/locks.js';
 import { sql } from 'kysely';
 import { runTx } from '@prometheus/db';
@@ -26,6 +27,20 @@ vi.mock('../src/modules/commerce/infra/locks.js', async (importOriginal) => {
         .forUpdate()
         .executeTakeFirst();
       return o !== undefined;
+    },
+  };
+});
+
+/** The H6 lock-set primitive of L1: removed means "recorded as held, never actually locked" (the tracer stays informed). */
+vi.mock('../src/modules/commerce/infra/lock-set.js', async (importOriginal) => {
+  const real = await importOriginal<typeof LockSet>();
+  return {
+    ...real,
+    lockApplicantsAsc: (...a: Parameters<typeof real.lockApplicantsAsc>) => {
+      if (!removed.l1) return real.lockApplicantsAsc(...a);
+      const out = new Set(a[1]);
+      for (const id of out) real.recordL1(a[0], id);
+      return Promise.resolve(out);
     },
   };
 });
@@ -217,8 +232,8 @@ describe('[T4-G5][owner table L3..L9] every deferred lock level has a named DB-s
       ],
       cas: [
         {
-          file: 'src/modules/commerce/infra/kysely-post-payment-store.ts',
-          needle: ".where('status', '=', 'PENDING_VEST')",
+          file: 'src/modules/commerce/infra/credit-ledger.ts',
+          needle: ".where('status', '=', from)",
         },
         { file: 'src/modules/commerce/infra/settlement-store.ts', needle: "'PENDING_VEST'" },
       ],

@@ -23,7 +23,12 @@ describe('[T4-G5][L9] CAC payout terminal states', () => {
   const c = commerceIt(() => h);
   const db = () => h.runtime.db;
   const store = () =>
-    new KyselyPostPaymentStore(h.runtime.commerce.runner, createUuidV7Generator(systemClock), systemClock);
+    new KyselyPostPaymentStore(
+      h.runtime.commerce.runner,
+      createUuidV7Generator(systemClock),
+      systemClock,
+      () => undefined,
+    );
 
   /** A PENDING_VEST payout on a fresh order (inserted by the superuser: the paid path needs a whole partner flow). */
   const payout = async (tag: string): Promise<string> => {

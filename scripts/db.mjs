@@ -2,7 +2,7 @@
 //   node scripts/db.mjs migrate   -> dbmate up, DBOS system schema, dump db/schema.sql, regenerate Kysely types
 //   node scripts/db.mjs rollback  -> dbmate rollback (one step)
 //   node scripts/db.mjs reset     -> drop + up; only for databases named *_it (integration tests)
-//   node scripts/db.mjs dev-roles -> LOCAL PROFILE ONLY: dev passwords for dbos_sys, LOGIN role ops_local (INHERIT FALSE, SET TRUE)
+//   node scripts/db.mjs dev-roles -> LOCAL PROFILE ONLY: dev passwords for dbos_sys, LOGIN roles ops_local / migrator_local (INHERIT FALSE, SET TRUE)
 //   node scripts/db.mjs verify    -> on a scratch database: up -> dump A -> down (ALL) -> up -> dump B;
 //                                    asserts A == B == committed db/schema.sql and Kysely types up to date
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -19,7 +19,7 @@ const TYPES_FILE = `${REPO_ROOT}packages/db/src/generated/db.ts`;
 const COMPOSE_FILE = `${REPO_ROOT}deploy/compose/compose.yaml`;
 const requireFromRoot = createRequire(`${REPO_ROOT}package.json`);
 /** Application schemas covered by the function-hygiene fitness checks (C1). */
-const APP_SCHEMAS_SQL = "'wiki','econ','identity','intake','matching','commerce','compliance','apps'";
+const APP_SCHEMAS_SQL = "'wiki','econ','identity','intake','matching','commerce','compliance','apps','vault'";
 
 /** Absolute path of a package's JS bin entry, run with the current node (no shell, path-with-spaces safe). */
 function binScript(pkg, name) {
@@ -115,7 +115,7 @@ function codegen(database, outFile) {
       '--url',
       adminUrl(database),
       '--include-pattern',
-      '(wiki|econ|identity|intake|matching|commerce|compliance|apps).*',
+      '(wiki|econ|identity|intake|matching|commerce|compliance|apps|vault).*',
       // `date` columns stay 'YYYY-MM-DD' strings (packages/db registers the matching pg type parser), so
       // calendar dates never pick up a local-timezone shift.
       '--date-parser',
@@ -185,17 +185,26 @@ function devRoles() {
     throw new Error('db:dev-roles is local-profile only');
   const dbosPw = devSecret('dbos_sys_db_password', 'dev_dbos_sys');
   const opsPw = devSecret('ops_local_db_password', 'dev_ops_local');
+  const migratorPw = devSecret('migrator_local_db_password', 'dev_migrator_local');
   psql(
     database,
     `DO $d$ BEGIN
        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ops_local') THEN CREATE ROLE ops_local LOGIN; END IF;
      END $d$;
+     DO $m$ BEGIN
+       IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'migrator_local') THEN CREATE ROLE migrator_local LOGIN; END IF;
+     END $m$;
      ALTER ROLE dbos_sys PASSWORD '${dbosPw}';
      ALTER ROLE ops_local PASSWORD '${opsPw}';
+     ALTER ROLE migrator_local PASSWORD '${migratorPw}';
      REVOKE ops_admin FROM ops_local;
-     GRANT ops_admin TO ops_local WITH INHERIT FALSE, SET TRUE`,
+     GRANT ops_admin TO ops_local WITH INHERIT FALSE, SET TRUE;
+     REVOKE migrator FROM migrator_local;
+     GRANT migrator TO migrator_local WITH INHERIT FALSE, SET TRUE`,
   );
-  console.log('db:dev-roles OK -> dbos_sys password set; ops_local (INHERIT FALSE, SET TRUE) ready');
+  console.log(
+    'db:dev-roles OK -> dbos_sys password set; ops_local and migrator_local (INHERIT FALSE, SET TRUE) ready',
+  );
 }
 
 const command = process.argv[2];
@@ -229,7 +238,7 @@ if (command === 'migrate') {
     for (let i = 0; i < migrationCount(); i += 1) dbmate(scratch, 'rollback');
     const leftover = psql(
       scratch,
-      "SELECT count(*) FROM pg_namespace WHERE nspname IN ('wiki','econ','matching','identity','intake','commerce','compliance','apps','dbos_core')",
+      "SELECT count(*) FROM pg_namespace WHERE nspname IN ('wiki','econ','matching','identity','intake','commerce','compliance','apps','vault','dbos_core')",
     );
     if (leftover !== '0') throw new Error('migrate:down left an app schema (or dbos_core) in place');
     dbmate(scratch, 'up');
@@ -254,12 +263,22 @@ if (command === 'migrate') {
     );
     if (unpinned !== '0')
       throw new Error(`${unpinned} app function(s) without a pinned pg_catalog-first search_path`);
+    // ENG-T5 §2.1 / A6: every SECURITY DEFINER function is owned by the NON-superuser `migrator` (never by the dbmate
+    // superuser, never by a runtime role), and no runtime / ops role is a member of it.
     const foreignDefiners = psql(
       scratch,
-      `SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname IN (${APP_SCHEMAS_SQL}) AND p.prosecdef AND pg_get_userbyid(p.proowner) <> current_user`,
+      `SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace JOIN pg_roles r ON r.oid = p.proowner WHERE n.nspname IN (${APP_SCHEMAS_SQL}) AND p.prosecdef AND (r.rolname <> 'migrator' OR r.rolsuper OR r.rolbypassrls)`,
     );
     if (foreignDefiners !== '0')
-      throw new Error(`${foreignDefiners} SECURITY DEFINER function(s) not owned by the migrator role`);
+      throw new Error(
+        `${foreignDefiners} SECURITY DEFINER function(s) not owned by the non-superuser migrator`,
+      );
+    const migratorMembers = psql(
+      scratch,
+      "SELECT count(*) FROM pg_roles rt WHERE rt.rolname IN ('app_core','wiki_writer','ops_local','ops_admin','dbos_sys') AND pg_has_role(rt.oid, 'migrator', 'MEMBER')",
+    );
+    if (migratorMembers !== '0')
+      throw new Error(`${migratorMembers} runtime role(s) are members of migrator`);
     const opsGrant = psql(
       scratch,
       "SELECT has_function_privilege('app_core', 'identity.ops_correct_applicant_profile(uuid,date,char,char,timestamptz,char)', 'EXECUTE')",

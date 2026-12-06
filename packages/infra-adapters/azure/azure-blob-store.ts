@@ -1,5 +1,5 @@
 import { RestError, type ContainerClient } from '@azure/storage-blob';
-import type { BlobStorePort, PutOutcome } from '@prometheus/infra-ports';
+import type { BlobEraserPort, BlobStorePort, EraseOutcome, PutOutcome } from '@prometheus/infra-ports';
 
 /**
  * Azure Blob (Germany West Central) BlobStorePort. The authenticated ContainerClient is injected by the
@@ -34,6 +34,26 @@ export class AzureBlobStoreAdapter implements BlobStorePort {
       if (error instanceof RestError && error.statusCode === 404) return undefined;
       throw error;
     }
+  }
+
+  async listKeys(prefix: string): Promise<string[]> {
+    const keys: string[] = [];
+    for await (const blob of this.container.listBlobsFlat({ prefix })) keys.push(blob.name);
+    return keys.sort();
+  }
+}
+
+/** Azure Blob {@link BlobEraserPort} of the vault's containers; the authenticated client is injected like the store's. */
+export class AzureBlobEraserAdapter implements BlobEraserPort {
+  readonly bucket: string;
+
+  constructor(private readonly container: ContainerClient) {
+    this.bucket = container.containerName;
+  }
+
+  async deleteObject(key: string): Promise<EraseOutcome> {
+    const r = await this.container.getBlockBlobClient(key).deleteIfExists({ deleteSnapshots: 'include' });
+    return r.succeeded ? 'DELETED' : 'ABSENT';
   }
 
   async listKeys(prefix: string): Promise<string[]> {

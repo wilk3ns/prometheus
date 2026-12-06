@@ -31,6 +31,12 @@ const CoreEnv = z.object({
   /** L2 query embeddings through RTE-matching.embed (off: pg_trgm only, zero model calls). */
   MATCHING_EMBEDDINGS: z.enum(['on', 'off']).default('off'),
   VALKEY_URL: z.url({ protocol: /^rediss?$/ }),
+  /** ENG-T5 vault object store (MinIO locally): endpoint, region, access key id; the secret key is the `s3_secret_access_key` secret. */
+  S3_ENDPOINT: z.url({ protocol: /^https?$/ }),
+  S3_REGION: z.string().min(1).default('eu-central-1'),
+  S3_ACCESS_KEY_ID: z.string().min(1),
+  VAULT_QUARANTINE_BUCKET: z.string().min(3).default('quarantine'),
+  VAULT_CLEAN_BUCKET: z.string().min(3).default('clean-vault'),
   /** Public origin of the student app (magic links point at `${origin}/auth/magic#token=...`). */
   APP_PUBLIC_ORIGIN: z.url({ protocol: /^https?$/ }).default('http://localhost:5173'),
   /** Header carrying the client IP when behind a trusted proxy (Cloudflare: `cf-connecting-ip`); unset = socket. */
@@ -85,7 +91,15 @@ const CoreEnv = z.object({
    * under AZ_VAT_REGIME=POST_STS_INCLUSIVE; UA charges 20% only when its TIN is set.
    */
   VAT_REGISTRATIONS_JSON: z.string().default('{}'),
-  PAY_PUBLIC_ORIGIN: z.url({ protocol: /^https?$/ }).default('https://pay.prometheus.app'),
+  /** ENG-T5 section 2.1: the one public domain; `pay.`, `app.`, `ops.` and `hooks.` hang off it. */
+  PUBLIC_BASE_DOMAIN: z
+    .string()
+    .regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/, {
+      message: 'must be a lower-case DNS name',
+    })
+    .default('prometheusedu.eu'),
+  /** Origin of parent pay links; defaults to `https://pay.${PUBLIC_BASE_DOMAIN}`. */
+  PAY_PUBLIC_ORIGIN: z.url({ protocol: /^https?$/ }).optional(),
   /** How long the Stripe webhook waits for the obligation driver before acknowledging (it continues durably). */
   STRIPE_WEBHOOK_AWAIT_MS: z.coerce.number().int().min(0).max(30_000).default(5_000),
   /** Consult item 5: driver contenders for L0 per process (priority semaphore around the driver's commerceTx). */
@@ -142,6 +156,14 @@ export interface CoreConfig {
   /** Dev/test endpoints (`/api/v1/dev/*`): local profile only (LOW-5). */
   readonly devEndpoints: boolean;
   readonly valkeyUrl: string;
+  readonly vaultBlobs: {
+    readonly endpoint: string;
+    readonly region: string;
+    readonly accessKeyId: string;
+    readonly quarantineBucket: string;
+    readonly cleanVaultBucket: string;
+  };
+  readonly publicBaseDomain: string;
   readonly appPublicOrigin: string;
   readonly clientIpHeader: string | undefined;
   readonly mockOidcUrl: string;
@@ -187,6 +209,14 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
     embeddings: e.MATCHING_EMBEDDINGS === 'on',
     devEndpoints: e.INFRA_PROFILE === 'local',
     valkeyUrl: e.VALKEY_URL,
+    vaultBlobs: {
+      endpoint: e.S3_ENDPOINT,
+      region: e.S3_REGION,
+      accessKeyId: e.S3_ACCESS_KEY_ID,
+      quarantineBucket: e.VAULT_QUARANTINE_BUCKET,
+      cleanVaultBucket: e.VAULT_CLEAN_BUCKET,
+    },
+    publicBaseDomain: e.PUBLIC_BASE_DOMAIN,
     appPublicOrigin: e.APP_PUBLIC_ORIGIN.replace(/\/$/, ''),
     clientIpHeader: e.CLIENT_IP_HEADER,
     mockOidcUrl: e.MOCK_OIDC_URL,
@@ -214,7 +244,7 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
       foundingBetaEnabled: e.FOUNDING_BETA_ENABLED === 'true',
       vatTin: parseVatTin(e.VAT_REGISTRATIONS_JSON, e.AZ_VAT_REGIME),
       seasonCode: e.ACTIVE_SEASON,
-      payPublicOrigin: e.PAY_PUBLIC_ORIGIN.replace(/\/$/, ''),
+      payPublicOrigin: (e.PAY_PUBLIC_ORIGIN ?? `https://pay.${e.PUBLIC_BASE_DOMAIN}`).replace(/\/$/, ''),
       webhookAwaitMs: e.STRIPE_WEBHOOK_AWAIT_MS,
       driverL0Permits: e.COMMERCE_DRIVER_L0_PERMITS,
       driveWorkers: e.COMMERCE_DRIVE_WORKERS,

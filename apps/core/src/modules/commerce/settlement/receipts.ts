@@ -4,7 +4,13 @@ import { runTx, type Database } from '@prometheus/db';
 import { MailDeliveryError, type MailTransportPort, type PaymentPort } from '@prometheus/infra-ports';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
 import { appendAttestationIn, type FieldDigester } from '../../compliance/index.js';
-import { renderOrderMail, renderReceipt, type OrderMailKind } from '../app/copy-bound.js';
+import { copyText } from '@prometheus/copy';
+import {
+  renderOrderMail,
+  renderReceipt,
+  renderRefundOrCredit,
+  type OrderMailKind,
+} from '../app/copy-bound.js';
 import type { CommerceConfig } from '../app/ports.js';
 import { lockOrder } from '../infra/locks.js';
 import type { Claimed, ObligationWriter } from '../infra/obligation-store.js';
@@ -48,6 +54,14 @@ export class ReceiptSender {
       case 'FOREIGN_REFUND':
       case 'MANUAL_PAYOUT':
         return this.orderMail(claimed, claimed.ob.reasonCode);
+      case 'OUTCOME_SWAP_CREDIT':
+      case 'OUTCOME_CARD_REFUND':
+        return this.outcomeMail(
+          claimed,
+          claimed.ob.reasonCode === 'OUTCOME_SWAP_CREDIT' ? 'SWAP_CREDIT' : 'CARD_REFUND',
+        );
+      case 'SWAP_DELTA_WAIVED':
+        return this.waivedDeltaReceipt(claimed);
       default:
         return this.settle(claimed, 'MANUAL_PAYOUT_REQUIRED', 'UNKNOWN_MAIL_KIND');
     }
@@ -261,6 +275,83 @@ export class ReceiptSender {
     const result = await this.deliver(to, mail, locale, ob.dedupeKey);
     if (result === 'TRANSIENT') return { kind: 'REARM', error: 'MAILER_UNAVAILABLE' };
     if (result === 'PERMANENT') d.log({ event: 'ORDER_MAIL_BOUNCED', severity: 'P1', kind, orderId: o.id });
+    return this.settle(claimed, 'SUCCEEDED', result === 'DELIVERED' ? 'DELIVERED' : 'BOUNCED');
+  }
+
+  /** `email.refund_or_credit.*` after a Scenario A choice (S-4): the credit minted, or the cents that went back to the card. */
+  private async outcomeMail(
+    claimed: Claimed,
+    choice: 'SWAP_CREDIT' | 'CARD_REFUND',
+  ): Promise<HandlerOutcome> {
+    const { d } = this;
+    const { ob } = claimed;
+    if (ob.orderId === null || ob.orderItemId === null) return this.settle(claimed, 'SUCCEEDED', 'NO_ORDER');
+    const o = await this.orderRow(ob.orderId);
+    if (o === undefined || o.applicant_id === null || o.applicant_email === null)
+      return this.settle(claimed, 'SUCCEEDED', 'APPLICANT_ERASED');
+    const item = await d.db
+      .selectFrom('commerce.order_item')
+      .select('refunded_eur_cents')
+      .where('id', '=', ob.orderItemId)
+      .executeTakeFirst();
+    const credit = await d.db
+      .selectFrom('commerce.credit_ledger')
+      .select('amount_eur_cents')
+      .where('order_item_id', '=', ob.orderItemId)
+      .where('reason_code', '=', 'SCENARIO_A')
+      .where('supersedes_id', 'is', null)
+      .where('split_from_id', 'is', null)
+      .executeTakeFirst();
+    const amount = BigInt(
+      choice === 'CARD_REFUND' ? (item?.refunded_eur_cents ?? 0) : (credit?.amount_eur_cents ?? 0),
+    );
+    const locale: Locale = isLocale(o.applicant_language ?? '') ? (o.applicant_language as Locale) : 'en';
+    const mail = renderRefundOrCredit({
+      locale,
+      orderRef: o.order_ref,
+      studentFullName: o.applicant_name ?? '',
+      choice,
+      amountCents: amount,
+      portalUrl: d.config.appPublicOrigin,
+    });
+    const result = await this.deliver(o.applicant_email, mail, locale, ob.dedupeKey);
+    if (result === 'TRANSIENT') return { kind: 'REARM', error: 'MAILER_UNAVAILABLE' };
+    if (result === 'PERMANENT')
+      d.log({ event: 'ORDER_MAIL_BOUNCED', severity: 'P1', kind: ob.reasonCode, orderId: o.id });
+    return this.settle(claimed, 'SUCCEEDED', result === 'DELIVERED' ? 'DELIVERED' : 'BOUNCED');
+  }
+
+  /** B10: the receipt of a sub-EUR-0.50 swap difference waived by the company: the verbatim waived-delta footer, EUR 0.00. */
+  private async waivedDeltaReceipt(claimed: Claimed): Promise<HandlerOutcome> {
+    const { d } = this;
+    const { ob } = claimed;
+    if (ob.orderId === null || ob.dedupeKey.split(':')[2] === undefined)
+      return this.settle(claimed, 'SUCCEEDED', 'NO_ORDER');
+    const itemId = ob.dedupeKey.split(':')[2] ?? '';
+    const o = await this.orderRow(ob.orderId);
+    if (o === undefined || o.applicant_id === null || o.applicant_email === null)
+      return this.settle(claimed, 'SUCCEEDED', 'APPLICANT_ERASED');
+    const row = await d.db
+      .selectFrom('commerce.order_item as i')
+      .innerJoin('wiki.program as p', 'p.id', 'i.program_id')
+      .innerJoin('wiki.university as u', 'u.id', 'p.university_id')
+      .select(['p.name_en as program', 'u.name_en as university'])
+      .where('i.id', '=', itemId)
+      .executeTakeFirst();
+    const locale: Locale = isLocale(o.applicant_language ?? '') ? (o.applicant_language as Locale) : 'en';
+    const mail = renderReceipt({
+      locale,
+      orderRef: o.order_ref,
+      studentFullName: o.applicant_name ?? '',
+      grossCents: 0n,
+      lines: [{ name: `${row?.university ?? ''} — ${row?.program ?? ''}`, cashCents: 0n }],
+      portalUrl: d.config.appPublicOrigin,
+      jurisdiction: '',
+      azVatRegime: 'PRE_STS_BETA',
+      taxFooter: copyText(locale, 'email.receipt.tax_footer_waived_delta'),
+    });
+    const result = await this.deliver(o.applicant_email, mail, locale, ob.dedupeKey);
+    if (result === 'TRANSIENT') return { kind: 'REARM', error: 'MAILER_UNAVAILABLE' };
     return this.settle(claimed, 'SUCCEEDED', result === 'DELIVERED' ? 'DELIVERED' : 'BOUNCED');
   }
 

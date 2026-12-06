@@ -1,8 +1,37 @@
-# Prometheus — monorepo (Tranches T1 + T2 + T3 + T4)
+# Prometheus — monorepo (Tranches T1 + T2 + T3 + T4 + T5 M-A)
 
 Build spec: vault `engineering/02-active-tranche.md`. T1 = official crawler & snapshot engine; T2 = Knowledge
 Wiki wiki-v2.0 (6 layers), cross-family ModelRouter + dual-pass verifier (DBOS WF-03 / WF-19), <350-token Slice
 Cards, and the $0 deterministic matcher in `apps/core`.
+
+## T5 M-A at a glance (pure backend: migrator, SWAP_DELTA, Scenario A, vault erasure outbox)
+
+Spec: vault `engineering/02-active-tranche.md` (ENG-T5) as amended by the studio ruling `TECH_CONSULT-9` (binding).
+
+- **Migration `2026120700011`** (the only schema change; `0001`-`0010` stay frozen): creates the non-superuser `NOLOGIN`
+  `migrator` role and re-owns every app object to it (all 9 schemas incl. the new `vault`), then runs its own DDL as
+  `migrator` (`SET LOCAL ROLE`, `RESET ROLE` last). `pnpm db:dev-roles` also creates the local LOGIN role `migrator_local`
+  (`.secrets/migrator_local_db_password`, `INHERIT FALSE, SET TRUE`). New tables: `apps.compiled_blueprint`, `slot_group`,
+  `checklist_item`, `wiki_verify_request`, `vault.document`, `cdr_output`, `cdr_preview`, `essay_review`,
+  `blob_erasure_queue`, `metered_call` (M-B / M-C use them; M-A only the erasure outbox, `wiki_verify_request` pruning and
+  the schema). `wiki.university.portal_url` / `sends_email_notifications` and `wiki.program_season_spec.portal_url` already
+  existed since `0002` (ENG-T5 listed them as new: erratum, nothing added).
+- **Environment** (new): `PUBLIC_BASE_DOMAIN` (`prometheusedu.eu`; `PAY_PUBLIC_ORIGIN` defaults to `https://pay.${PUBLIC_BASE_DOMAIN}`),
+  `S3_ENDPOINT` / `S3_REGION` / `S3_ACCESS_KEY_ID` now also configure the core (secret `.secrets/s3_secret_access_key`),
+  `VAULT_QUARANTINE_BUCKET` (`quarantine`), `VAULT_CLEAN_BUCKET` (`clean-vault`). The prod composition receives the vault's
+  Azure containers from the T8 server entry (`buildProdAdapters(config, secrets, vaultBlobs)`).
+- **Commerce**: SWAP_DELTA paid upgrades (`POST /applications/:id/swap` answers `PAYMENT_REQUIRED` with `swap_quote_inputs`,
+  `POST /cart/quote` takes `{ kind: 'SWAP_DELTA', application_id, program_ids, admission_season }`, T-PAID rule 10); a delta of
+  1..49 cents is waived; Scenario A (`T-SCEN`, `finalizeItem`, `NEW-10` VAT credit notes, the CFO's two WF-09 guards); CSPRNG
+  `PRM-XXXXXXXX` codes; H3 `lineageDisputed`; H6 lock sets (`infra/lock-set.ts` primitives + tracer, `infra/lock-scope.ts` protocol).
+- **U-2**: `POST /api/v1/account/delete-cancel`, `ProfileService.autoErasePending` (WF-21 sweep job `accountAutoErase`),
+  the vault `BlobErasureDrainer` (`vaultBlobErasure` sweep job + the identity `afterErasure` listener list), orphan
+  reservation auto-heal (`ReservationHealer`).
+- **Ops**: `ops:resolve-obligation --help` text (`lhv:` carries only the LHV archive id) and the mod-97 IBAN window scan.
+- **Blueprint seam**: `BlueprintResolutionPort` (`modules/apps`); M-A wires `RecordingBlueprintResolution`, M-B swaps in WF-02.
+
+Tests carry `[T5-G3]` (exit gate 3), `[T5-G2]` / `[A6]` (gate 2); every invariant test has a failing control (a test-local
+`vi.mock` switch, no production toggles). Run `pnpm test:it` with the compose stack up (`pnpm stack:up`).
 
 ## T4 at a glance (pure backend: commerce, credit ledger, compliance, Stripe, parent pay)
 
@@ -24,7 +53,7 @@ re-reads the secret; tokens are SHA-256 at rest, body-only).
 
 T4 environment (local defaults in `packages/config`): `PRICING_CATALOG` (`BETA_PRE_VAT` | `OPTION_C_VAT_INCLUSIVE`),
 `AZ_VAT_REGIME` (`PRE_STS_BETA` | `POST_STS_INCLUSIVE`), `FOUNDING_BETA_ENABLED` (`true`), `VAT_REGISTRATIONS_JSON`
-(`{}`: KZ / GE / UZ refused with 422 VAT_REGISTRATION_PENDING), `PAY_PUBLIC_ORIGIN` (`https://pay.prometheus.app`),
+(`{}`: KZ / GE / UZ refused with 422 VAT_REGISTRATION_PENDING), `PUBLIC_BASE_DOMAIN` (`prometheusedu.eu`; `PAY_PUBLIC_ORIGIN` defaults to `https://pay.${PUBLIC_BASE_DOMAIN}`),
 `STRIPE_WEBHOOK_AWAIT_MS` (5000), `VOICE_SWEEP_ESCALATE_AFTER_DEFERRALS` (10). New local secrets (`pnpm
 secrets:init-local`): `stripe_webhook_secret`, `compliance_digest_key`, `commerce_signal_pepper`; prod additionally
 `stripe_secret_key`.
@@ -225,6 +254,8 @@ refuses to do so when `INFRA_PROFILE` is not `local`. Override any of them in yo
 | `PG_ADMIN_USER` / `PG_ADMIN_PASSWORD`                                              | `postgres` / `postgres_dev`                               | tooling only (migrations, codegen, IT reset)                                                                                          |
 | `S3_ENDPOINT` / `S3_REGION` / `S3_ACCESS_KEY_ID`                                   | `http://localhost:9000` / `eu-central-1` / `minio-dev`    | secret key comes from `.secrets/s3_secret_access_key`                                                                                 |
 | `WIKI_SNAPSHOT_BUCKET`                                                             | `wiki-snapshots`                                          |                                                                                                                                       |
+| `PUBLIC_BASE_DOMAIN`                                                               | `prometheusedu.eu`                                        | T5: public domain; `pay.`, `app.`, `ops.`, `hooks.` hang off it                                                                       |
+| `VAULT_QUARANTINE_BUCKET` / `VAULT_CLEAN_BUCKET`                                   | `quarantine` / `clean-vault`                              | T5: the vault's buckets (blob-erasure outbox drainer)                                                                                 |
 | `SECRETS_DIR`                                                                      | `<repo>/.secrets`                                         | must be absolute                                                                                                                      |
 | `VALKEY_URL`                                                                       | `redis://localhost:6379`                                  |                                                                                                                                       |
 | `FIXTURE_CANARY_ORIGIN`                                                            | `http://localhost:8089`                                   | raw TCP+UDP egress canary used by the escape ITs                                                                                      |

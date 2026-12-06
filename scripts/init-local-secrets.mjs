@@ -24,6 +24,7 @@ const devSecrets = {
   wiki_writer_db_password: () => 'dev_wiki_writer',
   app_core_db_password: () => 'dev_app_core',
   dbos_sys_db_password: () => 'dev_dbos_sys',
+  migrator_local_db_password: () => 'dev_migrator_local',
   s3_secret_access_key: () => 'minio-dev-secret',
   // ENG-T3 identity: HMAC peppers (email canonical / identity anchor / IP), ES256 access-token signing key
   identity_email_pepper: random,

@@ -8,6 +8,7 @@ import type {
   Locale,
   OrderStatus,
   PricingCatalog,
+  ScenarioAChoice,
 } from '@prometheus/contracts';
 import type { PricedCart, PricingFailure, PricingOutcome } from '../domain/cart-pricing.js';
 
@@ -31,6 +32,8 @@ export interface Buyer {
   readonly fullNameLatin: string | null;
   readonly personalEmail: string;
   readonly preferredLanguage: Locale;
+  /** `identity.applicant.deletion_requested_at IS NOT NULL`: the account is being deleted (U-2). */
+  readonly deletionRequested: boolean;
 }
 
 /** Non-price inputs of a priced cart, frozen in `quote.inputs_json` and `order.priced_inputs_json`. */
@@ -39,13 +42,24 @@ export interface QuoteInputs {
   readonly items: readonly CartItem[];
   readonly promoCode: string | null;
   readonly seasonCode: string;
-  /** SWAP_DELTA only: the application being swapped and the cash already paid for it. */
+  /** Frozen with the ORDER only (`priced_inputs_json.matched_profile_version`); absent on a quote. */
+  readonly matchedProfileVersion?: number;
+  /**
+   * SWAP_DELTA only. A quote carries just `applicationId`; the order freezes the facts the price was derived from
+   * (`oldItemId`, `E`, `N`, `delta`) so rule 10 of T-PAID never has to re-derive a price.
+   */
   readonly swap?: {
     readonly applicationId: string;
-    readonly oldItemId: string;
-    readonly paidCashCents: string;
+    readonly oldItemId?: string;
+    readonly oldEntitledCents?: string;
+    readonly newPriceCents?: string;
+    readonly deltaCents?: string;
   };
 }
+
+/** Which open orders a checkout supersedes: a CART edit closes open CARTs, a swap quote only its own open SWAP_DELTA. */
+export type OpenOrderScope =
+  { readonly kind: 'CART' } | { readonly kind: 'SWAP_DELTA'; readonly applicationId: string };
 
 /** Commerce configuration (typed env, see packages/config). */
 export interface CommerceConfig {
@@ -54,7 +68,7 @@ export interface CommerceConfig {
   readonly foundingBetaEnabled: boolean;
   readonly vatTin: Readonly<Partial<Record<'AZ' | 'KZ' | 'GE' | 'UZ' | 'UA', string>>>;
   readonly seasonCode: string;
-  /** `https://pay.prometheus.app` (share links: `${origin}/p/#${token}`). */
+  /** `https://pay.prometheusedu.eu` (share links: `${origin}/p/#${token}`). */
   readonly payPublicOrigin: string;
   readonly appPublicOrigin: string;
 }
@@ -95,6 +109,11 @@ export interface OrderView {
   readonly guardianEmail: string | null;
   readonly paymentWindowExpiresAt: Date;
   readonly closeReason: CloseReason | null;
+  readonly orderKind: 'CART' | 'SWAP_DELTA';
+  readonly swapFromOrderItemId: string | null;
+  readonly swapTargetApplicationId: string | null;
+  /** M6: the VAT credit-note reduction of the order so far (moves with SUCCEEDED partial refunds). */
+  readonly vatCreditNote: bigint;
   readonly processingRearmCount: number;
   readonly paidAt: Date | null;
   readonly vos55DeliveredAt: Date | null;
@@ -200,7 +219,7 @@ export interface OrderStore {
   enqueueCancelIntent(orderId: string, intentId: string): Promise<string>;
   findOrder(orderId: string): Promise<OrderView | undefined>;
   findOrderByIntent(intentId: string): Promise<OrderView | undefined>;
-  openOrderIds(applicantId: string): Promise<string[]>;
+  openOrderIds(applicantId: string, scope?: OpenOrderScope): Promise<string[]>;
   findLink(tokenSha256: string): Promise<PayLinkView | undefined>;
   /** T-REGEN: revokes the active link, inserts a fresh one and moves the order window (<= 3 revocations, <= 48 h). */
   regenerateLink(orderId: string, applicantId: string, tokenSha256: string): Promise<RegenOutcome>;
@@ -218,7 +237,7 @@ export interface OrderStore {
 export type SwapOutcome =
   | {
       readonly kind: 'SWAPPED';
-      readonly swapKind: 'EQUAL' | 'DOWNGRADE';
+      readonly swapKind: 'EQUAL' | 'DOWNGRADE' | 'SWAP_DELTA_WAIVED';
       readonly closedApplicationId: string;
       readonly applicationId: string;
       readonly orderItemId: string;
@@ -231,18 +250,64 @@ export type SwapOutcome =
   /** Disputed lineage, mid-deletion applicant, unpaid / refunded order, or an already-held target programme. */
   | { readonly kind: 'STATE_CONFLICT'; readonly detail: string }
   | { readonly kind: 'OUT_OF_CATALOG' | 'DEADLINE_BUFFER' }
-  /** `N > E`: T5 (L4 / S-3). Nothing was written. */
-  | { readonly kind: 'UPGRADE_DEFERRED' };
+  /** `N - E >= 50` (S-3): a `SWAP_DELTA` order must be quoted and paid first. Nothing was written. */
+  | {
+      readonly kind: 'PAYMENT_REQUIRED';
+      readonly quoteInputs: {
+        readonly kind: 'SWAP_DELTA';
+        readonly application_id: string;
+        readonly program_ids: readonly string[];
+        readonly admission_season: string;
+      };
+      readonly deltaCents: bigint;
+    };
 
 /** The pre-submission swap unit of work (`T-SWAP`, one `commerceTx`: L0, L1, L2, L4, L5, then the ledger). */
 export interface SwapStore {
   swap(applicantId: string, applicationId: string, target: CartItem): Promise<SwapOutcome>;
 }
 
-export type VestOutcome = 'CLAWED_BACK' | 'PENDING_PASSPORT_MRZ' | 'AVAILABLE' | 'APPROVED' | 'NOT_PENDING';
+export type VestOutcome =
+  | 'CLAWED_BACK'
+  | 'PENDING_PASSPORT_MRZ'
+  | 'AVAILABLE'
+  | 'APPROVED'
+  | 'NOT_PENDING'
+  /** CFO guard 2: unresolved lineages would drop the order below 2 apps / EUR 115: vesting is re-armed (+24 h). */
+  | 'REARMED';
 
 /** Post-payment units of work that stay in M-A: reward vesting and credit expiry (swaps / Scenario A are T5 / M-B). */
 export interface PostPaymentStore {
-  vest(targetId: string, target: 'CREDIT' | 'CAC_PAYOUT'): Promise<VestOutcome>;
+  vest(targetId: string, target: 'CREDIT' | 'CAC_PAYOUT', rearm?: number): Promise<VestOutcome>;
   expireCreditRoot(rootId: string): Promise<number>;
+}
+
+export type ScenarioAOutcome =
+  | {
+      readonly kind: 'CHOSEN';
+      readonly choice: ScenarioAChoice;
+      readonly itemStatus: 'REFUNDED' | 'REFUND_PENDING';
+      /** SWAP_CREDIT minted (`A` for SWAP_CREDIT, the retained `M` for CARD_REFUND), cents. */
+      readonly swapCreditCents: bigint;
+      /** Cents sent back to the card (`K`); `0n` for the SWAP_CREDIT choice. */
+      readonly cardRefundCents: bigint;
+      readonly applicationId: string | null;
+      /** The `PARTIAL_REFUND` obligations to kick after the commit. */
+      readonly obligationIds: readonly string[];
+    }
+  | { readonly kind: 'NOT_FOUND' }
+  /** Disputed lineage (`lineageDisputed`): the T7 Ops unlock is the only way out. */
+  | { readonly kind: 'SWAP_LOCKED' }
+  /** Nothing refundable for the chosen path (`A <= 0` or `K <= 0`). */
+  | { readonly kind: 'REFUND_NOT_ALLOWED' }
+  | { readonly kind: 'STATE_CONFLICT'; readonly detail: string };
+
+/** The Scenario A unit of work (`T-SCEN`, one `commerceTx`): `L0, L1 + referrers, L2 lineage orders, L4, L5, L6, L8, L9`. */
+export interface ScenarioAStore {
+  choose(
+    applicantId: string,
+    orderId: string,
+    itemId: string,
+    choice: ScenarioAChoice,
+  ): Promise<ScenarioAOutcome>;
 }

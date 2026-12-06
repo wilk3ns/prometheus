@@ -1,6 +1,7 @@
 import type { AiConfig, CoreConfig } from '@prometheus/config';
 import {
   FileSecretsAdapter,
+  S3BlobEraserAdapter,
   LocalEdgeContext,
   StripeFake,
   TurnstileTestFake,
@@ -31,6 +32,14 @@ export async function buildDevAdapters(config: CoreConfig): Promise<DevAdapters>
   const voiceFake = new VoiceAgentFake(await secrets.getSecret('voice_webhook_hmac_secret'));
   const turnstile = new TurnstileTestFake();
   const stripeFake = new StripeFake(await secrets.getSecret('stripe_webhook_secret'));
+  const s3 = {
+    endpoint: config.vaultBlobs.endpoint,
+    region: config.vaultBlobs.region,
+    accessKeyId: config.vaultBlobs.accessKeyId,
+    secretAccessKey: await secrets.getSecret('s3_secret_access_key'),
+  };
+  const quarantine = new S3BlobEraserAdapter({ ...s3, bucket: config.vaultBlobs.quarantineBucket });
+  const cleanVault = new S3BlobEraserAdapter({ ...s3, bucket: config.vaultBlobs.cleanVaultBucket });
   return {
     secrets,
     identityProviders: {
@@ -46,7 +55,10 @@ export async function buildDevAdapters(config: CoreConfig): Promise<DevAdapters>
     payments: stripeFake,
     stripeFake,
     edge: new LocalEdgeContext(config.clientIpHeader ?? 'cf-connecting-ip'),
+    vaultBlobs: { quarantine, cleanVault },
     async close() {
+      quarantine.destroy();
+      cleanVault.destroy();
       mail.close();
       await rateLimit.close();
     },

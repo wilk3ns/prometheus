@@ -228,7 +228,7 @@ describe('[T4-G6][U-2] erasure pre-merge rulings', () => {
     }
   });
 
-  it('[CONSULT-8 M-C-5] the P0 pages only when the clock newly starts: 3 refusals = 3x 409, ONE P0; after a resolution, a new refusal pages again', async () => {
+  it('[T5-G3][CONSULT-8 M-C-5] the P0 pages only when the clock newly starts: 3 refusals = 3x 409, ONE P0; after the request is withdrawn (delete-cancel), a new refusal pages again', async () => {
     const { s, orderId } = await paidAccount('dsr-once');
     seedObligation(orderId, 'FULL_REFUND', 'MANUAL_PAYOUT_REQUIRED');
     const events = captureEvents();
@@ -238,11 +238,15 @@ describe('[T4-G6][U-2] erasure pre-merge rulings', () => {
       const infos = events.named('ACCOUNT_DELETE_REFUSED').filter((e) => e['applicantId'] === s.applicantId);
       expect(infos).toHaveLength(2);
       expect(infos[0]).toMatchObject({ reason: 'MANUAL_REFUND_PENDING', severity: 'P3' });
-      // the refund is paid, the audit resolves the clock; a later, new refund owed pages a NEW P0
-      setObligations(orderId, 'FULL_REFUND', 'SUCCEEDED');
-      await h.runtime.commerce.audit.run(new Date());
+      // U-T4-1: the audit no longer resets the clock; the data subject withdraws the paused request with one tap
+      expect(await clockOf(s.applicantId)).not.toBeNull();
+      const cancel = await call(h, 'POST', '/api/v1/account/delete-cancel', {
+        token: s.accessToken,
+        idem: true,
+      });
+      expect(cancel.status).toBe(200);
+      expect(cancel.body['cancelled']).toBe(true);
       expect(await clockOf(s.applicantId)).toBeNull();
-      seedObligation(orderId, 'PARTIAL_REFUND', 'MANUAL_PAYOUT_REQUIRED');
       expect((await del(s)).status).toBe(409);
       expect(events.named('ACCOUNT_DELETE_BLOCKED_MANUAL_REFUND')).toHaveLength(2);
     } finally {
@@ -250,27 +254,46 @@ describe('[T4-G6][U-2] erasure pre-merge rulings', () => {
     }
   });
 
-  it('[CONSULT-8 M-C-3] a blocked erasure that resolves is a P1 ACCOUNT_DELETE_BLOCK_RESOLVED exactly once; a quote withdrawal stays silent', async () => {
+  it('[T5-G3][CONSULT-8 M-C-3][U-T4-1] a blocked erasure whose block clears is EXECUTED by the sweep, with a P1 ACCOUNT_DELETE_BLOCK_RESOLVED exactly once; a quote withdrawal stays silent', async () => {
     const { s, orderId } = await paidAccount('resolved');
     seedObligation(orderId, 'FULL_REFUND', 'MANUAL_PAYOUT_REQUIRED');
     expect((await del(s)).status).toBe(409);
     adminSql(
       `UPDATE identity.applicant SET first_deletion_requested_at = now() - interval '25 days' WHERE id = '${s.applicantId}'`,
     );
-    setObligations(orderId, 'FULL_REFUND', 'SUCCEEDED');
+    // still blocked: the sweep leaves it alone
     const events = captureEvents();
     try {
-      await h.runtime.commerce.audit.run(new Date());
+      await h.runtime.profile.autoErasePending(); // other paused applicants of this file may clear: only OURS is asserted
       const mine = () =>
         events.named('ACCOUNT_DELETE_BLOCK_RESOLVED').filter((e) => e['applicantId'] === s.applicantId);
+      expect(mine()).toHaveLength(0);
+      expect(
+        await h.runtime.db
+          .selectFrom('identity.applicant')
+          .select('id')
+          .where('id', '=', s.applicantId)
+          .execute(),
+      ).toHaveLength(1);
+      setObligations(orderId, 'FULL_REFUND', 'SUCCEEDED');
+      const report = await h.runtime.profile.autoErasePending();
+      expect(report.erased).toBeGreaterThanOrEqual(1);
+      expect(report.failed).toBe(0);
       expect(mine()).toHaveLength(1);
       expect(mine()[0]).toMatchObject({ severity: 'P1', daysOpen: 25 });
       expect(typeof mine()[0]?.['firstRequestedAt']).toBe('string');
-      expect(await clockOf(s.applicantId)).toBeNull();
-      await h.runtime.commerce.audit.run(new Date());
+      // the request was executed in full: the applicant is gone, a second pass finds nothing
+      expect(
+        await h.runtime.db
+          .selectFrom('identity.applicant')
+          .select('id')
+          .where('id', '=', s.applicantId)
+          .execute(),
+      ).toEqual([]);
+      await h.runtime.profile.autoErasePending();
       expect(mine()).toHaveLength(1);
 
-      // withdrawal by shopping: quote clears the clock in insertQuote, no resolution event
+      // withdrawal by shopping: quote clears the clock in insertQuote, no resolution event, nothing erased
       const w = await paidAccount('withdrawn');
       seedObligation(w.orderId, 'FULL_REFUND', 'MANUAL_PAYOUT_REQUIRED');
       expect((await del(w.s)).status).toBe(409);
@@ -278,10 +301,17 @@ describe('[T4-G6][U-2] erasure pre-merge rulings', () => {
       await c.quoteOk(w.s, [cat.t1, cat.t3b]);
       expect(await clockOf(w.s.applicantId)).toBeNull();
       setObligations(w.orderId, 'FULL_REFUND', 'SUCCEEDED');
-      await h.runtime.commerce.audit.run(new Date());
+      await h.runtime.profile.autoErasePending();
       expect(
         events.named('ACCOUNT_DELETE_BLOCK_RESOLVED').filter((e) => e['applicantId'] === w.s.applicantId),
       ).toHaveLength(0);
+      expect(
+        await h.runtime.db
+          .selectFrom('identity.applicant')
+          .select('id')
+          .where('id', '=', w.s.applicantId)
+          .execute(),
+      ).toHaveLength(1);
     } finally {
       events.restore();
     }

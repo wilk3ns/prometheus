@@ -68,17 +68,48 @@ export const ABORT_NOTE_CODE = 'CLAIM_RELEASED_BY_OPERATOR';
 
 export const OPERATOR_RE = /^[a-z0-9][a-z0-9._-]{2,63}$/;
 export const TICKET_RE = /^OPS-[0-9]{1,8}$/;
-/** `lhv:` carries no separators at all (stricter than the DB CHECK, which is spec text): a grouped IBAN cannot pass. */
+/** The same shapes as the DB CHECK (0011, `[A-Za-z0-9_-]` for `lhv:`); the IBAN guards below are what stays stricter. */
 const EXTERNAL_REF_RE =
-  /^(wise:[0-9]{6,32}|lhv:[A-Za-z0-9]{6,64}|re_[A-Za-z0-9]{8,64}|dp_[A-Za-z0-9]{8,64}|pi_[A-Za-z0-9]{8,64})$/;
+  /^(wise:[0-9]{6,32}|lhv:[A-Za-z0-9_-]{6,64}|re_[A-Za-z0-9]{8,64}|dp_[A-Za-z0-9]{8,64}|pi_[A-Za-z0-9]{8,64})$/;
 /** An IBAN-shaped payload after the first colon is refused: the audit table must never hold bank identifiers (M-s). */
 const IBAN_SHAPE_RE = /^[a-z]{2}[0-9]{2}[a-z0-9]{11,30}$/i;
 
-/** Separators are stripped before the IBAN test, so `EE38-2200-2210-2014-5685` is recognised as an IBAN. */
-const withoutSeparators = (payload: string): string => payload.replace(/[-. ]/g, '');
+/** Every non-alphanumeric is stripped before the IBAN test, so `EE38-2200-2210-2014-5685` is recognised as an IBAN. */
+const alnumOnly = (payload: string): string => payload.replace(/[^A-Za-z0-9]/g, '');
 
-export const isValidExternalRef = (ref: string): boolean =>
-  EXTERNAL_REF_RE.test(ref) && !IBAN_SHAPE_RE.test(withoutSeparators(ref.split(':')[1] ?? ''));
+/** ISO 13616 check: the four leading characters move to the end, letters become 10..35, the number is 1 mod 97. */
+function iban97(candidate: string): boolean {
+  const rearranged = candidate.slice(4) + candidate.slice(0, 4);
+  let rem = 0;
+  for (const ch of rearranged) {
+    const digits = /[0-9]/.test(ch) ? ch : String(ch.charCodeAt(0) - 55);
+    for (const d of digits) rem = (rem * 10 + Number(d)) % 97;
+  }
+  return rem === 1;
+}
+
+/**
+ * L1 (TECH_CONSULT-9): an `lhv:` payload may carry the LHV `arhiveerimistunnus`, never an IBAN, even one hidden behind a
+ * prefix (`wire-EE38...`). Strips every non-alphanumeric and refuses when ANY 15..34 character window shaped
+ * `[A-Z]{2}[0-9]{2}...` passes the ISO 13616 mod-97 check.
+ */
+export function containsValidIban(payload: string): boolean {
+  const s = alnumOnly(payload).toUpperCase();
+  for (let i = 0; i + 15 <= s.length; i += 1) {
+    for (let len = 15; len <= 34 && i + len <= s.length; len += 1) {
+      const w = s.slice(i, i + len);
+      if (/^[A-Z]{2}[0-9]{2}[A-Z0-9]+$/.test(w) && iban97(w)) return true;
+    }
+  }
+  return false;
+}
+
+export const isValidExternalRef = (ref: string): boolean => {
+  if (!EXTERNAL_REF_RE.test(ref)) return false;
+  const payload = ref.replace(/^(wise:|lhv:|re_|dp_|pi_)/, '');
+  if (IBAN_SHAPE_RE.test(alnumOnly(payload))) return false;
+  return !(ref.startsWith('lhv:') && containsValidIban(payload));
+};
 
 export type RefusalCode =
   | 'NOT_MANUAL_PAYOUT_REQUIRED'
