@@ -169,9 +169,10 @@ export interface IdentityStore {
   eraseIn(trx: Transaction<DB>, applicantId: string): Promise<boolean>;
   /**
    * U-T4-1: applicants whose erasure request is PAUSED (`first_deletion_requested_at` set: the GDPR Art. 12(3) clock is
-   * running), oldest first. Served by `idx_applicant_pending_deletion`.
+   * running), oldest first (keyset order: request time, then id), the page after `after`. Served by
+   * `idx_applicant_pending_deletion`.
    */
-  listPendingDeletion(limit: number): Promise<PendingDeletion[]>;
+  listPendingDeletion(limit: number, after?: PendingDeletion): Promise<PendingDeletion[]>;
   /** U-T4-1 escape hatch: withdraws the request (`deletion_requested_at` and `first_deletion_requested_at` -> NULL); false when none was pending. */
   cancelDeletion(applicantId: string): Promise<boolean>;
 }
@@ -221,7 +222,11 @@ export interface AfterErasureListener {
 export interface AccountEraser {
   /** Advisory, lock-free: `true` while a D3a block (settlement in flight, manual refund pending, open dispute) still holds. */
   isBlocked(applicantId: string): Promise<boolean>;
-  prepare(applicantId: string): Promise<void>;
+  /**
+   * `requirePending` (the system's U-T4-1 retry): D1 re-marks the request ONLY while the paused request still stands; a
+   * request the user withdrew meanwhile answers a typed 409 `STATE_CONFLICT` and nothing is marked or erased.
+   */
+  prepare(applicantId: string, options?: { readonly requirePending: boolean }): Promise<void>;
   finalize(applicantId: string, erase: (trx: Transaction<DB>) => Promise<boolean>): Promise<boolean>;
 }
 

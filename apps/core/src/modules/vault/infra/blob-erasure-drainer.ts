@@ -10,10 +10,12 @@ import { sql } from 'kysely';
  *
  * Quarantine keys carry a 10 minute `not_before` (a presigned PUT of <= 5 minutes can still land after the row is gone),
  * which the bucket's 1 day lifecycle rule backs up. A key may name a PREFIX (multi-page previews): the exact key and every
- * object under `<key>/` are removed. A failing row backs off `least(2^attempts, 60)` minutes and pages P1 from attempt 5.
+ * object under `<key>/` are removed. A drain claims its rows for 5 minutes (`FOR UPDATE SKIP LOCKED`). A failing row backs off `least(2^attempts, 60)` minutes and pages P1 from attempt 5.
  */
 export const DRAIN_BATCH = 100;
 export const STUCK_AFTER_ATTEMPTS = 5;
+/** How long a drainer owns the rows it claimed. */
+export const CLAIM_MS = 5 * 60_000;
 
 export interface DrainReport {
   readonly deleted: number;
@@ -36,9 +38,13 @@ export class BlobErasureDrainer {
   }
 
   async drain(limit = DRAIN_BATCH): Promise<DrainReport> {
+    // claim: due rows are pushed CLAIM_MS ahead under SKIP LOCKED, so two drainers never work the same row; a crashed
+    // drainer's rows simply come due again
     const due = await sql<{ bucket: string; object_key: string; attempts: number }>`
-      SELECT bucket, object_key, attempts FROM vault.blob_erasure_queue
-       WHERE not_before <= now() ORDER BY enqueued_at, object_key LIMIT ${limit}`.execute(this.db);
+      UPDATE vault.blob_erasure_queue SET not_before = now() + ${CLAIM_MS} * interval '1 millisecond'
+       WHERE ctid IN (SELECT ctid FROM vault.blob_erasure_queue WHERE not_before <= now()
+                       ORDER BY enqueued_at, object_key LIMIT ${limit} FOR UPDATE SKIP LOCKED)
+      RETURNING bucket, object_key, attempts`.execute(this.db);
     let deleted = 0;
     let failed = 0;
     for (const row of due.rows) {

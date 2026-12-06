@@ -18,7 +18,7 @@ const NO_FACTS: ErasureFacts = {
 
 function serviceWith(facts: Partial<ErasureFacts>): AccountErasureService {
   const store: ErasureStore = {
-    markRequested: () => Promise.resolve(true),
+    markRequested: () => Promise.resolve('MARKED'),
     deleteQuotes: () => Promise.resolve(0),
     startDsrClock: () => Promise.resolve(true),
     facts: () => Promise.resolve({ ...NO_FACTS, ...facts }),

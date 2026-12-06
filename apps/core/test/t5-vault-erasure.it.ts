@@ -101,6 +101,43 @@ describe('[T5-G3][H5][H11] blob-erasure outbox and vault residue', () => {
     return { s, ...placed };
   };
 
+  it('[review MEDIUM] a blob key that the erasure outbox could not queue never enters vault.document (CHECK on all three columns); well-formed keys are accepted', async () => {
+    const { s } = await paid('v-keycheck');
+    const slot = randomUUID();
+    await db()
+      .insertInto('apps.slot_group')
+      .values({ id: slot, applicant_id: s.applicantId, requirement_code: `DOC_${slot.slice(0, 8)}` })
+      .execute();
+    const insert = (over: Record<string, string>) => {
+      const id = randomUUID();
+      return db()
+        .insertInto('vault.document')
+        .values({
+          id,
+          applicant_id: s.applicantId,
+          slot_group_id: slot,
+          document_type: 'PASSPORT_BIO',
+          size_bytes: '100',
+          mime: 'application/pdf',
+          validation_status: 'VALIDATED',
+          ...over,
+        })
+        .execute();
+    };
+    for (const column of ['quarantine_blob', 'clean_blob', 'preview_blob'] as const) {
+      for (const bad of ['upload.pdf', 'doc/short/x', '../doc/00000000-0000-0000-0000-000000000000/x', '']) {
+        await expect(insert({ [column]: bad }), `${column}=${bad}`).rejects.toMatchObject({ code: '23514' });
+      }
+    }
+    const good = randomUUID();
+    await insert({
+      quarantine_blob: `doc/${good}/q`,
+      clean_blob: `doc/${good}/clean`,
+      preview_blob: `doc/${good}/preview`,
+    }); // control: a conforming key is stored (and the document removed with the account)
+    expect((await del(s)).status).toBe(204);
+  });
+
   it('(a) a refused D3b leaves EVERY object in place and the queue empty; control: a pre-D3b hook that deleted the blobs would have destroyed them', async () => {
     const { s, orderId } = await paid('v-refused');
     const d = await seedDoc(s.applicantId, sha('a'), sha('b'));

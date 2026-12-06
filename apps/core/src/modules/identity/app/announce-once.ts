@@ -10,3 +10,11 @@ export function announceOnce(event: string, key: string, announce: () => void): 
   announced.add(id);
   announce();
 }
+
+/**
+ * Re-arms an announcement: the condition it reported ended (a block came back, the erasure succeeded), so the NEXT
+ * occurrence must page again instead of staying silent for the life of the process.
+ */
+export function forgetAnnouncement(event: string, key: string): void {
+  announced.delete(`${event}:${key}`);
+}

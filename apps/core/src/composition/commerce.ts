@@ -7,6 +7,7 @@ import {
   KyselyDueTimerStore,
   RecordingBlueprintResolution,
   type BlueprintResolutionPort,
+  type IneligibilityPort,
 } from '../modules/apps/index.js';
 import {
   ACCOUNT_DELETE_CLOSE_WAIT_MS,
@@ -16,6 +17,7 @@ import {
   KyselyErasureStore,
   KyselyOrderStore,
   KyselyPostPaymentStore,
+  KyselyScenarioAEntryStore,
   KyselyScenarioAStore,
   KyselySwapStore,
   ObligationQueue,
@@ -52,6 +54,8 @@ export interface CommerceWiring {
   readonly checkout: CheckoutService;
   readonly pay: PayService;
   readonly post: PostPaymentService;
+  /** The WF-02 -> money transition for an INELIGIBLE verdict (M-B's compiler workflow calls it). */
+  readonly ineligibility: IneligibilityPort;
   /** M-A: the recording resolver; M-B swaps in the WF-02 starter behind the same port. */
   readonly blueprint: BlueprintResolutionPort;
   readonly webhooks: StripeWebhooks;
@@ -138,7 +142,7 @@ export async function wireCommerce(deps: {
     await Promise.all(obligationIds.map((id) => driver.kick(id)));
   };
 
-  const orders = new KyselyOrderStore(db, runner, writer, ids, clock, config, digester);
+  const orders = new KyselyOrderStore(db, runner, writer, ids, clock, config, digester, log);
   const postStore = new KyselyPostPaymentStore(runner, ids, clock, log);
   const checkout = new CheckoutService({
     orders,
@@ -224,6 +228,7 @@ export async function wireCommerce(deps: {
       log,
     ),
     blueprint,
+    ineligibility: new KyselyScenarioAEntryStore(runner, ids, () => clock.now(), log),
     webhooks,
     orders,
     driver,

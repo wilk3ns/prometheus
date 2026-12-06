@@ -68,16 +68,28 @@ describe('[T5-G3][M4] Blueprint resolution port and the frozen profile snapshot'
       expect(JSON.stringify(snap)).not.toMatch(/dob|birth|full_name|email|phone|name/i);
       expect(port().requests.filter((id) => id === a.id)).toHaveLength(1);
     }
-    // frozen: a later profile edit (new version) never reaches the stored snapshot
+    // frozen: a later profile edit (new version) never reaches the stored snapshot, while the live profile DID change
     await sql`UPDATE intake.academic_profile SET profile_version = profile_version + 1, gpa_normalized_100 = 12 WHERE applicant_id = ${s.applicantId}::uuid`.execute(
       db(),
     );
-    const again = await db()
-      .selectFrom('apps.application')
-      .select('matched_profile_snapshot_json')
-      .where('id', '=', apps[0]?.id ?? '')
+    const live = await db()
+      .selectFrom('intake.academic_profile')
+      .select(['profile_version', 'gpa_normalized_100'])
+      .where('applicant_id', '=', s.applicantId)
       .executeTakeFirstOrThrow();
-    expect(again.matched_profile_snapshot_json).toEqual(apps[0]?.matched_profile_snapshot_json);
+    expect(live.profile_version).toBe(version + 1);
+    expect(Number(live.gpa_normalized_100)).toBe(12);
+    for (const a of apps) {
+      const again = await db()
+        .selectFrom('apps.application')
+        .select('matched_profile_snapshot_json')
+        .where('id', '=', a.id)
+        .executeTakeFirstOrThrow();
+      const snap = again.matched_profile_snapshot_json as Record<string, unknown>;
+      expect(snap['profile_version']).toBe(version); // still the version the order was paid at
+      expect(Number(snap['gpa_normalized_100'])).not.toBe(12);
+      expect(again.matched_profile_snapshot_json).toEqual(a.matched_profile_snapshot_json);
+    }
   });
 
   it('a port that fails to start never undoes the payment: the order stays PAID and a P1 is raised', async () => {

@@ -91,6 +91,7 @@ export class KyselyOrderStore implements OrderStore {
     private readonly clock: ClockPort,
     private readonly config: CommerceConfig,
     private readonly digester: FieldDigester,
+    private readonly log: (event: Record<string, unknown>) => void,
   ) {}
 
   private context(buyer: Buyer): PricingContext {
@@ -327,7 +328,9 @@ export class KyselyOrderStore implements OrderStore {
             : await readSwapSeed(trx, request.buyer.applicantId, swapApplicationId);
         if (seed === undefined || swapApplicationId === undefined)
           return { kind: 'PRICING_FAILED', failure: { kind: 'SWAP_REFUSED', code: 'NOT_FOUND' } };
-        await lockScope(trx, seed.orderIds, [request.buyer.applicantId], () => undefined);
+        await lockScope(trx, seed.orderIds, [request.buyer.applicantId], (owners) =>
+          this.log({ event: 'CREDIT_OWNER_MISSING', severity: 'P1', owners: owners.length }),
+        );
         if (!(await this.buyerLiveIn(trx, request.buyer.applicantId))) return { kind: 'APPLICANT_GONE' };
         const subject = await loadSwapSubjectIn(trx, request.buyer.applicantId, swapApplicationId, true);
         if (isRefusal(subject))

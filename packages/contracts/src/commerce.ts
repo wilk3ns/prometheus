@@ -63,6 +63,18 @@ export const SwapDeltaQuoteRequest = z.strictObject({
   admission_season: AdmissionSeason,
 });
 
+/** `swap_quote_inputs` of the `PAYMENT_REQUIRED` swap answer: the same schema, so the client can post it back verbatim (TECH_CONSULT-10 Q1). */
+export const SwapQuoteInputs = SwapDeltaQuoteRequest;
+export type SwapQuoteInputs = z.infer<typeof SwapQuoteInputs>;
+
+/** The 200 body of `POST /applications/:id/swap` when the upgrade is a paid one (S-3). */
+export const SwapPaymentRequiredResponse = z.strictObject({
+  result: z.literal('PAYMENT_REQUIRED'),
+  swap_quote_inputs: SwapQuoteInputs,
+  delta_eur_cents: z.int().positive(),
+});
+export type SwapPaymentRequiredResponse = z.infer<typeof SwapPaymentRequiredResponse>;
+
 export const QuoteRequest = z.union([CartQuoteRequest, SwapDeltaQuoteRequest]);
 export type QuoteRequest = z.infer<typeof QuoteRequest>;
 export type SwapDeltaQuoteRequest = z.infer<typeof SwapDeltaQuoteRequest>;

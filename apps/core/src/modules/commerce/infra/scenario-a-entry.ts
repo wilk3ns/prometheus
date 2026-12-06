@@ -1,71 +1,120 @@
 import type { DB } from '@prometheus/db';
 import type { IdGen } from '@prometheus/kernel';
 import { sql, type Transaction } from 'kysely';
-import { scheduleTimerIn } from '../../apps/index.js';
+import {
+  scheduleTimerIn,
+  lockApplicationIn,
+  type EnterScenarioAInput,
+  type EnterScenarioAResult,
+  type IneligibilityPort,
+} from '../../apps/index.js';
+import { scenarioAStaleReason } from '../domain/scenario-a.js';
+import { parseLegs } from '../domain/swap-legs.js';
+import type { CommerceRunner } from './commerce-runner.js';
+import { LockSetChanged } from './lock-set.js';
+import { lockScope } from './lock-scope.js';
+import { lockItem } from './locks.js';
 
 type Trx = Transaction<DB>;
 
 export const SCENARIO_A_REMINDER_MS = 48 * 3_600_000;
-
-export type ScenarioAEntry =
-  | { readonly kind: 'CHOICE_PENDING'; readonly itemId: string }
-  /** M11: nothing to refund or credit (`E - Pb <= 0`): the item stays `CREDITED_INELIGIBLE`, no choice, no timer. */
-  | { readonly kind: 'ZERO_CASH'; readonly itemId: string }
-  | { readonly kind: 'NOT_FOUND' };
+/** A lock set that changed between the unlocked seed read and the locks is re-read at most this many times. */
+const LOCK_SET_RETRIES = 2;
 
 /**
- * `enterScenarioAIn` (ENG-T5 section 4.1 / TECH_CONSULT-9 M4, M11): the state transition WF-02 makes when the compiled
- * blueprint turns an application INELIGIBLE, landed in M-A so the Scenario A flows can be tested end to end. The caller
- * runs in a `commerceTx` and holds L0, L1, L2 of the item's lineage, L4 (application) and L5 (item).
+ * `IneligibilityPort` over commerce (ENG-T5 4.1, TECH_CONSULT-9 M4 / M11, TECH_CONSULT-10 H-1): the WF-02 transition
+ * "the compiled blueprint turned this application INELIGIBLE". It owns its transaction and the whole lock order, as
+ * T-SWAP and T-SCEN do: L0 (runner), L1 buyer + referrers and L2 every lineage order (`lockScope`), L4 application, L5
+ * item; then ONE state CAS (`scenarioAStaleReason`) before any write. A swap that won, a replay, a settled item or a
+ * changed profile answer `STALE` and write nothing, arm no timer.
  *
- *   - application -> `CANCELLED_INELIGIBLE`, `eligibility_verdict = 'INELIGIBLE'`;
- *   - item -> `CREDITED_INELIGIBLE`; with cash (`E - Pb > 0`): `scenario_a_choice_pending = true` and a
- *     `SCENARIO_A_REMINDER_48H` timer (target = the item, read by WF-07); without cash (M11): no choice, no timer, a P2.
+ *  - application -> `CANCELLED_INELIGIBLE`, `eligibility_verdict = 'INELIGIBLE'`;
+ *  - item -> `CREDITED_INELIGIBLE`; with cash (`E - Pb > 0`): `scenario_a_choice_pending = true` and a
+ *    `SCENARIO_A_REMINDER_48H` timer (target = the item); without cash (M11): no choice, no timer, a P2.
  */
-export async function enterScenarioAIn(
-  trx: Trx,
-  ids: IdGen,
-  applicationId: string,
-  nowUtc: Date,
-  log: (event: Record<string, unknown>) => void,
-): Promise<ScenarioAEntry> {
-  const app = await trx
-    .selectFrom('apps.application')
-    .select(['id', 'order_item_id'])
-    .where('id', '=', applicationId)
-    .executeTakeFirst();
-  if (app === undefined) return { kind: 'NOT_FOUND' };
-  const item = await trx
-    .selectFrom('commerce.order_item')
-    .select(['id', 'entitled_value_eur_cents', 'promo_credit_backed_eur_cents'])
-    .where('id', '=', app.order_item_id)
-    .executeTakeFirst();
-  if (item === undefined) return { kind: 'NOT_FOUND' };
-  const cash = BigInt(item.entitled_value_eur_cents) - BigInt(item.promo_credit_backed_eur_cents);
-  await trx
-    .updateTable('apps.application')
-    .set({ status: 'CANCELLED_INELIGIBLE', eligibility_verdict: 'INELIGIBLE', updated_at: sql`now()` })
-    .where('id', '=', applicationId)
-    .execute();
-  if (cash <= 0n) {
+export class KyselyScenarioAEntryStore implements IneligibilityPort {
+  constructor(
+    private readonly runner: CommerceRunner,
+    private readonly ids: IdGen,
+    private readonly now: () => Date,
+    private readonly log: (event: Record<string, unknown>) => void,
+  ) {}
+
+  async enterScenarioA(input: EnterScenarioAInput): Promise<EnterScenarioAResult> {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await this.runner.ops((trx) => this.enterIn(trx, input));
+      } catch (error) {
+        if (!(error instanceof LockSetChanged) || attempt >= LOCK_SET_RETRIES) throw error;
+        this.log({ event: 'LOCK_SET_CHANGED', severity: 'P2', applicationId: input.applicationId });
+      }
+    }
+  }
+
+  private async enterIn(trx: Trx, input: EnterScenarioAInput): Promise<EnterScenarioAResult> {
+    // unlocked reads only SEED the lock scope: nothing is trusted until L4 + L5 are held
+    const seed = await trx
+      .selectFrom('apps.application as a')
+      .innerJoin('commerce.order_item as i', 'i.id', 'a.order_item_id')
+      .select(['a.applicant_id', 'i.order_id', 'i.source_payment_legs_json'])
+      .where('a.id', '=', input.applicationId)
+      .executeTakeFirst();
+    if (seed === undefined) return { kind: 'NOT_FOUND' };
+    const legs = parseLegs(seed.source_payment_legs_json) ?? [];
+    const orderIds = [...new Set([seed.order_id, ...legs.map((l) => l.orderId)])].sort();
+    await lockScope(trx, orderIds, [seed.applicant_id], (owners) =>
+      this.log({ event: 'CREDIT_OWNER_MISSING', severity: 'P1', owners: owners.length }),
+    );
+    const app = await lockApplicationIn(trx, input.applicationId, seed.applicant_id);
+    if (app === undefined) return { kind: 'NOT_FOUND' };
+    const item = await lockItem(trx, app.orderItemId);
+    if (item === undefined) return { kind: 'NOT_FOUND' };
+    const frozen = await trx
+      .selectFrom('apps.application')
+      .select(sql<number | null>`(matched_profile_snapshot_json ->> 'profile_version')::int`.as('v'))
+      .where('id', '=', app.id)
+      .executeTakeFirstOrThrow();
+    const stale = scenarioAStaleReason({
+      appStatus: app.status,
+      appItemId: app.orderItemId,
+      lockedItemId: item.id,
+      itemStatus: item.item_status,
+      frozenProfileVersion: frozen.v,
+      expectedProfileVersion: input.expectedProfileVersion,
+    });
+    if (stale !== undefined) return { kind: 'STALE', reason: stale };
+
+    const cash = BigInt(item.entitled_value_eur_cents) - BigInt(item.promo_credit_backed_eur_cents);
+    await trx
+      .updateTable('apps.application')
+      .set({ status: 'CANCELLED_INELIGIBLE', eligibility_verdict: 'INELIGIBLE', updated_at: sql`now()` })
+      .where('id', '=', app.id)
+      .execute();
+    if (cash <= 0n) {
+      await trx
+        .updateTable('commerce.order_item')
+        .set({ item_status: 'CREDITED_INELIGIBLE', scenario_a_choice_pending: false })
+        .where('id', '=', item.id)
+        .execute();
+      this.log({
+        event: 'SCENARIO_A_ZERO_CASH',
+        severity: 'P2',
+        applicationId: app.id,
+        itemId: item.id,
+      });
+      return { kind: 'ZERO_CASH', itemId: item.id };
+    }
     await trx
       .updateTable('commerce.order_item')
-      .set({ item_status: 'CREDITED_INELIGIBLE', scenario_a_choice_pending: false })
+      .set({ item_status: 'CREDITED_INELIGIBLE', scenario_a_choice_pending: true })
       .where('id', '=', item.id)
       .execute();
-    log({ event: 'SCENARIO_A_ZERO_CASH', severity: 'P2', applicationId, itemId: item.id });
-    return { kind: 'ZERO_CASH', itemId: item.id };
+    await scheduleTimerIn(trx, this.ids, {
+      kind: 'SCENARIO_A_REMINDER_48H',
+      dedupeKey: `scenario-a-reminder:${item.id}`,
+      targetId: item.id,
+      runAt: new Date(this.now().getTime() + SCENARIO_A_REMINDER_MS),
+    });
+    return { kind: 'CHOICE_PENDING', itemId: item.id };
   }
-  await trx
-    .updateTable('commerce.order_item')
-    .set({ item_status: 'CREDITED_INELIGIBLE', scenario_a_choice_pending: true })
-    .where('id', '=', item.id)
-    .execute();
-  await scheduleTimerIn(trx, ids, {
-    kind: 'SCENARIO_A_REMINDER_48H',
-    dedupeKey: `scenario-a-reminder:${item.id}`,
-    targetId: item.id,
-    runAt: new Date(nowUtc.getTime() + SCENARIO_A_REMINDER_MS),
-  });
-  return { kind: 'CHOICE_PENDING', itemId: item.id };
 }

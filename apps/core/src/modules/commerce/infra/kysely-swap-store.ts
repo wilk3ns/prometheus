@@ -15,7 +15,6 @@ import type { CommerceRunner } from './commerce-runner.js';
 import { creditEarnIn, scheduleCreditExpiryIn } from './credit-ledger.js';
 import { lockScope } from './lock-scope.js';
 import { closeItemForSwapIn } from './swap-guards.js';
-import { lockApplicant } from './locks.js';
 import type { ObligationWriter } from './obligation-store.js';
 import {
   isPricing,
@@ -67,7 +66,11 @@ export class KyselySwapStore implements SwapStore {
   ): Promise<SwapOutcome> {
     const seed = await readSwapSeed(trx, applicantId, applicationId);
     if (seed === undefined) return { kind: 'NOT_FOUND' };
-    if (!(await lockApplicant(trx, applicantId))) return { kind: 'NOT_FOUND' };
+    // L1 = the buyer AND the referrers, taken as ONE ascending set (H6 point 3); L2 follows inside the same protocol
+    const scope = await lockScope(trx, seed.orderIds, [applicantId], (owners) =>
+      this.log({ event: 'CREDIT_OWNER_MISSING', severity: 'P1', owners: owners.length }),
+    );
+    if (!scope.lockedOwners.has(applicantId)) return { kind: 'NOT_FOUND' };
     const applicant = await trx
       .selectFrom('identity.applicant')
       .select('deletion_requested_at')
@@ -75,10 +78,7 @@ export class KyselySwapStore implements SwapStore {
       .executeTakeFirst();
     if (applicant === undefined || applicant.deletion_requested_at !== null)
       return { kind: 'STATE_CONFLICT', detail: 'the account is being deleted' };
-    // L1 (buyer + referrers) then L2 (every lineage order), asc; L4 / L5 are taken by the subject load below
-    await lockScope(trx, seed.orderIds, [applicantId], (owners) =>
-      this.log({ event: 'CREDIT_OWNER_MISSING', severity: 'P1', owners: owners.length }),
-    );
+    // L4 / L5 are taken by the subject load below
     const subject = await loadSwapSubjectIn(trx, applicantId, applicationId, true);
     if (isRefusal(subject)) return subject;
     const refused = await swapRefusalIn(trx, subject);

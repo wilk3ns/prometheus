@@ -1,4 +1,4 @@
-import type { AiConfig, CoreConfig } from '@prometheus/config';
+import { ConfigError, type AiConfig, type CoreConfig } from '@prometheus/config';
 import {
   FileSecretsAdapter,
   S3BlobEraserAdapter,
@@ -32,14 +32,17 @@ export async function buildDevAdapters(config: CoreConfig): Promise<DevAdapters>
   const voiceFake = new VoiceAgentFake(await secrets.getSecret('voice_webhook_hmac_secret'));
   const turnstile = new TurnstileTestFake();
   const stripeFake = new StripeFake(await secrets.getSecret('stripe_webhook_secret'));
+  const vault = config.vaultBlobs;
+  if (vault === undefined)
+    throw new ConfigError(['S3_ENDPOINT / S3_ACCESS_KEY_ID: required by the local composition (MinIO)']);
   const s3 = {
-    endpoint: config.vaultBlobs.endpoint,
-    region: config.vaultBlobs.region,
-    accessKeyId: config.vaultBlobs.accessKeyId,
+    endpoint: vault.endpoint,
+    region: vault.region,
+    accessKeyId: vault.accessKeyId,
     secretAccessKey: await secrets.getSecret('s3_secret_access_key'),
   };
-  const quarantine = new S3BlobEraserAdapter({ ...s3, bucket: config.vaultBlobs.quarantineBucket });
-  const cleanVault = new S3BlobEraserAdapter({ ...s3, bucket: config.vaultBlobs.cleanVaultBucket });
+  const quarantine = new S3BlobEraserAdapter({ ...s3, bucket: vault.quarantineBucket });
+  const cleanVault = new S3BlobEraserAdapter({ ...s3, bucket: vault.cleanVaultBucket });
   return {
     secrets,
     identityProviders: {

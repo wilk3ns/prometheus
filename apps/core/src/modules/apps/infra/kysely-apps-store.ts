@@ -66,6 +66,39 @@ export async function insertApplicationsIn(
   return out;
 }
 
+export interface PackLock {
+  readonly applicationId: string;
+  readonly swapLockedAt: Date | null;
+  /** A SWAP_DELTA order for this application is still payable: the pack must not lock the swap (M2). */
+  readonly openSwapDelta: boolean;
+}
+
+/**
+ * The non-commerce side of the M2 race (Stage 6 `submission-pack`, `mark-submitted`, decision routes): L4 FIRST, THEN a
+ * plain read of the open SWAP_DELTA order. T-CREATE(SWAP_DELTA) holds the same L4 while it creates the order, so exactly
+ * one of {pack locks the swap, delta order exists} wins. Caller sets `swap_locked_at` only when `openSwapDelta` is false.
+ */
+export async function lockApplicationForPackIn(
+  trx: Trx,
+  applicationId: string,
+): Promise<PackLock | undefined> {
+  const app = await trx
+    .selectFrom('apps.application')
+    .select(['id', 'swap_locked_at'])
+    .where('id', '=', applicationId)
+    .forUpdate()
+    .executeTakeFirst();
+  if (app === undefined) return undefined;
+  const open = await trx
+    .selectFrom('commerce.order')
+    .select('id')
+    .where('order_kind', '=', 'SWAP_DELTA')
+    .where('swap_target_application_id', '=', app.id)
+    .where('status', 'in', ['PENDING_PAYMENT', 'PENDING_PARENT'])
+    .executeTakeFirst();
+  return { applicationId: app.id, swapLockedAt: app.swap_locked_at, openSwapDelta: open !== undefined };
+}
+
 /** The applicant's application under a row lock (foreign / unknown -> undefined). */
 export async function lockApplicationIn(
   trx: Trx,

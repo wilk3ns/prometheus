@@ -308,6 +308,22 @@ export function commerceIt(harness: () => Harness) {
                WHERE applicant_id = ${applicantId}::uuid AND status = 'PAID_RESOLVING_REQ'`.execute(db());
   };
 
+  /**
+   * What WF-02 does for an INELIGIBLE verdict (M-B): the `IneligibilityPort`, called with the profile version the
+   * application froze at payment (what the compiler evaluated). `version` overrides it to simulate a drifted verdict.
+   */
+  const enterIneligible = async (applicationId: string, version?: number) => {
+    const frozen = await db()
+      .selectFrom('apps.application')
+      .select(sql<number | null>`(matched_profile_snapshot_json ->> 'profile_version')::int`.as('v'))
+      .where('id', '=', applicationId)
+      .executeTakeFirstOrThrow();
+    return h().runtime.commerce.ineligibility.enterScenarioA({
+      applicationId,
+      expectedProfileVersion: version ?? frozen.v ?? -1,
+    });
+  };
+
   const obligations = (orderId: string) =>
     db()
       .selectFrom('commerce.settlement_obligation')
@@ -335,6 +351,7 @@ export function commerceIt(harness: () => Harness) {
     payStatus,
     obligations,
     resolveApplications,
+    enterIneligible,
   };
 }
 

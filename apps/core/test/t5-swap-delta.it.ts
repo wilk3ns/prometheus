@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
+import { SwapPaymentRequiredResponse } from '@prometheus/contracts';
 import { runTx } from '@prometheus/db';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type * as SwapOrigin from '../src/modules/commerce/infra/swap-origin.js';
-import type { RecordingBlueprintResolution } from '../src/modules/apps/index.js';
+import { lockApplicationForPackIn, type RecordingBlueprintResolution } from '../src/modules/apps/index.js';
 import { call, openHarness, type Harness, type Session } from './support/core-it.js';
 import {
   attestations,
@@ -133,6 +134,14 @@ describe('[T5-G3][S-3] SWAP_DELTA paid upgrades', () => {
       promo_code: null,
       founding_beta_applied: false,
     });
+    // Q1: the quote body (swap_quote_inputs) carries admission_season, and T-CREATE froze it next to the target programme
+    expect(SwapPaymentRequiredResponse.parse(r.body).swap_quote_inputs).toMatchObject({
+      admission_season: cat.t3.admission_season,
+      program_ids: [cat.t3.program_id],
+    });
+    expect((deltaOrder.priced_inputs_json as { items: unknown[] }).items).toEqual([
+      { program_id: cat.t3.program_id, admission_season: cat.t3.admission_season },
+    ]);
     expect(
       await db()
         .selectFrom('commerce.order_item')
@@ -152,6 +161,7 @@ describe('[T5-G3][S-3] SWAP_DELTA paid upgrades', () => {
     expect(fresh).toMatchObject({
       program_id: cat.t3.program_id,
       pricing_tier_code: 'T3',
+      unit_price_eur_cents: '9500', // Q2: the child of a paid upgrade is priced from the ORIGIN catalogue (T3 list)
       item_status: 'ACTIVE',
       effective_cash_eur_cents: delta.toString(),
       entitled_value_eur_cents: '9500',
@@ -220,7 +230,81 @@ describe('[T5-G3][S-3] SWAP_DELTA paid upgrades', () => {
     expect(legs[1]?.order_id).toBe(deltaOrder.id);
   });
 
-  it('H10: swap credit and promo credit fund the delta; gross never lands in 1..49 cents; promo credit backs the new item', async () => {
+  it("promo-funded SWAP_DELTA (T-PAID rule 10, Gate 3 `72 -> 95(promo) -> 49`): Pb' = Pb + promo used, E' = E + delta, legs append; the downgrade to the 49 shape trims oldest first within E'' - Pb''", async () => {
+    const { s, app } = await referred('sd-promo');
+    const old = await itemRow(app.order_item_id);
+    const E = BigInt(old.entitled_value_eur_cents);
+    const oldPb = BigInt(old.promo_credit_backed_eur_cents);
+    expect(oldPb).toBe(0n);
+    const oldLegs = old.source_payment_legs_json as Array<{ order_id: string; card_cents: number }>;
+    const delta = 9500n - E;
+    await c.earn(s.applicantId, 'PROMO_CREDIT', 3000);
+    await c.eligible(s.applicantId, [cat.t3]);
+    const q = await quoteDelta(s, (await swapCall(s, app.id, cat.t3)).body['swap_quote_inputs']);
+    expect(q.status, JSON.stringify(q.body)).toBe(201);
+    const PROMO = BigInt(q.body['promo_credit_used_eur_cents'] as number); // the waterfall caps promo (here: half the delta)
+    expect(PROMO).toBeGreaterThan(0n);
+    expect(q.body).toMatchObject({
+      swap_credit_used_eur_cents: 0,
+      gross_eur_cents: Number(delta - PROMO),
+    });
+    const o = await c.order(s, q.body['quote_id']);
+    expect(o.status, JSON.stringify(o.body)).toBe(201);
+    const deltaOrder = await c.orderRow(String(o.body['order_id']));
+    expect(deltaOrder.promo_credit_used_eur_cents).toBe(PROMO.toString());
+    expect(await c.payStatus(deltaOrder.provider_payment_intent_id ?? '')).toBe('PAID');
+
+    const upgradedApp = await db()
+      .selectFrom('apps.application')
+      .select(['id', 'order_item_id'])
+      .where('applicant_id', '=', s.applicantId)
+      .where('program_id', '=', cat.t3.program_id)
+      .where('status', '=', 'PAID_RESOLVING_REQ')
+      .executeTakeFirstOrThrow();
+    const up = await itemRow(upgradedApp.order_item_id);
+    expect(up).toMatchObject({
+      entitled_value_eur_cents: '9500', // E' = E + delta
+      promo_credit_backed_eur_cents: (oldPb + PROMO).toString(), // Pb' = Pb + promo_credit_used
+      effective_cash_eur_cents: delta.toString(),
+    });
+    const upLegs = up.source_payment_legs_json as Array<{ order_id: string; card_cents: number }>;
+    expect(upLegs).toEqual([
+      ...oldLegs,
+      {
+        order_id: deltaOrder.id,
+        payment_intent_id: deltaOrder.provider_payment_intent_id,
+        card_cents: Number(delta - PROMO),
+      },
+    ]);
+    const sumUp = upLegs.reduce((a, l) => a + BigInt(l.card_cents), 0n);
+    expect(sumUp).toBeLessThanOrEqual(9500n - (oldPb + PROMO)); // sum(card) <= E' - Pb'
+
+    // downgrade to the 49 shape: cash = E' - Pb', N = 4900 -> credit = cash - N, trim the OLDEST leg first
+    await c.eligible(s.applicantId, [cat.t1]);
+    const down = await swapCall(s, upgradedApp.id, cat.t1);
+    expect(down.status, JSON.stringify(down.body)).toBe(200);
+    const cash = 9500n - (oldPb + PROMO);
+    const credit = cash - 4900n;
+    expect(down.body).toMatchObject({
+      swap_kind: 'DOWNGRADE',
+      new_price_eur_cents: 4900,
+      swap_credit_eur_cents: Number(credit),
+    });
+    const item = await itemRow(String(down.body['order_item_id']));
+    expect(item.promo_credit_backed_eur_cents).toBe('0'); // N <= cash: no promo backing left on the 49
+    const legs = item.source_payment_legs_json as Array<{ order_id: string; card_cents: number }>;
+    expect(legs.map((l) => l.card_cents)).toEqual([
+      (oldLegs[0]?.card_cents ?? 0) - Number(credit),
+      Number(delta - PROMO),
+    ]);
+    expect(legs[1]?.order_id).toBe(deltaOrder.id); // the newest leg is untouched
+    const sum = legs.reduce((a, l) => a + BigInt(l.card_cents), 0n);
+    expect(sum).toBeLessThanOrEqual(
+      BigInt(item.entitled_value_eur_cents) - BigInt(item.promo_credit_backed_eur_cents),
+    );
+  });
+
+  it('H10 back-off: swap credit leaves 25 cents of the delta, so gross is backed off to the chargeable 50 and NO promo credit is spent (promo <= remainder - 50); gross never lands in 1..49', async () => {
     const { s, app } = await referred('sd-credits');
     const oldE = BigInt((await itemRow(app.order_item_id)).entitled_value_eur_cents);
     const delta = Number(9500n - oldE);
@@ -420,23 +504,12 @@ describe('[T5-G3][S-3] SWAP_DELTA paid upgrades', () => {
   });
 
   describe('[M2] swap lock vs T-CREATE(SWAP_DELTA): exactly one of {submission-pack, open delta} wins', () => {
-    /** The non-commerce side (Stage 6 `submission-pack`, M-C): L4 FIRST, then a plain read of the open delta, then the write. */
+    /** The non-commerce side (Stage 6 `submission-pack`, M-C): the apps module's `lockApplicationForPackIn`, then the write. */
     const pack = (appId: string): Promise<'LOCKED' | 'OPEN_DELTA'> =>
       runTx(db(), 'DEFAULT', async (trx) => {
-        const a = await trx
-          .selectFrom('apps.application')
-          .select(['id', 'swap_locked_at'])
-          .where('id', '=', appId)
-          .forUpdate()
-          .executeTakeFirstOrThrow();
-        const open = await trx
-          .selectFrom('commerce.order')
-          .select('id')
-          .where('order_kind', '=', 'SWAP_DELTA')
-          .where('swap_target_application_id', '=', a.id)
-          .where('status', 'in', ['PENDING_PAYMENT', 'PENDING_PARENT'])
-          .executeTakeFirst();
-        if (open !== undefined) return 'OPEN_DELTA';
+        const lock = await lockApplicationForPackIn(trx, appId);
+        if (lock === undefined) throw new Error('no such application');
+        if (lock.openSwapDelta) return 'OPEN_DELTA';
         await sql`UPDATE apps.application SET swap_locked_at = coalesce(swap_locked_at, now()) WHERE id = ${appId}::uuid`.execute(
           trx,
         );

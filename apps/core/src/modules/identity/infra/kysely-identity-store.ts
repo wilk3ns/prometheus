@@ -497,12 +497,18 @@ export class KyselyIdentityStore implements IdentityStore {
     return rows[0]?.deleted === true;
   }
 
-  async listPendingDeletion(limit: number): Promise<PendingDeletion[]> {
+  async listPendingDeletion(limit: number, after?: PendingDeletion): Promise<PendingDeletion[]> {
     const rows = await this.db
       .selectFrom('identity.applicant')
       .select(['id', 'first_deletion_requested_at'])
       .where('first_deletion_requested_at', 'is not', null)
+      .$if(after !== undefined, (qb) =>
+        qb.where(
+          sql<boolean>`(first_deletion_requested_at, id) > (${after?.firstRequestedAt ?? null}::timestamptz, ${after?.applicantId ?? null}::uuid)`,
+        ),
+      )
       .orderBy('first_deletion_requested_at')
+      .orderBy('id')
       .limit(limit)
       .execute();
     return rows.flatMap((r) =>

@@ -1,8 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
-import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { enterScenarioAIn } from '../src/modules/commerce/index.js';
 import { call, openHarness, type Harness, type Session } from './support/core-it.js';
 import { commerceIt, ensurePeerCode, seedCatalog, type Catalog } from './support/commerce-it.js';
 import { captureEvents } from './support/voice-it.js';
@@ -17,7 +15,6 @@ describe('[T5-G3][S-4] Scenario A, finalizeItem, NEW-10, CFO guards', () => {
   let h: Harness;
   let cat: Catalog;
   let c: ReturnType<typeof commerceIt>;
-  const ids = createUuidV7Generator(systemClock);
   beforeAll(async () => {
     h = await openHarness({
       PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE',
@@ -33,7 +30,6 @@ describe('[T5-G3][S-4] Scenario A, finalizeItem, NEW-10, CFO guards', () => {
     await h?.close();
   });
   const db = () => h.runtime.db;
-  const log = (): void => undefined;
 
   const appOf = (applicantId: string, programId: string) =>
     db()
@@ -45,8 +41,7 @@ describe('[T5-G3][S-4] Scenario A, finalizeItem, NEW-10, CFO guards', () => {
       .executeTakeFirstOrThrow();
   const itemOf = (id: string) =>
     db().selectFrom('commerce.order_item').selectAll().where('id', '=', id).executeTakeFirstOrThrow();
-  const enter = (applicationId: string, logger: (e: Record<string, unknown>) => void = log) =>
-    h.runtime.commerce.runner.ops((trx) => enterScenarioAIn(trx, ids, applicationId, new Date(), logger));
+  const enter = (applicationId: string) => c.enterIneligible(applicationId);
   /** The fake Stripe is shared by every test of the file: assertions look at what happened SINCE a mark. */
   const mark = () => c.fake().refunds.length;
   const refundsSince = (n: number) => c.fake().refunds.slice(n);
@@ -297,7 +292,7 @@ describe('[T5-G3][S-4] Scenario A, finalizeItem, NEW-10, CFO guards', () => {
                WHERE id = ${app.order_item_id}::uuid`.execute(db());
     const events = captureEvents();
     try {
-      expect((await enter(app.id, (e) => console.warn(JSON.stringify(e)))).kind).toBe('ZERO_CASH');
+      expect((await enter(app.id)).kind).toBe('ZERO_CASH');
     } finally {
       events.restore();
     }
@@ -376,7 +371,6 @@ describe('[T5-G3][S-4] Scenario A, finalizeItem, NEW-10, CFO guards', () => {
 
     it('guard 1: SWAP_CREDIT choices keep the reward (the cash stayed), a CARD_REFUND below 2 apps claws it back at once', async () => {
       const a = await referredPair('cfo1a');
-      await c.resolveApplications(a.s.applicantId);
       const reward = await rewardOf(a.referrer.applicantId);
       const appA = await appOf(a.s.applicantId, cat.t3.program_id);
       await enter(appA.id);

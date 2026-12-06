@@ -9,7 +9,10 @@ export interface BlobEraserPort {
   readonly bucket: string;
   /** Deletes the object under `key`; a missing object is success (`ABSENT`): erasure is idempotent. */
   deleteObject(key: string): Promise<EraseOutcome>;
-  /** Every key under `prefix` (bucket-relative), in lexical order: multi-page previews are erased by prefix. */
+  /**
+   * EVERY key under `prefix` (bucket-relative), in lexical order. The result is complete across vendor pages (S3 lists 1000 keys
+   * per page, Azure 5000): a multi-page preview erased by prefix must never leave a page behind.
+   */
   listKeys(prefix: string): Promise<string[]>;
 }
 

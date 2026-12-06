@@ -22,10 +22,27 @@ export {
   closeApplicationForSwapIn,
   insertApplicationsIn,
   lockApplicationIn,
+  lockApplicationForPackIn,
   scheduleTimerIn,
   setApplicationStatusIn,
   type ApplicationRow,
+  type PackLock,
   type NewApplication,
 } from './infra/kysely-apps-store.js';
-export { RecordingBlueprintResolution, type BlueprintResolutionPort } from './app/blueprint-port.js';
-export { readProfileSnapshotIn, type MatchedProfileSnapshot } from './infra/profile-snapshot.js';
+export {
+  RecordingBlueprintResolution,
+  RECORDING_CAPACITY,
+  type BlueprintResolutionPort,
+} from './app/blueprint-port.js';
+export {
+  type EnterScenarioAInput,
+  type EnterScenarioAResult,
+  type IneligibilityPort,
+  type ScenarioAStaleReason,
+} from './app/ineligibility-port.js';
+export {
+  projectExams,
+  readProfileSnapshotIn,
+  type MatchedProfileSnapshot,
+  type SnapshotExam,
+} from './infra/profile-snapshot.js';

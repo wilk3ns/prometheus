@@ -225,7 +225,7 @@ export class SettlementStore {
   async refundSucceededIn(trx: Trx, claimed: Claimed, rf: RefundFacts | undefined): Promise<CommitResult> {
     const { writer, ids, log } = this.d;
     const { ob } = claimed;
-    await this.lockRefundScopeIn(trx, claimed);
+    const owners = await this.lockRefundScopeIn(trx, claimed);
     const cur = await trx
       .selectFrom('commerce.settlement_obligation')
       .select(['attempts', 'status', 'ops_resolution', 'first_succeeded_at'])
@@ -250,7 +250,7 @@ export class SettlementStore {
     )
       return 'FENCE_LOST';
     if (ob.kind === 'PARTIAL_REFUND' && ob.orderItemId !== null)
-      await finalizeItemIn(trx, ids, writer, ob.orderItemId);
+      await finalizeItemIn(trx, ids, writer, ob.orderItemId, owners);
     if (ob.kind === 'FULL_REFUND' && ob.orderId !== null) {
       const order = await trx
         .selectFrom('commerce.order')
@@ -294,7 +294,7 @@ export class SettlementStore {
   async manualIn(trx: Trx, claimed: Claimed, reason: string, vendorRefundId?: string): Promise<CommitResult> {
     const { writer, log } = this.d;
     const { ob } = claimed;
-    await this.lockRefundScopeIn(trx, claimed);
+    const owners = await this.lockRefundScopeIn(trx, claimed);
     const cur = await trx
       .selectFrom('commerce.settlement_obligation')
       .select(['ops_resolution', 'first_succeeded_at'])
@@ -316,7 +316,7 @@ export class SettlementStore {
     if (!(await writer.settleIn(trx, claimed, 'MANUAL_PAYOUT_REQUIRED', why))) return 'FENCE_LOST';
     // a refund that had succeeded and now FAILED_AFTER_SUCCESS moves the item / order / VAT figures back DOWN
     if (ob.kind === 'PARTIAL_REFUND' && ob.orderItemId !== null)
-      await finalizeItemIn(trx, this.d.ids, writer, ob.orderItemId);
+      await finalizeItemIn(trx, this.d.ids, writer, ob.orderItemId, owners);
     log({
       event:
         why.startsWith('VENDOR_') || why === 'FAILED_AFTER_SUCCESS'
@@ -343,9 +343,9 @@ export class SettlementStore {
    * The H6 lock set of a refund transaction. A Scenario A `PARTIAL_REFUND` touches the whole lineage of its item (every
    * leg order, the origin order and the referrers whose rewards guard 1 may claw back); any other refund only its order.
    */
-  private async lockRefundScopeIn(trx: Trx, claimed: Claimed): Promise<void> {
+  private async lockRefundScopeIn(trx: Trx, claimed: Claimed): Promise<ReadonlySet<string>> {
     const { ob } = claimed;
-    if (ob.orderId === null) return;
+    if (ob.orderId === null) return new Set();
     const seed = new Set<string>([ob.orderId]);
     if (ob.kind === 'PARTIAL_REFUND' && ob.orderItemId !== null) {
       const item = await trx
@@ -356,7 +356,7 @@ export class SettlementStore {
       for (const id of (item === undefined ? undefined : lineageRefsOf(item, null))?.orderIds ?? [])
         seed.add(id);
     }
-    await lockScope(trx, [...seed], [], (owners) =>
+    const scope = await lockScope(trx, [...seed], [], (owners) =>
       this.d.log({
         event: 'CREDIT_OWNER_MISSING',
         severity: 'P1',
@@ -364,6 +364,7 @@ export class SettlementStore {
         owners: owners.length,
       }),
     );
+    return scope.lockedOwners;
   }
 
   // ---- disputes -----------------------------------------------------------------------------------------------

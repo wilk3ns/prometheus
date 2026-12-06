@@ -1,4 +1,6 @@
+import { ApplicantExam } from '@prometheus/contracts';
 import type { DB } from '@prometheus/db';
+import { z } from 'zod';
 import type { Transaction } from 'kysely';
 import { isMinor } from '../../identity/index.js';
 
@@ -21,8 +23,21 @@ export interface MatchedProfileSnapshot {
   readonly prior_field_code: string;
   readonly prior_instruction_language: string;
   readonly target_degree: string;
-  readonly exams: unknown;
+  readonly exams: readonly SnapshotExam[];
   readonly is_minor: boolean;
+}
+
+/** The only exam fields a matching rule reads (type, status, score, date); anything else an exam row carries is dropped. */
+const SnapshotExamShape = z.object(ApplicantExam.shape); // non-strict: unknown keys are stripped, not rejected
+export type SnapshotExam = z.infer<typeof SnapshotExamShape>;
+
+/** M-5: projects the stored `exams_json` to the typed whitelist; a malformed entry is dropped (the snapshot stays PII-free). */
+export function projectExams(raw: unknown): SnapshotExam[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((e: unknown) => {
+    const r = SnapshotExamShape.safeParse(e);
+    return r.success ? [r.data] : [];
+  });
 }
 
 /** The applicant's current snapshot, or `undefined` while the profile gate / the academic profile is incomplete. */
@@ -67,7 +82,7 @@ export async function readProfileSnapshotIn(
     prior_field_code: a.prior_field_code,
     prior_instruction_language: a.prior_instruction_language,
     target_degree: a.target_degree,
-    exams: a.exams_json,
+    exams: projectExams(a.exams_json),
     is_minor: isMinor(a.dob, asOfUtc),
   };
 }

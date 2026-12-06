@@ -62,7 +62,7 @@ export class KyselyScenarioAStore implements ScenarioAStore {
     if (legs0 === undefined)
       return { kind: 'STATE_CONFLICT', detail: 'the payment lineage of the item is unreadable' };
     const seed = [...new Set([head.order_id, ...legs0.map((l) => l.orderId)])].sort();
-    await lockScope(trx, seed, [applicantId], (owners) =>
+    const scope = await lockScope(trx, seed, [applicantId], (owners) =>
       this.log({ event: 'CREDIT_OWNER_MISSING', severity: 'P1', orderId, owners: owners.length }),
     );
     const applicant = await trx
@@ -155,7 +155,7 @@ export class KyselyScenarioAStore implements ScenarioAStore {
     }
     if (choice === 'CARD_REFUND') {
       const origin = legs[0]?.orderId;
-      if (origin !== undefined) await enforceCfoGuard1In(trx, this.ids, origin);
+      if (origin !== undefined) await enforceCfoGuard1In(trx, this.ids, origin, scope.lockedOwners);
     }
     return {
       kind: 'CHOSEN',

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { lineageDisputedIn, type LineageRefs } from '../src/modules/commerce/infra/lineage.js';
-import { openHarness, type Harness } from './support/core-it.js';
+import { call, openHarness, type Harness } from './support/core-it.js';
 import { commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
 
 /**
@@ -117,14 +117,14 @@ describe('[T5-G3][H3] lineageDisputed matrix', () => {
     expect(await lineageDisputedIn(h.runtime.db, mine.refs)).toBe(false);
   });
 
-  it('control: the T4 formula (anything but warning_closed locks) wrongly locks a FIRST-SEEN won', async () => {
+  it('reference (a query reimplemented in this test, not a production switch): the T4 formula (anything but warning_closed locks) would wrongly lock a FIRST-SEEN won', async () => {
     const l = await lineage('lin-ctl-t4');
     await seedDispute(null, l.legPi, 'won', false);
     expect(await lineageDisputedIn(h.runtime.db, l.refs)).toBe(false); // H3: a first-seen won does not lock
     expect(await t4Formula(l.refs)).toBe(true); // the T4 formula would: the matrix test above fails on it
   });
 
-  it('control: without the chargeback_activated_at clause a won AFTER a chargeback would unlock the lineage', async () => {
+  it('reference (a query reimplemented in this test, not a production switch): a predicate without the chargeback_activated_at clause cannot lock a won AFTER a chargeback', async () => {
     const l = await lineage('lin-ctl-activated');
     await seedDispute(null, l.legPi, 'won', true);
     expect(await lineageDisputedIn(h.runtime.db, l.refs)).toBe(true);
@@ -176,5 +176,57 @@ describe('[T5-G3][H3] lineageDisputed matrix', () => {
     );
     await c.settle();
     expect(await stamp()).toBe(true); // survives the `won`
+  });
+
+  /** The swap of the student's T3 application to the equal-tier T3b, through the API: 200, or the lineage lock 409. */
+  const swapAttempt = async (tag: string, disputeEvents: Array<{ type?: string; status: string }>) => {
+    const s = await c.buyer(tag);
+    const { intentId } = await c.placeOrder(s, [cat.t3, cat.t2]);
+    expect(await c.payStatus(intentId)).toBe('PAID');
+    await c.eligible(s.applicantId, [cat.t3b]);
+    const disputeId = `dp_${tag.replaceAll('-', '')}`; // Stripe ids are alphanumeric: the webhook drops anything else
+    for (const e of disputeEvents) {
+      await c.webhook(
+        c.fake().signedDispute(intentId, {
+          disputeId,
+          ...(e.type === undefined ? {} : { type: e.type }),
+          status: e.status,
+          amountCents: 100n,
+        }),
+      );
+      await c.settle();
+    }
+    const app = await h.runtime.db
+      .selectFrom('apps.application')
+      .select('id')
+      .where('applicant_id', '=', s.applicantId)
+      .where('program_id', '=', cat.t3.program_id)
+      .executeTakeFirstOrThrow();
+    const swap = await call(h, 'POST', `/api/v1/applications/${app.id}/swap`, {
+      token: s.accessToken,
+      idem: true,
+      body: { new_program_id: cat.t3b.program_id, admission_season: cat.t3b.admission_season },
+    });
+    const rows = await sql<{ a: boolean; s: string | null }>`
+      SELECT chargeback_activated_at IS NOT NULL AS a, dispute_status AS s FROM commerce.settlement_obligation
+       WHERE kind = 'DISPUTE' AND payment_intent_id = ${intentId}`.execute(h.runtime.db);
+    return { swap, activated: rows.rows.some((r) => r.a), seen: rows.rows.map((r) => r.s) };
+  };
+
+  it('webhook-driven: a dispute whose FIRST event is `won` never activates the chargeback and the swap is allowed (H3 writer negative case)', async () => {
+    const r = await swapAttempt('lin-first-won', [{ type: 'charge.dispute.closed', status: 'won' }]);
+    expect(r.seen).toEqual(['won']); // the dispute row exists (the assertions below are not vacuous)
+    expect(r.activated).toBe(false);
+    expect(r.swap.status, JSON.stringify(r.swap.body)).toBe(200);
+  });
+
+  it('webhook-driven control: the same `won` AFTER an active chargeback (needs_response first) keeps the lineage swap-locked', async () => {
+    const r = await swapAttempt('lin-won-after', [
+      { status: 'needs_response' },
+      { type: 'charge.dispute.closed', status: 'won' },
+    ]);
+    expect(r.seen).toEqual(['won']);
+    expect(r.activated).toBe(true);
+    expect([r.swap.status, r.swap.body['code']]).toEqual([409, 'SWAP_LOCKED']);
   });
 });

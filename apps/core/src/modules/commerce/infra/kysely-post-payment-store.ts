@@ -4,7 +4,13 @@ import type { DB } from '@prometheus/db';
 import type { PostPaymentStore, VestOutcome } from '../app/ports.js';
 import { scheduleTimerIn } from '../../apps/index.js';
 import type { CommerceRunner } from './commerce-runner.js';
-import { guard1Violated, guard2Violated, VEST_REARM_MS } from '../domain/cfo-guards.js';
+import {
+  guard1Violated,
+  guard2Violated,
+  isUnresolved,
+  VEST_REARM_MS,
+  VEST_STUCK_AT_REARM,
+} from '../domain/cfo-guards.js';
 import {
   creditTransitionIn,
   headsOfRootIn,
@@ -94,7 +100,7 @@ export class KyselyPostPaymentStore implements PostPaymentStore {
     return this.runner.driver(PRIORITY, async (trx): Promise<VestOutcome> => {
       const orderId = await this.vestOrderIdIn(trx, targetId, target);
       if (orderId === undefined) return 'NOT_PENDING';
-      await lockScope(trx, [orderId], [], (owners) =>
+      const scope = await lockScope(trx, [orderId], [], (owners) =>
         this.log({ event: 'CREDIT_OWNER_MISSING', severity: 'P1', orderId, owners: owners.length }),
       );
       const heads = await lineageHeadsIn(trx, orderId);
@@ -107,13 +113,12 @@ export class KyselyPostPaymentStore implements PostPaymentStore {
           payload: { target, rearm: rearm + 1 },
           runAt: new Date(this.clock.now().getTime() + VEST_REARM_MS),
         });
-        this.log({
-          event: 'REWARD_VEST_REARMED_UNRESOLVED',
-          severity: 'P2',
+        this.alertRearm(
           orderId,
           targetId,
-          rearm: rearm + 1,
-        });
+          rearm + 1,
+          heads.filter(isUnresolved).map((h) => h.itemId),
+        );
         return 'REARMED';
       }
       const belowMinimum = heads.length > 0 && guard1Violated(heads);
@@ -141,6 +146,8 @@ export class KyselyPostPaymentStore implements PostPaymentStore {
       }
       const head = (await headsOfRootIn(trx, targetId)).find((h) => h.status === 'PENDING_VEST');
       if (head === undefined || head.orderId === null) return 'NOT_PENDING';
+      // M-1: the owner of the head has no applicant row (never locked): the lock-scope P1 reported it; nothing moves
+      if (!scope.lockedOwners.has(head.applicantId)) return 'NOT_PENDING';
       const order = await trx
         .selectFrom('commerce.order')
         .select(['status', 'applicant_id'])
@@ -166,6 +173,30 @@ export class KyselyPostPaymentStore implements PostPaymentStore {
       await scheduleCreditExpiryIn(trx, this.ids, targetId);
       return 'AVAILABLE';
     });
+  }
+
+  /**
+   * Bounded alerting of the unbounded guard-2 re-arm (TECH_CONSULT-10 Q3): a P2 on the first re-arm, ONE P1 when the
+   * seventh is reached (a week of unresolved applications), information only in between. There is no automatic vest or
+   * clawback: the money decision stays with WF-02 / Ops.
+   */
+  private alertRearm(
+    orderId: string,
+    targetId: string,
+    rearm: number,
+    unresolvedHeadIds: readonly string[],
+  ): void {
+    if (rearm === 1)
+      this.log({ event: 'REWARD_VEST_REARMED_UNRESOLVED', severity: 'P2', orderId, targetId, rearm });
+    else if (rearm === VEST_STUCK_AT_REARM)
+      this.log({
+        event: 'REWARD_VEST_STUCK_UNRESOLVED',
+        severity: 'P1',
+        orderId,
+        targetId,
+        unresolvedHeadIds,
+      });
+    else this.log({ event: 'REWARD_VEST_REARMED_UNRESOLVED', severity: 'INFO', orderId, targetId, rearm });
   }
 
   /** Expires the AVAILABLE heads of a root whose own expiry has passed; a future head (a +45 d refund extension) is left alone (R-4). */

@@ -5,8 +5,13 @@ import {
   CFO_MIN_LIST_CENTS,
   guard1Violated,
   guard2Violated,
+  isUnresolved,
+  listBasis,
   type LineageHead,
 } from '../src/modules/commerce/domain/cfo-guards.js';
+import { scenarioAStaleReason } from '../src/modules/commerce/domain/scenario-a.js';
+import { planSwap, type SwapOrigin } from '../src/modules/commerce/domain/swap.js';
+import { RECORDING_CAPACITY, RecordingBlueprintResolution, projectExams } from '../src/modules/apps/index.js';
 import { PRM_ALPHABET, peerCodeFromBytes } from '../src/modules/commerce/domain/prm-code.js';
 import { computeVatCreditNoteReduction } from '../src/modules/commerce/domain/vat-credit-note.js';
 
@@ -82,6 +87,127 @@ describe('[T5-G3][CFO] guards 1 and 2 (pure)', () => {
     expect(guard2Violated([head(), open])).toBe(true);
     expect(guard2Violated([head(), pending])).toBe(true);
     expect(guard1Violated([head(), open])).toBe(false); // an unresolved lineage is not a refund
+  });
+  it('M-4: a lineage parked for Ops review (OPS_REVIEW_REQ) is unresolved too; a resolved or cancelled one is not', () => {
+    expect(isUnresolved(head({ applicationStatus: 'OPS_REVIEW_REQ' }))).toBe(true);
+    expect(guard2Violated([head(), head({ applicationStatus: 'OPS_REVIEW_REQ' })])).toBe(true);
+    for (const status of ['COLLECTING_DOCS', 'READY_TO_SUBMIT', 'CANCELLED_INELIGIBLE', null])
+      expect(isUnresolved(head({ applicationStatus: status })), String(status)).toBe(false);
+  });
+  it('Q2: the guard counts a head at its tier list price in the ORIGIN catalogue (listBasis = unit price): exactly EUR 115 stands, one cent less does not', () => {
+    expect(listBasis(head({ unitPriceCents: 4300n }))).toBe(4300n);
+    expect(guard1Violated([head({ unitPriceCents: 4300n }), head({ unitPriceCents: 7200n })])).toBe(false);
+    expect(guard1Violated([head({ unitPriceCents: 4299n }), head({ unitPriceCents: 7200n })])).toBe(true);
+  });
+});
+
+describe('[T5-G3][Q2] every swap kind that makes a child item prices it from the origin catalogue', () => {
+  const PRICES = { T1: 4900n, T2: 7200n, T3: 9500n } as const;
+  const TIERS = ['T1', 'T2', 'T3'] as const;
+  it('property: EQUAL, UPGRADE_WAIVED and DOWNGRADE children carry unit_price = prices[tier of the child]; UPGRADE_PAID has the new price and delta of that tier', () => {
+    let kinds = new Set<string>();
+    fc.assert(
+      fc.property(
+        fc.constantFrom(...TIERS),
+        fc.constantFrom(...TIERS),
+        fc.constantFrom(0n, 10n, 15n, 30n),
+        fc.oneof(fc.integer({ min: -80, max: 80 }), fc.integer({ min: -9000, max: 9000 })),
+        (from, to, pct, gap) => {
+          const list = PRICES[from];
+          const E = list - (list * pct + 50n) / 100n;
+          const origin: SwapOrigin = {
+            tier: from,
+            unitPrice: list,
+            discount: list - E,
+            effectiveCash: E,
+            entitled: E,
+            promoBacked: 0n,
+            legs: [{ orderId: 'o', paymentIntentId: 'pi', cardCents: E }],
+          };
+          // `gap` places the origin value around the new price so the waived band (1..49 cents below it) is reached as well
+          const target = PRICES[to] - (PRICES[to] * pct + 50n) / 100n - BigInt(gap);
+          const value = target > 0n ? target : 1n;
+          const shifted: SwapOrigin = { ...origin, entitled: value, effectiveCash: value };
+          const plan = planSwap({ origin: shifted, newTier: to, prices: PRICES, tier1Pct: pct });
+          kinds = kinds.add(plan.kind);
+          if (plan.kind === 'UPGRADE_PAID') {
+            expect(plan.newPrice - shifted.entitled).toBe(plan.delta);
+            return;
+          }
+          expect(plan.item.unitPrice).toBe(PRICES[plan.item.tier]);
+        },
+      ),
+      { numRuns: 1500 },
+    );
+    expect(kinds).toEqual(new Set(['EQUAL', 'DOWNGRADE', 'UPGRADE_PAID', 'UPGRADE_WAIVED']));
+  });
+});
+
+describe('[T5-G3][H-1] scenarioAStaleReason (the state CAS of enterScenarioA)', () => {
+  const facts = {
+    appStatus: 'PAID_RESOLVING_REQ',
+    appItemId: 'item-1',
+    lockedItemId: 'item-1',
+    itemStatus: 'ACTIVE',
+    frozenProfileVersion: 3,
+    expectedProfileVersion: 3,
+  };
+  it('a resolving application with an ACTIVE item and the frozen profile version is not stale (OPS_REVIEW_REQ too)', () => {
+    expect(scenarioAStaleReason(facts)).toBeUndefined();
+    expect(scenarioAStaleReason({ ...facts, appStatus: 'OPS_REVIEW_REQ' })).toBeUndefined();
+  });
+  it.each(['COLLECTING_DOCS', 'READY_TO_SUBMIT', 'SWAPPED_CLOSED', 'CANCELLED_INELIGIBLE'])(
+    'application status %s is APP_NOT_RESOLVING',
+    (appStatus) => {
+      expect(scenarioAStaleReason({ ...facts, appStatus })).toBe('APP_NOT_RESOLVING');
+    },
+  );
+  it('an application pointing at another item, a non-ACTIVE item and a drifted or missing profile version each name their reason', () => {
+    expect(scenarioAStaleReason({ ...facts, appItemId: 'other' })).toBe('APP_NOT_RESOLVING');
+    for (const itemStatus of ['SWAPPED_PRE_PREFILL', 'CREDITED_INELIGIBLE', 'REFUND_PENDING', 'REFUNDED'])
+      expect(scenarioAStaleReason({ ...facts, itemStatus }), itemStatus).toBe('ITEM_NOT_ACTIVE');
+    expect(scenarioAStaleReason({ ...facts, frozenProfileVersion: 4 })).toBe('PROFILE_DRIFT');
+    expect(scenarioAStaleReason({ ...facts, frozenProfileVersion: null })).toBe('PROFILE_DRIFT');
+  });
+});
+
+describe('[T5-G3][M-5] projectExams: the profile snapshot keeps a typed whitelist of exam fields', () => {
+  it('keeps type / status / score / examDate, drops every unknown key (a note, a candidate number, a name) and malformed entries', () => {
+    const out = projectExams([
+      {
+        type: 'IELTS_ACADEMIC',
+        status: 'OBTAINED',
+        score: 7,
+        examDate: '2026-05-01',
+        candidateNumber: 'C123',
+        note: 'Ali Aliyev',
+      },
+      { type: 'IELTS_ACADEMIC', status: 'PLANNED', score: 6.5 },
+      { type: 'NOT_AN_EXAM', status: 'OBTAINED', score: 1 },
+      'garbage',
+      null,
+    ]);
+    expect(out).toEqual([
+      { type: 'IELTS_ACADEMIC', status: 'OBTAINED', score: 7, examDate: '2026-05-01' },
+      { type: 'IELTS_ACADEMIC', status: 'PLANNED', score: 6.5 },
+    ]);
+    expect(JSON.stringify(out)).not.toMatch(/candidate|Aliyev|note/);
+    expect(projectExams('not an array')).toEqual([]);
+    expect(projectExams(null)).toEqual([]);
+  });
+});
+
+describe('[T5-G3][M-3] RecordingBlueprintResolution is bounded', () => {
+  it('remembers each application once, in order, and at most RECORDING_CAPACITY of them (the oldest are dropped)', async () => {
+    const port = new RecordingBlueprintResolution();
+    await port.start('a');
+    await port.start('b');
+    await port.start('a');
+    expect(port.requests).toEqual(['a', 'b']);
+    for (let i = 0; i < RECORDING_CAPACITY + 50; i += 1) await port.start(`app-${i}`);
+    expect(port.requests).toHaveLength(RECORDING_CAPACITY);
+    expect(port.requests.at(-1)).toBe(`app-${RECORDING_CAPACITY + 49}`);
+    expect(port.requests).not.toContain('a');
   });
 });
 

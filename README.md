@@ -17,7 +17,8 @@ Spec: vault `engineering/02-active-tranche.md` (ENG-T5) as amended by the studio
   the schema). `wiki.university.portal_url` / `sends_email_notifications` and `wiki.program_season_spec.portal_url` already
   existed since `0002` (ENG-T5 listed them as new: erratum, nothing added).
 - **Environment** (new): `PUBLIC_BASE_DOMAIN` (`prometheusedu.eu`; `PAY_PUBLIC_ORIGIN` defaults to `https://pay.${PUBLIC_BASE_DOMAIN}`),
-  `S3_ENDPOINT` / `S3_REGION` / `S3_ACCESS_KEY_ID` now also configure the core (secret `.secrets/s3_secret_access_key`),
+  `S3_ENDPOINT` / `S3_REGION` / `S3_ACCESS_KEY_ID` now also configure the core on the LOCAL profile (both endpoint and key id, or
+  neither: the Azure profile sets no S3 variable; secret `.secrets/s3_secret_access_key`),
   `VAULT_QUARANTINE_BUCKET` (`quarantine`), `VAULT_CLEAN_BUCKET` (`clean-vault`). The prod composition receives the vault's
   Azure containers from the T8 server entry (`buildProdAdapters(config, secrets, vaultBlobs)`).
 - **Commerce**: SWAP_DELTA paid upgrades (`POST /applications/:id/swap` answers `PAYMENT_REQUIRED` with `swap_quote_inputs`,
@@ -28,7 +29,14 @@ Spec: vault `engineering/02-active-tranche.md` (ENG-T5) as amended by the studio
   the vault `BlobErasureDrainer` (`vaultBlobErasure` sweep job + the identity `afterErasure` listener list), orphan
   reservation auto-heal (`ReservationHealer`).
 - **Ops**: `ops:resolve-obligation --help` text (`lhv:` carries only the LHV archive id) and the mod-97 IBAN window scan.
-- **Blueprint seam**: `BlueprintResolutionPort` (`modules/apps`); M-A wires `RecordingBlueprintResolution`, M-B swaps in WF-02.
+- **Blueprint seam**: `BlueprintResolutionPort` (`modules/apps`); M-A wires `RecordingBlueprintResolution` (bounded to the last
+  1000 applications; it must never reach merged master), M-B swaps in WF-02 and adds the WF-21 sweep that restarts applications
+  stuck in `PAID_RESOLVING_REQ` (it does not exist yet).
+- **Verdict seam**: `IneligibilityPort.enterScenarioA` (`modules/apps`, implemented by commerce's `KyselyScenarioAEntryStore`, wired as
+  `commerce.ineligibility`): WF-02's INELIGIBLE transition owns its transaction (L0, H6 lock set, L4, L5) and one state CAS; a swap that
+  won, a replay or a drifted profile version answer `STALE` and write nothing. `lockApplicationForPackIn` (`modules/apps`) is the
+  non-commerce side of the M2 swap-lock race for the Stage 6 pack routes. Guard 1 reads `commerce.order_item.origin_order_id`
+  (generated column + index, `0011`); the guard-2 re-arm alerts P2 once, P1 `REWARD_VEST_STUCK_UNRESOLVED` at re-arm 7.
 
 Tests carry `[T5-G3]` (exit gate 3), `[T5-G2]` / `[A6]` (gate 2); every invariant test has a failing control (a test-local
 `vi.mock` switch, no production toggles). Run `pnpm test:it` with the compose stack up (`pnpm stack:up`).

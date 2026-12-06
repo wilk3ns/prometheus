@@ -205,9 +205,11 @@ CREATE TABLE vault.document (
   applicant_id      uuid NOT NULL REFERENCES identity.applicant(id) ON DELETE CASCADE,
   slot_group_id     uuid NOT NULL REFERENCES apps.slot_group(id) ON DELETE CASCADE,
   document_type     text NOT NULL,
-  quarantine_blob   text,
-  clean_blob        text,
-  preview_blob      text,
+  -- the blob keys feed vault.blob_erasure_queue (object_key ~ '^doc/<uuid>/'): a malformed key must never reach the table,
+  -- or the U-2 D3b cascade (which fires the trigger) would fail on it
+  quarantine_blob   text CONSTRAINT chk_document_quarantine_key CHECK (quarantine_blob IS NULL OR quarantine_blob ~ '^doc/[0-9a-f-]{36}/'),
+  clean_blob        text CONSTRAINT chk_document_clean_key      CHECK (clean_blob IS NULL      OR clean_blob      ~ '^doc/[0-9a-f-]{36}/'),
+  preview_blob      text CONSTRAINT chk_document_preview_key    CHECK (preview_blob IS NULL    OR preview_blob    ~ '^doc/[0-9a-f-]{36}/'),
   sha256            char(64),
   out_sha256        char(64),
   preview_sha256    char(64),
@@ -406,6 +408,12 @@ ALTER TABLE commerce.settlement_obligation
 UPDATE commerce.settlement_obligation SET chargeback_activated_at = updated_at
  WHERE kind = 'DISPUTE' AND coalesce(dispute_status, 'needs_response') IN ('needs_response','under_review','lost','won');
 
+-- 9b. M-2 (TECH_CONSULT-10): the origin order of a lineage head, indexed (CFO guards read the heads of ONE origin order
+--     under L0; a sequential scan of order_item there stalls every commerce transaction).
+ALTER TABLE commerce.order_item
+  ADD COLUMN origin_order_id uuid GENERATED ALWAYS AS ((source_payment_legs_json -> 0 ->> 'order_id')::uuid) STORED;
+CREATE INDEX idx_order_item_origin ON commerce.order_item (origin_order_id) WHERE origin_order_id IS NOT NULL;
+
 -- 10. M9 MRZ collision lookup, L6 pending-deletion sweep
 CREATE INDEX idx_fraud_signal_mrz ON commerce.fraud_identity_signal (pepper_version, icao_mrz_hmac)
   WHERE icao_mrz_hmac IS NOT NULL;
@@ -446,6 +454,9 @@ BEGIN
 END $$;
 
 SET LOCAL ROLE migrator;
+
+DROP INDEX IF EXISTS commerce.idx_order_item_origin;
+ALTER TABLE commerce.order_item DROP COLUMN IF EXISTS origin_order_id;
 
 DROP INDEX IF EXISTS identity.idx_applicant_pending_deletion;
 DROP INDEX IF EXISTS commerce.idx_fraud_signal_mrz;

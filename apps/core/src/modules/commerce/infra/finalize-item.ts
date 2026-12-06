@@ -25,6 +25,7 @@ export async function finalizeItemIn(
   ids: IdGen,
   writer: ObligationWriter,
   itemId: string,
+  lockedOwners: ReadonlySet<string>,
 ): Promise<void> {
   const item = await trx
     .selectFrom('commerce.order_item')
@@ -105,5 +106,5 @@ export async function finalizeItemIn(
       .execute();
   }
   const origin = legs[0]?.orderId;
-  if (origin !== undefined) await enforceCfoGuard1In(trx, ids, origin);
+  if (origin !== undefined) await enforceCfoGuard1In(trx, ids, origin, lockedOwners);
 }

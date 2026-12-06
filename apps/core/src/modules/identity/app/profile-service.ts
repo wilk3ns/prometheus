@@ -10,13 +10,14 @@ import type { RateLimitPort } from '@prometheus/infra-ports';
 import type { ClockPort } from '@prometheus/kernel';
 import { CONSENT_COPY_KEY, decideProfileCompletion } from '../domain/profile-completion.js';
 import { sha256Hex, type IdentityCrypto } from './crypto.js';
-import { announceOnce } from './announce-once.js';
+import { announceOnce, forgetAnnouncement } from './announce-once.js';
 import type {
   AccountCleanupHook,
   AccountEraser,
   AfterErasureListener,
   ApplicantRow,
   IdentityStore,
+  PendingDeletion,
 } from './ports.js';
 
 /**
@@ -39,8 +40,13 @@ export interface ProfileServiceDeps {
 export interface AutoEraseReport {
   readonly erased: number;
   readonly stillBlocked: number;
+  /** Requests the user withdrew between the listing and the erasure: left alone. */
+  readonly withdrawn: number;
   readonly failed: number;
 }
+
+/** Rows scanned per WF-21 pass, and per page: permanently blocked requests must not starve the cleared ones behind them. */
+const AUTO_ERASE_SCAN_CAP = 500;
 
 export const TELEGRAM_LINK_TTL_MS = 15 * 60_000;
 export const TELEGRAM_BOT_URL = 'https://t.me/PrometheusEduBot';
@@ -200,8 +206,8 @@ export class ProfileService {
     await this.erase(applicantId);
   }
 
-  private async erase(applicantId: string): Promise<void> {
-    await this.deps.eraser.prepare(applicantId);
+  private async erase(applicantId: string, requirePending = false): Promise<void> {
+    await this.deps.eraser.prepare(applicantId, { requirePending });
     for (const hook of this.deps.cleanupHooks) await hook.run(applicantId);
     const deleted = await this.deps.eraser.finalize(applicantId, (trx) =>
       this.deps.store.eraseIn(trx, applicantId),
@@ -230,39 +236,61 @@ export class ProfileService {
   async autoErasePending(limit = 20): Promise<AutoEraseReport> {
     let erased = 0;
     let stillBlocked = 0;
+    let withdrawn = 0;
     let failed = 0;
-    for (const { applicantId, firstRequestedAt } of await this.deps.store.listPendingDeletion(limit)) {
-      if (await this.deps.eraser.isBlocked(applicantId)) {
-        stillBlocked += 1;
-        continue;
-      }
-      announceOnce('ACCOUNT_DELETE_BLOCK_RESOLVED', applicantId, () =>
-        this.deps.log({
-          event: 'ACCOUNT_DELETE_BLOCK_RESOLVED',
-          severity: 'P1',
-          applicantId,
-          firstRequestedAt: firstRequestedAt.toISOString(),
-          daysOpen: Math.floor((this.deps.clock.now().getTime() - firstRequestedAt.getTime()) / 86_400_000),
-        }),
-      );
-      try {
-        await this.erase(applicantId);
-        erased += 1;
-      } catch (error) {
-        if (error instanceof ApiError && error.code === 'ACCOUNT_DELETE_PAYMENT_IN_FLIGHT') {
+    let attempted = 0;
+    let scanned = 0;
+    let cursor: PendingDeletion | undefined;
+    // keyset pages: a permanent block at the head of the list never hides the cleared requests behind it
+    while (attempted < limit && scanned < AUTO_ERASE_SCAN_CAP) {
+      const page = await this.deps.store.listPendingDeletion(limit, cursor);
+      if (page.length === 0) break;
+      for (const pending of page) {
+        cursor = pending;
+        scanned += 1;
+        if (attempted >= limit) break;
+        const { applicantId, firstRequestedAt } = pending;
+        if (await this.deps.eraser.isBlocked(applicantId)) {
           stillBlocked += 1;
-        } else {
-          failed += 1;
+          forgetAnnouncement('ACCOUNT_DELETE_BLOCK_RESOLVED', applicantId); // a block that comes back re-pages on clearing
+          continue;
+        }
+        attempted += 1;
+        announceOnce('ACCOUNT_DELETE_BLOCK_RESOLVED', applicantId, () =>
           this.deps.log({
-            event: 'ACCOUNT_AUTO_ERASE_FAILED',
+            event: 'ACCOUNT_DELETE_BLOCK_RESOLVED',
             severity: 'P1',
             applicantId,
-            error: error instanceof Error ? error.name : 'unknown',
-          });
+            firstRequestedAt: firstRequestedAt.toISOString(),
+            daysOpen: Math.floor((this.deps.clock.now().getTime() - firstRequestedAt.getTime()) / 86_400_000),
+          }),
+        );
+        try {
+          await this.erase(applicantId, true);
+          erased += 1;
+          forgetAnnouncement('ACCOUNT_AUTO_ERASE_FAILED', applicantId);
+        } catch (error) {
+          if (error instanceof ApiError && error.code === 'ACCOUNT_DELETE_PAYMENT_IN_FLIGHT') {
+            stillBlocked += 1;
+            forgetAnnouncement('ACCOUNT_DELETE_BLOCK_RESOLVED', applicantId);
+          } else if (error instanceof ApiError && error.code === 'STATE_CONFLICT') {
+            withdrawn += 1;
+          } else {
+            failed += 1;
+            announceOnce('ACCOUNT_AUTO_ERASE_FAILED', applicantId, () =>
+              this.deps.log({
+                event: 'ACCOUNT_AUTO_ERASE_FAILED',
+                severity: 'P1',
+                applicantId,
+                error: error instanceof Error ? error.name : 'unknown',
+              }),
+            );
+          }
         }
       }
+      if (page.length < limit) break;
     }
-    return { erased, stillBlocked, failed };
+    return { erased, stillBlocked, withdrawn, failed };
   }
 
   /** `POST /account/delete-cancel` (U-T4-1): one tap withdraws a paused or pending deletion request. */

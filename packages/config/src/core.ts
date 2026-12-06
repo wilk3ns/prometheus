@@ -31,10 +31,13 @@ const CoreEnv = z.object({
   /** L2 query embeddings through RTE-matching.embed (off: pg_trgm only, zero model calls). */
   MATCHING_EMBEDDINGS: z.enum(['on', 'off']).default('off'),
   VALKEY_URL: z.url({ protocol: /^rediss?$/ }),
-  /** ENG-T5 vault object store (MinIO locally): endpoint, region, access key id; the secret key is the `s3_secret_access_key` secret. */
-  S3_ENDPOINT: z.url({ protocol: /^https?$/ }),
+  /**
+   * ENG-T5 vault object store of the LOCAL profile (MinIO): endpoint, region, access key id; the secret key is the
+   * `s3_secret_access_key` secret. Both or neither: the Azure profile has no S3 and sets neither.
+   */
+  S3_ENDPOINT: z.url({ protocol: /^https?$/ }).optional(),
   S3_REGION: z.string().min(1).default('eu-central-1'),
-  S3_ACCESS_KEY_ID: z.string().min(1),
+  S3_ACCESS_KEY_ID: z.string().min(1).optional(),
   VAULT_QUARANTINE_BUCKET: z.string().min(3).default('quarantine'),
   VAULT_CLEAN_BUCKET: z.string().min(3).default('clean-vault'),
   /** Public origin of the student app (magic links point at `${origin}/auth/magic#token=...`). */
@@ -156,13 +159,16 @@ export interface CoreConfig {
   /** Dev/test endpoints (`/api/v1/dev/*`): local profile only (LOW-5). */
   readonly devEndpoints: boolean;
   readonly valkeyUrl: string;
-  readonly vaultBlobs: {
-    readonly endpoint: string;
-    readonly region: string;
-    readonly accessKeyId: string;
-    readonly quarantineBucket: string;
-    readonly cleanVaultBucket: string;
-  };
+  /** The S3-compatible vault store of the local profile; `undefined` when the profile has none (Azure). */
+  readonly vaultBlobs:
+    | {
+        readonly endpoint: string;
+        readonly region: string;
+        readonly accessKeyId: string;
+        readonly quarantineBucket: string;
+        readonly cleanVaultBucket: string;
+      }
+    | undefined;
   readonly publicBaseDomain: string;
   readonly appPublicOrigin: string;
   readonly clientIpHeader: string | undefined;
@@ -196,6 +202,8 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
   const parsed = CoreEnv.safeParse(env);
   if (!parsed.success) throw issues(parsed.error, 'INFRA_PROFILE');
   const e = parsed.data;
+  if ((e.S3_ENDPOINT === undefined) !== (e.S3_ACCESS_KEY_ID === undefined))
+    throw new ConfigError(['S3_ENDPOINT / S3_ACCESS_KEY_ID: set both (local MinIO) or neither']);
   return {
     postgres: {
       host: e.PG_HOST,
@@ -209,13 +217,16 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
     embeddings: e.MATCHING_EMBEDDINGS === 'on',
     devEndpoints: e.INFRA_PROFILE === 'local',
     valkeyUrl: e.VALKEY_URL,
-    vaultBlobs: {
-      endpoint: e.S3_ENDPOINT,
-      region: e.S3_REGION,
-      accessKeyId: e.S3_ACCESS_KEY_ID,
-      quarantineBucket: e.VAULT_QUARANTINE_BUCKET,
-      cleanVaultBucket: e.VAULT_CLEAN_BUCKET,
-    },
+    vaultBlobs:
+      e.S3_ENDPOINT === undefined || e.S3_ACCESS_KEY_ID === undefined
+        ? undefined
+        : {
+            endpoint: e.S3_ENDPOINT,
+            region: e.S3_REGION,
+            accessKeyId: e.S3_ACCESS_KEY_ID,
+            quarantineBucket: e.VAULT_QUARANTINE_BUCKET,
+            cleanVaultBucket: e.VAULT_CLEAN_BUCKET,
+          },
     publicBaseDomain: e.PUBLIC_BASE_DOMAIN,
     appPublicOrigin: e.APP_PUBLIC_ORIGIN.replace(/\/$/, ''),
     clientIpHeader: e.CLIENT_IP_HEADER,

@@ -73,7 +73,11 @@ describe('[T4-G6] VOS55 receipt bounce handling', () => {
         .executeTakeFirstOrThrow()
     ).personal_email;
     const sent: string[] = [];
+    const strangers: string[] = [];
     const send = vi.spyOn(h.runtime.adapters.mail, 'send').mockImplementation((m) => {
+      // a mail of THIS order (its idempotency key names the order) to anyone but its two recipients is a mis-send
+      if (m.idempotencyKey.includes(orderId) && m.to !== parent && m.to !== applicantEmail)
+        strangers.push(m.to);
       // only THIS order's receipt recipients: a still-pending receipt of an earlier test may fall due in the same drain
       if (m.to === parent || m.to === applicantEmail) sent.push(m.to);
       const b = behaviour(m.to === parent);
@@ -91,6 +95,7 @@ describe('[T4-G6] VOS55 receipt bounce handling', () => {
     const receipt = (await c.obligations(orderId)).find(
       (o) => o.kind === 'SEND_RECEIPT' && o.dedupe_key.startsWith('mail:vos55:'),
     );
+    expect(strangers).toEqual([]); // no third-party recipient ever received this order's receipt
     return { receipt, row: await c.orderRow(orderId), events, sent, parent };
   };
 

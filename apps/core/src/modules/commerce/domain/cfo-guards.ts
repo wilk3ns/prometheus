@@ -26,13 +26,25 @@ export interface LineageHead {
 export const isCardRefunding = (h: LineageHead): boolean =>
   h.itemStatus === 'REFUND_PENDING' || h.refundedCents > 0n;
 
+/** Re-arms after which a still-unresolved head pages once at P1 (`REWARD_VEST_STUCK_UNRESOLVED`, TECH_CONSULT-10 Q3). */
+export const VEST_STUCK_AT_REARM = 7;
+
+/** Unresolved: WF-02 not finished, parked for Ops review (`OPS_REVIEW_REQ`, M-4), or a Scenario A choice still pending. */
 export const isUnresolved = (h: LineageHead): boolean =>
-  h.applicationStatus === 'PAID_RESOLVING_REQ' || h.scenarioAChoicePending;
+  h.applicationStatus === 'PAID_RESOLVING_REQ' ||
+  h.applicationStatus === 'OPS_REVIEW_REQ' ||
+  h.scenarioAChoicePending;
+
+/**
+ * Guard 1's price basis (TECH_CONSULT-10 Q2, finance to confirm): the head tier's list price in the ORIGIN catalogue
+ * (`order_item.unit_price_eur_cents`, which every swap kind rewrites from the origin catalogue). A downgraded head
+ * therefore counts at its LOWER tier price: two applications at exactly EUR 115 fall below the minimum once one drops a tier.
+ */
+export const listBasis = (h: LineageHead): bigint => h.unitPriceCents;
 
 function standsAtMinimum(heads: readonly LineageHead[]): boolean {
   return (
-    heads.length >= CFO_MIN_APPLICATIONS &&
-    heads.reduce((a, h) => a + h.unitPriceCents, 0n) >= CFO_MIN_LIST_CENTS
+    heads.length >= CFO_MIN_APPLICATIONS && heads.reduce((a, h) => a + listBasis(h), 0n) >= CFO_MIN_LIST_CENTS
   );
 }
 

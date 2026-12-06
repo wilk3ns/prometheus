@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { sql } from 'kysely';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as LockSet from '../src/modules/commerce/infra/lock-set.js';
@@ -11,7 +12,7 @@ import { captureEvents } from './support/voice-it.js';
 
 /** Test-local switches on the H6 primitives (no production toggle): a recorder, a referrer dropper, a lock-set shaker. */
 const probe = vi.hoisted(() => ({
-  trace: [] as Array<{ tx: number; level: 'L1' | 'L2' }>,
+  trace: [] as Array<{ tx: number; level: 'L1' | 'L2'; ids: string[] }>,
   txIds: new WeakMap<object, number>(),
   txSeq: 0,
   dropOwners: new Set<string>(),
@@ -33,12 +34,12 @@ vi.mock('../src/modules/commerce/infra/lock-set.js', async (importOriginal) => {
   return {
     ...real,
     lockApplicantsAsc: async (...a: Parameters<typeof real.lockApplicantsAsc>) => {
-      probe.trace.push({ tx: txOf(a[0]), level: 'L1' });
+      probe.trace.push({ tx: txOf(a[0]), level: 'L1', ids: [...a[1]] });
       const ids = [...a[1]].filter((id) => !probe.dropOwners.has(id));
       return real.lockApplicantsAsc(a[0], ids);
     },
     lockOrdersAsc: (...a: Parameters<typeof real.lockOrdersAsc>) => {
-      probe.trace.push({ tx: txOf(a[0]), level: 'L2' });
+      probe.trace.push({ tx: txOf(a[0]), level: 'L2', ids: [...a[1]] });
       return real.lockOrdersAsc(...a);
     },
     readOwnersOfOrders: async (...a: Parameters<typeof real.readOwnersOfOrders>) => {
@@ -103,6 +104,13 @@ describe('[T5-G3][H6] lock sets of credit-head transitions', () => {
     return { referrer, s, order, reward, rootId: reward.root_id };
   };
 
+  /** `referred` resolves the applications (guard 2); a verdict only lands on an application still resolving (H-1 CAS). */
+  const reopen = async (applicationId: string): Promise<void> => {
+    await sql`UPDATE apps.application SET status = 'PAID_RESOLVING_REQ' WHERE id = ${applicationId}::uuid`.execute(
+      db(),
+    );
+  };
+
   /** M-12, per transaction: the last L1 of a transaction precedes its first L2. At least one transaction must have been traced. */
   const noL2BeforeL1 = (): void => {
     const byTx = new Map<number, Array<'L1' | 'L2'>>();
@@ -125,10 +133,8 @@ describe('[T5-G3][H6] lock sets of credit-head transitions', () => {
       .where('applicant_id', '=', a.s.applicantId)
       .where('program_id', '=', cat.t3.program_id)
       .executeTakeFirstOrThrow();
-    await h.runtime.commerce.runner.ops(async (trx) => {
-      const { enterScenarioAIn } = await import('../src/modules/commerce/index.js');
-      return enterScenarioAIn(trx, ids, app.id, new Date(), () => undefined);
-    });
+    await reopen(app.id);
+    expect((await c.enterIneligible(app.id)).kind).toBe('CHOICE_PENDING');
     const choice = await call(
       h,
       'POST',
@@ -150,6 +156,27 @@ describe('[T5-G3][H6] lock sets of credit-head transitions', () => {
     noL2BeforeL1();
   });
 
+  it('T-SWAP takes the buyer AND the referrers as ONE ascending L1 set, then the lineage orders (H6 point 3): a single L1 step precedes the single L2 step', async () => {
+    const a = await referred('h6-swap');
+    await c.eligible(a.s.applicantId, [cat.t3b]);
+    const app = await db()
+      .selectFrom('apps.application')
+      .select('id')
+      .where('applicant_id', '=', a.s.applicantId)
+      .where('program_id', '=', cat.t3.program_id)
+      .executeTakeFirstOrThrow();
+    probe.trace.length = 0;
+    const r = await call(h, 'POST', `/api/v1/applications/${app.id}/swap`, {
+      token: a.s.accessToken,
+      idem: true,
+      body: { new_program_id: cat.t3b.program_id, admission_season: cat.t3b.admission_season },
+    });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const swapTx = probe.trace.filter((e) => e.tx === probe.trace[0]?.tx);
+    expect(swapTx.map((e) => e.level)).toEqual(['L1', 'L2']);
+    expect(new Set(swapTx[0]?.ids)).toEqual(new Set([a.s.applicantId, a.referrer.applicantId]));
+  });
+
   it('the tracer: a credit transition of an owner this transaction did not lock throws CreditOwnerNotLockedError (nothing is written); with the owner held it passes', async () => {
     const s = await c.buyer('h6-tracer');
     const root = await c.earn(s.applicantId, 'SWAP_CREDIT', 1500);
@@ -168,11 +195,11 @@ describe('[T5-G3][H6] lock sets of credit-head transitions', () => {
     expect((await c.heads(s.applicantId)).find((x) => x.root_id === root)?.status).toBe('EXPIRED');
   });
 
-  it('control: dropping the REFERRER from the L1 set makes the vest fail in the tracer (the referrer owns the head, not the referee)', async () => {
+  it('control: dropping the REFERRER from the L1 set makes the vest REFUSE the head (NOT_PENDING, head untouched; M-1) instead of transitioning an owner it did not lock', async () => {
     const a = await referred('h6-drop');
     const post = new KyselyPostPaymentStore(h.runtime.commerce.runner, ids, systemClock, () => undefined);
     probe.dropOwners.add(a.referrer.applicantId);
-    await expect(post.vest(a.rootId, 'CREDIT')).rejects.toBeInstanceOf(CreditOwnerNotLockedError);
+    expect(await post.vest(a.rootId, 'CREDIT')).toBe('NOT_PENDING');
     expect((await c.heads(a.referrer.applicantId)).find((x) => x.root_id === a.rootId)?.status).toBe(
       'PENDING_VEST',
     );
@@ -256,10 +283,8 @@ describe('[T5-G3][H6] lock sets of credit-head transitions', () => {
       .where('applicant_id', '=', a.s.applicantId)
       .where('program_id', '=', cat.t3.program_id)
       .executeTakeFirstOrThrow();
-    await h.runtime.commerce.runner.ops(async (trx) => {
-      const { enterScenarioAIn } = await import('../src/modules/commerce/index.js');
-      return enterScenarioAIn(trx, ids, app.id, new Date(), () => undefined);
-    });
+    await reopen(app.id);
+    expect((await c.enterIneligible(app.id)).kind).toBe('CHOICE_PENDING');
     const events = captureEvents();
     try {
       const r = await call(

@@ -109,7 +109,7 @@ export { KyselyPostPaymentStore } from './infra/kysely-post-payment-store.js';
 export { KyselyErasureStore, type ErasureOutcome } from './infra/kysely-erasure-store.js';
 export { KyselySwapStore } from './infra/kysely-swap-store.js';
 export { KyselyScenarioAStore } from './infra/scenario-a-store.js';
-export { enterScenarioAIn, SCENARIO_A_REMINDER_MS, type ScenarioAEntry } from './infra/scenario-a-entry.js';
+export { KyselyScenarioAEntryStore, SCENARIO_A_REMINDER_MS } from './infra/scenario-a-entry.js';
 export { lineageDisputedIn, type LineageRefs } from './infra/lineage.js';
 export { LockSetChanged, CreditOwnerNotLockedError } from './infra/lock-set.js';
 export { lockScope, type LockScope } from './infra/lock-scope.js';

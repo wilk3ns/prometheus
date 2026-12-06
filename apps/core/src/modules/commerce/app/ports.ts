@@ -9,6 +9,7 @@ import type {
   OrderStatus,
   PricingCatalog,
   ScenarioAChoice,
+  SwapQuoteInputs,
 } from '@prometheus/contracts';
 import type { PricedCart, PricingFailure, PricingOutcome } from '../domain/cart-pricing.js';
 
@@ -253,12 +254,7 @@ export type SwapOutcome =
   /** `N - E >= 50` (S-3): a `SWAP_DELTA` order must be quoted and paid first. Nothing was written. */
   | {
       readonly kind: 'PAYMENT_REQUIRED';
-      readonly quoteInputs: {
-        readonly kind: 'SWAP_DELTA';
-        readonly application_id: string;
-        readonly program_ids: readonly string[];
-        readonly admission_season: string;
-      };
+      readonly quoteInputs: SwapQuoteInputs;
       readonly deltaCents: bigint;
     };
 
