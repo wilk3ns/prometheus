@@ -8,6 +8,10 @@
       "@prometheus/source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./testing": {
+      "@prometheus/source": "./test/testing.ts",
+      "default": "./test/testing.ts"
     }
   },
   "scripts": {

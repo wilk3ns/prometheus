@@ -26,6 +26,11 @@ export function cardFeeCents(gross: bigint, a: MarginAssumptions): bigint {
   return (gross * a.cardFeeBps + 9_999n) / 10_000n + a.cardFeeFixedCents;
 }
 
+/** Contribution-margin floor: 49.00%, or 48.50% for UA sales that carry 20% VAT (ENG-T4 §3 floor, l.1473). */
+export function marginFloorBps(jurisdiction: string, uaTinSet: boolean): bigint {
+  return jurisdiction === 'UA' && uaTinSet ? 4850n : 4900n;
+}
+
 /** Margin in basis points, or `null` for a fully credit-funded order (no cash, nothing to margin). */
 export function contributionMarginBps(
   totals: Totals,

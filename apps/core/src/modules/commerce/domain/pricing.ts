@@ -21,8 +21,19 @@ export const MIN_INITIAL_LIST_SUBTOTAL_CENTS = 11500n;
 export const STRIPE_MIN_CHARGE_CENTS = 50n;
 /** ENG-T4 §3 display hint only (`approx_azn`), never a stored amount. */
 export const AZN_PER_EUR_X100 = 188n;
-/** Residence countries with a $0 statutory VAT threshold: checkout needs a configured VAT registration. */
+/** Residence countries with a $0 statutory VAT threshold: checkout needs a configured VAT registration (TIN). */
 export const REGISTRATION_REQUIRED_JURISDICTIONS: readonly string[] = ['KZ', 'GE', 'UZ'];
+
+export type VatJurisdiction = 'AZ' | 'KZ' | 'GE' | 'UZ' | 'UA';
+
+/** CIS statutory VAT rates in basis points (ENG-T4 §3 M-5 / B11): code constants, never configuration. */
+export const VAT_RATE_BPS: Readonly<Record<VatJurisdiction, bigint>> = {
+  AZ: 1800n,
+  KZ: 1600n,
+  GE: 1800n,
+  UZ: 1200n,
+  UA: 2000n,
+};
 
 export type PriceTable = Readonly<Record<PricingTier, bigint>>;
 
@@ -53,8 +64,8 @@ export interface TaxContext {
   /** `applicant.residence_country`. */
   readonly jurisdiction: string;
   readonly azVatRegime: AzVatRegime;
-  /** Configured VAT registrations of the $0-threshold countries (inclusive rate in basis points). */
-  readonly registrations: Readonly<Record<string, { readonly rateBps: bigint }>>;
+  /** Configured VAT registration numbers; the rates are the `VAT_RATE_BPS` constants. */
+  readonly vatTin: Readonly<Partial<Record<VatJurisdiction, string>>>;
 }
 
 export interface WaterfallInput {
@@ -293,16 +304,22 @@ export function inclusiveVat(gross: bigint, rateBps: bigint): bigint {
 
 export function splitVat(gross: bigint, tax: TaxContext): VatSplit {
   if (REGISTRATION_REQUIRED_JURISDICTIONS.includes(tax.jurisdiction)) {
-    const reg = tax.registrations[tax.jurisdiction];
-    if (reg === undefined) return { ok: false };
-    const vat = inclusiveVat(gross, reg.rateBps);
+    const j = tax.jurisdiction as 'KZ' | 'GE' | 'UZ';
+    if (tax.vatTin[j] === undefined) return { ok: false };
+    const vat = inclusiveVat(gross, VAT_RATE_BPS[j]);
+    return { ok: true, vat, net: gross - vat, state: 'VAT_INCLUDED' };
+  }
+  if (tax.jurisdiction === 'UA') {
+    // 20% only once the UA registration exists; before that the sale carries no VAT (spec: `'UA'` when vat_tin.UA set)
+    if (tax.vatTin.UA === undefined) return { ok: true, vat: 0n, net: gross, state: null };
+    const vat = inclusiveVat(gross, VAT_RATE_BPS.UA);
     return { ok: true, vat, net: gross - vat, state: 'VAT_INCLUDED' };
   }
   if (tax.jurisdiction === 'AZ') {
     if (tax.azVatRegime === 'PRE_STS_BETA') {
       return { ok: true, vat: 0n, net: gross, state: 'BETA_BANK_WITHHOLDING_NOTICE' };
     }
-    const vat = (gross * 18n + 59n) / 118n;
+    const vat = inclusiveVat(gross, VAT_RATE_BPS.AZ);
     return { ok: true, vat, net: gross - vat, state: 'VAT_18_INCLUDED_BADGE' };
   }
   return { ok: true, vat: 0n, net: gross, state: null };

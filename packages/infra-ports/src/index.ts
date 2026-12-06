@@ -37,7 +37,13 @@ export {
   type IntentRequest,
   type MintedIntent,
   type StripeWebhookEvent,
+  type RefundFacts,
+  type RefundRequest,
+  type RefundStatus,
+  type DisputeFacts,
   PaymentProviderError,
+  PaymentRejectedError,
+  PaymentStateChangedError,
   PaymentUnexpectedStateError,
 } from './payment.js';
 export { type EdgeContextPort, type EdgeContext } from './edge-context.js';

@@ -1,8 +1,23 @@
 export {
   connectAs,
+  connectAsOps,
+  assertPostgresVersion,
+  assertServerVersionNum,
+  MIN_SERVER_VERSION_NUM,
+  PostgresVersionError,
+  OpsRoleError,
+  type OpsConnectionOptions,
+  createPool,
+  instrumentPool,
+  lastClientError,
+  assertNoSessionTransactionTimeout,
   DbRoleMismatchError,
+  TransactionTimeoutConfiguredError,
   type DbRole,
   type DbConnectionOptions,
+  type CreatePoolOptions,
+  type DbPoolErrorEvent,
+  type DbPoolErrorSink,
   type Database,
 } from './factory.js';
 export {
@@ -10,6 +25,24 @@ export {
   SerializableRetriesExhaustedError,
   type SerializableOptions,
 } from './serializable.js';
+export {
+  runTx,
+  runSerializable,
+  DEFAULT_SERIALIZABLE_BACKOFF_MS,
+  preludeSql,
+  PRELUDE_VALUES,
+  isL0Held,
+  assertNoL0,
+  VendorCallUnderL0Error,
+  TxRetriesExhaustedError,
+  DbBusyError,
+  DbSessionLostError,
+  type TxClass,
+  type TxOptions,
+  type TxRetry,
+  type TxIsolation,
+} from './tx.js';
+export { L0_ADVISORY_KEY, L0_ACQUIRE_SQL } from './advisory-locks.js';
 export { pgErrorCode, PG_INSUFFICIENT_PRIVILEGE } from './pg-errors.js';
 export type {
   DB,

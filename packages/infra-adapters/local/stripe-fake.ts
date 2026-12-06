@@ -1,12 +1,17 @@
+import { mapRefundCreateError } from '../stripe/refund-errors.js';
 import { randomBytes } from 'node:crypto';
 import {
   PaymentProviderError,
   PaymentUnexpectedStateError,
+  type DisputeFacts,
   type IntentRequest,
   type MintedIntent,
   type PaymentFacts,
   type PaymentIntentStatus,
   type PaymentPort,
+  type RefundFacts,
+  type RefundRequest,
+  type RefundStatus,
   type StripeWebhookEvent,
 } from '@prometheus/infra-ports';
 import { parseStripeEvent } from '../stripe/event.js';
@@ -31,7 +36,30 @@ interface FakeIntent {
   card: { country: string; fingerprint: string } | undefined;
   payerEmail: string | undefined;
   declineCode: string | undefined;
+  /** Refunded cents (pending and succeeded refunds count: Stripe reserves the amount). */
   refunded: bigint;
+  /** What `retrievePaymentFacts` reports as the payment method (`undefined` = vendor has not reported one). */
+  paymentMethodType: string | undefined;
+}
+
+/** A scripted `refunds.create` failure: transient outage, response lost after the vendor acted, or a Stripe error. */
+export type RefundFailure =
+  'error' | 'lost-response' | { readonly stripe: { readonly type: string; readonly code?: string } };
+
+interface FakeRefund {
+  id: string;
+  intentId: string;
+  amount: bigint;
+  status: RefundStatus;
+  obligationId: string | undefined;
+  failureReason?: string | undefined;
+}
+
+interface FakeDispute {
+  id: string;
+  intentId: string;
+  status: string;
+  amount: bigint;
 }
 
 export interface FakeConfirmation {
@@ -40,6 +68,8 @@ export interface FakeConfirmation {
   readonly cardFingerprint?: string;
   readonly payerEmail?: string;
   readonly declineCode?: string;
+  /** `none`: the vendor does not report a payment method yet (Transient). Default `card`. */
+  readonly paymentMethodType?: string;
 }
 
 export interface SignedStripeEvent {
@@ -50,7 +80,17 @@ export interface SignedStripeEvent {
 const hex = (n: number) => randomBytes(n).toString('hex');
 
 export class StripeFake implements PaymentPort {
-  readonly refunds: Array<{ intentId: string; amount: bigint; idempotencyKey: string }> = [];
+  /** Every refund create the vendor accepted (idempotent replays are not repeated). */
+  readonly refunds: Array<{ intentId: string; amount: bigint; idempotencyKey: string; refundId: string }> =
+    [];
+  /** Every createRefund call (including idempotent replays and failures): lets tests count vendor writes. */
+  readonly refundCalls: RefundRequest[] = [];
+  private readonly refundById = new Map<string, FakeRefund>();
+  private readonly disputes = new Map<string, FakeDispute>();
+  private refundFailures: RefundFailure[] = [];
+  private nextRefundFailureReason: string | undefined;
+  private nextRefundStatus: RefundStatus = 'succeeded';
+  private listFailures = 0;
   /** Every cancel attempt: the intent and the idempotency key the core sent. */
   readonly cancels: Array<{ intentId: string; idempotencyKey: string }> = [];
   private readonly intents = new Map<string, FakeIntent>();
@@ -77,23 +117,14 @@ export class StripeFake implements PaymentPort {
     this.failCreates = count;
   }
 
-  createOrUpdatePaymentIntent(r: IntentRequest): Promise<MintedIntent> {
+  createPaymentIntent(r: IntentRequest): Promise<MintedIntent> {
     if (this.failCreates > 0) {
       this.failCreates -= 1;
       return Promise.reject(new PaymentProviderError('stripe-fake: simulated outage'));
     }
     try {
       return Promise.resolve(
-        this.once(`upsert:${r.idempotencyKey}`, () => {
-          if (r.existingIntentId !== undefined) {
-            const i = this.intent(r.existingIntentId);
-            if (i.status === 'succeeded' || i.status === 'canceled' || i.status === 'processing') {
-              throw new PaymentUnexpectedStateError(`stripe-fake: cannot update a ${i.status} intent`);
-            }
-            i.amount = r.amountCents;
-            i.metadata = { order_id: r.orderId, priced_sha256: r.pricedSha256 };
-            return { intentId: i.id, clientSecret: i.clientSecret };
-          }
+        this.once(`create:${r.idempotencyKey}`, () => {
           const id = `pi_fake_${hex(12)}`;
           const created: FakeIntent = {
             id,
@@ -105,6 +136,7 @@ export class StripeFake implements PaymentPort {
             payerEmail: undefined,
             declineCode: undefined,
             refunded: 0n,
+            paymentMethodType: undefined,
           };
           this.intents.set(id, created);
           return { intentId: id, clientSecret: created.clientSecret };
@@ -129,6 +161,7 @@ export class StripeFake implements PaymentPort {
         cardFingerprint: i.card?.fingerprint,
         payerEmail: i.payerEmail,
         amountRefundedCents: i.refunded,
+        paymentMethodType: i.paymentMethodType,
       });
     } catch (error) {
       return Promise.reject(error instanceof Error ? error : new PaymentProviderError('stripe-fake'));
@@ -151,6 +184,8 @@ export class StripeFake implements PaymentPort {
     if (this.raceOnCancel.delete(intentId)) {
       // branch (d): the payer's confirmation won the race at the vendor
       i.status = 'succeeded';
+      i.card ??= { country: 'AZ', fingerprint: `fp_${hex(8)}` };
+      i.paymentMethodType ??= 'card';
       return Promise.reject(new PaymentUnexpectedStateError('stripe-fake: intent already succeeded'));
     }
     if (i.status === 'succeeded' || i.status === 'processing') {
@@ -162,29 +197,91 @@ export class StripeFake implements PaymentPort {
     return Promise.resolve();
   }
 
-  refundPaymentIntent(
-    intentId: string,
-    amountCents: bigint | undefined,
-    idempotencyKey: string,
-  ): Promise<{ readonly refundId: string }> {
+  createRefund(r: RefundRequest): Promise<RefundFacts> {
+    this.refundCalls.push(r);
+    const mode = this.refundFailures.shift();
+    if (mode === 'error')
+      return Promise.reject(new PaymentProviderError('stripe-fake: simulated refund outage'));
+    if (typeof mode === 'object') return Promise.reject(mapRefundCreateError(mode.stripe));
     try {
-      return Promise.resolve(
-        this.once(`refund:${idempotencyKey}`, () => {
-          const i = this.intent(intentId);
-          if (i.status !== 'succeeded')
-            throw new PaymentUnexpectedStateError('stripe-fake: refund needs a succeeded intent');
-          const amount = amountCents ?? i.amount - i.refunded;
-          if (amount <= 0n || i.refunded + amount > i.amount) {
-            throw new PaymentProviderError('stripe-fake: refund exceeds the captured amount');
-          }
-          i.refunded += amount;
-          this.refunds.push({ intentId, amount, idempotencyKey });
-          return { refundId: `re_fake_${hex(10)}` };
-        }),
-      );
+      const out = this.once(`refund:${r.idempotencyKey}`, () => {
+        const i = this.intent(r.paymentIntentId);
+        if (i.status !== 'succeeded')
+          throw new PaymentUnexpectedStateError('stripe-fake: refund needs a succeeded intent');
+        const amount = r.amountCents ?? i.amount - i.refunded;
+        if (amount <= 0n || i.refunded + amount > i.amount) {
+          throw new PaymentProviderError('stripe-fake: refund exceeds the captured amount');
+        }
+        i.refunded += amount;
+        const refund: FakeRefund = {
+          id: `re_fake_${hex(10)}`,
+          intentId: i.id,
+          amount,
+          status: this.nextRefundStatus,
+          obligationId: r.obligationId,
+          failureReason: this.nextRefundStatus === 'failed' ? this.nextRefundFailureReason : undefined,
+        };
+        this.refundById.set(refund.id, refund);
+        this.refunds.push({
+          intentId: i.id,
+          amount,
+          idempotencyKey: r.idempotencyKey,
+          refundId: refund.id,
+        });
+        return refund;
+      });
+      // the refund exists at the vendor, but the caller never sees the response (timeout): adoption path
+      if (mode === 'lost-response')
+        return Promise.reject(new PaymentProviderError('stripe-fake: refund response lost'));
+      return Promise.resolve(this.refundFacts(out));
     } catch (error) {
       return Promise.reject(error instanceof Error ? error : new PaymentProviderError('stripe-fake'));
     }
+  }
+
+  retrieveRefund(refundId: string): Promise<RefundFacts> {
+    const r = this.refundById.get(refundId);
+    return r === undefined
+      ? Promise.reject(new PaymentProviderError('stripe-fake: no such refund'))
+      : Promise.resolve(this.refundFacts(r));
+  }
+
+  listRefunds(intentId: string): Promise<readonly RefundFacts[]> {
+    if (this.listFailures > 0) {
+      this.listFailures -= 1;
+      return Promise.reject(new PaymentProviderError('stripe-fake: simulated list outage'));
+    }
+    return Promise.resolve(
+      [...this.refundById.values()].filter((r) => r.intentId === intentId).map((r) => this.refundFacts(r)),
+    );
+  }
+
+  listDisputes(intentId: string): Promise<readonly DisputeFacts[]> {
+    if (this.listFailures > 0) {
+      this.listFailures -= 1;
+      return Promise.reject(new PaymentProviderError('stripe-fake: simulated list outage'));
+    }
+    return Promise.resolve(
+      [...this.disputes.values()]
+        .filter((d) => d.intentId === intentId)
+        .map((d) => ({
+          disputeId: d.id,
+          paymentIntentId: d.intentId,
+          status: d.status,
+          amountCents: d.amount,
+        })),
+    );
+  }
+
+  private refundFacts(r: FakeRefund): RefundFacts {
+    return {
+      refundId: r.id,
+      paymentIntentId: r.intentId,
+      status: r.status,
+      amountCents: r.amount,
+      obligationId: r.obligationId,
+      failureReason: r.failureReason,
+    };
   }
 
   verifyStripeWebhook(
@@ -203,6 +300,7 @@ export class StripeFake implements PaymentPort {
     const i = this.intent(intentId);
     if (i.status === 'succeeded' || i.status === 'canceled') return i.status;
     i.card = { country: c.cardCountry ?? 'AZ', fingerprint: c.cardFingerprint ?? `fp_${hex(8)}` };
+    i.paymentMethodType = c.paymentMethodType === 'none' ? undefined : (c.paymentMethodType ?? 'card');
     i.payerEmail = c.payerEmail;
     if (c.outcome === 'declined') {
       i.status = 'requires_payment_method';
@@ -222,6 +320,13 @@ export class StripeFake implements PaymentPort {
   /** The next cancel of this intent loses the race: the intent succeeds and the cancel fails `unexpected_state`. */
   raceSucceedOnCancel(intentId: string): void {
     this.raceOnCancel.add(intentId);
+  }
+
+  /** The vendor-side amount / metadata of the intent no longer matches what we priced (a tampered or edited intent). */
+  tamper(intentId: string, t: { readonly amountCents: bigint; readonly pricedSha256: string }): void {
+    const i = this.intent(intentId);
+    i.amount = t.amountCents;
+    i.metadata = { ...i.metadata, priced_sha256: t.pricedSha256 };
   }
 
   status(intentId: string): PaymentIntentStatus {
@@ -250,16 +355,103 @@ export class StripeFake implements PaymentPort {
     return this.sign({ type, object }, at);
   }
 
-  signedDispute(intentId: string, at = new Date()): SignedStripeEvent & { readonly disputeId: string } {
-    const disputeId = `dp_fake_${hex(10)}`;
+  /** A dispute event (default `charge.dispute.created` / `needs_response`). The dispute is recorded for `listDisputes`. */
+  signedDispute(
+    intentId: string,
+    o: {
+      readonly type?: string;
+      readonly status?: string;
+      readonly amountCents?: bigint;
+      readonly disputeId?: string;
+      readonly metadataOrderId?: string;
+      readonly at?: Date;
+    } = {},
+  ): SignedStripeEvent & { readonly disputeId: string } {
+    const intent = this.intent(intentId);
+    const disputeId = o.disputeId ?? `dp_fake_${hex(10)}`;
+    const status = o.status ?? 'needs_response';
+    const amount = o.amountCents ?? intent.amount;
+    this.disputes.set(disputeId, { id: disputeId, intentId, status, amount });
     const signed = this.sign(
       {
-        type: 'charge.dispute.created',
-        object: { object: 'dispute', id: disputeId, payment_intent: this.intent(intentId).id },
+        type: o.type ?? 'charge.dispute.created',
+        object: {
+          object: 'dispute',
+          id: disputeId,
+          payment_intent: intent.id,
+          status,
+          amount: Number(amount),
+          ...(o.metadataOrderId === undefined ? {} : { metadata: { order_id: o.metadataOrderId } }),
+        },
+      },
+      o.at ?? new Date(),
+    );
+    return { ...signed, disputeId };
+  }
+
+  /** A `refund.created|updated|failed` event for an existing refund (the stamped obligation id included). */
+  signedRefundEvent(type: string, refundId: string, at = new Date()): SignedStripeEvent {
+    const r = this.refundById.get(refundId);
+    if (r === undefined) throw new PaymentProviderError('stripe-fake: no such refund');
+    return this.sign(
+      {
+        type,
+        object: {
+          object: 'refund',
+          id: r.id,
+          payment_intent: r.intentId,
+          status: r.status,
+          amount: Number(r.amount),
+          metadata: r.obligationId === undefined ? {} : { obligation_id: r.obligationId },
+        },
       },
       at,
     );
-    return { ...signed, disputeId };
+  }
+
+  /** The vendor-side status of an existing refund changes later (a pending refund fails or succeeds). */
+  setRefundStatus(refundId: string, status: RefundStatus): void {
+    const r = this.refundById.get(refundId);
+    if (r === undefined) throw new PaymentProviderError('stripe-fake: no such refund');
+    if (status === 'failed' || status === 'canceled') {
+      const i = this.intent(r.intentId);
+      if (r.status !== 'failed' && r.status !== 'canceled') i.refunded -= r.amount;
+    }
+    r.status = status;
+  }
+
+  /** Status of the next refunds created (default `succeeded`). */
+  setNextRefundStatus(status: RefundStatus): void {
+    this.nextRefundStatus = status;
+  }
+
+  /** `failure_reason` reported by the next refunds that are created `failed`. */
+  setNextRefundFailureReason(reason: string | undefined): void {
+    this.nextRefundFailureReason = reason;
+  }
+
+  /** The next N createRefund calls fail: `error` before the vendor acts, `lost-response` after it created the refund. */
+  failNextRefunds(modes: readonly RefundFailure[]): void {
+    this.refundFailures = [...modes];
+  }
+
+  /** The next N list calls (refunds or disputes) fail. */
+  failNextLists(count: number): void {
+    this.listFailures = count;
+  }
+
+  /** Test seed: an externally created dispute (dashboard / bank), visible to `listDisputes`. */
+  seedDispute(intentId: string, disputeId: string, status: string, amount: bigint): void {
+    this.disputes.set(disputeId, { id: disputeId, intentId, status, amount });
+  }
+
+  /** Test seed: a refund created outside the core (dashboard). */
+  seedExternalRefund(intentId: string, amount: bigint, status: RefundStatus = 'succeeded'): string {
+    const i = this.intent(intentId);
+    i.refunded += amount;
+    const id = `re_ext_${hex(10)}`;
+    this.refundById.set(id, { id, intentId, amount, status, obligationId: undefined });
+    return id;
   }
 
   private sign(e: { type: string; object: Record<string, unknown> }, at: Date): SignedStripeEvent {

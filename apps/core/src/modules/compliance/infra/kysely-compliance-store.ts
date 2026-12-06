@@ -1,6 +1,8 @@
 import type { ComplianceTable } from '@prometheus/contracts';
 import type { Database, DB } from '@prometheus/db';
+import { runTx } from '@prometheus/db';
 import { sql, type Transaction } from 'kysely';
+import { lockLiveApplicant } from './applicant-lock.js';
 import type { ChainRow } from '../app/chain-verify.js';
 import type { FieldDigester } from '../app/digests.js';
 import {
@@ -68,6 +70,7 @@ export async function appendVatEvidenceIn(
       outcome: r.outcome,
       client_ip: r.clientIp,
       created_at: r.createdAt,
+      evidence_phase: r.evidencePhase ?? 'CHECKOUT',
       field_digests_json: JSON.stringify(digester.digestAll(vatEvidenceFields(r))),
       prev_record_sha256: GENESIS_SHA256,
       record_sha256: GENESIS_SHA256,
@@ -75,7 +78,11 @@ export async function appendVatEvidenceIn(
     .execute();
 }
 
-/** The IP country of the order's ACCEPTED checkout evidence (WF-01 step 1 EU re-check), latest first. */
+/**
+ * The IP country of the order's ACCEPTED CHECKOUT evidence (the Rule 8 EU re-check), latest first. `evidence_phase`
+ * keeps the post-payment RECORD_VAT_EVIDENCE row (whose card country may be NULL) from being read as the checkout
+ * row (l-7, consult item 2).
+ */
 export async function acceptedCheckoutIpCountryIn(
   trx: Trx | Database,
   orderId: string,
@@ -85,11 +92,16 @@ export async function acceptedCheckoutIpCountryIn(
     .select('ip_country')
     .where('order_id', '=', orderId)
     .where('outcome', '=', 'ACCEPTED')
+    .where('evidence_phase', '=', 'CHECKOUT')
     .orderBy('created_at', 'desc')
+    .orderBy('id', 'desc')
     .limit(1)
     .executeTakeFirst();
   return row?.ip_country ?? null;
 }
+
+/** Typed result of the autonomous REJECTED-evidence commit. */
+export type RejectedEvidenceOutcome = 'WRITTEN' | 'APPLICANT_GONE' | 'LOCK_BUSY';
 
 export class KyselyComplianceStore {
   constructor(
@@ -97,9 +109,35 @@ export class KyselyComplianceStore {
     private readonly digester: FieldDigester,
   ) {}
 
-  /** A REJECTED attempt is evidence too: written in its OWN commit before the 403 is returned (ENG-T4 §4.1). */
-  async appendVatEvidence(r: VatEvidenceRecord): Promise<void> {
-    await this.db.transaction().execute((trx) => appendVatEvidenceIn(trx, this.digester, r));
+  /**
+   * A REJECTED attempt is evidence too: written in its OWN commit (class REJECTED_GATE: lock 2 s, 5 s total) before the
+   * 403 is returned, strictly outside L0 (R-8 / M-o / F-3). The applicant is locked `FOR NO KEY UPDATE` (L1) and must not
+   * be mid-deletion: `D3b`'s `FOR UPDATE` then excludes this writer, so no unredacted evidence can appear for an
+   * erased applicant. An applicant already gone / being deleted, or a lock miss (55P03), writes NOTHING and the caller
+   * answers 409 STATE_CONFLICT. `orderId` set (a parent's /pay/checkout) locks the applicant THROUGH the order;
+   * unset (/orders) writes the `applicant_vat_evidence_link` row so a later erasure can redact the orphan.
+   */
+  async appendRejectedGate(
+    applicantId: string,
+    orderId: string | null,
+    r: VatEvidenceRecord,
+  ): Promise<RejectedEvidenceOutcome> {
+    try {
+      return await runTx(this.db, 'REJECTED_GATE', async (trx): Promise<RejectedEvidenceOutcome> => {
+        if (!(await lockLiveApplicant(trx, applicantId, orderId))) return 'APPLICANT_GONE';
+        await appendVatEvidenceIn(trx, this.digester, r);
+        if (orderId === null) {
+          await trx
+            .insertInto('compliance.applicant_vat_evidence_link')
+            .values({ evidence_id: r.id, applicant_id: applicantId })
+            .execute();
+        }
+        return 'WRITTEN';
+      });
+    } catch (error) {
+      if (error instanceof Error && error.name === 'DbBusyError') return 'LOCK_BUSY';
+      throw error;
+    }
   }
 
   /** GDPR redaction through the SECURITY DEFINER `compliance.redact_order_pii` (personal columns NULLed, digests kept). */

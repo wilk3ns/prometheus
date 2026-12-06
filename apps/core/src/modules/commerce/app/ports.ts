@@ -8,17 +8,17 @@ import type {
   Locale,
   OrderStatus,
   PricingCatalog,
-  ScenarioAChoice,
 } from '@prometheus/contracts';
 import type { PricedCart, PricingFailure, PricingOutcome } from '../domain/cart-pricing.js';
 
 export type { PricedCart, PricingFailure, PricingOutcome };
 
 /**
- * Ports of the commerce module (implemented in ../infra over the app_core connection and DBOS `dbos_core`). Every
- * unit of work that moves money or credits is ONE SERIALIZABLE transaction in infra (re-reading prices, promo codes
- * and credit heads inside the transaction and re-running the pure waterfall), so the app layer never sees a
- * transaction handle and can never split a money invariant across two commits.
+ * Ports of the commerce module (implemented in ../infra over the app_core connection). Every unit of work that moves
+ * money or credits is ONE `commerceTx` (READ COMMITTED under the L0 mutex, re-reading prices, promo codes and credit
+ * heads inside the transaction and re-running the pure waterfall), so the app layer never sees a transaction handle
+ * and can never split a money invariant across two commits. Settlement itself (payment, close, refund, dispute) is
+ * the obligation machine in ../settlement.
  */
 
 /** What a checkout needs to know about the buyer (the applicant), read once per request. */
@@ -52,7 +52,7 @@ export interface CommerceConfig {
   readonly catalog: PricingCatalog;
   readonly azVatRegime: AzVatRegime;
   readonly foundingBetaEnabled: boolean;
-  readonly vatRegistrations: Readonly<Record<string, { readonly rateBps: bigint }>>;
+  readonly vatTin: Readonly<Partial<Record<'AZ' | 'KZ' | 'GE' | 'UZ' | 'UA', string>>>;
   readonly seasonCode: string;
   /** `https://pay.prometheus.app` (share links: `${origin}/p/#${token}`). */
   readonly payPublicOrigin: string;
@@ -140,11 +140,15 @@ export interface NewOrderRequest {
 }
 
 export type NewOrderOutcome =
-  | { readonly kind: 'CREATED'; readonly order: OrderView }
+  | {
+      readonly kind: 'CREATED';
+      readonly order: OrderView;
+      /** The zero-gross order's `ORDER_PAID` obligation to kick (no PaymentIntent is ever minted for it). */
+      readonly obligationId: string | null;
+    }
   | { readonly kind: 'QUOTE_EXPIRED' }
-  /** Review H-1: the quoted swap no longer holds (application changed, item swapped, another delta order). */
-  | { readonly kind: 'SWAP_STALE' }
-  | { readonly kind: 'SWAP_LOCKED' }
+  /** The buyer is mid-deletion (U-2): no new order. */
+  | { readonly kind: 'APPLICANT_GONE' }
   | { readonly kind: 'PRICE_CHANGED'; readonly cart: PricedCart }
   | { readonly kind: 'PRICING_FAILED'; readonly failure: PricingFailure };
 
@@ -156,16 +160,16 @@ export interface PayLinkView {
 }
 
 export type PayCheckoutOutcome =
-  | { readonly kind: 'READY'; readonly order: OrderView }
-  | {
-      readonly kind: 'PRICE_CHANGED';
-      readonly order: OrderView;
-      readonly repriced: boolean;
-      /** M-3: the intent detached by the re-price (to cancel at Stripe), if any. */
-      readonly detachedIntentId: string | null;
-    }
+  | { readonly kind: 'READY'; readonly order: OrderView; readonly obligationId: string | null }
   | { readonly kind: 'GONE' }
+  /** The confirmed price is not the order's frozen one, or the order is closing / the payer is mid-deletion. */
+  | { readonly kind: 'STATE_CONFLICT' }
   | { readonly kind: 'PRICING_FAILED'; readonly failure: PricingFailure };
+
+export type RegenOutcome =
+  | { readonly kind: 'REGENERATED'; readonly link: PayLinkView }
+  | { readonly kind: 'NOT_FOUND' }
+  | { readonly kind: 'STATE_CONFLICT' };
 
 export interface CreditHeadView {
   readonly id: string;
@@ -179,140 +183,42 @@ export interface CreditHeadView {
   readonly expiresAt: Date;
 }
 
-/** Orders, quotes, links and the checkout units of work. */
+/** Orders, quotes, links and the checkout units of work (every multi-row write is one `commerceTx` under L0). */
 export interface OrderStore {
   readBuyer(applicantId: string): Promise<Buyer | undefined>;
   /** Prices a cart against live wiki / catalog / promo / credit state (AVAILABLE heads + those reserved by `reservedFor`). */
   price(buyer: Buyer, inputs: QuoteInputs, reservedFor: readonly string[]): Promise<PricingOutcome>;
   insertQuote(quote: QuoteRow, cart: PricedCart): Promise<void>;
   findQuote(quoteId: string, applicantId: string): Promise<QuoteRow | undefined>;
-  /** SERIALIZABLE: re-price (hash must match the quote), insert order + items, reserve credits, timers, logs, link. */
+  /** T-CREATE: re-price (hash must match the quote), insert order + items, reserve credits, timers, logs, link. */
   createOrder(request: NewOrderRequest): Promise<NewOrderOutcome>;
-  /** Stores the PaymentIntent id while the order is still open and has none; false otherwise. */
+  /** T-ATTACH: stores the PaymentIntent id under L0 iff the order is open, not closing, and the CAS holds. */
   attachIntent(orderId: string, intentId: string, pricedSha256: string): Promise<boolean>;
+  /** Enqueues (and returns the id of) the order's single `CLOSE_ORDER` obligation; `undefined` when not open. */
+  requestClose(orderId: string, reason: CloseReason): Promise<string | undefined>;
+  /** Enqueues `CANCEL_INTENT` for a PaymentIntent that must never be paid (an orphan of a failed attach). */
+  enqueueCancelIntent(orderId: string, intentId: string): Promise<string>;
   findOrder(orderId: string): Promise<OrderView | undefined>;
-  /** `University — Programme` display names per order item (wiki read; receipts). */
-  lineNames(orderId: string): Promise<Map<string, string>>;
   findOrderByIntent(intentId: string): Promise<OrderView | undefined>;
   openOrderIds(applicantId: string): Promise<string[]>;
-  /** Paid orders whose VÕS § 55 receipt is not recorded as delivered (its run may still be active). */
-  undeliveredReceiptOrderIds(applicantId: string): Promise<string[]>;
   findLink(tokenSha256: string): Promise<PayLinkView | undefined>;
-  /** Revokes the active link and inserts a fresh 24 h one (same order, intent and reservation). */
-  regenerateLink(orderId: string, applicantId: string, tokenSha256: string): Promise<PayLinkView | undefined>;
-  /** SERIALIZABLE `/pay/checkout`: re-validate the price (re-reserve on drift) and write the checkout logs. */
+  /** T-REGEN: revokes the active link, inserts a fresh one and moves the order window (<= 3 revocations, <= 48 h). */
+  regenerateLink(orderId: string, applicantId: string, tokenSha256: string): Promise<RegenOutcome>;
+  /** T-PAYCHECKOUT (S-2b): honours the confirmed offer (no re-price) and writes the checkout logs. */
   payCheckout(
     linkId: string,
     confirmedSha256: string,
     logs: CheckoutLogs,
     requiresGuardian: boolean,
+    payerEmail: string | null,
   ): Promise<PayCheckoutOutcome>;
   credits(applicantId: string): Promise<CreditHeadView[]>;
 }
 
-export type CloseCommit = 'CLOSED' | 'NOT_OPEN';
-
-export type PaidCommit =
-  | { readonly kind: 'PAID'; readonly lateSuccess: boolean; readonly applicationIds: readonly string[] }
-  | { readonly kind: 'ALREADY_PAID' }
-  | { readonly kind: 'LATE_SUCCESS_UNFUNDED' }
-  /** Review H-1: a swap-delta payment whose quoted swap no longer holds (nothing was written). */
-  | { readonly kind: 'SWAP_STALE' }
-  | { readonly kind: 'NOT_PAYABLE'; readonly status: OrderStatus };
-
-export interface PaidFacts {
-  /** Vendor card fingerprint; keyed-hashed by the store before it is persisted (fraud dedupe). */
-  readonly cardFingerprint: string | null;
-  readonly cardBinCountry: string | null;
-  readonly payerEmail: string | null;
-}
-
-/** Payment lifecycle units of work (WF-01, closeUnpaidOrder, WF-10, WF-18, Stripe dedupe). */
-export interface PaymentStore {
-  /** Permanent webhook dedupe (`commerce.stripe_event`); true the first time an event id is seen. */
-  recordStripeEvent(event: {
-    readonly id: string;
-    readonly type: string;
-    readonly allowlisted: Readonly<Record<string, unknown>>;
-  }): Promise<boolean>;
-  /** SERIALIZABLE close: only an open order is released (credits AVAILABLE / EXPIRED), CANCELLED and unlinked. */
-  closeCommit(orderId: string, reason: CloseReason): Promise<CloseCommit>;
-  /** `processing` at the window: +1 re-arm, new window timer +15 min; returns the new re-arm count. */
-  rearmProcessing(orderId: string): Promise<number>;
-  /** SERIALIZABLE WF-01 commit (incl. the late-success re-reservation of a CANCELLED order). */
-  paidCommit(orderId: string, facts: PaidFacts): Promise<PaidCommit>;
-  markFailed(orderId: string): Promise<void>;
-  /** H-2: after a confirmed full refund: FAILED + credit reservations released (one SERIALIZABLE transaction). */
-  failAndRelease(orderId: string): Promise<number>;
-  /** Checkout IP country of the order's ACCEPTED Non-EU evidence. */
-  checkoutIpCountry(orderId: string): Promise<string | null>;
-  /** VÕS § 55: `vos_55_email_delivered_at` + the chained DELIVERY_PROOF row (idempotent per order). */
-  recordDelivery(
-    orderId: string,
-    proof: {
-      readonly deliveredAt: Date;
-      readonly locale: Locale;
-      readonly payerEmail: string | null;
-      readonly receipt: Readonly<Record<string, unknown>>;
-    },
-  ): Promise<boolean>;
-  /** WF-10: order DISPUTED, unvested rewards of the order clawed back, 20 h review timer. */
-  disputeCommit(orderId: string, disputeId: string): Promise<{ readonly clawedBack: number }>;
-  /** WF-18: an ACTIVE link past its expiry becomes EXPIRED; returns its order when that order is still open. */
-  expireLink(linkId: string): Promise<string | null>;
-}
-
 export type VestOutcome = 'CLAWED_BACK' | 'PENDING_PASSPORT_MRZ' | 'AVAILABLE' | 'APPROVED' | 'NOT_PENDING';
 
-export type SwapOutcome =
-  | { readonly kind: 'SWAPPED'; readonly applicationId: string; readonly swapCreditCents: bigint }
-  | {
-      readonly kind: 'PAYMENT_REQUIRED';
-      readonly deltaCents: bigint;
-      readonly oldItemId: string;
-      readonly paidCashCents: bigint;
-    }
-  | { readonly kind: 'NOT_FOUND' }
-  | { readonly kind: 'LOCKED' }
-  | { readonly kind: 'PRICING_FAILED'; readonly failure: PricingFailure };
-
-export type ScenarioAOutcome =
-  | { readonly kind: 'DONE'; readonly amountCents: bigint; readonly orderRef: string }
-  | { readonly kind: 'NOT_PENDING' };
-
-/** Post-payment units of work: swaps, Scenario A, reward vesting, credit expiry and the U-2 cleanup. */
+/** Post-payment units of work that stay in M-A: reward vesting and credit expiry (swaps / Scenario A are T5 / M-B). */
 export interface PostPaymentStore {
-  swap(applicantId: string, applicationId: string, item: CartItem): Promise<SwapOutcome>;
-  /** The Scenario A item when the choice is still pending (foreign / unknown -> undefined). */
-  scenarioAItem(applicantId: string, orderId: string, itemId: string): Promise<OrderItemView | undefined>;
-  scenarioACredit(itemId: string): Promise<ScenarioAOutcome>;
-  /** Marks the card refund executed (`refunded_eur_cents = effective_cash`, order (partially) refunded). */
-  scenarioARefunded(itemId: string): Promise<ScenarioAOutcome>;
   vest(targetId: string, target: 'CREDIT' | 'CAC_PAYOUT'): Promise<VestOutcome>;
   expireCreditRoot(rootId: string): Promise<number>;
-  /** U-2: closes nothing (the caller closes open orders first); expires / claws back live credit heads, scrubs the
-   *  guardian fields of the remaining orders and returns their ids for compliance redaction. */
-  prepareAccountDeletion(applicantId: string): Promise<string[]>;
-}
-
-export type CloseOutcome = 'CLOSED' | 'NOT_OPEN' | 'SUCCEEDED_NOOP' | 'PROCESSING_REARMED' | 'CANCEL_FAILED';
-
-/** The durable commerce workflows on DBOS `dbos_core` (deterministic ids = idempotency / single flight). */
-export interface CommerceWorkflowsPort {
-  /** `close-order:${orderId}:${reason}:${rearm}`; resolves with the outcome. */
-  closeUnpaidOrder(orderId: string, reason: CloseReason): Promise<CloseOutcome>;
-  /** WF-01 `order-paid:${pi_id}`. */
-  orderPaid(intentId: string): Promise<{ readonly workflowId: string; readonly result: Promise<string> }>;
-  /** WF-01 `order-paid:zero:${order_id}` (100% SWAP_CREDIT orders). */
-  zeroOrderPaid(orderId: string): Promise<{ readonly workflowId: string; readonly result: Promise<string> }>;
-  /** WF-07 `scenario-a-exec:${itemId}` (the order id travels as an opaque input). */
-  scenarioA(orderId: string, itemId: string, choice: ScenarioAChoice): Promise<string>;
-  /** WF-09 `vest:${targetId}`. */
-  vest(targetId: string, target: 'CREDIT' | 'CAC_PAYOUT'): Promise<string>;
-  /** WF-10 `dispute:${disputeId}`. */
-  dispute(disputeId: string, intentId: string): Promise<string>;
-  /** True while the asynchronous VÕS § 55 receipt run of an order (`order-receipt:${orderId}`) is still active. */
-  receiptPending(orderId: string): Promise<boolean>;
-  /** WF-18 `parent-link-expiry:${linkId}`. */
-  linkExpiry(linkId: string): Promise<string>;
 }

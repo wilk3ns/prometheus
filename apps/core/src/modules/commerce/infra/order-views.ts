@@ -12,8 +12,9 @@ function rec(v: unknown): Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 }
 
-export function inputsToJson(i: QuoteInputs): string {
+export function inputsToJson(i: QuoteInputs, matchedProfileVersion?: number): string {
   return JSON.stringify({
+    ...(matchedProfileVersion === undefined ? {} : { matched_profile_version: matchedProfileVersion }),
     kind: i.kind,
     items: i.items.map((x) => ({ program_id: x.program_id, admission_season: x.admission_season })),
     promo_code: i.promoCode,
@@ -109,11 +110,9 @@ export function toOrderView(o: OrderDb, items: readonly ItemDb[]): OrderView {
   };
 }
 
-/** The order (and its items) matching `id`, optionally locked FOR UPDATE inside the caller's transaction. */
-export async function loadOrder(ex: Executor, id: string, lock = false): Promise<OrderView | undefined> {
-  let q = ex.selectFrom('commerce.order').selectAll().where('id', '=', id);
-  if (lock) q = q.forUpdate();
-  const o = await q.executeTakeFirst();
+/** The order (and its items) matching `id`. Never locks: take L2 through `lockOrder` first. */
+export async function loadOrder(ex: Executor, id: string): Promise<OrderView | undefined> {
+  const o = await ex.selectFrom('commerce.order').selectAll().where('id', '=', id).executeTakeFirst();
   if (o === undefined) return undefined;
   const items = await ex
     .selectFrom('commerce.order_item')

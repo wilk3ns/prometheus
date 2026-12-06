@@ -47,7 +47,10 @@ describe('[T4-G5] closeUnpaidOrder vs OrderPaid race safety', () => {
     // the late webhook is a harmless duplicate of the same WF-01 run
     const late = await c.webhook(c.fake().signedEvent('payment_intent.succeeded', intentId));
     expect(late.status).toBe(200);
-    expect(late.body['outcome']).toBe('PAID');
+    await c.settle();
+    const paidRows = (await c.obligations(orderId)).filter((o) => o.kind === 'ORDER_PAID');
+    expect(paidRows.map((o) => `${o.status}:${o.reason_code}`)).toHaveLength(1);
+    expect(paidRows[0]?.status).toBe('SUCCEEDED');
     expect(c.fake().cancels.filter((x) => x.intentId === intentId)).toEqual([]);
   });
 
@@ -72,7 +75,12 @@ describe('[T4-G5] closeUnpaidOrder vs OrderPaid race safety', () => {
     c.fake().confirm(intentId, { outcome: 'processing' });
     const events = captureEvents();
     try {
-      for (let i = 0; i < 8; i += 1) await c.timeTravel(2 + i);
+      // the window timer enqueues CLOSE_ORDER (re-arm 1); every further look is pulled due on the database clock
+      await c.timeTravel(1.1);
+      for (let i = 1; i < 8; i += 1) {
+        await c.makeDue();
+        await c.settle();
+      }
     } finally {
       events.restore();
     }
@@ -85,9 +93,15 @@ describe('[T4-G5] closeUnpaidOrder vs OrderPaid race safety', () => {
     );
     c.fake().settleProcessing(intentId, true);
     const r = await c.webhook(c.fake().signedEvent('payment_intent.succeeded', intentId));
-    expect(r.body['outcome']).toBe('PAID');
+    expect(r.status).toBe(200);
+    await c.settle();
     expect((await c.orderRow(orderId)).status).toBe('PAID');
     expect((await c.heads(s.applicantId)).map((x) => x.status)).toEqual(['CONSUMED']);
+    // the still-open close obligation finds a PAID order and ends NOT_OPEN
+    await c.makeDue();
+    await c.settle();
+    const close = (await c.obligations(orderId)).find((o) => o.kind === 'CLOSE_ORDER');
+    expect(close?.status).toBe('SUCCEEDED');
   });
 
   it('(d) cancel hits unexpected_state because the PI just succeeded: re-read -> no-op -> PAID', async () => {
@@ -95,6 +109,9 @@ describe('[T4-G5] closeUnpaidOrder vs OrderPaid race safety', () => {
     const { orderId, intentId } = await c.placeOrder(s, cart());
     c.fake().raceSucceedOnCancel(intentId);
     await c.timeTravel(1.1);
+    // the cancel hit unexpected_state: the close looks again after 5 s (pulled due), now sees `succeeded`
+    await c.makeDue();
+    await c.settle();
     expect(c.fake().cancels.filter((x) => x.intentId === intentId)).toHaveLength(1);
     expect(c.fake().status(intentId)).toBe('succeeded');
     expect((await c.orderRow(orderId)).status).toBe('PAID');
@@ -119,11 +136,13 @@ describe('[T4-G5] closeUnpaidOrder vs OrderPaid race safety', () => {
     } finally {
       events.restore();
     }
-    expect(r.body['outcome']).toBe('PAID');
+    expect(r.status).toBe(200);
     expect((await c.orderRow(orderId)).status).toBe('PAID');
     expect((await c.heads(s.applicantId)).map((x) => x.status)).toEqual(['CONSUMED']);
     expect(c.fake().refunds.filter((x) => x.intentId === intentId)).toEqual([]);
-    expect(events.named('PAYMENT_LATE_SUCCESS')).toContainEqual(expect.objectContaining({ refunded: false }));
+    expect(events.named('PAYMENT_LATE_SUCCESS')).toContainEqual(
+      expect.objectContaining({ severity: 'P1', orderId }),
+    );
   });
 
   it('(e2) late success after the credits were spent elsewhere -> FAILED + full refund + P0 PAYMENT_LATE_SUCCESS', async () => {
@@ -148,15 +167,17 @@ describe('[T4-G5] closeUnpaidOrder vs OrderPaid race safety', () => {
     } finally {
       events.restore();
     }
-    expect(r.body['outcome']).toBe('FAILED');
+    expect(r.status).toBe(200);
     expect((await c.orderRow(orderId)).status).toBe('FAILED');
-    expect(c.fake().refunds).toContainEqual({
-      intentId,
-      amount: gross,
-      idempotencyKey: `late-success-refund:${intentId}`,
-    });
-    expect(events.named('PAYMENT_LATE_SUCCESS')).toContainEqual(
-      expect.objectContaining({ severity: 'P0', orderId, refunded: true }),
+    const refund = (await c.obligations(orderId)).find((o) => o.kind === 'FULL_REFUND');
+    expect(refund?.status).toBe('SUCCEEDED');
+    // a settled obligation records its outcome; the FAIL reason is the P0 event asserted below
+    expect(refund?.reason_code).toBe('REFUNDED');
+    expect(c.fake().refunds).toContainEqual(
+      expect.objectContaining({ intentId, amount: gross, idempotencyKey: `refund:${refund?.id}:a0` }),
+    );
+    expect(events.named('PAYMENT_LATE_UNFUNDED')).toContainEqual(
+      expect.objectContaining({ severity: 'P0', orderId }),
     );
     expect(await applications(orderId)).toEqual([]);
   });
@@ -173,10 +194,14 @@ describe('[T4-G5] closeUnpaidOrder vs OrderPaid race safety', () => {
     for (const r of runs) c.fake().confirm(r.intentId, { outcome: 'succeeded' });
     await Promise.all(
       runs.flatMap((r) => [
-        h.runtime.commerce.workflows.closeUnpaidOrder(r.orderId, 'WINDOW_EXPIRED'),
+        (async () => {
+          const id = await h.runtime.commerce.orders.requestClose(r.orderId, 'WINDOW_EXPIRED');
+          if (id !== undefined) await h.runtime.commerce.driver.kick(id);
+        })(),
         c.webhook(c.fake().signedEvent('payment_intent.succeeded', r.intentId)),
       ]),
     );
+    await c.settle();
     for (const r of runs) {
       expect((await c.orderRow(r.orderId)).status).toBe('PAID');
       expect((await c.heads(r.s.applicantId)).map((x) => `${x.status}:${x.amount_eur_cents}`)).toEqual([

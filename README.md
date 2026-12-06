@@ -29,6 +29,51 @@ T4 environment (local defaults in `packages/config`): `PRICING_CATALOG` (`BETA_P
 secrets:init-local`): `stripe_webhook_secret`, `compliance_digest_key`, `commerce_signal_pepper`; prod additionally
 `stripe_secret_key`.
 
+### Settlement driver, `dbos_sys` and the ops CLI (T4 M-A)
+
+Money side effects (refunds, receipts, ops mail) run as durable `settlement_obligation` rows drained by the
+`COMMERCE_DRIVE` driver, not inside request handlers. Each obligation step is one `COMMERCE`-class transaction that
+takes the global advisory lock L0 (`pg_advisory_xact_lock(7401,1)`) first, then L1 applicant, L2 order, L6 obligation.
+No vendor call (Stripe, mail) ever happens while L0 is held; Stripe calls run before or after the transaction and a
+CAS (attempts / status / `updated_at`) fences stale snapshots. `runTx` classes (`COMMERCE`, `REJECTED_GATE`,
+`DEFAULT`) set `lock_timeout` / `statement_timeout` / `idle_in_transaction_session_timeout` with `SET LOCAL` in one
+round trip; boot refuses a server below PG 17 and any `transaction_timeout` other than 0.
+
+DBOS (`dbos_sys` role, schema `dbos_core`) connects directly to PostgreSQL, not through PgBouncer: set `PG_DIRECT_PORT`
+when the app pool goes through a pooler (default: `PG_PORT`). The `dbos_sys` secret is created by
+`pnpm secrets:init-local`.
+
+Environment added by M-A (every variable has a typed-config default, a missing one never breaks boot; `.env.example`
+is intentionally not changed, this section is the reference):
+
+| Variable                     | Default   | Meaning                                                                                                                                             |
+| ---------------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `COMMERCE_DRIVER_L0_PERMITS` | `1`       | concurrent driver transactions allowed to wait on L0 (1..2), the rest of the pool is kept                                                           |
+| `COMMERCE_DRIVE_WORKERS`     | `4`       | driver workers per replica (min 2; one stays reserved for ORDER_PAID / DISPUTE)                                                                     |
+| `COMMERCE_DRIVE_TICK_MS`     | `5000`    | driver poll period                                                                                                                                  |
+| `PG_DIRECT_PORT`             | `PG_PORT` | direct (non-pooled) port used by DBOS                                                                                                               |
+| `STRIPE_WEBHOOK_AWAIT_MS`    | `5000`    | how long the webhook waits for ORDER_PAID before answering "enqueued"                                                                               |
+| `VAT_REGISTRATIONS_JSON`     | `{}`      | TINs only, e.g. `{"AZ":"AZ1234567890"}` (keys AZ/KZ/GE/UZ/UA); rates are code constants; AZ TIN is required when `AZ_VAT_REGIME=POST_STS_INCLUSIVE` |
+| `OPS_DATABASE_URL`           | none      | ops CLI only (required there): login role that is a member of `ops_admin`; `app_core` and superusers are refused                                    |
+
+Ops CLI (manual payout / failed refund resolution, two steps, every write audited in
+`commerce.settlement_resolution_audit`):
+
+```sh
+pnpm --filter @prometheus/core ops:resolve-obligation -- --obligation <id> --operator <name> --claim
+pnpm --filter @prometheus/core ops:resolve-obligation -- --obligation <id> --operator <name> --settle --resolution <R> --external-ref <ref> --note-code <N> [--ticket-ref OPS-<n>]
+pnpm --filter @prometheus/core ops:resolve-obligation -- --obligation <id> --operator <name> --abort-claim
+```
+
+Exit codes: 0 applied, 2 usage, 3 refused (vendor block, stale snapshot, wrong state), 1 failure. Local setup: `pnpm db:dev-roles`
+(local profile only, idempotent) sets the dev password of `dbos_sys` from `.secrets/dbos_sys_db_password` and creates the
+LOGIN role `ops_local` with `GRANT ops_admin TO ops_local WITH INHERIT FALSE, SET TRUE` (the CLI uses an explicit
+`SET LOCAL ROLE ops_admin`; the login itself holds no privilege). Password: `.secrets/ops_local_db_password` (default
+`dev_ops_local`); export `OPS_DATABASE_URL=postgres://ops_local:<password>@localhost:5432/<db>`. No LOGIN role or
+password is ever created by a migration (`pnpm db:verify` rejects password literals in migrations from 0007 on); in
+production the `dbos_sys` password and the human ops logins come from the secret store.
+Run `pnpm db:dev-roles` once after creating a fresh local cluster (before the integration tests or `pnpm dev`).
+
 ```sh
 PROMETHEUS_VAULT_DIR=/abs/vault pnpm smoke:t4     # gate 9: <18 student -> intake -> quote -> parent link -> pay -> receipt -> chain-verify
 pnpm --filter @prometheus/core chain-verify        # exit 0 only when both compliance chains verify

@@ -1,35 +1,21 @@
-import type { CartItem } from '@prometheus/contracts';
-import type { Database, DB } from '@prometheus/db';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
-import { sql, type Transaction } from 'kysely';
-import {
-  SWAPPABLE_STATUSES,
-  insertApplicationsIn,
-  lockApplicationIn,
-  scheduleTimerIn,
-  setApplicationStatusIn,
-} from '../../apps/index.js';
-import { catalogKey } from '../domain/cart-pricing.js';
-import { checkCartItem, isPricingTier } from '../domain/rules.js';
-import type {
-  OrderItemView,
-  PostPaymentStore,
-  ScenarioAOutcome,
-  SwapOutcome,
-  VestOutcome,
-} from '../app/ports.js';
-import { commerceTx, loadCatalogEntries, loadPrices } from './commerce-reads.js';
-import { creditEarnIn, creditTransitionIn, headsOfRootIn } from './credit-ledger.js';
-import { loadOrder, toItemView } from './order-views.js';
+import type { Transaction } from 'kysely';
+import type { DB } from '@prometheus/db';
+import { scheduleTimerIn } from '../../apps/index.js';
+import type { PostPaymentStore, VestOutcome } from '../app/ports.js';
+import type { CommerceRunner } from './commerce-runner.js';
+import { creditTransitionIn, headsOfRootIn } from './credit-ledger.js';
+import { lockOrder } from './locks.js';
 
 /**
- * Post-payment units of work (ENG-T4 §4.1, §4.3): pre-submission swaps, the Scenario A choice, WF-09 reward vesting,
- * credit expiry and the U-2 commerce cleanup. Every credit movement goes through the SECURITY DEFINER ledger
- * functions inside a SERIALIZABLE transaction.
+ * Post-payment units of work that remain in M-A (ENG-T4 §4.4 `WF-09`, §4.3 credit expiry): reward vesting and the
+ * expiry of credit heads. Both are idempotent single commits under L0 (`runner.driver`, the lowest priority); they
+ * are invoked by WF-21 timer handlers, never by a request. Every credit movement goes through the SECURITY DEFINER
+ * ledger functions. Swaps, the Scenario A choice and the U-2 cleanup are deferred (M-B / T5 / M-C) and answer 503.
  */
 type Trx = Transaction<DB>;
 
-const U2_JUSTIFICATION = 'U-2 account deletion (GDPR Art. 17): unvested credit withdrawn';
+const PRIORITY = 8;
 
 interface Signals {
   readonly email: string | null;
@@ -69,7 +55,7 @@ function collides(a: Signals, b: Signals): boolean {
 
 export class KyselyPostPaymentStore implements PostPaymentStore {
   constructor(
-    private readonly db: Database,
+    private readonly runner: CommerceRunner,
     private readonly ids: IdGen,
     private readonly clock: ClockPort,
   ) {}
@@ -88,189 +74,31 @@ export class KyselyPostPaymentStore implements PostPaymentStore {
     });
   }
 
-  swap(applicantId: string, applicationId: string, item: CartItem): Promise<SwapOutcome> {
-    return commerceTx(this.db, async (trx): Promise<SwapOutcome> => {
-      const app = await lockApplicationIn(trx, applicationId, applicantId);
-      if (app === undefined) return { kind: 'NOT_FOUND' };
-      if (app.swapLockedAt !== null || !SWAPPABLE_STATUSES.some((s) => s === app.status))
-        return { kind: 'LOCKED' };
-      const order = await loadOrder(trx, app.orderId, true);
-      const old = order?.items.find((i) => i.id === app.orderItemId);
-      if (order === undefined || old === undefined) return { kind: 'NOT_FOUND' };
-      const entry = (await loadCatalogEntries(trx, [item])).get(
-        catalogKey(item.program_id, item.admission_season),
-      );
-      const verdict = checkCartItem(entry, this.clock.now());
-      if (verdict !== 'OK' || entry === undefined || !isPricingTier(entry.pricingTier)) {
-        return {
-          kind: 'PRICING_FAILED',
-          failure: { kind: verdict === 'OK' ? 'OUT_OF_CATALOG' : verdict, programId: item.program_id },
-        };
-      }
-      const newPrice = (await loadPrices(trx, order.catalogUsed))[entry.pricingTier];
-      if (newPrice > old.effectiveCash) {
-        return {
-          kind: 'PAYMENT_REQUIRED',
-          deltaCents: newPrice - old.effectiveCash,
-          oldItemId: old.id,
-          paidCashCents: old.effectiveCash,
-        };
-      }
-      await setApplicationStatusIn(trx, app.id, 'SWAPPED_CLOSED');
-      await trx
-        .updateTable('commerce.order_item')
-        .set({ item_status: 'SWAPPED_PRE_PREFILL' })
-        .where('id', '=', old.id)
-        .execute();
-      const newItemId = this.ids.next();
-      await trx
-        .insertInto('commerce.order_item')
-        .values({
-          id: newItemId,
-          order_id: order.id,
-          program_id: entry.programId,
-          program_season_spec_id: entry.programSeasonSpecId,
-          admission_season: entry.admissionSeason,
-          pricing_tier_code: entry.pricingTier,
-          unit_price_eur_cents: newPrice.toString(),
-          discount_eur_cents: '0',
-          effective_cash_eur_cents: newPrice.toString(),
-        })
-        .execute();
-      const [newApplicationId] = await insertApplicationsIn(trx, this.ids, [
-        {
-          applicantId,
-          orderId: order.id,
-          orderItemId: newItemId,
-          programId: entry.programId,
-          programSeasonSpecId: entry.programSeasonSpecId,
-          admissionSeason: entry.admissionSeason,
-        },
-      ]);
-      const credit = old.effectiveCash - newPrice;
-      if (credit > 0n) {
-        const rootId = await creditEarnIn(trx, this.ids, {
-          applicantId,
-          creditType: 'SWAP_CREDIT',
-          initialStatus: 'AVAILABLE',
-          amountCents: credit,
-          seasonCode: order.seasonCode,
-          reasonCode: 'PRE_PREFILL_SWAP_CREDIT',
-          orderId: order.id,
-          orderItemId: old.id,
-        });
-        await this.scheduleExpiryIn(trx, rootId);
-      }
-      return { kind: 'SWAPPED', applicationId: newApplicationId ?? '', swapCreditCents: credit };
-    });
-  }
-
-  async scenarioAItem(
-    applicantId: string,
-    orderId: string,
-    itemId: string,
-  ): Promise<OrderItemView | undefined> {
-    const r = await this.db
-      .selectFrom('commerce.order_item as i')
-      .innerJoin('commerce.order as o', 'o.id', 'i.order_id')
-      .selectAll('i')
-      .where('i.id', '=', itemId)
-      .where('i.order_id', '=', orderId)
-      .where('o.applicant_id', '=', applicantId)
-      .executeTakeFirst();
-    return r === undefined ? undefined : toItemView(r);
-  }
-
-  private async pendingItemIn(trx: Trx, itemId: string) {
-    return trx
-      .selectFrom('commerce.order_item as i')
-      .innerJoin('commerce.order as o', 'o.id', 'i.order_id')
-      .select([
-        'i.id',
-        'i.order_id',
-        'i.effective_cash_eur_cents',
-        'o.applicant_id',
-        'o.season_code',
-        'o.order_ref',
-        'o.gross_eur_cents',
-      ])
-      .where('i.id', '=', itemId)
-      .where('i.item_status', '=', 'CREDITED_INELIGIBLE')
-      .where('i.scenario_a_choice_pending', '=', true)
-      .forUpdate()
-      .executeTakeFirst();
-  }
-
-  scenarioACredit(itemId: string): Promise<ScenarioAOutcome> {
-    return commerceTx(this.db, async (trx): Promise<ScenarioAOutcome> => {
-      const item = await this.pendingItemIn(trx, itemId);
-      if (item === undefined || item.applicant_id === null) return { kind: 'NOT_PENDING' };
-      const amount = BigInt(item.effective_cash_eur_cents);
-      const rootId = await creditEarnIn(trx, this.ids, {
-        applicantId: item.applicant_id,
-        creditType: 'SWAP_CREDIT',
-        initialStatus: 'AVAILABLE',
-        amountCents: amount,
-        seasonCode: item.season_code,
-        reasonCode: 'SCENARIO_A',
-        orderId: item.order_id,
-        orderItemId: item.id,
-      });
-      await this.scheduleExpiryIn(trx, rootId);
-      await trx
-        .updateTable('commerce.order_item')
-        .set({ scenario_a_choice_pending: false })
-        .where('id', '=', item.id)
-        .execute();
-      return { kind: 'DONE', amountCents: amount, orderRef: item.order_ref };
-    });
-  }
-
-  scenarioARefunded(itemId: string): Promise<ScenarioAOutcome> {
-    return commerceTx(this.db, async (trx): Promise<ScenarioAOutcome> => {
-      const item = await this.pendingItemIn(trx, itemId);
-      if (item === undefined) return { kind: 'NOT_PENDING' };
-      await trx
-        .updateTable('commerce.order_item')
-        .set({
-          refunded_eur_cents: item.effective_cash_eur_cents,
-          item_status: 'REFUNDED',
-          scenario_a_choice_pending: false,
-        })
-        .where('id', '=', item.id)
-        .execute();
-      const refunded = await trx
-        .selectFrom('commerce.order_item')
-        .select((eb) => eb.fn.sum<string>('refunded_eur_cents').as('total'))
-        .where('order_id', '=', item.order_id)
-        .executeTakeFirstOrThrow();
-      const full = BigInt(refunded.total) >= BigInt(item.gross_eur_cents);
-      await trx
-        .updateTable('commerce.order')
-        .set({ status: full ? 'REFUNDED' : 'PARTIALLY_REFUNDED' })
-        .where('id', '=', item.order_id)
-        .where('status', 'in', ['PAID', 'PARTIALLY_REFUNDED'])
-        .execute();
-      return { kind: 'DONE', amountCents: BigInt(item.effective_cash_eur_cents), orderRef: item.order_ref };
-    });
-  }
-
   vest(targetId: string, target: 'CREDIT' | 'CAC_PAYOUT'): Promise<VestOutcome> {
-    return commerceTx(this.db, async (trx): Promise<VestOutcome> => {
+    return this.runner.driver(PRIORITY, async (trx): Promise<VestOutcome> => {
       if (target === 'CAC_PAYOUT') {
+        const row = await trx
+          .selectFrom('commerce.cac_payout')
+          .select('referee_order_id')
+          .where('id', '=', targetId)
+          .executeTakeFirst();
+        if (row === undefined) return 'NOT_PENDING';
+        // L2 (the referee order) before L9 (the payout row)
+        const order = await lockOrder(trx, row.referee_order_id);
         const payout = await trx
-          .selectFrom('commerce.cac_payout as p')
-          .innerJoin('commerce.order as o', 'o.id', 'p.referee_order_id')
-          .select(['p.status', 'o.status as order_status'])
-          .where('p.id', '=', targetId)
+          .selectFrom('commerce.cac_payout')
+          .select('status')
+          .where('id', '=', targetId)
           .forUpdate()
           .executeTakeFirst();
-        if (payout === undefined || payout.status !== 'PENDING_VEST') return 'NOT_PENDING';
-        const bad = ['REFUNDED', 'CANCELLED', 'DISPUTED', 'FAILED'].includes(payout.order_status);
+        if (payout === undefined || payout.status !== 'PENDING_VEST' || order === undefined)
+          return 'NOT_PENDING';
+        const bad = ['REFUNDED', 'CANCELLED', 'DISPUTED', 'FAILED'].includes(order.status);
         await trx
           .updateTable('commerce.cac_payout')
           .set({ status: bad ? 'CLAWED_BACK' : 'APPROVED' })
           .where('id', '=', targetId)
+          .where('status', '=', 'PENDING_VEST')
           .execute();
         return bad ? 'CLAWED_BACK' : 'APPROVED';
       }
@@ -302,53 +130,16 @@ export class KyselyPostPaymentStore implements PostPaymentStore {
     });
   }
 
+  /** Expires the AVAILABLE heads of a root whose own expiry has passed; a future head (a +45 d refund extension) is left alone (R-4). */
   expireCreditRoot(rootId: string): Promise<number> {
-    return commerceTx(this.db, async (trx) => {
+    return this.runner.driver(PRIORITY, async (trx) => {
       let n = 0;
       for (const h of await headsOfRootIn(trx, rootId)) {
-        if (h.status !== 'AVAILABLE') continue;
+        if (h.status !== 'AVAILABLE' || h.expiresAt.getTime() > this.clock.now().getTime()) continue;
         await creditTransitionIn(trx, this.ids, h.id, 'EXPIRED', 'EXPIRY');
         n += 1;
       }
       return n;
-    });
-  }
-
-  prepareAccountDeletion(applicantId: string): Promise<string[]> {
-    return commerceTx(this.db, async (trx) => {
-      const heads = await trx
-        .selectFrom('commerce.credit_head')
-        .select(['id', 'status'])
-        .where('applicant_id', '=', applicantId)
-        .where('status', 'in', ['AVAILABLE', 'PENDING_VEST', 'PENDING_PASSPORT_MRZ', 'HELD_SIBLING_REVIEW'])
-        .execute();
-      for (const h of heads) {
-        if (h.id === null) continue;
-        if (h.status === 'AVAILABLE') await creditTransitionIn(trx, this.ids, h.id, 'EXPIRED', 'EXPIRY');
-        else await creditTransitionIn(trx, this.ids, h.id, 'CLAWED_BACK', 'OPS_CORRECTION', U2_JUSTIFICATION);
-      }
-      // referral codes nobody used die with the account (a used one is still referenced by its orders)
-      await trx
-        .deleteFrom('commerce.promo_code')
-        .where('owner_applicant_id', '=', applicantId)
-        .where((eb) =>
-          eb.not(
-            eb.exists(
-              eb
-                .selectFrom('commerce.order')
-                .select(sql`1`.as('x'))
-                .whereRef('commerce.order.promo_code', '=', 'commerce.promo_code.code'),
-            ),
-          ),
-        )
-        .execute();
-      const orders = await trx
-        .updateTable('commerce.order')
-        .set({ guardian_name: null, guardian_email: null })
-        .where('applicant_id', '=', applicantId)
-        .returning('id')
-        .execute();
-      return orders.map((o) => o.id);
     });
   }
 }

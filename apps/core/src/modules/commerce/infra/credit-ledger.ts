@@ -7,8 +7,11 @@ import type { CreditAllocation } from '../domain/pricing.js';
 /**
  * The ONLY write path into `commerce.credit_ledger`: the SECURITY DEFINER functions of migration 0005 (app_core has
  * no INSERT / UPDATE / DELETE on the table; the append-only trigger and the deferred leaf-conservation constraint
- * trigger back them up). Callers run these inside SERIALIZABLE transactions: the `€150` / season PROMO_CREDIT cap
- * and head uniqueness (`supersedes_id` / `split_from_id` UNIQUE) are then exact under concurrency.
+ * trigger back them up). Callers run inside a COMMERCE transaction (READ COMMITTED under the L0 mutex). The season
+ * PROMO_CREDIT cap (EUR 150) is owned by L0 ALONE: every promo-root creator runs in T-PAID, so the cap read and the root
+ * insert are never concurrent; the cap trigger is a read-then-insert and is NOT exact on its own. Any promo-root writer
+ * outside T-PAID needs an ADR and its own cap owner. Head uniqueness (`supersedes_id` / `split_from_id` UNIQUE) is a
+ * DB constraint and holds regardless of the lock.
  */
 type Trx = Transaction<DB>;
 
@@ -99,12 +102,13 @@ export interface HeadRow {
   readonly amount: bigint;
   readonly applicantId: string;
   readonly orderId: string | null;
+  readonly expiresAt: Date;
 }
 
 export async function headsOfRootIn(trx: Trx, rootId: string): Promise<HeadRow[]> {
   const rows = await trx
     .selectFrom('commerce.credit_head')
-    .select(['id', 'root_id', 'status', 'amount_eur_cents', 'applicant_id', 'order_id'])
+    .select(['id', 'root_id', 'status', 'amount_eur_cents', 'applicant_id', 'order_id', 'expires_at'])
     .where('root_id', '=', rootId)
     .execute();
   return rows.flatMap((r) =>
@@ -112,7 +116,8 @@ export async function headsOfRootIn(trx: Trx, rootId: string): Promise<HeadRow[]
     r.root_id === null ||
     r.status === null ||
     r.amount_eur_cents === null ||
-    r.applicant_id === null
+    r.applicant_id === null ||
+    r.expires_at === null
       ? []
       : [
           {
@@ -122,6 +127,7 @@ export async function headsOfRootIn(trx: Trx, rootId: string): Promise<HeadRow[]
             amount: BigInt(r.amount_eur_cents),
             applicantId: r.applicant_id,
             orderId: r.order_id,
+            expiresAt: r.expires_at,
           },
         ],
   );

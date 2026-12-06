@@ -16,6 +16,8 @@ async function main(): Promise<void> {
   const server = serve({ fetch, port: config.httpPort, hostname: '127.0.0.1' }, (info) =>
     console.log(JSON.stringify({ service: 'core', listening: `http://127.0.0.1:${info.port}` })),
   );
+  // COMMERCE_DRIVE: the settlement workers run in this process (4 per replica, 1 reserved for payments / disputes)
+  runtime.commerce.driver.start();
   // the 60 s sweep (A1 isolated jobs): voice reconcile / re-drive, TTL + tombstone purges, WF-21 due timers
   let sweeping = false;
   const timer =

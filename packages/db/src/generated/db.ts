@@ -131,6 +131,7 @@ export interface CommerceQuote {
 export interface CommerceOrder {
   applicant_id: string | null;
   az_vat_regime: string;
+  card_bin_country: string | null;
   catalog_used: string;
   close_reason: string | null;
   created_at: Generated<Timestamp>;
@@ -146,6 +147,7 @@ export interface CommerceOrder {
   order_ref: string;
   paid_at: Timestamp | null;
   paid_by_role: string | null;
+  payer_email: string | null;
   payment_window_expires_at: Timestamp;
   priced_inputs_json: Json;
   priced_sha256: string;
@@ -154,6 +156,7 @@ export interface CommerceOrder {
   promo_credit_used_eur_cents: Generated<Int8>;
   promo_discount_eur_cents: Generated<Int8>;
   provider_payment_intent_id: string | null;
+  receipt_snapshot_json: Json | null;
   requires_guardian: Generated<boolean>;
   season_code: string;
   status: string;
@@ -169,14 +172,17 @@ export interface CommerceOrderItem {
   created_at: Generated<Timestamp>;
   discount_eur_cents: Generated<Int8>;
   effective_cash_eur_cents: Int8;
+  entitled_value_eur_cents: Int8;
   id: string;
   item_status: Generated<string>;
   order_id: string;
   pricing_tier_code: string;
   program_id: string;
   program_season_spec_id: string;
+  promo_credit_backed_eur_cents: Generated<Int8>;
   refunded_eur_cents: Generated<Int8>;
   scenario_a_choice_pending: Generated<boolean>;
+  source_payment_legs_json: Generated<Json>;
   unit_price_eur_cents: Int8;
 }
 
@@ -198,7 +204,48 @@ export interface CommercePromoCode {
   discount_eur_cents: Generated<Int8>;
   kind: string;
   owner_applicant_id: string | null;
+  owner_erased_at: Timestamp | null;
   partner_bounty_cents: Int8 | null;
+}
+
+export interface CommerceSettlementMutex {
+  id: Generated<boolean>;
+}
+
+export interface CommerceSettlementObligation {
+  amount_eur_cents: Int8 | null;
+  attempts: Generated<number>;
+  consecutive_failures: Generated<number>;
+  created_at: Generated<Timestamp>;
+  dedupe_key: string;
+  dispute_status: string | null;
+  failure_epoch: Generated<number>;
+  first_create_sent_at: Timestamp | null;
+  first_succeeded_at: Timestamp | null;
+  id: string;
+  kind: string;
+  last_error: string | null;
+  ops_resolution: string | null;
+  order_id: string | null;
+  order_item_id: string | null;
+  payment_intent_id: string | null;
+  reason_code: string;
+  status: Generated<string>;
+  updated_at: Generated<Timestamp>;
+  vendor_refund_id: string | null;
+}
+
+export interface CommerceSettlementResolutionAudit {
+  action: string;
+  created_at: Generated<Timestamp>;
+  external_ref: string | null;
+  id: Generated<string>;
+  note_code: string;
+  obligation_id: string;
+  operator_id: string;
+  payee_verified_same_as_payer: Generated<boolean>;
+  resolution: string | null;
+  ticket_ref: string | null;
 }
 
 export interface CommerceStripeEvent {
@@ -206,6 +253,11 @@ export interface CommerceStripeEvent {
   id: string;
   payload_allowlisted: Json;
   received_at: Generated<Timestamp>;
+}
+
+export interface ComplianceApplicantVatEvidenceLink {
+  applicant_id: string;
+  evidence_id: string;
 }
 
 export interface ComplianceChainHead {
@@ -240,6 +292,7 @@ export interface ComplianceNonEuVatEvidence {
   client_ip: string | null;
   created_at: Generated<Timestamp>;
   declared_residency: string;
+  evidence_phase: Generated<string>;
   fx_rate: Generated<Numeric>;
   fx_rate_source: Generated<string>;
   field_digests_json: Json;
@@ -302,9 +355,11 @@ export interface IdentityApplicant {
   attribution_json: Generated<Json>;
   citizenship_country: string | null;
   created_at: Generated<Timestamp>;
+  deletion_requested_at: Timestamp | null;
   dob: string | null;
   email_canonical_hmac: string;
   email_verified_at: Timestamp | null;
+  first_deletion_requested_at: Timestamp | null;
   full_name_latin: string | null;
   google_sub: string | null;
   human_takeover_active: Generated<boolean>;
@@ -729,7 +784,11 @@ export interface DB {
   "commerce.order_item": CommerceOrderItem;
   "commerce.parent_pay_link": CommerceParentPayLink;
   "commerce.promo_code": CommercePromoCode;
+  "commerce.settlement_mutex": CommerceSettlementMutex;
+  "commerce.settlement_obligation": CommerceSettlementObligation;
+  "commerce.settlement_resolution_audit": CommerceSettlementResolutionAudit;
   "commerce.stripe_event": CommerceStripeEvent;
+  "compliance.applicant_vat_evidence_link": ComplianceApplicantVatEvidenceLink;
   "compliance.chain_head": ComplianceChainHead;
   "compliance.checkout_attestation_log": ComplianceCheckoutAttestationLog;
   "compliance.non_eu_vat_evidence": ComplianceNonEuVatEvidence;

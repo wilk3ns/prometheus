@@ -40,7 +40,12 @@ const VENDOR_OWNERS = [
     owner: '^packages/infra-adapters/(local/valkey-cache|valkey/valkey-rate-limiter)[.]ts$',
   },
   { sdk: '@azure', path: '(^|/)node_modules/@azure/', owner: '^packages/infra-adapters/azure/' },
-  { sdk: 'pg', path: '(^|/)node_modules/pg/', owner: '^packages/db/src/factory[.]ts$' },
+  {
+    sdk: 'pg',
+    path: '(^|/)node_modules/pg/',
+    // the pool factory, plus the one test-only fault-injection module of the same package (connection-loss ITs)
+    owner: '^packages/db/(src/factory|test/pg-fault-support)[.]ts$',
+  },
   {
     sdk: 'kysely',
     path: '(^|/)node_modules/kysely/',

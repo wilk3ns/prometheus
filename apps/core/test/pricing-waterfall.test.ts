@@ -70,7 +70,7 @@ const inputArb = fc
           },
     promoUnknown: false,
     credits: g.credits,
-    tax: { jurisdiction: g.jurisdiction, azVatRegime: g.regime, registrations: { KZ: { rateBps: 1200n } } },
+    tax: { jurisdiction: g.jurisdiction, azVatRegime: g.regime, vatTin: { KZ: 'KZ123456789012' } },
   }));
 
 const sum = (xs: readonly bigint[]) => xs.reduce((a, b) => a + b, 0n);
@@ -174,7 +174,7 @@ describe('[T4-G3] pricing waterfall: non-stacking, conservation, VAT and Stripe 
         }
         const unregistered = priceCart({
           ...input,
-          tax: { ...input.tax, jurisdiction: 'UZ', registrations: {} },
+          tax: { ...input.tax, jurisdiction: 'UZ', vatTin: {} },
         });
         if (unregistered.ok) expect.unreachable('UZ without a VAT registration must be refused');
         else expect(['VAT_REGISTRATION_PENDING', 'MIN_CART_2_APPS_115_EUR']).toContain(unregistered.error);
@@ -237,7 +237,7 @@ describe('[T4-G3] worst-case OPTION_C floor margin >= 49% (post-VAT, card fee, m
       promo: { code: 'IELTS-1', kind: 'IELTS_PARTNER', active: true, ownerApplicantId: null },
       promoUnknown: false,
       credits: [],
-      tax: { jurisdiction: 'AZ', azVatRegime: 'POST_STS_INCLUSIVE', registrations: {} },
+      tax: { jurisdiction: 'AZ', azVatRegime: 'POST_STS_INCLUSIVE', vatTin: {} },
     });
     expect(r.ok).toBe(true);
     if (!r.ok) return;
@@ -259,7 +259,7 @@ describe('[T4-G3] worst-case OPTION_C floor margin >= 49% (post-VAT, card fee, m
           tax: {
             jurisdiction: 'AZ',
             azVatRegime: postSts ? 'POST_STS_INCLUSIVE' : 'PRE_STS_BETA',
-            registrations: {},
+            vatTin: {},
           },
         });
         if (!r.ok) return;

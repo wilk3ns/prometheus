@@ -27,15 +27,15 @@ export interface PaymentFacts {
   /** Billing / receipt email the payer entered, when known. */
   readonly payerEmail: string | undefined;
   readonly amountRefundedCents: bigint;
+  /** Payment method type of the charge (`card`), or `undefined` when the vendor has not reported one yet (Transient). */
+  readonly paymentMethodType: string | undefined;
 }
 
 export interface IntentRequest {
   readonly orderId: string;
   readonly amountCents: bigint;
   readonly pricedSha256: string;
-  /** Present when the order already has an intent: it is updated in place (amount + metadata). */
-  readonly existingIntentId: string | undefined;
-  /** Vendor idempotency key (e.g. `pi:${order_id}` or `reprice:${order_id}:${hash}`). */
+  /** Vendor idempotency key (e.g. `pi:${order_id}:${priced_sha256}:${nonce}`). */
   readonly idempotencyKey: string;
 }
 
@@ -54,10 +54,76 @@ export interface StripeWebhookEvent {
   readonly disputeId: string | undefined;
   readonly declineCode: string | undefined;
   readonly cardBinCountry: string | undefined;
+  /** `re_...` of refund.created / updated / failed. */
+  readonly refundId: string | undefined;
+  /** `metadata.obligation_id` of a refund event (set by our createRefund), when present. */
+  readonly refundObligationId: string | undefined;
+  /** Dispute lifecycle status of charge.dispute.* events (`needs_response`, `won`, `warning_closed`, ...). */
+  readonly disputeStatus: string | undefined;
+  readonly disputeAmountCents: bigint | undefined;
+  /** `metadata.order_id` carried by the event object itself (a PaymentIntent event), when present. */
+  readonly metadataOrderId: string | undefined;
 }
 
+export type RefundStatus = 'pending' | 'requires_action' | 'succeeded' | 'failed' | 'canceled';
+
+export interface RefundFacts {
+  readonly refundId: string;
+  readonly paymentIntentId: string;
+  readonly status: RefundStatus;
+  readonly amountCents: bigint;
+  /** `metadata.obligation_id` we stamped on the refund (adoption key for a lost create response). */
+  readonly obligationId: string | undefined;
+  /** Stripe `failure_reason` of a failed refund (`expired_or_canceled_card`, ...), when the vendor reports one. */
+  readonly failureReason?: string | undefined;
+}
+
+export interface DisputeFacts {
+  readonly disputeId: string;
+  readonly paymentIntentId: string;
+  readonly status: string;
+  readonly amountCents: bigint;
+}
+
+export interface RefundRequest {
+  readonly paymentIntentId: string;
+  /** Full refund when undefined. */
+  readonly amountCents: bigint | undefined;
+  readonly obligationId: string;
+  /** `refund:${obligation_id}:a0` (Q3: a failed refund is never re-created under a new key). */
+  readonly idempotencyKey: string;
+}
+
+/** TRANSIENT: the vendor could not be reached or answered with a retryable error. `accountWide`: a key / balance /
+ *  permission problem that affects every refund (the obligation re-arms; one throttled P0 tells ops). */
 export class PaymentProviderError extends Error {
   override readonly name = 'PaymentProviderError';
+  constructor(
+    message: string,
+    readonly accountWide: boolean = false,
+  ) {
+    super(message);
+  }
+}
+
+/** PERMANENT_REJECTED: the vendor refuses this refund for good (never retried; a human takes over). */
+export class PaymentRejectedError extends Error {
+  override readonly name = 'PaymentRejectedError';
+  constructor(
+    readonly vendorCode: string,
+    readonly kind: 'REJECTED' | 'DISPUTED',
+  ) {
+    super(`rejected: ${vendorCode}`);
+  }
+}
+
+/** ALREADY_DONE: the intent / refund is no longer in the state we assumed. The caller RE-READS; it never settles
+ *  from this error code alone. */
+export class PaymentStateChangedError extends Error {
+  override readonly name = 'PaymentStateChangedError';
+  constructor(readonly vendorCode: string) {
+    super(`state changed: ${vendorCode}`);
+  }
 }
 
 /** The intent is in a state that refuses the operation (e.g. cancel after it just succeeded). */
@@ -66,20 +132,22 @@ export class PaymentUnexpectedStateError extends Error {
 }
 
 export interface PaymentPort {
-  /** Creates (or updates the amount / metadata of) the order's PaymentIntent. @throws PaymentProviderError */
-  createOrUpdatePaymentIntent(request: IntentRequest): Promise<MintedIntent>;
+  /** Card-only PaymentIntent (`payment_method_types: ['card']`, no automatic payment methods). @throws PaymentProviderError */
+  createPaymentIntent(request: IntentRequest): Promise<MintedIntent>;
   /** @throws PaymentProviderError */
   retrievePaymentFacts(intentId: string): Promise<PaymentFacts>;
   /** ENG-T4 Q7: idempotent replays re-read the client secret here instead of storing it. */
   retrieveClientSecret(intentId: string): Promise<string>;
   /** @throws PaymentUnexpectedStateError when the intent can no longer be canceled; PaymentProviderError otherwise */
   cancelPaymentIntent(intentId: string, idempotencyKey: string): Promise<void>;
-  /** Full refund when `amountCents` is undefined. @throws PaymentProviderError */
-  refundPaymentIntent(
-    intentId: string,
-    amountCents: bigint | undefined,
-    idempotencyKey: string,
-  ): Promise<{ readonly refundId: string }>;
+  /** Timeout 15 s, no automatic network retries. @throws PaymentRejectedError | PaymentStateChangedError | PaymentProviderError */
+  createRefund(request: RefundRequest): Promise<RefundFacts>;
+  /** @throws PaymentProviderError */
+  retrieveRefund(refundId: string): Promise<RefundFacts>;
+  /** Every refund of the intent (adoption by `metadata.obligation_id`, `rem` computation). @throws PaymentProviderError */
+  listRefunds(intentId: string): Promise<readonly RefundFacts[]>;
+  /** @throws PaymentProviderError */
+  listDisputes(intentId: string): Promise<readonly DisputeFacts[]>;
   /**
    * Verifies `Stripe-Signature` (HMAC-SHA256 over `${t}.${rawBody}`, timestamp tolerance) on the RAW body and returns
    * the allowlisted event, or `undefined` when the signature is invalid. Constant-time comparison.

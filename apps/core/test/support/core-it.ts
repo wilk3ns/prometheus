@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import { randomInt, randomUUID } from 'node:crypto';
 import { loadAiConfig, loadCoreConfig } from '@prometheus/config';
 import { copySha256, type Locale } from '@prometheus/copy';
@@ -19,12 +20,40 @@ export interface Harness {
   close(): Promise<void>;
 }
 
+/** One quiesce per test file (module state is per file): the first harness of a file discards work left by earlier files. */
+let orphansQuiesced = false;
+
+/**
+ * Integration files share one database. Timers and obligations that an EARLIER file left behind belong to a harness
+ * (and a fake Stripe) that no longer exists: running them in this file's `timeTravel` / drain only produces vendor
+ * errors and makes the file's own work wait behind a backlog that depends on file order (the root cause of the
+ * flaky `/pay/resolve` and `[M-6]` ITs in a full run). They are closed here, before the file's first harness runs.
+ */
+async function quiesceOrphans(runtime: DevRuntime): Promise<void> {
+  await sql`UPDATE apps.due_timer SET cancelled_at = now() WHERE fired_at IS NULL AND cancelled_at IS NULL`.execute(
+    runtime.db,
+  );
+  await sql`UPDATE commerce.settlement_obligation
+               SET status = 'SUCCEEDED', reason_code = 'IT_ORPHAN_QUIESCED', updated_at = now()
+             WHERE status IN ('PENDING', 'VENDOR_PENDING')`.execute(runtime.db);
+}
+
+export interface HarnessOptions {
+  /** `false` skips the once-per-file orphan quiesce: ONLY for the failing control of `quiesce-orphans.it.ts`. */
+  readonly quiesceOrphans?: boolean;
+}
+
 export async function openHarness(
   env: Record<string, string> = {},
   prepare?: (adapters: DevAdapters) => void,
+  options: HarnessOptions = {},
 ): Promise<Harness> {
   const merged = { ...process.env, CLIENT_IP_HEADER: 'cf-connecting-ip', ...env };
   const runtime = await openDevRuntime(loadCoreConfig(merged), loadAiConfig(merged), prepare);
+  if (!orphansQuiesced && options.quiesceOrphans !== false) {
+    orphansQuiesced = true;
+    await quiesceOrphans(runtime);
+  }
   const built = buildApp(runtime);
   return { runtime, built, app: built.app, close: () => runtime.close() };
 }

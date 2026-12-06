@@ -187,7 +187,9 @@ describe('[T4-G6] parent pay, price re-validation and the compliance WORM chain'
     ]);
   });
 
-  it('409 PRICE_CHANGED when a reserved credit expired after link creation (reservation + PI amount updated), then success', async () => {
+  it('[S-2b] the confirmed offer is honoured as frozen: a reserved credit expiring after link creation re-prices nothing', async () => {
+    // S-2b replaces the 409 PRICE_CHANGED re-price of the parent checkout: the price, the catalog snapshot and the
+    // credits the student confirmed are final; only the live catalog gate is re-checked
     const s = await completedAccount(h, 'pay-reprice');
     // a SWAP_CREDIT root that expires a few seconds from now (append-only ledger: created_at backdated by the migrator)
     const rootId = randomUUID();
@@ -201,30 +203,17 @@ describe('[T4-G6] parent pay, price re-validation and the compliance WORM chain'
     const intentId = (await c.orderRow(link.orderId)).provider_payment_intent_id ?? '';
     const before = await c.fake().retrievePaymentFacts(intentId);
     await new Promise((r) => setTimeout(r, 9_000));
-    const changed = await checkout(link.token, link.quote['priced_sha256']);
-    expect(changed.status).toBe(409);
-    expect(changed.body['code']).toBe('PRICE_CHANGED');
-    const newSha = String(changed.body['new_priced_sha256']);
-    expect(newSha).not.toBe(link.quote['priced_sha256']);
-    const newTotals = changed.body['new_totals'] as Record<string, number>;
-    expect(newTotals['swap_credit_used_eur_cents']).toBe(0);
-    expect(newTotals['gross_eur_cents']).toBe(Number(before.amountCents) + 2000);
-    // [T4-REVIEW-C1][M-3] the old intent is never re-amounted: it is CANCELLED (its client secret is dead) and
-    // detached; the reservations follow the re-validated price
-    expect(c.fake().status(intentId)).toBe('canceled');
+    const again = await checkout(link.token, link.quote['priced_sha256']);
+    expect(again.status, JSON.stringify(again.body)).toBe(200);
+    expect(again.body['priced_sha256']).toBe(link.quote['priced_sha256']);
+    const order = await c.orderRow(link.orderId);
+    expect(order.priced_sha256).toBe(link.quote['priced_sha256']);
+    expect(order.provider_payment_intent_id).toBe(intentId);
+    expect(c.fake().status(intentId)).toBe('requires_payment_method');
     expect((await c.fake().retrievePaymentFacts(intentId)).amountCents).toBe(before.amountCents);
-    expect((await c.orderRow(link.orderId)).provider_payment_intent_id).toBeNull();
-    expect(c.fake().confirm(intentId, { outcome: 'succeeded' })).toBe('canceled');
-    expect((await c.heads(s.applicantId)).map((x) => x.status)).toEqual(['EXPIRED']);
-    const confirmed = await checkout(link.token, newSha);
-    expect(confirmed.status, JSON.stringify(confirmed.body)).toBe(200);
-    expect(confirmed.body['priced_sha256']).toBe(newSha);
-    const fresh = (await c.orderRow(link.orderId)).provider_payment_intent_id ?? '';
-    expect(fresh).not.toBe(intentId);
-    expect((await c.fake().retrievePaymentFacts(fresh)).amountCents).toBe(before.amountCents + 2000n);
-    // [M-3] while the payment is processing, nothing can be re-priced or re-signed
-    c.fake().confirm(fresh, { outcome: 'processing' });
-    const busy = await checkout(link.token, newSha);
+    // [M-3] while the payment is processing, nothing can be re-signed
+    c.fake().confirm(intentId, { outcome: 'processing' });
+    const busy = await checkout(link.token, link.quote['priced_sha256']);
     expect(busy.status).toBe(409);
     expect(String(busy.body['detail'])).toContain('PAYMENT_IN_PROGRESS');
   });
@@ -263,9 +252,14 @@ describe('[T4-G6] parent pay, price re-validation and the compliance WORM chain'
     expect(before.map((r) => r.records).every((n) => n > 0)).toBe(true);
     // redact one order's PII through the SECURITY DEFINER function; the chains still verify
     const { orderId } = await c.placeOrder(await c.buyer('pay-redact'), [cat.t1, cat.t3]);
-    expect(
-      (await h.runtime.commerce.compliance.redactOrderPii(orderId, 'GDPR erasure request')).valueOf(),
-    ).toBe(2);
+    // migration 0006: the application role may no longer call the redaction function (the U-2 cascade, M-C, is its
+    // only application path); redaction is an ops / superuser act
+    await expect(
+      h.runtime.commerce.compliance.redactOrderPii(orderId, 'GDPR erasure request'),
+    ).rejects.toMatchObject({ code: '42501' });
+    expect(adminSql(`SELECT compliance.redact_order_pii('${orderId}'::uuid, 'GDPR erasure request')`)).toBe(
+      '2',
+    );
     const row = await db
       .selectFrom('compliance.checkout_attestation_log')
       .select(['client_ip', 'user_agent', 'redacted_at', 'redaction_reason'])
@@ -284,7 +278,9 @@ describe('[T4-G6] parent pay, price re-validation and the compliance WORM chain'
     expect(after.find((r) => r.table === 'checkout_attestation_log')?.redacted).toBeGreaterThanOrEqual(1);
   });
 
-  it('U-2: a PAID account leaves 0 PII, its tax totals and unbroken chains; an unpaid account leaves 0 residue', async () => {
+  it('[U-2 / M-A gate] an account holding any order is not deleted: 503 ACCOUNT_DELETE_DEFERRED_TO_M_C, nothing changes', async () => {
+    // The cascade that keeps 0 PII, the tax totals and the unbroken chains of a PAID account is M-C scope: until it
+    // ships, every account with an order / credit / VAT-evidence row is refused, PAID or not.
     const email = `u2.paid.${randomUUID().slice(0, 8)}@example.test`;
     const s = await completedAccount(h, 'u2-paid', { full_name_latin: 'Rashad Quliyev' });
     await h.runtime.db
@@ -292,38 +288,33 @@ describe('[T4-G6] parent pay, price re-validation and the compliance WORM chain'
       .set({ personal_email: email })
       .where('id', '=', s.applicantId)
       .execute();
-    const { orderId, intentId, gross } = await c.placeOrder(s, [cat.t2, cat.t3]);
+    const { orderId, intentId } = await c.placeOrder(s, [cat.t2, cat.t3]);
     await c.pay(intentId, { payerEmail: email });
-    // the receipt run is asynchronous and blocks deletion (409) until it finished: wait for that exact condition
-    for (let i = 0; i < 100 && (await h.runtime.commerce.workflows.receiptPending(orderId)); i += 1) {
-      await new Promise((r) => setTimeout(r, 50));
-    }
-    expect((await c.orderRow(orderId)).vos_55_email_delivered_at).not.toBeNull();
+    await c.settle();
     expect((await c.orderRow(orderId)).status).toBe('PAID');
     const del = await call(h, 'DELETE', '/api/v1/account', { token: s.accessToken, body: { confirm: true } });
-    expect(del.status).toBe(204);
-    const kept = await c.orderRow(orderId);
-    expect(kept).toMatchObject({
-      applicant_id: null,
-      status: 'PAID',
-      guardian_name: null,
-      guardian_email: null,
-    });
-    expect(BigInt(kept.gross_eur_cents)).toBe(gross);
-    const residue = await piiResidue([s.applicantId, email, 'Rashad', 'Quliyev']);
-    expect(residue).toEqual([]);
+    expect(del.status).toBe(503);
+    expect(del.body['code']).toBe('ACCOUNT_DELETE_DEFERRED_TO_M_C');
+    expect((await c.orderRow(orderId)).applicant_id).toBe(s.applicantId);
     expect((await chains()).every((r) => r.ok)).toBe(true);
 
-    // unpaid (open) order: closed, redacted, nothing of the applicant left anywhere
     const u = await completedAccount(h, 'u2-unpaid', { full_name_latin: 'Nigar Aliyeva' });
     const open = await c.placeOrder(u, [cat.t1, cat.t3]);
+    const del2 = await call(h, 'DELETE', '/api/v1/account', {
+      token: u.accessToken,
+      body: { confirm: true },
+    });
+    expect(del2.status).toBe(503);
+    expect((await c.orderRow(open.orderId)).status).toBe('PENDING_PAYMENT');
+    expect(c.fake().status(open.intentId)).toBe('requires_payment_method');
+
+    // control: an account without any commerce row is still deleted
+    const clean = await completedAccount(h, 'u2-clean', { full_name_latin: 'Tahmina Cavadzade' });
     expect(
-      (await call(h, 'DELETE', '/api/v1/account', { token: u.accessToken, body: { confirm: true } })).status,
+      (await call(h, 'DELETE', '/api/v1/account', { token: clean.accessToken, body: { confirm: true } }))
+        .status,
     ).toBe(204);
-    expect((await c.orderRow(open.orderId)).status).toBe('CANCELLED');
-    expect(c.fake().status(open.intentId)).toBe('canceled');
-    expect(await piiResidue([u.applicantId, 'Nigar', 'Aliyeva'])).toEqual([]);
-    expect((await chains()).every((r) => r.ok)).toBe(true);
+    expect(await piiResidue([clean.applicantId, 'Tahmina', 'Cavadzade'])).toEqual([]);
   });
 
   /** Every readable table of the app schemas (dbos_core included) searched for the needles. */

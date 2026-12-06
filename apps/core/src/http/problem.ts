@@ -41,6 +41,11 @@ const TITLES: Readonly<Record<ErrorCode, string>> = {
   LINK_GONE: 'Payment link is no longer valid',
   SWAP_LOCKED: 'Application can no longer be swapped',
   ACCOUNT_DELETE_PAYMENT_IN_FLIGHT: 'A payment is still being processed; retry the deletion later',
+  SERVICE_UNAVAILABLE: 'Service temporarily unavailable; retry shortly',
+  SWAP_DEFERRED_TO_M_B: 'Programme swaps are not available yet',
+  UPGRADE_SWAP_DEFERRED_TO_T5: 'Upgrade swaps are not available yet',
+  SCENARIO_A_DEFERRED_TO_T5: 'The Scenario A choice is not available yet',
+  ACCOUNT_DELETE_DEFERRED_TO_M_C: 'Account deletion is unavailable for accounts with payment history',
 };
 
 export function problemBody(error: ApiError, traceId: string): ProblemDetails {
@@ -91,8 +96,28 @@ export const INTERNAL_STATUS = ERROR_STATUS.INTERNAL;
  */
 export function apiErrorOf(error: unknown): ApiError | undefined {
   if (error instanceof ApiError) return error;
+  if (error instanceof Error && error.name === 'DbBusyError') {
+    const failure = (error as Error & { failure?: string }).failure;
+    const detail =
+      failure === 'LOCK_TIMEOUT' || failure === 'LOCK_TIMEOUT_L0'
+        ? 'contention: lock timeout'
+        : failure === 'STATEMENT_TIMEOUT'
+          ? 'contention: statement timeout'
+          : 'contention: serialization retries exhausted';
+    return new ApiError('SERVICE_UNAVAILABLE', detail, { retryAfterSeconds: 3 });
+  }
+  if (error instanceof Error && error.name === 'DbSessionLostError') {
+    return new ApiError('SERVICE_UNAVAILABLE', 'contention: session lost', { retryAfterSeconds: 3 });
+  }
+  if (error instanceof Error && error.name === 'TxRetriesExhaustedError') {
+    return new ApiError('SERVICE_UNAVAILABLE', 'contention: serialization retries exhausted', {
+      retryAfterSeconds: 3,
+    });
+  }
   if (error instanceof Error && error.name === 'SerializableRetriesExhaustedError') {
-    return new ApiError('DEPENDENCY_DEGRADED', 'contention: retry', { retryAfterSeconds: 1 });
+    return new ApiError('DEPENDENCY_DEGRADED', 'contention: serialization retries exhausted', {
+      retryAfterSeconds: 1,
+    });
   }
   return undefined;
 }

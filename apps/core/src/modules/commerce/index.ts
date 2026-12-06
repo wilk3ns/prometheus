@@ -1,8 +1,7 @@
 /**
  * Public API of the `commerce` module (ENG-T4 §1, §3, §4): the pure bigint pricing waterfall, quotes, orders,
- * parent pay links, the append-only credit ledger, Stripe payment lifecycle (WF-01 / closeUnpaidOrder / WF-07 /
- * WF-09 / WF-10 / WF-18), pre-submission swaps and the Scenario A choice. Infra adapters are exported for the
- * composition root only.
+ * parent pay links, the append-only credit ledger and the settlement obligation machine (payment, close, refund,
+ * dispute, receipt, VAT evidence) behind the L0 runner. Infra adapters are exported for the composition root only.
  */
 export {
   priceCart,
@@ -15,6 +14,8 @@ export {
   largestRemainderSplit,
   pctHalfUp,
   FOUNDING_BETA_ORDER_LIMIT,
+  VAT_RATE_BPS,
+  type VatJurisdiction,
   PROMO_CODE_DISCOUNT_CENTS,
   STRIPE_MIN_CHARGE_CENTS,
   type CreditHeadInput,
@@ -29,6 +30,7 @@ export {
 } from './domain/pricing.js';
 export {
   contributionMarginBps,
+  marginFloorBps,
   cardFeeCents,
   DEFAULT_MARGIN_ASSUMPTIONS,
   type MarginAssumptions,
@@ -51,30 +53,50 @@ export {
   STUDENT_PAYMENT_WINDOW_MS,
   PROCESSING_REARM_ALERT,
 } from './domain/rules.js';
-export type {
-  Buyer,
-  CommerceConfig,
-  CommerceWorkflowsPort,
-  CloseOutcome,
-  OrderStore,
-  OrderView,
-  PaymentStore,
-  PostPaymentStore,
-} from './app/ports.js';
+export type { Buyer, CommerceConfig, OrderStore, OrderView, PostPaymentStore } from './app/ports.js';
 export {
   CheckoutService,
   tokenSha256,
   type CheckoutServiceDeps,
   type RejectedEvidencePort,
+  type RejectedWrite,
   type RequestFacts,
 } from './app/checkout-service.js';
 export { PayService, type PayIdempotencyPort } from './app/pay-service.js';
-export { PaymentLifecycle, StripeWebhooks } from './app/payment-lifecycle.js';
 export { PostPaymentService, commerceCleanupHook, type RedactionPort } from './app/post-payment-service.js';
-export { commerceTimerHandlers } from './app/timer-handlers.js';
 export { assertAttestations, renderReceipt, WAIVER_KEYS, GUARDIAN_KEY } from './app/copy-bound.js';
+export {
+  CommerceRunner,
+  PrioritySemaphore,
+  SemaphoreTimeoutError,
+  HTTP_SEMAPHORE,
+  COOLDOWN_MS,
+  type Trx,
+} from './infra/commerce-runner.js';
+export {
+  ObligationQueue,
+  ObligationWriter,
+  type Claimed,
+  type ObligationRow,
+} from './infra/obligation-store.js';
+export { PaidCommitter, type SignalHasher } from './infra/paid-commit.js';
+export { SettlementStore } from './infra/settlement-store.js';
 export { KyselyOrderStore } from './infra/kysely-order-store.js';
-export { KyselyPaymentStore, type SignalHasher } from './infra/kysely-payment-store.js';
 export { KyselyPostPaymentStore } from './infra/kysely-post-payment-store.js';
-export { registerCommerceWorkflows, orderPaidWorkflowId } from './infra/commerce-workflows.js';
+export { guardMailAgainstL0, guardPaymentsAgainstL0 } from './infra/l0-guard.js';
+export { SettlementHandlers } from './settlement/handlers.js';
+export { SettlementDriver, DEFAULT_DRIVER } from './settlement/driver.js';
+export { SettlementAudit } from './settlement/audit.js';
+export { ReceiptSender } from './settlement/receipts.js';
+export { StripeWebhooks } from './settlement/webhooks.js';
+export { commerceTimerHandlers } from './settlement/timers.js';
 export { commerceRoutes, STRIPE_SIGNATURE_HEADER } from './http/routes.js';
+export { ObligationResolver, type ResolutionOutcome, type ResolverDeps } from './settlement/resolution.js';
+export {
+  RESOLUTIONS,
+  SETTLE_NOTE_CODES,
+  type Resolution,
+  type SettleArgs,
+  type SettleNoteCode,
+  type RefusalCode,
+} from './domain/resolution.js';

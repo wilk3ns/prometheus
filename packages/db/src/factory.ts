@@ -32,25 +32,164 @@ export class DbRoleMismatchError extends Error {
   }
 }
 
+/** Pool/client failure surfaced by the F-1 listeners (a lost connection must never crash the process). */
+export interface DbPoolErrorEvent {
+  readonly source: 'pool' | 'client';
+  readonly code: string | undefined;
+  readonly name: string;
+}
+
+export type DbPoolErrorSink = (event: DbPoolErrorEvent) => void;
+
+/** Default sink: one structured stderr line with the error class only (messages may carry server detail). */
+const defaultSink: DbPoolErrorSink = (event) => {
+  console.warn(JSON.stringify({ service: 'db', event: 'DB_SESSION_LOST', severity: 'P1', ...event }));
+};
+
+/** SQLSTATE of the last FATAL a client reported, for precise logging by the transaction wrapper (consult item 1). */
+const lastClientErrorCode = new WeakMap<pg.PoolClient, string>();
+
+export function lastClientError(client: pg.PoolClient): string | undefined {
+  return lastClientErrorCode.get(client);
+}
+
+/**
+ * F-1 (ENG-T4 §4.1): a terminated backend, a failover or a network reset emits `error` on an idle client and, for
+ * a checked-out client, on the client itself. Without a listener Node treats it as an unhandled `error` event and
+ * the process exits. The pool removes a failed client, so the listeners only record it; nothing is retried here.
+ */
+export function instrumentPool(pool: pg.Pool, sink: DbPoolErrorSink = defaultSink): void {
+  const code = (error: unknown): string | undefined =>
+    typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
+      ? error.code
+      : undefined;
+  pool.on('error', (error) => {
+    sink({ source: 'pool', code: code(error), name: error.name });
+  });
+  pool.on('connect', (client) => {
+    client.on('error', (error) => {
+      const c = code(error);
+      if (c !== undefined) lastClientErrorCode.set(client, c);
+      sink({ source: 'client', code: c, name: error.name });
+    });
+  });
+}
+
+export interface CreatePoolOptions extends DbConnectionOptions {
+  readonly user: string;
+  readonly sink?: DbPoolErrorSink;
+}
+
+/**
+ * The ONLY pool constructor. No timeout is ever a startup parameter (consult item 1): `application_name` is the one
+ * allowed key, because node-postgres sends `statement_timeout`, `lock_timeout`, `idle_in_transaction_session_timeout`
+ * and `options` as startup parameters, which PgBouncer drops or refuses; bounds come from role settings (0007) and
+ * the per-transaction prelude in `tx.ts`.
+ */
+export function createPool(options: CreatePoolOptions): pg.Pool {
+  const pool = new pg.Pool({
+    host: options.host,
+    port: options.port,
+    database: options.database,
+    user: options.user,
+    password: options.password,
+    max: options.maxConnections ?? 5,
+    application_name: options.applicationName ?? `prometheus-${options.user}`,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 5000,
+    connectionTimeoutMillis: 5000,
+  });
+  instrumentPool(pool, options.sink);
+  return pool;
+}
+
+export class TransactionTimeoutConfiguredError extends Error {
+  override readonly name = 'TransactionTimeoutConfiguredError';
+}
+
+/**
+ * Boot check (consult item 1): `transaction_timeout` must be 0 outside a transaction on every core pool. Any role,
+ * database or server value starts the timer at transaction begin, and `SET LOCAL` cannot then shorten it.
+ */
+export async function assertNoSessionTransactionTimeout(db: Database): Promise<void> {
+  const { rows } = await sql<{ transaction_timeout: string }>`SHOW transaction_timeout`.execute(db);
+  if (rows[0]?.transaction_timeout !== '0') {
+    throw new TransactionTimeoutConfiguredError(
+      `transaction_timeout is ${rows[0]?.transaction_timeout ?? '<unknown>'}; it must stay 0 (per-transaction prelude only)`,
+    );
+  }
+}
+
+/** Minimum server: `transaction_timeout`, the per-class prelude and the L0 design need PostgreSQL 17 (annex H L-5). */
+export const MIN_SERVER_VERSION_NUM = 170_000;
+
+export class PostgresVersionError extends Error {
+  override readonly name = 'PostgresVersionError';
+}
+
+/** Pure half of the boot check: `server_version_num` (e.g. `170004`) must be at least `MIN_SERVER_VERSION_NUM`. */
+export function assertServerVersionNum(raw: string | undefined): void {
+  const num = raw === undefined ? Number.NaN : Number(raw);
+  if (!Number.isInteger(num) || num < MIN_SERVER_VERSION_NUM) {
+    throw new PostgresVersionError(
+      `PostgreSQL >= 17 is required (server_version_num ${raw ?? '<unknown>'}): transaction_timeout does not exist before 17`,
+    );
+  }
+}
+
+/** Boot check (annex H L-5): refuses to start against a server older than 17. */
+export async function assertPostgresVersion(db: Database): Promise<void> {
+  const { rows } = await sql<{ server_version_num: string }>`SHOW server_version_num`.execute(db);
+  assertServerVersionNum(rows[0]?.server_version_num);
+}
+
+export class OpsRoleError extends Error {
+  override readonly name = 'OpsRoleError';
+}
+
+export interface OpsConnectionOptions extends DbConnectionOptions {
+  readonly user: string;
+}
+
+/**
+ * The ops CLI's connection (consult item 3): a LOGIN role that is a member of `ops_admin` and is NOT `app_core`, a
+ * superuser or the wiki writer. Verified before returning; the same boot checks as the core pools apply.
+ */
+export async function connectAsOps(options: OpsConnectionOptions): Promise<Database> {
+  if (options.user === 'app_core' || options.user === 'wiki_writer' || options.user === 'ops_admin') {
+    throw new OpsRoleError(`'${options.user}' is not an ops login role`);
+  }
+  const pool = createPool({ ...options, applicationName: options.applicationName ?? 'ops-cli' });
+  const db = new Kysely<DB>({ dialect: new PostgresDialect({ pool }) });
+  try {
+    const { rows } = await sql<{ member: boolean; super: boolean }>`
+      SELECT pg_catalog.pg_has_role(current_user, 'ops_admin', 'MEMBER') AS member,
+             (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) AS super`.execute(db);
+    if (rows[0]?.member !== true || rows[0].super) {
+      throw new OpsRoleError(`'${options.user}' must be a non-superuser member of ops_admin`);
+    }
+    await assertPostgresVersion(db);
+    await assertNoSessionTransactionTimeout(db);
+    return db;
+  } catch (error) {
+    await db.destroy();
+    throw error;
+  }
+}
+
 /**
  * Creates a Kysely instance that logs in as exactly `role` and verifies it (`current_user`) before
  * returning, so a mis-wired credential can never silently run with broader privileges.
  */
 export async function connectAs(role: DbRole, options: DbConnectionOptions): Promise<Database> {
-  const pool = new pg.Pool({
-    host: options.host,
-    port: options.port,
-    database: options.database,
-    user: role,
-    password: options.password,
-    max: options.maxConnections ?? 5,
-    application_name: options.applicationName ?? `prometheus-${role}`,
-  });
+  const pool = createPool({ ...options, user: role });
   const db = new Kysely<DB>({ dialect: new PostgresDialect({ pool }) });
   try {
     const { rows } = await sql<{ current_user: string }>`SELECT current_user`.execute(db);
     const actual = rows[0]?.current_user ?? '<unknown>';
     if (actual !== role) throw new DbRoleMismatchError(role, actual);
+    await assertPostgresVersion(db);
+    if (role === 'app_core') await assertNoSessionTransactionTimeout(db);
     return db;
   } catch (error) {
     await db.destroy();

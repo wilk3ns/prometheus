@@ -185,8 +185,9 @@ export async function openCoreRuntime(
     crypto,
     rateLimit: adapters.rateLimit,
     clock,
-    // ORDER MATTERS: the commerce hook runs first because it may refuse the deletion (409
-    // ACCOUNT_DELETE_PAYMENT_IN_FLIGHT) before any destructive step (vendor purge, tombstone, redaction)
+    // ORDER MATTERS: the commerce hook runs first because it may refuse the deletion (503
+    // ACCOUNT_DELETE_DEFERRED_TO_M_C until the M-C cascade ships) before any destructive step (vendor purge, tombstone,
+    // redaction)
     cleanupHooks: [
       commerce.cleanupHook,
       voiceCleanupHook(intakeStore, workflow),
@@ -239,8 +240,11 @@ export async function openCoreRuntime(
     },
   );
   const pg = config.postgres;
+  // DBOS owns `dbos_core` as its own role on its own (direct, non-pooled) connection: the app pool's timeouts and
+  // its connection budget never touch DBOS, and DBOS never touches the application schemas (consult item 4)
+  const dbosPassword = await secrets.getSecret('dbos_sys_db_password');
   await launchCoreDurable(
-    `postgres://app_core:${encodeURIComponent(password)}@${pg.host}:${pg.port}/${pg.database}?sslmode=${pg.sslmode}`,
+    `postgres://dbos_sys:${encodeURIComponent(dbosPassword)}@${pg.host}:${pg.directPort}/${pg.database}?sslmode=${pg.sslmode}`,
   );
 
   return {
@@ -272,9 +276,12 @@ export async function openCoreRuntime(
         credentialPurge: async () => ({ purged: await auth.purgeExpired() }),
         tombstonePurge: async () => ({ tombstonesPurged: await intakeStore.purgeExpiredTombstones() }),
         dueTimers: () => commerce.dueTimers.runDueTimersNow(clock.now()),
+        settlementAudit: () => commerce.audit.run(clock.now()),
       });
     },
     async close() {
+      // SIGTERM drain: in-flight settlement attempts finish (<= 20 s) before the pools go away
+      await commerce.driver.stop();
       await shutdownCoreDurable();
       await adapters.close();
       await db.destroy();

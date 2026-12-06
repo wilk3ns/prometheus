@@ -19,5 +19,7 @@ export {
   loadProdAdapterConfig,
   type CoreConfig,
   type CommerceSettings,
+  type VatJurisdiction,
   type ProdAdapterConfig,
 } from './core.js';
+export { loadOpsConfig, type OpsConfig } from './ops.js';

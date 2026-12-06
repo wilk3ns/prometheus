@@ -1,5 +1,5 @@
 import type { ConsentKind, Locale, OidcProvider } from '@prometheus/contracts';
-import { pgErrorCode, withSerializable, type Database } from '@prometheus/db';
+import { pgErrorCode, runSerializable, runTx, type Database } from '@prometheus/db';
 import type { IdGen } from '@prometheus/kernel';
 import { sql, type Selectable } from 'kysely';
 import type { DB } from '@prometheus/db';
@@ -180,7 +180,7 @@ export class KyselyIdentityStore implements IdentityStore {
   }
 
   async replaceChallenge(c: OtpChallenge & { magicTokenSha256: string; ipHash: string }): Promise<void> {
-    await this.db.transaction().execute(async (trx) => {
+    await runTx(this.db, 'DEFAULT', async (trx) => {
       await trx
         .updateTable('identity.email_otp_challenge')
         .set({ consumed_at: sql`now()` })
@@ -269,7 +269,7 @@ export class KyselyIdentityStore implements IdentityStore {
     refreshTokenSha256: string,
     next: Omit<NewSession, 'applicantId' | 'familyId'>,
   ): Promise<RotateOutcome & { familyId?: string }> {
-    const outcome = await this.db.transaction().execute(async (trx) => {
+    const outcome = await runTx(this.db, 'DEFAULT', async (trx) => {
       const current = await trx
         .selectFrom('identity.auth_session')
         .selectAll()
@@ -375,7 +375,7 @@ export class KyselyIdentityStore implements IdentityStore {
   }
 
   async completeProfile(w: CompletionWrite): Promise<boolean> {
-    return withSerializable(
+    return runSerializable(
       this.db,
       async (trx) => {
         const updated = await trx
@@ -427,7 +427,7 @@ export class KyselyIdentityStore implements IdentityStore {
           ON CONFLICT (applicant_id) DO NOTHING`.execute(trx);
         return true;
       },
-      { maxAttempts: 4 },
+      { maxAttempts: 4, label: 'identity.completeProfile' },
     );
   }
 
@@ -486,7 +486,7 @@ export class KyselyIdentityStore implements IdentityStore {
   }
 
   async deleteAccount(applicantId: string): Promise<boolean> {
-    return this.db.transaction().execute(async (trx) => {
+    return runTx(this.db, 'DEFAULT', async (trx) => {
       await sql`
         DELETE FROM identity.email_otp_challenge
          WHERE email_canonical_hmac = (SELECT email_canonical_hmac FROM identity.applicant WHERE id = ${applicantId}::uuid)`.execute(
@@ -499,7 +499,7 @@ export class KyselyIdentityStore implements IdentityStore {
   }
 
   async unlinkSubjectsAndRevokeSessions(applicantId: string): Promise<void> {
-    await this.db.transaction().execute(async (trx) => {
+    await runTx(this.db, 'DEFAULT', async (trx) => {
       await trx
         .updateTable('identity.applicant')
         .set({ google_sub: null, apple_sub: null })

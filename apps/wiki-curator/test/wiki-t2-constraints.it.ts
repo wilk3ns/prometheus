@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { sql } from 'kysely';
 import { connectAs, PG_INSUFFICIENT_PRIVILEGE, pgErrorCode, type Database } from '@prometheus/db';
-import { itConnection } from '../../../packages/db/test/it-env.js';
+import { itConnection } from '@prometheus/db/testing';
 
 async function sqlstate(promise: Promise<unknown>): Promise<string | undefined> {
   try {

@@ -1,38 +1,15 @@
-import { ApiError, type CartItem, type CreditType, type PricingCatalog } from '@prometheus/contracts';
-import { pgErrorCode, withSerializable, type Database, type DB } from '@prometheus/db';
+import type { CartItem, CreditType, PricingCatalog } from '@prometheus/contracts';
+import type { Database, DB } from '@prometheus/db';
 import { sql, type Transaction } from 'kysely';
 import { catalogKey, type CatalogEntry, type PricingState } from '../domain/cart-pricing.js';
 import type { PromoKind } from '../domain/pricing.js';
 
 /**
- * Reads behind the pure waterfall, taking the caller's executor so a re-price inside a SERIALIZABLE transaction
- * sees one consistent snapshot of wiki (via the `wiki_reader` SELECT grant), catalog prices, promo codes, the
+ * Reads behind the pure waterfall, taking the caller's executor so a re-price inside a `commerceTx` (L0 held) sees
+ * one consistent view of wiki (via the `wiki_reader` SELECT grant), catalog prices, promo codes, the
  * Founding Beta counter and the applicant's credit heads.
  */
 export type Executor = Database | Transaction<DB>;
-
-/**
- * Retry policy of the commerce SERIALIZABLE units of work: concurrent checkouts conflict through the ledger's
- * predicate reads (conservation trigger, head view); jittered backoff keeps retries from colliding again.
- */
-export const COMMERCE_TX = { maxAttempts: 12, backoffMs: 8 } as const;
-
-/**
- * One commerce SERIALIZABLE unit of work with the commerce retry policy. A unique violation can only come from two
- * requests racing for the same credit head / link / order (`supersedes_id`, `split_from_id`, `token_sha256`, ...):
- * the loser gets `409 STATE_CONFLICT` (retryable), never a 500 (review NIT-2). Exhausted serialization retries
- * surface as 503 + Retry-After at the HTTP edge (`apiErrorOf`).
- */
-export async function commerceTx<T>(db: Database, work: (trx: Transaction<DB>) => Promise<T>): Promise<T> {
-  try {
-    return await withSerializable(db, work, COMMERCE_TX);
-  } catch (error) {
-    if (pgErrorCode(error) === '23505') {
-      throw new ApiError('STATE_CONFLICT', 'a concurrent request changed the same order or credit; retry');
-    }
-    throw error;
-  }
-}
 
 export async function loadCatalogEntries(
   ex: Executor,
@@ -178,6 +155,44 @@ export async function loadUsableHeads(
   );
 }
 
+/**
+ * B17 (M-3 / A6) in ONE statement: the applicant's current `intake.academic_profile.profile_version` joined to
+ * `matching.eligibility_match` for exactly that version. Returns the version (null without a profile) and the
+ * `(program, season)` keys that are matched under it.
+ */
+export async function loadEligibility(
+  ex: Executor,
+  applicantId: string,
+  items: readonly CartItem[],
+): Promise<{ profileVersion: number | null; matched: ReadonlySet<string> }> {
+  const programs = items.map((i) => i.program_id);
+  const seasons = items.map((i) => i.admission_season);
+  const r = await sql<{
+    profile_version: number;
+    program_id: string | null;
+    admission_season: string | null;
+  }>`
+    SELECT ap.profile_version, s.program_id, s.admission_season
+      FROM intake.academic_profile ap
+      LEFT JOIN (SELECT m.applicant_id, m.profile_version, s2.program_id, s2.admission_season
+                   FROM matching.eligibility_match m
+                   JOIN wiki.program_season_spec s2 ON s2.id = m.program_season_spec_id) s
+        ON s.applicant_id = ap.applicant_id AND s.profile_version = ap.profile_version
+       AND (s.program_id, s.admission_season) IN (SELECT * FROM unnest(${programs}::text[], ${seasons}::text[]))
+     WHERE ap.applicant_id = ${applicantId}::uuid`.execute(ex);
+  const first = r.rows[0];
+  return {
+    profileVersion: first?.profile_version ?? null,
+    matched: new Set(
+      r.rows.flatMap((x) =>
+        x.program_id === null || x.admission_season === null
+          ? []
+          : [catalogKey(x.program_id, x.admission_season)],
+      ),
+    ),
+  };
+}
+
 export async function loadPricingState(
   ex: Executor,
   args: {
@@ -204,5 +219,6 @@ export async function loadPricingState(
     promoUnknown: args.promoCode !== null && promo === undefined,
     paidBetaOrdersCount: await countPaidFoundingBeta(ex),
     credits: await loadUsableHeads(ex, args.applicantId, args.reservedFor),
+    eligibility: await loadEligibility(ex, args.applicantId, args.items),
   };
 }

@@ -10,6 +10,7 @@ import {
   type PriceTable,
   type PricedOrder,
   type PromoCodeInput,
+  type VatJurisdiction,
 } from './pricing.js';
 import { checkCartItem, isPricingTier, type CatalogFacts } from './rules.js';
 
@@ -37,6 +38,15 @@ export interface PricingState {
   readonly promoUnknown: boolean;
   readonly paidBetaOrdersCount: number;
   readonly credits: readonly CreditHeadInput[];
+  /**
+   * B17 / M-3 / A6: the applicant's CURRENT profile version and the `(program, season)` keys present in
+   * `matching.eligibility_match` for it, read in ONE statement. No version (no profile) means nothing is sellable.
+   * There is no bypass: a key missing from `matched` is `OUT_OF_CATALOG`.
+   */
+  readonly eligibility: {
+    readonly profileVersion: number | null;
+    readonly matched: ReadonlySet<string>;
+  };
 }
 
 export interface PricingContext {
@@ -47,12 +57,14 @@ export interface PricingContext {
   readonly catalog: PricingCatalog;
   readonly azVatRegime: AzVatRegime;
   readonly foundingBetaEnabled: boolean;
-  readonly vatRegistrations: Readonly<Record<string, { readonly rateBps: bigint }>>;
+  readonly vatTin: Readonly<Partial<Record<VatJurisdiction, string>>>;
 }
 
 export interface PricedCart {
   readonly priced: PricedOrder;
   readonly pricedSha256: string;
+  /** The profile version every line was matched under (frozen into `order.priced_inputs_json`). */
+  readonly matchedProfileVersion: number;
   readonly lines: ReadonlyArray<{
     readonly programId: string;
     readonly admissionSeason: string;
@@ -79,6 +91,12 @@ function lineFacts(items: readonly CartItem[], state: PricingState, now: Date) {
     const key = catalogKey(item.program_id, item.admission_season);
     if (seen.has(key)) return { ok: false as const, failure: { kind: 'DUPLICATE_ITEM' as const } };
     seen.add(key);
+    if (state.eligibility.profileVersion === null || !state.eligibility.matched.has(key)) {
+      return {
+        ok: false as const,
+        failure: { kind: 'OUT_OF_CATALOG' as const, programId: item.program_id },
+      };
+    }
     const entry = state.entries.get(key);
     const verdict = checkCartItem(entry, now);
     if (verdict !== 'OK' || entry === undefined) {
@@ -130,7 +148,7 @@ export function priceFromState(
     tax: {
       jurisdiction: ctx.residenceCountry,
       azVatRegime: ctx.azVatRegime,
-      registrations: ctx.vatRegistrations,
+      vatTin: ctx.vatTin,
     },
   });
   if (!result.ok) return { ok: false, failure: { kind: result.error } };
@@ -139,6 +157,7 @@ export function priceFromState(
     cart: {
       priced: result.priced,
       pricedSha256: pricedSha256(result.priced),
+      matchedProfileVersion: state.eligibility.profileVersion ?? 0,
       lines: facts.lines.map(describe),
     },
   };
@@ -172,7 +191,7 @@ export function priceSwapDelta(
   const vat = splitVat(credits.gross, {
     jurisdiction: ctx.residenceCountry,
     azVatRegime: ctx.azVatRegime,
-    registrations: ctx.vatRegistrations,
+    vatTin: ctx.vatTin,
   });
   if (!vat.ok) return { ok: false, failure: { kind: 'VAT_REGISTRATION_PENDING' } };
   const priced: PricedOrder = {
@@ -212,5 +231,13 @@ export function priceSwapDelta(
     azVatRegime: ctx.azVatRegime,
     waivedBelowMinimumCents: waived,
   };
-  return { ok: true, cart: { priced, pricedSha256: pricedSha256(priced), lines: [describe(entry)] } };
+  return {
+    ok: true,
+    cart: {
+      priced,
+      pricedSha256: pricedSha256(priced),
+      matchedProfileVersion: state.eligibility.profileVersion ?? 0,
+      lines: [describe(entry)],
+    },
+  };
 }

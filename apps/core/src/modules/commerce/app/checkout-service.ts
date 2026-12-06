@@ -20,7 +20,6 @@ import type {
   Buyer,
   CheckoutLogs,
   CommerceConfig,
-  CommerceWorkflowsPort,
   OrderStore,
   OrderView,
   PricedCart,
@@ -34,9 +33,15 @@ import type {
  * this layer runs the gates that need request context (Non-EU, attestations, minor guardian) and the vendor calls
  * that must never run inside a database transaction (Stripe, mail).
  */
+export type RejectedWrite = 'WRITTEN' | 'THROTTLED' | 'APPLICANT_GONE' | 'LOCK_BUSY';
+
 export interface RejectedEvidencePort {
-  /** Writes the REJECTED Non-EU evidence in its own commit (before the 403 is returned). */
+  /**
+   * Writes the REJECTED Non-EU evidence in its own commit (before the 403 is returned), outside L0. Rate limited per
+   * applicant and per IP (M-10): a throttled attempt is still refused, but appends nothing.
+   */
   appendRejected(e: {
+    readonly applicantId: string;
     readonly orderId: string | null;
     readonly ipCountry: string | null;
     readonly cardBinCountry: string | null;
@@ -44,12 +49,13 @@ export interface RejectedEvidencePort {
     readonly vpnDetected: boolean;
     readonly asn: number | null;
     readonly clientIp: string | null;
-  }): Promise<void>;
+  }): Promise<RejectedWrite>;
 }
 
 export interface CheckoutServiceDeps {
   readonly orders: OrderStore;
-  readonly workflows: CommerceWorkflowsPort;
+  /** Runs the freshly enqueued settlement obligations now (best effort; the driver is the backstop). */
+  readonly settle: (obligationIds: readonly string[]) => Promise<void>;
   readonly payments: PaymentPort;
   readonly evidence: RejectedEvidencePort;
   readonly mail: MailTransportPort;
@@ -160,11 +166,16 @@ export class CheckoutService {
 
   /** Cart edits supersede earlier unpaid orders: they are closed (CART_EDIT) before the new order reserves credits. */
   private async closeOpenOrders(applicantId: string): Promise<void> {
+    const requested: string[] = [];
     for (const id of await this.deps.orders.openOrderIds(applicantId)) {
-      const outcome = await this.deps.workflows.closeUnpaidOrder(id, 'CART_EDIT');
-      if (outcome !== 'CLOSED' && outcome !== 'NOT_OPEN') {
-        throw new ApiError('STATE_CONFLICT', 'a previous payment is still being processed');
-      }
+      const obligationId = await this.deps.orders.requestClose(id, 'CART_EDIT');
+      if (obligationId !== undefined) requested.push(obligationId);
+    }
+    if (requested.length === 0) return;
+    await this.deps.settle(requested);
+    // a close that could not finish yet (a payment is processing) keeps its order open: the cart cannot change now
+    if ((await this.deps.orders.openOrderIds(applicantId)).length > 0) {
+      throw new ApiError('STATE_CONFLICT', 'a previous payment is still being processed');
     }
   }
 
@@ -230,7 +241,8 @@ export class CheckoutService {
       'ACCEPTED'
     )
       return;
-    await this.deps.evidence.appendRejected({
+    const written = await this.deps.evidence.appendRejected({
+      applicantId: buyer.applicantId,
       orderId,
       ipCountry: facts.edge.ipCountry ?? null,
       cardBinCountry: cardBinCountry ?? null,
@@ -239,6 +251,8 @@ export class CheckoutService {
       asn: facts.edge.asn ?? null,
       clientIp: facts.edge.clientIp ?? null,
     });
+    // no evidence could be written for an applicant that is gone / mid-deletion or whose row is busy: 409, no 403
+    if (written === 'APPLICANT_GONE' || written === 'LOCK_BUSY') throw new ApiError('STATE_CONFLICT');
     throw new ApiError('EU_RESIDENCY_NOT_SUPPORTED');
   }
 
@@ -268,6 +282,7 @@ export class CheckoutService {
     const quote = await this.deps.orders.findQuote(body.quote_id, applicantId);
     if (quote === undefined) throw new ApiError('NOT_FOUND');
     if (quote.expiresAt.getTime() <= this.deps.clock.now().getTime()) throw new ApiError('QUOTE_EXPIRED');
+    if (quote.inputs.kind === 'SWAP_DELTA') throw new ApiError('UPGRADE_SWAP_DEFERRED_TO_T5');
     await this.assertNonEu(buyer, facts, null, undefined);
     const locale = body.locale ?? buyer.preferredLanguage;
     const minor = buyer.dob !== null && this.deps.isMinor(buyer.dob, this.deps.clock.now());
@@ -282,7 +297,7 @@ export class CheckoutService {
       linkTokenSha256: null,
     });
     const order = this.created(created);
-    const settled = await this.settle(order);
+    const settled = await this.settleOrder(order, created.kind === 'CREATED' ? created.obligationId : null);
     return {
       order_id: order.id,
       order_ref: order.orderRef,
@@ -293,11 +308,15 @@ export class CheckoutService {
     };
   }
 
-  /** A chargeable order gets its PaymentIntent; a 100% SWAP_CREDIT order (gross 0) runs WF-01 immediately. */
-  async settle(order: OrderView): Promise<{ readonly status: string; readonly clientSecret: string | null }> {
+  /** A chargeable order gets its PaymentIntent; a 100% credit order (gross 0) has its ORDER_PAID obligation kicked now. */
+  async settleOrder(
+    order: OrderView,
+    zeroPaidObligationId: string | null,
+  ): Promise<{ readonly status: string; readonly clientSecret: string | null }> {
     if (order.gross === 0n) {
-      const run = await this.deps.workflows.zeroOrderPaid(order.id);
-      return { status: await run.result, clientSecret: null };
+      if (zeroPaidObligationId !== null) await this.deps.settle([zeroPaidObligationId]);
+      const after = await this.deps.orders.findOrder(order.id);
+      return { status: after?.status ?? order.status, clientSecret: null };
     }
     return { status: order.status, clientSecret: await this.mintIntent(order) };
   }
@@ -306,20 +325,22 @@ export class CheckoutService {
     switch (outcome.kind) {
       case 'QUOTE_EXPIRED':
         throw new ApiError('QUOTE_EXPIRED');
-      case 'SWAP_LOCKED':
-        throw new ApiError('SWAP_LOCKED');
-      case 'SWAP_STALE':
-        throw new ApiError('STATE_CONFLICT', 'SWAP_STALE: this swap quote no longer matches the application');
       case 'PRICE_CHANGED':
         throw priceChanged(outcome.cart);
       case 'PRICING_FAILED':
         throw pricingError(outcome.failure);
+      case 'APPLICANT_GONE':
+        throw new ApiError('STATE_CONFLICT', 'the account is being deleted');
       case 'CREATED':
         return outcome.order;
     }
   }
 
-  /** PaymentIntent for an open order (never inside a DB transaction); a vendor outage closes the order again. */
+  /**
+   * PaymentIntent for an open order (never inside a database transaction). A vendor outage closes the order again; an
+   * intent that cannot be attached (closed, re-priced, deleting, or the attach itself failed) is NEVER left payable:
+   * it is cancelled through a durable `CANCEL_INTENT` obligation (M-11), which also refunds it should it win a race.
+   */
   async mintIntent(order: OrderView): Promise<string> {
     let minted: { intentId: string; clientSecret: string };
     try {
@@ -328,27 +349,41 @@ export class CheckoutService {
         const intentId = order.providerPaymentIntentId;
         minted = { intentId, clientSecret: await this.deps.payments.retrieveClientSecret(intentId) };
       } else
-        minted = await this.deps.payments.createOrUpdatePaymentIntent({
+        minted = await this.deps.payments.createPaymentIntent({
           orderId: order.id,
           amountCents: order.gross,
           pricedSha256: order.pricedSha256,
-          existingIntentId: undefined,
           // a fresh intent per attempt: a re-priced order never revives a cancelled intent (review M-3)
           idempotencyKey: `pi:${order.id}:${order.pricedSha256}:${this.deps.ids.next()}`,
         });
     } catch (error) {
       if (!(error instanceof PaymentProviderError)) throw error;
-      if (order.status === 'PENDING_PAYMENT') await this.deps.workflows.closeUnpaidOrder(order.id, 'OPS');
+      if (order.status === 'PENDING_PAYMENT') {
+        const id = await this.deps.orders.requestClose(order.id, 'OPS');
+        if (id !== undefined) await this.deps.settle([id]);
+      }
       throw new ApiError('DEPENDENCY_DEGRADED', 'payment provider unavailable');
     }
-    if (!(await this.deps.orders.attachIntent(order.id, minted.intentId, order.pricedSha256))) {
-      // the order was closed while the intent was being created: the intent must never be payable
-      await this.deps.payments
-        .cancelPaymentIntent(minted.intentId, `cancel-orphan:${minted.intentId}`)
-        .catch(() => undefined);
+    const attached = await this.deps.orders
+      .attachIntent(order.id, minted.intentId, order.pricedSha256)
+      .catch(async (error: unknown) => {
+        await this.cancelOrphan(order.id, minted.intentId);
+        throw error;
+      });
+    if (!attached) {
+      await this.cancelOrphan(order.id, minted.intentId);
       throw new ApiError('STATE_CONFLICT', 'order is no longer open');
     }
     return minted.clientSecret;
+  }
+
+  private async cancelOrphan(orderId: string, intentId: string): Promise<void> {
+    try {
+      const id = await this.deps.orders.enqueueCancelIntent(orderId, intentId);
+      await this.deps.settle([id]);
+    } catch {
+      this.deps.log({ event: 'CANCEL_INTENT_NOT_ENQUEUED', severity: 'P0', orderId, intentId });
+    }
   }
 
   async createParentLink(applicantId: string, body: ParentLinkRequest) {
@@ -356,6 +391,7 @@ export class CheckoutService {
     const quote = await this.deps.orders.findQuote(body.quote_id, applicantId);
     if (quote === undefined) throw new ApiError('NOT_FOUND');
     if (quote.expiresAt.getTime() <= this.deps.clock.now().getTime()) throw new ApiError('QUOTE_EXPIRED');
+    if (quote.inputs.kind === 'SWAP_DELTA') throw new ApiError('UPGRADE_SWAP_DEFERRED_TO_T5');
     await this.closeOpenOrders(applicantId);
     const token = randomBytes(32).toString('base64url');
     const order = this.created(
@@ -410,12 +446,13 @@ export class CheckoutService {
 
   async regenerateLink(applicantId: string, orderId: string) {
     const token = randomBytes(32).toString('base64url');
-    const link = await this.deps.orders.regenerateLink(orderId, applicantId, tokenSha256(token));
-    if (link === undefined) throw new ApiError('NOT_FOUND');
+    const outcome = await this.deps.orders.regenerateLink(orderId, applicantId, tokenSha256(token));
+    if (outcome.kind === 'NOT_FOUND') throw new ApiError('NOT_FOUND');
+    if (outcome.kind === 'STATE_CONFLICT') throw new ApiError('STATE_CONFLICT');
     return {
       order_id: orderId,
       share_url: `${this.deps.config.payPublicOrigin}/p/#${token}`,
-      expires_at: link.expiresAt.toISOString(),
+      expires_at: outcome.link.expiresAt.toISOString(),
     };
   }
 

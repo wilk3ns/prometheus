@@ -66,6 +66,8 @@ export function renderReceipt(args: {
   readonly portalUrl: string;
   readonly jurisdiction: string;
   readonly azVatRegime: 'PRE_STS_BETA' | 'POST_STS_INCLUSIVE';
+  /** The verbatim `email.receipt.tax_footer_*` text frozen in the order's receipt snapshot (preferred over the checkout notice). */
+  readonly taxFooter?: string | null;
 }): RenderedMail {
   const programList = args.lines.map((l) => `${l.name} (€${eurAmount(l.cashCents)})`).join('; ');
   const body = renderCopy(
@@ -73,13 +75,16 @@ export function renderReceipt(args: {
     'email.order_confirmed.body',
     {
       student_full_name: args.studentFullName,
+      order_ref: args.orderRef,
       total_eur: eurAmount(args.grossCents),
       program_list: programList,
       portal_url: args.portalUrl,
     },
     { escape: 'html' },
   );
-  const notice = vatNotice(args.locale, args.jurisdiction, args.azVatRegime);
+  const footer =
+    args.taxFooter === undefined || args.taxFooter === null ? undefined : escapeText(args.taxFooter);
+  const notice = footer ?? vatNotice(args.locale, args.jurisdiction, args.azVatRegime);
   return {
     subject: renderCopy(
       args.locale,
@@ -88,6 +93,50 @@ export function renderReceipt(args: {
       { escape: 'none' },
     ),
     html: notice === null ? body : `${body}<br><br>${notice}`,
+  };
+}
+
+const escapeText = (v: string): string =>
+  v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+export type OrderMailKind = 'FAILED_REFUND' | 'FOREIGN_REFUND' | 'MANUAL_PAYOUT';
+
+const ORDER_MAIL_KEYS: Readonly<Record<OrderMailKind, { subject: CopyKey; body: CopyKey }>> = {
+  FAILED_REFUND: { subject: 'email.order_failed_refunded.subject', body: 'email.order_failed_refunded.body' },
+  FOREIGN_REFUND: {
+    subject: 'email.duplicate_charge_refunded.subject',
+    body: 'email.duplicate_charge_refunded.body',
+  },
+  MANUAL_PAYOUT: {
+    subject: 'email.manual_payout_required.subject',
+    body: 'email.manual_payout_required.body',
+  },
+};
+
+/** The settlement mails (`email.order_failed_refunded.*`, `email.duplicate_charge_refunded.*`, `email.manual_payout_required.*`). */
+export function renderOrderMail(
+  kind: OrderMailKind,
+  args: {
+    readonly locale: Locale;
+    readonly orderRef: string;
+    readonly amountCents: bigint;
+    readonly portalUrl: string;
+  },
+): RenderedMail {
+  const keys = ORDER_MAIL_KEYS[kind];
+  const amount = eurAmount(args.amountCents);
+  const subjectVars: Record<string, string> =
+    kind === 'MANUAL_PAYOUT'
+      ? { order_ref: args.orderRef }
+      : { order_ref: args.orderRef, amount_eur: amount };
+  return {
+    subject: renderCopy(args.locale, keys.subject, subjectVars, { escape: 'none' }),
+    html: renderCopy(
+      args.locale,
+      keys.body,
+      { order_ref: args.orderRef, amount_eur: amount, portal_url: args.portalUrl },
+      { escape: 'html' },
+    ),
   };
 }
 

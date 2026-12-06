@@ -4,7 +4,7 @@ import { sql } from 'kysely';
 import { loadAiConfig, loadCoreConfig } from '@prometheus/config';
 import type { ApplicantMatchInput, MatchResult } from '@prometheus/contracts';
 import { connectAs, PG_INSUFFICIENT_PRIVILEGE, pgErrorCode, type Database } from '@prometheus/db';
-import { itConnection } from '../../../packages/db/test/it-env.js';
+import { itConnection } from '@prometheus/db/testing';
 import { openDevRuntime, type DevRuntime } from '../src/composition/dev.js';
 import { buildApp } from '../src/http/app.js';
 

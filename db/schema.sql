@@ -169,11 +169,11 @@ CREATE FUNCTION commerce.credit_before_insert_guard() RETURNS trigger
     AS $$
 DECLARE
   v_parent commerce.credit_ledger%ROWTYPE;
+  v_root   commerce.credit_ledger%ROWTYPE;
   v_season_sum bigint;
 BEGIN
   IF NEW.root_id = NEW.id THEN
     NEW.expires_at := NEW.created_at + INTERVAL '12 months';
-    -- GR-TAX-008: €150/season cap over originating PROMO_CREDIT roots only
     IF NEW.credit_type = 'PROMO_CREDIT' THEN
       SELECT coalesce(sum(amount_eur_cents), 0) INTO v_season_sum
         FROM commerce.credit_ledger
@@ -190,20 +190,73 @@ BEGIN
     IF NOT FOUND THEN
       RAISE EXCEPTION 'CREDIT_PARENT_NOT_FOUND' USING ERRCODE = '23503';
     END IF;
-    -- Terminal states can never produce children
     IF v_parent.status IN ('CONSUMED','EXPIRED','CLAWED_BACK') THEN
       RAISE EXCEPTION 'CREDIT_TERMINAL_STATE' USING ERRCODE = '23514';
     END IF;
-    -- Inherit immutable root invariants
     IF NEW.root_id <> v_parent.root_id
        OR NEW.applicant_id <> v_parent.applicant_id
        OR NEW.credit_type <> v_parent.credit_type
        OR NEW.season_code <> v_parent.season_code THEN
       RAISE EXCEPTION 'CREDIT_LINEAGE_MISMATCH' USING ERRCODE = '23514';
     END IF;
-    NEW.expires_at := v_parent.expires_at;
+    IF v_parent.status = 'RESERVED'
+       AND NEW.status = 'AVAILABLE'
+       AND NEW.reason_code = 'RESERVATION_RELEASED'
+       AND NEW.expires_at > v_parent.expires_at THEN
+      SELECT * INTO v_root FROM commerce.credit_ledger WHERE id = NEW.root_id;
+      NEW.expires_at := LEAST(NEW.expires_at, v_root.expires_at + INTERVAL '45 days');
+    ELSE
+      NEW.expires_at := v_parent.expires_at;
+    END IF;
   END IF;
   RETURN NEW;
+END $$;
+
+
+--
+-- Name: credit_clawback_up_to(uuid, uuid, uuid, bigint, text); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.credit_clawback_up_to(p_head_id uuid, p_claw_id uuid, p_remainder_id uuid, p_cap_cents bigint, p_justification text) RETURNS bigint
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'commerce', 'pg_temp'
+    AS $$
+DECLARE
+  v_head commerce.credit_ledger%ROWTYPE;
+  v_take bigint;
+BEGIN
+  IF p_cap_cents <= 0 THEN
+    RAISE EXCEPTION 'INVALID_CLAWBACK_CAP' USING ERRCODE = '23514';
+  END IF;
+  SELECT * INTO v_head FROM commerce.credit_ledger WHERE id = p_head_id FOR UPDATE;
+  IF NOT FOUND OR v_head.status <> 'AVAILABLE' THEN
+    RAISE EXCEPTION 'CREDIT_HEAD_NOT_AVAILABLE' USING ERRCODE = '23514';
+  END IF;
+  v_take := LEAST(v_head.amount_eur_cents, p_cap_cents);
+
+  INSERT INTO commerce.credit_ledger (
+    id, applicant_id, credit_type, status, amount_eur_cents, root_id, supersedes_id,
+    season_code, reason_code, justification, order_id, order_item_id, expires_at
+  ) VALUES (
+    p_claw_id, v_head.applicant_id, v_head.credit_type, 'CLAWED_BACK', v_take,
+    v_head.root_id, v_head.id, v_head.season_code, 'OPS_CORRECTION', p_justification,
+    v_head.order_id, v_head.order_item_id, v_head.expires_at
+  );
+
+  IF v_take < v_head.amount_eur_cents THEN
+    IF p_remainder_id IS NULL THEN
+      RAISE EXCEPTION 'REMAINDER_ID_REQUIRED_ON_SPLIT' USING ERRCODE = '23514';
+    END IF;
+    INSERT INTO commerce.credit_ledger (
+      id, applicant_id, credit_type, status, amount_eur_cents, root_id, split_from_id,
+      season_code, reason_code, order_id, order_item_id, expires_at
+    ) VALUES (
+      p_remainder_id, v_head.applicant_id, v_head.credit_type, 'AVAILABLE', v_head.amount_eur_cents - v_take,
+      v_head.root_id, v_head.id, v_head.season_code, 'PARTIAL_REMAINDER',
+      v_head.order_id, v_head.order_item_id, v_head.expires_at
+    );
+  END IF;
+  RETURN v_take;
 END $$;
 
 
@@ -258,6 +311,70 @@ END $$;
 
 
 --
+-- Name: credit_release_after_refund(uuid); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.credit_release_after_refund(p_order_id uuid) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'commerce', 'pg_temp'
+    AS $$
+DECLARE
+  v_order commerce."order"%ROWTYPE;
+  v_root  commerce.credit_ledger%ROWTYPE;
+  r       commerce.credit_ledger%ROWTYPE;
+  v_held  interval;
+  v_exp   timestamptz;
+  v_next  text;
+  v_rsn   text;
+  v_count integer := 0;
+BEGIN
+  SELECT * INTO v_order FROM commerce."order" WHERE id = p_order_id FOR SHARE;
+  IF NOT FOUND OR v_order.status <> 'FAILED' OR v_order.provider_payment_intent_id IS NULL
+     OR NOT EXISTS (
+       SELECT 1 FROM commerce.settlement_obligation s
+        WHERE s.order_id = v_order.id
+          AND s.payment_intent_id = v_order.provider_payment_intent_id
+          AND s.kind = 'FULL_REFUND'
+          AND s.status = 'SUCCEEDED'
+     ) THEN
+    RAISE EXCEPTION 'REFUND_RELEASE_PRECONDITION_FAILED' USING ERRCODE = '42501';
+  END IF;
+
+  FOR r IN
+    SELECT h.* FROM commerce.credit_head h
+     WHERE h.order_id = p_order_id AND h.status = 'RESERVED'
+     ORDER BY h.id
+  LOOP
+    SELECT * INTO v_root FROM commerce.credit_ledger WHERE id = r.root_id;
+    v_held := GREATEST(INTERVAL '0 seconds', now() - r.created_at);
+    v_exp  := LEAST(
+      v_root.expires_at + INTERVAL '45 days',
+      CASE WHEN v_held >= INTERVAL '1 hour'
+           THEN GREATEST(r.expires_at + v_held, now() + INTERVAL '24 hours')
+           ELSE r.expires_at + v_held END
+    );
+    IF now() >= v_exp THEN
+      v_next := 'EXPIRED';
+      v_rsn  := 'EXPIRY';
+      v_exp  := r.expires_at;
+    ELSE
+      v_next := 'AVAILABLE';
+      v_rsn  := 'RESERVATION_RELEASED';
+    END IF;
+    INSERT INTO commerce.credit_ledger (
+      id, applicant_id, credit_type, status, amount_eur_cents, root_id, supersedes_id,
+      season_code, reason_code, order_id, expires_at
+    ) VALUES (
+      pg_catalog.gen_random_uuid(), r.applicant_id, r.credit_type, v_next, r.amount_eur_cents,
+      r.root_id, r.id, r.season_code, v_rsn, p_order_id, v_exp
+    );
+    v_count := v_count + 1;
+  END LOOP;
+  RETURN v_count;
+END $$;
+
+
+--
 -- Name: credit_release_for_order(uuid); Type: FUNCTION; Schema: commerce; Owner: -
 --
 
@@ -266,11 +383,17 @@ CREATE FUNCTION commerce.credit_release_for_order(p_order_id uuid) RETURNS integ
     SET search_path TO 'pg_catalog', 'commerce', 'pg_temp'
     AS $$
 DECLARE
+  v_order commerce."order"%ROWTYPE;
   r commerce.credit_ledger%ROWTYPE;
   v_count integer := 0;
   v_next_status text;
   v_reason text;
 BEGIN
+  SELECT * INTO v_order FROM commerce."order" WHERE id = p_order_id FOR SHARE;
+  IF NOT FOUND OR v_order.status NOT IN ('PENDING_PAYMENT','PENDING_PARENT','CANCELLED') THEN
+    RAISE EXCEPTION 'UNPAID_RELEASE_ONLY' USING ERRCODE = '42501';
+  END IF;
+
   FOR r IN
     SELECT h.* FROM commerce.credit_head h
      WHERE h.order_id = p_order_id AND h.status = 'RESERVED'
@@ -376,6 +499,19 @@ END $$;
 
 
 --
+-- Name: forbid_audit_mutation(); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.forbid_audit_mutation() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'commerce', 'pg_temp'
+    AS $$
+BEGIN
+  RAISE EXCEPTION 'RESOLUTION_AUDIT_APPEND_ONLY' USING ERRCODE = '42501';
+END $$;
+
+
+--
 -- Name: forbid_ledger_mutation(); Type: FUNCTION; Schema: commerce; Owner: -
 --
 
@@ -385,6 +521,95 @@ CREATE FUNCTION commerce.forbid_ledger_mutation() RETURNS trigger
     AS $$
 BEGIN
   RAISE EXCEPTION 'CREDIT_LEDGER_APPEND_ONLY' USING ERRCODE = '42501';
+END $$;
+
+
+--
+-- Name: guard_obligation_ops_resolution(); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.guard_obligation_ops_resolution() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'commerce', 'pg_temp'
+    AS $$
+BEGIN
+  IF OLD.ops_resolution IS NOT NULL AND OLD.ops_resolution <> 'CLAIM_IN_PROGRESS' THEN
+    IF NEW.status IS DISTINCT FROM OLD.status OR NEW.ops_resolution IS DISTINCT FROM OLD.ops_resolution THEN
+      RAISE EXCEPTION 'OBLIGATION_OPS_RESOLVED_IMMUTABLE' USING ERRCODE = '42501';
+    END IF;
+  END IF;
+  IF NEW.ops_resolution IS DISTINCT FROM OLD.ops_resolution THEN
+    IF NOT EXISTS (
+      SELECT 1 FROM commerce.settlement_resolution_audit a
+       WHERE a.obligation_id = NEW.id
+         AND a.created_at = now()
+         AND ((NEW.ops_resolution = 'CLAIM_IN_PROGRESS' AND a.action = 'CLAIM')
+              OR (OLD.ops_resolution = 'CLAIM_IN_PROGRESS' AND NEW.ops_resolution IS NULL AND a.action = 'ABORT_CLAIM')
+              OR (NEW.ops_resolution IS NOT NULL AND NEW.ops_resolution <> 'CLAIM_IN_PROGRESS' AND a.action = 'SETTLE' AND a.resolution = NEW.ops_resolution))
+    ) THEN
+      RAISE EXCEPTION 'OPS_RESOLUTION_AUDIT_REQUIRED' USING ERRCODE = '42501';
+    END IF;
+  END IF;
+  RETURN NEW;
+END $$;
+
+
+--
+-- Name: ops_enqueue_mail(uuid, text); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.ops_enqueue_mail(p_source_obligation_id uuid, p_template text) RETURNS TABLE(obligation_id uuid, inserted boolean)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_src commerce.settlement_obligation%ROWTYPE;
+  v_key text;
+  v_id  uuid;
+BEGIN
+  IF p_template IS NULL OR p_template NOT IN ('manual', 'failed-refund') THEN
+    RAISE EXCEPTION 'MAIL_TEMPLATE_NOT_ALLOWED' USING ERRCODE = '22023';
+  END IF;
+  SELECT * INTO v_src FROM commerce.settlement_obligation WHERE id = p_source_obligation_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'SOURCE_OBLIGATION_NOT_FOUND' USING ERRCODE = 'P0002';
+  END IF;
+  v_key := 'mail:' || p_template || ':' || p_source_obligation_id::text;
+  INSERT INTO commerce.settlement_obligation (id, dedupe_key, kind, order_id, payment_intent_id, reason_code, status)
+  VALUES (pg_catalog.gen_random_uuid(), v_key, 'SEND_RECEIPT', v_src.order_id, v_src.payment_intent_id,
+          CASE p_template WHEN 'manual' THEN 'MANUAL_PAYOUT' ELSE 'FAILED_REFUND' END, 'PENDING')
+  ON CONFLICT (dedupe_key) DO NOTHING
+  RETURNING id INTO v_id;
+  IF v_id IS NOT NULL THEN
+    RETURN QUERY SELECT v_id, true;
+    RETURN;
+  END IF;
+  SELECT s.id INTO v_id FROM commerce.settlement_obligation s WHERE s.dedupe_key = v_key;
+  RETURN QUERY SELECT v_id, false;
+END $$;
+
+
+--
+-- Name: ops_lock_applicant_for_obligation(uuid); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.ops_lock_applicant_for_obligation(p_obligation_id uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_app uuid;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_locks
+                  WHERE locktype = 'advisory' AND pid = pg_catalog.pg_backend_pid()
+                    AND classid = 7401 AND objid = 1 AND objsubid = 2 AND granted) THEN
+    RAISE EXCEPTION 'L0_NOT_HELD' USING ERRCODE = '55000';
+  END IF;
+  SELECT o.applicant_id INTO v_app
+    FROM commerce.settlement_obligation s JOIN commerce."order" o ON o.id = s.order_id
+   WHERE s.id = p_obligation_id;
+  IF v_app IS NULL THEN RETURN NULL; END IF;
+  PERFORM 1 FROM identity.applicant a WHERE a.id = v_app FOR NO KEY UPDATE;
+  RETURN v_app;
 END $$;
 
 
@@ -430,6 +655,44 @@ BEGIN
     RETURN NEW;
   END IF;
   RAISE EXCEPTION 'WORM_VIOLATION' USING ERRCODE = '42501';
+END $$;
+
+
+--
+-- Name: redact_for_account_delete(uuid); Type: FUNCTION; Schema: compliance; Owner: -
+--
+
+CREATE FUNCTION compliance.redact_for_account_delete(p_applicant_id uuid) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'compliance', 'commerce', 'identity', 'pg_temp'
+    AS $$
+DECLARE
+  v_req timestamptz;
+  r record;
+  v_total integer := 0;
+BEGIN
+  SELECT deletion_requested_at INTO v_req FROM identity.applicant WHERE id = p_applicant_id;
+  IF v_req IS NULL THEN
+    RAISE EXCEPTION 'ACCOUNT_DELETE_NOT_IN_PROGRESS' USING ERRCODE = '42501';
+  END IF;
+  FOR r IN SELECT id FROM commerce."order" WHERE applicant_id = p_applicant_id LOOP
+    v_total := v_total + compliance.redact_order_pii(r.id, 'U2_ACCOUNT_DELETE');
+  END LOOP;
+  FOR r IN
+    SELECT e.id
+      FROM compliance.applicant_vat_evidence_link l
+      JOIN compliance.non_eu_vat_evidence e ON e.id = l.evidence_id
+     WHERE l.applicant_id = p_applicant_id AND e.redacted_at IS NULL
+  LOOP
+    INSERT INTO compliance.privileged_redaction_guard (table_name, row_id)
+    VALUES ('non_eu_vat_evidence', r.id) ON CONFLICT DO NOTHING;
+    UPDATE compliance.non_eu_vat_evidence
+       SET client_ip = NULL, redacted_at = now(), redaction_reason = 'U2_ACCOUNT_DELETE'
+     WHERE id = r.id;
+    DELETE FROM compliance.privileged_redaction_guard WHERE table_name = 'non_eu_vat_evidence' AND row_id = r.id;
+    v_total := v_total + 1;
+  END LOOP;
+  RETURN v_total;
 END $$;
 
 
@@ -532,6 +795,25 @@ BEGIN
   GET DIAGNOSTICS v_deleted = ROW_COUNT;
   DELETE FROM identity.privileged_op_guard WHERE op = 'DELETE_ACCOUNT' AND target_id = p_applicant_id;
   RETURN v_deleted > 0;
+END $$;
+
+
+--
+-- Name: erase_applicant_promo_codes_before_delete(); Type: FUNCTION; Schema: identity; Owner: -
+--
+
+CREATE FUNCTION identity.erase_applicant_promo_codes_before_delete() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'commerce', 'pg_temp'
+    AS $$
+BEGIN
+  DELETE FROM commerce.promo_code p
+   WHERE p.owner_applicant_id = OLD.id
+     AND NOT EXISTS (SELECT 1 FROM commerce."order" o WHERE o.promo_code = p.code);
+  UPDATE commerce.promo_code
+     SET owner_applicant_id = NULL, owner_erased_at = now(), active = false
+   WHERE owner_applicant_id = OLD.id;
+  RETURN OLD;
 END $$;
 
 
@@ -775,7 +1057,7 @@ CREATE TABLE apps.due_timer (
     fired_at timestamp with time zone,
     cancelled_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT due_timer_kind_check CHECK ((kind = ANY (ARRAY['ORDER_PAYMENT_WINDOW'::text, 'PARENT_LINK_EXPIRY'::text, 'REWARD_VEST_72H'::text, 'SCENARIO_A_REMINDER_48H'::text, 'CREDIT_EXPIRY'::text, 'DISPUTE_REVIEW_20H'::text, 'PORTAL_CHECK_7D'::text, 'DEADLINE_14D'::text, 'DEADLINE_72H'::text, 'APP_DEADLINE'::text])))
+    CONSTRAINT due_timer_kind_check CHECK ((kind = ANY (ARRAY['COMMERCE_DRIVE'::text, 'ORDER_PAYMENT_WINDOW'::text, 'PARENT_LINK_EXPIRY'::text, 'REWARD_VEST_72H'::text, 'SCENARIO_A_REMINDER_48H'::text, 'CREDIT_EXPIRY'::text, 'DISPUTE_REVIEW_20H'::text, 'PORTAL_CHECK_7D'::text, 'DEADLINE_14D'::text, 'DEADLINE_72H'::text, 'APP_DEADLINE'::text])))
 );
 
 
@@ -921,11 +1203,14 @@ CREATE TABLE commerce."order" (
     paid_at timestamp with time zone,
     vos_55_email_delivered_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    payer_email text,
+    card_bin_country character(2),
+    receipt_snapshot_json jsonb,
     CONSTRAINT order_az_vat_regime_check CHECK ((az_vat_regime = ANY (ARRAY['PRE_STS_BETA'::text, 'POST_STS_INCLUSIVE'::text]))),
     CONSTRAINT order_catalog_used_check CHECK ((catalog_used = ANY (ARRAY['BETA_PRE_VAT'::text, 'OPTION_C_VAT_INCLUSIVE'::text]))),
     CONSTRAINT order_check CHECK ((gross_eur_cents = (vat_eur_cents + net_eur_cents))),
     CONSTRAINT order_check1 CHECK (((NOT founding_beta_applied) OR (promo_discount_eur_cents = 0))),
-    CONSTRAINT order_check2 CHECK (((status <> 'PAID'::text) OR (NOT requires_guardian) OR ((guardian_name IS NOT NULL) AND (guardian_email IS NOT NULL)))),
+    CONSTRAINT order_check2 CHECK (((status <> 'PAID'::text) OR (NOT requires_guardian) OR (applicant_id IS NULL) OR ((guardian_name IS NOT NULL) AND (guardian_email IS NOT NULL)))),
     CONSTRAINT order_close_reason_check CHECK ((close_reason = ANY (ARRAY['WINDOW_EXPIRED'::text, 'LINK_EXPIRED'::text, 'CART_EDIT'::text, 'PI_CANCELED'::text, 'OPS'::text]))),
     CONSTRAINT order_currency_check CHECK ((currency = 'EUR'::bpchar)),
     CONSTRAINT order_gross_eur_cents_check CHECK ((gross_eur_cents >= 0)),
@@ -960,10 +1245,15 @@ CREATE TABLE commerce.order_item (
     item_status text DEFAULT 'ACTIVE'::text NOT NULL,
     scenario_a_choice_pending boolean DEFAULT false NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    entitled_value_eur_cents bigint NOT NULL,
+    promo_credit_backed_eur_cents bigint DEFAULT 0 NOT NULL,
+    source_payment_legs_json jsonb DEFAULT '[]'::jsonb NOT NULL,
+    CONSTRAINT chk_entitled_value_nonneg CHECK ((entitled_value_eur_cents >= 0)),
+    CONSTRAINT chk_promo_backed_bounds CHECK (((promo_credit_backed_eur_cents >= 0) AND (promo_credit_backed_eur_cents <= entitled_value_eur_cents))),
+    CONSTRAINT chk_refunded_le_entitled CHECK (((refunded_eur_cents >= 0) AND (refunded_eur_cents <= entitled_value_eur_cents))),
     CONSTRAINT order_item_check CHECK (((discount_eur_cents >= 0) AND (discount_eur_cents <= unit_price_eur_cents))),
-    CONSTRAINT order_item_check1 CHECK (((refunded_eur_cents >= 0) AND (refunded_eur_cents <= effective_cash_eur_cents))),
     CONSTRAINT order_item_effective_cash_eur_cents_check CHECK ((effective_cash_eur_cents >= 0)),
-    CONSTRAINT order_item_item_status_check CHECK ((item_status = ANY (ARRAY['ACTIVE'::text, 'SWAPPED_PRE_PREFILL'::text, 'CREDITED_INELIGIBLE'::text, 'REFUNDED'::text]))),
+    CONSTRAINT order_item_item_status_check CHECK ((item_status = ANY (ARRAY['ACTIVE'::text, 'SWAPPED_PRE_PREFILL'::text, 'CREDITED_INELIGIBLE'::text, 'REFUND_PENDING'::text, 'REFUNDED'::text]))),
     CONSTRAINT order_item_pricing_tier_code_check CHECK ((pricing_tier_code = ANY (ARRAY['T1'::text, 'T2'::text, 'T3'::text]))),
     CONSTRAINT order_item_unit_price_eur_cents_check CHECK ((unit_price_eur_cents > 0))
 );
@@ -998,7 +1288,8 @@ CREATE TABLE commerce.promo_code (
     discount_eur_cents bigint DEFAULT 2000 NOT NULL,
     active boolean DEFAULT true NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT promo_code_check CHECK (((kind = 'PEER_REFERRAL'::text) = (owner_applicant_id IS NOT NULL))),
+    owner_erased_at timestamp with time zone,
+    CONSTRAINT chk_promo_code_owner CHECK ((((kind = 'PEER_REFERRAL'::text) AND ((owner_applicant_id IS NOT NULL) <> (owner_erased_at IS NOT NULL))) OR ((kind <> 'PEER_REFERRAL'::text) AND (owner_applicant_id IS NULL) AND (owner_erased_at IS NULL)))),
     CONSTRAINT promo_code_discount_eur_cents_check CHECK ((discount_eur_cents = 2000)),
     CONSTRAINT promo_code_kind_check CHECK ((kind = ANY (ARRAY['PEER_REFERRAL'::text, 'IELTS_PARTNER'::text, 'AMBASSADOR'::text]))),
     CONSTRAINT promo_code_partner_bounty_cents_check CHECK (((partner_bounty_cents IS NULL) OR ((partner_bounty_cents > 0) AND (partner_bounty_cents <= 3500))))
@@ -1021,6 +1312,78 @@ CREATE TABLE commerce.quote (
 
 
 --
+-- Name: settlement_mutex; Type: TABLE; Schema: commerce; Owner: -
+--
+
+CREATE TABLE commerce.settlement_mutex (
+    id boolean DEFAULT true NOT NULL,
+    CONSTRAINT settlement_mutex_id_check CHECK (id)
+);
+
+
+--
+-- Name: settlement_obligation; Type: TABLE; Schema: commerce; Owner: -
+--
+
+CREATE TABLE commerce.settlement_obligation (
+    id uuid NOT NULL,
+    dedupe_key text NOT NULL,
+    kind text NOT NULL,
+    order_id uuid,
+    order_item_id uuid,
+    payment_intent_id text,
+    amount_eur_cents bigint,
+    reason_code text NOT NULL,
+    status text DEFAULT 'PENDING'::text NOT NULL,
+    failure_epoch smallint DEFAULT 0 NOT NULL,
+    vendor_refund_id text,
+    attempts integer DEFAULT 0 NOT NULL,
+    consecutive_failures smallint DEFAULT 0 NOT NULL,
+    first_create_sent_at timestamp with time zone,
+    first_succeeded_at timestamp with time zone,
+    dispute_status text,
+    ops_resolution text,
+    last_error text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT settlement_obligation_amount_eur_cents_check CHECK (((amount_eur_cents IS NULL) OR (amount_eur_cents > 0))),
+    CONSTRAINT settlement_obligation_attempts_check CHECK ((attempts >= 0)),
+    CONSTRAINT settlement_obligation_consecutive_failures_check CHECK ((consecutive_failures >= 0)),
+    CONSTRAINT settlement_obligation_dispute_status_check CHECK ((dispute_status = ANY (ARRAY['warning_needs_response'::text, 'warning_under_review'::text, 'warning_closed'::text, 'needs_response'::text, 'under_review'::text, 'won'::text, 'lost'::text]))),
+    CONSTRAINT settlement_obligation_failure_epoch_check CHECK ((failure_epoch >= 0)),
+    CONSTRAINT settlement_obligation_kind_check CHECK ((kind = ANY (ARRAY['ORDER_PAID'::text, 'CLOSE_ORDER'::text, 'CANCEL_INTENT'::text, 'FULL_REFUND'::text, 'PARTIAL_REFUND'::text, 'DISPUTE'::text, 'SEND_RECEIPT'::text, 'RECORD_VAT_EVIDENCE'::text]))),
+    CONSTRAINT settlement_obligation_last_error_check CHECK (((last_error IS NULL) OR ((length(last_error) <= 160) AND (POSITION(('@'::text) IN (last_error)) = 0)))),
+    CONSTRAINT settlement_obligation_ops_resolution_check CHECK ((ops_resolution = ANY (ARRAY['CLAIM_IN_PROGRESS'::text, 'PAID_MANUALLY'::text, 'SETTLED_VIA_CHARGEBACK'::text, 'DISPUTE_WON_REFUND_ISSUED'::text, 'UNKNOWN_ORDER_REFUNDED'::text, 'UNKNOWN_ORDER_RETAINED'::text]))),
+    CONSTRAINT settlement_obligation_status_check CHECK ((status = ANY (ARRAY['PENDING'::text, 'VENDOR_PENDING'::text, 'SUCCEEDED'::text, 'MANUAL_PAYOUT_REQUIRED'::text])))
+);
+
+
+--
+-- Name: settlement_resolution_audit; Type: TABLE; Schema: commerce; Owner: -
+--
+
+CREATE TABLE commerce.settlement_resolution_audit (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    obligation_id uuid NOT NULL,
+    action text NOT NULL,
+    operator_id text NOT NULL,
+    resolution text,
+    external_ref text,
+    note_code text NOT NULL,
+    ticket_ref text,
+    payee_verified_same_as_payer boolean DEFAULT false NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT settlement_resolution_audit_action_check CHECK ((action = ANY (ARRAY['CLAIM'::text, 'ABORT_CLAIM'::text, 'SETTLE'::text]))),
+    CONSTRAINT settlement_resolution_audit_check CHECK ((((action = ANY (ARRAY['CLAIM'::text, 'ABORT_CLAIM'::text])) AND (resolution IS NULL)) OR ((action = 'SETTLE'::text) AND (resolution = ANY (ARRAY['PAID_MANUALLY'::text, 'SETTLED_VIA_CHARGEBACK'::text, 'DISPUTE_WON_REFUND_ISSUED'::text, 'UNKNOWN_ORDER_REFUNDED'::text, 'UNKNOWN_ORDER_RETAINED'::text]))))),
+    CONSTRAINT settlement_resolution_audit_check1 CHECK ((((action = ANY (ARRAY['CLAIM'::text, 'ABORT_CLAIM'::text])) AND (external_ref IS NULL)) OR ((action = 'SETTLE'::text) AND (external_ref ~ '^(wise:[0-9]{6,32}|lhv:[A-Za-z0-9_-]{6,64}|re_[A-Za-z0-9]{8,64}|dp_[A-Za-z0-9]{8,64}|pi_[A-Za-z0-9]{8,64})$'::text) AND (split_part(external_ref, ':'::text, 2) !~* '^[a-z]{2}[0-9]{2}[a-z0-9]{11,30}$'::text)))),
+    CONSTRAINT settlement_resolution_audit_check2 CHECK (((resolution IS DISTINCT FROM 'PAID_MANUALLY'::text) OR (payee_verified_same_as_payer = true))),
+    CONSTRAINT settlement_resolution_audit_note_code_check CHECK ((note_code = ANY (ARRAY['CLAIM_FOR_WIRE_EXECUTION'::text, 'CLAIM_RELEASED_BY_OPERATOR'::text, 'BANK_TRANSFER_CONFIRMED_BY_FINANCE'::text, 'STRIPE_REFUND_CONFIRMED_ON_DASHBOARD'::text, 'CHARGEBACK_LOSS_ACCEPTED'::text, 'DUPLICATE_OR_TEST_UNKNOWN_ORDER'::text]))),
+    CONSTRAINT settlement_resolution_audit_operator_id_check CHECK ((operator_id ~ '^[a-z0-9][a-z0-9._-]{2,63}$'::text)),
+    CONSTRAINT settlement_resolution_audit_ticket_ref_check CHECK (((ticket_ref IS NULL) OR (ticket_ref ~ '^OPS-[0-9]{1,8}$'::text)))
+);
+
+
+--
 -- Name: stripe_event; Type: TABLE; Schema: commerce; Owner: -
 --
 
@@ -1029,6 +1392,16 @@ CREATE TABLE commerce.stripe_event (
     event_type text NOT NULL,
     payload_allowlisted jsonb NOT NULL,
     received_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: applicant_vat_evidence_link; Type: TABLE; Schema: compliance; Owner: -
+--
+
+CREATE TABLE compliance.applicant_vat_evidence_link (
+    evidence_id uuid NOT NULL,
+    applicant_id uuid NOT NULL
 );
 
 
@@ -1092,6 +1465,9 @@ CREATE TABLE compliance.non_eu_vat_evidence (
     prev_record_sha256 character(64) NOT NULL,
     record_sha256 character(64) NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    evidence_phase text DEFAULT 'CHECKOUT'::text NOT NULL,
+    CONSTRAINT chk_vat_evidence_phase CHECK ((evidence_phase = ANY (ARRAY['CHECKOUT'::text, 'POST_PAYMENT'::text]))),
+    CONSTRAINT chk_vat_evidence_post_payment_shape CHECK (((evidence_phase <> 'POST_PAYMENT'::text) OR (order_id IS NOT NULL))),
     CONSTRAINT non_eu_vat_evidence_fx_rate_source_check CHECK ((fx_rate_source = ANY (ARRAY['CBAR'::text, 'ECB'::text]))),
     CONSTRAINT non_eu_vat_evidence_outcome_check CHECK ((outcome = ANY (ARRAY['ACCEPTED'::text, 'REJECTED'::text])))
 );
@@ -1199,6 +1575,8 @@ CREATE TABLE identity.applicant (
     profile_version integer DEFAULT 1 NOT NULL,
     last_login_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    deletion_requested_at timestamp with time zone,
+    first_deletion_requested_at timestamp with time zone,
     CONSTRAINT applicant_preferred_channel_check CHECK ((preferred_channel = ANY (ARRAY['EMAIL'::text, 'TELEGRAM'::text, 'WHATSAPP'::text]))),
     CONSTRAINT applicant_preferred_language_check CHECK ((preferred_language = ANY (ARRAY['az'::bpchar, 'ru'::bpchar, 'en'::bpchar]))),
     CONSTRAINT applicant_status_check CHECK ((status = ANY (ARRAY['PROFILE_INCOMPLETE'::text, 'INTAKE_IN_PROGRESS'::text, 'PROFILE_READY'::text, 'ACTIVE_APPLICANT'::text, 'OFFBOARDED'::text]))),
@@ -1983,11 +2361,51 @@ ALTER TABLE ONLY commerce.quote
 
 
 --
+-- Name: settlement_mutex settlement_mutex_pkey; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.settlement_mutex
+    ADD CONSTRAINT settlement_mutex_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: settlement_obligation settlement_obligation_dedupe_key_key; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.settlement_obligation
+    ADD CONSTRAINT settlement_obligation_dedupe_key_key UNIQUE (dedupe_key);
+
+
+--
+-- Name: settlement_obligation settlement_obligation_pkey; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.settlement_obligation
+    ADD CONSTRAINT settlement_obligation_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: settlement_resolution_audit settlement_resolution_audit_pkey; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.settlement_resolution_audit
+    ADD CONSTRAINT settlement_resolution_audit_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: stripe_event stripe_event_pkey; Type: CONSTRAINT; Schema: commerce; Owner: -
 --
 
 ALTER TABLE ONLY commerce.stripe_event
     ADD CONSTRAINT stripe_event_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: applicant_vat_evidence_link applicant_vat_evidence_link_pkey; Type: CONSTRAINT; Schema: compliance; Owner: -
+--
+
+ALTER TABLE ONLY compliance.applicant_vat_evidence_link
+    ADD CONSTRAINT applicant_vat_evidence_link_pkey PRIMARY KEY (evidence_id);
 
 
 --
@@ -2422,6 +2840,13 @@ CREATE INDEX idx_application_applicant ON apps.application USING btree (applican
 
 
 --
+-- Name: idx_application_order; Type: INDEX; Schema: apps; Owner: -
+--
+
+CREATE INDEX idx_application_order ON apps.application USING btree (order_id);
+
+
+--
 -- Name: idx_due_timer_pending; Type: INDEX; Schema: apps; Owner: -
 --
 
@@ -2429,10 +2854,24 @@ CREATE INDEX idx_due_timer_pending ON apps.due_timer USING btree (run_at) WHERE 
 
 
 --
+-- Name: idx_due_timer_target_all; Type: INDEX; Schema: apps; Owner: -
+--
+
+CREATE INDEX idx_due_timer_target_all ON apps.due_timer USING btree (target_id);
+
+
+--
 -- Name: idx_credit_ledger_applicant; Type: INDEX; Schema: commerce; Owner: -
 --
 
 CREATE INDEX idx_credit_ledger_applicant ON commerce.credit_ledger USING btree (applicant_id, credit_type, status);
+
+
+--
+-- Name: idx_credit_ledger_order; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE INDEX idx_credit_ledger_order ON commerce.credit_ledger USING btree (order_id) WHERE (order_id IS NOT NULL);
 
 
 --
@@ -2450,10 +2889,136 @@ CREATE INDEX idx_order_applicant ON commerce."order" USING btree (applicant_id);
 
 
 --
+-- Name: idx_order_beta_active; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE INDEX idx_order_beta_active ON commerce."order" USING btree (status) WHERE (founding_beta_applied = true);
+
+
+--
+-- Name: idx_order_item_order; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE INDEX idx_order_item_order ON commerce.order_item USING btree (order_id);
+
+
+--
+-- Name: idx_order_promo_code; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE INDEX idx_order_promo_code ON commerce."order" USING btree (promo_code) WHERE (promo_code IS NOT NULL);
+
+
+--
+-- Name: idx_order_quote; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE INDEX idx_order_quote ON commerce."order" USING btree (quote_id);
+
+
+--
 -- Name: idx_parent_link_one_active; Type: INDEX; Schema: commerce; Owner: -
 --
 
 CREATE UNIQUE INDEX idx_parent_link_one_active ON commerce.parent_pay_link USING btree (order_id) WHERE (status = 'ACTIVE'::text);
+
+
+--
+-- Name: idx_parent_pay_link_order; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE INDEX idx_parent_pay_link_order ON commerce.parent_pay_link USING btree (order_id);
+
+
+--
+-- Name: idx_promo_code_owner; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE INDEX idx_promo_code_owner ON commerce.promo_code USING btree (owner_applicant_id) WHERE (owner_applicant_id IS NOT NULL);
+
+
+--
+-- Name: idx_quote_applicant; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE INDEX idx_quote_applicant ON commerce.quote USING btree (applicant_id);
+
+
+--
+-- Name: idx_settlement_obligation_item; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE INDEX idx_settlement_obligation_item ON commerce.settlement_obligation USING btree (order_item_id) WHERE (order_item_id IS NOT NULL);
+
+
+--
+-- Name: idx_settlement_obligation_manual; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE INDEX idx_settlement_obligation_manual ON commerce.settlement_obligation USING btree (updated_at) WHERE (status = 'MANUAL_PAYOUT_REQUIRED'::text);
+
+
+--
+-- Name: idx_settlement_obligation_open; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE INDEX idx_settlement_obligation_open ON commerce.settlement_obligation USING btree (status, updated_at) WHERE (status = ANY (ARRAY['PENDING'::text, 'VENDOR_PENDING'::text]));
+
+
+--
+-- Name: idx_settlement_obligation_order; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE INDEX idx_settlement_obligation_order ON commerce.settlement_obligation USING btree (order_id) WHERE (order_id IS NOT NULL);
+
+
+--
+-- Name: idx_settlement_obligation_pi; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE INDEX idx_settlement_obligation_pi ON commerce.settlement_obligation USING btree (payment_intent_id) WHERE (payment_intent_id IS NOT NULL);
+
+
+--
+-- Name: idx_settlement_obligation_vref; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE INDEX idx_settlement_obligation_vref ON commerce.settlement_obligation USING btree (vendor_refund_id) WHERE (vendor_refund_id IS NOT NULL);
+
+
+--
+-- Name: idx_settlement_res_audit_ob; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE INDEX idx_settlement_res_audit_ob ON commerce.settlement_resolution_audit USING btree (obligation_id);
+
+
+--
+-- Name: idx_attestation_log_order; Type: INDEX; Schema: compliance; Owner: -
+--
+
+CREATE INDEX idx_attestation_log_order ON compliance.checkout_attestation_log USING btree (order_id);
+
+
+--
+-- Name: idx_vat_evidence_link_applicant; Type: INDEX; Schema: compliance; Owner: -
+--
+
+CREATE INDEX idx_vat_evidence_link_applicant ON compliance.applicant_vat_evidence_link USING btree (applicant_id);
+
+
+--
+-- Name: idx_vat_evidence_order; Type: INDEX; Schema: compliance; Owner: -
+--
+
+CREATE INDEX idx_vat_evidence_order ON compliance.non_eu_vat_evidence USING btree (order_id);
+
+
+--
+-- Name: uq_vat_evidence_post_payment_order; Type: INDEX; Schema: compliance; Owner: -
+--
+
+CREATE UNIQUE INDEX uq_vat_evidence_post_payment_order ON compliance.non_eu_vat_evidence USING btree (order_id) WHERE (evidence_phase = 'POST_PAYMENT'::text);
 
 
 --
@@ -2562,6 +3127,27 @@ CREATE TRIGGER trg_credit_ledger_no_trunc BEFORE TRUNCATE ON commerce.credit_led
 
 
 --
+-- Name: settlement_obligation trg_obligation_ops_res_guard; Type: TRIGGER; Schema: commerce; Owner: -
+--
+
+CREATE TRIGGER trg_obligation_ops_res_guard BEFORE UPDATE ON commerce.settlement_obligation FOR EACH ROW EXECUTE FUNCTION commerce.guard_obligation_ops_resolution();
+
+
+--
+-- Name: settlement_resolution_audit trg_res_audit_no_mut; Type: TRIGGER; Schema: commerce; Owner: -
+--
+
+CREATE TRIGGER trg_res_audit_no_mut BEFORE DELETE OR UPDATE ON commerce.settlement_resolution_audit FOR EACH ROW EXECUTE FUNCTION commerce.forbid_audit_mutation();
+
+
+--
+-- Name: settlement_resolution_audit trg_res_audit_no_trunc; Type: TRIGGER; Schema: commerce; Owner: -
+--
+
+CREATE TRIGGER trg_res_audit_no_trunc BEFORE TRUNCATE ON commerce.settlement_resolution_audit FOR EACH STATEMENT EXECUTE FUNCTION commerce.forbid_audit_mutation();
+
+
+--
 -- Name: checkout_attestation_log trg_chain_attestation; Type: TRIGGER; Schema: compliance; Owner: -
 --
 
@@ -2608,6 +3194,13 @@ CREATE TRIGGER trg_worm_vat_trunc BEFORE TRUNCATE ON compliance.non_eu_vat_evide
 --
 
 CREATE TRIGGER trg_applicant_completion_guard BEFORE UPDATE ON identity.applicant FOR EACH ROW EXECUTE FUNCTION identity.applicant_completion_guard();
+
+
+--
+-- Name: applicant trg_applicant_promo_erasure; Type: TRIGGER; Schema: identity; Owner: -
+--
+
+CREATE TRIGGER trg_applicant_promo_erasure BEFORE DELETE ON identity.applicant FOR EACH ROW EXECUTE FUNCTION identity.erase_applicant_promo_codes_before_delete();
 
 
 --
@@ -2761,7 +3354,7 @@ ALTER TABLE ONLY commerce.cac_payout
 --
 
 ALTER TABLE ONLY commerce.credit_ledger
-    ADD CONSTRAINT credit_ledger_order_id_fkey FOREIGN KEY (order_id) REFERENCES commerce."order"(id) ON DELETE SET NULL;
+    ADD CONSTRAINT credit_ledger_order_id_fkey FOREIGN KEY (order_id) REFERENCES commerce."order"(id) ON DELETE RESTRICT;
 
 
 --
@@ -2769,7 +3362,7 @@ ALTER TABLE ONLY commerce.credit_ledger
 --
 
 ALTER TABLE ONLY commerce.credit_ledger
-    ADD CONSTRAINT credit_ledger_order_item_id_fkey FOREIGN KEY (order_item_id) REFERENCES commerce.order_item(id) ON DELETE SET NULL;
+    ADD CONSTRAINT credit_ledger_order_item_id_fkey FOREIGN KEY (order_item_id) REFERENCES commerce.order_item(id) ON DELETE RESTRICT;
 
 
 --
@@ -2874,6 +3467,46 @@ ALTER TABLE ONLY commerce.promo_code
 
 ALTER TABLE ONLY commerce.quote
     ADD CONSTRAINT quote_applicant_id_fkey FOREIGN KEY (applicant_id) REFERENCES identity.applicant(id) ON DELETE CASCADE;
+
+
+--
+-- Name: settlement_obligation settlement_obligation_order_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.settlement_obligation
+    ADD CONSTRAINT settlement_obligation_order_id_fkey FOREIGN KEY (order_id) REFERENCES commerce."order"(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: settlement_obligation settlement_obligation_order_item_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.settlement_obligation
+    ADD CONSTRAINT settlement_obligation_order_item_id_fkey FOREIGN KEY (order_item_id) REFERENCES commerce.order_item(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: settlement_resolution_audit settlement_resolution_audit_obligation_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.settlement_resolution_audit
+    ADD CONSTRAINT settlement_resolution_audit_obligation_id_fkey FOREIGN KEY (obligation_id) REFERENCES commerce.settlement_obligation(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: applicant_vat_evidence_link applicant_vat_evidence_link_applicant_id_fkey; Type: FK CONSTRAINT; Schema: compliance; Owner: -
+--
+
+ALTER TABLE ONLY compliance.applicant_vat_evidence_link
+    ADD CONSTRAINT applicant_vat_evidence_link_applicant_id_fkey FOREIGN KEY (applicant_id) REFERENCES identity.applicant(id) ON DELETE CASCADE;
+
+
+--
+-- Name: applicant_vat_evidence_link applicant_vat_evidence_link_evidence_id_fkey; Type: FK CONSTRAINT; Schema: compliance; Owner: -
+--
+
+ALTER TABLE ONLY compliance.applicant_vat_evidence_link
+    ADD CONSTRAINT applicant_vat_evidence_link_evidence_id_fkey FOREIGN KEY (evidence_id) REFERENCES compliance.non_eu_vat_evidence(id) ON DELETE RESTRICT;
 
 
 --
@@ -3041,6 +3674,7 @@ ALTER TABLE ONLY wiki.university_housing
 --
 
 GRANT USAGE ON SCHEMA apps TO app_core;
+GRANT USAGE ON SCHEMA apps TO ops_admin;
 
 
 --
@@ -3048,6 +3682,7 @@ GRANT USAGE ON SCHEMA apps TO app_core;
 --
 
 GRANT USAGE ON SCHEMA commerce TO app_core;
+GRANT USAGE ON SCHEMA commerce TO ops_admin;
 
 
 --
@@ -3096,6 +3731,14 @@ GRANT USAGE ON SCHEMA wiki TO wiki_writer;
 
 
 --
+-- Name: FUNCTION credit_clawback_up_to(p_head_id uuid, p_claw_id uuid, p_remainder_id uuid, p_cap_cents bigint, p_justification text); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.credit_clawback_up_to(p_head_id uuid, p_claw_id uuid, p_remainder_id uuid, p_cap_cents bigint, p_justification text) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.credit_clawback_up_to(p_head_id uuid, p_claw_id uuid, p_remainder_id uuid, p_cap_cents bigint, p_justification text) TO app_core;
+
+
+--
 -- Name: FUNCTION credit_consume_for_order(p_order_id uuid); Type: ACL; Schema: commerce; Owner: -
 --
 
@@ -3109,6 +3752,15 @@ GRANT ALL ON FUNCTION commerce.credit_consume_for_order(p_order_id uuid) TO app_
 
 REVOKE ALL ON FUNCTION commerce.credit_earn(p_id uuid, p_applicant_id uuid, p_credit_type text, p_initial_status text, p_amount_eur_cents bigint, p_season_code character varying, p_reason_code text, p_order_id uuid, p_order_item_id uuid, p_justification text) FROM PUBLIC;
 GRANT ALL ON FUNCTION commerce.credit_earn(p_id uuid, p_applicant_id uuid, p_credit_type text, p_initial_status text, p_amount_eur_cents bigint, p_season_code character varying, p_reason_code text, p_order_id uuid, p_order_item_id uuid, p_justification text) TO app_core;
+
+
+--
+-- Name: FUNCTION credit_release_after_refund(p_order_id uuid); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.credit_release_after_refund(p_order_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.credit_release_after_refund(p_order_id uuid) TO app_core;
+GRANT ALL ON FUNCTION commerce.credit_release_after_refund(p_order_id uuid) TO ops_admin;
 
 
 --
@@ -3136,11 +3788,34 @@ GRANT ALL ON FUNCTION commerce.credit_transition(p_head_id uuid, p_new_id uuid, 
 
 
 --
+-- Name: FUNCTION ops_enqueue_mail(p_source_obligation_id uuid, p_template text); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.ops_enqueue_mail(p_source_obligation_id uuid, p_template text) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.ops_enqueue_mail(p_source_obligation_id uuid, p_template text) TO ops_admin;
+
+
+--
+-- Name: FUNCTION ops_lock_applicant_for_obligation(p_obligation_id uuid); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.ops_lock_applicant_for_obligation(p_obligation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.ops_lock_applicant_for_obligation(p_obligation_id uuid) TO ops_admin;
+
+
+--
+-- Name: FUNCTION redact_for_account_delete(p_applicant_id uuid); Type: ACL; Schema: compliance; Owner: -
+--
+
+REVOKE ALL ON FUNCTION compliance.redact_for_account_delete(p_applicant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION compliance.redact_for_account_delete(p_applicant_id uuid) TO app_core;
+
+
+--
 -- Name: FUNCTION redact_order_pii(p_order_id uuid, p_reason text); Type: ACL; Schema: compliance; Owner: -
 --
 
 REVOKE ALL ON FUNCTION compliance.redact_order_pii(p_order_id uuid, p_reason text) FROM PUBLIC;
-GRANT ALL ON FUNCTION compliance.redact_order_pii(p_order_id uuid, p_reason text) TO app_core;
 GRANT ALL ON FUNCTION compliance.redact_order_pii(p_order_id uuid, p_reason text) TO ops_admin;
 
 
@@ -3150,6 +3825,13 @@ GRANT ALL ON FUNCTION compliance.redact_order_pii(p_order_id uuid, p_reason text
 
 REVOKE ALL ON FUNCTION identity.delete_account_cascade(p_applicant_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION identity.delete_account_cascade(p_applicant_id uuid) TO app_core;
+
+
+--
+-- Name: FUNCTION erase_applicant_promo_codes_before_delete(); Type: ACL; Schema: identity; Owner: -
+--
+
+REVOKE ALL ON FUNCTION identity.erase_applicant_promo_codes_before_delete() FROM PUBLIC;
 
 
 --
@@ -3188,6 +3870,7 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE apps.application TO app_core;
 --
 
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE apps.due_timer TO app_core;
+GRANT SELECT,INSERT,UPDATE ON TABLE apps.due_timer TO ops_admin;
 
 
 --
@@ -3209,6 +3892,7 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE commerce.catalog_price TO app_core;
 --
 
 GRANT SELECT ON TABLE commerce.credit_ledger TO app_core;
+GRANT SELECT ON TABLE commerce.credit_ledger TO ops_admin;
 
 
 --
@@ -3216,6 +3900,7 @@ GRANT SELECT ON TABLE commerce.credit_ledger TO app_core;
 --
 
 GRANT SELECT ON TABLE commerce.credit_head TO app_core;
+GRANT SELECT ON TABLE commerce.credit_head TO ops_admin;
 
 
 --
@@ -3229,14 +3914,16 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE commerce.fraud_identity_signal TO app
 -- Name: TABLE "order"; Type: ACL; Schema: commerce; Owner: -
 --
 
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE commerce."order" TO app_core;
+GRANT SELECT,INSERT,UPDATE ON TABLE commerce."order" TO app_core;
+GRANT SELECT,UPDATE ON TABLE commerce."order" TO ops_admin;
 
 
 --
 -- Name: TABLE order_item; Type: ACL; Schema: commerce; Owner: -
 --
 
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE commerce.order_item TO app_core;
+GRANT SELECT,INSERT,UPDATE ON TABLE commerce.order_item TO app_core;
+GRANT SELECT,UPDATE ON TABLE commerce.order_item TO ops_admin;
 
 
 --
@@ -3261,10 +3948,41 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE commerce.quote TO app_core;
 
 
 --
+-- Name: TABLE settlement_mutex; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT,UPDATE ON TABLE commerce.settlement_mutex TO app_core;
+GRANT SELECT,UPDATE ON TABLE commerce.settlement_mutex TO ops_admin;
+
+
+--
+-- Name: TABLE settlement_obligation; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT,INSERT,UPDATE ON TABLE commerce.settlement_obligation TO app_core;
+GRANT SELECT,UPDATE ON TABLE commerce.settlement_obligation TO ops_admin;
+
+
+--
+-- Name: TABLE settlement_resolution_audit; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT,INSERT ON TABLE commerce.settlement_resolution_audit TO ops_admin;
+GRANT SELECT ON TABLE commerce.settlement_resolution_audit TO app_core;
+
+
+--
 -- Name: TABLE stripe_event; Type: ACL; Schema: commerce; Owner: -
 --
 
 GRANT SELECT,INSERT ON TABLE commerce.stripe_event TO app_core;
+
+
+--
+-- Name: TABLE applicant_vat_evidence_link; Type: ACL; Schema: compliance; Owner: -
+--
+
+GRANT SELECT,INSERT ON TABLE compliance.applicant_vat_evidence_link TO app_core;
 
 
 --
@@ -3519,3 +4237,5 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 202611270003
 -- 2026112900004
 -- 2026113000005
+-- 2026120100006
+-- 2026120600007

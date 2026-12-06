@@ -5,6 +5,7 @@ import { sql } from 'kysely';
 import { signPostCall } from '@prometheus/infra-adapters/elevenlabs';
 import { unattributedCallKey, voiceCallKey } from '../../src/modules/intake/index.js';
 import { call, voiceSessionBody, type Harness, type Session } from './core-it.js';
+import { adminSql } from './commerce-it.js';
 
 /**
  * Voice IT helpers shared by the T3 voice-accounting suites (the harness is read lazily: it opens in `beforeAll`).
@@ -83,14 +84,14 @@ export function voiceIt(harness: () => Harness) {
   /** The durable vendor purge of an unattributed conversation was enqueued AND the vendor no longer holds it. */
   const purged = async (conversationId: string) => {
     const workflowId = `voice-vendor-purge:${conversationId}:unattributed`;
-    const enqueued = (
-      await sql<{ n: string }>`
-        SELECT count(*) AS n FROM dbos_core.workflow_status WHERE workflow_uuid = ${workflowId}`.execute(db())
-    ).rows[0];
+    // dbos_core belongs to the dbos_sys role: the application role cannot read it, so the probe goes through admin SQL
+    const enqueued = {
+      n: adminSql(`SELECT count(*) FROM dbos_core.workflow_status WHERE workflow_uuid = '${workflowId}'`),
+    };
     const gone = await eventually(() =>
       Promise.resolve(harness().runtime.adapters.voiceFake.isDeleted(conversationId) ? true : null),
     );
-    return Number(enqueued?.n ?? 0) === 1 && gone === true;
+    return Number(enqueued.n) === 1 && gone === true;
   };
 
   /** A post-call exactly as the vendor sends it: NO client-supplied reference of any kind. */

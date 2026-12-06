@@ -69,6 +69,8 @@ export interface NonEuFacts {
  */
 export function nonEuGate(f: NonEuFacts): 'ACCEPTED' | 'REJECTED' {
   if (isEu27(f.residenceCountry)) return 'REJECTED';
+  // Tor exit sentinel (M-h): the checkout location cannot be established, so it fails closed
+  if (f.ipCountry === 'T1') return 'REJECTED';
   if (
     f.ipCountry !== undefined &&
     isEu27(f.ipCountry) &&

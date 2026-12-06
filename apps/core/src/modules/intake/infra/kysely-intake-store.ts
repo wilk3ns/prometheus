@@ -5,12 +5,7 @@ import {
   type SlotKey,
   type VoiceAgentProfile,
 } from '@prometheus/contracts';
-import {
-  pgErrorCode,
-  SerializableRetriesExhaustedError,
-  withSerializable,
-  type Database,
-} from '@prometheus/db';
+import { pgErrorCode, TxRetriesExhaustedError, runSerializable, runTx, type Database } from '@prometheus/db';
 import { EconLedger } from '@prometheus/ai';
 import { sha256Hex, type IdGen } from '@prometheus/kernel';
 import { sql, type Transaction } from 'kysely';
@@ -214,7 +209,7 @@ export class KyselyIntakeStore implements IntakeStore {
     dailyCap: number,
     inheritedSessions: number,
   ): Promise<ChatSessionOutcome> {
-    return withSerializable(
+    return runSerializable(
       this.db,
       async (trx): Promise<ChatSessionOutcome> => {
         const today = await trx
@@ -229,7 +224,7 @@ export class KyselyIntakeStore implements IntakeStore {
         await this.insertSession(trx, record);
         return 'CREATED';
       },
-      { maxAttempts: 4 },
+      { maxAttempts: 4, label: 'intake.startChatSession' },
     );
   }
 
@@ -257,7 +252,7 @@ export class KyselyIntakeStore implements IntakeStore {
     limits: { maxConcurrent: number; slotTtlSeconds: number },
   ): Promise<SlotAcquisition> {
     try {
-      return await withSerializable(
+      return await runSerializable(
         this.db,
         async (trx): Promise<SlotAcquisition> => {
           // 1. defense in depth: the profile gate (and the <18 acknowledgement) re-asserted in the transaction
@@ -350,17 +345,17 @@ export class KyselyIntakeStore implements IntakeStore {
             callKind: decision.kind,
           };
         },
-        { maxAttempts: 4 },
+        { maxAttempts: 4, label: 'intake.acquireVoiceSlot' },
       );
     } catch (error) {
       if (pgErrorCode(error) === UNIQUE_VIOLATION) return { kind: 'SLOT_HELD' };
-      if (error instanceof SerializableRetriesExhaustedError) return { kind: 'RETRIES_EXHAUSTED' };
+      if (error instanceof TxRetriesExhaustedError) return { kind: 'RETRIES_EXHAUSTED' };
       throw error;
     }
   }
 
   async releaseAfterMintFailure(sessionId: string): Promise<void> {
-    await this.db.transaction().execute(async (trx) => {
+    await runTx(this.db, 'DEFAULT', async (trx) => {
       const slot = await trx
         .updateTable('intake.voice_slot')
         .set({ released_at: sql`now()`, release_reason: 'MINT_FAILED', reconciled_at: sql`now()` })
@@ -437,7 +432,7 @@ export class KyselyIntakeStore implements IntakeStore {
     conversationId: string,
     chargeExtraCallToSlot: string | undefined,
   ): Promise<UnattributedOpened> {
-    return this.db.transaction().execute(async (trx): Promise<UnattributedOpened> => {
+    return runTx(this.db, 'DEFAULT', async (trx): Promise<UnattributedOpened> => {
       // the call budget row is the idempotency gate: a replayed webhook never charges the extra call twice
       const opened = await this.econ.openBudgetIn(trx, {
         callKey: unattributedCallKey(conversationId),
@@ -466,7 +461,7 @@ export class KyselyIntakeStore implements IntakeStore {
 
   async bindConversation(sessionId: string, conversationId: string): Promise<BindOutcome> {
     try {
-      return await this.db.transaction().execute(async (trx): Promise<BindOutcome> => {
+      return await runTx(this.db, 'DEFAULT', async (trx): Promise<BindOutcome> => {
         const s = await trx
           .selectFrom('intake.intake_session')
           .select(['modality', 'status', 'provider_conversation_id'])
@@ -541,7 +536,7 @@ export class KyselyIntakeStore implements IntakeStore {
     matches: readonly ProgramMatch[];
   }): Promise<CompletionResult> {
     const p = args.profile;
-    return this.db.transaction().execute(async (trx) => {
+    return runTx(this.db, 'DEFAULT', async (trx) => {
       const session = await trx
         .updateTable('intake.intake_session')
         .set({ status: 'COMPLETED' })
@@ -609,7 +604,7 @@ export class KyselyIntakeStore implements IntakeStore {
     endedReason: string,
     mode: ReconcileMode,
   ): Promise<PostCallApplied> {
-    return this.db.transaction().execute(async (trx) => {
+    return runTx(this.db, 'DEFAULT', async (trx) => {
       const slot = await trx
         .selectFrom('intake.voice_slot as v')
         .innerJoin('intake.intake_session as s', 's.id', 'v.id')
@@ -710,7 +705,7 @@ export class KyselyIntakeStore implements IntakeStore {
   }
 
   async markReconciledWithoutConversation(slotId: string): Promise<void> {
-    await this.db.transaction().execute(async (trx) => {
+    await runTx(this.db, 'DEFAULT', async (trx) => {
       await trx
         .updateTable('intake.voice_slot')
         .set({ reconciled_at: sql`now()` })
@@ -798,7 +793,7 @@ export class KyselyIntakeStore implements IntakeStore {
     const gate = await this.readGate(applicantId);
     if (gate === undefined) return false;
     const inherited = await this.chatInheritance(applicantId);
-    return this.db.transaction().execute(async (trx) => {
+    return runTx(this.db, 'DEFAULT', async (trx) => {
       const own = await trx
         .selectFrom('intake.intake_session')
         .select((eb) => eb.fn.countAll<string>().as('n'))

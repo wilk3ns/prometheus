@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { sql } from 'kysely';
 import { connectAs, pgErrorCode, type Database } from '@prometheus/db';
-import { itConnection } from '../../../packages/db/test/it-env.js';
+import { itConnection } from '@prometheus/db/testing';
 import {
   call,
   completedAccount,
@@ -187,23 +187,17 @@ describe('[T3-G7][S1] account-delete: privileged_op_guard hardening and the U-2 
   it('[HIGH-1] search_path / operator shadowing from dbos_core (the review probe) no longer bypasses the triggers', async () => {
     const uz = await completedAccount(h, 'probeuz', { citizenship_country: 'UZ' });
     const open = await signInOidc(h, 'GOOGLE', `probe-${randomUUID()}`, uniqueEmail('probe'));
-    // all inside one rolled-back transaction, exactly like the reviewer's probe (app_core owns dbos_core)
+    // the probe's precondition is gone at the root: dbos_core belongs to dbos_sys, so app_core can create nothing in it
+    await expectCode('42501', () =>
+      sql`CREATE FUNCTION dbos_core.always_false(bpchar, bpchar) RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT false'`.execute(
+        h.runtime.db,
+      ),
+    );
+    // and with that search_path in force the gates still hold, inside one rolled-back transaction
     let stored: { store_audio: boolean; voice_agent_profile: string } | undefined;
     let gateCode: string | undefined;
     try {
       await h.runtime.db.transaction().execute(async (trx) => {
-        await sql`CREATE FUNCTION dbos_core.always_false(bpchar, bpchar) RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT false'`.execute(
-          trx,
-        );
-        await sql`CREATE FUNCTION dbos_core.always_true(uuid, uuid) RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT true'`.execute(
-          trx,
-        );
-        await sql`CREATE OPERATOR dbos_core.= (LEFTARG = bpchar, RIGHTARG = bpchar, FUNCTION = dbos_core.always_false)`.execute(
-          trx,
-        );
-        await sql`CREATE OPERATOR dbos_core.= (LEFTARG = uuid, RIGHTARG = uuid, FUNCTION = dbos_core.always_true)`.execute(
-          trx,
-        );
         await sql`SELECT set_config('search_path', 'dbos_core, pg_catalog, public', true)`.execute(trx);
         const id = randomUUID();
         await sql`INSERT INTO intake.intake_session (id, applicant_id, modality, language, disclosure_ack_at, store_audio, voice_agent_profile)

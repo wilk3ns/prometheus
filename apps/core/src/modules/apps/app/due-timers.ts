@@ -11,6 +11,7 @@
  * (`_attempts`, `_first_run_at`, `_dead_letter`): no DDL.
  */
 export type TimerKind =
+  | 'COMMERCE_DRIVE'
   | 'ORDER_PAYMENT_WINDOW'
   | 'PARENT_LINK_EXPIRY'
   | 'REWARD_VEST_72H'

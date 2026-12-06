@@ -2,14 +2,19 @@ import Stripe from 'stripe';
 import {
   PaymentProviderError,
   PaymentUnexpectedStateError,
+  type DisputeFacts,
   type IntentRequest,
   type MintedIntent,
   type PaymentFacts,
   type PaymentIntentStatus,
   type PaymentPort,
+  type RefundFacts,
+  type RefundRequest,
+  type RefundStatus,
   type StripeWebhookEvent,
 } from '@prometheus/infra-ports';
 import { parseStripeEvent } from './event.js';
+import { mapRefundCreateError, mapRefundLookupError } from './refund-errors.js';
 import { verifyStripeSignature } from './signature.js';
 
 /**
@@ -38,6 +43,29 @@ function asStatus(s: string): PaymentIntentStatus {
   return s as PaymentIntentStatus;
 }
 
+const REFUND_STATUSES: ReadonlySet<string> = new Set<RefundStatus>([
+  'pending',
+  'requires_action',
+  'succeeded',
+  'failed',
+  'canceled',
+]);
+
+function refundFacts(refund: Stripe.Refund, intentId: string | undefined): RefundFacts {
+  const pi = typeof refund.payment_intent === 'string' ? refund.payment_intent : refund.payment_intent?.id;
+  const status = refund.status ?? 'pending';
+  if (!REFUND_STATUSES.has(status)) throw new PaymentProviderError('unknown refund status');
+  const obligationId = refund.metadata?.['obligation_id'];
+  return {
+    refundId: refund.id,
+    paymentIntentId: pi ?? intentId ?? '',
+    status: status as RefundStatus,
+    amountCents: BigInt(refund.amount),
+    obligationId: obligationId === undefined || obligationId === '' ? undefined : obligationId,
+    failureReason: refund.failure_reason ?? undefined,
+  };
+}
+
 export class StripePayments implements PaymentPort {
   private readonly stripe: Stripe;
 
@@ -64,24 +92,20 @@ export class StripePayments implements PaymentPort {
     }
   }
 
-  async createOrUpdatePaymentIntent(r: IntentRequest): Promise<MintedIntent> {
+  async createPaymentIntent(r: IntentRequest): Promise<MintedIntent> {
     const metadata = { order_id: r.orderId, priced_sha256: r.pricedSha256 };
-    const intent = await this.vendor('PaymentIntent upsert', () =>
-      r.existingIntentId === undefined
-        ? this.stripe.paymentIntents.create(
-            {
-              amount: Number(r.amountCents),
-              currency: 'eur',
-              metadata,
-              automatic_payment_methods: { enabled: true },
-            },
-            { idempotencyKey: r.idempotencyKey },
-          )
-        : this.stripe.paymentIntents.update(
-            r.existingIntentId,
-            { amount: Number(r.amountCents), metadata },
-            { idempotencyKey: r.idempotencyKey },
-          ),
+    const intent = await this.vendor('PaymentIntent create', () =>
+      this.stripe.paymentIntents.create(
+        {
+          amount: Number(r.amountCents),
+          currency: 'eur',
+          metadata,
+          // ENG-T4 NEW-3: card only (SDK v23 name of payment_method_types); automatic payment methods stay disabled
+          allowed_payment_method_types: ['card'],
+          automatic_payment_methods: { enabled: false },
+        },
+        { idempotencyKey: r.idempotencyKey },
+      ),
     );
     if (intent.client_secret === null) throw new PaymentProviderError('PaymentIntent without client secret');
     return { intentId: intent.id, clientSecret: intent.client_secret };
@@ -96,6 +120,7 @@ export class StripePayments implements PaymentPort {
     const charge = typeof intent.latest_charge === 'object' ? intent.latest_charge : null;
     const card =
       charge?.payment_method_details?.card ?? intent.last_payment_error?.payment_method?.card ?? null;
+    const methodType = charge?.payment_method_details?.type;
     return {
       intentId: intent.id,
       status: asStatus(intent.status),
@@ -107,6 +132,7 @@ export class StripePayments implements PaymentPort {
       cardFingerprint: card?.fingerprint ?? undefined,
       payerEmail: charge?.billing_details.email ?? intent.receipt_email ?? undefined,
       amountRefundedCents: BigInt(charge?.amount_refunded ?? 0),
+      paymentMethodType: methodType ?? undefined,
     };
   }
 
@@ -124,18 +150,55 @@ export class StripePayments implements PaymentPort {
     );
   }
 
-  async refundPaymentIntent(
-    intentId: string,
-    amountCents: bigint | undefined,
-    idempotencyKey: string,
-  ): Promise<{ readonly refundId: string }> {
-    const refund = await this.vendor('refund', () =>
-      this.stripe.refunds.create(
-        { payment_intent: intentId, ...(amountCents === undefined ? {} : { amount: Number(amountCents) }) },
-        { idempotencyKey },
-      ),
+  /** 15 s timeout and NO automatic network retries on money-moving writes (ENG-T4 §4.4 refund machine). */
+  async createRefund(r: RefundRequest): Promise<RefundFacts> {
+    let refund: Stripe.Refund;
+    try {
+      refund = await this.stripe.refunds.create(
+        {
+          payment_intent: r.paymentIntentId,
+          metadata: { obligation_id: r.obligationId },
+          ...(r.amountCents === undefined ? {} : { amount: Number(r.amountCents) }),
+        },
+        { idempotencyKey: r.idempotencyKey, timeout: 15_000, maxNetworkRetries: 0 },
+      );
+    } catch (error) {
+      throw mapRefundCreateError(
+        error instanceof Stripe.errors.StripeError
+          ? { type: error.type, code: error.code }
+          : { type: 'api_connection_error' },
+      );
+    }
+    return refundFacts(refund, r.paymentIntentId);
+  }
+
+  async retrieveRefund(refundId: string): Promise<RefundFacts> {
+    let refund: Stripe.Refund;
+    try {
+      refund = await this.stripe.refunds.retrieve(refundId);
+    } catch (error) {
+      throw mapRefundLookupError(error instanceof Stripe.errors.StripeError ? { code: error.code } : {});
+    }
+    return refundFacts(refund, undefined);
+  }
+
+  async listRefunds(intentId: string): Promise<readonly RefundFacts[]> {
+    const list = await this.vendor('refund list', () =>
+      this.stripe.refunds.list({ payment_intent: intentId, limit: 100 }),
     );
-    return { refundId: refund.id };
+    return list.data.map((r) => refundFacts(r, intentId));
+  }
+
+  async listDisputes(intentId: string): Promise<readonly DisputeFacts[]> {
+    const list = await this.vendor('dispute list', () =>
+      this.stripe.disputes.list({ payment_intent: intentId, limit: 100 }),
+    );
+    return list.data.map((d) => ({
+      disputeId: d.id,
+      paymentIntentId: intentId,
+      status: d.status,
+      amountCents: BigInt(d.amount),
+    }));
   }
 
   verifyStripeWebhook(

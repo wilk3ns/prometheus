@@ -2,8 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { ApiError } from '@prometheus/contracts';
 import { SerializableRetriesExhaustedError, type Database } from '@prometheus/db';
 import { apiErrorOf } from '../src/http/problem.js';
-import { commerceTx } from '../src/modules/commerce/infra/commerce-reads.js';
-import { priceSwapDelta, type PricingContext, type PricingState } from '../src/modules/commerce/index.js';
+import { CommerceRunner } from '../src/modules/commerce/infra/commerce-runner.js';
+import {
+  priceFromState,
+  priceSwapDelta,
+  type PricingContext,
+  type PricingState,
+} from '../src/modules/commerce/index.js';
 
 /** [T4-REVIEW-C1] review cycle 1: M-11 (Stripe minimum on swap deltas) and NIT-2 (error mapping). */
 const ctx: PricingContext = {
@@ -14,7 +19,7 @@ const ctx: PricingContext = {
   catalog: 'OPTION_C_VAT_INCLUSIVE',
   azVatRegime: 'POST_STS_INCLUSIVE',
   foundingBetaEnabled: false,
-  vatRegistrations: {},
+  vatTin: {},
 };
 const state = (): PricingState => ({
   entries: new Map([
@@ -41,6 +46,7 @@ const state = (): PricingState => ({
   promoUnknown: false,
   paidBetaOrdersCount: 0,
   credits: [],
+  eligibility: { profileVersion: 3, matched: new Set(['p|2027-FALL']) },
 });
 const item = { program_id: 'p', admission_season: '2027-FALL' };
 
@@ -75,8 +81,34 @@ describe('[T4-REVIEW-C1][NIT-2] error mapping', () => {
     const db = {
       transaction: () => ({ setIsolationLevel: () => ({ execute: () => Promise.reject(duplicate) }) }),
     } as unknown as Database;
-    const error: unknown = await commerceTx(db, () => Promise.resolve(1)).catch((e: unknown) => e);
+    const runner = new CommerceRunner(db, undefined, () => undefined, { driverPermits: 1 });
+    const error: unknown = await runner.http(undefined, () => Promise.resolve(1)).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ApiError);
     expect((error as ApiError).status).toBe(409);
+  });
+});
+
+describe('[T4-B17][M-3][A6] eligibility match gate (no bypass)', () => {
+  it('prices a matched programme and freezes the profile version it was matched under', () => {
+    const r = priceFromState([item], null, state(), ctx);
+    expect(r.ok && r.cart.matchedProfileVersion).toBe(3);
+  });
+  it('refuses a programme absent from eligibility_match for the current profile version (OUT_OF_CATALOG)', () => {
+    const r = priceFromState(
+      [item],
+      null,
+      { ...state(), eligibility: { profileVersion: 3, matched: new Set() } },
+      ctx,
+    );
+    expect(r).toEqual({ ok: false, failure: { kind: 'OUT_OF_CATALOG', programId: 'p' } });
+  });
+  it('refuses everything when the applicant has no profile at all', () => {
+    const r = priceFromState(
+      [item],
+      null,
+      { ...state(), eligibility: { profileVersion: null, matched: new Set(['p|2027-FALL']) } },
+      ctx,
+    );
+    expect(r.ok).toBe(false);
   });
 });

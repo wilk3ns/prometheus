@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { ApiError, type Locale, type PayCheckoutRequest } from '@prometheus/contracts';
-import { PaymentUnexpectedStateError, type PaymentPort, type RateLimitPort } from '@prometheus/infra-ports';
+import type { PaymentPort, RateLimitPort } from '@prometheus/infra-ports';
 import type { ClockPort } from '@prometheus/kernel';
 import { assertAttestations, declineHelp } from './copy-bound.js';
 import {
@@ -17,9 +17,9 @@ import type { OrderStore, OrderView } from './ports.js';
  * Parent payment API (ENG-T4 §4.2, `aud=pay`): the capability token travels in the BODY only (never in a URL or a
  * log) and is looked up by its SHA-256. Rate limited per IP (10 / min) with an invalid-token tarpit (>= 5 misses in
  * 10 min -> 429). Any missing / revoked / expired / consumed link is `410 LINK_GONE` with zero personal data.
- * `/pay/checkout` re-validates the live price in one SERIALIZABLE transaction (409 PRICE_CHANGED, reservations and
- * the PaymentIntent amount updated) and is idempotent per (order.applicant_id, route, idempotency_key) AFTER the
- * capability was validated (Q7); a replay re-reads the client secret from the provider.
+ * `/pay/checkout` honours the confirmed offer (S-2b: no re-price, 409 when the confirmed hash is not the order's
+ * frozen one, live catalog gates only) in one `commerceTx` and is idempotent per (order.applicant_id, route,
+ * idempotency_key) AFTER the capability was validated (Q7); a replay re-reads the client secret from the provider.
  */
 export const PAY_RATE_LIMIT_PER_MIN = 10;
 export const PAY_MISS_LIMIT = 5;
@@ -162,45 +162,40 @@ export class PayService {
     const buyer =
       order.applicantId === null ? undefined : await this.deps.orders.readBuyer(order.applicantId);
     if (buyer === undefined) throw new ApiError('LINK_GONE');
-    // the card country is known once the payer tried a card on this order's intent (a failed / pending attempt)
+    // an attached intent that is already in flight must not be paid / signed over again
     const prior =
       order.providerPaymentIntentId === null
         ? undefined
         : await this.deps.payments.retrievePaymentFacts(order.providerPaymentIntentId);
-    // review M-3: while the attached intent is processing or already succeeded nothing may be re-priced or re-signed
     if (prior?.status === 'processing' || prior?.status === 'succeeded') {
       throw new ApiError(
         'STATE_CONFLICT',
         'PAYMENT_IN_PROGRESS: a payment for this order is being processed',
       );
     }
-    const priorCard = prior?.cardBinCountry;
-    await this.deps.checkout.assertNonEu(buyer, facts, order.id, priorCard);
+    // a card the vendor already saw on this order (declined attempt) is part of the gate's evidence
+    await this.deps.checkout.assertNonEu(buyer, facts, order.id, prior?.cardBinCountry);
     const minor = buyer.dob !== null && this.deps.isMinor(buyer.dob, this.deps.clock.now());
     assertAttestations(body.locale, body.attestations, minor, body.guardian);
     const outcome = await this.deps.orders.payCheckout(
       linkId,
       body.priced_sha256,
-      this.deps.checkout.logsOf(buyer, facts, body, body.locale, priorCard),
+      this.deps.checkout.logsOf(buyer, facts, body, body.locale, prior?.cardBinCountry),
       minor,
+      body.payer_email ?? null,
     );
     switch (outcome.kind) {
       case 'GONE':
         throw new ApiError('LINK_GONE');
+      case 'STATE_CONFLICT':
+        throw new ApiError('STATE_CONFLICT');
       case 'PRICING_FAILED':
         throw pricingError(outcome.failure);
-      case 'PRICE_CHANGED': {
-        const o = outcome.order;
-        if (outcome.detachedIntentId !== null) await this.cancelDetached(outcome.detachedIntentId, o.id);
-        throw new ApiError('PRICE_CHANGED', undefined, {
-          priceChange: { newTotals: orderTotalsView(o, vatBlockStateOf(o)), newPricedSha256: o.pricedSha256 },
-        });
-      }
       case 'READY':
         break;
     }
     const ready = outcome.order;
-    const settled = await this.deps.checkout.settle(ready);
+    const settled = await this.deps.checkout.settleOrder(ready, outcome.obligationId);
     return {
       order_id: ready.id,
       order_ref: ready.orderRef,
@@ -209,19 +204,6 @@ export class PayService {
       gross_eur_cents: Number(ready.gross),
       payment_intent_client_secret: settled.clientSecret,
     };
-  }
-
-  /**
-   * M-3: the intent detached by a re-price is CANCELLED at Stripe (never re-amounted), so its client secret is dead.
-   * If it succeeded in the race window, WF-01 refunds it in full as a foreign intent (it is no longer attached).
-   */
-  private async cancelDetached(intentId: string, orderId: string): Promise<void> {
-    try {
-      await this.deps.payments.cancelPaymentIntent(intentId, `reprice-cancel:${intentId}`);
-    } catch (error) {
-      if (!(error instanceof PaymentUnexpectedStateError)) throw error;
-      this.deps.log({ event: 'REPRICE_CANCEL_LOST_RACE', severity: 'P1', orderId, intentId });
-    }
   }
 
   async declineHelp(locale: Locale, ip: string | undefined) {

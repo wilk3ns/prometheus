@@ -3,8 +3,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { PaymentProviderError } from '@prometheus/infra-ports';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import { DueTimerRunner, KyselyDueTimerStore, scheduleTimerIn } from '../src/modules/apps/index.js';
-import { call, openHarness, type Harness, type Session } from './support/core-it.js';
-import { attestations, commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
+import { call, openHarness, type Harness } from './support/core-it.js';
+import { commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
 import { captureEvents } from './support/voice-it.js';
 
 /**
@@ -19,6 +19,7 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
     h = await openHarness({
       PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE',
       AZ_VAT_REGIME: 'POST_STS_INCLUSIVE',
+      VAT_REGISTRATIONS_JSON: JSON.stringify({ AZ: 'AZ1234567890' }),
       FOUNDING_BETA_ENABLED: 'false',
       STRIPE_WEBHOOK_AWAIT_MS: '15000',
     });
@@ -41,113 +42,26 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
   const paidStudent = async (tag: string) => {
     const s = await c.buyer(tag);
     const { intentId } = await c.placeOrder(s, [cat.t2, cat.t3]);
-    expect((await c.pay(intentId)).body['outcome']).toBe('PAID');
+    expect(await c.payStatus(intentId)).toBe('PAID');
     const app = (await applications(s.applicantId)).find((a) => a.program_id === cat.t2.program_id);
     if (app === undefined) throw new Error('no T2 application');
     return { s, appId: app.id };
   };
 
-  /** A delta quote T2 -> T3b (dearer, +23 EUR). */
-  const deltaQuote = async (s: Session, appId: string) => {
+  it('[H-1][M-A gate] swaps (and so every SWAP_DELTA order) are refused with 503 until M-B / T5: nothing is quoted, ordered or changed', async () => {
+    // The delta machinery behind H-1 (double delta, stale delta, locked delta, concurrent delta) is M-B / T5 scope. M-A
+    // keeps the door shut, so the four H-1 scenarios have nothing to exercise yet; what must hold now is the refusal.
+    const { s, appId } = await paidStudent('h1-gate');
+    const before = await applications(s.applicantId);
     const r = await call(h, 'POST', `/api/v1/applications/${appId}/swap`, {
       token: s.accessToken,
       idem: true,
       body: { new_program_id: cat.t3b.program_id, admission_season: cat.t3b.admission_season },
     });
-    expect(r.body).toMatchObject({ result: 'PAYMENT_REQUIRED', delta_eur_cents: 2300 });
-    return String(r.body['delta_quote_id']);
-  };
-
-  const deltaOrder = async (s: Session, quoteId: string) => {
-    const o = await c.order(s, quoteId);
-    if (o.status !== 201) return { status: o.status, body: o.body, orderId: '', intentId: '' };
-    const row = await c.orderRow(String(o.body['order_id']));
-    return {
-      status: o.status,
-      body: o.body,
-      orderId: row.id,
-      intentId: row.provider_payment_intent_id ?? '',
-    };
-  };
-
-  const t3bApps = async (applicantId: string) =>
-    (await applications(applicantId)).filter((a) => a.program_id === cat.t3b.program_id);
-
-  it('[H-1] double delta: two quotes for one application -> exactly one swap; the second order is refused (409)', async () => {
-    const { s, appId } = await paidStudent('h1-double');
-    const q1 = await deltaQuote(s, appId);
-    const q2 = await deltaQuote(s, appId);
-    const first = await deltaOrder(s, q1);
-    expect(first.status).toBe(201);
-    expect((await c.pay(first.intentId)).body['outcome']).toBe('PAID');
-    expect((await applications(s.applicantId)).find((a) => a.id === appId)?.status).toBe('SWAPPED_CLOSED');
-    const second = await deltaOrder(s, q2);
-    expect(second.status).toBe(409);
-    expect(String(second.body['detail'])).toContain('SWAP_STALE');
-    expect(await t3bApps(s.applicantId)).toHaveLength(1);
-  });
-
-  it('[H-1] downgrade then an old delta: the open delta order is FAILED + fully refunded at payment, P0, no swap', async () => {
-    const { s, appId } = await paidStudent('h1-downgrade');
-    const q = await deltaQuote(s, appId);
-    const delta = await deltaOrder(s, q);
-    expect(delta.status).toBe(201);
-    const down = await call(h, 'POST', `/api/v1/applications/${appId}/swap`, {
-      token: s.accessToken,
-      idem: true,
-      body: { new_program_id: cat.t1.program_id, admission_season: cat.t1.admission_season },
-    });
-    expect(down.body).toMatchObject({ result: 'SWAPPED', swap_credit_eur_cents: 2300 });
-    const events = captureEvents();
-    let r;
-    try {
-      r = await c.pay(delta.intentId);
-    } finally {
-      events.restore();
-    }
-    expect(r.body['outcome']).toBe('FAILED');
-    expect((await c.orderRow(delta.orderId)).status).toBe('FAILED');
-    const gross = BigInt((await c.orderRow(delta.orderId)).gross_eur_cents);
-    expect(c.fake().refunds).toContainEqual({
-      intentId: delta.intentId,
-      amount: gross,
-      idempotencyKey: `swap-stale-refund:${delta.intentId}`,
-    });
-    expect(events.named('PAYMENT_SWAP_STALE')).toContainEqual(
-      expect.objectContaining({ severity: 'P0', orderId: delta.orderId }),
-    );
-    expect(await t3bApps(s.applicantId)).toHaveLength(0);
-    // the old quote can no longer become an order either
-    expect((await deltaOrder(s, q)).status).toBe(409);
-  });
-
-  it('[H-1] a delta after the application is locked: FAILED + full refund + P0 at payment; a new delta order is 409', async () => {
-    const { s, appId } = await paidStudent('h1-locked');
-    const q = await deltaQuote(s, appId);
-    const delta = await deltaOrder(s, q);
-    expect(delta.status).toBe(201);
-    await db()
-      .updateTable('apps.application')
-      .set({ swap_locked_at: new Date() })
-      .where('id', '=', appId)
-      .execute();
-    const r = await c.pay(delta.intentId);
-    expect(r.body['outcome']).toBe('FAILED');
-    expect(c.fake().refunds.some((x) => x.intentId === delta.intentId)).toBe(true);
-    expect(await t3bApps(s.applicantId)).toHaveLength(0);
-    expect((await applications(s.applicantId)).find((a) => a.id === appId)?.status).toBe(
-      'PAID_RESOLVING_REQ',
-    );
-    const swapAgain = await call(h, 'POST', `/api/v1/applications/${appId}/swap`, {
-      token: s.accessToken,
-      idem: true,
-      body: { new_program_id: cat.t3b.program_id, admission_season: cat.t3b.admission_season },
-    });
-    expect(swapAgain.status).toBe(409);
-    expect(swapAgain.body['code']).toBe('SWAP_LOCKED');
-    const again = await deltaOrder(s, q);
-    expect(again.status).toBe(409);
-    expect(again.body['code']).toBe('SWAP_LOCKED');
+    expect(r.status).toBe(503);
+    expect(r.body['code']).toBe('SWAP_DEFERRED_TO_M_B');
+    expect(await applications(s.applicantId)).toEqual(before);
+    expect(await h.runtime.commerce.orders.openOrderIds(s.applicantId)).toEqual([]);
   });
 
   it('[H-2] EU card on an EU checkout IP with a 23 EUR swap credit: full refund, FAILED, credit AVAILABLE again', async () => {
@@ -165,30 +79,34 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
     } finally {
       events.restore();
     }
-    expect(r.body['outcome']).toBe('FAILED');
+    expect(r.status).toBe(200);
     expect((await c.orderRow(row.id)).status).toBe('FAILED');
-    expect(c.fake().refunds).toContainEqual({
-      intentId: row.provider_payment_intent_id,
-      amount: BigInt(row.gross_eur_cents),
-      idempotencyKey: `eu-residency-refund:${row.provider_payment_intent_id ?? ''}`,
-    });
+    const refundOb = (await c.obligations(row.id)).find((x) => x.kind === 'FULL_REFUND');
+    expect(c.fake().refunds).toContainEqual(
+      expect.objectContaining({
+        intentId: row.provider_payment_intent_id,
+        amount: BigInt(row.gross_eur_cents),
+        idempotencyKey: `refund:${refundOb?.id}:a0`,
+      }),
+    );
     expect((await c.heads(s.applicantId)).map((x) => `${x.status}:${x.amount_eur_cents}`)).toEqual([
       'AVAILABLE:2300',
     ]);
-    expect(events.named('EU_RESIDENCY_NOT_SUPPORTED')).toContainEqual(
-      expect.objectContaining({ refunded: true, creditsReleased: 1 }),
+    expect(events.named('PAYMENT_EU_RESIDENCY_REFUSED')).toContainEqual(
+      expect.objectContaining({ severity: 'P0', orderId: row.id }),
     );
   });
 
-  it('[U-2 ruling][M-10] a processing payment: DELETE /account is 409 and nothing is touched', async () => {
+  it('[U-2 ruling][M-10][M-A gate] a processing payment: DELETE /account is refused (503 until M-C) and nothing is touched', async () => {
     const s = await c.buyer('u2-inflight');
     await c.earn(s.applicantId, 'SWAP_CREDIT', 1000);
     const { orderId, intentId } = await c.placeOrder(s, [cat.t2, cat.t3]);
     c.fake().confirm(intentId, { outcome: 'processing' });
     const del = await call(h, 'DELETE', '/api/v1/account', { token: s.accessToken, body: { confirm: true } });
-    expect(del.status).toBe(409);
-    expect(del.body['code']).toBe('ACCOUNT_DELETE_PAYMENT_IN_FLIGHT');
-    expect(del.headers.get('retry-after')).toBe('900');
+    // M-A: any account with an order is refused (503) before any destructive step; the in-flight 409 and its
+    // Retry-After belong to the M-C cascade
+    expect(del.status).toBe(503);
+    expect(del.body['code']).toBe('ACCOUNT_DELETE_DEFERRED_TO_M_C');
     expect(
       await db()
         .selectFrom('identity.applicant')
@@ -213,11 +131,10 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
     const { orderId, intentId } = await c.placeOrder(s, [cat.t2, cat.t3]);
     await c.pay(intentId);
     const order = await c.orderRow(orderId);
-    const dup = await c.fake().createOrUpdatePaymentIntent({
+    const dup = await c.fake().createPaymentIntent({
       orderId,
       amountCents: BigInt(order.gross_eur_cents),
       pricedSha256: order.priced_sha256,
-      existingIntentId: undefined,
       idempotencyKey: `dup:${orderId}`,
     });
     const events = captureEvents();
@@ -227,12 +144,18 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
     } finally {
       events.restore();
     }
-    expect(r.body['outcome']).toBe('FOREIGN_INTENT_REFUNDED');
-    expect(c.fake().refunds).toContainEqual({
-      intentId: dup.intentId,
-      amount: BigInt(order.gross_eur_cents),
-      idempotencyKey: `foreign-intent-refund:${dup.intentId}`,
-    });
+    expect(r.status).toBe(200);
+    const refund = (await c.obligations(orderId)).find(
+      (o) => o.kind === 'FULL_REFUND' && o.payment_intent_id === dup.intentId,
+    );
+    expect(refund?.status).toBe('SUCCEEDED');
+    expect(c.fake().refunds).toContainEqual(
+      expect.objectContaining({
+        intentId: dup.intentId,
+        amount: BigInt(order.gross_eur_cents),
+        idempotencyKey: `refund:${refund?.id}:a0`,
+      }),
+    );
     expect(events.named('PAYMENT_FOREIGN_INTENT_REFUNDED')).toContainEqual(
       expect.objectContaining({ severity: 'P0', orderId }),
     );
@@ -305,99 +228,99 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
     });
   });
 
-  it('[H-1] concurrent delta orders for one application: at most one stays open / paid', async () => {
-    const { s, appId } = await paidStudent('h1-race');
-    const q1 = await deltaQuote(s, appId);
-    const q2 = await deltaQuote(s, appId);
-    await Promise.all([c.order(s, q1), c.order(s, q2)]);
-    const open = await h.runtime.commerce.orders.openOrderIds(s.applicantId);
-    expect(open.length).toBeLessThanOrEqual(1);
-  });
-
-  it('[H-2] a refund that keeps failing: FAILED, credits stay RESERVED, P0 PAYMENT_REFUND_FAILED', async () => {
+  it('[H-2] a refund that keeps failing: FAILED, credits stay RESERVED, the refund obligation stays open and backs off', async () => {
     const s = await c.buyer('h2-refund-fails');
     await c.earn(s.applicantId, 'SWAP_CREDIT', 2300);
     const q = await c.quoteOk(s, [cat.t2, cat.t3]);
     const o = await c.order(s, q['quote_id'], {}, { 'x-test-ip-country': 'DE' });
     const row = await c.orderRow(String(o.body['order_id']));
-    const refund = vi
-      .spyOn(c.fake(), 'refundPaymentIntent')
-      .mockRejectedValue(new PaymentProviderError('down'));
+    const refund = vi.spyOn(c.fake(), 'createRefund').mockRejectedValue(new PaymentProviderError('down'));
     const events = captureEvents();
     try {
       const r = await c.pay(row.provider_payment_intent_id ?? '', { cardCountry: 'DE' });
-      expect(r.body['outcome']).toBe('FAILED');
+      expect(r.status).toBe(200);
     } finally {
       events.restore();
       refund.mockRestore();
     }
     expect((await c.orderRow(row.id)).status).toBe('FAILED');
     expect((await c.heads(s.applicantId)).map((x) => x.status)).toEqual(['RESERVED']);
-    expect(events.named('PAYMENT_REFUND_FAILED')).toContainEqual(
+    // a refund that cannot be sent is never lost or given up: it stays PENDING, counts the failure and backs off (T-REARM)
+    const open = (await c.obligations(row.id)).find((x) => x.kind === 'FULL_REFUND');
+    expect(open?.status).toBe('PENDING');
+    expect(open?.consecutive_failures).toBeGreaterThanOrEqual(1);
+    expect(events.named('PAYMENT_EU_RESIDENCY_REFUSED')).toContainEqual(
       expect.objectContaining({ severity: 'P0', orderId: row.id }),
     );
   });
 
-  it('[H-2] PAYMENT_MISMATCH keeps the credits reserved and raises a P0 with the order id', async () => {
+  it('[H-2] PAYMENT_MISMATCH keeps the credits reserved until the refund lands and raises a P0 with the order id', async () => {
     const s = await c.buyer('h2-mismatch');
     await c.earn(s.applicantId, 'SWAP_CREDIT', 2300);
     const { orderId, intentId } = await c.placeOrder(s, [cat.t2, cat.t3]);
-    await c.fake().createOrUpdatePaymentIntent({
-      orderId,
-      amountCents: 100n,
-      pricedSha256: '0'.repeat(64),
-      existingIntentId: intentId,
-      idempotencyKey: randomUUID(),
-    });
+    c.fake().tamper(intentId, { amountCents: 100n, pricedSha256: '0'.repeat(64) });
     const events = captureEvents();
+    const refund = vi.spyOn(c.fake(), 'createRefund').mockRejectedValue(new PaymentProviderError('down'));
     try {
-      expect((await c.pay(intentId)).body['outcome']).toBe('FAILED');
+      expect((await c.pay(intentId)).status).toBe(200);
     } finally {
       events.restore();
+      refund.mockRestore();
     }
+    expect((await c.orderRow(orderId)).status).toBe('FAILED');
+    // the credits stay RESERVED for as long as the money has not been returned ...
     expect((await c.heads(s.applicantId)).map((x) => x.status)).toEqual(['RESERVED']);
+    // ... and are released once the full refund has landed (R-3)
+    await c.makeDue();
+    await c.settle();
+    expect((await c.obligations(orderId)).find((o) => o.kind === 'FULL_REFUND')?.status).toBe('SUCCEEDED');
+    expect((await c.heads(s.applicantId)).map((x) => x.status)).toEqual(['AVAILABLE']);
     expect(events.named('PAYMENT_MISMATCH')).toContainEqual(
       expect.objectContaining({ severity: 'P0', orderId }),
     );
   });
 
-  it('[M-6][U-2 ruling] a failing receipt mail holds up neither the sweep nor WF-01, and blocks deletion while pending', async () => {
+  it('[M-6] a failing receipt mail holds up neither the sweep nor the payment, and is retried by the obligation machine', async () => {
     const s = await c.buyer('m6-mail');
     const { orderId, intentId } = await c.placeOrder(s, [cat.t2, cat.t3]);
     c.fake().confirm(intentId, { outcome: 'succeeded' });
     const mail = vi.spyOn(h.runtime.adapters.mail, 'send').mockRejectedValue(new Error('mail down'));
-    let del;
     const started = performance.now();
     try {
       await c.timeTravel(1.1);
       expect(performance.now() - started).toBeLessThan(5_000);
       expect((await c.orderRow(orderId)).status).toBe('PAID');
       expect((await c.orderRow(orderId)).vos_55_email_delivered_at).toBeNull();
-      del = await call(h, 'DELETE', '/api/v1/account', { token: s.accessToken, body: { confirm: true } });
+      const receipt = (await c.obligations(orderId)).find((o) => o.kind === 'SEND_RECEIPT');
+      expect(receipt?.status).toBe('PENDING');
+      expect(receipt?.consecutive_failures).toBeGreaterThanOrEqual(1);
     } finally {
       mail.mockRestore();
     }
-    expect(del.status).toBe(409);
-    expect(del.body['code']).toBe('ACCOUNT_DELETE_PAYMENT_IN_FLIGHT');
-    // the durable run delivers once the mail is back; the deletion then succeeds
-    for (let i = 0; i < 200 && (await h.runtime.commerce.workflows.receiptPending(orderId)); i += 1)
-      await new Promise((r) => setTimeout(r, 100));
+    // the mail is back: the obligation delivers on its next attempt, once
+    await c.makeDue();
+    await c.settle();
     expect((await c.orderRow(orderId)).vos_55_email_delivered_at).not.toBeNull();
-    expect(
-      (await call(h, 'DELETE', '/api/v1/account', { token: s.accessToken, body: { confirm: true } })).status,
-    ).toBe(204);
+    expect((await c.obligations(orderId)).find((o) => o.kind === 'SEND_RECEIPT')?.status).toBe('SUCCEEDED');
   });
 
-  it('[M-6] a close whose run ended in ERROR is really retried (not replayed) by the next timer attempt', async () => {
+  it('[M-6] a close that fails on the vendor is really retried by the next attempt (T-REARM), not replayed', async () => {
     const s = await c.buyer('m6-error');
     await c.earn(s.applicantId, 'SWAP_CREDIT', 1000);
     const { orderId } = await c.placeOrder(s, [cat.t2, cat.t3]);
     const facts = vi
       .spyOn(c.fake(), 'retrievePaymentFacts')
       .mockRejectedValue(new PaymentProviderError('down'));
-    await expect(h.runtime.commerce.workflows.closeUnpaidOrder(orderId, 'WINDOW_EXPIRED')).rejects.toThrow();
+    const closeId = await h.runtime.commerce.orders.requestClose(orderId, 'WINDOW_EXPIRED');
+    await h.runtime.commerce.kick([closeId ?? '']);
     facts.mockRestore();
-    expect(await h.runtime.commerce.workflows.closeUnpaidOrder(orderId, 'WINDOW_EXPIRED')).toBe('CLOSED');
+    const failed = (await c.obligations(orderId)).find((o) => o.kind === 'CLOSE_ORDER');
+    expect(failed?.status).toBe('PENDING');
+    expect(failed?.consecutive_failures).toBe(1);
+    expect((await c.orderRow(orderId)).status).toBe('PENDING_PAYMENT');
+    await c.makeDue();
+    await c.settle();
+    expect((await c.orderRow(orderId)).status).toBe('CANCELLED');
     expect((await c.heads(s.applicantId)).map((x) => x.status)).toEqual(['AVAILABLE']);
   });
 
@@ -440,56 +363,44 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
     expect(await h.runtime.commerce.orders.attachIntent(orderId, 'pi_current_' + orderId, sha)).toBe(true);
   });
 
-  it('[M-3][M-4] re-price loses the cancel race: the detached intent that succeeded is refunded in full, P0', async () => {
+  it('[M-3][M-4] an orphan intent whose cancel loses the race to a payment is refunded in full, P0; the order is untouched', async () => {
+    // S-2b: the parent checkout no longer re-prices, so the orphan is the intent of a failed attach (T-ATTACH CAS)
     const s = await c.buyer('m3-race');
-    await c.earn(s.applicantId, 'SWAP_CREDIT', 2000);
-    const q = await c.quoteOk(s, [cat.t2, cat.t3]);
-    const linkR = await call(h, 'POST', '/api/v1/orders/parent-link', {
-      token: s.accessToken,
-      idem: true,
-      body: { quote_id: q['quote_id'] },
+    const { orderId } = await c.placeOrder(s, [cat.t2, cat.t3]);
+    const order = await c.orderRow(orderId);
+    const gross = BigInt(order.gross_eur_cents);
+    const orphan = await c.fake().createPaymentIntent({
+      orderId,
+      amountCents: gross,
+      pricedSha256: order.priced_sha256,
+      idempotencyKey: `orphan:${orderId}`,
     });
-    const token = String(linkR.body['share_url']).split('#')[1] ?? '';
-    const orderId = String(linkR.body['order_id']);
-    const checkout = () =>
-      call(h, 'POST', '/api/v1/pay/checkout', {
-        body: {
-          token,
-          locale: 'en',
-          priced_sha256: q['priced_sha256'],
-          attestations: attestations('en'),
-          idempotency_key: randomUUID(),
-        },
-        headers: { 'x-test-ip-country': 'AZ' },
-      });
-    expect((await checkout()).status).toBe(200);
-    const old = (await c.orderRow(orderId)).provider_payment_intent_id ?? '';
-    const gross = BigInt((await c.orderRow(orderId)).gross_eur_cents);
-    // any price drift triggers the re-price: the stored hash no longer equals the live price
-    await db()
-      .updateTable('commerce.order')
-      .set({ priced_sha256: '1'.repeat(64) })
-      .where('id', '=', orderId)
-      .execute();
-    c.fake().raceSucceedOnCancel(old);
+    const cancelId = await h.runtime.commerce.orders.enqueueCancelIntent(orderId, orphan.intentId);
+    c.fake().raceSucceedOnCancel(orphan.intentId);
     const events = captureEvents();
     try {
-      expect((await checkout()).status).toBe(409);
-      const r = await c.webhook(c.fake().signedEvent('payment_intent.succeeded', old));
-      expect(r.body['outcome']).toBe('FOREIGN_INTENT_REFUNDED');
+      await h.runtime.commerce.kick([cancelId]);
+      // the cancel hit unexpected_state: it looks again after 5 s (pulled due) and finds the payment
+      await c.makeDue();
+      await c.settle();
     } finally {
       events.restore();
     }
-    // a still-valid credit is re-reserved by the re-price, not lost and not a 500
-    expect((await c.heads(s.applicantId)).map((x) => `${x.status}:${x.amount_eur_cents}`)).toEqual([
-      'RESERVED:2000',
-    ]);
-    expect(events.named('REPRICE_CANCEL_LOST_RACE')).toHaveLength(1);
-    expect(c.fake().refunds).toContainEqual({
-      intentId: old,
-      amount: gross,
-      idempotencyKey: `foreign-intent-refund:${old}`,
-    });
-    expect((await c.orderRow(orderId)).status).toBe('PENDING_PARENT');
+    expect(c.fake().status(orphan.intentId)).toBe('succeeded');
+    const refund = (await c.obligations(orderId)).find(
+      (o) => o.kind === 'FULL_REFUND' && o.payment_intent_id === orphan.intentId,
+    );
+    expect(refund?.status).toBe('SUCCEEDED');
+    expect(c.fake().refunds).toContainEqual(
+      expect.objectContaining({
+        intentId: orphan.intentId,
+        amount: gross,
+        idempotencyKey: `refund:${refund?.id}:a0`,
+      }),
+    );
+    expect(events.named('PAYMENT_FOREIGN_INTENT_REFUNDED')).toContainEqual(
+      expect.objectContaining({ severity: 'P0', orderId }),
+    );
+    expect((await c.orderRow(orderId)).status).toBe('PENDING_PAYMENT');
   });
 });

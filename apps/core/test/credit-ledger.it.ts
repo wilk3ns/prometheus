@@ -3,7 +3,7 @@ import fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { sql } from 'kysely';
 import { connectAs, pgErrorCode, withSerializable, type Database } from '@prometheus/db';
-import { itConnection } from '../../../packages/db/test/it-env.js';
+import { itConnection } from '@prometheus/db/testing';
 import { completedAccount, openHarness, type Harness } from './support/core-it.js';
 
 /**

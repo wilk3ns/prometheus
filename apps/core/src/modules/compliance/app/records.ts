@@ -37,6 +37,8 @@ export interface VatEvidenceRecord {
   readonly outcome: VatEvidenceOutcome;
   readonly clientIp: string | null;
   readonly createdAt: Date;
+  /** `CHECKOUT` (default) vs. the single exactly-once `POST_PAYMENT` row of RECORD_VAT_EVIDENCE (0007). */
+  readonly evidencePhase?: 'CHECKOUT' | 'POST_PAYMENT';
 }
 
 export function attestationFields(r: AttestationRecord): Record<string, DigestValue> {

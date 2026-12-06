@@ -35,7 +35,6 @@ const BASE = `http://127.0.0.1:${PORT}`;
 const MAILPIT = process.env['MAILPIT_HTTP_URL'] ?? 'http://localhost:8025';
 const TURNSTILE = 'XXXX.DUMMY.TOKEN.XXXX';
 const SEASON = '2027-FALL';
-const POLIMI = 'polimi:msc-cse';
 const WUT = 'wut:bsc-cs-networks';
 
 class StepFailed extends Error {
@@ -218,6 +217,7 @@ async function main(): Promise<void> {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let coreErr = '';
+  let matchedPrograms: string[] = [];
   core.stderr?.on('data', (d: Buffer) => {
     coreErr = (coreErr + d.toString()).slice(-4_000);
   });
@@ -321,6 +321,7 @@ async function main(): Promise<void> {
       );
       const list = expectStatus(await api('GET', '/api/v1/matches', { token }), 200, 'GET /matches');
       const matches = list.body['matches'] as Array<Record<string, unknown>>;
+      matchedPrograms = matches.map((m) => String(m['program_id']));
       const wut = matches.find((m) => m['program_id'] === WUT);
       if (wut === undefined) throw new StepFailed(`${WUT} not matched`);
       log(
@@ -328,12 +329,15 @@ async function main(): Promise<void> {
       );
     });
 
-    const quote = await step(8, 'POST /cart/quote: PoliMi MSc (T3) + WUT BSc (T2)', async () => {
+    // B17: only programmes the student is matched on are sellable; WUT plus the first other match.
+    const second = matchedPrograms.find((id) => id !== WUT);
+    if (second === undefined) throw new Error('smoke: the student has no second matched programme');
+    const quote = await step(8, `POST /cart/quote: ${second} + WUT BSc (T2)`, async () => {
       const q = expectStatus(
         await api('POST', '/api/v1/cart/quote', {
           token,
           idem: true,
-          body: { items: [POLIMI, WUT].map((program_id) => ({ program_id, admission_season: SEASON })) },
+          body: { items: [second, WUT].map((program_id) => ({ program_id, admission_season: SEASON })) },
         }),
         201,
         'cart/quote',

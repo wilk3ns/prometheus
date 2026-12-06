@@ -86,6 +86,8 @@ export const PayCheckoutRequest = z.strictObject({
   priced_sha256: Sha256Hex,
   attestations: z.array(Attestation).min(1).max(6),
   guardian: Guardian.optional(),
+  /** The paying parent's receipt address (optional; defaults to the guardian email, then none). */
+  payer_email: z.email().max(254).optional(),
   idempotency_key: z.uuid(),
 });
 export type PayCheckoutRequest = z.infer<typeof PayCheckoutRequest>;

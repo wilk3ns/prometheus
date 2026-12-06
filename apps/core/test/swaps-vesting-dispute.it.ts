@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { call, latestMail, openHarness, type Harness, type Session } from './support/core-it.js';
+import { call, openHarness, type Harness, type Session } from './support/core-it.js';
 import { commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
 
 /**
@@ -14,6 +14,7 @@ describe('[T4-G7] swaps, Scenario A, WF-09 vesting, WF-10 dispute', () => {
     h = await openHarness({
       PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE',
       AZ_VAT_REGIME: 'POST_STS_INCLUSIVE',
+      VAT_REGISTRATIONS_JSON: JSON.stringify({ AZ: 'AZ1234567890' }),
       FOUNDING_BETA_ENABLED: 'false',
       STRIPE_WEBHOOK_AWAIT_MS: '15000',
     });
@@ -42,130 +43,48 @@ describe('[T4-G7] swaps, Scenario A, WF-09 vesting, WF-10 dispute', () => {
       row.provider_payment_intent_id ?? '',
       card === undefined ? {} : { cardFingerprint: card },
     );
-    expect(r.body['outcome']).toBe('PAID');
+    expect(r.status).toBe(200);
+    expect((await c.orderRow(row.id)).status).toBe('PAID');
     return { orderId: row.id, intentId: row.provider_payment_intent_id ?? '', quote: q };
   };
 
-  it('pre-submission swap T3 95 EUR -> T2 72 EUR closes the old app, opens the new one and mints a 23 EUR SWAP_CREDIT', async () => {
+  it('[M-A gate] a pre-submission swap is refused with 503 SWAP_DEFERRED_TO_M_B and changes nothing', async () => {
+    // The swap transaction (close the old application, open the new one, mint the SWAP_CREDIT) is M-B scope.
     const s = await c.buyer('swap');
     const { orderId } = await paidOrder(s);
-    const [t3App] = (await applicationsOf(orderId)).filter((a) => a.program_id === cat.t3.program_id);
+    const before = await applicationsOf(orderId);
+    const [t3App] = before.filter((a) => a.program_id === cat.t3.program_id);
     const swap = await call(h, 'POST', `/api/v1/applications/${t3App?.id ?? ''}/swap`, {
       token: s.accessToken,
       idem: true,
       body: { new_program_id: cat.t2.program_id, admission_season: cat.t2.admission_season },
     });
-    expect(swap.status, JSON.stringify(swap.body)).toBe(200);
-    expect(swap.body).toMatchObject({ result: 'SWAPPED', swap_credit_eur_cents: 2300 });
-    const apps = await applicationsOf(orderId);
-    expect(apps.find((a) => a.id === t3App?.id)?.status).toBe('SWAPPED_CLOSED');
-    expect(apps.find((a) => a.program_id === cat.t2.program_id)?.status).toBe('PAID_RESOLVING_REQ');
-    const oldItem = await db()
-      .selectFrom('commerce.order_item')
-      .select('item_status')
-      .where('id', '=', t3App?.order_item_id ?? '')
-      .executeTakeFirstOrThrow();
-    expect(oldItem.item_status).toBe('SWAPPED_PRE_PREFILL');
+    expect(swap.status).toBe(503);
+    expect(swap.body['code']).toBe('SWAP_DEFERRED_TO_M_B');
+    expect(await applicationsOf(orderId)).toEqual(before);
     const credits = await call(h, 'GET', '/api/v1/credits', { token: s.accessToken });
-    expect(credits.body['available']).toEqual({ swap_credit_eur_cents: 2300, promo_credit_eur_cents: 0 });
-    // a dearer replacement needs a payment (delta quote), nothing changes until it is paid
-    const [t1App] = (await applicationsOf(orderId)).filter((a) => a.program_id === cat.t1.program_id);
-    const dearer = await call(h, 'POST', `/api/v1/applications/${t1App?.id ?? ''}/swap`, {
-      token: s.accessToken,
-      idem: true,
-      body: { new_program_id: cat.t3b.program_id, admission_season: cat.t3b.admission_season },
-    });
-    expect(dearer.body).toMatchObject({ result: 'PAYMENT_REQUIRED', delta_eur_cents: 4600 });
-    expect((await applicationsOf(orderId)).find((a) => a.id === t1App?.id)?.status).toBe(
-      'PAID_RESOLVING_REQ',
-    );
-    // a locked application (portal pre-fill started) can no longer be swapped
-    await db()
-      .updateTable('apps.application')
-      .set({ swap_locked_at: new Date() })
-      .where('id', '=', t1App?.id ?? '')
-      .execute();
-    const locked = await call(h, 'POST', `/api/v1/applications/${t1App?.id ?? ''}/swap`, {
-      token: s.accessToken,
-      idem: true,
-      body: { new_program_id: cat.t2.program_id, admission_season: cat.t2.admission_season },
-    });
-    expect(locked.status).toBe(409);
-    expect(locked.body['code']).toBe('SWAP_LOCKED');
+    expect(credits.body['available']).toEqual({ swap_credit_eur_cents: 0, promo_credit_eur_cents: 0 });
   });
 
-  it('Scenario A: SWAP_CREDIT mints a fresh 100% root; CARD_REFUND refunds the item at Stripe and emails the student', async () => {
+  it('[M-A gate] a Scenario A choice is refused with 503 SCENARIO_A_DEFERRED_TO_T5 and changes nothing', async () => {
+    // WF-02 and the Scenario A refund / credit machinery are T5 scope.
     const s = await c.buyer('scen-a');
-    const { orderId, intentId } = await paidOrder(s);
-    const items = await db()
+    const { orderId } = await paidOrder(s);
+    const [a] = await db()
       .selectFrom('commerce.order_item')
-      .select(['id', 'effective_cash_eur_cents'])
+      .select('id')
       .where('order_id', '=', orderId)
       .orderBy('created_at')
       .execute();
-    // WF-02 (T5) marks ineligible items; simulated here
-    await db()
-      .updateTable('commerce.order_item')
-      .set({ item_status: 'CREDITED_INELIGIBLE', scenario_a_choice_pending: true })
-      .where('order_id', '=', orderId)
-      .execute();
-    const [a, b] = items;
-    const swap = await call(h, 'POST', `/api/v1/orders/${orderId}/items/${a?.id ?? ''}/scenario-a-choice`, {
+    const r = await call(h, 'POST', `/api/v1/orders/${orderId}/items/${a?.id ?? ''}/scenario-a-choice`, {
       token: s.accessToken,
       idem: true,
       body: { choice: 'SWAP_CREDIT' },
     });
-    expect(swap.status, JSON.stringify(swap.body)).toBe(200);
-    expect(swap.body['result']).toBe('SWAP_CREDIT_ISSUED');
-    const roots = await db()
-      .selectFrom('commerce.credit_ledger')
-      .select(['amount_eur_cents', 'reason_code', 'status'])
-      .where('applicant_id', '=', s.applicantId)
-      .execute();
-    expect(roots).toContainEqual({
-      amount_eur_cents: a?.effective_cash_eur_cents,
-      reason_code: 'SCENARIO_A',
-      status: 'AVAILABLE',
-    });
-
-    const email = (
-      await db()
-        .selectFrom('identity.applicant')
-        .select('personal_email')
-        .where('id', '=', s.applicantId)
-        .executeTakeFirstOrThrow()
-    ).personal_email;
-    const refund = await call(h, 'POST', `/api/v1/orders/${orderId}/items/${b?.id ?? ''}/scenario-a-choice`, {
-      token: s.accessToken,
-      idem: true,
-      body: { choice: 'CARD_REFUND' },
-    });
-    expect(refund.body['result']).toBe('CARD_REFUNDED');
-    expect(c.fake().refunds).toContainEqual({
-      intentId,
-      amount: BigInt(b?.effective_cash_eur_cents ?? '0'),
-      idempotencyKey: `scenario-a-refund:${b?.id ?? ''}`,
-    });
-    const item = await db()
-      .selectFrom('commerce.order_item')
-      .select(['item_status', 'refunded_eur_cents', 'scenario_a_choice_pending'])
-      .where('id', '=', b?.id ?? '')
-      .executeTakeFirstOrThrow();
-    expect(item).toEqual({
-      item_status: 'REFUNDED',
-      refunded_eur_cents: b?.effective_cash_eur_cents,
-      scenario_a_choice_pending: false,
-    });
-    expect((await c.orderRow(orderId)).status).toBe('PARTIALLY_REFUNDED');
-    const mail = await latestMail(email, 1);
-    expect(mail.Subject).toContain('refund / swap credit confirmation');
-    // a second choice for the same item is refused
-    const again = await call(h, 'POST', `/api/v1/orders/${orderId}/items/${b?.id ?? ''}/scenario-a-choice`, {
-      token: s.accessToken,
-      idem: true,
-      body: { choice: 'SWAP_CREDIT' },
-    });
-    expect(again.status).toBe(409);
+    expect(r.status).toBe(503);
+    expect(r.body['code']).toBe('SCENARIO_A_DEFERRED_TO_T5');
+    expect((await c.orderRow(orderId)).status).toBe('PAID');
+    expect(c.fake().refunds).toEqual([]);
   });
 
   it('WF-09 (72 h time travel): a distinct referee -> PENDING_PASSPORT_MRZ; a shared card fingerprint -> CLAWED_BACK', async () => {
@@ -227,7 +146,6 @@ describe('[T4-G7] swaps, Scenario A, WF-09 vesting, WF-10 dispute', () => {
     const signed = c.fake().signedDispute(intentId);
     const r = await c.webhook(signed);
     expect(r.status).toBe(200);
-    expect(r.body['outcome']).toBe('DISPUTED');
     expect((await c.orderRow(orderId)).status).toBe('DISPUTED');
     const reward = await db()
       .selectFrom('commerce.credit_head')

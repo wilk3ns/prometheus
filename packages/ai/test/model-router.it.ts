@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { VerificationReport } from '@prometheus/contracts';
 import { connectAs, type Database } from '@prometheus/db';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
-import { itConnection } from '../../db/test/it-env.js';
+import { itConnection } from '@prometheus/db/testing';
 import { CassetteStore, ReplayAdapter, cassetteKey, type Cassette } from '../src/adapters/replay.js';
 import { KyselyEconomics } from '../src/econ/kysely-economics.js';
 import { ModelRouter, cassetteMaterialFor, type GenerateCall } from '../src/router.js';

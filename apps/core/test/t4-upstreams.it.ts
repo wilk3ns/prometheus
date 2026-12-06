@@ -171,7 +171,7 @@ describe('[T4-G8] T4 upstream rulings and carry-ins', () => {
     expect((await v.postCall(conversationIdFor(free.token), 400)).status).toBe(200);
     expect((await v.voiceAgain(s)).status).toBe(429);
     const { intentId } = await c.placeOrder(s, [cat.t1, cat.t3]);
-    expect((await c.pay(intentId)).body['outcome']).toBe('PAID');
+    expect(await c.payStatus(intentId)).toBe('PAID');
     const before = await db()
       .selectFrom('intake.voice_quota')
       .select(['paid_bonus_available', 'paid_bonus_used'])

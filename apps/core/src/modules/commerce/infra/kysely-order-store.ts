@@ -2,17 +2,17 @@ import { randomInt } from 'node:crypto';
 import type { Locale } from '@prometheus/contracts';
 import type { Database, DB } from '@prometheus/db';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
-import type { Transaction } from 'kysely';
-import { scheduleTimerIn } from '../../apps/index.js';
+import { sql, type Transaction } from 'kysely';
+import { cancelTimersIn, scheduleTimerIn } from '../../apps/index.js';
 import { appendAttestationIn, appendVatEvidenceIn, type FieldDigester } from '../../compliance/index.js';
-import {
-  priceFromState,
-  priceSwapDelta,
-  type PricedCart,
-  type PricingContext,
-} from '../domain/cart-pricing.js';
+import { catalogKey, priceFromState, type PricedCart, type PricingContext } from '../domain/cart-pricing.js';
 import { pricedView } from '../domain/pricing.js';
-import { OPEN_ORDER_STATUSES, PARENT_LINK_TTL_MS, STUDENT_PAYMENT_WINDOW_MS } from '../domain/rules.js';
+import {
+  OPEN_ORDER_STATUSES,
+  PARENT_LINK_TTL_MS,
+  STUDENT_PAYMENT_WINDOW_MS,
+  checkCartItem,
+} from '../domain/rules.js';
 import type {
   Buyer,
   CheckoutLogs,
@@ -27,18 +27,24 @@ import type {
   PricingOutcome,
   QuoteInputs,
   QuoteRow,
+  RegenOutcome,
 } from '../app/ports.js';
-import { commerceTx, loadPricingState, type Executor } from './commerce-reads.js';
-import { releaseForOrderIn, reserveAllocationsIn } from './credit-ledger.js';
+import type { CloseReason } from '@prometheus/contracts';
+import { requestClose } from '../settlement/close-requests.js';
+import type { CommerceRunner } from './commerce-runner.js';
+import { loadCatalogEntries, loadPricingState, type Executor } from './commerce-reads.js';
+import { reserveAllocationsIn } from './credit-ledger.js';
+import { applicantOfOrder, lockApplicant, lockOrder } from './locks.js';
+import type { ObligationWriter } from './obligation-store.js';
 import { inputsFromJson, inputsToJson, loadOrder } from './order-views.js';
-import { checkSwapDeltaIn } from './swap-delta-guard.js';
 
 /**
- * OrderStore over app_core. Order creation and `/pay/checkout` re-validation are single SERIALIZABLE transactions
- * (bounded retries on 40001 / 40P01) that re-read every pricing input and re-run the pure waterfall; credit
+ * OrderStore over app_core. T-CREATE, T-ATTACH, T-REGEN and T-PAYCHECKOUT are single `commerceTx` units (READ COMMITTED
+ * under the L0 mutex, via `runner.http`); T-CREATE re-reads every pricing input and re-runs the pure waterfall; credit
  * reservations go through the SECURITY DEFINER ledger functions; checkout logs are chained by the compliance
  * triggers in the SAME transaction (the REJECTED Non-EU evidence is the only log written in its own commit, by the
- * app layer). Cross-module writes use the exported `*In(trx, ...)` writers of `apps` and `compliance`.
+ * app layer). Lock order: L0 -> L1 applicant -> L2 order -> L3 link. Cross-module writes use the exported
+ * `*In(trx, ...)` writers of `apps` and `compliance`.
  */
 type Trx = Transaction<DB>;
 
@@ -53,6 +59,8 @@ function orderRef(seasonCode: string): string {
 export class KyselyOrderStore implements OrderStore {
   constructor(
     private readonly db: Database,
+    private readonly runner: CommerceRunner,
+    private readonly writer: ObligationWriter,
     private readonly ids: IdGen,
     private readonly clock: ClockPort,
     private readonly config: CommerceConfig,
@@ -68,7 +76,7 @@ export class KyselyOrderStore implements OrderStore {
       catalog: this.config.catalog,
       azVatRegime: this.config.azVatRegime,
       foundingBetaEnabled: this.config.foundingBetaEnabled,
-      vatRegistrations: this.config.vatRegistrations,
+      vatTin: this.config.vatTin,
     };
   }
 
@@ -85,12 +93,7 @@ export class KyselyOrderStore implements OrderStore {
       applicantId: buyer.applicantId,
       reservedFor,
     });
-    const ctx = this.context(buyer);
-    const [first] = inputs.items;
-    if (inputs.kind === 'SWAP_DELTA' && inputs.swap !== undefined && first !== undefined) {
-      return priceSwapDelta(first, BigInt(inputs.swap.paidCashCents), state, ctx);
-    }
-    return priceFromState(inputs.items, inputs.promoCode, state, ctx);
+    return priceFromState(inputs.items, inputs.promoCode, state, this.context(buyer));
   }
 
   readBuyer(applicantId: string): Promise<Buyer | undefined> {
@@ -182,6 +185,8 @@ export class KyselyOrderStore implements OrderStore {
           unit_price_eur_cents: line.unitPrice.toString(),
           discount_eur_cents: (line.tier1Discount + line.promoDiscount).toString(),
           effective_cash_eur_cents: line.effectiveCash.toString(),
+          // L-2: the entitled value is what the item is worth to the customer, whatever backs it (cash or credit)
+          entitled_value_eur_cents: line.effectiveCash.toString(),
         })
         .execute();
     }
@@ -207,20 +212,45 @@ export class KyselyOrderStore implements OrderStore {
     };
   }
 
+  /** The buyer and the promo owner are locked (L1) in id order, so two checkouts can never deadlock on each other. */
+  private async lockBuyerIn(trx: Trx, buyerId: string, promoOwnerId: string | null): Promise<boolean> {
+    const ids = [...new Set([buyerId, ...(promoOwnerId === null ? [] : [promoOwnerId])])].sort();
+    for (const id of ids) {
+      if (!(await lockApplicant(trx, id)) && id === buyerId) return false;
+    }
+    const del = await trx
+      .selectFrom('identity.applicant')
+      .select('deletion_requested_at')
+      .where('id', '=', buyerId)
+      .executeTakeFirst();
+    return del !== undefined && del.deletion_requested_at === null;
+  }
+
   createOrder(request: NewOrderRequest): Promise<NewOrderOutcome> {
-    return commerceTx(this.db, async (trx): Promise<NewOrderOutcome> => {
+    return this.runner.http(request.buyer.applicantId, async (trx): Promise<NewOrderOutcome> => {
+      const quoteLive = await sql<{ live: boolean }>`
+        SELECT expires_at > now() AS live FROM commerce.quote WHERE id = ${request.quote.id}::uuid`.execute(
+        trx,
+      );
+      if (quoteLive.rows[0]?.live !== true) return { kind: 'QUOTE_EXPIRED' };
+      const promoCode = request.quote.inputs.promoCode;
+      const promoOwner =
+        promoCode === null
+          ? null
+          : ((
+              await trx
+                .selectFrom('commerce.promo_code')
+                .select('owner_applicant_id')
+                .where('code', '=', promoCode)
+                .executeTakeFirst()
+            )?.owner_applicant_id ?? null);
+      if (!(await this.lockBuyerIn(trx, request.buyer.applicantId, promoOwner)))
+        return { kind: 'APPLICANT_GONE' };
       const now = this.clock.now();
-      if (request.quote.expiresAt.getTime() <= now.getTime()) return { kind: 'QUOTE_EXPIRED' };
       const priced = await this.priceIn(trx, request.buyer, request.quote.inputs, []);
       if (!priced.ok) return { kind: 'PRICING_FAILED', failure: priced.failure };
       if (priced.cart.pricedSha256 !== request.quote.pricedSha256)
         return { kind: 'PRICE_CHANGED', cart: priced.cart };
-      const swap = request.quote.inputs.swap;
-      if (request.quote.inputs.kind === 'SWAP_DELTA' && swap !== undefined) {
-        // review H-1: exactly one open / paid delta order per application, only while the quoted swap still holds
-        const verdict = await checkSwapDeltaIn(trx, request.buyer.applicantId, swap, null);
-        if (verdict !== 'OK') return { kind: verdict === 'LOCKED' ? 'SWAP_LOCKED' : 'SWAP_STALE' };
-      }
       const orderId = this.ids.next();
       const parent = request.mode === 'PARENT';
       const window = new Date(now.getTime() + (parent ? PARENT_LINK_TTL_MS : STUDENT_PAYMENT_WINDOW_MS));
@@ -232,9 +262,10 @@ export class KyselyOrderStore implements OrderStore {
           applicant_id: request.buyer.applicantId,
           quote_id: request.quote.id,
           season_code: this.config.seasonCode,
-          priced_inputs_json: inputsToJson(request.quote.inputs),
+          priced_inputs_json: inputsToJson(request.quote.inputs, priced.cart.matchedProfileVersion),
           status: parent ? 'PENDING_PARENT' : 'PENDING_PAYMENT',
           paid_by_role: parent ? 'PARENT' : 'STUDENT',
+          payer_email: parent ? null : request.buyer.personalEmail,
           requires_guardian: request.requiresGuardian,
           guardian_name: request.logs?.guardian?.name ?? null,
           guardian_email: request.logs?.guardian?.email ?? null,
@@ -272,44 +303,99 @@ export class KyselyOrderStore implements OrderStore {
         if (request.logs === null) throw new Error('a student order needs its checkout logs');
         await this.writeLogsIn(trx, orderId, request.logs);
       }
+      const obligationId = await this.enqueueZeroPaidIn(trx, orderId, priced.cart.priced.totals.gross);
       const order = await loadOrder(trx, orderId);
       if (order === undefined) throw new Error('order vanished inside its own transaction');
-      return { kind: 'CREATED', order };
+      return { kind: 'CREATED', order, obligationId };
     });
   }
 
-  async attachIntent(orderId: string, intentId: string, pricedSha256: string): Promise<boolean> {
-    const r = await this.db
-      .updateTable('commerce.order')
-      .set({ provider_payment_intent_id: intentId })
-      .where('id', '=', orderId)
-      // M-3: an intent minted for totals that a concurrent re-price replaced can never be attached
-      .where('priced_sha256', '=', pricedSha256)
-      .where('status', 'in', [...OPEN_ORDER_STATUSES])
-      .where((eb) =>
-        eb.or([
-          eb('provider_payment_intent_id', 'is', null),
-          eb('provider_payment_intent_id', '=', intentId),
-        ]),
-      )
-      .returning('id')
+  /** A 100%-credit order has no PaymentIntent: its `ORDER_PAID` obligation is written with the order itself. */
+  private async enqueueZeroPaidIn(trx: Trx, orderId: string, gross: bigint): Promise<string | null> {
+    if (gross !== 0n) return null;
+    const r = await this.writer.enqueueIn(trx, {
+      kind: 'ORDER_PAID',
+      dedupeKey: `paid:zero:${orderId}`,
+      orderId,
+      reasonCode: 'ZERO_GROSS',
+    });
+    return r.id;
+  }
+
+  /** `closing(order)`: a still-open CLOSE_ORDER obligation exists for it. */
+  private async closingIn(trx: Trx, orderId: string): Promise<boolean> {
+    const r = await trx
+      .selectFrom('commerce.settlement_obligation')
+      .select('id')
+      .where('kind', '=', 'CLOSE_ORDER')
+      .where('order_id', '=', orderId)
+      .where('status', 'in', ['PENDING', 'VENDOR_PENDING'])
+      .limit(1)
       .executeTakeFirst();
     return r !== undefined;
   }
 
-  findOrder(orderId: string): Promise<OrderView | undefined> {
-    return loadOrder(this.db, orderId);
+  async attachIntent(orderId: string, intentId: string, pricedSha256: string): Promise<boolean> {
+    const applicantId = await this.db
+      .selectFrom('commerce.order')
+      .select('applicant_id')
+      .where('id', '=', orderId)
+      .executeTakeFirst();
+    return this.runner.http(applicantId?.applicant_id ?? undefined, async (trx) => {
+      if (applicantId?.applicant_id) await lockApplicant(trx, applicantId.applicant_id);
+      await lockOrder(trx, orderId);
+      const o = await trx
+        .selectFrom('commerce.order as o')
+        .leftJoin('identity.applicant as a', 'a.id', 'o.applicant_id')
+        .select(['o.status', 'o.priced_sha256', 'o.provider_payment_intent_id', 'a.deletion_requested_at'])
+        .where('o.id', '=', orderId)
+        .executeTakeFirst();
+      if (
+        o === undefined ||
+        !OPEN_ORDER_STATUSES.some((s) => s === o.status) ||
+        // M-3: an intent minted for totals that a concurrent change replaced can never be attached
+        o.priced_sha256 !== pricedSha256 ||
+        (o.provider_payment_intent_id !== null && o.provider_payment_intent_id !== intentId) ||
+        o.deletion_requested_at !== null ||
+        (await this.closingIn(trx, orderId))
+      )
+        return false;
+      const doomed = await trx
+        .selectFrom('commerce.settlement_obligation')
+        .select('id')
+        .where('payment_intent_id', '=', intentId)
+        .where('kind', 'in', ['CANCEL_INTENT', 'FULL_REFUND'])
+        .limit(1)
+        .executeTakeFirst();
+      if (doomed !== undefined) return false;
+      await trx
+        .updateTable('commerce.order')
+        .set({ provider_payment_intent_id: intentId })
+        .where('id', '=', orderId)
+        .execute();
+      return true;
+    });
   }
 
-  async lineNames(orderId: string): Promise<Map<string, string>> {
-    const rows = await this.db
-      .selectFrom('commerce.order_item as i')
-      .innerJoin('wiki.program as p', 'p.id', 'i.program_id')
-      .innerJoin('wiki.university as u', 'u.id', 'p.university_id')
-      .select(['i.id', 'p.name_en as program', 'u.name_en as university'])
-      .where('i.order_id', '=', orderId)
-      .execute();
-    return new Map(rows.map((r) => [r.id, `${r.university} — ${r.program}`]));
+  requestClose(orderId: string, reason: CloseReason): Promise<string | undefined> {
+    return this.runner.http(undefined, (trx) => requestClose(trx, this.writer, orderId, reason));
+  }
+
+  enqueueCancelIntent(orderId: string, intentId: string): Promise<string> {
+    return this.runner.http(undefined, async (trx) => {
+      const r = await this.writer.enqueueIn(trx, {
+        kind: 'CANCEL_INTENT',
+        dedupeKey: `cancel:${intentId}`,
+        orderId,
+        paymentIntentId: intentId,
+        reasonCode: 'ORPHAN_INTENT',
+      });
+      return r.id;
+    });
+  }
+
+  findOrder(orderId: string): Promise<OrderView | undefined> {
+    return loadOrder(this.db, orderId);
   }
 
   async findOrderByIntent(intentId: string): Promise<OrderView | undefined> {
@@ -331,17 +417,6 @@ export class KyselyOrderStore implements OrderStore {
     return rows.map((r) => r.id);
   }
 
-  async undeliveredReceiptOrderIds(applicantId: string): Promise<string[]> {
-    const rows = await this.db
-      .selectFrom('commerce.order')
-      .select('id')
-      .where('applicant_id', '=', applicantId)
-      .where('paid_at', 'is not', null)
-      .where('vos_55_email_delivered_at', 'is', null)
-      .execute();
-    return rows.map((r) => r.id);
-  }
-
   async findLink(tokenSha256: string): Promise<PayLinkView | undefined> {
     const r = await this.db
       .selectFrom('commerce.parent_pay_link')
@@ -358,44 +433,67 @@ export class KyselyOrderStore implements OrderStore {
         };
   }
 
-  regenerateLink(
-    orderId: string,
-    applicantId: string,
-    tokenSha256: string,
-  ): Promise<PayLinkView | undefined> {
-    return commerceTx(this.db, async (trx) => {
+  regenerateLink(orderId: string, applicantId: string, tokenSha256: string): Promise<RegenOutcome> {
+    return this.runner.http(applicantId, async (trx): Promise<RegenOutcome> => {
+      const owner = await applicantOfOrder(trx, orderId);
+      if (owner !== applicantId) return { kind: 'NOT_FOUND' };
+      await lockApplicant(trx, applicantId);
+      await lockOrder(trx, orderId);
       const order = await trx
-        .selectFrom('commerce.order')
-        .select(['id', 'status'])
-        .where('id', '=', orderId)
-        .where('applicant_id', '=', applicantId)
-        .forUpdate()
+        .selectFrom('commerce.order as o')
+        .innerJoin('identity.applicant as a', 'a.id', 'o.applicant_id')
+        .select(['o.status', 'a.deletion_requested_at'])
+        .where('o.id', '=', orderId)
         .executeTakeFirst();
-      if (order === undefined || order.status !== 'PENDING_PARENT') return undefined;
-      await trx
+      if (order === undefined) return { kind: 'NOT_FOUND' };
+      if (
+        order.status !== 'PENDING_PARENT' ||
+        order.deletion_requested_at !== null ||
+        (await this.closingIn(trx, orderId))
+      )
+        return { kind: 'STATE_CONFLICT' };
+      const revoked = await trx
+        .selectFrom('commerce.parent_pay_link')
+        .select((eb) => eb.fn.countAll<string>().as('n'))
+        .where('order_id', '=', orderId)
+        .where('status', '=', 'REVOKED')
+        .executeTakeFirstOrThrow();
+      if (Number(revoked.n) >= 3) return { kind: 'STATE_CONFLICT' };
+      const cap = await sql<{ expires_at: Date; live: boolean }>`
+        SELECT LEAST(now() + interval '24 hours', created_at + interval '48 hours') AS expires_at,
+               created_at + interval '48 hours' > now() AS live
+          FROM commerce."order" WHERE id = ${orderId}::uuid`.execute(trx);
+      const row = cap.rows[0];
+      if (row === undefined || !row.live) return { kind: 'STATE_CONFLICT' };
+      const old = await trx
         .updateTable('commerce.parent_pay_link')
         .set({ status: 'REVOKED' })
         .where('order_id', '=', orderId)
         .where('status', '=', 'ACTIVE')
+        .returning('id')
         .execute();
+      for (const l of old) await cancelTimersIn(trx, l.id, ['PARENT_LINK_EXPIRY']);
       const linkId = this.ids.next();
-      const expiresAt = new Date(this.clock.now().getTime() + PARENT_LINK_TTL_MS);
       await trx
         .insertInto('commerce.parent_pay_link')
-        .values({ id: linkId, order_id: orderId, token_sha256: tokenSha256, expires_at: expiresAt })
+        .values({ id: linkId, order_id: orderId, token_sha256: tokenSha256, expires_at: row.expires_at })
         .execute();
+      // M-6: the order window moves with the link, so the 48 h honour period is not cut short by the 24 h one
       await trx
         .updateTable('commerce.order')
-        .set({ payment_window_expires_at: expiresAt })
+        .set({ payment_window_expires_at: row.expires_at })
         .where('id', '=', orderId)
         .execute();
       await scheduleTimerIn(trx, this.ids, {
         kind: 'PARENT_LINK_EXPIRY',
         dedupeKey: `link-expiry:${linkId}`,
         targetId: linkId,
-        runAt: expiresAt,
+        runAt: row.expires_at,
       });
-      return { linkId, orderId, status: 'ACTIVE' as const, expiresAt };
+      return {
+        kind: 'REGENERATED',
+        link: { linkId, orderId, status: 'ACTIVE', expiresAt: row.expires_at },
+      };
     });
   }
 
@@ -404,55 +502,49 @@ export class KyselyOrderStore implements OrderStore {
     confirmedSha256: string,
     logs: CheckoutLogs,
     requiresGuardian: boolean,
+    payerEmail: string | null,
   ): Promise<PayCheckoutOutcome> {
-    return commerceTx(this.db, async (trx): Promise<PayCheckoutOutcome> => {
+    return this.runner.http(undefined, async (trx): Promise<PayCheckoutOutcome> => {
+      const head = await trx
+        .selectFrom('commerce.parent_pay_link')
+        .select('order_id')
+        .where('id', '=', linkId)
+        .executeTakeFirst();
+      if (head === undefined) return { kind: 'GONE' };
+      const owner = await applicantOfOrder(trx, head.order_id);
+      if (owner === undefined || owner === null) return { kind: 'GONE' };
+      await lockApplicant(trx, owner);
+      const locked = await lockOrder(trx, head.order_id);
       const link = await trx
         .selectFrom('commerce.parent_pay_link')
-        .select(['order_id', 'status', 'expires_at'])
+        .select(['status', sql<boolean>`expires_at > now()`.as('live')])
         .where('id', '=', linkId)
         .forUpdate()
         .executeTakeFirst();
-      if (
-        link === undefined ||
-        link.status !== 'ACTIVE' ||
-        link.expires_at.getTime() <= this.clock.now().getTime()
-      ) {
-        return { kind: 'GONE' };
+      if (link === undefined || link.status !== 'ACTIVE' || !link.live) return { kind: 'GONE' };
+      if (locked === undefined || locked.status !== 'PENDING_PARENT') return { kind: 'GONE' };
+      const order = await loadOrder(trx, head.order_id);
+      if (order === undefined) return { kind: 'GONE' };
+      const deleting = await trx
+        .selectFrom('identity.applicant')
+        .select('deletion_requested_at')
+        .where('id', '=', owner)
+        .executeTakeFirst();
+      if (deleting?.deletion_requested_at != null || (await this.closingIn(trx, order.id)))
+        return { kind: 'STATE_CONFLICT' };
+      if (order.inputs.kind === 'SWAP_DELTA') return { kind: 'STATE_CONFLICT' };
+      // S-2b: the confirmed offer is honoured as frozen (price, catalog, credits): nothing is re-priced; only the
+      // live catalog (ACTIVE wiki, > 72 h to the deadline) is re-checked
+      const entries = await loadCatalogEntries(trx, order.inputs.items);
+      for (const item of order.inputs.items) {
+        const verdict = checkCartItem(
+          entries.get(catalogKey(item.program_id, item.admission_season)),
+          this.clock.now(),
+        );
+        if (verdict !== 'OK')
+          return { kind: 'PRICING_FAILED', failure: { kind: verdict, programId: item.program_id } };
       }
-      const order = await loadOrder(trx, link.order_id, true);
-      if (order === undefined || order.status !== 'PENDING_PARENT' || order.applicantId === null)
-        return { kind: 'GONE' };
-      const buyer = await this.readBuyerIn(trx, order.applicantId);
-      if (buyer === undefined) return { kind: 'GONE' };
-      // live price re-validation: this order's own (unexpired) reservations count as usable
-      const current = await this.priceIn(trx, buyer, order.inputs, [order.id]);
-      if (!current.ok) return { kind: 'PRICING_FAILED', failure: current.failure };
-      if (current.cart.pricedSha256 !== order.pricedSha256) {
-        await releaseForOrderIn(trx, order.id);
-        // the release supersedes the reserved heads (new ids): allocate from the heads that exist NOW
-        const priced = await this.priceIn(trx, buyer, order.inputs, []);
-        if (!priced.ok) throw new Error('re-price failed after releasing its own reservation');
-        await reserveAllocationsIn(trx, this.ids, order.id, priced.cart.priced.allocations);
-        await trx.deleteFrom('commerce.order_item').where('order_id', '=', order.id).execute();
-        await this.insertItemsIn(trx, order.id, priced.cart);
-        await trx
-          .updateTable('commerce.order')
-          // review M-3: the old PaymentIntent is DETACHED here (never re-amounted); the caller cancels it at Stripe,
-          // so its client secret is dead, and the next confirmed checkout mints a fresh intent for the new totals
-          .set({ ...this.totalsColumns(priced.cart), provider_payment_intent_id: null })
-          .where('id', '=', order.id)
-          .execute();
-        const repriced = await loadOrder(trx, order.id);
-        if (repriced === undefined) throw new Error('order vanished');
-        return {
-          kind: 'PRICE_CHANGED',
-          order: repriced,
-          repriced: true,
-          detachedIntentId: order.providerPaymentIntentId,
-        };
-      }
-      if (confirmedSha256 !== order.pricedSha256)
-        return { kind: 'PRICE_CHANGED', order, repriced: false, detachedIntentId: null };
+      if (confirmedSha256 !== order.pricedSha256) return { kind: 'STATE_CONFLICT' };
       await this.writeLogsIn(trx, order.id, logs);
       await trx
         .updateTable('commerce.order')
@@ -460,12 +552,14 @@ export class KyselyOrderStore implements OrderStore {
           requires_guardian: requiresGuardian,
           guardian_name: logs.guardian?.name ?? null,
           guardian_email: logs.guardian?.email ?? null,
+          payer_email: sql`coalesce(${payerEmail}::text, ${logs.guardian?.email ?? null}::text, payer_email)`,
         })
         .where('id', '=', order.id)
         .execute();
+      const obligationId = await this.enqueueZeroPaidIn(trx, order.id, order.gross);
       const ready = await loadOrder(trx, order.id);
       if (ready === undefined) throw new Error('order vanished');
-      return { kind: 'READY', order: ready };
+      return { kind: 'READY', order: ready, obligationId };
     });
   }
 

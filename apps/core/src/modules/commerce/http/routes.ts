@@ -14,7 +14,7 @@ import { pathId, readBody } from '../../../http/body.js';
 import { principal, replayPick, type AppContext, type RouteSpec } from '../../../http/context.js';
 import type { CheckoutService, RequestFacts } from '../app/checkout-service.js';
 import type { PayService } from '../app/pay-service.js';
-import type { StripeWebhooks } from '../app/payment-lifecycle.js';
+import type { StripeWebhooks } from '../settlement/webhooks.js';
 import type { PostPaymentService } from '../app/post-payment-service.js';
 
 /**
@@ -109,30 +109,26 @@ export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
       handler: async (c) => c.json(await d.checkout.credits(principal(c).applicantId)),
     },
     {
+      // `M-A`: answers 503 SWAP_DEFERRED_TO_M_B after validating the request shape (nothing is read or written)
       method: 'POST',
       path: '/api/v1/applications/:id/swap',
       audience: 'app',
-      idempotent: true,
-      replayView: replayPick('result', 'application_id', 'swap_credit_eur_cents', 'delta_quote_id'),
-      handler: async (c) =>
-        c.json(await d.post.swap(principal(c).applicantId, pathId(c, 'id'), await readBody(c, SwapRequest))),
+      handler: async (c) => {
+        pathId(c, 'id');
+        await readBody(c, SwapRequest);
+        return c.json(d.post.swap());
+      },
     },
     {
+      // `L5` / `S-4`: Scenario A is deferred to T5 for both choices
       method: 'POST',
       path: '/api/v1/orders/:id/items/:itemId/scenario-a-choice',
       audience: 'app',
-      idempotent: true,
-      replayView: replayPick('item_id', 'choice', 'result'),
       handler: async (c) => {
-        const body = await readBody(c, ScenarioAChoiceRequest);
-        return c.json(
-          await d.post.scenarioAChoice(
-            principal(c).applicantId,
-            pathId(c, 'id'),
-            pathId(c, 'itemId'),
-            body.choice,
-          ),
-        );
+        pathId(c, 'id');
+        pathId(c, 'itemId');
+        await readBody(c, ScenarioAChoiceRequest);
+        return c.json(d.post.scenarioAChoice());
       },
     },
     {

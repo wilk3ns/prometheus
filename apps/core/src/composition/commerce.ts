@@ -5,27 +5,36 @@ import type { ClockPort, IdGen } from '@prometheus/kernel';
 import { DueTimerRunner, KyselyDueTimerStore } from '../modules/apps/index.js';
 import {
   CheckoutService,
+  CommerceRunner,
   KyselyOrderStore,
-  KyselyPaymentStore,
   KyselyPostPaymentStore,
+  ObligationQueue,
+  ObligationWriter,
+  PaidCommitter,
   PayService,
-  PaymentLifecycle,
   PostPaymentService,
+  ReceiptSender,
+  SettlementAudit,
+  SettlementDriver,
+  SettlementHandlers,
+  SettlementStore,
   StripeWebhooks,
   commerceCleanupHook,
   commerceTimerHandlers,
-  registerCommerceWorkflows,
+  guardMailAgainstL0,
+  guardPaymentsAgainstL0,
   type CommerceConfig,
-  type CommerceWorkflowsPort,
   type OrderStore,
+  type RejectedWrite,
 } from '../modules/commerce/index.js';
 import { FieldDigester, KyselyComplianceStore } from '../modules/compliance/index.js';
 import { isMinor, type AccountCleanupHook, type IdempotencyStore } from '../modules/identity/index.js';
 import type { CoreAdapters } from './adapters.js';
 
 /**
- * Commerce + compliance + apps wiring (ENG-T4): stores, the payment lifecycle and its durable workflows (registered
- * here, BEFORE DBOS launches), the WF-21 timer runner, the services behind the HTTP routes, and the U-2 hook.
+ * Commerce + compliance + apps wiring (ENG-T4): the L0 runner, the obligation machine (store, handlers, driver,
+ * webhook, audit), the stores and services behind the HTTP routes, the WF-21 timer table and the U-2 gate. Vendor
+ * ports are wrapped with the no-vendor-call-under-L0 guard here, once, for every consumer.
  */
 export interface CommerceWiring {
   readonly checkout: CheckoutService;
@@ -33,12 +42,19 @@ export interface CommerceWiring {
   readonly post: PostPaymentService;
   readonly webhooks: StripeWebhooks;
   readonly orders: OrderStore;
-  readonly workflows: CommerceWorkflowsPort;
-  readonly lifecycle: PaymentLifecycle;
+  readonly driver: SettlementDriver;
+  readonly queue: ObligationQueue;
+  readonly runner: CommerceRunner;
+  readonly audit: SettlementAudit;
   readonly dueTimers: DueTimerRunner;
   readonly compliance: KyselyComplianceStore;
   readonly cleanupHook: AccountCleanupHook;
+  /** Runs freshly enqueued obligations now (best effort). */
+  kick(obligationIds: readonly string[]): Promise<void>;
 }
+
+const REJECTED_PER_APPLICANT = { limit: 5, windowSeconds: 600 } as const;
+const REJECTED_PER_IP = { limit: 20, windowSeconds: 600 } as const;
 
 export async function wireCommerce(deps: {
   readonly db: Database;
@@ -56,7 +72,7 @@ export async function wireCommerce(deps: {
     catalog: settings.catalog,
     azVatRegime: settings.azVatRegime,
     foundingBetaEnabled: settings.foundingBetaEnabled,
-    vatRegistrations: settings.vatRegistrations,
+    vatTin: settings.vatTin,
     seasonCode: settings.seasonCode,
     payPublicOrigin: settings.payPublicOrigin,
     appPublicOrigin: deps.config.appPublicOrigin,
@@ -65,29 +81,57 @@ export async function wireCommerce(deps: {
   const pepper = await adapters.secrets.getSecret('commerce_signal_pepper');
   const hashSignal = (kind: 'card' | 'phone', value: string) =>
     createHmac('sha256', pepper).update(`${kind}:${value}`, 'utf8').digest('hex');
+  const payments = guardPaymentsAgainstL0(adapters.payments);
+  const mail = guardMailAgainstL0(adapters.mail);
 
   const compliance = new KyselyComplianceStore(db, digester);
-  const orders = new KyselyOrderStore(db, ids, clock, config, digester);
-  const payments = new KyselyPaymentStore(db, ids, clock, digester, hashSignal);
-  const postStore = new KyselyPostPaymentStore(db, ids, clock);
-  const lifecycle = new PaymentLifecycle({
-    orders,
-    payments,
-    post: postStore,
-    vendor: adapters.payments,
-    mail: adapters.mail,
+  const runner = new CommerceRunner(db, adapters.rateLimit, log, { driverPermits: settings.driverL0Permits });
+  const writer = new ObligationWriter(ids, log);
+  const queue = new ObligationQueue(db, log, writer);
+  const store = new SettlementStore({ db, ids, clock, writer, digester, log });
+  const paid = new PaidCommitter({ ids, clock, writer, hashSignal, config, log });
+  const receipts = new ReceiptSender({
+    db,
+    ids,
     clock,
+    writer,
+    digester,
+    mail,
+    vendor: payments,
     config,
     log,
   });
-  const workflows = registerCommerceWorkflows(lifecycle);
+  const handlers = new SettlementHandlers({
+    db,
+    runner,
+    store,
+    paid,
+    writer,
+    receipts,
+    vendor: payments,
+    log,
+  });
+  const driver = new SettlementDriver(queue, handlers, log, {
+    workers: settings.driveWorkers,
+    reserved: 1,
+    tickMs: settings.driveTickMs,
+    drainMs: 20_000,
+  });
+  const kick = async (obligationIds: readonly string[]): Promise<void> => {
+    await Promise.all(obligationIds.map((id) => driver.kick(id)));
+  };
+
+  const orders = new KyselyOrderStore(db, runner, writer, ids, clock, config, digester);
+  const postStore = new KyselyPostPaymentStore(runner, ids, clock);
   const checkout = new CheckoutService({
     orders,
-    workflows,
-    payments: adapters.payments,
+    settle: kick,
+    payments,
     evidence: {
-      appendRejected: (e) =>
-        compliance.appendVatEvidence({
+      appendRejected: async (e): Promise<RejectedWrite> => {
+        if (!(await withinRejectedBudget(adapters, deps.ipRef, e.applicantId, e.clientIp, log)))
+          return 'THROTTLED';
+        return compliance.appendRejectedGate(e.applicantId, e.orderId, {
           id: ids.next(),
           orderId: e.orderId,
           attemptId: ids.next(),
@@ -101,9 +145,10 @@ export async function wireCommerce(deps: {
           outcome: 'REJECTED',
           clientIp: e.clientIp,
           createdAt: clock.now(),
-        }),
+        });
+      },
     },
-    mail: adapters.mail,
+    mail,
     ids,
     clock,
     config,
@@ -113,7 +158,7 @@ export async function wireCommerce(deps: {
   const pay = new PayService({
     orders,
     checkout,
-    payments: adapters.payments,
+    payments,
     rateLimit: adapters.rateLimit,
     idempotency: deps.idempotency,
     clock,
@@ -121,31 +166,64 @@ export async function wireCommerce(deps: {
     ipRef: deps.ipRef,
     log,
   });
-  const post = new PostPaymentService({ orders, post: postStore, checkout, workflows, config, log });
   const webhooks = new StripeWebhooks({
-    vendor: adapters.payments,
-    payments,
-    orders,
-    workflows,
+    db,
+    vendor: payments,
+    writer,
     log,
     nowMs: () => clock.now().getTime(),
+    kick,
     awaitMs: settings.webhookAwaitMs,
   });
   const dueTimers = new DueTimerRunner(
     new KyselyDueTimerStore(db),
-    commerceTimerHandlers(workflows, lifecycle),
+    commerceTimerHandlers({ db, writer, post: postStore, kick, log }),
     log,
   );
+  const audit = new SettlementAudit({ db, writer, log, kick });
   return {
     checkout,
     pay,
-    post,
+    post: new PostPaymentService(),
     webhooks,
     orders,
-    workflows,
-    lifecycle,
+    driver,
+    queue,
+    runner,
+    audit,
     dueTimers,
     compliance,
-    cleanupHook: commerceCleanupHook({ orders, post: postStore, workflows, redaction: compliance }),
+    cleanupHook: commerceCleanupHook({ db }),
+    kick,
   };
+}
+
+/** M-10: REJECTED evidence appends a permanent WORM row, so it is rate limited per applicant and per IP. */
+async function withinRejectedBudget(
+  adapters: CoreAdapters,
+  ipRef: (ip: string) => string,
+  applicantId: string,
+  clientIp: string | null,
+  log: (event: Record<string, unknown>) => void,
+): Promise<boolean> {
+  try {
+    const a = await adapters.rateLimit.hit(
+      `rejected-app:${applicantId}`,
+      REJECTED_PER_APPLICANT.limit,
+      REJECTED_PER_APPLICANT.windowSeconds,
+    );
+    const i =
+      clientIp === null
+        ? { allowed: true }
+        : await adapters.rateLimit.hit(
+            `rejected-ip:${ipRef(clientIp)}`,
+            REJECTED_PER_IP.limit,
+            REJECTED_PER_IP.windowSeconds,
+          );
+    return a.allowed && i.allowed;
+  } catch {
+    // the evidence matters more than the throttle: a Valkey outage must not drop a legally relevant row
+    log({ event: 'REJECTED_THROTTLE_STORE_DOWN', severity: 'P1' });
+    return true;
+  }
 }
