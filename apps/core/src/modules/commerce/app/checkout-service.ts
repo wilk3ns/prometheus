@@ -377,12 +377,22 @@ export class CheckoutService {
     return minted.clientSecret;
   }
 
+  /**
+   * Only a failed DURABLE enqueue is a P0 (the intent is then known to no obligation: the orphan sweep is the net). A
+   * failed inline kick is nothing: the obligation exists and the driver runs it.
+   */
   private async cancelOrphan(orderId: string, intentId: string): Promise<void> {
+    let id: string;
     try {
-      const id = await this.deps.orders.enqueueCancelIntent(orderId, intentId);
-      await this.deps.settle([id]);
+      id = await this.deps.orders.enqueueCancelIntent(orderId, intentId);
     } catch {
       this.deps.log({ event: 'CANCEL_INTENT_NOT_ENQUEUED', severity: 'P0', orderId, intentId });
+      return;
+    }
+    try {
+      await this.deps.settle([id]);
+    } catch {
+      this.deps.log({ event: 'CANCEL_INTENT_KICK_FAILED', severity: 'P3', orderId, intentId });
     }
   }
 

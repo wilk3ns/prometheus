@@ -20,6 +20,12 @@ export type Trx = Transaction<DB>;
 
 export const HTTP_SEMAPHORE = { maxActive: 8, maxQueue: 32, queueTimeoutMs: 2500 } as const;
 export const COOLDOWN_MS = 3000;
+/**
+ * The reserved lane (M-A acceptance, CANCEL_INTENT): its own small gate, so a full F-8 HTTP queue can never keep a
+ * PaymentIntent that must not stay payable from being recorded. Few permits (it only carries tiny enqueues), a longer
+ * wait than HTTP, and a bounded number of attempts.
+ */
+export const RESERVED_LANE = { permits: 2, maxQueue: 16, queueTimeoutMs: 5000, attempts: 3 } as const;
 const RETRY_AFTER_SECONDS = 3;
 
 export type RunnerLog = (event: Record<string, unknown>) => void;
@@ -114,6 +120,11 @@ export class CommerceRunner {
     HTTP_SEMAPHORE.queueTimeoutMs,
   );
   private readonly driverGate: PrioritySemaphore;
+  private readonly reservedGate = new PrioritySemaphore(
+    RESERVED_LANE.permits,
+    RESERVED_LANE.maxQueue,
+    RESERVED_LANE.queueTimeoutMs,
+  );
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly random: () => number;
 
@@ -173,6 +184,30 @@ export class CommerceRunner {
         throw mapped.error;
       }
     }
+  }
+
+  /**
+   * Reserved lane for tiny, must-not-be-lost enqueues made on an HTTP request path (a CANCEL_INTENT for an intent that
+   * could not be attached). Same prelude and L0 as everything else, but it bypasses the F-8 HTTP gate and the M-5
+   * cooldown, and retries a busy database / queue wait up to {@link RESERVED_LANE}.attempts times with a jittered
+   * sleep OUTSIDE the transaction and the gate. The work must be idempotent (dedupe key).
+   */
+  async reserved<T>(work: (trx: Trx) => Promise<T>): Promise<T> {
+    let last: unknown;
+    for (let attempt = 1; attempt <= RESERVED_LANE.attempts; attempt += 1) {
+      try {
+        return await this.reservedGate.run(0, () => runTx(this.db, 'COMMERCE', work));
+      } catch (error) {
+        const transient =
+          error instanceof SemaphoreTimeoutError ||
+          error instanceof DbBusyError ||
+          error instanceof DbSessionLostError;
+        if (!transient) throw error;
+        last = error;
+        if (attempt < RESERVED_LANE.attempts) await this.sleep(150 + Math.floor(this.random() * 150));
+      }
+    }
+    throw this.mapHttp(last).error;
   }
 
   private mapHttp(error: unknown): { readonly error: unknown; readonly retry: boolean } {

@@ -263,6 +263,21 @@ export class StripeWebhooks {
           : null,
       reasonCode: 'WEBHOOK',
     });
+    // a later event may carry the amount an earlier one lacked (EUR only: the parser drops other currencies); the
+    // clawback cap R-14 reads it, and a set amount is never overwritten
+    let amountSet = false;
+    if (event.disputeAmountCents !== undefined && event.disputeAmountCents > 0n) {
+      const set = await trx
+        .updateTable('commerce.settlement_obligation')
+        .set({
+          amount_eur_cents: sql`coalesce(amount_eur_cents, ${event.disputeAmountCents.toString()}::bigint)`,
+        })
+        .where('id', '=', r.id)
+        .where('amount_eur_cents', 'is', null)
+        .returning('id')
+        .executeTakeFirst();
+      amountSet = set !== undefined;
+    }
     // `dispute_status` moves forward only: a terminal status (won / lost / warning_closed) is never overwritten (M-i)
     const changed = await trx
       .updateTable('commerce.settlement_obligation')
@@ -274,8 +289,8 @@ export class StripeWebhooks {
       .where(sql<boolean>`dispute_status IS DISTINCT FROM ${status}`)
       .returning('id')
       .executeTakeFirst();
-    if (changed !== undefined) {
-      // a status change on a settled row re-opens it: the handler is idempotent and applies the new status
+    if (changed !== undefined || amountSet) {
+      // a status change or a newly known amount on a settled row re-opens it: the handler is idempotent and applies the new status
       await trx
         .updateTable('commerce.settlement_obligation')
         .set({ status: 'PENDING', updated_at: sql`now()` })

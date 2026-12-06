@@ -9,6 +9,7 @@ import { DISPUTE_REVIEW_MS, OPEN_ORDER_STATUSES } from '../domain/rules.js';
 import { REFUND_FIRST_SEND_CUTOFF_MS, REFUND_RECHECK_DAYS } from '../domain/obligations.js';
 import type { Trx } from './commerce-runner.js';
 import { creditTransitionIn, releaseForOrderIn } from './credit-ledger.js';
+import { clawbackSwapCreditsIn, restoreClawedSwapCreditIn } from './dispute-credits.js';
 import { lockApplicantAndOrder } from './locks.js';
 import type { Claimed, ObligationWriter } from './obligation-store.js';
 
@@ -356,6 +357,17 @@ export class SettlementStore {
       .executeTakeFirstOrThrow();
     let reason = 'HELD';
     if (status === 'won' || status === 'warning_closed') {
+      if (status === 'won') {
+        // R-14: the swap credit clawed back for this dispute comes back as an OPS_CORRECTION root (once)
+        const restored = await restoreClawedSwapCreditIn(trx, ids, { orderId: ob.orderId, disputeId });
+        if (restored > 0n)
+          log({
+            event: 'DISPUTE_WON_CREDIT_RESTORED',
+            severity: 'P2',
+            disputeId,
+            restoredCents: Number(restored),
+          });
+      }
       if (status === 'won' && order.status === 'DISPUTED') {
         const refunded = await trx
           .selectFrom('commerce.order_item')
@@ -397,6 +409,30 @@ export class SettlementStore {
         .returning('id')
         .execute();
       clawed += payouts.length;
+      if (ob.amountCents === null || ob.amountCents <= 0n) {
+        // R-14 caps the clawback at dispute.amount_eur_cents: without it nothing is clawed, a human decides
+        log({
+          event: 'DISPUTE_AMOUNT_UNKNOWN',
+          severity: 'P0',
+          disputeId,
+          orderId: ob.orderId,
+          swapCreditClawback: 'PENDING', // re-driven when a later event carries the amount (idempotent per dispute)
+        });
+      } else {
+        const credit = await clawbackSwapCreditsIn(trx, ids, {
+          orderId: ob.orderId,
+          disputeId,
+          capCents: ob.amountCents,
+        });
+        if (credit.unrecoverableCents > 0n)
+          log({
+            event: 'DISPUTE_SWAP_CREDIT_CONSUMED',
+            severity: 'P0',
+            disputeId,
+            orderId: ob.orderId,
+            unrecoverableCents: Number(credit.unrecoverableCents),
+          });
+      }
       await scheduleTimerIn(trx, ids, {
         kind: 'DISPUTE_REVIEW_20H',
         dedupeKey: `dispute-review:${disputeId}`,

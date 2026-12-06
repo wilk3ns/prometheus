@@ -53,7 +53,15 @@ export {
   STUDENT_PAYMENT_WINDOW_MS,
   PROCESSING_REARM_ALERT,
 } from './domain/rules.js';
-export type { Buyer, CommerceConfig, OrderStore, OrderView, PostPaymentStore } from './app/ports.js';
+export type {
+  Buyer,
+  CommerceConfig,
+  OrderStore,
+  OrderView,
+  PostPaymentStore,
+  SwapOutcome,
+  SwapStore,
+} from './app/ports.js';
 export {
   CheckoutService,
   tokenSha256,
@@ -76,6 +84,7 @@ export {
   SemaphoreTimeoutError,
   HTTP_SEMAPHORE,
   COOLDOWN_MS,
+  RESERVED_LANE,
   type Trx,
 } from './infra/commerce-runner.js';
 export {
@@ -88,10 +97,12 @@ export { PaidCommitter, type SignalHasher } from './infra/paid-commit.js';
 export { SettlementStore } from './infra/settlement-store.js';
 export { KyselyOrderStore } from './infra/kysely-order-store.js';
 export { KyselyPostPaymentStore } from './infra/kysely-post-payment-store.js';
+export { KyselySwapStore } from './infra/kysely-swap-store.js';
 export { guardMailAgainstL0, guardPaymentsAgainstL0 } from './infra/l0-guard.js';
 export { SettlementHandlers } from './settlement/handlers.js';
 export { SettlementDriver, DEFAULT_DRIVER } from './settlement/driver.js';
 export { SettlementAudit } from './settlement/audit.js';
+export { OrphanIntentSweep, DEFAULT_ORPHAN_SWEEP } from './settlement/orphan-intents.js';
 export { ReceiptSender } from './settlement/receipts.js';
 export { StripeWebhooks } from './settlement/webhooks.js';
 export { commerceTimerHandlers } from './settlement/timers.js';

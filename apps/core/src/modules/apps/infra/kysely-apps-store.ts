@@ -96,6 +96,18 @@ export async function setApplicationStatusIn(trx: Trx, applicationId: string, st
     .execute();
 }
 
+/** CAS close of a swapped application: only a still-swappable, unlocked application moves. */
+export async function closeApplicationForSwapIn(trx: Trx, applicationId: string): Promise<boolean> {
+  const r = await trx
+    .updateTable('apps.application')
+    .set({ status: 'SWAPPED_CLOSED', updated_at: sql`now()` })
+    .where('id', '=', applicationId)
+    .where('status', 'in', [...SWAPPABLE_STATUSES])
+    .where('swap_locked_at', 'is', null)
+    .executeTakeFirst();
+  return r.numUpdatedRows === 1n;
+}
+
 /** Schedules a timer; a second schedule with the same `dedupeKey` is a no-op. */
 export async function scheduleTimerIn(trx: Trx | Database, ids: IdGen, t: NewTimer): Promise<void> {
   await trx

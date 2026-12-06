@@ -6,6 +6,7 @@ import {
   type DisputeFacts,
   type IntentRequest,
   type MintedIntent,
+  type IntentSummary,
   type PaymentFacts,
   type PaymentIntentStatus,
   type PaymentPort,
@@ -166,6 +167,14 @@ export class StripeFake implements PaymentPort {
     } catch (error) {
       return Promise.reject(error instanceof Error ? error : new PaymentProviderError('stripe-fake'));
     }
+  }
+
+  listIntentsForOrder(orderId: string): Promise<readonly IntentSummary[]> {
+    return Promise.resolve(
+      [...this.intents.values()]
+        .filter((i) => i.metadata.order_id === orderId)
+        .map((i) => ({ intentId: i.id, status: i.status })),
+    );
   }
 
   retrieveClientSecret(intentId: string): Promise<string> {
@@ -364,6 +373,7 @@ export class StripeFake implements PaymentPort {
       readonly amountCents?: bigint;
       readonly disputeId?: string;
       readonly metadataOrderId?: string;
+      readonly currency?: string;
       readonly at?: Date;
     } = {},
   ): SignedStripeEvent & { readonly disputeId: string } {
@@ -381,6 +391,7 @@ export class StripeFake implements PaymentPort {
           payment_intent: intent.id,
           status,
           amount: Number(amount),
+          currency: o.currency ?? 'eur',
           ...(o.metadataOrderId === undefined ? {} : { metadata: { order_id: o.metadataOrderId } }),
         },
       },

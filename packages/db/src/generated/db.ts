@@ -118,6 +118,14 @@ export interface CommerceFraudIdentitySignal {
   updated_at: Generated<Timestamp>;
 }
 
+export interface CommerceIntentSweep {
+  examined_at: Generated<Timestamp>;
+  intents_cancelled: number;
+  intents_found: number;
+  order_id: string;
+  passes: Generated<number>;
+}
+
 export interface CommerceQuote {
   applicant_id: string;
   created_at: Generated<Timestamp>;
@@ -780,6 +788,7 @@ export interface DB {
   "commerce.credit_head": CommerceCreditHead;
   "commerce.credit_ledger": CommerceCreditLedger;
   "commerce.fraud_identity_signal": CommerceFraudIdentitySignal;
+  "commerce.intent_sweep": CommerceIntentSweep;
   "commerce.quote": CommerceQuote;
   "commerce.order": CommerceOrder;
   "commerce.order_item": CommerceOrderItem;

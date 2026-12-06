@@ -5,6 +5,7 @@ import {
   type DisputeFacts,
   type IntentRequest,
   type MintedIntent,
+  type IntentSummary,
   type PaymentFacts,
   type PaymentIntentStatus,
   type PaymentPort,
@@ -134,6 +135,16 @@ export class StripePayments implements PaymentPort {
       amountRefundedCents: BigInt(charge?.amount_refunded ?? 0),
       paymentMethodType: methodType ?? undefined,
     };
+  }
+
+  async listIntentsForOrder(orderId: string): Promise<readonly IntentSummary[]> {
+    // the id is ours (a UUID); anything else must never reach the vendor's query language
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderId))
+      throw new PaymentProviderError('PaymentIntent search: malformed order id');
+    const found = await this.vendor('PaymentIntent search', () =>
+      this.stripe.paymentIntents.search({ query: `metadata['order_id']:'${orderId}'`, limit: 100 }),
+    );
+    return found.data.map((i) => ({ intentId: i.id, status: asStatus(i.status) }));
   }
 
   async retrieveClientSecret(intentId: string): Promise<string> {

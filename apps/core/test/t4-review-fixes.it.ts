@@ -48,10 +48,11 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
     return { s, appId: app.id };
   };
 
-  it('[H-1][M-A gate] swaps (and so every SWAP_DELTA order) are refused with 503 until M-B / T5: nothing is quoted, ordered or changed', async () => {
-    // The delta machinery behind H-1 (double delta, stale delta, locked delta, concurrent delta) is M-B / T5 scope. M-A
-    // keeps the door shut, so the four H-1 scenarios have nothing to exercise yet; what must hold now is the refusal.
+  it('[H-1][M-B gate] an UPGRADING swap (and so every SWAP_DELTA order) is refused with 503 until T5: nothing is quoted, ordered or changed', async () => {
+    // The delta machinery behind H-1 (double delta, stale delta, locked delta, concurrent delta) is T5 scope (L4 / S-3).
+    // The door stays shut for every upgrade (N > E); what must hold now is the refusal and that nothing changes.
     const { s, appId } = await paidStudent('h1-gate');
+    await c.eligible(s.applicantId, [cat.t3b]);
     const before = await applications(s.applicantId);
     const r = await call(h, 'POST', `/api/v1/applications/${appId}/swap`, {
       token: s.accessToken,
@@ -59,7 +60,7 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
       body: { new_program_id: cat.t3b.program_id, admission_season: cat.t3b.admission_season },
     });
     expect(r.status).toBe(503);
-    expect(r.body['code']).toBe('SWAP_DEFERRED_TO_M_B');
+    expect(r.body['code']).toBe('UPGRADE_SWAP_DEFERRED_TO_T5');
     expect(await applications(s.applicantId)).toEqual(before);
     expect(await h.runtime.commerce.orders.openOrderIds(s.applicantId)).toEqual([]);
   });

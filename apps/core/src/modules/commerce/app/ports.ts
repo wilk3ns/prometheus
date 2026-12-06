@@ -215,6 +215,30 @@ export interface OrderStore {
   credits(applicantId: string): Promise<CreditHeadView[]>;
 }
 
+export type SwapOutcome =
+  | {
+      readonly kind: 'SWAPPED';
+      readonly swapKind: 'EQUAL' | 'DOWNGRADE';
+      readonly closedApplicationId: string;
+      readonly applicationId: string;
+      readonly orderItemId: string;
+      readonly newPriceCents: bigint;
+      readonly swapCreditCents: bigint;
+    }
+  | { readonly kind: 'NOT_FOUND' }
+  /** The application is past its pre-submission window, locked, or its item is no longer ACTIVE. */
+  | { readonly kind: 'SWAP_LOCKED' }
+  /** Disputed lineage, mid-deletion applicant, unpaid / refunded order, or an already-held target programme. */
+  | { readonly kind: 'STATE_CONFLICT'; readonly detail: string }
+  | { readonly kind: 'OUT_OF_CATALOG' | 'DEADLINE_BUFFER' }
+  /** `N > E`: T5 (L4 / S-3). Nothing was written. */
+  | { readonly kind: 'UPGRADE_DEFERRED' };
+
+/** The pre-submission swap unit of work (`T-SWAP`, one `commerceTx`: L0, L1, L2, L4, L5, then the ledger). */
+export interface SwapStore {
+  swap(applicantId: string, applicationId: string, target: CartItem): Promise<SwapOutcome>;
+}
+
 export type VestOutcome = 'CLAWED_BACK' | 'PENDING_PASSPORT_MRZ' | 'AVAILABLE' | 'APPROVED' | 'NOT_PENDING';
 
 /** Post-payment units of work that stay in M-A: reward vesting and credit expiry (swaps / Scenario A are T5 / M-B). */

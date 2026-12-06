@@ -119,7 +119,7 @@ describe('[T4-G5][CAP] season promo cap is owned by L0', () => {
 });
 
 /**
- * [T4-G5][consult-4 TQ1] Static owner table of the lock levels whose removal IT is deferred to M-B (L3..L9): for each
+ * [T4-G5][consult-4 TQ1] Static owner table of the lock levels L3..L9 (their removal ITs: invariant-removal-mb.it.ts): for each
  * level, the DATABASE-side owner that still holds the invariant when the lock is gone. Every named constraint, index
  * or trigger must exist in the catalog, and every named CAS must still be in the source. A level with nothing here
  * would have no second owner and would need its own removal IT in M-A (none does: L9's payout CAS was added for it).
@@ -145,12 +145,17 @@ describe('[T4-G5][owner table L3..L9] every deferred lock level has a named DB-s
     },
     {
       level: 'L4',
-      what: 'apps.application: one application per order item (no M-A writer takes the L4 lock yet)',
+      what: 'apps.application: one application per order item; the swap closes the old one by CAS (M-B removal ITs: invariant-removal-mb.it.ts)',
       catalog: [
         { kind: 'constraint', name: 'application_order_item_id_key' },
         { kind: 'constraint', name: 'application_status_check' },
       ],
-      cas: [],
+      cas: [
+        {
+          file: 'src/modules/apps/infra/kysely-apps-store.ts',
+          needle: ".where('status', 'in', [...SWAPPABLE_STATUSES])",
+        },
+      ],
     },
     {
       level: 'L5',
@@ -160,7 +165,9 @@ describe('[T4-G5][owner table L3..L9] every deferred lock level has a named DB-s
         { kind: 'constraint', name: 'chk_promo_backed_bounds' },
         { kind: 'constraint', name: 'order_item_item_status_check' },
       ],
-      cas: [],
+      cas: [
+        { file: 'src/modules/commerce/infra/swap-guards.ts', needle: ".where('item_status', '=', 'ACTIVE')" },
+      ],
     },
     {
       level: 'L6',
@@ -205,6 +212,8 @@ describe('[T4-G5][owner table L3..L9] every deferred lock level has a named DB-s
         { kind: 'constraint', name: 'cac_payout_status_check' },
         { kind: 'constraint', name: 'fraud_identity_signal_pkey' },
         { kind: 'constraint', name: 'chk_voice_seconds_cap' },
+        { kind: 'trigger', name: 'trg_cac_payout_guard_status' },
+        { kind: 'trigger', name: 'trg_cac_payout_guard_insert' },
       ],
       cas: [
         {

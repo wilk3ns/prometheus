@@ -40,7 +40,6 @@ export const ErrorCode = z.enum([
   'ACCOUNT_DELETE_PAYMENT_IN_FLIGHT',
   // ENG-T4 M-A: database/lock pressure (consult item 1 error map) and the gates that stay 503 until their milestone
   'SERVICE_UNAVAILABLE',
-  'SWAP_DEFERRED_TO_M_B',
   'UPGRADE_SWAP_DEFERRED_TO_T5',
   'SCENARIO_A_DEFERRED_TO_T5',
   'ACCOUNT_DELETE_DEFERRED_TO_M_C',
@@ -99,7 +98,6 @@ export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   SWAP_LOCKED: 409,
   ACCOUNT_DELETE_PAYMENT_IN_FLIGHT: 409,
   SERVICE_UNAVAILABLE: 503,
-  SWAP_DEFERRED_TO_M_B: 503,
   UPGRADE_SWAP_DEFERRED_TO_T5: 503,
   SCENARIO_A_DEFERRED_TO_T5: 503,
   ACCOUNT_DELETE_DEFERRED_TO_M_C: 503,

@@ -50,7 +50,11 @@ export function parseStripeEvent(rawBody: string): StripeWebhookEvent | undefine
     refundObligationId: isRefund ? str(metadata?.['obligation_id'], UUID) : undefined,
     disputeStatus: isDispute ? str(object['status'], /^[a-z_]{1,40}$/) : undefined,
     disputeAmountCents:
-      isDispute && typeof dispAmount === 'number' && Number.isSafeInteger(dispAmount) && dispAmount > 0
+      isDispute &&
+      object['currency'] === 'eur' &&
+      typeof dispAmount === 'number' &&
+      Number.isSafeInteger(dispAmount) &&
+      dispAmount > 0
         ? BigInt(dispAmount)
         : undefined,
     metadataOrderId: str(metadata?.['order_id'], UUID),

@@ -34,7 +34,7 @@ import { requestClose } from '../settlement/close-requests.js';
 import type { CommerceRunner } from './commerce-runner.js';
 import { loadCatalogEntries, loadPricingState, type Executor } from './commerce-reads.js';
 import { reserveAllocationsIn } from './credit-ledger.js';
-import { applicantOfOrder, lockApplicant, lockOrder } from './locks.js';
+import { applicantOfOrder, lockApplicant, lockOrder, lockPayLink } from './locks.js';
 import type { ObligationWriter } from './obligation-store.js';
 import { inputsFromJson, inputsToJson, loadOrder } from './order-views.js';
 
@@ -382,7 +382,7 @@ export class KyselyOrderStore implements OrderStore {
   }
 
   enqueueCancelIntent(orderId: string, intentId: string): Promise<string> {
-    return this.runner.http(undefined, async (trx) => {
+    return this.runner.reserved(async (trx) => {
       const r = await this.writer.enqueueIn(trx, {
         kind: 'CANCEL_INTENT',
         dedupeKey: `cancel:${intentId}`,
@@ -515,12 +515,7 @@ export class KyselyOrderStore implements OrderStore {
       if (owner === undefined || owner === null) return { kind: 'GONE' };
       await lockApplicant(trx, owner);
       const locked = await lockOrder(trx, head.order_id);
-      const link = await trx
-        .selectFrom('commerce.parent_pay_link')
-        .select(['status', sql<boolean>`expires_at > now()`.as('live')])
-        .where('id', '=', linkId)
-        .forUpdate()
-        .executeTakeFirst();
+      const link = await lockPayLink(trx, linkId);
       if (link === undefined || link.status !== 'ACTIVE' || !link.live) return { kind: 'GONE' };
       if (locked === undefined || locked.status !== 'PENDING_PARENT') return { kind: 'GONE' };
       const order = await loadOrder(trx, head.order_id);

@@ -173,6 +173,7 @@ describe('[T4-G6] settlement alerts (M-3)', () => {
         log: (e) => console.warn(JSON.stringify(e)),
         kick: () => Promise.resolve(),
         claimStaleAfterMs: 24 * 3_600_000,
+        orphanIntents: { run: () => Promise.resolve({ ordersSwept: 0, cancelsEnqueued: 0 }) },
       });
       await replica.run(new Date(now.getTime() + 25 * 3_600_000));
       expect(staleFor(events, stale)).toHaveLength(3);

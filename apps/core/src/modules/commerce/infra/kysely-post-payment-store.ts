@@ -1,10 +1,9 @@
 import type { ClockPort, IdGen } from '@prometheus/kernel';
 import type { Transaction } from 'kysely';
 import type { DB } from '@prometheus/db';
-import { scheduleTimerIn } from '../../apps/index.js';
 import type { PostPaymentStore, VestOutcome } from '../app/ports.js';
 import type { CommerceRunner } from './commerce-runner.js';
-import { creditTransitionIn, headsOfRootIn } from './credit-ledger.js';
+import { creditTransitionIn, headsOfRootIn, scheduleCreditExpiryIn } from './credit-ledger.js';
 import { lockOrder } from './locks.js';
 
 /**
@@ -60,20 +59,6 @@ export class KyselyPostPaymentStore implements PostPaymentStore {
     private readonly clock: ClockPort,
   ) {}
 
-  private async scheduleExpiryIn(trx: Trx, rootId: string): Promise<void> {
-    const root = await trx
-      .selectFrom('commerce.credit_ledger')
-      .select('expires_at')
-      .where('id', '=', rootId)
-      .executeTakeFirstOrThrow();
-    await scheduleTimerIn(trx, this.ids, {
-      kind: 'CREDIT_EXPIRY',
-      dedupeKey: `credit-expiry:${rootId}`,
-      targetId: rootId,
-      runAt: root.expires_at,
-    });
-  }
-
   vest(targetId: string, target: 'CREDIT' | 'CAC_PAYOUT'): Promise<VestOutcome> {
     return this.runner.driver(PRIORITY, async (trx): Promise<VestOutcome> => {
       if (target === 'CAC_PAYOUT') {
@@ -127,7 +112,7 @@ export class KyselyPostPaymentStore implements PostPaymentStore {
         return 'PENDING_PASSPORT_MRZ';
       }
       await creditTransitionIn(trx, this.ids, head.id, 'AVAILABLE', 'VEST_RESULT');
-      await this.scheduleExpiryIn(trx, targetId);
+      await scheduleCreditExpiryIn(trx, this.ids, targetId);
       return 'AVAILABLE';
     });
   }

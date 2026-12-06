@@ -41,6 +41,7 @@ describe('[T4-G2][9.5] L0 no-vendor-call', () => {
         'createPaymentIntent',
         'createRefund',
         'listDisputes',
+        'listIntentsForOrder',
         'listRefunds',
         'retrieveClientSecret',
         'retrievePaymentFacts',

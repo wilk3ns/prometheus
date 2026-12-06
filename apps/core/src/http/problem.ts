@@ -42,7 +42,6 @@ const TITLES: Readonly<Record<ErrorCode, string>> = {
   SWAP_LOCKED: 'Application can no longer be swapped',
   ACCOUNT_DELETE_PAYMENT_IN_FLIGHT: 'A payment is still being processed; retry the deletion later',
   SERVICE_UNAVAILABLE: 'Service temporarily unavailable; retry shortly',
-  SWAP_DEFERRED_TO_M_B: 'Programme swaps are not available yet',
   UPGRADE_SWAP_DEFERRED_TO_T5: 'Upgrade swaps are not available yet',
   SCENARIO_A_DEFERRED_TO_T5: 'The Scenario A choice is not available yet',
   ACCOUNT_DELETE_DEFERRED_TO_M_C: 'Account deletion is unavailable for accounts with payment history',

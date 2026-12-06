@@ -2,6 +2,7 @@ import type { CreditType } from '@prometheus/contracts';
 import type { DB } from '@prometheus/db';
 import type { IdGen } from '@prometheus/kernel';
 import { sql, type Transaction } from 'kysely';
+import { scheduleTimerIn } from '../../apps/index.js';
 import type { CreditAllocation } from '../domain/pricing.js';
 
 /**
@@ -93,6 +94,39 @@ export async function creditTransitionIn(
   await sql`SELECT commerce.credit_transition(
       ${headId}::uuid, ${id}::uuid, ${to}, ${reasonCode}, ${justification ?? null}::text)`.execute(trx);
   return id;
+}
+
+/**
+ * Caps a head's clawback at `capCents` (`R-14`): a head larger than the cap is split, the clawed part is
+ * `CLAWED_BACK` and the rest stays `AVAILABLE` (`PARTIAL_REMAINDER`). Returns the cents clawed. The head must be
+ * `AVAILABLE`; the database function raises `CREDIT_HEAD_NOT_AVAILABLE` (23514) otherwise.
+ */
+export async function clawbackUpToIn(
+  trx: Trx,
+  ids: IdGen,
+  headId: string,
+  capCents: bigint,
+  justification: string,
+): Promise<bigint> {
+  const { rows } = await sql<{ taken: string }>`SELECT commerce.credit_clawback_up_to(
+      ${headId}::uuid, ${ids.next()}::uuid, ${ids.next()}::uuid, ${capCents.toString()}::bigint,
+      ${justification}::text)::text AS taken`.execute(trx);
+  return BigInt(rows[0]?.taken ?? '0');
+}
+
+/** The `CREDIT_EXPIRY` timer of a root (fires at the root's own `expires_at`; a +45 d refund extension is R-4's). */
+export async function scheduleCreditExpiryIn(trx: Trx, ids: IdGen, rootId: string): Promise<void> {
+  const root = await trx
+    .selectFrom('commerce.credit_ledger')
+    .select('expires_at')
+    .where('id', '=', rootId)
+    .executeTakeFirstOrThrow();
+  await scheduleTimerIn(trx, ids, {
+    kind: 'CREDIT_EXPIRY',
+    dedupeKey: `credit-expiry:${rootId}`,
+    targetId: rootId,
+    runAt: root.expires_at,
+  });
 }
 
 export interface HeadRow {

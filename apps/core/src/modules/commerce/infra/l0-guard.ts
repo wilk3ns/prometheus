@@ -16,6 +16,10 @@ export function guardPaymentsAgainstL0(inner: PaymentPort): PaymentPort {
       assertNoL0('payments.retrievePaymentFacts');
       return inner.retrievePaymentFacts(id);
     },
+    listIntentsForOrder: (orderId) => {
+      assertNoL0('payments.listIntentsForOrder');
+      return inner.listIntentsForOrder(orderId);
+    },
     retrieveClientSecret: (id) => {
       assertNoL0('payments.retrieveClientSecret');
       return inner.retrieveClientSecret(id);

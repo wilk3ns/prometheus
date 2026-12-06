@@ -4,7 +4,7 @@ import { call, openHarness, type Harness, type Session } from './support/core-it
 import { commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
 
 /**
- * [T4-G7] Pre-submission swaps, Scenario A, 72 h referral vesting and dispute clawback (ENG-T4 §4.1, §4.3), on the
+ * [T4-G7] Scenario A gate, 72 h referral vesting and dispute clawback (swaps: swaps-mb.it.ts, dispute credits: dispute-clawback.it.ts) (ENG-T4 §4.1, §4.3), on the
  * Option C catalog (49 / 72 / 95 EUR, AZ 18% inclusive) with Founding Beta off.
  */
 describe('[T4-G7] swaps, Scenario A, WF-09 vesting, WF-10 dispute', () => {
@@ -26,14 +26,6 @@ describe('[T4-G7] swaps, Scenario A, WF-09 vesting, WF-10 dispute', () => {
   const c = commerceIt(() => h);
   const db = () => h.runtime.db;
 
-  const applicationsOf = (orderId: string) =>
-    db()
-      .selectFrom('apps.application')
-      .select(['id', 'status', 'order_item_id', 'program_id'])
-      .where('order_id', '=', orderId)
-      .orderBy('created_at')
-      .execute();
-
   const paidOrder = async (s: Session, items = [cat.t3, cat.t1], promo?: string, card?: string) => {
     const q = await c.quoteOk(s, items, promo);
     const o = await c.order(s, q['quote_id']);
@@ -47,24 +39,6 @@ describe('[T4-G7] swaps, Scenario A, WF-09 vesting, WF-10 dispute', () => {
     expect((await c.orderRow(row.id)).status).toBe('PAID');
     return { orderId: row.id, intentId: row.provider_payment_intent_id ?? '', quote: q };
   };
-
-  it('[M-A gate] a pre-submission swap is refused with 503 SWAP_DEFERRED_TO_M_B and changes nothing', async () => {
-    // The swap transaction (close the old application, open the new one, mint the SWAP_CREDIT) is M-B scope.
-    const s = await c.buyer('swap');
-    const { orderId } = await paidOrder(s);
-    const before = await applicationsOf(orderId);
-    const [t3App] = before.filter((a) => a.program_id === cat.t3.program_id);
-    const swap = await call(h, 'POST', `/api/v1/applications/${t3App?.id ?? ''}/swap`, {
-      token: s.accessToken,
-      idem: true,
-      body: { new_program_id: cat.t2.program_id, admission_season: cat.t2.admission_season },
-    });
-    expect(swap.status).toBe(503);
-    expect(swap.body['code']).toBe('SWAP_DEFERRED_TO_M_B');
-    expect(await applicationsOf(orderId)).toEqual(before);
-    const credits = await call(h, 'GET', '/api/v1/credits', { token: s.accessToken });
-    expect(credits.body['available']).toEqual({ swap_credit_eur_cents: 0, promo_credit_eur_cents: 0 });
-  });
 
   it('[M-A gate] a Scenario A choice is refused with 503 SCENARIO_A_DEFERRED_TO_T5 and changes nothing', async () => {
     // WF-02 and the Scenario A refund / credit machinery are T5 scope.

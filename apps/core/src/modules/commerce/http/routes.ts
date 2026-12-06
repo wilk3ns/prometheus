@@ -109,15 +109,21 @@ export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
       handler: async (c) => c.json(await d.checkout.credits(principal(c).applicantId)),
     },
     {
-      // `M-A`: answers 503 SWAP_DEFERRED_TO_M_B after validating the request shape (nothing is read or written)
+      // equal-tier / downgrade swap (M-B); an upgrade (N > E) answers 503 UPGRADE_SWAP_DEFERRED_TO_T5 (L4 / S-3)
       method: 'POST',
       path: '/api/v1/applications/:id/swap',
       audience: 'app',
-      handler: async (c) => {
-        pathId(c, 'id');
-        await readBody(c, SwapRequest);
-        return c.json(d.post.swap());
-      },
+      idempotent: true,
+      replayView: replayPick(
+        'swap_kind',
+        'closed_application_id',
+        'application_id',
+        'order_item_id',
+        'new_price_eur_cents',
+        'swap_credit_eur_cents',
+      ),
+      handler: async (c) =>
+        c.json(await d.post.swap(principal(c).applicantId, pathId(c, 'id'), await readBody(c, SwapRequest))),
     },
     {
       // `L5` / `S-4`: Scenario A is deferred to T5 for both choices

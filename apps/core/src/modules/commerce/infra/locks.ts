@@ -1,3 +1,5 @@
+import { sql, type Selectable } from 'kysely';
+import type { DB } from '@prometheus/db';
 import type { Trx } from './commerce-runner.js';
 
 /**
@@ -44,4 +46,30 @@ export async function lockApplicantAndOrder(trx: Trx, orderId: string): Promise<
   if (applicant === undefined) return false;
   if (applicant !== null) await lockApplicant(trx, applicant);
   return (await lockOrder(trx, orderId)) !== undefined;
+}
+
+/** L3: a parent pay link row `FOR UPDATE` (after its order, L2). `live` is evaluated on the database clock. */
+export async function lockPayLink(
+  trx: Trx,
+  linkId: string,
+): Promise<{ readonly status: string; readonly live: boolean } | undefined> {
+  return trx
+    .selectFrom('commerce.parent_pay_link')
+    .select(['status', sql<boolean>`expires_at > now()`.as('live')])
+    .where('id', '=', linkId)
+    .forUpdate()
+    .executeTakeFirst();
+}
+
+/** L5: an order item row `FOR UPDATE` (after its application, L4). */
+export async function lockItem(
+  trx: Trx,
+  itemId: string,
+): Promise<Selectable<DB['commerce.order_item']> | undefined> {
+  return trx
+    .selectFrom('commerce.order_item')
+    .selectAll()
+    .where('id', '=', itemId)
+    .forUpdate()
+    .executeTakeFirst();
 }

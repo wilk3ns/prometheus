@@ -19,6 +19,7 @@ export {
   KyselyDueTimerStore,
   SWAPPABLE_STATUSES,
   cancelTimersIn,
+  closeApplicationForSwapIn,
   insertApplicationsIn,
   lockApplicationIn,
   scheduleTimerIn,

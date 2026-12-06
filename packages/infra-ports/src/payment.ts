@@ -31,6 +31,12 @@ export interface PaymentFacts {
   readonly paymentMethodType: string | undefined;
 }
 
+/** One PaymentIntent the vendor holds for an order (found by the `order_id` metadata we stamp at creation). */
+export interface IntentSummary {
+  readonly intentId: string;
+  readonly status: PaymentIntentStatus;
+}
+
 export interface IntentRequest {
   readonly orderId: string;
   readonly amountCents: bigint;
@@ -136,6 +142,12 @@ export interface PaymentPort {
   createPaymentIntent(request: IntentRequest): Promise<MintedIntent>;
   /** @throws PaymentProviderError */
   retrievePaymentFacts(intentId: string): Promise<PaymentFacts>;
+  /**
+   * Every PaymentIntent whose `metadata.order_id` is `orderId`, including ones we never attached (the orphan-intent sweep).
+   * The vendor's search index lags by up to a minute: callers only ask about orders that settled minutes ago.
+   * @throws PaymentProviderError
+   */
+  listIntentsForOrder(orderId: string): Promise<readonly IntentSummary[]>;
   /** ENG-T4 Q7: idempotent replays re-read the client secret here instead of storing it. */
   retrieveClientSecret(intentId: string): Promise<string>;
   /** @throws PaymentUnexpectedStateError when the intent can no longer be canceled; PaymentProviderError otherwise */

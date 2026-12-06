@@ -3,6 +3,7 @@ import { runTx } from '@prometheus/db';
 import { sql } from 'kysely';
 import { requestClose } from './close-requests.js';
 import type { ObligationWriter } from '../infra/obligation-store.js';
+import type { OrphanIntentSweep } from './orphan-intents.js';
 
 /**
  * `settlementAudit` (ENG-T4 §5, the commerce half of the 60 s WF-21 sweep). It repairs what a crash or a bug can leave
@@ -14,7 +15,9 @@ import type { ObligationWriter } from '../infra/obligation-store.js';
  *  4. age alerts from `created_at` (failing, or its driver timer overdue by 2 min): P1 > 10 min / P0 > 1 h, receipts
  *     P1 > 60 s / P0 > 15 min, once per severity crossing; and `MANUAL_PAYOUT_REQUIRED` (daily);
  *  5. expired, unreferenced quotes are purged (F-4);
- *  6. a manual payout claimed by an operator and neither settled nor aborted within `claimStaleAfterMs` raises P0
+ *  6. settled orders are examined once for PaymentIntents nobody attached (`OrphanIntentSweep`, vendor I/O outside any
+ *     transaction): each payable one gets a durable `CANCEL_INTENT`;
+ *  7. a manual payout claimed by an operator and neither settled nor aborted within `claimStaleAfterMs` raises P0
  *     `CLAIM_STALE` (a claimed obligation leaves the backlog count, so without this the money owed could go silent).
  *
  * Alert dedupe lives in process memory: after a restart, or on another replica, the same alert repeats once. That is
@@ -27,6 +30,7 @@ export interface AuditDeps {
   readonly kick: (obligationIds: readonly string[]) => Promise<void>;
   /** A `CLAIM_IN_PROGRESS` older than this (from its CLAIM audit row) is a P0 `CLAIM_STALE`: the money is still owed. */
   readonly claimStaleAfterMs: number;
+  readonly orphanIntents: Pick<OrphanIntentSweep, 'run'>;
 }
 
 export interface AuditOutcome {
@@ -34,6 +38,7 @@ export interface AuditOutcome {
   readonly rechecksReopened: number;
   readonly closesEnqueued: number;
   readonly quotesPurged: number;
+  readonly orphanIntentsCancelled: number;
 }
 
 /** M-l: a receipt (VOS55) during a mailer outage is P1 after 60 s and P0 after 15 min; every other kind 10 min / 1 h. */
@@ -121,7 +126,8 @@ export class SettlementAudit {
     await this.alertManual(now);
     await this.alertStaleClaims(now);
     if (kicks.length > 0) await this.d.kick(kicks).catch(() => undefined);
-    return out;
+    const orphans = await this.d.orphanIntents.run(now).catch(() => ({ ordersSwept: 0, cancelsEnqueued: 0 }));
+    return { ...out, orphanIntentsCancelled: orphans.cancelsEnqueued };
   }
 
   private alertAged(rows: ReadonlyArray<{ id: string; kind: string; age_s: number }>): void {

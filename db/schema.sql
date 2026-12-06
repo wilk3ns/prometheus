@@ -160,6 +160,22 @@ END $$;
 
 
 --
+-- Name: cac_payout_guard_insert(); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.cac_payout_guard_insert() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NEW.status IS DISTINCT FROM 'PENDING_VEST' THEN
+    RAISE EXCEPTION 'CAC_PAYOUT_INSERT_NOT_PENDING_VEST: %', NEW.status USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END $$;
+
+
+--
 -- Name: cac_payout_guard_status(); Type: FUNCTION; Schema: commerce; Owner: -
 --
 
@@ -1180,6 +1196,22 @@ CREATE TABLE commerce.fraud_identity_signal (
     icao_mrz_hmac character(64),
     pepper_version smallint DEFAULT 1 NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: intent_sweep; Type: TABLE; Schema: commerce; Owner: -
+--
+
+CREATE TABLE commerce.intent_sweep (
+    order_id uuid NOT NULL,
+    passes smallint DEFAULT 1 NOT NULL,
+    examined_at timestamp with time zone DEFAULT now() NOT NULL,
+    intents_found integer NOT NULL,
+    intents_cancelled integer NOT NULL,
+    CONSTRAINT intent_sweep_intents_cancelled_check CHECK ((intents_cancelled >= 0)),
+    CONSTRAINT intent_sweep_intents_found_check CHECK ((intents_found >= 0)),
+    CONSTRAINT intent_sweep_passes_check CHECK ((passes = ANY (ARRAY[1, 2])))
 );
 
 
@@ -2316,6 +2348,14 @@ ALTER TABLE ONLY commerce.fraud_identity_signal
 
 
 --
+-- Name: intent_sweep intent_sweep_pkey; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.intent_sweep
+    ADD CONSTRAINT intent_sweep_pkey PRIMARY KEY (order_id);
+
+
+--
 -- Name: order_item order_item_pkey; Type: CONSTRAINT; Schema: commerce; Owner: -
 --
 
@@ -3115,6 +3155,13 @@ CREATE INDEX idx_source_snapshot_raw_sha256 ON wiki.source_snapshot USING btree 
 --
 
 CREATE INDEX idx_source_snapshot_target ON wiki.source_snapshot USING btree (target_id, fetched_at DESC);
+
+
+--
+-- Name: cac_payout trg_cac_payout_guard_insert; Type: TRIGGER; Schema: commerce; Owner: -
+--
+
+CREATE TRIGGER trg_cac_payout_guard_insert BEFORE INSERT ON commerce.cac_payout FOR EACH ROW EXECUTE FUNCTION commerce.cac_payout_guard_insert();
 
 
 --
@@ -3937,6 +3984,13 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE commerce.fraud_identity_signal TO app
 
 
 --
+-- Name: TABLE intent_sweep; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT,INSERT,UPDATE ON TABLE commerce.intent_sweep TO app_core;
+
+
+--
 -- Name: TABLE "order"; Type: ACL; Schema: commerce; Owner: -
 --
 
@@ -4336,3 +4390,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026120100006
 -- 2026120600007
 -- 2026120600008
+-- 2026120600009
