@@ -13,6 +13,13 @@ export interface OutboundMail {
 
 export class MailDeliveryError extends Error {
   override readonly name = 'MailDeliveryError';
+  /** True only for a permanent recipient rejection (5xx hard bounce); outages and 4xx are transient (M-l). */
+  readonly permanent: boolean;
+
+  constructor(message: string, options?: { readonly permanent?: boolean; readonly cause?: unknown }) {
+    super(message, options?.cause === undefined ? undefined : { cause: options.cause });
+    this.permanent = options?.permanent ?? false;
+  }
 }
 
 export interface MailTransportPort {

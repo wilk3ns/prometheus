@@ -1,0 +1,17 @@
+{
+  "key": "9463e1fe1a9902394b4f01a8a00a6827000cfdd1a87b350030519295ac8c03b2",
+  "material": {
+    "route": "RTE-intake.chat",
+    "promptHash": "2d4c96a14389ef00cf1511b4054a4f62511c2ffd964a8fb8d213b1839a80e53e",
+    "tier": "oa.mini",
+    "excludeFamily": null,
+    "inputHash": "1f2dccc01f4ee9ed652f6cfd7fee490e4d19ed5b7630dc507e4e31712e402d41"
+  },
+  "note": "intake-eval ru-02-msc-electrical-italy: synthesized from the Q6 corpus (RTE-intake.chat, oa.mini)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"reply\":\"Спасибо, я записал ваши данные. Какие направления обучения вас интересуют больше всего?\",\"slot_patches\":[{\"key\":\"diploma_country\",\"value\":\"AZ\"},{\"key\":\"diploma_type\",\"value\":\"BACHELOR_DEGREE\"},{\"key\":\"diploma_status\",\"value\":\"ISSUED\"},{\"key\":\"prior_instruction_language\",\"value\":\"ru\"},{\"key\":\"prior_emi_pct\",\"value\":0},{\"key\":\"prior_field_code\",\"value\":\"ELECTRICAL_ENG\"},{\"key\":\"gpa_normalized_100\",\"value\":81},{\"key\":\"target_degree\",\"value\":\"MASTER\"},{\"key\":\"target_season\",\"value\":\"2027-FALL\"},{\"key\":\"preferred_countries\",\"value\":[\"IT\"]},{\"key\":\"annual_budget_eur\",\"value\":4000},{\"key\":\"open_to_scholarships\",\"value\":true},{\"key\":\"household_income_under_25k_eur\",\"value\":\"YES\"}]}",
+    "inputTokens": 900,
+    "outputTokens": 300
+  }
+}

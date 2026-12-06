@@ -7,14 +7,21 @@ import type { AiSubsystem, CallOutcome, RouteId } from '@prometheus/contracts';
  * Invariant (proved by the concurrency property IT): for one callKey the reserved/settled total never exceeds
  * `cap_usd`, however many attempts, retries or parallel callers race. The reservation is a single
  * conditional UPDATE (`... WHERE reserved_usd + amount <= cap_usd`), so Postgres row locking serialises it.
+ * The SQL lives once, in the transaction-scoped `EconLedger` (carry-in A4); `KyselyEconomics` binds it to a pool.
  */
+export type LedgerFamily = 'openai-gpt' | 'google-gemini' | 'elevenlabs' | 'replay';
+
+/** ENG-T4 §0.3 5(b): metered spend vs a reservation booked as spend (no measurement can ever arrive). */
+export type CostBasis = 'MEASURED' | 'RESERVATION';
+
 export interface UsageRecord {
   readonly idempotencyKey: string;
   readonly callKey: string | null;
   readonly subsystem: AiSubsystem;
-  readonly route: RouteId;
+  /** A ModelRouter route id, or a non-model route such as `VOICE.post_call`. */
+  readonly route: RouteId | 'VOICE.post_call';
   readonly provider: string;
-  readonly family: 'openai-gpt' | 'google-gemini' | 'replay';
+  readonly family: LedgerFamily;
   readonly modelOrSku: string;
   readonly promptId: string;
   readonly promptVersion: string;
@@ -24,6 +31,8 @@ export interface UsageRecord {
   readonly estimatedCostUsd: number;
   readonly latencyMs: number;
   readonly outcome: CallOutcome;
+  /** Defaults to `MEASURED`. */
+  readonly costBasis?: CostBasis;
 }
 
 export interface EconomicsPort {

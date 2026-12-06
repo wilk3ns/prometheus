@@ -1,4 +1,5 @@
 import { createTransport, type Transporter } from 'nodemailer';
+import { isPermanentRecipientRejection, type SmtpErrorShape } from './smtp-permanent.js';
 import { MailDeliveryError, type MailTransportPort, type OutboundMail } from '@prometheus/infra-ports';
 
 /**
@@ -46,8 +47,14 @@ export class SmtpMailTransport implements MailTransportPort {
         headers: { 'Content-Language': mail.language, 'X-Prometheus-Idempotency-Key': mail.idempotencyKey },
       });
     } catch (error) {
+      // never the raw `response` (it echoes the recipient): the class and the reply code are enough to diagnose
+      const shape: SmtpErrorShape = typeof error === 'object' && error !== null ? error : {};
+      const reply = typeof shape.responseCode === 'number' ? ` ${shape.responseCode}` : '';
       throw new MailDeliveryError(
-        `SMTP delivery failed (${error instanceof Error ? error.name : 'unknown'})`,
+        `SMTP delivery failed (${error instanceof Error ? error.name : 'unknown'}${reply})`,
+        {
+          permanent: isPermanentRecipientRejection(shape, mail.to),
+        },
       );
     }
   }
@@ -86,6 +93,7 @@ export class ResendMailTransport implements MailTransportPort {
     } catch (error) {
       throw new MailDeliveryError(`Resend unreachable (${error instanceof Error ? error.name : 'unknown'})`);
     }
+    // never permanent: a synchronous Resend error can be our payload, key, domain or capacity, not a recipient bounce
     if (!res.ok) throw new MailDeliveryError(`Resend refused the message (HTTP ${res.status})`);
   }
 }

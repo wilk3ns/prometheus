@@ -12,6 +12,7 @@ export interface ApplicantGate {
   readonly citizenshipCountry: string | null;
   readonly residenceCountry: string | null;
   readonly identityAnchorHmac: string;
+  readonly emailCanonicalHmac: string;
   readonly fullNameLatin: string | null;
   readonly preferredLanguage: Locale;
   readonly utmClass: string | undefined;
@@ -107,6 +108,12 @@ export interface UnattributedOpened {
 
 export type ChatSessionOutcome = 'CREATED' | 'DAILY_SESSION_CAP';
 
+/** Same-UTC-day chat usage inherited from non-expired 180-day tombstones (ENG-T4 §0.3 Item 1; MAX over signals). */
+export interface ChatInheritance {
+  readonly sessions: number;
+  readonly spendUsd: number;
+}
+
 export interface VoiceLedgerRow {
   readonly idempotencyKey: string;
   readonly callKey: string;
@@ -115,13 +122,31 @@ export interface VoiceLedgerRow {
   readonly modelOrSku: string;
   readonly costUsd: number;
   readonly latencyMs: number;
+  /** B1 / ENG-T4 5(b): RESERVATION when a reservation is booked because no measurement can ever arrive. */
+  readonly costBasis: 'MEASURED' | 'RESERVATION';
 }
 
 export interface IntakeStore {
   readGate(applicantId: string): Promise<ApplicantGate | undefined>;
   readQuota(applicantId: string): Promise<QuotaState | undefined>;
-  /** C1: at most `dailyCap` chat sessions per applicant per UTC day (SERIALIZABLE count + insert). */
-  createChatSession(record: NewSessionRecord, dailyCap: number): Promise<ChatSessionOutcome>;
+  /**
+   * C1: at most `dailyCap` chat sessions per UTC day (SERIALIZABLE count + insert), counting the sessions inherited
+   * from a deleted account's tombstone (D1 / Item 1).
+   */
+  createChatSession(
+    record: NewSessionRecord,
+    dailyCap: number,
+    inheritedSessions: number,
+  ): Promise<ChatSessionOutcome>;
+  /** Item 1: same-day chat sessions / spend inherited from tombstones matching the applicant's anchor or email. */
+  chatInheritance(applicantId: string): Promise<ChatInheritance>;
+  /**
+   * U-2 (Item 1): writes today's chat sessions + spend (own + inherited) into the ANCHOR + EMAIL tombstones through
+   * the SECURITY DEFINER `intake.record_chat_tombstone_spend`, then moves the anchor-keyed day budget to 0.
+   */
+  recordChatTombstone(applicantId: string, dailyBudgetKey: string): Promise<boolean>;
+  /** TTL hygiene: deletes expired tombstones (SECURITY DEFINER). */
+  purgeExpiredTombstones(): Promise<number>;
   /** C1: server-side turn index (1-based) under the 40-turn cap; `undefined` once the cap is reached. */
   nextChatTurn(sessionId: string, maxTurns: number): Promise<number | undefined>;
   /** Hosts of `wiki.official_domain_allowlist` (read via wiki_reader) for the chat reply filter (M7). */
@@ -213,7 +238,8 @@ export interface VoiceAvailability {
 
 /** Per-applicant daily chat budget (atomic reservation on `econ.call_budget`; the cap is never exceeded). */
 export interface ChatBudgetPort {
-  reserve(key: string, capUsd: number, amountUsd: number): Promise<boolean>;
+  /** `ceilingUsd` (<= capUsd) lowers the cap for this reservation (inherited tombstone spend). */
+  reserve(key: string, capUsd: number, amountUsd: number, ceilingUsd: number): Promise<boolean>;
   settle(key: string, reservedUsd: number, actualUsd: number): Promise<void>;
 }
 

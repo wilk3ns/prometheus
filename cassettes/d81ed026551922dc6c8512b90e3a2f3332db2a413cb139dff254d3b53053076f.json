@@ -1,0 +1,17 @@
+{
+  "key": "d81ed026551922dc6c8512b90e3a2f3332db2a413cb139dff254d3b53053076f",
+  "material": {
+    "route": "RTE-intake.chat",
+    "promptHash": "2d4c96a14389ef00cf1511b4054a4f62511c2ffd964a8fb8d213b1839a80e53e",
+    "tier": "oa.mini",
+    "excludeFamily": null,
+    "inputHash": "6c6f41f3a474cb4631787683642b2bd1554805c57a8921c2667a50cd8a5579c9"
+  },
+  "note": "intake-eval en-03-partial-emi-75pct: synthesized from the Q6 corpus (RTE-intake.chat, oa.mini)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"reply\":\"Thank you, I have noted your details. Which fields of study interest you most?\",\"slot_patches\":[{\"key\":\"diploma_country\",\"value\":\"TR\"},{\"key\":\"diploma_type\",\"value\":\"BACHELOR_DEGREE\"},{\"key\":\"diploma_status\",\"value\":\"ISSUED\"},{\"key\":\"prior_emi_pct\",\"value\":80},{\"key\":\"gpa_normalized_100\",\"value\":82},{\"key\":\"target_degree\",\"value\":\"MASTER\"},{\"key\":\"target_season\",\"value\":\"2027-FALL\"},{\"key\":\"preferred_countries\",\"value\":[\"IT\",\"DE\"]},{\"key\":\"annual_budget_eur\",\"value\":4500}]}",
+    "inputTokens": 900,
+    "outputTokens": 300
+  }
+}

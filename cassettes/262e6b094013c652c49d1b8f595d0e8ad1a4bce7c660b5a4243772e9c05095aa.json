@@ -1,0 +1,17 @@
+{
+  "key": "262e6b094013c652c49d1b8f595d0e8ad1a4bce7c660b5a4243772e9c05095aa",
+  "material": {
+    "route": "RTE-intake.chat",
+    "promptHash": "2d4c96a14389ef00cf1511b4054a4f62511c2ffd964a8fb8d213b1839a80e53e",
+    "tier": "oa.mini",
+    "excludeFamily": null,
+    "inputHash": "e164a4b1025839e9d0d88455da080fdd5fd54463acddd82cc9a7aeb65882b25a"
+  },
+  "note": "intake-eval az-06-uni-1yr-completed-germany: synthesized from the Q6 corpus (RTE-intake.chat, oa.mini)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"reply\":\"Təşəkkür edirəm, məlumatlarınızı qeyd etdim. Hansı ixtisas sahələri sizi daha çox maraqlandırır?\",\"slot_patches\":[{\"key\":\"diploma_type\",\"value\":\"UNI_1YR_COMPLETED\"},{\"key\":\"years_of_schooling\",\"value\":12},{\"key\":\"diploma_status\",\"value\":\"ISSUED\"},{\"key\":\"prior_field_code\",\"value\":\"CS_IT\"},{\"key\":\"gpa_normalized_100\",\"value\":86},{\"key\":\"target_degree\",\"value\":\"BACHELOR\"},{\"key\":\"preferred_countries\",\"value\":[\"DE\"]},{\"key\":\"target_season\",\"value\":\"2027-FALL\"}]}",
+    "inputTokens": 900,
+    "outputTokens": 300
+  }
+}

@@ -97,19 +97,13 @@ function scalarEntailment(value: unknown, quote: string): EntailmentVerdict {
 }
 
 /**
- * T3 review MEDIUM-5: a citation on a JSON field (`min_english_requirements_json`, `rules_payload_json`, ...) backs
- * EVERY numeric and ISO-date leaf under it, so each leaf must be entailed by the quote; booleans, enums and free
- * text inside stay unchecked (Agent B semantic entailment).
+ * ENG-T4 §0.2 folded T3 fix (1): the Q2 numeric / date check applies to SCALAR leaves only. A citation on a raw JSON
+ * container (`min_english_requirements_json`, `rules_payload_json`, an ancestor path, ...) is NOT value-checked:
+ * one quote rarely restates every leaf, so recursing over-quarantined correct rows (T3 MEDIUM-5 is superseded).
+ * Container citations stay governed by quote presence (EG-004) and Agent B semantic entailment; a scalar leaf cited
+ * on its own path is still checked.
  */
 export function valueEntailment(value: unknown, quote: string): EntailmentVerdict {
-  if (Array.isArray(value) || (typeof value === 'object' && value !== null)) {
-    let checked = false;
-    for (const child of Object.values(value as Record<string, unknown>)) {
-      const verdict = valueEntailment(child, quote);
-      if (verdict === 'NOT_ENTAILED') return 'NOT_ENTAILED';
-      if (verdict === 'ENTAILED') checked = true;
-    }
-    return checked ? 'ENTAILED' : 'NOT_CHECKED';
-  }
+  if (Array.isArray(value) || (typeof value === 'object' && value !== null)) return 'NOT_CHECKED';
   return scalarEntailment(value, quote);
 }

@@ -3,6 +3,7 @@ import { buildAdapters, KyselyEconomics, ModelRouter } from '@prometheus/ai';
 import { connectAs, type Database } from '@prometheus/db';
 import { createUuidV7Generator, systemClock, type ClockPort } from '@prometheus/kernel';
 import type { CoreAdapters } from './composition/adapters.js';
+import { wireCommerce, type CommerceWiring } from './composition/commerce.js';
 import { launchCoreDurable, shutdownCoreDurable } from './durable/dbos.js';
 import {
   AuthService,
@@ -29,6 +30,7 @@ import {
   VoiceWebhooks,
   registerPostCallWorkflow,
   voiceCleanupHook,
+  chatTombstoneHook,
   type IntakeStore,
 } from './modules/intake/index.js';
 import {
@@ -67,12 +69,36 @@ export interface CoreRuntime {
   readonly reconciler: VoiceReconciler;
   /** LOW-1: voice availability (vendor agent policy verified); re-verified on every sweep. */
   readonly voicePolicy: VoicePolicyGate;
+  /** ENG-T4: commerce services, durable workflows, the WF-21 due-timer runner and the compliance store. */
+  readonly commerce: CommerceWiring;
+  readonly edge: CoreAdapters['edge'];
   /**
-   * One sweep: voice policy re-verification (LOW-1), voice reconciliation + vendor re-drive (V1 / HIGH-5) and the
-   * credential TTL purge (HIGH-4).
+   * One sweep, as independent isolated jobs (A1): voice policy re-verification (LOW-1), voice reconciliation,
+   * NO_AUDIO deletion re-drive (V1 / HIGH-5), credential TTL purge (HIGH-4), tombstone purge (ENG-T4 Item 1) and the
+   * WF-21 due-timer sweep (ENG-T4 §5).
    */
   sweep(): Promise<Record<string, unknown>>;
   close(): Promise<void>;
+}
+
+/**
+ * Runs each sweep job on its own: a failing job is reported (`<job>Error`, P2 `SWEEP_JOB_FAILED`) and the rest
+ * still run (T4 carry-in A1).
+ */
+export async function runSweepJobs(
+  jobs: Readonly<Record<string, () => Promise<object>>>,
+): Promise<Record<string, unknown>> {
+  const report: Record<string, unknown> = {};
+  for (const [name, job] of Object.entries(jobs)) {
+    try {
+      report[name] = await job();
+    } catch (error) {
+      const kind = error instanceof Error ? error.name : 'unknown';
+      report[`${name}Error`] = kind;
+      log({ event: 'SWEEP_JOB_FAILED', severity: 'P2', job: name, error: kind });
+    }
+  }
+  return report;
 }
 
 function log(event: Record<string, unknown>): void {
@@ -141,12 +167,30 @@ export async function openCoreRuntime(
     config.voice.vendorRetry,
   );
   const unattributed = new UnattributedCalls(intakeStore, meter, workflow, log);
+  // ENG-T4: commerce workflows are registered here too, before DBOS launches
+  const commerce = await wireCommerce({
+    db,
+    ids,
+    clock,
+    config,
+    adapters,
+    idempotency: idempotencyStore,
+    ipRef: (ip) => crypto.opaqueRef('pay-ip', ip),
+    log,
+  });
+  // D1: chat caps are keyed on an opaque reference of the identity anchor (aligned with the 180-day tombstone)
+  const chatAnchorRef = (anchorHmac: string) => crypto.opaqueRef('chat-anchor', anchorHmac);
   const profile = new ProfileService({
     store: identityStore,
     crypto,
     rateLimit: adapters.rateLimit,
     clock,
-    cleanupHooks: [voiceCleanupHook(intakeStore, workflow)],
+    // U-2 sequence (owned by ProfileService): eraser.prepare (D1, quotes, D2, D3a) -> these hooks -> eraser.finalize (D3b)
+    cleanupHooks: [
+      voiceCleanupHook(intakeStore, workflow),
+      chatTombstoneHook(intakeStore, chatAnchorRef, clock),
+    ],
+    eraser: commerce.eraser,
   });
   const intake = new IntakeService({
     store: intakeStore,
@@ -159,12 +203,13 @@ export async function openCoreRuntime(
     clock,
     rateLimit: adapters.rateLimit,
     chatBudget: {
-      reserve: (key, capUsd, amountUsd) => economics.reserve(key, 'RTE-intake.chat', capUsd, amountUsd),
+      reserve: (key, capUsd, amountUsd, ceilingUsd) =>
+        economics.ledger.reserveIn(db, key, 'RTE-intake.chat', capUsd, amountUsd, ceilingUsd),
       settle: async (key, reservedUsd, actualUsd) => {
         await economics.settle(key, reservedUsd, actualUsd);
       },
     },
-    opaqueApplicantRef: (applicantId) => crypto.opaqueRef('applicant', applicantId),
+    opaqueAnchorRef: chatAnchorRef,
     config: {
       maxConcurrent: config.voice.maxConcurrent,
       planConcurrency: config.voice.planConcurrency,
@@ -189,11 +234,15 @@ export async function openCoreRuntime(
     {
       graceSeconds: config.voice.reconcileGraceSeconds,
       redriveAfterSeconds: config.voice.redriveAfterSeconds,
+      escalateAfterDeferrals: config.voice.escalateAfterDeferrals,
     },
   );
   const pg = config.postgres;
+  // DBOS owns `dbos_core` as its own role on its own (direct, non-pooled) connection: the app pool's timeouts and
+  // its connection budget never touch DBOS, and DBOS never touches the application schemas (consult item 4)
+  const dbosPassword = await secrets.getSecret('dbos_sys_db_password');
   await launchCoreDurable(
-    `postgres://app_core:${encodeURIComponent(password)}@${pg.host}:${pg.port}/${pg.database}?sslmode=${pg.sslmode}`,
+    `postgres://dbos_sys:${encodeURIComponent(dbosPassword)}@${pg.host}:${pg.directPort}/${pg.database}?sslmode=${pg.sslmode}`,
   );
 
   return {
@@ -214,13 +263,23 @@ export async function openCoreRuntime(
     intakeStore,
     reconciler,
     voicePolicy,
+    commerce,
+    edge: adapters.edge,
     async sweep() {
-      const voiceAvailable = await voicePolicy.verify();
-      const voice = await reconciler.runOnce();
-      const purged = await auth.purgeExpired();
-      return { ...voice, voiceAvailable, purged };
+      // T4 carry-in A1: independent jobs, each isolated, so one vendor error never halts the purges
+      return runSweepJobs({
+        voicePolicy: async () => ({ voiceAvailable: await voicePolicy.verify() }),
+        voiceReconcile: () => reconciler.reconcile(),
+        noAudioRedrive: async () => ({ redriven: await reconciler.redriveDeletions() }),
+        credentialPurge: async () => ({ purged: await auth.purgeExpired() }),
+        tombstonePurge: async () => ({ tombstonesPurged: await intakeStore.purgeExpiredTombstones() }),
+        dueTimers: () => commerce.dueTimers.runDueTimersNow(clock.now()),
+        settlementAudit: () => commerce.audit.run(clock.now()),
+      });
     },
     async close() {
+      // SIGTERM drain: in-flight settlement attempts finish (<= 20 s) before the pools go away
+      await commerce.driver.stop();
       await shutdownCoreDurable();
       await adapters.close();
       await db.destroy();

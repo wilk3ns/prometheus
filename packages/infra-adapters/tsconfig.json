@@ -10,6 +10,7 @@
     "mail",
     "elevenlabs",
     "valkey",
+    "stripe",
     "test"
   ]
 }

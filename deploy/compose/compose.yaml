@@ -65,6 +65,9 @@ services:
 
   fixture-sites:
     image: node:24-alpine
+    # tini as PID 1: node does not reap orphaned children (the wget healthcheck, the probe workers), and an unreaped
+    # zombie holding the read-only bind mount wedges `docker compose down` on Docker Desktop
+    init: true
     # The crawl test surface comes up only once the snapshot buckets exist, so `up --wait` == stack ready
     # (Compose treats a one-shot as healthy only when a dependant waits on its successful completion).
     depends_on:
@@ -107,6 +110,7 @@ services:
   # composition can never reach its adapter (dependency-cruiser), and it is never deployed.
   mock-oidc:
     image: node:24-alpine
+    init: true # node as PID 1 does not reap the wget healthcheck children
     working_dir: /srv
     command: ['node', 'server.mjs']
     environment:

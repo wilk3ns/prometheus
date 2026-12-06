@@ -27,8 +27,316 @@ export type Numeric = ColumnType<string, number | string, number | string>;
 
 export type Timestamp = ColumnType<Date, Date | string, Date | string>;
 
+export interface AppsApplication {
+  admission_season: string;
+  applicant_id: string;
+  created_at: Generated<Timestamp>;
+  external_application_ref: string | null;
+  id: string;
+  order_id: string;
+  order_item_id: string;
+  program_id: string;
+  program_season_spec_id: string;
+  status: Generated<string>;
+  submitted_at: Timestamp | null;
+  swap_locked_at: Timestamp | null;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface AppsDueTimer {
+  cancelled_at: Timestamp | null;
+  claimed_at: Timestamp | null;
+  created_at: Generated<Timestamp>;
+  dedupe_key: string;
+  fired_at: Timestamp | null;
+  id: string;
+  kind: string;
+  payload_json: Generated<Json>;
+  run_at: Timestamp;
+  target_id: string;
+}
+
+export interface CommerceCacPayout {
+  amount_eur_cents: Int8;
+  beneficiary_kind: string;
+  beneficiary_ref: string;
+  created_at: Generated<Timestamp>;
+  id: string;
+  referee_order_id: string;
+  status: Generated<string>;
+}
+
+export interface CommerceCatalogPrice {
+  catalog: string;
+  price_eur_cents: Int8;
+  tier: string;
+}
+
+export interface CommerceCreditHead {
+  amount_eur_cents: Int8 | null;
+  applicant_id: string | null;
+  created_at: Timestamp | null;
+  credit_type: string | null;
+  expires_at: Timestamp | null;
+  id: string | null;
+  justification: string | null;
+  order_id: string | null;
+  order_item_id: string | null;
+  reason_code: string | null;
+  root_id: string | null;
+  season_code: string | null;
+  split_from_id: string | null;
+  status: string | null;
+  supersedes_id: string | null;
+}
+
+export interface CommerceCreditLedger {
+  amount_eur_cents: Int8;
+  applicant_id: string;
+  created_at: Generated<Timestamp>;
+  credit_type: string;
+  expires_at: Timestamp;
+  id: string;
+  justification: string | null;
+  order_id: string | null;
+  order_item_id: string | null;
+  reason_code: string;
+  root_id: string;
+  season_code: string;
+  split_from_id: string | null;
+  status: string;
+  supersedes_id: string | null;
+}
+
+export interface CommerceFraudIdentitySignal {
+  applicant_id: string;
+  card_fingerprint_hmac: string | null;
+  email_canonical_hmac: string;
+  icao_mrz_hmac: string | null;
+  pepper_version: Generated<number>;
+  phone_hmac: string | null;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface CommerceIntentSweep {
+  examined_at: Generated<Timestamp>;
+  intents_cancelled: number;
+  intents_found: number;
+  order_id: string;
+  passes: Generated<number>;
+}
+
+export interface CommerceIntentSweepClaim {
+  attempts: Generated<number>;
+  next_try_at: Timestamp;
+  order_id: string;
+}
+
+export interface CommerceQuote {
+  applicant_id: string;
+  created_at: Generated<Timestamp>;
+  expires_at: Timestamp;
+  id: string;
+  inputs_json: Json;
+  priced_sha256: string;
+  result_json: Json;
+}
+
+export interface CommerceOrder {
+  applicant_id: string | null;
+  az_vat_regime: string;
+  card_bin_country: string | null;
+  catalog_used: string;
+  close_reason: string | null;
+  closed_at: Timestamp | null;
+  created_at: Generated<Timestamp>;
+  currency: Generated<string>;
+  founding_beta_applied: Generated<boolean>;
+  gross_eur_cents: Int8;
+  guardian_email: string | null;
+  guardian_name: string | null;
+  id: string;
+  quote_id: string | null;
+  list_subtotal_eur_cents: Int8;
+  net_eur_cents: Int8;
+  order_ref: string;
+  paid_at: Timestamp | null;
+  paid_by_role: string | null;
+  payer_email: string | null;
+  payment_window_expires_at: Timestamp;
+  priced_inputs_json: Json;
+  priced_sha256: string;
+  processing_rearm_count: Generated<number>;
+  promo_code: string | null;
+  promo_credit_used_eur_cents: Generated<Int8>;
+  promo_discount_eur_cents: Generated<Int8>;
+  provider_payment_intent_id: string | null;
+  receipt_snapshot_json: Json | null;
+  requires_guardian: Generated<boolean>;
+  season_code: string;
+  status: string;
+  swap_credit_used_eur_cents: Generated<Int8>;
+  tax_jurisdiction: string;
+  tier1_discount_eur_cents: Generated<Int8>;
+  vat_eur_cents: Generated<Int8>;
+  vos_55_email_delivered_at: Timestamp | null;
+}
+
+export interface CommerceOrderItem {
+  admission_season: string;
+  created_at: Generated<Timestamp>;
+  discount_eur_cents: Generated<Int8>;
+  effective_cash_eur_cents: Int8;
+  entitled_value_eur_cents: Int8;
+  id: string;
+  item_status: Generated<string>;
+  order_id: string;
+  pricing_tier_code: string;
+  program_id: string;
+  program_season_spec_id: string;
+  promo_credit_backed_eur_cents: Generated<Int8>;
+  refunded_eur_cents: Generated<Int8>;
+  scenario_a_choice_pending: Generated<boolean>;
+  source_payment_legs_json: Generated<Json>;
+  unit_price_eur_cents: Int8;
+}
+
+export interface CommerceOrphanIntentAlert {
+  created_at: Generated<Timestamp>;
+  intent_id: string;
+  order_id: string;
+}
+
+export interface CommerceParentPayLink {
+  consumed_at: Timestamp | null;
+  created_at: Generated<Timestamp>;
+  expires_at: Timestamp;
+  id: string;
+  order_id: string;
+  status: Generated<string>;
+  token_sha256: string;
+}
+
+export interface CommercePromoCode {
+  active: Generated<boolean>;
+  beneficiary_ref: string | null;
+  code: string;
+  created_at: Generated<Timestamp>;
+  discount_eur_cents: Generated<Int8>;
+  kind: string;
+  owner_applicant_id: string | null;
+  owner_erased_at: Timestamp | null;
+  partner_bounty_cents: Int8 | null;
+}
+
+export interface CommerceSettlementMutex {
+  id: Generated<boolean>;
+}
+
+export interface CommerceSettlementObligation {
+  amount_eur_cents: Int8 | null;
+  attempts: Generated<number>;
+  consecutive_failures: Generated<number>;
+  created_at: Generated<Timestamp>;
+  dedupe_key: string;
+  dispute_status: string | null;
+  failure_epoch: Generated<number>;
+  first_create_sent_at: Timestamp | null;
+  first_succeeded_at: Timestamp | null;
+  id: string;
+  kind: string;
+  last_error: string | null;
+  ops_resolution: string | null;
+  order_id: string | null;
+  order_item_id: string | null;
+  payment_intent_id: string | null;
+  reason_code: string;
+  status: Generated<string>;
+  updated_at: Generated<Timestamp>;
+  vendor_refund_id: string | null;
+}
+
+export interface CommerceSettlementResolutionAudit {
+  action: string;
+  created_at: Generated<Timestamp>;
+  external_ref: string | null;
+  id: Generated<string>;
+  login_role: Generated<string | null>;
+  note_code: string;
+  obligation_id: string;
+  operator_id: string;
+  payee_verified_same_as_payer: Generated<boolean>;
+  resolution: string | null;
+  ticket_ref: string | null;
+}
+
+export interface CommerceStripeEvent {
+  event_type: string;
+  id: string;
+  payload_allowlisted: Json;
+  received_at: Generated<Timestamp>;
+}
+
+export interface ComplianceApplicantVatEvidenceLink {
+  applicant_id: string;
+  evidence_id: string;
+}
+
+export interface ComplianceChainHead {
+  record_sha256: string;
+  table_name: string;
+}
+
+export interface ComplianceCheckoutAttestationLog {
+  cardholder_email: string | null;
+  client_ip: string | null;
+  field_digests_json: Json;
+  guardian_email: string | null;
+  guardian_name: string | null;
+  id: string;
+  items_json: Generated<Json>;
+  kind: string;
+  locale: string;
+  order_id: string;
+  prev_record_sha256: string;
+  record_sha256: string;
+  redacted_at: Timestamp | null;
+  redaction_reason: string | null;
+  signed_at_utc: Generated<Timestamp>;
+  user_agent: string | null;
+  vos_55_email_delivered_at: Timestamp | null;
+}
+
+export interface ComplianceNonEuVatEvidence {
+  asn: number | null;
+  attempt_id: string;
+  card_bin_country: string | null;
+  client_ip: string | null;
+  created_at: Generated<Timestamp>;
+  declared_residency: string;
+  evidence_phase: Generated<string>;
+  fx_rate: Generated<Numeric>;
+  fx_rate_source: Generated<string>;
+  field_digests_json: Json;
+  id: string;
+  ip_country: string | null;
+  order_id: string | null;
+  outcome: string;
+  prev_record_sha256: string;
+  record_sha256: string;
+  redacted_at: Timestamp | null;
+  redaction_reason: string | null;
+  vpn_detected: Generated<boolean>;
+}
+
+export interface CompliancePrivilegedRedactionGuard {
+  row_id: string;
+  table_name: string;
+}
+
 export interface EconAiUsageLedger {
   call_key: string | null;
+  cost_basis: Generated<string>;
   created_at: Generated<Timestamp>;
   estimated_cost_usd: Generated<Numeric>;
   family: string;
@@ -69,9 +377,11 @@ export interface IdentityApplicant {
   attribution_json: Generated<Json>;
   citizenship_country: string | null;
   created_at: Generated<Timestamp>;
+  deletion_requested_at: Timestamp | null;
   dob: string | null;
   email_canonical_hmac: string;
   email_verified_at: Timestamp | null;
+  first_deletion_requested_at: Timestamp | null;
   full_name_latin: string | null;
   google_sub: string | null;
   human_takeover_active: Generated<boolean>;
@@ -205,6 +515,20 @@ export interface IntakeIntakeSession {
   voice_agent_profile: Generated<string>;
 }
 
+export interface IntakeQuotaTombstone {
+  abuse_banned_at: Timestamp | null;
+  calls_used: Generated<number>;
+  chat_day_utc: string | null;
+  chat_sessions_today: Generated<number>;
+  chat_spend_usd_today: Generated<Numeric>;
+  expires_at: Timestamp;
+  retry_used: Generated<boolean>;
+  seconds_used: Generated<number>;
+  signal_hmac: string;
+  signal_kind: string;
+  updated_at: Generated<Timestamp>;
+}
+
 export interface IntakeSlotValue {
   applicant_id: string;
   session_id: string | null;
@@ -220,6 +544,7 @@ export interface IntakeVoiceQuota {
   calls_used: Generated<number>;
   identity_anchor_hmac: string;
   paid_bonus_available: Generated<boolean>;
+  paid_bonus_used: Generated<boolean>;
   retry_used: Generated<boolean>;
   seconds_used: Generated<number>;
   updated_at: Generated<Timestamp>;
@@ -469,6 +794,30 @@ export interface WikiUniversityHousing {
 }
 
 export interface DB {
+  "apps.application": AppsApplication;
+  "apps.due_timer": AppsDueTimer;
+  "commerce.cac_payout": CommerceCacPayout;
+  "commerce.catalog_price": CommerceCatalogPrice;
+  "commerce.credit_head": CommerceCreditHead;
+  "commerce.credit_ledger": CommerceCreditLedger;
+  "commerce.fraud_identity_signal": CommerceFraudIdentitySignal;
+  "commerce.intent_sweep": CommerceIntentSweep;
+  "commerce.intent_sweep_claim": CommerceIntentSweepClaim;
+  "commerce.quote": CommerceQuote;
+  "commerce.order": CommerceOrder;
+  "commerce.order_item": CommerceOrderItem;
+  "commerce.orphan_intent_alert": CommerceOrphanIntentAlert;
+  "commerce.parent_pay_link": CommerceParentPayLink;
+  "commerce.promo_code": CommercePromoCode;
+  "commerce.settlement_mutex": CommerceSettlementMutex;
+  "commerce.settlement_obligation": CommerceSettlementObligation;
+  "commerce.settlement_resolution_audit": CommerceSettlementResolutionAudit;
+  "commerce.stripe_event": CommerceStripeEvent;
+  "compliance.applicant_vat_evidence_link": ComplianceApplicantVatEvidenceLink;
+  "compliance.chain_head": ComplianceChainHead;
+  "compliance.checkout_attestation_log": ComplianceCheckoutAttestationLog;
+  "compliance.non_eu_vat_evidence": ComplianceNonEuVatEvidence;
+  "compliance.privileged_redaction_guard": CompliancePrivilegedRedactionGuard;
   "econ.ai_usage_ledger": EconAiUsageLedger;
   "econ.call_budget": EconCallBudget;
   "econ.rate_card": EconRateCard;
@@ -481,6 +830,7 @@ export interface DB {
   "identity.privileged_op_guard": IdentityPrivilegedOpGuard;
   "intake.academic_profile": IntakeAcademicProfile;
   "intake.intake_session": IntakeIntakeSession;
+  "intake.quota_tombstone": IntakeQuotaTombstone;
   "intake.slot_value": IntakeSlotValue;
   "intake.voice_quota": IntakeVoiceQuota;
   "intake.voice_slot": IntakeVoiceSlot;

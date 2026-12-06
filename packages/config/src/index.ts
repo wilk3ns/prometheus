@@ -14,4 +14,13 @@ export {
   type AiConfig,
 } from './ai.js';
 export { loadCacheConfig, type CacheConfig } from './cache.js';
-export { loadCoreConfig, loadProdAdapterConfig, type CoreConfig, type ProdAdapterConfig } from './core.js';
+export {
+  loadCoreConfig,
+  loadProdAdapterConfig,
+  type CoreConfig,
+  type CommerceSettings,
+  type VatJurisdiction,
+  type ProdAdapterConfig,
+} from './core.js';
+export { loadOpsConfig, type OpsConfig } from './ops.js';
+export { tlsPolicyIssue, type PgSslMode } from './tls.js';

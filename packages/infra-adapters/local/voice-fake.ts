@@ -5,10 +5,12 @@ import {
   type ConversationSummary,
   type MintRequest,
   type MintedConversation,
+  type VoiceAgentPolicy,
   type VoiceAgentPort,
   type VoiceAgentProfileName,
   type VoiceCallVariant,
 } from '@prometheus/infra-ports';
+import { assertAgentPolicy, type AgentBodies } from '../elevenlabs/agent-policy.js';
 import { CONVERSATION_NOT_FOUND, parseConversationFacts } from '../elevenlabs/conversation-body.js';
 import { verifyPostCallSignature } from '../elevenlabs/signature.js';
 
@@ -25,6 +27,9 @@ import { verifyPostCallSignature } from '../elevenlabs/signature.js';
  *  - `honourClientUserId`: the vendor records the client SDK `user_id` given to `connect`;
  *  - `multipleConversationsPerToken`: re-connecting with a token starts a new conversation `fakeconv.<handle>.<n>`.
  * Tests can also mark audio present, set durations, seed foreign conversations, fail mints / deletes / the policy.
+ * The six agents are vendor-shaped bodies evaluated by the prod rules (`elevenlabs/agent-policy.ts`); `patchAgent`
+ * breaks one of them (record_voice, LLM, template drift, ...). A conversation is terminal (`status: done`) once its
+ * duration is known (the call ended), unless `setTerminal` overrides it (A3).
  */
 export interface VoiceFakeBehaviour {
   readonly dropCorrelation: boolean;
@@ -51,6 +56,28 @@ interface Conversation {
   readonly userId: string | undefined;
   readonly startedAt: Date;
   durationSeconds: number | undefined;
+  terminal: boolean | undefined;
+}
+
+const VARIANT_SECONDS: Readonly<Record<VoiceCallVariant, number>> = { FREE: 480, RETRY: 435, BONUS: 465 };
+
+/** A compliant vendor agent body (the shape `agent-policy.ts` reads). */
+function agentBody(profile: VoiceAgentProfileName, variant: VoiceCallVariant): Record<string, unknown> {
+  return {
+    conversation_config: {
+      agent: {
+        first_message: 'Salam!',
+        prompt: { prompt: 'prometheus intake agent v1', llm: 'gemini-2.5-flash', max_tokens: 250, tools: [] },
+      },
+      conversation: { max_duration_seconds: VARIANT_SECONDS[variant] },
+      turn: { turn_timeout: 7, silence_end_call_timeout: 20 },
+    },
+    platform_settings: {
+      overrides: { conversation_config_override: { agent: { prompt: { prompt: false } } } },
+      privacy: profile === 'NO_AUDIO' ? { record_voice: false } : { record_voice: true, retention_days: 30 },
+      call_limits: { bursting_enabled: false },
+    },
+  };
 }
 
 const TOKEN = /^fake-token\.([0-9a-f]{32})$/;
@@ -78,6 +105,10 @@ export class VoiceAgentFake implements VoiceAgentPort {
   private failMints = 0;
   private failDeletes = 0;
   private policyFails = false;
+  private readonly agentPatches = new Map<string, (body: Record<string, unknown>) => void>();
+  private agentIdOverride: string | undefined;
+  private readonly factsFailures = new Set<string>();
+  private listingFailure: Error | undefined;
 
   constructor(
     private readonly webhookSecret: string,
@@ -99,6 +130,38 @@ export class VoiceAgentFake implements VoiceAgentPort {
   /** The agents' server-side policy cannot be verified while set (LOW-1). */
   failPolicy(fails: boolean): void {
     this.policyFails = fails;
+  }
+
+  /** Mutates one agent's vendor body before every policy check (e.g. `record_voice: true` on NO_AUDIO). */
+  patchAgent(
+    profile: VoiceAgentProfileName,
+    variant: VoiceCallVariant,
+    patch: ((body: Record<string, unknown>) => void) | undefined,
+  ): void {
+    if (patch === undefined) this.agentPatches.delete(`${profile}/${variant}`);
+    else this.agentPatches.set(`${profile}/${variant}`, patch);
+  }
+
+  /** Gives every agent the same id (a mis-configured deployment: (a) distinct ids must fail). */
+  collapseAgentIds(id: string | undefined): void {
+    this.agentIdOverride = id;
+  }
+
+  /** Conversation lookups of these ids fail with a vendor error (A1 per-slot isolation tests). */
+  failFactsFor(conversationId: string, fails: boolean): void {
+    if (fails) this.factsFailures.add(conversationId);
+    else this.factsFailures.delete(conversationId);
+  }
+
+  /** Every listing throws `error` while set (a vendor outage, or an unexpected client error). */
+  failListing(error: Error | undefined): void {
+    this.listingFailure = error;
+  }
+
+  /** Overrides whether the vendor reports a conversation as finished (A3). */
+  setTerminal(conversationId: string, terminal: boolean | undefined): void {
+    const c = this.conversations.get(conversationId);
+    if (c !== undefined) c.terminal = terminal;
   }
 
   markAudioPresent(conversationId: string): void {
@@ -140,6 +203,7 @@ export class VoiceAgentFake implements VoiceAgentPort {
         userId: undefined,
         startedAt,
         durationSeconds: 60,
+        terminal: undefined,
       });
       ids.push(id);
     }
@@ -158,6 +222,7 @@ export class VoiceAgentFake implements VoiceAgentPort {
       userId: this.behaviour.honourClientUserId ? clientUserId : undefined,
       startedAt,
       durationSeconds: undefined,
+      terminal: undefined,
     };
     this.conversations.set(id, created);
     return created;
@@ -172,12 +237,26 @@ export class VoiceAgentFake implements VoiceAgentPort {
     return minted === undefined ? undefined : this.create(conversationId, minted, new Date(), undefined);
   }
 
-  verifyServerSidePolicy(maxSecondsByVariant: Readonly<Record<VoiceCallVariant, number>>): Promise<void> {
+  verifyServerSidePolicy(policy: VoiceAgentPolicy): Promise<void> {
     if (this.policyFails)
       return Promise.reject(new VoiceVendorError('voice-fake: agent policy unverifiable'));
-    const valid = Object.values(maxSecondsByVariant).every((s) => Number.isInteger(s) && s > 0 && s <= 480);
-    // fake agents are built with exactly these caps and client overrides disabled
-    return valid ? Promise.resolve() : Promise.reject(new VoiceVendorError('voice-fake: invalid agent caps'));
+    const agent = (profile: VoiceAgentProfileName, variant: VoiceCallVariant) => {
+      const body = agentBody(profile, variant);
+      this.agentPatches.get(`${profile}/${variant}`)?.(body);
+      return { id: this.agentIdOverride ?? `fake-agent.${profile}.${variant}`, body };
+    };
+    const variants = (profile: VoiceAgentProfileName) => ({
+      FREE: agent(profile, 'FREE'),
+      RETRY: agent(profile, 'RETRY'),
+      BONUS: agent(profile, 'BONUS'),
+    });
+    const bodies: AgentBodies = { NO_AUDIO: variants('NO_AUDIO'), QA_AUDIO_30D: variants('QA_AUDIO_30D') };
+    try {
+      assertAgentPolicy(bodies, policy);
+      return Promise.resolve();
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new VoiceVendorError('voice-fake: policy'));
+    }
   }
 
   mintConversationToken(request: MintRequest): Promise<MintedConversation> {
@@ -198,12 +277,17 @@ export class VoiceAgentFake implements VoiceAgentPort {
 
   getConversationFacts(conversationId: string): Promise<ConversationFacts> {
     this.factsCalls += 1;
+    if (this.factsFailures.has(conversationId)) {
+      return Promise.reject(new VoiceVendorError('voice-fake: simulated conversation lookup failure'));
+    }
     const conversation = this.deleted.has(conversationId) ? undefined : this.ensure(conversationId);
     if (conversation === undefined) return Promise.resolve(CONVERSATION_NOT_FOUND);
     // the vendor-shaped body goes through the prod parser (server-set participant_name only)
     return Promise.resolve(
       parseConversationFacts({
         has_audio: this.withAudio.has(conversationId),
+        status:
+          (conversation.terminal ?? conversation.durationSeconds !== undefined) ? 'done' : 'in-progress',
         ...(conversation.userId === undefined ? {} : { user_id: conversation.userId }),
         metadata: {
           ...(conversation.participantName === undefined
@@ -224,6 +308,7 @@ export class VoiceAgentFake implements VoiceAgentPort {
     startedBefore: Date;
   }): Promise<ConversationSummary[]> {
     this.listCalls += 1;
+    if (this.listingFailure !== undefined) return Promise.reject(this.listingFailure);
     const out: ConversationSummary[] = [];
     for (const [id, c] of this.conversations) {
       if (this.deleted.has(id) || c.profile !== query.profile) continue;

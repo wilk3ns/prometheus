@@ -1,17 +1,19 @@
 import type { OidcProvider } from '@prometheus/contracts';
 import type {
   BotProtectionPort,
+  EdgeContextPort,
   IdentityProviderPort,
   MailTransportPort,
+  PaymentPort,
   RateLimitPort,
   SecretsPort,
   VoiceAgentPort,
 } from '@prometheus/infra-ports';
 
 /**
- * The external adapters apps/core needs (ENG-T3 §1). Two composition roots build them: `prod.ts` (real Google /
- * Apple OIDC, Cloudflare Turnstile, SMTP / Resend, ElevenLabs, TLS Valkey) and `dev.ts` (mock-oidc, Mailpit,
- * Turnstile test fake, in-process voice fake). Everything downstream depends on these ports only.
+ * The external adapters apps/core needs (ENG-T3 §1, ENG-T4 §1). Two composition roots build them: `prod.ts` (real
+ * Google / Apple OIDC, Cloudflare Turnstile + edge headers, SMTP / Resend, ElevenLabs, Stripe, TLS Valkey) and
+ * `dev.ts` (mock-oidc, Mailpit, Turnstile test fake, in-process voice fake, stripe-fake, local edge headers). Everything downstream depends on these ports only.
  */
 export interface CoreAdapters {
   readonly secrets: SecretsPort;
@@ -20,5 +22,7 @@ export interface CoreAdapters {
   readonly bot: BotProtectionPort;
   readonly voice: VoiceAgentPort;
   readonly rateLimit: RateLimitPort;
+  readonly payments: PaymentPort;
+  readonly edge: EdgeContextPort;
   close(): Promise<void>;
 }

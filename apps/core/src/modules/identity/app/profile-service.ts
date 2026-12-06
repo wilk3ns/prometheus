@@ -10,7 +10,7 @@ import type { RateLimitPort } from '@prometheus/infra-ports';
 import type { ClockPort } from '@prometheus/kernel';
 import { CONSENT_COPY_KEY, decideProfileCompletion } from '../domain/profile-completion.js';
 import { sha256Hex, type IdentityCrypto } from './crypto.js';
-import type { AccountCleanupHook, ApplicantRow, IdentityStore } from './ports.js';
+import type { AccountCleanupHook, AccountEraser, ApplicantRow, IdentityStore } from './ports.js';
 
 /**
  * 15s Profile Gate completion, profile edits, consents, Telegram link and U-2 deletion (ENG-T3 §3.3-§3.4).
@@ -21,6 +21,8 @@ export interface ProfileServiceDeps {
   readonly rateLimit: RateLimitPort;
   readonly clock: ClockPort;
   readonly cleanupHooks: readonly AccountCleanupHook[];
+  /** The payment side of U-2 (see {@link AccountEraser}). */
+  readonly eraser: AccountEraser;
 }
 
 export const TELEGRAM_LINK_TTL_MS = 15 * 60_000;
@@ -169,9 +171,20 @@ export class ProfileService {
     return { deep_link: `${TELEGRAM_BOT_URL}?start=${token}`, expires_at: expiresAt.toISOString() };
   }
 
-  /** U-2: cleanup hooks first (vendor data), then the SECURITY DEFINER cascade (S1: no GUC, no direct DELETE). */
+  /**
+   * U-2 (5 / 15 min per applicant): the eraser's `prepare` first (D1, quotes, D2, D3a: refusals before anything is
+   * destroyed), then the cleanup hooks (vendor data), then the atomic erasure (D3b) with identity's SECURITY DEFINER
+   * cascade (S1: no GUC, no direct DELETE) executed inside the eraser's transaction.
+   */
   async deleteAccount(applicantId: string): Promise<void> {
+    const limit = await this.deps.rateLimit.hit(`account-delete:${applicantId}`, 5, 900);
+    if (!limit.allowed)
+      throw new ApiError('RATE_LIMITED', undefined, { retryAfterSeconds: limit.retryAfterSeconds });
+    await this.deps.eraser.prepare(applicantId);
     for (const hook of this.deps.cleanupHooks) await hook.run(applicantId);
-    if (!(await this.deps.store.deleteAccount(applicantId))) throw new ApiError('UNAUTHENTICATED');
+    const deleted = await this.deps.eraser.finalize(applicantId, (trx) =>
+      this.deps.store.eraseIn(trx, applicantId),
+    );
+    if (!deleted) throw new ApiError('UNAUTHENTICATED');
   }
 }

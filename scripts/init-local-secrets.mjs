@@ -23,6 +23,7 @@ const es256Jwk = () => {
 const devSecrets = {
   wiki_writer_db_password: () => 'dev_wiki_writer',
   app_core_db_password: () => 'dev_app_core',
+  dbos_sys_db_password: () => 'dev_dbos_sys',
   s3_secret_access_key: () => 'minio-dev-secret',
   // ENG-T3 identity: HMAC peppers (email canonical / identity anchor / IP), ES256 access-token signing key
   identity_email_pepper: random,
@@ -32,6 +33,10 @@ const devSecrets = {
   // ENG-T3 voice: ElevenLabs post-call HMAC secret, server-tool shared secret
   voice_webhook_hmac_secret: random,
   voice_tool_shared_secret: random,
+  // ENG-T4 commerce: stripe-fake webhook signing secret, compliance keyed-digest key, fraud-signal pepper
+  stripe_webhook_secret: () => `whsec_local_${random()}`,
+  compliance_digest_key: random,
+  commerce_signal_pepper: random,
 };
 
 mkdirSync(secretsDir, { recursive: true });

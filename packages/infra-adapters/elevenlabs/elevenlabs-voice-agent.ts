@@ -5,9 +5,11 @@ import {
   type MintRequest,
   type MintedConversation,
   type VoiceAgentPort,
+  type VoiceAgentPolicy,
   type VoiceAgentProfileName,
   type VoiceCallVariant,
 } from '@prometheus/infra-ports';
+import { assertAgentPolicy } from './agent-policy.js';
 import { CONVERSATION_NOT_FOUND, bodyPath, parseConversationFacts } from './conversation-body.js';
 import { verifyPostCallSignature } from './signature.js';
 
@@ -23,8 +25,8 @@ import { verifyPostCallSignature } from './signature.js';
  *  - GET    /v1/convai/conversations?agent_id=&call_start_after_unix=&call_start_before_unix=&page_size=&cursor=
  *                                            -> { conversations: [{ conversation_id }], has_more, next_cursor }
  *  - DELETE /v1/convai/conversations/{id}  -> 2xx | 404 (already gone)
- *  - GET    /v1/convai/agents/{id}  -> conversation_config.conversation.max_duration_seconds,
- *                                      platform_settings.overrides (client overrides must all be disabled)
+ *  - GET    /v1/convai/agents/{id}  -> the six-agent policy body (see agent-policy.ts: duration cap, overrides,
+ *                                      record_voice / retention_days, LLM + max_tokens, bursting, template)
  * The duration cap is enforced by the vendor at AGENT level (asserted by verifyServerSidePolicy); the client
  * receives only the token, never dynamic variables or overrides.
  */
@@ -44,13 +46,6 @@ export interface ElevenLabsOptions {
 
 const VARIANTS: readonly VoiceCallVariant[] = ['FREE', 'RETRY', 'BONUS'];
 const PAGE_SIZE = 100;
-
-/** True when any client override switch in the agent's platform settings is enabled. */
-function anyOverrideEnabled(node: unknown): boolean {
-  if (node === true) return true;
-  if (typeof node !== 'object' || node === null) return false;
-  return Object.values(node).some((v) => anyOverrideEnabled(v));
-}
 
 export class ElevenLabsVoiceAgent implements VoiceAgentPort {
   readonly ledgerProvider = 'elevenlabs';
@@ -81,25 +76,26 @@ export class ElevenLabsVoiceAgent implements VoiceAgentPort {
     return body;
   }
 
-  async verifyServerSidePolicy(
-    maxSecondsByVariant: Readonly<Record<VoiceCallVariant, number>>,
-  ): Promise<void> {
-    for (const [profile, variants] of Object.entries(this.options.agentIds)) {
-      for (const variant of VARIANTS) {
-        const body = await this.json(
-          await this.call('GET', `/v1/convai/agents/${encodeURIComponent(variants[variant])}`),
-          'agent lookup',
-        );
-        const max = bodyPath(body, 'conversation_config', 'conversation', 'max_duration_seconds');
-        const limit = maxSecondsByVariant[variant];
-        if (typeof max !== 'number' || !Number.isFinite(max) || max <= 0 || max > limit) {
-          throw new VoiceVendorError(`${profile}/${variant} agent max duration must be <= ${limit} s`);
-        }
-        if (anyOverrideEnabled(bodyPath(body, 'platform_settings', 'overrides'))) {
-          throw new VoiceVendorError(`${profile}/${variant} agent allows client overrides`);
-        }
-      }
-    }
+  async verifyServerSidePolicy(policy: VoiceAgentPolicy): Promise<void> {
+    const fetchAgent = async (id: string) => ({
+      id,
+      body: await this.json(
+        await this.call('GET', `/v1/convai/agents/${encodeURIComponent(id)}`),
+        'agent lookup',
+      ),
+    });
+    const bodies = async (ids: Readonly<Record<VoiceCallVariant, string>>) => ({
+      FREE: await fetchAgent(ids.FREE),
+      RETRY: await fetchAgent(ids.RETRY),
+      BONUS: await fetchAgent(ids.BONUS),
+    });
+    assertAgentPolicy(
+      {
+        NO_AUDIO: await bodies(this.options.agentIds.NO_AUDIO),
+        QA_AUDIO_30D: await bodies(this.options.agentIds.QA_AUDIO_30D),
+      },
+      policy,
+    );
   }
 
   async mintConversationToken(request: MintRequest): Promise<MintedConversation> {

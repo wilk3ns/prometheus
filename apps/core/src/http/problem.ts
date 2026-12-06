@@ -31,6 +31,19 @@ const TITLES: Readonly<Record<ErrorCode, string>> = {
   WEBHOOK_SIGNATURE_INVALID: 'Webhook signature invalid',
   DEPENDENCY_DEGRADED: 'A dependency is unavailable',
   INTERNAL: 'Internal error',
+  OUT_OF_CATALOG: 'Programme is not in the sellable catalog',
+  DEADLINE_BUFFER: 'Application window closes too soon',
+  MIN_CART_2_APPS_115_EUR: 'Minimum initial order not met',
+  QUOTE_EXPIRED: 'Quote expired',
+  PRICE_CHANGED: 'Price changed; re-confirm the new totals',
+  GUARDIAN_REQUIRED: 'Parent or guardian details required',
+  ATTESTATION_MISSING: 'Mandatory attestation missing',
+  LINK_GONE: 'Payment link is no longer valid',
+  SWAP_LOCKED: 'Application can no longer be swapped',
+  ACCOUNT_DELETE_PAYMENT_IN_FLIGHT: 'A payment is still being processed; retry the deletion later',
+  SERVICE_UNAVAILABLE: 'Service temporarily unavailable; retry shortly',
+  UPGRADE_SWAP_DEFERRED_TO_T5: 'Upgrade swaps are not available yet',
+  SCENARIO_A_DEFERRED_TO_T5: 'The Scenario A choice is not available yet',
 };
 
 export function problemBody(error: ApiError, traceId: string): ProblemDetails {
@@ -42,6 +55,13 @@ export function problemBody(error: ApiError, traceId: string): ProblemDetails {
     ...(error.detail === undefined ? {} : { detail: error.detail }),
     ...(error.extras.fieldErrors === undefined ? {} : { field_errors: [...error.extras.fieldErrors] }),
     ...(error.extras.noticeCopyKey === undefined ? {} : { notice_copy_key: error.extras.noticeCopyKey }),
+    ...(error.extras.blockedReason === undefined ? {} : { blocked_reason: error.extras.blockedReason }),
+    ...(error.extras.priceChange === undefined
+      ? {}
+      : {
+          new_totals: { ...error.extras.priceChange.newTotals },
+          new_priced_sha256: error.extras.priceChange.newPricedSha256,
+        }),
     trace_id: traceId,
   };
 }
@@ -67,3 +87,58 @@ export function validationError(error: z.ZodError, detail = 'request body is inv
 }
 
 export const INTERNAL_STATUS = ERROR_STATUS.INTERNAL;
+
+/** The client-visible cause of a busy database: contention kinds that need different operator reactions stay distinct. */
+function contentionDetail(failure: string | undefined): string {
+  switch (failure) {
+    case 'LOCK_TIMEOUT':
+    case 'LOCK_TIMEOUT_L0':
+      return 'contention: lock timeout';
+    case 'STATEMENT_TIMEOUT':
+      return 'contention: statement timeout';
+    case 'DEADLOCK':
+      return 'contention: deadlock';
+    case 'SERIALIZATION':
+      return 'contention: serialization failure';
+    default:
+      return 'contention: database busy';
+  }
+}
+
+/**
+ * Typed infrastructure failures that are a client-visible condition, not a bug (architect ruling item 6): a
+ * SERIALIZABLE unit of work that kept losing to concurrent writers is `503` with `Retry-After` (a retry is safe:
+ * nothing was committed). Everything else stays an INTERNAL 500.
+ */
+export function apiErrorOf(error: unknown): ApiError | undefined {
+  if (error instanceof ApiError) return error;
+  if (error instanceof Error && error.name === 'DbBusyError') {
+    return new ApiError(
+      'SERVICE_UNAVAILABLE',
+      contentionDetail((error as Error & { failure?: string }).failure),
+      {
+        retryAfterSeconds: 3,
+      },
+    );
+  }
+  if (error instanceof Error && error.name === 'DbSessionLostError') {
+    return new ApiError('SERVICE_UNAVAILABLE', 'contention: session lost', { retryAfterSeconds: 3 });
+  }
+  if (error instanceof Error && error.name === 'TxRetriesExhaustedError') {
+    // the last attempt's cause names what kept losing (deadlock vs serialization), never a generic label
+    const last = (error as Error & { cause?: unknown }).cause;
+    const failure =
+      last instanceof Error && last.name === 'DbBusyError'
+        ? (last as Error & { failure?: string }).failure
+        : undefined;
+    return new ApiError('SERVICE_UNAVAILABLE', `${contentionDetail(failure)} (retries exhausted)`, {
+      retryAfterSeconds: 3,
+    });
+  }
+  if (error instanceof Error && error.name === 'SerializableRetriesExhaustedError') {
+    return new ApiError('DEPENDENCY_DEGRADED', 'contention: serialization retries exhausted', {
+      retryAfterSeconds: 1,
+    });
+  }
+  return undefined;
+}

@@ -40,7 +40,12 @@ const VENDOR_OWNERS = [
     owner: '^packages/infra-adapters/(local/valkey-cache|valkey/valkey-rate-limiter)[.]ts$',
   },
   { sdk: '@azure', path: '(^|/)node_modules/@azure/', owner: '^packages/infra-adapters/azure/' },
-  { sdk: 'pg', path: '(^|/)node_modules/pg/', owner: '^packages/db/src/factory[.]ts$' },
+  {
+    sdk: 'pg',
+    path: '(^|/)node_modules/pg/',
+    // the pool factory, plus the one test-only fault-injection module of the same package (connection-loss ITs)
+    owner: '^packages/db/(src/factory|test/pg-fault-support)[.]ts$',
+  },
   {
     sdk: 'kysely',
     path: '(^|/)node_modules/kysely/',
@@ -57,7 +62,7 @@ const VENDOR_OWNERS = [
     sdk: '@dbos-inc',
     path: '(^|/)node_modules/@dbos-inc/',
     owner:
-      '^(apps/wiki-curator/src/curator/(workflows|durable)|apps/core/src/(durable/dbos|modules/intake/infra/post-call-workflow))[.]ts$',
+      '^(apps/wiki-curator/src/curator/(workflows|durable)|apps/core/src/(durable/dbos|modules/intake/infra/post-call-workflow|modules/commerce/infra/commerce-workflows))[.]ts$',
   },
   {
     sdk: 'hono',
@@ -70,6 +75,12 @@ const VENDOR_OWNERS = [
     path: '(^|/)node_modules/jose/',
     owner:
       '^(packages/infra-adapters/oidc/oidc-verifier|apps/core/src/modules/identity/infra/jwt-es256)[.]ts$',
+  },
+  {
+    // ENG-T4 Gate 1: the Stripe SDK lives ONLY in the prod Stripe adapter (stripe-fake never imports it)
+    sdk: 'stripe',
+    path: '(^|/)node_modules/stripe/',
+    owner: '^packages/infra-adapters/stripe/stripe-payments[.]ts$',
   },
   {
     sdk: 'nodemailer',
@@ -130,7 +141,7 @@ module.exports = {
     {
       name: 'prod-composition-never-local',
       comment:
-        'ENG-T3 Gate 1: the production composition can never reach local adapters (mock-oidc, mailpit, turnstile-test, voice-fake) or the compose mock services, directly or transitively',
+        'ENG-T3 / ENG-T4 Gate 1: the production composition can never reach local adapters (mock-oidc, mailpit, turnstile-test, voice-fake, stripe-fake, local-edge) or the compose mock services, directly or transitively',
       severity: 'error',
       from: { path: '^apps/core/src/composition/prod[.]ts$' },
       to: { path: '^(packages/infra-adapters/local/|deploy/)|mock-oidc', reachable: true },

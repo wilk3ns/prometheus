@@ -1,0 +1,17 @@
+{
+  "key": "6a98c1ed8918e9d731fd2ab5fe074c9edf626e82148a873feaa31a1e6b74e62f",
+  "material": {
+    "route": "RTE-intake.chat",
+    "promptHash": "2d4c96a14389ef00cf1511b4054a4f62511c2ffd964a8fb8d213b1839a80e53e",
+    "tier": "oa.mini",
+    "excludeFamily": null,
+    "inputHash": "3f8d5085658acac3cfe2f12c1e979b408a2208aaa1d739ab2e8e48e7c24c5a3a"
+  },
+  "note": "intake-eval en-04-cambridge-cae-obtained: synthesized from the Q6 corpus (RTE-intake.chat, oa.mini)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"reply\":\"Thank you, I have noted your details. Which fields of study interest you most?\",\"slot_patches\":[{\"key\":\"target_degree\",\"value\":\"MASTER\"},{\"key\":\"target_season\",\"value\":\"2027-FALL\"},{\"key\":\"preferred_countries\",\"value\":[\"DE\"]},{\"key\":\"annual_budget_eur\",\"value\":3500}]}",
+    "inputTokens": 900,
+    "outputTokens": 300
+  }
+}

@@ -1,0 +1,125 @@
+import type { AzVatRegime, CloseReason, OrderStatus, PricingCatalog } from '@prometheus/contracts';
+import type { DB } from '@prometheus/db';
+import type { Selectable } from 'kysely';
+import type { OrderItemView, OrderView, QuoteInputs } from '../app/ports.js';
+import type { Executor } from './commerce-reads.js';
+
+/** Row <-> view mapping of `commerce."order"` / `order_item` and the frozen quote inputs (shared by the stores). */
+type OrderDb = Selectable<DB['commerce.order']>;
+type ItemDb = Selectable<DB['commerce.order_item']>;
+
+function rec(v: unknown): Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+}
+
+export function inputsToJson(i: QuoteInputs, matchedProfileVersion?: number): string {
+  return JSON.stringify({
+    ...(matchedProfileVersion === undefined ? {} : { matched_profile_version: matchedProfileVersion }),
+    kind: i.kind,
+    items: i.items.map((x) => ({ program_id: x.program_id, admission_season: x.admission_season })),
+    promo_code: i.promoCode,
+    season_code: i.seasonCode,
+    ...(i.swap === undefined
+      ? {}
+      : {
+          swap: {
+            application_id: i.swap.applicationId,
+            old_item_id: i.swap.oldItemId,
+            paid_cash_cents: i.swap.paidCashCents,
+          },
+        }),
+  });
+}
+
+export function inputsFromJson(v: unknown): QuoteInputs {
+  const r = rec(v);
+  const items = Array.isArray(r['items']) ? (r['items'] as unknown[]) : [];
+  const swap = rec(r['swap']);
+  return {
+    kind: r['kind'] === 'SWAP_DELTA' ? 'SWAP_DELTA' : 'CART',
+    items: items.map((x) => {
+      const i = rec(x);
+      return {
+        program_id: String(i['program_id']),
+        admission_season: String(i['admission_season']),
+      };
+    }),
+    promoCode: typeof r['promo_code'] === 'string' ? r['promo_code'] : null,
+    seasonCode: typeof r['season_code'] === 'string' ? r['season_code'] : '',
+    ...(r['kind'] === 'SWAP_DELTA'
+      ? {
+          swap: {
+            applicationId: String(swap['application_id']),
+            oldItemId: String(swap['old_item_id']),
+            paidCashCents: String(swap['paid_cash_cents']),
+          },
+        }
+      : {}),
+  };
+}
+
+export function toItemView(r: ItemDb): OrderItemView {
+  return {
+    id: r.id,
+    programId: r.program_id,
+    programSeasonSpecId: r.program_season_spec_id,
+    admissionSeason: r.admission_season,
+    pricingTier: r.pricing_tier_code,
+    unitPrice: BigInt(r.unit_price_eur_cents),
+    discount: BigInt(r.discount_eur_cents),
+    effectiveCash: BigInt(r.effective_cash_eur_cents),
+    refunded: BigInt(r.refunded_eur_cents),
+    itemStatus: r.item_status,
+    scenarioAChoicePending: r.scenario_a_choice_pending,
+  };
+}
+
+export function toOrderView(o: OrderDb, items: readonly ItemDb[]): OrderView {
+  return {
+    id: o.id,
+    orderRef: o.order_ref,
+    applicantId: o.applicant_id,
+    status: o.status as OrderStatus,
+    paidByRole: o.paid_by_role as OrderView['paidByRole'],
+    seasonCode: o.season_code,
+    catalogUsed: o.catalog_used as PricingCatalog,
+    foundingBetaApplied: o.founding_beta_applied,
+    promoCode: o.promo_code,
+    inputs: inputsFromJson(o.priced_inputs_json),
+    pricedSha256: o.priced_sha256,
+    taxJurisdiction: o.tax_jurisdiction,
+    azVatRegime: o.az_vat_regime as AzVatRegime,
+    listSubtotal: BigInt(o.list_subtotal_eur_cents),
+    tier1Discount: BigInt(o.tier1_discount_eur_cents),
+    promoDiscount: BigInt(o.promo_discount_eur_cents),
+    swapCreditUsed: BigInt(o.swap_credit_used_eur_cents),
+    promoCreditUsed: BigInt(o.promo_credit_used_eur_cents),
+    gross: BigInt(o.gross_eur_cents),
+    vat: BigInt(o.vat_eur_cents),
+    net: BigInt(o.net_eur_cents),
+    providerPaymentIntentId: o.provider_payment_intent_id,
+    requiresGuardian: o.requires_guardian,
+    guardianName: o.guardian_name,
+    guardianEmail: o.guardian_email,
+    paymentWindowExpiresAt: o.payment_window_expires_at,
+    closeReason: o.close_reason as CloseReason | null,
+    processingRearmCount: o.processing_rearm_count,
+    paidAt: o.paid_at,
+    vos55DeliveredAt: o.vos_55_email_delivered_at,
+    items: items.map(toItemView),
+  };
+}
+
+/** The order (and its items) matching `id`. Never locks: take L2 through `lockOrder` first. */
+export async function loadOrder(ex: Executor, id: string): Promise<OrderView | undefined> {
+  const o = await ex.selectFrom('commerce.order').selectAll().where('id', '=', id).executeTakeFirst();
+  if (o === undefined) return undefined;
+  const items = await ex
+    .selectFrom('commerce.order_item')
+    .selectAll()
+    .where('order_id', '=', id)
+    .orderBy('created_at')
+    .orderBy('id')
+    .execute();
+  return toOrderView(o, items);
+}

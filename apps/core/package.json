@@ -7,7 +7,10 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint src test",
-    "start": "node ../../scripts/with-local-env.mjs node dist/server.js"
+    "start": "node ../../scripts/with-local-env.mjs node dist/server.js",
+    "chain-verify": "node ../../scripts/with-local-env.mjs node dist/cli/chain-verify.js",
+    "ops:resolve-obligation": "node ../../scripts/with-local-env.mjs node dist/cli/resolve-obligation.js",
+    "eval:intake-live": "node ../../scripts/with-local-env.mjs AI_MODE=live node dist/cli/eval-intake-live.js"
   },
   "dependencies": {
     "@dbos-inc/dbos-sdk": "^5.7.0",

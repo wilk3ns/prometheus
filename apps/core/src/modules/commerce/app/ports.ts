@@ -1,0 +1,248 @@
+import type {
+  Attestation,
+  AzVatRegime,
+  CartItem,
+  CloseReason,
+  CreditType,
+  Guardian,
+  Locale,
+  OrderStatus,
+  PricingCatalog,
+} from '@prometheus/contracts';
+import type { PricedCart, PricingFailure, PricingOutcome } from '../domain/cart-pricing.js';
+
+export type { PricedCart, PricingFailure, PricingOutcome };
+
+/**
+ * Ports of the commerce module (implemented in ../infra over the app_core connection). Every unit of work that moves
+ * money or credits is ONE `commerceTx` (READ COMMITTED under the L0 mutex, re-reading prices, promo codes and credit
+ * heads inside the transaction and re-running the pure waterfall), so the app layer never sees a transaction handle
+ * and can never split a money invariant across two commits. Settlement itself (payment, close, refund, dispute) is
+ * the obligation machine in ../settlement.
+ */
+
+/** What a checkout needs to know about the buyer (the applicant), read once per request. */
+export interface Buyer {
+  readonly applicantId: string;
+  readonly status: string;
+  readonly profileCompleted: boolean;
+  readonly residenceCountry: string | null;
+  readonly dob: string | null;
+  readonly fullNameLatin: string | null;
+  readonly personalEmail: string;
+  readonly preferredLanguage: Locale;
+}
+
+/** Non-price inputs of a priced cart, frozen in `quote.inputs_json` and `order.priced_inputs_json`. */
+export interface QuoteInputs {
+  readonly kind: 'CART' | 'SWAP_DELTA';
+  readonly items: readonly CartItem[];
+  readonly promoCode: string | null;
+  readonly seasonCode: string;
+  /** SWAP_DELTA only: the application being swapped and the cash already paid for it. */
+  readonly swap?: {
+    readonly applicationId: string;
+    readonly oldItemId: string;
+    readonly paidCashCents: string;
+  };
+}
+
+/** Commerce configuration (typed env, see packages/config). */
+export interface CommerceConfig {
+  readonly catalog: PricingCatalog;
+  readonly azVatRegime: AzVatRegime;
+  readonly foundingBetaEnabled: boolean;
+  readonly vatTin: Readonly<Partial<Record<'AZ' | 'KZ' | 'GE' | 'UZ' | 'UA', string>>>;
+  readonly seasonCode: string;
+  /** `https://pay.prometheus.app` (share links: `${origin}/p/#${token}`). */
+  readonly payPublicOrigin: string;
+  readonly appPublicOrigin: string;
+}
+
+export interface QuoteRow {
+  readonly id: string;
+  readonly applicantId: string;
+  readonly inputs: QuoteInputs;
+  readonly pricedSha256: string;
+  readonly expiresAt: Date;
+}
+
+export interface OrderView {
+  readonly id: string;
+  readonly orderRef: string;
+  readonly applicantId: string | null;
+  readonly status: OrderStatus;
+  readonly paidByRole: 'STUDENT' | 'PARENT' | null;
+  readonly seasonCode: string;
+  readonly catalogUsed: PricingCatalog;
+  readonly foundingBetaApplied: boolean;
+  readonly promoCode: string | null;
+  readonly inputs: QuoteInputs;
+  readonly pricedSha256: string;
+  readonly taxJurisdiction: string;
+  readonly azVatRegime: AzVatRegime;
+  readonly listSubtotal: bigint;
+  readonly tier1Discount: bigint;
+  readonly promoDiscount: bigint;
+  readonly swapCreditUsed: bigint;
+  readonly promoCreditUsed: bigint;
+  readonly gross: bigint;
+  readonly vat: bigint;
+  readonly net: bigint;
+  readonly providerPaymentIntentId: string | null;
+  readonly requiresGuardian: boolean;
+  readonly guardianName: string | null;
+  readonly guardianEmail: string | null;
+  readonly paymentWindowExpiresAt: Date;
+  readonly closeReason: CloseReason | null;
+  readonly processingRearmCount: number;
+  readonly paidAt: Date | null;
+  readonly vos55DeliveredAt: Date | null;
+  readonly items: readonly OrderItemView[];
+}
+
+export interface OrderItemView {
+  readonly id: string;
+  readonly programId: string;
+  readonly programSeasonSpecId: string;
+  readonly admissionSeason: string;
+  readonly pricingTier: string;
+  readonly unitPrice: bigint;
+  readonly discount: bigint;
+  readonly effectiveCash: bigint;
+  readonly refunded: bigint;
+  readonly itemStatus: string;
+  readonly scenarioAChoicePending: boolean;
+}
+
+export interface CheckoutLogs {
+  readonly locale: Locale;
+  readonly attestations: readonly Attestation[];
+  readonly guardian: Guardian | null;
+  readonly clientIp: string | null;
+  readonly userAgent: string | null;
+  readonly ipCountry: string | null;
+  readonly cardBinCountry: string | null;
+  readonly vpnDetected: boolean;
+  readonly asn: number | null;
+  readonly declaredResidency: string;
+}
+
+export interface NewOrderRequest {
+  readonly buyer: Buyer;
+  readonly quote: QuoteRow;
+  readonly mode: 'STUDENT' | 'PARENT';
+  /** STUDENT: the checkout logs written with the order. PARENT: written later at `/pay/checkout`. */
+  readonly logs: CheckoutLogs | null;
+  readonly requiresGuardian: boolean;
+  /** PARENT: the capability token's SHA-256 (the raw token never reaches the store). */
+  readonly linkTokenSha256: string | null;
+}
+
+export type NewOrderOutcome =
+  | {
+      readonly kind: 'CREATED';
+      readonly order: OrderView;
+      /** The zero-gross order's `ORDER_PAID` obligation to kick (no PaymentIntent is ever minted for it). */
+      readonly obligationId: string | null;
+    }
+  | { readonly kind: 'QUOTE_EXPIRED' }
+  /** The buyer is mid-deletion (U-2): no new order. */
+  | { readonly kind: 'APPLICANT_GONE' }
+  | { readonly kind: 'PRICE_CHANGED'; readonly cart: PricedCart }
+  | { readonly kind: 'PRICING_FAILED'; readonly failure: PricingFailure };
+
+export interface PayLinkView {
+  readonly linkId: string;
+  readonly orderId: string;
+  readonly status: 'ACTIVE' | 'CONSUMED' | 'REVOKED' | 'EXPIRED';
+  readonly expiresAt: Date;
+}
+
+export type PayCheckoutOutcome =
+  | { readonly kind: 'READY'; readonly order: OrderView; readonly obligationId: string | null }
+  | { readonly kind: 'GONE' }
+  /** The confirmed price is not the order's frozen one, or the order is closing / the payer is mid-deletion. */
+  | { readonly kind: 'STATE_CONFLICT' }
+  | { readonly kind: 'PRICING_FAILED'; readonly failure: PricingFailure };
+
+export type RegenOutcome =
+  | { readonly kind: 'REGENERATED'; readonly link: PayLinkView }
+  | { readonly kind: 'NOT_FOUND' }
+  | { readonly kind: 'STATE_CONFLICT' };
+
+export interface CreditHeadView {
+  readonly id: string;
+  readonly rootId: string;
+  readonly creditType: CreditType;
+  readonly status: string;
+  readonly amount: bigint;
+  readonly seasonCode: string;
+  readonly reasonCode: string;
+  readonly orderId: string | null;
+  readonly expiresAt: Date;
+}
+
+/** Orders, quotes, links and the checkout units of work (every multi-row write is one `commerceTx` under L0). */
+export interface OrderStore {
+  readBuyer(applicantId: string): Promise<Buyer | undefined>;
+  /** Prices a cart against live wiki / catalog / promo / credit state (AVAILABLE heads + those reserved by `reservedFor`). */
+  price(buyer: Buyer, inputs: QuoteInputs, reservedFor: readonly string[]): Promise<PricingOutcome>;
+  insertQuote(quote: QuoteRow, cart: PricedCart): Promise<void>;
+  findQuote(quoteId: string, applicantId: string): Promise<QuoteRow | undefined>;
+  /** T-CREATE: re-price (hash must match the quote), insert order + items, reserve credits, timers, logs, link. */
+  createOrder(request: NewOrderRequest): Promise<NewOrderOutcome>;
+  /** T-ATTACH: stores the PaymentIntent id under L0 iff the order is open, not closing, and the CAS holds. */
+  attachIntent(orderId: string, intentId: string, pricedSha256: string): Promise<boolean>;
+  /** Enqueues (and returns the id of) the order's single `CLOSE_ORDER` obligation; `undefined` when not open. */
+  requestClose(orderId: string, reason: CloseReason): Promise<string | undefined>;
+  /** Enqueues `CANCEL_INTENT` for a PaymentIntent that must never be paid (an orphan of a failed attach). */
+  enqueueCancelIntent(orderId: string, intentId: string): Promise<string>;
+  findOrder(orderId: string): Promise<OrderView | undefined>;
+  findOrderByIntent(intentId: string): Promise<OrderView | undefined>;
+  openOrderIds(applicantId: string): Promise<string[]>;
+  findLink(tokenSha256: string): Promise<PayLinkView | undefined>;
+  /** T-REGEN: revokes the active link, inserts a fresh one and moves the order window (<= 3 revocations, <= 48 h). */
+  regenerateLink(orderId: string, applicantId: string, tokenSha256: string): Promise<RegenOutcome>;
+  /** T-PAYCHECKOUT (S-2b): honours the confirmed offer (no re-price) and writes the checkout logs. */
+  payCheckout(
+    linkId: string,
+    confirmedSha256: string,
+    logs: CheckoutLogs,
+    requiresGuardian: boolean,
+    payerEmail: string | null,
+  ): Promise<PayCheckoutOutcome>;
+  credits(applicantId: string): Promise<CreditHeadView[]>;
+}
+
+export type SwapOutcome =
+  | {
+      readonly kind: 'SWAPPED';
+      readonly swapKind: 'EQUAL' | 'DOWNGRADE';
+      readonly closedApplicationId: string;
+      readonly applicationId: string;
+      readonly orderItemId: string;
+      readonly newPriceCents: bigint;
+      readonly swapCreditCents: bigint;
+    }
+  | { readonly kind: 'NOT_FOUND' }
+  /** The application is past its pre-submission window, locked, or its item is no longer ACTIVE. */
+  | { readonly kind: 'SWAP_LOCKED' }
+  /** Disputed lineage, mid-deletion applicant, unpaid / refunded order, or an already-held target programme. */
+  | { readonly kind: 'STATE_CONFLICT'; readonly detail: string }
+  | { readonly kind: 'OUT_OF_CATALOG' | 'DEADLINE_BUFFER' }
+  /** `N > E`: T5 (L4 / S-3). Nothing was written. */
+  | { readonly kind: 'UPGRADE_DEFERRED' };
+
+/** The pre-submission swap unit of work (`T-SWAP`, one `commerceTx`: L0, L1, L2, L4, L5, then the ledger). */
+export interface SwapStore {
+  swap(applicantId: string, applicationId: string, target: CartItem): Promise<SwapOutcome>;
+}
+
+export type VestOutcome = 'CLAWED_BACK' | 'PENDING_PASSPORT_MRZ' | 'AVAILABLE' | 'APPROVED' | 'NOT_PENDING';
+
+/** Post-payment units of work that stay in M-A: reward vesting and credit expiry (swaps / Scenario A are T5 / M-B). */
+export interface PostPaymentStore {
+  vest(targetId: string, target: 'CREDIT' | 'CAC_PAYOUT'): Promise<VestOutcome>;
+  expireCreditRoot(rootId: string): Promise<number>;
+}

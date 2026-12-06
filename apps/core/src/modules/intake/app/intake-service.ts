@@ -85,11 +85,19 @@ export interface IntakeServiceDeps {
   readonly config: IntakeConfig;
   readonly rateLimit: RateLimitPort;
   readonly chatBudget: ChatBudgetPort;
-  /** Opaque, non-reversible per-applicant reference for budget / rate-limit keys (HIGH-4: no ids at rest). */
-  readonly opaqueApplicantRef: (applicantId: string) => string;
+  /**
+   * Opaque, non-reversible reference of an identity anchor for budget / rate-limit keys (HIGH-4: no ids at rest;
+   * carry-in D1: the chat caps are keyed on the identity anchor, aligned with the 180-day tombstone).
+   */
+  readonly opaqueAnchorRef: (identityAnchorHmac: string) => string;
 }
 
 export const COMPLETION_THRESHOLD_PCT = 90;
+
+/** D1: the per-UTC-day chat USD budget key of an identity anchor (shared with the U-2 tombstone hook). */
+export function chatBudgetKey(anchorRef: string, dayUtc: string): string {
+  return `chat:${anchorRef}:${dayUtc}`;
+}
 
 export function slotMap(slots: readonly StoredSlot[]): SlotMap {
   const map: SlotMap = {};
@@ -151,6 +159,7 @@ export class IntakeService {
       utmClass: gate.utmClass,
       coldTrafficMode: this.deps.config.coldTrafficMode,
       quota: quota === undefined ? { allowed: false } : decideVoiceCall(quota),
+      voiceAvailable: this.deps.voicePolicy.isAvailable(),
     });
     return { route: decision.route, reason: decision.reason };
   }
@@ -204,7 +213,12 @@ export class IntakeService {
     const firstName = gate.fullNameLatin?.trim().split(/\s+/)[0] ?? '';
 
     if (disclosure.modality === 'TEXT_CHAT') {
-      const created = await this.deps.store.createChatSession(record, CHAT_LIMITS.maxSessionsPerDay);
+      const inherited = await this.deps.store.chatInheritance(applicantId);
+      const created = await this.deps.store.createChatSession(
+        record,
+        CHAT_LIMITS.maxSessionsPerDay,
+        inherited.sessions,
+      );
       if (created === 'DAILY_SESSION_CAP') throw new ApiError('RATE_LIMITED', 'CHAT_DAILY_SESSION_CAP');
       return {
         status: 201 as const,
@@ -264,7 +278,8 @@ export class IntakeService {
     const session = await this.ownSession(applicantId, sessionId);
     if (session.modality === 'WEBRTC_VOICE') throw new ApiError('STATE_CONFLICT', 'not a chat session');
     if (session.status !== 'ACTIVE') throw new ApiError('STATE_CONFLICT', 'session is not active');
-    const ref = this.deps.opaqueApplicantRef(applicantId);
+    const gate = await this.gate(applicantId);
+    const ref = this.deps.opaqueAnchorRef(gate.identityAnchorHmac);
     const limit = await this.deps.rateLimit.hit(`intake-chat:${ref}`, CHAT_LIMITS.turnsPerMinute, 60);
     if (!limit.allowed) {
       throw new ApiError('RATE_LIMITED', undefined, { retryAfterSeconds: limit.retryAfterSeconds });
@@ -272,9 +287,12 @@ export class IntakeService {
     // C1: the turn index is a server-side row-locked counter; the client's key never shapes a budget
     const turnIdx = await this.deps.store.nextChatTurn(sessionId, CHAT_LIMITS.maxTurnsPerSession);
     if (turnIdx === undefined) throw new ApiError('RATE_LIMITED', 'CHAT_TURN_CAP');
-    const dayKey = `chat:${ref}:${this.deps.clock.now().toISOString().slice(0, 10)}`;
+    const dayKey = chatBudgetKey(ref, this.deps.clock.now().toISOString().slice(0, 10));
     const reserved = CHAT_LIMITS.perTurnReserveUsd;
-    if (!(await this.deps.chatBudget.reserve(dayKey, CHAT_LIMITS.dailyUsdPerApplicant, reserved))) {
+    // Item 1: spend of a deleted account with the same anchor / email today lowers today's ceiling
+    const inherited = await this.deps.store.chatInheritance(applicantId);
+    const ceiling = CHAT_LIMITS.dailyUsdPerApplicant - inherited.spendUsd;
+    if (!(await this.deps.chatBudget.reserve(dayKey, CHAT_LIMITS.dailyUsdPerApplicant, reserved, ceiling))) {
       throw new ApiError('RATE_LIMITED', 'CHAT_DAILY_BUDGET');
     }
     const current = slotMap(await this.deps.store.listSlots(applicantId));

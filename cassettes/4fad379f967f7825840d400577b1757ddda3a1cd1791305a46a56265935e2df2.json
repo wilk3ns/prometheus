@@ -1,0 +1,17 @@
+{
+  "key": "4fad379f967f7825840d400577b1757ddda3a1cd1791305a46a56265935e2df2",
+  "material": {
+    "route": "RTE-intake.chat",
+    "promptHash": "2d4c96a14389ef00cf1511b4054a4f62511c2ffd964a8fb8d213b1839a80e53e",
+    "tier": "oa.mini",
+    "excludeFamily": null,
+    "inputHash": "81549e06e41f68a8cb38836c1b08ddf297f55d1e51f9224b06db3421923c4d56"
+  },
+  "note": "intake-eval en-08-toefl-new-scale-2026-02: synthesized from the Q6 corpus (RTE-intake.chat, oa.mini)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"reply\":\"Thank you, I have noted your details. Which fields of study interest you most?\",\"slot_patches\":[{\"key\":\"diploma_country\",\"value\":\"AZ\"},{\"key\":\"diploma_type\",\"value\":\"BACHELOR_DEGREE\"},{\"key\":\"diploma_status\",\"value\":\"ISSUED\"},{\"key\":\"prior_emi_pct\",\"value\":100},{\"key\":\"prior_field_code\",\"value\":\"CS_IT\"},{\"key\":\"gpa_normalized_100\",\"value\":79},{\"key\":\"target_season\",\"value\":\"2027-FALL\"},{\"key\":\"target_degree\",\"value\":\"MASTER\"},{\"key\":\"preferred_countries\",\"value\":[\"PL\"]},{\"key\":\"annual_budget_eur\",\"value\":6000},{\"key\":\"exams\",\"value\":[{\"type\":\"TOEFL_IBT\",\"status\":\"OBTAINED\",\"score\":4.5,\"examDate\":\"2026-02-14\"}]}]}",
+    "inputTokens": 900,
+    "outputTokens": 300
+  }
+}

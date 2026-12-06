@@ -49,6 +49,8 @@ const CoreEnv = z.object({
   VOICE_COLD_TRAFFIC_MODE: z.enum(['ALLOW', 'CHAT_REDIRECT_COLD']).default('ALLOW'),
   /** V1 sweeper: seconds after slot expiry before an unverified call is reconciled through the vendor. */
   VOICE_RECONCILE_GRACE_SECONDS: z.coerce.number().int().min(0).max(86_400).default(300),
+  /** T4 carry-in A1: consecutive sweeps a slot may be deferred before the P1 VOICE_SWEEP_SLOT_STUCK. */
+  VOICE_SWEEP_ESCALATE_AFTER_DEFERRALS: z.coerce.number().int().min(1).max(10_000).default(10),
   /** HIGH-5: age of an unconfirmed NO_AUDIO deletion before the sweeper re-drives it (> the WF-11 retry budget). */
   VOICE_REDRIVE_AFTER_SECONDS: z.coerce
     .number()
@@ -71,7 +73,59 @@ const CoreEnv = z.object({
     .string()
     .regex(/^\d{4}-(FALL|SPRING)$/)
     .default('2027-FALL'),
+  // ---- ENG-T4 commerce ----
+  /** Active price catalog: Beta (45 / 65 / 85 EUR, pre-VAT) or Option C (49 / 72 / 95 EUR, VAT inclusive). */
+  PRICING_CATALOG: z.enum(['BETA_PRE_VAT', 'OPTION_C_VAT_INCLUSIVE']).default('BETA_PRE_VAT'),
+  /** AZ VAT regime: before the STS registration (0 VAT, bank-withholding notice) or 18% inclusive. */
+  AZ_VAT_REGIME: z.enum(['PRE_STS_BETA', 'POST_STS_INCLUSIVE']).default('PRE_STS_BETA'),
+  FOUNDING_BETA_ENABLED: z.enum(['true', 'false']).default('true'),
+  /**
+   * VAT registration numbers per jurisdiction, e.g. `{"AZ":"1234567890","KZ":"123456789012"}` (TIN strings only).
+   * Absent KZ / GE / UZ: checkouts are refused with 422 VAT_REGISTRATION_PENDING (fail closed); AZ is mandatory
+   * under AZ_VAT_REGIME=POST_STS_INCLUSIVE; UA charges 20% only when its TIN is set.
+   */
+  VAT_REGISTRATIONS_JSON: z.string().default('{}'),
+  PAY_PUBLIC_ORIGIN: z.url({ protocol: /^https?$/ }).default('https://pay.prometheus.app'),
+  /** How long the Stripe webhook waits for the obligation driver before acknowledging (it continues durably). */
+  STRIPE_WEBHOOK_AWAIT_MS: z.coerce.number().int().min(0).max(30_000).default(5_000),
+  /** Consult item 5: driver contenders for L0 per process (priority semaphore around the driver's commerceTx). */
+  COMMERCE_DRIVER_L0_PERMITS: z.coerce.number().int().min(1).max(2).default(1),
+  /** COMMERCE_DRIVE: workers per replica (1 stays reserved for ORDER_PAID / DISPUTE) and the poll period. */
+  COMMERCE_DRIVE_WORKERS: z.coerce.number().int().min(2).max(16).default(4),
+  COMMERCE_DRIVE_TICK_MS: z.coerce.number().int().min(50).max(60_000).default(5_000),
+  /** A manual payout claimed by an operator and left unsettled this long raises the P0 `CLAIM_STALE` (default 24 h). */
+  COMMERCE_CLAIM_STALE_AFTER_HOURS: z.coerce.number().int().min(1).max(720).default(24),
+  /** Direct (non-pooled) Postgres port of DBOS (LISTEN/NOTIFY + session SET need a session connection). */
+  PG_DIRECT_PORT: Port.optional(),
 });
+
+/** Printed into HTML mail without escaping (copy `escape: 'none'`), so the charset is closed (consult-2 Q1). */
+const Tin = z
+  .string()
+  .regex(/^[A-Z0-9][A-Z0-9-]{2,31}$/, { message: 'must match ^[A-Z0-9][A-Z0-9-]{2,31}$' });
+const VatTinJson = z.strictObject({
+  AZ: Tin.optional(),
+  KZ: Tin.optional(),
+  GE: Tin.optional(),
+  UZ: Tin.optional(),
+  UA: Tin.optional(),
+});
+export type VatJurisdiction = 'AZ' | 'KZ' | 'GE' | 'UZ' | 'UA';
+
+export interface CommerceSettings {
+  readonly catalog: 'BETA_PRE_VAT' | 'OPTION_C_VAT_INCLUSIVE';
+  readonly azVatRegime: 'PRE_STS_BETA' | 'POST_STS_INCLUSIVE';
+  readonly foundingBetaEnabled: boolean;
+  /** VAT registration numbers (TIN strings only; the rates are code constants of the pricing domain). */
+  readonly vatTin: Readonly<Partial<Record<VatJurisdiction, string>>>;
+  readonly seasonCode: string;
+  readonly payPublicOrigin: string;
+  readonly webhookAwaitMs: number;
+  readonly driverL0Permits: number;
+  readonly driveWorkers: number;
+  readonly driveTickMs: number;
+  readonly claimStaleAfterHours: number;
+}
 
 export interface CoreConfig {
   readonly postgres: {
@@ -79,6 +133,8 @@ export interface CoreConfig {
     readonly port: number;
     readonly database: string;
     readonly sslmode: 'disable' | 'require' | 'verify-full';
+    /** DBOS connects here as dbos_sys, never through a pooler. */
+    readonly directPort: number;
   };
   readonly secretsDir: string;
   readonly httpPort: number;
@@ -98,6 +154,7 @@ export interface CoreConfig {
     readonly activeSeason: string;
     readonly reconcileGraceSeconds: number;
     readonly redriveAfterSeconds: number;
+    readonly escalateAfterDeferrals: number;
     readonly vendorRetry: {
       readonly baseDelayMs: number;
       readonly maxDelayMs: number;
@@ -106,6 +163,7 @@ export interface CoreConfig {
     readonly webhookAwaitMs: number;
   };
   readonly sweepIntervalMs: number;
+  readonly commerce: CommerceSettings;
 }
 
 function issues(error: z.ZodError, fallback: string): ConfigError {
@@ -117,7 +175,13 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
   if (!parsed.success) throw issues(parsed.error, 'INFRA_PROFILE');
   const e = parsed.data;
   return {
-    postgres: { host: e.PG_HOST, port: e.PG_PORT, database: e.PG_DATABASE, sslmode: e.PG_SSLMODE },
+    postgres: {
+      host: e.PG_HOST,
+      port: e.PG_PORT,
+      database: e.PG_DATABASE,
+      sslmode: e.PG_SSLMODE,
+      directPort: e.PG_DIRECT_PORT ?? e.PG_PORT,
+    },
     secretsDir: e.SECRETS_DIR,
     httpPort: e.CORE_HTTP_PORT,
     embeddings: e.MATCHING_EMBEDDINGS === 'on',
@@ -135,6 +199,7 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
       activeSeason: e.ACTIVE_SEASON,
       reconcileGraceSeconds: e.VOICE_RECONCILE_GRACE_SECONDS,
       redriveAfterSeconds: e.VOICE_REDRIVE_AFTER_SECONDS,
+      escalateAfterDeferrals: e.VOICE_SWEEP_ESCALATE_AFTER_DEFERRALS,
       vendorRetry: {
         baseDelayMs: e.VOICE_VENDOR_RETRY_BASE_MS,
         maxDelayMs: e.VOICE_VENDOR_RETRY_MAX_MS,
@@ -143,7 +208,39 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
       webhookAwaitMs: e.VOICE_WEBHOOK_AWAIT_MS,
     },
     sweepIntervalMs: e.CORE_SWEEP_INTERVAL_MS,
+    commerce: {
+      catalog: e.PRICING_CATALOG,
+      azVatRegime: e.AZ_VAT_REGIME,
+      foundingBetaEnabled: e.FOUNDING_BETA_ENABLED === 'true',
+      vatTin: parseVatTin(e.VAT_REGISTRATIONS_JSON, e.AZ_VAT_REGIME),
+      seasonCode: e.ACTIVE_SEASON,
+      payPublicOrigin: e.PAY_PUBLIC_ORIGIN.replace(/\/$/, ''),
+      webhookAwaitMs: e.STRIPE_WEBHOOK_AWAIT_MS,
+      driverL0Permits: e.COMMERCE_DRIVER_L0_PERMITS,
+      driveWorkers: e.COMMERCE_DRIVE_WORKERS,
+      driveTickMs: e.COMMERCE_DRIVE_TICK_MS,
+      claimStaleAfterHours: e.COMMERCE_CLAIM_STALE_AFTER_HOURS,
+    },
   };
+}
+
+function parseVatTin(
+  raw: string,
+  regime: 'PRE_STS_BETA' | 'POST_STS_INCLUSIVE',
+): Readonly<Partial<Record<VatJurisdiction, string>>> {
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch {
+    throw new ConfigError(['VAT_REGISTRATIONS_JSON: must be JSON']);
+  }
+  const parsed = VatTinJson.safeParse(json);
+  if (!parsed.success) throw issues(parsed.error, 'VAT_REGISTRATIONS_JSON');
+  // fail closed at boot, in every profile: an inclusive AZ receipt without its Tax ID is a defective tax document
+  if (regime === 'POST_STS_INCLUSIVE' && parsed.data.AZ === undefined) {
+    throw new ConfigError(['VAT_REGISTRATIONS_JSON: AZ TIN required when AZ_VAT_REGIME=POST_STS_INCLUSIVE']);
+  }
+  return Object.fromEntries(Object.entries(parsed.data).filter(([, v]) => v !== undefined));
 }
 
 /**
@@ -199,6 +296,24 @@ export function loadProdAdapterConfig(env: Readonly<Record<string, string | unde
   if (e.MAIL_PROVIDER === 'SMTP' && e.SMTP_HOST === undefined) {
     throw new ConfigError(['SMTP_HOST: required when MAIL_PROVIDER=SMTP']);
   }
+  // T4 carry-in B3 / ENG-T4 §0.3 Item 4(a): the six fixed agents are distinct, so NO_AUDIO and QA_AUDIO_30D are disjoint
+  const noAudio = [
+    e.ELEVENLABS_AGENT_ID_NO_AUDIO,
+    e.ELEVENLABS_AGENT_ID_NO_AUDIO_RETRY,
+    e.ELEVENLABS_AGENT_ID_NO_AUDIO_BONUS,
+  ];
+  const qaAudio = [
+    e.ELEVENLABS_AGENT_ID_QA_AUDIO_30D,
+    e.ELEVENLABS_AGENT_ID_QA_AUDIO_30D_RETRY,
+    e.ELEVENLABS_AGENT_ID_QA_AUDIO_30D_BONUS,
+  ];
+  const agentProblems: string[] = [];
+  if (new Set([...noAudio, ...qaAudio]).size !== 6)
+    agentProblems.push('ELEVENLABS_AGENT_ID_*: the 6 agent ids must be distinct');
+  if (noAudio.some((id) => qaAudio.includes(id))) {
+    agentProblems.push('ELEVENLABS_AGENT_ID_*: NO_AUDIO and QA_AUDIO_30D agent sets must be disjoint');
+  }
+  if (agentProblems.length > 0) throw new ConfigError(agentProblems);
   return {
     valkeyUrl: e.VALKEY_URL,
     oidcClientIds: { GOOGLE: e.GOOGLE_OIDC_CLIENT_IDS, APPLE: e.APPLE_OIDC_CLIENT_IDS },

@@ -15,10 +15,10 @@ if (!database) {
 // The SDK is a dependency of the only workflow host (apps/wiki-curator); resolve it from there.
 const requireFromCurator = createRequire(`${REPO_ROOT}apps/wiki-curator/package.json`);
 const { DBOS } = await import(pathToFileURL(requireFromCurator.resolve('@dbos-inc/dbos-sdk')).href);
-// ENG-T3 Q5: the curator keeps `dbos` (wiki_writer); apps/core gets its own `dbos_core` (app_core).
+// ENG-T3 Q5: the curator keeps `dbos` (wiki_writer); apps/core gets its own `dbos_core` (dbos_sys, ENG-T4 consult item 4).
 for (const [schemaName, applicationRole] of [
   ['dbos', 'wiki_writer'],
-  ['dbos_core', 'app_core'],
+  ['dbos_core', 'dbos_sys'],
 ]) {
   await DBOS.migrate(adminUrl(database), { schemaName, applicationRole });
   console.log(`dbos:migrate OK -> ${database} (schema ${schemaName}, role ${applicationRole})`);

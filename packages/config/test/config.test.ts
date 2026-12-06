@@ -1,7 +1,7 @@
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { ConfigError, loadAiConfig, loadWikiCuratorConfig } from '../src/index.js';
+import { ConfigError, loadAiConfig, loadOpsConfig, loadWikiCuratorConfig } from '../src/index.js';
 
 const abs = resolve(tmpdir(), 'prometheus-secrets');
 
@@ -142,6 +142,35 @@ describe('[T2-G9][LOW-6] PG_SSLMODE', () => {
     expect(loadWikiCuratorConfig(local).postgres.sslmode).toBe('disable');
     expect(loadWikiCuratorConfig({ ...local, PG_SSLMODE: 'verify-full' }).postgres.sslmode).toBe(
       'verify-full',
+    );
+  });
+});
+
+describe('[docs/06][R-2] Postgres TLS: PG_SSLMODE=disable is local-only', () => {
+  const azure = {
+    INFRA_PROFILE: 'azure',
+    PG_HOST: 'pg.internal',
+    PG_PORT: '5432',
+    PG_DATABASE: 'prometheus',
+    AZURE_BLOB_ACCOUNT_URL: 'https://acct.blob.core.windows.net',
+    AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
+  };
+  const ops = { OPS_DATABASE_URL: 'postgres://ops_x:pw@pg.internal:5432/prometheus', SECRETS_DIR: abs };
+
+  it('the curator refuses an explicit disable outside local and defaults to verify-full', () => {
+    expect(loadWikiCuratorConfig(azure).postgres.sslmode).toBe('verify-full');
+    expect(() => loadWikiCuratorConfig({ ...azure, PG_SSLMODE: 'disable' })).toThrow(/PG_SSLMODE/);
+    expect(loadWikiCuratorConfig({ ...azure, PG_SSLMODE: 'require' }).postgres.sslmode).toBe('require');
+  });
+  it('the ops CLI needs an explicit profile; local defaults to disable, azure to verify-full and refuses disable', () => {
+    expect(() => loadOpsConfig(ops)).toThrow(/INFRA_PROFILE/);
+    expect(loadOpsConfig({ ...ops, INFRA_PROFILE: 'local' }).postgres.sslmode).toBe('disable');
+    expect(loadOpsConfig({ ...ops, INFRA_PROFILE: 'azure' }).postgres.sslmode).toBe('verify-full');
+    expect(loadOpsConfig({ ...ops, INFRA_PROFILE: 'azure', PG_SSLMODE: 'require' }).postgres.sslmode).toBe(
+      'require',
+    );
+    expect(() => loadOpsConfig({ ...ops, INFRA_PROFILE: 'azure', PG_SSLMODE: 'disable' })).toThrow(
+      /PG_SSLMODE: 'disable' is refused/,
     );
   });
 });

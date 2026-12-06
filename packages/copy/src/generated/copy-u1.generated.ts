@@ -5,10 +5,36 @@ export const COPY_U1 = {
   "source": {
     "path": "communication/2026-11-26-trilingual-copy-pack-u1.md",
     "docId": "COPY-U1-2026-11-26",
-    "status": "FINAL v1.1 — READY FOR packages/copy (INCLUDES T3 B1-B3 & ALL T4 EMAILS)",
-    "documentSha256": "a49939037a4b2049eefe4cc7228e86a6aa4b33034827cd230fbe9cb4162e0038"
+    "status": "FINAL v1.4 — READY FOR packages/copy (66 KEYS: VERIFIED L1 CITATIONS, PAYER-BOUND MANUAL PAYOUT SLA, FOREIGN-PI REFUND & WAIVED-DELTA COPY)",
+    "documentSha256": "aea109a68c3fdf4eef1f7d11777067d4cbaae2f3c024ef46f23d5601ff34d06e"
   },
   "entries": {
+    "account.delete.blocked_dispute": {
+      "section": "1. Registration, Non-EU Gate & AI Voice Notice (`auth.*`, `intake.*`)",
+      "text": {
+        "az": "Aktiv bank ödəniş mübahisəsi (chargeback) bağlanana qədər hesabın silinməsi GDPR Maddə 17(3)(e) əsasında müvəqqəti məhdudlaşdırılıb. Mübahisə yekunlaşdıqdan dərhal sonra hesabınızı silə bilərsiniz (nəzarət orqanı: Estoniya AKI, aki.ee).",
+        "ru": "Удаление аккаунта временно ограничено на основании ст. 17(3)(e) GDPR до завершения активного платёжного спора (чарджбэка) по заказу. Вы сможете удалить аккаунт сразу после закрытия спора (надзорный орган: Инспекция по защите данных Эстонии — AKI, aki.ee).",
+        "en": "Account deletion is temporarily restricted under GDPR Art. 17(3)(e) until an active card payment dispute on your order is resolved. You may delete your account once the dispute closes (supervisory authority: Estonian Data Protection Inspectorate — AKI, aki.ee)."
+      },
+      "sha256": {
+        "az": "c0bbba6ff2733d31d998b532a82239a6f143e5b399a6dd6fe7d0412dc4c1ac2b",
+        "ru": "d7acf891783b9a738ab849f5590908912db66f5797635b374189689d86320900",
+        "en": "37c8372cee5d568f0285fe0a9bb3298547ed63014ff84459af9bf8348201c8bc"
+      }
+    },
+    "account.delete.blocked_manual_refund": {
+      "section": "1. Registration, Non-EU Gate & AI Voice Notice (`auth.*`, `intake.*`)",
+      "text": {
+        "az": "Sizə ödənilməli olan geri ödəniş tamamlanana qədər hesabın silinməsi müvəqqəti dayandırılıb — maliyyə komandamız bank köçürməsini təşkil etmək üçün 72 saat ərzində ödəyici ilə əlaqə saxlayacaq.",
+        "ru": "Удаление аккаунта временно приостановлено до завершения причитающегося вам возврата средств — финансовая команда свяжется с плательщиком в течение 72 часов для оформления банковского перевода.",
+        "en": "Account deletion is temporarily paused until your pending manual refund is completed — our finance team will contact the payer within 72 hours to arrange the bank transfer."
+      },
+      "sha256": {
+        "az": "fdbd748c546391297ea1e4ee948afbcd6a15fb38ed1a2540bdf42bb1d0b6e32f",
+        "ru": "d47d6eeae8ff204afbb12273014494465ff8d37032204cb2a2e2ec1300e7bb2c",
+        "en": "5bf310d20ae778558a9768f75722529cc7e53e6e1a165167b6b065ea2806a909"
+      }
+    },
     "account.delete.button": {
       "section": "1. Registration, Non-EU Gate & AI Voice Notice (`auth.*`, `intake.*`)",
       "text": {
@@ -204,17 +230,69 @@ export const COPY_U1 = {
         "en": "78b296fe795c3e8f8b48bac731ccb4bbdace0f2d7d30f3c4248d522b107e7b59"
       }
     },
+    "email.duplicate_charge_refunded.body": {
+      "section": "5. Transactional Emails — Sign-In OTP (`T3`) & Commerce / Parent Pay (`T4`) (`email.*`)",
+      "text": {
+        "az": "Salam,<br><br>Sifariş #{order_ref} ilə əlaqəli təkrar və ya əvəzlənmiş ödəniş cəhdi üzrə €{amount_eur} məbləğinin kartınıza avtomatik geri qaytarılması rəsmiləşdirildi (bankdan asılı olaraq bir neçə iş günü ərzində hesabda əks olunur). Əsas sifarişinizin statusu dəyişməz qalır.<br><br>Sifariş təfərrüatları portalda: {portal_url}<br>Hörmətlə, Prometheus Komandası",
+        "ru": "Здравствуйте!<br><br>По повторной или заменённой попытке оплаты, связанной с заказом #{order_ref}, оформлен автоматический возврат €{amount_eur} на карту оплаты (зачисление занимает несколько рабочих дней в зависимости от банка). Статус вашего основного заказа не изменился.<br><br>Детали заказа на портале: {portal_url}<br>С уважением, команда Prometheus",
+        "en": "Hello,<br><br>An automatic refund of €{amount_eur} has been initiated to the payment card for a duplicate or superseded payment attempt associated with order #{order_ref} (funds appear within a few business days depending on the issuing bank). Your primary order status is unaffected.<br><br>View your order in the portal: {portal_url}<br>Best regards, The Prometheus Team"
+      },
+      "sha256": {
+        "az": "bafda49249b1ee6a8a256818fa41bca78949c6da4758bbbc2fedf59ad0c43464",
+        "ru": "7635c593cc5b615c13863c9af57b53da52b3b60372318ae425728977750ca897",
+        "en": "d5a3b98cada903849e4c1bfcd878ab42187c106017e73f9afe9c70b9354f8c6f"
+      }
+    },
+    "email.duplicate_charge_refunded.subject": {
+      "section": "5. Transactional Emails — Sign-In OTP (`T3`) & Commerce / Parent Pay (`T4`) (`email.*`)",
+      "text": {
+        "az": "Prometheus sifariş #{order_ref} — təkrar ödəniş (€{amount_eur}) avtomatik qaytarıldı",
+        "ru": "Заказ Prometheus #{order_ref} — повторное списание (€{amount_eur}) возвращено",
+        "en": "Prometheus order #{order_ref} — duplicate payment (€{amount_eur}) refunded"
+      },
+      "sha256": {
+        "az": "62c897547f7697844cedabaab4a79e1f507279af3f82240fade5ff37e7e7f41d",
+        "ru": "428afa107b8c828b9e2daba3b1e9260beaebc4f5403aee62d056548e3ec87a18",
+        "en": "6190375726b34600fc314cc57778842c3c994c1b63fad0c3075e0fe3534dc276"
+      }
+    },
+    "email.manual_payout_required.body": {
+      "section": "5. Transactional Emails — Sign-In OTP (`T3`) & Commerce / Parent Pay (`T4`) (`email.*`)",
+      "text": {
+        "az": "Salam,<br><br>Sifariş #{order_ref} üzrə €{amount_eur} məbləğində geri ödənişi kartınıza göndərdik, lakin kartı verən bank avtomatik qaytarmanı qəbul etmədi (məsələn, Birbank, ABB və ya virtual kartın müddəti bitdikdə, dəyişdirildikdə və ya bağlandıqda bu hal baş verə bilər).<br><br>Narahat olmayın — vəsaitiniz tam qorunur. Xahiş edirik support@prometheusedu.eu ünvanına sifariş nömrənizi və <strong>ilkin ödəyicinin öz adına olan</strong> IBAN rekvizitlərini göndərin (kart nömrəsi göndərməyin). Maliyyə komandamız 72 saat ərzində cavab verəcək və rekvizitlər təsdiqləndikdən sonra 3–5 iş günü ərzində köçürməni icra edəcək.<br><br>Sifariş təfərrüatları portalda: {portal_url}<br>Hörmətlə, Prometheus Komandası",
+        "ru": "Здравствуйте!<br><br>Мы отправили возврат средств на сумму €{amount_eur} по заказу #{order_ref}, однако банк-эмитент карты отклонил автоматическое зачисление (так бывает, если карта Birbank, ABB или виртуальная карта была закрыта, перевыпущена либо истёк срок её действия).<br><br>Не беспокойтесь — эта сумма полностью сохранена за вами. Пожалуйста, отправьте номер заказа и реквизиты IBAN <strong>на имя первоначального плательщика</strong> на support@prometheusedu.eu (номер карты указывать не нужно). Финансовая команда ответит в течение 72 часов и выполнит перевод в течение 3–5 рабочих дней после проверки реквизитов.<br><br>Детали заказа на портале: {portal_url}<br>С уважением, команда Prometheus",
+        "en": "Hello,<br><br>We initiated your €{amount_eur} refund for order #{order_ref}, but your card's issuing bank declined the automatic return (this commonly happens when a Birbank, ABB, or virtual card has expired, been replaced, or been closed).<br><br>Rest assured — your refund is safely reserved for you. Please email your order reference and an IBAN <strong>in the original payer's name</strong> to support@prometheusedu.eu (never send card numbers). Our finance team will respond within 72 hours and complete the transfer within 3–5 business days once payer details are verified.<br><br>View your order in the portal: {portal_url}<br>Best regards, The Prometheus Team"
+      },
+      "sha256": {
+        "az": "a3eb68091910a6dc19515b5ff5c58d3129f208a351f2d3c43b8316770d32bc18",
+        "ru": "07d3f9360f654b659ce18a4a500b77ad575232360351277a90d763fb12dd535a",
+        "en": "a970e76d476be95bc312b6bb709f301812e0846ce6e66aeec9f12ddc92edbc70"
+      }
+    },
+    "email.manual_payout_required.subject": {
+      "section": "5. Transactional Emails — Sign-In OTP (`T3`) & Commerce / Parent Pay (`T4`) (`email.*`)",
+      "text": {
+        "az": "Prometheus sifariş #{order_ref} — geri ödənişin tamamlanması üçün məlumat lazımdır",
+        "ru": "Заказ Prometheus #{order_ref} — реквизиты для перевода возврата",
+        "en": "Prometheus order #{order_ref} — action needed to complete your refund"
+      },
+      "sha256": {
+        "az": "17b29ce8889c7a4776c2a3f1c53b842cd85082b5a8844d74251f0a15067726a4",
+        "ru": "560d3c6af02f61db61a721ce1d6bbb21ed4bc142a12974b6cffaee8fd16d5d8c",
+        "en": "ce0ef39be3bd837c8ffd63ec18a62922e7fd888fbcb8e1341dc2cd9d823e718d"
+      }
+    },
     "email.order_confirmed.body": {
       "section": "5. Transactional Emails — Sign-In OTP (`T3`) & Commerce / Parent Pay (`T4`) (`email.*`)",
       "text": {
-        "az": "Salam {student_full_name},<br><br>€{total_eur} məbləğində ödənişiniz uğurla təsdiqləndi. Seçdiyiniz proqramlar ({program_list}) üzrə rəsmi tələblərin yoxlanılması və fərdi sənəd siyahınızın hazırlanması dərhal başladı.<br><br>Fakturanız əlavədədir. Qaydalar: müraciət göndərilənə qədər universiteti hesab kreditinizlə dəyişə bilərsiniz; əgər dərin yoxlama zamanı proqrama uyğun olmadığınız çıxarsa, 100% kredit və ya karta geri ödəniş seçimi açılır.<br><br>Portala keçid: {portal_url}<br>Hörmətlə, Prometheus Komandası",
-        "ru": "Здравствуйте, {student_full_name}!<br><br>Ваш платёж на сумму €{total_eur} успешно подтверждён. Проверка официальных требований и сборка персонального чек-листа по выбранным программам ({program_list}) уже запущены.<br><br>Счёт прикреплён к письму. Условия: до отправки заявки вы можете заменить вуз через Swap Credit; если глубокая проверка выявит недопуск, вы получите 100% кредит или возврат на карту.<br><br>Открыть портал: {portal_url}<br>С уважением, команда Prometheus",
-        "en": "Hi {student_full_name},<br><br>Your payment of €{total_eur} is confirmed. Verification of official requirements and compilation of your personalized checklist for {program_list} has started immediately.<br><br>Your invoice is attached. Terms summary: you may swap universities via Swap Credit before submission; if deep verification finds you ineligible, you choose between 100% Swap Credit or a 100% card refund.<br><br>Open your portal: {portal_url}<br>Best regards, The Prometheus Team"
+        "az": "Salam {student_full_name},<br><br>€{total_eur} məbləğində ödənişiniz uğurla təsdiqləndi (Sifariş #{order_ref}). Seçdiyiniz proqramlar ({program_list}) üzrə rəsmi tələblərin yoxlanılması və fərdi sənəd siyahınızın hazırlanması dərhal başladı.<br><br>Bu e-poçt sizin rəsmi ödəniş qəbzinizdir. Qaydalar: müraciət paketi (Stage 6) yaradılana qədər universiteti hesab kreditinizlə (Swap Credit) dəyişə bilərsiniz; əgər dərin yoxlama zamanı proqrama uyğun olmadığınız aşkarlanarsa, ödədiyiniz məbləğ üzrə (promo-bonuslar istisna olmaqla) Dəyişmə Krediti və ya karta geri ödəniş seçimi təqdim olunur.<br><br>Portala keçid: {portal_url}<br>Hörmətlə, Prometheus Komandası",
+        "ru": "Здравствуйте, {student_full_name}!<br><br>Ваш платёж на сумму €{total_eur} успешно подтверждён (Заказ #{order_ref}). Проверка официальных требований и сборка персонального чек-листа по выбранным программам ({program_list}) уже запущены.<br><br>Это письмо является вашей официальной квитанцией об оплате. Условия: до формирования пакета подачи (Stage 6) вы можете заменить вуз через Swap Credit; если глубокая проверка выявит недопуск к программе, на оплаченную сумму (за вычетом промо-бонусов) можно выбрать Swap Credit или возврат на карту.<br><br>Открыть портал: {portal_url}<br>С уважением, команда Prometheus",
+        "en": "Hi {student_full_name},<br><br>Your payment of €{total_eur} is confirmed (Order #{order_ref}). Verification of official requirements and compilation of your personalized checklist for {program_list} has started immediately.<br><br>This email serves as your official payment receipt. Terms summary: you may swap universities via Swap Credit before Stage 6 Submission Pack generation; if deep verification finds you ineligible for a program, you may choose Swap Credit or a card refund for the amount paid (excluding promo credits).<br><br>Open your portal: {portal_url}<br>Best regards, The Prometheus Team"
       },
       "sha256": {
-        "az": "380109ef958ba71a4f1d62577430d0693b1877c40720334c5b21e3f2ba4e6f33",
-        "ru": "7e0810deff51644ad8102c521119cae09e3f55693c11860b99dfd1653e93cecf",
-        "en": "13b26ba2409995b7b91413b2c7dd4b1fe30919ec0204010c6e85da3b9dd5e9a6"
+        "az": "3378220283834b4ae127f7de45c8e1791be5d2e8d3938655268e430a5425d00c",
+        "ru": "b16ba360371db96e87b98ddec901ef02e8370986abcb06869637d05bdcef65f0",
+        "en": "2936c3b7a51e0ef0675bc9d22c8f5aee58d64768d5718a9681655306d5c67edf"
       }
     },
     "email.order_confirmed.subject": {
@@ -228,6 +306,32 @@ export const COPY_U1 = {
         "az": "4d779b31d0e3f95e6ef5eb0a26d220813f9401a4d7a159847cf11af3679a889a",
         "ru": "cd446b77165d22b541bdbbd22fe9f4d6e90bc2abc7e6a3afbf7b526f7ba7e8be",
         "en": "3c6fcb77e9a1c821fa3ff469f25d5c9ad2a9381587cfb9274894885e3f96b0b0"
+      }
+    },
+    "email.order_failed_refunded.body": {
+      "section": "5. Transactional Emails — Sign-In OTP (`T3`) & Commerce / Parent Pay (`T4`) (`email.*`)",
+      "text": {
+        "az": "Salam,<br><br>Sifariş #{order_ref} texniki olaraq tamamlana bilmədi (məsələn, ödəniş sessiyasının vaxtı bitdiyi və ya seçilmiş proqram yeniləndiyi üçün). Kartınızdan tutulan €{amount_eur} məbləğinin geri qaytarılması artıq rəsmiləşdirilib.<br><br>Kartı verən bankdan asılı olaraq vəsait bir neçə iş günü ərzində balansınızda əks olunacaq. Müraciətə davam etmək istəyirsinizsə, portaldan yeni sifariş yarada bilərsiniz: {portal_url}<br><br>Hörmətlə, Prometheus Komandası",
+        "ru": "Здравствуйте!<br><br>Заказ #{order_ref} не удалось завершить (например, истекло время сессии оплаты или обновились параметры выбранной программы). Возврат списанной суммы €{amount_eur} на карту оплаты уже оформлен.<br><br>В зависимости от банка-эмитента средства отобразятся на счёте в течение нескольких рабочих дней. Чтобы продолжить подачу, вы можете оформить актуальный заказ на портале: {portal_url}<br><br>С уважением, команда Prometheus",
+        "en": "Hello,<br><br>Order #{order_ref} could not be finalized (for example, because the payment window expired or your program selection changed while payment was processing). A refund of €{amount_eur} to the payment card has already been initiated.<br><br>Depending on your issuing bank, the funds will appear on your statement within a few business days. If you would like to continue your application, you can start a fresh checkout in your portal: {portal_url}<br><br>Best regards, The Prometheus Team"
+      },
+      "sha256": {
+        "az": "61e6918b8afe7b9f23270e00506a32752827b7ab88de87e7eb355fa3990af3b3",
+        "ru": "87666b5c2b35287253c5f17e7597bc702b9867f63d2cd3373db5a34dfc180ccb",
+        "en": "bd111f853bab7d20c7927956d85ef66335a883fab5bb8c123020d1afaa7f553f"
+      }
+    },
+    "email.order_failed_refunded.subject": {
+      "section": "5. Transactional Emails — Sign-In OTP (`T3`) & Commerce / Parent Pay (`T4`) (`email.*`)",
+      "text": {
+        "az": "Prometheus sifariş #{order_ref} tamamlanmadı — €{amount_eur} karta qaytarıldı",
+        "ru": "Заказ Prometheus #{order_ref} не завершён — возврат €{amount_eur} отправлен на карту",
+        "en": "Prometheus order #{order_ref} could not be completed — €{amount_eur} refunded"
+      },
+      "sha256": {
+        "az": "22e8074c944910e01344c666de6d4d373ee1f1fb5382db415ddfbb12f54771be",
+        "ru": "6230dabca0e59b18133912f38ea70f43ca03c58e2cb4df9bc9fbc9762374567b",
+        "en": "d302ba9fc729862f3c5904547c510fc73977a53e091a77d2d5447f9e6639d038"
       }
     },
     "email.parent_pay_invite.body": {
@@ -256,6 +360,71 @@ export const COPY_U1 = {
         "en": "33c61f2e50e6b743daa7a9a0df5784a839503ed376810ce8c3097c707aa20ec2"
       }
     },
+    "email.receipt.tax_footer_az_beta": {
+      "section": "5. Transactional Emails — Sign-In OTP (`T3`) & Commerce / Parent Pay (`T4`) (`email.*`)",
+      "text": {
+        "az": "Vergi qeydi: Estoniya ƏDV 0% — Aİ-dən kənar rezidentə göstərilən elektron xidmət; təqdimetmə yeri Estoniya və Aİ hüdudlarından kənardadır (Estoniya ƏDV Qanunu / KMS § 10(5)(8) və § 15(4)(1); Aİ ƏDV Direktivi 2006/112/EC Maddə 58(1)(c)). Qeyd: Kartı verən bank Azərbaycan Vergi Məcəlləsinin 169.3-cü maddəsinə əsasən ayrıca yerli ƏDV tuta bilər.",
+        "ru": "Налоговое примечание: НДС Эстонии 0% — электронная услуга нерезиденту ЕС; место оказания услуги находится за пределами Эстонии и ЕС (Закон Эстонии о НДС / KMS § 10(5)(8) и § 15(4)(1); Директива ЕС 2006/112/EC ст. 58(1)(c)). Примечание: банк-эмитент карты может отдельно удержать местный НДС согласно ст. 169.3 Налогового кодекса Азербайджана.",
+        "en": "Tax notice: Estonian VAT 0% — B2C electronic service supplied to a non-EU resident; place of supply outside Estonia and the EU (Estonian VAT Act / KMS § 10(5)(8) & § 15(4)(1); EU VAT Directive 2006/112/EC Art. 58(1)(c)). Note: Your issuing bank may separately withhold local VAT per Azerbaijan Tax Code Art. 169.3."
+      },
+      "sha256": {
+        "az": "ef5c03e0ebb2c91e3b92743c0545f692f1eeba95bc4bd651c8d2a6c8dfd67af4",
+        "ru": "446248059507c55c3c2cf7b123204bb92bf091edcb7f03426930f72d80b4e730",
+        "en": "06b186e63a47645b20551a4d879b6af7cf4ba58530beeb2b9c0605f2869785aa"
+      }
+    },
+    "email.receipt.tax_footer_az_inclusive": {
+      "section": "5. Transactional Emails — Sign-In OTP (`T3`) & Commerce / Parent Pay (`T4`) (`email.*`)",
+      "text": {
+        "az": "Vergi qeydi: Estoniya ƏDV 0% (təqdimetmə yeri Aİ hüdudlarından kənardadır — Estoniya ƏDV Qanunu / KMS § 10(5)(8) və § 15(4)(1); Aİ ƏDV Direktivi 2006/112/EC Maddə 58(1)(c)). Məbləğə Prometheus OÜ tərəfindən toplanılan və ödənilən 18% Azərbaycan qeyri-rezident elektron ticarət ƏDV-si (€{vat_eur}) daxildir (AZ Vergi ID: {vat_tin}).",
+        "ru": "Налоговое примечание: НДС Эстонии 0% (место оказания услуги вне ЕС — Закон Эстонии о НДС / KMS § 10(5)(8) и § 15(4)(1); Директива ЕС 2006/112/EC ст. 58(1)(c)). В сумму включён 18% НДС Азербайджана на электронные услуги (€{vat_eur}), удерживаемый и перечисляемый Prometheus OÜ (Налоговый ID AZ: {vat_tin}).",
+        "en": "Tax notice: Estonian VAT 0% (place of supply outside the EU — Estonian VAT Act / KMS § 10(5)(8) & § 15(4)(1); EU VAT Directive 2006/112/EC Art. 58(1)(c)). Total includes 18% Azerbaijan Non-Resident E-Commerce VAT (€{vat_eur}) collected and remitted by Prometheus OÜ (AZ Tax ID: {vat_tin})."
+      },
+      "sha256": {
+        "az": "a7bc455b6757f2ca14497434846585e6ab54991655f135d5b18c7a7282cba1d5",
+        "ru": "9379d59c9eabc471444594ed67e7e48fd07fe224e508db473137a96f54777fc2",
+        "en": "87abc6fc2c113bb1b805b7ce5f35a8bfc89702c1c821d74b02387703b6e2d55b"
+      }
+    },
+    "email.receipt.tax_footer_credit_only": {
+      "section": "5. Transactional Emails — Sign-In OTP (`T3`) & Commerce / Parent Pay (`T4`) (`email.*`)",
+      "text": {
+        "az": "Ödəniş və vergi qeydi: Bu sifariş mövcud hesab krediti (€{credit_eur}) hesabına tam ödənilib; bank kartından tutulan məbləğ: €0.00. Estoniya ƏDV 0% — Aİ-dən kənar rezidentə göstərilən elektron xidmət (Estoniya ƏDV Qanunu / KMS § 10(5)(8) və § 15(4)(1); Aİ ƏDV Direktivi 2006/112/EC Maddə 58(1)(c)); müvafiq ƏDV ilkin ödəniş sifarişində uçota alınıb.",
+        "ru": "Примечание об оплате и налогах: Заказ полностью оплачен за счёт доступного кредита аккаунта (€{credit_eur}); списание с банковской карты: €0.00. НДС Эстонии 0% — электронная услуга нерезиденту ЕС (Закон Эстонии о НДС / KMS § 10(5)(8) и § 15(4)(1); Директива ЕС 2006/112/EC ст. 58(1)(c)); применимый НДС учтён в исходном оплаченном заказе.",
+        "en": "Payment & tax notice: This order was settled in full using existing account credit (€{credit_eur}); card charge: €0.00. Estonian VAT 0% — B2C electronic service supplied to a non-EU resident (Estonian VAT Act / KMS § 10(5)(8) & § 15(4)(1); EU VAT Directive 2006/112/EC Art. 58(1)(c)); applicable VAT was accounted for on the originating paid order."
+      },
+      "sha256": {
+        "az": "dae3c55512a0eb74472dc689d7e10b1a2f9b8f6a6bb6d19e0246adc24e79a6a8",
+        "ru": "65c800756878814425e31f50093d171b58b4a510100af02d1413b9d0ab79e603",
+        "en": "03f758849181388e5758850c728e58eb5a4d47070888bd3df153f36077420421"
+      }
+    },
+    "email.receipt.tax_footer_non_eu": {
+      "section": "5. Transactional Emails — Sign-In OTP (`T3`) & Commerce / Parent Pay (`T4`) (`email.*`)",
+      "text": {
+        "az": "Vergi qeydi: Estoniya ƏDV 0% — Aİ-dən kənar rezidentə göstərilən elektron xidmət (Estoniya ƏDV Qanunu / KMS § 10(5)(8) və § 15(4)(1); Aİ ƏDV Direktivi 2006/112/EC Maddə 58(1)(c)). Yerli ƏDV məbləği: €{vat_eur} ({tax_jurisdiction}).",
+        "ru": "Налоговое примечание: НДС Эстонии 0% — электронная услуга нерезиденту ЕС (Закон Эстонии о НДС / KMS § 10(5)(8) и § 15(4)(1); Директива ЕС 2006/112/EC ст. 58(1)(c)). Местный НДС: €{vat_eur} ({tax_jurisdiction}).",
+        "en": "Tax notice: Estonian VAT 0% — B2C electronic service supplied to a non-EU resident (Estonian VAT Act / KMS § 10(5)(8) & § 15(4)(1); EU VAT Directive 2006/112/EC Art. 58(1)(c)). Local VAT included: €{vat_eur} ({tax_jurisdiction})."
+      },
+      "sha256": {
+        "az": "4641d2ef79add284df0804844a5e09d5661445b73ba0154a8001ead83a670fbb",
+        "ru": "49a48ff40daf09496aeff6e8342892d25bd61ade14e3b9426b35a9a8bcd1f77b",
+        "en": "95b1d21743f5cc16d0749779ec03c27974b4143392b662aac77b1217d5ca1263"
+      }
+    },
+    "email.receipt.tax_footer_waived_delta": {
+      "section": "5. Transactional Emails — Sign-In OTP (`T3`) & Commerce / Parent Pay (`T4`) (`email.*`)",
+      "text": {
+        "az": "Ödəniş və vergi qeydi: €0.50-dən kiçik proqram dəyişmə fərqi Prometheus OÜ tərəfindən güzəşt edilib; bank kartından və hesab kreditindən tutulan məbləğ: €0.00 (ƏDV: €0.00).",
+        "ru": "Примечание об оплате и налогах: Разница при замене программы менее €0.50 списана в пользу клиента компанией Prometheus OÜ; списание с карты и кредита аккаунта: €0.00 (НДС: €0.00).",
+        "en": "Payment & tax notice: Sub-€0.50 program swap difference waived by Prometheus OÜ; card and account credit charge: €0.00 (VAT: €0.00)."
+      },
+      "sha256": {
+        "az": "467bfc49fb6f4b2d39582349a9c0990ad48e3bd0619cb941c673ec1209d7f695",
+        "ru": "b5070b63f4a573d1da108ca61a264d7923b86b085238506ccd702ecdb8c74377",
+        "en": "9f7f5982a246d1a712de2efb5fff4b852a21d9fdf56e589f2d37b25fca064b2c"
+      }
+    },
     "email.refund_or_credit.body": {
       "section": "5. Transactional Emails — Sign-In OTP (`T3`) & Commerce / Parent Pay (`T4`) (`email.*`)",
       "text": {
@@ -267,6 +436,32 @@ export const COPY_U1 = {
         "az": "74cb90eee145bd1b0d46095a2865fc367db5972f8ce345c1db6dac17b53f3747",
         "ru": "a6a09f7c2d1d9b812cb2a0f6c182218065954427f525eb6e8bc4d168c8426fb9",
         "en": "6cc589443b15938b533ec9f2d34d3475e827a9c2172bc1b49b1fb9c31c0cac2e"
+      }
+    },
+    "email.refund_or_credit.outcome_card_refund": {
+      "section": "5. Transactional Emails — Sign-In OTP (`T3`) & Commerce / Parent Pay (`T4`) (`email.*`)",
+      "text": {
+        "az": "karta geri ödəniş",
+        "ru": "возврат средств на карту",
+        "en": "Card Refund"
+      },
+      "sha256": {
+        "az": "ddb94f43ce2f2851c0193c46a2fb2963ba3b85aa057f6e33d6aa82ade3725869",
+        "ru": "6e233b33c5548c89ec5d22cc05348ef07ed96ff3a32e1aa5136a88d638848365",
+        "en": "9322586ae7dae2acea3ad86bd51b334d1e33cd2ed0669fa93fa1a2a10ff7ce65"
+      }
+    },
+    "email.refund_or_credit.outcome_swap_credit": {
+      "section": "5. Transactional Emails — Sign-In OTP (`T3`) & Commerce / Parent Pay (`T4`) (`email.*`)",
+      "text": {
+        "az": "Dəyişmə Krediti (Swap Credit)",
+        "ru": "кредит на замену вуза (Swap Credit)",
+        "en": "Swap Credit"
+      },
+      "sha256": {
+        "az": "7f2eb4e5bbd6ce9fa92732ecf202bc5f7d78f2937396c9c98b85b3ac963c1300",
+        "ru": "ccad6bd2e540303eb2e2e63537fae1843182d7b5c9c19ab13f8dc6b4f190264b",
+        "en": "0f78e02c5c28c63eb0b8ae965566ca73328a3ef3e29c7ebd6d851adeb7803407"
       }
     },
     "email.refund_or_credit.subject": {
@@ -623,40 +818,40 @@ export const COPY_U1 = {
     "scenario_a.body": {
       "section": "4. Scenario A — Post-Payment Ineligibility Modal (`scenario_a.*`)",
       "text": {
-        "az": "Rəsmi universitet qaydalarının dərin yoxlanılması göstərdi ki, cari profiliniz bu proqramın rəsmi tələbinə uyğun gəlmir ({reason}). Sizin pulunuz itmir — aşağıdakı iki seçimdən birini seçin:",
-        "ru": "Глубокая проверка официальных правил вуза показала, что ваш текущий профиль не соответствует обязательному требованию ({reason}). Вы ничего не теряете — выберите удобный вариант:",
-        "en": "Deep verification of official university rules found that your profile does not meet a mandatory requirement ({reason}). Your payment is protected — choose either option below:"
+        "az": "Universitetin rəsmi qaydalarının dərin yoxlanılması göstərdi ki, cari profiliniz bu proqramın məcburi tələbinə uyğun gəlmir ({reason}). Ödədiyiniz məbləğ tam qorunur (geri qaytarılmayan promo-bonuslar istisna olmaqla) — uyğun geri qaytarma üsulunu seçin:",
+        "ru": "Глубокая проверка официальных правил вуза показала, что ваш текущий профиль не соответствует обязательному требованию ({reason}). Оплаченная вами сумма полностью защищена (за вычетом невозвратных промо-бонусов) — выберите удобный способ возврата:",
+        "en": "Deep verification of official university rules found that your profile does not meet a mandatory requirement ({reason}). The amount you paid is protected (excluding non-refundable promo credits) — choose your preferred option below:"
       },
       "sha256": {
-        "az": "f04f4fcda878d68b5f5dfa3938ea76cba83b4f006fc751064f93f4bd83d10684",
-        "ru": "0abcd954e969d6f71c3b298755f2990a9418dbc953bba2541da29060d35ee493",
-        "en": "d0f0b1d8ab1e7e09b42ceef874a925166faea365bd231e69c525ee64ae8a42a6"
+        "az": "82fc7efb586d629d9b63d2c34f8039e4cf50ff3dfc4add7f5dc4d9d6507bd2d8",
+        "ru": "e05d499b0b32743874e5f280afaf6bcb38e1c1146e127fa8fc8f166950600d9c",
+        "en": "902468d4ff9843fe2666af83806a765fcabc6c08e4a345355716ddbc078f7333"
       }
     },
     "scenario_a.btn_refund": {
       "section": "4. Scenario A — Post-Payment Ineligibility Modal (`scenario_a.*`)",
       "text": {
-        "az": "100% Karta Geri Ödəniş (€{amount_eur})",
-        "ru": "100% Возврат на карту (€{amount_eur})",
-        "en": "100% Refund to Card (€{amount_eur})"
+        "az": "Kart ödənişinin qaytarılması (€{amount_eur})",
+        "ru": "Возврат оплаты на карту (€{amount_eur})",
+        "en": "Refund Card Payment (€{amount_eur})"
       },
       "sha256": {
-        "az": "af50c5c2ccbed41fb85d6f930257819c822101763918a6c22a7d255e06be1f02",
-        "ru": "5d29d472e6336c2106cc3d94bcf331cee41a2c508d6bdeef6149b4622ac9c527",
-        "en": "68f2d05363a8b8c7197fb3684538d8e6d155fe0ffbb28353e05001d467aef356"
+        "az": "f5b16ec08f74fba5051891b3558b438e3debd47cbb78a7b39f3d92dd35ecfc0c",
+        "ru": "562c17f7915f6a745e4ac0ca7b958f1212b3e129106124b09e950d12df498bb4",
+        "en": "2241fa8eff883eecb9760a775d0317c037273f2585d6ff33f75dc20e166ef266"
       }
     },
     "scenario_a.btn_swap": {
       "section": "4. Scenario A — Post-Payment Ineligibility Modal (`scenario_a.*`)",
       "text": {
-        "az": "100% Dərhal Dəyişmə Krediti (€{amount_eur})",
-        "ru": "100% Мгновенный кредит на замену вуза (€{amount_eur})",
-        "en": "100% Instant Swap Credit (€{amount_eur})"
+        "az": "Dərhal Dəyişmə Krediti (€{amount_eur})",
+        "ru": "Мгновенный кредит на замену вуза (€{amount_eur})",
+        "en": "Instant Swap Credit (€{amount_eur})"
       },
       "sha256": {
-        "az": "85c092f95374e9bd0b7babdb137aafe218ec9721f844e104c189cb77fc144c62",
-        "ru": "30b3935f8f57e2fcea223263582f41d84e63c76aee99ea5bf8d309c6a9bd24c7",
-        "en": "2a59f7b49945d5e99adc838e8e3a8fa776ac15796c3a9b1cea96c169dd358de2"
+        "az": "c3fe552859d5a9111e15a0441b1661ba966ce8e9fb0b11c3fa4747a6fa6d9f80",
+        "ru": "04329b2dc54296e79536935f2cc702d1f7afe8bf5ad320e492d1effbf617ed72",
+        "en": "08e84a9ad801ed9da2dcc14838642c46c5cc7f3c64d3e095aea9cf4a99878d02"
       }
     },
     "scenario_a.title": {

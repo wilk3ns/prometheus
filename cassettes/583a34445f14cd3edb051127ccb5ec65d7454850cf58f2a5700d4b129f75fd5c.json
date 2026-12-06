@@ -1,0 +1,17 @@
+{
+  "key": "583a34445f14cd3edb051127ccb5ec65d7454850cf58f2a5700d4b129f75fd5c",
+  "material": {
+    "route": "RTE-intake.chat",
+    "promptHash": "2d4c96a14389ef00cf1511b4054a4f62511c2ffd964a8fb8d213b1839a80e53e",
+    "tier": "oa.mini",
+    "excludeFamily": null,
+    "inputHash": "deac61ea18ab360f3ac1a686dd782ec10951c614ba9f389aaf63fa7435d450b3"
+  },
+  "note": "intake-eval ru-05-toefl-legacy-2025: synthesized from the Q6 corpus (RTE-intake.chat, oa.mini)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"reply\":\"Спасибо, я записал ваши данные. Какие направления обучения вас интересуют больше всего?\",\"slot_patches\":[{\"key\":\"target_degree\",\"value\":\"MASTER\"},{\"key\":\"preferred_countries\",\"value\":[\"PL\",\"IT\"]},{\"key\":\"annual_budget_eur\",\"value\":5000},{\"key\":\"exams\",\"value\":[{\"type\":\"TOEFL_IBT\",\"status\":\"OBTAINED\",\"score\":89}]}]}",
+    "inputTokens": 900,
+    "outputTokens": 300
+  }
+}

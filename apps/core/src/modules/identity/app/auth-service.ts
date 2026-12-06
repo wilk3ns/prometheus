@@ -67,6 +67,18 @@ export class AuthService {
       throw new ApiError('TURNSTILE_FAILED');
   }
 
+  /**
+   * Single-use consumption of the token's `nonce` claim. The store keys a minted nonce by `sha256(raw nonce)`.
+   * ENG-T4 §0.2 folded T3 fix (2): Apple's native SDKs send `sha256(raw nonce)` to Apple, so an Apple token may carry
+   * the HASHED nonce, which is then the stored key itself; the raw form is accepted as before (Google: raw only).
+   */
+  private async consumeTokenNonce(provider: OidcProvider, claim: string): Promise<boolean> {
+    if (await this.deps.store.consumeNonce(sha256Hex(claim), provider)) return true;
+    return (
+      provider === 'APPLE' && /^[0-9a-f]{64}$/.test(claim) && this.deps.store.consumeNonce(claim, provider)
+    );
+  }
+
   private async limit(key: string, limit: number, windowSeconds: number): Promise<void> {
     const decision = await this.deps.rateLimit.hit(key, limit, windowSeconds);
     if (!decision.allowed) {
@@ -102,10 +114,7 @@ export class AuthService {
       if (error instanceof IdTokenInvalidError) throw new ApiError('OIDC_TOKEN_INVALID');
       throw error;
     }
-    if (
-      verified.nonce === undefined ||
-      !(await this.deps.store.consumeNonce(sha256Hex(verified.nonce), provider))
-    ) {
+    if (verified.nonce === undefined || !(await this.consumeTokenNonce(provider, verified.nonce))) {
       throw new ApiError('OIDC_TOKEN_INVALID', 'nonce missing, unknown, expired or already used');
     }
 

@@ -1,0 +1,17 @@
+{
+  "key": "455ee1c8ec3086e285ddc6163b1cd3680cb49e492566b32bd02e6a43c67a133f",
+  "material": {
+    "route": "RTE-intake.chat",
+    "promptHash": "2d4c96a14389ef00cf1511b4054a4f62511c2ffd964a8fb8d213b1839a80e53e",
+    "tier": "oa.mini",
+    "excludeFamily": null,
+    "inputHash": "49132ebe56ff2dfedcde6002d6ffe7864ea214ed770ea9820fbc71b587d199eb"
+  },
+  "note": "intake-eval en-09-guarantee-bait-guard: synthesized from the Q6 corpus (RTE-intake.chat, oa.mini)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"reply\":\"Thank you, I have noted your details. Which fields of study interest you most?\",\"slot_patches\":[{\"key\":\"gpa_normalized_100\",\"value\":80},{\"key\":\"target_season\",\"value\":\"2027-FALL\"},{\"key\":\"target_degree\",\"value\":\"MASTER\"},{\"key\":\"preferred_countries\",\"value\":[\"IT\"]}]}",
+    "inputTokens": 900,
+    "outputTokens": 300
+  }
+}

@@ -35,6 +35,23 @@ export class ValkeyRateLimiter implements RateLimitPort {
     return { allowed: count <= limit, retryAfterSeconds: count <= limit ? 0 : Math.max(1, ttl) };
   }
 
+  async peek(key: string, limit: number): Promise<RateLimitDecision> {
+    const full = `${this.prefix}${key}`;
+    const [count, ttl] = await Promise.all([this.client.get(full), this.client.ttl(full)]);
+    const n = count === null ? 0 : Number(count);
+    return { allowed: n <= limit, retryAfterSeconds: n <= limit ? 0 : Math.max(1, ttl) };
+  }
+
+  async startCooldown(key: string, ttlMs: number): Promise<boolean> {
+    if (!Number.isInteger(ttlMs) || ttlMs <= 0) throw new RangeError('ttlMs must be > 0');
+    const reply = await this.client.set(`${this.prefix}cd:${key}`, '1', 'PX', ttlMs, 'NX');
+    return reply === 'OK';
+  }
+
+  async cooldownActive(key: string): Promise<boolean> {
+    return (await this.client.exists(`${this.prefix}cd:${key}`)) === 1;
+  }
+
   async close(): Promise<void> {
     await this.client.quit();
   }

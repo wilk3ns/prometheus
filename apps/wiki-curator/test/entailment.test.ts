@@ -25,7 +25,7 @@ describe('[T3-G8] Q2 value entailment (numbers, ISO dates; booleans / enums not 
     expect(dateEntailed('2027-07-15', 'Deadline: 15 June 2027')).toBe(false);
   });
 
-  it('[MEDIUM-5] JSON-valued citations: every numeric / ISO-date leaf must be entailed by the quote', () => {
+  it('[T4-G8][folded-T3-fix-1] JSON containers are not value-checked (scalar leaves only; no over-quarantine)', () => {
     const english = {
       min_cefr: 'B2',
       accepted_tests: [
@@ -33,13 +33,13 @@ describe('[T3-G8] Q2 value entailment (numbers, ISO dates; booleans / enums not 
         { exam: 'TOEFL_IBT', min_score: 87, valid_from: null },
       ],
     };
-    expect(valueEntailment(english, 'IELTS Academic 6.5 or TOEFL iBT 87 (B2)')).toBe('ENTAILED');
-    expect(valueEntailment(english, 'IELTS Academic 5.5 or TOEFL iBT 87 (B2)')).toBe('NOT_ENTAILED');
-    expect(valueEntailment({ deadline: '2027-07-15' }, 'Applications close on 15 July 2027')).toBe(
-      'ENTAILED',
-    );
-    expect(valueEntailment({ deadline: '2027-07-15' }, 'Applications close in summer')).toBe('NOT_ENTAILED');
-    expect(valueEntailment({ note: 'text', flag: true }, 'anything at all')).toBe('NOT_CHECKED');
+    expect(valueEntailment(english, 'Applicants must hold an English B2 certificate.')).toBe('NOT_CHECKED');
+    expect(valueEntailment({ deadline: '2027-07-15' }, 'Applications close in summer')).toBe('NOT_CHECKED');
+    expect(valueEntailment([6.5, 87], 'IELTS or TOEFL')).toBe('NOT_CHECKED');
+    // a scalar leaf cited on its own path is still checked
+    expect(valueEntailment(6.5, 'IELTS Academic 6.5')).toBe('ENTAILED');
+    expect(valueEntailment(6.5, 'IELTS Academic 5.5')).toBe('NOT_ENTAILED');
+    expect(valueEntailment('2027-07-15', 'Applications close in summer')).toBe('NOT_ENTAILED');
   });
 
   it('booleans and enums are left to quote presence + Agent B (negated prose is never false-quarantined)', () => {

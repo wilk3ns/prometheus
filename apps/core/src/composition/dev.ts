@@ -1,6 +1,8 @@
 import type { AiConfig, CoreConfig } from '@prometheus/config';
 import {
   FileSecretsAdapter,
+  LocalEdgeContext,
+  StripeFake,
   TurnstileTestFake,
   VoiceAgentFake,
   mailpitTransport,
@@ -11,13 +13,15 @@ import { openCoreRuntime, type CoreRuntime } from '../bootstrap.js';
 import type { CoreAdapters } from './adapters.js';
 
 /**
- * LOCAL / TEST composition (ENG-T3 §1 `dev.ts`): `mock-oidc` issuers + JWKS, Mailpit SMTP, the Turnstile
- * test-secret fake and the in-process ElevenLabs fake (real webhook signature scheme). Never reachable from
+ * LOCAL / TEST composition (ENG-T3 §1 / ENG-T4 §1 `dev.ts`): `mock-oidc` issuers + JWKS, Mailpit SMTP, the
+ * Turnstile test-secret fake, the in-process ElevenLabs fake (real webhook signature scheme), `stripe-fake`
+ * (stateful PaymentIntents + real `Stripe-Signature` HMAC) and deterministic test edge headers. Never reachable from
  * `prod.ts` (dependency-cruiser `prod-composition-never-local`).
  */
 export interface DevAdapters extends CoreAdapters {
   readonly voiceFake: VoiceAgentFake;
   readonly turnstile: TurnstileTestFake;
+  readonly stripeFake: StripeFake;
 }
 
 export async function buildDevAdapters(config: CoreConfig): Promise<DevAdapters> {
@@ -26,6 +30,7 @@ export async function buildDevAdapters(config: CoreConfig): Promise<DevAdapters>
   const rateLimit = new ValkeyRateLimiter(config.valkeyUrl);
   const voiceFake = new VoiceAgentFake(await secrets.getSecret('voice_webhook_hmac_secret'));
   const turnstile = new TurnstileTestFake();
+  const stripeFake = new StripeFake(await secrets.getSecret('stripe_webhook_secret'));
   return {
     secrets,
     identityProviders: {
@@ -38,6 +43,9 @@ export async function buildDevAdapters(config: CoreConfig): Promise<DevAdapters>
     rateLimit,
     voiceFake,
     turnstile,
+    payments: stripeFake,
+    stripeFake,
+    edge: new LocalEdgeContext(config.clientIpHeader ?? 'cf-connecting-ip'),
     async close() {
       mail.close();
       await rateLimit.close();
