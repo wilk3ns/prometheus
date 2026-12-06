@@ -249,6 +249,7 @@ export interface CommerceOrderItem {
   id: string;
   item_status: Generated<string>;
   order_id: string;
+  origin_order_id: Generated<string | null>;
   pricing_tier_code: string;
   program_id: string;
   program_season_spec_id: string;

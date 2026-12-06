@@ -153,6 +153,9 @@ describe('[T5-G3][H-1] enterScenarioA: CAS, replay and the swap race', () => {
       }
       seen.add(swapWon ? 'SWAP' : 'VERDICT');
     }
+    // The proof is not that both outcomes occur (timing decides that and is not asserted): it is that for EVERY
+    // interleaving the L4/L5 serialisation + state CAS yields exactly one winner and no double state (asserted per
+    // iteration above), and the CAS-off control below shows the same race WOULD double-book without it.
     expect(seen.size).toBeGreaterThan(0);
   }, 240_000);
 

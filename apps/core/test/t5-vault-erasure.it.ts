@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { S3BlobStoreAdapter } from '@prometheus/infra-adapters/local';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { BlobErasureDrainer, CLAIM_MS } from '../src/modules/vault/infra/blob-erasure-drainer.js';
+import type { BlobEraserPort } from '@prometheus/infra-ports';
 import { call, openHarness, type Harness, type Session } from './support/core-it.js';
 import { adminSql, commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
 import { captureEvents } from './support/voice-it.js';
@@ -301,6 +303,66 @@ describe('[T5-G3][H5][H11] blob-erasure outbox and vault residue', () => {
     await h.runtime.sweep();
     expect(queueFor(id)).toBe(0);
     expect(await cleanVault.get(key)).toBeUndefined();
+  });
+
+  it('[H5] SKIP LOCKED claim: two concurrent drain() calls never delete the same key; a claimed row is invisible until its claim expires', async () => {
+    const ids = Array.from({ length: 8 }, () => randomUUID());
+    const keys = ids.map((id) => `doc/${id}/claim`);
+    const mine = new Set(keys);
+    for (const key of keys)
+      adminSql(`INSERT INTO vault.blob_erasure_queue (bucket, object_key) VALUES ('clean-vault', '${key}')`);
+    const dueMine = () =>
+      Number(
+        adminSql(
+          `SELECT count(*) FROM vault.blob_erasure_queue WHERE object_key LIKE 'doc/%/claim' AND not_before <= now() AND object_key IN (${keys.map((k) => `'${k}'`).join(',')})`,
+        ),
+      );
+    const deletions: string[] = [];
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const slowClean: BlobEraserPort = {
+      bucket: 'clean-vault',
+      deleteObject: async (key: string) => {
+        if (mine.has(key)) deletions.push(key);
+        await gate; // hold every claimant mid-flight so the two drains genuinely overlap
+        return 'ABSENT';
+      },
+      listKeys: () => Promise.resolve([] as string[]),
+    };
+    const drainer = new BlobErasureDrainer(
+      db(),
+      { quarantine: h.runtime.adapters.vaultBlobs.quarantine, cleanVault: slowClean },
+      () => undefined,
+    );
+
+    expect(dueMine()).toBe(8); // control: before any claim every row is due, i.e. visible to a second drainer
+    const a = drainer.drain();
+    const b = drainer.drain();
+    await vi.waitFor(() => expect(dueMine()).toBe(0), { timeout: 10_000 }); // both claims are placed; claimed rows are invisible
+    await new Promise((r) => setTimeout(r, 300));
+    release();
+    const [ra, rb] = await Promise.all([a, b]);
+
+    expect(new Set(deletions).size).toBe(deletions.length); // never the same key twice
+    expect(new Set(deletions)).toEqual(mine); // and every key exactly once
+    expect(deletions).toHaveLength(8);
+    expect(ra.deleted + rb.deleted).toBeGreaterThanOrEqual(8); // other tests' leftover due rows may add to the total
+    expect(queueFor(ids[0] as string)).toBe(0);
+
+    // expiry: a claim (not_before = now + CLAIM_MS) hides the row; once it lapses the row is claimable again
+    const key = `doc/${randomUUID()}/claim`;
+    adminSql(
+      `INSERT INTO vault.blob_erasure_queue (bucket, object_key, not_before) VALUES ('clean-vault', '${key}', now() + interval '${CLAIM_MS} milliseconds')`,
+    );
+    mine.add(key);
+    const before = deletions.length;
+    await drainer.drain();
+    expect(deletions).toHaveLength(before); // still claimed by a (simulated) other drainer
+    adminSql(
+      `UPDATE vault.blob_erasure_queue SET not_before = now() - interval '1 second' WHERE object_key = '${key}'`,
+    );
+    await drainer.drain();
+    expect(deletions.slice(before)).toEqual([key]);
   });
 
   it('WF-21: every sweep tick drains due rows even when no erasure happened (a crash between commit and delete only delays it)', async () => {

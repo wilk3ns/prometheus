@@ -1437,6 +1437,7 @@ CREATE TABLE commerce.order_item (
     entitled_value_eur_cents bigint NOT NULL,
     promo_credit_backed_eur_cents bigint DEFAULT 0 NOT NULL,
     source_payment_legs_json jsonb DEFAULT '[]'::jsonb NOT NULL,
+    origin_order_id uuid GENERATED ALWAYS AS ((((source_payment_legs_json -> 0) ->> 'order_id'::text))::uuid) STORED,
     CONSTRAINT chk_entitled_value_nonneg CHECK ((entitled_value_eur_cents >= 0)),
     CONSTRAINT chk_promo_backed_bounds CHECK (((promo_credit_backed_eur_cents >= 0) AND (promo_credit_backed_eur_cents <= entitled_value_eur_cents))),
     CONSTRAINT chk_refunded_le_entitled CHECK (((refunded_eur_cents >= 0) AND (refunded_eur_cents <= entitled_value_eur_cents))),
@@ -2150,6 +2151,9 @@ CREATE TABLE vault.document (
     purge_after timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chk_document_clean_key CHECK (((clean_blob IS NULL) OR (clean_blob ~ '^doc/[0-9a-f-]{36}/'::text))),
+    CONSTRAINT chk_document_preview_key CHECK (((preview_blob IS NULL) OR (preview_blob ~ '^doc/[0-9a-f-]{36}/'::text))),
+    CONSTRAINT chk_document_quarantine_key CHECK (((quarantine_blob IS NULL) OR (quarantine_blob ~ '^doc/[0-9a-f-]{36}/'::text))),
     CONSTRAINT document_mime_check CHECK ((mime = ANY (ARRAY['application/pdf'::text, 'image/jpeg'::text, 'image/png'::text]))),
     CONSTRAINT document_size_bytes_check CHECK (((size_bytes > 0) AND (size_bytes <= 15728640))),
     CONSTRAINT document_validation_status_check CHECK ((validation_status = ANY (ARRAY['PENDING'::text, 'VALIDATING'::text, 'VALIDATED'::text, 'REJECTED'::text, 'NEEDS_HUMAN_GLANCE'::text])))
@@ -3386,6 +3390,13 @@ CREATE INDEX idx_order_beta_active ON commerce."order" USING btree (status) WHER
 --
 
 CREATE INDEX idx_order_item_order ON commerce.order_item USING btree (order_id);
+
+
+--
+-- Name: idx_order_item_origin; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE INDEX idx_order_item_origin ON commerce.order_item USING btree (origin_order_id) WHERE (origin_order_id IS NOT NULL);
 
 
 --

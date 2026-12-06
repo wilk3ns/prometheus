@@ -18,6 +18,8 @@ export interface ScenarioAEntryFacts {
  * decision is testable and a race test can remove exactly this guard (`t5-scenario-a-entry.it.ts`).
  */
 export function scenarioAStaleReason(f: ScenarioAEntryFacts): ScenarioAStaleReason | undefined {
+  // The item-id comparison is defence in depth: the caller locks the item FROM `application.order_item_id`, so it holds by
+  // construction. The guard that actually refuses a swap that won is the item status check below (SWAPPED_CLOSED is not ACTIVE).
   if (!SCENARIO_A_ENTRY_APP_STATUSES.includes(f.appStatus) || f.appItemId !== f.lockedItemId)
     return 'APP_NOT_RESOLVING';
   if (f.itemStatus !== 'ACTIVE') return 'ITEM_NOT_ACTIVE';

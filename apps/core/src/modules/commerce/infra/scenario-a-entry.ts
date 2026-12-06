@@ -46,7 +46,7 @@ export class KyselyScenarioAEntryStore implements IneligibilityPort {
         return await this.runner.ops((trx) => this.enterIn(trx, input));
       } catch (error) {
         if (!(error instanceof LockSetChanged) || attempt >= LOCK_SET_RETRIES) throw error;
-        this.log({ event: 'LOCK_SET_CHANGED', severity: 'P2', applicationId: input.applicationId });
+        this.log({ event: 'LOCK_SET_CHANGED', severity: 'P1', applicationId: input.applicationId });
       }
     }
   }
