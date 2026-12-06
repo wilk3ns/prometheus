@@ -18,7 +18,14 @@ export type ErasureOutcome =
   | { readonly kind: 'APPLICANT_GONE' }
   /** D1 never ran, or D-CLEAR withdrew it: nothing may be erased without the flag that stops new commerce. */
   | { readonly kind: 'NOT_REQUESTED' }
-  | { readonly kind: 'BLOCKED'; readonly reason: ErasureBlockReason };
+  /** Refused before any erasure statement ran. `facts` is the snapshot decided on; `orphanReservedHeadId` is set when
+   *  the refusal is a credit still RESERVED while no open order or obligation explains it. */
+  | {
+      readonly kind: 'BLOCKED';
+      readonly reason: ErasureBlockReason;
+      readonly facts: ErasureFacts;
+      readonly orphanReservedHeadId?: string;
+    };
 
 /**
  * SQL of U-2 on the commerce side (ENG-T4 §4.4). D1 and the quote cleanup run OUTSIDE L0; D3b is one `commerceTx`:
@@ -33,7 +40,7 @@ export class KyselyErasureStore {
     private readonly ids: IdGen,
   ) {}
 
-  /** D1: stamps the erasure flag (it stops new quotes, orders and checkouts). `false` when the applicant is gone. */
+  /** D1: stamps the erasure flag (it stops new orders and checkouts; quotes stay allowed, a quote is the shopper withdrawing the request, M-k). `false` when the applicant is gone. */
   async markRequested(applicantId: string): Promise<boolean> {
     const r = await sql`
       UPDATE identity.applicant SET deletion_requested_at = coalesce(deletion_requested_at, now())
@@ -46,10 +53,15 @@ export class KyselyErasureStore {
     return deleteQuotesIn(this.db, applicantId);
   }
 
-  /** M-k: the sticky DSR clock starts the first time a deletion is refused for a refund that is still owed. */
-  async startDsrClock(applicantId: string): Promise<void> {
-    await sql`UPDATE identity.applicant SET first_deletion_requested_at = coalesce(first_deletion_requested_at, now())
-               WHERE id = ${applicantId}::uuid`.execute(this.db);
+  /**
+   * M-k: the sticky DSR clock starts the first time a deletion is refused while a refund is still owed. Returns whether
+   * THIS call started it (the P0 pages only then); an already running clock is left untouched.
+   */
+  async startDsrClock(applicantId: string): Promise<boolean> {
+    const r = await sql`
+      UPDATE identity.applicant SET first_deletion_requested_at = now()
+       WHERE id = ${applicantId}::uuid AND first_deletion_requested_at IS NULL`.execute(this.db);
+    return Number(r.numAffectedRows ?? 0n) > 0;
   }
 
   /** D3a: the payment facts without any lock (advisory; D3b repeats them under the locks). */
@@ -70,10 +82,18 @@ export class KyselyErasureStore {
         SELECT deletion_requested_at IS NOT NULL AS requested FROM identity.applicant
          WHERE id = ${applicantId}::uuid`.execute(trx);
       if (flag.rows[0]?.requested !== true) return { kind: 'NOT_REQUESTED' };
-      const reason = decideErasure(await factsIn(trx, applicantId));
-      if (reason !== undefined) return { kind: 'BLOCKED', reason };
+      const facts = await factsIn(trx, applicantId);
+      const reason = decideErasure(facts);
+      if (reason !== undefined) return { kind: 'BLOCKED', reason, facts };
       const credits = await forfeitApplicantCreditsIn(trx, this.ids, applicantId);
-      if ('reservedHeadId' in credits) return { kind: 'BLOCKED', reason: 'SETTLEMENT_IN_FLIGHT' };
+      if ('reservedHeadId' in credits) {
+        return {
+          kind: 'BLOCKED',
+          reason: 'SETTLEMENT_IN_FLIGHT',
+          facts,
+          orphanReservedHeadId: credits.reservedHeadId,
+        };
+      }
       await deleteQuotesIn(trx, applicantId);
       await sql`SELECT compliance.redact_for_account_delete(${applicantId}::uuid)`.execute(trx);
       // NEW-2 / R-12: the 7-year accounting rows stay, with no applicant and no plaintext PII (minor or adult payer)

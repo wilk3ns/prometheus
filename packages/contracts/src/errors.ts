@@ -45,6 +45,14 @@ export const ErrorCode = z.enum([
 ]);
 export type ErrorCode = z.infer<typeof ErrorCode>;
 
+/** Why a U-2 account deletion was refused (machine-readable; the human text is a client-side COPY-U1 string). */
+export const AccountDeleteBlockedReason = z.enum([
+  'SETTLEMENT_IN_FLIGHT',
+  'MANUAL_REFUND_PENDING',
+  'OPEN_PAYMENT_DISPUTE',
+]);
+export type AccountDeleteBlockedReason = z.infer<typeof AccountDeleteBlockedReason>;
+
 export const FieldError = z.strictObject({ path: z.string(), message: z.string() });
 export type FieldError = z.infer<typeof FieldError>;
 
@@ -57,6 +65,8 @@ export const ProblemDetails = z.strictObject({
   field_errors: z.array(FieldError).optional(),
   /** Extra machine-readable members (RFC 9457 §3.2 extension members), e.g. `notice_copy_key`. */
   notice_copy_key: z.string().optional(),
+  /** 409 ACCOUNT_DELETE_PAYMENT_IN_FLIGHT: the typed refusal reason (the contract; `detail` is only a hint). */
+  blocked_reason: AccountDeleteBlockedReason.optional(),
   /** ENG-T4 409 PRICE_CHANGED: the re-validated totals the payer must re-confirm, and their hash. */
   new_totals: z.record(z.string(), z.unknown()).optional(),
   new_priced_sha256: z.string().optional(),
@@ -111,6 +121,7 @@ export class ApiError extends Error {
     readonly extras: {
       readonly fieldErrors?: readonly FieldError[];
       readonly noticeCopyKey?: string;
+      readonly blockedReason?: AccountDeleteBlockedReason;
       readonly retryAfterSeconds?: number;
       /** 409 PRICE_CHANGED extension members. */
       readonly priceChange?: {

@@ -1,6 +1,12 @@
 import { randomInt } from 'node:crypto';
-import type { Locale } from '@prometheus/contracts';
-import type { Database, DB } from '@prometheus/db';
+import { ApiError, type Locale } from '@prometheus/contracts';
+import {
+  PG_FOREIGN_KEY_VIOLATION,
+  pgErrorCode,
+  pgErrorConstraint,
+  type Database,
+  type DB,
+} from '@prometheus/db';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
 import { sql, type Transaction } from 'kysely';
 import { cancelTimersIn, scheduleTimerIn } from '../../apps/index.js';
@@ -56,6 +62,9 @@ function orderRef(seasonCode: string): string {
   return `PRM-${seasonCode.slice(0, 4)}-${tail}`;
 }
 
+/** `commerce.quote.applicant_id -> identity.applicant(id)` (default name Postgres gives the inline FK). */
+const QUOTE_APPLICANT_FK = 'quote_applicant_id_fkey';
+
 export class KyselyOrderStore implements OrderStore {
   constructor(
     private readonly db: Database,
@@ -105,17 +114,24 @@ export class KyselyOrderStore implements OrderStore {
   }
 
   async insertQuote(quote: QuoteRow, cart: PricedCart): Promise<void> {
-    await this.db
-      .insertInto('commerce.quote')
-      .values({
-        id: quote.id,
-        applicant_id: quote.applicantId,
-        inputs_json: inputsToJson(quote.inputs),
-        result_json: JSON.stringify(pricedView(cart.priced)),
-        priced_sha256: quote.pricedSha256,
-        expires_at: quote.expiresAt,
-      })
-      .execute();
+    try {
+      await this.db
+        .insertInto('commerce.quote')
+        .values({
+          id: quote.id,
+          applicant_id: quote.applicantId,
+          inputs_json: inputsToJson(quote.inputs),
+          result_json: JSON.stringify(pricedView(cart.priced)),
+          priced_sha256: quote.pricedSha256,
+          expires_at: quote.expiresAt,
+        })
+        .execute();
+    } catch (error) {
+      // the account was erased between the session check and this insert (D3b won the race): not a server fault
+      if (pgErrorCode(error) === PG_FOREIGN_KEY_VIOLATION && pgErrorConstraint(error) === QUOTE_APPLICANT_FK)
+        throw new ApiError('UNAUTHENTICATED');
+      throw error;
+    }
     // M-k: a customer who goes on shopping has withdrawn the erasure request: the sticky DSR clock stops
     await sql`UPDATE identity.applicant SET first_deletion_requested_at = NULL
                WHERE id = ${quote.applicantId}::uuid AND first_deletion_requested_at IS NOT NULL`.execute(

@@ -17,6 +17,7 @@ import { captureEvents } from './support/voice-it.js';
  */
 const lockDouble = vi.hoisted(() => ({
   skipOrderLocks: false,
+  skipApplicantLock: false,
   afterL1: undefined as undefined | ((trx: unknown) => Promise<void>),
 }));
 
@@ -24,6 +25,8 @@ vi.mock('../src/modules/commerce/infra/locks.js', async (importOriginal) => {
   const real = await importOriginal<typeof Locks>();
   return {
     ...real,
+    lockApplicant: (...a: Parameters<typeof real.lockApplicant>) =>
+      lockDouble.skipApplicantLock ? Promise.resolve(true) : real.lockApplicant(...a),
     lockAllOrdersOf: async (...a: Parameters<typeof real.lockAllOrdersOf>) => {
       if (lockDouble.afterL1 !== undefined) await lockDouble.afterL1(a[0]);
       return lockDouble.skipOrderLocks ? 0 : real.lockAllOrdersOf(...a);
@@ -43,6 +46,7 @@ describe('[T4-G6][U-2][I12][I13][R-9] the erasure is atomic with its payment pre
   });
   afterAll(async () => {
     lockDouble.skipOrderLocks = false;
+    lockDouble.skipApplicantLock = false;
     lockDouble.afterL1 = undefined;
     await h?.close();
   });
@@ -279,38 +283,97 @@ describe('[T4-G6][U-2][I12][I13][R-9] the erasure is atomic with its payment pre
 
   // ---- I12: no commerce write between D1 and the clear ------------------------------------------------------------
 
-  it('[I12] after D1 no order, in either order of arrival: T-CREATE behind D1 sees the flag; D1 behind T-CREATE waits for L1', async () => {
-    const a = await c.buyer('i12-after');
-    const qa = await c.quoteOk(a, [cat.t2, cat.t3]);
-    await sql`UPDATE identity.applicant SET deletion_requested_at = now() WHERE id = ${a.applicantId}::uuid`.execute(
-      db(),
-    );
-    const refused = await c.order(a, qa['quote_id']);
-    expect(refused.status).not.toBe(201);
-    expect(await ordersOf(a.applicantId)).toBe(0);
-
-    // D1 uncommitted: the T-CREATE parks on the applicant row, then reads the flag the moment D1 commits
-    const b = await c.buyer('i12-behind');
-    const qb = await c.quoteOk(b, [cat.t2, cat.t3]);
+  /** The refusal of T-CREATE for an account whose erasure was requested: exactly this status and code. */
+  const expectRefused = (r: { status: number; body: Record<string, unknown> }) => {
+    expect({ status: r.status, code: r.body['code'] }, JSON.stringify(r.body)).toEqual({
+      status: 409,
+      code: 'STATE_CONFLICT',
+    });
+  };
+  /** D1 as an open transaction (the flag is stamped but not yet visible to anybody else). */
+  const openD1 = async (applicantId: string) => {
     let held!: () => void;
     const heldP = new Promise<void>((r) => (held = r));
     let release!: () => void;
     const releaseP = new Promise<void>((r) => (release = r));
-    const d1 = runTx(db(), 'DEFAULT', async (trx) => {
-      await sql`UPDATE identity.applicant SET deletion_requested_at = now() WHERE id = ${b.applicantId}::uuid`.execute(
+    const done = runTx(db(), 'DEFAULT', async (trx) => {
+      await sql`UPDATE identity.applicant SET deletion_requested_at = now() WHERE id = ${applicantId}::uuid`.execute(
         trx,
       );
       held();
       await releaseP;
     });
     await heldP;
+    return { release, done };
+  };
+
+  it('[I12] D1 first: T-CREATE behind a committed D1, and behind an UNCOMMITTED D1 (it parks on L1), is refused 409 STATE_CONFLICT', async () => {
+    const a = await c.buyer('i12-after');
+    const qa = await c.quoteOk(a, [cat.t2, cat.t3]);
+    await sql`UPDATE identity.applicant SET deletion_requested_at = now() WHERE id = ${a.applicantId}::uuid`.execute(
+      db(),
+    );
+    expectRefused(await c.order(a, qa['quote_id']));
+    expect(await ordersOf(a.applicantId)).toBe(0);
+
+    const b = await c.buyer('i12-behind');
+    const qb = await c.quoteOk(b, [cat.t2, cat.t3]);
+    const d1 = await openD1(b.applicantId);
     const creating = c.order(b, qb['quote_id']);
     await sleep(300);
-    release();
-    await d1;
-    const blocked = await creating;
-    expect(blocked.status).not.toBe(201);
+    d1.release();
+    await d1.done;
+    expectRefused(await creating);
     expect(await ordersOf(b.applicantId)).toBe(0);
+  });
+
+  it('[I12] T-CREATE first: D1 waits for the L1 the order transaction holds, so the order is created BEFORE the flag and D2 will close it; afterwards T-CREATE is refused', async () => {
+    const s = await c.buyer('i12-first');
+    await c.quoteOk(s, [cat.t2, cat.t3]);
+    let held!: () => void;
+    const heldP = new Promise<void>((r) => (held = r));
+    let release!: () => void;
+    const releaseP = new Promise<void>((r) => (release = r));
+    const createTx = runTx(db(), 'DEFAULT', async (trx) => {
+      await sql`SELECT 1 FROM identity.applicant WHERE id = ${s.applicantId}::uuid FOR NO KEY UPDATE`.execute(
+        trx,
+      );
+      held();
+      await releaseP;
+    });
+    await heldP;
+    let stamped = false;
+    const d1 = eraser()
+      .prepare(s.applicantId)
+      .finally(() => {
+        stamped = true;
+      });
+    await sleep(400);
+    expect(stamped, 'D1 must wait behind the L1 of the in-flight T-CREATE').toBe(false);
+    release();
+    await createTx;
+    await d1;
+    // D1's quote cleanup removed the old quote; quotes stay allowed while flagged (M-k), orders do not
+    const fresh = await c.quoteOk(s, [cat.t2, cat.t3]);
+    expectRefused(await c.order(s, fresh['quote_id']));
+    expect(await ordersOf(s.applicantId)).toBe(0);
+  });
+
+  it('[I12][control] with L1 removed from T-CREATE (lockApplicant no-op) an order IS created behind an uncommitted D1 (the invariant breaks)', async () => {
+    const s = await c.buyer('i12-mutant');
+    const q = await c.quoteOk(s, [cat.t2, cat.t3]);
+    const d1 = await openD1(s.applicantId);
+    lockDouble.skipApplicantLock = true;
+    let created;
+    try {
+      created = await c.order(s, q['quote_id']);
+    } finally {
+      lockDouble.skipApplicantLock = false;
+      d1.release();
+      await d1.done;
+    }
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    expect(await ordersOf(s.applicantId)).toBe(1);
   });
   const ordersOf = async (applicantId: string) =>
     Number(

@@ -5,4 +5,12 @@ export function pgErrorCode(error: unknown): string | undefined {
   return typeof code === 'string' ? code : undefined;
 }
 
+/** The violated constraint's name of a pg integrity error (`23xxx`), when the driver reports it. */
+export function pgErrorConstraint(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null || !('constraint' in error)) return undefined;
+  const c = error.constraint;
+  return typeof c === 'string' ? c : undefined;
+}
+
+export const PG_FOREIGN_KEY_VIOLATION = '23503';
 export const PG_INSUFFICIENT_PRIVILEGE = '42501';

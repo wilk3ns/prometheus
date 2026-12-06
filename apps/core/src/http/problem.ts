@@ -55,6 +55,7 @@ export function problemBody(error: ApiError, traceId: string): ProblemDetails {
     ...(error.detail === undefined ? {} : { detail: error.detail }),
     ...(error.extras.fieldErrors === undefined ? {} : { field_errors: [...error.extras.fieldErrors] }),
     ...(error.extras.noticeCopyKey === undefined ? {} : { notice_copy_key: error.extras.noticeCopyKey }),
+    ...(error.extras.blockedReason === undefined ? {} : { blocked_reason: error.extras.blockedReason }),
     ...(error.extras.priceChange === undefined
       ? {}
       : {

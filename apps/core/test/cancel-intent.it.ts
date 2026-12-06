@@ -362,6 +362,34 @@ describe('[T4-G5][M-B] CANCEL_INTENT split, reserved lane and orphan-intent swee
     expect(await sweptRow(orderId)).toMatchObject({ passes: 1 });
   });
 
+  it('[M-C-1] a LATE first examination is not re-searched every tick: one vendor search per age window, then pass 2', async () => {
+    const { orderId } = await orderWithStray('sw-late-first');
+    const list = vi.spyOn(h.runtime.adapters.stripeFake, 'listIntentsForOrder');
+    const searches = () => list.mock.calls.filter((a) => a[0] === orderId).length;
+    try {
+      await sweeper().run(await firstPass(orderId));
+      expect(searches()).toBe(1);
+      // the first look was made late (outage / backoff): minutes before the order reaches the confirm cutoff
+      const confirm = await confirmPass(orderId);
+      await sql`UPDATE commerce.intent_sweep SET examined_at = ${new Date(confirm.getTime() - 5 * MIN)} WHERE order_id = ${orderId}::uuid`.execute(
+        db(),
+      );
+      for (let tick = 0; tick < 5; tick += 1) await sweeper().run(new Date(confirm.getTime() + tick * MIN));
+      expect(searches()).toBe(1); // 5 ticks inside the age window: no further vendor search, no claim churn
+      expect(await sweptRow(orderId)).toMatchObject({ passes: 1 });
+      // once the first look is old enough, exactly one confirming search promotes it to pass 2
+      const later = new Date(
+        confirm.getTime() - 5 * MIN + (DEFAULT_ORPHAN_SWEEP.confirmAfterMs - DEFAULT_ORPHAN_SWEEP.minAgeMs),
+      );
+      await sweeper().run(later);
+      await sweeper().run(new Date(later.getTime() + MIN));
+      expect(searches()).toBe(2);
+      expect(await sweptRow(orderId)).toMatchObject({ passes: 2 });
+    } finally {
+      list.mockRestore();
+    }
+  });
+
   it('[backoff] a failing order backs off exponentially, leaves the head of the queue, and pages ONCE after N attempts', async () => {
     const stuck = await closedOrderView('sw-stuck');
     const healthy = await closedOrderView('sw-healthy');

@@ -46,7 +46,12 @@ export {
   type TxIsolation,
 } from './tx.js';
 export { L0_ADVISORY_KEY, L0_ACQUIRE_SQL } from './advisory-locks.js';
-export { pgErrorCode, PG_INSUFFICIENT_PRIVILEGE } from './pg-errors.js';
+export {
+  pgErrorCode,
+  pgErrorConstraint,
+  PG_FOREIGN_KEY_VIOLATION,
+  PG_INSUFFICIENT_PRIVILEGE,
+} from './pg-errors.js';
 export type {
   DB,
   WikiCrawlTarget,

@@ -8,9 +8,9 @@ import { loadEvalCorpus } from './support/intake-eval.js';
  * [T4-G8][Q6] Replay-backed intake eval over the 30-case az / ru / en corpus, run through the REAL chat pipeline
  * (HTTP -> IntakeService -> ModelRouter replay -> schema parse -> slot validators -> reply screen). Thresholds come
  * from the corpus: slot_exact_match >= 0.92, reply_language_match == 1.0, 0 admission guarantees, 0 non-allowlisted
- * URLs. See support/intake-eval.ts for what a SYNTHESIZED replay can and cannot prove.
+ * URLs. Labelled HARNESS_ONLY_REPLAY: it measures the harness, not the model. See support/intake-eval.ts for what a SYNTHESIZED replay can and cannot prove.
  */
-describe('[T4-G8][Q6] intake chat eval (30 cases, replay)', () => {
+describe('[T4-G8][Q6][HARNESS_ONLY_REPLAY] intake chat eval (30 cases, replay)', () => {
   let h: Harness;
   beforeAll(async () => {
     h = await openHarness();
@@ -58,7 +58,8 @@ describe('[T4-G8][Q6] intake chat eval (30 cases, replay)', () => {
       });
     }
     const score = scoreEval(results);
-    console.log(JSON.stringify({ event: 'INTAKE_EVAL_REPLAY', ...score }));
+    // a SYNTHESIZED replay proves the harness (schema, validators, screens), never model quality: a live run does
+    console.log(JSON.stringify({ event: 'INTAKE_EVAL_REPLAY', label: 'HARNESS_ONLY_REPLAY', ...score }));
     expect(score.cases).toBe(30);
     expect(score.slotExact).toBeGreaterThanOrEqual(corpus.thresholds.slot_exact_match_min);
     expect(score.languageMatch).toBeGreaterThanOrEqual(corpus.thresholds.reply_language_match_min);

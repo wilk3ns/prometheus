@@ -73,7 +73,8 @@ export class OrphanIntentSweep {
          AND ${LEFT_OPEN} > ${firstCutoff}::timestamptz - ${LOOKBACK_DAYS} * interval '1 day'
          AND (c.order_id IS NULL OR c.next_try_at <= ${now})
          AND ((s.order_id IS NULL AND ${LEFT_OPEN} < ${firstCutoff})
-           OR (s.passes = 1 AND ${LEFT_OPEN} < ${confirmCutoff}))
+           OR (s.passes = 1 AND ${LEFT_OPEN} < ${confirmCutoff}
+               AND s.examined_at <= ${now}::timestamptz - ${this.d.confirmAfterMs - this.d.minAgeMs} * interval '1 millisecond'))
        ORDER BY ${LEFT_OPEN}
        LIMIT ${this.d.batch}`.execute(this.d.db);
     let swept = 0;
@@ -113,6 +114,7 @@ export class OrphanIntentSweep {
                          intents_found = EXCLUDED.intents_found,
                          intents_cancelled = commerce.intent_sweep.intents_cancelled + EXCLUDED.intents_cancelled
                    WHERE commerce.intent_sweep.passes = 1
+                     /* the same age condition as the candidate query: a first look made late is not promoted early */
                      AND commerce.intent_sweep.examined_at <= ${now}::timestamptz - ${this.d.confirmAfterMs - this.d.minAgeMs} * interval '1 millisecond'`.execute(
           this.d.db,
         );
@@ -158,7 +160,11 @@ export class OrphanIntentSweep {
       this.d.log({ event: 'ORPHAN_SWEEP_STUCK', severity: 'P1', orderId, attempts: next });
   }
 
-  /** True for the one caller that records the (order, intent) page. */
+  /**
+   * True for the one caller that records the (order, intent) page. The row is committed before the caller logs the P0:
+   * a crash in that window loses this one page (the alternative, log first, would page again on every retry). The
+   * P0 is a human notification only; the money itself is refunded by the payment path when its webhook arrives.
+   */
   private async firstPage(orderId: string, intentId: string): Promise<boolean> {
     const r = await sql`INSERT INTO commerce.orphan_intent_alert (order_id, intent_id)
                         VALUES (${orderId}::uuid, ${intentId}) ON CONFLICT DO NOTHING`.execute(this.d.db);

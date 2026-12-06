@@ -6,3 +6,4 @@
 export { itConnection } from './it-env.js';
 export { adminSql, adminCleanupTx, assertAdminSqlTarget } from './admin-sql.js';
 export * from './pg-fault-support.js';
+export { ensureOriginRule, type OriginRuleSeed } from './origin-rule.js';

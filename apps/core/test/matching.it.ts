@@ -4,7 +4,7 @@ import { sql } from 'kysely';
 import { loadAiConfig, loadCoreConfig } from '@prometheus/config';
 import type { ApplicantMatchInput, MatchResult } from '@prometheus/contracts';
 import { connectAs, PG_INSUFFICIENT_PRIVILEGE, pgErrorCode, type Database } from '@prometheus/db';
-import { itConnection } from '@prometheus/db/testing';
+import { ensureOriginRule, itConnection } from '@prometheus/db/testing';
 import { openDevRuntime, type DevRuntime } from '../src/composition/dev.js';
 import { buildApp } from '../src/http/app.js';
 
@@ -139,22 +139,16 @@ describe('[T2-G7] $0 matching as app_core (SQL catalog + L2 pg_trgm + HTTP dev e
       .insertInto('wiki.program_season_spec')
       .values(spec(ids.draft, { wiki_status: 'DRAFT' }))
       .execute();
-    await writer
-      .insertInto('wiki.origin_equivalency_rule')
-      .values({
-        id: randomUUID(),
-        destination_country_iso2: 'PL',
-        citizenship_country: 'AZ',
-        diploma_origin_country: 'AZ',
-        diploma_type: 'CIS_11YR_ATTESTAT',
-        admission_season: season,
-        equivalency_policy: 'DIRECT_WITH_NATIONAL_STATEMENT',
-        national_recognition_lead_days: 60,
-        ru_sector_translation_exempt: true,
-        legalization_rules_json: '{}',
-        verification_depth: 'BASELINE',
-      })
-      .execute();
+    await ensureOriginRule(writer, {
+      destination_country_iso2: 'PL',
+      citizenship_country: 'AZ',
+      diploma_origin_country: 'AZ',
+      diploma_type: 'CIS_11YR_ATTESTAT',
+      admission_season: season,
+      equivalency_policy: 'DIRECT_WITH_NATIONAL_STATEMENT',
+      national_recognition_lead_days: 60,
+      ru_sector_translation_exempt: true,
+    });
     core = await openDevRuntime(loadCoreConfig(process.env), loadAiConfig(process.env));
   });
 

@@ -1,4 +1,4 @@
-import { ApiError } from '@prometheus/contracts';
+import { ApiError, type AccountDeleteBlockedReason } from '@prometheus/contracts';
 import type { Trx } from '../infra/commerce-runner.js';
 import {
   SETTLEMENT_RETRY_AFTER_S,
@@ -13,7 +13,8 @@ import type { OrderStore } from './ports.js';
 export interface ErasureStore {
   markRequested(applicantId: string): Promise<boolean>;
   deleteQuotes(applicantId: string): Promise<number>;
-  startDsrClock(applicantId: string): Promise<void>;
+  /** `true` only when this call started the clock. */
+  startDsrClock(applicantId: string): Promise<boolean>;
   facts(applicantId: string): Promise<ErasureFacts>;
   erase(applicantId: string, erase: (trx: Trx) => Promise<boolean>): Promise<ErasureOutcome>;
 }
@@ -29,6 +30,12 @@ export interface ErasureDeps {
 }
 
 const POLL_MS = 200;
+
+/** The domain's refusal reasons and the wire contract's must stay the same set (compile-time, both directions). */
+type Exact<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never;
+const REASONS_MATCH_CONTRACT: Exact<ErasureBlockReason, AccountDeleteBlockedReason> = true;
+void REASONS_MATCH_CONTRACT;
+
 /** D2 wait for the closes of the open orders (ENG-T4 §4.4: <= 10 s). */
 export const ACCOUNT_DELETE_CLOSE_WAIT_MS = 10_000;
 /** COPY-U1 keys the client renders for a blocked deletion (no string lives in the backend). */
@@ -51,8 +58,9 @@ export class AccountErasureService {
     if (!(await this.d.store.markRequested(applicantId))) throw new ApiError('UNAUTHENTICATED');
     await this.d.store.deleteQuotes(applicantId);
     await this.closeOpenOrders(applicantId);
-    const reason = decideErasure(await this.d.store.facts(applicantId));
-    if (reason !== undefined) await this.refuse(applicantId, reason);
+    const facts = await this.d.store.facts(applicantId);
+    const reason = decideErasure(facts);
+    if (reason !== undefined) await this.refuse(applicantId, reason, facts);
   }
 
   /** D3b. `erase` is identity's part (OTP purge + cascade), executed LAST inside the same transaction. */
@@ -67,7 +75,7 @@ export class AccountErasureService {
         // D-CLEAR withdrew the flag between D1 and D3b (the request sat for more than 10 minutes): start over
         throw new ApiError('STATE_CONFLICT', 'the deletion request expired; retry');
       case 'BLOCKED':
-        return this.refuse(applicantId, out.reason);
+        return this.refuse(applicantId, out.reason, out.facts, out.orphanReservedHeadId);
     }
   }
 
@@ -94,15 +102,37 @@ export class AccountErasureService {
     }
   }
 
-  private async refuse(applicantId: string, reason: ErasureBlockReason): Promise<never> {
+  /**
+   * Every refusal is a typed 409. Side effects: the DSR clock (M-k) starts whenever a refund is owed, whatever reason
+   * takes precedence, and pages P0 only when it newly starts (later refusals are info); a credit RESERVED with no
+   * order or obligation behind it is a P1 (nothing self-heals it before T5). Alert/log names are UPPER_SNAKE.
+   */
+  private async refuse(
+    applicantId: string,
+    reason: ErasureBlockReason,
+    facts: ErasureFacts,
+    orphanReservedHeadId?: string,
+  ): Promise<never> {
     const copyKey = NOTICE[reason];
-    if (reason === 'MANUAL_REFUND_PENDING') {
-      await this.d.store.startDsrClock(applicantId);
-      this.d.log({ event: 'ACCOUNT_DELETE_BLOCKED_MANUAL_REFUND', severity: 'P0', applicantId, copyKey });
-    } else if (reason === 'OPEN_PAYMENT_DISPUTE') {
-      this.d.log({ event: 'ACCOUNT_DELETE_BLOCKED_DISPUTE', severity: 'P1', applicantId, copyKey });
+    const clockStarted = facts.manualRefundPending && (await this.d.store.startDsrClock(applicantId));
+    if (clockStarted) {
+      this.d.log({ event: 'ACCOUNT_DELETE_BLOCKED_MANUAL_REFUND', severity: 'P0', applicantId, reason });
+    } else {
+      this.d.log({ event: 'ACCOUNT_DELETE_REFUSED', severity: 'P3', applicantId, reason });
+    }
+    if (reason === 'OPEN_PAYMENT_DISPUTE') {
+      this.d.log({ event: 'ACCOUNT_DELETE_BLOCKED_DISPUTE', severity: 'P1', applicantId });
+    }
+    if (orphanReservedHeadId !== undefined) {
+      this.d.log({
+        event: 'ACCOUNT_DELETE_ORPHAN_CREDIT_RESERVATION',
+        severity: 'P1',
+        applicantId,
+        reservedHeadId: orphanReservedHeadId,
+      });
     }
     throw new ApiError('ACCOUNT_DELETE_PAYMENT_IN_FLIGHT', reason, {
+      blockedReason: reason,
       ...(copyKey === undefined ? {} : { noticeCopyKey: copyKey }),
       ...(reason === 'SETTLEMENT_IN_FLIGHT' ? { retryAfterSeconds: SETTLEMENT_RETRY_AFTER_S } : {}),
     });
