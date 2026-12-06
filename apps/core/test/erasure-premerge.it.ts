@@ -289,7 +289,7 @@ describe('[T4-G6][U-2] erasure pre-merge rulings', () => {
 
   // ---- M-C-4: the flag stops new orders and checkouts; a quote racing D3b ---------------------------------------------
 
-  it('[CONSULT-8 M-C-4] while deletion_requested_at is set T-CREATE and /pay/checkout refuse', async () => {
+  it('[CONSULT-8 M-C-4] while deletion_requested_at is set /pay/checkout and T-CREATE refuse (positive control: the same checkout succeeds unflagged)', async () => {
     const a = await c.buyer('flag-create');
     const q = await c.quoteOk(a, [cat.t2, cat.t3]);
     const parentQuote = await c.quoteOk(a, [cat.t1, cat.t3b]);
@@ -300,24 +300,44 @@ describe('[T4-G6][U-2] erasure pre-merge rulings', () => {
     });
     expect(link.status, JSON.stringify(link.body)).toBe(201);
     const token = String(link.body['share_url']).split('#')[1] ?? '';
-    adminSql(`UPDATE identity.applicant SET deletion_requested_at = now() WHERE id = '${a.applicantId}'`);
-    const created = await c.order(a, q['quote_id']);
-    expect(created.status, JSON.stringify(created.body)).toBe(409);
-    expect(created.body['code']).toBe('STATE_CONFLICT');
-    const checkout = await call(h, 'POST', '/api/v1/pay/checkout', {
-      body: {
-        token,
-        locale: 'en',
-        priced_sha256: parentQuote['priced_sha256'],
-        attestations: attestations('en'),
-        idempotency_key: randomUUID(),
-      },
-      headers: { 'x-test-ip-country': 'AZ' },
+    const orderId = String(link.body['order_id']);
+    const setFlag = (on: boolean) =>
+      adminSql(
+        `UPDATE identity.applicant SET deletion_requested_at = ${on ? 'now()' : 'NULL'} WHERE id = '${a.applicantId}'`,
+      );
+    const payCheckout = () =>
+      call(h, 'POST', '/api/v1/pay/checkout', {
+        body: {
+          token,
+          locale: 'en',
+          priced_sha256: parentQuote['priced_sha256'],
+          attestations: attestations('en'),
+          idempotency_key: randomUUID(),
+        },
+        headers: { 'x-test-ip-country': 'AZ' },
+      });
+
+    setFlag(true);
+    const refused = await payCheckout();
+    expect({ status: refused.status, code: refused.body['code'] }, JSON.stringify(refused.body)).toEqual({
+      status: 409,
+      code: 'STATE_CONFLICT',
     });
-    expect(checkout.status, JSON.stringify(checkout.body)).toBeGreaterThanOrEqual(400);
-    expect(checkout.status).toBeLessThan(500);
-    const order = await c.orderRow(String(link.body['order_id']));
-    expect(order.provider_payment_intent_id).toBeNull(); // no PaymentIntent was minted for a flagged account
+    expect((await c.orderRow(orderId)).provider_payment_intent_id).toBeNull(); // no PaymentIntent for a flagged account
+
+    // positive control: the very same request succeeds once the flag is withdrawn (the refusal above is the flag's doing)
+    setFlag(false);
+    const ok = await payCheckout();
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    expect((await c.orderRow(orderId)).provider_payment_intent_id).not.toBeNull();
+
+    // T-CREATE is refused too (it first supersedes the open order, CART_EDIT, as for any new order attempt)
+    setFlag(true);
+    const created = await c.order(a, q['quote_id']);
+    expect({ status: created.status, code: created.body['code'] }, JSON.stringify(created.body)).toEqual({
+      status: 409,
+      code: 'STATE_CONFLICT',
+    });
   });
 
   it('[CONSULT-8 M-C-4][barrier] POST /cart/quote racing D3b: the insert hits the erased applicant (FK 23503) and is a 401 problem+json, not a 500', async () => {
