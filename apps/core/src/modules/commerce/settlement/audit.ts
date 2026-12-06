@@ -2,6 +2,7 @@ import type { Database } from '@prometheus/db';
 import { runTx } from '@prometheus/db';
 import { sql } from 'kysely';
 import { requestClose } from './close-requests.js';
+import { DeletionAudit } from './deletion-audit.js';
 import type { ObligationWriter } from '../infra/obligation-store.js';
 import type { OrphanIntentSweep } from './orphan-intents.js';
 
@@ -17,7 +18,8 @@ import type { OrphanIntentSweep } from './orphan-intents.js';
  *  5. expired, unreferenced quotes are purged (F-4);
  *  6. settled orders are examined once for PaymentIntents nobody attached (`OrphanIntentSweep`, vendor I/O outside any
  *     transaction): each payable one gets a durable `CANCEL_INTENT`;
- *  7. a manual payout claimed by an operator and neither settled nor aborted within `claimStaleAfterMs` raises P0
+ *  7. U-2 hygiene (`DeletionAudit`): `D-CLEAR` of stale erasure flags, the DSR clock reset and its day-20 P0;
+ *  8. a manual payout claimed by an operator and neither settled nor aborted within `claimStaleAfterMs` raises P0
  *     `CLAIM_STALE` (a claimed obligation leaves the backlog count, so without this the money owed could go silent).
  *
  * Alert dedupe lives in process memory: after a restart, or on another replica, the same alert repeats once. That is
@@ -39,6 +41,7 @@ export interface AuditOutcome {
   readonly closesEnqueued: number;
   readonly quotesPurged: number;
   readonly orphanIntentsCancelled: number;
+  readonly deletionFlagsCleared: number;
 }
 
 /** M-l: a receipt (VOS55) during a mailer outage is P1 after 60 s and P0 after 15 min; every other kind 10 min / 1 h. */
@@ -55,7 +58,11 @@ export class SettlementAudit {
   /** Highest severity already raised per obligation: an alert fires once per severity crossing, not once per sweep. */
   private readonly alerted = new Map<string, 'P1' | 'P0'>();
 
-  constructor(private readonly d: AuditDeps) {}
+  private readonly deletions: DeletionAudit;
+
+  constructor(private readonly d: AuditDeps) {
+    this.deletions = new DeletionAudit(d.db, d.log);
+  }
 
   async run(now: Date): Promise<AuditOutcome> {
     const { db, writer, log } = this.d;
@@ -123,11 +130,16 @@ export class SettlementAudit {
         quotesPurged: Number(purged.numAffectedRows ?? 0n),
       };
     });
+    const deletion = await this.deletions.run(now);
     await this.alertManual(now);
     await this.alertStaleClaims(now);
     if (kicks.length > 0) await this.d.kick(kicks).catch(() => undefined);
     const orphans = await this.d.orphanIntents.run(now).catch(() => ({ ordersSwept: 0, cancelsEnqueued: 0 }));
-    return { ...out, orphanIntentsCancelled: orphans.cancelsEnqueued };
+    return {
+      ...out,
+      orphanIntentsCancelled: orphans.cancelsEnqueued,
+      deletionFlagsCleared: deletion.flagsCleared,
+    };
   }
 
   private alertAged(rows: ReadonlyArray<{ id: string; kind: string; age_s: number }>): void {

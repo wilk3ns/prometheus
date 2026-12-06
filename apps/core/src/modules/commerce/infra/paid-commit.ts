@@ -211,7 +211,7 @@ export class PaidCommitter {
         await this.recordEvidence(trx, order, pi, d.evidence);
         await trx
           .updateTable('commerce.order')
-          .set({ status: 'FAILED' })
+          .set({ status: 'FAILED', closed_at: sql`coalesce(closed_at, now())` })
           .where('id', '=', order.id)
           .where('status', 'in', ['PENDING_PAYMENT', 'PENDING_PARENT', 'CANCELLED'])
           .execute();
@@ -296,6 +296,7 @@ export class PaidCommitter {
       .set({
         status: 'PAID',
         paid_at: sql`now()`,
+        closed_at: sql`coalesce(closed_at, now())`,
         payer_email: sql`coalesce(${facts?.payerEmail ?? null}::text, payer_email, guardian_email)`,
       })
       .where('id', '=', order.id)

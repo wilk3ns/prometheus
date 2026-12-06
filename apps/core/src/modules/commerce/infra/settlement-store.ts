@@ -139,7 +139,7 @@ export class SettlementStore {
     await releaseForOrderIn(trx, orderId);
     await trx
       .updateTable('commerce.order')
-      .set({ status: 'CANCELLED', close_reason: reason })
+      .set({ status: 'CANCELLED', close_reason: reason, closed_at: sql`now()` })
       .where('id', '=', orderId)
       .execute();
     const links = await trx

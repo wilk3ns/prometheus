@@ -44,7 +44,6 @@ const TITLES: Readonly<Record<ErrorCode, string>> = {
   SERVICE_UNAVAILABLE: 'Service temporarily unavailable; retry shortly',
   UPGRADE_SWAP_DEFERRED_TO_T5: 'Upgrade swaps are not available yet',
   SCENARIO_A_DEFERRED_TO_T5: 'The Scenario A choice is not available yet',
-  ACCOUNT_DELETE_DEFERRED_TO_M_C: 'Account deletion is unavailable for accounts with payment history',
 };
 
 export function problemBody(error: ApiError, traceId: string): ProblemDetails {

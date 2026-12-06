@@ -1,0 +1,110 @@
+import { ApiError } from '@prometheus/contracts';
+import type { Trx } from '../infra/commerce-runner.js';
+import {
+  SETTLEMENT_RETRY_AFTER_S,
+  decideErasure,
+  type ErasureBlockReason,
+  type ErasureFacts,
+} from '../domain/erasure.js';
+import type { ErasureOutcome } from '../infra/kysely-erasure-store.js';
+import type { OrderStore } from './ports.js';
+
+/** Persistence of U-2 for commerce (implemented by `KyselyErasureStore`). */
+export interface ErasureStore {
+  markRequested(applicantId: string): Promise<boolean>;
+  deleteQuotes(applicantId: string): Promise<number>;
+  startDsrClock(applicantId: string): Promise<void>;
+  facts(applicantId: string): Promise<ErasureFacts>;
+  erase(applicantId: string, erase: (trx: Trx) => Promise<boolean>): Promise<ErasureOutcome>;
+}
+
+export interface ErasureDeps {
+  readonly store: ErasureStore;
+  readonly orders: Pick<OrderStore, 'openOrderIds' | 'requestClose'>;
+  readonly kick: (obligationIds: readonly string[]) => Promise<void>;
+  readonly log: (event: Record<string, unknown>) => void;
+  /** D2: how long the closes of the open orders are awaited (spec: 10 s). */
+  readonly closeWaitMs: number;
+  readonly sleep?: (ms: number) => Promise<void>;
+}
+
+const POLL_MS = 200;
+/** D2 wait for the closes of the open orders (ENG-T4 §4.4: <= 10 s). */
+export const ACCOUNT_DELETE_CLOSE_WAIT_MS = 10_000;
+/** COPY-U1 keys the client renders for a blocked deletion (no string lives in the backend). */
+const NOTICE: Readonly<Partial<Record<ErasureBlockReason, string>>> = {
+  MANUAL_REFUND_PENDING: 'account.delete.blocked_manual_refund',
+  OPEN_PAYMENT_DISPUTE: 'account.delete.blocked_dispute',
+};
+
+/**
+ * U-2 on the commerce side (ENG-T4 §4.4): `D1 -> quotes -> D2 -> D3a` BEFORE the destructive hooks of other modules, and
+ * `D3b` (the authoritative, locked, atomic erasure) AFTER them. Identity owns the sequence; this class owns what is
+ * commerce's: the erasure flag, the closes of open orders, the payment predicate, credits, redaction and the order
+ * anonymisation. It never decides alone: every refusal is the pure `decideErasure` over facts read from the database.
+ */
+export class AccountErasureService {
+  constructor(private readonly d: ErasureDeps) {}
+
+  /** D1, quote cleanup (outside L0), D2, D3a. Throws a typed 409 when the account cannot be erased now. */
+  async prepare(applicantId: string): Promise<void> {
+    if (!(await this.d.store.markRequested(applicantId))) throw new ApiError('UNAUTHENTICATED');
+    await this.d.store.deleteQuotes(applicantId);
+    await this.closeOpenOrders(applicantId);
+    const reason = decideErasure(await this.d.store.facts(applicantId));
+    if (reason !== undefined) await this.refuse(applicantId, reason);
+  }
+
+  /** D3b. `erase` is identity's part (OTP purge + cascade), executed LAST inside the same transaction. */
+  async finalize(applicantId: string, erase: (trx: Trx) => Promise<boolean>): Promise<boolean> {
+    const out = await this.d.store.erase(applicantId, erase);
+    switch (out.kind) {
+      case 'ERASED':
+        return true;
+      case 'APPLICANT_GONE':
+        return false;
+      case 'NOT_REQUESTED':
+        // D-CLEAR withdrew the flag between D1 and D3b (the request sat for more than 10 minutes): start over
+        throw new ApiError('STATE_CONFLICT', 'the deletion request expired; retry');
+      case 'BLOCKED':
+        return this.refuse(applicantId, out.reason);
+    }
+  }
+
+  /**
+   * D2: `CLOSE_ORDER('OPS')` for every open order, then wait (bounded) for them and for the obligations they spawn. A
+   * refused deletion leaves the closes alive (M-p): the unpaid orders end up cancelled either way.
+   */
+  private async closeOpenOrders(applicantId: string): Promise<void> {
+    const open = await this.d.orders.openOrderIds(applicantId);
+    if (open.length === 0) return;
+    const ids: string[] = [];
+    for (const orderId of open) {
+      const id = await this.d.orders.requestClose(orderId, 'OPS');
+      if (id !== undefined) ids.push(id);
+    }
+    if (ids.length > 0) await this.d.kick(ids).catch(() => undefined);
+    const sleep = this.d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+    const deadline = Date.now() + this.d.closeWaitMs;
+    for (;;) {
+      const f = await this.d.store.facts(applicantId);
+      if (!f.openOrder && !f.openObligation) return;
+      if (Date.now() >= deadline) return;
+      await sleep(POLL_MS);
+    }
+  }
+
+  private async refuse(applicantId: string, reason: ErasureBlockReason): Promise<never> {
+    const copyKey = NOTICE[reason];
+    if (reason === 'MANUAL_REFUND_PENDING') {
+      await this.d.store.startDsrClock(applicantId);
+      this.d.log({ event: 'ACCOUNT_DELETE_BLOCKED_MANUAL_REFUND', severity: 'P0', applicantId, copyKey });
+    } else if (reason === 'OPEN_PAYMENT_DISPUTE') {
+      this.d.log({ event: 'ACCOUNT_DELETE_BLOCKED_DISPUTE', severity: 'P1', applicantId, copyKey });
+    }
+    throw new ApiError('ACCOUNT_DELETE_PAYMENT_IN_FLIGHT', reason, {
+      ...(copyKey === undefined ? {} : { noticeCopyKey: copyKey }),
+      ...(reason === 'SETTLEMENT_IN_FLIGHT' ? { retryAfterSeconds: SETTLEMENT_RETRY_AFTER_S } : {}),
+    });
+  }
+}

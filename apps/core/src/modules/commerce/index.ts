@@ -71,12 +71,21 @@ export {
   type RequestFacts,
 } from './app/checkout-service.js';
 export { PayService, type PayIdempotencyPort } from './app/pay-service.js';
+export { PostPaymentService, type RedactionPort } from './app/post-payment-service.js';
 export {
-  PostPaymentService,
-  commerceCleanupHook,
-  commerceErasureGate,
-  type RedactionPort,
-} from './app/post-payment-service.js';
+  ACCOUNT_DELETE_CLOSE_WAIT_MS,
+  AccountErasureService,
+  type ErasureDeps,
+  type ErasureStore,
+} from './app/erasure-service.js';
+export {
+  decideErasure,
+  DISPUTE_HOLD_DAYS,
+  DSR_ESCALATION_DAYS,
+  SETTLEMENT_RETRY_AFTER_S,
+  type ErasureBlockReason,
+  type ErasureFacts,
+} from './domain/erasure.js';
 export { assertAttestations, renderReceipt, WAIVER_KEYS, GUARDIAN_KEY } from './app/copy-bound.js';
 export {
   CommerceRunner,
@@ -97,12 +106,17 @@ export { PaidCommitter, type SignalHasher } from './infra/paid-commit.js';
 export { SettlementStore } from './infra/settlement-store.js';
 export { KyselyOrderStore } from './infra/kysely-order-store.js';
 export { KyselyPostPaymentStore } from './infra/kysely-post-payment-store.js';
+export { KyselyErasureStore, type ErasureOutcome } from './infra/kysely-erasure-store.js';
 export { KyselySwapStore } from './infra/kysely-swap-store.js';
 export { guardMailAgainstL0, guardPaymentsAgainstL0 } from './infra/l0-guard.js';
 export { SettlementHandlers } from './settlement/handlers.js';
 export { SettlementDriver, DEFAULT_DRIVER } from './settlement/driver.js';
 export { SettlementAudit } from './settlement/audit.js';
-export { OrphanIntentSweep, DEFAULT_ORPHAN_SWEEP } from './settlement/orphan-intents.js';
+export {
+  OrphanIntentSweep,
+  DEFAULT_ORPHAN_SWEEP,
+  STUCK_AFTER_ATTEMPTS,
+} from './settlement/orphan-intents.js';
 export { ReceiptSender } from './settlement/receipts.js';
 export { StripeWebhooks } from './settlement/webhooks.js';
 export { commerceTimerHandlers } from './settlement/timers.js';

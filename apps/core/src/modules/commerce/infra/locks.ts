@@ -73,3 +73,30 @@ export async function lockItem(
     .forUpdate()
     .executeTakeFirst();
 }
+
+/**
+ * L1 in its STRONG form for U-2 D3b: the applicant `FOR UPDATE` conflicts with every writer's `FOR NO KEY UPDATE`
+ * (checkout, the REJECTED evidence gate, swaps), so once it is held nobody can add commerce history for the applicant.
+ * `false` when the applicant is already gone.
+ */
+export async function lockApplicantForErasure(trx: Trx, applicantId: string): Promise<boolean> {
+  const r = await trx
+    .selectFrom('identity.applicant')
+    .select('id')
+    .where('id', '=', applicantId)
+    .forUpdate()
+    .executeTakeFirst();
+  return r !== undefined;
+}
+
+/** L2 for EVERY order of the applicant, in id order (a fixed order cannot deadlock with another multi-order locker). */
+export async function lockAllOrdersOf(trx: Trx, applicantId: string): Promise<number> {
+  const rows = await trx
+    .selectFrom('commerce.order')
+    .select('id')
+    .where('applicant_id', '=', applicantId)
+    .orderBy('id')
+    .forUpdate()
+    .execute();
+  return rows.length;
+}

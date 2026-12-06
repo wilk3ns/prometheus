@@ -98,16 +98,16 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
     );
   });
 
-  it('[U-2 ruling][M-10][M-A gate] a processing payment: DELETE /account is refused (503 until M-C) and nothing is touched', async () => {
+  it('[U-2 ruling][M-10][M-C] a processing payment: DELETE /account is 409 ACCOUNT_DELETE_PAYMENT_IN_FLIGHT (Retry-After 900) and nothing is destroyed', async () => {
     const s = await c.buyer('u2-inflight');
     await c.earn(s.applicantId, 'SWAP_CREDIT', 1000);
     const { orderId, intentId } = await c.placeOrder(s, [cat.t2, cat.t3]);
     c.fake().confirm(intentId, { outcome: 'processing' });
     const del = await call(h, 'DELETE', '/api/v1/account', { token: s.accessToken, body: { confirm: true } });
-    // M-A: any account with an order is refused (503) before any destructive step; the in-flight 409 and its
-    // Retry-After belong to the M-C cascade
-    expect(del.status).toBe(503);
-    expect(del.body['code']).toBe('ACCOUNT_DELETE_DEFERRED_TO_M_C');
+    expect(del.status, JSON.stringify(del.body)).toBe(409);
+    expect(del.body['code']).toBe('ACCOUNT_DELETE_PAYMENT_IN_FLIGHT');
+    expect(del.body['detail']).toBe('SETTLEMENT_IN_FLIGHT');
+    expect(del.headers.get('retry-after')).toBe('900');
     expect(
       await db()
         .selectFrom('identity.applicant')
@@ -116,6 +116,7 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
         .executeTakeFirst(),
     ).toBeDefined();
     expect((await c.orderRow(orderId)).status).toBe('PENDING_PAYMENT');
+    expect((await c.orderRow(orderId)).applicant_id).toBe(s.applicantId);
     expect((await c.heads(s.applicantId)).map((x) => x.status)).toEqual(['RESERVED']);
     const logs = await db()
       .selectFrom('compliance.checkout_attestation_log')
@@ -125,7 +126,7 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
     expect(logs.length).toBeGreaterThan(0);
     expect(logs.every((l) => l.redacted_at === null)).toBe(true);
     expect((await call(h, 'GET', '/api/v1/profile', { token: s.accessToken })).status).toBe(200);
-  });
+  }, 30_000);
 
   it('[M-4] a second successful intent on an already-PAID order is refunded in full with a P0; the order is untouched', async () => {
     const s = await c.buyer('m4-dup');

@@ -185,16 +185,12 @@ export async function openCoreRuntime(
     crypto,
     rateLimit: adapters.rateLimit,
     clock,
-    // ORDER MATTERS: the commerce hook runs first because it may refuse the deletion (503
-    // ACCOUNT_DELETE_DEFERRED_TO_M_C until the M-C cascade ships) before any destructive step (vendor purge, tombstone,
-    // redaction)
+    // U-2 sequence (owned by ProfileService): eraser.prepare (D1, quotes, D2, D3a) -> these hooks -> eraser.finalize (D3b)
     cleanupHooks: [
-      commerce.cleanupHook,
       voiceCleanupHook(intakeStore, workflow),
       chatTombstoneHook(intakeStore, chatAnchorRef, clock),
     ],
-    // R-9: the authoritative check runs inside the deletion transaction under the applicant's FOR UPDATE lock
-    erasureGates: [commerce.erasureGate],
+    eraser: commerce.eraser,
   });
   const intake = new IntakeService({
     store: intakeStore,

@@ -1216,6 +1216,18 @@ CREATE TABLE commerce.intent_sweep (
 
 
 --
+-- Name: intent_sweep_claim; Type: TABLE; Schema: commerce; Owner: -
+--
+
+CREATE TABLE commerce.intent_sweep_claim (
+    order_id uuid NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    next_try_at timestamp with time zone NOT NULL,
+    CONSTRAINT intent_sweep_claim_attempts_check CHECK ((attempts >= 0))
+);
+
+
+--
 -- Name: order; Type: TABLE; Schema: commerce; Owner: -
 --
 
@@ -1256,6 +1268,7 @@ CREATE TABLE commerce."order" (
     payer_email text,
     card_bin_country character(2),
     receipt_snapshot_json jsonb,
+    closed_at timestamp with time zone,
     CONSTRAINT order_az_vat_regime_check CHECK ((az_vat_regime = ANY (ARRAY['PRE_STS_BETA'::text, 'POST_STS_INCLUSIVE'::text]))),
     CONSTRAINT order_catalog_used_check CHECK ((catalog_used = ANY (ARRAY['BETA_PRE_VAT'::text, 'OPTION_C_VAT_INCLUSIVE'::text]))),
     CONSTRAINT order_check CHECK ((gross_eur_cents = (vat_eur_cents + net_eur_cents))),
@@ -1306,6 +1319,17 @@ CREATE TABLE commerce.order_item (
     CONSTRAINT order_item_item_status_check CHECK ((item_status = ANY (ARRAY['ACTIVE'::text, 'SWAPPED_PRE_PREFILL'::text, 'CREDITED_INELIGIBLE'::text, 'REFUND_PENDING'::text, 'REFUNDED'::text]))),
     CONSTRAINT order_item_pricing_tier_code_check CHECK ((pricing_tier_code = ANY (ARRAY['T1'::text, 'T2'::text, 'T3'::text]))),
     CONSTRAINT order_item_unit_price_eur_cents_check CHECK ((unit_price_eur_cents > 0))
+);
+
+
+--
+-- Name: orphan_intent_alert; Type: TABLE; Schema: commerce; Owner: -
+--
+
+CREATE TABLE commerce.orphan_intent_alert (
+    order_id uuid NOT NULL,
+    intent_id text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 
@@ -2348,6 +2372,14 @@ ALTER TABLE ONLY commerce.fraud_identity_signal
 
 
 --
+-- Name: intent_sweep_claim intent_sweep_claim_pkey; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.intent_sweep_claim
+    ADD CONSTRAINT intent_sweep_claim_pkey PRIMARY KEY (order_id);
+
+
+--
 -- Name: intent_sweep intent_sweep_pkey; Type: CONSTRAINT; Schema: commerce; Owner: -
 --
 
@@ -2385,6 +2417,14 @@ ALTER TABLE ONLY commerce."order"
 
 ALTER TABLE ONLY commerce."order"
     ADD CONSTRAINT order_provider_payment_intent_id_key UNIQUE (provider_payment_intent_id);
+
+
+--
+-- Name: orphan_intent_alert orphan_intent_alert_pkey; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.orphan_intent_alert
+    ADD CONSTRAINT orphan_intent_alert_pkey PRIMARY KEY (order_id, intent_id);
 
 
 --
@@ -3991,6 +4031,13 @@ GRANT SELECT,INSERT,UPDATE ON TABLE commerce.intent_sweep TO app_core;
 
 
 --
+-- Name: TABLE intent_sweep_claim; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE commerce.intent_sweep_claim TO app_core;
+
+
+--
 -- Name: TABLE "order"; Type: ACL; Schema: commerce; Owner: -
 --
 
@@ -4004,6 +4051,13 @@ GRANT SELECT,UPDATE ON TABLE commerce."order" TO ops_admin;
 
 GRANT SELECT,INSERT,UPDATE ON TABLE commerce.order_item TO app_core;
 GRANT SELECT,UPDATE ON TABLE commerce.order_item TO ops_admin;
+
+
+--
+-- Name: TABLE orphan_intent_alert; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT,INSERT ON TABLE commerce.orphan_intent_alert TO app_core;
 
 
 --
@@ -4391,3 +4445,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026120600007
 -- 2026120600008
 -- 2026120600009
+-- 2026120600010

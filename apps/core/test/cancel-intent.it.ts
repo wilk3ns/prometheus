@@ -1,8 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DbBusyError } from '@prometheus/db';
+import { sql } from 'kysely';
 import { PaymentProviderError } from '@prometheus/infra-ports';
-import { RESERVED_LANE, SettlementAudit } from '../src/modules/commerce/index.js';
+import {
+  DEFAULT_ORPHAN_SWEEP,
+  OrphanIntentSweep,
+  RESERVED_LANE,
+  SettlementAudit,
+  STUCK_AFTER_ATTEMPTS,
+} from '../src/modules/commerce/index.js';
 import { openHarness, type Harness } from './support/core-it.js';
 import {
   adminSql,
@@ -159,15 +166,15 @@ describe('[T4-G5][M-B] CANCEL_INTENT split, reserved lane and orphan-intent swee
     });
     return { orderId, strayId: stray.intentId };
   };
-  /** The sweep measures its grace from the payment-window end of an unpaid order (the order has no closed-at column). */
+  /** The sweep measures its grace from the moment the order LEFT the open state (`closed_at`, CONSULT-6 Q4). */
   const windowEnd = async (orderId: string) =>
     (
       await db()
         .selectFrom('commerce.order')
-        .select('payment_window_expires_at')
+        .select('closed_at')
         .where('id', '=', orderId)
         .executeTakeFirstOrThrow()
-    ).payment_window_expires_at;
+    ).closed_at ?? new Date(0);
   const MIN = 60_000;
   const firstPass = async (orderId: string) => new Date((await windowEnd(orderId)).getTime() + 20 * MIN);
   const confirmPass = async (orderId: string) =>
@@ -280,7 +287,12 @@ describe('[T4-G5][M-B] CANCEL_INTENT split, reserved lane and orphan-intent swee
       expect(await sweptRow(orderId)).toBeUndefined();
       // it paid after all: the payment path (webhook) owns refunding it; the sweep only raises the alarm
       h.runtime.adapters.stripeFake.confirm(strayId, { outcome: 'succeeded' });
-      await sweepUntil(first, async () => (await sweptRow(orderId)) !== undefined);
+      await h.runtime.commerce.audit.run(first);
+      expect(await sweptRow(orderId)).toBeUndefined(); // backing off: not asked again at the same instant
+      await sweepUntil(
+        new Date(first.getTime() + 3 * MIN),
+        async () => (await sweptRow(orderId)) !== undefined,
+      );
     } finally {
       events.restore();
       list.mockRestore();
@@ -301,5 +313,141 @@ describe('[T4-G5][M-B] CANCEL_INTENT split, reserved lane and orphan-intent swee
     await h.runtime.commerce.audit.run(new Date());
     expect(await sweptRow(fresh.orderId)).toBeUndefined();
     expect(adminSql(`SELECT count(*) FROM commerce.intent_sweep WHERE order_id = '${orderId}'`)).toBe('0');
+  });
+
+  // ---- M-B review follow-ups: claim, backoff, closed_at, single page -------------------------------------------------
+
+  const sweeper = (vendor = h.runtime.adapters.stripeFake) =>
+    new OrphanIntentSweep({
+      db: db(),
+      vendor,
+      enqueueCancel: (orderId, intentId) => h.runtime.commerce.orders.enqueueCancelIntent(orderId, intentId),
+      kick: () => Promise.resolve(),
+      log: (e) => console.warn(JSON.stringify(e)),
+      ...DEFAULT_ORPHAN_SWEEP,
+      batch: 1000,
+    });
+
+  it('[claim] two concurrent sweeps examine an order once: one vendor search, passes = 1 (the confirming pass cannot be reached early)', async () => {
+    const { orderId } = await orderWithStray('sw-claim');
+    const list = vi.spyOn(h.runtime.adapters.stripeFake, 'listIntentsForOrder');
+    try {
+      const first = await firstPass(orderId);
+      await Promise.all([sweeper().run(first), sweeper().run(first), sweeper().run(first)]);
+      expect(list.mock.calls.filter((a) => a[0] === orderId).length).toBe(1);
+      expect(await sweptRow(orderId)).toMatchObject({ passes: 1 });
+      expect(
+        await db()
+          .selectFrom('commerce.intent_sweep_claim')
+          .select('order_id')
+          .where('order_id', '=', orderId)
+          .execute(),
+      ).toEqual([]); // an examined order holds no lease
+    } finally {
+      list.mockRestore();
+    }
+  });
+
+  it('[claim] control: a promotion to pass 2 inside the confirm window is refused by the age guard', async () => {
+    const { orderId } = await orderWithStray('sw-age');
+    const first = await firstPass(orderId);
+    await sweeper().run(first);
+    expect(await sweptRow(orderId)).toMatchObject({ passes: 1 });
+    // the order is old enough for pass 2 on paper, but its pass-1 row is minutes old (what a racing sweeper would see)
+    const confirm = await confirmPass(orderId);
+    await sql`UPDATE commerce.intent_sweep SET examined_at = ${new Date(confirm.getTime() - 5 * MIN)} WHERE order_id = ${orderId}::uuid`.execute(
+      db(),
+    );
+    await sweeper().run(confirm);
+    expect(await sweptRow(orderId)).toMatchObject({ passes: 1 });
+  });
+
+  it('[backoff] a failing order backs off exponentially, leaves the head of the queue, and pages ONCE after N attempts', async () => {
+    const stuck = await closedOrderView('sw-stuck');
+    const healthy = await closedOrderView('sw-healthy');
+    const fake = h.runtime.adapters.stripeFake;
+    const original = fake.listIntentsForOrder.bind(fake);
+    const list = vi
+      .spyOn(fake, 'listIntentsForOrder')
+      .mockImplementation((id) =>
+        id === stuck.orderId ? Promise.reject(new PaymentProviderError('stripe down')) : original(id),
+      );
+    const events = captureEvents();
+    try {
+      let at = new Date((await windowEnd(stuck.orderId)).getTime() + 20 * MIN);
+      const calls = () => list.mock.calls.filter((a) => a[0] === stuck.orderId).length;
+      for (let attempt = 1; attempt <= STUCK_AFTER_ATTEMPTS + 2; attempt += 1) {
+        await sweeper(fake).run(at);
+        expect(calls()).toBe(attempt);
+        await sweeper(fake).run(at); // same instant: backing off
+        expect(calls()).toBe(attempt);
+        const row = await db()
+          .selectFrom('commerce.intent_sweep_claim')
+          .selectAll()
+          .where('order_id', '=', stuck.orderId)
+          .executeTakeFirstOrThrow();
+        expect(row.attempts).toBe(attempt);
+        expect(row.next_try_at.getTime() - at.getTime()).toBe(
+          Math.min(2 * MIN * 2 ** (attempt - 1), 6 * 60 * MIN),
+        );
+        at = new Date(row.next_try_at.getTime() + 1000);
+      }
+      expect(events.named('ORPHAN_SWEEP_STUCK')).toEqual([
+        expect.objectContaining({ severity: 'P1', orderId: stuck.orderId, attempts: STUCK_AFTER_ATTEMPTS }),
+      ]);
+      expect(await sweptRow(stuck.orderId)).toBeUndefined();
+      expect(await sweptRow(healthy.orderId)).toMatchObject({ passes: 1 }); // not starved by the stuck one
+    } finally {
+      events.restore();
+      list.mockRestore();
+    }
+  });
+
+  it('[closed_at] T-CLOSE and T-PAID stamp it; an early-closed order is swept from ITS close, not from the window end', async () => {
+    const { orderId } = await closedOrderView('sw-closed-at');
+    const row = await db()
+      .selectFrom('commerce.order')
+      .select(['closed_at', 'payment_window_expires_at', 'created_at'])
+      .where('id', '=', orderId)
+      .executeTakeFirstOrThrow();
+    expect(row.closed_at).not.toBeNull();
+    expect(row.closed_at?.getTime()).toBeLessThan(row.payment_window_expires_at.getTime());
+    const justAfterGrace = new Date((row.closed_at?.getTime() ?? 0) + 16 * MIN);
+    expect(justAfterGrace.getTime()).toBeLessThan(row.payment_window_expires_at.getTime());
+    await sweeper().run(justAfterGrace);
+    expect(await sweptRow(orderId)).toMatchObject({ passes: 1 });
+
+    const s = await c.buyer('sw-paid-closed-at');
+    const placed = await c.placeOrder(s, [cat.t2, cat.t3]);
+    await c.pay(placed.intentId, { payerEmail: `${randomUUID().slice(0, 8)}@example.test` });
+    await c.settle();
+    const paid = await db()
+      .selectFrom('commerce.order')
+      .select(['status', 'paid_at', 'closed_at'])
+      .where('id', '=', placed.orderId)
+      .executeTakeFirstOrThrow();
+    expect(paid.status).toBe('PAID');
+    expect(paid.closed_at).not.toBeNull();
+    const open = await db()
+      .selectFrom('commerce.order')
+      .select('closed_at')
+      .where('id', '=', (await c.placeOrder(await c.buyer('sw-still-open'), [cat.t2, cat.t3])).orderId)
+      .executeTakeFirstOrThrow();
+    expect(open.closed_at).toBeNull();
+  });
+
+  it('[single page] an unattached SUCCEEDED intent is paged once per (order, intent), not once per pass', async () => {
+    const { orderId, strayId } = await orderWithStray('sw-page-once');
+    h.runtime.adapters.stripeFake.confirm(strayId, { outcome: 'succeeded' });
+    const events = captureEvents();
+    try {
+      const first = await firstPass(orderId);
+      await sweeper().run(first);
+      await sweeper().run(await confirmPass(orderId));
+      expect(await sweptRow(orderId)).toMatchObject({ passes: 2 });
+    } finally {
+      events.restore();
+    }
+    expect(events.named('ORPHAN_INTENT_SUCCEEDED').filter((e) => e['orderId'] === orderId)).toHaveLength(1);
   });
 });

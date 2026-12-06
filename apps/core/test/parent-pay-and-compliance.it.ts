@@ -278,9 +278,7 @@ describe('[T4-G6] parent pay, price re-validation and the compliance WORM chain'
     expect(after.find((r) => r.table === 'checkout_attestation_log')?.redacted).toBeGreaterThanOrEqual(1);
   });
 
-  it('[U-2 / M-A gate] an account holding any order is not deleted: 503 ACCOUNT_DELETE_DEFERRED_TO_M_C, nothing changes', async () => {
-    // The cascade that keeps 0 PII, the tax totals and the unbroken chains of a PAID account is M-C scope: until it
-    // ships, every account with an order / credit / VAT-evidence row is refused, PAID or not.
+  it('[U-2 / M-C] a PAID account is erased: 0 plaintext PII, the accounting row and the unbroken chains stay; an open order is closed first', async () => {
     const email = `u2.paid.${randomUUID().slice(0, 8)}@example.test`;
     const s = await completedAccount(h, 'u2-paid', { full_name_latin: 'Rashad Quliyev' });
     await h.runtime.db
@@ -292,11 +290,27 @@ describe('[T4-G6] parent pay, price re-validation and the compliance WORM chain'
     await c.pay(intentId, { payerEmail: email });
     await c.settle();
     expect((await c.orderRow(orderId)).status).toBe('PAID');
+    const before = await c.orderRow(orderId);
+    expect(before.payer_email).toBe(email);
     const del = await call(h, 'DELETE', '/api/v1/account', { token: s.accessToken, body: { confirm: true } });
-    expect(del.status).toBe(503);
-    expect(del.body['code']).toBe('ACCOUNT_DELETE_DEFERRED_TO_M_C');
-    expect((await c.orderRow(orderId)).applicant_id).toBe(s.applicantId);
-    expect((await chains()).every((r) => r.ok)).toBe(true);
+    expect(del.status, JSON.stringify(del.body)).toBe(204);
+    const after = await c.orderRow(orderId);
+    expect(after).toMatchObject({
+      applicant_id: null,
+      guardian_name: null,
+      guardian_email: null,
+      payer_email: null,
+      status: 'PAID',
+      gross_eur_cents: before.gross_eur_cents,
+      vat_eur_cents: before.vat_eur_cents,
+      net_eur_cents: before.net_eur_cents,
+    });
+    expect(await piiResidue([s.applicantId, email, 'Rashad', 'Quliyev'])).toEqual([]);
+    const afterChains = await chains();
+    expect(
+      afterChains.every((r) => r.ok),
+      JSON.stringify(afterChains),
+    ).toBe(true);
 
     const u = await completedAccount(h, 'u2-unpaid', { full_name_latin: 'Nigar Aliyeva' });
     const open = await c.placeOrder(u, [cat.t1, cat.t3]);
@@ -304,9 +318,15 @@ describe('[T4-G6] parent pay, price re-validation and the compliance WORM chain'
       token: u.accessToken,
       body: { confirm: true },
     });
-    expect(del2.status).toBe(503);
-    expect((await c.orderRow(open.orderId)).status).toBe('PENDING_PAYMENT');
-    expect(c.fake().status(open.intentId)).toBe('requires_payment_method');
+    expect(del2.status, JSON.stringify(del2.body)).toBe(204);
+    // D2 closed the open order (OPS) and cancelled its PaymentIntent before the erasure
+    expect(await c.orderRow(open.orderId)).toMatchObject({
+      status: 'CANCELLED',
+      close_reason: 'OPS',
+      applicant_id: null,
+    });
+    expect(c.fake().status(open.intentId)).toBe('canceled');
+    expect(await piiResidue([u.applicantId, 'Nigar', 'Aliyeva'])).toEqual([]);
 
     // control: an account without any commerce row is still deleted
     const clean = await completedAccount(h, 'u2-clean', { full_name_latin: 'Tahmina Cavadzade' });

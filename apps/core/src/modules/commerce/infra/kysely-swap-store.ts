@@ -12,7 +12,8 @@ import {
 import type { SwapOutcome, SwapStore } from '../app/ports.js';
 import { catalogKey } from '../domain/cart-pricing.js';
 import { checkCartItem, isPricingTier } from '../domain/rules.js';
-import { planSwap, swapTier1Pct, type PaymentLeg, type SwapItemMoney } from '../domain/swap.js';
+import { planSwap, swapTier1Pct, type SwapItemMoney } from '../domain/swap.js';
+import { legsJson, parseLegs } from '../domain/swap-legs.js';
 import type { CommerceRunner } from './commerce-runner.js';
 import { loadCatalogEntries, loadEligibility, loadPrices } from './commerce-reads.js';
 import { creditEarnIn, scheduleCreditExpiryIn } from './credit-ledger.js';
@@ -26,31 +27,6 @@ type Trx = Transaction<DB>;
 /** Applications that no longer hold a seat: a target programme already held in one of the others is a duplicate. */
 const CLOSED_APPLICATION_STATUSES = ['SWAPPED_CLOSED', 'CANCELLED_INELIGIBLE', 'EXPIRED_MISSED_DEADLINE'];
 const SWAPPABLE_ORDER_STATUSES = ['PAID', 'PARTIALLY_REFUNDED'];
-
-function parseLegs(json: unknown): PaymentLeg[] {
-  if (!Array.isArray(json)) return [];
-  return json.flatMap((x: unknown) => {
-    if (typeof x !== 'object' || x === null) return [];
-    const r = x as Record<string, unknown>;
-    if (typeof r['order_id'] !== 'string') return [];
-    return [
-      {
-        orderId: r['order_id'],
-        paymentIntentId: typeof r['payment_intent_id'] === 'string' ? r['payment_intent_id'] : null,
-        cardCents: BigInt(typeof r['card_cents'] === 'number' ? Math.trunc(r['card_cents']) : 0),
-      },
-    ];
-  });
-}
-
-const legsJson = (legs: readonly PaymentLeg[]): string =>
-  JSON.stringify(
-    legs.map((l) => ({
-      order_id: l.orderId,
-      payment_intent_id: l.paymentIntentId,
-      card_cents: Number(l.cardCents),
-    })),
-  );
 
 /** The CAS of a swap close found the row already moved by a competing swap: the unit of work rolls back. */
 class SwapLostError extends Error {
@@ -133,6 +109,8 @@ export class KyselySwapStore implements SwapStore {
     // R-14: every dispute-related refusal is SWAP_LOCKED (order DISPUTED, an open / warning_* / won dispute anywhere on
     // the lineage: the item's order and every payment leg's order or PaymentIntent)
     const legs = parseLegs(old.source_payment_legs_json);
+    if (legs === undefined)
+      return { kind: 'STATE_CONFLICT', detail: 'the payment lineage of the item is unreadable' };
     if (
       order.status === 'DISPUTED' ||
       (await lineageSwapLockedIn(trx, {
@@ -146,6 +124,9 @@ export class KyselySwapStore implements SwapStore {
       return { kind: 'SWAP_LOCKED' };
     if (!SWAPPABLE_ORDER_STATUSES.includes(order.status))
       return { kind: 'STATE_CONFLICT', detail: 'the order is not paid' };
+    // I9/I10: a PAID item always has legs[0]; an empty lineage would be written onward as the lost origin marker
+    if (legs.length === 0)
+      return { kind: 'STATE_CONFLICT', detail: 'the payment lineage of the item is missing' };
     // studio guard (not in the spec): a partly refunded item has no defined swap price until the T5 refund flows
     if (BigInt(old.refunded_eur_cents) > 0n)
       return { kind: 'STATE_CONFLICT', detail: 'the application was partly refunded' };

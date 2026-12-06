@@ -4,8 +4,11 @@ import type { Database } from '@prometheus/db';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
 import { DueTimerRunner, KyselyDueTimerStore } from '../modules/apps/index.js';
 import {
+  ACCOUNT_DELETE_CLOSE_WAIT_MS,
+  AccountErasureService,
   CheckoutService,
   CommerceRunner,
+  KyselyErasureStore,
   KyselyOrderStore,
   KyselyPostPaymentStore,
   KyselySwapStore,
@@ -22,8 +25,6 @@ import {
   SettlementHandlers,
   SettlementStore,
   StripeWebhooks,
-  commerceCleanupHook,
-  commerceErasureGate,
   commerceTimerHandlers,
   guardMailAgainstL0,
   guardPaymentsAgainstL0,
@@ -32,12 +33,7 @@ import {
   type RejectedWrite,
 } from '../modules/commerce/index.js';
 import { FieldDigester, KyselyComplianceStore } from '../modules/compliance/index.js';
-import {
-  isMinor,
-  type AccountCleanupHook,
-  type ErasureGate,
-  type IdempotencyStore,
-} from '../modules/identity/index.js';
+import { isMinor, type AccountEraser, type IdempotencyStore } from '../modules/identity/index.js';
 import type { CoreAdapters } from './adapters.js';
 
 /**
@@ -57,9 +53,8 @@ export interface CommerceWiring {
   readonly audit: SettlementAudit;
   readonly dueTimers: DueTimerRunner;
   readonly compliance: KyselyComplianceStore;
-  readonly cleanupHook: AccountCleanupHook;
-  /** The authoritative R-9 gate, evaluated inside the deletion transaction. */
-  readonly erasureGate: ErasureGate;
+  /** The payment side of U-2: D1 / D2 / D3a before the cleanup hooks, the locked atomic D3b after them. */
+  readonly eraser: AccountEraser;
   /** Runs freshly enqueued obligations now (best effort). */
   kick(obligationIds: readonly string[]): Promise<void>;
 }
@@ -218,8 +213,13 @@ export async function wireCommerce(deps: {
     audit,
     dueTimers,
     compliance,
-    cleanupHook: commerceCleanupHook({ db }),
-    erasureGate: commerceErasureGate(),
+    eraser: new AccountErasureService({
+      store: new KyselyErasureStore(db, runner, ids),
+      orders,
+      kick,
+      log,
+      closeWaitMs: ACCOUNT_DELETE_CLOSE_WAIT_MS,
+    }),
     kick,
   };
 }

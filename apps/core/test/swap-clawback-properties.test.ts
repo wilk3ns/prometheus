@@ -252,8 +252,15 @@ describe('[T4-G7][R-14][I11] dispute clawback plan: capped, AVAILABLE-only, zero
         expect(taken).toBe(cap < available ? cap : available);
         expect(plan.unrecoverableCents).toBeLessThanOrEqual(gone);
         expect(plan.unrecoverableCents).toBeLessThanOrEqual(cap - taken);
-        // zero drift: clawed + still available + non-available = the lineage
-        expect(taken + (available - taken) + gone).toBe(available + gone);
+        // zero drift: apply the plan head by head; no head goes negative and the remainder + clawed + the heads that
+        // were never claimable add back up to the lineage (computed per head, not by an algebraic identity)
+        const remainders = heads.map((h) => {
+          const take = plan.takes.filter((t) => t.headId === h.id).reduce((a, t) => a + t.cents, 0n);
+          expect(h.amount - take).toBeGreaterThanOrEqual(0n);
+          return h.amount - take;
+        });
+        expect(sum(remainders) + taken).toBe(available + gone);
+        expect(sum(remainders)).toBe(available - taken + gone);
       }),
       { numRuns: RUNS },
     );

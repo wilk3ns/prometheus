@@ -1,0 +1,118 @@
+import type { Database, DB } from '@prometheus/db';
+import type { IdGen } from '@prometheus/kernel';
+import { sql, type Kysely } from 'kysely';
+import {
+  DISPUTE_HOLD_DAYS,
+  decideErasure,
+  type ErasureBlockReason,
+  type ErasureFacts,
+} from '../domain/erasure.js';
+import type { CommerceRunner, Trx } from './commerce-runner.js';
+import { forfeitApplicantCreditsIn } from './credit-ledger.js';
+import { lockAllOrdersOf, lockApplicantForErasure } from './locks.js';
+
+type Queryable = Kysely<DB>;
+
+export type ErasureOutcome =
+  | { readonly kind: 'ERASED' }
+  | { readonly kind: 'APPLICANT_GONE' }
+  /** D1 never ran, or D-CLEAR withdrew it: nothing may be erased without the flag that stops new commerce. */
+  | { readonly kind: 'NOT_REQUESTED' }
+  | { readonly kind: 'BLOCKED'; readonly reason: ErasureBlockReason };
+
+/**
+ * SQL of U-2 on the commerce side (ENG-T4 §4.4). D1 and the quote cleanup run OUTSIDE L0; D3b is one `commerceTx`:
+ * `L0 -> L1 FOR UPDATE -> every order FOR UPDATE`, and ONLY THEN, as separate statements (READ COMMITTED: each one
+ * reads what the lock holders committed), the erasure flag and the payment predicate are verified and the erasure
+ * statements run. A check made before the locks, or in the same statement as the lock, would be a check-then-act race.
+ */
+export class KyselyErasureStore {
+  constructor(
+    private readonly db: Database,
+    private readonly runner: Pick<CommerceRunner, 'http'>,
+    private readonly ids: IdGen,
+  ) {}
+
+  /** D1: stamps the erasure flag (it stops new quotes, orders and checkouts). `false` when the applicant is gone. */
+  async markRequested(applicantId: string): Promise<boolean> {
+    const r = await sql`
+      UPDATE identity.applicant SET deletion_requested_at = coalesce(deletion_requested_at, now())
+       WHERE id = ${applicantId}::uuid`.execute(this.db);
+    return Number(r.numAffectedRows ?? 0n) > 0;
+  }
+
+  /** F-4: quotes are a pure cache; deleted outside L0 so a large account never holds the mutex for them. */
+  async deleteQuotes(applicantId: string): Promise<number> {
+    return deleteQuotesIn(this.db, applicantId);
+  }
+
+  /** M-k: the sticky DSR clock starts the first time a deletion is refused for a refund that is still owed. */
+  async startDsrClock(applicantId: string): Promise<void> {
+    await sql`UPDATE identity.applicant SET first_deletion_requested_at = coalesce(first_deletion_requested_at, now())
+               WHERE id = ${applicantId}::uuid`.execute(this.db);
+  }
+
+  /** D3a: the payment facts without any lock (advisory; D3b repeats them under the locks). */
+  facts(applicantId: string): Promise<ErasureFacts> {
+    return factsIn(this.db, applicantId);
+  }
+
+  /**
+   * D3b. `erase` is the identity module's part (OTP purge + the SECURITY DEFINER cascade) and runs LAST, inside the
+   * same transaction. Every refusal is returned BEFORE a single erasure statement ran, so committing is harmless.
+   */
+  erase(applicantId: string, erase: (trx: Trx) => Promise<boolean>): Promise<ErasureOutcome> {
+    return this.runner.http(applicantId, async (trx): Promise<ErasureOutcome> => {
+      if (!(await lockApplicantForErasure(trx, applicantId))) return { kind: 'APPLICANT_GONE' };
+      await lockAllOrdersOf(trx, applicantId);
+      // ---- separate statements from here: they see everything committed before the locks were granted ----
+      const flag = await sql<{ requested: boolean }>`
+        SELECT deletion_requested_at IS NOT NULL AS requested FROM identity.applicant
+         WHERE id = ${applicantId}::uuid`.execute(trx);
+      if (flag.rows[0]?.requested !== true) return { kind: 'NOT_REQUESTED' };
+      const reason = decideErasure(await factsIn(trx, applicantId));
+      if (reason !== undefined) return { kind: 'BLOCKED', reason };
+      const credits = await forfeitApplicantCreditsIn(trx, this.ids, applicantId);
+      if ('reservedHeadId' in credits) return { kind: 'BLOCKED', reason: 'SETTLEMENT_IN_FLIGHT' };
+      await deleteQuotesIn(trx, applicantId);
+      await sql`SELECT compliance.redact_for_account_delete(${applicantId}::uuid)`.execute(trx);
+      // NEW-2 / R-12: the 7-year accounting rows stay, with no applicant and no plaintext PII (minor or adult payer)
+      await trx
+        .updateTable('commerce.order')
+        .set({ applicant_id: null, guardian_name: null, guardian_email: null, payer_email: null })
+        .where('applicant_id', '=', applicantId)
+        .execute();
+      return (await erase(trx)) ? { kind: 'ERASED' } : { kind: 'APPLICANT_GONE' };
+    });
+  }
+}
+
+async function deleteQuotesIn(q: Queryable, applicantId: string): Promise<number> {
+  const r = await q.deleteFrom('commerce.quote').where('applicant_id', '=', applicantId).executeTakeFirst();
+  return Number(r.numDeletedRows);
+}
+
+/** The four payment facts of `decideErasure`, in ONE statement (a consistent snapshot of one instant). */
+async function factsIn(q: Queryable, applicantId: string): Promise<ErasureFacts> {
+  const open = sql`so.status IN ('PENDING', 'VENDOR_PENDING')`;
+  const terminal = sql`coalesce(so.dispute_status, 'needs_response') IN ('won', 'lost', 'warning_closed')`;
+  const young = sql`so.created_at > now() - ${DISPUTE_HOLD_DAYS} * interval '1 day'`;
+  const mine = sql`JOIN commerce."order" o ON o.id = so.order_id WHERE o.applicant_id = ${applicantId}::uuid`;
+  const r = await sql<{ open_order: boolean; open_ob: boolean; manual: boolean; dispute: boolean }>`
+    SELECT
+      EXISTS (SELECT 1 FROM commerce."order" WHERE applicant_id = ${applicantId}::uuid
+                 AND status IN ('PENDING_PAYMENT', 'PENDING_PARENT')) AS open_order,
+      EXISTS (SELECT 1 FROM commerce.settlement_obligation so ${mine} AND ${open}
+                 AND NOT (so.kind = 'DISPUTE' AND NOT (${terminal}) AND NOT (${young}))) AS open_ob,
+      EXISTS (SELECT 1 FROM commerce.settlement_obligation so ${mine}
+                 AND so.status = 'MANUAL_PAYOUT_REQUIRED') AS manual,
+      EXISTS (SELECT 1 FROM commerce.settlement_obligation so ${mine}
+                 AND so.kind = 'DISPUTE' AND NOT (${terminal}) AND ${young}) AS dispute`.execute(q);
+  const row = r.rows[0];
+  return {
+    openOrder: row?.open_order === true,
+    openObligation: row?.open_ob === true,
+    manualRefundPending: row?.manual === true,
+    openDispute: row?.dispute === true,
+  };
+}

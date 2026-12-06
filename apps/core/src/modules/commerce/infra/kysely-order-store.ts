@@ -116,6 +116,11 @@ export class KyselyOrderStore implements OrderStore {
         expires_at: quote.expiresAt,
       })
       .execute();
+    // M-k: a customer who goes on shopping has withdrawn the erasure request: the sticky DSR clock stops
+    await sql`UPDATE identity.applicant SET first_deletion_requested_at = NULL
+               WHERE id = ${quote.applicantId}::uuid AND first_deletion_requested_at IS NOT NULL`.execute(
+      this.db,
+    );
   }
 
   async findQuote(quoteId: string, applicantId: string): Promise<QuoteRow | undefined> {
@@ -246,6 +251,10 @@ export class KyselyOrderStore implements OrderStore {
             )?.owner_applicant_id ?? null);
       if (!(await this.lockBuyerIn(trx, request.buyer.applicantId, promoOwner)))
         return { kind: 'APPLICANT_GONE' };
+      await sql`UPDATE identity.applicant SET first_deletion_requested_at = NULL
+                 WHERE id = ${request.buyer.applicantId}::uuid AND first_deletion_requested_at IS NOT NULL`.execute(
+        trx,
+      ); // M-k: a new order withdraws the erasure request (the sticky DSR clock stops)
       const now = this.clock.now();
       const priced = await this.priceIn(trx, request.buyer, request.quote.inputs, []);
       if (!priced.ok) return { kind: 'PRICING_FAILED', failure: priced.failure };

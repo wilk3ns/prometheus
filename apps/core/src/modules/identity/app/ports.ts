@@ -162,11 +162,11 @@ export interface IdentityStore {
 
   // ---- U-2 ----
   /**
-   * One transaction: lock the applicant row `FOR UPDATE` (L1), run every {@link ErasureGate} under that lock
-   * (a refusal rolls the transaction back), purge the applicant's OTP challenges (no FK: matched by email HMAC,
-   * HIGH-4), then `SELECT identity.delete_account_cascade($id)` (SECURITY DEFINER, S1); true when a row was deleted.
+   * Identity's part of the erasure, run INSIDE the caller's transaction (commerce D3b owns the transaction and its locks):
+   * purge the applicant's OTP challenges (no FK: matched by email HMAC, HIGH-4), then
+   * `SELECT identity.delete_account_cascade($id)` (SECURITY DEFINER, S1); true when a row was deleted.
    */
-  deleteAccount(applicantId: string, gates: readonly ErasureGate[]): Promise<boolean>;
+  eraseIn(trx: Transaction<DB>, applicantId: string): Promise<boolean>;
 }
 
 export type IdempotencyBegin =
@@ -188,13 +188,16 @@ export interface AccountCleanupHook {
 }
 
 /**
- * Authoritative erasure precondition of another module (e.g. commerce R-9). It runs inside the deletion transaction
- * with the applicant row already locked `FOR UPDATE`, so no concurrent writer can slip a row in between the check and
- * the delete. Throws a typed `ApiError` to refuse.
+ * The payment side of U-2 (implemented by commerce, wired in the composition root). Identity owns the sequence
+ * `prepare -> cleanup hooks -> finalize`:
+ *  - `prepare` (D1, quotes, D2, D3a) may refuse with a typed error BEFORE any destructive hook ran;
+ *  - `finalize` (D3b) opens the commerce transaction, takes the locks (`L0 -> L1 FOR UPDATE -> every order`), re-verifies
+ *    the preconditions under them, erases commerce data and then calls `erase` (identity's statements) inside the SAME
+ *    transaction. It returns whether the applicant row was deleted, and throws a typed error to refuse.
  */
-export interface ErasureGate {
-  readonly name: string;
-  assertErasable(trx: Transaction<DB>, applicantId: string): Promise<void>;
+export interface AccountEraser {
+  prepare(applicantId: string): Promise<void>;
+  finalize(applicantId: string, erase: (trx: Transaction<DB>) => Promise<boolean>): Promise<boolean>;
 }
 
 /** Access-token issuer (ES256 JWT, aud=app, 15 min). */

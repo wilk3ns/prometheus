@@ -179,3 +179,38 @@ export async function seasonPromoRootsIn(trx: Trx, applicantId: string, seasonCo
     .executeTakeFirstOrThrow();
   return BigInt(r.total);
 }
+
+/**
+ * U-2 (D3b): ends every live head of an erased applicant, appending to the ledger (the ledger is append-only and has
+ * no FK to the applicant, so it survives the erasure as a pseudonymous accounting trail). A spendable head EXPIRES, a
+ * head still waiting to vest or to be reviewed is CLAWED_BACK (it never became the applicant's to spend). Returns the
+ * heads ended, or the RESERVED head that proves an order still holds credit (the caller refuses: not erasable yet).
+ */
+export async function forfeitApplicantCreditsIn(
+  trx: Trx,
+  ids: IdGen,
+  applicantId: string,
+): Promise<{ readonly ended: number } | { readonly reservedHeadId: string }> {
+  const heads = await trx
+    .selectFrom('commerce.credit_head')
+    .select(['id', 'status'])
+    .where('applicant_id', '=', applicantId)
+    .where('status', 'in', [
+      'PENDING_VEST',
+      'PENDING_PASSPORT_MRZ',
+      'HELD_SIBLING_REVIEW',
+      'AVAILABLE',
+      'RESERVED',
+    ])
+    .orderBy('id')
+    .execute();
+  for (const h of heads) if (h.status === 'RESERVED' && h.id !== null) return { reservedHeadId: h.id };
+  let ended = 0;
+  for (const h of heads) {
+    if (h.id === null) continue;
+    if (h.status === 'AVAILABLE') await creditTransitionIn(trx, ids, h.id, 'EXPIRED', 'EXPIRY');
+    else await creditTransitionIn(trx, ids, h.id, 'CLAWED_BACK', 'VEST_RESULT');
+    ended += 1;
+  }
+  return { ended };
+}

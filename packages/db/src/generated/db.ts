@@ -126,6 +126,12 @@ export interface CommerceIntentSweep {
   passes: Generated<number>;
 }
 
+export interface CommerceIntentSweepClaim {
+  attempts: Generated<number>;
+  next_try_at: Timestamp;
+  order_id: string;
+}
+
 export interface CommerceQuote {
   applicant_id: string;
   created_at: Generated<Timestamp>;
@@ -142,6 +148,7 @@ export interface CommerceOrder {
   card_bin_country: string | null;
   catalog_used: string;
   close_reason: string | null;
+  closed_at: Timestamp | null;
   created_at: Generated<Timestamp>;
   currency: Generated<string>;
   founding_beta_applied: Generated<boolean>;
@@ -192,6 +199,12 @@ export interface CommerceOrderItem {
   scenario_a_choice_pending: Generated<boolean>;
   source_payment_legs_json: Generated<Json>;
   unit_price_eur_cents: Int8;
+}
+
+export interface CommerceOrphanIntentAlert {
+  created_at: Generated<Timestamp>;
+  intent_id: string;
+  order_id: string;
 }
 
 export interface CommerceParentPayLink {
@@ -789,9 +802,11 @@ export interface DB {
   "commerce.credit_ledger": CommerceCreditLedger;
   "commerce.fraud_identity_signal": CommerceFraudIdentitySignal;
   "commerce.intent_sweep": CommerceIntentSweep;
+  "commerce.intent_sweep_claim": CommerceIntentSweepClaim;
   "commerce.quote": CommerceQuote;
   "commerce.order": CommerceOrder;
   "commerce.order_item": CommerceOrderItem;
+  "commerce.orphan_intent_alert": CommerceOrphanIntentAlert;
   "commerce.parent_pay_link": CommerceParentPayLink;
   "commerce.promo_code": CommercePromoCode;
   "commerce.settlement_mutex": CommerceSettlementMutex;

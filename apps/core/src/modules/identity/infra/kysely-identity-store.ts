@@ -1,7 +1,7 @@
 import type { ConsentKind, Locale, OidcProvider } from '@prometheus/contracts';
 import { pgErrorCode, runSerializable, runTx, type Database } from '@prometheus/db';
 import type { IdGen } from '@prometheus/kernel';
-import { sql, type Selectable } from 'kysely';
+import { sql, type Selectable, type Transaction } from 'kysely';
 import type { DB } from '@prometheus/db';
 import type {
   ApplicantRow,
@@ -17,7 +17,6 @@ import type {
   ProfilePatch,
   RotateOutcome,
   SessionSummary,
-  ErasureGate,
 } from '../app/ports.js';
 
 /**
@@ -486,26 +485,15 @@ export class KyselyIdentityStore implements IdentityStore {
       .execute();
   }
 
-  async deleteAccount(applicantId: string, gates: readonly ErasureGate[]): Promise<boolean> {
-    return runTx(this.db, 'DEFAULT', async (trx) => {
-      // L1 FOR UPDATE: conflicts with every writer's FOR NO KEY UPDATE, so the gates see a quiescent applicant
-      const locked = await trx
-        .selectFrom('identity.applicant')
-        .select('id')
-        .where('id', '=', applicantId)
-        .forUpdate()
-        .executeTakeFirst();
-      if (locked === undefined) return false;
-      for (const gate of gates) await gate.assertErasable(trx, applicantId);
-      await sql`
-        DELETE FROM identity.email_otp_challenge
-         WHERE email_canonical_hmac = (SELECT email_canonical_hmac FROM identity.applicant WHERE id = ${applicantId}::uuid)`.execute(
-        trx,
-      );
-      const { rows } = await sql<{ deleted: boolean }>`
-        SELECT identity.delete_account_cascade(${applicantId}::uuid) AS deleted`.execute(trx);
-      return rows[0]?.deleted === true;
-    });
+  async eraseIn(trx: Transaction<DB>, applicantId: string): Promise<boolean> {
+    await sql`
+      DELETE FROM identity.email_otp_challenge
+       WHERE email_canonical_hmac = (SELECT email_canonical_hmac FROM identity.applicant WHERE id = ${applicantId}::uuid)`.execute(
+      trx,
+    );
+    const { rows } = await sql<{ deleted: boolean }>`
+      SELECT identity.delete_account_cascade(${applicantId}::uuid) AS deleted`.execute(trx);
+    return rows[0]?.deleted === true;
   }
 
   async unlinkSubjectsAndRevokeSessions(applicantId: string): Promise<void> {

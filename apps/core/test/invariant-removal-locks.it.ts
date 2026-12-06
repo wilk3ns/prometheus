@@ -22,11 +22,21 @@ import {
  * `vi.mock`; there is no production toggle. L10 lives in SQL (the chain trigger), so its mutant is a test-local DDL swap.
  */
 const removed = vi.hoisted(() => ({ evidenceL1: false, l2: false }));
+/**
+ * A hook run by the REAL D3b right after it took L1 FOR UPDATE (it is the first statement of the "lock every order" step
+ * of `lockAllOrdersOf`), inside D3b's own transaction: the ERASE tests use it to set the erasure flag where only D3b can
+ * see it and to hold L1 while a gate writer arrives.
+ */
+const afterL1 = vi.hoisted(() => ({ run: undefined as undefined | ((trx: unknown) => Promise<void>) }));
 
 vi.mock('../src/modules/commerce/infra/locks.js', async (importOriginal) => {
   const real = await importOriginal<typeof Locks>();
   return {
     ...real,
+    lockAllOrdersOf: async (...a: Parameters<typeof real.lockAllOrdersOf>) => {
+      await afterL1.run?.(a[0]);
+      return real.lockAllOrdersOf(...a);
+    },
     lockOrder: (...a: Parameters<typeof real.lockOrder>) =>
       removed.l2
         ? a[0].selectFrom('commerce.order').select('status').where('id', '=', a[1]).executeTakeFirst()
@@ -84,19 +94,26 @@ describe('[T4-G5][consult-4 TQ1] lock removal breaks the invariant (or a named s
   // ---- ERASE: L1 on the REJECTED-gate path vs D3b ------------------------------------------------------------
 
   /**
-   * D3b as the database defines it: applicant `FOR UPDATE` (L1, strongest), the erasure flag, then
-   * `compliance.redact_for_account_delete`. `holdMs` keeps the lock while a gate writer can arrive.
+   * The REAL D3b (`eraser.finalize`: L0 -> L1 FOR UPDATE -> every order -> predicate -> credits -> redaction -> order
+   * anonymisation). Test doubles, both inside D3b's own transaction: the erasure flag is set (and `holdMs` waited) right
+   * after L1, where only D3b can see it, so a gate writer that does not take L1 still reads "no erasure"; and identity's
+   * last step (the cascade) is replaced by a no-op so the applicant survives and the evidence link stays observable.
    */
-  const d3b = async (applicantId: string, holdMs: number, onLocked: () => void): Promise<void> =>
-    runTx(db(), 'DEFAULT', async (trx) => {
-      await sql`SELECT id FROM identity.applicant WHERE id = ${applicantId}::uuid FOR UPDATE`.execute(trx);
-      onLocked();
-      if (holdMs > 0) await sql`SELECT pg_sleep(${holdMs / 1000})`.execute(trx);
+  const d3b = async (applicantId: string, holdMs: number, onLocked: () => void): Promise<void> => {
+    afterL1.run = async (trx) => {
+      const t = trx as Transaction<DB>;
       await sql`UPDATE identity.applicant
                    SET deletion_requested_at = now(), first_deletion_requested_at = coalesce(first_deletion_requested_at, now())
-                 WHERE id = ${applicantId}::uuid`.execute(trx);
-      await sql`SELECT compliance.redact_for_account_delete(${applicantId}::uuid)`.execute(trx);
-    });
+                 WHERE id = ${applicantId}::uuid`.execute(t);
+      onLocked();
+      if (holdMs > 0) await sql`SELECT pg_sleep(${holdMs / 1000})`.execute(t);
+    };
+    try {
+      await h.runtime.commerce.eraser.finalize(applicantId, () => Promise.resolve(true));
+    } finally {
+      afterL1.run = undefined;
+    }
+  };
 
   const unredactedFor = async (applicantId: string): Promise<number> =>
     Number(
