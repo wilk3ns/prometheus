@@ -17,6 +17,7 @@ import type {
   ProfilePatch,
   RotateOutcome,
   SessionSummary,
+  ErasureGate,
 } from '../app/ports.js';
 
 /**
@@ -485,8 +486,17 @@ export class KyselyIdentityStore implements IdentityStore {
       .execute();
   }
 
-  async deleteAccount(applicantId: string): Promise<boolean> {
+  async deleteAccount(applicantId: string, gates: readonly ErasureGate[]): Promise<boolean> {
     return runTx(this.db, 'DEFAULT', async (trx) => {
+      // L1 FOR UPDATE: conflicts with every writer's FOR NO KEY UPDATE, so the gates see a quiescent applicant
+      const locked = await trx
+        .selectFrom('identity.applicant')
+        .select('id')
+        .where('id', '=', applicantId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (locked === undefined) return false;
+      for (const gate of gates) await gate.assertErasable(trx, applicantId);
       await sql`
         DELETE FROM identity.email_otp_challenge
          WHERE email_canonical_hmac = (SELECT email_canonical_hmac FROM identity.applicant WHERE id = ${applicantId}::uuid)`.execute(

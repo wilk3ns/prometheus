@@ -193,6 +193,8 @@ export async function openCoreRuntime(
       voiceCleanupHook(intakeStore, workflow),
       chatTombstoneHook(intakeStore, chatAnchorRef, clock),
     ],
+    // R-9: the authoritative check runs inside the deletion transaction under the applicant's FOR UPDATE lock
+    erasureGates: [commerce.erasureGate],
   });
   const intake = new IntakeService({
     store: intakeStore,

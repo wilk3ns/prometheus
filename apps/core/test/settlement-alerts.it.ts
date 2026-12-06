@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { systemClock, createUuidV7Generator } from '@prometheus/kernel';
+import { ObligationWriter, SettlementAudit } from '../src/modules/commerce/index.js';
 import { openHarness, type Harness } from './support/core-it.js';
-import { adminSql, commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
+import { adminCleanupTx, adminSql, commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
 import { captureEvents } from './support/voice-it.js';
 
 /**
@@ -132,5 +134,66 @@ describe('[T4-G6] settlement alerts (M-3)', () => {
       events.restore();
     }
     expect(events.named('MANUAL_PAYOUT_BACKLOG')).toHaveLength(2);
+  });
+
+  /** A MANUAL_PAYOUT_REQUIRED refund that an operator claimed `hoursAgo` hours ago (claim audit row back-dated by the superuser). */
+  const claimedManual = async (tag: string, hoursAgo: number): Promise<string> => {
+    const id = await failingRefund(tag);
+    // the claim audit row is back-dated, so the guard trigger (audit row of the same instant) is bypassed inside ONE
+    // transaction with SET LOCAL (test database only: adminCleanupTx is fail-closed on the *_it name)
+    adminCleanupTx([
+      `INSERT INTO commerce.settlement_resolution_audit (obligation_id, action, operator_id, note_code, created_at)
+       VALUES ('${id}', 'CLAIM', 'finance.anna', 'CLAIM_FOR_WIRE_EXECUTION', now() - interval '${hoursAgo} hours')`,
+      `UPDATE commerce.settlement_obligation SET status = 'MANUAL_PAYOUT_REQUIRED', ops_resolution = 'CLAIM_IN_PROGRESS' WHERE id = '${id}'`,
+    ]);
+    return id;
+  };
+  const staleFor = (events: ReturnType<typeof captureEvents>, id: string) =>
+    events.named('CLAIM_STALE').filter((e) => e['obligationId'] === id);
+
+  it('[R-2] a claim nobody settled or aborted within the TTL raises a P0 CLAIM_STALE, once per UTC day per replica', async () => {
+    const stale = await claimedManual('claim-stale', 30);
+    const fresh = await claimedManual('claim-fresh', 1);
+    const events = captureEvents();
+    try {
+      const now = new Date();
+      await h.runtime.commerce.audit.run(now);
+      await h.runtime.commerce.audit.run(new Date(now.getTime() + 60_000));
+      expect(staleFor(events, stale)).toEqual([
+        expect.objectContaining({ severity: 'P0', ttlHours: 24, obligationId: stale }),
+      ]);
+      expect(staleFor(events, fresh)).toHaveLength(0); // inside the TTL: control
+      // the next UTC day it repeats (the money is still owed) ...
+      await h.runtime.commerce.audit.run(new Date(now.getTime() + 25 * 3_600_000));
+      expect(staleFor(events, stale)).toHaveLength(2);
+      // ... and a second replica (fresh in-memory dedupe) repeats it once: documented, deliberate
+      const replica = new SettlementAudit({
+        db: h.runtime.db,
+        writer: new ObligationWriter(createUuidV7Generator(systemClock), () => undefined),
+        log: (e) => console.warn(JSON.stringify(e)),
+        kick: () => Promise.resolve(),
+        claimStaleAfterMs: 24 * 3_600_000,
+      });
+      await replica.run(new Date(now.getTime() + 25 * 3_600_000));
+      expect(staleFor(events, stale)).toHaveLength(3);
+    } finally {
+      events.restore();
+    }
+  });
+
+  it('[R-2] a settled or aborted claim stops alerting (the claimed row leaves the stale set)', async () => {
+    const id = await claimedManual('claim-aborted', 40);
+    adminSql(
+      `INSERT INTO commerce.settlement_resolution_audit (obligation_id, action, operator_id, note_code)
+       VALUES ('${id}', 'ABORT_CLAIM', 'finance.anna', 'CLAIM_RELEASED_BY_OPERATOR');
+       UPDATE commerce.settlement_obligation SET ops_resolution = NULL WHERE id = '${id}'`,
+    );
+    const events = captureEvents();
+    try {
+      await h.runtime.commerce.audit.run(new Date());
+      expect(staleFor(events, id)).toHaveLength(0);
+    } finally {
+      events.restore();
+    }
   });
 });

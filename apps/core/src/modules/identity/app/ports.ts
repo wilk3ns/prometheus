@@ -1,4 +1,6 @@
 import type { ConsentKind, Locale, OidcProvider } from '@prometheus/contracts';
+import type { DB } from '@prometheus/db';
+import type { Transaction } from 'kysely';
 import type { ConsentToRecord } from '../domain/profile-completion.js';
 
 /** Persistence ports of the identity module (implemented in ../infra over the app_core connection). */
@@ -160,10 +162,11 @@ export interface IdentityStore {
 
   // ---- U-2 ----
   /**
-   * One transaction: purge the applicant's OTP challenges (no FK: matched by email HMAC, HIGH-4), then
-   * `SELECT identity.delete_account_cascade($id)` (SECURITY DEFINER, S1); true when a row was deleted.
+   * One transaction: lock the applicant row `FOR UPDATE` (L1), run every {@link ErasureGate} under that lock
+   * (a refusal rolls the transaction back), purge the applicant's OTP challenges (no FK: matched by email HMAC,
+   * HIGH-4), then `SELECT identity.delete_account_cascade($id)` (SECURITY DEFINER, S1); true when a row was deleted.
    */
-  deleteAccount(applicantId: string): Promise<boolean>;
+  deleteAccount(applicantId: string, gates: readonly ErasureGate[]): Promise<boolean>;
 }
 
 export type IdempotencyBegin =
@@ -182,6 +185,16 @@ export interface IdempotencyStore {
 export interface AccountCleanupHook {
   readonly name: string;
   run(applicantId: string): Promise<void>;
+}
+
+/**
+ * Authoritative erasure precondition of another module (e.g. commerce R-9). It runs inside the deletion transaction
+ * with the applicant row already locked `FOR UPDATE`, so no concurrent writer can slip a row in between the check and
+ * the delete. Throws a typed `ApiError` to refuse.
+ */
+export interface ErasureGate {
+  readonly name: string;
+  assertErasable(trx: Transaction<DB>, applicantId: string): Promise<void>;
 }
 
 /** Access-token issuer (ES256 JWT, aud=app, 15 min). */

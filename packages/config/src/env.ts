@@ -1,5 +1,6 @@
 import { isAbsolute } from 'node:path';
 import { z } from 'zod';
+import { tlsPolicyIssue } from './tls.js';
 
 const BoolFlag = z.enum(['true', 'false']).transform((v) => v === 'true');
 const Port = z.coerce.number().int().min(1).max(65535);
@@ -104,12 +105,15 @@ export function loadWikiCuratorConfig(env: Readonly<Record<string, string | unde
     );
   }
   const e = parsed.data;
+  const sslmode = e.PG_SSLMODE ?? (e.INFRA_PROFILE === 'local' ? 'disable' : 'verify-full');
+  const tls = tlsPolicyIssue(e.INFRA_PROFILE, sslmode);
+  if (tls !== undefined) throw new ConfigError([tls]);
   const common: CommonConfig = {
     postgres: {
       host: e.PG_HOST,
       port: e.PG_PORT,
       database: e.PG_DATABASE,
-      sslmode: e.PG_SSLMODE ?? (e.INFRA_PROFILE === 'local' ? 'disable' : 'verify-full'),
+      sslmode,
     },
     crawler: {
       userAgent: e.CRAWLER_USER_AGENT,

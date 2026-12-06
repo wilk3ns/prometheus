@@ -364,11 +364,83 @@ describe('[T4-G2][P-ops] ops:resolve-obligation', () => {
     expect((await resolver.claim(m.obligationId, 'finance.anna')).ok).toBe(true);
   });
 
+  /** A scratch LOGIN role per case; always dropped, so no role leaks into the shared IT database. */
+  const withLogin = async (name: string, grants: string, fn: () => Promise<void>): Promise<void> => {
+    adminSql(`CREATE ROLE ${name} LOGIN PASSWORD '${OPS_PASSWORD}'`);
+    try {
+      adminSql(grants);
+      await fn();
+    } finally {
+      adminSql(`DROP OWNED BY ${name}; DROP ROLE ${name}`);
+    }
+  };
+  const loginAs = (name: string) =>
+    connectAsOps({ ...itConnection('app_core'), user: name, password: OPS_PASSWORD, maxConnections: 1 });
+
+  it('[consult-3 Q6][R-2] a login that INHERITs ops_admin, or can reach app_core / wiki_writer, is refused (and a correct one is accepted)', async () => {
+    await withLogin(
+      'ops_it_inherit',
+      'GRANT ops_admin TO ops_it_inherit WITH INHERIT TRUE, SET TRUE',
+      async () => {
+        await expect(loginAs('ops_it_inherit')).rejects.toThrow(/inherits ops_admin/);
+      },
+    );
+    await withLogin(
+      'ops_it_noset',
+      'GRANT ops_admin TO ops_it_noset WITH INHERIT FALSE, SET TRUE',
+      async () => {
+        const conn = await loginAs('ops_it_noset');
+        await conn.destroy();
+      },
+    );
+    for (const role of ['app_core', 'wiki_writer']) {
+      const name = `ops_it_${role}`;
+      await withLogin(
+        name,
+        `GRANT ops_admin TO ${name} WITH INHERIT FALSE, SET TRUE; GRANT ${role} TO ${name} WITH INHERIT FALSE, SET TRUE`,
+        async () => {
+          await expect(loginAs(name)).rejects.toThrow(/app_core or wiki_writer/);
+        },
+      );
+    }
+    await withLogin('ops_it_nogrant', 'SELECT 1', async () => {
+      await expect(loginAs('ops_it_nogrant')).rejects.toThrow(/direct membership of ops_admin/);
+    });
+  });
+
+  it('[R-2] the audit row records the database login (session_user), which the CLI cannot choose', async () => {
+    const m = await manual('ops-login');
+    expect((await resolver.claim(m.obligationId, 'finance.carol')).ok).toBe(true);
+    const row = await db()
+      .selectFrom('commerce.settlement_resolution_audit')
+      .select(['operator_id', 'login_role'])
+      .where('obligation_id', '=', m.obligationId)
+      .executeTakeFirstOrThrow();
+    expect(row).toEqual({ operator_id: 'finance.carol', login_role: OPS_LOGIN });
+    // failing control: naming the column is 42501 for ops_admin (no column-level INSERT privilege on it)
+    await expect(
+      runTx(
+        ops,
+        'COMMERCE',
+        (trx) =>
+          sql`INSERT INTO commerce.settlement_resolution_audit (obligation_id, action, operator_id, note_code, login_role)
+              VALUES (${m.obligationId}::uuid, 'ABORT_CLAIM', 'finance.carol', 'CLAIM_RELEASED_BY_OPERATOR', 'someone_else')`.execute(
+            trx,
+          ),
+        { localRole: 'ops_admin' },
+      ),
+    ).rejects.toSatisfy((e: unknown) => pgErrorCode(e) === '42501');
+  });
+
   it('refuses the wrong login: app_core / non-members are never an ops connection, and the config refuses app_core', async () => {
     const conn = itConnection('app_core');
     await expect(connectAsOps({ ...conn, user: 'app_core' })).rejects.toBeInstanceOf(OpsRoleError);
     expect(() =>
-      loadOpsConfig({ OPS_DATABASE_URL: 'postgres://app_core:x@localhost:5432/db', SECRETS_DIR: '/s' }),
+      loadOpsConfig({
+        INFRA_PROFILE: 'local',
+        OPS_DATABASE_URL: 'postgres://app_core:x@localhost:5432/db',
+        SECRETS_DIR: '/s',
+      }),
     ).toThrow(/app_core/);
     expect(
       parseResolveArgs(['--claim', '--obligation', randomUUID(), '--operator', 'finance.anna']).action,

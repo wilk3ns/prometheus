@@ -21,6 +21,7 @@ export async function composeObligationResolver(
     database: config.postgres.database,
     user: config.postgres.user,
     password: config.postgres.password,
+    sslmode: config.postgres.sslmode,
     applicationName: 'ops-resolve-obligation',
     maxConnections: 2,
   });

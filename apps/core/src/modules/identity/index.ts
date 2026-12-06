@@ -8,6 +8,7 @@ export { ProfileService, type ProfileServiceDeps } from './app/profile-service.j
 export { IdentityCrypto, type IdentityPeppers, sha256Hex } from './app/crypto.js';
 export type {
   AccountCleanupHook,
+  ErasureGate,
   AccessTokenPort,
   IdentityStore,
   IdempotencyStore,

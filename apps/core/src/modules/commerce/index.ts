@@ -63,7 +63,12 @@ export {
   type RequestFacts,
 } from './app/checkout-service.js';
 export { PayService, type PayIdempotencyPort } from './app/pay-service.js';
-export { PostPaymentService, commerceCleanupHook, type RedactionPort } from './app/post-payment-service.js';
+export {
+  PostPaymentService,
+  commerceCleanupHook,
+  commerceErasureGate,
+  type RedactionPort,
+} from './app/post-payment-service.js';
 export { assertAttestations, renderReceipt, WAIVER_KEYS, GUARDIAN_KEY } from './app/copy-bound.js';
 export {
   CommerceRunner,

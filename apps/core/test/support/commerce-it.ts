@@ -1,6 +1,4 @@
-import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
 import { expect } from 'vitest';
 import { sql } from 'kysely';
 import { connectAs, type Database, type DB } from '@prometheus/db';
@@ -119,32 +117,7 @@ export async function seedCatalog(tag: string): Promise<Catalog> {
   }
 }
 
-/** Test-only superuser SQL through the compose postgres container (the same path `scripts/db.mjs` uses). */
-export function adminSql(statement: string): string {
-  const compose = fileURLToPath(new URL('../../../../deploy/compose/compose.yaml', import.meta.url));
-  return execFileSync(
-    'docker',
-    [
-      'compose',
-      '-f',
-      compose,
-      'exec',
-      '-T',
-      'postgres',
-      'psql',
-      '-U',
-      process.env['PG_ADMIN_USER'] ?? 'postgres',
-      '-d',
-      process.env['PG_DATABASE'] ?? 'prometheus_it',
-      '-At',
-      '-v',
-      'ON_ERROR_STOP=1',
-      '-c',
-      statement,
-    ],
-    { encoding: 'utf8' },
-  ).trim();
-}
+export { adminSql, adminCleanupTx } from '@prometheus/db/testing';
 
 export function attestations(locale: Locale = 'en', minor = false) {
   return [

@@ -28,11 +28,17 @@ describe('[T4-G5] runTx is the only way to open a transaction in apps/core', () 
 
   it.each([
     ['.transaction()', /\.transaction\s*\(/],
+    ['.startTransaction()', /\.startTransaction\s*\(/],
     ['withSerializable', /\bwithSerializable\b/],
     ['pool.connect()', /\.connect\s*\(\s*\)/],
     ['a raw BEGIN', /['"`]\s*BEGIN\b/i],
   ])('no source uses %s', (_name, pattern) => {
     const offenders = files.filter((f) => pattern.test(readFileSync(f, 'utf8')));
     expect(offenders.map((f) => relative(CORE_SRC, f))).toEqual([]);
+  });
+
+  it('the patterns do catch a violation (control)', () => {
+    expect(/\.startTransaction\s*\(/.test('const trx = await db.startTransaction().execute();')).toBe(true);
+    expect(/\.transaction\s*\(/.test('db.transaction().execute(fn)')).toBe(true);
   });
 });

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   evaluateSettle,
+  isValidExternalRef,
   type ObligationSnapshot,
   type Resolution,
   type SettleArgs,
@@ -153,4 +154,54 @@ describe('[T4-G2][R-7][R-11] resolution table', () => {
     expect(evaluateSettle(snap('order-1'), args(unknown), NONE)).toBe('RESOLUTION_REQUIRES_NO_ORDER');
     expect(evaluateSettle(snap(null), args(ROWS[0]!), NONE)).toBe('RESOLUTION_REQUIRES_ORDER');
   });
+});
+
+describe('[T4-G2][R-6][M-s] resolution vs obligation kind, and the IBAN filter', () => {
+  const paid = (over: Partial<SettleArgs> = {}): SettleArgs => ({
+    resolution: 'PAID_MANUALLY',
+    externalRef: 'wise:123456789',
+    noteCode: 'BANK_TRANSFER_CONFIRMED_BY_FINANCE',
+    ticketRef: undefined,
+    payeeVerifiedSameAsPayer: true,
+    ...over,
+  });
+  it.each(['FULL_REFUND', 'PARTIAL_REFUND'])('PAID_MANUALLY is accepted for a %s', (kind) => {
+    expect(evaluateSettle({ ...snap('o'), kind }, paid(), NONE)).toBeUndefined();
+  });
+  it.each(['CANCEL_INTENT', 'CLOSE_ORDER', 'ORDER_PAID', 'DISPUTE', 'SEND_RECEIPT', 'RECORD_VAT_EVIDENCE'])(
+    'PAID_MANUALLY on a %s owes no money to a person: RESOLUTION_KIND_MISMATCH (failing control)',
+    (kind) => {
+      expect(evaluateSettle({ ...snap('o'), kind }, paid(), NONE)).toBe('RESOLUTION_KIND_MISMATCH');
+    },
+  );
+  it('UNKNOWN_ORDER_* only on a null-order row, PAID_MANUALLY never on one', () => {
+    expect(
+      evaluateSettle(
+        snap('o'),
+        paid({
+          resolution: 'UNKNOWN_ORDER_REFUNDED',
+          externalRef: 're_abcdefgh12',
+          noteCode: 'DUPLICATE_OR_TEST_UNKNOWN_ORDER',
+        }),
+        NONE,
+      ),
+    ).toBe('RESOLUTION_REQUIRES_NO_ORDER');
+    expect(evaluateSettle(snap(null), paid(), NONE)).toBe('RESOLUTION_REQUIRES_ORDER');
+  });
+  it.each([
+    'lhv:EE38-2200-2210-2014-5685',
+    'lhv:EE38.2200.2210.2014.5685',
+    'lhv:EE38 2200 2210 2014 5685',
+    'lhv:EE382200221020145685',
+    'lhv:ee38_2200_2210_2014_5685',
+    'wise:EE382200221020145685',
+  ])('refuses the bank identifier %s however it is grouped', (ref) => {
+    expect(isValidExternalRef(ref)).toBe(false);
+  });
+  it.each(['wise:123456789', 'lhv:REF20261206', 're_abcdefgh12', 'pi_abcdefgh12', 'dp_abcdefgh12'])(
+    'accepts the reference %s',
+    (ref) => {
+      expect(isValidExternalRef(ref)).toBe(true);
+    },
+  );
 });

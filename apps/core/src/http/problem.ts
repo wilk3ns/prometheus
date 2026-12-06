@@ -89,6 +89,23 @@ export function validationError(error: z.ZodError, detail = 'request body is inv
 
 export const INTERNAL_STATUS = ERROR_STATUS.INTERNAL;
 
+/** The client-visible cause of a busy database: contention kinds that need different operator reactions stay distinct. */
+function contentionDetail(failure: string | undefined): string {
+  switch (failure) {
+    case 'LOCK_TIMEOUT':
+    case 'LOCK_TIMEOUT_L0':
+      return 'contention: lock timeout';
+    case 'STATEMENT_TIMEOUT':
+      return 'contention: statement timeout';
+    case 'DEADLOCK':
+      return 'contention: deadlock';
+    case 'SERIALIZATION':
+      return 'contention: serialization failure';
+    default:
+      return 'contention: database busy';
+  }
+}
+
 /**
  * Typed infrastructure failures that are a client-visible condition, not a bug (architect ruling item 6): a
  * SERIALIZABLE unit of work that kept losing to concurrent writers is `503` with `Retry-After` (a retry is safe:
@@ -97,20 +114,25 @@ export const INTERNAL_STATUS = ERROR_STATUS.INTERNAL;
 export function apiErrorOf(error: unknown): ApiError | undefined {
   if (error instanceof ApiError) return error;
   if (error instanceof Error && error.name === 'DbBusyError') {
-    const failure = (error as Error & { failure?: string }).failure;
-    const detail =
-      failure === 'LOCK_TIMEOUT' || failure === 'LOCK_TIMEOUT_L0'
-        ? 'contention: lock timeout'
-        : failure === 'STATEMENT_TIMEOUT'
-          ? 'contention: statement timeout'
-          : 'contention: serialization retries exhausted';
-    return new ApiError('SERVICE_UNAVAILABLE', detail, { retryAfterSeconds: 3 });
+    return new ApiError(
+      'SERVICE_UNAVAILABLE',
+      contentionDetail((error as Error & { failure?: string }).failure),
+      {
+        retryAfterSeconds: 3,
+      },
+    );
   }
   if (error instanceof Error && error.name === 'DbSessionLostError') {
     return new ApiError('SERVICE_UNAVAILABLE', 'contention: session lost', { retryAfterSeconds: 3 });
   }
   if (error instanceof Error && error.name === 'TxRetriesExhaustedError') {
-    return new ApiError('SERVICE_UNAVAILABLE', 'contention: serialization retries exhausted', {
+    // the last attempt's cause names what kept losing (deadlock vs serialization), never a generic label
+    const last = (error as Error & { cause?: unknown }).cause;
+    const failure =
+      last instanceof Error && last.name === 'DbBusyError'
+        ? (last as Error & { failure?: string }).failure
+        : undefined;
+    return new ApiError('SERVICE_UNAVAILABLE', `${contentionDetail(failure)} (retries exhausted)`, {
       retryAfterSeconds: 3,
     });
   }

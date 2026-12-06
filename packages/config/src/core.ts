@@ -93,6 +93,8 @@ const CoreEnv = z.object({
   /** COMMERCE_DRIVE: workers per replica (1 stays reserved for ORDER_PAID / DISPUTE) and the poll period. */
   COMMERCE_DRIVE_WORKERS: z.coerce.number().int().min(2).max(16).default(4),
   COMMERCE_DRIVE_TICK_MS: z.coerce.number().int().min(50).max(60_000).default(5_000),
+  /** A manual payout claimed by an operator and left unsettled this long raises the P0 `CLAIM_STALE` (default 24 h). */
+  COMMERCE_CLAIM_STALE_AFTER_HOURS: z.coerce.number().int().min(1).max(720).default(24),
   /** Direct (non-pooled) Postgres port of DBOS (LISTEN/NOTIFY + session SET need a session connection). */
   PG_DIRECT_PORT: Port.optional(),
 });
@@ -122,6 +124,7 @@ export interface CommerceSettings {
   readonly driverL0Permits: number;
   readonly driveWorkers: number;
   readonly driveTickMs: number;
+  readonly claimStaleAfterHours: number;
 }
 
 export interface CoreConfig {
@@ -216,6 +219,7 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
       driverL0Permits: e.COMMERCE_DRIVER_L0_PERMITS,
       driveWorkers: e.COMMERCE_DRIVE_WORKERS,
       driveTickMs: e.COMMERCE_DRIVE_TICK_MS,
+      claimStaleAfterHours: e.COMMERCE_CLAIM_STALE_AFTER_HOURS,
     },
   };
 }

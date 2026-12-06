@@ -94,12 +94,14 @@ export class KyselyPostPaymentStore implements PostPaymentStore {
         if (payout === undefined || payout.status !== 'PENDING_VEST' || order === undefined)
           return 'NOT_PENDING';
         const bad = ['REFUNDED', 'CANCELLED', 'DISPUTED', 'FAILED'].includes(order.status);
-        await trx
+        const moved = await trx
           .updateTable('commerce.cac_payout')
           .set({ status: bad ? 'CLAWED_BACK' : 'APPROVED' })
           .where('id', '=', targetId)
           .where('status', '=', 'PENDING_VEST')
-          .execute();
+          .executeTakeFirst();
+        // L9 CAS: the decision is reported only if THIS statement made it (a competing writer left the row elsewhere)
+        if (moved.numUpdatedRows !== 1n) return 'NOT_PENDING';
         return bad ? 'CLAWED_BACK' : 'APPROVED';
       }
       const head = (await headsOfRootIn(trx, targetId)).find((h) => h.status === 'PENDING_VEST');

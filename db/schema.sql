@@ -160,6 +160,24 @@ END $$;
 
 
 --
+-- Name: cac_payout_guard_status(); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.cac_payout_guard_status() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NEW.status IS DISTINCT FROM OLD.status AND NOT (
+       (OLD.status = 'PENDING_VEST' AND NEW.status IN ('APPROVED', 'CLAWED_BACK'))
+    OR (OLD.status = 'APPROVED' AND NEW.status = 'PAID')) THEN
+    RAISE EXCEPTION 'CAC_PAYOUT_TRANSITION_FORBIDDEN: % -> %', OLD.status, NEW.status USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END $$;
+
+
+--
 -- Name: credit_before_insert_guard(); Type: FUNCTION; Schema: commerce; Owner: -
 --
 
@@ -1373,6 +1391,7 @@ CREATE TABLE commerce.settlement_resolution_audit (
     ticket_ref text,
     payee_verified_same_as_payer boolean DEFAULT false NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    login_role text DEFAULT SESSION_USER,
     CONSTRAINT settlement_resolution_audit_action_check CHECK ((action = ANY (ARRAY['CLAIM'::text, 'ABORT_CLAIM'::text, 'SETTLE'::text]))),
     CONSTRAINT settlement_resolution_audit_check CHECK ((((action = ANY (ARRAY['CLAIM'::text, 'ABORT_CLAIM'::text])) AND (resolution IS NULL)) OR ((action = 'SETTLE'::text) AND (resolution = ANY (ARRAY['PAID_MANUALLY'::text, 'SETTLED_VIA_CHARGEBACK'::text, 'DISPUTE_WON_REFUND_ISSUED'::text, 'UNKNOWN_ORDER_REFUNDED'::text, 'UNKNOWN_ORDER_RETAINED'::text]))))),
     CONSTRAINT settlement_resolution_audit_check1 CHECK ((((action = ANY (ARRAY['CLAIM'::text, 'ABORT_CLAIM'::text])) AND (external_ref IS NULL)) OR ((action = 'SETTLE'::text) AND (external_ref ~ '^(wise:[0-9]{6,32}|lhv:[A-Za-z0-9_-]{6,64}|re_[A-Za-z0-9]{8,64}|dp_[A-Za-z0-9]{8,64}|pi_[A-Za-z0-9]{8,64})$'::text) AND (split_part(external_ref, ':'::text, 2) !~* '^[a-z]{2}[0-9]{2}[a-z0-9]{11,30}$'::text)))),
@@ -3099,6 +3118,13 @@ CREATE INDEX idx_source_snapshot_target ON wiki.source_snapshot USING btree (tar
 
 
 --
+-- Name: cac_payout trg_cac_payout_guard_status; Type: TRIGGER; Schema: commerce; Owner: -
+--
+
+CREATE TRIGGER trg_cac_payout_guard_status BEFORE UPDATE OF status ON commerce.cac_payout FOR EACH ROW EXECUTE FUNCTION commerce.cac_payout_guard_status();
+
+
+--
 -- Name: credit_ledger trg_credit_before_insert; Type: TRIGGER; Schema: commerce; Owner: -
 --
 
@@ -3967,8 +3993,78 @@ GRANT SELECT,UPDATE ON TABLE commerce.settlement_obligation TO ops_admin;
 -- Name: TABLE settlement_resolution_audit; Type: ACL; Schema: commerce; Owner: -
 --
 
-GRANT SELECT,INSERT ON TABLE commerce.settlement_resolution_audit TO ops_admin;
+GRANT SELECT ON TABLE commerce.settlement_resolution_audit TO ops_admin;
 GRANT SELECT ON TABLE commerce.settlement_resolution_audit TO app_core;
+
+
+--
+-- Name: COLUMN settlement_resolution_audit.id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(id) ON TABLE commerce.settlement_resolution_audit TO ops_admin;
+
+
+--
+-- Name: COLUMN settlement_resolution_audit.obligation_id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(obligation_id) ON TABLE commerce.settlement_resolution_audit TO ops_admin;
+
+
+--
+-- Name: COLUMN settlement_resolution_audit.action; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(action) ON TABLE commerce.settlement_resolution_audit TO ops_admin;
+
+
+--
+-- Name: COLUMN settlement_resolution_audit.operator_id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(operator_id) ON TABLE commerce.settlement_resolution_audit TO ops_admin;
+
+
+--
+-- Name: COLUMN settlement_resolution_audit.resolution; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(resolution) ON TABLE commerce.settlement_resolution_audit TO ops_admin;
+
+
+--
+-- Name: COLUMN settlement_resolution_audit.external_ref; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(external_ref) ON TABLE commerce.settlement_resolution_audit TO ops_admin;
+
+
+--
+-- Name: COLUMN settlement_resolution_audit.note_code; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(note_code) ON TABLE commerce.settlement_resolution_audit TO ops_admin;
+
+
+--
+-- Name: COLUMN settlement_resolution_audit.ticket_ref; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(ticket_ref) ON TABLE commerce.settlement_resolution_audit TO ops_admin;
+
+
+--
+-- Name: COLUMN settlement_resolution_audit.payee_verified_same_as_payer; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(payee_verified_same_as_payer) ON TABLE commerce.settlement_resolution_audit TO ops_admin;
+
+
+--
+-- Name: COLUMN settlement_resolution_audit.created_at; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(created_at) ON TABLE commerce.settlement_resolution_audit TO ops_admin;
 
 
 --
@@ -4239,3 +4335,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026113000005
 -- 2026120100006
 -- 2026120600007
+-- 2026120600008

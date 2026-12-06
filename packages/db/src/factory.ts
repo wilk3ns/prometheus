@@ -12,6 +12,23 @@ export interface DbConnectionOptions {
   readonly password: string;
   readonly maxConnections?: number;
   readonly applicationName?: string;
+  /** libpq-style TLS mode; `disable` (the default) is for the local profile only (config refuses it elsewhere). */
+  readonly sslmode?: 'disable' | 'require' | 'verify-full';
+}
+
+/**
+ * `pg` TLS option for a libpq `sslmode`: `require` encrypts without verifying the server certificate (libpq
+ * semantics), `verify-full` verifies the chain and the host name, `disable` is plaintext.
+ */
+export function sslOptionFor(sslmode: DbConnectionOptions['sslmode']): pg.ConnectionConfig['ssl'] {
+  switch (sslmode) {
+    case 'require':
+      return { rejectUnauthorized: false };
+    case 'verify-full':
+      return { rejectUnauthorized: true };
+    default:
+      return false;
+  }
 }
 
 export type Database = Kysely<DB>;
@@ -93,6 +110,7 @@ export function createPool(options: CreatePoolOptions): pg.Pool {
     database: options.database,
     user: options.user,
     password: options.password,
+    ssl: sslOptionFor(options.sslmode),
     max: options.maxConnections ?? 5,
     application_name: options.applicationName ?? `prometheus-${options.user}`,
     keepAlive: true,
@@ -151,9 +169,38 @@ export interface OpsConnectionOptions extends DbConnectionOptions {
   readonly user: string;
 }
 
+/** What `connectAsOps` reads about the login before it trusts it (one catalog query). */
+export interface OpsLoginFacts {
+  readonly superuser: boolean;
+  readonly memberOfOpsAdmin: boolean;
+  /** `pg_auth_members.inherit_option` of the DIRECT (login, ops_admin) grant; `undefined` = no direct grant. */
+  readonly opsAdminInherit: boolean | undefined;
+  readonly memberOfAppCore: boolean;
+  readonly memberOfWikiWriter: boolean;
+}
+
 /**
- * The ops CLI's connection (consult item 3): a LOGIN role that is a member of `ops_admin` and is NOT `app_core`, a
- * superuser or the wiki writer. Verified before returning; the same boot checks as the core pools apply.
+ * Pure half of the ops login check (consult-3 Q6): the login must be a non-superuser with a DIRECT `ops_admin` grant
+ * that is `INHERIT FALSE` (privileges apply only after an explicit `SET ROLE`, never ambiently), and must have no
+ * route to `app_core` or `wiki_writer` at all.
+ */
+export function assertOpsLoginFacts(user: string, f: OpsLoginFacts): void {
+  if (f.superuser) throw new OpsRoleError(`'${user}' is a superuser`);
+  if (!f.memberOfOpsAdmin || f.opsAdminInherit === undefined) {
+    throw new OpsRoleError(`'${user}' must hold a direct membership of ops_admin`);
+  }
+  if (f.opsAdminInherit) {
+    throw new OpsRoleError(`'${user}' inherits ops_admin; grant it WITH INHERIT FALSE, SET TRUE`);
+  }
+  if (f.memberOfAppCore || f.memberOfWikiWriter) {
+    throw new OpsRoleError(`'${user}' must not be a member of app_core or wiki_writer`);
+  }
+}
+
+/**
+ * The ops CLI's connection (consult item 3): a LOGIN role with a direct `INHERIT FALSE` membership of `ops_admin`
+ * that is NOT `app_core`, a superuser or the wiki writer, and not a member of either application role. Verified before
+ * returning; the same boot checks as the core pools apply.
  */
 export async function connectAsOps(options: OpsConnectionOptions): Promise<Database> {
   if (options.user === 'app_core' || options.user === 'wiki_writer' || options.user === 'ops_admin') {
@@ -162,12 +209,28 @@ export async function connectAsOps(options: OpsConnectionOptions): Promise<Datab
   const pool = createPool({ ...options, applicationName: options.applicationName ?? 'ops-cli' });
   const db = new Kysely<DB>({ dialect: new PostgresDialect({ pool }) });
   try {
-    const { rows } = await sql<{ member: boolean; super: boolean }>`
-      SELECT pg_catalog.pg_has_role(current_user, 'ops_admin', 'MEMBER') AS member,
-             (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) AS super`.execute(db);
-    if (rows[0]?.member !== true || rows[0].super) {
-      throw new OpsRoleError(`'${options.user}' must be a non-superuser member of ops_admin`);
-    }
+    const { rows } = await sql<{
+      super: boolean;
+      ops: boolean;
+      inherit: boolean | null;
+      app_core: boolean;
+      wiki_writer: boolean;
+    }>`
+      SELECT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) AS super,
+             pg_catalog.pg_has_role(current_user, 'ops_admin', 'MEMBER') AS ops,
+             (SELECT m.inherit_option FROM pg_catalog.pg_auth_members m
+                WHERE m.roleid = 'ops_admin'::regrole AND m.member = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user)
+                ORDER BY m.inherit_option DESC LIMIT 1) AS inherit,
+             pg_catalog.pg_has_role(current_user, 'app_core', 'MEMBER') AS app_core,
+             pg_catalog.pg_has_role(current_user, 'wiki_writer', 'MEMBER') AS wiki_writer`.execute(db);
+    const r = rows[0];
+    assertOpsLoginFacts(options.user, {
+      superuser: r?.super !== false,
+      memberOfOpsAdmin: r?.ops === true,
+      opsAdminInherit: r?.inherit ?? undefined,
+      memberOfAppCore: r?.app_core !== false,
+      memberOfWikiWriter: r?.wiki_writer !== false,
+    });
     await assertPostgresVersion(db);
     await assertNoSessionTransactionTimeout(db);
     return db;

@@ -8,6 +8,7 @@ import { SettlementStore } from '../src/modules/commerce/index.js';
 import { verifyComplianceChains, type VatEvidenceRecord } from '../src/modules/compliance/index.js';
 import { openHarness, type Harness } from './support/core-it.js';
 import {
+  adminCleanupTx,
   adminSql,
   commerceIt,
   openRveObligation,
@@ -231,6 +232,9 @@ describe('[T4-G5][consult-4 TQ1] lock removal breaks the invariant (or a named s
       ).rows[0]?.n,
     );
 
+  /** What a test created in the WORM chain, collected so cleanup deletes by id (never by a time window). */
+  const created = { orderIds: [] as string[], rejectedIds: [] as string[] };
+
   /** `n` RECORD_VAT_EVIDENCE writers and `n` REJECTED writers, all inside the same instant. */
   const chainRound = async (n: number) => {
     const { store } = await settlementStoreFor(h);
@@ -238,6 +242,7 @@ describe('[T4-G5][consult-4 TQ1] lock removal breaks the invariant (or a named s
       Array.from({ length: n }, async (_, i) => {
         const s = await c.buyer(`l10-${i}-${randomUUID().slice(0, 4)}`);
         const { orderId } = await c.placeOrder(s, [cat.t2, cat.t3]);
+        created.orderIds.push(orderId);
         return (await openRveObligation(h, orderId)).claim();
       }),
     );
@@ -249,9 +254,27 @@ describe('[T4-G5][consult-4 TQ1] lock removal breaks the invariant (or a named s
     );
     await Promise.all([
       ...claims.map((cl) => store.recordVatEvidence(cl)),
-      ...gates.map((a) => h.runtime.commerce.compliance.appendRejectedGate(a, null, rejected(null))),
+      ...gates.map((a) => {
+        const ev = rejected(null);
+        created.rejectedIds.push(ev.id);
+        return h.runtime.commerce.compliance.appendRejectedGate(a, null, ev);
+      }),
     ]);
   };
+
+  /** pg_proc attributes that the mutant must keep and the restore must give back byte for byte. */
+  const fnAttributes = () =>
+    adminSql(
+      `SELECT prosecdef::text || '|' || coalesce(proconfig::text, '') || '|' || pg_get_userbyid(proowner) || '|' || coalesce(proacl::text, '')
+         FROM pg_proc WHERE oid = '${FN}'::regprocedure`,
+    );
+  /** Both chain triggers must keep executing the function (a mutant that rebinds a trigger would prove nothing). */
+  const chainTriggers = () =>
+    adminSql(
+      `SELECT string_agg(tgname, ',' ORDER BY tgname) FROM pg_trigger
+        WHERE tgfoid = '${FN}'::regprocedure AND NOT tgisinternal`,
+    );
+  const TRIGGERS = 'trg_chain_attestation,trg_chain_vat_evidence';
 
   it('[L10] with the lock pair: 25 rounds of RVE + REJECTED concurrency never fork the chain, and it verifies', async () => {
     const since = adminSql('SELECT clock_timestamp()');
@@ -266,38 +289,53 @@ describe('[T4-G5][consult-4 TQ1] lock removal breaks the invariant (or a named s
 
   it('[L10] control: advisory lock + chain_head FOR UPDATE removed -> the chain forks (and is repaired afterwards)', async () => {
     const original = adminSql(`SELECT pg_get_functiondef('${FN}'::regprocedure)`);
+    const attributes = fnAttributes();
+    expect(chainTriggers()).toBe(TRIGGERS);
     const mutant = original
       .replace(/^\s*PERFORM pg_catalog\.pg_advisory_xact_lock\(.*\);\s*$/m, '')
       .replace(/(FROM compliance\.chain_head WHERE table_name = TG_TABLE_NAME) FOR UPDATE;/, '$1;');
     expect(mutant).not.toBe(original);
     expect(mutant).not.toMatch(/pg_advisory_xact_lock|FOR UPDATE/);
+    // the mutant differs ONLY in the two lock tokens: same security attributes, same search_path pin
+    expect(mutant).toMatch(/SECURITY DEFINER/);
+    expect(mutant).toMatch(/SET search_path TO 'pg_catalog', 'compliance', 'pg_temp'/);
     const head0 = adminSql(
       `SELECT record_sha256 FROM compliance.chain_head WHERE table_name = 'non_eu_vat_evidence'`,
     );
-    const since = adminSql('SELECT clock_timestamp()');
+    const createdBefore = { orders: created.orderIds.length, rejected: created.rejectedIds.length };
     let forked = 0;
+    const since = adminSql('SELECT clock_timestamp()');
     adminSql(mutant);
     try {
+      expect(chainTriggers()).toBe(TRIGGERS); // the triggers are bound to the (now mutated) function
       for (let i = 0; i < 40 && forked === 0; i += 1) {
         await chainRound(3);
         forked = await forks(since);
       }
     } finally {
       adminSql(original);
-      // the WORM chain cannot be edited by the application: the superuser removes the test's rows and rewinds the head
-      adminSql(
-        [
-          'SET session_replication_role = replica',
-          `DELETE FROM compliance.applicant_vat_evidence_link WHERE evidence_id IN (SELECT id FROM compliance.non_eu_vat_evidence WHERE created_at >= '${since}')`,
-          `DELETE FROM compliance.non_eu_vat_evidence WHERE created_at >= '${since}'`,
-          `UPDATE compliance.chain_head SET record_sha256 = '${head0}' WHERE table_name = 'non_eu_vat_evidence'`,
-        ].join('; '),
-      );
+      // the WORM chain cannot be edited by the application: the superuser removes exactly the rows THIS test created
+      // (by id) and rewinds the head, in ONE transaction with the trigger bypass scoped to it (SET LOCAL)
+      const orderIds = created.orderIds.slice(createdBefore.orders);
+      const rejectedIds = created.rejectedIds.slice(createdBefore.rejected);
+      const ids = (xs: readonly string[]) => (xs.length === 0 ? "''" : xs.map((x) => `'${x}'`).join(','));
+      const evidence = `SELECT id FROM compliance.non_eu_vat_evidence WHERE order_id IN (${ids(orderIds)}) OR id IN (${ids(rejectedIds)})`;
+      adminCleanupTx([
+        `DELETE FROM compliance.applicant_vat_evidence_link WHERE evidence_id IN (${evidence})`,
+        `DELETE FROM compliance.non_eu_vat_evidence WHERE id IN (${evidence})`,
+        `UPDATE compliance.chain_head SET record_sha256 = '${head0}' WHERE table_name = 'non_eu_vat_evidence'`,
+      ]);
     }
     expect(forked).toBeGreaterThan(0);
     expect(adminSql(`SELECT pg_get_functiondef('${FN}'::regprocedure)`)).toBe(original);
+    expect(fnAttributes()).toBe(attributes);
+    expect(chainTriggers()).toBe(TRIGGERS);
     expect(
       adminSql(`SELECT record_sha256 FROM compliance.chain_head WHERE table_name = 'non_eu_vat_evidence'`),
     ).toBe(head0);
+    // the chains verify again after the cleanup
+    const { digester } = await settlementStoreFor(h);
+    for (const report of await verifyComplianceChains(h.runtime.commerce.compliance, digester))
+      expect(report.ok, JSON.stringify(report)).toBe(true);
   }, 600_000);
 });

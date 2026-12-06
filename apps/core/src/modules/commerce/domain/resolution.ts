@@ -29,6 +29,8 @@ interface ResolutionRule {
   readonly noteCode: SettleNoteCode;
   readonly refPrefixes: readonly string[];
   readonly vendorFacts: (f: VendorFacts) => boolean;
+  /** Obligation kinds the resolution is legitimate for; absent = no kind restriction. */
+  readonly kinds?: readonly string[];
 }
 const hasDispute = (f: VendorFacts, status: string): boolean => f.disputes.some((d) => d.status === status);
 const RULES: Readonly<Record<Resolution, ResolutionRule>> = {
@@ -36,6 +38,8 @@ const RULES: Readonly<Record<Resolution, ResolutionRule>> = {
     noteCode: 'BANK_TRANSFER_CONFIRMED_BY_FINANCE',
     refPrefixes: ['wise:', 'lhv:'],
     vendorFacts: (f) => vendorBlock(f) === undefined,
+    // only a refund owes money to a person: attesting a wire against e.g. a CANCEL_INTENT would mark an order paid
+    kinds: ['FULL_REFUND', 'PARTIAL_REFUND'],
   },
   SETTLED_VIA_CHARGEBACK: {
     noteCode: 'CHARGEBACK_LOSS_ACCEPTED',
@@ -64,13 +68,17 @@ export const ABORT_NOTE_CODE = 'CLAIM_RELEASED_BY_OPERATOR';
 
 export const OPERATOR_RE = /^[a-z0-9][a-z0-9._-]{2,63}$/;
 export const TICKET_RE = /^OPS-[0-9]{1,8}$/;
+/** `lhv:` carries no separators at all (stricter than the DB CHECK, which is spec text): a grouped IBAN cannot pass. */
 const EXTERNAL_REF_RE =
-  /^(wise:[0-9]{6,32}|lhv:[A-Za-z0-9_-]{6,64}|re_[A-Za-z0-9]{8,64}|dp_[A-Za-z0-9]{8,64}|pi_[A-Za-z0-9]{8,64})$/;
+  /^(wise:[0-9]{6,32}|lhv:[A-Za-z0-9]{6,64}|re_[A-Za-z0-9]{8,64}|dp_[A-Za-z0-9]{8,64}|pi_[A-Za-z0-9]{8,64})$/;
 /** An IBAN-shaped payload after the first colon is refused: the audit table must never hold bank identifiers (M-s). */
 const IBAN_SHAPE_RE = /^[a-z]{2}[0-9]{2}[a-z0-9]{11,30}$/i;
 
+/** Separators are stripped before the IBAN test, so `EE38-2200-2210-2014-5685` is recognised as an IBAN. */
+const withoutSeparators = (payload: string): string => payload.replace(/[-. ]/g, '');
+
 export const isValidExternalRef = (ref: string): boolean =>
-  EXTERNAL_REF_RE.test(ref) && !IBAN_SHAPE_RE.test(ref.split(':')[1] ?? '');
+  EXTERNAL_REF_RE.test(ref) && !IBAN_SHAPE_RE.test(withoutSeparators(ref.split(':')[1] ?? ''));
 
 export type RefusalCode =
   | 'NOT_MANUAL_PAYOUT_REQUIRED'
@@ -82,6 +90,7 @@ export type RefusalCode =
   | 'PAYEE_NOT_VERIFIED'
   | 'RESOLUTION_REQUIRES_NO_ORDER'
   | 'RESOLUTION_REQUIRES_ORDER'
+  | 'RESOLUTION_KIND_MISMATCH'
   | 'NOTE_CODE_MISMATCH'
   | 'EXTERNAL_REF_PREFIX_MISMATCH'
   | 'VENDOR_FACTS_MISMATCH'
@@ -154,6 +163,7 @@ export function evaluateSettle(
   const unknownOrder = args.resolution.startsWith('UNKNOWN_ORDER_');
   if (unknownOrder && snap.orderId !== null) return 'RESOLUTION_REQUIRES_NO_ORDER';
   if (!unknownOrder && snap.orderId === null) return 'RESOLUTION_REQUIRES_ORDER';
+  if (rule.kinds !== undefined && !rule.kinds.includes(snap.kind)) return 'RESOLUTION_KIND_MISMATCH';
   if (args.resolution === 'PAID_MANUALLY') {
     if (!args.payeeVerifiedSameAsPayer) return 'PAYEE_NOT_VERIFIED';
     return vendorBlock(facts);

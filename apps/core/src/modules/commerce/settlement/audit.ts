@@ -13,13 +13,20 @@ import type { ObligationWriter } from '../infra/obligation-store.js';
  *  3. an open order whose payment window ended more than 5 min ago gets its `CLOSE_ORDER` (P1);
  *  4. age alerts from `created_at` (failing, or its driver timer overdue by 2 min): P1 > 10 min / P0 > 1 h, receipts
  *     P1 > 60 s / P0 > 15 min, once per severity crossing; and `MANUAL_PAYOUT_REQUIRED` (daily);
- *  5. expired, unreferenced quotes are purged (F-4).
+ *  5. expired, unreferenced quotes are purged (F-4);
+ *  6. a manual payout claimed by an operator and neither settled nor aborted within `claimStaleAfterMs` raises P0
+ *     `CLAIM_STALE` (a claimed obligation leaves the backlog count, so without this the money owed could go silent).
+ *
+ * Alert dedupe lives in process memory: after a restart, or on another replica, the same alert repeats once. That is
+ * deliberate (a duplicate P0 is harmless, a lost one is not) and keeps the sweep free of alert-state writes.
  */
 export interface AuditDeps {
   readonly db: Database;
   readonly writer: ObligationWriter;
   readonly log: (event: Record<string, unknown>) => void;
   readonly kick: (obligationIds: readonly string[]) => Promise<void>;
+  /** A `CLAIM_IN_PROGRESS` older than this (from its CLAIM audit row) is a P0 `CLAIM_STALE`: the money is still owed. */
+  readonly claimStaleAfterMs: number;
 }
 
 export interface AuditOutcome {
@@ -38,6 +45,8 @@ const AGE_FLOOR_S = AGE_LIMITS_S.SEND_RECEIPT.p1;
 
 export class SettlementAudit {
   private lastManualAlertDay = '';
+  /** Obligation id -> UTC day of its last `CLAIM_STALE` alert. */
+  private readonly staleAlertDay = new Map<string, string>();
   /** Highest severity already raised per obligation: an alert fires once per severity crossing, not once per sweep. */
   private readonly alerted = new Map<string, 'P1' | 'P0'>();
 
@@ -110,6 +119,7 @@ export class SettlementAudit {
       };
     });
     await this.alertManual(now);
+    await this.alertStaleClaims(now);
     if (kicks.length > 0) await this.d.kick(kicks).catch(() => undefined);
     return out;
   }
@@ -147,6 +157,35 @@ export class SettlementAudit {
     if (Number(r.n) > 0) {
       this.lastManualAlertDay = day;
       this.d.log({ event: 'MANUAL_PAYOUT_BACKLOG', severity: 'P0', open: Number(r.n) });
+    }
+  }
+
+  /** A claim (`CLAIM_IN_PROGRESS`) that outlives its TTL: P0 once per UTC day per obligation until settled or aborted. */
+  private async alertStaleClaims(now: Date): Promise<void> {
+    const day = now.toISOString().slice(0, 10);
+    const cutoff = new Date(now.getTime() - this.d.claimStaleAfterMs);
+    const stale = await sql<{ id: string; claimed_at: Date }>`
+      SELECT o.id, coalesce(c.created_at, o.updated_at) AS claimed_at
+        FROM commerce.settlement_obligation o
+        LEFT JOIN LATERAL (SELECT a.created_at FROM commerce.settlement_resolution_audit a
+                            WHERE a.obligation_id = o.id AND a.action = 'CLAIM'
+                            ORDER BY a.created_at DESC LIMIT 1) c ON true
+       WHERE o.ops_resolution = 'CLAIM_IN_PROGRESS'
+         AND coalesce(c.created_at, o.updated_at) < ${cutoff}
+       ORDER BY claimed_at
+       LIMIT 100`.execute(this.d.db);
+    const live = new Set(stale.rows.map((r) => r.id));
+    for (const id of this.staleAlertDay.keys()) if (!live.has(id)) this.staleAlertDay.delete(id);
+    for (const r of stale.rows) {
+      if (this.staleAlertDay.get(r.id) === day) continue;
+      this.staleAlertDay.set(r.id, day);
+      this.d.log({
+        event: 'CLAIM_STALE',
+        severity: 'P0',
+        obligationId: r.id,
+        claimedAt: r.claimed_at.toISOString(),
+        ttlHours: this.d.claimStaleAfterMs / 3_600_000,
+      });
     }
   }
 }

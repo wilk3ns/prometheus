@@ -24,6 +24,9 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-  console.error(error instanceof Error ? `${error.name}: ${error.message}` : error);
+  // a usage message is ours (it never echoes input); anything else is reported by class only, never by message
+  console.error(
+    error instanceof UsageError ? error.message : error instanceof Error ? error.name : 'unknown failure',
+  );
   process.exitCode = error instanceof UsageError ? 2 : 1;
 });

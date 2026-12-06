@@ -10,7 +10,7 @@ import type { RateLimitPort } from '@prometheus/infra-ports';
 import type { ClockPort } from '@prometheus/kernel';
 import { CONSENT_COPY_KEY, decideProfileCompletion } from '../domain/profile-completion.js';
 import { sha256Hex, type IdentityCrypto } from './crypto.js';
-import type { AccountCleanupHook, ApplicantRow, IdentityStore } from './ports.js';
+import type { AccountCleanupHook, ApplicantRow, ErasureGate, IdentityStore } from './ports.js';
 
 /**
  * 15s Profile Gate completion, profile edits, consents, Telegram link and U-2 deletion (ENG-T3 §3.3-§3.4).
@@ -21,6 +21,8 @@ export interface ProfileServiceDeps {
   readonly rateLimit: RateLimitPort;
   readonly clock: ClockPort;
   readonly cleanupHooks: readonly AccountCleanupHook[];
+  /** Authoritative preconditions, checked inside the deletion transaction (see {@link ErasureGate}). */
+  readonly erasureGates: readonly ErasureGate[];
 }
 
 export const TELEGRAM_LINK_TTL_MS = 15 * 60_000;
@@ -169,9 +171,13 @@ export class ProfileService {
     return { deep_link: `${TELEGRAM_BOT_URL}?start=${token}`, expires_at: expiresAt.toISOString() };
   }
 
-  /** U-2: cleanup hooks first (vendor data), then the SECURITY DEFINER cascade (S1: no GUC, no direct DELETE). */
+  /**
+   * U-2: cleanup hooks first (vendor data; early advisory refusals), then the SECURITY DEFINER cascade (S1: no GUC, no
+   * direct DELETE) with the erasure gates evaluated inside its transaction.
+   */
   async deleteAccount(applicantId: string): Promise<void> {
     for (const hook of this.deps.cleanupHooks) await hook.run(applicantId);
-    if (!(await this.deps.store.deleteAccount(applicantId))) throw new ApiError('UNAUTHENTICATED');
+    if (!(await this.deps.store.deleteAccount(applicantId, this.deps.erasureGates)))
+      throw new ApiError('UNAUTHENTICATED');
   }
 }

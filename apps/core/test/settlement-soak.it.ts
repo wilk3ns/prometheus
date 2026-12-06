@@ -214,16 +214,26 @@ describe.skipIf(!SOAK)('[T4-SOAK] settlement soak', () => {
     const split: Record<string, number> = {};
     const intents: string[] = [];
     const end = Date.now() + 20_000;
+    /** Every 503 carries Retry-After and names its cause (queue / L0 wait / lock / statement / deadlock / serialization). */
+    const known503 =
+      /^(commerce queue full|waited for the commerce lock|lock contention|statement timeout|database session lost|contention: (lock timeout|statement timeout|deadlock|serialization failure|database busy)( \(retries exhausted\))?)$/;
+    const checked = (r: { status: number; body: Record<string, unknown>; headers: Headers }): void => {
+      if (r.status !== 503) return;
+      expect(r.headers.get('retry-after'), JSON.stringify(r.body)).toMatch(/^[1-9][0-9]*$/);
+      expect(detailOf(r.body), 'the 503 names its cause').toMatch(known503);
+    };
     await Promise.all(
       sessions.map(async (s) => {
         while (Date.now() < end) {
           const qq = await c.quote(s, [cat.t2, cat.t3]);
+          checked(qq);
           if (qq.status !== 201) {
             split[`${qq.status}:${detailOf(qq.body)}`] =
               (split[`${qq.status}:${detailOf(qq.body)}`] ?? 0) + 1;
             continue;
           }
           const o = await c.order(s, qq.body['quote_id']);
+          checked(o);
           if (o.status !== 201) {
             split[`${o.status}:${detailOf(o.body)}`] = (split[`${o.status}:${detailOf(o.body)}`] ?? 0) + 1;
             continue;

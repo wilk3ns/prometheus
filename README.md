@@ -46,15 +46,18 @@ when the app pool goes through a pooler (default: `PG_PORT`). The `dbos_sys` sec
 Environment added by M-A (every variable has a typed-config default, a missing one never breaks boot; `.env.example`
 is intentionally not changed, this section is the reference):
 
-| Variable                     | Default   | Meaning                                                                                                                                             |
-| ---------------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `COMMERCE_DRIVER_L0_PERMITS` | `1`       | concurrent driver transactions allowed to wait on L0 (1..2), the rest of the pool is kept                                                           |
-| `COMMERCE_DRIVE_WORKERS`     | `4`       | driver workers per replica (min 2; one stays reserved for ORDER_PAID / DISPUTE)                                                                     |
-| `COMMERCE_DRIVE_TICK_MS`     | `5000`    | driver poll period                                                                                                                                  |
-| `PG_DIRECT_PORT`             | `PG_PORT` | direct (non-pooled) port used by DBOS                                                                                                               |
-| `STRIPE_WEBHOOK_AWAIT_MS`    | `5000`    | how long the webhook waits for ORDER_PAID before answering "enqueued"                                                                               |
-| `VAT_REGISTRATIONS_JSON`     | `{}`      | TINs only, e.g. `{"AZ":"AZ1234567890"}` (keys AZ/KZ/GE/UZ/UA); rates are code constants; AZ TIN is required when `AZ_VAT_REGIME=POST_STS_INCLUSIVE` |
-| `OPS_DATABASE_URL`           | none      | ops CLI only (required there): login role that is a member of `ops_admin`; `app_core` and superusers are refused                                    |
+| Variable                           | Default           | Meaning                                                                                                                                                                                      |
+| ---------------------------------- | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `COMMERCE_DRIVER_L0_PERMITS`       | `1`               | concurrent driver transactions allowed to wait on L0 (1..2), the rest of the pool is kept                                                                                                    |
+| `COMMERCE_DRIVE_WORKERS`           | `4`               | driver workers per replica (min 2; one stays reserved for ORDER_PAID / DISPUTE)                                                                                                              |
+| `COMMERCE_DRIVE_TICK_MS`           | `5000`            | driver poll period                                                                                                                                                                           |
+| `PG_DIRECT_PORT`                   | `PG_PORT`         | direct (non-pooled) port used by DBOS                                                                                                                                                        |
+| `STRIPE_WEBHOOK_AWAIT_MS`          | `5000`            | how long the webhook waits for ORDER_PAID before answering "enqueued"                                                                                                                        |
+| `VAT_REGISTRATIONS_JSON`           | `{}`              | TINs only, e.g. `{"AZ":"AZ1234567890"}` (keys AZ/KZ/GE/UZ/UA); rates are code constants; AZ TIN is required when `AZ_VAT_REGIME=POST_STS_INCLUSIVE`                                          |
+| `COMMERCE_CLAIM_STALE_AFTER_HOURS` | `24`              | a manual payout claimed by an operator and neither settled nor aborted for this long raises the P0 `CLAIM_STALE` (daily, per obligation)                                                     |
+| `PG_SSLMODE`                       | `disable` (local) | `require` / `verify-full` are passed to every pool (`pg` `ssl`); any profile other than `local` refuses `disable` at config load (ops CLI and curator default to `verify-full` there)        |
+| `INFRA_PROFILE`                    | none              | ops CLI: required (`local` or `azure`); decides the TLS default and the `disable` refusal. `pnpm ops:resolve-obligation` runs with `local`                                                   |
+| `OPS_DATABASE_URL`                 | none              | ops CLI only (required there): login role with a DIRECT `ops_admin` grant `WITH INHERIT FALSE`; `app_core`, `wiki_writer` members, INHERIT TRUE logins and superusers are refused at connect |
 
 Ops CLI (manual payout / failed refund resolution, two steps, every write audited in
 `commerce.settlement_resolution_audit`):
@@ -65,6 +68,8 @@ pnpm --filter @prometheus/core ops:resolve-obligation -- --obligation <id> --ope
 pnpm --filter @prometheus/core ops:resolve-obligation -- --obligation <id> --operator <name> --abort-claim
 ```
 
+The audit row also records the database login (`login_role`, default `session_user`; `ops_admin` has no INSERT privilege on that column), next to the operator name the CLI is given. A usage error never echoes the offending argument. `PAID_MANUALLY` is only accepted for `FULL_REFUND` / `PARTIAL_REFUND`; external references carry no separators (`lhv:` is alphanumeric) and an IBAN-shaped payload is refused after stripping `[-. ]`.
+
 Exit codes: 0 applied, 2 usage, 3 refused (vendor block, stale snapshot, wrong state), 1 failure. Local setup: `pnpm db:dev-roles`
 (local profile only, idempotent) sets the dev password of `dbos_sys` from `.secrets/dbos_sys_db_password` and creates the
 LOGIN role `ops_local` with `GRANT ops_admin TO ops_local WITH INHERIT FALSE, SET TRUE` (the CLI uses an explicit
@@ -72,6 +77,8 @@ LOGIN role `ops_local` with `GRANT ops_admin TO ops_local WITH INHERIT FALSE, SE
 `dev_ops_local`); export `OPS_DATABASE_URL=postgres://ops_local:<password>@localhost:5432/<db>`. No LOGIN role or
 password is ever created by a migration (`pnpm db:verify` rejects password literals in migrations from 0007 on); in
 production the `dbos_sys` password and the human ops logins come from the secret store.
+Alert dedupe (`CLAIM_STALE`, `MANUAL_PAYOUT_BACKLOG`, `OBLIGATION_AGED`) is in process memory: after a restart or on another replica the same alert repeats once (deliberate: a duplicate P0 is harmless, a lost one is not).
+
 Run `pnpm db:dev-roles` once after creating a fresh local cluster (before the integration tests or `pnpm dev`).
 
 ```sh

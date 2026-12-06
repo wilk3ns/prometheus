@@ -20,6 +20,7 @@ import {
   SettlementStore,
   StripeWebhooks,
   commerceCleanupHook,
+  commerceErasureGate,
   commerceTimerHandlers,
   guardMailAgainstL0,
   guardPaymentsAgainstL0,
@@ -28,7 +29,12 @@ import {
   type RejectedWrite,
 } from '../modules/commerce/index.js';
 import { FieldDigester, KyselyComplianceStore } from '../modules/compliance/index.js';
-import { isMinor, type AccountCleanupHook, type IdempotencyStore } from '../modules/identity/index.js';
+import {
+  isMinor,
+  type AccountCleanupHook,
+  type ErasureGate,
+  type IdempotencyStore,
+} from '../modules/identity/index.js';
 import type { CoreAdapters } from './adapters.js';
 
 /**
@@ -49,6 +55,8 @@ export interface CommerceWiring {
   readonly dueTimers: DueTimerRunner;
   readonly compliance: KyselyComplianceStore;
   readonly cleanupHook: AccountCleanupHook;
+  /** The authoritative R-9 gate, evaluated inside the deletion transaction. */
+  readonly erasureGate: ErasureGate;
   /** Runs freshly enqueued obligations now (best effort). */
   kick(obligationIds: readonly string[]): Promise<void>;
 }
@@ -180,7 +188,13 @@ export async function wireCommerce(deps: {
     commerceTimerHandlers({ db, writer, post: postStore, kick, log }),
     log,
   );
-  const audit = new SettlementAudit({ db, writer, log, kick });
+  const audit = new SettlementAudit({
+    db,
+    writer,
+    log,
+    kick,
+    claimStaleAfterMs: settings.claimStaleAfterHours * 3_600_000,
+  });
   return {
     checkout,
     pay,
@@ -194,6 +208,7 @@ export async function wireCommerce(deps: {
     dueTimers,
     compliance,
     cleanupHook: commerceCleanupHook({ db }),
+    erasureGate: commerceErasureGate(),
     kick,
   };
 }

@@ -240,6 +240,7 @@ export interface CommerceSettlementResolutionAudit {
   created_at: Generated<Timestamp>;
   external_ref: string | null;
   id: Generated<string>;
+  login_role: Generated<string | null>;
   note_code: string;
   obligation_id: string;
   operator_id: string;

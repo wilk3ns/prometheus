@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '@prometheus/contracts';
-import { SerializableRetriesExhaustedError, type Database } from '@prometheus/db';
+import {
+  DbBusyError,
+  SerializableRetriesExhaustedError,
+  TxRetriesExhaustedError,
+  type Database,
+} from '@prometheus/db';
 import { apiErrorOf } from '../src/http/problem.js';
 import { CommerceRunner } from '../src/modules/commerce/infra/commerce-runner.js';
 import {
@@ -74,6 +79,26 @@ describe('[T4-REVIEW-C1][NIT-2] error mapping', () => {
     expect(mapped?.status).toBe(503);
     expect(mapped?.extras.retryAfterSeconds).toBe(1);
     expect(apiErrorOf(new Error('boom'))).toBeUndefined();
+  });
+
+  it('[L1] deadlock and serialization are distinct 503 details, each with Retry-After, also after retries are exhausted', () => {
+    const detail = (e: unknown) => apiErrorOf(e)?.detail;
+    expect(detail(new DbBusyError('DEADLOCK', new Error('x')))).toBe('contention: deadlock');
+    expect(detail(new DbBusyError('SERIALIZATION', new Error('x')))).toBe(
+      'contention: serialization failure',
+    );
+    expect(detail(new DbBusyError('LOCK_TIMEOUT', new Error('x')))).toBe('contention: lock timeout');
+    expect(detail(new DbBusyError('STATEMENT_TIMEOUT', new Error('x')))).toBe(
+      'contention: statement timeout',
+    );
+    const exhausted = (failure: 'DEADLOCK' | 'SERIALIZATION') =>
+      new TxRetriesExhaustedError('x', { cause: new DbBusyError(failure, new Error('y')) });
+    expect(detail(exhausted('DEADLOCK'))).toBe('contention: deadlock (retries exhausted)');
+    expect(detail(exhausted('SERIALIZATION'))).toBe('contention: serialization failure (retries exhausted)');
+    for (const e of [new DbBusyError('DEADLOCK', null), exhausted('SERIALIZATION')]) {
+      expect(apiErrorOf(e)?.status).toBe(503);
+      expect(apiErrorOf(e)?.extras.retryAfterSeconds).toBe(3);
+    }
   });
 
   it('a concurrent duplicate (23505) inside a commerce unit of work is 409 STATE_CONFLICT', async () => {

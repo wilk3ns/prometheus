@@ -58,9 +58,10 @@ export function parseResolveArgs(argv: readonly string[]): ResolveCommand {
       },
     }));
   } catch (error) {
-    throw new UsageError(`${error instanceof Error ? error.message : 'bad arguments'}\n${USAGE}`, {
-      cause: error,
-    });
+    // never the parser's own message: it quotes the offending token, and an operator may have pasted a bank string
+    const code =
+      error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'bad';
+    throw new UsageError(`unusable command line (${code})\n${USAGE}`);
   }
   const modes = [values.claim, values['abort-claim'], values.settle].filter((m) => m === true).length;
   if (modes !== 1) throw new UsageError(`exactly one of --claim, --abort-claim, --settle\n${USAGE}`);
