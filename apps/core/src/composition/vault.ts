@@ -92,6 +92,7 @@ export function wireVault(deps: {
     const clocksStarted = await documentStore.startRetentionClocks(PURGE_BATCH);
     return { clocksStarted, clocksCleared, purged: await documentStore.purgeExpired(now(), PURGE_BATCH) };
   };
+  const incidents = deps.incidents ?? new LogIncidentSink(log);
   const essays = new EssayService({
     store: new KyselyEssayStore(db, season),
     model: new RouterEssayModel(deps.router),
@@ -118,7 +119,7 @@ export function wireVault(deps: {
     erasers: adapters.vaultBlobs,
     vlm: new RouterDocVlm(deps.router),
     referrals: deps.referrals,
-    incidents: deps.incidents ?? new LogIncidentSink(log),
+    incidents,
     notices: deps.notices,
     mrzPepper: deps.mrzPepper,
     now,
@@ -165,7 +166,12 @@ export function wireVault(deps: {
         if (active) continue;
         const next = Math.max(1, highestRun + 1);
         if (next > MAX_REDRIVES) {
-          log({ event: 'DOCUMENT_REDRIVE_EXHAUSTED', severity: 'P1', documentId: id, runs: highestRun });
+          await incidents.raise({
+            priority: 'P1',
+            category: 'DOCUMENT_REDRIVE_EXHAUSTED',
+            dedupeKey: `DOC_REDRIVE:${id}`,
+            summary: { documentId: id, runs: highestRun },
+          });
           continue;
         }
         await validation.restart(id, next);

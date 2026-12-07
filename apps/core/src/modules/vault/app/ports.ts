@@ -162,13 +162,22 @@ export interface ValidationStore {
  * changes nothing. M-0 adapter: a structured P1 log line; M-A1 swaps in the `ops.discrepancy_ticket` adapter (INSERT ... ON CONFLICT on the
  * open-dedupe index). The summary is public product data (a Wiki requirement code), never applicant data.
  */
+export type Incident =
+  | {
+      readonly priority: 'P1';
+      readonly category: 'REQUIREMENT_CODE_UNCLASSIFIED';
+      readonly dedupeKey: string;
+      readonly summary: { readonly requirementCode: RequirementCode; readonly registryVersion: number };
+    }
+  | {
+      readonly priority: 'P1';
+      readonly category: 'DOCUMENT_REDRIVE_EXHAUSTED';
+      readonly dedupeKey: string;
+      readonly summary: { readonly documentId: string; readonly runs: number };
+    };
+
 export interface IncidentSinkPort {
-  raise(incident: {
-    readonly priority: 'P1';
-    readonly category: 'REQUIREMENT_CODE_UNCLASSIFIED';
-    readonly dedupeKey: string;
-    readonly summary: { readonly requirementCode: RequirementCode; readonly registryVersion: number };
-  }): Promise<void>;
+  raise(incident: Incident): Promise<void>;
 }
 
 /** The vision model, blind: it receives a raster and the DECLARED class only, never a name or a date of birth. */

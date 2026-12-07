@@ -25,6 +25,7 @@ export { DocumentValidator, type ValidateDeps, type ValidateOutcome } from './ap
 export type {
   DocVlmPort,
   EssayModelPort,
+  Incident,
   IncidentSinkPort,
   MrzReferralPort,
   ValidationStore,

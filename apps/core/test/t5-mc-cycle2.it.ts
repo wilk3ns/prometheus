@@ -69,6 +69,8 @@ const GUARANTEE = {
 describe('[T5-M-C cycle 2] WF-04 durability, essay spend and checklist integrity', () => {
   const sandbox = new ScriptedSandbox();
   const incidents: IncidentRaised[] = [];
+  const raisedFor = (code: string): IncidentRaised[] =>
+    incidents.filter((i) => 'requirementCode' in i.summary && i.summary.requirementCode === code);
   let h: Harness;
   let c: ReturnType<typeof commerceIt>;
   let cat: BlueprintCatalog;
@@ -840,7 +842,7 @@ describe('[T5-M-C cycle 2] WF-04 durability, essay spend and checklist integrity
       const done = await settled(s, d.id);
       expect(done['validation_status'], JSON.stringify(done)).toBe('NEEDS_HUMAN_GLANCE');
       expect(done['reason_codes']).toEqual(['PREVIEW_WITHHELD_SENSITIVE']);
-      expect(incidents.filter((i) => i.summary.requirementCode === code)).toEqual([
+      expect(raisedFor(code)).toEqual([
         {
           priority: 'P1',
           category: 'REQUIREMENT_CODE_UNCLASSIFIED',
@@ -861,7 +863,7 @@ describe('[T5-M-C cycle 2] WF-04 durability, essay spend and checklist integrity
       const registered = await upload(s, await addSlot(s.applicantId, app.id, 'MOTIVATION_LETTER'));
       await confirm(s, registered);
       await settled(s, registered.id);
-      expect(incidents.filter((i) => i.summary.requirementCode === 'MOTIVATION_LETTER')).toEqual([]);
+      expect(raisedFor('MOTIVATION_LETTER')).toEqual([]);
     }, 240_000);
 
     it('health data presented in person (ON_ARRIVAL only): upload-url is 409 STATE_CONFLICT for the real WUT code and a health-like unknown code; control: a SUBMISSION-phase health item uploads, is withheld (glance), 0 vision calls, no preview', async () => {
@@ -885,7 +887,7 @@ describe('[T5-M-C cycle 2] WF-04 durability, essay spend and checklist integrity
       expect(sandbox.requests.get(d.id)?.preview_put_url).toBeUndefined();
       expect(await previewObject(d.id)).toBeUndefined();
       expect(meteredFor(d.id)).toBe(0);
-      expect(incidents.filter((i) => i.summary.requirementCode === 'MEDICAL_CERTIFICATE')).toEqual([]);
+      expect(raisedFor('MEDICAL_CERTIFICATE')).toEqual([]);
     }, 240_000);
   });
 
@@ -949,6 +951,42 @@ describe('[T5-M-C cycle 2] WF-04 durability, essay spend and checklist integrity
       expect(sandbox.requests.get(d.id)?.preview_put_url).toBeDefined();
       expect(await previewObject(d.id)).toBeDefined();
       expect(calls(d.id).metered).toBe(1);
+    }, 240_000);
+  });
+
+  describe('[T6-G3][TC-18 6.4][reviewer M-5] frozen slot group over the real stores', () => {
+    const uploadUrl = (s: Session, slot: string) =>
+      api(s, 'POST', '/documents/upload-url', {
+        slot_group_id: slot,
+        size_bytes: 10,
+        mime: 'application/pdf',
+      });
+
+    it('upload-url answers 409 STATE_CONFLICT (with the frozen-slot message) once every bound application is SUBMITTED or swap-locked, and 201 while one is linkable; a group bound to nothing is frozen; control: no row is created by a refused call', async () => {
+      const { s, app } = await owner('frozen-real');
+      const slot = await addSlot(s.applicantId, app.id, 'MOTIVATION_LETTER');
+      expect((await uploadUrl(s, slot)).status).toBe(201);
+      const rowsBefore = Number(
+        adminSql(`SELECT count(*) FROM vault.document WHERE slot_group_id = '${slot}'`),
+      );
+      await sql`UPDATE apps.application SET swap_locked_at = now() WHERE id = ${app.id}::uuid`.execute(db());
+      const locked = await uploadUrl(s, slot);
+      expect(locked.status, JSON.stringify(locked.body)).toBe(409);
+      expect(JSON.stringify(locked.body)).toContain('submitted or locked for submission');
+      await sql`UPDATE apps.application SET swap_locked_at = NULL, status = 'SUBMITTED' WHERE id = ${app.id}::uuid`.execute(
+        db(),
+      );
+      expect((await uploadUrl(s, slot)).status).toBe(409);
+      const orphan = await addSlot(s.applicantId, app.id, 'SOP');
+      await sql`DELETE FROM apps.checklist_item WHERE slot_group_id = ${orphan}::uuid`.execute(db());
+      expect((await uploadUrl(s, orphan)).status).toBe(409);
+      expect(Number(adminSql(`SELECT count(*) FROM vault.document WHERE slot_group_id = '${slot}'`))).toBe(
+        rowsBefore,
+      );
+      await sql`UPDATE apps.application SET status = 'COLLECTING_DOCS' WHERE id = ${app.id}::uuid`.execute(
+        db(),
+      );
+      expect((await uploadUrl(s, slot)).status).toBe(201);
     }, 240_000);
   });
 
