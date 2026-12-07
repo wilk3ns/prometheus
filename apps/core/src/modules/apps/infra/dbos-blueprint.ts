@@ -39,8 +39,10 @@ export function registerBlueprintWorkflow(
   retry: StepRetry = DEFAULT_STEP_RETRY,
 ): BlueprintStarter {
   const io = ioWith(retry);
-  const wf02 = durableWorkflow('WF-02.ResolveBlueprint', (applicationId: Uuid): Promise<BlueprintOutcome> =>
-    resolver.resolve(io, applicationId),
+  const wf02 = durableWorkflow(
+    'WF-02.ResolveBlueprint',
+    { piiFree: [BlueprintCompileError] },
+    (applicationId: Uuid): Promise<BlueprintOutcome> => resolver.resolve(io, applicationId),
   );
   return {
     async start(applicationId) {
@@ -70,20 +72,24 @@ export function registerNoticeWorkflow(
   retry: StepRetry = DEFAULT_NOTICE_RETRY,
 ): NoticePort {
   const io = ioWith(retry);
-  const wf07 = durableWorkflow('WF-07.Notice', async (request: NoticeRequest): Promise<NoticeResult> => {
-    try {
-      return await io.step(`send-${request.kind}`, () => sender.send(request));
-    } catch (error) {
-      log({
-        event: 'NOTICE_SEND_EXHAUSTED',
-        severity: 'P1',
-        kind: request.kind,
-        dedupeKey: request.dedupeKey,
-        error: error instanceof Error ? error.name : 'unknown',
-      });
-      throw error;
-    }
-  });
+  const wf07 = durableWorkflow(
+    'WF-07.Notice',
+    { piiFree: [BlueprintCompileError] },
+    async (request: NoticeRequest): Promise<NoticeResult> => {
+      try {
+        return await io.step(`send-${request.kind}`, () => sender.send(request));
+      } catch (error) {
+        log({
+          event: 'NOTICE_SEND_EXHAUSTED',
+          severity: 'P1',
+          kind: request.kind,
+          dedupeKey: request.dedupeKey,
+          error: error instanceof Error ? error.name : 'unknown',
+        });
+        throw error;
+      }
+    },
+  );
   return {
     async send(request) {
       await DBOS.startWorkflow(wf07, { workflowID: request.dedupeKey })(request);

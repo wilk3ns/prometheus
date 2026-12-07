@@ -1,6 +1,6 @@
 import { DBOS, Error as DBOSErrors } from '@dbos-inc/dbos-sdk';
 import type { AssertDurable, AssertDurableArgs, DurableIo, StepRetry } from './durable-types.js';
-import { sanitizeStepError, WorkflowInterrupted } from './errors.js';
+import { sanitizeStepError, sanitizeWorkflowError, WorkflowInterrupted } from './errors.js';
 
 /**
  * DBOS Transact lifecycle of apps/core (ENG-T3 Q5, ENG-T4 consult item 4): system schema `dbos_core`, owned by its own
@@ -76,16 +76,46 @@ export function durableStep<T>(
   return runStep(name, fn, options);
 }
 
+interface WorkflowOptions {
+  /** Constant-message domain errors of this workflow that may leave its body unchanged (like the step registry). */
+  readonly piiFree?: readonly ErrorClass[];
+}
+
+/** DBOS's own control flow (cancel, conflicts, exhausted retries) must reach the engine unchanged; it carries no applicant data. */
+const isEngineControlFlow = (error: unknown): boolean => error instanceof DBOSErrors.DBOSError;
+
 /**
  * Registers a workflow whose arguments and result are Durable shapes (compile-time). Every binder registers through this, never
- * through `DBOS.registerWorkflow` directly (the fitness test fails on a direct call).
+ * through `DBOS.registerWorkflow` directly (the fitness test fails on a direct call). A throw out of the BODY is sanitised like a
+ * step failure (architect A-1): the engine records workflow-level errors in `workflow_status.error`, which survives U-2.
  */
 export function durableWorkflow<A extends unknown[], R>(
   name: string,
   fn: (...args: A) => Promise<R>,
   ..._durable: [...AssertDurableArgs<A>, ...AssertDurable<R>]
+): (...args: A) => Promise<R>;
+export function durableWorkflow<A extends unknown[], R>(
+  name: string,
+  options: WorkflowOptions,
+  fn: (...args: A) => Promise<R>,
+  ..._durable: [...AssertDurableArgs<A>, ...AssertDurable<R>]
+): (...args: A) => Promise<R>;
+export function durableWorkflow<A extends unknown[], R>(
+  name: string,
+  second: WorkflowOptions | ((...args: A) => Promise<R>),
+  third?: unknown,
 ): (...args: A) => Promise<R> {
-  return DBOS.registerWorkflow(fn, { name });
+  const [options, fn]: [WorkflowOptions, (...args: A) => Promise<R>] =
+    typeof second === 'function' ? [{}, second] : [second, third as (...args: A) => Promise<R>];
+  const piiFree = options.piiFree ?? [];
+  const guarded = async (...args: A): Promise<R> => {
+    try {
+      return await fn(...args);
+    } catch (error) {
+      throw sanitizeWorkflowError(name, error, piiFree, isEngineControlFlow);
+    }
+  };
+  return DBOS.registerWorkflow(guarded, { name });
 }
 
 /**

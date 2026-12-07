@@ -75,11 +75,14 @@ export function registerDocumentWorkflow(
   const sandboxRetry = options.sandboxRetry ?? SANDBOX_STEP_RETRY;
   const concurrency = options.sandboxConcurrency ?? 1;
   const io: DurableIo = dbosIo((name) => (name === 'sandbox-job' ? sandboxRetry : retry), [ExpiryNotParked]);
-  const sandboxWf = durableWorkflow('WF-04a.SandboxJob', (documentId: Uuid): Promise<SandboxStepResult> =>
-    validator.sandboxJob(io, documentId),
+  const sandboxWf = durableWorkflow(
+    'WF-04a.SandboxJob',
+    { piiFree: [ExpiryNotParked] },
+    (documentId: Uuid): Promise<SandboxStepResult> => validator.sandboxJob(io, documentId),
   );
   const wf04 = durableWorkflow(
     'WF-04.DocumentValidate',
+    { piiFree: [ExpiryNotParked] },
     (documentId: Uuid, run: number): Promise<ValidateOutcome> => {
       const sandbox: SandboxJobPort = {
         async run(id) {

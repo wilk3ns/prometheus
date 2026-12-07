@@ -17,6 +17,20 @@ export class DurableStepFailed extends Error {
   }
 }
 
+/**
+ * A workflow BODY threw something that is not in the PII-free registry (TC-18 1.2, architect A-1): the workflow name and a SQLSTATE,
+ * nothing else. The engine records a workflow-level error in `workflow_status.error`, which survives U-2 erasure.
+ */
+export class DurableWorkflowFailed extends Error {
+  override readonly name = 'DurableWorkflowFailed';
+  constructor(
+    readonly workflow: string,
+    readonly sqlState: string | null,
+  ) {
+    super(`durable workflow failed: ${workflow}`);
+  }
+}
+
 /** The durable engine interrupted a workflow (cancel, shutdown, a checkpoint it could not write): never a verdict about data. */
 export class WorkflowInterrupted extends Error {
   override readonly name = 'WorkflowInterrupted';
@@ -28,7 +42,11 @@ export class WorkflowInterrupted extends Error {
 type ErrorClass = abstract new (...args: never[]) => Error;
 
 /** The classes of this module that are PII-free by construction. A binder adds the constant-message domain errors of its workflow. */
-export const BASE_PII_FREE_ERRORS: readonly ErrorClass[] = [DurableStepFailed, WorkflowInterrupted];
+export const BASE_PII_FREE_ERRORS: readonly ErrorClass[] = [
+  DurableStepFailed,
+  DurableWorkflowFailed,
+  WorkflowInterrupted,
+];
 
 const SQLSTATE = /^[0-9A-Z]{5}$/;
 
@@ -42,4 +60,17 @@ export function sanitizeStepError(name: string, error: unknown, registry: readon
   if (error instanceof Error && [...BASE_PII_FREE_ERRORS, ...registry].some((c) => error instanceof c))
     return error;
   return new DurableStepFailed(name, sqlStateOf(error));
+}
+
+/** What a workflow body may throw: the registry (+ engine control flow, decided by the caller); anything else is {@link DurableWorkflowFailed}. */
+export function sanitizeWorkflowError(
+  name: string,
+  error: unknown,
+  registry: readonly ErrorClass[],
+  isEngineControlFlow: (error: unknown) => boolean,
+): Error {
+  if (isEngineControlFlow(error) && error instanceof Error) return error;
+  if (error instanceof Error && [...BASE_PII_FREE_ERRORS, ...registry].some((c) => error instanceof c))
+    return error;
+  return new DurableWorkflowFailed(name, sqlStateOf(error));
 }
