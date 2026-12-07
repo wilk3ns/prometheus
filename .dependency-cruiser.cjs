@@ -91,7 +91,7 @@ const VENDOR_OWNERS = [
   {
     sdk: 'nodemailer',
     path: '(^|/)node_modules/nodemailer/',
-    owner: '^packages/infra-adapters/mail/smtp-or-resend[.]ts$',
+    owner: '^packages/infra-adapters/local/smtp-mail[.]ts$',
   },
 ];
 

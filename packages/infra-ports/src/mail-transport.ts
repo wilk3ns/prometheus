@@ -9,6 +9,13 @@ export interface OutboundMail {
   readonly language: 'az' | 'ru' | 'en';
   /** Stable id for provider-side de-duplication (e.g. the OTP challenge id). */
   readonly idempotencyKey: string;
+  /** Adds `List-Unsubscribe` and `List-Unsubscribe-Post: List-Unsubscribe=One-Click` (RFC 8058): every MARKETING email carries one. */
+  readonly listUnsubscribeUrl?: string;
+}
+
+/** What the provider answered: the id the delivery webhooks are matched on (`msg.outbox.provider_message_id`). */
+export interface MailSendResult {
+  readonly providerMessageId: string;
 }
 
 export class MailDeliveryError extends Error {
@@ -24,5 +31,5 @@ export class MailDeliveryError extends Error {
 
 export interface MailTransportPort {
   /** @throws MailDeliveryError when the provider did not accept the message. */
-  send(mail: OutboundMail): Promise<void>;
+  send(mail: OutboundMail): Promise<MailSendResult>;
 }

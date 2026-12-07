@@ -1,10 +1,16 @@
+import { createHash } from 'node:crypto';
 import { createTransport, type Transporter } from 'nodemailer';
-import { isPermanentRecipientRejection, type SmtpErrorShape } from './smtp-permanent.js';
-import { MailDeliveryError, type MailTransportPort, type OutboundMail } from '@prometheus/infra-ports';
+import { isPermanentRecipientRejection, type SmtpErrorShape } from '../mail/smtp-permanent.js';
+import {
+  MailDeliveryError,
+  type MailSendResult,
+  type MailTransportPort,
+  type OutboundMail,
+} from '@prometheus/infra-ports';
 
 /**
- * Production outbound mail (ENG-T3 §1): SMTP (TLS required) or the Resend HTTP API. The only file that may import
- * `nodemailer`. Messages arrive fully rendered from verbatim COPY-U1 strings; nothing here composes copy.
+ * LOCAL outbound mail (Mailpit over SMTP; TC-19 F-19: production is the Resend HTTP API only, so this file is excluded from the prod image
+ * and from the prod composition). The only file that may import `nodemailer`. Messages arrive fully rendered from verbatim COPY-U1 strings; nothing here composes copy.
  */
 
 export interface SmtpOptions {
@@ -37,15 +43,28 @@ export class SmtpMailTransport implements MailTransportPort {
     });
   }
 
-  async send(mail: OutboundMail): Promise<void> {
+  async send(mail: OutboundMail): Promise<MailSendResult> {
     try {
       await this.transporter.sendMail({
         from: this.options.from,
         to: mail.to,
         subject: mail.subject,
         html: mail.html,
-        headers: { 'Content-Language': mail.language, 'X-Prometheus-Idempotency-Key': mail.idempotencyKey },
+        headers: {
+          'Content-Language': mail.language,
+          'X-Prometheus-Idempotency-Key': mail.idempotencyKey,
+          ...(mail.listUnsubscribeUrl === undefined
+            ? {}
+            : {
+                'List-Unsubscribe': `<${mail.listUnsubscribeUrl}>`,
+                'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+              }),
+        },
       });
+      // one outbox row is one recipient is one provider call, so the id is derived from the idempotency key (stable across a retry)
+      return {
+        providerMessageId: `local_${createHash('sha256').update(mail.idempotencyKey).digest('hex').slice(0, 32)}`,
+      };
     } catch (error) {
       // never the raw `response` (it echoes the recipient): the class and the reply code are enough to diagnose
       const shape: SmtpErrorShape = typeof error === 'object' && error !== null ? error : {};
@@ -61,39 +80,5 @@ export class SmtpMailTransport implements MailTransportPort {
 
   close(): void {
     this.transporter.close();
-  }
-}
-
-export class ResendMailTransport implements MailTransportPort {
-  constructor(
-    private readonly apiKey: string,
-    private readonly from: string,
-    private readonly timeoutMs = 10_000,
-  ) {}
-
-  async send(mail: OutboundMail): Promise<void> {
-    let res: Response;
-    try {
-      res = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${this.apiKey}`,
-          'content-type': 'application/json',
-          'idempotency-key': mail.idempotencyKey,
-        },
-        body: JSON.stringify({
-          from: this.from,
-          to: [mail.to],
-          subject: mail.subject,
-          html: mail.html,
-          headers: { 'Content-Language': mail.language },
-        }),
-        signal: AbortSignal.timeout(this.timeoutMs),
-      });
-    } catch (error) {
-      throw new MailDeliveryError(`Resend unreachable (${error instanceof Error ? error.name : 'unknown'})`);
-    }
-    // never permanent: a synchronous Resend error can be our payload, key, domain or capacity, not a recipient bounce
-    if (!res.ok) throw new MailDeliveryError(`Resend refused the message (HTTP ${res.status})`);
   }
 }

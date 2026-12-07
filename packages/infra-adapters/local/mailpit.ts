@@ -1,4 +1,4 @@
-import { SmtpMailTransport } from '../mail/smtp-or-resend.js';
+import { SmtpMailTransport } from './smtp-mail.js';
 
 /** LOCAL ONLY: plaintext SMTP to the compose Mailpit service (SMTP 1025, HTTP API 8025). */
 export function mailpitTransport(host: string, port: number): SmtpMailTransport {

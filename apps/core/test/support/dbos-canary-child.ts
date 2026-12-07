@@ -147,7 +147,7 @@ async function wf07(): Promise<void> {
   const mail: MailTransportPort = {
     send: (m) => {
       sent.push(m.to);
-      return Promise.resolve();
+      return Promise.resolve({ providerMessageId: `test_${sent.length}` });
     },
   };
   const recipient = { email: canary.email, language: 'en' as const };

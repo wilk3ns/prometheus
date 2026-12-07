@@ -596,7 +596,7 @@ describe('[T5-G4][M3] WF-07 notices render VERBATIM COPY-U1 through the existing
       if (fail === 'TRANSIENT') return Promise.reject(new MailDeliveryError('down'));
       if (fail === 'PERMANENT') return Promise.reject(new MailDeliveryError('bounce', { permanent: true }));
       sent.push(m);
-      return Promise.resolve();
+      return Promise.resolve({ providerMessageId: `test_${sent.length}` });
     },
   };
   const events: Array<Record<string, unknown>> = [];

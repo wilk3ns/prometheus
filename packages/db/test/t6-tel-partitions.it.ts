@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import pg from 'pg';
-import { adminSql } from '@prometheus/db/testing';
+import { adminSql } from './testing.js';
 import { adminUrl } from '../../../scripts/env.mjs';
 
 /**
@@ -28,13 +28,13 @@ const monthBounds = (): string[] =>
   ).split('|');
 const createOldPartitions = (): void => {
   const [lo, hi] = monthBounds();
-  adminSql(
+  void adminSql(
     `CREATE TABLE IF NOT EXISTS tel.analytics_session_p${OLD_MONTH} PARTITION OF tel.analytics_session FOR VALUES FROM ('${lo}') TO ('${hi}');
      CREATE TABLE IF NOT EXISTS tel.user_behavior_event_p${OLD_MONTH} PARTITION OF tel.user_behavior_event FOR VALUES FROM ('${lo}') TO ('${hi}')`,
   );
 };
 const dropNextMonth = (): void =>
-  adminSql(
+  void adminSql(
     `DO $$ DECLARE m text := to_char(date_trunc('month', now()) + interval '1 month', 'YYYYMM'); BEGIN
        EXECUTE format('DROP TABLE IF EXISTS tel.analytics_session_p%s', m);
        EXECUTE format('DROP TABLE IF EXISTS tel.user_behavior_event_p%s', m); END $$`,

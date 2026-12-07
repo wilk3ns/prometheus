@@ -316,10 +316,8 @@ const ProdAdapterEnv = z.object({
   APPLE_OIDC_CLIENT_IDS: CsvIds,
   /** Hostnames Turnstile tokens must have been solved on (LOW-1). */
   TURNSTILE_HOSTNAMES: CsvIds,
-  MAIL_PROVIDER: z.enum(['SMTP', 'RESEND']),
+  MAIL_PROVIDER: z.literal('RESEND'),
   MAIL_FROM: z.string().min(3).max(256),
-  SMTP_HOST: z.string().min(1).optional(),
-  SMTP_PORT: Port.default(587),
   ELEVENLABS_BASE_URL: z.url({ protocol: /^https$/ }).default('https://api.elevenlabs.io'),
   // one fixed-duration vendor agent per profile x call variant (T3 cycle-3 ruling: FREE 480 s, RETRY 435 s, BONUS 465 s)
   ELEVENLABS_AGENT_ID_NO_AUDIO: z.string().min(1),
@@ -340,9 +338,8 @@ export interface ProdAdapterConfig {
   readonly valkeyUrl: string;
   readonly oidcClientIds: { readonly GOOGLE: readonly string[]; readonly APPLE: readonly string[] };
   readonly turnstileHostnames: readonly string[];
-  readonly mail:
-    | { readonly provider: 'SMTP'; readonly from: string; readonly host: string; readonly port: number }
-    | { readonly provider: 'RESEND'; readonly from: string };
+  /** Production is the Resend HTTP API only (TC-19 F-19); Mailpit SMTP is a local adapter. */
+  readonly mail: { readonly provider: 'RESEND'; readonly from: string };
   readonly elevenlabs: {
     readonly baseUrl: string;
     readonly agentIds: {
@@ -356,9 +353,6 @@ export function loadProdAdapterConfig(env: Readonly<Record<string, string | unde
   const parsed = ProdAdapterEnv.safeParse(env);
   if (!parsed.success) throw issues(parsed.error, 'MAIL_PROVIDER');
   const e = parsed.data;
-  if (e.MAIL_PROVIDER === 'SMTP' && e.SMTP_HOST === undefined) {
-    throw new ConfigError(['SMTP_HOST: required when MAIL_PROVIDER=SMTP']);
-  }
   // T4 carry-in B3 / ENG-T4 §0.3 Item 4(a): the six fixed agents are distinct, so NO_AUDIO and QA_AUDIO_30D are disjoint
   const noAudio = [
     e.ELEVENLABS_AGENT_ID_NO_AUDIO,
@@ -381,10 +375,7 @@ export function loadProdAdapterConfig(env: Readonly<Record<string, string | unde
     valkeyUrl: e.VALKEY_URL,
     oidcClientIds: { GOOGLE: e.GOOGLE_OIDC_CLIENT_IDS, APPLE: e.APPLE_OIDC_CLIENT_IDS },
     turnstileHostnames: e.TURNSTILE_HOSTNAMES,
-    mail:
-      e.MAIL_PROVIDER === 'SMTP' && e.SMTP_HOST !== undefined
-        ? { provider: 'SMTP', from: e.MAIL_FROM, host: e.SMTP_HOST, port: e.SMTP_PORT }
-        : { provider: 'RESEND', from: e.MAIL_FROM },
+    mail: { provider: 'RESEND', from: e.MAIL_FROM },
     elevenlabs: {
       baseUrl: e.ELEVENLABS_BASE_URL,
       agentIds: {

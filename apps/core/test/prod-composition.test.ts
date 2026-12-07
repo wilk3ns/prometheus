@@ -5,7 +5,7 @@ import { ElevenLabsVoiceAgent } from '@prometheus/infra-adapters/elevenlabs';
 import { CloudflareEdgeContext, CloudflareTurnstile } from '@prometheus/infra-adapters/cloudflare';
 import { StripePayments } from '@prometheus/infra-adapters/stripe';
 import { OidcIdTokenVerifier } from '@prometheus/infra-adapters/oidc';
-import { SmtpMailTransport } from '@prometheus/infra-adapters/mail';
+import { ResendMailTransport } from '@prometheus/infra-adapters/mail';
 import { buildProdAdapters } from '../src/composition/prod.js';
 
 /**
@@ -18,9 +18,8 @@ const env = {
   GOOGLE_OIDC_CLIENT_IDS: 'web.apps.googleusercontent.com',
   APPLE_OIDC_CLIENT_IDS: 'app.prometheus.web',
   TURNSTILE_HOSTNAMES: 'prometheusedu.eu,pay.prometheusedu.eu',
-  MAIL_PROVIDER: 'SMTP',
+  MAIL_PROVIDER: 'RESEND',
   MAIL_FROM: 'Prometheus <no-reply@prometheusedu.eu>',
-  SMTP_HOST: 'smtp.eu.example.com',
   ELEVENLABS_AGENT_ID_NO_AUDIO: 'agent_no_audio',
   ELEVENLABS_AGENT_ID_NO_AUDIO_RETRY: 'agent_no_audio_retry',
   ELEVENLABS_AGENT_ID_NO_AUDIO_BONUS: 'agent_no_audio_bonus',
@@ -32,8 +31,7 @@ const env = {
 const secrets: SecretsPort = {
   getSecret: (name) =>
     [
-      'smtp_username',
-      'smtp_password',
+      'resend_api_key',
       'turnstile_secret_key',
       'elevenlabs_api_key',
       'voice_webhook_hmac_secret',
@@ -67,7 +65,7 @@ describe('[T3-G1][T4-G1] production composition', () => {
     expect(adapters.identityProviders.GOOGLE).toBeInstanceOf(OidcIdTokenVerifier);
     expect(adapters.identityProviders.APPLE.provider).toBe('APPLE');
     expect(adapters.bot).toBeInstanceOf(CloudflareTurnstile);
-    expect(adapters.mail).toBeInstanceOf(SmtpMailTransport);
+    expect(adapters.mail).toBeInstanceOf(ResendMailTransport); // production mail is the Resend HTTP API only (TC-19 F-19)
     expect(adapters.voice).toBeInstanceOf(ElevenLabsVoiceAgent);
     expect(adapters.voice.ledgerFamily).toBe('elevenlabs');
     // [T4-G1] Stripe (official SDK, prod adapter only) and the Cloudflare edge headers
@@ -76,11 +74,9 @@ describe('[T3-G1][T4-G1] production composition', () => {
     await adapters.close();
   });
 
-  it('refuses plaintext Valkey and an SMTP provider without a host', () => {
+  it('refuses plaintext Valkey and any mail provider but Resend (SMTP is a local adapter)', () => {
     expect(() => loadProdAdapterConfig({ ...env, VALKEY_URL: 'redis://cache:6379' })).toThrow(ConfigError);
-    expect(() => loadProdAdapterConfig({ ...env, SMTP_HOST: undefined })).toThrow(ConfigError);
-    expect(
-      loadProdAdapterConfig({ ...env, MAIL_PROVIDER: 'RESEND', SMTP_HOST: undefined }).mail.provider,
-    ).toBe('RESEND');
+    expect(() => loadProdAdapterConfig({ ...env, MAIL_PROVIDER: 'SMTP' })).toThrow(ConfigError);
+    expect(loadProdAdapterConfig(env).mail.provider).toBe('RESEND');
   });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { signPostCall, verifyPostCallSignature } from '../elevenlabs/index.js';
-import { SmtpMailTransport } from '../mail/index.js';
+import { SmtpMailTransport } from '../local/smtp-mail.js';
 import {
   TURNSTILE_TEST_PASS_TOKEN,
   TurnstileTestFake,

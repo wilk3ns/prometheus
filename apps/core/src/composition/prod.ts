@@ -4,7 +4,7 @@ import { appleIdentityProvider } from '@prometheus/infra-adapters/apple-oidc';
 import { CloudflareEdgeContext, CloudflareTurnstile } from '@prometheus/infra-adapters/cloudflare';
 import { ElevenLabsVoiceAgent } from '@prometheus/infra-adapters/elevenlabs';
 import { googleIdentityProvider } from '@prometheus/infra-adapters/google-oidc';
-import { ResendMailTransport, SmtpMailTransport } from '@prometheus/infra-adapters/mail';
+import { ResendMailTransport } from '@prometheus/infra-adapters/mail';
 import { StripePayments } from '@prometheus/infra-adapters/stripe';
 import { ValkeyRateLimiter } from '@prometheus/infra-adapters/valkey';
 import type { CoreAdapters } from './adapters.js';
@@ -21,19 +21,10 @@ export async function buildProdAdapters(
   /** The vault's Azure Blob containers (private endpoint, managed identity): injected by the T8 server entry. */
   vaultBlobs: VaultBlobs,
 ): Promise<CoreAdapters> {
-  const mail: MailTransportPort & { close?: () => void } =
-    config.mail.provider === 'SMTP'
-      ? new SmtpMailTransport({
-          host: config.mail.host,
-          port: config.mail.port,
-          from: config.mail.from,
-          auth: {
-            user: await secrets.getSecret('smtp_username'),
-            pass: await secrets.getSecret('smtp_password'),
-          },
-          tls: 'REQUIRED',
-        })
-      : new ResendMailTransport(await secrets.getSecret('resend_api_key'), config.mail.from);
+  const mail: MailTransportPort & { close?: () => void } = new ResendMailTransport(
+    await secrets.getSecret('resend_api_key'),
+    config.mail.from,
+  );
   const rateLimit = new ValkeyRateLimiter(config.valkeyUrl);
   return {
     secrets,
