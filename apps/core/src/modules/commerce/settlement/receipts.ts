@@ -3,7 +3,7 @@ import { isLocale } from '@prometheus/copy';
 import { runTx, type Database } from '@prometheus/db';
 import { MailDeliveryError, type MailTransportPort, type PaymentPort } from '@prometheus/infra-ports';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
-import { appendAttestationIn, type FieldDigester } from '../../compliance/index.js';
+import { type FieldDigester } from '../../compliance/index.js';
 import { copyText } from '@prometheus/copy';
 import {
   renderOrderMail,
@@ -12,7 +12,7 @@ import {
   type OrderMailKind,
 } from '../app/copy-bound.js';
 import type { CommerceConfig } from '../app/ports.js';
-import { lockOrder } from '../infra/locks.js';
+import { stampVos55In } from '../infra/vos55-stamp.js';
 import type { Claimed, ObligationWriter } from '../infra/obligation-store.js';
 import type { HandlerOutcome } from './outcome.js';
 
@@ -203,49 +203,14 @@ export class ReceiptSender {
       'DEFAULT',
       async (trx): Promise<HandlerOutcome> => {
         if (!(await d.writer.holdsFenceIn(trx, claimed))) return { kind: 'FENCE_LOST' };
-        await lockOrder(trx, o.id);
-        const cur = await trx
-          .selectFrom('commerce.order')
-          .select([
-            'vos_55_email_delivered_at',
-            'guardian_name',
-            'guardian_email',
-            'applicant_id',
-            'payer_email',
-          ])
-          .where('id', '=', o.id)
-          .executeTakeFirst();
-        const now = d.clock.now();
-        if (cur !== undefined && cur.vos_55_email_delivered_at === null) {
-          await trx
-            .updateTable('commerce.order')
-            .set({ vos_55_email_delivered_at: now })
-            .where('id', '=', o.id)
-            .execute();
-          // an erased account (U-2) still gets its legally required proof, but chained WITHOUT personal data
-          const erased = cur.applicant_id === null;
-          await appendAttestationIn(trx, d.digester, {
-            id: d.ids.next(),
-            orderId: o.id,
-            kind: 'DELIVERY_PROOF',
-            items: [
-              {
-                copy_key: 'email.order_confirmed.body',
-                order_ref: o.order_ref,
-                gross_eur_cents: Number(o.gross_eur_cents),
-                recipients,
-              },
-            ],
-            locale,
-            signedAtUtc: now,
-            clientIp: null,
-            userAgent: null,
-            cardholderEmail: erased ? null : cur.payer_email,
-            guardianName: erased ? null : cur.guardian_name,
-            guardianEmail: erased ? null : cur.guardian_email,
-            vos55EmailDeliveredAt: now,
-          });
-        }
+        await stampVos55In(trx, d, {
+          orderId: o.id,
+          orderRef: o.order_ref,
+          grossEurCents: Number(o.gross_eur_cents),
+          locale,
+          recipients,
+          at: d.clock.now(),
+        });
         return (await d.writer.settleIn(trx, claimed, 'SUCCEEDED', 'DELIVERED'))
           ? { kind: 'DONE' }
           : { kind: 'FENCE_LOST' };

@@ -1,0 +1,26 @@
+/**
+ * The msg module (T6 M-A1, TC-19 F-19): the durable e-mail outbox, its dispatcher and the Resend delivery webhooks. Other modules enqueue
+ * through `OutboxEnqueuer.enqueueIn(tx, ...)` inside their own transaction; only this module (and the direct OTP / magic-link path of
+ * identity) talks to the `MailTransportPort`.
+ */
+export {
+  OutboxEnqueuer,
+  OutboxDispatcher,
+  type DispatchOutcome,
+  type DispatcherDeps,
+} from './app/outbox-service.js';
+export {
+  EmailWebhooks,
+  WebhookSignatureError,
+  type ApplyOutcome,
+  type DeliveryHooks,
+  type DeliveryStore,
+  type WebhookDeps,
+} from './app/webhook-service.js';
+export type { EnqueueRequest, GroupKind, OutboxStore, RecipientHasher, SealingPort } from './app/ports.js';
+export { decideSend, type GateDecision, type GateFacts, type Purpose } from './domain/gate.js';
+export { signSvix } from './domain/svix.js';
+export { signUnsubscribeToken } from './domain/unsubscribe-token.js';
+export { KyselyOutboxStore } from './infra/kysely-outbox-store.js';
+export { AesGcmSealing } from './infra/aes-seal.js';
+export { HmacRecipientHasher } from './infra/hmac-hasher.js';

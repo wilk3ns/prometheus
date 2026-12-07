@@ -133,6 +133,7 @@ export {
   STUCK_AFTER_ATTEMPTS,
 } from './settlement/orphan-intents.js';
 export { ReceiptSender } from './settlement/receipts.js';
+export { recordReceiptDeliveredIn } from './infra/vos55-stamp.js';
 export { StripeWebhooks } from './settlement/webhooks.js';
 export { commerceTimerHandlers } from './settlement/timers.js';
 export { commerceRoutes, STRIPE_SIGNATURE_HEADER } from './http/routes.js';
