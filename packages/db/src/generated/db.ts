@@ -76,6 +76,7 @@ export interface AppsChecklistItem {
 
 export interface AppsCompiledBlueprint {
   compiled_at: Generated<Timestamp>;
+  compiler_version: number;
   composite_key: string;
   id: string;
   origin_equivalency_rule_id: string;

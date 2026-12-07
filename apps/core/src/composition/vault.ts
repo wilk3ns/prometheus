@@ -83,7 +83,7 @@ export function wireVault(deps: {
   const documentStore = new KyselyDocumentStore(db);
   const retention = async () => {
     // clear first: a clock that a new application made stale must not fire in this very tick
-    const clocksCleared = await documentStore.clearStaleRetentionClocks(now(), PURGE_BATCH);
+    const clocksCleared = await documentStore.clearStaleRetentionClocks(PURGE_BATCH);
     const clocksStarted = await documentStore.startRetentionClocks(PURGE_BATCH);
     return { clocksStarted, clocksCleared, purged: await documentStore.purgeExpired(now(), PURGE_BATCH) };
   };

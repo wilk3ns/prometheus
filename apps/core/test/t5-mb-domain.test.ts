@@ -5,7 +5,9 @@ import { canonicalJson, sha256Hex } from '@prometheus/kernel';
 import type { CachePort, MailTransportPort, OutboundMail } from '@prometheus/infra-ports';
 import { MailDeliveryError } from '@prometheus/infra-ports';
 import {
+  BLUEPRINT_COMPILER_VERSION,
   BlueprintResolver,
+  blueprintCacheKey,
   applicationTimerHandlers,
   compileBlueprint,
   checklistFor,
@@ -548,6 +550,8 @@ function build(opts: BuildOptions) {
     link: 0,
     loads: 0,
     linked: [] as string[],
+    found: [] as number[],
+    persisted: [] as number[],
   };
   let round = 0;
   const rounds = opts.rounds ?? [{ refs: REFS }];
@@ -579,8 +583,11 @@ function build(opts: BuildOptions) {
       return Promise.resolve(opts.facts === undefined ? FACTS : opts.facts);
     },
     statusOf: () => Promise.resolve('PAID_RESOLVING_REQ'),
-    findBlueprint: () => Promise.resolve(null),
-    persistBlueprint: () => Promise.resolve('bp-1'),
+    findBlueprint: (_key, _hash, compilerVersion) => (
+      calls.found.push(compilerVersion),
+      Promise.resolve(null)
+    ),
+    persistBlueprint: (artifact) => (calls.persisted.push(artifact.compilerVersion), Promise.resolve('bp-1')),
     applyEligible: () => {
       const script = opts.apply ?? [{ kind: 'APPLIED' as const, status: 'COLLECTING_DOCS' as const }];
       const answer = script[Math.min(calls.applied, script.length - 1)];
@@ -1239,7 +1246,7 @@ describe('[T5-M-B][M-4] the Valkey payload is validated: a parse failure is a mi
   const good = (): string => {
     const artifact = compileBlueprint(sources());
     return JSON.stringify({
-      cache_version: 4,
+      cache_version: BLUEPRINT_COMPILER_VERSION,
       payload: artifact.payload,
       specId: 'spec-1',
       originRuleId: 'rule-1',
@@ -1268,10 +1275,18 @@ describe('[T5-M-B][M-4] the Valkey payload is validated: a parse failure is a mi
     ['not JSON', '{nope'],
     ['an empty object', '{}'],
     ['an array', '[]'],
-    ['payload missing', JSON.stringify({ cache_version: 4, specId: 's', originRuleId: 'r' })],
+    [
+      'payload missing',
+      JSON.stringify({ cache_version: BLUEPRINT_COMPILER_VERSION, specId: 's', originRuleId: 'r' }),
+    ],
     [
       'payload layers missing',
-      JSON.stringify({ cache_version: 4, payload: { payload_version: 1 }, specId: 's', originRuleId: 'r' }),
+      JSON.stringify({
+        cache_version: BLUEPRINT_COMPILER_VERSION,
+        payload: { payload_version: 1 },
+        specId: 's',
+        originRuleId: 'r',
+      }),
     ],
     [
       'a v1 entry (before the predicted-grades flag, TC-13 L-4)',
@@ -1300,9 +1315,57 @@ describe('[T5-M-B][M-4] the Valkey payload is validated: a parse failure is a mi
       expect(await t.resolver.resolve(t.io, 'app-1')).toBe('COLLECTING_DOCS');
       expect(t.calls.loadSources).toBe(1);
       expect(cache.writes).toHaveLength(1);
-      expect(JSON.parse(cache.writes[0] ?? '{}')).toMatchObject({ cache_version: 4 });
+      expect(JSON.parse(cache.writes[0] ?? '{}')).toMatchObject({
+        cache_version: BLUEPRINT_COMPILER_VERSION,
+      });
     },
   );
+});
+
+describe('[TC-17 M-1] the artifact is keyed by the compiler version: the constant reaches the store read, the store write and the cache key', () => {
+  it('findBlueprint and persistBlueprint carry BLUEPRINT_COMPILER_VERSION; the cache entry is written under a key that names it', async () => {
+    const keys: string[] = [];
+    const cache: CachePort = {
+      get: () => Promise.resolve(undefined),
+      set: (k) => (keys.push(k), Promise.resolve()),
+      delete: () => Promise.resolve(),
+      close: () => Promise.resolve(),
+    };
+    const t = build({ cache });
+    expect(await t.resolver.resolve(t.io, 'app-1')).toBe('COLLECTING_DOCS');
+    expect(t.calls.found).toEqual([BLUEPRINT_COMPILER_VERSION]);
+    expect(t.calls.persisted).toEqual([BLUEPRINT_COMPILER_VERSION]);
+    expect(keys).toHaveLength(1);
+    expect(keys[0]).toMatch(new RegExp(`:c${BLUEPRINT_COMPILER_VERSION}$`));
+  });
+
+  it('control: a Valkey entry written by another compiler version is never read (different key = a miss, the artifact is compiled again)', async () => {
+    const stale: string[] = [];
+    const compiled = compileBlueprint(sources());
+    const entry = JSON.stringify({
+      cache_version: BLUEPRINT_COMPILER_VERSION,
+      payload: compiled.payload,
+      specId: 'spec-1',
+      originRuleId: 'rule-1',
+    });
+    const cache: CachePort = {
+      // the entry lives only under the key of the PREVIOUS compiler version
+      get: (k) => (
+        stale.push(k),
+        Promise.resolve(k.endsWith(`:c${BLUEPRINT_COMPILER_VERSION - 1}`) ? entry : undefined)
+      ),
+      set: () => Promise.resolve(),
+      delete: () => Promise.resolve(),
+      close: () => Promise.resolve(),
+    };
+    const t = build({ cache });
+    expect(await t.resolver.resolve(t.io, 'app-1')).toBe('COLLECTING_DOCS');
+    expect(t.calls.loadSources).toBe(1);
+    expect(stale[0]).toBe(
+      blueprintCacheKey(compiled.compositeKey, compiled.versionsHash, BLUEPRINT_COMPILER_VERSION),
+    );
+    expect(blueprintCacheKey('k', 'h', 3)).not.toBe(blueprintCacheKey('k', 'h', 4));
+  });
 });
 
 describe('[T5-M-B][L-5] a drift recompile that is still INELIGIBLE relinks the blueprint and the reasons it found', () => {

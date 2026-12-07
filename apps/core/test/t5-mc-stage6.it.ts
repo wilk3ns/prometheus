@@ -413,6 +413,10 @@ describe('[T5-M-C][gate 8] Stage 6 guided self-submission', () => {
       );
       return id;
     };
+    // no live application protects the documents (a live one clears an expired clock instead: TC-17 M-3, t5-mc-premerge.it)
+    await sql`UPDATE apps.application SET status = 'CANCELLED_INELIGIBLE' WHERE applicant_id = ${s.applicantId}::uuid`.execute(
+      db(),
+    );
     const due = await mk(new Date(Date.now() - 1_000).toISOString());
     const later = await mk(new Date(Date.now() + 86_400_000).toISOString());
     const out = await h.runtime.vault.retentionSweep();

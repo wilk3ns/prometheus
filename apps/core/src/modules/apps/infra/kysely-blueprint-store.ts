@@ -143,12 +143,14 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
   async findBlueprint(
     compositeKey: string,
     versionsHash: string,
+    compilerVersion: number,
   ): Promise<{ id: string; payload: BlueprintPayload } | null> {
     const r = await this.db
       .selectFrom('apps.compiled_blueprint')
       .select(['id', 'payload_json'])
       .where('composite_key', '=', compositeKey)
       .where('wiki_versions_hash', '=', versionsHash)
+      .where('compiler_version', '=', compilerVersion)
       .executeTakeFirst();
     return r === undefined ? null : { id: r.id, payload: r.payload_json as unknown as BlueprintPayload };
   }
@@ -163,15 +165,17 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
         origin_equivalency_rule_id: originRuleId,
         wiki_versions_json: JSON.stringify(artifact.versionsJson),
         wiki_versions_hash: artifact.versionsHash,
+        compiler_version: artifact.compilerVersion,
         payload_json: JSON.stringify(artifact.payload),
       })
-      .onConflict((oc) => oc.columns(['composite_key', 'wiki_versions_hash']).doNothing())
+      .onConflict((oc) => oc.columns(['composite_key', 'wiki_versions_hash', 'compiler_version']).doNothing())
       .execute();
     const row = await this.db
       .selectFrom('apps.compiled_blueprint')
       .select('id')
       .where('composite_key', '=', artifact.compositeKey)
       .where('wiki_versions_hash', '=', artifact.versionsHash)
+      .where('compiler_version', '=', artifact.compilerVersion)
       .executeTakeFirstOrThrow();
     return row.id;
   }
@@ -434,6 +438,7 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
       .select('id')
       .where('applicant_id', '=', applicantId)
       .where('validation_status', '=', 'VALIDATED')
+      .where('clean_blob', 'is not', null)
       .limit(1)
       .executeTakeFirst();
     if (anyValidated === undefined) return;
@@ -450,6 +455,7 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
         .select(['id', 'size_bytes', 'mime', 'report_json', 'expires_on'])
         .where('slot_group_id', '=', group.id)
         .where('validation_status', '=', 'VALIDATED')
+        .where('clean_blob', 'is not', null)
         .orderBy('created_at', 'desc')
         .execute();
       const facts = new Map(docs.map((d) => [d.id, documentFacts(d)]));

@@ -179,6 +179,13 @@ export interface BlueprintPayload {
   >;
 }
 
+/**
+ * The compile semantics of `compileBlueprint` (TC-17 M-1). The stored artifact is immutable per (composite key, node-version hash,
+ * compiler version): a change to what the compiler emits from the SAME Wiki nodes must bump this constant, or stale artifacts are
+ * served. The golden fingerprint test pins the compile output next to this value and fails until both move together.
+ */
+export const BLUEPRINT_COMPILER_VERSION = 5 as const;
+
 export interface BlueprintArtifact {
   /** `{season}:{program_id}:{citizenship}:{diploma_origin}:{diploma_type}` */
   readonly compositeKey: string;
@@ -186,6 +193,8 @@ export interface BlueprintArtifact {
   readonly versionsJson: Readonly<Record<string, number>>;
   /** sha256 of the canonical JSON of {@link versionsJson}. */
   readonly versionsHash: string;
+  /** {@link BLUEPRINT_COMPILER_VERSION} at compile time. */
+  readonly compilerVersion: number;
   readonly payload: BlueprintPayload;
 }
 
@@ -371,6 +380,7 @@ export function compileBlueprint(sources: BlueprintSources): BlueprintArtifact {
     compositeKey: compositeKeyOf(sources),
     versionsJson,
     versionsHash: versionsHashOf(versionsJson),
+    compilerVersion: BLUEPRINT_COMPILER_VERSION,
     payload,
   };
 }

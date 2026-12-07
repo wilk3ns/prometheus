@@ -42,6 +42,12 @@ export interface LinkRequest {
     readonly pages: number | undefined;
     readonly expiresOn: string | undefined;
   };
+  /**
+   * Documents of the same slot group that are VALIDATED, still held and NEWER than `document` (TC-17 M-2). A re-driven older document
+   * (WF-21 effects re-drive) must never displace the link of one of these: "the latest valid document wins" holds by upload order,
+   * not by the order the effects happen to run in.
+   */
+  readonly newerDocumentIds: ReadonlySet<string>;
   readonly asOf: Date;
 }
 
@@ -163,6 +169,12 @@ export async function linkDocumentIn(trx: Trx, req: LinkRequest): Promise<LinkOu
     // a document that does NOT fit never displaces a VALIDATED one (a late stricter upload cannot demote a good item); one that fits
     // replaces it (the latest valid document wins)
     if (!fits && item.status === 'VALIDATED' && item.linked_document_id !== req.document.id) continue;
+    if (
+      item.status === 'VALIDATED' &&
+      item.linked_document_id !== null &&
+      req.newerDocumentIds.has(item.linked_document_id)
+    )
+      continue;
     await trx
       .updateTable('apps.checklist_item')
       .set({

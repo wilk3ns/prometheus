@@ -92,6 +92,7 @@ export {
   type BlueprintStarter,
 } from './infra/dbos-blueprint.js';
 export {
+  BLUEPRINT_COMPILER_VERSION,
   compileBlueprint,
   checklistFor,
   extractDocuments,

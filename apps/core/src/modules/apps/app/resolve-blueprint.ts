@@ -1,6 +1,7 @@
 import type { CachePort } from '@prometheus/infra-ports';
 import { evaluateBlueprintEligibility, type BlueprintVerdict } from '../../matching/index.js';
 import {
+  BLUEPRINT_COMPILER_VERSION,
   compileBlueprint,
   compositeKeyOf,
   versionsHashOf,
@@ -121,8 +122,11 @@ export interface BlueprintResolverDeps {
 }
 
 /** One Wiki-cache key per composite key and node-version set (ENG-T5 4.1 step 3). */
-export const blueprintCacheKey = (compositeKey: string, versionsHash: string): string =>
-  `wiki_blueprint:${compositeKey}:${versionsHash}`;
+export const blueprintCacheKey = (
+  compositeKey: string,
+  versionsHash: string,
+  compilerVersion: number,
+): string => `wiki_blueprint:${compositeKey}:${versionsHash}:c${compilerVersion}`;
 
 export class BlueprintResolver {
   private readonly tuning: BlueprintTuning;
@@ -223,19 +227,25 @@ export class BlueprintResolver {
       diplomaOrigin: snapshot.diploma_country,
       diplomaType: snapshot.diploma_type,
     });
-    const cacheKey = blueprintCacheKey(compositeKey, hash);
+    const cacheKey = blueprintCacheKey(compositeKey, hash, BLUEPRINT_COMPILER_VERSION);
     let cached = await this.readCache(cacheKey);
     let artifactPayload: BlueprintPayload;
     let blueprintId: string;
     if (cached !== undefined) {
       artifactPayload = cached.payload;
       blueprintId = await this.d.store.persistBlueprint(
-        { compositeKey, versionsJson: versions, versionsHash: hash, payload: cached.payload },
+        {
+          compositeKey,
+          versionsJson: versions,
+          versionsHash: hash,
+          compilerVersion: BLUEPRINT_COMPILER_VERSION,
+          payload: cached.payload,
+        },
         cached.specId,
         cached.originRuleId,
       );
     } else {
-      const stored = await this.d.store.findBlueprint(compositeKey, hash);
+      const stored = await this.d.store.findBlueprint(compositeKey, hash, BLUEPRINT_COMPILER_VERSION);
       if (stored !== null) {
         artifactPayload = stored.payload;
         blueprintId = stored.id;
@@ -246,7 +256,7 @@ export class BlueprintResolver {
         artifactPayload = artifact.payload;
         blueprintId = await this.d.store.persistBlueprint(artifact, loaded.specId, loaded.originRuleId);
         cached = {
-          cache_version: 4,
+          cache_version: BLUEPRINT_COMPILER_VERSION,
           payload: artifact.payload,
           specId: loaded.specId,
           originRuleId: loaded.originRuleId,

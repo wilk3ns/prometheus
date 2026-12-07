@@ -151,6 +151,23 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
     expect(again.calls).toEqual([]);
   });
 
+  it('[TC-17 reviewer L-3] the effects re-drive tells every READY application of the slot group (dedupe-keyed), also one a lost run already moved; control: none standing -> only the one this link moved', async () => {
+    const MOVED = '44444444-4444-4444-8444-444444444444';
+    const STANDING = '55555555-5555-4555-8555-555555555555';
+    const t = build({ done: 'DONE', effectsPending: true, standingReady: [STANDING, MOVED] });
+    expect(await t.run()).toBe('VALIDATED');
+    expect(t.notices.map((n) => [n.kind, n.dedupeKey]).sort()).toEqual([
+      ['READY_TO_SUBMIT', `notice:ready:${MOVED}`],
+      ['READY_TO_SUBMIT', `notice:ready:${STANDING}`],
+    ]); // MOVED is listed by `link` and by the standing read: told once
+    const control = build({ done: 'DONE', effectsPending: true });
+    expect(await control.run()).toBe('VALIDATED');
+    expect(control.notices.map((n) => n.dedupeKey)).toEqual([`notice:ready:${MOVED}`]);
+    const finished = build({ done: 'DONE', effectsPending: false, standingReady: [STANDING] });
+    expect(await finished.run()).toBe('ALREADY_DONE'); // effects done: nothing is re-sent from a settled document
+    expect(finished.notices).toEqual([]);
+  });
+
   it('$0 dedupe: the same bytes judged before reuse that verdict with NO metering and NO vision call', async () => {
     const t = build({ prior: { status: 'VALIDATED', reasons: [], expiresOn: '2030-01-01' } });
     expect(await t.run()).toBe('VALIDATED');

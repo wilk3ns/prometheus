@@ -113,7 +113,7 @@ describe('[H-3] phases and conditional mandatory documents on the real WUT check
     );
   });
 
-  it('[TC-16 M-2] a WUT minor, compiled with the minor_consents of the REAL golden nodes: WUT_ISO_PARENTAL_CONSENT (the university layer) GATES at submission AND the program entry MINOR_PARENTAL_CONSENT_WUT (on-arrival) exists as a second item; an adult has neither as mandatory. This pins the CURRENT behaviour; whether the two collapse is a pending product decision', () => {
+  it('[TC-16 M-2, ruling 2026-12-08 B] the WUT parental consent derived from the program entry IS that entry: ONE item MINOR_PARENTAL_CONSENT_WUT, ON_ARRIVAL, mandatory for a minor only, never gating READY_TO_SUBMIT; an adult has no mandatory consent item; control: the pre-ruling university code yields a second, gating item', () => {
     const consents = ['ORIGIN_EQUIVALENCY', 'UNIVERSITY', 'CITY'].flatMap((layer) =>
       wutPlan.nodes
         .filter((n) => n.layer === layer)
@@ -121,27 +121,44 @@ describe('[H-3] phases and conditional mandatory documents on the real WUT check
           (n) => (n.fields['minor_consents_json'] as Array<Record<string, unknown>> | undefined) ?? [],
         ),
     );
-    expect(consents.map((c) => c['code'])).toContain('WUT_ISO_PARENTAL_CONSENT');
-    const real = {
-      documents: WUT,
-      minor_consents: consents.map((c) => ({ ...c, source: 'UNIVERSITY' })),
-    } as unknown as BlueprintPayload;
-    const items = (isMinor: boolean) => checklistFor(real, isMinor);
-    const gates = (isMinor: boolean): string[] =>
-      items(isMinor)
+    expect(consents.map((c) => c['code'])).toContain('MINOR_PARENTAL_CONSENT_WUT');
+    const payloadOf = (list: Array<Record<string, unknown>>) =>
+      ({
+        documents: WUT,
+        minor_consents: list.map((c) => ({ ...c, source: 'UNIVERSITY' })),
+      }) as unknown as BlueprintPayload;
+    const items = (isMinor: boolean, list = consents) => checklistFor(payloadOf(list), isMinor);
+    const gates = (isMinor: boolean, list = consents): string[] =>
+      items(isMinor, list)
         .filter((i) => i.is_mandatory && i.phase === 'SUBMISSION')
         .map((i) => i.requirement_code);
-    expect(gates(true)).toContain('WUT_ISO_PARENTAL_CONSENT');
+    const consentItems = (isMinor: boolean, list = consents) =>
+      items(isMinor, list).filter((i) => /PARENTAL_CONSENT/.test(i.requirement_code));
+
+    // a minor: exactly one WUT consent item, on arrival, mandatory, not a submission gate
+    expect(consentItems(true)).toEqual([
+      expect.objectContaining({
+        requirement_code: 'MINOR_PARENTAL_CONSENT_WUT',
+        is_mandatory: true,
+        phase: 'ON_ARRIVAL',
+      }),
+    ]);
+    expect(gates(true)).not.toContain('MINOR_PARENTAL_CONSENT_WUT');
+    // the consents the ruling did not touch keep gating: city (NFZ) and origin (SYRENA) are not program document entries
     expect(gates(true)).toContain('NFZ_PARENT_CONSENT');
-    const program = items(true).find((i) => i.requirement_code === 'MINOR_PARENTAL_CONSENT_WUT');
-    expect(program).toMatchObject({ is_mandatory: true, phase: 'ON_ARRIVAL' });
-    expect(items(true).some((i) => i.requirement_code === 'WUT_ISO_PARENTAL_CONSENT')).toBe(true);
-    // control: an adult is gated by none of the consents
-    for (const code of ['WUT_ISO_PARENTAL_CONSENT', 'NFZ_PARENT_CONSENT', 'NAWA_SYRENA_GUARDIAN_DECLARATION'])
+    // an adult: the single item exists (it is a program document) and is not mandatory; no other consent item
+    expect(consentItems(false)).toEqual([
+      expect.objectContaining({ requirement_code: 'MINOR_PARENTAL_CONSENT_WUT', is_mandatory: false }),
+    ]);
+    for (const code of ['NFZ_PARENT_CONSENT', 'NAWA_SYRENA_GUARDIAN_DECLARATION'])
       expect(gates(false)).not.toContain(code);
-    expect(items(false).find((i) => i.requirement_code === 'MINOR_PARENTAL_CONSENT_WUT')?.is_mandatory).toBe(
-      false,
+
+    // CONTROL: the pre-ruling data (the university consent under its own code) gives two items and gates the minor at submission
+    const legacy = consents.map((c) =>
+      c['code'] === 'MINOR_PARENTAL_CONSENT_WUT' ? { ...c, code: 'WUT_ISO_PARENTAL_CONSENT' } : c,
     );
+    expect(consentItems(true, legacy)).toHaveLength(2);
+    expect(gates(true, legacy)).toContain('WUT_ISO_PARENTAL_CONSENT');
   });
 
   it('an unknown stage key and an unknown predicate GATE (fail closed); mandatory_stage POST_APP_* is post-admission', () => {

@@ -175,6 +175,17 @@ export class KyselyValidationStore implements ValidationStore {
     return r !== undefined;
   }
 
+  async readyApplications(documentId: string): Promise<readonly string[]> {
+    const r = await sql<{ id: string }>`
+      SELECT DISTINCT a.id
+        FROM vault.document d
+        JOIN apps.checklist_item c ON c.slot_group_id = d.slot_group_id
+        JOIN apps.application a ON a.id = c.application_id
+       WHERE d.id = ${documentId}::uuid AND a.status = 'READY_TO_SUBMIT'
+       ORDER BY a.id`.execute(this.db);
+    return r.rows.map((row) => row.id);
+  }
+
   async markEffectsDone(documentId: string): Promise<void> {
     await this.db
       .updateTable('vault.document')
@@ -328,6 +339,13 @@ export class KyselyValidationStore implements ValidationStore {
           typeof report.pages === 'number'
             ? report.pages
             : undefined;
+        const newer = await sql<{ id: string }>`
+          SELECT n.id FROM vault.document n
+           WHERE n.slot_group_id = ${d.slot_group_id}::uuid AND n.id <> ${documentId}::uuid
+             AND n.validation_status = 'VALIDATED' AND n.clean_blob IS NOT NULL
+             AND n.created_at > (SELECT created_at FROM vault.document WHERE id = ${documentId}::uuid)`.execute(
+          trx,
+        );
         const out = await linkDocumentIn(trx, {
           applicantId: d.applicant_id,
           slotGroupId: d.slot_group_id,
@@ -338,6 +356,7 @@ export class KyselyValidationStore implements ValidationStore {
             pages,
             expiresOn: d.expires_on ?? undefined,
           },
+          newerDocumentIds: new Set(newer.rows.map((r) => r.id)),
           asOf: this.now(),
         });
         return { readyApplicationIds: out.ready };

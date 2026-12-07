@@ -20,7 +20,7 @@ const H = 'a'.repeat(64);
 
 /** One seed per branch of the 0011 down guard; every row only has to satisfy NOT NULL / CHECK (FKs are bypassed). */
 const BRANCHES: Record<string, string> = {
-  compiled_blueprint: `INSERT INTO apps.compiled_blueprint (id, composite_key, program_season_spec_id, origin_equivalency_rule_id, wiki_versions_json, wiki_versions_hash, payload_json) VALUES ('${U}', 'k', '${U}', '${U}', '{}', '${H}', '{}')`,
+  compiled_blueprint: `INSERT INTO apps.compiled_blueprint (id, composite_key, program_season_spec_id, origin_equivalency_rule_id, wiki_versions_json, wiki_versions_hash, compiler_version, payload_json) VALUES ('${U}', 'k', '${U}', '${U}', '{}', '${H}', 4, '{}')`,
   checklist_item: `INSERT INTO apps.checklist_item (id, application_id, slot_group_id, requirement_code) VALUES ('${U}', '${U}', '${U}', 'r')`,
   slot_group: `INSERT INTO apps.slot_group (id, applicant_id, requirement_code) VALUES ('${U}', '${U}', 'r')`,
   wiki_verify_request: `INSERT INTO apps.wiki_verify_request (layer, node_key, season, expected_version) VALUES ('CITY', 'k', 's', 1)`,

@@ -377,12 +377,12 @@ describe('[T5-M-C][TC-16] verdict reuse and post-verdict effects', () => {
       await store.startRetentionClocks(500);
       expect(await t.clock()).not.toBeNull();
       // a stable control: a clock of a still-final applicant survives the reverse pass
-      expect(await store.clearStaleRetentionClocks(new Date(), 500)).toBeGreaterThanOrEqual(0);
+      expect(await store.clearStaleRetentionClocks(500)).toBeGreaterThanOrEqual(0);
       expect(await t.clock()).not.toBeNull();
       await sql`UPDATE apps.application SET status = 'COLLECTING_DOCS', decision_outcome = NULL, decided_at = NULL WHERE id = ${t.app.id}::uuid`.execute(
         db(),
       );
-      expect(await store.clearStaleRetentionClocks(new Date(), 500)).toBeGreaterThanOrEqual(1);
+      expect(await store.clearStaleRetentionClocks(500)).toBeGreaterThanOrEqual(1);
       expect(await t.clock()).toBeNull();
       await decide(t.app.id);
       await store.startRetentionClocks(500);

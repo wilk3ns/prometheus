@@ -1169,7 +1169,9 @@ CREATE TABLE apps.compiled_blueprint (
     wiki_versions_json jsonb NOT NULL,
     wiki_versions_hash character(64) NOT NULL,
     payload_json jsonb NOT NULL,
-    compiled_at timestamp with time zone DEFAULT now() NOT NULL
+    compiled_at timestamp with time zone DEFAULT now() NOT NULL,
+    compiler_version smallint NOT NULL,
+    CONSTRAINT ck_compiled_blueprint_compiler_version CHECK ((compiler_version >= 0))
 );
 
 
@@ -2569,14 +2571,6 @@ ALTER TABLE ONLY apps.checklist_item
 
 
 --
--- Name: compiled_blueprint compiled_blueprint_composite_key_wiki_versions_hash_key; Type: CONSTRAINT; Schema: apps; Owner: -
---
-
-ALTER TABLE ONLY apps.compiled_blueprint
-    ADD CONSTRAINT compiled_blueprint_composite_key_wiki_versions_hash_key UNIQUE (composite_key, wiki_versions_hash);
-
-
---
 -- Name: compiled_blueprint compiled_blueprint_pkey; Type: CONSTRAINT; Schema: apps; Owner: -
 --
 
@@ -2614,6 +2608,14 @@ ALTER TABLE ONLY apps.slot_group
 
 ALTER TABLE ONLY apps.slot_group
     ADD CONSTRAINT slot_group_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: compiled_blueprint uq_compiled_blueprint_key_hash_compiler; Type: CONSTRAINT; Schema: apps; Owner: -
+--
+
+ALTER TABLE ONLY apps.compiled_blueprint
+    ADD CONSTRAINT uq_compiled_blueprint_key_hash_compiler UNIQUE (composite_key, wiki_versions_hash, compiler_version);
 
 
 --
@@ -5284,3 +5286,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026120700013
 -- 2026120700014
 -- 2026120700015
+-- 2026120700016

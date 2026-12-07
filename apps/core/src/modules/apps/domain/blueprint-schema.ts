@@ -1,7 +1,7 @@
 import { AcceptedPriorFields, EntranceRequirement, EquivalencyPolicy } from '@prometheus/contracts';
 import { z } from 'zod';
 import { DocumentConstraints } from './constraints.js';
-import type { BlueprintPayload } from './blueprint.js';
+import { BLUEPRINT_COMPILER_VERSION, type BlueprintPayload } from './blueprint.js';
 
 /**
  * Runtime shape of {@link BlueprintPayload} for data that crosses a trust boundary back into the workflow (the Valkey
@@ -77,7 +77,7 @@ export const BlueprintPayloadSchema: z.ZodType<BlueprintPayload> = z.object({
 
 /** What the Valkey cache holds per composite key and node-version set. */
 export const CachedBlueprintSchema = z.object({
-  cache_version: z.literal(4),
+  cache_version: z.literal(BLUEPRINT_COMPILER_VERSION),
   payload: BlueprintPayloadSchema,
   specId: z.string(),
   originRuleId: z.string(),

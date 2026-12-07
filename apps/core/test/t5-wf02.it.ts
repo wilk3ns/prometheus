@@ -287,6 +287,7 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
           size_bytes: bytes,
           mime: 'application/pdf',
           validation_status: 'VALIDATED',
+          clean_blob: `doc/${id}/c`, // a held document: a purged one is never relinked (TC-17 M-4)
           report_json: JSON.stringify({ pages: 2 }),
         })
         .execute();

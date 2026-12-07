@@ -173,7 +173,7 @@ export function gate7Violations(profile: 'P1' | 'P2' | 'P3', r: Matches): string
     const minor = flagsOf(r, 'wut:bsc-power-eng').find((f) => f.code === 'MINOR_UNDER_18_CONSENTS');
     need(
       minor !== undefined &&
-        ['NAWA_SYRENA_GUARDIAN_DECLARATION', 'WUT_ISO_PARENTAL_CONSENT', 'NFZ_PARENT_CONSENT'].every((c) =>
+        ['NAWA_SYRENA_GUARDIAN_DECLARATION', 'MINOR_PARENTAL_CONSENT_WUT', 'NFZ_PARENT_CONSENT'].every((c) =>
           minor.refs.includes(c),
         ),
       `MINOR_UNDER_18_CONSENTS with all 3 Polish consents (got ${minor?.refs.join(',') ?? 'none'})`,

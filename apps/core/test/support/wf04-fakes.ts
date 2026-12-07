@@ -84,6 +84,8 @@ export function build(
     /** `claim` answers DONE (a re-drive of a document that already has its verdict). */
     done?: 'DONE';
     effectsPending?: boolean;
+    /** Applications already READY_TO_SUBMIT in the document's slot group (a lost run moved them). */
+    standingReady?: readonly string[];
   } = {},
 ) {
   const calls: string[] = [];
@@ -135,6 +137,7 @@ export function build(
         : Promise.resolve({ readyApplicationIds: ['44444444-4444-4444-8444-444444444444'] });
     },
     effectsPending: () => Promise.resolve(options.effectsPending ?? false),
+    readyApplications: () => Promise.resolve(options.standingReady ?? []),
     markEffectsDone: () => (calls.push('effects-done'), Promise.resolve()),
   };
   const validator = new DocumentValidator({

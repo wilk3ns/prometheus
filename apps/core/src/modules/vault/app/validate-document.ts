@@ -102,7 +102,11 @@ export class DocumentValidator {
       // a VALIDATED verdict whose effects never completed (the earlier run died between the two): finish them, nothing else
       if (!(await io.step('effects-pending', () => this.d.store.effectsPending(documentId))))
         return 'ALREADY_DONE';
-      await this.notifyReady(await this.effects(io, documentId));
+      // the lost run may already have moved an application to READY_TO_SUBMIT before it died (`link` then reports nothing for it
+      // now): every READY application of the slot group is told, once (the notice's dedupe key is the application)
+      const moved = await this.effects(io, documentId);
+      const standing = await io.step('ready-standing', () => this.d.store.readyApplications(documentId));
+      await this.notifyReady([...new Set([...moved, ...standing])]);
       return 'VALIDATED';
     }
     const work = begun;

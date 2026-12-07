@@ -216,17 +216,20 @@ export class KyselyDocumentStore implements DocumentStore {
   }
 
   /**
-   * The reverse pass (TC-16 MEDIUM-3): a clock that was started and has not fired is cleared again when the applicant has since got an
-   * active application without a final answer (a new purchase, a swap), so `purgeExpired` can never drop the documents of a live application.
+   * The reverse pass (TC-16 MEDIUM-3, TC-17 M-3): a clock is cleared again when the applicant has since got an active application
+   * without a final answer (a new purchase, a swap) and the documents are not yet purged (blobs or text still present) - an expired
+   * clock included, so `purgeExpired` (which runs after this pass) can never drop the documents of a live application. A purged row
+   * has nothing left to protect and keeps its clock as the record of when it was dropped.
    */
-  async clearStaleRetentionClocks(now: Date, limit: number): Promise<number> {
+  async clearStaleRetentionClocks(limit: number): Promise<number> {
     const closed = [...CLOSED_STATUSES];
     const final = [...FINAL_OUTCOMES];
     const r = await sql<{ id: string }>`
       UPDATE vault.document
          SET purge_after = NULL, updated_at = now()
        WHERE id IN (SELECT d.id FROM vault.document d
-                     WHERE d.purge_after IS NOT NULL AND d.purge_after > ${now}
+                     WHERE d.purge_after IS NOT NULL
+                       AND (d.clean_blob IS NOT NULL OR d.preview_blob IS NOT NULL OR d.extracted_text IS NOT NULL)
                        AND EXISTS (SELECT 1 FROM apps.application a
                                     WHERE a.applicant_id = d.applicant_id AND NOT (a.status = ANY(${closed}::text[]))
                                       AND NOT (a.status = 'DECISION_RECEIVED' AND a.decision_outcome = ANY(${final}::text[])

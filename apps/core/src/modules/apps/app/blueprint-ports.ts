@@ -83,10 +83,11 @@ export interface BlueprintStorePort {
   loadFacts(applicationId: string): Promise<ApplicationFacts | null>;
   /** The application's current status, `null` when it does not exist (a timer handler's gate). */
   statusOf(applicationId: string): Promise<string | null>;
-  /** The stored artifact of a composite key at a wiki-version hash (id + merged payload in one read), or `null`. */
+  /** The stored artifact of a composite key at a wiki-version hash and compiler version (id + merged payload in one read), or `null`. */
   findBlueprint(
     compositeKey: string,
     versionsHash: string,
+    compilerVersion: number,
   ): Promise<{ readonly id: string; readonly payload: BlueprintArtifact['payload'] } | null>;
   /** Insert-or-get of the immutable artifact (`ON CONFLICT DO NOTHING`), returns its id. */
   persistBlueprint(artifact: BlueprintArtifact, specId: string, originRuleId: string): Promise<string>;

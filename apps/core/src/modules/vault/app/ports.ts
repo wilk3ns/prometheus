@@ -130,6 +130,11 @@ export interface ValidationStore {
   link(documentId: string): Promise<{ readonly readyApplicationIds: readonly string[] }>;
   /** A VALIDATED document whose effects (link, passport reconcile) have not completed: a run died between the verdict and them. */
   effectsPending(documentId: string): Promise<boolean>;
+  /**
+   * Applications in READY_TO_SUBMIT that own a checklist item of the document's slot group: on an effects re-drive `link` reports
+   * only the applications IT moved, so one a lost run already moved is found here (reviewer L-3).
+   */
+  readyApplications(documentId: string): Promise<readonly string[]>;
   /** Records that the effects of a VALIDATED document ran to the end. */
   markEffectsDone(documentId: string): Promise<void>;
 }
