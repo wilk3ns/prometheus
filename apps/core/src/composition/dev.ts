@@ -9,6 +9,7 @@ import {
   TurnstileTestFake,
   VoiceAgentFake,
   mailpitTransport,
+  SigningMailFake,
   mockOidcIdentityProvider,
 } from '@prometheus/infra-adapters/local';
 import { HttpSandboxClient } from '@prometheus/infra-adapters/sandbox';
@@ -30,7 +31,15 @@ export interface DevAdapters extends CoreAdapters {
 
 export async function buildDevAdapters(config: CoreConfig): Promise<DevAdapters> {
   const secrets = new FileSecretsAdapter(config.secretsDir);
-  const mail = mailpitTransport(config.mailpit.host, config.mailpit.port);
+  const mailpit = mailpitTransport(config.mailpit.host, config.mailpit.port);
+  // MAIL_FAKE_EVENTS=auto (default): the local provider answers every accepted message with a signed delivery event (or a bounce for bounce+...)
+  const mail =
+    process.env['MAIL_FAKE_EVENTS'] === 'off'
+      ? mailpit
+      : new SigningMailFake(mailpit, {
+          webhookUrl: `http://127.0.0.1:${config.httpPort}/api/v1/webhooks/email/events`,
+          secret: await secrets.getSecret('resend_webhook_secret'),
+        });
   const rateLimit = new ValkeyRateLimiter(config.valkeyUrl);
   const voiceFake = new VoiceAgentFake(await secrets.getSecret('voice_webhook_hmac_secret'));
   const turnstile = new TurnstileTestFake();
@@ -84,7 +93,7 @@ export async function buildDevAdapters(config: CoreConfig): Promise<DevAdapters>
       quarantine.destroy();
       vaultStore.destroy();
       cleanVault.destroy();
-      mail.close();
+      mailpit.close();
       await rateLimit.close();
     },
   };

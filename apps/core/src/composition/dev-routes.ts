@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ApiError } from '@prometheus/contracts';
-import type { StripeFake } from '@prometheus/infra-adapters/local';
+import { signedMailEvent, type StripeFake } from '@prometheus/infra-adapters/local';
+import { WebhookSignatureError, type EmailWebhooks } from '../modules/msg/index.js';
 import { readBody } from '../http/body.js';
 import type { AppContext, RouteSpec } from '../http/context.js';
 
@@ -107,6 +108,56 @@ export function stripeFakeDevRoutes(fake: StripeFake): RouteSpec[] {
         const body = await readBody(c, Event);
         const signed = fake.signedEvent(body.type, intentId(c));
         return c.json({ raw_body: signed.rawBody, signature: signed.signature });
+      },
+    },
+  ];
+}
+
+const MailEmit = z.strictObject({
+  type: z.enum([
+    'email.delivered',
+    'email.bounced',
+    'email.complained',
+    'email.delivery_delayed',
+    'email.sent',
+  ]),
+  provider_message_id: z.string().min(1).max(128),
+  to: z.email().max(254),
+  bounce: z.enum(['Permanent', 'Transient']).optional(),
+});
+
+/**
+ * LOCAL ONLY: `POST /api/v1/dev/mail/emit-event` makes the local provider emit a delivery event for a message, signed with the local webhook
+ * secret and delivered through the REAL webhook handler (signature, dedupe and state machine all run). Absent from the production
+ * composition (this file is reachable only from `server.ts`; the prod image check forbids `/api/v1/dev/*`).
+ */
+export function mailDevRoutes(webhooks: EmailWebhooks, secret: string): RouteSpec[] {
+  return [
+    {
+      method: 'POST',
+      path: '/api/v1/dev/mail/emit-event',
+      audience: 'public',
+      handler: async (c) => {
+        const b = await readBody(c, MailEmit);
+        const event = signedMailEvent(
+          secret,
+          b.type,
+          b.provider_message_id,
+          b.to,
+          b.bounce === undefined ? undefined : { type: b.bounce, subType: 'General' },
+        );
+        try {
+          return c.json({
+            outcome: await webhooks.handle(event.body, {
+              id: event.headers['svix-id'],
+              timestamp: event.headers['svix-timestamp'],
+              signature: event.headers['svix-signature'],
+            }),
+          });
+        } catch (error) {
+          if (error instanceof WebhookSignatureError) throw new ApiError('WEBHOOK_SIGNATURE_INVALID');
+          throw error;
+        }
       },
     },
   ];

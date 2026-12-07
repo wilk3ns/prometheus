@@ -2,7 +2,8 @@
 import { serve } from '@hono/node-server';
 import { loadAiConfig, loadCoreConfig } from '@prometheus/config';
 import { openDevRuntime } from './composition/dev.js';
-import { clockDevRoutes, stripeFakeDevRoutes } from './composition/dev-routes.js';
+import { FileSecretsAdapter } from '@prometheus/infra-adapters/local';
+import { clockDevRoutes, mailDevRoutes, stripeFakeDevRoutes } from './composition/dev-routes.js';
 import { buildApp } from './http/app.js';
 
 /**
@@ -14,7 +15,14 @@ async function main(): Promise<void> {
   const runtime = await openDevRuntime(config, loadAiConfig(process.env));
   const { fetch } = buildApp({
     ...runtime,
-    devRoutes: [...stripeFakeDevRoutes(runtime.adapters.stripeFake), ...clockDevRoutes(runtime)],
+    devRoutes: [
+      ...stripeFakeDevRoutes(runtime.adapters.stripeFake),
+      ...clockDevRoutes(runtime),
+      ...mailDevRoutes(
+        runtime.msg.webhooks,
+        await new FileSecretsAdapter(config.secretsDir).getSecret('resend_webhook_secret'),
+      ),
+    ],
   });
   const server = serve({ fetch, port: config.httpPort, hostname: '127.0.0.1' }, (info) =>
     console.log(JSON.stringify({ service: 'core', listening: `http://127.0.0.1:${info.port}` })),
