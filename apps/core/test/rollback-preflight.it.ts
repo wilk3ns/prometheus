@@ -15,6 +15,7 @@ const ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 const DB = 'prometheus_pf_it';
 const COMPOSE = `${ROOT}deploy/compose/compose.yaml`;
 const V0016 = '2026120700016';
+const V0017 = '2026120800017';
 
 import { adminUrl } from '../../../scripts/env.mjs';
 
@@ -63,7 +64,8 @@ function seedDuplicatePair(): void {
 describe('[T6-G2][F-23] 0016 rollback preflight', () => {
   it('(a) refuses to roll back 0016 over a referenced older compiler version, and 0016 stays applied; (b) the raw dbmate rollback fails 23505', () => {
     expect(db('reset').status).toBe(0);
-    expect(psql('SELECT max(version) FROM public.schema_migrations')).toBe(V0016); // 0016 is the latest migration of M-0
+    expect(db('rollback').status).toBe(0); // 0017 (clean database: its preflight passes)
+    expect(psql('SELECT max(version) FROM public.schema_migrations')).toBe(V0016);
     seedDuplicatePair();
     const refused = db('rollback');
     expect(refused.status).not.toBe(0);
@@ -79,9 +81,28 @@ describe('[T6-G2][F-23] 0016 rollback preflight', () => {
   it('(c) a clean database passes the check, and verify (up -> down -> up) still goes through the guarded rollback', () => {
     expect(db('reset').status).toBe(0);
     expect(db('rollback-check', '--version', V0016).status).toBe(0);
+    expect(db('rollback-check', '--version', V0017).status).toBe(0);
     const verify = db('verify');
     expect(verify.stderr + verify.stdout).toContain('db:verify OK');
   }, 600_000);
+
+  it('[T6-G2][TC-20 1.P] (e) the 0017 rollback is refused over an append-only audit row (counts only) and stays applied; the raw dbmate down destroys it (control); an empty database passes', () => {
+    expect(db('reset').status).toBe(0);
+    expect(db('rollback-check').status).toBe(0);
+    psql(
+      `INSERT INTO ops.admin_audit_log (event_uuid, admin_role, action, target_type, target_id, reason, ip_hmac)
+       VALUES ('${randomUUID()}', 'SUPER_ADMIN', 'TEST_ACTION', 'TEST_TARGET', 'canary-target', 'preflight test', '${'a'.repeat(64)}')`,
+    );
+    const refused = db('rollback');
+    expect(refused.status).not.toBe(0);
+    expect(refused.stderr).toContain('ROLLBACK_PREFLIGHT_0017_T6_STATE_EXISTS');
+    expect(refused.stderr).toContain('ADMIN_AUDIT_LOG_ROWS=1');
+    expect(refused.stderr).not.toContain('canary-target');
+    expect(psql(`SELECT count(*) FROM public.schema_migrations WHERE version = '${V0017}'`)).toBe('1');
+    // control: without the preflight the down silently destroys the audit log
+    rawRollback();
+    expect(psql(`SELECT count(*) FROM public.schema_migrations WHERE version = '${V0017}'`)).toBe('0');
+  }, 180_000);
 
   it('(d) migrations 0001-0016 are byte-frozen: one sha256 per file, pinned at master 2bef0bd (a failure names the edited file)', () => {
     const dir = `${ROOT}db/migrations`;

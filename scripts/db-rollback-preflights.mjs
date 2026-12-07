@@ -29,8 +29,47 @@ function check0016(psql, database) {
   };
 }
 
+/**
+ * 0017 (`2026120800017`, T6 M-A1, TC-20 1.P): its `down` drops msg/ops/tel/fb and the T6 columns. It is refused while irreversible
+ * or append-only state exists: exports pending erasure, promo restorations, CB04 revisions, T6 ledger rows, live T6 timers, and any row of
+ * the append-only audit tables (ops.admin_audit_log, wiki.human_edit_receipt, econ.breaker_event). Counts only.
+ */
+export const CHECK_0017_QUERIES = [
+  [
+    'EXPORTS_PENDING_ERASURE',
+    "SELECT (SELECT count(*) FROM vault.handover_export) + (SELECT count(*) FROM vault.blob_erasure_queue WHERE bucket = 'exports')",
+  ],
+  ['PROMO_RESTORATIONS', 'SELECT count(*) FROM commerce.credit_ledger WHERE origin_root_id IS NOT NULL'],
+  [
+    'CB04_REVISIONS',
+    "SELECT count(*) FROM wiki.node_revision WHERE quarantine_reason_code = 'CB04_REFUND_SIGNAL'",
+  ],
+  [
+    'T6_LEDGER_ROWS',
+    "SELECT count(*) FROM econ.ai_usage_ledger WHERE subsystem = 'FEEDBACK_CLUSTERING' OR outcome = 'HEDGE_CANCELLED'",
+  ],
+  [
+    'LIVE_T6_TIMERS',
+    "SELECT count(*) FROM apps.due_timer WHERE kind IN ('VOICE_SESSION_TIMEOUT','SCENARIO_A_AUTO_RESOLVE_14D','VAULT_PURGE_WARNING_7D','VAULT_PURGE_DUE','BLUEPRINT_COLD_ESCALATE','HANDOVER_EXPORT_EXPIRE') AND fired_at IS NULL AND cancelled_at IS NULL",
+  ],
+  ['ADMIN_AUDIT_LOG_ROWS', 'SELECT count(*) FROM ops.admin_audit_log'],
+  ['HUMAN_EDIT_RECEIPT_ROWS', 'SELECT count(*) FROM wiki.human_edit_receipt'],
+  ['BREAKER_EVENT_ROWS', 'SELECT count(*) FROM econ.breaker_event'],
+];
+
+function check0017(psql, database) {
+  const hits = CHECK_0017_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0017_T6_STATE_EXISTS',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
 /** Migration version (the filename prefix) -> check. */
-export const PREFLIGHTS = { 2026120700016: check0016 };
+export const PREFLIGHTS = { 2026120700016: check0016, 2026120800017: check0017 };
 
 /** `undefined` when the rollback of `version` may proceed (no check registered, or the check passed). */
 export function runPreflight(psql, database, version) {
