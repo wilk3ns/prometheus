@@ -168,8 +168,8 @@ export interface IdentityStore {
   eraseIn(tx: TxScope, applicantId: string): Promise<boolean>;
   /**
    * U-T4-1: applicants whose erasure request is PAUSED (`first_deletion_requested_at` set: the GDPR Art. 12(3) clock is
-   * running), oldest first (keyset order: request time, then id), the page after `after`. Served by
-   * `idx_applicant_pending_deletion`.
+   * running), oldest first (keyset order: request time truncated to the millisecond a `Date` cursor can carry, then id), the
+   * page after `after`; every request is returned exactly once per walk. Scans `idx_applicant_pending_deletion` (the paused set is small).
    */
   listPendingDeletion(limit: number, after?: PendingDeletion): Promise<PendingDeletion[]>;
   /** U-T4-1 escape hatch: withdraws the request (`deletion_requested_at` and `first_deletion_requested_at` -> NULL); false when none was pending. */

@@ -229,6 +229,13 @@ function devSecret(name, fallback) {
  * already refused any other INFRA_PROFILE). Idempotent. ops_local reaches ops_admin only through an explicit
  * SET ROLE (INHERIT FALSE, SET TRUE), so the privilege boundary is exercised exactly as in production.
  */
+/**
+ * Roles are CLUSTER-wide: two `dev-roles` runs at once (the IT suite's migrator-role / dev-roles files next to a smoke, or two shells) failed
+ * with `tuple concurrently updated` on `ALTER ROLE`. Every block takes the same transaction-level advisory lock first, so concurrent runs
+ * queue instead of colliding (the lock is released at the end of the block's implicit transaction).
+ */
+const ROLES_LOCK = 'SELECT pg_advisory_xact_lock(7240001);';
+
 function devRoles() {
   if ((process.env.INFRA_PROFILE ?? 'local') !== 'local')
     throw new Error('db:dev-roles is local-profile only');
@@ -240,7 +247,8 @@ function devRoles() {
   const opsApiPw = devSecret('ops_api_login_db_password', 'dev_ops_api_login');
   psql(
     database,
-    `DO $d$ BEGIN
+    `${ROLES_LOCK}
+     DO $d$ BEGIN
        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ops_local') THEN CREATE ROLE ops_local LOGIN; END IF;
      END $d$;
      DO $m$ BEGIN
@@ -257,7 +265,8 @@ function devRoles() {
   // TC-19 F-20 / F-04: the T6 service logins. They exist only when migration 0017 has created the group roles.
   psql(
     database,
-    `DO $t$ BEGIN
+    `${ROLES_LOCK}
+     DO $t$ BEGIN
        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tel_ingest_login') THEN CREATE ROLE tel_ingest_login LOGIN; END IF;
        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'fb_analyst_login') THEN CREATE ROLE fb_analyst_login LOGIN; END IF;
        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ops_api_login') THEN CREATE ROLE ops_api_login LOGIN; END IF;

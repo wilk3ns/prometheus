@@ -19,6 +19,9 @@ import type { ApplyOutcome, DeliveryHooks, DeliveryStore } from '../app/webhook-
 
 type Trx = Transaction<DB>;
 
+/** The row was not ours to kill (a lease race): nothing died, nothing to report. */
+const NOT_DEAD: DeadRowResult = { fallbackGroup: null, deadRow: null };
+
 interface RawRow {
   id: string;
   idempotency_key: string;
@@ -141,17 +144,19 @@ export class KyselyOutboxStore implements OutboxStore, DeliveryStore {
 
   markSuppressed(id: string, reason: string, now: Date): Promise<DeadRowResult> {
     return runTx(this.db, 'DEFAULT', async (trx) => {
-      await sql`UPDATE msg.outbox SET status = 'SUPPRESSED', recipient_override_ciphertext = NULL, next_attempt_at = NULL, last_error_code = ${reason}
-                 WHERE id = ${id}::uuid AND status = 'SENDING'`.execute(trx);
-      return settleDeadRowIn(trx, id, 'SUPPRESSED', now);
+      const moved =
+        await sql`UPDATE msg.outbox SET status = 'SUPPRESSED', recipient_override_ciphertext = NULL, next_attempt_at = NULL, last_error_code = ${reason}
+                 WHERE id = ${id}::uuid AND status = 'SENDING' RETURNING 1`.execute(trx);
+      return moved.rows.length === 0 ? NOT_DEAD : settleDeadRowIn(trx, id, 'SUPPRESSED', now);
     });
   }
 
   markFailed(id: string, code: string, now: Date): Promise<DeadRowResult> {
     return runTx(this.db, 'DEFAULT', async (trx) => {
-      await sql`UPDATE msg.outbox SET status = 'FAILED', recipient_override_ciphertext = NULL, next_attempt_at = NULL, last_error_code = ${code}
-                 WHERE id = ${id}::uuid AND status = 'SENDING'`.execute(trx);
-      return settleDeadRowIn(trx, id, 'FAILED', now);
+      const moved =
+        await sql`UPDATE msg.outbox SET status = 'FAILED', recipient_override_ciphertext = NULL, next_attempt_at = NULL, last_error_code = ${code}
+                 WHERE id = ${id}::uuid AND status = 'SENDING' RETURNING 1`.execute(trx);
+      return moved.rows.length === 0 ? NOT_DEAD : settleDeadRowIn(trx, id, 'FAILED', now);
     });
   }
 
@@ -185,7 +190,7 @@ export class KyselyOutboxStore implements OutboxStore, DeliveryStore {
         trx,
       );
       const r = row.rows[0];
-      if (r === undefined) return { fallbackGroup: null, deadRow: null };
+      if (r === undefined) return NOT_DEAD;
       return applyHardBounceIn(trx, r.id, r.recipient_hmac.trim(), now, 'REJECTED_AT_SEND');
     });
   }
@@ -367,7 +372,7 @@ async function settleDeadRowIn(
        FROM msg.outbox o LEFT JOIN msg.delivery_group g ON g.group_key = o.delivery_group_key
       WHERE o.id = ${outboxId}::uuid`.execute(trx);
   const row = r.rows[0];
-  if (row === undefined) return { fallbackGroup: null, deadRow: null };
+  if (row === undefined) return NOT_DEAD;
   const fallbackGroup =
     row.delivery_group_key === null ? null : await closeGroupIfDeadIn(trx, row.delivery_group_key, now);
   return {

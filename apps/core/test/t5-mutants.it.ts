@@ -73,6 +73,12 @@ describe('[T5-G3][M7] removal controls of the T4 carry-over guards (M-C-3 / M-C-
 
   /** A paused erasure whose block has cleared but whose erasure keeps failing: every tick would re-announce without the guard. */
   const resolvedButFailing = async (tag: string, ticks: number) => {
+    // `autoErasePending` walks EVERY paused erasure request of the shared database (at most 20 attempts per tick): the requests earlier
+    // tests and earlier FILES left behind decide whether this applicant is reached at all. The sweep is global by design, so the test
+    // owns the global set: withdraw every other paused request first.
+    adminSql(
+      `UPDATE identity.applicant SET first_deletion_requested_at = NULL WHERE first_deletion_requested_at IS NOT NULL`,
+    );
     const { s, orderId } = await paid(tag);
     owed(orderId);
     expect((await del(s)).status).toBe(409);

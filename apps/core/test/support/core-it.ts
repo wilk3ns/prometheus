@@ -44,6 +44,11 @@ async function quiesceOrphans(runtime: DevRuntime): Promise<void> {
   await sql`UPDATE commerce.settlement_obligation
                SET status = 'SUCCEEDED', reason_code = 'IT_ORPHAN_QUIESCED', updated_at = now()
              WHERE status IN ('PENDING', 'VENDOR_PENDING')`.execute(runtime.db);
+  // the same for the e-mail outbox: every commerce IT leaves receipt rows QUEUED, sealed under ITS harness's key, and a later file's dispatcher
+  // would claim them first (a dispatcher batch is the 25 oldest due rows), send other tests' mail and starve its own rows
+  await sql`UPDATE msg.outbox
+               SET status = 'FAILED', last_error_code = 'IT_ORPHAN_QUIESCED', next_attempt_at = NULL, recipient_override_ciphertext = NULL
+             WHERE status IN ('QUEUED', 'SENDING', 'BOUNCED_SOFT')`.execute(runtime.db);
 }
 
 export interface HarnessOptions {

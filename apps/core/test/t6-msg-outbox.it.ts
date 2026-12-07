@@ -585,6 +585,34 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
       expect(fallbacks).toEqual([group.key]);
     });
 
+    it('a sealed address that cannot be opened (another key) is a DEAD row (SEALED_ADDRESS_UNREADABLE), not an exception: the rest of the batch is still sent', async () => {
+      const a = applicant(`tc26.s.${randomUUID().slice(0, 8)}@example.test`);
+      const { orderId, group } = receiptGroup();
+      const foreign = new OutboxEnqueuer({
+        store,
+        templates,
+        hasher,
+        sealing: new AesGcmSealing(new Map([[1, randomBytes(32)]]), 1),
+        ids,
+      });
+      const poison = request(a, 'poison@example.test', {
+        group,
+        orderId,
+        recipient: { role: 'PAYER', email: 'poison@example.test' },
+      });
+      const live = request(a, `tc26.live.${randomUUID().slice(0, 8)}@example.test`);
+      await runTx(h.runtime.db, 'DEFAULT', (trx) => foreign.enqueueIn(asTxScope(trx), poison));
+      await enqueue(live);
+      fallbacks.length = 0;
+      await drain();
+      expect(status(poison.idempotencyKey)).toBe('FAILED');
+      expect(field(poison.idempotencyKey, 'last_error_code')).toBe('SEALED_ADDRESS_UNREADABLE');
+      expect(field(poison.idempotencyKey, 'recipient_override_ciphertext')).toBe('<null>');
+      expect(status(live.idempotencyKey)).toBe('SENT');
+      expect(groupStatus(group.key)).toBe('DELIVERY_BOUNCED_PORTAL_FALLBACK');
+      expect(fallbacks).toEqual([group.key]);
+    });
+
     it('ORDER_MAIL_BOUNCED parity: a hard bounce of a key the renderer marks p1OnBounce logs a P1; a plain key does not', async () => {
       const a = applicant('bounce+tc26@example.test');
       const flagged = request(a, 'bounce+tc26@example.test', {

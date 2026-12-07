@@ -20,7 +20,16 @@ matching sandbox image). Rebuild the image with `pnpm build` then `docker compos
   `msg_recipient_seal_key_1` (32 bytes hex), `unsubscribe_token_key`, `resend_webhook_secret`. Production mail is the Resend HTTP API only; `SmtpMailTransport` lives in `infra-adapters/local`.
 - **ops module** (`apps/core/src/modules/ops`): the one incident port (`IncidentSinkPort`, closed `Incident` union, `incidentKey()`), implemented over `ops.raise_ticket`.
 - **Smoke:** `PROMETHEUS_VAULT_DIR=/abs/vault pnpm smoke:t6` runs the stage registry `s0` (regression anchors, `dbos_core` canary scan; run `smoke:t5` first) and `s1` (outbox over the real HTTP surface). `pnpm test:golden` needs `PROMETHEUS_VAULT_DIR` too.
-- **Not yet moved to the outbox (M-A1 remainder):** `ReceiptSender`, `NoticeSender` and the T5 notices still call the mail port directly; the READY stamp and the signing fake's automatic events are open.
+- **Notices and receipts ride the outbox (M-A1b / M-A1c):** WF-07 notices enqueue composed templates; commerce's `ReceiptHandler` (the `SEND_RECEIPT` obligation) writes the receipts into `msg.outbox` and settles `ENQUEUED` in ONE
+  transaction (`holdsFenceIn` -> `enqueueIn` x n -> `settleIn`). `msg` owns the `TemplateRenderer` port (`msg/app/ports.ts`), commerce exports `receiptRenderers`, only `composition/msg.ts` builds the `TemplateRegistry` (a `receipt.*` key
+  without a renderer fails the boot; `msg` imports no module: depcruise `msg-never-imports-modules`). Renderers are pure; the payload pins `src_sha256` of the PII-free receipt facts (a changed source is FAILED `RENDER_SOURCE_CHANGED` + a P1 ticket
+  `EMAIL_ROW_FAILED`). VÕS § 55 rows are one per distinct address (`receipt:{orderId}:{APPLICANT|GUARDIAN|PAYER}`) in the group `receipt:{orderId}`; the first verified DELIVERED webhook stamps VÕS § 55. FAILED rows count as dead for the group
+  close, a Resend 409 `invalid_idempotent_request` maps to the non-retryable `MailDeliveryError{code:'IDEMPOTENCY_CONFLICT'}`, and the erasure transaction calls `msg.purgeRecipientsIn` first (sealed GUARDIAN / PAYER addresses never outlive the account).
+- **Mail transport import rule (TC-26 s2):** `MailTransportPort` / `MailDeliveryError` live at `@prometheus/infra-ports/mail` (not the barrel); depcruise `mail-transport-importers` allows `modules/msg/**`, `identity/app/auth-service.ts`, `composition/**`,
+  `packages/infra-adapters/**`, `packages/infra-ports/**` and tests. The parent pay invite (a bearer link) is commerce's own `InviteMailPort`, adapted in the composition and wrapped by the L0 guard.
+- **Local provider fake (TC-26 s3):** `MAIL_FAKE_EVENTS=auto|off` (default `auto`), `MAIL_FAKE_WEBHOOK_URL` (optional, honoured only with `auto`). `server.ts` defaults the target to its own port; the IT harness injects an in-process poster (no socket);
+  `auto` with no URL and no poster fails the boot. `POST /api/v1/dev/mail/emit-event` exists only in `server.ts`'s local composition.
+- **Smoke s2:** a real paid order; the stamp arrives through the DELIVERED webhook and the elapsed time from the acknowledged Stripe webhook is printed and asserted against the 60 s budget.
 
 ## T5 M-C cycle 2 (TECH_CONSULT-14 + reviewer cycle 1): what changed, how to run it
 

@@ -59,6 +59,10 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
   });
   afterAll(async () => {
     await h?.close();
+    // the [P4] test relaunches the engine under a NEWER application version; left in `dbos_core.application_versions` it would make the
+    // version every LATER file launches with "not the latest" for the rest of the run (an order-dependent break of workflow-driven ITs:
+    // vitest runs previously failed files first). The bump is this file's own state: remove it.
+    adminSql(`DELETE FROM dbos_core.application_versions WHERE version_name = 'core-wf-epoch-p4-bump'`);
   });
   afterEach(() => {
     vi.restoreAllMocks();
@@ -209,8 +213,23 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
 
   it('[<=38ms] a warm Wiki hit resolves in at most 38 ms (min of 5 batch p95s <= 38 ms; max batch p95 <= 50 ms; 5 batches of 40 warm runs, Valkey excluded) with zero econ.ai_usage_ledger rows', async () => {
     const cat = await seed('perf');
-    const { s } = await pay('wf02-perf', [cat]);
+    const { s, orderId } = await pay('wf02-perf', [cat]);
     const app = await leaves(s.applicantId);
+    // TC-26 section 4: the order's OWN background workflows (the filler application's WF-02, the consolidated WF-07 notice) are still running when the
+    // focus application leaves PAID_RESOLVING_REQ; they share the pool and the CPU with the timed loop. Await their terminal state first (this test
+    // started them, so waiting is legitimate under TC-24). Measured A/B against the pre-M-A1 base on the same host: the residual variance is the host's.
+    const ownWorkflows = (
+      await db().selectFrom('apps.application').select('id').where('order_id', '=', orderId).execute()
+    ).map((a) => `blueprint:${a.id}:%`);
+    await waitFor(
+      "the order's own workflows to finish",
+      () =>
+        adminSql(
+          `SELECT count(*) FROM dbos_core.workflow_status WHERE status IN ('PENDING','ENQUEUED')
+             AND (workflow_uuid = 'notice:blueprint:${orderId}' OR workflow_uuid LIKE ANY (ARRAY[${ownWorkflows.map((w) => `'${w}'`).join(',')}]))`,
+        ) === '0',
+      60_000,
+    );
     const ids = createUuidV7Generator(systemClock);
     const log = (): void => undefined;
     const resolver = new BlueprintResolver({

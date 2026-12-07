@@ -504,12 +504,14 @@ export class KyselyIdentityStore implements IdentityStore {
       .selectFrom('identity.applicant')
       .select(['id', 'first_deletion_requested_at'])
       .where('first_deletion_requested_at', 'is not', null)
+      // the cursor is a JS Date (millisecond precision) and `first_deletion_requested_at = now()` carries microseconds: ordering and
+      // comparing on the raw column would re-return the cursor row on the next page, so BOTH use the millisecond-truncated value
       .$if(after !== undefined, (qb) =>
         qb.where(
-          sql<boolean>`(first_deletion_requested_at, id) > (${after?.firstRequestedAt ?? null}::timestamptz, ${after?.applicantId ?? null}::uuid)`,
+          sql<boolean>`(date_trunc('milliseconds', first_deletion_requested_at), id) > (${after?.firstRequestedAt ?? null}::timestamptz, ${after?.applicantId ?? null}::uuid)`,
         ),
       )
-      .orderBy('first_deletion_requested_at')
+      .orderBy(sql`date_trunc('milliseconds', first_deletion_requested_at)`)
       .orderBy('id')
       .limit(limit)
       .execute();

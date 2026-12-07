@@ -116,8 +116,9 @@ export class OutboxDispatcher {
       return 'SUPPRESSED';
     }
     if (row.channel !== 'EMAIL') return this.fail(row, 'CHANNEL_NOT_WIRED');
-    const to = await this.addressOf(row);
-    if (to === null) return this.fail(row, 'RECIPIENT_GONE');
+    const address = await this.addressOf(row);
+    if (address.kind !== 'ADDRESS') return this.fail(row, address.kind);
+    const to = address.to;
     const rendered = await this.render(row);
     if (rendered.kind !== 'MAIL') return this.fail(row, rendered.code);
     const mailText = rendered.mail;
@@ -182,9 +183,25 @@ export class OutboxDispatcher {
     }
   }
 
-  private async addressOf(row: OutboxRow): Promise<string | null> {
-    if (row.recipientRole === 'APPLICANT')
-      return row.applicantId === null ? null : this.d.store.applicantEmail(row.applicantId);
-    return row.ciphertext === null ? null : this.d.sealing.open(row.ciphertext, row.id);
+  /**
+   * A sealed address that cannot be opened (a retired key, a corrupted envelope, a row copied between rows) can NEVER be sent: it is a dead
+   * row (FAILED / SEALED_ADDRESS_UNREADABLE), not an exception that aborts the batch and poisons every later claim of the queue.
+   */
+  private async addressOf(
+    row: OutboxRow,
+  ): Promise<
+    | { readonly kind: 'ADDRESS'; readonly to: string }
+    | { readonly kind: 'RECIPIENT_GONE' | 'SEALED_ADDRESS_UNREADABLE' }
+  > {
+    if (row.recipientRole === 'APPLICANT') {
+      const email = row.applicantId === null ? null : await this.d.store.applicantEmail(row.applicantId);
+      return email === null ? { kind: 'RECIPIENT_GONE' } : { kind: 'ADDRESS', to: email };
+    }
+    if (row.ciphertext === null) return { kind: 'RECIPIENT_GONE' };
+    try {
+      return { kind: 'ADDRESS', to: this.d.sealing.open(row.ciphertext, row.id) };
+    } catch {
+      return { kind: 'SEALED_ADDRESS_UNREADABLE' };
+    }
   }
 }
