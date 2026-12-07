@@ -78,9 +78,9 @@ export type {
   ResolvedRefs,
 } from './app/blueprint-ports.js';
 export { parseApplicationStatus } from './app/blueprint-ports.js';
-export { NoticeSender, type NoticeSource } from './app/notices.js';
+export { NoticeSender, type NoticeOutbox, type NoticeSource } from './app/notices.js';
 export { applicationTimerHandlers } from './app/timer-handlers.js';
-export { reasonLabel } from './app/reason-label.js';
+export { reasonLabel, isCopyBoundReason, UNBOUND_PENDING_COPY } from './app/reason-label.js';
 export {
   BlueprintRestartSweep,
   BLUEPRINT_DEAD_GRACE_MS,

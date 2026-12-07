@@ -38,8 +38,9 @@ export async function classifyPadesSafely(run: () => Promise<PadesVerdict>): Pro
 }
 
 /** One structured line per signed PDF: reasons and the path only (never a byte, a name or a URL). P1 for a platform fault. */
-export function padesLogLine(decision: PadesDecision): Record<string, unknown> {
-  const base = { service: 'doc-sandbox', event: 'PADES_CLASSIFIED' };
+export function padesLogLine(decision: PadesDecision, jobId: string): Record<string, unknown> {
+  // `jobId` is an opaque per-job uuid: an uploader can trigger these faults on purpose, so an alert counts DISTINCT jobs and never pages on one (TC-25 R-4)
+  const base = { service: 'doc-sandbox', event: 'PADES_CLASSIFIED', jobId };
   switch (decision.action) {
     case 'TRACK_2':
       return { ...base, track: 2, path: decision.path };

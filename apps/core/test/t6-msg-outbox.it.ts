@@ -394,6 +394,59 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
     });
   });
 
+  describe('[TC-25 R-1] a gate-suppressed row can kill a critical group', () => {
+    const complained = async (email: string): Promise<string> => {
+      const a = applicant(email, '1990-01-01');
+      consent(a, true, '2026-01-01T00:00:00Z');
+      const first = request(a, email);
+      await enqueue(first);
+      await drain();
+      const providerId = field(first.idempotencyKey, 'provider_message_id');
+      expect(await post(`msg_${randomUUID()}`, 'email.complained', providerId, email)).toBe('APPLIED');
+      return a;
+    };
+
+    it('a marketing COMPLAINT, then a RECEIPT to the same address: the row is SUPPRESSED, the group falls back to the portal and ONE P1 fires', async () => {
+      const email = `r1.${randomUUID().slice(0, 8)}@example.test`;
+      const a = await complained(email);
+      const orderId = randomUUID();
+      const group = { key: `receipt:${orderId}`, kind: 'RECEIPT' as const, orderId };
+      const receipt = request(a, email, { group, orderId });
+      await enqueue(receipt);
+      fallbacks.length = 0;
+      await drain();
+      expect(status(receipt.idempotencyKey)).toBe('SUPPRESSED');
+      expect(field(receipt.idempotencyKey, 'last_error_code')).toBe('EMAIL_SUPPRESSED');
+      expect(adminSql(`SELECT status FROM msg.delivery_group WHERE group_key = '${group.key}'`)).toBe(
+        'DELIVERY_BOUNCED_PORTAL_FALLBACK',
+      );
+      expect(fallbacks).toEqual([group.key]);
+    });
+
+    it('CONTROL: a second, live recipient keeps the group PENDING (no fallback, no P1)', async () => {
+      const email = `r1c.${randomUUID().slice(0, 8)}@example.test`;
+      const a = await complained(email);
+      const orderId = randomUUID();
+      const group = { key: `receipt:${orderId}`, kind: 'RECEIPT' as const, orderId };
+      const suppressed = request(a, email, { group, orderId });
+      const live = request(a, `live.${randomUUID().slice(0, 8)}@example.test`, {
+        group,
+        orderId,
+        recipient: { role: 'PAYER', email: `live.${randomUUID().slice(0, 8)}@example.test` },
+      });
+      await enqueue(suppressed);
+      await enqueue(live);
+      fallbacks.length = 0;
+      await drain();
+      expect(status(suppressed.idempotencyKey)).toBe('SUPPRESSED');
+      expect(status(live.idempotencyKey)).toBe('SENT');
+      expect(adminSql(`SELECT status FROM msg.delivery_group WHERE group_key = '${group.key}'`)).toBe(
+        'PENDING',
+      );
+      expect(fallbacks).toEqual([]);
+    });
+  });
+
   it('[RFC 8058] a valid one-click token withdraws and suppresses queued marketing; a forged one is refused and changes nothing', async () => {
     const a = applicant('unsub@example.test', '1990-01-01');
     consent(a, true, '2026-01-01T00:00:00Z');

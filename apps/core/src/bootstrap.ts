@@ -1,6 +1,6 @@
 import type { AiConfig, CoreConfig } from '@prometheus/config';
 import { buildAdapters, KyselyEconomics, ModelRouter } from '@prometheus/ai';
-import { connectAs, type Database } from '@prometheus/db';
+import { asTxScope, connectAs, runTx, type Database } from '@prometheus/db';
 import { createUuidV7Generator, systemClock, type ClockPort } from '@prometheus/kernel';
 import type { CoreAdapters } from './composition/adapters.js';
 import { wireApps } from './composition/apps.js';
@@ -50,6 +50,7 @@ import type {
   BlueprintStarter,
   BlueprintTuning,
   BlueprintWikiPort,
+  NoticeOutbox,
   Stage6Service,
 } from './modules/apps/index.js';
 import type { RouteSpec } from './http/context.js';
@@ -211,6 +212,13 @@ export async function openCoreRuntime(
     config.voice.vendorRetry,
   );
   const unattributed = new UnattributedCalls(intakeStore, meter, workflow, log);
+  const ticketSink = new TicketIncidentSink(db, ids);
+  const incidents = options.incidentSink === undefined ? ticketSink : options.incidentSink(ticketSink);
+  // T6 M-A1: the e-mail outbox is wired before commerce, whose notices and receipts enqueue into it
+  const msg = await wireMsg({ db, ids, clock, config, adapters, incidents, log });
+  const noticeOutbox: NoticeOutbox = {
+    enqueue: (req) => runTx(db, 'DEFAULT', (trx) => msg.enqueuer.enqueueIn(asTxScope(trx), req)),
+  };
   // ENG-T4: commerce workflows are registered here too, before DBOS launches
   const commerce = await wireCommerce({
     db,
@@ -230,6 +238,8 @@ export async function openCoreRuntime(
         adapters,
         ineligibility,
         digester,
+        outbox: noticeOutbox,
+        incidents,
         log,
         ...(options.blueprintTuning === undefined ? {} : { tuning: options.blueprintTuning }),
         ...(adapters.blueprintCache === undefined ? {} : { cache: adapters.blueprintCache }),
@@ -238,8 +248,6 @@ export async function openCoreRuntime(
       }),
   });
   // ENG-T5 M-C: WF-04 is registered before DBOS launches too
-  const ticketSink = new TicketIncidentSink(db, ids);
-  const incidents = options.incidentSink === undefined ? ticketSink : options.incidentSink(ticketSink);
   const vault = wireVault({
     db,
     ids,
@@ -255,7 +263,6 @@ export async function openCoreRuntime(
     mrzPepper: adapters.sandbox === undefined ? '' : await secrets.getSecret('commerce_mrz_pepper'),
     log,
   });
-  const msg = await wireMsg({ db, ids, clock, config, adapters, incidents, log });
   // D1: chat caps are keyed on an opaque reference of the identity anchor (aligned with the 180-day tombstone)
   const chatAnchorRef = (anchorHmac: string) => crypto.opaqueRef('chat-anchor', anchorHmac);
   const blobDrainer = new BlobErasureDrainer(db, adapters.vaultBlobs, log);

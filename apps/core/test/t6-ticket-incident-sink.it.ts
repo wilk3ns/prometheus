@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import { adminSql } from '@prometheus/db/testing';
+import { asTxScope, runTx } from '@prometheus/db';
 import { incidentKey, TicketIncidentSink } from '../src/modules/ops/index.js';
 import { toRequirementCode } from '../src/durable/durable-types.js';
 import { openHarness, type Harness } from './support/core-it.js';
@@ -89,5 +90,48 @@ describe('[T6-M-A1][A-4] TicketIncidentSink over ops.raise_ticket', () => {
       `INSERT INTO ops.discrepancy_ticket (id, priority, category, dedupe_key, summary_struct) VALUES ('${randomUUID()}', 'P1', 'TEST_CONTROL', '${key}', '{}')`;
     adminSql(insert());
     expect(() => adminSql(insert())).toThrow(/uq_ops_ticket_open_dedupe/);
+  });
+
+  describe('[TC-25 R-2] raiseIn: the ticket lives and dies with the callers transaction', () => {
+    it('a rolled-back transaction leaves 0 tickets; the commit control leaves exactly 1', async () => {
+      const gone = exhausted(randomUUID());
+      const kept = exhausted(randomUUID());
+      keys.push(gone.dedupeKey, kept.dedupeKey);
+      await expect(
+        runTx(h.runtime.db, 'DEFAULT', async (trx) => {
+          await sink.raiseIn(asTxScope(trx), gone);
+          throw new Error('rollback');
+        }),
+      ).rejects.toThrow('rollback');
+      expect(count(gone.dedupeKey, 'true')).toBe(0);
+      await runTx(h.runtime.db, 'DEFAULT', (trx) => sink.raiseIn(asTxScope(trx), kept));
+      expect(count(kept.dedupeKey)).toBe(1);
+    });
+
+    it('a failing raiseIn is NOT swallowed: the state change written before it in the same transaction is rolled back', async () => {
+      const marker = randomUUID();
+      const bad = { ...exhausted(randomUUID()), category: 'lowercase_invalid' } as unknown as Parameters<
+        typeof sink.raiseIn
+      >[1];
+      await expect(
+        runTx(h.runtime.db, 'DEFAULT', async (trx) => {
+          await trx
+            .insertInto('msg.delivery_group')
+            .values({ group_key: `receipt:${marker}`, kind: 'RECEIPT' })
+            .execute();
+          await sink.raiseIn(asTxScope(trx), bad);
+        }),
+      ).rejects.toThrow();
+      expect(adminSql(`SELECT count(*) FROM msg.delivery_group WHERE group_key = 'receipt:${marker}'`)).toBe(
+        '0',
+      );
+    });
+
+    it('report: ops_admin EXECUTE on ops.raise_ticket (grants unchanged, 0017 is frozen)', () => {
+      const exec = adminSql(
+        "SELECT has_function_privilege('ops_admin','ops.raise_ticket(uuid,text,text,text,uuid,uuid,text,timestamptz,jsonb,boolean)','EXECUTE')",
+      );
+      expect(exec).toBe('f'); // pinned finding: ops_admin cannot raise tickets through raise_ticket; app_core can
+    });
   });
 });

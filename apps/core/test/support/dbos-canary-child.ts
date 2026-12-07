@@ -11,13 +11,13 @@
  */
 import { randomUUID } from 'node:crypto';
 import { DBOS } from '@dbos-inc/dbos-sdk';
-import type { MailTransportPort } from '@prometheus/infra-ports';
 import { launchCoreDurable, shutdownCoreDurable } from '../../src/durable/dbos.js';
 import { toUuid, toVendorConversationId, type Uuid } from '../../src/durable/durable-types.js';
 import { durableKey } from '../../src/durable/keys.js';
 import {
   BlueprintResolver,
   NoticeSender,
+  type NoticeOutbox,
   type BlueprintOutcome,
   type DurableIo,
 } from '../../src/modules/apps/index.js';
@@ -144,18 +144,20 @@ async function wf04(kind: 'passport' | 'general'): Promise<void> {
 
 async function wf07(): Promise<void> {
   const sent: string[] = [];
-  const mail: MailTransportPort = {
-    send: (m) => {
-      sent.push(m.to);
-      return Promise.resolve({ providerMessageId: `test_${sent.length}` });
+  const outbox: NoticeOutbox = {
+    enqueue: (req) => {
+      sent.push(req.recipient.email);
+      return Promise.resolve('ENQUEUED');
     },
   };
   const recipient = { email: canary.email, language: 'en' as const };
   const sender = new NoticeSender(
     {
-      checklistReady: () => Promise.resolve({ recipient, universityNames: [canary.fullName] }),
+      checklistReady: () =>
+        Promise.resolve({ applicantId: 'a-1', recipient, universityNames: [canary.fullName] }),
       scenarioA: () =>
         Promise.resolve({
+          applicantId: 'a-1',
           recipient,
           universityName: 'Uni',
           reasons: ['GPA_BELOW_MIN'],
@@ -163,6 +165,7 @@ async function wf07(): Promise<void> {
         }),
       application: () =>
         Promise.resolve({
+          applicantId: 'a-1',
           recipient,
           universityName: 'Uni',
           portalUrl: 'https://portal.example.test/apply',
@@ -170,16 +173,19 @@ async function wf07(): Promise<void> {
         }),
       docIssue: () =>
         Promise.resolve({
+          applicantId: 'a-1',
           recipient,
           documentType: 'PASSPORT_BIO',
           reasonCodes: ['PASSPORT_VALIDITY_TOO_SHORT'],
         }),
     },
-    mail,
+    outbox,
     'https://app.example.test',
-    () => undefined,
   );
-  const port = registerNoticeWorkflow(sender, () => undefined);
+  const port = registerNoticeWorkflow(sender, {
+    raise: () => Promise.resolve(),
+    raiseIn: () => Promise.resolve(),
+  });
   await launchCoreDurable(dbosUrl);
   const app = toUuid(randomUUID());
   const requests = [

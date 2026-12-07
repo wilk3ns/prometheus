@@ -78,7 +78,8 @@ export interface OutboxStore {
     row: OutboxRow,
   ): Promise<{ readonly latestMarketingConsent: boolean | null; readonly emailSuppressed: boolean }>;
   markSent(id: string, providerMessageId: string, now: Date): Promise<void>;
-  markSuppressed(id: string): Promise<void>;
+  /** Transactional with the group check: a suppressed row can be the last live row of a critical group (TC-25 R-1). */
+  markSuppressed(id: string, reason: string, now: Date): Promise<HardBounceResult>;
   markFailed(id: string, code: string): Promise<void>;
   /** A transient send failure: back to the queue at `nextAttemptAt`. */
   requeue(id: string, code: string, nextAttemptAt: Date): Promise<void>;

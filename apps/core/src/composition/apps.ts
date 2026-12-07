@@ -18,11 +18,13 @@ import {
   type AppsWiring,
   type BlueprintStarter,
   type BlueprintTuning,
+  type NoticeOutbox,
   type BlueprintWikiPort,
   type IneligibilityPort,
   withTuningDefaults,
 } from '../modules/apps/index.js';
 import type { FieldDigester } from '../modules/compliance/index.js';
+import type { IncidentSinkPort } from '../modules/ops/index.js';
 import type { CoreAdapters } from './adapters.js';
 
 const VERIFY_REQUEST_TTL_MS = 7 * 86_400_000;
@@ -41,6 +43,10 @@ export function wireApps(deps: {
   readonly ineligibility: IneligibilityPort;
   /** The compliance digest key owner (the Stage 6 WORM row is keyed-digested like every other). */
   readonly digester: FieldDigester;
+  /** The e-mail outbox the notices are enqueued in (T6 M-A1b). */
+  readonly outbox: NoticeOutbox;
+  /** The ops-owned incident port (notice exhaustion raises a P1 ticket). */
+  readonly incidents: IncidentSinkPort;
   readonly log: (event: Record<string, unknown>) => void;
   /** Test seam for the wait loop timings (production uses the defaults of ENG-T5 4.1). */
   readonly tuning?: Partial<BlueprintTuning>;
@@ -53,14 +59,9 @@ export function wireApps(deps: {
   const { db, ids, clock, log } = deps;
   const now = (): Date => clock.now();
   const store = new KyselyBlueprintStore(db, ids, now, log);
-  const sender = new NoticeSender(
-    new KyselyNoticeSource(db),
-    deps.adapters.mail,
-    deps.config.appPublicOrigin,
-    log,
-  );
+  const sender = new NoticeSender(new KyselyNoticeSource(db), deps.outbox, deps.config.appPublicOrigin);
   const tuning = withTuningDefaults(deps.tuning);
-  const notices = registerNoticeWorkflow(sender, log, tuning.noticeRetry);
+  const notices = registerNoticeWorkflow(sender, deps.incidents, tuning.noticeRetry);
   const realWiki = new KyselyBlueprintWiki(db);
   const resolver = new BlueprintResolver({
     wiki: deps.wrapWiki === undefined ? realWiki : deps.wrapWiki(realWiki),

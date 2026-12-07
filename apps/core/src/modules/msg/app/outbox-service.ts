@@ -1,5 +1,5 @@
 import type { TxScope } from '@prometheus/db';
-import { isCopyKey, renderCopy } from '@prometheus/copy';
+import { isKnownTemplate, renderTemplate } from './templates.js';
 import { MailDeliveryError, type MailTransportPort } from '@prometheus/infra-ports';
 import { MAX_ATTEMPTS, retryDelayMs } from '../domain/backoff.js';
 import { decideSend } from '../domain/gate.js';
@@ -21,6 +21,7 @@ export interface DispatcherDeps extends OutboxDeps {
   }) => Promise<void>;
 }
 
+const EMAIL_LIKE = /[^\s@/]+@[^\s@/]+\.[^\s@/]+/;
 const LEASE_MS = 5 * 60_000;
 const BATCH = 25;
 
@@ -29,10 +30,10 @@ export class OutboxEnqueuer {
   constructor(private readonly d: OutboxDeps) {}
 
   enqueueIn(tx: TxScope, req: EnqueueRequest): Promise<'ENQUEUED' | 'DUPLICATE'> {
-    if (!isCopyKey(req.templateKey))
-      throw new RangeError(`msg.outbox template ${req.templateKey} is not a COPY-U1 key`);
+    if (!isKnownTemplate(req.templateKey))
+      throw new RangeError(`msg.outbox template ${req.templateKey} is not a known template`);
     for (const value of Object.values(req.payload))
-      if (value.includes('@')) throw new RangeError('outbox payload carries no e-mail address');
+      if (EMAIL_LIKE.test(value)) throw new RangeError('outbox payload carries no e-mail address');
     const hmac = this.d.hasher.hash(req.recipient.email);
     const sealed =
       req.recipient.role === 'APPLICANT'
@@ -65,7 +66,8 @@ export class OutboxDispatcher {
       listUnsubscribe: row.listUnsubscribe,
     });
     if (!gate.send) {
-      await store.markSuppressed(row.id);
+      const closed = await store.markSuppressed(row.id, gate.reason, this.d.clock.now());
+      if (closed.fallbackGroup !== null) await this.d.onHardBounceFallback(closed.fallbackGroup);
       this.d.log({ event: 'OUTBOX_SUPPRESSED', outboxId: row.id, reason: gate.reason });
       return 'SUPPRESSED';
     }
@@ -74,22 +76,26 @@ export class OutboxDispatcher {
       return 'FAILED';
     }
     const to = await this.addressOf(row);
-    if (to === null || !isCopyKey(row.templateKey)) {
+    if (to === null || !isKnownTemplate(row.templateKey)) {
       await store.markFailed(row.id, to === null ? 'RECIPIENT_GONE' : 'TEMPLATE_INVALID');
       return 'FAILED';
     }
-    let text: string;
+    let mailText: ReturnType<typeof renderTemplate>;
     try {
-      text = renderCopy(row.locale, row.templateKey, row.payload, { escape: 'html' });
+      mailText = renderTemplate(row.templateKey, row.locale, row.payload);
     } catch {
+      await store.markFailed(row.id, 'TEMPLATE_INVALID');
+      return 'FAILED';
+    }
+    if (mailText === null) {
       await store.markFailed(row.id, 'TEMPLATE_INVALID');
       return 'FAILED';
     }
     try {
       const result = await this.d.mail.send({
         to,
-        subject: text,
-        html: text,
+        subject: mailText.subject,
+        html: mailText.html,
         language: row.locale,
         idempotencyKey: row.idempotencyKey,
         ...(row.listUnsubscribe && row.applicantId !== null

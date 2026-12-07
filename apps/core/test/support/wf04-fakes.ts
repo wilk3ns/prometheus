@@ -111,7 +111,7 @@ export function build(
   const jobs: SandboxJobRequest[] = [];
   const texts: Array<string | null> = [];
   const parked: string[] = [];
-  const incidents: Array<Parameters<IncidentSinkPort['raise']>[0]> = [];
+  const incidents: Array<Parameters<IncidentSinkPort['raise']>[0] & { inTx?: true }> = [];
   const parkedExpiry: Array<{ documentId: string; expiresOn: string | null }> = [];
   let failures = options.failuresSoFar ?? 0;
   let linkFails = false;
@@ -190,7 +190,10 @@ export function build(
         Promise.resolve(options.vlm ?? { kind: 'RESULT', result: transcriptResult() })
       ),
     },
-    incidents: { raise: (i) => (incidents.push(i), Promise.resolve()) },
+    incidents: {
+      raise: (i) => (incidents.push(i), Promise.resolve()),
+      raiseIn: (_tx, i) => (incidents.push({ ...i, inTx: true }), Promise.resolve()),
+    },
     referrals: {
       reconcile: (i) => (
         calls.push('mrz-referral'),

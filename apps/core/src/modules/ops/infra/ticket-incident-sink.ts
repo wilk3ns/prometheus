@@ -1,4 +1,4 @@
-import type { Database } from '@prometheus/db';
+import { toKysely, type Database, type TxScope } from '@prometheus/db';
 import type { IdGen } from '@prometheus/kernel';
 import { sql } from 'kysely';
 import type { Incident, IncidentSinkPort } from '../app/incident.js';
@@ -14,10 +14,17 @@ export class TicketIncidentSink implements IncidentSinkPort {
     private readonly ids: IdGen,
   ) {}
 
+  /** ONE statement builder for both entry points (TC-25 R-2): the standalone and the in-transaction raise cannot drift apart. */
+  private statement(incident: Incident) {
+    return sql`SELECT ops.raise_ticket(${this.ids.next()}::uuid, ${incident.priority}, ${incident.category}, ${incident.dedupeKey},
+        NULL::uuid, NULL::uuid, NULL::text, NULL::timestamptz, ${JSON.stringify(incident.summary)}::jsonb, false)`;
+  }
+
   async raise(incident: Incident): Promise<void> {
-    await sql`SELECT ops.raise_ticket(${this.ids.next()}::uuid, ${incident.priority}, ${incident.category}, ${incident.dedupeKey},
-        NULL::uuid, NULL::uuid, NULL::text, NULL::timestamptz, ${JSON.stringify(incident.summary)}::jsonb, false)`.execute(
-      this.db,
-    );
+    await this.statement(incident).execute(this.db);
+  }
+
+  async raiseIn(tx: TxScope, incident: Incident): Promise<void> {
+    await this.statement(incident).execute(toKysely(tx));
   }
 }

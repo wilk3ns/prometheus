@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { download, TooLarge, upload } from './blob.js';
@@ -172,7 +172,7 @@ async function pdfJob(
     // a signed PDF with ANY active key is refused, whatever else it is
     if (facts.activeKeys.length > 0) return reject('SIGNED_PDF_ACTIVE_CONTENT', inputSha);
     const decision = decidePades(await classifyPadesSafely(() => classifyPades(dir, input, bytes, facts)));
-    console.error(JSON.stringify(padesLogLine(decision)));
+    console.error(JSON.stringify(padesLogLine(decision, randomUUID())));
     if (decision.action === 'REJECT') return reject(decision.code, inputSha);
     if (decision.action === 'TRACK_2') {
       // Track 2: verified + clean -> the ORIGINAL bytes, never mutated (pades_present is NOT proof of authenticity: no trust anchor)

@@ -133,9 +133,14 @@ export class KyselyOutboxStore implements OutboxStore, DeliveryStore {
                 last_error_code = NULL WHERE id = ${id}::uuid AND status = 'SENDING'`.execute(this.db);
   }
 
-  async markSuppressed(id: string): Promise<void> {
-    await sql`UPDATE msg.outbox SET status = 'SUPPRESSED', recipient_override_ciphertext = NULL, next_attempt_at = NULL
-               WHERE id = ${id}::uuid AND status = 'SENDING'`.execute(this.db);
+  markSuppressed(id: string, reason: string, now: Date): Promise<HardBounceResult> {
+    return runTx(this.db, 'DEFAULT', async (trx) => {
+      const r = await sql<{ delivery_group_key: string | null }>`
+        UPDATE msg.outbox SET status = 'SUPPRESSED', recipient_override_ciphertext = NULL, next_attempt_at = NULL, last_error_code = ${reason}
+         WHERE id = ${id}::uuid AND status = 'SENDING' RETURNING delivery_group_key`.execute(trx);
+      const group = r.rows[0]?.delivery_group_key ?? null;
+      return group === null ? { fallbackGroup: null } : closeGroupIfDeadIn(trx, group, now);
+    });
   }
 
   async markFailed(id: string, code: string): Promise<void> {
@@ -297,19 +302,27 @@ async function applyHardBounceIn(
                WHERE id = ${outboxId}::uuid AND status = 'SENDING'`.execute(trx);
   await sql`INSERT INTO msg.email_suppression (recipient_hmac, reason) VALUES (${recipientHmac}, 'HARD_BOUNCE')
             ON CONFLICT (recipient_hmac) DO NOTHING`.execute(trx);
-  if (groupKey === null) return { fallbackGroup: null };
-  const open = await sql<{ n: string; total: string }>`
-    SELECT count(*) FILTER (WHERE status <> 'BOUNCED_HARD' AND last_error_code IS DISTINCT FROM 'RECIPIENT_REJECTED')::text AS n,
+  return groupKey === null ? { fallbackGroup: null } : closeGroupIfDeadIn(trx, groupKey, now);
+}
+
+/**
+ * A critical group is DEAD when no row of it can still reach the recipient: every row is hard-bounced, suppressed at send time, or was
+ * rejected at the provider's door. Then the portal is the only channel left (DELIVERY_BOUNCED_PORTAL_FALLBACK) and the caller raises the
+ * P1. One definition for the webhook bounce, the synchronous rejection and the gate suppression (TC-25 R-1). NON_CRITICAL groups never fall back.
+ */
+async function closeGroupIfDeadIn(trx: Trx, groupKey: string, now: Date): Promise<HardBounceResult> {
+  const live = await sql<{ n: string; total: string }>`
+    SELECT count(*) FILTER (WHERE status NOT IN ('BOUNCED_HARD','SUPPRESSED') AND last_error_code IS DISTINCT FROM 'RECIPIENT_REJECTED')::text AS n,
            count(*)::text AS total
       FROM msg.outbox WHERE delivery_group_key = ${groupKey}`.execute(trx);
-  if (open.rows[0]?.n !== '0') return { fallbackGroup: null };
+  if (live.rows[0]?.n !== '0') return { fallbackGroup: null };
   const moved =
     await sql`UPDATE msg.delivery_group SET status = 'DELIVERY_BOUNCED_PORTAL_FALLBACK', all_bounced_at = ${now}
       WHERE group_key = ${groupKey} AND status = 'PENDING' AND kind <> 'NON_CRITICAL' RETURNING 1`.execute(
       trx,
     );
   return moved.rows.length === 1
-    ? { fallbackGroup: { groupKey, recipients: Number(open.rows[0]?.total ?? '1') } }
+    ? { fallbackGroup: { groupKey, recipients: Number(live.rows[0]?.total ?? '1') } }
     : { fallbackGroup: null };
 }
 

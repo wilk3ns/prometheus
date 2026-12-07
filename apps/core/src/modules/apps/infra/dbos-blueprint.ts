@@ -17,6 +17,7 @@ import {
   type BlueprintOutcome,
   type BlueprintResolver,
 } from '../app/resolve-blueprint.js';
+import { incidentKey, type IncidentSinkPort } from '../../ops/index.js';
 import { BlueprintCompileError } from '../domain/blueprint.js';
 
 /**
@@ -68,7 +69,7 @@ export function registerBlueprintWorkflow(
  */
 export function registerNoticeWorkflow(
   sender: NoticeSender,
-  log: (event: Record<string, unknown>) => void,
+  incidents: IncidentSinkPort,
   retry: StepRetry = DEFAULT_NOTICE_RETRY,
 ): NoticePort {
   const io = ioWith(retry);
@@ -79,13 +80,15 @@ export function registerNoticeWorkflow(
       try {
         return await io.step(`send-${request.kind}`, () => sender.send(request));
       } catch (error) {
-        log({
-          event: 'NOTICE_SEND_EXHAUSTED',
-          severity: 'P1',
-          kind: request.kind,
-          dedupeKey: request.dedupeKey,
-          error: error instanceof Error ? error.name : 'unknown',
-        });
+        // the message is lost until Ops re-drives it: ONE open P1 ticket per notice key (a durable step, so a replay raises it once)
+        await io.step('incident-exhausted', () =>
+          incidents.raise({
+            priority: 'P1',
+            category: 'NOTICE_SEND_EXHAUSTED',
+            dedupeKey: incidentKey('NOTICE_EXHAUSTED', request.dedupeKey),
+            summary: { kind: request.kind, dedupeKey: request.dedupeKey },
+          }),
+        );
         throw error;
       }
     },

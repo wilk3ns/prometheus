@@ -1,3 +1,4 @@
+import type { TxScope } from '@prometheus/db';
 import type { RequirementCode } from '../../../durable/durable-types.js';
 
 /**
@@ -10,6 +11,7 @@ export type IncidentKey = string & { readonly __brand: 'IncidentKey' };
 /** The only constructor of a dedupe key: `<KIND>:<subject>`, one OPEN ticket per key (`uq_ops_ticket_open_dedupe`). */
 export function incidentKey(kind: 'REQ_UNCLASSIFIED', requirementCode: RequirementCode): IncidentKey;
 export function incidentKey(kind: 'DOC_REDRIVE', documentId: string): IncidentKey;
+export function incidentKey(kind: 'NOTICE_EXHAUSTED', dedupeKey: string): IncidentKey;
 export function incidentKey(kind: 'BOUNCE', deliveryGroupKey: string): IncidentKey;
 export function incidentKey(kind: string, subject: string, extra?: string): IncidentKey {
   const key = extra === undefined ? `${kind}:${subject}` : `${kind}:${subject}:${extra}`;
@@ -18,6 +20,13 @@ export function incidentKey(kind: string, subject: string, extra?: string): Inci
 }
 
 export type Incident =
+  | {
+      /** A WF-07 notice could not be enqueued after its retry budget: the message is LOST until Ops re-drives it. */
+      readonly priority: 'P1';
+      readonly category: 'NOTICE_SEND_EXHAUSTED';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly kind: string; readonly dedupeKey: string };
+    }
   | {
       readonly priority: 'P1';
       readonly category: 'REQUIREMENT_CODE_UNCLASSIFIED';
@@ -39,5 +48,11 @@ export type Incident =
     };
 
 export interface IncidentSinkPort {
+  /** Own transaction (a standalone statement). */
   raise(incident: Incident): Promise<void>;
+  /**
+   * The caller's transaction (TC-25 R-2): the ticket commits or rolls back with the state change that caused it, so a rolled-back request
+   * leaves no ticket. Never catches: a failing ticket write fails the caller's transaction.
+   */
+  raiseIn(tx: TxScope, incident: Incident): Promise<void>;
 }

@@ -29,6 +29,7 @@ export class KyselyNoticeSource implements NoticeSource {
     const first = rows[0];
     if (first === undefined) return null;
     return {
+      applicantId: first.applicant_id,
       recipient: recipientOf(first.personal_email, first.preferred_language),
       universityNames: [...new Set(rows.map((r) => r.name_en))],
     };
@@ -42,6 +43,7 @@ export class KyselyNoticeSource implements NoticeSource {
       .innerJoin('wiki.program as g', 'g.id', 'a.program_id')
       .innerJoin('wiki.university as u', 'u.id', 'g.university_id')
       .select([
+        'p.id as applicant_id',
         'i.scenario_a_choice_pending',
         'a.eligibility_reasons_json',
         'p.personal_email',
@@ -53,6 +55,7 @@ export class KyselyNoticeSource implements NoticeSource {
     if (r === undefined) return null;
     const reasons: unknown = r.eligibility_reasons_json;
     return {
+      applicantId: r.applicant_id,
       recipient: recipientOf(r.personal_email, r.preferred_language),
       universityName: r.name_en,
       reasons: Array.isArray(reasons) ? reasons.filter((x): x is string => typeof x === 'string') : [],
@@ -67,6 +70,7 @@ export class KyselyNoticeSource implements NoticeSource {
       .innerJoin('wiki.program as g', 'g.id', 'a.program_id')
       .innerJoin('wiki.university as u', 'u.id', 'g.university_id')
       .select([
+        'p.id as applicant_id',
         'a.status',
         'a.portal_url',
         'a.portal_reminders_enabled',
@@ -79,6 +83,7 @@ export class KyselyNoticeSource implements NoticeSource {
       .executeTakeFirst();
     if (r === undefined) return null;
     return {
+      applicantId: r.applicant_id,
       recipient: recipientOf(r.personal_email, r.preferred_language),
       universityName: r.name_en,
       portalUrl: r.portal_url,
@@ -91,7 +96,13 @@ export class KyselyNoticeSource implements NoticeSource {
     const r = await this.db
       .selectFrom('vault.document as d')
       .innerJoin('identity.applicant as p', 'p.id', 'd.applicant_id')
-      .select(['d.document_type', 'd.report_json', 'p.personal_email', 'p.preferred_language'])
+      .select([
+        'p.id as applicant_id',
+        'd.document_type',
+        'd.report_json',
+        'p.personal_email',
+        'p.preferred_language',
+      ])
       .where('d.id', '=', documentId)
       .executeTakeFirst();
     if (r === undefined) return null;
@@ -104,6 +115,7 @@ export class KyselyNoticeSource implements NoticeSource {
         ? report.reason_codes.filter((x): x is string => typeof x === 'string')
         : [];
     return {
+      applicantId: r.applicant_id,
       recipient: recipientOf(r.personal_email, r.preferred_language),
       documentType: r.document_type,
       reasonCodes: codes,

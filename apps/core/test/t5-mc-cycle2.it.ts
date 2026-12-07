@@ -42,7 +42,7 @@ const CANARY = 'CANARY-ESSAY-TEXT-91b7c2';
 const DRAFT = `I built a line-following robot in 2023 and won a regional contest. ${CANARY}`;
 const NAME = 'Mammadov Elchin';
 const DOB = '1999-05-04';
-type IncidentRaised = Parameters<IncidentSinkPort['raise']>[0];
+type IncidentRaised = Parameters<IncidentSinkPort['raise']>[0] & { inTx?: true };
 
 const DRAFT_OK = `I taught myself control theory and built a self-balancing prototype. ${CANARY}-OK`;
 const REVIEW_OK = {
@@ -195,7 +195,10 @@ describe('[T5-M-C cycle 2] WF-04 durability, essay spend and checklist integrity
           cacheTtlSeconds: 60,
         },
         wrapAdapters: (real) => ({ ...real, sandbox }),
-        incidentSink: (real) => ({ raise: (i) => (incidents.push(i), real.raise(i)) }),
+        incidentSink: (real) => ({
+          raise: (i) => (incidents.push(i), real.raise(i)),
+          raiseIn: (tx, i) => (incidents.push({ ...i, inTx: true }), real.raiseIn(tx, i)),
+        }),
         // exhaustible schedules: the production ones wait the better part of an hour
         vaultWorkflow: {
           retry: { maxAttempts: 2, intervalSeconds: 1, backoffRate: 1 },

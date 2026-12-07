@@ -20,8 +20,8 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { renderCopy } from '@prometheus/copy';
 import { canonicalJson, sha256Hex } from '@prometheus/kernel';
-import type { CachePort, MailTransportPort, OutboundMail } from '@prometheus/infra-ports';
-import { MailDeliveryError } from '@prometheus/infra-ports';
+import type { CachePort } from '@prometheus/infra-ports';
+import { renderTemplate } from '../src/modules/msg/app/templates.js';
 import {
   BLUEPRINT_COMPILER_VERSION,
   BlueprintResolver,
@@ -35,6 +35,7 @@ import {
   strictestOf,
   tightens,
   NoticeSender,
+  type NoticeOutbox,
   reasonLabel,
   type ConsolidatedCancel,
   type NodeRef,
@@ -588,18 +589,18 @@ describe('[T5-G4][TECH_CONSULT-11 Q3,Q5,MEDIUM-1] per-reason handling of the Sce
 });
 
 // ---- notices (WF-07 sender) ------------------------------------------------------------------------------------
-describe('[T5-G4][M3] WF-07 notices render VERBATIM COPY-U1 through the existing mail port', () => {
-  const sent: OutboundMail[] = [];
-  let fail: 'NONE' | 'TRANSIENT' | 'PERMANENT' = 'NONE';
-  const mail: MailTransportPort = {
-    send: (m) => {
-      if (fail === 'TRANSIENT') return Promise.reject(new MailDeliveryError('down'));
-      if (fail === 'PERMANENT') return Promise.reject(new MailDeliveryError('bounce', { permanent: true }));
-      sent.push(m);
-      return Promise.resolve({ providerMessageId: `test_${sent.length}` });
+describe('[T5-G4][M3] WF-07 notices are enqueued in the outbox and render VERBATIM COPY-U1', () => {
+  /** What the dispatcher would send: the outbox row rendered by the msg template catalogue (subject + html + the idempotency key). */
+  const sent: Array<{ to: string; language: string; subject: string; html: string; idempotencyKey: string }> =
+    [];
+  const outbox: NoticeOutbox = {
+    enqueue: (req) => {
+      const r = renderTemplate(req.templateKey, req.locale, req.payload);
+      if (r === null) throw new Error('unknown template');
+      sent.push({ to: req.recipient.email, language: req.locale, ...r, idempotencyKey: req.idempotencyKey });
+      return Promise.resolve('ENQUEUED');
     },
   };
-  const events: Array<Record<string, unknown>> = [];
   const realSender = new NoticeSender(
     {
       checklistReady: (ids) =>
@@ -607,6 +608,7 @@ describe('[T5-G4][M3] WF-07 notices render VERBATIM COPY-U1 through the existing
           ids.length === 0
             ? null
             : {
+                applicantId: 'p1',
                 recipient: { email: 'a@example.test', language: 'ru' as const },
                 universityNames: ['Uni <A>', 'Uni B'],
               },
@@ -616,6 +618,7 @@ describe('[T5-G4][M3] WF-07 notices render VERBATIM COPY-U1 through the existing
           id === 'gone'
             ? null
             : {
+                applicantId: 'p1',
                 recipient: { email: 'a@example.test', language: 'en' as const },
                 universityName: 'Uni',
                 reasons: ['GPA_BELOW_MIN'],
@@ -627,6 +630,7 @@ describe('[T5-G4][M3] WF-07 notices render VERBATIM COPY-U1 through the existing
           id === 'gone'
             ? null
             : {
+                applicantId: 'p1',
                 recipient: { email: 'a@example.test', language: 'en' as const },
                 universityName: 'Uni <X>',
                 portalUrl: 'https://portal.example.test/apply?a=1&b=2',
@@ -638,15 +642,15 @@ describe('[T5-G4][M3] WF-07 notices render VERBATIM COPY-U1 through the existing
           id === 'gone'
             ? null
             : {
+                applicantId: 'p1',
                 recipient: { email: 'a@example.test', language: 'az' as const },
                 documentType: 'PASSPORT_BIO',
                 reasonCodes: ['PASSPORT_VALIDITY_TOO_SHORT'],
               },
         ),
     },
-    mail,
+    outbox,
     'https://app.example.test',
-    (e) => events.push(e),
   );
   /** The sender tests drive it with sentinel ids ('gone', 'muted'): the brands are a durable-boundary rule, not the sender's. */
   const sender = { send: (r: object) => realSender.send(r as NoticeRequest) };
@@ -696,7 +700,7 @@ describe('[T5-G4][M3] WF-07 notices render VERBATIM COPY-U1 through the existing
         'msg.doc_issue',
         {
           document_type: 'PASSPORT_BIO',
-          issue_summary: 'PASSPORT_VALIDITY_TOO_SHORT',
+          issue_summary: reasonLabel('PASSPORT_VALIDITY_TOO_SHORT', 'az'), // TC-25 R-3: bound to doc.issue.document_expired_or_too_soon
           vault_url: 'https://app.example.test/applications',
         },
         { escape: 'html' },
@@ -779,19 +783,6 @@ describe('[T5-G4][M3] WF-07 notices render VERBATIM COPY-U1 through the existing
     ).toBe('SENT');
     expect(sent[0]).toMatchObject({ subject: title, html: title });
     expect(sent[0]?.html).not.toContain(body); // control: the refund-choice body is absent
-  });
-
-  it('a transient mail failure is rethrown (the durable step retries); a permanent bounce is dropped with a P1', async () => {
-    fail = 'TRANSIENT';
-    await expect(
-      sender.send({ kind: 'SCENARIO_A_GENERIC', dedupeKey: 'k', orderItemId: 'i', zeroCash: false }),
-    ).rejects.toBeInstanceOf(MailDeliveryError);
-    fail = 'PERMANENT';
-    expect(
-      await sender.send({ kind: 'SCENARIO_A_GENERIC', dedupeKey: 'k', orderItemId: 'i', zeroCash: false }),
-    ).toBe('BOUNCED');
-    expect(events).toEqual([{ event: 'NOTICE_MAIL_BOUNCED', severity: 'P1', idempotencyKey: 'k' }]);
-    fail = 'NONE';
   });
 });
 
