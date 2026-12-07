@@ -1,5 +1,10 @@
 import { afterEach, beforeEach } from 'vitest';
-import { appendTrace, startSqlTrace, stopSqlTrace } from '../../../../packages/db/test/sql-trace.js';
+import {
+  appendTrace,
+  quiesceSqlTrace,
+  startSqlTrace,
+  stopSqlTrace,
+} from '../../../../packages/db/test/sql-trace.js';
 
 /**
  * Vitest setup file of the `it` project: inert unless `SQL_TRACE_OUT` names a file, in which case every test appends the SQL its
@@ -8,7 +13,8 @@ import { appendTrace, startSqlTrace, stopSqlTrace } from '../../../../packages/d
 const out = process.env['SQL_TRACE_OUT'];
 if (out !== undefined && out !== '') {
   beforeEach(() => startSqlTrace());
-  afterEach((ctx) => {
+  afterEach(async (ctx) => {
+    await quiesceSqlTrace();
     appendTrace(out, `${ctx.task.file.name}::${ctx.task.name}`, stopSqlTrace());
   });
 }

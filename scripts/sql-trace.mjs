@@ -57,8 +57,9 @@ const render = (m) =>
     .join('\n');
 
 /**
- * Background sweeps (the settlement driver, DBOS pollers) run on their own clock, so a few scenarios are not deterministic even on
- * unchanged code. The snapshot keeps exactly the scenarios whose trace was identical in two consecutive runs; the rest is listed.
+ * Statements an un-awaited after-commit kick of the settlement driver sends after its test body ended are waited out (`quiesceSqlTrace`),
+ * so they belong to their own scenario. A scenario whose trace still differs between two captures (a timeout race the test provokes on
+ * purpose) is not in the snapshot; it is listed in `.unstable.txt`.
  */
 const mode = process.argv[2];
 if (mode === 'capture') {
@@ -83,9 +84,9 @@ if (mode === 'capture') {
         return [blk.slice(0, nl), blk.slice(nl + 1).replace(/\n$/, '')];
       }),
   );
-  // a scenario is a regression only if it differs from the snapshot in BOTH of two runs
+  // the snapshot holds only scenarios that were byte-identical in two captures: a scenario must match it in BOTH check runs
   const runs = [run(), run()];
-  const bad = [...want.keys()].filter((id) => runs.every((m) => m.get(id) !== want.get(id)));
+  const bad = [...want.keys()].filter((id) => runs.some((m) => m.get(id) !== want.get(id)));
   if (bad.length > 0) {
     writeFileSync(`${SNAP}.actual`, render(runs[1]));
     console.error(`SQL TRACE DIFFERS in ${bad.length} scenario(s):\n${bad.join('\n')}`);
