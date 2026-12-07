@@ -478,7 +478,9 @@ describe('[T5-M-C][TC-14 HIGH-3] terminal path, sandbox failures, erasure race',
     });
     const rec = recordingIo();
     await expect(
-      broken.run(rec.io, t.work.documentId, { run: (id, handling) => broken.sandboxJob(rec.io, id, handling) }),
+      broken.run(rec.io, t.work.documentId, {
+        run: (id, handling) => broken.sandboxJob(rec.io, id, handling),
+      }),
     ).rejects.toThrow('database down');
     expect(t.deleted).toEqual([]);
   });

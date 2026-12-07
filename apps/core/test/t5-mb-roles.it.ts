@@ -46,7 +46,9 @@ describe('[T5-G4][H4] single-writer wiki: the inbox is the only bridge', () => {
   it('control: a test-only GRANT of INSERT to the curator or of UPDATE on the wiki to the core makes the assertions above fail', () => {
     try {
       adminSql('GRANT INSERT ON apps.wiki_verify_request TO wiki_writer');
-      expect(appsPrivileges('wiki_writer')).not.toBe('wiki_curator_request:SELECT,wiki_verify_request:SELECT');
+      expect(appsPrivileges('wiki_writer')).not.toBe(
+        'wiki_curator_request:SELECT,wiki_verify_request:SELECT',
+      );
     } finally {
       adminSql('REVOKE INSERT ON apps.wiki_verify_request FROM wiki_writer');
     }

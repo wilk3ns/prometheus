@@ -82,7 +82,9 @@ describe('[TC-18 3.1] handlingOf over the registry', () => {
 
   it('sandboxDeclaredType is PASSPORT_BIO if and only if the handling is PASSPORT; every other code is passed through raw', () => {
     for (const code of [...Object.keys(REQUIREMENT_REGISTRY), 'ZZ_UNREGISTERED_SAMPLE', 'PASSPORT_COPY']) {
-      expect(sandboxDeclaredType(code, handlingOf(code)) === 'PASSPORT_BIO', code).toBe(kind(code) === 'PASSPORT');
+      expect(sandboxDeclaredType(code, handlingOf(code)) === 'PASSPORT_BIO', code).toBe(
+        kind(code) === 'PASSPORT',
+      );
       if (kind(code) !== 'PASSPORT') expect(sandboxDeclaredType(code, handlingOf(code))).toBe(code);
     }
   });
