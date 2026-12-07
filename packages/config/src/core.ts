@@ -45,6 +45,8 @@ const CoreEnv = z.object({
   S3_SANDBOX_ENDPOINT: z.url({ protocol: /^https?$/ }).optional(),
   /** Where core reaches the doc-sandbox (the local `sbx-gateway` forwarder; prod transport is T8). Unset = no document pipeline. */
   SANDBOX_URL: z.url({ protocol: /^https?$/ }).optional(),
+  /** How many sandbox jobs may run at once = the pool size behind the `doc-sandbox` queue (T8 raises it with the pool). */
+  SANDBOX_CONCURRENCY: z.coerce.number().int().min(1).max(16).default(1),
   /** `feature.essay_review` (GR-AI-034): off answers 503 on the essay-review routes. */
   FEATURE_ESSAY_REVIEW: z.enum(['on', 'off']).default('off'),
   VAULT_QUARANTINE_BUCKET: z.string().min(3).default('quarantine'),
@@ -182,6 +184,8 @@ export interface CoreConfig {
     | undefined;
   /** The doc-sandbox base URL, or `undefined` when the document pipeline is not composed. */
   readonly sandboxUrl: string | undefined;
+  /** Size of the sandbox pool = concurrency of the `doc-sandbox` DBOS queue. */
+  readonly sandboxConcurrency: number;
   readonly features: { readonly essayReview: boolean };
   readonly publicBaseDomain: string;
   readonly appPublicOrigin: string;
@@ -243,6 +247,7 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
             sandboxEndpoint: e.S3_SANDBOX_ENDPOINT ?? e.S3_ENDPOINT,
           },
     sandboxUrl: e.SANDBOX_URL,
+    sandboxConcurrency: e.SANDBOX_CONCURRENCY,
     features: { essayReview: e.FEATURE_ESSAY_REVIEW === 'on' },
     publicBaseDomain: e.PUBLIC_BASE_DOMAIN,
     appPublicOrigin: e.APP_PUBLIC_ORIGIN.replace(/\/$/, ''),

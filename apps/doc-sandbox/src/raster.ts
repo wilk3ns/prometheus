@@ -55,7 +55,7 @@ export function decodeJpeg(bytes: Uint8Array): Bitmap {
     const d = jpeg.decode(bytes, {
       useTArray: true,
       formatAsRGBA: true,
-      maxResolutionInMP: 100,
+      maxResolutionInMP: 40,
       maxMemoryUsageInMB: 512,
     });
     if (d.width * d.height > MAX_PIXELS) throw new RasterRefused('pixel limit', 'PIXEL_LIMIT');

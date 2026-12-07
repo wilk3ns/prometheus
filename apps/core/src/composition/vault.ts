@@ -2,6 +2,7 @@ import type { CoreConfig } from '@prometheus/config';
 import { sanitizeUntrusted, type ModelRouter } from '@prometheus/ai';
 import { ApiError } from '@prometheus/contracts';
 import type { Database } from '@prometheus/db';
+import type { RateLimitPort } from '@prometheus/infra-ports';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
 import type { NoticePort } from '../modules/apps/index.js';
 import type { RouteSpec } from '../http/context.js';
@@ -14,26 +15,43 @@ import {
   KyselyValidationStore,
   RouterDocVlm,
   RouterEssayModel,
+  UNCONFIRMED_UPLOAD_TTL_MS,
   registerDocumentWorkflow,
   vaultRoutes,
+  type DocumentWorkflowOptions,
   type DocumentWorkflowPort,
   type MrzReferralPort,
 } from '../modules/vault/index.js';
 import type { CoreAdapters } from './adapters.js';
 
-/** Unconfirmed-upload sweep: a confirmed document whose workflow never started is started again after this long. */
+/** A confirmed document whose workflow never started is started again after this long. */
 const RESTART_AFTER_MS = 120_000;
+/** A document that has sat in VALIDATING this long without a live run is re-driven under a fresh run id. */
+const STUCK_AFTER_MS = 10 * 60_000;
+const RESTART_BUCKET_MS = 10 * 60_000;
 const RESTART_BATCH = 100;
 const PURGE_BATCH = 500;
 
 export interface VaultWiring {
   /** The vault HTTP routes; every one answers 503 when the document pipeline is not composed (the production object store is T8). */
   readonly routes: () => RouteSpec[];
-  /** WF-21: starts WF-04 for confirmed documents that have no run (the process died between the confirm and the start). */
-  restartSweep(): Promise<{ readonly restarted: number }>;
-  /** WF-21 retention: drops the blob references of documents past `purge_after` (the erasure outbox deletes the objects). */
-  retentionSweep(): Promise<{ readonly purged: number }>;
+  /**
+   * WF-21: starts WF-04 for confirmed documents that have no run (the process died between the confirm and the start), re-drives
+   * documents stuck in VALIDATING whose run is gone or finished without a verdict, and deletes upload slots never confirmed.
+   */
+  restartSweep(): Promise<{
+    readonly restarted: number;
+    readonly redriven: number;
+    readonly abandoned: number;
+  }>;
+  /**
+   * WF-21 retention: starts the retention clock of applicants whose applications all have a final answer (the vault is the only
+   * writer of `purge_after`) and drops the blob references of documents past it (the erasure outbox deletes the objects).
+   */
+  retentionSweep(): Promise<{ readonly purged: number; readonly clocksStarted: number }>;
   readonly validation: DocumentWorkflowPort | undefined;
+  /** Registers the sandbox queue; call once after `launchCoreDurable`. */
+  prepare(): Promise<void>;
 }
 
 /**
@@ -47,15 +65,22 @@ export function wireVault(deps: {
   readonly config: CoreConfig;
   readonly adapters: CoreAdapters;
   readonly router: ModelRouter;
+  readonly rateLimit: RateLimitPort;
   readonly notices: NoticePort;
   readonly referrals: MrzReferralPort;
   readonly mrzPepper: string;
+  /** Test seam: shortens the step retry schedules of WF-04 (an IT that must exhaust them). Never set in production. */
+  readonly workflow?: DocumentWorkflowOptions;
   readonly log: (event: Record<string, unknown>) => void;
 }): VaultWiring {
   const { db, ids, clock, config, adapters, log } = deps;
   const now = (): Date => clock.now();
   const season = config.commerce.seasonCode;
   const documentStore = new KyselyDocumentStore(db);
+  const retention = async () => {
+    const clocksStarted = await documentStore.startRetentionClocks(PURGE_BATCH);
+    return { clocksStarted, purged: await documentStore.purgeExpired(now(), PURGE_BATCH) };
+  };
   const essays = new EssayService({
     store: new KyselyEssayStore(db, season),
     model: new RouterEssayModel(deps.router),
@@ -65,11 +90,14 @@ export function wireVault(deps: {
     log,
   });
   if (adapters.vaultStore === undefined || adapters.sandbox === undefined) {
+    // production composition has no object store or sandbox transport until T8: every vault route answers 503 and Stage 6 shows no link
+    log({ event: 'VAULT_PIPELINE_NOT_COMPOSED', severity: 'P2' });
     return {
       validation: undefined,
       routes: () => unavailableRoutes(),
-      restartSweep: () => Promise.resolve({ restarted: 0 }),
-      retentionSweep: async () => ({ purged: await documentStore.purgeExpired(now(), PURGE_BATCH) }),
+      prepare: () => Promise.resolve(),
+      restartSweep: () => Promise.resolve({ restarted: 0, redriven: 0, abandoned: 0 }),
+      retentionSweep: retention,
     };
   }
   const validator = new DocumentValidator({
@@ -84,29 +112,56 @@ export function wireVault(deps: {
     now,
     log,
   });
-  const validation = registerDocumentWorkflow(validator);
+  const validation = registerDocumentWorkflow(validator, {
+    sandboxConcurrency: config.sandboxConcurrency,
+    ...(deps.workflow ?? {}),
+  });
   const documents = new DocumentService({
     store: documentStore,
     blobs: adapters.vaultStore,
     validation,
+    rateLimit: deps.rateLimit,
     ids,
     now,
   });
   return {
     validation,
+    prepare: () => validation.prepare(),
     routes: () => vaultRoutes(documents, essays),
     async restartSweep() {
       const due = await documentStore.unstarted(new Date(now().getTime() - RESTART_AFTER_MS), RESTART_BATCH);
       let restarted = 0;
       for (const id of due) {
-        if (await validation.hasWorkflow(id)) continue;
+        if ((await validation.workflowState(id)) !== 'NONE') continue;
         await validation.start(id);
         restarted += 1;
         log({ event: 'DOCUMENT_VALIDATION_RESTARTED_BY_SWEEP', severity: 'P2', documentId: id });
       }
-      return { restarted };
+      // TC-14 HIGH-3: a document in VALIDATING whose run is gone or finished without a verdict (the process died, the run ended in
+      // ERROR) is re-driven under a fresh run id; a run still queued or running is left alone
+      const stuck = await documentStore.stuckValidating(
+        new Date(now().getTime() - STUCK_AFTER_MS),
+        RESTART_BATCH,
+      );
+      const run = Math.floor(now().getTime() / RESTART_BUCKET_MS) + 1;
+      let redriven = 0;
+      for (const id of stuck) {
+        const states = await Promise.all(
+          [0, run, run - 1, run - 2].map((r) => validation.workflowState(id, r)),
+        );
+        if (states.includes('ACTIVE')) continue;
+        if (states[1] !== 'NONE') continue; // this window's restart already ran and ended: the next window retries
+        await validation.restart(id, run);
+        redriven += 1;
+        log({ event: 'DOCUMENT_VALIDATION_REDRIVEN_BY_SWEEP', severity: 'P1', documentId: id });
+      }
+      const abandoned = await documentStore.deleteUnconfirmed(
+        new Date(now().getTime() - UNCONFIRMED_UPLOAD_TTL_MS),
+        PURGE_BATCH,
+      );
+      return { restarted, redriven, abandoned };
     },
-    retentionSweep: async () => ({ purged: await documentStore.purgeExpired(now(), PURGE_BATCH) }),
+    retentionSweep: retention,
   };
 }
 

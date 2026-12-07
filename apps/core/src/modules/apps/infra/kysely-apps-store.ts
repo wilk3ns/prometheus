@@ -85,10 +85,14 @@ export interface PackLock {
  * The non-commerce side of the M2 race (Stage 6 `submission-pack`, `mark-submitted`, decision routes): L4 FIRST, THEN a
  * plain read of the open SWAP_DELTA order. T-CREATE(SWAP_DELTA) holds the same L4 while it creates the order, so exactly
  * one of {pack locks the swap, delta order exists} wins. Caller sets `swap_locked_at` only when `openSwapDelta` is false.
+ *
+ * `afterLock` runs between the lock and the read. It exists for ONE caller: the M2 barrier IT, which parks the pack there to prove
+ * that a T-CREATE arriving in the window waits for the lock (and that one that does not take the lock slips through).
  */
 export async function lockApplicationForPackIn(
   trx: Trx,
   applicationId: string,
+  afterLock?: () => Promise<void>,
 ): Promise<PackLock | undefined> {
   const app = await trx
     .selectFrom('apps.application')
@@ -97,6 +101,7 @@ export async function lockApplicationForPackIn(
     .forUpdate()
     .executeTakeFirst();
   if (app === undefined) return undefined;
+  if (afterLock !== undefined) await afterLock();
   const open = await trx
     .selectFrom('commerce.order')
     .select('id')

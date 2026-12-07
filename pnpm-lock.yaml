@@ -270,7 +270,7 @@ importers:
   apps/doc-sandbox:
     dependencies:
       jpeg-js:
-        specifier: ^0.4.4
+        specifier: 0.4.4
         version: 0.4.4
     devDependencies:
       '@prometheus/contracts':

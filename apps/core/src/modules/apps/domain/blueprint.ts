@@ -89,10 +89,43 @@ export interface BlueprintSources {
   };
 }
 
+/**
+ * When a document is due. READY_TO_SUBMIT gates ONLY on mandatory SUBMISSION-phase items; later-phase items stay on the checklist
+ * (the applicant sees them) but never hold the application back before admission (TC-15 H-3, product decision 2026-12-07).
+ */
+export type DocumentPhase = 'SUBMISSION' | 'POST_ADMISSION' | 'ON_ARRIVAL';
+
+/** Exact stage key -> phase. An UNKNOWN key is SUBMISSION: it fails closed (the document gates). */
+const STAGE_PHASE: Readonly<Record<string, DocumentPhase>> = {
+  application_documents: 'SUBMISSION',
+  stage_1_entry_application_irk: 'SUBMISSION',
+  stage_3_post_qualified_admission_irk: 'POST_ADMISSION',
+  stage_4_on_arrival_originals_iso: 'ON_ARRIVAL',
+};
+
+export function phaseOf(stage: string, mandatoryStage: unknown): DocumentPhase {
+  if (typeof mandatoryStage === 'string' && mandatoryStage.startsWith('POST_APP_')) return 'POST_ADMISSION';
+  return STAGE_PHASE[stage] ?? 'SUBMISSION';
+}
+
+const MINOR_ONLY = /^age_at_registration\s*<\s*18$/;
+
+/** A `mandatory_if` predicate: only the minor-age one is understood; any other is mandatory (fails closed). */
+export function mandatoryFor(
+  doc: Pick<BlueprintDocument, 'is_mandatory' | 'mandatory_if'>,
+  isMinor: boolean,
+): boolean {
+  if (!doc.is_mandatory) return false;
+  if (typeof doc.mandatory_if === 'string' && MINOR_ONLY.test(doc.mandatory_if.trim())) return isMinor;
+  return true;
+}
+
 export interface BlueprintDocument {
   readonly requirement_code: string;
   readonly stage: string;
   readonly is_mandatory: boolean;
+  readonly phase: DocumentPhase;
+  readonly mandatory_if: string | null;
   readonly constraints: Constraints;
 }
 
@@ -182,37 +215,65 @@ function baseCaps(requirements: Readonly<Record<string, unknown>>): Constraints 
 
 const REQUIREMENT_CODE = /^[A-Z0-9_]{2,64}$/;
 
+/** Entry-level limits some golden records state directly on a document (`max_mb`, `max_pages`, `format`) instead of under `constraints`. */
+function entryLimits(e: Readonly<Record<string, unknown>>): Constraints {
+  const format = typeof e['format'] === 'string' ? e['format'].toUpperCase() : undefined;
+  const parsed = DocumentConstraints.safeParse({
+    ...(typeof e['max_mb'] === 'number' ? { max_mb: e['max_mb'] } : {}),
+    ...(typeof e['max_pages'] === 'number' ? { max_pages: e['max_pages'] } : {}),
+    ...(format === 'PDF' || format === 'JPEG' || format === 'PNG' ? { formats: [format] } : {}),
+  });
+  return parsed.success ? parsed.data : {};
+}
+
 /**
- * Documents of the program: every `document_stages.<stage>[]` entry with a well-formed `code`. A malformed entry is
- * skipped (it can never become a checklist item the applicant cannot satisfy); a code listed in several stages is one
- * requirement (mandatory if any stage says so, strictest constraints).
+ * Documents of the program: every entry with a well-formed `code` of `document_stages.<stage>[]` and of `application_documents[]`
+ * (the shape of the PoliMi record, read as the stage `application_documents`). A malformed entry is skipped (it can never become a
+ * checklist item the applicant cannot satisfy); a code listed in several stages is one requirement (mandatory if any stage says so,
+ * strictest constraints). An entry that says `mandatory: false` or `recommended: true` is not mandatory.
  */
 export function extractDocuments(requirements: Readonly<Record<string, unknown>>): BlueprintDocument[] {
   const caps = baseCaps(requirements);
-  const stages = requirements['document_stages'];
   const byCode = new Map<string, BlueprintDocument>();
-  if (typeof stages === 'object' && stages !== null && !Array.isArray(stages)) {
-    for (const stage of Object.keys(stages).sort()) {
-      const list: unknown = (stages as Record<string, unknown>)[stage];
-      if (!Array.isArray(list)) continue;
-      for (const entry of list as unknown[]) {
-        if (typeof entry !== 'object' || entry === null) continue;
-        const e = entry as Record<string, unknown>;
-        const code = e['code'];
-        if (typeof code !== 'string' || !REQUIREMENT_CODE.test(code)) continue;
-        const own = DocumentConstraints.safeParse(e['constraints'] ?? {});
-        const constraints = strictest(caps, own.success ? own.data : {});
-        const mandatory = e['mandatory'] !== false;
-        const prev = byCode.get(code);
-        byCode.set(code, {
-          requirement_code: code,
-          stage: prev?.stage ?? stage,
-          is_mandatory: (prev?.is_mandatory ?? false) || mandatory,
-          constraints: prev === undefined ? constraints : strictest(prev.constraints, constraints),
-        });
-      }
+  const ingest = (stage: string, list: unknown): void => {
+    if (!Array.isArray(list)) return;
+    for (const entry of list as unknown[]) {
+      if (typeof entry !== 'object' || entry === null) continue;
+      const e = entry as Record<string, unknown>;
+      const code = e['code'];
+      if (typeof code !== 'string' || !REQUIREMENT_CODE.test(code)) continue;
+      const own = DocumentConstraints.safeParse(e['constraints'] ?? {});
+      const constraints = strictest(strictest(caps, entryLimits(e)), own.success ? own.data : {});
+      const mandatory = e['mandatory'] !== false && e['recommended'] !== true;
+      const predicate =
+        typeof e['mandatory_if'] === 'string' && e['mandatory'] === undefined ? e['mandatory_if'] : null;
+      const phase = phaseOf(stage, e['mandatory_stage']);
+      const prev = byCode.get(code);
+      byCode.set(code, {
+        requirement_code: code,
+        stage: prev?.stage ?? stage,
+        is_mandatory: (prev?.is_mandatory ?? false) || mandatory,
+        // the earliest phase wins (a document due at submission in ANY stage gates), an unconditional entry beats a conditional one
+        phase:
+          prev === undefined
+            ? phase
+            : prev.phase === 'SUBMISSION' || phase === 'SUBMISSION'
+              ? 'SUBMISSION'
+              : prev.phase,
+        mandatory_if:
+          prev === undefined
+            ? predicate
+            : prev.mandatory_if === null || predicate === null
+              ? null
+              : prev.mandatory_if,
+        constraints: prev === undefined ? constraints : strictest(prev.constraints, constraints),
+      });
     }
-  }
+  };
+  const stages = requirements['document_stages'];
+  if (typeof stages === 'object' && stages !== null && !Array.isArray(stages))
+    for (const stage of Object.keys(stages).sort()) ingest(stage, (stages as Record<string, unknown>)[stage]);
+  ingest('application_documents', requirements['application_documents']);
   return [...byCode.values()].sort((a, b) => a.requirement_code.localeCompare(b.requirement_code));
 }
 
@@ -292,6 +353,7 @@ export function compileBlueprint(sources: BlueprintSources): BlueprintArtifact {
 export interface ChecklistDraft {
   readonly requirement_code: string;
   readonly is_mandatory: boolean;
+  readonly phase: DocumentPhase;
   readonly constraints: Constraints;
 }
 
@@ -300,13 +362,23 @@ export function checklistFor(payload: BlueprintPayload, isMinor: boolean): Check
   const items = new Map<string, ChecklistDraft>(
     payload.documents.map((d) => [
       d.requirement_code,
-      { requirement_code: d.requirement_code, is_mandatory: d.is_mandatory, constraints: d.constraints },
+      {
+        requirement_code: d.requirement_code,
+        is_mandatory: mandatoryFor(d, isMinor),
+        phase: d.phase,
+        constraints: d.constraints,
+      },
     ]),
   );
   if (isMinor) {
     for (const c of payload.minor_consents) {
       if (!REQUIREMENT_CODE.test(c.code) || items.has(c.code)) continue;
-      items.set(c.code, { requirement_code: c.code, is_mandatory: true, constraints: {} });
+      items.set(c.code, {
+        requirement_code: c.code,
+        is_mandatory: true,
+        phase: 'SUBMISSION',
+        constraints: {},
+      });
     }
   }
   return [...items.values()].sort((a, b) => a.requirement_code.localeCompare(b.requirement_code));

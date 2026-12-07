@@ -304,6 +304,16 @@ describe('[T5-G4][M12] evaluateBlueprintEligibility', () => {
       expect(predictedGradesBlocked('IN_PROGRESS', '2027-06', false, close)).toBe(false);
       expect(predictedGradesBlocked('IN_PROGRESS', undefined, false, close)).toBe(false);
     });
+    it('[reviewer L-8] it fails CLOSED: a window or a month that is not a date blocks (NaN < x is false and used to pass)', () => {
+      expect(predictedGradesBlocked('IN_PROGRESS', '2027-07', false, Number.NaN)).toBe(true);
+      expect(
+        predictedGradesBlocked('IN_PROGRESS', 'not-a-month', false, Date.parse('2027-07-15T00:00:00Z')),
+      ).toBe(true);
+      // control: the rule still does not fire where it never applied
+      expect(predictedGradesBlocked('COMPLETED', '2027-07', false, Number.NaN)).toBe(false);
+      expect(predictedGradesBlocked('IN_PROGRESS', '2027-07', true, Number.NaN)).toBe(false);
+      expect(predictedGradesBlocked('IN_PROGRESS', null, false, Number.NaN)).toBe(false);
+    });
   });
 
   it('ELIGIBLE, ELIGIBLE_WITH_CONDITIONS and INELIGIBLE with the rule codes the L1 engine uses', () => {
@@ -1172,7 +1182,7 @@ describe('[T5-M-B][M-4] the Valkey payload is validated: a parse failure is a mi
   const good = (): string => {
     const artifact = compileBlueprint(sources());
     return JSON.stringify({
-      cache_version: 2,
+      cache_version: 3,
       payload: artifact.payload,
       specId: 'spec-1',
       originRuleId: 'rule-1',
@@ -1201,10 +1211,10 @@ describe('[T5-M-B][M-4] the Valkey payload is validated: a parse failure is a mi
     ['not JSON', '{nope'],
     ['an empty object', '{}'],
     ['an array', '[]'],
-    ['payload missing', JSON.stringify({ cache_version: 2, specId: 's', originRuleId: 'r' })],
+    ['payload missing', JSON.stringify({ cache_version: 3, specId: 's', originRuleId: 'r' })],
     [
       'payload layers missing',
-      JSON.stringify({ cache_version: 2, payload: { payload_version: 1 }, specId: 's', originRuleId: 'r' }),
+      JSON.stringify({ cache_version: 3, payload: { payload_version: 1 }, specId: 's', originRuleId: 'r' }),
     ],
     [
       'a v1 entry (before the predicted-grades flag, TC-13 L-4)',
@@ -1233,7 +1243,7 @@ describe('[T5-M-B][M-4] the Valkey payload is validated: a parse failure is a mi
       expect(await t.resolver.resolve(t.io, 'app-1')).toBe('COLLECTING_DOCS');
       expect(t.calls.loadSources).toBe(1);
       expect(cache.writes).toHaveLength(1);
-      expect(JSON.parse(cache.writes[0] ?? '{}')).toMatchObject({ cache_version: 2 });
+      expect(JSON.parse(cache.writes[0] ?? '{}')).toMatchObject({ cache_version: 3 });
     },
   );
 });

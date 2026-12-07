@@ -48,6 +48,13 @@ export function vaultRoutes(documents: DocumentService, essays: EssayService): R
       method: 'POST',
       path: '/api/v1/documents/:id/essay-review',
       audience: 'app',
+      // a retried request must not re-spend: the stored view is the review's ids only, hydrated from the row on replay
+      idempotent: true,
+      replayView: replayPick('id', 'document_id', 'application_id'),
+      replayHydrate: async (c, view) => {
+        const id = typeof view['id'] === 'string' ? view['id'] : '';
+        return { ...(await essays.get(principal(c).applicantId, id)) };
+      },
       handler: async (c) => {
         const body = await readBody(c, EssayReviewRequest);
         const r = await essays.review(principal(c).applicantId, pathId(c, 'id'), body.application_id);

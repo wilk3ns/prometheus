@@ -9,6 +9,7 @@ import {
   validForMonths,
 } from './mrz.js';
 import { nameMatchesZone } from './transliteration.js';
+import type { Handling } from './requirement-handling.js';
 
 /**
  * The deterministic judge of an uploaded document (ENG-T5 5.2). The sandbox MEASURES, the model only READS, and this file
@@ -19,9 +20,6 @@ import { nameMatchesZone } from './transliteration.js';
  * (an unreadable zone, a failed check digit, a name that does not fold to the zone, low confidence, a tamper flag, any model
  * trouble); `VALIDATED` only when every check passed.
  */
-export const PASSPORT_TYPE = 'PASSPORT_BIO';
-/** Requirement types whose content is TEXT the applicant wrote: extracted by the sandbox, never read by the vision model. */
-export const TEXT_TYPES: ReadonlySet<string> = new Set(['CV_RESUME', 'MOTIVATION_LETTER', 'SOP']);
 export const MIN_CLASS_CONFIDENCE = 0.85;
 
 export type Verdict =
@@ -29,12 +27,14 @@ export type Verdict =
   | { readonly status: 'REJECTED' | 'NEEDS_HUMAN_GLANCE'; readonly reasons: readonly DocumentReasonCode[] };
 
 export interface DocumentFacts {
-  readonly documentType: string;
+  /** How the slot's requirement code is handled (`handlingOf`); the raw Wiki code never reaches the judge. */
+  readonly handling: Handling;
   readonly mime: DocumentMime;
   readonly sizeBytes: number;
   readonly pages: number;
   readonly framing: PreviewFraming;
-  readonly extractedText: string | null;
+  /** The sandbox extracted non-blank text. The text itself never travels through the judge (nor a durable step output). */
+  readonly textPresent: boolean;
 }
 
 /** The slot group's strictest limits as far as the judge applies them (`DocumentConstraints`). */
@@ -70,18 +70,21 @@ export function judgeBeforeModel(doc: DocumentFacts, constraints: JudgeConstrain
     return reject('CONSTRAINT_VIOLATION');
   if (constraints.max_pages !== undefined && doc.pages > constraints.max_pages)
     return reject('CONSTRAINT_VIOLATION');
-  if (doc.documentType === PASSPORT_TYPE) {
+  if (doc.handling.kind === 'PASSPORT') {
     // an ID-1 card on a passport slot is a domestic ID: refused by geometry, before any model call
     if (doc.framing === 'ID1') return reject('UNSUPPORTED_DOCUMENT_TYPE_DOMESTIC_ID');
     if (doc.framing === 'OTHER') return glance('PREVIEW_WITHHELD_FRAMING');
   }
-  if (TEXT_TYPES.has(doc.documentType) && (doc.extractedText === null || doc.extractedText.trim() === ''))
-    return glance('PDF_UNPARSABLE');
+  if (doc.handling.kind === 'TEXT' && !doc.textPresent) return glance('PDF_UNPARSABLE');
+  // identity-, health- or biometric-like slots: the model never sees them (TC-15 Q2); a person decides
+  if (doc.handling.kind === 'SENSITIVE_WITHHELD') return glance('PREVIEW_WITHHELD_SENSITIVE');
+  // a portrait photo is judged by code alone: one page, within the slot limits (checked above); no model, no preview
+  if (doc.handling.kind === 'PORTRAIT_PHOTO')
+    return doc.pages === 1
+      ? { status: 'VALIDATED', reasons: [], expiresOn: null }
+      : glance('PREVIEW_WITHHELD_SENSITIVE');
   return undefined;
 }
-
-/** True when the vision model must read this document. */
-export const needsVision = (documentType: string): boolean => !TEXT_TYPES.has(documentType);
 
 export type VlmOutcome =
   | { readonly kind: 'RESULT'; readonly result: DocVlmResult }
@@ -113,7 +116,7 @@ export function judgeWithModel(
   const none = (verdict: Verdict): Judgement => ({ verdict, passport: null });
   if (vlm.kind === 'UNAVAILABLE') return none(glance(vlm.reason));
   const r = vlm.result;
-  if (doc.documentType === PASSPORT_TYPE) return judgePassport(r, constraints, applicant, asOf);
+  if (doc.handling.kind === 'PASSPORT') return judgePassport(r, constraints, applicant, asOf);
   if (r.doc_class === 'PASSPORT_BIO' || r.doc_class === 'NATIONAL_ID') {
     // an identity document in a slot that is not the passport slot is not kept there (it would sit in a PII slot of the wrong kind)
     return none(
@@ -121,6 +124,8 @@ export function judgeWithModel(
     );
   }
   if (r.confidence < MIN_CLASS_CONFIDENCE) return none(glance('LOW_CONFIDENCE'));
+  const allowed = doc.handling.kind === 'GENERAL' ? doc.handling.allowed : undefined;
+  if (allowed !== undefined && !allowed.includes(r.doc_class)) return none(glance('CLASS_MISMATCH'));
   if (r.tamper_flags.length > 0) return none(glance('TAMPER_FLAGGED'));
   return none({ status: 'VALIDATED', reasons: [], expiresOn: r.expiry_date });
 }

@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { readdirSync } from 'node:fs';
 
 /**
  * Runs one external parser (`qpdf`, `mutool`, `pdfsig`) as an untrusted process: its own process group (so a SIGKILL takes every
@@ -123,4 +124,41 @@ function defaultAlive(pid: number): boolean {
   } catch {
     return false;
   }
+}
+
+/** SIGKILLs every process group this sandbox started (the job deadline: nothing a hostile document spawned may outlive it). */
+export function killAllGroups(kill: (pid: number) => void = defaultKill): number {
+  const pids = [...started];
+  for (const pid of pids) kill(pid);
+  started.clear();
+  return pids.length;
+}
+
+function defaultKill(pid: number): void {
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch {
+    // already gone
+  }
+}
+
+/**
+ * Any process in the container besides this one and PID 1 (the init): after a job nothing else may exist, whether it was started
+ * through runTool or not (a reparented grandchild that left its process group). /proc is read directly; a host without it
+ * (a developer machine) reports none.
+ */
+export function strayProcesses(
+  self: number = process.pid,
+  listProc: () => readonly string[] = () => readdirSync('/proc'),
+): number[] {
+  let entries: readonly string[];
+  try {
+    entries = listProc();
+  } catch {
+    return [];
+  }
+  return entries
+    .filter((e) => /^[0-9]+$/.test(e))
+    .map(Number)
+    .filter((pid) => pid !== self && pid !== 1);
 }

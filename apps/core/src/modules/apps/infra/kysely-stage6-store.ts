@@ -16,18 +16,14 @@ import type {
   SubmitEvidence,
   SubmitResult,
 } from '../app/stage6-ports.js';
-import { countOpenMandatoryIn } from './checklist-store.js';
+import { countOpenMandatoryIn, syncReadinessIn } from './checklist-store.js';
+import { retentionPurgeAfter } from '../domain/retention.js';
 import { cancelTimersIn, lockApplicationForPackIn, scheduleTimerIn } from './kysely-apps-store.js';
 
 type Trx = Transaction<DB>;
 
 const DAY_MS = 86_400_000;
 const PORTAL_CHECK_MS = 7 * DAY_MS;
-const RETENTION_ACCEPTED_DAYS = 180;
-const RETENTION_OTHER_DAYS = 90;
-/** Applications that no longer count when "every active application has a final answer" is decided. */
-const CLOSED_STATUSES = ['SWAPPED_CLOSED', 'CANCELLED_INELIGIBLE', 'EXPIRED_MISSED_DEADLINE', 'HANDED_OVER'];
-const FINAL_OUTCOMES = ['ACCEPTED', 'REJECTED', 'WITHDRAWN'];
 
 /**
  * Stage 6 over `app_core` (ENG-T5 5.4, TECH_CONSULT-9 M2): non-commerce transactions, never L0 / L1 / L2. Order of every writer:
@@ -165,6 +161,15 @@ export class KyselyStage6Store implements Stage6Store, PortalCheckPort {
         if (lock === undefined || lock.applicantId !== applicantId) return { kind: 'NOT_FOUND' };
         if (lock.status !== 'READY_TO_SUBMIT') return { kind: 'WRONG_STATUS', status: lock.status };
         if (lock.openSwapDelta && lock.swapLockedAt === null) return { kind: 'OPEN_SWAP_DELTA' };
+        // the pack is built from VALIDATED items only: an item that regressed since READY_TO_SUBMIT demotes the application and
+        // refuses the pack (reviewer M-2); a swap already locked is a frozen pack and is not re-judged
+        if (lock.swapLockedAt === null) {
+          const open = await countOpenMandatoryIn(trx, applicationId);
+          if (open > 0) {
+            await syncReadinessIn(trx, applicationId);
+            return { kind: 'CHECKLIST_OPEN', open };
+          }
+        }
         const locked = await trx
           .updateTable('apps.application')
           .set({ swap_locked_at: sql<Date>`coalesce(swap_locked_at, now())`, updated_at: sql`now()` })
@@ -392,14 +397,17 @@ export class KyselyStage6Store implements Stage6Store, PortalCheckPort {
         // every application of the applicant, ascending: the all-terminal check below reads them under their locks (TC-9 M2)
         const mine = await trx
           .selectFrom('apps.application')
-          .select(['id', 'status', 'decision_outcome'])
+          .select(['id', 'status', 'decision_outcome', 'decided_at'])
           .where('applicant_id', '=', applicantId)
           .orderBy('id')
           .forUpdate()
           .execute();
         const target = mine.find((r) => r.id === applicationId);
         if (target === undefined) return { kind: 'NOT_FOUND' };
-        if (target.status !== 'SUBMITTED') return { kind: 'WRONG_STATUS', status: target.status };
+        // a WAITLISTED answer is not final: the applicant may still be admitted or refused, so it can be decided again (TC-14 MEDIUM-3)
+        const waitlisted = target.status === 'DECISION_RECEIVED' && target.decision_outcome === 'WAITLISTED';
+        if (target.status !== 'SUBMITTED' && !waitlisted)
+          return { kind: 'WRONG_STATUS', status: target.status };
         const at = this.now();
         await trx
           .updateTable('apps.application')
@@ -413,29 +421,15 @@ export class KyselyStage6Store implements Stage6Store, PortalCheckPort {
           .where('id', '=', applicationId)
           .execute();
         await cancelTimersIn(trx, applicationId, ['PORTAL_CHECK_7D']);
-        const after = mine.map((r) =>
-          r.id === applicationId ? { status: 'DECISION_RECEIVED', decision_outcome: outcome } : r,
+        // the date the policy implies; the vault's retention sweep is the one that writes it onto the documents (MEDIUM-2)
+        const purgeAfter = retentionPurgeAfter(
+          mine.map((r) =>
+            r.id === applicationId
+              ? { status: 'DECISION_RECEIVED', decisionOutcome: outcome, decidedAt: at }
+              : { status: r.status, decisionOutcome: r.decision_outcome, decidedAt: r.decided_at },
+          ),
         );
-        const active = after.filter((r) => !CLOSED_STATUSES.includes(r.status));
-        const allTerminal =
-          active.length > 0 &&
-          active.every(
-            (r) =>
-              r.status === 'DECISION_RECEIVED' &&
-              r.decision_outcome !== null &&
-              FINAL_OUTCOMES.includes(r.decision_outcome),
-          );
-        if (!allTerminal) return { kind: 'DECIDED', allTerminal: false, purgeAfter: null };
-        const days = active.some((r) => r.decision_outcome === 'ACCEPTED')
-          ? RETENTION_ACCEPTED_DAYS
-          : RETENTION_OTHER_DAYS;
-        const purgeAfter = new Date(at.getTime() + days * DAY_MS);
-        await trx
-          .updateTable('vault.document')
-          .set({ purge_after: purgeAfter, updated_at: sql`now()` })
-          .where('applicant_id', '=', applicantId)
-          .execute();
-        return { kind: 'DECIDED', allTerminal: true, purgeAfter };
+        return { kind: 'DECIDED', allTerminal: purgeAfter !== null, purgeAfter };
       },
       { lockTimeoutMs: 5000, retry: { maxAttempts: 3, backoffMs: 20 }, label: 'stage6-decision' },
     );

@@ -389,6 +389,7 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
         slot_group_id: group.id,
         requirement_code: item.requirement_code,
         is_mandatory: item.is_mandatory,
+        phase: item.phase,
         constraints_json: JSON.stringify(item.constraints),
         due_at: deadline,
       })

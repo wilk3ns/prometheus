@@ -49,7 +49,7 @@ describe('[T5-M-C] blob client: host allowlist and byte cap', () => {
 
   it('downloads under the cap and hashes what it wrote', async () => {
     const out = join(dir, 'a');
-    const r = await download(`http://127.0.0.1:${port}/ok`, out, 100, ['127.0.0.1']);
+    const r = await download(`http://localhost:${port}/ok`, out, 100, [`localhost:${port}`]);
     expect(r.bytes).toBe(5);
     expect(r.sha256).toBe('2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824');
     expect(readFileSync(out, 'utf8')).toBe('hello');
@@ -57,32 +57,47 @@ describe('[T5-M-C] blob client: host allowlist and byte cap', () => {
 
   it('refuses a declared length and a streamed length above the cap (TooLarge), and a non-200 (BlobFailure)', async () => {
     await expect(
-      download(`http://127.0.0.1:${port}/big`, join(dir, 'b'), 1_000, ['127.0.0.1']),
+      download(`http://localhost:${port}/big`, join(dir, 'b'), 1_000, [`localhost:${port}`]),
     ).rejects.toBeInstanceOf(TooLarge);
     await expect(
-      download(`http://127.0.0.1:${port}/streamed-big`, join(dir, 'c'), 1_000, ['127.0.0.1']),
+      download(`http://localhost:${port}/streamed-big`, join(dir, 'c'), 1_000, [`localhost:${port}`]),
     ).rejects.toBeInstanceOf(TooLarge);
     await expect(
-      download(`http://127.0.0.1:${port}/missing`, join(dir, 'd'), 1_000, ['127.0.0.1']),
+      download(`http://localhost:${port}/missing`, join(dir, 'd'), 1_000, [`localhost:${port}`]),
     ).rejects.toBeInstanceOf(BlobFailure);
   });
 
   it('a host outside the allowlist never resolves, so no socket is opened; the allowed host does (control)', async () => {
-    await expect(download(`http://example.com/x`, join(dir, 'e'), 100, ['minio'])).rejects.toThrow(
-      /not allowed|ENOTFOUND/,
-    );
-    await expect(download(`http://localhost:${port}/ok`, join(dir, 'f'), 100, ['minio'])).rejects.toThrow(
-      /not allowed|ENOTFOUND/,
+    await expect(download(`http://example.com/x`, join(dir, 'e'), 100, ['minio:9000'])).rejects.toThrow(
+      /not allowed|allowed host:port|ENOTFOUND/,
     );
     await expect(
-      download(`http://127.0.0.1:${port}/ok`, join(dir, 'g'), 100, ['127.0.0.1']),
+      download(`http://localhost:${port}/ok`, join(dir, 'f'), 100, ['minio:9000']),
+    ).rejects.toThrow(/not allowed|allowed host:port|ENOTFOUND/);
+    await expect(
+      download(`http://localhost:${port}/ok`, join(dir, 'g'), 100, [`localhost:${port}`]),
+    ).resolves.toMatchObject({ bytes: 5 });
+  });
+
+  it('[TC-14 L-2] an IP-literal host is refused even when listed; a wrong port is refused; the same name and port passes (control)', async () => {
+    await expect(
+      download(`http://127.0.0.1:${port}/ok`, join(dir, 'h'), 100, [`127.0.0.1:${port}`]),
+    ).rejects.toThrow(/IP-literal/);
+    await expect(download(`http://[::1]:${port}/ok`, join(dir, 'i'), 100, [`[::1]:${port}`])).rejects.toThrow(
+      /IP-literal/,
+    );
+    await expect(
+      upload(`http://localhost:${port}/put`, Buffer.from('x'), undefined, [`localhost:${port + 1}`]),
+    ).rejects.toThrow(/allowed host:port/);
+    await expect(
+      download(`http://localhost:${port}/ok`, join(dir, 'j'), 100, [`localhost:${port}`]),
     ).resolves.toMatchObject({ bytes: 5 });
   });
 
   it('upload PUTs the exact bytes with the declared content type', async () => {
-    await upload(`http://127.0.0.1:${port}/put`, Buffer.from('abcdef'), 'image/jpeg', ['127.0.0.1']);
+    await upload(`http://localhost:${port}/put`, Buffer.from('abcdef'), 'image/jpeg', [`localhost:${port}`]);
     expect(seen.at(-1)).toEqual({ method: 'PUT', length: 6, type: 'image/jpeg' });
-    await upload(`http://127.0.0.1:${port}/put`, Buffer.from('xy'), undefined, ['127.0.0.1']);
+    await upload(`http://localhost:${port}/put`, Buffer.from('xy'), undefined, [`localhost:${port}`]);
     expect(seen.at(-1)?.type).toBeUndefined();
   });
 });

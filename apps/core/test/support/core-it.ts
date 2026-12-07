@@ -3,6 +3,8 @@ import { randomInt, randomUUID } from 'node:crypto';
 import { loadAiConfig, loadCoreConfig } from '@prometheus/config';
 import { copySha256, type Locale } from '@prometheus/copy';
 import { TURNSTILE_TEST_PASS_TOKEN } from '@prometheus/infra-adapters/local';
+import type { CoreAdapters } from '../../src/composition/adapters.js';
+import type { DocumentWorkflowOptions } from '../../src/modules/vault/index.js';
 import type { Hono } from 'hono';
 import { adminSql } from '@prometheus/db/testing';
 import type { BlueprintTuning, BlueprintWikiPort } from '../../src/modules/apps/index.js';
@@ -53,6 +55,10 @@ export interface HarnessOptions {
   readonly blueprintTuning?: Partial<BlueprintTuning>;
   /** Wraps the wiki reader of the REAL WF-02 (an IT that must fail the compile permanently). */
   readonly blueprintWiki?: (real: BlueprintWikiPort) => BlueprintWikiPort;
+  /** Shortens the WF-04 step retry schedules. */
+  readonly vaultWorkflow?: DocumentWorkflowOptions;
+  /** Replaces or removes adapters (a sandbox fake that tracks concurrency; no document pipeline at all). */
+  readonly wrapAdapters?: (real: CoreAdapters) => CoreAdapters;
   /** `false` skips the once-per-file orphan quiesce: ONLY for the failing control of `quiesce-orphans.it.ts`. */
   readonly quiesceOrphans?: boolean;
 }
@@ -74,6 +80,8 @@ export async function openHarness(
     ...(recorder === undefined ? {} : { blueprintStarter: () => recorder }),
     ...(options.blueprintTuning === undefined ? {} : { blueprintTuning: options.blueprintTuning }),
     ...(options.blueprintWiki === undefined ? {} : { blueprintWiki: options.blueprintWiki }),
+    ...(options.wrapAdapters === undefined ? {} : { wrapAdapters: options.wrapAdapters }),
+    ...(options.vaultWorkflow === undefined ? {} : { vaultWorkflow: options.vaultWorkflow }),
   });
   if (!orphansQuiesced && options.quiesceOrphans !== false) {
     orphansQuiesced = true;

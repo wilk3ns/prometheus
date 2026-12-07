@@ -1151,7 +1151,9 @@ CREATE TABLE apps.checklist_item (
     due_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT checklist_item_status_check CHECK ((status = ANY (ARRAY['MISSING'::text, 'NEEDS_REVISION'::text, 'VALIDATED'::text, 'WAIVED'::text])))
+    phase text DEFAULT 'SUBMISSION'::text NOT NULL,
+    CONSTRAINT checklist_item_status_check CHECK ((status = ANY (ARRAY['MISSING'::text, 'NEEDS_REVISION'::text, 'VALIDATED'::text, 'WAIVED'::text]))),
+    CONSTRAINT chk_checklist_item_phase CHECK ((phase = ANY (ARRAY['SUBMISSION'::text, 'POST_ADMISSION'::text, 'ON_ARRIVAL'::text])))
 );
 
 
@@ -2157,9 +2159,13 @@ CREATE TABLE vault.document (
     purge_after timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    icao_mrz_hmac character(64),
+    sandbox_failures smallint DEFAULT 0 NOT NULL,
     CONSTRAINT chk_document_clean_key CHECK (((clean_blob IS NULL) OR (clean_blob ~ '^doc/[0-9a-f-]{36}/'::text))),
+    CONSTRAINT chk_document_icao_mrz_hmac CHECK (((icao_mrz_hmac IS NULL) OR (icao_mrz_hmac ~ '^[0-9a-f]{64}$'::text))),
     CONSTRAINT chk_document_preview_key CHECK (((preview_blob IS NULL) OR (preview_blob ~ '^doc/[0-9a-f-]{36}/'::text))),
     CONSTRAINT chk_document_quarantine_key CHECK (((quarantine_blob IS NULL) OR (quarantine_blob ~ '^doc/[0-9a-f-]{36}/'::text))),
+    CONSTRAINT chk_document_sandbox_failures CHECK ((sandbox_failures >= 0)),
     CONSTRAINT document_mime_check CHECK ((mime = ANY (ARRAY['application/pdf'::text, 'image/jpeg'::text, 'image/png'::text]))),
     CONSTRAINT document_size_bytes_check CHECK (((size_bytes > 0) AND (size_bytes <= 15728640))),
     CONSTRAINT document_validation_status_check CHECK ((validation_status = ANY (ARRAY['PENDING'::text, 'VALIDATING'::text, 'VALIDATED'::text, 'REJECTED'::text, 'NEEDS_HUMAN_GLANCE'::text])))
@@ -2195,6 +2201,8 @@ CREATE TABLE vault.metered_call (
     application_id uuid,
     season_code text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    inflight_key text,
+    released_at timestamp with time zone,
     CONSTRAINT metered_call_check CHECK ((((subsystem = 'DOC_VLM'::text) AND (slot_group_id IS NOT NULL)) OR ((subsystem = 'ESSAY_REVIEW'::text) AND (application_id IS NOT NULL)))),
     CONSTRAINT metered_call_subsystem_check CHECK ((subsystem = ANY (ARRAY['DOC_VLM'::text, 'ESSAY_REVIEW'::text])))
 );
@@ -3144,6 +3152,14 @@ ALTER TABLE ONLY vault.metered_call
 
 
 --
+-- Name: essay_review uq_essay_review_doc_draft; Type: CONSTRAINT; Schema: vault; Owner: -
+--
+
+ALTER TABLE ONLY vault.essay_review
+    ADD CONSTRAINT uq_essay_review_doc_draft UNIQUE (document_id, draft_sha256);
+
+
+--
 -- Name: city_profile city_profile_pkey; Type: CONSTRAINT; Schema: wiki; Owner: -
 --
 
@@ -3651,6 +3667,13 @@ CREATE INDEX idx_metered_call_applicant ON vault.metered_call USING btree (appli
 
 
 --
+-- Name: idx_metered_call_inflight; Type: INDEX; Schema: vault; Owner: -
+--
+
+CREATE INDEX idx_metered_call_inflight ON vault.metered_call USING btree (inflight_key) WHERE (inflight_key IS NOT NULL);
+
+
+--
 -- Name: idx_metered_call_slot; Type: INDEX; Schema: vault; Owner: -
 --
 
@@ -3690,6 +3713,20 @@ CREATE INDEX idx_vault_document_purge ON vault.document USING btree (purge_after
 --
 
 CREATE INDEX idx_vault_document_slot ON vault.document USING btree (slot_group_id);
+
+
+--
+-- Name: idx_vault_document_stuck; Type: INDEX; Schema: vault; Owner: -
+--
+
+CREATE INDEX idx_vault_document_stuck ON vault.document USING btree (updated_at) WHERE (validation_status = 'VALIDATING'::text);
+
+
+--
+-- Name: idx_vault_document_unconfirmed; Type: INDEX; Schema: vault; Owner: -
+--
+
+CREATE INDEX idx_vault_document_unconfirmed ON vault.document USING btree (created_at) WHERE ((validation_status = 'PENDING'::text) AND (sha256 IS NULL));
 
 
 --
@@ -5107,6 +5144,13 @@ GRANT SELECT,INSERT ON TABLE vault.metered_call TO app_core;
 
 
 --
+-- Name: COLUMN metered_call.released_at; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT UPDATE(released_at) ON TABLE vault.metered_call TO app_core;
+
+
+--
 -- Name: TABLE city_profile; Type: ACL; Schema: wiki; Owner: -
 --
 
@@ -5229,3 +5273,5 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026120600010
 -- 2026120700011
 -- 2026120700012
+-- 2026120700013
+-- 2026120700014

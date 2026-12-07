@@ -52,6 +52,7 @@ export type PackResult =
   | { readonly kind: 'NOT_FOUND' }
   | { readonly kind: 'WRONG_STATUS'; readonly status: string }
   | { readonly kind: 'OPEN_SWAP_DELTA' }
+  | { readonly kind: 'CHECKLIST_OPEN'; readonly open: number }
   | { readonly kind: 'LOCKED'; readonly swapLockedAt: Date; readonly items: readonly PackItem[] };
 
 export interface SubmitEvidence {

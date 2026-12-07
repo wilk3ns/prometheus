@@ -4,7 +4,7 @@ import { lookup as dnsLookup } from 'node:dns';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { URL } from 'node:url';
-import type { LookupFunction } from 'node:net';
+import { isIP, type LookupFunction } from 'node:net';
 
 /**
  * The sandbox's only network: presigned GET / PUT URLs to the object store. A static lookup allowlist (the container's
@@ -19,9 +19,22 @@ export class TooLarge extends Error {
   override readonly name = 'TooLarge';
 }
 
+/**
+ * The URL's target must be an allowlisted `host:port` and a NAME: a literal IP never reaches the resolver hook (Node skips the
+ * lookup for an IP, so an allowlist of names alone would not stop a URL to an address), and a port other than the object
+ * store's is refused.
+ */
+export function assertAllowedTarget(url: URL, allowed: readonly string[]): void {
+  if (isIP(url.hostname.replace(/^\[|\]$/g, '')) !== 0) throw new BlobFailure('IP-literal hosts are refused');
+  const port = url.port === '' ? (url.protocol === 'https:' ? '443' : '80') : url.port;
+  if (!allowed.includes(`${url.hostname}:${port}`))
+    throw new BlobFailure('target is not an allowed host:port');
+}
+
 function guardedLookup(allowed: readonly string[]): LookupFunction {
+  const hosts = allowed.map((a) => a.slice(0, a.lastIndexOf(':')));
   return (hostname, options, callback) => {
-    if (!allowed.includes(hostname)) {
+    if (!hosts.includes(hostname)) {
       callback(Object.assign(new Error(`host not allowed: ${hostname}`), { code: 'ENOTFOUND' }), '', 4);
       return;
     }
@@ -43,6 +56,12 @@ export function download(
 ): Promise<{ bytes: number; sha256: string }> {
   return new Promise((resolve, reject) => {
     const parsed = new URL(url);
+    try {
+      assertAllowedTarget(parsed, allowedHosts);
+    } catch (e) {
+      reject(e instanceof Error ? e : new BlobFailure('target refused'));
+      return;
+    }
     const req = requestFor(parsed)(
       parsed,
       { method: 'GET', lookup: guardedLookup(allowedHosts), timeout: timeoutMs },
@@ -94,6 +113,12 @@ export function upload(
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     const parsed = new URL(url);
+    try {
+      assertAllowedTarget(parsed, allowedHosts);
+    } catch (e) {
+      reject(e instanceof Error ? e : new BlobFailure('target refused'));
+      return;
+    }
     const headers: Record<string, string | number> = { 'content-length': body.length };
     if (contentType !== undefined) headers['content-type'] = contentType;
     const req = requestFor(parsed)(

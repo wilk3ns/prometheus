@@ -10,6 +10,12 @@ import type { TimerHandler, TimerKind } from './app/due-timers.js';
  * their timer handlers at composition time; `apps` never imports them.
  */
 export {
+  RETENTION_ACCEPTED_DAYS,
+  RETENTION_OTHER_DAYS,
+  retentionPurgeAfter,
+  type DecisionFacts,
+} from './domain/retention.js';
+export {
   DueTimerRunner,
   DEFAULT_TIMER_RETRY,
   timerBackoffMs,

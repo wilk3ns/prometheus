@@ -139,3 +139,42 @@ describe("[T5-M-B][LOW-1] an app/ layer may not import its own module's infra/",
 function readRules(): string {
   return readFileSync(join(ROOT, '.dependency-cruiser.cjs'), 'utf8');
 }
+
+describe('[T5-M-C][TC-14 MEDIUM-5] the air-gap rules of the doc-sandbox are live: each fixture fails, the real files pass (control)', () => {
+  it.each([
+    [
+      'pg',
+      'apps/doc-sandbox/src',
+      "import pg from 'pg';\nexport const x = pg;\n",
+      'doc-sandbox-is-air-gapped-code',
+    ],
+    [
+      'kernel',
+      'apps/doc-sandbox/src',
+      "import { type IdGen } from '../../../packages/kernel/src/index.js';\nexport type X = IdGen;\n",
+      'doc-sandbox-is-air-gapped-code',
+    ],
+    [
+      'core-imports-sandbox',
+      'apps/core/src',
+      "import { MAX_INPUT_BYTES } from '../../doc-sandbox/src/job.js';\nexport const x = MAX_INPUT_BYTES;\n",
+      'nothing-imports-doc-sandbox',
+    ],
+  ])('%s', (name, dir, source, rule) => {
+    const result = cruise(fixture(dir, `dc-fixture-${name}.ts`, source));
+    expect(result.status).not.toBe(0);
+    expect(result.out).toContain(rule);
+  });
+
+  it('CONTROL: the real sandbox sources and the core client of the sandbox pass both rules', () => {
+    for (const real of [
+      'apps/doc-sandbox/src/server.ts',
+      'apps/doc-sandbox/src/job.ts',
+      'packages/infra-adapters/sandbox/http-sandbox-client.ts',
+    ]) {
+      const result = cruise(join(ROOT, real));
+      expect(result.out).not.toContain('doc-sandbox-is-air-gapped-code');
+      expect(result.out).not.toContain('nothing-imports-doc-sandbox');
+    }
+  });
+});

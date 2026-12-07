@@ -3,9 +3,20 @@ import type {
   DocumentReasonCode,
   EssayReviewResult,
   PreviewFraming,
+  SandboxJobResponse,
+  SandboxRejectCode,
 } from '@prometheus/contracts';
 import type { ApplicantFacts, JudgeConstraints, Verdict, VlmOutcome } from '../domain/document-judge.js';
 import type { MeterVerdict } from '../domain/metering.js';
+
+/**
+ * The durable engine interrupted the run (the workflow was cancelled, the process is shutting down, a checkpoint could not be written).
+ * It says NOTHING about the document, so WF-04 never turns it into a verdict: the run ends, and the engine's recovery or the WF-21
+ * sweep continues it. Only a failure of the pipeline itself (retries exhausted) ends in a terminal verdict.
+ */
+export class WorkflowInterrupted extends Error {
+  override readonly name = 'WorkflowInterrupted';
+}
 
 /** One raster the vision model reads. Only the hash keys a cassette; the bytes are sent. */
 export interface PageImage {
@@ -14,10 +25,14 @@ export interface PageImage {
   readonly sha256: string;
 }
 
-/** What WF-04 knows of one upload when it starts (JSON-safe: a durable step output). */
+/**
+ * What WF-04 knows of one upload when it starts (JSON-safe: a durable step output). Durable step outputs survive the U-2 erasure
+ * (`dbos_core` is not an application schema), so they carry ids, codes, hashes, counts and booleans ONLY (TC-14 HIGH-1): no applicant
+ * id, no name, no date of birth, no zone, no extracted text. Every store method below that needs the applicant resolves it from
+ * the document id inside its own transaction.
+ */
 export interface DocumentWork {
   readonly documentId: string;
-  readonly applicantId: string;
   readonly slotGroupId: string;
   readonly documentType: string;
   readonly mime: DocumentMime;
@@ -49,7 +64,6 @@ export interface FinishInput {
     readonly padesPresent: boolean;
     readonly pages: number | null;
     readonly framing: PreviewFraming | null;
-    readonly extractedText: string | null;
     readonly docClass: string | null;
     readonly classConfidence: number | null;
     readonly reused: boolean;
@@ -57,8 +71,27 @@ export interface FinishInput {
 }
 
 export interface FinishOutcome {
-  /** The document reached its verdict now (false: another run of WF-04 got there first). */
+  /** The document reached its verdict now (false: another run of WF-04 got there first, or the row is gone). */
   readonly applied: boolean;
+  /** The row no longer exists (U-2 erased the applicant mid-run): the sandbox's objects have no owner and the caller deletes them. */
+  readonly missing: boolean;
+}
+
+/** The sandbox's measured facts of one job, WITHOUT the extracted text (it is persisted inside the step that received it). */
+export type SandboxOk = Omit<Extract<SandboxJobResponse, { outcome: 'OK' }>, 'extracted_text'>;
+
+/** Output of the durable sandbox job (child workflow `WF-04a`). */
+export type SandboxStepResult =
+  | { readonly kind: 'OK'; readonly response: SandboxOk; readonly textPresent: boolean }
+  | { readonly kind: 'REJECTED'; readonly rejectCode: SandboxRejectCode; readonly inputSha256: string | null }
+  /** The sandbox died or timed out on THIS document twice: a hard reject, not an endless retry. */
+  | { readonly kind: 'FAILED' }
+  /** The document row is gone (erased) or already has a verdict. */
+  | { readonly kind: 'GONE' };
+
+/** Runs the sandbox job of one document on the admission-controlled queue (T8: the pool size is the queue's concurrency). */
+export interface SandboxJobPort {
+  run(documentId: string): Promise<SandboxStepResult>;
 }
 
 /** Persistence of WF-04. Every method is one transaction over `app_core`; outputs are JSON-safe. */
@@ -71,22 +104,26 @@ export interface ValidationStore {
     readonly outSha256: string;
     readonly previewSha256: string | null;
   }): Promise<'RECORDED' | 'COLLISION'>;
+  /** Persists the extracted text of the sandbox job (CAS on VALIDATING); `false` when the document is gone or decided. */
+  recordSandboxText(documentId: string, text: string | null): Promise<boolean>;
+  /** Counts one sandbox failure attributable to this document and returns the new total. */
+  noteSandboxFailure(documentId: string): Promise<number>;
+  /** A previous verdict on the very same VERIFIED bytes (the sandbox's own hash, not the client's) of the same applicant and slot type. */
   findPrior(
-    applicantId: string,
+    documentId: string,
     documentType: string,
-    inputSha256: string,
-    excludeDocumentId: string,
+    verifiedSha256: string,
   ): Promise<PriorVerdict | undefined>;
-  applicantFacts(applicantId: string): Promise<ApplicantFacts>;
+  /** What the judge compares the zone and the printed name with (read inside the step that uses it, never returned from a step). */
+  judgeFacts(documentId: string): Promise<ApplicantFacts>;
+  /** Parks the fraud HMAC of a validated passport on its document (CAS on VALIDATING). */
+  recordMrzHmac(documentId: string, hmac: string): Promise<void>;
+  /** The applicant and the parked HMAC of a document, for the referral step; `undefined` when there is none. */
+  referralInput(
+    documentId: string,
+  ): Promise<{ readonly applicantId: string; readonly icaoMrzHmac: string } | undefined>;
   /** Counts markers under the applicant's advisory lock and inserts this call's marker when it fits (`OK`). */
-  meter(args: {
-    readonly subsystem: 'DOC_VLM' | 'ESSAY_REVIEW';
-    readonly applicantId: string;
-    readonly slotGroupId: string | null;
-    readonly applicationId: string | null;
-    readonly seasonCode: string;
-    readonly idempotencyKey: string;
-  }): Promise<MeterVerdict>;
+  meterDocument(documentId: string, idempotencyKey: string): Promise<MeterVerdict>;
   /** Persists the verdict (ONE row lock on the document, no application lock: see `link`). */
   finish(input: FinishInput): Promise<FinishOutcome>;
   /**

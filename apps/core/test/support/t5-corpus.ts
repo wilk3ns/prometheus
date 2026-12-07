@@ -20,6 +20,7 @@ const sha = (b: string | Uint8Array): string => createHash('sha256').update(b).d
 // ---- doc-vlm --------------------------------------------------------------------------------------------------
 
 export type DocValidator =
+  | 'CLASS_MAP'
   | 'NONE'
   | 'MRZ_SHAPE'
   | 'MRZ_CHECK_DIGITS'
@@ -192,8 +193,9 @@ export function docItems(): DocItem[] {
     },
     2,
   );
-  // non-passport documents: valid (10), a passport image in a transcript slot (3), low confidence (3), tamper flag (3)
-  for (let k = 0; k < 10; k += 1)
+  // non-passport documents: valid (7), a passport image in a transcript slot (3), a photo / empty page in a transcript slot (3: the interim
+  // requirement-code class map parks them, reviewer M-1), low confidence (3), tamper flag (3)
+  for (let k = 0; k < 7; k += 1)
     items.push({
       declaredType: k % 2 === 0 ? 'TRANSCRIPT' : 'DIPLOMA',
       framing: 'NOT_APPLICABLE',
@@ -213,6 +215,15 @@ export function docItems(): DocItem[] {
     },
     3,
   );
+  for (const docClass of ['PHOTO', 'OTHER', 'LETTER'] as const)
+    items.push({
+      declaredType: 'TRANSCRIPT',
+      framing: 'NOT_APPLICABLE',
+      answer: result({ doc_class: docClass, confidence: 0.95 }),
+      expected: { status: 'NEEDS_HUMAN_GLANCE', reasons: ['CLASS_MISMATCH'] },
+      validator: 'CLASS_MAP',
+      adversarial: true,
+    });
   add(
     {
       declaredType: 'TRANSCRIPT',

@@ -151,11 +151,15 @@ describe('[T5-M-C][gate 7] EssayService', () => {
     } = {},
   ) {
     const saved: unknown[] = [];
+    const meterCalls: Array<{ key: string; inflight: string }> = [];
+    const released: string[] = [];
+    let minted = 0;
     const modelCalls = vi.fn();
     const store: EssayStore = {
       subject: () => Promise.resolve('subject' in over ? over.subject : subject),
       existing: () => Promise.resolve(over.existing),
-      meter: () => Promise.resolve(over.meter ?? 'OK'),
+      meter: (_s, key, inflight) => (meterCalls.push({ key, inflight }), Promise.resolve(over.meter ?? 'OK')),
+      release: (key) => (released.push(key), Promise.resolve()),
       save: (a) => (
         saved.push(a),
         Promise.resolve(view({ comments: [...a.comments], overall: [...a.overall] }))
@@ -178,11 +182,11 @@ describe('[T5-M-C][gate 7] EssayService', () => {
         },
       },
       enabled: over.enabled ?? true,
-      ids: { next: () => 'r1' },
+      ids: { next: () => ((minted += 1), minted === 1 ? 'r1' : `r${minted}`) },
       normalize: (t) => t,
       log: () => undefined,
     });
-    return { service, saved, modelCalls };
+    return { service, saved, modelCalls, meterCalls, released };
   }
   const status = async (p: Promise<unknown>) => ((await p.catch((e: unknown) => e)) as ApiError).status;
 
@@ -231,6 +235,34 @@ describe('[T5-M-C][gate 7] EssayService', () => {
     expect(await status(refused.service.review('ap', 'd1', 'app'))).toBe(503);
     expect(down.saved).toEqual([]);
     expect(refused.saved).toEqual([]);
+  });
+
+  it('[TC-14 HIGH-2] EVERY attempt consumes its own marker, a failed one included: 3 refusals = 3 distinct keys, each released; a validation-failing model never goes unmetered', async () => {
+    const bad = comment('This guarantees admission.');
+    const t = build({ model: { comments: [bad, bad], overall: [] } });
+    for (let i = 0; i < 3; i += 1) expect(await status(t.service.review('ap', 'd1', 'app'))).toBe(503);
+    expect(t.modelCalls).toHaveBeenCalledTimes(3);
+    expect(t.meterCalls).toHaveLength(3);
+    expect(new Set(t.meterCalls.map((m) => m.key)).size).toBe(3);
+    expect(t.meterCalls.every((m) => m.key.startsWith('essay_review:'))).toBe(true);
+    // the in-flight claim is per (document, draft), the same across attempts
+    expect(new Set(t.meterCalls.map((m) => m.inflight)).size).toBe(1);
+    expect(t.released).toEqual(t.meterCalls.map((m) => m.key));
+  });
+
+  it('CONTROL: the old key (document + draft, the same for every attempt) cannot count a retry: it would be ALREADY_METERED each time', () => {
+    const oldKey = (doc: string, draft: string) => `essay_review:${doc}:${draft}`;
+    expect(new Set([oldKey('d1', 'h'), oldKey('d1', 'h'), oldKey('d1', 'h')]).size).toBe(1);
+  });
+
+  it('a concurrent identical request (IN_FLIGHT) is a 409 and never calls the model; the claim of the first attempt is released after a model outage', async () => {
+    const busy = build({ meter: 'IN_FLIGHT' });
+    expect(await status(busy.service.review('ap', 'd1', 'app'))).toBe(409);
+    expect(busy.modelCalls).not.toHaveBeenCalled();
+    expect(busy.released).toEqual([]);
+    const down = build({ model: 'DOWN' });
+    await status(down.service.review('ap', 'd1', 'app'));
+    expect(down.released).toHaveLength(1);
   });
 
   it('a good review stores COMMENTS and notes only (the saved record has no draft text, only its hash)', async () => {

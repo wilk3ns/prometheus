@@ -110,7 +110,6 @@ describe('[T5-M-C][gate 6] vault persistence', () => {
     padesPresent: false,
     pages: 2,
     framing: null,
-    extractedText: null,
     docClass: 'TRANSCRIPT',
     classConfidence: 0.97,
     reused: false,
@@ -201,11 +200,12 @@ describe('[T5-M-C][gate 6] vault persistence', () => {
 
   it('finish + link: VALIDATED documents fill the checklist and the LAST mandatory one moves the application to READY_TO_SUBMIT; the document keeps its blobs, the quarantine key is dropped (and enqueued)', async () => {
     const { s, app, slot } = await applicant('link');
-    const passport = await upload(s.applicantId, slot('PASSPORT'), 'PASSPORT_BIO');
+    const passport = await upload(s.applicantId, slot('PASSPORT'), 'PASSPORT');
     const transcript = await upload(s.applicantId, slot('TRANSCRIPT'), 'TRANSCRIPT');
     const done = { status: 'VALIDATED' as const, reasons: [] as [], expiresOn: '2031-01-01' };
     expect(await store().finish({ work: passport, verdict: done, facts: facts(passport) })).toEqual({
       applied: true,
+      missing: false,
     });
     expect((await store().link(passport.documentId)).readyApplicationIds).toEqual([]); // TRANSCRIPT is still open
     expect(
@@ -219,6 +219,7 @@ describe('[T5-M-C][gate 6] vault persistence', () => {
     ).toBe('COLLECTING_DOCS');
     expect(await store().finish({ work: transcript, verdict: done, facts: facts(transcript) })).toEqual({
       applied: true,
+      missing: false,
     });
     expect((await store().link(transcript.documentId)).readyApplicationIds).toEqual([app.id]);
     expect((await store().link(transcript.documentId)).readyApplicationIds).toEqual([]); // idempotent: nothing moves twice
@@ -256,19 +257,27 @@ describe('[T5-M-C][gate 6] vault persistence', () => {
         verdict: { status: 'REJECTED', reasons: ['CONSTRAINT_VIOLATION'] },
         facts: facts(transcript),
       }),
-    ).toEqual({ applied: false });
+    ).toEqual({ applied: false, missing: false });
+    // a document that no longer exists (U-2 erased the applicant mid-run) is reported MISSING so the caller deletes the sandbox objects
+    adminSql(`DELETE FROM vault.document WHERE id = '${transcript.documentId}'`);
+    expect(await store().finish({ work: transcript, verdict: done, facts: facts(transcript) })).toEqual({
+      applied: false,
+      missing: true,
+    });
   }, 120_000);
 
   it('a REJECTED document keeps NO bytes: the references the sandbox wrote are dropped and queued for erasure in the same transaction', async () => {
     const { s, slot } = await applicant('reject');
-    const w = await upload(s.applicantId, slot('PASSPORT'), 'PASSPORT_BIO');
+    const w = await upload(s.applicantId, slot('PASSPORT'), 'PASSPORT');
+    // the sandbox step persisted the text and the validated-passport step parked a zone HMAC; a refusal keeps neither
+    expect(await store().recordSandboxText(w.documentId, 'secret')).toBe(true);
+    await store().recordMrzHmac(w.documentId, 'e'.repeat(64));
     await store().finish({
       work: w,
       verdict: { status: 'REJECTED', reasons: ['UNSUPPORTED_DOCUMENT_TYPE_DOMESTIC_ID'] },
       facts: facts(w, {
         previewKey: `doc/${w.documentId}/p`,
         previewSha256: 'c'.repeat(64),
-        extractedText: 'secret',
       }),
     });
     const row = await db()
@@ -282,6 +291,7 @@ describe('[T5-M-C][gate 6] vault persistence', () => {
       preview_blob: null,
       quarantine_blob: null,
       extracted_text: null,
+      icao_mrz_hmac: null,
     });
     expect((row.report_json as { reason_codes: string[] }).reason_codes).toEqual([
       'UNSUPPORTED_DOCUMENT_TYPE_DOMESTIC_ID',
@@ -347,12 +357,74 @@ describe('[T5-M-C][gate 6] vault persistence', () => {
       facts: facts(first, { inputSha256: sha }),
     });
     const second = await upload(s.applicantId, slot('TRANSCRIPT'), 'TRANSCRIPT', { sha });
-    expect(await store().findPrior(s.applicantId, 'TRANSCRIPT', sha, second.documentId)).toEqual({
+    expect(await store().findPrior(second.documentId, 'TRANSCRIPT', sha)).toEqual({
       status: 'VALIDATED',
       reasons: [],
       expiresOn: '2030-05-05',
     });
-    expect(await store().findPrior(s.applicantId, 'DIPLOMA', sha, second.documentId)).toBeUndefined();
-    expect(await store().findPrior(randomUUID(), 'TRANSCRIPT', sha, second.documentId)).toBeUndefined();
+    expect(await store().findPrior(second.documentId, 'DIPLOMA', sha)).toBeUndefined();
+    const stranger = await applicant('prior-other');
+    const foreign = await upload(stranger.s.applicantId, stranger.slot('TRANSCRIPT'), 'TRANSCRIPT', { sha });
+    expect(await store().findPrior(foreign.documentId, 'TRANSCRIPT', sha)).toBeUndefined();
+  }, 90_000);
+
+  it('[reviewer L-7] findPrior is keyed on the hash the SANDBOX measured: a document whose declaration lied cannot lend its verdict to the real bytes of that hash (the declared-hash key would)', async () => {
+    const { s, slot } = await applicant('prior-lie');
+    const declared = 'f'.repeat(64);
+    const measured = '9'.repeat(64);
+    const liar = await upload(s.applicantId, slot('TRANSCRIPT'), 'TRANSCRIPT', { sha: declared });
+    await store().finish({
+      work: liar,
+      verdict: { status: 'REJECTED', reasons: ['INPUT_SHA256_MISMATCH'] },
+      facts: facts(liar, { inputSha256: measured }),
+    });
+    const honest = await upload(s.applicantId, slot('TRANSCRIPT'), 'TRANSCRIPT', { sha: declared });
+    expect(await store().findPrior(honest.documentId, 'TRANSCRIPT', declared)).toBeUndefined();
+    // control: the verified hash does find the verdict; and the DECLARED-hash key (the old query) would have found the lie
+    expect(await store().findPrior(honest.documentId, 'TRANSCRIPT', measured)).toMatchObject({
+      status: 'REJECTED',
+    });
+    expect(
+      adminSql(
+        `SELECT count(*) FROM vault.document WHERE applicant_id = '${s.applicantId}' AND sha256 = '${declared}' AND validation_status = 'REJECTED'`,
+      ),
+    ).toBe('1');
+  }, 90_000);
+
+  it('[HIGH-1] the sandbox text and the zone HMAC are CAS-written on VALIDATING only; a validated document keeps the text, parks the HMAC, and the referral step reads it by document id', async () => {
+    const { s, slot } = await applicant('park');
+    const w = await upload(s.applicantId, slot('PASSPORT'), 'PASSPORT');
+    expect(await store().recordSandboxText(w.documentId, 'essay body')).toBe(true);
+    await store().recordMrzHmac(w.documentId, 'a1'.repeat(32));
+    expect(await store().referralInput(w.documentId)).toBeUndefined(); // not VALIDATED yet
+    await store().finish({
+      work: w,
+      verdict: { status: 'VALIDATED', reasons: [], expiresOn: '2031-01-01' },
+      facts: facts(w),
+    });
+    expect(await store().referralInput(w.documentId)).toEqual({
+      applicantId: s.applicantId,
+      icaoMrzHmac: 'a1'.repeat(32),
+    });
+    expect(adminSql(`SELECT extracted_text FROM vault.document WHERE id = '${w.documentId}'`)).toBe(
+      'essay body',
+    );
+    // CAS: a decided document accepts neither
+    expect(await store().recordSandboxText(w.documentId, 'late')).toBe(false);
+    await store().recordMrzHmac(w.documentId, 'b2'.repeat(32));
+    expect((await store().referralInput(w.documentId))?.icaoMrzHmac).toBe('a1'.repeat(32));
+  }, 90_000);
+
+  it('[reviewer M-3] noteSandboxFailure counts per document and only while VALIDATING', async () => {
+    const { s, slot } = await applicant('fail');
+    const w = await upload(s.applicantId, slot('TRANSCRIPT'), 'TRANSCRIPT');
+    expect(await store().noteSandboxFailure(w.documentId)).toBe(1);
+    expect(await store().noteSandboxFailure(w.documentId)).toBe(2);
+    await store().finish({
+      work: w,
+      verdict: { status: 'REJECTED', reasons: ['PROCESSING_FAILED'] },
+      facts: facts(w),
+    });
+    expect(await store().noteSandboxFailure(w.documentId)).toBeGreaterThan(1_000_000);
   }, 90_000);
 });

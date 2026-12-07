@@ -1,9 +1,10 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { SandboxConfig } from './config.js';
-import { jobsDirResidue, runJob, type JobRequest } from './job.js';
+import { ping } from './clamd.js';
+import { jobsDirResidue, runJob, type JobRequest, type JobResult } from './job.js';
 import type { Kind } from './magic.js';
 import type { JobVerifier } from './signature.js';
-import { survivors } from './tools.js';
+import { killAllGroups, strayProcesses, survivors } from './tools.js';
 
 const MAX_BODY_BYTES = 64 * 1024;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -68,6 +69,10 @@ async function readBody(req: IncomingMessage): Promise<Buffer | undefined> {
   return Buffer.concat(chunks);
 }
 
+/**
+ * Resolves when the response is DONE, however it ended: `finish` (flushed), `close` (the client went away: the end callback
+ * never fires on a destroyed socket and a `send` that waited for it would hold `busy` forever).
+ */
 function send(
   res: ServerResponse,
   status: number,
@@ -75,22 +80,47 @@ function send(
   headers: Record<string, string> = {},
 ): Promise<void> {
   return new Promise((resolve) => {
+    if (res.destroyed || res.writableEnded) {
+      resolve();
+      return;
+    }
+    res.once('finish', () => resolve());
+    res.once('close', () => resolve());
     res.writeHead(status, { 'content-type': 'application/json', ...headers });
-    res.end(JSON.stringify(body), () => resolve());
+    res.end(JSON.stringify(body));
   });
+}
+
+const STRAY_RECHECK_MS = 150;
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+/** A pid seen in two samples 150 ms apart (a healthcheck `wget` that lives a few ms is not an anomaly). */
+async function persistentStrays(): Promise<number[]> {
+  const first = strayProcesses();
+  if (first.length === 0) return [];
+  await sleep(STRAY_RECHECK_MS);
+  const second = new Set(strayProcesses());
+  return first.filter((p) => second.has(p));
 }
 
 /**
  * The doc-sandbox HTTP surface: `POST /v1/jobs` (ES256-authenticated, one job at a time) and `GET /healthz`. Any anomaly
  * (a scanner that does not answer, a parser that had to be killed, a process that outlived its job, residue in /jobs) answers
  * 500 and recycles the process; so does the 25th job. The container restarts clean (`restart: unless-stopped`).
+ *
+ * Liveness (TC-14 HIGH-3): a job has a wall-clock DEADLINE. Past it every process group is killed, the caller is answered
+ * `200 REJECTED PROCESSING_LIMIT` if its response is still open, and the process exits. `/healthz` answers 503 when the
+ * scanner does not PONG or the sandbox has been busy longer than the deadline, so an orchestrator never routes to a wedge.
  */
 export function createSandboxServer(
   config: SandboxConfig,
   verifier: JobVerifier,
   exit: () => void = () => process.exit(0),
+  runner: (config: SandboxConfig, job: JobRequest) => Promise<JobResult> = runJob,
+  now: () => number = Date.now,
 ): Server {
   let busy = false;
+  let busySince = 0;
   let jobs = 0;
   const server = createServer((req, res) => {
     void handle(req, res).catch(() => {
@@ -99,7 +129,12 @@ export function createSandboxServer(
   });
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (req.method === 'GET' && req.url === '/healthz') return send(res, 200, { status: 'ok' });
+    if (req.method === 'GET' && req.url === '/healthz') {
+      if (busy && now() - busySince > config.jobDeadlineMs) return send(res, 503, { status: 'WEDGED' });
+      if (!(await ping(config.clamdHost, config.clamdPort)))
+        return send(res, 503, { status: 'SCANNER_DOWN' });
+      return send(res, 200, { status: 'ok' });
+    }
     if (req.method !== 'POST' || req.url !== '/v1/jobs') return send(res, 404, { code: 'NOT_FOUND' });
     const body = await readBody(req);
     if (body === undefined) return send(res, 413, { code: 'PAYLOAD_TOO_LARGE' });
@@ -117,15 +152,41 @@ export function createSandboxServer(
     if (!verifier.firstSight(job.job_id))
       return send(res, 401, { code: 'UNAUTHENTICATED', reason: 'REPLAYED' });
     busy = true;
+    busySince = now();
     let anomaly = false;
+    let answered = false;
+    // the deadline: nothing a hostile document started may outlive it, and the caller learns the verdict (not a socket reset)
+    const deadline = setTimeout(() => {
+      if (answered) return;
+      answered = true;
+      anomaly = true;
+      killAllGroups();
+      console.error(
+        JSON.stringify({ service: 'doc-sandbox', event: 'JOB_DEADLINE', deadline_ms: config.jobDeadlineMs }),
+      );
+      void send(res, 200, {
+        job_id: job.job_id,
+        outcome: 'REJECTED',
+        reject_code: 'PROCESSING_LIMIT',
+        input_sha256: null,
+        recycled: true,
+      }).finally(exit);
+    }, config.jobDeadlineMs);
     try {
-      const result = await runJob(config, job);
+      const result = await runner(config, job);
+      if (answered) return;
       jobs += 1;
-      anomaly = survivors().length > 0 || (await jobsDirResidue(config.jobsDir)).length > 0;
+      anomaly =
+        (await persistentStrays()).length > 0 ||
+        survivors().length > 0 ||
+        (await jobsDirResidue(config.jobsDir)).length > 0;
       const recycled = anomaly || jobs >= config.recycleAfterJobs;
+      answered = true;
       await send(res, 200, { job_id: job.job_id, ...result, recycled });
       if (recycled) exit();
     } catch (error) {
+      if (answered) return;
+      answered = true;
       anomaly = true;
       // the class and a short message only: the job's URLs and bytes never reach a log
       console.error(
@@ -138,6 +199,7 @@ export function createSandboxServer(
       await send(res, 500, { code: 'INTERNAL', error: error instanceof Error ? error.name : 'unknown' });
       exit();
     } finally {
+      clearTimeout(deadline);
       if (!anomaly) busy = false;
     }
   }

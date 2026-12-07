@@ -1,6 +1,7 @@
 import type { EssayComment, EssayReviewView } from '@prometheus/contracts';
 import { EssayComment as EssayCommentSchema } from '@prometheus/contracts';
 import { runTx, type Database } from '@prometheus/db';
+import { sql } from 'kysely';
 import { z } from 'zod';
 import type { EssayStore, EssaySubject } from '../app/essay-service.js';
 import { ESSAY_PROMPT_VERSION } from '../app/essay-service.js';
@@ -72,7 +73,7 @@ export class KyselyEssayStore implements EssayStore {
     return r === undefined ? undefined : toView(r);
   }
 
-  meter(subject: EssaySubject, idempotencyKey: string): Promise<MeterVerdict> {
+  meter(subject: EssaySubject, idempotencyKey: string, inflightKey: string): Promise<MeterVerdict> {
     return meterIn(this.db, {
       subsystem: 'ESSAY_REVIEW',
       applicantId: subject.applicantId,
@@ -80,7 +81,16 @@ export class KyselyEssayStore implements EssayStore {
       applicationId: subject.applicationId,
       seasonCode: this.seasonCode,
       idempotencyKey,
+      inflightKey,
     });
+  }
+
+  async release(idempotencyKey: string): Promise<void> {
+    await this.db
+      .updateTable('vault.metered_call')
+      .set({ released_at: sql`now()` })
+      .where('idempotency_key', '=', idempotencyKey)
+      .execute();
   }
 
   async save(args: {
@@ -93,8 +103,10 @@ export class KyselyEssayStore implements EssayStore {
     readonly overall: readonly string[];
   }): Promise<EssayReviewView> {
     return runTx(this.db, 'DEFAULT', async (trx) => {
+      // one successful review per (document, draft): a concurrent twin that got past the in-flight claim returns the winner's view
       const row = await trx
         .insertInto('vault.essay_review')
+        .onConflict((oc) => oc.columns(['document_id', 'draft_sha256']).doNothing())
         .values({
           id: args.id,
           document_id: args.documentId,
@@ -106,8 +118,15 @@ export class KyselyEssayStore implements EssayStore {
           prompt_version: ESSAY_PROMPT_VERSION,
         })
         .returningAll()
+        .executeTakeFirst();
+      if (row !== undefined) return toView(row);
+      const winner = await trx
+        .selectFrom('vault.essay_review')
+        .selectAll()
+        .where('document_id', '=', args.documentId)
+        .where('draft_sha256', '=', args.draftSha256)
         .executeTakeFirstOrThrow();
-      return toView(row);
+      return toView(winner);
     });
   }
 

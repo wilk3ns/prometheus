@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { ApiError, type EssayComment, type EssayReviewView } from '@prometheus/contracts';
-import { TEXT_TYPES } from '../domain/document-judge.js';
+import { handlingOf } from '../domain/requirement-handling.js';
 import { validateEssayReview } from '../domain/essay-validators.js';
 import type { MeterVerdict } from '../domain/metering.js';
 import type { EssayModelPort } from './ports.js';
@@ -21,7 +21,13 @@ export interface EssayStore {
   /** The document + application when BOTH belong to the applicant and the document sits in a slot of that application. */
   subject(applicantId: string, documentId: string, applicationId: string): Promise<EssaySubject | undefined>;
   existing(documentId: string, draftSha256: string): Promise<EssayReviewView | undefined>;
-  meter(subject: EssaySubject, idempotencyKey: string): Promise<MeterVerdict>;
+  /**
+   * Inserts the attempt's marker under the applicant's lock (8 per application, 25 per applicant and season) and claims
+   * `inflightKey` (document + draft): `IN_FLIGHT` when an unreleased attempt of the same draft is under two minutes old.
+   */
+  meter(subject: EssaySubject, idempotencyKey: string, inflightKey: string): Promise<MeterVerdict>;
+  /** Ends the in-flight claim of an attempt (success or failure). The marker itself stays: a failed attempt still counts. */
+  release(idempotencyKey: string): Promise<void>;
   save(args: {
     readonly id: string;
     readonly documentId: string;
@@ -51,6 +57,8 @@ export interface EssayServiceDeps {
  * under the applicant's advisory lock (8 per application, 25 / $0.50 per applicant and season), the model, the deterministic
  * validators, and only then a row that holds comments and nothing else.
  */
+export const REVIEW_KEY_PREFIX = 'essay_review:';
+
 export class EssayService {
   constructor(private readonly d: EssayServiceDeps) {}
 
@@ -63,7 +71,7 @@ export class EssayService {
     const subject = await this.d.store.subject(applicantId, documentId, applicationId);
     if (subject === undefined) throw new ApiError('NOT_FOUND');
     if (
-      !TEXT_TYPES.has(subject.documentType) ||
+      handlingOf(subject.documentType).kind !== 'TEXT' ||
       subject.status !== 'VALIDATED' ||
       subject.extractedText === null
     )
@@ -72,36 +80,46 @@ export class EssayService {
     const draftSha256 = createHash('sha256').update(draft, 'utf8').digest('hex');
     const existing = await this.d.store.existing(documentId, draftSha256);
     if (existing !== undefined) return { view: existing, created: false };
-    const key = `essay_review:${documentId}:${draftSha256}`;
-    const meter = await this.d.store.meter(subject, key);
+    // TC-14 HIGH-2: EVERY model call consumes a marker keyed by a review id minted per ATTEMPT, so a refusal, a timeout or a validator
+    // failure counts toward the caps (8 per application, 25 / $0.50 per applicant) and a retry loop cannot spend without bound.
+    // The only free path is the dedupe above (a successful review of the same draft) and a durable-step replay.
+    const reviewId = this.d.ids.next();
+    const key = `${REVIEW_KEY_PREFIX}${reviewId}`;
+    const meter = await this.d.store.meter(subject, key, `${documentId}:${draftSha256}`);
+    if (meter === 'IN_FLIGHT')
+      throw new ApiError('STATE_CONFLICT', 'a review of this draft is already running');
     if (meter === 'APPLICATION_CAP' || meter === 'APPLICANT_CAP')
       throw new ApiError(
         'ESSAY_REVIEW_CAP_REACHED',
         meter === 'APPLICATION_CAP' ? 'per application' : 'per season',
       );
-    const model = await this.d.model.review({ idempotencyKey: key, programme: subject.programme, draft });
-    if (model.kind === 'UNAVAILABLE')
-      throw new ApiError('SERVICE_UNAVAILABLE', 'the review could not be produced');
-    const checked = validateEssayReview(draft, JSON.stringify(subject.programme), model.result);
-    if (checked.refused) {
-      this.d.log({
-        event: 'ESSAY_REVIEW_REFUSED',
-        severity: 'P2',
+    try {
+      const model = await this.d.model.review({ idempotencyKey: key, programme: subject.programme, draft });
+      if (model.kind === 'UNAVAILABLE')
+        throw new ApiError('SERVICE_UNAVAILABLE', 'the review could not be produced');
+      const checked = validateEssayReview(draft, JSON.stringify(subject.programme), model.result);
+      if (checked.refused) {
+        this.d.log({
+          event: 'ESSAY_REVIEW_REFUSED',
+          severity: 'P2',
+          documentId,
+          dropped: checked.dropped.length,
+        });
+        throw new ApiError('SERVICE_UNAVAILABLE', 'the review did not pass validation');
+      }
+      const view = await this.d.store.save({
+        id: reviewId,
         documentId,
-        dropped: checked.dropped.length,
+        applicantId,
+        applicationId,
+        draftSha256,
+        comments: checked.comments,
+        overall: checked.overall,
       });
-      throw new ApiError('SERVICE_UNAVAILABLE', 'the review did not pass validation');
+      return { view, created: view.id === reviewId };
+    } finally {
+      await this.d.store.release(key);
     }
-    const view = await this.d.store.save({
-      id: this.d.ids.next(),
-      documentId,
-      applicantId,
-      applicationId,
-      draftSha256,
-      comments: checked.comments,
-      overall: checked.overall,
-    });
-    return { view, created: true };
   }
 
   async get(applicantId: string, reviewId: string): Promise<EssayReviewView> {

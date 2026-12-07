@@ -48,3 +48,20 @@ export async function scan(
     });
   });
 }
+
+/** clamd `zPING` -> `PONG`: the liveness of the scanner behind `/healthz` (a sandbox whose scanner is dead must not look healthy). */
+export async function ping(host: string, port: number, timeoutMs = 3_000): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    const socket = createConnection({ host, port });
+    const chunks: Buffer[] = [];
+    const done = (ok: boolean): void => {
+      socket.destroy();
+      resolve(ok);
+    };
+    socket.setTimeout(timeoutMs, () => done(false));
+    socket.on('error', () => done(false));
+    socket.on('data', (d: Buffer) => chunks.push(d));
+    socket.on('end', () => done(Buffer.concat(chunks).toString('utf8').replace(/\0/g, '').trim() === 'PONG'));
+    socket.on('connect', () => socket.write('zPING\0'));
+  });
+}

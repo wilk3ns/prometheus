@@ -84,6 +84,11 @@ export class BlueprintRestartSweep {
   private readonly page: number;
   /** Where the next restart-window scan resumes: applications with a live workflow stay in the window, so a fixed head would starve the rest. */
   private restartCursor: string | null = null;
+  /**
+   * Same for the dead window (TC-14 L-5): a row whose run is still alive (or whose escalation failed) does NOT leave the window, so a
+   * stateless scan from the head would revisit the same `cap` rows forever and never reach a dead run behind them.
+   */
+  private deadCursor: string | null = null;
 
   constructor(
     private readonly store: StaleResolvingStore,
@@ -103,8 +108,8 @@ export class BlueprintRestartSweep {
     const restartTo = new Date(at.getTime() - this.restartAfterMs);
     const out = { examined: 0, restarted: 0, escalated: 0, failed: 0 };
 
-    // dead first: each success leaves the window (the CAS changes the status), so the scan needs no cursor across ticks
-    await this.scan({ from: null, to: deadBefore }, null, async (row) => {
+    // dead first
+    this.deadCursor = await this.scan({ from: null, to: deadBefore }, this.deadCursor, async (row) => {
       out.examined += 1;
       try {
         if (!isRunDead(await this.starter.workflowState(row.id), at, this.options.deadAfterMs)) return; // alive: its own stall deadline decides

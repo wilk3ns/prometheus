@@ -30,7 +30,6 @@ export class KyselyValidationStore implements ValidationStore {
         .innerJoin('apps.slot_group as g', 'g.id', 'd.slot_group_id')
         .select([
           'd.id',
-          'd.applicant_id',
           'd.slot_group_id',
           'd.document_type',
           'd.mime',
@@ -56,7 +55,6 @@ export class KyselyValidationStore implements ValidationStore {
       const c = parsed.success ? parsed.data : {};
       return {
         documentId: d.id,
-        applicantId: d.applicant_id,
         slotGroupId: d.slot_group_id,
         documentType: d.document_type,
         mime: d.mime as DocumentMime,
@@ -113,25 +111,45 @@ export class KyselyValidationStore implements ValidationStore {
     });
   }
 
-  async findPrior(
-    applicantId: string,
-    documentType: string,
-    inputSha256: string,
-    excludeDocumentId: string,
-  ): Promise<PriorVerdict | undefined> {
+  async recordSandboxText(documentId: string, text: string | null): Promise<boolean> {
     const r = await this.db
-      .selectFrom('vault.document')
-      .select(['validation_status', 'report_json', 'expires_on'])
-      .where('applicant_id', '=', applicantId)
-      .where('document_type', '=', documentType)
-      .where('sha256', '=', inputSha256)
-      .where('id', '<>', excludeDocumentId)
-      .where('validation_status', 'in', [...FINAL])
-      .orderBy('created_at', 'desc')
-      .limit(1)
+      .updateTable('vault.document')
+      .set({ extracted_text: text, updated_at: sql`now()` })
+      .where('id', '=', documentId)
+      .where('validation_status', '=', 'VALIDATING')
       .executeTakeFirst();
-    if (r === undefined) return undefined;
-    const report: unknown = r.report_json;
+    return Number(r.numUpdatedRows) === 1;
+  }
+
+  async noteSandboxFailure(documentId: string): Promise<number> {
+    const r = await sql<{ sandbox_failures: number }>`
+      UPDATE vault.document SET sandbox_failures = sandbox_failures + 1, updated_at = now()
+       WHERE id = ${documentId}::uuid AND validation_status = 'VALIDATING'
+   RETURNING sandbox_failures`.execute(this.db);
+    return r.rows[0]?.sandbox_failures ?? Number.MAX_SAFE_INTEGER;
+  }
+
+  /**
+   * The prior verdict on the same bytes, keyed on the hash the SANDBOX measured (`report_json.input_sha256`), never on the client's
+   * declared hash: a document whose declaration lied (`INPUT_SHA256_MISMATCH`) must not lend its verdict to the real bytes of that hash.
+   */
+  async findPrior(
+    documentId: string,
+    documentType: string,
+    verifiedSha256: string,
+  ): Promise<PriorVerdict | undefined> {
+    const r = await sql<{ validation_status: string; report_json: unknown; expires_on: string | null }>`
+      SELECT p.validation_status, p.report_json, p.expires_on::text AS expires_on
+        FROM vault.document me
+        JOIN vault.document p ON p.applicant_id = me.applicant_id
+       WHERE me.id = ${documentId}::uuid AND p.id <> me.id
+         AND p.document_type = ${documentType}
+         AND p.report_json ->> 'input_sha256' = ${verifiedSha256}
+         AND p.validation_status IN ('VALIDATED','REJECTED','NEEDS_HUMAN_GLANCE')
+       ORDER BY p.created_at DESC LIMIT 1`.execute(this.db);
+    const row = r.rows[0];
+    if (row === undefined) return undefined;
+    const report = row.report_json;
     const reasons =
       typeof report === 'object' &&
       report !== null &&
@@ -140,23 +158,60 @@ export class KyselyValidationStore implements ValidationStore {
         ? (report.reason_codes.filter((x): x is string => typeof x === 'string') as DocumentReasonCode[])
         : [];
     return {
-      status: r.validation_status as PriorVerdict['status'],
+      status: row.validation_status as PriorVerdict['status'],
       reasons,
-      expiresOn: r.expires_on,
+      expiresOn: row.expires_on,
     };
   }
 
-  async applicantFacts(applicantId: string): Promise<ApplicantFacts> {
+  async judgeFacts(documentId: string): Promise<ApplicantFacts> {
     const a = await this.db
-      .selectFrom('identity.applicant')
-      .select(['dob', 'full_name_latin'])
-      .where('id', '=', applicantId)
+      .selectFrom('vault.document as d')
+      .innerJoin('identity.applicant as a', 'a.id', 'd.applicant_id')
+      .select(['a.dob', 'a.full_name_latin'])
+      .where('d.id', '=', documentId)
       .executeTakeFirst();
-    const dob = a?.dob;
-    return {
-      dob: dob ?? null,
-      fullNameLatin: a?.full_name_latin ?? null,
-    };
+    return { dob: a?.dob ?? null, fullNameLatin: a?.full_name_latin ?? null };
+  }
+
+  async recordMrzHmac(documentId: string, hmac: string): Promise<void> {
+    await this.db
+      .updateTable('vault.document')
+      .set({ icao_mrz_hmac: hmac })
+      .where('id', '=', documentId)
+      .where('validation_status', '=', 'VALIDATING')
+      .execute();
+  }
+
+  async referralInput(
+    documentId: string,
+  ): Promise<{ readonly applicantId: string; readonly icaoMrzHmac: string } | undefined> {
+    const r = await this.db
+      .selectFrom('vault.document')
+      .select(['applicant_id', 'icao_mrz_hmac'])
+      .where('id', '=', documentId)
+      .where('validation_status', '=', 'VALIDATED')
+      .executeTakeFirst();
+    if (r === undefined || r.icao_mrz_hmac === null) return undefined;
+    return { applicantId: r.applicant_id, icaoMrzHmac: r.icao_mrz_hmac };
+  }
+
+  async meterDocument(documentId: string, idempotencyKey: string): Promise<MeterVerdict> {
+    const d = await this.db
+      .selectFrom('vault.document')
+      .select(['applicant_id', 'slot_group_id'])
+      .where('id', '=', documentId)
+      .executeTakeFirst();
+    // a vanished document is not metered: the verdict step that follows finds the row gone
+    if (d === undefined) return 'SLOT_CAP';
+    return this.meter({
+      subsystem: 'DOC_VLM',
+      applicantId: d.applicant_id,
+      slotGroupId: d.slot_group_id,
+      applicationId: null,
+      seasonCode: this.seasonCode,
+      idempotencyKey,
+    });
   }
 
   meter(args: {
@@ -179,7 +234,8 @@ export class KyselyValidationStore implements ValidationStore {
         .where('id', '=', work.documentId)
         .forUpdate()
         .executeTakeFirst();
-      if (doc === undefined || doc.validation_status !== 'VALIDATING') return { applied: false };
+      if (doc === undefined) return { applied: false, missing: true };
+      if (doc.validation_status !== 'VALIDATING') return { applied: false, missing: false };
       const keep = verdict.status !== 'REJECTED';
       await trx
         .updateTable('vault.document')
@@ -187,6 +243,8 @@ export class KyselyValidationStore implements ValidationStore {
           validation_status: verdict.status,
           report_json: JSON.stringify({
             reason_codes: verdict.reasons,
+            // the hash the sandbox MEASURED: the key of the $0 verdict reuse (never the client's declaration)
+            input_sha256: facts.inputSha256,
             pages: facts.pages,
             preview_framing: facts.framing,
             doc_class: facts.docClass,
@@ -196,7 +254,9 @@ export class KyselyValidationStore implements ValidationStore {
           out_sha256: facts.outSha256,
           preview_sha256: facts.previewSha256,
           pades_present: facts.padesPresent,
-          extracted_text: keep ? facts.extractedText : null,
+          // the text was persisted by the sandbox step (CAS on VALIDATING); a refused document keeps none, nor the parked zone HMAC
+          ...(keep ? {} : { extracted_text: null }),
+          ...(verdict.status === 'VALIDATED' ? {} : { icao_mrz_hmac: null }),
           expires_on: verdict.status === 'VALIDATED' ? verdict.expiresOn : null,
           // the sandbox wrote these objects: the row owns them (and so the erasure trigger does) even for a refused document
           clean_blob: facts.cleanKey,
@@ -216,7 +276,7 @@ export class KyselyValidationStore implements ValidationStore {
           .set({ clean_blob: null, preview_blob: null })
           .where('id', '=', work.documentId)
           .execute();
-      return { applied: true };
+      return { applied: true, missing: false };
     });
   }
 
@@ -266,6 +326,9 @@ export class KyselyValidationStore implements ValidationStore {
   }
 }
 
+/** A claim that was never released (a crashed attempt) stops blocking after this long. */
+export const INFLIGHT_TTL_SECONDS = 120;
+
 /**
  * M10: one advisory lock per applicant serialises the count-and-insert, so ten concurrent confirms on one slot produce
  * exactly {cap} markers. The marker is keyed by the workflow step, so a retried step never counts twice.
@@ -279,10 +342,19 @@ export async function meterIn(
     readonly applicationId: string | null;
     readonly seasonCode: string;
     readonly idempotencyKey: string;
+    /** Essay review: claims (document + draft); an unreleased claim younger than {@link INFLIGHT_TTL_SECONDS} refuses with `IN_FLIGHT`. */
+    readonly inflightKey?: string;
   },
 ): Promise<MeterVerdict> {
   return runTx(db, 'DEFAULT', async (trx) => {
     await sql`SELECT pg_advisory_xact_lock(${meterLockKey(args.applicantId)})`.execute(trx);
+    if (args.inflightKey !== undefined) {
+      const running = await sql<{ n: string }>`
+        SELECT count(*) AS n FROM vault.metered_call
+         WHERE inflight_key = ${args.inflightKey} AND released_at IS NULL
+           AND created_at > now() - make_interval(secs => ${INFLIGHT_TTL_SECONDS})`.execute(trx);
+      if (Number(running.rows[0]?.n ?? 0) > 0) return 'IN_FLIGHT';
+    }
     const mine = await trx
       .selectFrom('vault.metered_call')
       .select('idempotency_key')
@@ -319,6 +391,7 @@ export async function meterIn(
         slot_group_id: args.slotGroupId,
         application_id: args.applicationId,
         season_code: args.seasonCode,
+        ...(args.inflightKey === undefined ? {} : { inflight_key: args.inflightKey }),
       })
       .execute();
     return 'OK';

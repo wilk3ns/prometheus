@@ -25,6 +25,8 @@ export async function countOpenMandatoryIn(trx: Trx, applicationId: string): Pro
     .select(({ fn }) => fn.countAll<string>().as('n'))
     .where('application_id', '=', applicationId)
     .where('is_mandatory', '=', true)
+    // only what is due at submission gates; post-admission and on-arrival items stay on the list (TC-15 H-3)
+    .where('phase', '=', 'SUBMISSION')
     .where('status', 'not in', ['VALIDATED', 'WAIVED'])
     .executeTakeFirstOrThrow();
   return Number(open.n);
@@ -48,11 +50,44 @@ export interface LinkOutcome {
   readonly validated: number;
   /** Items the document does NOT satisfy (a stricter sibling limit): NEEDS_REVISION. */
   readonly needsRevision: number;
-  /** Applications that moved COLLECTING_DOCS -> READY_TO_SUBMIT by this link. */
+  /** Applications that moved COLLECTING_DOCS -> READY_TO_SUBMIT by this link (one that regressed is demoted silently). */
   readonly ready: readonly string[];
 }
 
 const MAX_LOCK_ROUNDS = 3;
+
+/** Applications a document may still change: documents are being collected for them and their pack was not handed out. */
+const LINKABLE_STATUSES = ['COLLECTING_DOCS', 'READY_TO_SUBMIT'];
+
+/**
+ * Moves one locked application between COLLECTING_DOCS and READY_TO_SUBMIT to match its checklist: all mandatory items validated
+ * promotes it, a regressed item (an open mandatory item) demotes it. Anything else (SUBMITTED, closed) is never touched.
+ */
+export async function syncReadinessIn(
+  trx: Trx,
+  applicationId: string,
+): Promise<'READY' | 'REGRESSED' | undefined> {
+  const open = await countOpenMandatoryIn(trx, applicationId);
+  if (open === 0) {
+    const moved = await trx
+      .updateTable('apps.application')
+      .set({ status: 'READY_TO_SUBMIT', updated_at: sql`now()` })
+      .where('id', '=', applicationId)
+      .where('status', '=', 'COLLECTING_DOCS')
+      .returning('id')
+      .executeTakeFirst();
+    return moved === undefined ? undefined : 'READY';
+  }
+  const back = await trx
+    .updateTable('apps.application')
+    .set({ status: 'COLLECTING_DOCS', updated_at: sql`now()` })
+    .where('id', '=', applicationId)
+    .where('status', '=', 'READY_TO_SUBMIT')
+    .where('swap_locked_at', 'is', null)
+    .returning('id')
+    .executeTakeFirst();
+  return back === undefined ? undefined : 'REGRESSED';
+}
 
 /** Applications that own a checklist item of the slot group (an UNLOCKED read: it seeds the L4 set). */
 async function applicationsOfSlotIn(trx: Trx, slotGroupId: string): Promise<string[]> {
@@ -75,18 +110,22 @@ export async function linkDocumentIn(trx: Trx, req: LinkRequest): Promise<LinkOu
   let locked: string[];
   for (let round = 0; ; round += 1) {
     const seed = await applicationsOfSlotIn(trx, req.slotGroupId);
+    // every application of the slot is locked (L4 ascending) so the order never depends on the status read below; only the ones a
+    // document may still change are linked: a SUBMITTED / handed-over / swap-locked application is frozen (TC-14 MEDIUM-1)
     locked = (
       seed.length === 0
         ? []
         : await trx
             .selectFrom('apps.application')
-            .select('id')
+            .select(['id', 'status', 'swap_locked_at'])
             .where('id', 'in', seed)
             .where('applicant_id', '=', req.applicantId)
             .orderBy('id')
             .forUpdate()
             .execute()
-    ).map((r) => r.id);
+    )
+      .filter((r) => LINKABLE_STATUSES.includes(r.status) && r.swap_locked_at === null)
+      .map((r) => r.id);
     const again = await applicationsOfSlotIn(trx, req.slotGroupId);
     if (again.length === seed.length && again.every((id, i) => id === seed[i])) break;
     if (round + 1 >= MAX_LOCK_ROUNDS)
@@ -111,7 +150,7 @@ export async function linkDocumentIn(trx: Trx, req: LinkRequest): Promise<LinkOu
   const fits = documentSatisfies(facts, strictest, req.asOf.getTime());
   const items = await trx
     .selectFrom('apps.checklist_item')
-    .select(['id', 'application_id', 'status'])
+    .select(['id', 'application_id', 'status', 'linked_document_id'])
     .where('slot_group_id', '=', req.slotGroupId)
     .where('status', '<>', 'WAIVED')
     .orderBy('id')
@@ -121,6 +160,9 @@ export async function linkDocumentIn(trx: Trx, req: LinkRequest): Promise<LinkOu
   let needsRevision = 0;
   for (const item of items) {
     if (!locked.includes(item.application_id)) continue;
+    // a document that does NOT fit never displaces a VALIDATED one (a late stricter upload cannot demote a good item); one that fits
+    // replaces it (the latest valid document wins)
+    if (!fits && item.status === 'VALIDATED' && item.linked_document_id !== req.document.id) continue;
     await trx
       .updateTable('apps.checklist_item')
       .set({
@@ -135,15 +177,7 @@ export async function linkDocumentIn(trx: Trx, req: LinkRequest): Promise<LinkOu
   }
   const ready: string[] = [];
   for (const applicationId of locked) {
-    if ((await countOpenMandatoryIn(trx, applicationId)) !== 0) continue;
-    const moved = await trx
-      .updateTable('apps.application')
-      .set({ status: 'READY_TO_SUBMIT', updated_at: sql`now()` })
-      .where('id', '=', applicationId)
-      .where('status', '=', 'COLLECTING_DOCS')
-      .returning('id')
-      .executeTakeFirst();
-    if (moved !== undefined) ready.push(applicationId);
+    if ((await syncReadinessIn(trx, applicationId)) === 'READY') ready.push(applicationId);
   }
   return { validated, needsRevision, ready };
 }

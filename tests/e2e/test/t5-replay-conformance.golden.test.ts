@@ -12,6 +12,7 @@ import {
 } from '@prometheus/ai';
 import type { ModelFamily } from '@prometheus/contracts';
 import { RouterDocVlm, RouterEssayModel } from '../../../apps/core/src/modules/vault/infra/router-models.js';
+import { handlingOf } from '../../../apps/core/src/modules/vault/domain/requirement-handling.js';
 import {
   judgeBeforeModel,
   judgeWithModel,
@@ -120,12 +121,12 @@ describe('[T5-M-C][gate 6] RTE-doc.vlm over 50 synthetic items (REPLAY_CONFORMAN
     judge: typeof judgeWithModel = judgeWithModel,
   ): Promise<{ status: string; reasons: readonly string[]; called: boolean }> {
     const facts = {
-      documentType: i.declaredType,
+      handling: handlingOf(i.declaredType),
       mime: 'application/pdf' as const,
       sizeBytes: 1000,
       pages: 1,
       framing: i.framing,
-      extractedText: null,
+      textPresent: false,
     };
     const before = judgeBeforeModel(facts, constraintsOf(i));
     if (before !== undefined) return { status: before.status, reasons: before.reasons, called: false };

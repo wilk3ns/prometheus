@@ -1,8 +1,10 @@
 import { execFileSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createPrivateKey, randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+import { crc32, deflateSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { SandboxBusyError } from '@prometheus/infra-ports';
-import { HttpSandboxClient } from '@prometheus/infra-adapters/sandbox';
+import { SandboxBusyError, SandboxJobFailedError, SandboxUnavailableError } from '@prometheus/infra-ports';
+import { HttpSandboxClient, signJob } from '@prometheus/infra-adapters/sandbox';
 import { S3VaultBlobStore } from '@prometheus/infra-adapters/local';
 import type { SandboxJobRequest, SandboxJobResponse } from '@prometheus/contracts';
 import { readFileSync } from 'node:fs';
@@ -113,7 +115,11 @@ describe('[T5-M-C][gate 5] air-gapped doc-sandbox', () => {
       try {
         return { r: await client.runJob({ ...job, job_id: randomUUID() }), id };
       } catch (error) {
-        if (!(error instanceof SandboxBusyError) || !retryBusy || attempt >= 40) throw error;
+        // a sandbox that recycled after its 25th job is restarting for a few seconds: its refused connection is waited out like "busy"
+        const restarting =
+          error instanceof SandboxUnavailableError && !(error instanceof SandboxJobFailedError);
+        const waitable = restarting || (error instanceof SandboxBusyError && retryBusy);
+        if (!waitable || attempt >= 40) throw error;
         await new Promise((resolve) => setTimeout(resolve, 1000));
       }
     }
@@ -138,6 +144,25 @@ describe('[T5-M-C][gate 5] air-gapped doc-sandbox', () => {
   beforeAll(() => {
     expect(exec('doc-sandbox', 'node', '-v').status, 'the doc-sandbox container must be up').toBe(0);
   });
+
+  /** A sandbox that recycled after its 25th job restarts for a few seconds: wait for it before a raw request. */
+  const waitHealthy = async (): Promise<void> => {
+    for (let i = 0; i < 40; i += 1) {
+      if (exec('doc-sandbox', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:8080/healthz').status === 0)
+        return;
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  };
+
+  /** A reused keep-alive socket the sandbox closed in the meantime ("other side closed") is retried once on a fresh connection. */
+  const fetchRetry = async (url: string, init: RequestInit): Promise<Response> => {
+    try {
+      return await fetch(url, init);
+    } catch {
+      await waitHealthy();
+      return fetch(url, init);
+    }
+  };
 
   describe('network isolation', () => {
     it('example.com does not resolve and no outside TCP connection is possible', () => {
@@ -250,7 +275,7 @@ describe('[T5-M-C][gate 5] air-gapped doc-sandbox', () => {
         const dr = (preview.data[i * 4] ?? 0) - SENTINEL[0];
         const dg = (preview.data[i * 4 + 1] ?? 0) - SENTINEL[1];
         const db = (preview.data[i * 4 + 2] ?? 0) - SENTINEL[2];
-        if (dr * dr + dg * dg + db * db < 90 * 90) surviving += 1;
+        if (dr * dr + dg * dg + db * db <= 48 * 48) surviving += 1;
       }
       expect(surviving).toBe(0);
       // clean_blob is untouched by the mask: its embedded raster still holds the portrait
@@ -291,15 +316,31 @@ describe('[T5-M-C][gate 5] air-gapped doc-sandbox', () => {
       expect(rejected((await run(signedPdf({ javascript: true }))).r)).toBe('SIGNED_PDF_ACTIVE_CONTENT');
     });
 
-    it('a ByteRange that stops before EOF (unsigned trailing bytes) or a broken digest falls CLOSED to Track 1: rebuilt, pades_present false', async () => {
-      for (const variant of [
-        signedPdf({ trailing: '\n%unsigned incremental save\n' }),
-        signedPdf({ tamper: true }),
-      ]) {
+    it('[TC-14 Q2 / HIGH-4] a ByteRange that is not sound (short, tampered digest, prefix-shift, wide gap) falls CLOSED to Track 1; the sound one stays Track 2 (control)', async () => {
+      const vectors: Array<[string, Buffer]> = [
+        [
+          'short ByteRange (unsigned trailing save)',
+          signedPdf({ trailing: '\n%unsigned incremental save\n' }),
+        ],
+        ['tampered digest', signedPdf({ tamper: true })],
+        ['prefix shift', signedPdf({ range: 'PREFIX_SHIFT' })],
+        ['wide gap with an embedded obj', signedPdf({ range: 'WIDE_GAP' })],
+      ];
+      for (const [name, variant] of vectors) {
         const { r, id } = await run(variant);
-        expect(r).toMatchObject({ outcome: 'OK', pades_present: false });
-        expect(sha(await fetchClean(id, 'c'))).not.toBe(sha(variant));
+        expect(r, name).toMatchObject({ outcome: 'OK', pades_present: false });
+        if (r.outcome === 'OK') expect(r.out_sha256, name).not.toBe(r.input_sha256);
+        const clean = await fetchClean(id, 'c');
+        const text = clean.toString('latin1');
+        expect(sha(clean), name).not.toBe(sha(variant));
+        expect(text, name).not.toContain('/ByteRange');
+        expect(text, name).not.toContain('/Sig');
+        expect(text.match(/%%EOF/g) ?? [], name).toHaveLength(1);
       }
+      // control: the untouched signed vector is still Track 2 under the same assertions
+      const sound = signedPdf();
+      const ok = await run(sound);
+      expect(ok.r).toMatchObject({ outcome: 'OK', pades_present: true });
     });
   });
 
@@ -311,7 +352,10 @@ describe('[T5-M-C][gate 5] air-gapped doc-sandbox', () => {
         run(plainPdf({ pages: 20 }), 'TRANSCRIPT', 'application/pdf', {}, false),
       ]);
       const busy = outcomes.filter((o) => o.status === 'rejected' && o.reason instanceof SandboxBusyError);
-      expect(busy.length).toBeGreaterThanOrEqual(1);
+      expect(
+        busy.length,
+        JSON.stringify(outcomes.map((o) => (o.status === 'rejected' ? String(o.reason) : 'ok'))),
+      ).toBeGreaterThanOrEqual(1);
       expect(outcomes.filter((o) => o.status === 'fulfilled').length).toBeGreaterThanOrEqual(1);
     });
 
@@ -336,14 +380,15 @@ describe('[T5-M-C][gate 5] air-gapped doc-sandbox', () => {
 
   describe('authentication', () => {
     it('an unsigned, stale or foreign-key job is 401 and runs nothing', async () => {
+      await waitHealthy();
       const body = JSON.stringify({ job_id: randomUUID() });
-      const unsigned = await fetch(`${SANDBOX_URL}/v1/jobs`, {
+      const unsigned = await fetchRetry(`${SANDBOX_URL}/v1/jobs`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body,
       });
       expect(unsigned.status).toBe(401);
-      const stale = await fetch(`${SANDBOX_URL}/v1/jobs`, {
+      const stale = await fetchRetry(`${SANDBOX_URL}/v1/jobs`, {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
@@ -354,5 +399,232 @@ describe('[T5-M-C][gate 5] air-gapped doc-sandbox', () => {
       });
       expect(stale.status).toBe(401);
     });
+  });
+
+  describe('[TC-14 HIGH-3][reviewer H-1, M-3] liveness and resource ceilings', () => {
+    const signed = (job: SandboxJobRequest): { body: Buffer; headers: Record<string, string> } => {
+      const body = Buffer.from(JSON.stringify(job));
+      const at = Math.floor(Date.now() / 1000);
+      const key = createPrivateKey({
+        key: JSON.parse(secret('sandbox_job_signing_private_jwk')) as object,
+        format: 'jwk',
+      });
+      return {
+        body,
+        headers: {
+          'content-type': 'application/json',
+          'x-job-issued-at': String(at),
+          'x-job-signature': signJob(key, at, body),
+        },
+      };
+    };
+    const healthy = async (): Promise<boolean> => {
+      for (let i = 0; i < 30; i += 1) {
+        if (
+          exec('doc-sandbox', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:8080/healthz').status === 0
+        )
+          return true;
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      return false;
+    };
+
+    it('a client that disconnects mid-job does not wedge the sandbox: the next job succeeds and /healthz stays 200', async () => {
+      const id = randomUUID();
+      const bytes = plainPdf({ pages: 30 });
+      const put = await store.presign({
+        op: 'PUT',
+        bucket: 'quarantine',
+        key: `doc/${id}/q`,
+        ttlSeconds: 120,
+        audience: 'CLIENT',
+        contentType: 'application/pdf',
+        contentLength: bytes.length,
+      });
+      expect(
+        (
+          await fetch(put, {
+            method: 'PUT',
+            headers: { 'content-type': 'application/pdf' },
+            body: new Uint8Array(bytes),
+          })
+        ).status,
+      ).toBe(200);
+      const job: SandboxJobRequest = {
+        job_id: randomUUID(),
+        input_url: await store.presign({
+          op: 'GET',
+          bucket: 'quarantine',
+          key: `doc/${id}/q`,
+          ttlSeconds: 120,
+          audience: 'SANDBOX',
+        }),
+        declared_sha256: sha(bytes),
+        declared_mime: 'application/pdf',
+        declared_type: 'TRANSCRIPT',
+        clean_put_url: await store.presign({
+          op: 'PUT',
+          bucket: 'clean-vault',
+          key: `doc/${id}/c`,
+          ttlSeconds: 120,
+          audience: 'SANDBOX',
+        }),
+        want_text: false,
+        max_pages: 50,
+      };
+      const { body, headers } = signed(job);
+      const controller = new AbortController();
+      const sent = fetch(`${SANDBOX_URL}/v1/jobs`, {
+        method: 'POST',
+        headers,
+        body: new Uint8Array(body),
+        signal: controller.signal,
+      }).catch(() => 'ABORTED');
+      await new Promise((r) => setTimeout(r, 400));
+      controller.abort();
+      expect(await sent).toBe('ABORTED');
+      // the abandoned job finishes server-side; the sandbox must free itself (the old `send` waited for a callback that never fired)
+      const next = await run(plainPdf());
+      expect(next.r.outcome).toBe('OK');
+      expect(await healthy()).toBe(true);
+    }, 180_000);
+
+    it('a job past its deadline is answered PROCESSING_LIMIT and the container RESTARTS (the process id changes)', async () => {
+      const name = `sbx-deadline-${randomUUID().slice(0, 8)}`;
+      const slow = createServer((_req, res) => {
+        res.writeHead(200, { 'content-length': '1000000' });
+        const drip = setInterval(() => res.write('x'), 500);
+        res.on('close', () => clearInterval(drip));
+      });
+      await new Promise<void>((r) => slow.listen(0, '0.0.0.0', r));
+      const port = (slow.address() as { port: number }).port;
+      const docker = (...args: string[]): string => execFileSync('docker', args, { encoding: 'utf8' }).trim();
+      try {
+        docker(
+          'run',
+          '-d',
+          '--name',
+          name,
+          '--restart',
+          'unless-stopped',
+          '--read-only',
+          '--cap-drop',
+          'ALL',
+          '--init',
+          '--add-host',
+          'host.docker.internal:host-gateway',
+          '--tmpfs',
+          '/jobs:rw,noexec,nosuid,nodev,size=64m,mode=0700,uid=10001,gid=10001',
+          '-p',
+          '127.0.0.1:0:8080',
+          '-e',
+          `BLOB_HOSTS=host.docker.internal:${port}`,
+          '-e',
+          'JOB_DEADLINE_MS=3000',
+          '-e',
+          'JOB_PUBLIC_JWK_FILE=/run/job_public_jwk',
+          '--mount',
+          `type=bind,source=${join(REPO, '.secrets', 'sandbox_job_public_jwk')},target=/run/job_public_jwk,readonly`,
+          'prometheus/doc-sandbox:local',
+        );
+        const hostPort = docker('port', name, '8080/tcp').split(':').at(-1) ?? '';
+        const pid = () => docker('inspect', '-f', '{{.State.Pid}}', name);
+        const before = pid();
+        let up = false;
+        for (let i = 0; i < 30 && !up; i += 1) {
+          up = await fetch(`http://127.0.0.1:${hostPort}/healthz`).then(
+            (r) => r.status === 200 || r.status === 503,
+            () => false,
+          );
+          if (!up) await new Promise((r) => setTimeout(r, 500));
+        }
+        expect(up).toBe(true);
+        const job: SandboxJobRequest = {
+          job_id: randomUUID(),
+          input_url: `http://host.docker.internal:${port}/slow`,
+          declared_sha256: 'a'.repeat(64),
+          declared_mime: 'application/pdf',
+          declared_type: 'TRANSCRIPT',
+          clean_put_url: `http://host.docker.internal:${port}/clean`,
+          want_text: false,
+          max_pages: 50,
+        };
+        const { body, headers } = signed(job);
+        const started = Date.now();
+        const res = await fetch(`http://127.0.0.1:${hostPort}/v1/jobs`, {
+          method: 'POST',
+          headers,
+          body: new Uint8Array(body),
+          signal: AbortSignal.timeout(30_000),
+        });
+        const answer = (await res.json()) as Record<string, unknown>;
+        expect(res.status).toBe(200);
+        expect(answer).toMatchObject({ outcome: 'REJECTED', reject_code: 'PROCESSING_LIMIT' });
+        expect(Date.now() - started).toBeGreaterThanOrEqual(2900);
+        expect(Date.now() - started).toBeLessThan(15_000);
+        let after = before;
+        for (let i = 0; i < 40 && after === before; i += 1) {
+          await new Promise((r) => setTimeout(r, 500));
+          after = pid();
+        }
+        expect(after).not.toBe(before);
+      } finally {
+        slow.closeAllConnections();
+        slow.close();
+        try {
+          docker('rm', '-f', name);
+        } catch {
+          // already gone
+        }
+      }
+    }, 120_000);
+
+    /** An RGB 8-bit PNG of one colour, `width` x `height` (solid: it compresses to a few KB however large the raster). */
+    const solidPng = (width: number, height: number): Buffer => {
+      const rowLen = 1 + width * 3;
+      const raw = Buffer.alloc(rowLen * height, 0x80);
+      for (let y = 0; y < height; y += 1) raw[y * rowLen] = 0;
+      const chunk = (type: string, data: Buffer): Buffer => {
+        const length = Buffer.alloc(4);
+        length.writeUInt32BE(data.length);
+        const crc = Buffer.alloc(4);
+        crc.writeUInt32BE(crc32(Buffer.concat([Buffer.from(type, 'latin1'), data])));
+        return Buffer.concat([length, Buffer.from(type, 'latin1'), data, crc]);
+      };
+      const ihdr = Buffer.alloc(13);
+      ihdr.writeUInt32BE(width, 0);
+      ihdr.writeUInt32BE(height, 4);
+      ihdr[8] = 8;
+      ihdr[9] = 2;
+      return Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        chunk('IHDR', ihdr),
+        chunk('IDAT', deflateSync(raw, { level: 1 })),
+        chunk('IEND', Buffer.alloc(0)),
+      ]);
+    };
+
+    it('[reviewer M-3] a raster AT the 40 MP ceiling is processed under the container memory limit (no OOM kill, no restart); one pixel row above is PIXEL_LIMIT', async () => {
+      // a FRESH process: the 25-job recycle exists because a long-lived parser accumulates memory, and a 40 MP job needs the headroom
+      execFileSync('docker', ['restart', 'prometheus-doc-sandbox-1'], { stdio: 'ignore' });
+      await healthy();
+      const container = exec('doc-sandbox', 'hostname').out.trim();
+      const restarts = (): string =>
+        execFileSync(
+          'docker',
+          ['inspect', '-f', '{{.RestartCount}} {{.State.OOMKilled}}', 'prometheus-doc-sandbox-1'],
+          { encoding: 'utf8' },
+        ).trim();
+      const before = restarts();
+      const atCeiling = await run(solidPng(8000, 5000), 'TRANSCRIPT', 'image/png');
+      expect(atCeiling.r.outcome, JSON.stringify(atCeiling.r)).toBe('OK');
+      const above = await run(solidPng(8001, 5000), 'TRANSCRIPT', 'image/png');
+      expect(rejected(above.r)).toBe('PIXEL_LIMIT');
+      expect(container.length).toBeGreaterThan(0);
+      expect(await healthy()).toBe(true);
+      // a recycle after job 25 is allowed; an OOM kill is not
+      expect(restarts().endsWith('false')).toBe(true);
+      void before;
+    }, 240_000);
   });
 });

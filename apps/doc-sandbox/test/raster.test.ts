@@ -22,6 +22,7 @@ const H = 1000; // aspect 1.42: a TD3 bio page
 const SENTINEL: readonly [number, number, number] = [255, 0, 255];
 const PORTRAIT = { x0: 60, x1: 460, y0: 180, y1: 640 };
 const BAND_FROM = 780;
+const SURVIVOR_DISTANCE = 48;
 
 function bioPage(): Bitmap {
   const data = new Uint8Array(W * H * 4);
@@ -44,7 +45,8 @@ const sentinelPixels = (b: Bitmap): number => {
     const dr = (b.data[i * 4] ?? 0) - SENTINEL[0];
     const dg = (b.data[i * 4 + 1] ?? 0) - SENTINEL[1];
     const db = (b.data[i * 4 + 2] ?? 0) - SENTINEL[2];
-    if (dr * dr + dg * dg + db * db < 90 * 90) n += 1;
+    // TC-14 Q4: a survivor is a pixel within a Euclidean RGB distance of 48 of the sentinel (a JPEG-faithful portrait pixel is far closer)
+    if (dr * dr + dg * dg + db * db <= SURVIVOR_DISTANCE * SURVIVOR_DISTANCE) n += 1;
   }
   return n;
 };
@@ -73,6 +75,29 @@ describe('[T5-M-C][M8] the TD3 preview masks everything above the MRZ band', () 
     expect(sentinelPixels(viaJpeg)).toBe(0);
     expect(bandError(page, viaJpeg)).toBeLessThan(8);
     expect(bandError(page, masked)).toBe(0); // before the codec the band is byte identical
+  });
+
+  it('[TC-14 Q4] after mask + JPEG q95 the masked region is black within tolerance: mean <= 8/255, max <= 32/255 (a surviving ghost of the portrait would exceed it)', () => {
+    const viaJpeg = decodeJpeg(encodeJpeg(maskTd3(bioPage()), 95));
+    let sum = 0;
+    let max = 0;
+    let n = 0;
+    for (let y = 0; y < keepFromRow(H); y += 1)
+      for (let x = 0; x < W; x += 1)
+        for (let c = 0; c < 3; c += 1) {
+          const v = viaJpeg.data[(y * W + x) * 4 + c] ?? 0;
+          sum += v;
+          max = Math.max(max, v);
+          n += 1;
+        }
+    expect(sum / n).toBeLessThanOrEqual(8);
+    expect(max).toBeLessThanOrEqual(32);
+    // CONTROL: the unmasked page fails the same bound (the portrait is magenta, the page cream)
+    const raw = bioPage();
+    let rawMax = 0;
+    for (let y = 0; y < keepFromRow(H); y += 1)
+      for (let x = 0; x < W; x += 1) rawMax = Math.max(rawMax, raw.data[(y * W + x) * 4] ?? 0);
+    expect(rawMax).toBeGreaterThan(32);
   });
 
   it('the cut is on a JPEG MCU boundary at or below 72% of the height; everything above is OPAQUE black, not blurred', () => {

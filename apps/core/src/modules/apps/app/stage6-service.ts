@@ -57,6 +57,8 @@ export class Stage6Service {
         throw new ApiError('STATE_CONFLICT', `the application is ${r.status}, not READY_TO_SUBMIT`);
       case 'OPEN_SWAP_DELTA':
         throw new ApiError('STATE_CONFLICT', 'an upgrade payment for this application is still open');
+      case 'CHECKLIST_OPEN':
+        throw new ApiError('STATE_CONFLICT', `${r.open} mandatory documents are not validated`);
       case 'LOCKED':
         return {
           application_id: id,

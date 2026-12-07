@@ -40,7 +40,8 @@ export type RejectCode =
   | 'INPUT_TOO_LARGE'
   | 'TOO_MANY_PAGES'
   | 'PIXEL_LIMIT'
-  | 'PDF_UNPARSABLE';
+  | 'PDF_UNPARSABLE'
+  | 'PROCESSING_LIMIT';
 
 export type JobResult =
   | {
@@ -150,21 +151,20 @@ async function pdfJob(
   bytes: Buffer,
   inputSha: string,
 ): Promise<JobResult> {
-  const facts = await inspectPdf(dir, input, bytes.length);
+  const facts = await inspectPdf(dir, input, bytes);
   const passport = job.declared_type === PASSPORT_TYPE;
   const pageCap = passport ? PASSPORT_MAX_PAGES : Math.min(job.max_pages, 50);
   if (facts.pages > pageCap) return reject('TOO_MANY_PAGES', inputSha);
-  if (
-    (facts.maxBoxPoints.width / 72) * DPI > MAX_EDGE_PX ||
-    (facts.maxBoxPoints.height / 72) * DPI > MAX_EDGE_PX
-  )
+  const pxW = (facts.maxBoxPoints.width / 72) * DPI;
+  const pxH = (facts.maxBoxPoints.height / 72) * DPI;
+  if (pxW > MAX_EDGE_PX || pxH > MAX_EDGE_PX || pxW * pxH > MAX_PIXELS)
     return reject('PIXEL_LIMIT', inputSha);
   const text = job.want_text ? await pdfText(dir, input, MAX_TEXT_BYTES) : null;
 
   if (facts.hasSignature) {
     // a signed PDF with ANY active key is refused, whatever else it is
     if (facts.activeKeys.length > 0) return reject('SIGNED_PDF_ACTIVE_CONTENT', inputSha);
-    if (facts.byteRangeCoversEof && (await signaturesDigestValid(dir, input))) {
+    if (facts.byteRangesSound && (await signaturesDigestValid(dir, input))) {
       // Track 2: verified + clean -> the ORIGINAL bytes, never mutated (pades_present is NOT proof of authenticity: no trust anchor)
       const first = await renderPage(dir, input, 1);
       return finishRaster(config, job, {

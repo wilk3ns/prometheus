@@ -13,6 +13,10 @@ export {
 export {
   DocumentService,
   LINK_TTL_SECONDS,
+  MAX_OPEN_UPLOADS,
+  SANDBOX_JOBS_PER_HOUR,
+  UNCONFIRMED_UPLOAD_TTL_MS,
+  UPLOAD_SLOTS_PER_HOUR,
   type DocumentStore,
   type DocumentValidationPort,
 } from './app/document-service.js';
@@ -26,6 +30,12 @@ export { RouterDocVlm, RouterEssayModel } from './infra/router-models.js';
 export {
   registerDocumentWorkflow,
   documentWorkflowId,
+  retryBudgetSeconds,
+  type DocumentWorkflowOptions,
+  sandboxWorkflowId,
+  SANDBOX_QUEUE,
+  SANDBOX_STEP_RETRY,
   type DocumentWorkflowPort,
+  type WorkflowState,
 } from './infra/dbos-validate.js';
 export { vaultRoutes } from './http/routes.js';

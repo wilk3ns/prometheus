@@ -10,12 +10,12 @@
     "start": "node dist/main.js"
   },
   "dependencies": {
-    "jpeg-js": "^0.4.4"
+    "jpeg-js": "0.4.4"
   },
   "devDependencies": {
     "@prometheus/contracts": "workspace:*",
     "@prometheus/infra-adapters": "workspace:*",
     "@prometheus/infra-ports": "workspace:*",
-    "jpeg-js": "^0.4.4"
+    "jpeg-js": "0.4.4"
   }
 }

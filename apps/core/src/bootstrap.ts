@@ -52,7 +52,7 @@ import type {
   Stage6Service,
 } from './modules/apps/index.js';
 import type { RouteSpec } from './http/context.js';
-import { BlobErasureDrainer } from './modules/vault/index.js';
+import { BlobErasureDrainer, type DocumentWorkflowOptions } from './modules/vault/index.js';
 
 /**
  * Wiring of apps/core (the only place services are assembled; adapters come from composition/dev.ts or
@@ -132,14 +132,23 @@ export interface CoreRuntimeOptions {
   readonly blueprintWiki?: (real: BlueprintWikiPort) => BlueprintWikiPort;
   /** Wraps the WF-02 starter that the settlement handlers and the restart sweep use (an IT that must observe or withhold starts). */
   readonly blueprintStarter?: (real: BlueprintStarter) => BlueprintStarter;
+  /** Wraps the doc-sandbox client (an IT that must observe job concurrency, slow a job or make it fail). Never set in production. */
+  /** Shortens the WF-04 step retry schedules (an IT that must exhaust them). Never set in production. */
+  readonly vaultWorkflow?: DocumentWorkflowOptions;
+  /**
+   * Replaces or removes adapters before anything is composed from them (an IT that must observe sandbox concurrency, or compose WITHOUT
+   * the document pipeline as production does until T8). Never set in production.
+   */
+  readonly wrapAdapters?: (real: CoreAdapters) => CoreAdapters;
 }
 
 export async function openCoreRuntime(
   config: CoreConfig,
   ai: AiConfig,
-  adapters: CoreAdapters,
+  composed: CoreAdapters,
   options: CoreRuntimeOptions = {},
 ): Promise<CoreRuntime> {
+  const adapters = options.wrapAdapters === undefined ? composed : options.wrapAdapters(composed);
   const { secrets } = adapters;
   const password = await secrets.getSecret('app_core_db_password');
   const db = await connectAs('app_core', {
@@ -230,8 +239,10 @@ export async function openCoreRuntime(
     config,
     adapters,
     router,
+    rateLimit: adapters.rateLimit,
     notices: commerce.apps.notices,
     referrals: commerce.mrzReferrals,
+    ...(options.vaultWorkflow === undefined ? {} : { workflow: options.vaultWorkflow }),
     mrzPepper: adapters.sandbox === undefined ? '' : await secrets.getSecret('commerce_mrz_pepper'),
     log,
   });
@@ -305,6 +316,8 @@ export async function openCoreRuntime(
   await launchCoreDurable(
     `postgres://dbos_sys:${encodeURIComponent(dbosPassword)}@${pg.host}:${pg.directPort}/${pg.database}?sslmode=${pg.sslmode}`,
   );
+  // a DBOS queue is a row in the system database: it exists only once DBOS has launched
+  await vault.prepare();
 
   return {
     db,

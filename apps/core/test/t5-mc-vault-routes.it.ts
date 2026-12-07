@@ -197,13 +197,13 @@ describe('[T5-M-C][gate 6] vault routes', () => {
       ).body['document_id'],
     );
     expect(
-      (await api(b.s, 'POST', `/documents/${id}/essay-review`, { application_id: b.app.id })).status,
+      (await api(b.s, 'POST', `/documents/${id}/essay-review`, { application_id: b.app.id }, true)).status,
     ).toBe(404);
     expect(
-      (await api(a.s, 'POST', `/documents/${id}/essay-review`, { application_id: b.app.id })).status,
+      (await api(a.s, 'POST', `/documents/${id}/essay-review`, { application_id: b.app.id }, true)).status,
     ).toBe(404);
     expect(
-      (await api(a.s, 'POST', `/documents/${id}/essay-review`, { application_id: a.app.id })).status,
+      (await api(a.s, 'POST', `/documents/${id}/essay-review`, { application_id: a.app.id }, true)).status,
     ).toBe(409);
     expect((await api(a.s, 'GET', `/essay-reviews/${randomUUID()}`)).status).toBe(404);
   }, 90_000);

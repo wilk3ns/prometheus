@@ -8,7 +8,12 @@ export class PngUnsupported extends Error {
 
 const SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const CHANNELS: Readonly<Record<number, number>> = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
-export const MAX_PIXELS = 10_000 * 10_000;
+/**
+ * Pixel ceiling of every decoded or rendered raster. 40 MP = 160 MB of RGBA, a few copies of which (decode, re-encode, mask) fit
+ * the 1536 MiB container with the parsers' own ceilings; 100 MP did not (a hostile 100 MP image OOM-killed the container, and the
+ * retry loop did it again). A test at exactly the ceiling runs under the real memory limit.
+ */
+export const MAX_PIXELS = 40_000_000;
 
 export interface Bitmap {
   readonly width: number;

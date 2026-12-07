@@ -1,6 +1,7 @@
 import type { DocumentMime } from '@prometheus/contracts';
 import { runTx, type Database } from '@prometheus/db';
 import { sql } from 'kysely';
+import { retentionPurgeAfter } from '../../apps/index.js';
 import type { ConfirmResult, DocumentRow, DocumentStore } from '../app/document-service.js';
 
 /** Upload slots, confirms and reads of `vault.document` over `app_core`; every query is scoped to the caller's applicant id. */
@@ -117,6 +118,79 @@ export class KyselyDocumentStore implements DocumentStore {
       .limit(limit)
       .execute();
     return rows.map((r) => r.id);
+  }
+
+  /** WF-21: documents that sit in VALIDATING and have not moved since `olderThan` (their run may have died without a verdict). */
+  async stuckValidating(olderThan: Date, limit: number): Promise<string[]> {
+    const rows = await this.db
+      .selectFrom('vault.document')
+      .select('id')
+      .where('validation_status', '=', 'VALIDATING')
+      .where('updated_at', '<', olderThan)
+      .orderBy('updated_at')
+      .limit(limit)
+      .execute();
+    return rows.map((r) => r.id);
+  }
+
+  /** Uploads the applicant has opened and not confirmed yet (the open-upload cap of reviewer M-4). */
+  async countOpenUploads(applicantId: string): Promise<number> {
+    const r = await this.db
+      .selectFrom('vault.document')
+      .select(({ fn }) => fn.countAll<string>().as('n'))
+      .where('applicant_id', '=', applicantId)
+      .where('validation_status', '=', 'PENDING')
+      .where('sha256', 'is', null)
+      .executeTakeFirstOrThrow();
+    return Number(r.n);
+  }
+
+  /**
+   * WF-21: an upload slot that was never confirmed within `olderThan` is deleted; the document trigger enqueues its quarantine
+   * object for erasure in the same transaction (H5), so an abandoned presigned PUT leaves neither a row nor an object behind.
+   */
+  async deleteUnconfirmed(olderThan: Date, limit: number): Promise<number> {
+    const r = await sql<{ id: string }>`
+      DELETE FROM vault.document
+       WHERE id IN (SELECT id FROM vault.document
+                     WHERE validation_status = 'PENDING' AND sha256 IS NULL AND created_at < ${olderThan}
+                     ORDER BY created_at, id LIMIT ${limit} FOR UPDATE SKIP LOCKED)
+   RETURNING id`.execute(this.db);
+    return r.rows.length;
+  }
+
+  /**
+   * WF-21 (the ONLY writer of `purge_after`, TC-14 MEDIUM-2): for every applicant whose active applications all have a final answer
+   * and whose documents carry no clock yet, sets `purge_after` to the date `retentionPurgeAfter` implies. Reads `apps.application`
+   * without locks and writes only vault rows, so it can never close a lock cycle with Stage 6 `decide`.
+   */
+  async startRetentionClocks(limit: number): Promise<number> {
+    const applicants = await sql<{ applicant_id: string }>`
+      SELECT DISTINCT a.applicant_id
+        FROM apps.application a
+       WHERE a.status = 'DECISION_RECEIVED'
+         AND EXISTS (SELECT 1 FROM vault.document d WHERE d.applicant_id = a.applicant_id AND d.purge_after IS NULL)
+       LIMIT ${limit}`.execute(this.db);
+    let started = 0;
+    for (const { applicant_id: applicantId } of applicants.rows) {
+      const apps = await this.db
+        .selectFrom('apps.application')
+        .select(['status', 'decision_outcome', 'decided_at'])
+        .where('applicant_id', '=', applicantId)
+        .execute();
+      const purgeAfter = retentionPurgeAfter(
+        apps.map((r) => ({ status: r.status, decisionOutcome: r.decision_outcome, decidedAt: r.decided_at })),
+      );
+      if (purgeAfter === null) continue;
+      const r = await this.db
+        .updateTable('vault.document')
+        .set({ purge_after: purgeAfter, updated_at: sql`now()` })
+        .where('applicant_id', '=', applicantId)
+        .where('purge_after', 'is', null)
+        .executeTakeFirst();
+      started += Number(r.numUpdatedRows);
+    }
+    return started;
   }
 
   /**

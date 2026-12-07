@@ -89,6 +89,12 @@ export interface SignedOptions {
   readonly trailing?: string;
   /** Sign, then corrupt one signed byte (the CMS digest no longer matches). */
   readonly tamper?: boolean;
+  /**
+   * A /ByteRange the digest still VERIFIES but that is not sound (TC-14 HIGH-4), so only the structural check can refuse it:
+   *  - `PREFIX_SHIFT`: the signed range starts at byte 9 (the header and its first bytes are unsigned); `r[2]+r[3]` is still the file size.
+   *  - `WIDE_GAP`: the unsigned gap swallows an embedded `obj` after the `/Contents` string and ends on a `>`.
+   */
+  readonly range?: 'PREFIX_SHIFT' | 'WIDE_GAP';
 }
 
 /** A PDF with a REAL detached CMS signature (self-signed key made by `openssl`): ByteRange 0..EOF unless `trailing` is set. */
@@ -111,23 +117,28 @@ export function signedPdf(o: SignedOptions = {}): Buffer {
     5,
     '<< /Type /Annot /Subtype /Widget /FT /Sig /Rect [0 0 0 0] /P 3 0 R /T (Sig1) /F 132 /V 6 0 R >>',
   );
-  const placeholder = `<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 0000000000 0000000000 0000000000] /Contents <${'0'.repeat(SIG_HEX)}> /M (D:20260101000000Z) >>`;
+  const unsigned =
+    o.range === 'WIDE_GAP' ? ' /Unsigned (7 0 obj << /OpenAction << /S /JavaScript >> >> endobj)' : '';
+  const placeholder = `<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 0000000000 0000000000 0000000000] /Contents <${'0'.repeat(SIG_HEX)}>${unsigned} /M (D:20260101000000Z) >>`;
   d.object(6, placeholder);
   const file = d.finish();
   const text = file.toString('latin1');
   const lt = text.indexOf('<', text.indexOf('/Contents <') + '/Contents '.length - 1);
-  const gt = text.indexOf('>', lt) + 1;
+  const hexEnd = text.indexOf('>', lt) + 1;
+  // the gap of a sound range is exactly `<hex>`; WIDE_GAP extends it to the closing `>>` of the signature dictionary
+  const gt = o.range === 'WIDE_GAP' ? text.indexOf(' >>', text.indexOf('/M (D:', hexEnd)) + 3 : hexEnd;
+  const from = o.range === 'PREFIX_SHIFT' ? 9 : 0;
   const total = file.length + (o.trailing?.length ?? 0);
-  const range = `[0 ${String(lt).padStart(10, '0')} ${String(gt).padStart(10, '0')} ${String(file.length - gt).padStart(10, '0')}]`;
+  const range = `[${from} ${String(lt - from).padStart(10, '0')} ${String(gt).padStart(10, '0')} ${String(file.length - gt).padStart(10, '0')}]`;
   const patched = Buffer.from(text.replace('[0 0000000000 0000000000 0000000000]', range), 'latin1');
-  const signedBytes = Buffer.concat([patched.subarray(0, lt), patched.subarray(gt)]);
+  const signedBytes = Buffer.concat([patched.subarray(from, lt), patched.subarray(gt)]);
   const cms = cmsSign(signedBytes);
   const hex = cms.toString('hex').padEnd(SIG_HEX, '0');
   if (hex.length > SIG_HEX) throw new Error('signature does not fit the placeholder');
   const signed = Buffer.concat([
     patched.subarray(0, lt + 1),
     Buffer.from(hex, 'latin1'),
-    patched.subarray(gt - 1),
+    patched.subarray(hexEnd - 1),
   ]);
   if (o.tamper === true) signed[40] = (signed[40] ?? 0) ^ 0xff;
   void total;

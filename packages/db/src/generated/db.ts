@@ -67,6 +67,7 @@ export interface AppsChecklistItem {
   id: string;
   is_mandatory: Generated<boolean>;
   linked_document_id: string | null;
+  phase: Generated<string>;
   requirement_code: string;
   slot_group_id: string;
   status: Generated<string>;
@@ -669,6 +670,7 @@ export interface VaultDocument {
   document_type: string;
   expires_on: string | null;
   extracted_text: string | null;
+  icao_mrz_hmac: string | null;
   id: string;
   quarantine_blob: string | null;
   mime: string;
@@ -678,6 +680,7 @@ export interface VaultDocument {
   preview_sha256: string | null;
   purge_after: Timestamp | null;
   report_json: Generated<Json>;
+  sandbox_failures: Generated<number>;
   sha256: string | null;
   size_bytes: Int8;
   slot_group_id: string;
@@ -702,6 +705,8 @@ export interface VaultMeteredCall {
   application_id: string | null;
   created_at: Generated<Timestamp>;
   idempotency_key: string;
+  inflight_key: string | null;
+  released_at: Timestamp | null;
   season_code: string;
   slot_group_id: string | null;
   subsystem: string;

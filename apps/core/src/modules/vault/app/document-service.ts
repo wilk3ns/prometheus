@@ -5,11 +5,22 @@ import {
   type DocumentView,
   type UploadUrlRequest,
 } from '@prometheus/contracts';
-import type { VaultBlobStorePort } from '@prometheus/infra-ports';
+import type { RateLimitPort, VaultBlobStorePort } from '@prometheus/infra-ports';
 import type { IdGen } from '@prometheus/kernel';
 
 /** `<= 5 min` for every link the vault hands out (ENG-T5 5.2). */
 export const LINK_TTL_SECONDS = 300;
+
+/**
+ * Per-applicant limits of the upload surface (reviewer M-4): the sandbox is a shared, single-file resource, so one student must not be
+ * able to fill its queue or the quarantine bucket. Numbers: 30 upload slots and 20 confirms (= sandbox jobs) per hour, at most 10 slots
+ * open (unconfirmed) at once; a slot unconfirmed for 30 minutes is deleted by the WF-21 sweep together with its quarantine object.
+ */
+export const UPLOAD_SLOTS_PER_HOUR = 30;
+export const SANDBOX_JOBS_PER_HOUR = 20;
+export const MAX_OPEN_UPLOADS = 10;
+export const UNCONFIRMED_UPLOAD_TTL_MS = 30 * 60_000;
+const HOUR_SECONDS = 3600;
 
 export interface DocumentRow {
   readonly id: string;
@@ -39,6 +50,8 @@ export interface DocumentStore {
     readonly sizeBytes: number;
   }): Promise<{ readonly documentType: string; readonly quarantineKey: string } | undefined>;
   find(applicantId: string, documentId: string): Promise<DocumentRow | undefined>;
+  /** Slots the applicant has opened and not confirmed. */
+  countOpenUploads(applicantId: string): Promise<number>;
   /** Stores the client's hash once (a different second hash is a conflict). */
   confirm(applicantId: string, documentId: string, sha256: string): Promise<ConfirmResult>;
 }
@@ -52,6 +65,7 @@ export interface DocumentServiceDeps {
   readonly store: DocumentStore;
   readonly blobs: VaultBlobStorePort;
   readonly validation: DocumentValidationPort;
+  readonly rateLimit: RateLimitPort;
   readonly ids: IdGen;
   readonly now: () => Date;
 }
@@ -64,6 +78,15 @@ export class DocumentService {
   constructor(private readonly d: DocumentServiceDeps) {}
 
   async uploadUrl(applicantId: string, body: UploadUrlRequest): Promise<Record<string, unknown>> {
+    const rate = await this.d.rateLimit.hit(
+      `vault-upload:${applicantId}`,
+      UPLOAD_SLOTS_PER_HOUR,
+      HOUR_SECONDS,
+    );
+    if (!rate.allowed)
+      throw new ApiError('RATE_LIMITED', undefined, { retryAfterSeconds: rate.retryAfterSeconds });
+    if ((await this.d.store.countOpenUploads(applicantId)) >= MAX_OPEN_UPLOADS)
+      throw new ApiError('RATE_LIMITED', 'too many unconfirmed uploads', { retryAfterSeconds: 60 });
     const id = this.d.ids.next();
     const slot = await this.d.store.createUpload({
       id,
@@ -100,6 +123,16 @@ export class DocumentService {
     if (doc === undefined) throw new ApiError('NOT_FOUND');
     if (doc.status !== 'PENDING' && doc.status !== 'VALIDATING')
       throw new ApiError('STATE_CONFLICT', `the document is ${doc.status}`);
+    // a confirm that finds the run already going (a retried request) does not cost a new sandbox job
+    if (doc.status === 'PENDING') {
+      const rate = await this.d.rateLimit.hit(
+        `vault-sandbox:${applicantId}`,
+        SANDBOX_JOBS_PER_HOUR,
+        HOUR_SECONDS,
+      );
+      if (!rate.allowed)
+        throw new ApiError('RATE_LIMITED', undefined, { retryAfterSeconds: rate.retryAfterSeconds });
+    }
     if (doc.quarantineKey === null) throw new ApiError('STATE_CONFLICT', 'the upload slot is closed');
     const stored = await this.d.blobs.head('quarantine', doc.quarantineKey);
     if (stored === undefined) throw new ApiError('STATE_CONFLICT', 'no upload was received');

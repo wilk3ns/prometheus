@@ -10,7 +10,7 @@
   "note": "t5 doc-vlm dv-044",
   "response": {
     "kind": "GENERATE",
-    "text": "{\"doc_class\":\"PASSPORT_BIO\",\"confidence\":0.96,\"tamper_flags\":[],\"mrz_lines\":null,\"printed_name_latin\":null,\"expiry_date\":null}",
+    "text": "{\"doc_class\":\"LETTER\",\"confidence\":0.95,\"tamper_flags\":[],\"mrz_lines\":null,\"printed_name_latin\":null,\"expiry_date\":null}",
     "inputTokens": 1800,
     "outputTokens": 260
   }

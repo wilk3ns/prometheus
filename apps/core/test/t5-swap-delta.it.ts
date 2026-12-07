@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { SwapPaymentRequiredResponse } from '@prometheus/contracts';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import type * as AppsStore from '../src/modules/apps/infra/kysely-apps-store.js';
 import type * as SwapOrigin from '../src/modules/commerce/infra/swap-origin.js';
 import { call, openHarness, type Harness, type Session } from './support/core-it.js';
 import {
@@ -12,6 +13,21 @@ import {
   type Catalog,
 } from './support/commerce-it.js';
 import { captureEvents } from './support/voice-it.js';
+import { adminSql } from '@prometheus/db/testing';
+
+/**
+ * M2 barrier: the pack parks BETWEEN its L4 lock and its read of an open SWAP_DELTA (the `afterLock` seam of `lockApplicationForPackIn`),
+ * so the T-CREATE that arrives in that window is observed deterministically, not by timing.
+ */
+const barrier = vi.hoisted(() => ({ hold: undefined as undefined | (() => Promise<void>) }));
+vi.mock('../src/modules/apps/infra/kysely-apps-store.js', async (importOriginal) => {
+  const real = await importOriginal<typeof AppsStore>();
+  return {
+    ...real,
+    lockApplicationForPackIn: (...a: Parameters<typeof real.lockApplicationForPackIn>) =>
+      real.lockApplicationForPackIn(a[0], a[1], a[2] ?? barrier.hold),
+  };
+});
 
 /** Control switch (M2): T-CREATE(SWAP_DELTA) reads the swap lock WITHOUT L4 and checks it slowly (the decision outlives the row). */
 const unlockedRead = vi.hoisted(() => ({ on: false }));
@@ -560,6 +576,91 @@ describe('[T5-G3][S-3] SWAP_DELTA paid upgrades', () => {
       }
       expect(seen.size).toBeGreaterThan(0);
     }, 240_000);
+
+    /** Parks the next pack after its lock; returns when it is parked, plus the way to let it go. */
+    const parkNextPack = () => {
+      let reached!: () => void;
+      let release!: () => void;
+      const parked = new Promise<void>((r) => (reached = r));
+      const open = new Promise<void>((r) => (release = r));
+      barrier.hold = async () => {
+        barrier.hold = undefined;
+        reached();
+        await open;
+      };
+      return { parked, release };
+    };
+    const settledWithin = async (p: Promise<unknown>, ms: number): Promise<'DONE' | 'WAITING'> =>
+      Promise.race([
+        p.then(() => 'DONE' as const),
+        new Promise<'WAITING'>((r) => setTimeout(() => r('WAITING'), ms)),
+      ]);
+
+    it('[barrier, interleaving 1] the pack holds L4 between lock and read: the T-CREATE that arrives cannot take L4 (503, NO order is created); once released the pack locks the swap and the retried order is 409 SWAP_LOCKED', async () => {
+      const { s, app } = await referred('m2-barrier-1');
+      await sql`UPDATE apps.application SET status = 'READY_TO_SUBMIT' WHERE id = ${app.id}::uuid`.execute(
+        db(),
+      );
+      await c.eligible(s.applicantId, [cat.t3]);
+      const q = await quoteDelta(s, (await swapCall(s, app.id, cat.t3)).body['swap_quote_inputs']);
+      const gate = parkNextPack();
+      const packed = pack(s, app.id);
+      await gate.parked;
+      // T-CREATE is a COMMERCE transaction (lock_timeout 200 ms): behind the parked pack it answers 503 instead of waiting
+      const during = await c.order(s, q.body['quote_id']);
+      expect(during.status).toBe(503);
+      expect(
+        adminSql(
+          `SELECT count(*) FROM commerce."order" WHERE swap_target_application_id = '${app.id}' AND order_kind = 'SWAP_DELTA'`,
+        ),
+      ).toBe('0');
+      gate.release();
+      expect(await packed).toBe('LOCKED');
+      await new Promise((r) => setTimeout(r, 3500)); // the first lock miss of an applicant starts a 3 s cooldown of 503 (ENG-T4 item 6)
+      const retried = await c.order(s, q.body['quote_id']);
+      expect(retried.status).toBe(409);
+      expect(JSON.stringify(retried.body)).toContain('SWAP_LOCKED');
+      expect((await appRow(app.id)).swap_locked_at).not.toBeNull();
+      expect(
+        adminSql(
+          `SELECT count(*) FROM commerce."order" WHERE swap_target_application_id = '${app.id}' AND order_kind = 'SWAP_DELTA'`,
+        ),
+      ).toBe('0');
+    }, 180_000);
+
+    it('[barrier, interleaving 2] the order wins L4 first: the pack that arrives mid-critical-section WAITS, then reads the committed open delta and refuses (409), locking nothing', async () => {
+      const { s, app } = await referred('m2-barrier-2');
+      await sql`UPDATE apps.application SET status = 'READY_TO_SUBMIT' WHERE id = ${app.id}::uuid`.execute(
+        db(),
+      );
+      // T-CREATE's critical section as the test holds it open: L4 taken, then the open SWAP_DELTA order created, committed on release
+      let release!: () => void;
+      const hold = new Promise<void>((r) => (release = r));
+      let taken!: () => void;
+      const lockTaken = new Promise<void>((r) => (taken = r));
+      const delta = randomUUID();
+      const holder = db()
+        .transaction()
+        .execute(async (trx) => {
+          await sql`SELECT id FROM apps.application WHERE id = ${app.id}::uuid FOR UPDATE`.execute(trx);
+          taken();
+          await hold;
+          await sql`INSERT INTO commerce."order" (id, order_ref, season_code, catalog_used, priced_inputs_json, priced_sha256, status, tax_jurisdiction, az_vat_regime,
+              list_subtotal_eur_cents, gross_eur_cents, net_eur_cents, payment_window_expires_at, order_kind, swap_from_order_item_id, swap_target_application_id)
+            SELECT ${delta}::uuid, 'PRM-2026-' || upper(substr(md5(${delta}), 1, 10)), season_code, catalog_used, '{}'::jsonb, repeat('a', 64), 'PENDING_PAYMENT', tax_jurisdiction, az_vat_regime,
+              100, 100, 100, now() + interval '1 hour', 'SWAP_DELTA', order_item_id, id FROM (
+                SELECT a.order_item_id, a.id, o.season_code, o.catalog_used, o.tax_jurisdiction, o.az_vat_regime FROM apps.application a JOIN commerce."order" o ON o.id = a.order_id WHERE a.id = ${app.id}::uuid) x`.execute(
+            trx,
+          );
+        });
+      await lockTaken;
+      const packed = pack(s, app.id);
+      expect(await settledWithin(packed, 800)).toBe('WAITING'); // the pack waits for L4
+      release();
+      await holder;
+      expect(await packed).toBe('OPEN_DELTA');
+      expect((await appRow(app.id)).swap_locked_at).toBeNull();
+    }, 180_000);
 
     it('control: reading swap_locked_at BEFORE L4 lets the order and the pack both commit', async () => {
       unlockedRead.on = true;

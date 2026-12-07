@@ -4,6 +4,34 @@ Build spec: vault `engineering/02-active-tranche.md`. T1 = official crawler & sn
 Wiki wiki-v2.0 (6 layers), cross-family ModelRouter + dual-pass verifier (DBOS WF-03 / WF-19), <350-token Slice
 Cards, and the $0 deterministic matcher in `apps/core`.
 
+## T5 M-C cycle 2 (TECH_CONSULT-14 + reviewer cycle 1): what changed, how to run it
+
+- **Migration `0013`** (additive): `vault.document.icao_mrz_hmac` (the zone HMAC is computed and parked INSIDE the step that read the
+  zone), `sandbox_failures`, `vault.metered_call.inflight_key / released_at`, `UNIQUE (document_id, draft_sha256)` on `essay_review`.
+- **Durable step outputs carry no personal data** (ids, codes, hashes, counts, booleans). The sweep is
+  `SELECT count(*) FROM dbos_core.operation_outputs WHERE output ILIKE '%<needle>%'` (`t5-mc-cycle2.it.ts`, with a live control).
+- **Sandbox admission control**: WF-04 starts a child workflow `WF-04a.SandboxJob` (`wf04-sbx:{document_id}`) on the DBOS queue
+  `doc-sandbox` whose `globalConcurrency` is `SANDBOX_CONCURRENCY` (default 1 = the pool size; T8 raises it with the pool). The sandbox
+  step retries ~48 min; an exhausted step or a document that crashes the sandbox twice ends in REJECTED `PROCESSING_FAILED` (P1
+  `DOCUMENT_VALIDATION_FAILED`, DOC_ISSUE notice), never in VALIDATING forever; the WF-21 sweep re-drives a VALIDATING document whose
+  run is gone (fresh run id `wf04:{id}:r{bucket}`). An interruption of the engine (shutdown, cancel) is NOT a verdict (`WorkflowInterrupted`).
+- **Sandbox liveness**: `JOB_DEADLINE_MS=120000` (kill process groups, answer `PROCESSING_LIMIT`, exit; compose restarts the container,
+  so the in-memory replay set is lost on a recycle: an accepted erratum, a replayed job id is re-run idempotently), `/healthz` PINGs
+  clamd and answers 503 when busy longer than the deadline, the client waits deadline + 15 s. Pixel ceiling 40 MP, `/proc` audit.
+  clamd offers no switch for `SHUTDOWN` / `RELOAD`: a compromised sandbox can stop the scanner (availability only, fail closed).
+- **Pinned**: base image, clamd and socat by sha256 digest, apk by version, `jpeg-js` 0.4.4 by `package-lock.json` + `npm ci`.
+  A new image changes preview hashes (the keys of VLM cassettes): re-run the pre-flight / rekey of smoke:t5 when bumping any pin.
+- **MinIO** (reviewer M-5): the sandbox shares the object store's network, so the root credentials are NOT the public defaults.
+  `pnpm secrets:init-local` writes `deploy/compose/.env` (random root user + password) and rotates `.secrets/s3_secret_access_key`,
+  the secret of the SCOPED application user `minio-dev` (buckets only). The sandbox only ever sees presigned URLs. **T8 requirement**:
+  the Azure sandbox identity gets SAS URLs only, never an account key.
+- **Limits** (reviewer M-4): 30 upload slots and 20 confirms per applicant per hour, at most 10 open unconfirmed slots; a slot unconfirmed
+  for 30 min is deleted by the WF-21 sweep with its quarantine object.
+- **Essay review**: every model call consumes a marker (`essay_review:{reviewId}`), the route is idempotent, concurrent identical
+  drafts make one call (409 `STATE_CONFLICT` for the twin). Retention: `apps` no longer writes `vault.document.purge_after`; the vault's
+  WF-21 sweep does (`retentionPurgeAfter`). WAITLISTED -> final is a valid decision.
+- Test seams that never ship: `CoreRuntimeOptions.wrapAdapters` / `vaultWorkflow`, `lockApplicationForPackIn(..., afterLock)`.
+
 ## T5 M-C at a glance (pure backend: doc-sandbox, WF-04, vision + MRZ, essay review, Stage 6 pack)
 
 Spec: vault `engineering/02-active-tranche.md` section 5 (M-C) as amended by `TECH_CONSULT-9` / `-10` / `-13` (binding).
@@ -314,7 +342,8 @@ refuses to do so when `INFRA_PROFILE` is not `local`. Override any of them in yo
 | `INFRA_PROFILE`                                                                    | `local`                                                   | `azure` is validated but not composable before T8                                                                                     |
 | `PG_HOST` / `PG_PORT` / `PG_DATABASE`                                              | `localhost` / `5432` / `prometheus`                       |                                                                                                                                       |
 | `PG_ADMIN_USER` / `PG_ADMIN_PASSWORD`                                              | `postgres` / `postgres_dev`                               | tooling only (migrations, codegen, IT reset)                                                                                          |
-| `S3_ENDPOINT` / `S3_REGION` / `S3_ACCESS_KEY_ID`                                   | `http://localhost:9000` / `eu-central-1` / `minio-dev`    | secret key comes from `.secrets/s3_secret_access_key`                                                                                 |
+| `S3_ENDPOINT` / `S3_REGION` / `S3_ACCESS_KEY_ID`                                   | `http://localhost:9000` / `eu-central-1` / `minio-dev`    | the SCOPED MinIO user; its secret is `.secrets/s3_secret_access_key` (random per checkout, never the root credential)                 |
+| `SANDBOX_CONCURRENCY`                                                              | `1`                                                       | T5 cycle 2: size of the sandbox pool = concurrency of the `doc-sandbox` DBOS queue (1-16)                                             |
 | `WIKI_SNAPSHOT_BUCKET`                                                             | `wiki-snapshots`                                          |                                                                                                                                       |
 | `PUBLIC_BASE_DOMAIN`                                                               | `prometheusedu.eu`                                        | T5: public domain; `pay.`, `app.`, `ops.`, `hooks.` hang off it                                                                       |
 | `VAULT_QUARANTINE_BUCKET` / `VAULT_CLEAN_BUCKET`                                   | `quarantine` / `clean-vault`                              | T5: the vault's buckets (blob-erasure outbox drainer)                                                                                 |

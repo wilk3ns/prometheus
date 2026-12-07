@@ -67,13 +67,17 @@ export function predictedGradesBlocked(
   predictedGradesAccepted: boolean,
   closeMs: number,
 ): boolean {
-  return (
-    diplomaStatus === 'IN_PROGRESS' &&
-    !predictedGradesAccepted &&
-    expectedDiplomaMonth !== undefined &&
-    expectedDiplomaMonth !== null &&
-    closeMs < endOfMonth(expectedDiplomaMonth)
-  );
+  if (
+    diplomaStatus !== 'IN_PROGRESS' ||
+    predictedGradesAccepted ||
+    expectedDiplomaMonth === undefined ||
+    expectedDiplomaMonth === null
+  )
+    return false;
+  const diplomaMs = endOfMonth(expectedDiplomaMonth);
+  // fails CLOSED (reviewer L-8): a window or a month that does not parse as a date is a block, never a silent pass (`NaN < x` is false)
+  if (!Number.isFinite(closeMs) || !Number.isFinite(diplomaMs)) return true;
+  return closeMs < diplomaMs;
 }
 
 /** `YYYY-FALL` -> `YYYY-09-15`, `YYYY-SPRING` -> `YYYY-02-15` (ruling B2). */

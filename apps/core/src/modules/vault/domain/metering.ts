@@ -13,7 +13,14 @@ export const DOC_VLM_PER_APPLICANT = Math.floor(SEASONAL_CAP_USD / DOC_VLM_COST_
 /** floor(0.50 / 0.020) = 25 essay reviews per applicant and season. */
 export const ESSAY_PER_APPLICANT = Math.floor(SEASONAL_CAP_USD / ESSAY_COST_CAP_USD + 1e-9);
 
-export type MeterVerdict = 'OK' | 'ALREADY_METERED' | 'SLOT_CAP' | 'APPLICATION_CAP' | 'APPLICANT_CAP';
+export type MeterVerdict =
+  | 'OK'
+  | 'ALREADY_METERED'
+  | 'SLOT_CAP'
+  | 'APPLICATION_CAP'
+  | 'APPLICANT_CAP'
+  /** An unreleased attempt of the same essay draft is running (essay review only). */
+  | 'IN_FLIGHT';
 
 export interface MeterCounts {
   readonly slot: number;

@@ -10,10 +10,21 @@ const Sha256Hex = z.string().regex(/^[0-9a-f]{64}$/, { message: 'must be lower-c
 /** Hard ceiling of one upload (quarantine presign, sandbox stream cap, `vault.document.size_bytes` CHECK). */
 export const MAX_UPLOAD_BYTES = 15_728_640;
 
+/**
+ * Wall clock of ONE sandbox job (TC-14 HIGH-3): past it the sandbox kills every process group, answers `PROCESSING_LIMIT` and exits.
+ * The core client waits for the deadline PLUS this slack, never less (a client that gives up first would leave the job running and
+ * the next job answered "busy"); `apps/doc-sandbox` mirrors the number (it imports nothing from the monorepo) and a test keeps them equal.
+ */
+export const SANDBOX_JOB_DEADLINE_MS = 120_000;
+export const SANDBOX_CLIENT_SLACK_MS = 15_000;
+
 export const DocumentMime = z.enum(['application/pdf', 'image/jpeg', 'image/png']);
 export type DocumentMime = z.infer<typeof DocumentMime>;
 
-/** A requirement code of the blueprint (`PASSPORT_BIO`, `TRANSCRIPT`, `MOTIVATION_LETTER`, ...). */
+/**
+ * A Wiki requirement code, verbatim (`PASSPORT`, `TRANSCRIPT_OF_RECORDS`, `HAGUE_APOSTILLE_ON_ATTESTAT`, ...). Never a handling class: how a
+ * code is handled is decided by `handlingOf` in apps/core; the sandbox is told `PASSPORT_BIO` only for a passport.
+ */
 export const RequirementCode = z.string().regex(/^[A-Z][A-Z0-9_]{1,63}$/);
 
 export const ValidationStatus = z.enum([
@@ -57,15 +68,23 @@ export const DocumentReasonCode = z.enum([
   'PIXEL_LIMIT',
   'PDF_UNPARSABLE',
   'SANDBOX_OUTPUT_COLLISION',
+  /** The sandbox hit its job deadline (a document that cannot be processed in time is refused, not retried forever). */
+  'PROCESSING_LIMIT',
+  /** The pipeline failed terminally (the sandbox crashed on this very document twice, or the retry budget was exhausted). */
+  'PROCESSING_FAILED',
   // deterministic validators
   'UNSUPPORTED_DOCUMENT_TYPE_DOMESTIC_ID',
   'MRZ_DOB_MISMATCH',
   'PASSPORT_VALIDITY_TOO_SHORT',
   'WRONG_DOCUMENT_TYPE',
+  /** The model read a document class that the requirement code does not allow (interim map; a human glance decides). */
+  'CLASS_MISMATCH',
   'CONSTRAINT_VIOLATION',
   'FORMAT_NOT_ACCEPTED',
   // human glance
   'PREVIEW_WITHHELD_FRAMING',
+  /** An identity-, health- or biometric-like slot: no preview was made and no model read it; a human decides. */
+  'PREVIEW_WITHHELD_SENSITIVE',
   'MRZ_CHECK_DIGIT_FAILED',
   'MRZ_UNREADABLE',
   'NAME_MISMATCH',
@@ -109,6 +128,7 @@ export const SandboxRejectCode = z.enum([
   'TOO_MANY_PAGES',
   'PIXEL_LIMIT',
   'PDF_UNPARSABLE',
+  'PROCESSING_LIMIT',
 ]);
 export type SandboxRejectCode = z.infer<typeof SandboxRejectCode>;
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { parse as oracle } from 'mrz';
 import {
+  addMonthsUtc,
   allChecksPass,
   checkDigit,
   classifyMrz,
@@ -126,6 +127,43 @@ describe('[T5-M-C][gate 6][ICAO 9303] mrz.ts against the independent oracle', ()
     ).toBe(true);
   });
 
+  it('[TC-14 Q5] the UTO specimen is invalid to the oracle ONLY in the fictional issuing state / nationality; every other field, all 5 check digits included, is valid and equal to ours', () => {
+    const result = oracle(TD3_SPECIMEN);
+    const invalid = result.details.filter((d) => !d.valid).map((d) => d.field);
+    expect(invalid.length).toBeGreaterThan(0); // the fictional state IS rejected: the oracle is not rubber-stamping the anchor
+    expect(invalid.every((f) => f === 'issuingState' || f === 'nationality')).toBe(true);
+    const ours = parseTd3(TD3_SPECIMEN);
+    expect(ours?.checks).toEqual({
+      documentNumber: true,
+      dob: true,
+      expiry: true,
+      personalNumber: true,
+      composite: true,
+    });
+    expect(oracleChecks(TD3_SPECIMEN)).toEqual(ours?.checks);
+  });
+
+  it('[TC-14 Q5] the 25 generated valid vectors use a REAL ISO 3166 state (AZE) and are valid to the oracle IN FULL; each negative is invalid only in the corrupted field and the composite', () => {
+    for (const lines of positives) {
+      const r = oracle(lines);
+      expect(r.valid, JSON.stringify(r.details.filter((d) => !d.valid))).toBe(true);
+    }
+    for (const which of Object.keys(POSITION) as Array<keyof typeof POSITION>) {
+      const lines = corrupt(td3(), which);
+      const bad = oracle(lines)
+        .details.filter((d) => !d.valid)
+        .map((d) => d.field)
+        .sort();
+      const expected: string[] =
+        which === 'composite' ? ['compositeCheckDigit'] : [ORACLE_CHECKS[which] ?? '', 'compositeCheckDigit'];
+      // the personal number check digit of an empty field is `<` and is not "corrupted" by position 42 alone
+      expect(bad.every((f) => f !== null && (expected.includes(f) || f === 'personalNumberCheckDigit'))).toBe(
+        true,
+      );
+      expect(bad.length).toBeGreaterThan(0);
+    }
+  });
+
   it('each negative fails exactly the corrupted check (and the composite, which covers the others)', () => {
     for (const which of Object.keys(POSITION) as Array<keyof typeof POSITION>) {
       const t = parseTd3(corrupt(td3(), which));
@@ -231,5 +269,24 @@ describe("[T5-M-C][gate 6] AZ / RU / TR transliteration matches the applicant's 
     ['', zone('X', 'Y')],
   ])('%s does NOT match %j', (typed, z) => {
     expect(nameMatchesZone(typed, z)).toBe(false);
+  });
+});
+
+describe('[T5-M-C][reviewer L-8] validForMonths clamps the day of month (no overflow into the next month)', () => {
+  it('Jan 31 + 1 month is Feb 28 (not Mar 3): a passport expiring Feb 28 is valid for 1 month from Jan 31', () => {
+    const asOf = new Date('2027-01-31T00:00:00Z');
+    expect(addMonthsUtc(asOf, 1).toISOString().slice(0, 10)).toBe('2027-02-28');
+    expect(validForMonths(new Date('2027-02-28T00:00:00Z'), asOf, 1)).toBe(true);
+    // the old arithmetic (setUTCMonth) landed on Mar 3 and refused this passport
+    const old = new Date(asOf.getTime());
+    old.setUTCMonth(old.getUTCMonth() + 1);
+    expect(old.toISOString().slice(0, 10)).toBe('2027-03-03');
+  });
+
+  it('leap years and ordinary dates are exact; one day short still fails (control)', () => {
+    expect(addMonthsUtc(new Date('2028-01-31T00:00:00Z'), 1).toISOString().slice(0, 10)).toBe('2028-02-29');
+    expect(addMonthsUtc(new Date('2027-05-15T00:00:00Z'), 6).toISOString().slice(0, 10)).toBe('2027-11-15');
+    expect(validForMonths(new Date('2027-11-14T00:00:00Z'), new Date('2027-05-15T00:00:00Z'), 6)).toBe(false);
+    expect(validForMonths(new Date('2027-11-15T00:00:00Z'), new Date('2027-05-15T00:00:00Z'), 6)).toBe(true);
   });
 });

@@ -1,160 +1,39 @@
-import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import type { DocVlmResult, SandboxJobRequest, SandboxJobResponse } from '@prometheus/contracts';
-import { SandboxBusyError, type VaultBlobs } from '@prometheus/infra-ports';
-import type { DurableIo, NoticeRequest } from '../src/modules/apps/index.js';
-import type {
-  DocVlmPort,
-  DocumentWork,
-  FinishInput,
-  MrzReferralPort,
-  ValidationStore,
+import { SandboxBusyError, SandboxJobFailedError } from '@prometheus/infra-ports';
+import type { SandboxJobRequest } from '@prometheus/contracts';
+import {
+  WorkflowInterrupted,
+  type SandboxJobPort,
+  type ValidationStore,
 } from '../src/modules/vault/app/ports.js';
-import { DocumentValidator } from '../src/modules/vault/app/validate-document.js';
-import type { ApplicantFacts, VlmOutcome } from '../src/modules/vault/domain/document-judge.js';
+import type { DurableIo } from '../src/modules/apps/index.js';
+import { DocumentValidator, MAX_SANDBOX_JOB_FAILURES } from '../src/modules/vault/app/validate-document.js';
 import { mrzHmac } from '../src/modules/vault/domain/mrz.js';
 import { GOOD, td3Lines } from './support/passport-fixtures.js';
+import {
+  APPLICANT_ID,
+  CANARY,
+  DOB,
+  INPUT_SHA,
+  NAME,
+  PREVIEW,
+  build,
+  recordingIo,
+  sandboxOk,
+  sha,
+  transcriptResult,
+} from './support/wf04-fakes.js';
 
 /**
- * [T5-M-C][gate 6] WF-04 end to end over in-memory ports: the order of steps, what each path persists, what the vision model
- * is (not) given, the quarantine cleanup on EVERY exit, the fraud step and the notices. Real database, real sandbox and the
- * durable engine are exercised by the integration tests; this file proves the orchestration logic and every branch.
+ * [T5-M-C][gate 6] WF-04 end to end over in-memory ports (`support/wf04-fakes.ts`): the order of steps, what each path persists, what
+ * the vision model is (not) given, the quarantine cleanup AFTER the verdict, the terminal path, the fraud step, the notices, and
+ * (TC-14 HIGH-1) what every durable step OUTPUT may hold. Real database, real sandbox and the durable engine are exercised by the
+ * integration tests; this file proves the orchestration logic and every branch.
  */
-const PREVIEW = Buffer.from('preview-jpeg-bytes');
-const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
-const INPUT_SHA = 'a'.repeat(64);
-
-const inlineIo: DurableIo = { step: (_n, fn) => fn(), sleep: () => Promise.resolve() };
-
-function sandboxOk(over: Partial<Extract<SandboxJobResponse, { outcome: 'OK' }>> = {}): SandboxJobResponse {
-  return {
-    job_id: '00000000-0000-4000-8000-000000000001',
-    outcome: 'OK',
-    input_sha256: INPUT_SHA,
-    out_sha256: 'b'.repeat(64),
-    out_size_bytes: 500,
-    out_mime: 'application/pdf',
-    preview_sha256: sha(PREVIEW),
-    preview_framing: 'NOT_APPLICABLE',
-    pades_present: false,
-    pages: 2,
-    preview_pages: 1,
-    extracted_text: null,
-    recycled: false,
-    ...over,
-  };
-}
-
-function build(
-  options: {
-    type?: string;
-    sandbox?: () => SandboxJobResponse | Error;
-    vlm?: VlmOutcome;
-    prior?: Awaited<ReturnType<ValidationStore['findPrior']>>;
-    cdr?: 'RECORDED' | 'COLLISION';
-    meter?: Awaited<ReturnType<ValidationStore['meter']>>;
-    applicant?: ApplicantFacts;
-    constraints?: DocumentWork['constraints'];
-  } = {},
-) {
-  const calls: string[] = [];
-  const finished: FinishInput[] = [];
-  const notices: NoticeRequest[] = [];
-  const vlmArgs: Parameters<DocVlmPort['read']>[0][] = [];
-  const reconciled: Array<Parameters<MrzReferralPort['reconcile']>[0]> = [];
-  const events: Array<Record<string, unknown>> = [];
-  const deleted: string[] = [];
-  const jobs: SandboxJobRequest[] = [];
-  const work: DocumentWork = {
-    documentId: '11111111-1111-4111-8111-111111111111',
-    applicantId: '22222222-2222-4222-8222-222222222222',
-    slotGroupId: '33333333-3333-4333-8333-333333333333',
-    documentType: options.type ?? 'TRANSCRIPT',
-    mime: 'application/pdf',
-    sizeBytes: 600,
-    declaredSha256: INPUT_SHA,
-    quarantineKey: 'doc/11111111-1111-4111-8111-111111111111/q',
-    constraints: options.constraints ?? {},
-    seasonCode: '2027-FALL',
-  };
-  const store: ValidationStore = {
-    begin: () => Promise.resolve(work),
-    recordCdr: () => (calls.push('cdr'), Promise.resolve(options.cdr ?? 'RECORDED')),
-    findPrior: () => (calls.push('dedupe'), Promise.resolve(options.prior)),
-    applicantFacts: () =>
-      Promise.resolve(options.applicant ?? { dob: '1999-05-04', fullNameLatin: 'Mammadov Elchin' }),
-    meter: () => (calls.push('meter'), Promise.resolve(options.meter ?? 'OK')),
-    finish: (i) => (calls.push('finish'), finished.push(i), Promise.resolve({ applied: true })),
-    link: () => (
-      calls.push('link'),
-      Promise.resolve({ readyApplicationIds: ['44444444-4444-4444-8444-444444444444'] })
-    ),
-  };
-  const validator = new DocumentValidator({
-    store,
-    sandbox: {
-      runJob: (job) => {
-        calls.push('sandbox');
-        jobs.push(job);
-        const r = options.sandbox?.() ?? sandboxOk();
-        return r instanceof Error ? Promise.reject(r) : Promise.resolve(r);
-      },
-    },
-    blobs: {
-      presign: (r) => Promise.resolve(`https://store.test/${r.audience}/${r.op}/${r.bucket}/${r.key}`),
-      head: () => Promise.resolve({ sizeBytes: 1 }),
-    },
-    erasers: {
-      quarantine: {
-        bucket: 'quarantine',
-        deleteObject: (k) => (calls.push('cleanup'), deleted.push(k), Promise.resolve('DELETED')),
-        listKeys: () => Promise.resolve([]),
-      },
-      cleanVault: {
-        bucket: 'clean-vault',
-        deleteObject: () => Promise.resolve('DELETED'),
-        listKeys: () => Promise.resolve([]),
-      },
-    } satisfies VaultBlobs,
-    vlm: {
-      read: (a) => (
-        calls.push('vlm'),
-        vlmArgs.push(a),
-        Promise.resolve(options.vlm ?? { kind: 'RESULT', result: transcriptResult() })
-      ),
-    },
-    referrals: {
-      reconcile: (i) => (
-        calls.push('mrz-referral'),
-        reconciled.push(i),
-        Promise.resolve({ recorded: true, duplicate: false, available: 1, held: 0, clawedBack: 0 })
-      ),
-    },
-    notices: { send: (n) => (notices.push(n), Promise.resolve()) },
-    mrzPepper: 'p'.repeat(32),
-    now: () => new Date('2026-12-06T00:00:00Z'),
-    log: (e) => events.push(e),
-    fetchBytes: () => Promise.resolve(PREVIEW),
-  });
-  return { validator, calls, finished, notices, vlmArgs, reconciled, events, deleted, jobs, work };
-}
-
-function transcriptResult(over: Partial<DocVlmResult> = {}): DocVlmResult {
-  return {
-    doc_class: 'TRANSCRIPT',
-    confidence: 0.96,
-    tamper_flags: [],
-    mrz_lines: null,
-    printed_name_latin: null,
-    expiry_date: null,
-    ...over,
-  };
-}
-
 describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
-  it('a clean transcript: sandbox -> cdr -> dedupe -> meter -> vision -> finish -> link, quarantine deleted, READY_TO_SUBMIT notified', async () => {
+  it('a clean transcript: sandbox -> cdr -> dedupe -> meter -> vision -> finish -> link, quarantine deleted AFTER finish, READY_TO_SUBMIT notified', async () => {
     const t = build();
-    expect(await t.validator.run(inlineIo, t.work.documentId)).toBe('VALIDATED');
+    expect(await t.run()).toBe('VALIDATED');
     expect(t.calls).toEqual(['sandbox', 'cdr', 'dedupe', 'meter', 'vlm', 'finish', 'link', 'cleanup']);
     expect(t.deleted).toEqual([t.work.quarantineKey]);
     expect(t.finished[0]?.facts).toMatchObject({
@@ -173,7 +52,7 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
 
   it('the sandbox job is built with presigned URLs for the SANDBOX audience (GET quarantine, PUT clean-vault) and carries no applicant identity', async () => {
     const t = build();
-    await t.validator.run(inlineIo, t.work.documentId);
+    await t.run();
     const job = t.jobs[0] as SandboxJobRequest;
     expect(job.input_url).toBe(`https://store.test/SANDBOX/GET/quarantine/${t.work.quarantineKey}`);
     expect(job.clean_put_url).toContain('/SANDBOX/PUT/clean-vault/');
@@ -183,8 +62,8 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
   });
 
   it('BLIND: the vision call carries the declared class, the slot and ONE raster; no name, no date of birth, no applicant id', async () => {
-    const t = build({ applicant: { dob: '1999-05-04', fullNameLatin: 'Mammadov Elchin' } });
-    await t.validator.run(inlineIo, t.work.documentId);
+    const t = build();
+    await t.run();
     const args = t.vlmArgs[0];
     expect(args?.images).toHaveLength(1);
     expect(args?.images[0]?.sha256).toBe(sha(PREVIEW));
@@ -204,21 +83,25 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
         recycled: false,
       }),
     });
-    expect(await t.validator.run(inlineIo, t.work.documentId)).toBe('REJECTED');
+    expect(await t.run()).toBe('REJECTED');
     expect(t.calls).toEqual(['sandbox', 'finish', 'cleanup']);
     expect(t.finished[0]?.verdict).toEqual({ status: 'REJECTED', reasons: ['SIGNED_PDF_ACTIVE_CONTENT'] });
     expect(t.notices.map((n) => n.kind)).toEqual(['DOC_ISSUE']);
   });
 
-  it('an input hash that differs from the declared one is REJECTED INPUT_SHA256_MISMATCH', async () => {
+  it('[MEDIUM-6] an input hash that differs from the declared one is REJECTED INPUT_SHA256_MISMATCH and names the sandbox objects so the row erases them', async () => {
     const t = build({ sandbox: () => sandboxOk({ input_sha256: 'c'.repeat(64) }) });
-    expect(await t.validator.run(inlineIo, t.work.documentId)).toBe('REJECTED');
+    expect(await t.run()).toBe('REJECTED');
     expect(t.finished[0]?.verdict.reasons).toEqual(['INPUT_SHA256_MISMATCH']);
+    expect(t.finished[0]?.facts).toMatchObject({
+      cleanKey: `doc/${t.work.documentId}/c`,
+      previewKey: `doc/${t.work.documentId}/p`,
+    });
   });
 
   it('a cdr_output / cdr_preview COLLISION parks the document NEEDS_HUMAN_GLANCE with a P1 SANDBOX_OUTPUT_COLLISION; nothing is paid', async () => {
     const t = build({ cdr: 'COLLISION' });
-    expect(await t.validator.run(inlineIo, t.work.documentId)).toBe('NEEDS_HUMAN_GLANCE');
+    expect(await t.run()).toBe('NEEDS_HUMAN_GLANCE');
     expect(t.calls).not.toContain('vlm');
     expect(t.calls).not.toContain('meter');
     expect(t.finished[0]?.verdict.reasons).toEqual(['SANDBOX_OUTPUT_COLLISION']);
@@ -231,7 +114,7 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
 
   it('$0 dedupe: the same bytes judged before reuse that verdict with NO metering and NO vision call', async () => {
     const t = build({ prior: { status: 'VALIDATED', reasons: [], expiresOn: '2030-01-01' } });
-    expect(await t.validator.run(inlineIo, t.work.documentId)).toBe('VALIDATED');
+    expect(await t.run()).toBe('VALIDATED');
     expect(t.calls).toEqual(['sandbox', 'cdr', 'dedupe', 'finish', 'link', 'cleanup']);
     expect(t.finished[0]).toMatchObject({
       verdict: { status: 'VALIDATED', expiresOn: '2030-01-01' },
@@ -240,7 +123,7 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
     const rejected = build({
       prior: { status: 'REJECTED', reasons: ['WRONG_DOCUMENT_TYPE'], expiresOn: null },
     });
-    expect(await rejected.validator.run(inlineIo, rejected.work.documentId)).toBe('REJECTED');
+    expect(await rejected.run()).toBe('REJECTED');
     expect(rejected.calls).not.toContain('vlm');
   });
 
@@ -249,29 +132,29 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
     ['APPLICANT_CAP', 'VLM_APPLICANT_CAP_REACHED'],
   ] as const)('metering %s: NEEDS_HUMAN_GLANCE %s, the model is never called', async (meter, code) => {
     const t = build({ meter });
-    expect(await t.validator.run(inlineIo, t.work.documentId)).toBe('NEEDS_HUMAN_GLANCE');
+    expect(await t.run()).toBe('NEEDS_HUMAN_GLANCE');
     expect(t.calls).not.toContain('vlm');
     expect(t.finished[0]?.verdict.reasons).toEqual([code]);
   });
 
   it('a model that cannot answer parks the document, it does not reject it', async () => {
     const t = build({ vlm: { kind: 'UNAVAILABLE', reason: 'VLM_UNAVAILABLE' } });
-    expect(await t.validator.run(inlineIo, t.work.documentId)).toBe('NEEDS_HUMAN_GLANCE');
+    expect(await t.run()).toBe('NEEDS_HUMAN_GLANCE');
     expect(t.finished[0]?.verdict.reasons).toEqual(['VLM_UNAVAILABLE']);
   });
 
-  it('an essay type is read as TEXT (want_text), skips the vision model and metering, and validates', async () => {
+  it('an essay type is read as TEXT (want_text), skips the vision model and metering, validates, and its text is persisted by the sandbox step (never returned)', async () => {
     const t = build({
       type: 'MOTIVATION_LETTER',
-      sandbox: () =>
-        sandboxOk({ preview_sha256: null, extracted_text: 'Dear committee, I would like to apply.' }),
+      sandbox: () => sandboxOk({ preview_sha256: null, extracted_text: `Dear committee, ${CANARY}.` }),
     });
-    expect(await t.validator.run(inlineIo, t.work.documentId)).toBe('VALIDATED');
+    expect(await t.run()).toBe('VALIDATED');
     expect(t.jobs[0]?.want_text).toBe(true);
     expect(t.jobs[0]?.preview_put_url).toBeUndefined();
     expect(t.calls).not.toContain('vlm');
     expect(t.calls).not.toContain('meter');
-    expect(t.finished[0]?.facts.extractedText).toBe('Dear committee, I would like to apply.');
+    expect(t.texts).toEqual([`Dear committee, ${CANARY}.`]);
+    expect(JSON.stringify(t.finished[0])).not.toContain(CANARY);
   });
 
   it('PASSPORT_BIO: an ID-1 page is REJECTED domestic ID before any model; a TD3 band goes through the vision model, then the fraud HMAC', async () => {
@@ -279,7 +162,7 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
       type: 'PASSPORT_BIO',
       sandbox: () => sandboxOk({ preview_framing: 'ID1', preview_sha256: null }),
     });
-    expect(await id1.validator.run(inlineIo, id1.work.documentId)).toBe('REJECTED');
+    expect(await id1.run()).toBe('REJECTED');
     expect(id1.finished[0]?.verdict.reasons).toEqual(['UNSUPPORTED_DOCUMENT_TYPE_DOMESTIC_ID']);
     expect(id1.calls).not.toContain('vlm');
     expect(id1.calls).not.toContain('mrz-referral');
@@ -292,7 +175,7 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
         result: transcriptResult({ doc_class: 'PASSPORT_BIO', mrz_lines: td3Lines(GOOD) }),
       },
     });
-    expect(await ok.validator.run(inlineIo, ok.work.documentId)).toBe('VALIDATED');
+    expect(await ok.run()).toBe('VALIDATED');
     expect(ok.calls).toEqual([
       'sandbox',
       'cdr',
@@ -306,38 +189,200 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
     ]);
     expect(ok.reconciled).toEqual([
       {
-        applicantId: ok.work.applicantId,
-        icaoMrzHmac: mrzHmac('p'.repeat(32), 'AZE', 'C12345678', '1999-05-04'),
+        applicantId: APPLICANT_ID,
+        icaoMrzHmac: mrzHmac('p'.repeat(32), 'AZE', 'C12345678', DOB),
         pepperVersion: 1,
       },
     ]);
   });
+});
 
-  it('a transient sandbox failure (busy) propagates so the durable step retries; the quarantine blob is NOT deleted (the retry needs it)... but the workflow-level cleanup runs on a final exit', async () => {
-    const t = build({ sandbox: () => new SandboxBusyError(1) });
-    await expect(t.validator.run(inlineIo, t.work.documentId)).rejects.toBeInstanceOf(SandboxBusyError);
-    // the cleanup step runs in `finally`: in the real engine the failing step is retried BEFORE the body gets here, so this
-    // only happens once the retry budget is spent, when keeping the untrusted upload around no longer helps anyone
-    expect(t.calls).toEqual(['sandbox', 'cleanup']);
+describe('[T5-M-C][TC-14 HIGH-1] durable step outputs carry no personal data', () => {
+  const personal = [CANARY, DOB, NAME, 'Elchin', 'C12345678', APPLICANT_ID, 'P<AZE'];
+
+  it('passport and essay runs: no step output holds the canary text, the zone, the name, the date of birth or the applicant id', async () => {
+    const passport = build({
+      type: 'PASSPORT_BIO',
+      sandbox: () => sandboxOk({ preview_framing: 'TD3_MRZ_BAND', pages: 1 }),
+      vlm: {
+        kind: 'RESULT',
+        result: transcriptResult({
+          doc_class: 'PASSPORT_BIO',
+          mrz_lines: td3Lines(GOOD),
+          printed_name_latin: NAME,
+          expiry_date: '2031-01-01',
+        }),
+      },
+    });
+    expect(await passport.run()).toBe('VALIDATED');
+    const essay = build({
+      type: 'MOTIVATION_LETTER',
+      sandbox: () => sandboxOk({ preview_sha256: null, extracted_text: `Dear committee, ${CANARY}` }),
+    });
+    expect(await essay.run()).toBe('VALIDATED');
+    for (const t of [passport, essay]) {
+      const all = t.rec.outputs.map((o) => o.json).join('\n');
+      for (const needle of personal) expect(all, needle).not.toContain(needle);
+    }
+    // the steps that used to leak are the ones named in the finding
+    expect(passport.rec.steps).toContain('vlm-judge');
+    expect(passport.rec.steps).not.toContain('applicant');
+    expect(passport.rec.steps).not.toContain('vlm');
+    expect(passport.parked).toHaveLength(1);
   });
 
+  it('CONTROL: the previous shape (a step returning the raw read) WOULD be caught by this sweep', async () => {
+    const leaky = recordingIo();
+    await leaky.io.step('vlm', () =>
+      Promise.resolve({ mrz_lines: td3Lines(GOOD), printed_name_latin: NAME }),
+    );
+    await leaky.io.step('applicant', () => Promise.resolve({ dob: DOB, fullNameLatin: NAME }));
+    await leaky.io.step('sandbox', () => Promise.resolve({ extracted_text: CANARY }));
+    const all = leaky.outputs.map((o) => o.json).join('\n');
+    const hits = personal.filter((needle) => all.includes(needle));
+    expect(hits).toEqual(expect.arrayContaining([CANARY, DOB, NAME]));
+  });
+});
+
+describe('[T5-M-C][TC-14 HIGH-3] terminal path, sandbox failures, erasure race', () => {
+  it('a pipeline failure ends in REJECTED PROCESSING_FAILED + P1 + DOC_ISSUE, with the clean/preview keys named; the quarantine object is deleted only AFTER the verdict', async () => {
+    const t = build({ sandbox: () => new SandboxBusyError(1) });
+    expect(await t.run()).toBe('REJECTED');
+    expect(t.finished[0]?.verdict).toEqual({ status: 'REJECTED', reasons: ['PROCESSING_FAILED'] });
+    expect(t.finished[0]?.facts).toMatchObject({
+      cleanKey: `doc/${t.work.documentId}/c`,
+      previewKey: `doc/${t.work.documentId}/p`,
+    });
+    expect(t.events).toContainEqual(
+      expect.objectContaining({
+        event: 'DOCUMENT_VALIDATION_FAILED',
+        severity: 'P1',
+        documentId: t.work.documentId,
+      }),
+    );
+    expect(t.notices.map((n) => n.kind)).toEqual(['DOC_ISSUE']);
+    // ordering: nothing was deleted before the verdict was persisted
+    expect(t.calls.indexOf('finish')).toBeGreaterThanOrEqual(0);
+    expect(t.calls.indexOf('cleanup')).toBeGreaterThan(t.calls.indexOf('finish'));
+  });
+
+  it('CONTROL: if even the terminal verdict cannot be persisted, the quarantine object is NOT deleted (the sweep re-drives it)', async () => {
+    const t = build({ sandbox: () => new SandboxBusyError(1) });
+    const broken = new DocumentValidator({
+      ...(t.validator as unknown as { d: ConstructorParameters<typeof DocumentValidator>[0] }).d,
+      store: {
+        ...(t.validator as unknown as { d: { store: ValidationStore } }).d.store,
+        finish: () => Promise.reject(new Error('database down')),
+      },
+    });
+    const rec = recordingIo();
+    await expect(
+      broken.run(rec.io, t.work.documentId, { run: (id) => broken.sandboxJob(rec.io, id) }),
+    ).rejects.toThrow('database down');
+    expect(t.deleted).toEqual([]);
+  });
+
+  it('a document that fails the sandbox twice is a hard reject: the first failure retries, the second returns FAILED -> PROCESSING_FAILED', async () => {
+    const first = build({ sandbox: () => new SandboxJobFailedError('died') });
+    // the first failure propagates to the durable step (it retries); the validator itself then ends terminal, having counted it
+    expect(await first.run()).toBe('REJECTED');
+    expect(first.failures()).toBe(1);
+    expect(first.finished[0]?.verdict.reasons).toEqual(['PROCESSING_FAILED']);
+    const second = build({
+      sandbox: () => new SandboxJobFailedError('died again'),
+      failuresSoFar: MAX_SANDBOX_JOB_FAILURES - 1,
+    });
+    expect(await second.run()).toBe('REJECTED');
+    expect(second.failures()).toBe(MAX_SANDBOX_JOB_FAILURES);
+    expect(second.finished[0]?.verdict.reasons).toEqual(['PROCESSING_FAILED']);
+    // the second failure is returned as a RESULT (no throw): the sandbox step output is a plain FAILED marker
+    const out = second.rec.outputs.find((o) => o.name === 'sandbox-job');
+    expect(out?.json).toBe(JSON.stringify({ kind: 'FAILED' }));
+  });
+
+  it('the sandbox reaching its job deadline (PROCESSING_LIMIT) is counted and refused, not retried', async () => {
+    const t = build({
+      sandbox: () => ({
+        job_id: '00000000-0000-4000-8000-000000000001',
+        outcome: 'REJECTED',
+        reject_code: 'PROCESSING_LIMIT',
+        input_sha256: null,
+        recycled: true,
+      }),
+    });
+    expect(await t.run()).toBe('REJECTED');
+    expect(t.finished[0]?.verdict.reasons).toEqual(['PROCESSING_FAILED']);
+    expect(t.failures()).toBe(1);
+  });
+
+  it('[MEDIUM-6] erasure race: the document row vanished mid-run (finish: missing) -> the sandbox objects clean/preview are deleted, and nobody is notified', async () => {
+    const t = build({ finish: { applied: false, missing: true } });
+    expect(await t.run()).toBe('VALIDATED');
+    expect(t.deletedClean.sort()).toEqual([`doc/${t.work.documentId}/c`, `doc/${t.work.documentId}/p`]);
+    expect(t.notices).toEqual([]);
+    expect(t.calls).not.toContain('link');
+  });
+
+  it('CONTROL: an ordinary finished run deletes no clean-vault object and a row decided by another run (applied false, not missing) keeps them', async () => {
+    const t = build();
+    await t.run();
+    expect(t.deletedClean).toEqual([]);
+    const other = build({ finish: { applied: false, missing: false } });
+    await other.run();
+    expect(other.deletedClean).toEqual([]);
+    expect(other.notices).toEqual([]);
+  });
+});
+
+describe('[T5-M-C][TC-14 HIGH-3] an interruption of the engine is not a verdict', () => {
+  it('a WorkflowInterrupted (shutdown, cancel, a checkpoint that could not be written) propagates: no verdict, no cleanup, no notice; a plain failure of a step IS terminal (control)', async () => {
+    const t = build();
+    const interrupting: DurableIo = {
+      step: async (name, fn) => {
+        if (name === 'vlm-judge') throw new WorkflowInterrupted('engine is shutting down');
+        return fn();
+      },
+      sleep: () => Promise.resolve(),
+    };
+    await expect(
+      t.validator.run(interrupting, t.work.documentId, {
+        run: (id) => t.validator.sandboxJob(interrupting, id),
+      }),
+    ).rejects.toBeInstanceOf(WorkflowInterrupted);
+    expect(t.finished).toEqual([]);
+    expect(t.deleted).toEqual([]);
+    expect(t.notices).toEqual([]);
+    const failing = build();
+    const plain: DurableIo = {
+      step: async (name, fn) => {
+        if (name === 'vlm-judge') throw new Error('the model step exhausted its retries');
+        return fn();
+      },
+      sleep: () => Promise.resolve(),
+    };
+    expect(
+      await failing.validator.run(plain, failing.work.documentId, {
+        run: (id) => failing.validator.sandboxJob(plain, id),
+      }),
+    ).toBe('REJECTED');
+    expect(failing.finished[0]?.verdict.reasons).toEqual(['PROCESSING_FAILED']);
+  });
+});
+
+describe('[T5-M-C] claim', () => {
   it('missing / finished documents are not re-run', async () => {
     const t = build();
+    const deps = (t.validator as unknown as { d: ConstructorParameters<typeof DocumentValidator>[0] }).d;
+    const never: SandboxJobPort = { run: () => Promise.reject(new Error('not reached')) };
     const done = new DocumentValidator({
-      ...(t.validator as unknown as { d: ConstructorParameters<typeof DocumentValidator>[0] }).d,
-      store: {
-        ...(t.validator as unknown as { d: { store: ValidationStore } }).d.store,
-        begin: () => Promise.resolve('DONE' as const),
-      },
+      ...deps,
+      store: { ...deps.store, begin: () => Promise.resolve('DONE' as const) },
     });
-    expect(await done.run(inlineIo, 'x')).toBe('ALREADY_DONE');
+    expect(await done.run(recordingIo().io, 'x', never)).toBe('ALREADY_DONE');
     const gone = new DocumentValidator({
-      ...(t.validator as unknown as { d: ConstructorParameters<typeof DocumentValidator>[0] }).d,
-      store: {
-        ...(t.validator as unknown as { d: { store: ValidationStore } }).d.store,
-        begin: () => Promise.resolve('MISSING' as const),
-      },
+      ...deps,
+      store: { ...deps.store, begin: () => Promise.resolve('MISSING' as const) },
     });
-    expect(await gone.run(inlineIo, 'x')).toBe('NOT_FOUND');
+    expect(await gone.run(recordingIo().io, 'x', never)).toBe('NOT_FOUND');
   });
 });

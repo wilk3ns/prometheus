@@ -319,17 +319,65 @@ describe('[T5-M-C][gate 8] Stage 6 guided self-submission', () => {
           .executeTakeFirstOrThrow()
       ).purge_after,
     ).toBeNull();
-    // the waitlist is resolved to a final answer
-    await sql`UPDATE apps.application SET status = 'SUBMITTED', decision_outcome = NULL WHERE id = ${other.id}::uuid`.execute(
-      db(),
-    );
+    // [TC-14 MEDIUM-3] the waitlist is resolved to a final answer DIRECTLY: DECISION_RECEIVED / WAITLISTED is a valid origin
     const final = await api(s, 'POST', `/applications/${other.id}/decision`, {
       decision_outcome: 'REJECTED',
     });
+    expect(final.status, JSON.stringify(final.body)).toBe(200);
+    expect(final.body['decision_outcome']).toBe('REJECTED');
     const purge = new Date(String(final.body['purge_after']));
     const days = (purge.getTime() - Date.now()) / 86_400_000;
     expect(days).toBeGreaterThan(179);
     expect(days).toBeLessThan(181); // an ACCEPTED outcome among them: 180 days
+    // [TC-14 MEDIUM-2] `decide` reports the date but writes NO vault row: the clock is the vault's WF-21 sweep
+    const clock = () =>
+      db()
+        .selectFrom('vault.document')
+        .select('purge_after')
+        .where('id', '=', docId)
+        .executeTakeFirstOrThrow();
+    expect((await clock()).purge_after).toBeNull();
+    await h.runtime.vault.retentionSweep();
+    expect((await clock()).purge_after?.getTime()).toBe(purge.getTime());
+    // control: a decided (final) application cannot be decided again; a first WAITLISTED -> ACCEPTED on its own sets the +180 d clock
+    expect(
+      (await api(s, 'POST', `/applications/${other.id}/decision`, { decision_outcome: 'ACCEPTED' })).status,
+    ).toBe(409);
+  }, 120_000);
+
+  it('[TC-14 MEDIUM-3] WAITLISTED -> ACCEPTED: a waitlisted application is decided again and, with every active application final, the sweep starts the +180 d clock; WAITLISTED alone starts none (control)', async () => {
+    const { s, app } = await buyer('waitlist');
+    await ready(app.id);
+    await api(s, 'POST', `/applications/${app.id}/mark-submitted`, {});
+    const slot = await db()
+      .insertInto('apps.slot_group')
+      .values({ id: randomUUID(), applicant_id: s.applicantId, requirement_code: 'TRANSCRIPT_WL' })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    const docId = randomUUID();
+    await sql`INSERT INTO vault.document (id, applicant_id, slot_group_id, document_type, size_bytes, mime, clean_blob, validation_status)
+              VALUES (${docId}::uuid, ${s.applicantId}::uuid, ${slot.id}::uuid, 'TRANSCRIPT', 10, 'application/pdf', ${`doc/${docId}/c`}, 'VALIDATED')`.execute(
+      db(),
+    );
+    const wl = await api(s, 'POST', `/applications/${app.id}/decision`, { decision_outcome: 'WAITLISTED' });
+    expect(wl.body['purge_after']).toBeNull();
+    await h.runtime.vault.retentionSweep();
+    expect(
+      (
+        await db()
+          .selectFrom('vault.document')
+          .select('purge_after')
+          .where('id', '=', docId)
+          .executeTakeFirstOrThrow()
+      ).purge_after,
+    ).toBeNull();
+    const accepted = await api(s, 'POST', `/applications/${app.id}/decision`, {
+      decision_outcome: 'ACCEPTED',
+    });
+    expect(accepted.status, JSON.stringify(accepted.body)).toBe(200);
+    const purge = new Date(String(accepted.body['purge_after']));
+    expect((purge.getTime() - Date.now()) / 86_400_000).toBeGreaterThan(179);
+    await h.runtime.vault.retentionSweep();
     expect(
       (
         await db()

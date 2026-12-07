@@ -3,7 +3,6 @@ import type { DocVlmResult } from '@prometheus/contracts';
 import {
   judgeBeforeModel,
   judgeWithModel,
-  needsVision,
   type ApplicantFacts,
   type DocumentFacts,
   type VlmOutcome,
@@ -15,6 +14,7 @@ import {
   ESSAY_PER_APPLICATION,
   decideMeter,
 } from '../src/modules/vault/domain/metering.js';
+import { handlingOf, readsPreview } from '../src/modules/vault/domain/requirement-handling.js';
 import { GOOD, td3Lines } from './support/passport-fixtures.js';
 
 /**
@@ -24,12 +24,12 @@ import { GOOD, td3Lines } from './support/passport-fixtures.js';
 const NOW = new Date('2026-12-06T00:00:00Z');
 const APPLICANT: ApplicantFacts = { dob: '1999-05-04', fullNameLatin: 'Mammadov Elchin' };
 const passport: DocumentFacts = {
-  documentType: 'PASSPORT_BIO',
+  handling: handlingOf('PASSPORT_BIO'),
   mime: 'application/pdf',
   sizeBytes: 1000,
   pages: 1,
   framing: 'TD3_MRZ_BAND',
-  extractedText: null,
+  textPresent: false,
 };
 const vlm = (over: Partial<DocVlmResult> = {}): VlmOutcome => ({
   kind: 'RESULT',
@@ -169,12 +169,12 @@ describe('[T5-M-C][gate 6] PASSPORT_BIO', () => {
 
 describe('[T5-M-C] other documents and limits', () => {
   const transcript: DocumentFacts = {
-    documentType: 'TRANSCRIPT',
+    handling: handlingOf('TRANSCRIPT'),
     mime: 'application/pdf',
     sizeBytes: 3 * 1_048_576,
     pages: 4,
     framing: 'NOT_APPLICABLE',
-    extractedText: null,
+    textPresent: false,
   };
   it('slot limits are enforced before the model is paid: format, size, pages', () => {
     expect(judgeBeforeModel(transcript, { formats: ['JPEG'] })).toEqual({
@@ -208,15 +208,54 @@ describe('[T5-M-C] other documents and limits', () => {
   });
 
   it('text types (CV, letters) never reach the vision model; an empty extraction parks', () => {
-    expect(needsVision('MOTIVATION_LETTER')).toBe(false);
-    expect(needsVision('SOP')).toBe(false);
-    expect(needsVision('TRANSCRIPT')).toBe(true);
-    const essay: DocumentFacts = { ...transcript, documentType: 'MOTIVATION_LETTER', extractedText: '   ' };
+    expect(readsPreview(handlingOf('MOTIVATION_LETTER'))).toBe(false);
+    expect(readsPreview(handlingOf('SOP'))).toBe(false);
+    expect(readsPreview(handlingOf('TRANSCRIPT'))).toBe(true);
+    const essay: DocumentFacts = {
+      ...transcript,
+      handling: handlingOf('MOTIVATION_LETTER'),
+      textPresent: false,
+    };
     expect(judgeBeforeModel(essay, {})).toEqual({
       status: 'NEEDS_HUMAN_GLANCE',
       reasons: ['PDF_UNPARSABLE'],
     });
-    expect(judgeBeforeModel({ ...essay, extractedText: 'Dear committee' }, {})).toBeUndefined();
+    expect(judgeBeforeModel({ ...essay, textPresent: true }, {})).toBeUndefined();
+  });
+});
+
+describe('[T5-M-C][reviewer M-1][CLASS_MISMATCH] a class the requirement code does not allow parks for a human; it never rejects', () => {
+  const transcript: DocumentFacts = {
+    handling: handlingOf('TRANSCRIPT'),
+    mime: 'application/pdf',
+    sizeBytes: 1000,
+    pages: 2,
+    framing: 'NOT_APPLICABLE',
+    textPresent: false,
+  };
+  const read = (docClass: DocVlmResult['doc_class'], over: Partial<DocumentFacts> = {}) =>
+    judgeWithModel(
+      { ...transcript, ...over },
+      {},
+      APPLICANT,
+      vlm({ doc_class: docClass, mrz_lines: null }),
+      NOW,
+    ).verdict;
+
+  it('a photo or an empty page read in a TRANSCRIPT slot is NEEDS_HUMAN_GLANCE CLASS_MISMATCH', () => {
+    for (const docClass of ['PHOTO', 'OTHER', 'LETTER'] as const)
+      expect(read(docClass)).toEqual({ status: 'NEEDS_HUMAN_GLANCE', reasons: ['CLASS_MISMATCH'] });
+  });
+
+  it('CONTROL: an allowed class validates in the same slot; a code outside the map is not gated', () => {
+    expect(read('TRANSCRIPT').status).toBe('VALIDATED');
+    expect(read('CERTIFICATE').status).toBe('VALIDATED');
+    expect(read('PHOTO', { handling: handlingOf('PORTFOLIO_SAMPLE') }).status).toBe('VALIDATED');
+    expect(handlingOf('TRANSCRIPT_FINAL')).toEqual({
+      kind: 'GENERAL',
+      allowed: ['TRANSCRIPT', 'CERTIFICATE', 'DIPLOMA'],
+    });
+    expect(handlingOf('PORTFOLIO_SAMPLE')).toEqual({ kind: 'GENERAL', allowed: undefined });
   });
 });
 

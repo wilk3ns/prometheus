@@ -65,6 +65,10 @@ export const BlueprintPayloadSchema: z.ZodType<BlueprintPayload> = z.object({
       requirement_code: z.string(),
       stage: z.string(),
       is_mandatory: z.boolean(),
+      /** When the document is due (TC-15 H-3). Absent in blueprints compiled before the rule: they were all due at submission. */
+      phase: z.enum(['SUBMISSION', 'POST_ADMISSION', 'ON_ARRIVAL']).default('SUBMISSION'),
+      /** The Wiki's conditional-mandatory predicate, verbatim (`mandatory_if`); null = unconditional. */
+      mandatory_if: z.string().nullable().default(null),
       constraints: DocumentConstraints,
     }),
   ),
@@ -73,7 +77,7 @@ export const BlueprintPayloadSchema: z.ZodType<BlueprintPayload> = z.object({
 
 /** What the Valkey cache holds per composite key and node-version set. */
 export const CachedBlueprintSchema = z.object({
-  cache_version: z.literal(2),
+  cache_version: z.literal(3),
   payload: BlueprintPayloadSchema,
   specId: z.string(),
   originRuleId: z.string(),

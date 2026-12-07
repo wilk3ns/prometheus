@@ -116,11 +116,27 @@ export function expiryOf(yymmdd: string): Date | undefined {
     : undefined;
 }
 
+/** `d` plus `months` calendar months in UTC, the day clamped to the target month's last day (Jan 31 + 1 month = Feb 28/29, not Mar 3). */
+export function addMonthsUtc(d: Date, months: number): Date {
+  const first = new Date(
+    Date.UTC(
+      d.getUTCFullYear(),
+      d.getUTCMonth() + months,
+      1,
+      d.getUTCHours(),
+      d.getUTCMinutes(),
+      d.getUTCSeconds(),
+      d.getUTCMilliseconds(),
+    ),
+  );
+  const lastDay = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
+  first.setUTCDate(Math.min(d.getUTCDate(), lastDay));
+  return first;
+}
+
 /** Is the document still valid `minMonths` months after `asOf`? */
 export function validForMonths(expiry: Date, asOf: Date, minMonths: number): boolean {
-  const need = new Date(asOf.getTime());
-  need.setUTCMonth(need.getUTCMonth() + minMonths);
-  return expiry.getTime() >= need.getTime();
+  return expiry.getTime() >= addMonthsUtc(asOf, minMonths).getTime();
 }
 
 /**
