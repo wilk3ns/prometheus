@@ -1,4 +1,4 @@
-import { toUuid } from '../src/durable/durable-types.js';
+import { toUuid, toWikiNodeRef } from '../src/durable/durable-types.js';
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -205,7 +205,7 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
     expect(await mailCount(await emailOf(s.applicantId))).toBeGreaterThanOrEqual(1);
   });
 
-  it('[<=38ms] a warm Wiki hit resolves in at most 38 ms (median of the p95 of 3 batches of 40 runs, Valkey excluded) with zero econ.ai_usage_ledger rows', async () => {
+  it('[<=38ms] a warm Wiki hit resolves in at most 38 ms (min of 5 batch p95s <= 38 ms; max batch p95 <= 50 ms; 5 batches of 40 warm runs, Valkey excluded) with zero econ.ai_usage_ledger rows', async () => {
     const cat = await seed('perf');
     const { s } = await pay('wf02-perf', [cat]);
     const app = await leaves(s.applicantId);
@@ -221,8 +221,11 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
     });
     const io: DurableIo = { step: (_n, fn, ..._durable) => fn(), sleep: () => Promise.resolve() };
     const ledgerBefore = ledgerRows();
+    const WARMUP_RUNS = 5; // untimed, same warm state: batches follow without flushes (TC-24 3)
+    const BATCHES = 5;
+    const BATCH_SIZE = 40;
     const runs: number[] = [];
-    for (let i = 0; i < 130; i += 1) {
+    for (let i = 0; i < WARMUP_RUNS + BATCHES * BATCH_SIZE; i += 1) {
       await sql`DELETE FROM apps.checklist_item WHERE application_id = ${app.id}::uuid`.execute(db());
       await sql`UPDATE apps.application SET status = 'PAID_RESOLVING_REQ' WHERE id = ${app.id}::uuid`.execute(
         db(),
@@ -234,25 +237,67 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
     }
     const quantile = (sorted: number[], q: number): number =>
       sorted[Math.min(sorted.length - 1, Math.ceil(q * sorted.length) - 1)] ?? NaN;
-    // [reviewer M-2] one noisy tail of one batch must not fail the gate: the median of three batch p95s
-    const batches = [0, 1, 2].map((n) => runs.slice(10 + n * 40, 10 + (n + 1) * 40).sort((a, c) => a - c));
-    const batchP95 = batches.map((s) => quantile(s, 0.95));
-    const p95 = [...batchP95].sort((a, c) => a - c)[1] ?? NaN;
-    const measured = runs.slice(10).sort((a, c) => a - c);
-    const p50 = quantile(measured, 0.5);
+    // TC-24: noise is additive, so a real regression raises every batch including the minimum (gate = min of 5 batch p95s); the max
+    // batch p95 is the tail guard against a partial regression the minimum would hide (lock/pool contention, GC cliff)
+    const batches = Array.from({ length: BATCHES }, (_, n) =>
+      runs.slice(WARMUP_RUNS + n * BATCH_SIZE, WARMUP_RUNS + (n + 1) * BATCH_SIZE).sort((a, c) => a - c),
+    );
+    const batchP95 = batches.map((b) => quantile(b, 0.95));
+    const gateMin = Math.min(...batchP95);
+    const maxBatch = Math.max(...batchP95);
+    const maxSample = Math.max(...runs.slice(WARMUP_RUNS));
     console.log(
       JSON.stringify({
         measurement: 'wf02-warm-hit',
-        runs: measured.length,
-        p50_ms: +p50.toFixed(2),
         batch_p95_ms: batchP95.map((x) => +x.toFixed(2)),
-        p95_ms: +p95.toFixed(2),
-        max_ms: +(measured.at(-1) ?? NaN).toFixed(2),
+        gate_min_p95_ms: +gateMin.toFixed(2),
+        max_batch_p95_ms: +maxBatch.toFixed(2),
+        max_sample_ms: +maxSample.toFixed(2),
       }),
     );
-    expect(p95).toBeLessThanOrEqual(38); // TC-18 1.5: 1.5 x the T5 measurement (25.65 ms); the slimmed steps add a head read and a facts read per round
+    expect(gateMin).toBeLessThanOrEqual(38); // TC-18 1.5 / TC-24 1: 1.5 x the T5 measurement (25.65 ms); a miss on a quiet machine is a real regression for the architect, never widened locally
+    expect(maxBatch).toBeLessThanOrEqual(50); // TC-24 2: tail guard, not retryable
     expect(ledgerRows()).toBe(ledgerBefore);
   }, 120_000);
+
+  it('[TC-22 TQ3] requestVerify: a current node version leaves ONE inbox row keyed by the node KEY (not the id); a stale version leaves none', async () => {
+    const cat = await seed('tq3');
+    const { s } = await pay('wf02-tq3', [cat]);
+    const app = await leaves(s.applicantId);
+    const ids = createUuidV7Generator(systemClock);
+    const wiki = new KyselyBlueprintWiki(db());
+    const store = new KyselyBlueprintStore(
+      db(),
+      ids,
+      () => new Date(),
+      () => undefined,
+    );
+    const facts = await store.loadFacts(toUuid(app.id));
+    if (facts === null) throw new Error('the paid application has facts');
+    const specRef = (await wiki.resolveRefs(facts)).refs.find((r) => r.layer === 'PROGRAM_SPEC');
+    if (specRef === undefined) throw new Error('the seeded programme has a spec node');
+    const rowsOf = () =>
+      db().selectFrom('apps.wiki_verify_request').selectAll().where('node_key', '=', cat.specKey).execute();
+    expect(await rowsOf()).toHaveLength(0); // DEEP_VERIFIED: nothing was requested while resolving
+    const durable = {
+      layer: specRef.layer,
+      nodeId: toWikiNodeRef(specRef.layer, specRef.nodeId),
+      depth: specRef.depth,
+    };
+    // the node moved on while WF-02 waited: the durable ref carries an older version
+    await wiki.requestVerify(facts, [{ ...durable, version: specRef.version - 1 }]);
+    expect(await rowsOf()).toHaveLength(0);
+    // control: the same ref at the CURRENT version inserts (so the empty result above is the version filter, not a broken insert)
+    await wiki.requestVerify(facts, [{ ...durable, version: specRef.version }]);
+    const rows = await rowsOf();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      layer: 'PROGRAM_SPEC',
+      node_key: cat.specKey,
+      expected_version: specRef.version,
+    });
+    expect(rows[0]?.node_key).not.toBe(specRef.nodeId);
+  }, 60_000);
 
   // ---- dedupe -------------------------------------------------------------------------------------------------
   it('two applications of one order merge into shared slot groups (strictest limits), auto-link a validated document and downgrade it when a later application tightens the limits; one notice for the order', async () => {

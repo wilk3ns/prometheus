@@ -3,7 +3,10 @@ import { DocumentReasonCode } from '@prometheus/contracts';
 import { isReusableReason, reusableVerdict } from '../src/modules/vault/domain/verdict-reuse.js';
 import type { Handling } from '../src/modules/vault/domain/requirement-handling.js';
 
-/** [T5-M-C][TC-16 HIGH-1] which prior verdict on the same bytes may be reused at $0. */
+/**
+ * [T5-M-C][TC-16 HIGH-1] which prior verdict on the same bytes may be reused at $0. A VALIDATED reuse is NOT tied to
+ * REQUIREMENT_REGISTRY_VERSION (documented in verdict-reuse.ts): a registry change is a governance PR that bumps the version.
+ */
 const PASSPORT: Handling = { kind: 'PASSPORT' };
 const GENERAL: Handling = { kind: 'GENERAL_VLM', expected: ['TRANSCRIPT'] };
 const AS_OF = new Date('2026-12-07T00:00:00Z');

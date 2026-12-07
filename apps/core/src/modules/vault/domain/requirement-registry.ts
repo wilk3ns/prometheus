@@ -81,7 +81,7 @@ export const REQUIREMENT_REGISTRY: Readonly<typeof ROWS> = deepFreeze(ROWS);
 export type RegisteredRequirementCode = keyof typeof ROWS;
 
 /** The only tokens that make an UNKNOWN code health-like (they are treated as HEALTH_ART9 for the upload gate). */
-export const HEALTH_TOKENS: ReadonlySet<string> = new Set([
+const HEALTH_TOKENS: readonly string[] = Object.freeze([
   'MEDICAL',
   'HEALTH',
   'VACCINATION',
@@ -92,11 +92,13 @@ export const HEALTH_TOKENS: ReadonlySet<string> = new Set([
   'DISABILITY',
 ]);
 
+const isHealthToken = (token: string): boolean => HEALTH_TOKENS.includes(token);
+
 /** Registry lookup; a miss is UNCLASSIFIED (never a guess), `healthLike` from the health tokens only. */
 export function registryHandlingOf(requirementCode: string): RegistryHandling {
   const known: RegistryHandling | undefined = Object.hasOwn(REQUIREMENT_REGISTRY, requirementCode)
     ? REQUIREMENT_REGISTRY[requirementCode as RegisteredRequirementCode]
     : undefined;
   if (known !== undefined) return known;
-  return { kind: 'UNCLASSIFIED', healthLike: requirementCode.split('_').some((t) => HEALTH_TOKENS.has(t)) };
+  return { kind: 'UNCLASSIFIED', healthLike: requirementCode.split('_').some(isHealthToken) };
 }

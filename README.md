@@ -4,6 +4,12 @@ Build spec: vault `engineering/02-active-tranche.md`. T1 = official crawler & sn
 Wiki wiki-v2.0 (6 layers), cross-family ModelRouter + dual-pass verifier (DBOS WF-03 / WF-19), <350-token Slice
 Cards, and the $0 deterministic matcher in `apps/core`.
 
+## Deploy / ops: release order of the document sandbox (T6 M-0)
+
+The sandbox response field `preview_screen` is a STRICT contract field: a core that expects it fails closed on a response without
+it. Release the new doc-sandbox image BEFORE core, in the same release (never core first, never a core rollback without the
+matching sandbox image). Rebuild the image with `pnpm build` then `docker compose -f deploy/compose/compose.yaml build doc-sandbox`.
+
 ## T5 M-C cycle 2 (TECH_CONSULT-14 + reviewer cycle 1): what changed, how to run it
 
 - **Migration `0013`** (additive): `vault.document.icao_mrz_hmac` (the zone HMAC is computed and parked INSIDE the step that read the

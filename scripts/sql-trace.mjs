@@ -1,6 +1,10 @@
 // SQL-trace snapshot of the T4 settlement ITs (ENG-T6 TECH_CONSULT-18 5, proof of "0 behaviour change" for R-T6.0).
 //   node scripts/sql-trace.mjs capture   re-writes apps/core/test/settlement-sql-trace.snap from the ITs
 //   node scripts/sql-trace.mjs check     re-captures into a temp file and fails on any byte difference
+//
+// `check` is ADVISORY: statement timings jitter between runs, so a byte diff of timing-only lines is noise. The proof of "0 behaviour
+// change" is the one-time clean-worktree check (F-24); a failing `check` leaves apps/core/test/settlement-sql-trace.snap.actual
+// (gitignored) for inspection.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

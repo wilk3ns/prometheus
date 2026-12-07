@@ -314,6 +314,24 @@ describe('[T6-G3][TC-18 3.1 / 3.3] requirement handling in WF-04', () => {
     },
   );
 
+  it('[KNOWN_RESIDUAL H-1, TC-22 TQ1] a raster passport on an A4 page in a diploma slot (screen CLEAR, 1 preview) costs exactly ONE metered vision call and ends REJECTED WRONG_DOCUMENT_TYPE', async () => {
+    const t = build({
+      type: 'HIGH_SCHOOL_CERT_FINAL',
+      sandbox: () => sandboxOk({ preview_screen: 'CLEAR', preview_pages: 1 }),
+      vlm: { kind: 'RESULT', result: transcriptResult({ doc_class: 'PASSPORT_BIO', confidence: 0.95 }) },
+    });
+    expect(await t.run()).toBe('REJECTED');
+    expect(t.calls.filter((c) => c === 'meter')).toHaveLength(1);
+    expect(t.calls.filter((c) => c === 'vlm')).toHaveLength(1);
+    expect(reasonsOf(t.finished[0])).toEqual(['WRONG_DOCUMENT_TYPE']);
+    // control: the same slot with a class it accepts is validated by that same single call (the rejection is the judge, not the harness)
+    const ok = build({
+      type: 'HIGH_SCHOOL_CERT_FINAL',
+      vlm: { kind: 'RESULT', result: transcriptResult({ doc_class: 'DIPLOMA' }) },
+    });
+    expect(await ok.run()).toBe('VALIDATED');
+  });
+
   it('[H-3] a confident wrong class in a general slot ends REJECTED CLASS_MISMATCH and the applicant is told; the prior CLASS_MISMATCH is not reused for the next upload', async () => {
     const t = build({
       vlm: { kind: 'RESULT', result: transcriptResult({ doc_class: 'PHOTO', confidence: 0.95 }) },

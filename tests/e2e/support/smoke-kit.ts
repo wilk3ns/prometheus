@@ -23,7 +23,12 @@ export class StepFailed extends Error {
   override readonly name = 'StepFailed';
 }
 
-export const log = (line: string): void => console.log(`[smoke:t5] ${line}`);
+let smokeTag = 't5';
+/** Names the running smoke in every log line and step label (default `t5`). */
+export const setSmokeTag = (tag: string): void => {
+  smokeTag = tag;
+};
+export const log = (line: string): void => console.log(`[smoke:${smokeTag}] ${line}`);
 export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 export const secret = (name: string): string =>
   readFileSync(join(process.env['SECRETS_DIR'] ?? `${ROOT}.secrets`, name), 'utf8').replace(/\r?\n$/, '');

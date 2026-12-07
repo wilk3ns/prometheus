@@ -53,7 +53,14 @@ export interface PriorVerdict {
   readonly expiresOn: string | null;
 }
 
-/** The verdict to reuse, or `undefined` when the document must be judged (and metered) again. Pure. */
+/**
+ * The verdict to reuse, or `undefined` when the document must be judged (and metered) again. Pure.
+ *
+ * A VALIDATED reuse is deliberately NOT tied to REQUIREMENT_REGISTRY_VERSION (reviewer cycle 2, decided: document, do not re-judge):
+ * the verdict records no registry version, and recording one needs a column and a backfill for a path that cannot occur unreviewed.
+ * A registry row change is a governance PR that must bump the version, and any slot whose handling it tightens is re-judged by that
+ * release procedure, not silently by this function. (CLASS_MISMATCH is the one rejection that depends on a row; it is never reused.)
+ */
 export function reusableVerdict(
   prior: PriorVerdict,
   handling: Handling,

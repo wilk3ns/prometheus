@@ -16,8 +16,9 @@ import {
   registryHandlingOf,
 } from '../../apps/core/src/modules/vault/domain/requirement-registry.js';
 import { GOLDEN_FILES, goldenPath } from './test/support/golden.js';
-import { adminQuery, check, run, step } from './support/smoke-kit.js';
+import { adminQuery, check, run, setSmokeTag, step } from './support/smoke-kit.js';
 
+setSmokeTag('t6');
 const log = (line: string): void => console.log(`[smoke:t6] ${line}`);
 
 async function main(): Promise<void> {
@@ -45,9 +46,7 @@ async function main(): Promise<void> {
         kinds.set(row.kind, (kinds.get(row.kind) ?? 0) + 1);
       log(`  kinds: ${JSON.stringify(Object.fromEntries(kinds))}`);
       check((kinds.get('PASSPORT') ?? 0) === 2, 'two passport codes');
-      for (const file of Object.values(GOLDEN_FILES).filter(
-        (f): f is string => typeof f === 'string' && f.endsWith('.json'),
-      )) {
+      for (const file of GOLDEN_FILES) {
         const json = JSON.parse(readFileSync(goldenPath(file), 'utf8')) as Record<string, unknown>;
         const spec = json['layer_4_program_season_spec'];
         if (typeof spec !== 'object' || spec === null) continue;
