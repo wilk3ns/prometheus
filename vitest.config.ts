@@ -60,6 +60,7 @@ export default defineConfig({
           exclude: ['**/*.golden.it.ts', '**/node_modules/**'],
           environment: 'node',
           globalSetup: ['./scripts/it-global-setup.mjs'],
+          setupFiles: ['./apps/core/test/support/sql-trace-setup.ts'],
           env: itEnv(),
           // ITs share one database, bucket and fixture server; run files sequentially for determinism.
           fileParallelism: false,

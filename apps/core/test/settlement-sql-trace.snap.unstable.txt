@@ -1,0 +1,24 @@
+apps/core/test/cancel-intent.it.ts::[backoff] a failing order backs off exponentially, leaves the head of the queue, and pages ONCE after N attempts
+apps/core/test/cancel-intent.it.ts::reserved lane retry is bounded: 2 transient failures succeed on the 3rd attempt, 3 end in a typed 503
+apps/core/test/cancel-intent.it.ts::the sweep cancels a payable intent nobody attached (durable CANCEL_INTENT), records both passes, and asks the vendor twice
+apps/core/test/close-vs-paid.it.ts::window-expiry CLOSE injected on mid-payment orders (8 rounds x 6): every succeeded PI ends PAID or refunded, never CANCELLED-and-released
+apps/core/test/commit-ambiguity.it.ts::drops the connection right after COMMIT is sent for the ORDER_PAID transaction; the replay settles exactly once
+apps/core/test/ops-resolve-obligation.it.ts::[CAS] anything that moves the obligation between the Stripe read and the transaction makes the command refuse (STALE_SNAPSHOT)
+apps/core/test/ops-resolve-obligation.it.ts::[consult-3 Q6] the ops login holds ops_admin with INHERIT FALSE, SET TRUE: without the explicit SET LOCAL ROLE the helper is 42501
+apps/core/test/ops-resolve-obligation.it.ts::[consult-3 Q6][R-2] a login that INHERITs ops_admin, or can reach app_core / wiki_writer, is refused (and a correct one is accepted)
+apps/core/test/ops-resolve-obligation.it.ts::abort-claim releases the claim, is audited, and a new claim is possible; an unclaimed or foreign state is refused
+apps/core/test/payout-terminal.it.ts::[rowcount] a vest whose UPDATE did not move the row reports NOT_PENDING, never the decision it did not make
+apps/core/test/receipt-bounce.it.ts::(c) [Q7] success + permanent elsewhere: SUCCEEDED/DELIVERED with the proof, and a P1 RECEIPT_RECIPIENT_UNDELIVERED naming roles only
+apps/core/test/receipt-bounce.it.ts::(e) [Q7] no success and one transient + one permanent: PENDING, re-armed, whole set resent next attempt
+apps/core/test/settlement-alerts.it.ts::[R-2] a claim nobody settled or aborted within the TTL raises a P0 CLAIM_STALE, once per UTC day per replica
+apps/core/test/settlement-alerts.it.ts::[R-2] a settled or aborted claim stops alerting (the claimed row leaves the stale set)
+apps/core/test/settlement-alerts.it.ts::a transient failure past the 22h55 cutoff goes to MANUAL / UNKNOWN_OUTCOME with a P0 (no payer mail)
+apps/core/test/t4-review-fixes.it.ts::[H-2] PAYMENT_MISMATCH keeps the credits reserved until the refund lands and raises a P0 with the order id
+apps/core/test/t4-review-fixes.it.ts::[M-6] a failing receipt mail holds up neither the sweep nor the payment, and is retried by the obligation machine
+apps/core/test/parent-pay-and-compliance.it.ts::[S-2b] the confirmed offer is honoured as frozen: a reserved credit expiring after link creation re-prices nothing
+apps/core/test/settlement-alerts.it.ts::the MANUAL_PAYOUT backlog alert fires once per UTC day
+apps/core/test/t4-review-fixes.it.ts::[U-2 ruling][M-10][M-C] a processing payment: DELETE /account is 409 ACCOUNT_DELETE_PAYMENT_IN_FLIGHT (Retry-After 900) and nothing is destroyed
+apps/core/test/vat-tin-receipt.it.ts::[consult-2 Q1] a VAT-bearing order whose jurisdiction has no configured TIN at PAID still commits (money is taken): null TIN, P0 VAT_TIN_MISSING_AT_PAID
+apps/core/test/erasure-premerge.it.ts::[CONSULT-8 M-C-7] a RESERVED credit head with no open order or obligation: 409 SETTLEMENT_IN_FLIGHT and exactly one P1 naming the head
+apps/core/test/t4-upstreams.it.ts::[CARRY-B1][5b] a slot with no vendor conversation books its reservation with cost_basis RESERVATION
+apps/core/test/t4-upstreams.it.ts::[T4-G8][folded-T3-fix-2] Apple accepts sha256(raw_nonce) as well as the raw nonce (single use); Google raw only

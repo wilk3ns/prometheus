@@ -47,8 +47,8 @@ const VENDOR_OWNERS = [
   {
     sdk: 'pg',
     path: '(^|/)node_modules/pg/',
-    // the pool factory, plus the two test-only modules of the same package (connection-loss ITs, raw login-role sessions)
-    owner: '^packages/db/(src/factory|test/pg-fault-support|test/raw-login)[.]ts$',
+    // the pool factory, plus the three test-only modules of the same package (connection-loss ITs, raw login-role sessions, the SQL trace)
+    owner: '^packages/db/(src/factory|test/pg-fault-support|test/raw-login|test/sql-trace)[.]ts$',
   },
   {
     sdk: 'kysely',
