@@ -6,7 +6,8 @@ import { scan } from './clamd.js';
 import type { SandboxConfig } from './config.js';
 import { sniff, type Kind } from './magic.js';
 import { decodePng, encodePng, MAX_PIXELS, pngHeader, PngUnsupported, type Bitmap } from './png.js';
-import { inspectPdf, pageOneText, pdfText, signaturesDigestValid } from './pdf-inspect.js';
+import { classifyPades } from './pades-runner.js';
+import { inspectPdf, pageOneText, pdfText } from './pdf-inspect.js';
 import { screenPreview, type PreviewScreen } from './prescreen.js';
 import {
   decodeJpeg,
@@ -154,7 +155,7 @@ async function pdfJob(
   bytes: Buffer,
   inputSha: string,
 ): Promise<JobResult> {
-  const facts = await inspectPdf(dir, input, bytes);
+  const facts = await inspectPdf(dir, input);
   const passport = job.declared_type === PASSPORT_TYPE;
   const pageCap = passport ? PASSPORT_MAX_PAGES : Math.min(job.max_pages, 50);
   if (facts.pages > pageCap) return reject('TOO_MANY_PAGES', inputSha);
@@ -169,7 +170,7 @@ async function pdfJob(
   if (facts.hasSignature) {
     // a signed PDF with ANY active key is refused, whatever else it is
     if (facts.activeKeys.length > 0) return reject('SIGNED_PDF_ACTIVE_CONTENT', inputSha);
-    if (facts.byteRangesSound && (await signaturesDigestValid(dir, input))) {
+    if ((await classifyPades(dir, input, bytes, facts)).ok) {
       // Track 2: verified + clean -> the ORIGINAL bytes, never mutated (pades_present is NOT proof of authenticity: no trust anchor)
       const first = await renderPage(dir, input, 1);
       return finishRaster(config, job, {
@@ -183,7 +184,7 @@ async function pdfJob(
         pageOneText: screenText,
       });
     }
-    // an unverified signature with a clean AST falls closed to Track 1: the signature is dropped, not trusted
+    // a signature that fails any gate (TC-23) with a clean AST falls closed to Track 1: the signature is dropped, not trusted
   }
 
   // Track 1: rasterise at 200 DPI and rebuild: hidden text, scripts, attachments and incremental saves cannot survive pixels

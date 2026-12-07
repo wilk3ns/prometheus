@@ -1,3 +1,4 @@
+import { parseQpdfJson, type QDoc } from './qpdf-model.js';
 import { runTool, ToolFailure } from './tools.js';
 
 /**
@@ -28,11 +29,13 @@ export interface PdfFacts {
   readonly maxBoxPoints: { readonly width: number; readonly height: number };
   readonly activeKeys: readonly string[];
   readonly hasSignature: boolean;
-  /** Every `/ByteRange` is {@link byteRangeSound}: it starts at 0, reaches the last byte and its only gap is the `/Contents` hex string. */
-  readonly byteRangesSound: boolean;
+  /** The parsed `qpdf --json=2 --json-stream-data=none` of the whole file (the PAdES gates read it; TC-23). */
+  readonly qdoc: QDoc;
+  /** qpdf exited 3 (recovered from damage): the structural PAdES gates refuse such a file (QPDF_WARNINGS). */
+  readonly qpdfWarnings: boolean;
 }
 
-export async function inspectPdf(jobDir: string, file: string, bytes: Uint8Array): Promise<PdfFacts> {
+export async function inspectPdf(jobDir: string, file: string): Promise<PdfFacts> {
   const json = await runTool('qpdf', ['--json=2', '--json-stream-data=none', file], jobDir, {
     maxStdoutBytes: 32 * 1024 * 1024,
     acceptExit: [0, 3],
@@ -74,7 +77,8 @@ export async function inspectPdf(jobDir: string, file: string, bytes: Uint8Array
     maxBoxPoints: { width: boxW, height: boxH },
     activeKeys: [...found].sort(),
     hasSignature: byteRanges.length > 0,
-    byteRangesSound: byteRanges.length > 0 && byteRanges.every((r) => byteRangeSound(bytes, r)),
+    qdoc: parseQpdfJson(doc),
+    qpdfWarnings: json.exitCode === 3,
   };
 }
 
@@ -84,18 +88,13 @@ const isHex = (b: number): boolean =>
   (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x46) || (b >= 0x61 && b <= 0x66);
 
 /**
- * A `/ByteRange` that really covers the document (TC-14 HIGH-4). `[a b c d]` signs bytes `a..a+b` and `c..c+d`; it is sound only when
- *  - it has four non-negative integers and `a === 0` (no unsigned prefix is shifted in front of the signed bytes),
- *  - `c + d` is the size of the file (nothing unsigned follows: no incremental save),
+ * The gap rule of a `/ByteRange` (TC-14 HIGH-4, TC-23 gate i). `[a b c d]` signs bytes `a..a+b` and `c..c+d`; the range is sound only when
+ *  - it has four non-negative integers, `a === 0` (no unsigned prefix is shifted in front of the signed bytes) and `c + d` is inside the file,
  *  - the gap `[a+b, c)` is NON-EMPTY and is exactly one hex string `<...>` (the `/Contents` placeholder): a wider gap could hide a whole
  *    unsigned object (an `/OpenAction`, an embedded file) that the digest does not cover.
- * A failure falls the document to Track 1 (rebuilt from pixels), never to a rejection: the signature simply is not trusted.
+ * Whether anything follows the signed bytes is NOT decided here: gate i classifies `c + d === file size` as PAdES-B-B and a shorter range as
+ * a B-LT candidate. A failure falls the document to Track 1 (rebuilt from pixels), never to a rejection.
  */
-export function byteRangeSound(bytes: Uint8Array, r: readonly number[]): boolean {
-  return byteRangeGapSound(bytes, r) && (r[2] ?? 0) + (r[3] ?? 0) === bytes.length;
-}
-
-/** {@link byteRangeSound} without the end-of-file clause: the signed prefix may be followed by later revisions (PAdES-B-LT, TC-23). */
 export function byteRangeGapSound(bytes: Uint8Array, r: readonly number[]): boolean {
   if (r.length !== 4 || !r.every((n) => Number.isInteger(n) && n >= 0)) return false;
   const [a, b, c, d] = r as [number, number, number, number];
@@ -103,18 +102,6 @@ export function byteRangeGapSound(bytes: Uint8Array, r: readonly number[]): bool
   if (bytes[b] !== LT || bytes[c - 1] !== GT) return false;
   for (let i = b + 1; i < c - 1; i += 1) if (!isHex(bytes[i] ?? 0)) return false;
   return true;
-}
-
-/** `pdfsig -nocert`: the CMS digest of EVERY signature matches the signed bytes. Trust anchors are NOT evaluated (see `pades_present`). */
-export async function signaturesDigestValid(jobDir: string, file: string): Promise<boolean> {
-  try {
-    const r = await runTool('pdfsig', ['-nocert', file], jobDir, { acceptExit: [0, 1, 2] });
-    const text = r.stdout.toString('utf8');
-    const verdicts = [...text.matchAll(/Signature Validation:\s*(.+)/g)].map((m) => m[1] ?? '');
-    return verdicts.length > 0 && verdicts.every((v) => /Signature is Valid/i.test(v));
-  } catch {
-    return false;
-  }
 }
 
 export async function pdfText(jobDir: string, file: string, maxBytes: number): Promise<string> {

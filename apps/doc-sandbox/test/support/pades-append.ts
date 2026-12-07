@@ -6,8 +6,8 @@ import { join } from 'node:path';
  * and re-signs nothing, so the original signature still covers its prefix. Pure byte surgery: no Python, no container.
  *  - M0 (positive twin): the new revision rewrites /DSS to ALSO list a newly added dummy stream. Must stay Track 2.
  *  - M1 (DSS poisoning): the rewritten /DSS lists object `3 0 R`, the signed page. Fails only DSS_REFERENCES_SIGNED_OBJECT.
- *  - M2 (stream rewrite): page 1's content stream is rewritten with the SAME dict and the same length (invisible to a JSON diff
- *    taken with `--json-stream-data=none`). Fails only SIGNED_OBJECT_CHANGED (the "any rewritten stream" clause).
+ *  - M2 (stream rewrite): page 2's content stream (obj 9) is rewritten with the SAME dict and length (invisible to a JSON diff
+ *    taken with `--json-stream-data=none`) and to the page-1 render gate. Fails only SIGNED_OBJECT_CHANGED (the "any rewritten stream" clause).
  */
 export const PADES_DIR = join(import.meta.dirname, '..', 'fixtures', 'pades');
 export type Mutation = 'M0' | 'M1' | 'M2';
@@ -43,7 +43,9 @@ function appendRevision(prev: Buffer, objs: ReadonlyMap<number, Buffer>, size: n
 }
 
 const dss = (certs: string): Buffer =>
-  latin1(`<< /Type /DSS /Certs [17 0 R 18 0 R 19 0 R${certs}] /CRLs [20 0 R] >>`);
+  latin1(
+    `<< /Type /DSS /Certs [17 0 R 18 0 R 19 0 R${certs}] /CRLs [20 0 R] /VRI << /DDF9C118D3BA4F7621BD49263EEC64C37766622B 21 0 R >> >>`,
+  );
 
 export function mutateF2(mutation: Mutation, f2: Buffer = readFileSync(join(PADES_DIR, 'F2.pdf'))): Buffer {
   const { size } = lastStartxref(f2);
@@ -64,13 +66,13 @@ export function mutateF2(mutation: Mutation, f2: Buffer = readFileSync(join(PADE
     );
   }
   const text = f2.toString('latin1');
-  const m = /\n4 0 obj\n<<\s+\/Length (\d+) >>\nstream\n/.exec(text);
-  if (m === null) throw new Error('F2 object 4 not found');
+  const m = /\n9 0 obj\n<<\s+\/Length (\d+) >>\nstream\n/.exec(text);
+  if (m === null) throw new Error('F2 object 9 not found');
   const len = Number(m[1]);
   const start = m.index + m[0].length;
   const original = text.slice(start, start + len);
-  const changed = original.replace('Page one', 'Page ONE');
+  const changed = original.replace('Page two', 'Page TWO');
   if (changed === original || changed.length !== len) throw new Error('M2 text edit failed');
   const stream = latin1(`<< /Length ${len} >>\nstream\n${changed}\nendstream`);
-  return appendRevision(f2, new Map([[4, stream]]), size);
+  return appendRevision(f2, new Map([[9, stream]]), size);
 }

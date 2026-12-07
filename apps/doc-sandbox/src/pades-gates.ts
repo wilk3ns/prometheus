@@ -24,6 +24,8 @@ export type GateReason =
   | 'ADDITION_REACHABLE_FROM_DOCUMENT'
   | 'DSS_SHAPE'
   | 'RENDER_DIFFERS'
+  | 'QPDF_WARNINGS'
+  | 'TOOL_FAILURE'
   | 'CRYPTO_ENV_FAULT'
   | 'SIGNATURE_INVALID';
 export type GateResult<T extends object = object> =

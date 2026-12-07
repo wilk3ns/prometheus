@@ -6,10 +6,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { SandboxBusyError } from '@prometheus/infra-ports';
 import { signJob } from '@prometheus/infra-adapters/sandbox';
 import type { SandboxJobRequest, SandboxJobResponse } from '@prometheus/contracts';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import jpegJs from 'jpeg-js';
 import { decodeJpeg } from '../src/raster.js';
 import { bioPagePdf, EICAR, eicarPdf, plainPdf, PORTRAIT, SENTINEL, signedPdf } from './support/fixtures.js';
+import { mutateF2, PADES_DIR } from './support/pades-append.js';
 import { createRig, REPO, SANDBOX_URL, secret, sha } from './support/rig.js';
 
 /**
@@ -241,6 +243,44 @@ describe('[T5-M-C][gate 5] air-gapped doc-sandbox', () => {
       const sound = signedPdf();
       const ok = await run(sound);
       expect(ok.r).toMatchObject({ outcome: 'OK', pades_present: true });
+    });
+  });
+
+  describe('[T6-M-0][F-10][TC-23] PAdES-B-LT through the real job path (F1-F13 + synthetic F2 controls)', () => {
+    const fixture = (n: string): Buffer => readFileSync(join(PADES_DIR, `${n}.pdf`));
+    const TRACK_2 = ['F1', 'F2'];
+    const ACTIVE = ['F6', 'F8'];
+    const TRACK_1 = ['F3', 'F4', 'F5', 'F7', 'F9', 'F10', 'F11', 'F12', 'F13'];
+
+    it.each([
+      ...TRACK_2.map((n) => [n, fixture(n)] as const),
+      ['F2-M0 (positive twin)', mutateF2('M0')] as const,
+    ])('%s stays Track 2: the ORIGINAL bytes, pades_present', async (name, pdf) => {
+      const { r, id } = await run(pdf);
+      expect(r, name).toMatchObject({ outcome: 'OK', pades_present: true });
+      if (r.outcome === 'OK') expect(r.out_sha256).toBe(r.input_sha256);
+      expect(sha(await fetchClean(id, 'c'))).toBe(sha(pdf));
+    });
+
+    it.each(TRACK_1)('%s falls closed to Track 1 (rebuilt from pixels, signature dropped)', async (n) => {
+      const pdf = fixture(n);
+      const { r, id } = await run(pdf);
+      expect(r, n).toMatchObject({ outcome: 'OK', pades_present: false });
+      const clean = await fetchClean(id, 'c');
+      expect(sha(clean), n).not.toBe(sha(pdf));
+      expect(clean.toString('latin1'), n).not.toContain('/ByteRange');
+    });
+
+    it.each(ACTIVE)('%s (active content in a signed PDF) is REJECTED', async (n) => {
+      expect(rejected((await run(fixture(n))).r)).toBe('SIGNED_PDF_ACTIVE_CONTENT');
+    });
+
+    it.each([
+      ['F2-M1 (DSS lists a signed object)', mutateF2('M1')],
+      ['F2-M2 (a rewritten stream with the same dict)', mutateF2('M2')],
+    ] as const)('failing control %s is NOT Track 2', async (name, pdf) => {
+      const { r } = await run(pdf);
+      expect(r, name).toMatchObject({ outcome: 'OK', pades_present: false });
     });
   });
 

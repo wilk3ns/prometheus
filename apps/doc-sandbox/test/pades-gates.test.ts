@@ -81,9 +81,9 @@ describe('[T6-M-0][F-10][gate i] signature shape over the committed fixtures', (
 describe('[T6-M-0][F-10][TC-23] synthetic controls from F2 (deterministic bytes)', () => {
   it('pin the sha256 of F2-M0 / M1 / M2 and keep them gate-i clean (they only extend F2 after its signature)', () => {
     const sha = (b: Buffer): string => createHash('sha256').update(b).digest('hex');
-    expect(sha(mutateF2('M0'))).toBe('e83083955cfad12651787398eddf424d18be34067e6e9a8e54e4db21c25f1962');
-    expect(sha(mutateF2('M1'))).toBe('2874ec79a1915726ea423cf28313457d72ec1eb7e6dfbb2a5172e234bf16048b');
-    expect(sha(mutateF2('M2'))).toBe('95ebacb159524e25dda33ec7314b678d3af5c069d795752db69ea2608b484cce');
+    expect(sha(mutateF2('M0'))).toBe('d99ce6b8d8540ba294b5b40f8826e449ab77bf6e24af6025faad588d1d1b1b85');
+    expect(sha(mutateF2('M1'))).toBe('5e23cb61d4fbfc5f1fb99091f4126e9896971ecd80334486f1ca965177dfb2a9');
+    expect(sha(mutateF2('M2'))).toBe('e8b8a667ca2ed2a65274ae95cad99fa97bca0564690ae8ef877ec48ec6f49da9');
     for (const m of ['M0', 'M1', 'M2'] as const) {
       const b = mutateF2(m);
       expect(gateSignatureShape(b, sigFactsOf(b)), m).toMatchObject({ ok: true, path: 'B-LT' });
