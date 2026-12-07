@@ -59,7 +59,11 @@ export type NoticeResult = 'SENT' | 'SKIPPED_NO_RECIPIENT' | 'SKIPPED_NOT_PENDIN
 
 /** The notice sender's door to the outbox: one idempotent enqueue in its own transaction (the msg composition builds it). */
 export interface NoticeOutbox {
-  enqueue(req: EnqueueRequest): Promise<'ENQUEUED' | 'DUPLICATE'>;
+  /**
+   * `readyStamp`: the READY notice (TC-18 6.5). `apps.application.ready_notified_at` is set by a CAS in the SAME transaction as the enqueue, so
+   * exactly one notice exists per application however many completions race (WF-02 and WF-04 both end here).
+   */
+  enqueue(req: EnqueueRequest, opts?: { readonly readyStamp: string }): Promise<'ENQUEUED' | 'DUPLICATE'>;
 }
 
 export class NoticeSender {
@@ -115,6 +119,7 @@ export class NoticeSender {
             submission_pack_url: `${this.appPublicOrigin}/applications/${request.applicationId}`,
           },
           { applicationId: request.applicationId },
+          true,
         );
       }
       case 'PORTAL_CHECK_REMINDER': {
@@ -151,18 +156,22 @@ export class NoticeSender {
     templateKey: string,
     payload: Readonly<Record<string, string>>,
     refs: { readonly applicationId?: string } = {},
+    ready = false,
   ): Promise<NoticeResult> {
-    await this.outbox.enqueue({
-      idempotencyKey,
-      applicantId,
-      ...refs,
-      recipient: { role: 'APPLICANT', email: recipient.email ?? '' },
-      channel: 'EMAIL',
-      purpose: 'TRANSACTIONAL',
-      templateKey,
-      locale: recipient.language,
-      payload,
-    });
+    await this.outbox.enqueue(
+      {
+        idempotencyKey,
+        applicantId,
+        ...refs,
+        recipient: { role: 'APPLICANT', email: recipient.email ?? '' },
+        channel: 'EMAIL',
+        purpose: 'TRANSACTIONAL',
+        templateKey,
+        locale: recipient.language,
+        payload,
+      },
+      ready && refs.applicationId !== undefined ? { readyStamp: refs.applicationId } : undefined,
+    );
     return 'SENT';
   }
 }

@@ -1,6 +1,6 @@
 import type { AiConfig, CoreConfig } from '@prometheus/config';
 import { buildAdapters, KyselyEconomics, ModelRouter } from '@prometheus/ai';
-import { asTxScope, connectAs, runTx, type Database } from '@prometheus/db';
+import { connectAs, type Database } from '@prometheus/db';
 import { createUuidV7Generator, systemClock, type ClockPort } from '@prometheus/kernel';
 import type { CoreAdapters } from './composition/adapters.js';
 import { wireApps } from './composition/apps.js';
@@ -46,12 +46,13 @@ import {
   SqlSimilarity,
   type ProgramListingPort,
 } from './modules/matching/index.js';
-import type {
-  BlueprintStarter,
-  BlueprintTuning,
-  BlueprintWikiPort,
-  NoticeOutbox,
-  Stage6Service,
+import {
+  KyselyNoticeOutbox,
+  type BlueprintStarter,
+  type BlueprintTuning,
+  type BlueprintWikiPort,
+  type NoticeOutbox,
+  type Stage6Service,
 } from './modules/apps/index.js';
 import type { RouteSpec } from './http/context.js';
 import { BlobErasureDrainer, type DocumentWorkflowOptions } from './modules/vault/index.js';
@@ -216,9 +217,8 @@ export async function openCoreRuntime(
   const incidents = options.incidentSink === undefined ? ticketSink : options.incidentSink(ticketSink);
   // T6 M-A1: the e-mail outbox is wired before commerce, whose notices and receipts enqueue into it
   const msg = await wireMsg({ db, ids, clock, config, adapters, incidents, log });
-  const noticeOutbox: NoticeOutbox = {
-    enqueue: (req) => runTx(db, 'DEFAULT', (trx) => msg.enqueuer.enqueueIn(asTxScope(trx), req)),
-  };
+  const noticeOutbox: NoticeOutbox = new KyselyNoticeOutbox(db, (tx, req) => msg.enqueuer.enqueueIn(tx, req));
+
   // ENG-T4: commerce workflows are registered here too, before DBOS launches
   const commerce = await wireCommerce({
     db,

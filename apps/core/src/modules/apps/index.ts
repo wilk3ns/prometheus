@@ -78,6 +78,7 @@ export type {
   ResolvedRefs,
 } from './app/blueprint-ports.js';
 export { parseApplicationStatus } from './app/blueprint-ports.js';
+export { KyselyNoticeOutbox } from './infra/kysely-notice-outbox.js';
 export { NoticeSender, type NoticeOutbox, type NoticeSource } from './app/notices.js';
 export { applicationTimerHandlers } from './app/timer-handlers.js';
 export { reasonLabel, isCopyBoundReason, UNBOUND_PENDING_COPY } from './app/reason-label.js';
