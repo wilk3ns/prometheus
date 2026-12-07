@@ -172,7 +172,7 @@ export const SandboxJobResponse = z.discriminatedUnion('outcome', [
     preview_sha256: Sha256Hex.nullable(),
     preview_framing: PreviewFraming,
     preview_screen: PreviewScreen,
-    /** `ByteRange 0..EOF`, a CMS digest that matches, a clean AST. NOT proof of authenticity (no trust anchor). */
+    /** B-B, or B-LT passing the TC-23 gates (`ByteRange 0..EOF`, a CMS digest that matches, a clean AST). NOT proof of authenticity (no trust anchor). */
     pades_present: z.boolean(),
     pages: z.int().min(1),
     preview_pages: z.int().min(0),

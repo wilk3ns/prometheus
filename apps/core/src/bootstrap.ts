@@ -52,11 +52,8 @@ import type {
   Stage6Service,
 } from './modules/apps/index.js';
 import type { RouteSpec } from './http/context.js';
-import {
-  BlobErasureDrainer,
-  type DocumentWorkflowOptions,
-  type IncidentSinkPort,
-} from './modules/vault/index.js';
+import { BlobErasureDrainer, type DocumentWorkflowOptions } from './modules/vault/index.js';
+import { TicketIncidentSink, type IncidentSinkPort } from './modules/ops/index.js';
 
 /**
  * Wiring of apps/core (the only place services are assembled; adapters come from composition/dev.ts or
@@ -138,8 +135,8 @@ export interface CoreRuntimeOptions {
   readonly blueprintStarter?: (real: BlueprintStarter) => BlueprintStarter;
   /** Shortens the WF-04 step retry schedules (an IT that must exhaust them). Never set in production. */
   readonly vaultWorkflow?: DocumentWorkflowOptions;
-  /** Where WF-04 raises engineering incidents (default: a structured P1 log line; M-A1 passes the ticket adapter). */
-  readonly vaultIncidents?: IncidentSinkPort;
+  /** Wraps the ops incident sink (an IT that must observe or replace what modules raise). Never set in production. */
+  readonly incidentSink?: (real: IncidentSinkPort) => IncidentSinkPort;
   /**
    * Replaces or removes adapters before anything is composed from them (an IT that must observe sandbox concurrency, or compose WITHOUT
    * the document pipeline as production does until T8). Never set in production.
@@ -237,6 +234,8 @@ export async function openCoreRuntime(
       }),
   });
   // ENG-T5 M-C: WF-04 is registered before DBOS launches too
+  const ticketSink = new TicketIncidentSink(db, ids);
+  const incidents = options.incidentSink === undefined ? ticketSink : options.incidentSink(ticketSink);
   const vault = wireVault({
     db,
     ids,
@@ -248,7 +247,7 @@ export async function openCoreRuntime(
     notices: commerce.apps.notices,
     referrals: commerce.mrzReferrals,
     ...(options.vaultWorkflow === undefined ? {} : { workflow: options.vaultWorkflow }),
-    ...(options.vaultIncidents === undefined ? {} : { incidents: options.vaultIncidents }),
+    incidents,
     mrzPepper: adapters.sandbox === undefined ? '' : await secrets.getSecret('commerce_mrz_pepper'),
     log,
   });

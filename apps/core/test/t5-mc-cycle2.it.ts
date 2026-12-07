@@ -20,8 +20,8 @@ import { vaultIt } from './support/vault-it.js';
 import { KyselyEssayStore } from '../src/modules/vault/infra/kysely-essay-store.js';
 import { KyselyValidationStore } from '../src/modules/vault/infra/kysely-validation-store.js';
 import { REQUIREMENT_REGISTRY } from '../src/modules/vault/domain/requirement-registry.js';
+import type { IncidentSinkPort } from '../src/modules/ops/index.js';
 import {
-  type IncidentSinkPort,
   MAX_OPEN_UPLOADS,
   SANDBOX_JOBS_PER_HOUR,
   UPLOAD_SLOTS_PER_HOUR,
@@ -195,7 +195,7 @@ describe('[T5-M-C cycle 2] WF-04 durability, essay spend and checklist integrity
           cacheTtlSeconds: 60,
         },
         wrapAdapters: (real) => ({ ...real, sandbox }),
-        vaultIncidents: { raise: (i) => (incidents.push(i), Promise.resolve()) },
+        incidentSink: (real) => ({ raise: (i) => (incidents.push(i), real.raise(i)) }),
         // exhaustible schedules: the production ones wait the better part of an hour
         vaultWorkflow: {
           retry: { maxAttempts: 2, intervalSeconds: 1, backoffRate: 1 },

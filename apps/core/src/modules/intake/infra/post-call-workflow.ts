@@ -82,7 +82,7 @@ export function registerPostCallWorkflow(
 
   /** Runs `attempt` as checkpointed steps with durable sleeps in between; `null` once every attempt failed. */
   async function withLongRetry<T>(
-    name: string,
+    name: 'verify-no-audio-and-delete' | 'find-slot-conversation' | 'purge-conversation',
     key: string,
     attempt: () => Promise<T>,
     ...durable: AssertDurable<T>

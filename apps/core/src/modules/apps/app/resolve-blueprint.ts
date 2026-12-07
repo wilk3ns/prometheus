@@ -171,6 +171,15 @@ export const blueprintCacheKey = (
   compilerVersion: number,
 ): string => `wiki_blueprint:${compositeKey}:${versionsHash}:c${compilerVersion}`;
 
+/** The ops-review step keys are code-authored (they name durable steps recorded in dbos_core): a closed set, plus a round counter. */
+type OpsReviewStepKey =
+  | `${'missing' | 'quarantined' | 'recheck' | 'stalled'}-${number}`
+  | 'priced-version-missing'
+  | 'item-not-active'
+  | 'profile-drift'
+  | 'profile-drift-final'
+  | 'snapshot-missing';
+
 export class BlueprintResolver {
   private readonly tuning: BlueprintTuning;
 
@@ -409,7 +418,12 @@ export class BlueprintResolver {
     return this.enterScenarioA(io, head, c.profileVersion);
   }
 
-  private linkIneligible(io: DurableIo, head: BlueprintHead, c: Compiled, stepName: string): Promise<void> {
+  private linkIneligible(
+    io: DurableIo,
+    head: BlueprintHead,
+    c: Compiled,
+    stepName: 'link-blueprint' | 'relink',
+  ): Promise<void> {
     return io.step(stepName, async () => {
       await this.d.store.linkBlueprint(head.applicationId, c.blueprintId);
       await this.d.store.recordIneligibleReasons(
@@ -564,7 +578,7 @@ export class BlueprintResolver {
     io: DurableIo,
     head: BlueprintHead,
     outcome: BlueprintOutcome,
-    stepKey: string,
+    stepKey: OpsReviewStepKey,
     event: Record<string, unknown>,
   ): Promise<BlueprintOutcome> {
     const move = await io.step(`ops-review-${stepKey}`, () => this.d.store.markOpsReview(head.applicationId));

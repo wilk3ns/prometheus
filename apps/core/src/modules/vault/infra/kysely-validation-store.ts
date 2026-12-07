@@ -11,6 +11,8 @@ import {
 import { documentObjectKey } from '../../../durable/keys.js';
 import { DocumentConstraints, linkDocumentIn } from '../../apps/index.js';
 import type { ApplicantFacts } from '../domain/document-judge.js';
+import { handlingOf } from '../domain/requirement-handling.js';
+import { REQUIREMENT_REGISTRY_VERSION } from '../domain/requirement-registry.js';
 import { decideMeter, type MeterVerdict } from '../domain/metering.js';
 import { meterLockKey } from './meter-lock.js';
 import type {
@@ -72,6 +74,8 @@ export class KyselyValidationStore implements ValidationStore {
         documentId: toUuid(d.id),
         slotGroupId: toUuid(d.slot_group_id),
         documentType: toRequirementCode(d.document_type),
+        handling: handlingOf(d.document_type),
+        registryVersion: REQUIREMENT_REGISTRY_VERSION,
         mime: d.mime as DocumentMime,
         sizeBytes: Number(d.size_bytes),
         declaredSha256: toSha256Hex(d.sha256),

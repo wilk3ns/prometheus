@@ -13,6 +13,7 @@ import { DEFAULT_STEP_RETRY } from '../../apps/index.js';
 import type { DocumentValidationPort } from '../app/document-service.js';
 import { WorkflowInterrupted, type SandboxJobPort, type SandboxStepResult } from '../app/ports.js';
 import type { DocumentValidator, ValidateOutcome } from '../app/validate-document.js';
+import type { RegistryHandling } from '../domain/requirement-registry.js';
 
 /**
  * DBOS Transact binding of WF-04 `DocumentValidate` (ENG-T5 5.2, TC-14 HIGH-3). Register BEFORE `launchCoreDurable`, then `prepare()`
@@ -78,19 +79,20 @@ export function registerDocumentWorkflow(
   const sandboxWf = durableWorkflow(
     'WF-04a.SandboxJob',
     { piiFree: [ExpiryNotParked] },
-    (documentId: Uuid): Promise<SandboxStepResult> => validator.sandboxJob(io, documentId),
+    (documentId: Uuid, handling: RegistryHandling): Promise<SandboxStepResult> =>
+      validator.sandboxJob(io, documentId, handling),
   );
   const wf04 = durableWorkflow(
     'WF-04.DocumentValidate',
     { piiFree: [ExpiryNotParked] },
     (documentId: Uuid, run: number): Promise<ValidateOutcome> => {
       const sandbox: SandboxJobPort = {
-        async run(id) {
+        async run(id, handling) {
           const childId = sandboxWorkflowId(id, run);
           const handle = await DBOS.startWorkflow(sandboxWf, {
             workflowID: childId,
             queueName: SANDBOX_QUEUE,
-          })(id);
+          })(id, handling);
           try {
             return await handle.getResult();
           } catch (error) {

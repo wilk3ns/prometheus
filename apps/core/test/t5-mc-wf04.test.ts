@@ -478,7 +478,7 @@ describe('[T5-M-C][TC-14 HIGH-3] terminal path, sandbox failures, erasure race',
     });
     const rec = recordingIo();
     await expect(
-      broken.run(rec.io, t.work.documentId, { run: (id) => broken.sandboxJob(rec.io, id) }),
+      broken.run(rec.io, t.work.documentId, { run: (id, handling) => broken.sandboxJob(rec.io, id, handling) }),
     ).rejects.toThrow('database down');
     expect(t.deleted).toEqual([]);
   });
@@ -547,7 +547,7 @@ describe('[T5-M-C][TC-14 HIGH-3] an interruption of the engine is not a verdict'
     };
     await expect(
       t.validator.run(interrupting, t.work.documentId, {
-        run: (id) => t.validator.sandboxJob(interrupting, id),
+        run: (id, handling) => t.validator.sandboxJob(interrupting, id, handling),
       }),
     ).rejects.toBeInstanceOf(WorkflowInterrupted);
     expect(t.finished).toEqual([]);
@@ -563,7 +563,7 @@ describe('[T5-M-C][TC-14 HIGH-3] an interruption of the engine is not a verdict'
     };
     expect(
       await failing.validator.run(plain, failing.work.documentId, {
-        run: (id) => failing.validator.sandboxJob(plain, id),
+        run: (id, handling) => failing.validator.sandboxJob(plain, id, handling),
       }),
     ).toBe('REJECTED');
     expect(reasonsOf(failing.finished[0])).toEqual(['PROCESSING_FAILED']);

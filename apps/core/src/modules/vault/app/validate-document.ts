@@ -7,7 +7,7 @@ import {
   type VaultBlobs,
 } from '@prometheus/infra-ports';
 import { toSha256Hex, type DurableIo, type Sha256Hex, type Uuid } from '../../../durable/durable-types.js';
-import { durableKey } from '../../../durable/keys.js';
+import { documentObjectKey, durableKey } from '../../../durable/keys.js';
 import type { NoticePort } from '../../apps/index.js';
 import {
   judgeBeforeModel,
@@ -17,14 +17,14 @@ import {
   type VlmOutcome,
 } from '../domain/document-judge.js';
 import { mrzHmac } from '../domain/mrz.js';
+import { incidentKey, type IncidentSinkPort } from '../../ops/index.js';
 import { reusableVerdict } from '../domain/verdict-reuse.js';
-import { handlingOf, readsPreview, sandboxDeclaredType } from '../domain/requirement-handling.js';
-import { REQUIREMENT_REGISTRY_VERSION } from '../domain/requirement-registry.js';
+import { readsPreview, sandboxDeclaredType } from '../domain/requirement-handling.js';
+import type { RegistryHandling } from '../domain/requirement-registry.js';
 import type {
   DocVlmPort,
   DocumentWork,
   FinishInput,
-  IncidentSinkPort,
   MrzReferralPort,
   PageImage,
   SandboxJobPort,
@@ -156,23 +156,23 @@ export class DocumentValidator {
   }
 
   /** The body of the child workflow `WF-04a`: ONE durable step with the long retry budget. Never returns the extracted text. */
-  async sandboxJob(io: DurableIo, documentId: Uuid): Promise<SandboxStepResult> {
-    return io.step('sandbox-job', () => this.runSandboxJob(documentId));
+  async sandboxJob(io: DurableIo, documentId: Uuid, handling: RegistryHandling): Promise<SandboxStepResult> {
+    return io.step('sandbox-job', () => this.runSandboxJob(documentId, handling));
   }
 
   private async validate(io: DurableIo, work: DocumentWork, sandbox: SandboxJobPort): Promise<Settled> {
     // a code the registry does not know is a gap only engineering can close: one open P1 per code (TC-18 3.3); the document itself is
     // withheld from every model below (UNCLASSIFIED never reads a preview) and parked for a human glance
-    if (handlingOf(work.documentType).kind === 'UNCLASSIFIED')
+    if (work.handling.kind === 'UNCLASSIFIED')
       await io.step('incident-unclassified', () =>
         this.d.incidents.raise({
           priority: 'P1',
           category: 'REQUIREMENT_CODE_UNCLASSIFIED',
-          dedupeKey: `REQ_UNCLASSIFIED:${work.documentType}`,
-          summary: { requirementCode: work.documentType, registryVersion: REQUIREMENT_REGISTRY_VERSION },
+          dedupeKey: incidentKey('REQ_UNCLASSIFIED', work.documentType),
+          summary: { requirementCode: work.documentType, registryVersion: work.registryVersion },
         }),
       );
-    const sbx = await sandbox.run(work.documentId);
+    const sbx = await sandbox.run(work.documentId, work.handling);
     if (sbx.kind === 'GONE')
       return this.finish(io, work, { status: 'REJECTED', reasons: ['PROCESSING_FAILED'] });
     if (sbx.kind === 'FAILED')
@@ -227,7 +227,7 @@ export class DocumentValidator {
     }
 
     const facts: DocumentFacts = {
-      handling: handlingOf(work.documentType),
+      handling: work.handling,
       mime: r.outMime,
       sizeBytes: r.outSizeBytes,
       pages: r.pages,
@@ -353,12 +353,12 @@ export class DocumentValidator {
    * DIED or timed out while holding this document is counted: the second time the document is refused (`FAILED`) instead of being
    * fed to the sandbox for the rest of the retry budget. The extracted text is persisted HERE and never returned.
    */
-  private async runSandboxJob(documentId: Uuid): Promise<SandboxStepResult> {
+  private async runSandboxJob(documentId: Uuid, handling: RegistryHandling): Promise<SandboxStepResult> {
     const begun = await this.d.store.begin(documentId);
     if (typeof begun === 'string') return { kind: 'GONE' };
     let response: SandboxJobResponse;
     try {
-      response = await this.sendJob(begun);
+      response = await this.sendJob(begun, handling);
     } catch (error) {
       if (error instanceof SandboxJobFailedError) {
         const failures = await this.d.store.noteSandboxFailure(documentId);
@@ -396,7 +396,7 @@ export class DocumentValidator {
   }
 
   /** Builds the job (presigned URLs for the sandbox endpoint) and sends it. */
-  private async sendJob(work: DocumentWork): Promise<SandboxJobResponse> {
+  private async sendJob(work: DocumentWork, handling: RegistryHandling): Promise<SandboxJobResponse> {
     const sign = (
       op: 'GET' | 'PUT',
       bucket: 'quarantine' | 'clean-vault',
@@ -404,14 +404,13 @@ export class DocumentValidator {
       extra: { contentType?: string } = {},
     ) =>
       this.d.blobs.presign({ op, bucket, key, ttlSeconds: URL_TTL_SECONDS, audience: 'SANDBOX', ...extra });
-    const handling = handlingOf(work.documentType);
     const wantsPreview = readsPreview(handling);
     return this.d.sandbox.runJob({
       job_id: randomUUID(),
       input_url: await sign('GET', 'quarantine', work.quarantineKey),
       declared_sha256: work.declaredSha256,
       declared_mime: work.mime,
-      declared_type: sandboxDeclaredType(work.documentType),
+      declared_type: sandboxDeclaredType(work.documentType, handling),
       clean_put_url: await sign('PUT', 'clean-vault', cleanKeyOf(work)),
       ...(wantsPreview
         ? {
@@ -441,7 +440,7 @@ export class DocumentValidator {
         ? { kind: 'UNAVAILABLE', reason: capped }
         : await this.d.vlm.read({
             idempotencyKey: `wf04:${work.documentId}:vlm`,
-            declaredClass: sandboxDeclaredType(work.documentType),
+            declaredClass: sandboxDeclaredType(work.documentType, facts.handling),
             slot: work.documentType,
             images: [await this.fetchPreview(previewKey, previewSha256)],
           });
@@ -494,5 +493,5 @@ export class DocumentValidator {
   }
 }
 
-const cleanKeyOf = (work: DocumentWork): string => `doc/${work.documentId}/c`;
-const previewKeyOf = (work: DocumentWork): string => `doc/${work.documentId}/p`;
+const cleanKeyOf = (work: DocumentWork): string => documentObjectKey('c', work.documentId);
+const previewKeyOf = (work: DocumentWork): string => documentObjectKey('p', work.documentId);

@@ -12,9 +12,9 @@ export type Handling = RegistryHandling;
 
 export const handlingOf = registryHandlingOf;
 
-/** What the sandbox is told. Invariant: `'PASSPORT_BIO'` if and only if `handlingOf(code).kind === 'PASSPORT'`. */
-export function sandboxDeclaredType(requirementCode: string): string {
-  return handlingOf(requirementCode).kind === 'PASSPORT' ? 'PASSPORT_BIO' : requirementCode;
+/** What the sandbox is told. Invariant: `'PASSPORT_BIO'` if and only if the handling is PASSPORT (the run's registry snapshot). */
+export function sandboxDeclaredType(requirementCode: string, handling: Handling): string {
+  return handling.kind === 'PASSPORT' ? 'PASSPORT_BIO' : requirementCode;
 }
 
 /** Does the sandbox build a preview and the vision model read it? Only a passport (TD3-masked) and a general document. */

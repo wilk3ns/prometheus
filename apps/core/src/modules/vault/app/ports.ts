@@ -8,6 +8,7 @@ import type {
 import type { DurableKey, RequirementCode, Sha256Hex, Uuid } from '../../../durable/durable-types.js';
 import type { ApplicantFacts, JudgeConstraints, VlmOutcome } from '../domain/document-judge.js';
 import type { MeterVerdict } from '../domain/metering.js';
+import type { RegistryHandling } from '../domain/requirement-registry.js';
 import type { DurableVerdict } from './durable-verdict.js';
 
 /**
@@ -39,6 +40,12 @@ export interface DocumentWork {
   readonly declaredSha256: Sha256Hex;
   readonly quarantineKey: DurableKey;
   readonly constraints: JudgeConstraints & { readonly preserve_pades?: boolean | undefined };
+  /**
+   * The requirement registry as it was when the run CLAIMED the document (architect A-2): a deploy that changes a row between two
+   * steps must not change the body's decisions on replay, so every later read of the registry goes through this snapshot.
+   */
+  readonly handling: RegistryHandling;
+  readonly registryVersion: number;
 }
 
 import type { PriorVerdict } from '../domain/verdict-reuse.js';
@@ -99,7 +106,8 @@ export type SandboxStepResult =
 
 /** Runs the sandbox job of one document on the admission-controlled queue (T8: the pool size is the queue's concurrency). */
 export interface SandboxJobPort {
-  run(documentId: Uuid): Promise<SandboxStepResult>;
+  /** `handling` is the claim-time snapshot: the child workflow receives it as its argument and never reads the registry. */
+  run(documentId: Uuid, handling: RegistryHandling): Promise<SandboxStepResult>;
 }
 
 /** Persistence of WF-04. Every method is one transaction over `app_core`; outputs are JSON-safe. */
@@ -155,29 +163,6 @@ export interface ValidationStore {
   readyApplications(documentId: string): Promise<readonly Uuid[]>;
   /** Records that the effects of a VALIDATED document ran to the end. */
   markEffectsDone(documentId: string): Promise<void>;
-}
-
-/**
- * Where engineering hears of a problem only it can fix (TC-18 3.3). One OPEN incident per `dedupeKey`: a second raise with the same key
- * changes nothing. M-0 adapter: a structured P1 log line; M-A1 swaps in the `ops.discrepancy_ticket` adapter (INSERT ... ON CONFLICT on the
- * open-dedupe index). The summary is public product data (a Wiki requirement code), never applicant data.
- */
-export type Incident =
-  | {
-      readonly priority: 'P1';
-      readonly category: 'REQUIREMENT_CODE_UNCLASSIFIED';
-      readonly dedupeKey: string;
-      readonly summary: { readonly requirementCode: RequirementCode; readonly registryVersion: number };
-    }
-  | {
-      readonly priority: 'P1';
-      readonly category: 'DOCUMENT_REDRIVE_EXHAUSTED';
-      readonly dedupeKey: string;
-      readonly summary: { readonly documentId: string; readonly runs: number };
-    };
-
-export interface IncidentSinkPort {
-  raise(incident: Incident): Promise<void>;
 }
 
 /** The vision model, blind: it receives a raster and the DECLARED class only, never a name or a date of birth. */

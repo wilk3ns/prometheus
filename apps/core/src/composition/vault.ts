@@ -5,6 +5,7 @@ import type { Database } from '@prometheus/db';
 import type { RateLimitPort } from '@prometheus/infra-ports';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
 import type { NoticePort } from '../modules/apps/index.js';
+import { incidentKey, type IncidentSinkPort } from '../modules/ops/index.js';
 import type { RouteSpec } from '../http/context.js';
 import {
   DocumentService,
@@ -13,8 +14,6 @@ import {
   KyselyDocumentStore,
   KyselyEssayStore,
   KyselyValidationStore,
-  LogIncidentSink,
-  type IncidentSinkPort,
   RouterDocVlm,
   RouterEssayModel,
   UNCONFIRMED_UPLOAD_TTL_MS,
@@ -78,8 +77,8 @@ export function wireVault(deps: {
   readonly mrzPepper: string;
   /** Test seam: shortens the step retry schedules of WF-04 (an IT that must exhaust them). Never set in production. */
   readonly workflow?: DocumentWorkflowOptions;
-  /** Where engineering hears of an unclassified requirement code; default a structured P1 log line. */
-  readonly incidents?: IncidentSinkPort;
+  /** The ops-owned incident port (the ticket adapter in production). */
+  readonly incidents: IncidentSinkPort;
   readonly log: (event: Record<string, unknown>) => void;
 }): VaultWiring {
   const { db, ids, clock, config, adapters, log } = deps;
@@ -92,7 +91,7 @@ export function wireVault(deps: {
     const clocksStarted = await documentStore.startRetentionClocks(PURGE_BATCH);
     return { clocksStarted, clocksCleared, purged: await documentStore.purgeExpired(now(), PURGE_BATCH) };
   };
-  const incidents = deps.incidents ?? new LogIncidentSink(log);
+  const { incidents } = deps;
   const essays = new EssayService({
     store: new KyselyEssayStore(db, season),
     model: new RouterEssayModel(deps.router),
@@ -168,7 +167,7 @@ export function wireVault(deps: {
           await incidents.raise({
             priority: 'P1',
             category: 'DOCUMENT_REDRIVE_EXHAUSTED',
-            dedupeKey: `DOC_REDRIVE:${id}`,
+            dedupeKey: incidentKey('DOC_REDRIVE', id),
             summary: { documentId: id, runs: plan.runs },
           });
           continue;

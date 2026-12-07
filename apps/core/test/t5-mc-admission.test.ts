@@ -35,11 +35,11 @@ function queue(size: number): (port: SandboxJobPort) => SandboxJobPort {
   let free = size;
   const waiting: Array<() => void> = [];
   return (port) => ({
-    async run(id) {
+    async run(id, handling) {
       if (free === 0) await new Promise<void>((resolve) => waiting.push(resolve));
       else free -= 1;
       try {
-        return await port.run(id);
+        return await port.run(id, handling);
       } finally {
         const next = waiting.shift();
         if (next === undefined) free += 1;
@@ -77,7 +77,7 @@ async function burst(options: { queue: boolean; attempts: number; count: number 
   const runs = Array.from({ length: options.count }, () => {
     const t = build({ sandboxRun: () => sbx.run() });
     const io = retryingIo(options.attempts);
-    const direct: SandboxJobPort = { run: (id) => t.validator.sandboxJob(io, id) };
+    const direct: SandboxJobPort = { run: (id, handling) => t.validator.sandboxJob(io, id, handling) };
     const port = options.queue ? gate(direct) : direct;
     return t.validator.run(io, t.work.documentId, port).then((o) => {
       outcomes.push(o);

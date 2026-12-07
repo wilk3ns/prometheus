@@ -4,17 +4,19 @@ import { createHash } from 'node:crypto';
 import type { DocVlmResult, SandboxJobRequest, SandboxJobResponse } from '@prometheus/contracts';
 import type { VaultBlobs } from '@prometheus/infra-ports';
 import type { DurableIo, NoticeRequest } from '../../src/modules/apps/index.js';
+import type { IncidentSinkPort } from '../../src/modules/ops/index.js';
 import type {
   DocVlmPort,
   DocumentWork,
   FinishInput,
-  IncidentSinkPort,
   MrzReferralPort,
   SandboxJobPort,
   ValidationStore,
 } from '../../src/modules/vault/app/ports.js';
 import { DocumentValidator, type ValidateOutcome } from '../../src/modules/vault/app/validate-document.js';
 import type { ApplicantFacts, VlmOutcome } from '../../src/modules/vault/domain/document-judge.js';
+import { handlingOf } from '../../src/modules/vault/domain/requirement-handling.js';
+import { REQUIREMENT_REGISTRY_VERSION } from '../../src/modules/vault/domain/requirement-registry.js';
 
 /** In-memory ports of WF-04 shared by the orchestration tests (`t5-mc-wf04`, `t5-mc-admission`). */
 export const PREVIEW = Buffer.from('preview-jpeg-bytes');
@@ -86,6 +88,8 @@ export function build(
     meter?: Awaited<ReturnType<ValidationStore['meterDocument']>>;
     applicant?: ApplicantFacts;
     constraints?: DocumentWork['constraints'];
+    /** The registry snapshot the claim returns (default: today's registry row of `type`). */
+    handling?: DocumentWork['handling'];
     finish?: { applied: boolean; missing: boolean };
     failuresSoFar?: number;
     textRecorded?: boolean;
@@ -120,6 +124,8 @@ export function build(
     declaredSha256: toSha256Hex(INPUT_SHA),
     quarantineKey: documentObjectKey('q', toUuid('11111111-1111-4111-8111-111111111111')),
     constraints: options.constraints ?? {},
+    handling: options.handling ?? handlingOf(options.type ?? 'TRANSCRIPT_OF_RECORDS'),
+    registryVersion: REQUIREMENT_REGISTRY_VERSION,
   };
   const store: ValidationStore = {
     begin: () => Promise.resolve(options.done ?? work),
@@ -199,7 +205,7 @@ export function build(
     fetchBytes: () => Promise.resolve(PREVIEW),
   });
   const rec = recordingIo();
-  const sandboxPort: SandboxJobPort = { run: (id) => validator.sandboxJob(rec.io, id) };
+  const sandboxPort: SandboxJobPort = { run: (id, handling) => validator.sandboxJob(rec.io, id, handling) };
   const run = (): Promise<ValidateOutcome> => validator.run(rec.io, work.documentId, sandboxPort);
   return {
     validator,

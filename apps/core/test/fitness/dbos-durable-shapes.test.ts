@@ -226,6 +226,19 @@ function isLiteralOnly(type: ts.Type): boolean {
   );
 }
 
+/** A step / workflow name: a literal, a literal-typed expression, or a template whose parts are literal-typed or numbers (a loop counter). */
+function isCodeAuthoredName(checker: ts.TypeChecker, node: ts.Expression): boolean {
+  const partOk = (type: ts.Type): boolean => {
+    if (type.isUnion()) return type.types.every(partOk);
+    if (type.flags & ts.TypeFlags.TemplateLiteral)
+      return (type as ts.TemplateLiteralType).types.every(partOk);
+    return isLiteralOnly(type) || !!(type.flags & ts.TypeFlags.NumberLike);
+  };
+  if (ts.isTemplateExpression(node))
+    return node.templateSpans.every((span) => partOk(checker.getTypeAtLocation(span.expression)));
+  return partOk(checker.getTypeAtLocation(node));
+}
+
 function scan(
   program: ts.Program,
   files: readonly ts.SourceFile[],
@@ -291,13 +304,13 @@ function scan(
         sym !== undefined && sym.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(sym) : sym;
       if (target !== undefined && registry.has(target)) {
         sites.registeredError += 1;
-        if (target.getName() === 'DurableStepFailed') {
-          // the sanitiser's own output (step name + a validated SQLSTATE): only `sanitizeStepError` builds it
+        if (target.getName() === 'DurableStepFailed' || target.getName() === 'DurableWorkflowFailed') {
+          // the sanitisers' own output (step / workflow name + a validated SQLSTATE): only durable/errors.ts builds it
           if (node.getSourceFile().fileName.replaceAll('\\', '/') !== ERRORS_FILE)
             findings.push({
               at: where(node),
-              path: 'new DurableStepFailed',
-              why: 'only sanitizeStepError (durable/errors.ts) builds DurableStepFailed',
+              path: `new ${target.getName()}`,
+              why: 'only the sanitisers of durable/errors.ts build DurableStepFailed / DurableWorkflowFailed',
             });
         } else
           (node.arguments ?? []).forEach((arg, i) => {
@@ -332,11 +345,22 @@ function scan(
         const receiver = ts.isPropertyAccessExpression(node.expression)
           ? checker.getTypeAtLocation(node.expression.expression).getSymbol()?.getName()
           : undefined;
-        const fn = node.arguments[1];
+        // durableWorkflow(name, fn) or durableWorkflow(name, { piiFree }, fn): the callback is the function-valued argument
+        const fn =
+          node.arguments.find((a) => ts.isArrowFunction(a) || ts.isFunctionExpression(a)) ??
+          node.arguments[1];
         if (
           fn !== undefined &&
           (callee !== 'durableStep' && callee.endsWith('.step') ? receiver === 'DurableIo' : true)
         ) {
+          // L-5: the name is recorded in dbos_core (operation_outputs.function_name): code-authored text only
+          const nameArg = node.arguments[0];
+          if (nameArg !== undefined && !isCodeAuthoredName(checker, nameArg))
+            findings.push({
+              at: where(node),
+              path: `${callee}(name)`,
+              why: 'a step / workflow name must be a literal or a template of literal-typed parts',
+            });
           if (isStep) {
             sites.step += 1;
             checkType(
@@ -392,7 +416,7 @@ const PINNED_SITES: Sites = {
   direct: 0,
   payload: 0,
   start: 7,
-  registeredError: 7,
+  registeredError: 8,
 };
 
 describe('[T6-G3][TC-18 1.2] DBOS durable-boundary shapes', () => {
@@ -406,6 +430,7 @@ describe('[T6-G3][TC-18 1.2] DBOS durable-boundary shapes', () => {
     expect([...registry].map((s) => s.getName()).sort()).toEqual([
       'BlueprintCompileError',
       'DurableStepFailed',
+      'DurableWorkflowFailed',
       'ExpiryNotParked',
       'WikiNodeRefInvalid',
       'WorkflowInterrupted',
@@ -448,6 +473,12 @@ describe('[T6-G3][TC-18 1.2] DBOS durable-boundary shapes', () => {
       'DBOS.send(key)',
       'DBOS.send(topic)',
     ]);
+  }, 120_000);
+
+  it('[L-5] control: a step name built from a plain string is found; literals, literal unions and templates of literals and numbers pass; the options form of durableWorkflow is scanned', () => {
+    const { program, sf } = loadFixture('leaky-step-names.ts');
+    const { findings } = scan(program, [sf]);
+    expect(findings.map((f) => f.path)).toEqual(['durableStep(name)', 'durableStep(name)', 'workflow arg 0']);
   }, 120_000);
 
   it('[M-4] control: a registered PII-free error class built from a non-literal argument is found; literal and literal-union arguments pass', () => {
