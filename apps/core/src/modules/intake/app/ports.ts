@@ -205,7 +205,7 @@ export interface IntakeStore {
   applyPostCall(
     slotId: string,
     durationSeconds: number,
-    endedReason: string,
+    endedReason: EndedReason,
     mode: ReconcileMode,
   ): Promise<PostCallApplied>;
   /** Records the NO_AUDIO verification on the session bound to `conversationId` (no-op once the account is gone). */
@@ -280,6 +280,22 @@ export type VendorPurgeTarget =
       readonly expiresAt: string;
     };
 
+/**
+ * The vendor's call status as a closed set (TC-22 TQ5): the raw status is free text of a third party and never crosses the durable
+ * boundary. `intake.voice_call.ended_reason` therefore holds EndedReason plus two reconciler-written values, `MINT_FAILED` and
+ * `NO_VENDOR_CONVERSATION`. [ASSUMPTION] done / failed / processing / initiated / in-progress is the ElevenLabs status set.
+ */
+export const ENDED_REASONS = [
+  'done',
+  'failed',
+  'processing',
+  'initiated',
+  'in-progress',
+  'SWEPT_EXPIRED',
+] as const;
+export type EndedReason = (typeof ENDED_REASONS)[number] | 'OTHER';
+export const endedReasonOf = (raw: string): EndedReason => ENDED_REASONS.find((r) => r === raw) ?? 'OTHER';
+
 /** Durable voice workflows on DBOS `dbos_core` (inputs and outputs carry opaque ids only). */
 export interface PostCallWorkflowPort {
   /** WF-11, single-flight id `voice-post-call:${conversation_id}`. */
@@ -287,7 +303,7 @@ export interface PostCallWorkflowPort {
     readonly conversationId: string;
     readonly slotId: string;
     readonly durationSeconds: number;
-    readonly endedReason: string;
+    readonly endedReason: EndedReason;
     readonly mode: ReconcileMode;
   }): Promise<StartedPostCall>;
   /** Durable vendor deletion with long backoff (sweeper re-drive / U-2), not awaited by the caller. */

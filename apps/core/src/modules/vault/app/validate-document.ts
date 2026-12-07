@@ -31,7 +31,7 @@ import type {
   ValidationStore,
 } from './ports.js';
 import { WorkflowInterrupted } from './ports.js';
-import { fromDurableVerdict, toDurableVerdict, type DurableVerdict } from './durable-verdict.js';
+import { parkedVerdict, toSettle, type DurableVerdict } from './durable-verdict.js';
 
 /**
  * WF-04 `DocumentValidate` (ENG-T5 5.2). Every external effect is a durable step keyed by the document, so a crash replays the
@@ -88,7 +88,7 @@ interface JudgeStepResult {
 }
 
 interface Settled {
-  readonly verdict: Verdict;
+  readonly verdict: DurableVerdict;
   /** The document row vanished during the run: the sandbox's objects are orphans the cleanup deletes. */
   readonly missing: boolean;
   /** THIS run persisted the verdict (false: another run did, or the row is gone): only then does the applicant hear of it. */
@@ -221,19 +221,18 @@ export class DocumentValidator {
       textPresent: sbx.textPresent,
     };
     const before = judgeBeforeModel(facts, work.constraints);
-    if (before !== undefined) return this.finish(io, work, before, baseFacts);
+    if (before !== undefined) return this.finish(io, work, toSettle(before), baseFacts);
     if (!readsPreview(facts.handling))
-      return this.finish(io, work, { status: 'VALIDATED', reasons: [], expiresOn: null }, baseFacts);
+      return this.finish(io, work, { status: 'VALIDATED', expiry: 'NONE' }, baseFacts);
 
     // the very same verified bytes judged before for this applicant and slot type: the verdict is reused at $0
     const reused = await io.step('dedupe', async () => {
       const prior = await this.d.store.findPrior(work.documentId, work.documentType, r.inputSha256);
       if (prior === undefined) return null;
       const verdict = reusableVerdict(prior, facts.handling, work.constraints, this.d.now());
-      return verdict === undefined ? null : toDurableVerdict(verdict);
+      return verdict === undefined ? null : this.park(work.documentId, verdict);
     });
-    if (reused !== null)
-      return this.finish(io, work, fromDurableVerdict(reused), { ...baseFacts, reused: true });
+    if (reused !== null) return this.finish(io, work, reused, { ...baseFacts, reused: true });
     if (previewKey === null || r.previewSha256 === null)
       return this.finish(
         io,
@@ -255,7 +254,7 @@ export class DocumentValidator {
     const judged = await io.step('vlm-judge', () =>
       this.vlmJudge(work, facts, previewKey, previewSha256, capped),
     );
-    return this.finish(io, work, fromDurableVerdict(judged.verdict), {
+    return this.finish(io, work, judged.verdict, {
       ...baseFacts,
       docClass: judged.docClass,
       classConfidence: judged.classConfidence,
@@ -266,7 +265,7 @@ export class DocumentValidator {
   private async finish(
     io: DurableIo,
     work: DocumentWork,
-    verdict: Verdict,
+    verdict: DurableVerdict,
     facts: Partial<FinishInput['facts']> = {},
   ): Promise<Settled> {
     const done = await io.step('finish', () =>
@@ -439,10 +438,19 @@ export class DocumentValidator {
       );
     }
     return {
-      verdict: toDurableVerdict(judged.verdict),
+      verdict: await this.park(work.documentId, judged.verdict),
       docClass: vlm.kind === 'RESULT' ? vlm.result.doc_class : null,
       classConfidence: vlm.kind === 'RESULT' ? vlm.result.confidence : null,
     };
+  }
+
+  /**
+   * Parks the validity date the judge (or an earlier verdict) produced in the application database and returns the verdict a durable
+   * step may carry. A verdict that is not VALIDATED parks null, so a replayed step never leaves a stale date behind.
+   */
+  private async park(documentId: Uuid, verdict: Verdict): Promise<DurableVerdict> {
+    await this.d.store.parkExpiry(documentId, verdict.status === 'VALIDATED' ? verdict.expiresOn : null);
+    return parkedVerdict(verdict);
   }
 
   private async fetchPreview(key: string, expectedSha256: string): Promise<PageImage> {

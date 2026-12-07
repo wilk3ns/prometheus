@@ -56,4 +56,32 @@ describe('[T6-G3][1.4] dbos_core PII canary scan', () => {
     }
     expect(scanDbosCore(exec, [canary])).toEqual([]);
   });
+  it('[TC-22 TQ4] the passport validity date: its three forms (ISO, MRZ, epoch-ms) and the key `expiry` with a date are found; the verdict word `expiry: PARKED|NONE` is not', () => {
+    const canary = makeCanaryApplicant();
+    const wf = randomUUID();
+    seedWorkflow(wf);
+    try {
+      const out = (n: number, name: string, json: string) =>
+        exec(`SET session_replication_role = replica;
+          INSERT INTO dbos_core.operation_outputs (workflow_uuid, function_id, function_name, output, retention_timestamp)
+            VALUES ('${wf}', ${n}, '${name}', '${json}', 0)`);
+      out(1, 'ok-compact', '{"verdict":{"status":"VALIDATED","expiry":"PARKED"}}');
+      out(2, 'ok-spaced', '{"verdict": {"status": "VALIDATED", "expiry": "NONE"}}');
+      out(3, 'ok-escaped', '{"x":"{\\"expiry\\":\\"PARKED\\"}"}');
+      expect(scanDbosCore(exec, [canary])).toEqual([]);
+      out(4, 'leak-iso', '{"expiry":"2031-04-17"}');
+      out(5, 'leak-ms', '{"n":1934150400000}');
+      out(6, 'leak-mrz', '{"zone":"AZE310417"}');
+      out(7, 'leak-key', '{"expiresOnMs":1}');
+      const hits = scanDbosCore(exec, [canary]);
+      expect(hits).toContainEqual(expect.objectContaining({ kind: 'KEY', what: 'expiry' }));
+      expect(hits).toContainEqual(expect.objectContaining({ kind: 'KEY', what: 'expiresOnMs' }));
+      for (const what of ['expiry', 'expiryMs', 'expiryMrz'])
+        expect(hits).toContainEqual(expect.objectContaining({ kind: 'VALUE', what }));
+    } finally {
+      exec(`DELETE FROM dbos_core.operation_outputs WHERE workflow_uuid = '${wf}';
+        DELETE FROM dbos_core.workflow_status WHERE workflow_uuid = '${wf}'`);
+    }
+    expect(scanDbosCore(exec, [canary])).toEqual([]);
+  });
 });

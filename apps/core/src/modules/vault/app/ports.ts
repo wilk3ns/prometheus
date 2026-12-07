@@ -5,8 +5,9 @@ import type {
   SandboxRejectCode,
 } from '@prometheus/contracts';
 import type { DurableKey, RequirementCode, Sha256Hex, Uuid } from '../../../durable/durable-types.js';
-import type { ApplicantFacts, JudgeConstraints, Verdict, VlmOutcome } from '../domain/document-judge.js';
+import type { ApplicantFacts, JudgeConstraints, VlmOutcome } from '../domain/document-judge.js';
 import type { MeterVerdict } from '../domain/metering.js';
+import type { DurableVerdict } from './durable-verdict.js';
 
 /**
  * The durable engine interrupted the run (the workflow was cancelled, the process is shutting down, a checkpoint could not be written).
@@ -44,7 +45,7 @@ export type { PriorVerdict };
 
 export interface FinishInput {
   readonly work: DocumentWork;
-  readonly verdict: Verdict;
+  readonly verdict: DurableVerdict;
   readonly facts: {
     readonly inputSha256: string | null;
     readonly outSha256: string | null;
@@ -121,6 +122,11 @@ export interface ValidationStore {
   ): Promise<PriorVerdict | undefined>;
   /** What the judge compares the zone and the printed name with (read inside the step that uses it, never returned from a step). */
   judgeFacts(documentId: string): Promise<ApplicantFacts>;
+  /**
+   * Parks the validity date of the verdict being judged on its document (CAS on VALIDATING; null clears). The date is data the model
+   * read, so it stays here and never enters a durable step output: `finish` keeps it when the verdict says `expiry: 'PARKED'`.
+   */
+  parkExpiry(documentId: Uuid, expiresOn: string | null): Promise<void>;
   /** Parks the fraud HMAC of a validated passport on its document (CAS on VALIDATING). */
   recordMrzHmac(documentId: string, hmac: string): Promise<void>;
   /** The applicant and the parked HMAC of a document, for the referral step; `undefined` when there is none. */

@@ -31,6 +31,7 @@ import type {
   ChatInheritance,
   ChatSessionOutcome,
   CompletionResult,
+  EndedReason,
   ExpiredSlot,
   ReconcileMode,
   VendorPurgeTarget,
@@ -601,7 +602,7 @@ export class KyselyIntakeStore implements IntakeStore {
   async applyPostCall(
     slotId: string,
     durationSeconds: number,
-    endedReason: string,
+    endedReason: EndedReason,
     mode: ReconcileMode,
   ): Promise<PostCallApplied> {
     return runTx(this.db, 'DEFAULT', async (trx) => {

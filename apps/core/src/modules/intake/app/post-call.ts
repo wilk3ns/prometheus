@@ -1,6 +1,6 @@
 import type { VoiceAgentPort, VoiceAgentProfileName } from '@prometheus/infra-ports';
 import { voiceCallKey } from '../domain/voice-rules.js';
-import type { IntakeStore, PostCallApplied, ReconcileMode } from './ports.js';
+import type { EndedReason, IntakeStore, PostCallApplied, ReconcileMode } from './ports.js';
 import type { MeterOutcome, StructuredLog, VoiceMeter } from './voice-meter.js';
 
 /**
@@ -36,7 +36,7 @@ export class PostCallSteps {
   reconcile(
     slotId: string,
     durationSeconds: number,
-    endedReason: string,
+    endedReason: EndedReason,
     mode: ReconcileMode,
   ): Promise<PostCallApplied> {
     return this.store.applyPostCall(slotId, durationSeconds, endedReason, mode);

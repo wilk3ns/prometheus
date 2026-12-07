@@ -189,7 +189,7 @@ export class BlueprintResolver {
     if (!head.hasSnapshot) return this.snapshotMissing(io, head);
 
     const started = await io.step('t0', () => Promise.resolve(this.d.now().getTime()));
-    const requested = new Map<WikiNodeRef, Set<number>>();
+    const requested = new Map<BlueprintLayer, Map<WikiNodeRef, Set<number>>>();
     let rechecks = 0;
     for (let round = 0; ; round += 1) {
       const resolved = await io.step(`resolve-${round}`, () => this.pollRefs(applicationId));
@@ -232,12 +232,16 @@ export class BlueprintResolver {
         continue;
       }
       // cold nodes: ask the curator (inbox), arm the consolidated notice, wait
-      const fresh = baseline.filter((r) => {
-        const seen = requested.get(r.nodeId) ?? new Set<number>();
-        return !seen.has(r.version) && seen.size <= this.tuning.maxReRequests;
-      });
-      for (const r of fresh)
-        requested.set(r.nodeId, (requested.get(r.nodeId) ?? new Set<number>()).add(r.version));
+      const seenOf = (r: DurableNodeRef): Set<number> =>
+        requested.get(r.layer)?.get(r.nodeId) ?? new Set<number>();
+      const fresh = baseline.filter(
+        (r) => !seenOf(r).has(r.version) && seenOf(r).size <= this.tuning.maxReRequests,
+      );
+      for (const r of fresh) {
+        const layer = requested.get(r.layer) ?? new Map<WikiNodeRef, Set<number>>();
+        layer.set(r.nodeId, seenOf(r).add(r.version));
+        requested.set(r.layer, layer);
+      }
       const consolidateAt = started + this.tuning.consolidateAfterMs;
       await io.step(`request-${round}`, () => this.requestStep(head, fresh, consolidateAt));
       const now = await io.step(`clock-${round}`, () => Promise.resolve(this.d.now().getTime()));

@@ -83,21 +83,22 @@ describe('[T6-G2][F-23] 0016 rollback preflight', () => {
     expect(verify.stderr + verify.stdout).toContain('db:verify OK');
   }, 600_000);
 
-  it('(d) migrations 0001-0016 are byte-frozen (sha256 pinned at master 2bef0bd)', () => {
+  it('(d) migrations 0001-0016 are byte-frozen: one sha256 per file, pinned at master 2bef0bd (a failure names the edited file)', () => {
     const dir = `${ROOT}db/migrations`;
     const files = readdirSync(dir)
       .filter((f) => f.endsWith('.sql') && f < '20261208')
       .sort();
-    const digest = createHash('sha256');
-    const lf = (text: string): string => text.split('\r\n').join('\n');
-    for (const f of files)
-      digest.update(
-        `${f}\n${createHash('sha256')
+    const lf = (text: string): string =>
+      text.split(String.fromCharCode(13, 10)).join(String.fromCharCode(10));
+    const actual = Object.fromEntries(
+      files.map((f) => [
+        f,
+        createHash('sha256')
           .update(lf(readFileSync(`${dir}/${f}`, 'utf8')))
-          .digest('hex')}\n`,
-      );
-    expect(files).toHaveLength(16);
-    expect(digest.digest('hex')).toBe(FROZEN_0001_0016);
+          .digest('hex'),
+      ]),
+    );
+    expect(actual).toEqual(FROZEN_0001_0016);
   });
 });
 
@@ -122,5 +123,36 @@ function rawRollback(): string {
   return res.stderr + res.stdout;
 }
 
-// sha256 over each file name and the sha256 of its LF-normalised content, for 0001-0016 at master 2bef0bd: a mismatch means a shipped migration was edited
-const FROZEN_0001_0016 = 'd7a4c9af70c62c3afa389b47278b54f6e21077f6ea1826214384186c67ced86a';
+// sha256 (LF-normalised content) of each shipped migration 0001-0016 at master 2bef0bd: a mismatch means that file was edited
+const FROZEN_0001_0016: Readonly<Record<string, string>> = {
+  '202611260001_t1_roles_and_crawler.sql': '2c73045f81fd081ed18be32c289a890614e94be804beb6689762f26251dce8f7',
+  '202611270002_t2_wiki_v2_econ_and_matching.sql':
+    'a0e1b58669592863f3aa4fd92a0a349ae6726c8ae228be91230ef840727b749a',
+  '202611270003_t3_identity_intake_and_persisted_matches.sql':
+    'aa13e4695e31fea99f37a0444aed58d73a4972ba93adc06b3ee8161fbc250411',
+  '2026112900004_t3_hardening.sql': '56d51121362e790f4ddf17b4fb62b473dea4efaa9d22ccb237939a03319ff11c',
+  '2026113000005_t4_commerce_compliance_and_timers.sql':
+    '94274766c448bd56dfc70ce1ac51147cc3af7b37f9c12b21fa6cddc443656ab2',
+  '2026120100006_t4_settlement_driver_and_hardening.sql':
+    '0a1c2409e4883a6db4b560b9bbaefc832fb39d66c5c060f6aebdf1c0c8577fee',
+  '2026120600007_t4_ma_timeouts_evidence_phase_ops_helpers.sql':
+    '3bf00bea0b843f841f6ad86b7badd54b6afd21fbbb3c0c94673985f957c531d2',
+  '2026120600008_t4_ma_audit_login_and_payout_terminal_states.sql':
+    'edf8c7b83947543ac9bbc5b6de220a4ba5b0c47c6053b6b1681d5d51898b5360',
+  '2026120600009_t4_mb_payout_insert_guard_and_intent_sweep.sql':
+    '894866388e8b40c3a72b6576d348cc5b6913f8a9bf880fbd5539e9d2e1a5d0fd',
+  '2026120600010_t4_mc_closed_at_and_sweep_claims.sql':
+    '81294ab6041e26cc9fb17baa52401ec589fc27f137e336ae2a2d2e527d5aee39',
+  '2026120700011_t5_migrator_blueprint_vault_and_commerce.sql':
+    '39be3ebe6d1bdc1d7dda41c1eaa4bf44ce90e3f9eaa5c0676b464e4d9e988deb',
+  '2026120700012_t5_mc_application_priced_version.sql':
+    '3e1f98fccbb3d87d1dbf81766d314cb8f37d7282bbc9d6c3758e54ab74167e27',
+  '2026120700013_t5_mc_cycle2_vault_columns.sql':
+    'dc35323c147a8714ffa34cce7d2c99d62004731e62e8d10a731f7c93bb89dd87',
+  '2026120700014_t5_mc_cycle2_checklist_phase.sql':
+    '25a3a68fe1ee0e2e62f556a2a6005c576e0253f44aadc05fd1fb7f1acdc149a5',
+  '2026120700015_t5_mc_cycle3_document_effects.sql':
+    '6d3b18dee3e6aad87d914d32c8fe51dacb56f15d5ccccd9f4f33b6592bfb0eaa',
+  '2026120700016_t5_blueprint_compiler_version.sql':
+    '6611eed2fb1df6e15aabfaabe96fd24f849700bb477cc60b6fdd785426f2909f',
+};

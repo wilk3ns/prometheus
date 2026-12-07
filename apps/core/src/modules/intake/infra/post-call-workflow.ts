@@ -11,7 +11,7 @@ import {
 import { durableKey, vendorPurgeKey } from '../../../durable/keys.js';
 import type { PostCallSteps, VendorAudioOutcome } from '../app/post-call.js';
 import type { VoiceAgentProfile } from '@prometheus/contracts';
-import type { PostCallSummary, PostCallWorkflowPort, VendorPurgeTarget } from '../app/ports.js';
+import type { EndedReason, PostCallSummary, PostCallWorkflowPort, VendorPurgeTarget } from '../app/ports.js';
 
 /**
  * Durable voice workflows on DBOS (`dbos_core`, app_core; ENG-T3 Q5). Must be registered before `launchCoreDurable`.
@@ -51,11 +51,6 @@ export function retryDelays(policy: VendorRetryPolicy): number[] {
 export function postCallWorkflowId(conversationId: string): DurableKey {
   return durableKey('voice-post-call', toVendorConversationId(conversationId));
 }
-
-/** The vendor's call status as a closed set: the raw status is free text of a third party and never crosses the durable boundary. */
-const ENDED_REASONS = ['done', 'failed', 'processing', 'initiated', 'in-progress', 'SWEPT_EXPIRED'] as const;
-type EndedReason = (typeof ENDED_REASONS)[number] | 'OTHER';
-const endedReasonOf = (raw: string): EndedReason => ENDED_REASONS.find((r) => r === raw) ?? 'OTHER';
 
 /** A slot-window purge target with epoch-ms instants (an ISO string is not a Durable value). */
 type DurablePurgeTarget =
@@ -173,7 +168,7 @@ export function registerPostCallWorkflow(
         conversationId,
         toUuid(args.slotId),
         args.durationSeconds,
-        endedReasonOf(args.endedReason),
+        args.endedReason,
         args.mode,
       );
       return { workflowId: handle.workflowID, result: handle.getResult() };

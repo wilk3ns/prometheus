@@ -201,8 +201,10 @@ describe('[T5-M-C][gate 6] vault persistence', () => {
   it('finish + link: VALIDATED documents fill the checklist and the LAST mandatory one moves the application to READY_TO_SUBMIT; the document keeps its blobs, the quarantine key is dropped (and enqueued)', async () => {
     const { s, app, slot } = await applicant('link');
     const passport = await upload(s.applicantId, slot('PASSPORT'), 'PASSPORT');
-    const transcript = await upload(s.applicantId, slot('TRANSCRIPT'), 'TRANSCRIPT');
-    const done = { status: 'VALIDATED' as const, reasons: [] as [], expiresOn: '2031-01-01' };
+    const transcript = await upload(s.applicantId, slot('TRANSCRIPT_OF_RECORDS'), 'TRANSCRIPT_OF_RECORDS');
+    const done = { status: 'VALIDATED' as const, expiry: 'PARKED' as const };
+    await store().parkExpiry(passport.documentId, '2031-01-01');
+    await store().parkExpiry(transcript.documentId, '2031-01-01');
     expect(await store().finish({ work: passport, verdict: done, facts: facts(passport) })).toEqual({
       applied: true,
       missing: false,
@@ -339,7 +341,7 @@ describe('[T5-M-C][gate 6] vault persistence', () => {
     await store().recordCdr({ inputSha256: w.declaredSha256, outSha256: o2, previewSha256: null });
     await store().finish({
       work: w,
-      verdict: { status: 'VALIDATED', reasons: [], expiresOn: null },
+      verdict: { status: 'VALIDATED', expiry: 'NONE' },
       facts: facts(w, { outSha256: o2 }),
     });
     expect(adminSql(`SELECT count(*) FROM vault.cdr_output WHERE out_sha256 = '${o2}'`)).toBe('1');
@@ -347,13 +349,54 @@ describe('[T5-M-C][gate 6] vault persistence', () => {
     expect(adminSql(`SELECT count(*) FROM vault.cdr_output WHERE out_sha256 = '${o2}'`)).toBe('0');
   }, 90_000);
 
+  it('[TC-22 TQ4] parkExpiry writes the validity date only while the document is VALIDATING; finish keeps a PARKED date and clears it for NONE / REJECTED; no vault CHECK blocks the park', async () => {
+    const { s, slot } = await applicant('park');
+    const expiresOf = async (id: string) =>
+      (
+        await sql<{
+          d: string | null;
+        }>`SELECT expires_on::text AS d FROM vault.document WHERE id = ${id}::uuid`.execute(db())
+      ).rows[0]?.d;
+    const kept = await upload(s.applicantId, slot('TRANSCRIPT_OF_RECORDS'), 'TRANSCRIPT_OF_RECORDS');
+    await store().parkExpiry(kept.documentId, '2031-04-17');
+    expect(await expiresOf(kept.documentId)).toBe('2031-04-17');
+    await store().finish({
+      work: kept,
+      verdict: { status: 'VALIDATED', expiry: 'PARKED' },
+      facts: facts(kept),
+    });
+    expect(await expiresOf(kept.documentId)).toBe('2031-04-17');
+    // decided documents are not touched any more (CAS on VALIDATING); control: the same call before the verdict did write
+    await store().parkExpiry(kept.documentId, '2040-01-01');
+    expect(await expiresOf(kept.documentId)).toBe('2031-04-17');
+    const none = await upload(s.applicantId, slot('PASSPORT'), 'PASSPORT');
+    await store().parkExpiry(none.documentId, '2031-04-17');
+    await store().finish({
+      work: none,
+      verdict: { status: 'VALIDATED', expiry: 'NONE' },
+      facts: facts(none),
+    });
+    expect(await expiresOf(none.documentId)).toBeNull();
+    const refused = await upload(s.applicantId, slot('PASSPORT'), 'PASSPORT');
+    await store().parkExpiry(refused.documentId, '2031-04-17');
+    await store().finish({
+      work: refused,
+      verdict: { status: 'REJECTED', reasons: ['WRONG_DOCUMENT_TYPE'] },
+      facts: facts(refused),
+    });
+    expect(await expiresOf(refused.documentId)).toBeNull();
+  }, 90_000);
+
   it('findPrior ($0 dedupe): the same bytes of the same applicant and slot type return the earlier verdict; another applicant or type does not', async () => {
     const { s, slot } = await applicant('prior');
     const sha = 'd'.repeat(64);
-    const first = await upload(s.applicantId, slot('TRANSCRIPT'), 'TRANSCRIPT', { sha });
+    const first = await upload(s.applicantId, slot('TRANSCRIPT_OF_RECORDS'), 'TRANSCRIPT_OF_RECORDS', {
+      sha,
+    });
+    await store().parkExpiry(first.documentId, '2030-05-05');
     await store().finish({
       work: first,
-      verdict: { status: 'VALIDATED', reasons: [], expiresOn: '2030-05-05' },
+      verdict: { status: 'VALIDATED', expiry: 'PARKED' },
       facts: facts(first, { inputSha256: sha }),
     });
     const second = await upload(s.applicantId, slot('TRANSCRIPT'), 'TRANSCRIPT', { sha });
@@ -399,7 +442,7 @@ describe('[T5-M-C][gate 6] vault persistence', () => {
     expect(await store().referralInput(w.documentId)).toBeUndefined(); // not VALIDATED yet
     await store().finish({
       work: w,
-      verdict: { status: 'VALIDATED', reasons: [], expiresOn: '2031-01-01' },
+      verdict: { status: 'VALIDATED', expiry: 'NONE' },
       facts: facts(w),
     });
     expect(await store().referralInput(w.documentId)).toEqual({

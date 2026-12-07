@@ -143,7 +143,10 @@ export const CountryRuleFields = z.strictObject({
 export type CountryRuleFields = z.infer<typeof CountryRuleFields>;
 
 export const CityProfileFields = z.strictObject({
-  id: z.string().regex(/^[A-Z]{2}-[A-Z0-9-]+$/),
+  id: z
+    .string()
+    .regex(/^[A-Z]{2}-[A-Z0-9-]+$/)
+    .max(64),
   country_iso2: DestinationCountry,
   city_name_en: z.string().min(1),
   monthly_living_min_eur: z.int().min(0).nullable(),
@@ -170,7 +173,10 @@ export const OriginEquivalencyFields = z.strictObject({
 export type OriginEquivalencyFields = z.infer<typeof OriginEquivalencyFields>;
 
 export const UniversityFields = z.strictObject({
-  id: z.string().regex(/^[a-z0-9-]+$/),
+  id: z
+    .string()
+    .regex(/^[a-z0-9-]+$/)
+    .max(64),
   name_en: z.string().min(1),
   name_local: z.string().min(1).nullable(),
   country_iso2: DestinationCountry,

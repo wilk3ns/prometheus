@@ -1,5 +1,6 @@
 import { DBOS } from '@dbos-inc/dbos-sdk';
 import { dbosIo, durableWorkflow } from '../../../durable/dbos.js';
+import { ExpiryNotParked } from '../app/durable-verdict.js';
 import {
   toUuid,
   type DurableIo,
@@ -73,7 +74,7 @@ export function registerDocumentWorkflow(
   const retry = options.retry ?? DEFAULT_STEP_RETRY;
   const sandboxRetry = options.sandboxRetry ?? SANDBOX_STEP_RETRY;
   const concurrency = options.sandboxConcurrency ?? 1;
-  const io: DurableIo = dbosIo((name) => (name === 'sandbox-job' ? sandboxRetry : retry));
+  const io: DurableIo = dbosIo((name) => (name === 'sandbox-job' ? sandboxRetry : retry), [ExpiryNotParked]);
   const sandboxWf = durableWorkflow('WF-04a.SandboxJob', (documentId: Uuid): Promise<SandboxStepResult> =>
     validator.sandboxJob(io, documentId),
   );

@@ -22,7 +22,7 @@ export type NodeDepth = 'BASELINE' | 'DEEP_VERIFIED' | 'QUARANTINED';
 
 export interface NodeRef {
   readonly layer: BlueprintLayer;
-  /** The wiki row id (a uuid, or the public curator slug of a CITY / UNIVERSITY): the only identifier that may cross a durable boundary. */
+  /** Wiki row id; never a node key; becomes durable only via `toWikiNodeRef` (the app layer mints it: the domain imports nothing durable). */
   readonly nodeId: string;
   /** The composite node key (it encodes citizenship and diploma for some layers): used inside step closures only, never persisted. */
   readonly nodeKey: string;

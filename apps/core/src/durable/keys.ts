@@ -1,12 +1,4 @@
-import type {
-  DurableKey,
-  IsLiteral,
-  Sha256Hex,
-  Uuid,
-  VendorConversationId,
-  WikiNodeLayer,
-  WikiNodeRef,
-} from './durable-types.js';
+import type { DurableKey, IsLiteral, Sha256Hex, Uuid, VendorConversationId } from './durable-types.js';
 
 /**
  * The only constructors of {@link DurableKey} (workflow ids, dedupe keys, object keys): a LITERAL prefix followed by
@@ -35,13 +27,6 @@ export function durableRunKey<P extends string>(prefix: LiteralPrefix<P>, id: Uu
 /** The vault object key of a document: `doc/{id}/q` (quarantine), `/c` (clean), `/p` (preview). */
 export const documentObjectKey = (kind: 'q' | 'c' | 'p', documentId: Uuid): DurableKey =>
   `doc/${documentId}/${kind}` as DurableKey;
-
-/** `wn:{LAYER}:{nodeId}:v{version}`: one version of one wiki node (the WF-02 "already requested" set). */
-export function wikiNodeKey(layer: WikiNodeLayer, nodeId: WikiNodeRef, version: number): DurableKey {
-  if (!Number.isSafeInteger(version) || version < 0)
-    throw new RangeError('a node version is a non-negative integer');
-  return `wn:${layer}:${nodeId}:v${version}` as DurableKey;
-}
 
 const PURGE_TAG = /^(u2|unattributed|[0-9]{4}-[0-9]{2}-[0-9]{2})$/;
 

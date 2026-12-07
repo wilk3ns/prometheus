@@ -299,6 +299,7 @@ export async function openCoreRuntime(
     unattributed,
     nowMs: () => clock.now().getTime(),
     awaitWorkflowMs: config.voice.webhookAwaitMs,
+    log,
   });
   const reconciler = new VoiceReconciler(
     { store: intakeStore, voice: adapters.voice, workflow, meter, unattributed, clock, log },

@@ -21,7 +21,13 @@ export interface DbosHit {
 }
 
 export const FORBIDDEN_KEY =
-  /^(citizenship_country|residence_country|diploma_country|diploma_type|diploma_status|gpa_normalized_100|math_grade_100|prior_field_code|prior_instruction_language|years_of_schooling|exams|is_minor|expected_diploma_month|snapshot|full_name|first_name|last_name|name_latin|email|phone|dob|date_of_birth|mrz|mrz_lines|document_number|passport_number|fin|extracted_text|content|text|nodeKey)$/;
+  /^(citizenship_country|residence_country|diploma_country|diploma_type|diploma_status|gpa_normalized_100|math_grade_100|prior_field_code|prior_instruction_language|years_of_schooling|exams|is_minor|expected_diploma_month|snapshot|full_name|first_name|last_name|name_latin|email|phone|dob|date_of_birth|mrz|mrz_lines|document_number|passport_number|fin|extracted_text|content|text|nodeKey|expiresOn|expires_on|expiresOnMs|expiry_date)$/;
+
+/**
+ * `expiry` is the key of the durable verdict (`{ status: 'VALIDATED', expiry: 'PARKED' | 'NONE' }`, TC-22 TQ4): it is forbidden unless its
+ * value is one of those two enum words, so a date under that key is still found.
+ */
+export const EXPIRY_KEY_OK_VALUE = /^(PARKED|NONE)$/;
 
 /** The synthetic applicant a canary run drives through the workflows. Every value is distinctive and random where it can be. */
 export interface CanaryApplicant {
@@ -31,6 +37,8 @@ export interface CanaryApplicant {
   readonly fin: string;
   readonly passport: string;
   readonly dob: string;
+  /** The passport validity date the model reads (TC-22 TQ4): it lives in `vault.document.expires_on`, never in `dbos_core`. */
+  readonly passportExpiry: string;
   readonly gpa: string;
   readonly mrzLines: readonly [string, string];
 }
@@ -48,10 +56,11 @@ export function makeCanaryApplicant(): CanaryApplicant {
     fin: alnum(7),
     passport,
     dob: '1987-11-23',
+    passportExpiry: '2031-04-17',
     gpa: '87.31',
     mrzLines: [
       `P<AZEZQCANARYX<<VQCANARYY<<<<<<<<<<<<<<<<<<<`,
-      `${passport}0AZE8711232F3011236<<<<<<<<<<<<<<06`,
+      `${passport}0AZE8711232F3104176<<<<<<<<<<<<<<06`,
     ],
   };
 }
@@ -64,6 +73,9 @@ const labelled = (c: CanaryApplicant): Readonly<Record<string, string>> => ({
   fin: c.fin,
   passport: c.passport,
   dob: c.dob,
+  expiry: c.passportExpiry,
+  expiryMrz: '310417',
+  expiryMs: String(Date.parse(`${c.passportExpiry}T00:00:00Z`)),
   gpa: c.gpa,
   mrz1: c.mrzLines[0],
   mrz2: c.mrzLines[1],
@@ -81,6 +93,8 @@ const quote = (value: string): string => `'${value.replaceAll("'", "''")}'`;
 
 /** POSIX regex of a forbidden JSON key as it appears in stored text, plain (`"key":`) or escaped inside a JSON string (`\\"key\\":`). */
 const KEY_SQL = `(${BS}${BS})?"(${FORBIDDEN_KEY.source.slice(2, -2)})(${BS}${BS})?"[[:space:]]*:`;
+/** `expiry` as a key whose value is NOT one of the verdict's enum words (a Postgres ARE negative lookahead). */
+const EXPIRY_KEY_SQL = `(${BS}${BS})?"(expiry)(${BS}${BS})?"[[:space:]]*:(?![[:space:]]*(${BS}${BS})?"(${EXPIRY_KEY_OK_VALUE.source.slice(2, -2)})(${BS}${BS})?")`;
 
 /**
  * Scans every text-like column of every `dbos_core` table; returns the hits (an empty list is the pass). The matching runs INSIDE
@@ -113,7 +127,7 @@ export function scanDbosCore(exec: SqlExec, canaries: readonly CanaryApplicant[]
   const needles = needleRows.length > 0 ? needleRows.join(', ') : `('', '')`;
   const statement = `WITH vals(t, c, v) AS (${sources.join(' UNION ALL ')}),
     n(label, form) AS (VALUES ${needles}),
-    k(re) AS (SELECT ${quote(KEY_SQL)}::text)
+    k(re) AS (SELECT ${quote(KEY_SQL)}::text UNION ALL SELECT ${quote(EXPIRY_KEY_SQL)}::text)
     SELECT t || ' ' || c || ' KEY ' || coalesce((regexp_match(v, re))[2], '') FROM vals, k WHERE v ~ re
     UNION
     SELECT t || ' ' || c || ' VALUE ' || label FROM vals JOIN n ON n.form <> '' AND position(n.form in lower(vals.v)) > 0

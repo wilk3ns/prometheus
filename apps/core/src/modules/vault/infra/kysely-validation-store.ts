@@ -220,6 +220,11 @@ export class KyselyValidationStore implements ValidationStore {
     return { dob: a?.dob ?? null, fullNameLatin: a?.full_name_latin ?? null };
   }
 
+  async parkExpiry(documentId: Uuid, expiresOn: string | null): Promise<void> {
+    await sql`UPDATE vault.document SET expires_on = ${expiresOn}::date
+               WHERE id = ${documentId}::uuid AND validation_status = 'VALIDATING'`.execute(this.db);
+  }
+
   async recordMrzHmac(documentId: string, hmac: string): Promise<void> {
     await this.db
       .updateTable('vault.document')
@@ -288,7 +293,7 @@ export class KyselyValidationStore implements ValidationStore {
         .set({
           validation_status: verdict.status,
           report_json: JSON.stringify({
-            reason_codes: verdict.reasons,
+            reason_codes: verdict.status === 'VALIDATED' ? [] : verdict.reasons,
             // the hash the sandbox MEASURED: the key of the $0 verdict reuse (never the client's declaration)
             input_sha256: facts.inputSha256,
             pages: facts.pages,
@@ -303,7 +308,8 @@ export class KyselyValidationStore implements ValidationStore {
           // the text was persisted by the sandbox step (CAS on VALIDATING); a refused document keeps none, nor the parked zone HMAC
           ...(keep ? {} : { extracted_text: null }),
           ...(verdict.status === 'VALIDATED' ? {} : { icao_mrz_hmac: null }),
-          expires_on: verdict.status === 'VALIDATED' ? verdict.expiresOn : null,
+          // a PARKED validity date was written by the judging step (`parkExpiry`) and stays; every other verdict has none
+          ...(verdict.status === 'VALIDATED' && verdict.expiry === 'PARKED' ? {} : { expires_on: null }),
           // the sandbox wrote these objects: the row owns them (and so the erasure trigger does) even for a refused document
           clean_blob: facts.cleanKey,
           preview_blob: facts.previewKey,

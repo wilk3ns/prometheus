@@ -9,6 +9,7 @@ import {
 } from '../src/modules/vault/app/ports.js';
 import type { DurableIo } from '../src/modules/apps/index.js';
 import { DocumentValidator, MAX_SANDBOX_JOB_FAILURES } from '../src/modules/vault/app/validate-document.js';
+import { ExpiryNotParked, toSettle } from '../src/modules/vault/app/durable-verdict.js';
 import { mrzHmac } from '../src/modules/vault/domain/mrz.js';
 import { GOOD, td3Lines } from './support/passport-fixtures.js';
 import {
@@ -19,6 +20,7 @@ import {
   NAME,
   PREVIEW,
   build,
+  reasonsOf,
   recordingIo,
   sandboxOk,
   sha,
@@ -103,7 +105,7 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
   it('[MEDIUM-6] an input hash that differs from the declared one is REJECTED INPUT_SHA256_MISMATCH and names the sandbox objects so the row erases them', async () => {
     const t = build({ sandbox: () => sandboxOk({ input_sha256: 'c'.repeat(64) }) });
     expect(await t.run()).toBe('REJECTED');
-    expect(t.finished[0]?.verdict.reasons).toEqual(['INPUT_SHA256_MISMATCH']);
+    expect(reasonsOf(t.finished[0])).toEqual(['INPUT_SHA256_MISMATCH']);
     expect(t.finished[0]?.facts).toMatchObject({
       cleanKey: `doc/${t.work.documentId}/c`,
       previewKey: `doc/${t.work.documentId}/p`,
@@ -115,7 +117,7 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
     expect(await t.run()).toBe('NEEDS_HUMAN_GLANCE');
     expect(t.calls).not.toContain('vlm');
     expect(t.calls).not.toContain('meter');
-    expect(t.finished[0]?.verdict.reasons).toEqual(['SANDBOX_OUTPUT_COLLISION']);
+    expect(reasonsOf(t.finished[0])).toEqual(['SANDBOX_OUTPUT_COLLISION']);
     expect(t.events).toContainEqual({
       event: 'SANDBOX_OUTPUT_COLLISION',
       severity: 'P1',
@@ -174,7 +176,7 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
     expect(await t.run()).toBe('VALIDATED');
     expect(t.calls).toEqual(['sandbox', 'cdr', 'dedupe', 'finish', 'cleanup', 'link', 'effects-done']);
     expect(t.finished[0]).toMatchObject({
-      verdict: { status: 'VALIDATED', expiresOn: '2030-01-01' },
+      verdict: { status: 'VALIDATED', expiry: 'PARKED' },
       facts: { reused: true },
     });
     const rejected = build({
@@ -191,13 +193,13 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
     const t = build({ meter });
     expect(await t.run()).toBe('NEEDS_HUMAN_GLANCE');
     expect(t.calls).not.toContain('vlm');
-    expect(t.finished[0]?.verdict.reasons).toEqual([code]);
+    expect(reasonsOf(t.finished[0])).toEqual([code]);
   });
 
   it('a model that cannot answer parks the document, it does not reject it', async () => {
     const t = build({ vlm: { kind: 'UNAVAILABLE', reason: 'VLM_UNAVAILABLE' } });
     expect(await t.run()).toBe('NEEDS_HUMAN_GLANCE');
-    expect(t.finished[0]?.verdict.reasons).toEqual(['VLM_UNAVAILABLE']);
+    expect(reasonsOf(t.finished[0])).toEqual(['VLM_UNAVAILABLE']);
   });
 
   it('an essay type is read as TEXT (want_text), skips the vision model and metering, validates, and its text is persisted by the sandbox step (never returned)', async () => {
@@ -220,7 +222,7 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
       sandbox: () => sandboxOk({ preview_framing: 'ID1', preview_sha256: null }),
     });
     expect(await id1.run()).toBe('REJECTED');
-    expect(id1.finished[0]?.verdict.reasons).toEqual(['UNSUPPORTED_DOCUMENT_TYPE_DOMESTIC_ID']);
+    expect(reasonsOf(id1.finished[0])).toEqual(['UNSUPPORTED_DOCUMENT_TYPE_DOMESTIC_ID']);
     expect(id1.calls).not.toContain('vlm');
     expect(id1.calls).not.toContain('mrz-referral');
 
@@ -257,6 +259,7 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
 
 describe('[T5-M-C][TC-14 HIGH-1] durable step outputs carry no personal data', () => {
   const personal = [CANARY, DOB, NAME, 'Elchin', 'C12345678', APPLICANT_ID, 'P<AZE'];
+  const EXPIRY_CANARIES = ['2031-04-17', '310417', String(Date.parse('2031-04-17T00:00:00Z'))];
 
   it('passport and essay runs: no step output holds the canary text, the zone, the name, the date of birth or the applicant id', async () => {
     const passport = build({
@@ -287,6 +290,52 @@ describe('[T5-M-C][TC-14 HIGH-1] durable step outputs carry no personal data', (
     expect(passport.rec.steps).not.toContain('applicant');
     expect(passport.rec.steps).not.toContain('vlm');
     expect(passport.parked).toHaveLength(1);
+  });
+
+  it('[TC-22 TQ4] the passport validity date (identity-document data the model read) never enters a durable step output: it is parked in the application database', async () => {
+    const canary = { ...GOOD, expiry: '310417' } as const;
+    const t = build({
+      type: 'PASSPORT_BIO',
+      sandbox: () => sandboxOk({ preview_framing: 'TD3_MRZ_BAND', pages: 1 }),
+      vlm: {
+        kind: 'RESULT',
+        result: transcriptResult({ doc_class: 'PASSPORT_BIO', mrz_lines: td3Lines(canary) }),
+      },
+    });
+    expect(await t.run()).toBe('VALIDATED');
+    const all = t.rec.outputs.map((o) => o.json).join('\n');
+    for (const needle of EXPIRY_CANARIES) expect(all, needle).not.toContain(needle);
+    expect(t.parkedExpiry).toEqual([{ documentId: t.work.documentId, expiresOn: '2031-04-17' }]);
+    expect(t.finished[0]?.verdict).toEqual({ status: 'VALIDATED', expiry: 'PARKED' });
+  });
+
+  it('[TC-22 TQ4] a non-model VALIDATED verdict that carries a date is refused (ExpiryNotParked, constant message); one without a date settles with expiry NONE', () => {
+    expect(toSettle({ status: 'VALIDATED', reasons: [], expiresOn: null })).toEqual({
+      status: 'VALIDATED',
+      expiry: 'NONE',
+    });
+    expect(() => toSettle({ status: 'VALIDATED', reasons: [], expiresOn: '2031-04-17' })).toThrow(
+      ExpiryNotParked,
+    );
+    try {
+      toSettle({ status: 'VALIDATED', reasons: [], expiresOn: '2031-04-17' });
+    } catch (e) {
+      expect((e as Error).message).not.toContain('2031');
+    }
+    expect(toSettle({ status: 'REJECTED', reasons: ['WRONG_DOCUMENT_TYPE'] })).toEqual({
+      status: 'REJECTED',
+      reasons: ['WRONG_DOCUMENT_TYPE'],
+    });
+  });
+
+  it('[TC-22 TQ4] a $0 dedupe reuse parks the prior expiry the same way; a refused or glance verdict parks null', async () => {
+    const reused = build({ prior: { status: 'VALIDATED', reasons: [], expiresOn: '2031-04-17' } });
+    expect(await reused.run()).toBe('VALIDATED');
+    expect(reused.parkedExpiry).toEqual([{ documentId: reused.work.documentId, expiresOn: '2031-04-17' }]);
+    expect(reused.rec.outputs.map((o) => o.json).join('\n')).not.toContain('2031');
+    const glance = build({ vlm: { kind: 'UNAVAILABLE', reason: 'VLM_UNAVAILABLE' } });
+    expect(await glance.run()).toBe('NEEDS_HUMAN_GLANCE');
+    expect(glance.parkedExpiry).toEqual([{ documentId: glance.work.documentId, expiresOn: null }]);
   });
 
   it('CONTROL: the previous shape (a step returning the raw read) WOULD be caught by this sweep', async () => {
@@ -348,14 +397,14 @@ describe('[T5-M-C][TC-14 HIGH-3] terminal path, sandbox failures, erasure race',
     // the first failure propagates to the durable step (it retries); the validator itself then ends terminal, having counted it
     expect(await first.run()).toBe('REJECTED');
     expect(first.failures()).toBe(1);
-    expect(first.finished[0]?.verdict.reasons).toEqual(['PROCESSING_FAILED']);
+    expect(reasonsOf(first.finished[0])).toEqual(['PROCESSING_FAILED']);
     const second = build({
       sandbox: () => new SandboxJobFailedError('died again'),
       failuresSoFar: MAX_SANDBOX_JOB_FAILURES - 1,
     });
     expect(await second.run()).toBe('REJECTED');
     expect(second.failures()).toBe(MAX_SANDBOX_JOB_FAILURES);
-    expect(second.finished[0]?.verdict.reasons).toEqual(['PROCESSING_FAILED']);
+    expect(reasonsOf(second.finished[0])).toEqual(['PROCESSING_FAILED']);
     // the second failure is returned as a RESULT (no throw): the sandbox step output is a plain FAILED marker
     const out = second.rec.outputs.find((o) => o.name === 'sandbox-job');
     expect(out?.json).toBe(JSON.stringify({ kind: 'FAILED' }));
@@ -372,7 +421,7 @@ describe('[T5-M-C][TC-14 HIGH-3] terminal path, sandbox failures, erasure race',
       }),
     });
     expect(await t.run()).toBe('REJECTED');
-    expect(t.finished[0]?.verdict.reasons).toEqual(['PROCESSING_FAILED']);
+    expect(reasonsOf(t.finished[0])).toEqual(['PROCESSING_FAILED']);
     expect(t.failures()).toBe(1);
   });
 
@@ -426,7 +475,7 @@ describe('[T5-M-C][TC-14 HIGH-3] an interruption of the engine is not a verdict'
         run: (id) => failing.validator.sandboxJob(plain, id),
       }),
     ).toBe('REJECTED');
-    expect(failing.finished[0]?.verdict.reasons).toEqual(['PROCESSING_FAILED']);
+    expect(reasonsOf(failing.finished[0])).toEqual(['PROCESSING_FAILED']);
   });
 });
 

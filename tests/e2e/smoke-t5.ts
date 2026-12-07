@@ -1156,6 +1156,11 @@ async function main(): Promise<void> {
         // snapshot / name / contact / identity / extracted-text KEY, and none of this run's applicant values in any encoding
         const canary = scanDbosCore(adminQuery, []);
         check(canary.length === 0, 'dbos_core canary scan = 0 hits', canary.slice(0, 5));
+        // [TC-18a R-A] every wiki slug is mintable as a durable WikiNodeRef (a non-conforming one fails WF-02 closed at runtime)
+        const badSlugs = adminQuery(
+          `SELECT count(*) FROM (SELECT id FROM wiki.university WHERE id !~ '^[a-z0-9-]{1,64}$' UNION ALL SELECT id FROM wiki.city_profile WHERE id !~ '^[A-Z]{2}-[A-Z0-9-]{1,61}$') s`,
+        );
+        check(badSlugs === '0', 'every wiki university / city slug matches the WikiNodeRef format', badSlugs);
         // the applicant UUID: none in any WF-04 step output or input (TC-14 HIGH-1). WF-02's `load` step still carries it: reported, not asserted
         // (the tranche-wide "durable step outputs carry no personal data" rule is an open upstream proposal; UPSTREAM_FLAGS of the handoff)
         for (const id of [u2.applicantId, a.applicantId]) {

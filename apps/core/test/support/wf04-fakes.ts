@@ -47,6 +47,10 @@ export function recordingIo(): {
   };
 }
 
+/** The reason codes of a persisted verdict (VALIDATED carries none). */
+export const reasonsOf = (i: FinishInput | undefined): readonly string[] | undefined =>
+  i === undefined ? undefined : i.verdict.status === 'VALIDATED' ? [] : i.verdict.reasons;
+
 export function sandboxOk(
   over: Partial<Extract<SandboxJobResponse, { outcome: 'OK' }>> = {},
 ): SandboxJobResponse {
@@ -101,6 +105,7 @@ export function build(
   const jobs: SandboxJobRequest[] = [];
   const texts: Array<string | null> = [];
   const parked: string[] = [];
+  const parkedExpiry: Array<{ documentId: string; expiresOn: string | null }> = [];
   let failures = options.failuresSoFar ?? 0;
   let linkFails = false;
   const work: DocumentWork = {
@@ -120,6 +125,7 @@ export function build(
     noteSandboxFailure: () => ((failures += 1), Promise.resolve(failures)),
     findPrior: () => (calls.push('dedupe'), Promise.resolve(options.prior)),
     judgeFacts: () => Promise.resolve(options.applicant ?? { dob: DOB, fullNameLatin: NAME }),
+    parkExpiry: (documentId, expiresOn) => (parkedExpiry.push({ documentId, expiresOn }), Promise.resolve()),
     recordMrzHmac: (_id, hmac) => (parked.push(hmac), Promise.resolve()),
     referralInput: () =>
       Promise.resolve(
@@ -206,6 +212,7 @@ export function build(
     jobs,
     texts,
     parked,
+    parkedExpiry,
     work,
     failures: () => failures,
     failLink: () => {
