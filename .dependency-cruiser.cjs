@@ -68,7 +68,7 @@ const VENDOR_OWNERS = [
     sdk: '@dbos-inc',
     path: '(^|/)node_modules/@dbos-inc/',
     owner:
-      '^(apps/wiki-curator/src/curator/(workflows|durable)|apps/core/src/(durable/dbos|modules/intake/infra/post-call-workflow|modules/apps/infra/dbos-blueprint|modules/vault/infra/dbos-validate)|apps/core/test/support/dbos-(survival|sanitize)-child)[.]ts$',
+      '^(apps/wiki-curator/src/curator/(workflows|durable)|apps/core/src/(durable/dbos|modules/intake/infra/post-call-workflow|modules/apps/infra/dbos-blueprint|modules/vault/infra/dbos-validate)|apps/core/test/support/dbos-[a-z0-9-]+-child)[.]ts$',
   },
   {
     sdk: 'hono',
