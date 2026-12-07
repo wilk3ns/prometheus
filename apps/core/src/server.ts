@@ -53,8 +53,31 @@ async function main(): Promise<void> {
             });
         }, config.sweepIntervalMs)
       : undefined;
+  let dispatching = false;
+  const outboxTimer =
+    config.outboxIntervalMs > 0
+      ? setInterval(() => {
+          if (dispatching) return;
+          dispatching = true;
+          runtime.msg.dispatcher
+            .runOnce()
+            .catch((error: unknown) =>
+              console.error(
+                JSON.stringify({
+                  service: 'core',
+                  event: 'OUTBOX_DISPATCH_FAILED',
+                  error: error instanceof Error ? error.name : 'unknown',
+                }),
+              ),
+            )
+            .finally(() => {
+              dispatching = false;
+            });
+        }, config.outboxIntervalMs)
+      : undefined;
   const stop = (): void => {
     if (timer !== undefined) clearInterval(timer);
+    if (outboxTimer !== undefined) clearInterval(outboxTimer);
     server.close();
     void runtime.close();
   };

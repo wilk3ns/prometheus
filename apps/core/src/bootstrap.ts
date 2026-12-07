@@ -382,8 +382,6 @@ export async function openCoreRuntime(
         accountAutoErase: () => profile.autoErasePending(),
         // ENG-T5 H5: the vault's transactional blob-erasure outbox (also kicked after every erasure)
         vaultBlobErasure: () => blobDrainer.drain(),
-        // T6 M-A1: the e-mail outbox (due rows, retries, send-time gate)
-        msgDispatch: async () => ({ dispatched: (await msg.dispatcher.runOnce()).length }),
       });
     },
     async close() {

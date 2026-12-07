@@ -89,6 +89,8 @@ const CoreEnv = z.object({
   VOICE_WEBHOOK_AWAIT_MS: z.coerce.number().int().min(0).max(30_000).default(5_000),
   /** Period of the reconciler / TTL-purge sweeper in the server process (0 = disabled). */
   CORE_SWEEP_INTERVAL_MS: z.coerce.number().int().min(0).default(60_000),
+  /** The e-mail outbox dispatcher runs on its own short timer, never on the 60 s sweep (a receipt or a notice must not wait a minute). 0 disables. */
+  CORE_OUTBOX_INTERVAL_MS: z.coerce.number().int().min(0).default(2_000),
   ACTIVE_SEASON: z
     .string()
     .regex(/^\d{4}-(FALL|SPRING)$/)
@@ -209,6 +211,7 @@ export interface CoreConfig {
     readonly webhookAwaitMs: number;
   };
   readonly sweepIntervalMs: number;
+  readonly outboxIntervalMs: number;
   readonly commerce: CommerceSettings;
 }
 
@@ -271,6 +274,7 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
       webhookAwaitMs: e.VOICE_WEBHOOK_AWAIT_MS,
     },
     sweepIntervalMs: e.CORE_SWEEP_INTERVAL_MS,
+    outboxIntervalMs: e.CORE_OUTBOX_INTERVAL_MS,
     commerce: {
       catalog: e.PRICING_CATALOG,
       azVatRegime: e.AZ_VAT_REGIME,
