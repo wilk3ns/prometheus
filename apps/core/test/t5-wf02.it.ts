@@ -91,6 +91,8 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
       .execute();
   /** Mails delivered to `to` (optionally only those whose subject contains `subject`). */
   const mailCount = async (to: string, subject?: string): Promise<number> => {
+    // notices go through msg.outbox now: run the dispatcher like the 60 s sweep does before reading the inbox
+    for (let i = 0; i < 5 && (await h.runtime.msg.dispatcher.runOnce()).length > 0; i += 1);
     const url = process.env['MAILPIT_HTTP_URL'] ?? 'http://localhost:8025';
     const res = await fetch(`${url}/api/v1/search?query=${encodeURIComponent(`to:"${to}"`)}&limit=200`);
     const { messages } = (await res.json()) as { messages: Array<{ Subject: string }> };
