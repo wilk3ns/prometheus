@@ -7,7 +7,12 @@ import {
 import { runTx, type DB, type Database } from '@prometheus/db';
 import type { Kysely } from 'kysely';
 import { z } from 'zod';
-import type { ApplicationFacts, BlueprintWikiPort, ResolvedRefs } from '../app/blueprint-ports.js';
+import type {
+  ApplicationFacts,
+  BlueprintWikiPort,
+  DurableNodeRef,
+  ResolvedRefs,
+} from '../app/blueprint-ports.js';
 import type { BlueprintLayer, BlueprintSources, NodeDepth, NodeRef } from '../domain/blueprint.js';
 
 /**
@@ -54,15 +59,21 @@ export class KyselyBlueprintWiki implements BlueprintWikiPort {
     return read.sources;
   }
 
-  async requestVerify(refs: readonly NodeRef[], season: string): Promise<void> {
+  async requestVerify(facts: ApplicationFacts, refs: readonly DurableNodeRef[]): Promise<void> {
     if (refs.length === 0) return;
+    // the node KEY (it encodes citizenship and diploma for some layers) is re-derived here, inside the step, from the node id
+    const wanted = new Set(refs.map((r) => `${r.layer}:${r.nodeId}:${r.version}`));
+    const current = (await this.refsOf(this.db, facts)).refs.filter((r) =>
+      wanted.has(`${r.layer}:${r.nodeId}:${r.version}`),
+    );
+    if (current.length === 0) return;
     await this.db
       .insertInto('apps.wiki_verify_request')
       .values(
-        refs.map((r) => ({
+        current.map((r) => ({
           layer: r.layer,
           node_key: r.nodeKey,
-          season,
+          season: facts.admissionSeason,
           expected_version: r.version,
         })),
       )
@@ -105,6 +116,7 @@ export class KyselyBlueprintWiki implements BlueprintWikiPort {
     if (spec === undefined || program === undefined) return { refs, missing: ['PROGRAM_SPEC'] };
     refs.push({
       layer: 'PROGRAM_SPEC',
+      nodeId: spec.id,
       nodeKey: `${spec.program_id}:${spec.admission_season}`,
       version: spec.version,
       depth: depth(spec.verification_depth),
@@ -117,6 +129,7 @@ export class KyselyBlueprintWiki implements BlueprintWikiPort {
     if (uni === undefined) return { refs, missing: ['UNIVERSITY'] };
     refs.push({
       layer: 'UNIVERSITY',
+      nodeId: uni.id,
       nodeKey: uni.id,
       version: uni.version,
       depth: depth(uni.verification_depth),
@@ -147,6 +160,7 @@ export class KyselyBlueprintWiki implements BlueprintWikiPort {
     else
       refs.push({
         layer: 'CITY',
+        nodeId: city.id,
         nodeKey: city.id,
         version: city.version,
         depth: depth(city.verification_depth),
@@ -155,6 +169,7 @@ export class KyselyBlueprintWiki implements BlueprintWikiPort {
     else
       refs.push({
         layer: 'COUNTRY',
+        nodeId: country.id,
         nodeKey: `${country.country_iso2}:${country.admission_season}`,
         version: country.version,
         depth: depth(country.verification_depth),
@@ -163,6 +178,7 @@ export class KyselyBlueprintWiki implements BlueprintWikiPort {
     else
       refs.push({
         layer: 'ORIGIN_EQUIVALENCY',
+        nodeId: origin.id,
         nodeKey: [
           origin.destination_country_iso2,
           origin.citizenship_country,
@@ -176,6 +192,7 @@ export class KyselyBlueprintWiki implements BlueprintWikiPort {
     if (housing !== undefined)
       refs.push({
         layer: 'HOUSING',
+        nodeId: housing.id,
         nodeKey: `${housing.university_id}:${housing.rates_season}`,
         version: housing.version,
         depth: depth(housing.verification_depth),

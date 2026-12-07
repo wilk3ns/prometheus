@@ -1,3 +1,4 @@
+import { toUuid } from '../../src/durable/durable-types.js';
 import { randomUUID } from 'node:crypto';
 import { expect } from 'vitest';
 import { sql } from 'kysely';
@@ -319,7 +320,7 @@ export function commerceIt(harness: () => Harness) {
       .where('id', '=', applicationId)
       .executeTakeFirstOrThrow();
     return h().runtime.commerce.ineligibility.enterScenarioA({
-      applicationId,
+      applicationId: toUuid(applicationId),
       expectedProfileVersion: version ?? frozen.v ?? -1,
     });
   };

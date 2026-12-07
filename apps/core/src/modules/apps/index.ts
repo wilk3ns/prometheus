@@ -62,7 +62,11 @@ export {
 } from './app/resolve-blueprint.js';
 export type {
   ApplicationFacts,
+  ApplicationStatus,
+  ApplicationStatusOrMissing,
   ApplyOutcome,
+  BlueprintHead,
+  DurableNodeRef,
   BlueprintStorePort,
   BlueprintWikiPort,
   ConsolidatedCancel,
@@ -72,6 +76,7 @@ export type {
   OrderSiblingState,
   ResolvedRefs,
 } from './app/blueprint-ports.js';
+export { parseApplicationStatus } from './app/blueprint-ports.js';
 export { NoticeSender, type NoticeSource } from './app/notices.js';
 export { applicationTimerHandlers } from './app/timer-handlers.js';
 export { reasonLabel } from './app/reason-label.js';
@@ -93,6 +98,7 @@ export {
 } from './infra/dbos-blueprint.js';
 export {
   BLUEPRINT_COMPILER_VERSION,
+  MINOR_CONSENT_PHASE,
   compileBlueprint,
   checklistFor,
   extractDocuments,
@@ -131,6 +137,7 @@ export { readProfileSnapshotIn } from './infra/profile-snapshot.js';
 export { projectExams, type MatchedProfileSnapshot, type SnapshotExam } from './domain/profile-snapshot.js';
 
 export {
+  isSlotGroupFrozenIn,
   countOpenMandatoryIn,
   linkDocumentIn,
   type LinkOutcome,

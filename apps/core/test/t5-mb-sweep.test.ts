@@ -1,3 +1,4 @@
+import { parseApplicationStatus } from '../src/modules/apps/index.js';
 import { describe, expect, it } from 'vitest';
 import {
   BLUEPRINT_DEAD_GRACE_MS,
@@ -61,7 +62,10 @@ function build(
       if (options.failOps?.has(id)) return Promise.reject(new Error('db down'));
       const r = rows.find((x) => x.id === id);
       if (r === undefined || r.status !== 'PAID_RESOLVING_REQ')
-        return Promise.resolve({ moved: false, status: r?.status ?? 'MISSING' });
+        return Promise.resolve({
+          moved: false,
+          status: r === undefined ? 'MISSING' : parseApplicationStatus(r.status),
+        });
       r.status = 'OPS_REVIEW_REQ';
       return Promise.resolve({ moved: true, status: 'OPS_REVIEW_REQ' });
     },

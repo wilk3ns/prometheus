@@ -2,9 +2,9 @@ import type {
   DocumentMime,
   EssayReviewResult,
   PreviewFraming,
-  SandboxJobResponse,
   SandboxRejectCode,
 } from '@prometheus/contracts';
+import type { DurableKey, RequirementCode, Sha256Hex, Uuid } from '../../../durable/durable-types.js';
 import type { ApplicantFacts, JudgeConstraints, Verdict, VlmOutcome } from '../domain/document-judge.js';
 import type { MeterVerdict } from '../domain/metering.js';
 
@@ -13,9 +13,7 @@ import type { MeterVerdict } from '../domain/metering.js';
  * It says NOTHING about the document, so WF-04 never turns it into a verdict: the run ends, and the engine's recovery or the WF-21
  * sweep continues it. Only a failure of the pipeline itself (retries exhausted) ends in a terminal verdict.
  */
-export class WorkflowInterrupted extends Error {
-  override readonly name = 'WorkflowInterrupted';
-}
+export { WorkflowInterrupted } from '../../../durable/errors.js';
 
 /** One raster the vision model reads. Only the hash keys a cassette; the bytes are sent. */
 export interface PageImage {
@@ -31,15 +29,14 @@ export interface PageImage {
  * the document id inside its own transaction.
  */
 export interface DocumentWork {
-  readonly documentId: string;
-  readonly slotGroupId: string;
-  readonly documentType: string;
+  readonly documentId: Uuid;
+  readonly slotGroupId: Uuid;
+  readonly documentType: RequirementCode;
   readonly mime: DocumentMime;
   readonly sizeBytes: number;
-  readonly declaredSha256: string;
-  readonly quarantineKey: string;
+  readonly declaredSha256: Sha256Hex;
+  readonly quarantineKey: DurableKey;
   readonly constraints: JudgeConstraints & { readonly preserve_pades?: boolean | undefined };
-  readonly seasonCode: string;
 }
 
 import type { PriorVerdict } from '../domain/verdict-reuse.js';
@@ -72,13 +69,26 @@ export interface FinishOutcome {
   readonly missing: boolean;
 }
 
-/** The sandbox's measured facts of one job, WITHOUT the extracted text (it is persisted inside the step that received it). */
-export type SandboxOk = Omit<Extract<SandboxJobResponse, { outcome: 'OK' }>, 'extracted_text'>;
+/** The sandbox's measured facts of one job (hashes validated, WITHOUT the extracted text: it is persisted inside the step that received it). */
+export interface SandboxFacts {
+  readonly inputSha256: Sha256Hex;
+  readonly outSha256: Sha256Hex;
+  readonly previewSha256: Sha256Hex | null;
+  readonly outMime: DocumentMime;
+  readonly outSizeBytes: number;
+  readonly padesPresent: boolean;
+  readonly pages: number;
+  readonly framing: PreviewFraming;
+}
 
-/** Output of the durable sandbox job (child workflow `WF-04a`). */
+/** Output of the durable sandbox job (child workflow `WF-04a`): a Durable shape. */
 export type SandboxStepResult =
-  | { readonly kind: 'OK'; readonly response: SandboxOk; readonly textPresent: boolean }
-  | { readonly kind: 'REJECTED'; readonly rejectCode: SandboxRejectCode; readonly inputSha256: string | null }
+  | { readonly kind: 'OK'; readonly facts: SandboxFacts; readonly textPresent: boolean }
+  | {
+      readonly kind: 'REJECTED';
+      readonly rejectCode: SandboxRejectCode;
+      readonly inputSha256: Sha256Hex | null;
+    }
   /** The sandbox died or timed out on THIS document twice: a hard reject, not an endless retry. */
   | { readonly kind: 'FAILED' }
   /** The document row is gone (erased) or already has a verdict. */
@@ -86,7 +96,7 @@ export type SandboxStepResult =
 
 /** Runs the sandbox job of one document on the admission-controlled queue (T8: the pool size is the queue's concurrency). */
 export interface SandboxJobPort {
-  run(documentId: string): Promise<SandboxStepResult>;
+  run(documentId: Uuid): Promise<SandboxStepResult>;
 }
 
 /** Persistence of WF-04. Every method is one transaction over `app_core`; outputs are JSON-safe. */
@@ -127,14 +137,14 @@ export interface ValidationStore {
    * Stage 6 `decision` locks applications first and documents second, so a writer that held a document and then asked for
    * applications would close a cycle. Idempotent: replaying it changes nothing.
    */
-  link(documentId: string): Promise<{ readonly readyApplicationIds: readonly string[] }>;
+  link(documentId: string): Promise<{ readonly readyApplicationIds: readonly Uuid[] }>;
   /** A VALIDATED document whose effects (link, passport reconcile) have not completed: a run died between the verdict and them. */
   effectsPending(documentId: string): Promise<boolean>;
   /**
    * Applications in READY_TO_SUBMIT that own a checklist item of the document's slot group: on an effects re-drive `link` reports
    * only the applications IT moved, so one a lost run already moved is found here (reviewer L-3).
    */
-  readyApplications(documentId: string): Promise<readonly string[]>;
+  readyApplications(documentId: string): Promise<readonly Uuid[]>;
   /** Records that the effects of a VALIDATED document ran to the end. */
   markEffectsDone(documentId: string): Promise<void>;
 }

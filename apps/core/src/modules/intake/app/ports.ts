@@ -1,3 +1,4 @@
+import type { DurableKey } from '../../../durable/durable-types.js';
 import type { Locale, ProgramMatch, SlotKey, VoiceAgentProfile } from '@prometheus/contracts';
 import type { AcademicProfileValues, SlotMap } from '../domain/slots.js';
 import type { CallKind, ConsentToLog, QuotaState } from '../domain/voice-rules.js';
@@ -300,7 +301,7 @@ export interface StartedPostCall {
 }
 
 export interface PostCallSummary {
-  readonly workflowId: string;
+  readonly workflowId: DurableKey;
   readonly applied: boolean;
   readonly vendorAudioPresent: boolean | null;
   readonly vendorDeleted: boolean | null;

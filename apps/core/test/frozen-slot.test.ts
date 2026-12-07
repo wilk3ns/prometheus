@@ -1,0 +1,72 @@
+import { ApiError } from '@prometheus/contracts';
+import { describe, expect, it } from 'vitest';
+import { isLinkable, isSlotGroupFrozen } from '../src/modules/apps/domain/linkability.js';
+import { DocumentService, type DocumentStore } from '../src/modules/vault/app/document-service.js';
+
+const app = (status: string, locked = false) => ({ status, swap_locked_at: locked ? new Date() : null });
+
+describe('[T6-G3][6.4] frozen slot group (409 STATE_CONFLICT)', () => {
+  it('isLinkable: only COLLECTING_DOCS / READY_TO_SUBMIT and not swap-locked; a group bound to nothing is frozen', () => {
+    expect(isLinkable(app('COLLECTING_DOCS'))).toBe(true);
+    expect(isLinkable(app('READY_TO_SUBMIT'))).toBe(true);
+    expect(isLinkable(app('SUBMITTED'))).toBe(false);
+    expect(isLinkable(app('COLLECTING_DOCS', true))).toBe(false);
+    expect(isSlotGroupFrozen([])).toBe(true);
+    expect(isSlotGroupFrozen([app('SUBMITTED'), app('COLLECTING_DOCS', true)])).toBe(true);
+    // control: one linkable application keeps the group open
+    expect(isSlotGroupFrozen([app('SUBMITTED'), app('READY_TO_SUBMIT')])).toBe(false);
+  });
+
+  function service(frozen: boolean): { svc: DocumentService; calls: string[] } {
+    const calls: string[] = [];
+    const store: DocumentStore = {
+      createUpload: () => (
+        calls.push('createUpload'),
+        Promise.resolve({ documentType: 'X', quarantineKey: 'doc/x/q' })
+      ),
+      find: () =>
+        Promise.resolve({
+          id: 'd',
+          applicantId: 'a',
+          slotGroupId: 'g',
+          documentType: 'X',
+          status: 'PENDING',
+          mime: 'application/pdf',
+          sizeBytes: 1,
+          quarantineKey: 'doc/x/q',
+          cleanKey: null,
+          sha256: null,
+          outSha256: null,
+          padesPresent: false,
+          reasonCodes: [],
+        }),
+      isSlotFrozen: () => Promise.resolve(frozen),
+      countOpenUploads: () => Promise.resolve(0),
+      confirm: () => Promise.resolve('OK'),
+    };
+    const svc = new DocumentService({
+      store,
+      blobs: {
+        presign: () => Promise.resolve('https://x.test/put'),
+        head: () => Promise.resolve({ sizeBytes: 1 }),
+      },
+      validation: { start: () => (calls.push('start'), Promise.resolve()) },
+      rateLimit: { hit: () => Promise.resolve({ allowed: true, retryAfterSeconds: 0 }) } as never,
+      ids: { next: () => '11111111-1111-4111-8111-111111111111' as never },
+      now: () => new Date(),
+    });
+    return { svc, calls };
+  }
+
+  it('upload-url and confirm answer 409 STATE_CONFLICT when the slot group is frozen, before any row or sandbox job; control: open slot proceeds', async () => {
+    const frozen = service(true);
+    await expect(
+      frozen.svc.uploadUrl('a', { slot_group_id: 'g', mime: 'application/pdf', size_bytes: 1 } as never),
+    ).rejects.toMatchObject({ code: 'STATE_CONFLICT' });
+    await expect(frozen.svc.confirm('a', 'd', { sha256: 'a'.repeat(64) })).rejects.toBeInstanceOf(ApiError);
+    expect(frozen.calls).toEqual([]);
+    const open = service(false);
+    await open.svc.uploadUrl('a', { slot_group_id: 'g', mime: 'application/pdf', size_bytes: 1 } as never);
+    expect(open.calls).toEqual(['createUpload']);
+  });
+});

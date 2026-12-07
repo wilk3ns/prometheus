@@ -1,3 +1,4 @@
+import { toUuid } from '../src/durable/durable-types.js';
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -204,7 +205,7 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
     expect(await mailCount(await emailOf(s.applicantId))).toBeGreaterThanOrEqual(1);
   });
 
-  it('[<50ms] a warm Wiki hit resolves in under 50 ms (p95 over 120 runs, Valkey excluded) with zero econ.ai_usage_ledger rows', async () => {
+  it('[<=38ms] a warm Wiki hit resolves in at most 38 ms (p95 over 120 runs, Valkey excluded) with zero econ.ai_usage_ledger rows', async () => {
     const cat = await seed('perf');
     const { s } = await pay('wf02-perf', [cat]);
     const app = await leaves(s.applicantId);
@@ -218,7 +219,7 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
       now: () => new Date(),
       log,
     });
-    const io: DurableIo = { step: (_n, fn) => fn(), sleep: () => Promise.resolve() };
+    const io: DurableIo = { step: (_n, fn, ..._durable) => fn(), sleep: () => Promise.resolve() };
     const ledgerBefore = ledgerRows();
     const runs: number[] = [];
     for (let i = 0; i < 130; i += 1) {
@@ -227,7 +228,7 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
         db(),
       );
       const t0 = performance.now();
-      const outcome = await resolver.resolve(io, app.id);
+      const outcome = await resolver.resolve(io, toUuid(app.id));
       runs.push(performance.now() - t0);
       expect(outcome).toBe('COLLECTING_DOCS');
     }
@@ -245,7 +246,7 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
         max_ms: +(measured.at(-1) ?? NaN).toFixed(2),
       }),
     );
-    expect(p95).toBeLessThan(50);
+    expect(p95).toBeLessThanOrEqual(38); // TC-18 1.5: 1.5 x the T5 measurement (25.65 ms); the slimmed steps add a head read and a facts read per round
     expect(ledgerRows()).toBe(ledgerBefore);
   }, 120_000);
 
@@ -512,7 +513,7 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
       expect(rows.find((r) => r.program_id === good.item.program_id)?.status).toBe('COLLECTING_DOCS');
       const blocked = events.named('WIKI_QUARANTINE_BLUEPRINT_BLOCKED');
       expect(blocked).toHaveLength(1);
-      expect(blocked[0]).toMatchObject({ layer: 'UNIVERSITY', nodeKey: bad.universityId });
+      expect(blocked[0]).toMatchObject({ layer: 'UNIVERSITY', nodeId: bad.universityId });
     } finally {
       events.restore();
     }

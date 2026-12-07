@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   checklistFor,
   extractDocuments,
+  MINOR_CONSENT_PHASE,
   mandatoryFor,
   phaseOf,
   type BlueprintPayload,
@@ -122,10 +123,18 @@ describe('[H-3] phases and conditional mandatory documents on the real WUT check
         ),
     );
     expect(consents.map((c) => c['code'])).toContain('MINOR_PARENTAL_CONSENT_WUT');
-    const payloadOf = (list: Array<Record<string, unknown>>) =>
+    // the compile writes each consent's phase from MINOR_CONSENT_PHASE; `phases` lets a control compile with an empty table
+    const payloadOf = (
+      list: Array<Record<string, unknown>>,
+      phases: Readonly<Record<string, string>> = MINOR_CONSENT_PHASE,
+    ) =>
       ({
         documents: WUT,
-        minor_consents: list.map((c) => ({ ...c, source: 'UNIVERSITY' })),
+        minor_consents: list.map((c) => ({
+          ...c,
+          source: 'UNIVERSITY',
+          phase: phases[String(c['code'])] ?? 'SUBMISSION',
+        })),
       }) as unknown as BlueprintPayload;
     const items = (isMinor: boolean, list = consents) => checklistFor(payloadOf(list), isMinor);
     const gates = (isMinor: boolean, list = consents): string[] =>
@@ -144,8 +153,19 @@ describe('[H-3] phases and conditional mandatory documents on the real WUT check
       }),
     ]);
     expect(gates(true)).not.toContain('MINOR_PARENTAL_CONSENT_WUT');
-    // the consents the ruling did not touch keep gating: city (NFZ) and origin (SYRENA) are not program document entries
-    expect(gates(true)).toContain('NFZ_PARENT_CONSENT');
+    // [H7: superseded by TC-18 7 / H-3] NFZ (city) and NAWA SYRENA (origin) are presented on arrival too: neither gates, both are mandatory for a minor
+    expect(gates(true)).not.toContain('NFZ_PARENT_CONSENT');
+    expect(gates(true)).not.toContain('NAWA_SYRENA_GUARDIAN_DECLARATION');
+    for (const code of ['NFZ_PARENT_CONSENT', 'NAWA_SYRENA_GUARDIAN_DECLARATION'])
+      expect(items(true)).toContainEqual(
+        expect.objectContaining({ requirement_code: code, is_mandatory: true, phase: 'ON_ARRIVAL' }),
+      );
+    // CONTROL: with an empty phase table both gate the submission (the previous behaviour)
+    const noTable = checklistFor(payloadOf(consents, {}), true)
+      .filter((i) => i.is_mandatory && i.phase === 'SUBMISSION')
+      .map((i) => i.requirement_code);
+    expect(noTable).toContain('NFZ_PARENT_CONSENT');
+    expect(noTable).toContain('NAWA_SYRENA_GUARDIAN_DECLARATION');
     // an adult: the single item exists (it is a program document) and is not mandatory; no other consent item
     expect(consentItems(false)).toEqual([
       expect.objectContaining({ requirement_code: 'MINOR_PARENTAL_CONSENT_WUT', is_mandatory: false }),

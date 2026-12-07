@@ -1,3 +1,4 @@
+import { toUuid } from '../src/durable/durable-types.js';
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -158,14 +159,14 @@ describe('[T5-M-C][carry] WF-02 sweep liveness, claim release, priced version, p
       const attempted = randomUUID();
       const clean = randomUUID();
       for (const order of [attempted, clean])
-        await st.scheduleConsolidatedNotice(order, new Date(Date.now() + 180_000));
+        await st.scheduleConsolidatedNotice(toUuid(order), new Date(Date.now() + 180_000));
       await sql`UPDATE apps.due_timer SET payload_json = payload_json || '{"_attempts": 1}'::jsonb WHERE dedupe_key = ${`blueprint-consolidate:${attempted}`}`.execute(
         db(),
       );
-      expect((await st.siblings(attempted)).consolidatedTimerFired).toBe(true);
-      expect(await st.cancelConsolidatedNotice(attempted)).toBe('LOST');
-      expect((await st.siblings(clean)).consolidatedTimerFired).toBe(false);
-      expect(await st.cancelConsolidatedNotice(clean)).toBe('CANCELLED');
+      expect((await st.siblings(toUuid(attempted))).consolidatedTimerFired).toBe(true);
+      expect(await st.cancelConsolidatedNotice(toUuid(attempted))).toBe('LOST');
+      expect((await st.siblings(toUuid(clean))).consolidatedTimerFired).toBe(false);
+      expect(await st.cancelConsolidatedNotice(toUuid(clean))).toBe('CANCELLED');
     });
 
     it('end to end: the handler sent [A], the dispatch then failed (markFired threw) and released its claim -> the late application B is told INDIVIDUALLY, the order key is not used again', async () => {
@@ -190,6 +191,7 @@ describe('[T5-M-C][carry] WF-02 sweep liveness, claim release, priced version, p
         {
           claimDue: (a, l, k) => real.claimDue(a, l, k),
           recordFailure: (...args) => real.recordFailure(...args),
+          suppressIfStale: (id, live) => real.suppressIfStale(id, live),
           markFired: async (id) => {
             if (id === ours.id && !failed) {
               failed = true;
@@ -393,7 +395,7 @@ describe('[T5-M-C][carry] WF-02 sweep liveness, claim release, priced version, p
           armFailures -= 1;
           return Promise.reject(new Error('db blip'));
         }
-        return real.scheduleConsolidatedNotice(order, at);
+        return real.scheduleConsolidatedNotice(toUuid(order), at);
       },
     });
     const events: Array<Record<string, unknown>> = [];

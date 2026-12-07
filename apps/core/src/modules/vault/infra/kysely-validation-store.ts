@@ -1,6 +1,14 @@
 import type { DocumentMime, DocumentReasonCode } from '@prometheus/contracts';
 import { runTx, type Database } from '@prometheus/db';
 import { sql } from 'kysely';
+import {
+  toRequirementCode,
+  toSha256Hex,
+  toUuid,
+  type DurableKey,
+  type Uuid,
+} from '../../../durable/durable-types.js';
+import { documentObjectKey } from '../../../durable/keys.js';
 import { DocumentConstraints, linkDocumentIn } from '../../apps/index.js';
 import type { ApplicantFacts } from '../domain/document-judge.js';
 import { decideMeter, type MeterVerdict } from '../domain/metering.js';
@@ -16,6 +24,13 @@ import type {
 const FINAL = ['VALIDATED', 'REJECTED', 'NEEDS_HUMAN_GLANCE'] as const;
 
 /** WF-04 persistence over `app_core` (ENG-T5 5.2). Non-commerce transactions: never L0 / L1 / L2. */
+/** The quarantine object key is `doc/{id}/q` by construction (`createUpload`); anything else is refused, never persisted into a durable step. */
+function quarantineKeyOf(id: Uuid, stored: string): DurableKey {
+  const key = documentObjectKey('q', id);
+  if (stored !== key) throw new RangeError('unexpected quarantine object key');
+  return key;
+}
+
 export class KyselyValidationStore implements ValidationStore {
   constructor(
     private readonly db: Database,
@@ -54,13 +69,13 @@ export class KyselyValidationStore implements ValidationStore {
       const parsed = DocumentConstraints.safeParse(d.strictest_constraints_json);
       const c = parsed.success ? parsed.data : {};
       return {
-        documentId: d.id,
-        slotGroupId: d.slot_group_id,
-        documentType: d.document_type,
+        documentId: toUuid(d.id),
+        slotGroupId: toUuid(d.slot_group_id),
+        documentType: toRequirementCode(d.document_type),
         mime: d.mime as DocumentMime,
         sizeBytes: Number(d.size_bytes),
-        declaredSha256: d.sha256,
-        quarantineKey: d.quarantine_blob,
+        declaredSha256: toSha256Hex(d.sha256),
+        quarantineKey: quarantineKeyOf(toUuid(d.id), d.quarantine_blob),
         constraints: {
           max_mb: c.max_mb,
           max_pages: c.max_pages,
@@ -68,7 +83,6 @@ export class KyselyValidationStore implements ValidationStore {
           min_validity_months: c.min_validity_months,
           preserve_pades: c.preserve_pades,
         },
-        seasonCode: this.seasonCode,
       };
     });
   }
@@ -175,7 +189,7 @@ export class KyselyValidationStore implements ValidationStore {
     return r !== undefined;
   }
 
-  async readyApplications(documentId: string): Promise<readonly string[]> {
+  async readyApplications(documentId: string): Promise<readonly Uuid[]> {
     const r = await sql<{ id: string }>`
       SELECT DISTINCT a.id
         FROM vault.document d
@@ -183,7 +197,7 @@ export class KyselyValidationStore implements ValidationStore {
         JOIN apps.application a ON a.id = c.application_id
        WHERE d.id = ${documentId}::uuid AND a.status = 'READY_TO_SUBMIT'
        ORDER BY a.id`.execute(this.db);
-    return r.rows.map((row) => row.id);
+    return r.rows.map((row) => toUuid(row.id));
   }
 
   async markEffectsDone(documentId: string): Promise<void> {
@@ -312,7 +326,7 @@ export class KyselyValidationStore implements ValidationStore {
     });
   }
 
-  link(documentId: string): Promise<{ readonly readyApplicationIds: readonly string[] }> {
+  link(documentId: string): Promise<{ readonly readyApplicationIds: readonly Uuid[] }> {
     return runTx(
       this.db,
       'DEFAULT',
@@ -359,7 +373,7 @@ export class KyselyValidationStore implements ValidationStore {
           newerDocumentIds: new Set(newer.rows.map((r) => r.id)),
           asOf: this.now(),
         });
-        return { readyApplicationIds: out.ready };
+        return { readyApplicationIds: out.ready.map(toUuid) };
       },
       { lockTimeoutMs: 5000, retry: { maxAttempts: 3, backoffMs: 20 }, label: 'wf04-link' },
     );

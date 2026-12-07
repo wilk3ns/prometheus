@@ -1,3 +1,4 @@
+import { uuidOf } from './support/ids.js';
 import { describe, expect, it } from 'vitest';
 import { SandboxBusyError, SandboxJobFailedError } from '@prometheus/infra-ports';
 import type { SandboxJobRequest } from '@prometheus/contracts';
@@ -290,10 +291,13 @@ describe('[T5-M-C][TC-14 HIGH-1] durable step outputs carry no personal data', (
 
   it('CONTROL: the previous shape (a step returning the raw read) WOULD be caught by this sweep', async () => {
     const leaky = recordingIo();
+    // @ts-expect-error not Durable: the compile-time gate (TC-18a) rejects the raw read before this runtime sweep ever has to
     await leaky.io.step('vlm', () =>
       Promise.resolve({ mrz_lines: td3Lines(GOOD), printed_name_latin: NAME }),
     );
+    // @ts-expect-error not Durable (see above)
     await leaky.io.step('applicant', () => Promise.resolve({ dob: DOB, fullNameLatin: NAME }));
+    // @ts-expect-error not Durable (see above)
     await leaky.io.step('sandbox', () => Promise.resolve({ extracted_text: CANARY }));
     const all = leaky.outputs.map((o) => o.json).join('\n');
     const hits = personal.filter((needle) => all.includes(needle));
@@ -395,8 +399,8 @@ describe('[T5-M-C][TC-14 HIGH-3] an interruption of the engine is not a verdict'
   it('a WorkflowInterrupted (shutdown, cancel, a checkpoint that could not be written) propagates: no verdict, no cleanup, no notice; a plain failure of a step IS terminal (control)', async () => {
     const t = build();
     const interrupting: DurableIo = {
-      step: async (name, fn) => {
-        if (name === 'vlm-judge') throw new WorkflowInterrupted('engine is shutting down');
+      step: async (name, fn, ..._durable) => {
+        if (name === 'vlm-judge') throw new WorkflowInterrupted();
         return fn();
       },
       sleep: () => Promise.resolve(),
@@ -411,7 +415,7 @@ describe('[T5-M-C][TC-14 HIGH-3] an interruption of the engine is not a verdict'
     expect(t.notices).toEqual([]);
     const failing = build();
     const plain: DurableIo = {
-      step: async (name, fn) => {
+      step: async (name, fn, ..._durable) => {
         if (name === 'vlm-judge') throw new Error('the model step exhausted its retries');
         return fn();
       },
@@ -435,11 +439,11 @@ describe('[T5-M-C] claim', () => {
       ...deps,
       store: { ...deps.store, begin: () => Promise.resolve('DONE' as const) },
     });
-    expect(await done.run(recordingIo().io, 'x', never)).toBe('ALREADY_DONE');
+    expect(await done.run(recordingIo().io, uuidOf('x'), never)).toBe('ALREADY_DONE');
     const gone = new DocumentValidator({
       ...deps,
       store: { ...deps.store, begin: () => Promise.resolve('MISSING' as const) },
     });
-    expect(await gone.run(recordingIo().io, 'x', never)).toBe('NOT_FOUND');
+    expect(await gone.run(recordingIo().io, uuidOf('x'), never)).toBe('NOT_FOUND');
   });
 });

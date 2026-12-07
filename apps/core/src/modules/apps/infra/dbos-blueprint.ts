@@ -1,15 +1,23 @@
 import { DBOS } from '@dbos-inc/dbos-sdk';
+import { dbosIo, durableWorkflow } from '../../../durable/dbos.js';
+import {
+  toUuid,
+  type DurableIo,
+  type DurableKey,
+  type StepRetry,
+  type Uuid,
+} from '../../../durable/durable-types.js';
+import { durableKey } from '../../../durable/keys.js';
 import type { BlueprintLiveness, BlueprintResolutionPort } from '../app/blueprint-port.js';
 import type { NoticePort, NoticeRequest } from '../app/blueprint-ports.js';
-import type { NoticeSender } from '../app/notices.js';
+import type { NoticeResult, NoticeSender } from '../app/notices.js';
 import {
   DEFAULT_NOTICE_RETRY,
   DEFAULT_STEP_RETRY,
   type BlueprintOutcome,
   type BlueprintResolver,
-  type DurableIo,
-  type StepRetry,
 } from '../app/resolve-blueprint.js';
+import { BlueprintCompileError } from '../domain/blueprint.js';
 
 /**
  * DBOS Transact binding of WF-02 `ResolveBlueprint` and WF-07 `Notice` (ENG-T5 4.1). Workflows must be registered BEFORE
@@ -17,21 +25,11 @@ import {
  * exponential backoff, so the steps are written to be idempotent (compare-and-set, insert-on-conflict, dedupe keys). The
  * database lane (WF-02) and the mail lane (WF-07) have their own budgets (`DEFAULT_STEP_RETRY` / `DEFAULT_NOTICE_RETRY`).
  */
-const ioWith = (retry: StepRetry): DurableIo => ({
-  step: <T>(name: string, fn: () => Promise<T>): Promise<T> =>
-    DBOS.runStep(fn, {
-      name,
-      retriesAllowed: true,
-      maxAttempts: retry.maxAttempts,
-      intervalSeconds: retry.intervalSeconds,
-      backoffRate: retry.backoffRate,
-    }),
-  sleep: (ms) => DBOS.sleep(ms),
-});
+const ioWith = (retry: StepRetry): DurableIo => dbosIo(() => retry, [BlueprintCompileError]);
 
 /** `blueprint:{application_id}:{attempt}`; only an Ops re-resolve raises the persisted attempt (TECH_CONSULT-10 M-3). */
-export const blueprintWorkflowId = (applicationId: string, attempt: number): string =>
-  `blueprint:${applicationId}:${attempt}`;
+export const blueprintWorkflowId = (applicationId: Uuid, attempt: number): DurableKey =>
+  durableKey('blueprint', applicationId, attempt);
 
 export interface BlueprintStarter extends BlueprintResolutionPort, BlueprintLiveness {}
 
@@ -41,23 +39,21 @@ export function registerBlueprintWorkflow(
   retry: StepRetry = DEFAULT_STEP_RETRY,
 ): BlueprintStarter {
   const io = ioWith(retry);
-  const wf02 = DBOS.registerWorkflow(
-    (applicationId: string): Promise<BlueprintOutcome> => resolver.resolve(io, applicationId),
-    { name: 'WF-02.ResolveBlueprint' },
+  const wf02 = durableWorkflow('WF-02.ResolveBlueprint', (applicationId: Uuid): Promise<BlueprintOutcome> =>
+    resolver.resolve(io, applicationId),
   );
   return {
     async start(applicationId) {
+      const id = toUuid(applicationId);
       const attempt = await attemptOf(applicationId);
       if (attempt === null) return;
       // deterministic id: a second start (the post-commit call AND the WF-21 sweep) joins the same run
-      await DBOS.startWorkflow(wf02, { workflowID: blueprintWorkflowId(applicationId, attempt) })(
-        applicationId,
-      );
+      await DBOS.startWorkflow(wf02, { workflowID: blueprintWorkflowId(id, attempt) })(id);
     },
     async workflowState(applicationId) {
       const attempt = await attemptOf(applicationId);
       if (attempt === null) return null;
-      const status = await DBOS.getWorkflowStatus(blueprintWorkflowId(applicationId, attempt));
+      const status = await DBOS.getWorkflowStatus(blueprintWorkflowId(toUuid(applicationId), attempt));
       return status === null ? null : { status: status.status, createdAt: new Date(status.createdAt) };
     },
   };
@@ -74,23 +70,20 @@ export function registerNoticeWorkflow(
   retry: StepRetry = DEFAULT_NOTICE_RETRY,
 ): NoticePort {
   const io = ioWith(retry);
-  const wf07 = DBOS.registerWorkflow(
-    async (request: NoticeRequest): Promise<string> => {
-      try {
-        return await io.step(`send-${request.kind}`, () => sender.send(request));
-      } catch (error) {
-        log({
-          event: 'NOTICE_SEND_EXHAUSTED',
-          severity: 'P1',
-          kind: request.kind,
-          dedupeKey: request.dedupeKey,
-          error: error instanceof Error ? error.name : 'unknown',
-        });
-        throw error;
-      }
-    },
-    { name: 'WF-07.Notice' },
-  );
+  const wf07 = durableWorkflow('WF-07.Notice', async (request: NoticeRequest): Promise<NoticeResult> => {
+    try {
+      return await io.step(`send-${request.kind}`, () => sender.send(request));
+    } catch (error) {
+      log({
+        event: 'NOTICE_SEND_EXHAUSTED',
+        severity: 'P1',
+        kind: request.kind,
+        dedupeKey: request.dedupeKey,
+        error: error instanceof Error ? error.name : 'unknown',
+      });
+      throw error;
+    }
+  });
   return {
     async send(request) {
       await DBOS.startWorkflow(wf07, { workflowID: request.dedupeKey })(request);

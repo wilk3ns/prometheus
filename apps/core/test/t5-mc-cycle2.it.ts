@@ -461,6 +461,29 @@ describe('[T5-M-C cycle 2] WF-04 durability, essay spend and checklist integrity
     }, 240_000);
   });
 
+  describe('[T6-G3][6.3] sweep re-drive follows the engine workflow table, not a clock bucket', () => {
+    it('a re-driven run that is still pending is never duplicated by the next sweep (replicas and windows join one run); the run numbers are 1 + the highest run seen', async () => {
+      const { s, app } = await owner('redrive-runs');
+      const slot = await addSlot(s.applicantId, app.id, 'MOTIVATION_LETTER');
+      const stuck = await upload(s, slot);
+      await sql`UPDATE vault.document SET sha256 = ${stuck.sha}, validation_status = 'VALIDATING', updated_at = now() - interval '45 minutes' WHERE id = ${stuck.id}::uuid`.execute(
+        db(),
+      );
+      sandbox.scripts.set(stuck.id, { text: DRAFT, delayMs: 15_000 });
+      const first = await h.runtime.vault.restartSweep();
+      expect(first.redriven).toBeGreaterThanOrEqual(1);
+      // the run is queued or running: the next sweeps (any replica, any moment) leave it alone
+      expect((await h.runtime.vault.restartSweep()).redriven).toBe(0);
+      expect((await h.runtime.vault.restartSweep()).redriven).toBe(0);
+      expect(
+        adminSql(
+          `SELECT count(*) FROM dbos_core.workflow_status WHERE workflow_uuid LIKE 'wf04:${stuck.id}:r%'`,
+        ),
+      ).toBe('1');
+      expect((await settled(s, stuck.id, 120_000))['validation_status']).toBe('VALIDATED');
+    }, 240_000);
+  });
+
   describe('[HIGH-2] essay review spend is bounded under failure', () => {
     it('9 validation-failing reviews on one application: calls 1-8 are 503, call 9 is 429, exactly 8 ledger rows, and the applicant never exceeds $0.50', async () => {
       const { s, app } = await owner('essay');

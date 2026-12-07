@@ -1,7 +1,12 @@
 import type { DocumentMime } from '@prometheus/contracts';
 import { runTx, type Database } from '@prometheus/db';
 import { sql } from 'kysely';
-import { CLOSED_STATUSES, FINAL_OUTCOMES, retentionPurgeAfter } from '../../apps/index.js';
+import {
+  CLOSED_STATUSES,
+  FINAL_OUTCOMES,
+  isSlotGroupFrozenIn,
+  retentionPurgeAfter,
+} from '../../apps/index.js';
 import type { ConfirmResult, DocumentRow, DocumentStore } from '../app/document-service.js';
 
 /** Upload slots, confirms and reads of `vault.document` over `app_core`; every query is scoped to the caller's applicant id. */
@@ -83,6 +88,16 @@ export class KyselyDocumentStore implements DocumentStore {
       padesPresent: d.pades_present,
       reasonCodes: codes,
     };
+  }
+
+  async isSlotFrozen(applicantId: string, slotGroupId: string): Promise<boolean | undefined> {
+    const own = await this.db
+      .selectFrom('apps.slot_group')
+      .select('id')
+      .where('id', '=', slotGroupId)
+      .where('applicant_id', '=', applicantId)
+      .executeTakeFirst();
+    return own === undefined ? undefined : isSlotGroupFrozenIn(this.db, slotGroupId);
   }
 
   confirm(applicantId: string, documentId: string, sha256: string): Promise<ConfirmResult> {

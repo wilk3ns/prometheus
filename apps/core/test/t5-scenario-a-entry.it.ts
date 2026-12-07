@@ -1,3 +1,4 @@
+import { toUuid } from '../src/durable/durable-types.js';
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -252,7 +253,7 @@ describe('[T5-G3][H-1] enterScenarioA: CAS, replay and the swap race', () => {
 
     expect(
       await h.runtime.commerce.ineligibility.enterScenarioA({
-        applicationId: randomUUID(),
+        applicationId: toUuid(randomUUID()),
         expectedProfileVersion: 1,
       }),
     ).toEqual({ kind: 'NOT_FOUND' });

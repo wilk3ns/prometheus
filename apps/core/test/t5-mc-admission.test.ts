@@ -16,7 +16,7 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 /** DBOS semantics in miniature: a failing step is retried `maxAttempts` times (with a short pause) and then throws. */
 function retryingIo(maxAttempts: number): DurableIo {
   return {
-    step: async (_name, fn) => {
+    step: async (_name, fn, ..._durable) => {
       for (let attempt = 1; ; attempt += 1) {
         try {
           return await fn();

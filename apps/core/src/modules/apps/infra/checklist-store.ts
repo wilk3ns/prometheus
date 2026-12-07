@@ -1,4 +1,5 @@
-import type { DB } from '@prometheus/db';
+import { isLinkable, isSlotGroupFrozen } from '../domain/linkability.js';
+import type { DB, Database } from '@prometheus/db';
 import { sql, type Transaction } from 'kysely';
 import {
   documentSatisfies,
@@ -62,9 +63,6 @@ export interface LinkOutcome {
 
 const MAX_LOCK_ROUNDS = 3;
 
-/** Applications a document may still change: documents are being collected for them and their pack was not handed out. */
-const LINKABLE_STATUSES = ['COLLECTING_DOCS', 'READY_TO_SUBMIT'];
-
 /**
  * Moves one locked application between COLLECTING_DOCS and READY_TO_SUBMIT to match its checklist: all mandatory items validated
  * promotes it, a regressed item (an open mandatory item) demotes it. Anything else (SUBMITTED, closed) is never touched.
@@ -96,6 +94,20 @@ export async function syncReadinessIn(
 }
 
 /** Applications that own a checklist item of the slot group (an UNLOCKED read: it seeds the L4 set). */
+/** The frozen-slot gate of the upload routes (TC-18 6.4): no application bound to the slot group can still be changed by a document. */
+export async function isSlotGroupFrozenIn(q: Trx | Database, slotGroupId: string): Promise<boolean> {
+  const bound = await q
+    .selectFrom('apps.application as a')
+    .select(['a.status', 'a.swap_locked_at'])
+    .where(
+      'a.id',
+      'in',
+      q.selectFrom('apps.checklist_item').select('application_id').where('slot_group_id', '=', slotGroupId),
+    )
+    .execute();
+  return isSlotGroupFrozen(bound);
+}
+
 async function applicationsOfSlotIn(trx: Trx, slotGroupId: string): Promise<string[]> {
   const rows = await trx
     .selectFrom('apps.checklist_item')
@@ -130,7 +142,7 @@ export async function linkDocumentIn(trx: Trx, req: LinkRequest): Promise<LinkOu
             .forUpdate()
             .execute()
     )
-      .filter((r) => LINKABLE_STATUSES.includes(r.status) && r.swap_locked_at === null)
+      .filter(isLinkable)
       .map((r) => r.id);
     const again = await applicationsOfSlotIn(trx, req.slotGroupId);
     if (again.length === seed.length && again.every((id, i) => id === seed[i])) break;

@@ -1,3 +1,5 @@
+import { toRequirementCode, toSha256Hex, toUuid } from '../../src/durable/durable-types.js';
+import { documentObjectKey } from '../../src/durable/keys.js';
 import { createHash } from 'node:crypto';
 import type { DocVlmResult, SandboxJobRequest, SandboxJobResponse } from '@prometheus/contracts';
 import type { VaultBlobs } from '@prometheus/infra-ports';
@@ -34,7 +36,7 @@ export function recordingIo(): {
     outputs,
     steps,
     io: {
-      step: async (name, fn) => {
+      step: async (name, fn, ..._durable) => {
         steps.push(name);
         const out = await fn();
         outputs.push({ name, json: JSON.stringify(out) ?? 'null' });
@@ -102,15 +104,14 @@ export function build(
   let failures = options.failuresSoFar ?? 0;
   let linkFails = false;
   const work: DocumentWork = {
-    documentId: '11111111-1111-4111-8111-111111111111',
-    slotGroupId: '33333333-3333-4333-8333-333333333333',
-    documentType: options.type ?? 'TRANSCRIPT',
+    documentId: toUuid('11111111-1111-4111-8111-111111111111'),
+    slotGroupId: toUuid('33333333-3333-4333-8333-333333333333'),
+    documentType: toRequirementCode(options.type ?? 'TRANSCRIPT'),
     mime: 'application/pdf',
     sizeBytes: 600,
-    declaredSha256: INPUT_SHA,
-    quarantineKey: 'doc/11111111-1111-4111-8111-111111111111/q',
+    declaredSha256: toSha256Hex(INPUT_SHA),
+    quarantineKey: documentObjectKey('q', toUuid('11111111-1111-4111-8111-111111111111')),
     constraints: options.constraints ?? {},
-    seasonCode: '2027-FALL',
   };
   const store: ValidationStore = {
     begin: () => Promise.resolve(options.done ?? work),
@@ -134,10 +135,10 @@ export function build(
       calls.push('link');
       return linkFails
         ? Promise.reject(new Error('link failed'))
-        : Promise.resolve({ readyApplicationIds: ['44444444-4444-4444-8444-444444444444'] });
+        : Promise.resolve({ readyApplicationIds: [toUuid('44444444-4444-4444-8444-444444444444')] });
     },
     effectsPending: () => Promise.resolve(options.effectsPending ?? false),
-    readyApplications: () => Promise.resolve(options.standingReady ?? []),
+    readyApplications: () => Promise.resolve((options.standingReady ?? []).map(toUuid)),
     markEffectsDone: () => (calls.push('effects-done'), Promise.resolve()),
   };
   const validator = new DocumentValidator({

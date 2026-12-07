@@ -1,3 +1,5 @@
+import { toUuid } from '../../../durable/durable-types.js';
+import { durableKey } from '../../../durable/keys.js';
 import type { NoticePort, BlueprintStorePort } from './blueprint-ports.js';
 import type { TimerHandler, TimerKind } from './due-timers.js';
 import type { PortalCheckPort } from './stage6-ports.js';
@@ -33,19 +35,19 @@ export function applicationTimerHandlers(
     };
   return {
     BLUEPRINT_CONSOLIDATE_3M: async (t) => {
-      const state = await deps.store.siblings(t.targetId);
+      const state = await deps.store.siblings(toUuid(t.targetId));
       if (state.ready.length === 0) return;
       await deps.notices.send({
         kind: 'CHECKLIST_READY',
-        dedupeKey: `notice:blueprint:${t.targetId}`,
+        dedupeKey: durableKey('notice:blueprint', toUuid(t.targetId)),
         applicationIds: state.ready,
       });
     },
     SCENARIO_A_REMINDER_48H: (t) =>
       deps.notices.send({
         kind: 'SCENARIO_A_REMINDER',
-        dedupeKey: `wf07:${t.targetId}:${t.id}`,
-        orderItemId: t.targetId,
+        dedupeKey: durableKey('wf07', toUuid(t.targetId), toUuid(t.id)),
+        orderItemId: toUuid(t.targetId),
       }),
     ...(deps.portalCheck === undefined
       ? {}
@@ -69,8 +71,8 @@ function portalCheckHandler(port: PortalCheckPort, notices: NoticePort, now: () 
     if (state === undefined || !state.wanted) return;
     await notices.send({
       kind: 'PORTAL_CHECK_REMINDER',
-      dedupeKey: `wf07:portal-check:${t.targetId}:${t.id}`,
-      applicationId: t.targetId,
+      dedupeKey: durableKey('wf07:portal-check', toUuid(t.targetId), toUuid(t.id)),
+      applicationId: toUuid(t.targetId),
     });
     const n = typeof t.payload['n'] === 'number' ? t.payload['n'] : 1;
     await port.rearmPortalCheck(t.targetId, n + 1, now());

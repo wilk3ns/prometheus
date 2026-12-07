@@ -1,5 +1,14 @@
-import { DBOS, Error as DBOSErrors } from '@dbos-inc/dbos-sdk';
-import { DEFAULT_STEP_RETRY, type DurableIo, type StepRetry } from '../../apps/index.js';
+import { DBOS } from '@dbos-inc/dbos-sdk';
+import { dbosIo, durableWorkflow } from '../../../durable/dbos.js';
+import {
+  toUuid,
+  type DurableIo,
+  type DurableKey,
+  type StepRetry,
+  type Uuid,
+} from '../../../durable/durable-types.js';
+import { durableRunKey } from '../../../durable/keys.js';
+import { DEFAULT_STEP_RETRY } from '../../apps/index.js';
 import type { DocumentValidationPort } from '../app/document-service.js';
 import { WorkflowInterrupted, type SandboxJobPort, type SandboxStepResult } from '../app/ports.js';
 import type { DocumentValidator, ValidateOutcome } from '../app/validate-document.js';
@@ -14,10 +23,10 @@ import type { DocumentValidator, ValidateOutcome } from '../app/validate-documen
  * pool). A burst of confirms therefore WAITS in the queue instead of exhausting retry budgets against a busy sandbox. The vision
  * model call is outside the queue. Workflow inputs are the document id (and a restart counter): no personal data.
  */
-export const documentWorkflowId = (documentId: string, run = 0): string =>
-  run === 0 ? `wf04:${documentId}` : `wf04:${documentId}:r${run}`;
-export const sandboxWorkflowId = (documentId: string, run = 0): string =>
-  run === 0 ? `wf04-sbx:${documentId}` : `wf04-sbx:${documentId}:r${run}`;
+export const documentWorkflowId = (documentId: Uuid, run = 0): DurableKey =>
+  durableRunKey('wf04', documentId, run);
+export const sandboxWorkflowId = (documentId: Uuid, run = 0): DurableKey =>
+  durableRunKey('wf04-sbx', documentId, run);
 
 export const SANDBOX_QUEUE = 'doc-sandbox';
 
@@ -39,6 +48,11 @@ export type WorkflowState = 'NONE' | 'ACTIVE' | 'TERMINAL';
 export interface DocumentWorkflowPort extends DocumentValidationPort {
   /** The run of a document: none, in flight (queued or running) or finished (success, error, cancelled). */
   workflowState(documentId: string, run?: number): Promise<WorkflowState>;
+  /**
+   * What the engine's own workflow table says of every run of a document (`wf04:{id}` and `wf04:{id}:r{n}`): whether any is still
+   * queued or running, and the highest run number so far (0 = the original; -1 = none). The sweep derives the next run from it, not from a clock.
+   */
+  runsOf(documentId: string): Promise<{ readonly active: boolean; readonly highestRun: number }>;
   /** Starts a fresh run under a new id (the sweep re-drives a document whose earlier run ended without a verdict). */
   restart(documentId: string, run: number): Promise<void>;
   /** Registers the `doc-sandbox` queue; call once after `launchCoreDurable`. */
@@ -59,34 +73,13 @@ export function registerDocumentWorkflow(
   const retry = options.retry ?? DEFAULT_STEP_RETRY;
   const sandboxRetry = options.sandboxRetry ?? SANDBOX_STEP_RETRY;
   const concurrency = options.sandboxConcurrency ?? 1;
-  const io: DurableIo = {
-    step: async <T>(name: string, fn: () => Promise<T>): Promise<T> => {
-      const r = name === 'sandbox-job' ? sandboxRetry : retry;
-      try {
-        return await DBOS.runStep(fn, {
-          name,
-          retriesAllowed: true,
-          maxAttempts: r.maxAttempts,
-          intervalSeconds: r.intervalSeconds,
-          backoffRate: r.backoffRate,
-        });
-      } catch (error) {
-        // the step's own failure after every retry surfaces as the last error of the step (a pipeline failure: terminal verdict);
-        // anything else the engine throws (cancel, shutdown, a checkpoint it could not write) is an INTERRUPTION
-        if (error instanceof DBOSErrors.DBOSMaxStepRetriesError) throw error.errors.at(-1) ?? error;
-        throw new WorkflowInterrupted(error instanceof Error ? error.message : 'durable engine interrupted', {
-          cause: error,
-        });
-      }
-    },
-    sleep: (ms) => DBOS.sleep(ms),
-  };
-  const sandboxWf = DBOS.registerWorkflow(
-    (documentId: string): Promise<SandboxStepResult> => validator.sandboxJob(io, documentId),
-    { name: 'WF-04a.SandboxJob' },
+  const io: DurableIo = dbosIo((name) => (name === 'sandbox-job' ? sandboxRetry : retry));
+  const sandboxWf = durableWorkflow('WF-04a.SandboxJob', (documentId: Uuid): Promise<SandboxStepResult> =>
+    validator.sandboxJob(io, documentId),
   );
-  const wf04 = DBOS.registerWorkflow(
-    (documentId: string, run: number): Promise<ValidateOutcome> => {
+  const wf04 = durableWorkflow(
+    'WF-04.DocumentValidate',
+    (documentId: Uuid, run: number): Promise<ValidateOutcome> => {
       const sandbox: SandboxJobPort = {
         async run(id) {
           const childId = sandboxWorkflowId(id, run);
@@ -100,18 +93,12 @@ export function registerDocumentWorkflow(
             // only the child's RECORDED failure (its own retries exhausted) is a statement about the document; a cancelled or
             // vanished child, or an engine fault while waiting, is an interruption and leaves the document VALIDATING for the sweep
             if ((await DBOS.getWorkflowStatus(childId))?.status === 'ERROR') throw error;
-            throw new WorkflowInterrupted(
-              error instanceof Error ? error.message : 'sandbox job interrupted',
-              {
-                cause: error,
-              },
-            );
+            throw new WorkflowInterrupted();
           }
         },
       };
       return validator.run(io, documentId, sandbox);
     },
-    { name: 'WF-04.DocumentValidate' },
   );
   const stateOf = async (workflowId: string): Promise<WorkflowState> => {
     const status = await DBOS.getWorkflowStatus(workflowId);
@@ -120,12 +107,28 @@ export function registerDocumentWorkflow(
   };
   return {
     async start(documentId) {
-      await DBOS.startWorkflow(wf04, { workflowID: documentWorkflowId(documentId) })(documentId, 0);
+      const id = toUuid(documentId);
+      await DBOS.startWorkflow(wf04, { workflowID: documentWorkflowId(id) })(id, 0);
     },
     async restart(documentId, run) {
-      await DBOS.startWorkflow(wf04, { workflowID: documentWorkflowId(documentId, run) })(documentId, run);
+      const id = toUuid(documentId);
+      await DBOS.startWorkflow(wf04, { workflowID: documentWorkflowId(id, run) })(id, run);
     },
-    workflowState: (documentId, run = 0) => stateOf(documentWorkflowId(documentId, run)),
+    workflowState: (documentId, run = 0) => stateOf(documentWorkflowId(toUuid(documentId), run)),
+    async runsOf(documentId) {
+      const prefix = documentWorkflowId(toUuid(documentId));
+      const runs = await DBOS.listWorkflows({ workflow_id_prefix: prefix });
+      let highestRun = -1;
+      let active = false;
+      for (const w of runs) {
+        const suffix = w.workflowID.slice(prefix.length);
+        const m = /^:r([0-9]+)$/.exec(suffix);
+        if (suffix !== '' && m === null) continue; // another workflow whose id merely starts with this prefix
+        highestRun = Math.max(highestRun, m === null ? 0 : Number(m[1]));
+        if (['PENDING', 'ENQUEUED', 'DELAYED'].includes(w.status)) active = true;
+      }
+      return { active, highestRun };
+    },
     async prepare() {
       await DBOS.registerQueue(SANDBOX_QUEUE, {
         globalConcurrency: concurrency,

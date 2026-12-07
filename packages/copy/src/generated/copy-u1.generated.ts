@@ -5,8 +5,8 @@ export const COPY_U1 = {
   "source": {
     "path": "communication/2026-11-26-trilingual-copy-pack-u1.md",
     "docId": "COPY-U1-2026-11-26",
-    "status": "FINAL v1.4 — READY FOR packages/copy (66 KEYS: VERIFIED L1 CITATIONS, PAYER-BOUND MANUAL PAYOUT SLA, FOREIGN-PI REFUND & WAIVED-DELTA COPY)",
-    "documentSha256": "aea109a68c3fdf4eef1f7d11777067d4cbaae2f3c024ef46f23d5601ff34d06e"
+    "status": "FINAL v1.5 — READY FOR packages/copy (107 KEYS: FULL T5 CLOSEOUT & T6 SCENARIO-A EMAIL/ZERO-CASH/REASON LABELS, DOC ISSUES, ESSAY REVIEW, DEADLINES, COUNSELOR AI DISCLOSURE, TG EDGE FIREWALL & STAGE 8 HANDOVER)",
+    "documentSha256": "f673b74d8832a809b7564a359698a1fb785c99a416e1bda1d11557f969750f73"
   },
   "entries": {
     "account.delete.blocked_dispute": {
@@ -230,6 +230,175 @@ export const COPY_U1 = {
         "en": "78b296fe795c3e8f8b48bac731ccb4bbdace0f2d7d30f3c4248d522b107e7b59"
       }
     },
+    "doc.issue.active_content_rejected": {
+      "section": "6. Telegram & Email Transactional Templates (`msg.*`)",
+      "text": {
+        "az": "Təhlükəsizlik yoxlaması faylda aktiv skript və ya icazəsiz əlavə aşkarladı — sənədi təmiz PDF və ya şəkil kimi yenidən saxlayıb yükləyin",
+        "ru": "Проверка безопасности обнаружила активные скрипты или встроенные объекты — пересохраните документ как чистый PDF или изображение",
+        "en": "Security scan rejected active scripts or embedded objects in the file — please re-save as a clean flattened PDF or image"
+      },
+      "sha256": {
+        "az": "96672c2222c16bbeae372e018bd09fbb6ba6801b006b8a534a2c2df578f60201",
+        "ru": "85cf8cd4fe5007ec1c050dc537b2d08b0272a228056c2a682bb6d63bf54f8b06",
+        "en": "56128217497a450f6c5863d6c861d45f0e66e58a719c6c3738f1cc673fd26bda"
+      }
+    },
+    "doc.issue.document_expired_or_too_soon": {
+      "section": "6. Telegram & Email Transactional Templates (`msg.*`)",
+      "text": {
+        "az": "Sənədin etibarlılıq müddəti bitib və ya universitetin tələb etdiyi minimum qüvvədə olma müddətini ödəmir",
+        "ru": "Срок действия документа истёк или меньше минимального запаса срока действия, требуемого вузом",
+        "en": "Document has expired or does not meet the university's minimum remaining validity period"
+      },
+      "sha256": {
+        "az": "b43f87eae31b2b6b52dc556ecf13d6dbe45105087c9bdbc196ee4ec7d0465546",
+        "ru": "3b9ef41f0e7b1ad0b1288a93d91fbd162917ad583b5f14ede578473850617ede",
+        "en": "dfcc0e3f43a983faf29f4c57993d22d34c423b1ead1c8a22ab8aa53f8398df0a"
+      }
+    },
+    "doc.issue.file_too_large": {
+      "section": "6. Telegram & Email Transactional Templates (`msg.*`)",
+      "text": {
+        "az": "Faylın həcmi və ya səhifə sayı universitet portalının icazə verdiyi maksimum limiti keçir",
+        "ru": "Размер файла или количество страниц превышает максимальный лимит портала вуза",
+        "en": "File size or page count exceeds the maximum limit allowed by the university portal"
+      },
+      "sha256": {
+        "az": "0bb618e74d12950b05bf0ac8e38a7870d4b6c0eebf57e151a059dc4baff77302",
+        "ru": "ebe0c60e9f6cd78918331a3f25c518deaf64982a88e915cb842ef0fb3da3224f",
+        "en": "dbce19d13340b0a5657f259136145168f878343175e135a05db0ec753c464e10"
+      }
+    },
+    "doc.issue.internal_id_rejected": {
+      "section": "6. Telegram & Email Transactional Templates (`msg.*`)",
+      "text": {
+        "az": "Daxili şəxsiyyət vəsiqəsi qəbul edilmir — zəhmət olmasa ümumvətəndaş (xarici) pasportunuzun məlumat səhifəsini yükləyin",
+        "ru": "Внутреннее удостоверение личности (ID-карта) не принимается — загрузите разворот заграничного паспорта с фото",
+        "en": "Domestic national ID cards are not accepted — please upload the bio-data page of your international passport"
+      },
+      "sha256": {
+        "az": "3e08a6d32f3e4dce5a61fc9bf42afaa4a08836178ac8e4123792af751d584a94",
+        "ru": "bd2e5e0816a12961af5b5eacd3e6932ae41b1e5ebd0d5b781868af7fe2557779",
+        "en": "988c127f8281cd1679535943846c88b00d4f14aa68a3c2c202536cef0803a1b7"
+      }
+    },
+    "doc.issue.invalid_format_or_corrupt": {
+      "section": "6. Telegram & Email Transactional Templates (`msg.*`)",
+      "text": {
+        "az": "Fayl formatı dəstəklənmir, şifrələnib və ya zədələnib — qorunmayan PDF, JPEG və ya PNG yükləyin",
+        "ru": "Формат файла не поддерживается, защищён паролем или повреждён — загрузите обычный PDF, JPEG или PNG",
+        "en": "Unsupported, password-protected, or corrupted file — please upload a standard PDF, JPEG, or PNG"
+      },
+      "sha256": {
+        "az": "496a539e42db9276446292fc561f5654d14375a6de2f1141065068fc29b87034",
+        "ru": "fcfabe3287a34f5c8c8fe9a30e84409b75a59f79b5ed28489f44fa8ee15f82f3",
+        "en": "0d4b8eea47f319f28bcd50056b02f411a3e2a2bd58e53902fd2cd486183fa41c"
+      }
+    },
+    "doc.issue.missing_apostille_or_translation": {
+      "section": "6. Telegram & Email Transactional Templates (`msg.*`)",
+      "text": {
+        "az": "Tələb olunan apostil (leqallaşdırma) və ya rəsmi təsdiqli tərcümə sənəddə görünmür",
+        "ru": "В документе отсутствует обязательный апостиль (легализация) или нотариально заверенный перевод",
+        "en": "Required apostille (legalization) or certified translation is missing from the document"
+      },
+      "sha256": {
+        "az": "47ac386a408eb44150191d926dc0929bf64fcca255883754f75a49342e31463f",
+        "ru": "e6d6eca94caf021a2b55513c9974843f9190a52ea69197b8b7c29b7592cb0dca",
+        "en": "4d1634ee56ca6767066c15dba86ad0fad6645c995622e8fa896093f83aefd6b1"
+      }
+    },
+    "doc.issue.name_or_dob_mismatch": {
+      "section": "6. Telegram & Email Transactional Templates (`msg.*`)",
+      "text": {
+        "az": "Sənəddəki ad, soyad və ya doğum tarixi profil məlumatlarınızla uyğun gəlmir",
+        "ru": "Имя, фамилия или дата рождения в документе не совпадают с данными вашего профиля",
+        "en": "Name or date of birth on the document does not match your applicant profile"
+      },
+      "sha256": {
+        "az": "0c5a9fbd2f16ee1252c506d9beaa46784a3fde79839cfaaa867490e9258b07fc",
+        "ru": "d6262d6351fb19525ad2889d60e3680ba697fe15910bbaee74e67ede62156c3b",
+        "en": "b92ca4a26e005943a2138221dcb3acfd0465f59802902ee4ab07234edf1e5abc"
+      }
+    },
+    "doc.issue.preview_withheld_sensitive": {
+      "section": "6. Telegram & Email Transactional Templates (`msg.*`)",
+      "text": {
+        "az": "Həssas və ya tibbi sənəd məxfiliyin qorunması üçün süni intellektə göndərilmədi və koordinatorun əl ilə yoxlamasına yönləndirildi (yenidən yükləməyə ehtiyac yoxdur)",
+        "ru": "Для защиты конфиденциальных или медицинских данных документ не передаётся ИИ и направлен на ручную проверку координатору (повторная загрузка не требуется)",
+        "en": "To protect sensitive or medical data, this document bypassed AI scanning and is queued for coordinator review (no re-upload needed)"
+      },
+      "sha256": {
+        "az": "41284ad2e1b5db6d549c58dac08d30fc7b975b6c9dd6f33ec112b78576d65c29",
+        "ru": "d65e5cf6cf40dff91611d0a64a966b16842df882f805e11fca6ab7df86cbc1b8",
+        "en": "6122f6d2340227483d2f42b4c4b6b79aa8f552b2edfb562cac58480ad6d99ea2"
+      }
+    },
+    "doc.issue.unreadable_or_low_resolution": {
+      "section": "6. Telegram & Email Transactional Templates (`msg.*`)",
+      "text": {
+        "az": "Görüntü bulanıqdır, parıltı var və ya kənarları kəsilib — bütün mətn və kənarlar tam oxunaqlı şəkildə yenidən çəkin",
+        "ru": "Изображение размыто, засвечено или обрезано по краям — загрузите чёткий скан или фото, где виден весь документ целиком",
+        "en": "Image is blurry, glared, or cropped — please upload a clear, high-resolution scan or photo showing all edges and text"
+      },
+      "sha256": {
+        "az": "e8c6d61aae4b4a4d1c495dbc332336a58046dc0d48fd42a35fb0fb2e04321497",
+        "ru": "2dfe74656687ef512f41f537ddfc4df50a2f2cd9e3e6abe20679eda9b73e0299",
+        "en": "0597c74d8833ba2020139422759c766b1960314ffd7631b75f4d261b1b7f3ccd"
+      }
+    },
+    "doc.issue.wrong_document_class": {
+      "section": "6. Telegram & Email Transactional Templates (`msg.*`)",
+      "text": {
+        "az": "Yüklənmiş fayl bu bənd üçün tələb olunan sənəd növünə uyğun gəlmir",
+        "ru": "Загруженный файл не соответствует типу документа, требуемому для этого пункта чек-листа",
+        "en": "Uploaded file does not match the document type required for this checklist item"
+      },
+      "sha256": {
+        "az": "72cf78bc3ff34c467d991e00f9d4f5c099cb552acd7026aa13353ba6296194c5",
+        "ru": "6c45aed35db0dac8a9e3a90dc3d7c85feae8442c3df3f3ec43616f76bf7d4497",
+        "en": "1cd5b29a11f553353799f1192a8a6978114a88d816712da9378d331fd48f4a9c"
+      }
+    },
+    "email.checklist_ready.subject": {
+      "section": "5. Transactional Emails — Sign-In OTP (`T3`) & Commerce / Parent Pay (`T4`) (`email.*`)",
+      "text": {
+        "az": "Prometheus — {university_name} üçün fərdi sənəd siyahınız hazırdır",
+        "ru": "Prometheus — ваш чек-лист документов для {university_name} готов",
+        "en": "Prometheus — your document checklist for {university_name} is ready"
+      },
+      "sha256": {
+        "az": "e05bb5b2a8fc34d46fc24fc446a643b03065edd7593e7cef135f3c038a1582d2",
+        "ru": "eae85f5eae052fcd141ffa09670eed8691e1ca65db12ab769e8a6265845e8309",
+        "en": "2fed055be80eaa8d0cfa21632c36b77eb414267c28cead47557039a5358bc737"
+      }
+    },
+    "email.credit_note.line": {
+      "section": "5. Transactional Emails — Sign-In OTP (`T3`) & Commerce / Parent Pay (`T4`) (`email.*`)",
+      "text": {
+        "az": "ƏDV kredit-notası düzəlişi ({tax_jurisdiction}): tutulmuş yerli ƏDV məbləği €{vat_reduction_eur} azaldıldı.",
+        "ru": "Корректировка по кредит-ноте НДС ({tax_jurisdiction}): сумма удержанного местного НДС уменьшена на €{vat_reduction_eur}.",
+        "en": "VAT credit-note adjustment ({tax_jurisdiction}): collected local VAT reduced by €{vat_reduction_eur}."
+      },
+      "sha256": {
+        "az": "d95e6f1fc7d127e8911a3fcfb8038f2ddd5374a1773e9e88db245da3438269dd",
+        "ru": "a711fab48b374f35231d085457845f91d8adb1bc6ccc07ae86ccf91eba4bdac6",
+        "en": "dab668b0d6e782a1eb481893bd4cf7cbaaaabc187354b7d741e43f2053e3edd9"
+      }
+    },
+    "email.doc_issue.subject": {
+      "section": "5. Transactional Emails — Sign-In OTP (`T3`) & Commerce / Parent Pay (`T4`) (`email.*`)",
+      "text": {
+        "az": "Prometheus — sənədin yenidən yüklənməsi tələb olunur ({document_type})",
+        "ru": "Prometheus — требуется повторная загрузка документа ({document_type})",
+        "en": "Prometheus — action needed on your uploaded document ({document_type})"
+      },
+      "sha256": {
+        "az": "33222370a345a9bcdfd4d774073dee05bbcae2999f98bf372c4f5b6a28b90b0c",
+        "ru": "b0df56a16d84a4049ddf7ec53b9f5902f7562e4302c2b2190e6e39883f98b2c3",
+        "en": "3088676bc67ee884edec53988c288085167bb697b9a56436f57aebd645d384e4"
+      }
+    },
     "email.duplicate_charge_refunded.body": {
       "section": "5. Transactional Emails — Sign-In OTP (`T3`) & Commerce / Parent Pay (`T4`) (`email.*`)",
       "text": {
@@ -254,6 +423,19 @@ export const COPY_U1 = {
         "az": "62c897547f7697844cedabaab4a79e1f507279af3f82240fade5ff37e7e7f41d",
         "ru": "428afa107b8c828b9e2daba3b1e9260beaebc4f5403aee62d056548e3ec87a18",
         "en": "6190375726b34600fc314cc57778842c3c994c1b63fad0c3075e0fe3534dc276"
+      }
+    },
+    "email.essay_review_ready.subject": {
+      "section": "5. Transactional Emails — Sign-In OTP (`T3`) & Commerce / Parent Pay (`T4`) (`email.*`)",
+      "text": {
+        "az": "Prometheus — {university_name} üzrə motivasiya məktubu qaralamanıza rəylər hazırdır",
+        "ru": "Prometheus — готовы комментарии к черновику эссе / мотивационного письма ({university_name})",
+        "en": "Prometheus — feedback comments are ready on your {university_name} essay draft"
+      },
+      "sha256": {
+        "az": "0bd2c31943eaa020385f23e2a75b2ce4b1246c2817ecdd8badf55fe1de0a3c44",
+        "ru": "ac2234957326031a138f0b91d2970baddbc91c759c508f3ab493206fd391dcec",
+        "en": "4aa610b32cd74e53e67e244fc473c3373f989b35470dd5224ee31e2213890275"
       }
     },
     "email.manual_payout_required.body": {
@@ -358,6 +540,32 @@ export const COPY_U1 = {
         "az": "a54f74be866a2c83fa79918b84db2736c87e14709da13a0864802fd089547015",
         "ru": "e887fcf3d4acfad53179fbbfcb732f13693c2c3b5fbb7d9e4934f4a22bc7ba61",
         "en": "33c61f2e50e6b743daa7a9a0df5784a839503ed376810ce8c3097c707aa20ec2"
+      }
+    },
+    "email.portal_check_reminder.subject": {
+      "section": "5. Transactional Emails — Sign-In OTP (`T3`) & Commerce / Parent Pay (`T4`) (`email.*`)",
+      "text": {
+        "az": "Xatırlatma: {university_name} müraciət portalını və e-poçtunuzu yoxlayın",
+        "ru": "Напоминание: проверьте портал {university_name} и вашу почту",
+        "en": "Reminder: Check your {university_name} portal and personal email"
+      },
+      "sha256": {
+        "az": "883d523f6f89a3b609527a742fbebbbc5dfb61fc82b2746c7706af956a5fe92d",
+        "ru": "45b96a0fddb3493b8b4e92784922c7e48f2cbd5a04b9434507ff3fbabe2dd7fc",
+        "en": "75ee36b466373db0d56c1407af592cb3f1274f147b7bc189acdd9a86680c4f11"
+      }
+    },
+    "email.ready_to_submit.subject": {
+      "section": "5. Transactional Emails — Sign-In OTP (`T3`) & Commerce / Parent Pay (`T4`) (`email.*`)",
+      "text": {
+        "az": "Prometheus — {university_name} müraciət paketiniz göndərilməyə hazırdır",
+        "ru": "Prometheus — ваш пакет документов для подачи в {university_name} готов",
+        "en": "Prometheus — your {university_name} Submission Pack is ready to submit"
+      },
+      "sha256": {
+        "az": "b664a7f4590410a4243f3860ff29d65e0179fa268c513e20a268f5936aae2698",
+        "ru": "41e25fdfccd63ebb0e2d28485536e18a5af0ff2786f021ae0d076dfa4adc9387",
+        "en": "add5042b6b3aa2c452b319a3c46ba1b9a35b7ac6376bd1328b076b1447986402"
       }
     },
     "email.receipt.tax_footer_az_beta": {
@@ -477,6 +685,71 @@ export const COPY_U1 = {
         "en": "bd6bce3e1724fb8445e4c647320ab4ed9384b75ae79b3fe766555a10c6b52abb"
       }
     },
+    "email.scenario_a.body": {
+      "section": "5. Transactional Emails — Sign-In OTP (`T3`) & Commerce / Parent Pay (`T4`) (`email.*`)",
+      "text": {
+        "az": "Salam,<br><br>{university_name} üzrə rəsmi qəbul qaydalarının dərin yoxlanılması göstərdi ki, cari profiliniz bu proqramın məcburi tələbinə uyğun gəlmir ({reason}).<br><br>Ödədiyiniz vəsait tam qorunur (geri qaytarılmayan promo-bonuslar istisna olmaqla). Portala daxil olaraq €{amount_eur} məbləğində dərhal Dəyişmə Krediti (Swap Credit) və ya kart ödənişinin geri qaytarılması seçimini təsdiqləyin: {portal_url}<br><br>Hörmətlə, Prometheus Komandası",
+        "ru": "Здравствуйте!<br><br>Глубокая проверка официальных правил приёма в {university_name} показала, что ваш текущий профиль не соответствует обязательному требованию программы ({reason}).<br><br>Оплаченная вами сумма защищена (за вычетом невозвратных промо-бонусов). Перейдите на портал, чтобы выбрать мгновенный кредит на замену вуза (Swap Credit) на сумму €{amount_eur} или возврат карточной оплаты: {portal_url}<br><br>С уважением, команда Prometheus",
+        "en": "Hello,<br><br>Deep verification of official admission rules for {university_name} found that your profile does not meet a mandatory requirement ({reason}).<br><br>The amount you paid is protected (excluding non-refundable promo credits). Please open your portal to choose Instant Swap Credit (€{amount_eur}) or a refund of your card payment: {portal_url}<br><br>Best regards, The Prometheus Team"
+      },
+      "sha256": {
+        "az": "3f39f9f6edcb09344f459098a4ca274c1621da7d15650466c8f2a795b825a673",
+        "ru": "2506ef954f7d09ca5b6e21b7a86bfa6d3a9fdd7b980a1d0de2e4d81a6cad7f37",
+        "en": "d9daf9c2cd0c931b444348808c67ba878c0dd7b6c43d98909aca3148c2125512"
+      }
+    },
+    "email.scenario_a.body_zero_cash": {
+      "section": "5. Transactional Emails — Sign-In OTP (`T3`) & Commerce / Parent Pay (`T4`) (`email.*`)",
+      "text": {
+        "az": "Salam,<br><br>{university_name} üzrə rəsmi qəbul qaydalarının dərin yoxlanılması göstərdi ki, cari profiliniz bu proqramın məcburi tələbinə uyğun gəlmir ({reason}) və bu müraciət bağlanıb.<br><br>Bu seçim yalnız promo-bonus hesabına rəsmiləşdirildiyi üçün bank kartınızdan heç bir vəsait tutulmayıb (€0.00). Yenilənmiş hesab balansınıza və digər uyğun universitetlərə portaldan baxa bilərsiniz: {portal_url}<br><br>Hörmətlə, Prometheus Komandası",
+        "ru": "Здравствуйте!<br><br>Глубокая проверка официальных правил приёма в {university_name} показала, что ваш текущий профиль не соответствует обязательному требованию программы ({reason}), поэтому данная заявка закрыта.<br><br>Поскольку эта позиция была полностью покрыта промо-бонусами, списание с банковской карты не производилось (€0.00). Проверить актуальный баланс аккаунта и выбрать другой подходящий вуз можно на портале: {portal_url}<br><br>С уважением, команда Prometheus",
+        "en": "Hello,<br><br>Deep verification of official admission rules for {university_name} found that your profile does not meet a mandatory requirement ({reason}), so this application item has been closed.<br><br>Because this item was covered entirely by promotional credit, €0.00 was charged to your card. You can view your updated account balance and explore alternative matching universities in your portal: {portal_url}<br><br>Best regards, The Prometheus Team"
+      },
+      "sha256": {
+        "az": "26bf8a1bcfc890e4fb05063dfd4b95e1c00d2c2644edbab36a7531db58a1dd0e",
+        "ru": "80fca77c63b6366005a973e2985a2fc4c26db50a4d91d294b3a066f063cb55f5",
+        "en": "e7d19071fc7e7cc10132bc183cb27f2dfb05383f39e346efe5bbd0c609ec2aa7"
+      }
+    },
+    "email.scenario_a.subject": {
+      "section": "5. Transactional Emails — Sign-In OTP (`T3`) & Commerce / Parent Pay (`T4`) (`email.*`)",
+      "text": {
+        "az": "Prometheus — {university_name} üzrə uyğunluq məhdudiyyəti və geri qaytarma seçimi",
+        "ru": "Prometheus — ограничение по допуску в {university_name} и выбор возврата",
+        "en": "Prometheus — eligibility restriction & refund choice for {university_name}"
+      },
+      "sha256": {
+        "az": "4965d530af94e545782491e028742532cf9b0c79e15673eb7a0c36bc738fd9fa",
+        "ru": "fc44c35ab980a26fb53b6cdb0046d8ed1ab5d7859a786dcce77702f579039f04",
+        "en": "0bbaa90b1308a826fefa3b6bfb202289072b6686e898259285b126fd4263f144"
+      }
+    },
+    "email.scenario_a_reminder.body": {
+      "section": "5. Transactional Emails — Sign-In OTP (`T3`) & Commerce / Parent Pay (`T4`) (`email.*`)",
+      "text": {
+        "az": "Salam,<br><br>Xatırladırıq ki, {university_name} müraciəti üzrə €{amount_eur} məbləğində vəsaitiniz üçün seçim hələ tamamlanmayıb.<br><br>Başqa uyğun universitetə dərhal keçid etmək üçün Dəyişmə Krediti (Swap Credit) və ya kart ödənişinin geri qaytarılması seçimini portalda təsdiqləməyinizi xahiş edirik: {portal_url}<br><br>Hörmətlə, Prometheus Komandası",
+        "ru": "Здравствуйте!<br><br>Напоминаем, что по заявке в {university_name} ожидается ваш выбор по возврату €{amount_eur}.<br><br>Пожалуйста, перейдите на портал, чтобы получить мгновенный кредит на замену вуза (Swap Credit) или оформить возврат карточной оплаты: {portal_url}<br><br>С уважением, команда Prometheus",
+        "en": "Hello,<br><br>This is a reminder that your €{amount_eur} resolution choice for {university_name} is still pending.<br><br>Please open your portal to select either Instant Swap Credit (to switch immediately to another matching university) or a refund of your card payment: {portal_url}<br><br>Best regards, The Prometheus Team"
+      },
+      "sha256": {
+        "az": "8c3525c3b05af63fb5a79a136ebf750119a927280e13303ff5f613ee29b2ebea",
+        "ru": "87332c5b02b56c2b4666fc2126dfe736a61ccdb0c03986e4cf166685a94ca24e",
+        "en": "54c2b665681de6929b7daa1be895e8268adb78f99178fd1807fa7d558288b4de"
+      }
+    },
+    "email.scenario_a_reminder.subject": {
+      "section": "5. Transactional Emails — Sign-In OTP (`T3`) & Commerce / Parent Pay (`T4`) (`email.*`)",
+      "text": {
+        "az": "Xatırlatma: {university_name} üzrə geri qaytarma və ya Dəyişmə Krediti seçiminiz gözləyir",
+        "ru": "Напоминание: выберите способ возврата по {university_name} (Prometheus)",
+        "en": "Reminder: Please select your Swap Credit or refund option for {university_name}"
+      },
+      "sha256": {
+        "az": "807ad262d386ef949b835563d0f313d74258dbd1d20fa1902a41c959ce995799",
+        "ru": "c6e5412cbdab87dcac9cfe01e12f71c237b5ee88b776deb582433f0eb9e84246",
+        "en": "79870e849748fcd4bb18debe674234c7214d5acdceff8780303ddb41fca60269"
+      }
+    },
     "email.signin_otp.body": {
       "section": "5. Transactional Emails — Sign-In OTP (`T3`) & Commerce / Parent Pay (`T4`) (`email.*`)",
       "text": {
@@ -501,6 +774,19 @@ export const COPY_U1 = {
         "az": "c67fbf1c49b104679ef370403c6c4ba20b3e051aee9c1bbc2aed2356a0e68384",
         "ru": "e780c2bea2592a661ac9684f797955832a2f98cb53631ae9e86d288017a694a9",
         "en": "fffa8afecf9fa8f4ee1863e86a3c9b4e46e989370a4aa60e54f329e051fc7f7a"
+      }
+    },
+    "email.uni_update.subject": {
+      "section": "5. Transactional Emails — Sign-In OTP (`T3`) & Commerce / Parent Pay (`T4`) (`email.*`)",
+      "text": {
+        "az": "Prometheus — {university_name} müraciətiniz üzrə yeni bildiriş",
+        "ru": "Prometheus — новое обновление по заявке в {university_name}",
+        "en": "Prometheus — new update regarding {university_name}"
+      },
+      "sha256": {
+        "az": "f1373d308ee756419ecbcd81dfca7a27b9cb697fdacb8ad2f83a7b7447d5dfb8",
+        "ru": "950e7c0de332bbe9964a1beb488a292d1d10659c454756a303ac9af4c64e2e1c",
+        "en": "019f22fc6eb367e1178c517c71523767b359788fed5dd90ef10786a08748c521"
       }
     },
     "intake.chat.ai_banner": {
@@ -568,6 +854,19 @@ export const COPY_U1 = {
         "en": "601fcf1681228001442c138a3b4bb0f327d556aed338c52f7b78738f87a8098e"
       }
     },
+    "msg.app_deadline": {
+      "section": "6. Telegram & Email Transactional Templates (`msg.*`)",
+      "text": {
+        "az": "Son gün: {university_name} üçün rəsmi müraciət müddəti ({deadline_date}) bu gün başa çatır (tamamlanmamış məcburi sənəd sayı: {missing_count}). Sənədlər hazırdırsa paketi yükləyib rəsmi portaldan göndər: {vault_url}",
+        "ru": "Последний день: сегодня ({deadline_date}) истекает официальный срок подачи в {university_name} (незавершённых обязательных документов: {missing_count}). Если пакет готов, скачайте его и подайте заявку на портале вуза: {vault_url}",
+        "en": "Final deadline today ({deadline_date}) for {university_name} (pending mandatory documents: {missing_count}). If your checklist is complete, open your pack and submit on the university portal now: {vault_url}"
+      },
+      "sha256": {
+        "az": "9dd9ba0e09558d6a098745061b7fde0d6e26c7d9d77de2cb88e9c89beea4beee",
+        "ru": "78687dfddd96594dc6cf03e590db53129ce2d94555d6a7add26785d7db0ea8fb",
+        "en": "34af3b58636f44f50c80236705ca6cd6fc8201c9101112b8507ff1883a925960"
+      }
+    },
     "msg.checklist_ready": {
       "section": "6. Telegram & Email Transactional Templates (`msg.*`)",
       "text": {
@@ -579,6 +878,19 @@ export const COPY_U1 = {
         "az": "0a0e1fd54344ffd0333435135d071bf3ed737ba028751e30ee80951df939e9bc",
         "ru": "655889f8a9b9aa19a8b41de2c366c2783284d3941de18dfb8ad0c9960a977ec1",
         "en": "1aa85e4b055ea216149df05de133ff76b36b675ef11ad58a284b69b27a786bc7"
+      }
+    },
+    "msg.counselor_ai_disclosure": {
+      "section": "6. Telegram & Email Transactional Templates (`msg.*`)",
+      "text": {
+        "az": "Məlumat: Siz Prometheus AI məsləhətçisi (süni intellekt sistemi) ilə yazışırsınız. Cavablar yoxlanılmış rəsmi universitet qaydalarına əsaslanır, lakin yekun qəbul qərarını yalnız universitet verir.",
+        "ru": "Уведомление: вы общаетесь с ИИ-консультантом Prometheus (системой искусственного интеллекта). Ответы основаны на проверенных официальных правилах вузов, однако окончательное решение о зачислении принимает только университет.",
+        "en": "Notice: You are interacting with the Prometheus AI Counselor (an artificial intelligence system). Answers are grounded in verified official university rules, while final admission decisions rest solely with each university."
+      },
+      "sha256": {
+        "az": "2e8f3c85ffcaa1925fcbaa92076387f1414b80087c98311c953713fc191e2103",
+        "ru": "d817e13aaf670ee1b6b23c905913954392abfaaa336fa31ac4d9ed0a4a283190",
+        "en": "a457c96b0fd611a851353a058adc71cddf66e24bfa5ffb42c35b9aec420d8c8d"
       }
     },
     "msg.counselor_fallback": {
@@ -594,6 +906,32 @@ export const COPY_U1 = {
         "en": "b23984628963725010e9583c0323eff56c31d1d07333b5a6e83c098d47bacce3"
       }
     },
+    "msg.deadline_14d": {
+      "section": "6. Telegram & Email Transactional Templates (`msg.*`)",
+      "text": {
+        "az": "{university_name} üzrə son müraciət tarixinə ({deadline_date}) 14 gün qaldı (tamamlanmamış məcburi sənəd sayı: {missing_count}). Sənədləri buradan yüklə və yoxla: {vault_url}",
+        "ru": "До дедлайна подачи в {university_name} ({deadline_date}) осталось 14 дней (незавершённых обязательных документов: {missing_count}). Проверьте и загрузите документы: {vault_url}",
+        "en": "14 days left until the {university_name} application deadline on {deadline_date} (pending mandatory documents: {missing_count}). Upload and review your documents here: {vault_url}"
+      },
+      "sha256": {
+        "az": "09dae7f38cc2fada3964bd16db0777daa35cddcc174e7d5c1ac5cc2eed3d79db",
+        "ru": "32c12b2a54ec46478cd889d2d8c2956097f048c348086ef857601f28ee6b056d",
+        "en": "2edea65282d95df2b697011cd358dc10a0654fd063e8bac2877171f778d9635f"
+      }
+    },
+    "msg.deadline_72h": {
+      "section": "6. Telegram & Email Transactional Templates (`msg.*`)",
+      "text": {
+        "az": "Təcili: {university_name} üzrə son müraciət tarixinə ({deadline_date}) cəmi 72 saat qaldı (tamamlanmamış məcburi sənəd sayı: {missing_count}). Müraciəti vaxtında çatdırmaq üçün indi tamamla: {vault_url}",
+        "ru": "Срочно: до дедлайна подачи в {university_name} ({deadline_date}) осталось 72 часа (незавершённых обязательных документов: {missing_count}). Завершите подготовку сейчас: {vault_url}",
+        "en": "Urgent: Only 72 hours left until the {university_name} deadline on {deadline_date} (pending mandatory documents: {missing_count}). Complete your checklist now: {vault_url}"
+      },
+      "sha256": {
+        "az": "b3e0ec1fca053f8b366beec0544d10d8eeebc2dfe4d01584829c1cd8780adfeb",
+        "ru": "b24dbfe1e2b1d20befbf8840c247b9a4b6129cbc8512fb0badb29b80a4667d28",
+        "en": "06fb2b69efb0801c1597abbed526bdd7c648a9d369235613e165df9b4f1c45e4"
+      }
+    },
     "msg.doc_issue": {
       "section": "6. Telegram & Email Transactional Templates (`msg.*`)",
       "text": {
@@ -605,6 +943,45 @@ export const COPY_U1 = {
         "az": "ac2ce3f1499ec8b4d4d07733db4a6ce3f03775d455b1a22393e27c2c81db4dc5",
         "ru": "33398d763b285c65e46ce4139ffb52d46db058d808a4e2a2ed8e2c1b0ab0c0b7",
         "en": "976eab912174a32e2f83ec8b03b6b4e305129853e5e299649e51b0a695ba3b1f"
+      }
+    },
+    "msg.essay_review_ready": {
+      "section": "6. Telegram & Email Transactional Templates (`msg.*`)",
+      "text": {
+        "az": "{university_name} üçün qaralamanızın AI təhlili hazırdır (struktur rəy sayı: {comment_count}). Biz mətninizi heç vaxt yenidən yazmırıq — qeydlərlə tanış olub sənədi anbarda yeniləyin: {vault_url}",
+        "ru": "ИИ-разбор черновика для {university_name} готов (структурных комментариев: {comment_count}). Мы никогда не переписываем ваш текст — посмотрите рекомендации и обновите черновик в хранилище: {vault_url}",
+        "en": "AI review of your {university_name} draft is ready (structural feedback comments: {comment_count}). We never rewrite your text — review the notes and update your draft in your vault: {vault_url}"
+      },
+      "sha256": {
+        "az": "5e0bf5b25676c06148d40bd44b41acb37792ed7448f6569374ef3721fcc53dc1",
+        "ru": "94457bf3558c52fcd060e2c6ee78ac5ea38aafd740f08330a7943599e67283c1",
+        "en": "c9b0f0b9be09c88ef635f1991614c8af12a7abfac29d129b4d30d56f6b80baa9"
+      }
+    },
+    "msg.handover_ready": {
+      "section": "6. Telegram & Email Transactional Templates (`msg.*`)",
+      "text": {
+        "az": "Təmizlənmiş sənədlər və ödəniş qəbzləri arxiviniz (ZIP) yükləməyə hazırdır (təhlükəsiz keçid 5 dəqiqə aktivdir): {download_url}",
+        "ru": "Ваш архив проверенных документов и квитанций (ZIP) готов к скачиванию (защищённая ссылка действует 5 минут): {download_url}",
+        "en": "Your sanitized document and receipt archive (ZIP) is ready to download (secure link valid for 5 minutes): {download_url}"
+      },
+      "sha256": {
+        "az": "02920ab41cbf4d1be01e767a458eb9b943b221a4ec337116fc6e5c35a2045f1c",
+        "ru": "2765e2a59925f018f8d052c8a0cc7632906ff1f929a294f994f6d8ada272184a",
+        "en": "4759b50d1e86ebdd5ab80a2318305d931826a3eb585370af932d98adf5155244"
+      }
+    },
+    "msg.marketing_unsubscribed": {
+      "section": "6. Telegram & Email Transactional Templates (`msg.*`)",
+      "text": {
+        "az": "Reklam və təqaüd yenilikləri dayandırıldı. Aktiv sifariş və müraciətləriniz üzrə vacib xidmət bildirişləri isə davam edəcək.",
+        "ru": "Рекламные рассылки и новости о стипендиях отключены. Важные сервисные уведомления по вашим активным заказам и заявкам продолжат приходить.",
+        "en": "You have unsubscribed from promotional updates and scholarship alerts. Essential service notifications for your active orders and applications will continue."
+      },
+      "sha256": {
+        "az": "8b927b80c2753f9eebf847c3e3fd6b1a5c29392e347fef1615719b80dcc3bb27",
+        "ru": "ad665a2ebf7cd9ed2f2ce3f99c865814e11b5b7a295c4c1677cf602d0cc3e303",
+        "en": "36ef950f51a3f2daa1b8ec16245af614db0867e967223a00124bcba5c3f74068"
       }
     },
     "msg.matches_ready": {
@@ -711,6 +1088,32 @@ export const COPY_U1 = {
         "en": "138aad9536ec1a766d502e83dea96de8fe20c0b87b8c5ea35ab4695a2a9fe7e3"
       }
     },
+    "msg.telegram_media_blocked": {
+      "section": "6. Telegram & Email Transactional Templates (`msg.*`)",
+      "text": {
+        "az": "Şəxsi məlumatlarınızın təhlükəsizliyi üçün sənəd və şəkillər Telegram çatında qəbul edilmir (fayl saxlanılmadı). Sənədinizi qorunan anbara bu keçidlə yükləyin (15 dəqiqə aktivdir): {upload_url}",
+        "ru": "Для защиты ваших персональных данных фото и документы не принимаются в чате Telegram (файл не сохранён). Загрузите документ в защищённое хранилище по ссылке (действует 15 минут): {upload_url}",
+        "en": "To protect your personal data, photos and documents are not accepted in Telegram chat (your file was not stored). Please upload your document to your secure vault using this link (valid for 15 minutes): {upload_url}"
+      },
+      "sha256": {
+        "az": "377e7f2c7f7edf03c06d7d0a6d0335e4f32650a3c8d5666f3155c4f41c0f774f",
+        "ru": "96c838c577ef5beb26bac38c12254fb55c875f1fcf4d06d420fcb69f62860a39",
+        "en": "6af696aa64db379f4283542f2a6e74859c74f519df7658109f093f612a4b1e40"
+      }
+    },
+    "msg.telegram_unlinked": {
+      "section": "6. Telegram & Email Transactional Templates (`msg.*`)",
+      "text": {
+        "az": "Bu Telegram çatı hələ tamamlanmış Prometheus profilinə qoşulmayıb. @PrometheusEduBot botunu əlaqələndirmək üçün portala daxil olun: {portal_url}",
+        "ru": "Этот чат Telegram ещё не привязан к заполненному профилю Prometheus. Войдите на портал, чтобы подключить @PrometheusEduBot: {portal_url}",
+        "en": "This Telegram chat is not linked to a completed Prometheus profile yet. Sign in to your portal to connect @PrometheusEduBot: {portal_url}"
+      },
+      "sha256": {
+        "az": "a31fcb2a48e652007dbe1b5531ef72db7955d8efae766f35f8c77a516b50c3e3",
+        "ru": "8e923bfb0008c745ecc8aeb1fa4b15934602d7039b055ccd1aabd11f2f115f58",
+        "en": "e1c548d109fd0ef27fb3180ad121c206ae0133d8003189e0d6f26ec2f4d746d8"
+      }
+    },
     "msg.uni_update": {
       "section": "6. Telegram & Email Transactional Templates (`msg.*`)",
       "text": {
@@ -722,6 +1125,19 @@ export const COPY_U1 = {
         "az": "e867323852fbdebdd70f9ff97d3afc520860412f2f4d4a63575f3e3fec067b45",
         "ru": "99b07c59abddc1d735c2ad06ab69bb75b16955e73e155010463e665b874c1d5f",
         "en": "18971a6c3ae470f13bedd0c5bce724ed462e56d9ac27a2eefeeb7f1e2b795b87"
+      }
+    },
+    "msg.vault_purge_7d_notice": {
+      "section": "6. Telegram & Email Transactional Templates (`msg.*`)",
+      "text": {
+        "az": "Məlumatların saxlanılması siyasətimizə uyğun olaraq Anbardakı (Vault) sənədləriniz {purge_date} tarixində avtomatik silinəcək. Nüsxəsini yükləmək istəyirsinizsə, həmin tarixədək portala daxil olun: {portal_url}",
+        "ru": "Согласно нашей политике хранения данных документы в вашем Хранилище (Vault) запланированы к автоматическому удалению {purge_date}. Если вам нужна копия, войдите на портал и скачайте их до этой даты: {portal_url}",
+        "en": "Per our data-retention policy, the documents in your Vault are scheduled for automatic deletion on {purge_date}. Sign in before then if you wish to download a copy: {portal_url}"
+      },
+      "sha256": {
+        "az": "27f3d540a20f4c3e8fdb1c88244461d13b0e84117ac1c173dbc90c626a719474",
+        "ru": "6d05479bf3b538d29364541e5d8bcd3c00eb9e9912c10c7adbec1531701fe678",
+        "en": "c9d1b9c41561cfcf71ea52d09f724794cb623cb6fa228218f23342d4b2c02508"
       }
     },
     "msg.welcome": {
@@ -852,6 +1268,123 @@ export const COPY_U1 = {
         "az": "c3fe552859d5a9111e15a0441b1661ba966ce8e9fb0b11c3fa4747a6fa6d9f80",
         "ru": "04329b2dc54296e79536935f2cc702d1f7afe8bf5ad320e492d1effbf617ed72",
         "en": "08e84a9ad801ed9da2dcc14838642c46c5cc7f3c64d3e095aea9cf4a99878d02"
+      }
+    },
+    "scenario_a.reason.deadline_passed": {
+      "section": "4. Scenario A — Post-Payment Ineligibility Modal (`scenario_a.*`)",
+      "text": {
+        "az": "vətəndaşlıq/rezidentlik kateqoriyanız üzrə rəsmi müraciət müddəti başa çatıb",
+        "ru": "официальный срок подачи для вашей категории гражданства/резидентства уже истёк",
+        "en": "official application deadline for your citizenship/residency track has passed"
+      },
+      "sha256": {
+        "az": "510ed2e6514fdcec415159842a01207e0c18a92902587bd4a6d481d387345474",
+        "ru": "7e46464e4bc0936bd4f96697a7cd61cb56e17ab60925ec780249253550ecdc88",
+        "en": "7db0de77d8373330f7815cc0ed7654eae1f92d91a60985d13622a63a097bfd03"
+      }
+    },
+    "scenario_a.reason.english_requirement_not_met": {
+      "section": "4. Scenario A — Post-Payment Ineligibility Modal (`scenario_a.*`)",
+      "text": {
+        "az": "ingilis dili sertifikatı və ya balı minimum tələbi ödəmir",
+        "ru": "сертификат или балл по английскому языку ниже минимального требования",
+        "en": "English language certificate or score is below the minimum requirement"
+      },
+      "sha256": {
+        "az": "e343bfb12be2a0ccdfa95d87c80243c7741b26b8c29d7901a128b07f54e3535e",
+        "ru": "684069fdb84c8e5fe62cb3478dcbae6f0158842f1e79198ce5b65e3c775b7f4e",
+        "en": "6002c96f0c7ac84274aadf70d072e0bae8c96343e2ada72d91d02aa62065e08f"
+      }
+    },
+    "scenario_a.reason.entrance_exam_missing": {
+      "section": "4. Scenario A — Post-Payment Ineligibility Modal (`scenario_a.*`)",
+      "text": {
+        "az": "məcburi qəbul imtahanı nəticəsi (məs., SAT, TOLC, GRE/GMAT) yoxdur və ya minimumdan aşağıdır",
+        "ru": "отсутствует обязательный вступительный экзамен (например, SAT, TOLC, GRE/GMAT) или балл ниже минимума",
+        "en": "mandatory entrance exam (e.g., SAT, TOLC, GRE/GMAT) is missing or below minimum"
+      },
+      "sha256": {
+        "az": "e507b2def24673170c0636912b8708828609bc9f2b2ea5a33479519385ee3039",
+        "ru": "5a584337e389ce54998a212c6c33e110669c4556edde039403596dac37b0a095",
+        "en": "95e8b7fa8b306a567a8f81a26a23addf13b8a39dd99123fefb72b27832dbeeb2"
+      }
+    },
+    "scenario_a.reason.equivalency_ineligible": {
+      "section": "4. Scenario A — Post-Payment Ineligibility Modal (`scenario_a.*`)",
+      "text": {
+        "az": "attestat və ya diplom ekvivalentliyi birbaşa qəbul tələbini ödəmir",
+        "ru": "аттестат или диплом не соответствует требованию прямой эквивалентности",
+        "en": "diploma or school certificate equivalency does not meet direct-entry rules"
+      },
+      "sha256": {
+        "az": "988558368297b8353ab648d6187515bb6a698897228acafe93fcf97c2783dfbd",
+        "ru": "3e3af85aff97db951f90d27ea6b8605a4a39e875be6b0aa19278cb70e67ae633",
+        "en": "e0192ae74a1593bb74e49375c0fb8e45b76284c06da70d6061f0ebc7686b33bb"
+      }
+    },
+    "scenario_a.reason.instruction_language_changed": {
+      "section": "4. Scenario A — Post-Payment Ineligibility Modal (`scenario_a.*`)",
+      "text": {
+        "az": "yoxlanılmış rəsmi tədris dili sifariş zamanı seçilən tədris dilindən fərqlənir",
+        "ru": "проверенный официальный язык обучения отличается от языка, подобранного при оформлении заказа",
+        "en": "verified official language of instruction differs from the language matched at checkout"
+      },
+      "sha256": {
+        "az": "a7a907c774439a64798430fb8c712eeda245085bc10c2be24cfc063b1062d45d",
+        "ru": "461d33f742af96d61d0e5ed327898b6bb3956f2108d74745c3fa77a4d1df176b",
+        "en": "aca2ce39677b26c7b7abb5ddeb922b8baf86e2514e7728c0a7f25048cb2508a7"
+      }
+    },
+    "scenario_a.reason.material_tuition_increase": {
+      "section": "4. Scenario A — Post-Payment Ineligibility Modal (`scenario_a.*`)",
+      "text": {
+        "az": "qeyri-Aİ tələbələri üçün təsdiqlənmiş rəsmi təhsil haqqı ilkin göstəricini və ya maksimum büdcə limitinizi aşır",
+        "ru": "подтверждённая официальная стоимость обучения для студентов вне ЕС превышает заявленный уровень или ваш максимальный бюджет",
+        "en": "verified official non-EU tuition exceeds the disclosed baseline or your maximum tuition budget"
+      },
+      "sha256": {
+        "az": "3618de5a746679484d933e0eb4267cd19e94f20058aec43c958e6203d5240e76",
+        "ru": "64be4c286061efae123800b1e8c8173813d82d0f1e19f6e10313001dd4508d6f",
+        "en": "8f307933b4b1c929eb6c9b7f4c6fa8e3480c6dd1b240890cf0af15f9ce9c26a2"
+      }
+    },
+    "scenario_a.reason.min_gpa_not_met": {
+      "section": "4. Scenario A — Post-Payment Ineligibility Modal (`scenario_a.*`)",
+      "text": {
+        "az": "orta bal (GPA) proqramın minimum keçid həddindən aşağıdır",
+        "ru": "средний балл (GPA) ниже минимального порога программы",
+        "en": "cumulative GPA is below the program's minimum threshold"
+      },
+      "sha256": {
+        "az": "bd27f83c22c158ce3c419c75fc4145120f6d8798b5858ffffd10557f33ae5242",
+        "ru": "f5349a3e85245dd5d723312157f5565206edc2fe401a7505384f8e4cc773746f",
+        "en": "167d81f7e4be72cf224013d1f45b57197fabc4fe9f170c7dc4af187bc3671b2a"
+      }
+    },
+    "scenario_a.reason.predicted_grades_not_accepted": {
+      "section": "4. Scenario A — Post-Payment Ineligibility Modal (`scenario_a.*`)",
+      "text": {
+        "az": "bu proqram gözlənilən qiymətləri qəbul etmir — yalnız hazır yekun diplom/attestat tələb olunur",
+        "ru": "программа не принимает прогнозируемые оценки — требуется уже выданный итоговый диплом или аттестат",
+        "en": "predicted grades are not accepted — final issued diploma or certificate is required"
+      },
+      "sha256": {
+        "az": "f47f77d6a8fc8cb73120d53d1de3f652485b7e6d06ec9b0e7221d2a985c851b1",
+        "ru": "83efcae084b74d399728e3d0fb22dbaa3c29f4444415de9633f1743a23e6d99e",
+        "en": "8ad1c0613259be57bcadd2e187024eabc4291312331c3e6d19b387d1771da2dc"
+      }
+    },
+    "scenario_a.reason.prior_field_mismatch": {
+      "section": "4. Scenario A — Post-Payment Ineligibility Modal (`scenario_a.*`)",
+      "text": {
+        "az": "əvvəlki təhsil istiqaməti və ya fənn kreditləri proqramın tələbinə uyğun deyil",
+        "ru": "направление предыдущего образования или кредиты по предметам не соответствуют требованиям",
+        "en": "prior field of study or required subject credits do not match"
+      },
+      "sha256": {
+        "az": "065e14fe38afc70f081173899091087d6a0860b7ed43aa61ea22ef4752ce48da",
+        "ru": "2740ad3d4b11bbdc1cc90401a87d6a28e4c4084e7e40cef0fe927e5b68841865",
+        "en": "8fc431ce0de618f97709cb4607d2606ba2a08c46202df895af926f45af3010b5"
       }
     },
     "scenario_a.title": {

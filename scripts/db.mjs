@@ -1,6 +1,7 @@
 // Database tooling: dbmate migrations, deterministic schema dump (db/schema.sql) and Kysely codegen.
 //   node scripts/db.mjs migrate   -> dbmate up, DBOS system schema, dump db/schema.sql, regenerate Kysely types
-//   node scripts/db.mjs rollback  -> dbmate rollback (one step)
+//   node scripts/db.mjs rollback  -> dbmate rollback (one step), after the rollback preflight of that migration (db-rollback-preflights.mjs)
+//   node scripts/db.mjs rollback-check [--version V] -> only the preflight (of the latest applied migration, or V); exit 1 when it refuses
 //   node scripts/db.mjs reset     -> drop + up; only for databases named *_it (integration tests)
 //   node scripts/db.mjs dev-roles -> LOCAL PROFILE ONLY: dev passwords for dbos_sys, LOGIN roles ops_local / migrator_local (INHERIT FALSE, SET TRUE)
 //   node scripts/db.mjs verify    -> on a scratch database: up -> dump A -> down (ALL) -> up -> dump B;
@@ -9,6 +10,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { runPreflight } from './db-rollback-preflights.mjs';
 import { REPO_ROOT, adminUrl, applyLocalDefaults, required } from './env.mjs';
 
 applyLocalDefaults();
@@ -161,6 +163,24 @@ function dbosMigrate(database) {
   if (res.status !== 0) throw new Error(`dbos migrate failed (${database})`);
 }
 
+/** The version (filename prefix) of the latest applied migration of `db`, or `undefined` on an empty database. */
+function latestVersion(db) {
+  const v = psql(db, "SELECT coalesce(max(version), '') FROM public.schema_migrations");
+  return v === '' ? undefined : v;
+}
+
+/** Runs the registered preflight of `version`; throws its refusal (code + counts, no data) so no rollback starts. */
+function assertRollbackAllowed(db, version) {
+  const refusal = version === undefined ? undefined : runPreflight(psql, db, version);
+  if (refusal !== undefined) throw new Error(`${refusal.code}: ${refusal.detail}`);
+}
+
+/** ONE rollback step, guarded by the preflight of the migration it reverses (the only way `rollback` and `verify` go down). */
+function rollbackOne(db) {
+  assertRollbackAllowed(db, latestVersion(db));
+  dbmate(db, 'rollback');
+}
+
 /** Number of committed dbmate migrations (verify rolls ALL of them back, not just the latest). */
 function migrationCount() {
   return readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql')).length;
@@ -227,15 +247,25 @@ if (command === 'migrate') {
 } else if (command === 'dev-roles') {
   devRoles();
 } else if (command === 'rollback') {
-  dbmate(database, 'rollback');
+  rollbackOne(database);
   console.log(`db:rollback OK -> ${database}`);
+} else if (command === 'rollback-check') {
+  const at = process.argv.indexOf('--version');
+  const version = at > 0 ? process.argv[at + 1] : latestVersion(database);
+  try {
+    assertRollbackAllowed(database, version);
+    console.log(`rollback-check OK -> ${database} @ ${version ?? 'empty'}`);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  }
 } else if (command === 'verify') {
   const scratch = `${database}_migcheck`;
   dbmate(scratch, 'drop');
   try {
     dbmate(scratch, 'up');
     const first = dumpSchema(scratch);
-    for (let i = 0; i < migrationCount(); i += 1) dbmate(scratch, 'rollback');
+    for (let i = 0; i < migrationCount(); i += 1) rollbackOne(scratch);
     const leftover = psql(
       scratch,
       "SELECT count(*) FROM pg_namespace WHERE nspname IN ('wiki','econ','matching','identity','intake','commerce','compliance','apps','vault','dbos_core')",
@@ -303,6 +333,6 @@ if (command === 'migrate') {
     dbmate(scratch, 'drop');
   }
 } else {
-  console.error('usage: node scripts/db.mjs <migrate|rollback|reset|verify>');
+  console.error('usage: node scripts/db.mjs <migrate|rollback|rollback-check|reset|verify|dev-roles>');
   process.exit(2);
 }

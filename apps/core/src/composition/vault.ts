@@ -28,7 +28,8 @@ import type { CoreAdapters } from './adapters.js';
 const RESTART_AFTER_MS = 120_000;
 /** A document that has sat in VALIDATING this long without a live run is re-driven under a fresh run id. */
 const STUCK_AFTER_MS = 10 * 60_000;
-const RESTART_BUCKET_MS = 10 * 60_000;
+/** A document is re-driven at most this many times (runs r1..r6); then a human is paged. */
+const MAX_REDRIVES = 6;
 const RESTART_BATCH = 100;
 const PURGE_BATCH = 500;
 
@@ -152,15 +153,17 @@ export function wireVault(deps: {
         ...(await documentStore.stuckValidating(stuckBefore, RESTART_BATCH)),
         ...(await documentStore.stuckEffects(stuckBefore, RESTART_BATCH)),
       ];
-      const run = Math.floor(now().getTime() / RESTART_BUCKET_MS) + 1;
       let redriven = 0;
       for (const id of stuck) {
-        const states = await Promise.all(
-          [0, run, run - 1, run - 2].map((r) => validation.workflowState(id, r)),
-        );
-        if (states.includes('ACTIVE')) continue;
-        if (states[1] !== 'NONE') continue; // this window's restart already ran and ended: the next window retries
-        await validation.restart(id, run);
+        // the engine's own table decides: any queued or running run (of ANY replica) means leave it; otherwise the next run id
+        const { active, highestRun } = await validation.runsOf(id);
+        if (active) continue;
+        const next = Math.max(1, highestRun + 1);
+        if (next > MAX_REDRIVES) {
+          log({ event: 'DOCUMENT_REDRIVE_EXHAUSTED', severity: 'P1', documentId: id, runs: highestRun });
+          continue;
+        }
+        await validation.restart(id, next);
         redriven += 1;
         log({ event: 'DOCUMENT_VALIDATION_REDRIVEN_BY_SWEEP', severity: 'P1', documentId: id });
       }

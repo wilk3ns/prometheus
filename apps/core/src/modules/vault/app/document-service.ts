@@ -50,6 +50,11 @@ export interface DocumentStore {
     readonly sizeBytes: number;
   }): Promise<{ readonly documentType: string; readonly quarantineKey: string } | undefined>;
   find(applicantId: string, documentId: string): Promise<DocumentRow | undefined>;
+  /**
+   * True when no application bound to the slot group can still be changed by a document (submitted or locked for submission);
+   * `undefined` for a slot group the applicant does not own (or that does not exist): the caller answers 404 first.
+   */
+  isSlotFrozen(applicantId: string, slotGroupId: string): Promise<boolean | undefined>;
   /** Slots the applicant has opened and not confirmed. */
   countOpenUploads(applicantId: string): Promise<number>;
   /** Stores the client's hash once (a different second hash is a conflict). */
@@ -57,6 +62,12 @@ export interface DocumentStore {
 }
 
 /** Starts WF-04 under the deterministic id `wf04:{document_id}` (a second start joins the run). */
+const frozenSlot = (): ApiError =>
+  new ApiError(
+    'STATE_CONFLICT',
+    'every application this document serves is submitted or locked for submission',
+  );
+
 export interface DocumentValidationPort {
   start(documentId: string): Promise<void>;
 }
@@ -87,6 +98,9 @@ export class DocumentService {
       throw new ApiError('RATE_LIMITED', undefined, { retryAfterSeconds: rate.retryAfterSeconds });
     if ((await this.d.store.countOpenUploads(applicantId)) >= MAX_OPEN_UPLOADS)
       throw new ApiError('RATE_LIMITED', 'too many unconfirmed uploads', { retryAfterSeconds: 60 });
+    const frozen = await this.d.store.isSlotFrozen(applicantId, body.slot_group_id);
+    if (frozen === undefined) throw new ApiError('NOT_FOUND');
+    if (frozen) throw frozenSlot();
     const id = this.d.ids.next();
     const slot = await this.d.store.createUpload({
       id,
@@ -123,6 +137,7 @@ export class DocumentService {
     if (doc === undefined) throw new ApiError('NOT_FOUND');
     if (doc.status !== 'PENDING' && doc.status !== 'VALIDATING')
       throw new ApiError('STATE_CONFLICT', `the document is ${doc.status}`);
+    if (await this.d.store.isSlotFrozen(applicantId, doc.slotGroupId)) throw frozenSlot();
     // a confirm that finds the run already going (a retried request) does not cost a new sandbox job
     if (doc.status === 'PENDING') {
       const rate = await this.d.rateLimit.hit(

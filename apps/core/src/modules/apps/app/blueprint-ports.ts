@@ -1,15 +1,62 @@
-import type { BlueprintLayer, BlueprintSources, NodeRef } from '../domain/blueprint.js';
+import type { DurableKey, Uuid, WikiNodeRef } from '../../../durable/durable-types.js';
+import type { BlueprintLayer, BlueprintSources, NodeDepth, NodeRef } from '../domain/blueprint.js';
 import type { BlueprintArtifact } from '../domain/blueprint.js';
 import type { EnterScenarioAResult } from './ineligibility-port.js';
 import type { MatchedProfileSnapshot } from '../domain/profile-snapshot.js';
 
-/** What WF-02 needs to know about one application; read once, never trusted past a CAS. */
+export const APPLICATION_STATUSES = [
+  'PAID_RESOLVING_REQ',
+  'OPS_REVIEW_REQ',
+  'COLLECTING_DOCS',
+  'READY_TO_SUBMIT',
+  'SUBMITTED',
+  'DECISION_RECEIVED',
+  'HANDED_OVER',
+  'SWAPPED_CLOSED',
+  'CANCELLED_INELIGIBLE',
+  'EXPIRED_MISSED_DEADLINE',
+] as const;
+export type ApplicationStatus = (typeof APPLICATION_STATUSES)[number];
+/** A status answer of a CAS that may find no row at all. */
+export type ApplicationStatusOrMissing = ApplicationStatus | 'MISSING';
+
+export function parseApplicationStatus(raw: string): ApplicationStatus {
+  const found = APPLICATION_STATUSES.find((x) => x === raw);
+  if (found === undefined) throw new RangeError('unknown application status');
+  return found;
+}
+
+/**
+ * The durable face of an application (TECH_CONSULT-18 1.3): what WF-02 body may branch on and what its steps may return.
+ * Opaque ids, an enum, flags and counters; never the snapshot.
+ */
+export interface BlueprintHead {
+  readonly applicationId: Uuid;
+  readonly orderId: Uuid;
+  readonly status: ApplicationStatus;
+  readonly hasSnapshot: boolean;
+  readonly profileVersion: number | null;
+  readonly pricedProfileVersion: number | null;
+}
+
+/**
+ * One wiki node as the workflow body sees it: `nodeId` is the wiki row id (a node KEY such as `PL:AZ:AZ:ATTESTAT:2027` encodes
+ * citizenship and diploma and must not be persisted).
+ */
+export interface DurableNodeRef {
+  readonly layer: BlueprintLayer;
+  readonly nodeId: WikiNodeRef;
+  readonly version: number;
+  readonly depth: NodeDepth;
+}
+
+/** What WF-02 needs to know about one application; read inside a step closure only, never persisted, never trusted past a CAS. */
 export interface ApplicationFacts {
-  readonly id: string;
+  readonly id: Uuid;
   readonly applicantId: string;
-  readonly orderId: string;
-  readonly orderItemId: string;
-  readonly status: string;
+  readonly orderId: Uuid;
+  readonly orderItemId: Uuid;
+  readonly status: ApplicationStatus;
   readonly programId: string;
   readonly specId: string;
   readonly admissionSeason: string;
@@ -38,19 +85,19 @@ export interface BlueprintWikiPort {
   ): Promise<
     { readonly sources: BlueprintSources; readonly specId: string; readonly originRuleId: string } | 'CHANGED'
   >;
-  /** `INSERT ... ON CONFLICT DO NOTHING` of one inbox row per node version: the curator is the sole writer of the wiki. */
-  requestVerify(refs: readonly NodeRef[], season: string): Promise<void>;
+  /** `INSERT ... ON CONFLICT DO NOTHING` of one inbox row per node version (the adapter maps each node id back to its node key): the curator is the sole writer of the wiki. */
+  requestVerify(facts: ApplicationFacts, refs: readonly DurableNodeRef[]): Promise<void>;
 }
 
 export type ApplyOutcome =
   | { readonly kind: 'APPLIED'; readonly status: 'COLLECTING_DOCS' | 'READY_TO_SUBMIT' }
-  | { readonly kind: 'NOT_RESOLVING'; readonly status: string };
+  | { readonly kind: 'NOT_RESOLVING'; readonly status: ApplicationStatusOrMissing };
 
 export interface OrderSiblingState {
   readonly total: number;
   /** Applications that finished WF-02 (ready, ops review, ineligible) vs still resolving. */
   readonly settled: number;
-  readonly ready: readonly string[];
+  readonly ready: readonly Uuid[];
   /** The 3-minute timer was claimed by a handler OR already fired: the order's consolidated notice is no longer ours to send. */
   readonly consolidatedTimerFired: boolean;
 }
@@ -67,7 +114,7 @@ export type ConsolidatedCancel =
 /** Outcome of the `PAID_RESOLVING_REQ -> OPS_REVIEW_REQ` CAS: `status` is the status AFTER the attempt. */
 export interface OpsReviewMove {
   readonly moved: boolean;
-  readonly status: string;
+  readonly status: ApplicationStatusOrMissing;
 }
 
 export type OpsReviewReason =
@@ -80,7 +127,9 @@ export type OpsReviewReason =
 
 /** Persistence of WF-02 over `apps.*` (every write is a CAS on the application status; none is a commerce write). */
 export interface BlueprintStorePort {
-  loadFacts(applicationId: string): Promise<ApplicationFacts | null>;
+  loadFacts(applicationId: Uuid): Promise<ApplicationFacts | null>;
+  /** The durable face of {@link loadFacts}: the only read the workflow body may keep. */
+  loadHead(applicationId: Uuid): Promise<BlueprintHead | null>;
   /** The application's current status, `null` when it does not exist (a timer handler's gate). */
   statusOf(applicationId: string): Promise<string | null>;
   /** The stored artifact of a composite key at a wiki-version hash and compiler version (id + merged payload in one read), or `null`. */
@@ -88,31 +137,31 @@ export interface BlueprintStorePort {
     compositeKey: string,
     versionsHash: string,
     compilerVersion: number,
-  ): Promise<{ readonly id: string; readonly payload: BlueprintArtifact['payload'] } | null>;
+  ): Promise<{ readonly id: Uuid; readonly payload: BlueprintArtifact['payload'] } | null>;
   /** Insert-or-get of the immutable artifact (`ON CONFLICT DO NOTHING`), returns its id. */
-  persistBlueprint(artifact: BlueprintArtifact, specId: string, originRuleId: string): Promise<string>;
+  persistBlueprint(artifact: BlueprintArtifact, specId: string, originRuleId: string): Promise<Uuid>;
   /** ELIGIBLE / WITH_CONDITIONS: one transaction (slot groups, checklist, links, deadline timers, status). */
   applyEligible(args: {
-    readonly applicationId: string;
-    readonly blueprintId: string;
+    readonly applicationId: Uuid;
+    readonly blueprintId: Uuid;
     readonly verdict: 'ELIGIBLE' | 'ELIGIBLE_WITH_CONDITIONS';
     readonly conditions: readonly string[];
   }): Promise<ApplyOutcome>;
   /** INELIGIBLE: remember which blueprint decided it (only while the application is still resolving / in ops review). */
-  linkBlueprint(applicationId: string, blueprintId: string): Promise<void>;
-  recordIneligibleReasons(applicationId: string, reasons: readonly string[]): Promise<void>;
+  linkBlueprint(applicationId: Uuid, blueprintId: Uuid): Promise<void>;
+  recordIneligibleReasons(applicationId: Uuid, reasons: readonly string[]): Promise<void>;
   /** CAS `PAID_RESOLVING_REQ -> OPS_REVIEW_REQ`; `moved: false` when the application is no longer resolving (with its status). */
-  markOpsReview(applicationId: string): Promise<OpsReviewMove>;
-  scheduleConsolidatedNotice(orderId: string, runAt: Date): Promise<void>;
-  cancelConsolidatedNotice(orderId: string): Promise<ConsolidatedCancel>;
-  siblings(orderId: string): Promise<OrderSiblingState>;
+  markOpsReview(applicationId: Uuid): Promise<OpsReviewMove>;
+  scheduleConsolidatedNotice(orderId: Uuid, runAt: Date): Promise<void>;
+  cancelConsolidatedNotice(orderId: Uuid): Promise<ConsolidatedCancel>;
+  siblings(orderId: Uuid): Promise<OrderSiblingState>;
 }
 
 export type NoticeRequest =
   | {
       readonly kind: 'CHECKLIST_READY';
-      readonly dedupeKey: string;
-      readonly applicationIds: readonly string[];
+      readonly dedupeKey: DurableKey;
+      readonly applicationIds: readonly Uuid[];
     }
   /**
    * The immediate Scenario A notice, sent once when the item enters `CREDITED_INELIGIBLE` (TECH_CONSULT-12 MEDIUM-2).
@@ -120,18 +169,18 @@ export type NoticeRequest =
    */
   | {
       readonly kind: 'SCENARIO_A_GENERIC';
-      readonly dedupeKey: string;
-      readonly orderItemId: string;
+      readonly dedupeKey: DurableKey;
+      readonly orderItemId: Uuid;
       readonly zeroCash: boolean;
     }
   /** WF-07: the 48 h reminder, sent only while the choice is still pending. */
-  | { readonly kind: 'SCENARIO_A_REMINDER'; readonly dedupeKey: string; readonly orderItemId: string }
+  | { readonly kind: 'SCENARIO_A_REMINDER'; readonly dedupeKey: DurableKey; readonly orderItemId: Uuid }
   /** Every mandatory document of the application is validated (WF-04 moved it to READY_TO_SUBMIT). */
-  | { readonly kind: 'READY_TO_SUBMIT'; readonly dedupeKey: string; readonly applicationId: string }
+  | { readonly kind: 'READY_TO_SUBMIT'; readonly dedupeKey: DurableKey; readonly applicationId: Uuid }
   /** A document was rejected or needs a human glance: tell the applicant what to fix. */
-  | { readonly kind: 'DOC_ISSUE'; readonly dedupeKey: string; readonly documentId: string }
+  | { readonly kind: 'DOC_ISSUE'; readonly dedupeKey: DurableKey; readonly documentId: Uuid }
   /** WF-21 `PORTAL_CHECK_7D`: look at the university portal / the personal inbox (sent only while the reminder is still wanted). */
-  | { readonly kind: 'PORTAL_CHECK_REMINDER'; readonly dedupeKey: string; readonly applicationId: string };
+  | { readonly kind: 'PORTAL_CHECK_REMINDER'; readonly dedupeKey: DurableKey; readonly applicationId: Uuid };
 
 /** Starts the durable WF-07 notice sender under the request's dedupe key (a second start of the same key joins it). */
 export interface NoticePort {

@@ -10,6 +10,8 @@
  * `maxAttempts` it is dead-lettered (cancelled, P1 `DUE_TIMER_DEAD_LETTER`). Attempt state lives in `payload_json`
  * (`_attempts`, `_first_run_at`, `_dead_letter`): no DDL.
  */
+import { APPLICATION_TIMER_LIVE } from '../domain/timer-liveness.js';
+
 export type TimerKind =
   | 'COMMERCE_DRIVE'
   | 'ORDER_PAYMENT_WINDOW'
@@ -49,6 +51,11 @@ export type TimerHandler = (timer: DueTimer) => Promise<void>;
 export interface DueTimerStore {
   /** Claims up to `limit` due, unfired, uncancelled timers of `kinds` (stale claims older than 5 min reclaimable). */
   claimDue(asOfUtc: Date, limit: number, kinds: readonly TimerKind[]): Promise<DueTimer[]>;
+  /**
+   * Cancels a claimed timer whose application is no longer in one of `liveStatuses` (or is gone) and marks it suppressed; `true`
+   * when it was suppressed (the handler must not run).
+   */
+  suppressIfStale(timerId: string, liveStatuses: readonly string[]): Promise<boolean>;
   markFired(id: string): Promise<void>;
   /** Counts a failed dispatch: releases the claim and moves `run_at` to `nextRunAt`, or dead-letters the timer. */
   recordFailure(id: string, attempts: number, nextRunAt: Date, deadLetter: boolean): Promise<void>;
@@ -125,6 +132,16 @@ export class DueTimerRunner {
     const queue = [...due];
     const dispatch = async (timer: DueTimer): Promise<void> => {
       const handler = this.handlers[timer.kind];
+      const live = APPLICATION_TIMER_LIVE[timer.kind];
+      if (live !== undefined && (await this.store.suppressIfStale(timer.id, live))) {
+        this.log({
+          event: 'DUE_TIMER_SUPPRESSED_STALE',
+          severity: 'P3',
+          kind: timer.kind,
+          timerId: timer.id,
+        });
+        return;
+      }
       try {
         if (handler === undefined) throw new Error(`no handler for ${timer.kind}`);
         await withDeadline(handler(timer), this.policy.dispatchDeadlineMs);

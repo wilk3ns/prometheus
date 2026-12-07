@@ -303,10 +303,10 @@ describe('[T5-M-C][TC-16] verdict reuse and post-verdict effects', () => {
           .executeTakeFirstOrThrow();
       expect((await item()).linked_document_id).toBeNull();
       // a young failure is left alone (control), an old one is re-driven
-      // the sweep is shared with the other documents of the database: ask whether THIS document got a fresh run (the restart window id)
+      // the sweep is shared with the other documents of the database: ask whether THIS document got a fresh run. [H7: superseded] the run
+      // id is no longer a clock bucket (`floor(now/10min)+1`): the sweep reads the engine's workflow table and the first re-drive is run 1
       const restarted = async (): Promise<boolean> =>
-        (await h.runtime.vault.validation?.workflowState(d.id, Math.floor(Date.now() / 600_000) + 1)) !==
-        'NONE';
+        (await h.runtime.vault.validation?.workflowState(d.id, 1)) !== 'NONE';
       await h.runtime.vault.restartSweep();
       expect(await restarted()).toBe(false);
       await sql`UPDATE vault.document SET updated_at = now() - interval '30 minutes' WHERE id = ${d.id}::uuid`.execute(

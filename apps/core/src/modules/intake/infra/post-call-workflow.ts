@@ -1,5 +1,16 @@
 import { DBOS } from '@dbos-inc/dbos-sdk';
+import { durableStep, durableWorkflow } from '../../../durable/dbos.js';
+import {
+  toUuid,
+  toVendorConversationId,
+  type AssertDurable,
+  type DurableKey,
+  type Uuid,
+  type VendorConversationId,
+} from '../../../durable/durable-types.js';
+import { durableKey, vendorPurgeKey } from '../../../durable/keys.js';
 import type { PostCallSteps, VendorAudioOutcome } from '../app/post-call.js';
+import type { VoiceAgentProfile } from '@prometheus/contracts';
 import type { PostCallSummary, PostCallWorkflowPort, VendorPurgeTarget } from '../app/ports.js';
 
 /**
@@ -37,9 +48,36 @@ export function retryDelays(policy: VendorRetryPolicy): number[] {
   return delays;
 }
 
-export function postCallWorkflowId(conversationId: string): string {
-  return `voice-post-call:${conversationId}`;
+export function postCallWorkflowId(conversationId: string): DurableKey {
+  return durableKey('voice-post-call', toVendorConversationId(conversationId));
 }
+
+/** The vendor's call status as a closed set: the raw status is free text of a third party and never crosses the durable boundary. */
+const ENDED_REASONS = ['done', 'failed', 'processing', 'initiated', 'in-progress', 'SWEPT_EXPIRED'] as const;
+type EndedReason = (typeof ENDED_REASONS)[number] | 'OTHER';
+const endedReasonOf = (raw: string): EndedReason => ENDED_REASONS.find((r) => r === raw) ?? 'OTHER';
+
+/** A slot-window purge target with epoch-ms instants (an ISO string is not a Durable value). */
+type DurablePurgeTarget =
+  | { readonly kind: 'CONVERSATION'; readonly conversationId: VendorConversationId }
+  | {
+      readonly kind: 'SLOT_WINDOW';
+      readonly slotId: Uuid;
+      readonly profile: VoiceAgentProfile;
+      readonly acquiredAtMs: number;
+      readonly expiresAtMs: number;
+    };
+
+const durableTargetOf = (t: VendorPurgeTarget): DurablePurgeTarget =>
+  t.kind === 'CONVERSATION'
+    ? { kind: 'CONVERSATION', conversationId: toVendorConversationId(t.conversationId) }
+    : {
+        kind: 'SLOT_WINDOW',
+        slotId: toUuid(t.slotId),
+        profile: t.profile,
+        acquiredAtMs: Date.parse(t.acquiredAt),
+        expiresAtMs: Date.parse(t.expiresAt),
+      };
 
 export function registerPostCallWorkflow(
   steps: PostCallSteps,
@@ -48,15 +86,18 @@ export function registerPostCallWorkflow(
   const delays = retryDelays(policy);
 
   /** Runs `attempt` as checkpointed steps with durable sleeps in between; `null` once every attempt failed. */
-  async function withLongRetry<T>(name: string, key: string, attempt: () => Promise<T>): Promise<T | null> {
+  async function withLongRetry<T>(
+    name: string,
+    key: string,
+    attempt: () => Promise<T>,
+    ...durable: AssertDurable<T>
+  ): Promise<T | null> {
     for (let i = 0; ; i += 1) {
       try {
-        return await DBOS.runStep(attempt, { name: `${name}-${i}` });
+        return await durableStep(`${name}-${i}`, attempt, {}, ...durable);
       } catch {
         if (i >= delays.length) {
-          await DBOS.runStep(() => Promise.resolve(steps.alertDeletionFailed(key, i + 1)), {
-            name: `${name}-alert`,
-          });
+          await durableStep(`${name}-alert`, () => Promise.resolve(steps.alertDeletionFailed(key, i + 1)));
           return null;
         }
         await DBOS.sleep(delays[i] ?? policy.maxDelayMs);
@@ -64,24 +105,22 @@ export function registerPostCallWorkflow(
     }
   }
 
-  const wf11 = DBOS.registerWorkflow(
+  const wf11 = durableWorkflow(
+    'WF-11.VoicePostCall',
     async (
-      conversationId: string,
-      slotId: string,
+      conversationId: VendorConversationId,
+      slotId: Uuid,
       durationSeconds: number,
-      endedReason: string,
+      endedReason: EndedReason,
       mode: 'VERIFIED' | 'EXPIRED',
     ) => {
-      const reconciled = await DBOS.runStep(
-        () => steps.reconcile(slotId, durationSeconds, endedReason, mode),
-        {
-          name: 'reconcile-slot-and-quota',
-        },
+      const reconciled = await durableStep('reconcile-slot-and-quota', () =>
+        steps.reconcile(slotId, durationSeconds, endedReason, mode),
       );
       // HIGH-5: the spend is booked before any vendor call can fail
-      const platform = await DBOS.runStep(() => steps.meterPlatform(slotId, durationSeconds), {
-        name: 'meter-platform-cost',
-      });
+      const platform = await durableStep('meter-platform-cost', () =>
+        steps.meterPlatform(slotId, durationSeconds),
+      );
       const vendor: VendorAudioOutcome | null = await withLongRetry(
         'verify-no-audio-and-delete',
         conversationId,
@@ -90,7 +129,7 @@ export function registerPostCallWorkflow(
       const metered =
         vendor === null
           ? platform
-          : await DBOS.runStep(() => steps.meterLlm(slotId, vendor.llmCostUsd), { name: 'meter-llm-cost' });
+          : await durableStep('meter-llm-cost', () => steps.meterLlm(slotId, vendor.llmCostUsd));
       const summary: PostCallSummary = {
         workflowId: postCallWorkflowId(conversationId),
         applied: reconciled.applied,
@@ -101,45 +140,48 @@ export function registerPostCallWorkflow(
       };
       return summary;
     },
-    { name: 'WF-11.VoicePostCall' },
   );
 
-  const purge = DBOS.registerWorkflow(
-    async (target: VendorPurgeTarget) => {
-      let conversationId: string | null = target.kind === 'CONVERSATION' ? target.conversationId : null;
-      if (target.kind === 'SLOT_WINDOW') {
-        const found = await withLongRetry('find-slot-conversation', target.slotId, () =>
-          steps.findConversationForSlot({
-            slotId: target.slotId,
-            profile: target.profile,
-            acquiredAt: target.acquiredAt,
-            expiresAt: target.expiresAt,
-          }),
-        );
-        conversationId = found ?? null;
-      }
-      if (conversationId === null) return { deleted: false, conversation: false };
-      const id = conversationId;
-      const done = await withLongRetry('purge-conversation', id, () => steps.deleteUnconditionally(id));
-      return { deleted: done !== null, conversation: true };
-    },
-    { name: 'WF-11V.VoiceVendorPurge' },
-  );
+  const purge = durableWorkflow('WF-11V.VoiceVendorPurge', async (target: DurablePurgeTarget) => {
+    let conversationId: VendorConversationId | null =
+      target.kind === 'CONVERSATION' ? target.conversationId : null;
+    if (target.kind === 'SLOT_WINDOW') {
+      const found = await withLongRetry('find-slot-conversation', target.slotId, async () => {
+        const id = await steps.findConversationForSlot({
+          slotId: target.slotId,
+          profile: target.profile,
+          acquiredAt: new Date(target.acquiredAtMs).toISOString(),
+          expiresAt: new Date(target.expiresAtMs).toISOString(),
+        });
+        return id === null ? null : toVendorConversationId(id);
+      });
+      conversationId = found ?? null;
+    }
+    if (conversationId === null) return { deleted: false, conversation: false };
+    const id = conversationId;
+    const done = await withLongRetry('purge-conversation', id, async () => {
+      await steps.deleteUnconditionally(id);
+      return true as const;
+    });
+    return { deleted: done !== null, conversation: true };
+  });
 
   return {
     async start(args) {
-      const handle = await DBOS.startWorkflow(wf11, { workflowID: postCallWorkflowId(args.conversationId) })(
-        args.conversationId,
-        args.slotId,
+      const conversationId = toVendorConversationId(args.conversationId);
+      const handle = await DBOS.startWorkflow(wf11, { workflowID: postCallWorkflowId(conversationId) })(
+        conversationId,
+        toUuid(args.slotId),
         args.durationSeconds,
-        args.endedReason,
+        endedReasonOf(args.endedReason),
         args.mode,
       );
       return { workflowId: handle.workflowID, result: handle.getResult() };
     },
     async enqueueVendorPurge(target, tag) {
-      const key = target.kind === 'CONVERSATION' ? target.conversationId : target.slotId;
-      await DBOS.startWorkflow(purge, { workflowID: `voice-vendor-purge:${key}:${tag}` })(target);
+      const durable = durableTargetOf(target);
+      const key = durable.kind === 'CONVERSATION' ? durable.conversationId : durable.slotId;
+      await DBOS.startWorkflow(purge, { workflowID: vendorPurgeKey(key, tag) })(durable);
     },
   };
 }

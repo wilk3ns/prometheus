@@ -1,3 +1,4 @@
+import { toUuid } from '../src/durable/durable-types.js';
 import { randomUUID } from 'node:crypto';
 import { sql, type KyselyPlugin } from 'kysely';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -63,7 +64,7 @@ describe('[T5-M-B][cycle 2] WF-02 / WF-07 hardening', () => {
         // a compile that fails permanently for the programmes in POISONED (a deterministic bug in the wiki read)
         blueprintWiki: (real): BlueprintWikiPort => ({
           resolveRefs: (facts) => real.resolveRefs(facts),
-          requestVerify: (refs, season) => real.requestVerify(refs, season),
+          requestVerify: (facts, refs) => real.requestVerify(facts, refs),
           loadSources: (facts, refs) =>
             POISONED.has(facts.programId)
               ? Promise.reject(new Error('deterministic compile failure'))
@@ -166,7 +167,7 @@ describe('[T5-M-B][cycle 2] WF-02 / WF-07 hardening', () => {
     });
   /** The inline runner of an engine that retries a step that threw (DBOS): a crash after the commit replays the step. */
   const replayIo: DurableIo = {
-    step: async (_name, fn) => {
+    step: async (_name, fn, ..._durable) => {
       for (let attempt = 1; ; attempt += 1) {
         try {
           return await fn();
@@ -465,17 +466,17 @@ describe('[T5-M-B][cycle 2] WF-02 / WF-07 hardening', () => {
     it('CANCELLED for a pending timer, NO_TIMER for an order that never armed one, LOST once a handler claimed or fired it (the claimed timer is NOT cancelled)', async () => {
       const st = store();
       const order = randomUUID();
-      expect(await st.cancelConsolidatedNotice(order)).toBe('NO_TIMER');
-      await st.scheduleConsolidatedNotice(order, new Date(Date.now() + 180_000));
-      expect(await st.cancelConsolidatedNotice(order)).toBe('CANCELLED');
-      expect(await st.cancelConsolidatedNotice(order)).toBe('CANCELLED'); // a replay / racing sibling: still ours to notify
+      expect(await st.cancelConsolidatedNotice(toUuid(order))).toBe('NO_TIMER');
+      await st.scheduleConsolidatedNotice(toUuid(order), new Date(Date.now() + 180_000));
+      expect(await st.cancelConsolidatedNotice(toUuid(order))).toBe('CANCELLED');
+      expect(await st.cancelConsolidatedNotice(toUuid(order))).toBe('CANCELLED'); // a replay / racing sibling: still ours to notify
       const claimed = randomUUID();
-      await st.scheduleConsolidatedNotice(claimed, new Date(Date.now() + 180_000));
+      await st.scheduleConsolidatedNotice(toUuid(claimed), new Date(Date.now() + 180_000));
       await sql`UPDATE apps.due_timer SET claimed_at = now() WHERE dedupe_key = ${`blueprint-consolidate:${claimed}`}`.execute(
         db(),
       );
-      expect((await st.siblings(claimed)).consolidatedTimerFired).toBe(true); // claimed counts as fired
-      expect(await st.cancelConsolidatedNotice(claimed)).toBe('LOST');
+      expect((await st.siblings(toUuid(claimed))).consolidatedTimerFired).toBe(true); // claimed counts as fired
+      expect(await st.cancelConsolidatedNotice(toUuid(claimed))).toBe('LOST');
       const row = await db()
         .selectFrom('apps.due_timer')
         .select('cancelled_at')
@@ -483,11 +484,11 @@ describe('[T5-M-B][cycle 2] WF-02 / WF-07 hardening', () => {
         .executeTakeFirstOrThrow();
       expect(row.cancelled_at).toBeNull();
       const fired = randomUUID();
-      await st.scheduleConsolidatedNotice(fired, new Date(Date.now() - 1_000));
+      await st.scheduleConsolidatedNotice(toUuid(fired), new Date(Date.now() - 1_000));
       await sql`UPDATE apps.due_timer SET fired_at = now() WHERE dedupe_key = ${`blueprint-consolidate:${fired}`}`.execute(
         db(),
       );
-      expect(await st.cancelConsolidatedNotice(fired)).toBe('LOST');
+      expect(await st.cancelConsolidatedNotice(toUuid(fired))).toBe('LOST');
     });
 
     it('barrier: the handler CLAIMED the timer and has not sent yet; the late application settles -> an individual notice, the timer is not cancelled, no second consolidated send', async () => {
@@ -553,9 +554,11 @@ describe('[T5-M-B][cycle 2] WF-02 / WF-07 hardening', () => {
         }
         return r;
       };
-      expect(await resolverOver(real, notices, events).resolve(replayIo, filler.id)).toBe('COLLECTING_DOCS');
+      expect(await resolverOver(real, notices, events).resolve(replayIo, toUuid(filler.id))).toBe(
+        'COLLECTING_DOCS',
+      );
       expect(notices).toEqual([]); // the target is still resolving
-      expect(await resolverOver(crashing, notices, events).resolve(replayIo, target.id)).toBe(
+      expect(await resolverOver(crashing, notices, events).resolve(replayIo, toUuid(target.id))).toBe(
         'COLLECTING_DOCS',
       );
       expect(crashed).toBe(true);
@@ -591,8 +594,10 @@ describe('[T5-M-B][cycle 2] WF-02 / WF-07 hardening', () => {
         }
         return r;
       };
-      expect(await resolverOver(real, notices, events).resolve(replayIo, filler.id)).toBe('COLLECTING_DOCS');
-      expect(await resolverOver(crashing, notices, events).resolve(replayIo, target.id)).toBe(
+      expect(await resolverOver(real, notices, events).resolve(replayIo, toUuid(filler.id))).toBe(
+        'COLLECTING_DOCS',
+      );
+      expect(await resolverOver(crashing, notices, events).resolve(replayIo, toUuid(target.id))).toBe(
         'OPS_QUARANTINED',
       );
       expect(crashed).toBe(true);
@@ -617,7 +622,7 @@ describe('[T5-M-B][cycle 2] WF-02 / WF-07 hardening', () => {
       () => new Date(),
       () => undefined,
     );
-    const facts = await store.loadFacts(app.id);
+    const facts = await store.loadFacts(toUuid(app.id));
     if (facts === null) throw new Error('facts expected');
     const plain = new KyselyBlueprintWiki(db());
     const refs = (await plain.resolveRefs(facts)).refs;

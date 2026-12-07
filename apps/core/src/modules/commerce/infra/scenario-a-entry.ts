@@ -1,6 +1,7 @@
 import type { DB } from '@prometheus/db';
 import type { IdGen } from '@prometheus/kernel';
 import { sql, type Transaction } from 'kysely';
+import { toUuid } from '../../../durable/durable-types.js';
 import {
   scheduleTimerIn,
   lockApplicationIn,
@@ -85,7 +86,11 @@ export class KyselyScenarioAEntryStore implements IneligibilityPort {
         lockedItemId: item.id,
       })
     )
-      return { kind: 'ALREADY_ENTERED', itemId: item.id, zeroCash: isZeroCash(entitled, promoBacked) };
+      return {
+        kind: 'ALREADY_ENTERED',
+        itemId: toUuid(item.id),
+        zeroCash: isZeroCash(entitled, promoBacked),
+      };
     const frozen = await trx
       .selectFrom('apps.application')
       .select(sql<number | null>`(matched_profile_snapshot_json ->> 'profile_version')::int`.as('v'))
@@ -118,7 +123,7 @@ export class KyselyScenarioAEntryStore implements IneligibilityPort {
         applicationId: app.id,
         itemId: item.id,
       });
-      return { kind: 'ZERO_CASH', itemId: item.id };
+      return { kind: 'ZERO_CASH', itemId: toUuid(item.id) };
     }
     await trx
       .updateTable('commerce.order_item')
@@ -131,6 +136,6 @@ export class KyselyScenarioAEntryStore implements IneligibilityPort {
       targetId: item.id,
       runAt: new Date(this.now().getTime() + SCENARIO_A_REMINDER_MS),
     });
-    return { kind: 'CHOICE_PENDING', itemId: item.id };
+    return { kind: 'CHOICE_PENDING', itemId: toUuid(item.id) };
   }
 }

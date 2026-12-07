@@ -264,6 +264,16 @@ export class KyselyDueTimerStore implements DueTimerStore {
     return rows.map(toTimer).sort((a, b) => a.runAt.getTime() - b.runAt.getTime());
   }
 
+  async suppressIfStale(timerId: string, liveStatuses: readonly string[]): Promise<boolean> {
+    const { rows } = await sql<{ id: string }>`
+      UPDATE apps.due_timer t
+         SET cancelled_at = now(), payload_json = payload_json || '{"_suppressed":"STALE_STATUS"}'::jsonb
+       WHERE t.id = ${timerId}::uuid AND t.fired_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM apps.application a WHERE a.id = t.target_id AND a.status = ANY(${[...liveStatuses]}::text[]))
+   RETURNING t.id`.execute(this.db);
+    return rows.length > 0;
+  }
+
   async markFired(id: string): Promise<void> {
     await this.db
       .updateTable('apps.due_timer')

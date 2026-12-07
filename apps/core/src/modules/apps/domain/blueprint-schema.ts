@@ -72,7 +72,12 @@ export const BlueprintPayloadSchema: z.ZodType<BlueprintPayload> = z.object({
       constraints: DocumentConstraints,
     }),
   ),
-  minor_consents: z.array(MinorConsentFact.extend({ source: z.enum(['ORIGIN', 'UNIVERSITY', 'CITY']) })),
+  minor_consents: z.array(
+    MinorConsentFact.extend({
+      source: z.enum(['ORIGIN', 'UNIVERSITY', 'CITY']),
+      phase: z.enum(['SUBMISSION', 'POST_ADMISSION', 'ON_ARRIVAL']).default('SUBMISSION'),
+    }),
+  ),
 });
 
 /** What the Valkey cache holds per composite key and node-version set. */

@@ -171,7 +171,7 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
     const base = Date.now();
     for (let i = 0; i < 100; i += 1) {
       await scheduleTimerIn(db(), ids, {
-        kind: 'PORTAL_CHECK_7D',
+        kind: 'REWARD_VEST_72H',
         dedupeKey: `m6-bad:${tag}:${i}`,
         targetId: randomUUID(),
         runAt: new Date(base - 3_600_000 + i),
@@ -179,7 +179,7 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
     }
     const goodTarget = randomUUID();
     await scheduleTimerIn(db(), ids, {
-      kind: 'DEADLINE_14D',
+      kind: 'CREDIT_EXPIRY',
       dedupeKey: `m6-good:${tag}`,
       targetId: goodTarget,
       runAt: new Date(base - 60_000),
@@ -189,8 +189,8 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
     const runner = new DueTimerRunner(
       new KyselyDueTimerStore(db()),
       {
-        PORTAL_CHECK_7D: () => Promise.reject(new Error('always fails')),
-        DEADLINE_14D: (t) => {
+        REWARD_VEST_72H: () => Promise.reject(new Error('always fails')),
+        CREDIT_EXPIRY: (t) => {
           fired.push(t.targetId);
           return Promise.resolve();
         },
@@ -329,7 +329,7 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
   it('[M-6] a hanging dispatch is cut at the deadline and the sweep goes on', async () => {
     const ids = createUuidV7Generator(systemClock);
     const tag = randomUUID();
-    for (const kind of ['PORTAL_CHECK_7D', 'DEADLINE_14D'] as const)
+    for (const kind of ['REWARD_VEST_72H', 'CREDIT_EXPIRY'] as const)
       await scheduleTimerIn(db(), ids, {
         kind,
         dedupeKey: `hang:${tag}:${kind}`,
@@ -338,7 +338,7 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
       });
     const runner = new DueTimerRunner(
       new KyselyDueTimerStore(db()),
-      { PORTAL_CHECK_7D: () => new Promise<void>(() => undefined), DEADLINE_14D: () => Promise.resolve() },
+      { REWARD_VEST_72H: () => new Promise<void>(() => undefined), CREDIT_EXPIRY: () => Promise.resolve() },
       () => undefined,
       {
         batchSize: 10,

@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { sql } from 'kysely';
 import { ROUTES } from '@prometheus/ai';
 import { connectAs, type Database } from '@prometheus/db';
+import { scanDbosCore } from '../../packages/db/test/dbos-canary.js';
 import { computeVatCreditNoteReduction } from '../../apps/core/src/modules/commerce/domain/vat-credit-note.js';
 import { GOLDEN_FILES, goldenPath, seedPath } from './test/support/golden.js';
 import {
@@ -1151,6 +1152,10 @@ async function main(): Promise<void> {
           );
           check(hits === '0', `dbos_core holds no "${needle}"`, hits);
         }
+        // [T6 M-0 / G9] the dynamic canary scan: every text-like column of every dbos_core table (discovered, not listed) holds no
+        // snapshot / name / contact / identity / extracted-text KEY, and none of this run's applicant values in any encoding
+        const canary = scanDbosCore(adminQuery, []);
+        check(canary.length === 0, 'dbos_core canary scan = 0 hits', canary.slice(0, 5));
         // the applicant UUID: none in any WF-04 step output or input (TC-14 HIGH-1). WF-02's `load` step still carries it: reported, not asserted
         // (the tranche-wide "durable step outputs carry no personal data" rule is an open upstream proposal; UPSTREAM_FLAGS of the handoff)
         for (const id of [u2.applicantId, a.applicantId]) {

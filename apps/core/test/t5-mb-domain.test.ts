@@ -1,3 +1,5 @@
+import type { Uuid } from '../src/durable/durable-types.js';
+import { uuidOf } from './support/ids.js';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { renderCopy } from '@prometheus/copy';
@@ -19,6 +21,8 @@ import {
   NoticeSender,
   reasonLabel,
   type ApplicationFacts,
+  type ApplicationStatusOrMissing,
+  type BlueprintHead,
   type ConsolidatedCancel,
   type OpsReviewMove,
   type BlueprintSources,
@@ -141,7 +145,13 @@ const ref = (
   nodeKey: string,
   version = 1,
   depth: NodeRef['depth'] = 'DEEP_VERIFIED',
-): NodeRef => ({ layer, nodeKey, version, depth });
+): NodeRef => ({
+  layer,
+  nodeId: layer === 'CITY' || layer === 'UNIVERSITY' ? nodeKey : uuidOf(nodeKey),
+  nodeKey,
+  version,
+  depth,
+});
 const REFS: NodeRef[] = [
   ref('COUNTRY', 'TR:2027-FALL'),
   ref('CITY', 'TR-X'),
@@ -491,11 +501,18 @@ const PROFILE = {
   exams: [],
   is_minor: false,
 };
+const SPEC_ID = uuidOf('u:bsc:2027-FALL');
+const APP_1 = uuidOf('app-1');
+const APP_2 = uuidOf('app-2');
+const ORD_1 = uuidOf('ord-1');
+const ITEM_1 = uuidOf('item-1');
+const BP_1 = uuidOf('bp-1');
+const TM_1 = uuidOf('tm-1');
 const FACTS: ApplicationFacts = {
-  id: 'app-1',
+  id: APP_1,
   applicantId: 'ap-1',
-  orderId: 'ord-1',
-  orderItemId: 'item-1',
+  orderId: ORD_1,
+  orderItemId: ITEM_1,
   status: 'PAID_RESOLVING_REQ',
   programId: 'u:bsc',
   specId: 'spec-1',
@@ -506,10 +523,20 @@ const FACTS: ApplicationFacts = {
   createdAt: new Date('2026-12-06T00:00:00Z'),
 };
 
+/** The durable face of a facts fixture (what `loadHead` reads from the same row). */
+const headOf = (f: ApplicationFacts): BlueprintHead => ({
+  applicationId: f.id,
+  orderId: f.orderId,
+  status: f.status,
+  hasSnapshot: f.snapshot !== null,
+  profileVersion: f.snapshot?.profile_version ?? null,
+  pricedProfileVersion: f.pricedProfileVersion,
+});
+
 type EnterAnswer =
-  | { kind: 'CHOICE_PENDING'; itemId: string }
-  | { kind: 'ZERO_CASH'; itemId: string }
-  | { kind: 'ALREADY_ENTERED'; itemId: string; zeroCash: boolean }
+  | { kind: 'CHOICE_PENDING'; itemId: Uuid }
+  | { kind: 'ZERO_CASH'; itemId: Uuid }
+  | { kind: 'ALREADY_ENTERED'; itemId: Uuid; zeroCash: boolean }
   | { kind: 'STALE'; reason: 'APP_NOT_RESOLVING' | 'ITEM_NOT_ACTIVE' | 'PROFILE_DRIFT' | 'SNAPSHOT_MISSING' }
   | { kind: 'NOT_FOUND' };
 
@@ -525,7 +552,7 @@ interface BuildOptions {
   /** Answers of `applyEligible` / `markOpsReview` / `cancelConsolidatedNotice` (default: this run won each CAS). */
   apply?: Array<
     | { kind: 'APPLIED'; status: 'COLLECTING_DOCS' | 'READY_TO_SUBMIT' }
-    | { kind: 'NOT_RESOLVING'; status: string }
+    | { kind: 'NOT_RESOLVING'; status: ApplicationStatusOrMissing }
   >;
   /** Facts the SECOND and later `loadFacts` calls return (a profile edit between two reads). */
   reload?: ApplicationFacts;
@@ -571,23 +598,36 @@ function build(opts: BuildOptions) {
           : { sources: opts.src ?? sources(), specId: 'spec-1', originRuleId: 'rule-1' },
       );
     },
-    requestVerify: (refs) => {
-      calls.requests.push(...refs.map((r) => `${r.layer}:${r.nodeKey}:${r.version}`));
+    requestVerify: (_facts, refs) => {
+      calls.requests.push(...refs.map((r) => `${r.layer}:${r.nodeId}:${r.version}`));
       return Promise.resolve();
     },
   };
   const store: BlueprintStorePort = {
-    loadFacts: () => {
+    loadHead: () => {
       calls.loads += 1;
-      if (calls.loads > 1 && opts.reload !== undefined) return Promise.resolve(opts.reload);
-      return Promise.resolve(opts.facts === undefined ? FACTS : opts.facts);
+      const facts =
+        calls.loads > 1 && opts.reload !== undefined
+          ? opts.reload
+          : opts.facts === undefined
+            ? FACTS
+            : opts.facts;
+      return Promise.resolve(facts === null ? null : headOf(facts));
     },
+    loadFacts: () =>
+      Promise.resolve(
+        calls.loads > 1 && opts.reload !== undefined
+          ? opts.reload
+          : opts.facts === undefined
+            ? FACTS
+            : opts.facts,
+      ),
     statusOf: () => Promise.resolve('PAID_RESOLVING_REQ'),
     findBlueprint: (_key, _hash, compilerVersion) => (
       calls.found.push(compilerVersion),
       Promise.resolve(null)
     ),
-    persistBlueprint: (artifact) => (calls.persisted.push(artifact.compilerVersion), Promise.resolve('bp-1')),
+    persistBlueprint: (artifact) => (calls.persisted.push(artifact.compilerVersion), Promise.resolve(BP_1)),
     applyEligible: () => {
       const script = opts.apply ?? [{ kind: 'APPLIED' as const, status: 'COLLECTING_DOCS' as const }];
       const answer = script[Math.min(calls.applied, script.length - 1)];
@@ -616,7 +656,7 @@ function build(opts: BuildOptions) {
       Promise.resolve({
         total: 1,
         settled: 1,
-        ready: ['app-1'],
+        ready: [APP_1],
         consolidatedTimerFired: false,
         ...opts.siblings,
       }),
@@ -651,7 +691,7 @@ function build(opts: BuildOptions) {
     },
   });
   const io: DurableIo = {
-    step: (_n, fn) => fn(),
+    step: (_n, fn, ..._durable) => fn(),
     sleep: (ms) => {
       sleeps.push(ms);
       clock += ms;
@@ -666,8 +706,8 @@ describe('[T5-G4][H4,M1] the WF-02 wait loop never compiles from BASELINE', () =
 
   it('asks the inbox ONCE per node version, arms the 3-minute timer, polls every 15 s, stalls at 30 minutes (P1) and never compiles', async () => {
     const t = build({ rounds: [{ refs: baseline }] });
-    expect(await t.resolver.resolve(t.io, 'app-1')).toBe('OPS_STALLED');
-    expect(t.calls.requests).toEqual(['PROGRAM_SPEC:u:bsc:2027-FALL:2']);
+    expect(await t.resolver.resolve(t.io, APP_1)).toBe('OPS_STALLED');
+    expect(t.calls.requests).toEqual([`PROGRAM_SPEC:${SPEC_ID}:2`]);
     expect(t.calls.schedule).toBeGreaterThan(1); // idempotent re-arm, dedupe key per order
     expect(t.calls.loadSources).toBe(0);
     expect(t.calls.applied).toBe(0);
@@ -682,17 +722,17 @@ describe('[T5-G4][H4,M1] the WF-02 wait loop never compiles from BASELINE', () =
       refs: REFS.map((r, i) => (i === 4 ? { ...r, depth: 'BASELINE' as const, version: v } : r)),
     });
     const t = build({ rounds: [at(1), at(1), at(2), at(3), at(4), at(4)], tuning: { stallAfterMs: 60_000 } });
-    await t.resolver.resolve(t.io, 'app-1');
+    await t.resolver.resolve(t.io, APP_1);
     expect(t.calls.requests).toEqual([
-      'PROGRAM_SPEC:u:bsc:2027-FALL:1',
-      'PROGRAM_SPEC:u:bsc:2027-FALL:2',
-      'PROGRAM_SPEC:u:bsc:2027-FALL:3',
+      `PROGRAM_SPEC:${SPEC_ID}:1`,
+      `PROGRAM_SPEC:${SPEC_ID}:2`,
+      `PROGRAM_SPEC:${SPEC_ID}:3`,
     ]);
   });
 
   it('compiles only when every node is DEEP_VERIFIED (control for the loop): the same inputs, promoted, compile and apply once', async () => {
     const t = build({ rounds: [{ refs: baseline }, { refs: REFS }] });
-    expect(await t.resolver.resolve(t.io, 'app-1')).toBe('COLLECTING_DOCS');
+    expect(await t.resolver.resolve(t.io, APP_1)).toBe('COLLECTING_DOCS');
     expect(t.calls.loadSources).toBe(1);
     expect(t.calls.applied).toBe(1);
   });
@@ -701,42 +741,46 @@ describe('[T5-G4][H4,M1] the WF-02 wait loop never compiles from BASELINE', () =
     const q = build({
       rounds: [{ refs: REFS.map((r, i) => (i === 3 ? { ...r, depth: 'QUARANTINED' as const } : r)) }],
     });
-    expect(await q.resolver.resolve(q.io, 'app-1')).toBe('OPS_QUARANTINED');
+    expect(await q.resolver.resolve(q.io, APP_1)).toBe('OPS_QUARANTINED');
     expect(q.events.filter((e) => e['event'] === 'WIKI_QUARANTINE_BLUEPRINT_BLOCKED')).toHaveLength(1);
-    expect(q.events[0]).toMatchObject({ applicationId: 'app-1', layer: 'UNIVERSITY', nodeKey: 'u' });
+    expect(q.events[0]).toMatchObject({ applicationId: APP_1, layer: 'UNIVERSITY', nodeId: 'u' });
     expect(q.calls.requests).toEqual([]);
     expect(q.calls.loadSources).toBe(0);
     const m = build({ rounds: [{ refs: REFS.slice(0, 3), missing: ['UNIVERSITY'] }] });
-    expect(await m.resolver.resolve(m.io, 'app-1')).toBe('OPS_NODE_MISSING');
+    expect(await m.resolver.resolve(m.io, APP_1)).toBe('OPS_NODE_MISSING');
     expect(m.events.filter((e) => e['event'] === 'BLUEPRINT_NODE_MISSING')).toHaveLength(1);
   });
 });
 
 describe('[T5-G4][M1] consolidated unlock notice', () => {
   it('the last sibling to settle sends ONE notice for the ready applications and cancels the timer; an unsettled sibling waits', async () => {
-    const done = build({ siblings: { total: 3, settled: 3, ready: ['a', 'b'] } });
-    await done.resolver.resolve(done.io, 'app-1');
+    const done = build({ siblings: { total: 3, settled: 3, ready: [uuidOf('a'), uuidOf('b')] } });
+    await done.resolver.resolve(done.io, APP_1);
     expect(done.notices).toEqual([
-      { kind: 'CHECKLIST_READY', dedupeKey: 'notice:blueprint:ord-1', applicationIds: ['a', 'b'] },
+      {
+        kind: 'CHECKLIST_READY',
+        dedupeKey: `notice:blueprint:${ORD_1}`,
+        applicationIds: [uuidOf('a'), uuidOf('b')],
+      },
     ]);
     expect(done.calls.cancel).toBe(1);
-    const waiting = build({ siblings: { total: 3, settled: 2, ready: ['a'] } });
-    await waiting.resolver.resolve(waiting.io, 'app-1');
+    const waiting = build({ siblings: { total: 3, settled: 2, ready: [uuidOf('a')] } });
+    await waiting.resolver.resolve(waiting.io, APP_1);
     expect(waiting.notices).toEqual([]);
     expect(waiting.calls.cancel).toBe(0);
   });
 
   it('after the timer fired, a late application is told on its own (notice:blueprint:{application_id}); a non-ready one is not', async () => {
     const late = build({ siblings: { consolidatedTimerFired: true } });
-    await late.resolver.resolve(late.io, 'app-1');
+    await late.resolver.resolve(late.io, APP_1);
     expect(late.notices).toEqual([
-      { kind: 'CHECKLIST_READY', dedupeKey: 'notice:blueprint:app-1', applicationIds: ['app-1'] },
+      { kind: 'CHECKLIST_READY', dedupeKey: `notice:blueprint:${APP_1}`, applicationIds: [APP_1] },
     ]);
     const ops = build({
       siblings: { consolidatedTimerFired: true },
       rounds: [{ refs: REFS.map((r, i) => (i === 3 ? { ...r, depth: 'QUARANTINED' as const } : r)) }],
     });
-    await ops.resolver.resolve(ops.io, 'app-1');
+    await ops.resolver.resolve(ops.io, APP_1);
     expect(ops.notices).toEqual([]);
   });
 });
@@ -745,7 +789,7 @@ describe('[T5-G4][TECH_CONSULT-11 Q3,Q5,MEDIUM-1] per-reason handling of the Sce
   const ineligible = sources(REFS, { minGpa100: 95 });
   const run = (enter: EnterAnswer[], over: Partial<BuildOptions> = {}) => {
     const t = build({ src: ineligible, enter, ...over });
-    return { t, outcome: t.resolver.resolve(t.io, 'app-1') };
+    return { t, outcome: t.resolver.resolve(t.io, APP_1) };
   };
 
   it.each<[EnterAnswer, string, number, number]>([
@@ -773,14 +817,14 @@ describe('[T5-G4][TECH_CONSULT-11 Q3,Q5,MEDIUM-1] per-reason handling of the Sce
   });
 
   it('[MEDIUM-2] CHOICE_PENDING and a replayed ALREADY_ENTERED (choice still open) request the immediate choice notice under notice:scenario-a:{item}; the 48 h reminder timer stays in the commerce commit', async () => {
-    const a = run([{ kind: 'CHOICE_PENDING', itemId: 'item-1' }]);
+    const a = run([{ kind: 'CHOICE_PENDING', itemId: ITEM_1 }]);
     expect(await a.outcome).toBe('INELIGIBLE_CHOICE_PENDING');
-    const b = run([{ kind: 'ALREADY_ENTERED', itemId: 'item-1', zeroCash: false }]);
+    const b = run([{ kind: 'ALREADY_ENTERED', itemId: ITEM_1, zeroCash: false }]);
     expect(await b.outcome).toBe('INELIGIBLE_CHOICE_PENDING');
     const choice = {
       kind: 'SCENARIO_A_GENERIC',
-      dedupeKey: 'notice:scenario-a:item-1',
-      orderItemId: 'item-1',
+      dedupeKey: `notice:scenario-a:${ITEM_1}`,
+      orderItemId: ITEM_1,
       zeroCash: false,
     };
     expect(a.t.notices.filter((n) => n.kind === 'SCENARIO_A_GENERIC')).toEqual([choice]);
@@ -789,8 +833,8 @@ describe('[T5-G4][TECH_CONSULT-11 Q3,Q5,MEDIUM-1] per-reason handling of the Sce
 
   it('ZERO_CASH, and a replay of it (ALREADY_ENTERED zeroCash), request the same single notice key (title only: there is no choice to offer)', async () => {
     const answers: EnterAnswer[] = [
-      { kind: 'ZERO_CASH', itemId: 'item-1' },
-      { kind: 'ALREADY_ENTERED', itemId: 'item-1', zeroCash: true },
+      { kind: 'ZERO_CASH', itemId: ITEM_1 },
+      { kind: 'ALREADY_ENTERED', itemId: ITEM_1, zeroCash: true },
     ];
     for (const answer of answers) {
       const { t, outcome } = run([answer]);
@@ -798,8 +842,8 @@ describe('[T5-G4][TECH_CONSULT-11 Q3,Q5,MEDIUM-1] per-reason handling of the Sce
       expect(t.notices.filter((n) => n.kind === 'SCENARIO_A_GENERIC')).toEqual([
         {
           kind: 'SCENARIO_A_GENERIC',
-          dedupeKey: 'notice:scenario-a:item-1',
-          orderItemId: 'item-1',
+          dedupeKey: `notice:scenario-a:${ITEM_1}`,
+          orderItemId: ITEM_1,
           zeroCash: true,
         },
       ]);
@@ -808,19 +852,17 @@ describe('[T5-G4][TECH_CONSULT-11 Q3,Q5,MEDIUM-1] per-reason handling of the Sce
 
   it('a snapshot-less application never reaches the compile: OPS_REVIEW_REQ + one BLUEPRINT_SNAPSHOT_MISSING', async () => {
     const t = build({ facts: { ...FACTS, snapshot: null } });
-    expect(await t.resolver.resolve(t.io, 'app-1')).toBe('OPS_SNAPSHOT_MISSING');
-    expect(t.events).toEqual([
-      { event: 'BLUEPRINT_SNAPSHOT_MISSING', severity: 'P1', applicationId: 'app-1' },
-    ]);
+    expect(await t.resolver.resolve(t.io, APP_1)).toBe('OPS_SNAPSHOT_MISSING');
+    expect(t.events).toEqual([{ event: 'BLUEPRINT_SNAPSHOT_MISSING', severity: 'P1', applicationId: APP_1 }]);
     expect(t.calls.loadSources).toBe(0);
   });
 
   it('an application that already left PAID_RESOLVING_REQ, or does not exist, is terminated without a write', async () => {
     const done = build({ facts: { ...FACTS, status: 'COLLECTING_DOCS' } });
-    expect(await done.resolver.resolve(done.io, 'app-1')).toBe('NOT_RESOLVING');
+    expect(await done.resolver.resolve(done.io, APP_1)).toBe('NOT_RESOLVING');
     expect(done.calls.ops + done.calls.applied).toBe(0);
     const gone = build({ facts: null });
-    expect(await gone.resolver.resolve(gone.io, 'app-1')).toBe('NOT_FOUND');
+    expect(await gone.resolver.resolve(gone.io, APP_1)).toBe('NOT_FOUND');
     expect(gone.events[0]).toMatchObject({ event: 'BLUEPRINT_APPLICATION_NOT_FOUND', severity: 'P2' });
   });
 });
@@ -838,7 +880,7 @@ describe('[T5-G4][M3] WF-07 notices render VERBATIM COPY-U1 through the existing
     },
   };
   const events: Array<Record<string, unknown>> = [];
-  const sender = new NoticeSender(
+  const realSender = new NoticeSender(
     {
       checklistReady: (ids) =>
         Promise.resolve(
@@ -886,6 +928,8 @@ describe('[T5-G4][M3] WF-07 notices render VERBATIM COPY-U1 through the existing
     'https://app.example.test',
     (e) => events.push(e),
   );
+  /** The sender tests drive it with sentinel ids ('gone', 'muted'): the brands are a durable-boundary rule, not the sender's. */
+  const sender = { send: (r: object) => realSender.send(r as NoticeRequest) };
 
   it('[T5-M-C][carry 4] READY_TO_SUBMIT / PORTAL_CHECK_REMINDER / DOC_ISSUE render their msg.* keys verbatim; idempotency key = dedupe key; a muted reminder is skipped', async () => {
     sent.length = 0;
@@ -1033,7 +1077,7 @@ describe('[T5-G4][M3] WF-07 notices render VERBATIM COPY-U1 through the existing
 
 describe('[T5-G4][WF-21] application timer handlers', () => {
   const statuses: Record<string, string> = {
-    'app-1': 'COLLECTING_DOCS',
+    [APP_1]: 'COLLECTING_DOCS',
     'app-ready': 'READY_TO_SUBMIT',
     'app-closed': 'SWAPPED_CLOSED',
     'app-ops': 'OPS_REVIEW_REQ',
@@ -1043,7 +1087,8 @@ describe('[T5-G4][WF-21] application timer handlers', () => {
   const logs: Array<Record<string, unknown>> = [];
   const handlers = applicationTimerHandlers({
     store: {
-      siblings: () => Promise.resolve({ total: 2, settled: 1, ready: ['a'], consolidatedTimerFired: false }),
+      siblings: () =>
+        Promise.resolve({ total: 2, settled: 1, ready: [uuidOf('a')], consolidatedTimerFired: false }),
       statusOf: (id: string) => Promise.resolve(statuses[id] ?? null),
     },
     notices: {
@@ -1056,7 +1101,7 @@ describe('[T5-G4][WF-21] application timer handlers', () => {
   });
   const timer = (kind: string, targetId: string) =>
     ({
-      id: 'tm-1',
+      id: TM_1,
       kind,
       dedupeKey: 'k',
       targetId,
@@ -1066,13 +1111,13 @@ describe('[T5-G4][WF-21] application timer handlers', () => {
     }) as never;
 
   it('the 3-minute mark sends one notice for the ready applications; the 48 h timer starts wf07:{item}:{timer}; deadlines only log', async () => {
-    await handlers.BLUEPRINT_CONSOLIDATE_3M?.(timer('BLUEPRINT_CONSOLIDATE_3M', 'ord-1'));
-    await handlers.SCENARIO_A_REMINDER_48H?.(timer('SCENARIO_A_REMINDER_48H', 'item-1'));
+    await handlers.BLUEPRINT_CONSOLIDATE_3M?.(timer('BLUEPRINT_CONSOLIDATE_3M', ORD_1));
+    await handlers.SCENARIO_A_REMINDER_48H?.(timer('SCENARIO_A_REMINDER_48H', ITEM_1));
     for (const k of ['DEADLINE_14D', 'DEADLINE_72H', 'APP_DEADLINE'] as const)
-      await handlers[k]?.(timer(k, 'app-1'));
+      await handlers[k]?.(timer(k, APP_1));
     expect(sent).toEqual([
-      { kind: 'CHECKLIST_READY', dedupeKey: 'notice:blueprint:ord-1', applicationIds: ['a'] },
-      { kind: 'SCENARIO_A_REMINDER', dedupeKey: 'wf07:item-1:tm-1', orderItemId: 'item-1' },
+      { kind: 'CHECKLIST_READY', dedupeKey: `notice:blueprint:${ORD_1}`, applicationIds: [uuidOf('a')] },
+      { kind: 'SCENARIO_A_REMINDER', dedupeKey: `wf07:${ITEM_1}:${TM_1}`, orderItemId: ITEM_1 },
     ]);
     expect(logs.map((l) => l['event'])).toEqual([
       'APPLICATION_DEADLINE_14D_DUE',
@@ -1090,7 +1135,7 @@ describe('[T5-G4][WF-21] application timer handlers', () => {
         await handlers[k]?.(timer(k, id));
     expect(logs).toEqual([]);
     await handlers.DEADLINE_72H?.(timer('DEADLINE_72H', 'app-ready'));
-    await handlers.DEADLINE_72H?.(timer('DEADLINE_72H', 'app-1'));
+    await handlers.DEADLINE_72H?.(timer('DEADLINE_72H', APP_1));
     expect(logs).toHaveLength(2);
   });
 });
@@ -1099,19 +1144,19 @@ describe('[T5-G4][WF-21] application timer handlers', () => {
 describe('[T5-M-B][M-2] commit-then-crash replay of apply / markOpsReview finishes the alert and the order notice', () => {
   it('apply: the first run committed COLLECTING_DOCS and died; the replay (NOT_RESOLVING + a state THIS workflow produces) still settles the order -> ONE notice', async () => {
     const t = build({
-      siblings: { total: 1, settled: 1, ready: ['app-1'] },
+      siblings: { total: 1, settled: 1, ready: [APP_1] },
       apply: [{ kind: 'NOT_RESOLVING', status: 'COLLECTING_DOCS' }],
     });
-    expect(await t.resolver.resolve(t.io, 'app-1')).toBe('COLLECTING_DOCS');
+    expect(await t.resolver.resolve(t.io, APP_1)).toBe('COLLECTING_DOCS');
     expect(t.notices).toEqual([
-      { kind: 'CHECKLIST_READY', dedupeKey: 'notice:blueprint:ord-1', applicationIds: ['app-1'] },
+      { kind: 'CHECKLIST_READY', dedupeKey: `notice:blueprint:${ORD_1}`, applicationIds: [APP_1] },
     ]);
   });
 
   it('CONTROL: NOT_RESOLVING with a status this workflow does not produce (swapped away, ops) stays a silent NOT_RESOLVING', async () => {
-    for (const status of ['SWAPPED_CLOSED', 'OPS_REVIEW_REQ', 'SUBMITTED', 'MISSING']) {
+    for (const status of ['SWAPPED_CLOSED', 'OPS_REVIEW_REQ', 'SUBMITTED', 'MISSING'] as const) {
       const t = build({ apply: [{ kind: 'NOT_RESOLVING', status }] });
-      expect(await t.resolver.resolve(t.io, 'app-1')).toBe('NOT_RESOLVING');
+      expect(await t.resolver.resolve(t.io, APP_1)).toBe('NOT_RESOLVING');
       expect(t.notices).toEqual([]);
     }
   });
@@ -1123,7 +1168,7 @@ describe('[T5-M-B][M-2] commit-then-crash replay of apply / markOpsReview finish
       rounds: [{ refs: quarantined() }],
       opsMove: { moved: false, status: 'OPS_REVIEW_REQ' },
     });
-    expect(await t.resolver.resolve(t.io, 'app-1')).toBe('OPS_QUARANTINED');
+    expect(await t.resolver.resolve(t.io, APP_1)).toBe('OPS_QUARANTINED');
     expect(t.events.filter((e) => e['event'] === 'WIKI_QUARANTINE_BLUEPRINT_BLOCKED')).toHaveLength(1);
     expect(t.calls.cancel).toBe(1); // settleOrder ran
   });
@@ -1133,35 +1178,35 @@ describe('[T5-M-B][M-2] commit-then-crash replay of apply / markOpsReview finish
       rounds: [{ refs: quarantined() }],
       opsMove: { moved: false, status: 'COLLECTING_DOCS' },
     });
-    expect(await t.resolver.resolve(t.io, 'app-1')).toBe('NOT_RESOLVING');
+    expect(await t.resolver.resolve(t.io, APP_1)).toBe('NOT_RESOLVING');
     expect(t.events).toEqual([]);
     expect(t.calls.cancel).toBe(0);
   });
 });
 
 describe('[T5-M-B][MEDIUM-1] consolidated-notice claim race: the last sibling only wins the CAS if no handler claimed the timer', () => {
-  const settled = { total: 2, settled: 2, ready: ['app-1', 'app-2'] };
+  const settled = { total: 2, settled: 2, ready: [APP_1, APP_2] };
   it.each<[ConsolidatedCancel, boolean, string]>([
-    ['CANCELLED', false, 'notice:blueprint:ord-1'],
-    ['NO_TIMER', false, 'notice:blueprint:ord-1'],
-    ['LOST', false, 'notice:blueprint:app-1'],
+    ['CANCELLED', false, `notice:blueprint:${ORD_1}`],
+    ['NO_TIMER', false, `notice:blueprint:${ORD_1}`],
+    ['LOST', false, `notice:blueprint:${APP_1}`],
   ])('cancel answer %s -> %s: the notice key is %s', async (cancel, _x, key) => {
     const t = build({ siblings: settled, cancel });
-    await t.resolver.resolve(t.io, 'app-1');
+    await t.resolver.resolve(t.io, APP_1);
     expect(t.notices).toEqual([
       {
         kind: 'CHECKLIST_READY',
         dedupeKey: key,
-        applicationIds: key === 'notice:blueprint:app-1' ? ['app-1'] : ['app-1', 'app-2'],
+        applicationIds: key === `notice:blueprint:${APP_1}` ? [APP_1] : [APP_1, APP_2],
       },
     ]);
   });
 
   it('a handler that CLAIMED the timer (not yet fired) counts as fired: no CAS is even tried, the late application is told individually', async () => {
     const t = build({ siblings: { ...settled, consolidatedTimerFired: true } });
-    await t.resolver.resolve(t.io, 'app-1');
+    await t.resolver.resolve(t.io, APP_1);
     expect(t.calls.cancel).toBe(0);
-    expect(t.notices.map((n) => n.dedupeKey)).toEqual(['notice:blueprint:app-1']);
+    expect(t.notices.map((n) => n.dedupeKey)).toEqual([`notice:blueprint:${APP_1}`]);
   });
 
   it('a LOST CAS for an application that is not ready (ops review) sends nothing', async () => {
@@ -1170,7 +1215,7 @@ describe('[T5-M-B][MEDIUM-1] consolidated-notice claim race: the last sibling on
       cancel: 'LOST',
       rounds: [{ refs: REFS.map((r, i) => (i === 3 ? { ...r, depth: 'QUARANTINED' as const } : r)) }],
     });
-    await t.resolver.resolve(t.io, 'app-1');
+    await t.resolver.resolve(t.io, APP_1);
     expect(t.notices).toEqual([]);
   });
 });
@@ -1179,17 +1224,17 @@ describe('[T5-M-B][MEDIUM-3] a priced order without matched_profile_version is a
   const ineligible = sources(REFS, { minGpa100: 95 });
   it('null -> OPS_REVIEW_REQ + ONE P1 BLUEPRINT_PRICED_VERSION_MISSING, the money port is never called', async () => {
     const t = build({ src: ineligible, facts: { ...FACTS, pricedProfileVersion: null } });
-    expect(await t.resolver.resolve(t.io, 'app-1')).toBe('OPS_PRICED_VERSION_MISSING');
+    expect(await t.resolver.resolve(t.io, APP_1)).toBe('OPS_PRICED_VERSION_MISSING');
     expect(t.calls.enter).toBe(0);
     expect(t.events.filter((e) => e['event'] === 'BLUEPRINT_PRICED_VERSION_MISSING')).toEqual([
-      { event: 'BLUEPRINT_PRICED_VERSION_MISSING', severity: 'P1', applicationId: 'app-1', orderId: 'ord-1' },
+      { event: 'BLUEPRINT_PRICED_VERSION_MISSING', severity: 'P1', applicationId: APP_1, orderId: ORD_1 },
     ]);
     expect(t.calls.ops).toBe(1);
   });
 
   it("CONTROL: with the version present the port is called with exactly that version (never the snapshot's own)", async () => {
     const seen: number[] = [];
-    const t = build({ src: ineligible, enter: [{ kind: 'CHOICE_PENDING', itemId: 'item-1' }] });
+    const t = build({ src: ineligible, enter: [{ kind: 'CHOICE_PENDING', itemId: ITEM_1 }] });
     const facts = { ...FACTS, pricedProfileVersion: 2 }; // priced at 2, snapshot says 3: the port must be asked for 2
     const resolver = new BlueprintResolver({
       wiki: {
@@ -1198,11 +1243,12 @@ describe('[T5-M-B][MEDIUM-3] a priced order without matched_profile_version is a
         requestVerify: () => Promise.resolve(),
       },
       store: {
+        loadHead: () => Promise.resolve(headOf(facts)),
         loadFacts: () => Promise.resolve(facts),
         statusOf: () => Promise.resolve(null),
         findBlueprint: () => Promise.resolve(null),
-        persistBlueprint: () => Promise.resolve('bp'),
-        applyEligible: () => Promise.resolve({ kind: 'NOT_RESOLVING', status: 'X' }),
+        persistBlueprint: () => Promise.resolve(BP_1),
+        applyEligible: () => Promise.resolve({ kind: 'NOT_RESOLVING', status: 'MISSING' }),
         linkBlueprint: () => Promise.resolve(),
         recordIneligibleReasons: () => Promise.resolve(),
         markOpsReview: () => Promise.resolve({ moved: true, status: 'OPS_REVIEW_REQ' }),
@@ -1213,14 +1259,14 @@ describe('[T5-M-B][MEDIUM-3] a priced order without matched_profile_version is a
       ineligibility: {
         enterScenarioA: (i) => (
           seen.push(i.expectedProfileVersion),
-          Promise.resolve({ kind: 'CHOICE_PENDING', itemId: 'item-1' })
+          Promise.resolve({ kind: 'CHOICE_PENDING', itemId: ITEM_1 })
         ),
       },
       notices: { send: () => Promise.resolve() },
       now: () => new Date(),
       log: () => undefined,
     });
-    expect(await resolver.resolve(t.io, 'app-1')).toBe('INELIGIBLE_CHOICE_PENDING');
+    expect(await resolver.resolve(t.io, APP_1)).toBe('INELIGIBLE_CHOICE_PENDING');
     expect(seen).toEqual([2]);
   });
 });
@@ -1228,7 +1274,7 @@ describe('[T5-M-B][MEDIUM-3] a priced order without matched_profile_version is a
 describe('[T5-M-B][L-1] a node that keeps moving between the poll and the compile cannot spin the workflow', () => {
   it('RECHECK sleeps durably and gives up after maxRechecks with OPS_STALLED + one P1 (never compiles)', async () => {
     const t = build({ load: ['CHANGED'], tuning: { maxRechecks: 3 } });
-    expect(await t.resolver.resolve(t.io, 'app-1')).toBe('OPS_STALLED');
+    expect(await t.resolver.resolve(t.io, APP_1)).toBe('OPS_STALLED');
     expect(t.calls.loadSources).toBe(4); // the first look and three rechecks, then the fourth CHANGED ends it
     expect(t.sleeps).toEqual([15_000, 15_000, 15_000]);
     expect(t.calls.applied).toBe(0);
@@ -1237,7 +1283,7 @@ describe('[T5-M-B][L-1] a node that keeps moving between the poll and the compil
 
   it('CONTROL: a node that settles after two moves compiles on the third look', async () => {
     const t = build({ load: ['CHANGED', 'CHANGED', 'SOURCES'] });
-    expect(await t.resolver.resolve(t.io, 'app-1')).toBe('COLLECTING_DOCS');
+    expect(await t.resolver.resolve(t.io, APP_1)).toBe('COLLECTING_DOCS');
     expect(t.sleeps).toEqual([15_000, 15_000]);
   });
 });
@@ -1267,7 +1313,7 @@ describe('[T5-M-B][M-4] the Valkey payload is validated: a parse failure is a mi
 
   it('a valid entry is a hit: no wiki source load', async () => {
     const t = build({ cache: cacheOf(good()) });
-    expect(await t.resolver.resolve(t.io, 'app-1')).toBe('COLLECTING_DOCS');
+    expect(await t.resolver.resolve(t.io, APP_1)).toBe('COLLECTING_DOCS');
     expect(t.calls.loadSources).toBe(0);
   });
 
@@ -1312,7 +1358,7 @@ describe('[T5-M-B][M-4] the Valkey payload is validated: a parse failure is a mi
     async (_name, raw) => {
       const cache = cacheOf(raw);
       const t = build({ cache });
-      expect(await t.resolver.resolve(t.io, 'app-1')).toBe('COLLECTING_DOCS');
+      expect(await t.resolver.resolve(t.io, APP_1)).toBe('COLLECTING_DOCS');
       expect(t.calls.loadSources).toBe(1);
       expect(cache.writes).toHaveLength(1);
       expect(JSON.parse(cache.writes[0] ?? '{}')).toMatchObject({
@@ -1332,7 +1378,7 @@ describe('[TC-17 M-1] the artifact is keyed by the compiler version: the constan
       close: () => Promise.resolve(),
     };
     const t = build({ cache });
-    expect(await t.resolver.resolve(t.io, 'app-1')).toBe('COLLECTING_DOCS');
+    expect(await t.resolver.resolve(t.io, APP_1)).toBe('COLLECTING_DOCS');
     expect(t.calls.found).toEqual([BLUEPRINT_COMPILER_VERSION]);
     expect(t.calls.persisted).toEqual([BLUEPRINT_COMPILER_VERSION]);
     expect(keys).toHaveLength(1);
@@ -1359,7 +1405,7 @@ describe('[TC-17 M-1] the artifact is keyed by the compiler version: the constan
       close: () => Promise.resolve(),
     };
     const t = build({ cache });
-    expect(await t.resolver.resolve(t.io, 'app-1')).toBe('COLLECTING_DOCS');
+    expect(await t.resolver.resolve(t.io, APP_1)).toBe('COLLECTING_DOCS');
     expect(t.calls.loadSources).toBe(1);
     expect(stale[0]).toBe(
       blueprintCacheKey(compiled.compositeKey, compiled.versionsHash, BLUEPRINT_COMPILER_VERSION),
@@ -1377,10 +1423,10 @@ describe('[T5-M-B][L-5] a drift recompile that is still INELIGIBLE relinks the b
       reload: moved,
       enter: [
         { kind: 'STALE', reason: 'PROFILE_DRIFT' },
-        { kind: 'CHOICE_PENDING', itemId: 'item-1' },
+        { kind: 'CHOICE_PENDING', itemId: ITEM_1 },
       ],
     });
-    expect(await t.resolver.resolve(t.io, 'app-1')).toBe('INELIGIBLE_CHOICE_PENDING');
+    expect(await t.resolver.resolve(t.io, APP_1)).toBe('INELIGIBLE_CHOICE_PENDING');
     expect(t.calls.link).toBe(2); // the first verdict, then the recompiled one
   });
 });

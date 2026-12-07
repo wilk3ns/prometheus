@@ -1,0 +1,39 @@
+// Rollback preflights (ENG-T6 TECH_CONSULT-18 5 / 18a R-C): a registry of read-only checks that must pass before `dbmate rollback`
+// reverses a given migration. A migration is never edited after it has shipped, so the guard against a destructive `down` lives
+// here, keyed by the migration VERSION, and `scripts/db.mjs` runs it for `rollback`, `verify` and `rollback-check`.
+//
+// A later migration registers its own check here (it never adds a guard to its `down`). A check returns `undefined` when the
+// rollback is safe, or a refusal `{ code, detail }` whose detail carries counts only (never a composite key: those encode
+// citizenship and diploma).
+
+/**
+ * 0016 (`2026120700016`, T5 M-C): its `down` restores `UNIQUE (composite_key, wiki_versions_hash)`. A blueprint compiled at two
+ * compiler versions (the same key and hash) then violates it (SQLSTATE 23505), so the rollback is refused while an older row of
+ * such a pair is still referenced by an application (the newer artifact would have to replace it silently).
+ */
+export const CHECK_0016_SQL = `SELECT count(*) FROM (
+  SELECT c.composite_key, c.wiki_versions_hash, count(*) AS blocking
+    FROM apps.compiled_blueprint c
+   WHERE EXISTS (SELECT 1 FROM apps.application a WHERE a.compiled_blueprint_id = c.id)
+     AND EXISTS (SELECT 1 FROM apps.compiled_blueprint n
+                  WHERE n.composite_key = c.composite_key AND n.wiki_versions_hash = c.wiki_versions_hash
+                    AND (c.compiler_version, c.id) < (n.compiler_version, n.id))
+   GROUP BY 1, 2) blocked`;
+
+function check0016(psql, database) {
+  const groups = Number(psql(database, CHECK_0016_SQL));
+  if (groups === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0016_DUPLICATE_BLUEPRINT_KEY',
+    detail: `${groups} (composite_key, wiki_versions_hash) group(s) have an older compiler version still referenced by an application`,
+  };
+}
+
+/** Migration version (the filename prefix) -> check. */
+export const PREFLIGHTS = { 2026120700016: check0016 };
+
+/** `undefined` when the rollback of `version` may proceed (no check registered, or the check passed). */
+export function runPreflight(psql, database, version) {
+  const check = PREFLIGHTS[version];
+  return check === undefined ? undefined : check(psql, database);
+}

@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -91,7 +92,18 @@ class MemoryEconomics implements EconomicsPort {
   }
 }
 
-function harness(dir: string) {
+/**
+ * [T6-G3][TC-18 6.1] The fence nonce is the router's `NonceSource` port: production draws 128 CSPRNG bits, this suite a seeded
+ * HMAC-SHA256 counter DRBG, so a run is reproducible and a 32-hex nonce can never happen to contain a "secret" (`1999`, `0504`)
+ * the BLIND assertions look for (the unseeded form failed about one run in seven).
+ */
+const BLIND_GOLDEN_SEED = 'blind-golden-v1';
+const seededNonce = (seed: string): (() => string) => {
+  let counter = 0;
+  return () => createHmac('sha256', seed).update(String(counter++)).digest('hex').slice(0, 32);
+};
+
+function harness(dir: string, nonce: () => string = seededNonce(BLIND_GOLDEN_SEED)) {
   const store = CassetteStore.fromDirectory(dir);
   const seen: GenerateRequest[] = [];
   const replay = new ReplayAdapter(store);
@@ -104,7 +116,7 @@ function harness(dir: string) {
   };
   const economics = new MemoryEconomics();
   const adapters: Record<ModelFamily, typeof spy> = { 'google-gemini': spy, 'openai-gpt': spy };
-  return { router: new ModelRouter({ adapters, economics }), seen, economics, store };
+  return { router: new ModelRouter({ adapters, economics, nonce }), seen, economics, store };
 }
 
 const files = (dir: string): string[] =>
@@ -179,18 +191,40 @@ describe('[T5-M-C][gate 6] RTE-doc.vlm over 50 synthetic items (REPLAY_CONFORMAN
     expect(domestic.every(Boolean)).toBe(true);
   });
 
-  it("BLIND: across all 50 calls the prompt contains 0 occurrences of the applicant's name, date of birth or any identity field", async () => {
-    const h = harness(DOC_CASSETTES);
-    const vlm = new RouterDocVlm(h.router);
-    for (const i of items) await run(i, vlm);
-    expect(h.seen.length).toBeGreaterThanOrEqual(40);
-    for (const r of h.seen) {
-      const text = `${r.system}\n${r.user}`;
-      for (const secret of ['Mammadov', 'Elchin', 'MAMMADOV', '1999', '0504', 'full_name', 'dob'])
-        expect(text, secret).not.toContain(secret);
-      expect(Object.keys(r)).not.toContain('tools');
-      expect(r.images).toHaveLength(1);
-    }
+  it(
+    "BLIND: across all 50 calls the prompt contains 0 occurrences of the applicant's name, date of birth or any identity field (seeded nonce, 20 runs)",
+    { repeats: 19 },
+    async () => {
+      const h = harness(DOC_CASSETTES);
+      const vlm = new RouterDocVlm(h.router);
+      for (const i of items) await run(i, vlm);
+      expect(h.seen.length).toBeGreaterThanOrEqual(40);
+      for (const r of h.seen) {
+        const text = `${r.system}\n${r.user}`;
+        for (const secret of ['Mammadov', 'Elchin', 'MAMMADOV', '1999', '0504', 'full_name', 'dob'])
+          expect(text, secret).not.toContain(secret);
+        expect(Object.keys(r)).not.toContain('tools');
+        expect(r.images).toHaveLength(1);
+      }
+    },
+  );
+
+  it('CONTROL (BLIND nonce): the same seed gives byte-identical prompts, another seed changes only the nonce', async () => {
+    const promptsOf = async (nonce: () => string): Promise<string[]> => {
+      const h = harness(DOC_CASSETTES, nonce);
+      const vlm = new RouterDocVlm(h.router);
+      for (const i of items.slice(0, 6)) await run(i, vlm);
+      return h.seen.map(
+        (r) => `${r.system}
+${r.user}`,
+      );
+    };
+    const a = await promptsOf(seededNonce(BLIND_GOLDEN_SEED));
+    const b = await promptsOf(seededNonce(BLIND_GOLDEN_SEED));
+    const c = await promptsOf(seededNonce('another-seed'));
+    expect(a.length).toBeGreaterThan(0);
+    expect(b).toEqual(a);
+    expect(c).not.toEqual(a);
   });
 
   it('caps: $0.025 / call (every call settles below it), max 5 vision calls per slot group (the 6th is NEEDS_HUMAN_GLANCE), $0.50 / applicant', async () => {
