@@ -13,6 +13,8 @@ export {
   RETENTION_ACCEPTED_DAYS,
   RETENTION_OTHER_DAYS,
   retentionPurgeAfter,
+  CLOSED_STATUSES,
+  FINAL_OUTCOMES,
   type DecisionFacts,
 } from './domain/retention.js';
 export {

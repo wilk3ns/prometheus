@@ -15,6 +15,7 @@ import {
   type VlmOutcome,
 } from '../domain/document-judge.js';
 import { mrzHmac } from '../domain/mrz.js';
+import { reusableVerdict } from '../domain/verdict-reuse.js';
 import { handlingOf, readsPreview, sandboxDeclaredType } from '../domain/requirement-handling.js';
 import type {
   DocVlmPort,
@@ -34,7 +35,7 @@ import { WorkflowInterrupted } from './ports.js';
  * step, never the effect twice:
  *   claim -> sandbox job (child workflow on the admission queue: ES256 job, ClamAV, dual-track CDR) -> CDR hash check -> $0 dedupe ->
  *   deterministic pre-checks -> metering -> `vlm-judge` (preview fetch, blind vision read, deterministic judge, fraud HMAC) ->
- *   finish (persist) -> checklist link -> passport fraud reconcile -> cleanup -> notices (from the workflow body).
+ *   finish (persist the verdict) -> cleanup -> effects (passport fraud reconcile, checklist link) -> notices (from the workflow body).
  *
  * Two rules shape every step (TECH_CONSULT-14):
  *  - HIGH-1: a durable step output carries ids, codes, hashes, counts and booleans ONLY. The extracted text, the zone, the printed
@@ -81,12 +82,10 @@ interface JudgeStepResult {
   readonly verdict: Verdict;
   readonly docClass: string | null;
   readonly classConfidence: number | null;
-  readonly mrzHmacPresent: boolean;
 }
 
 interface Settled {
   readonly verdict: Verdict;
-  readonly ready: readonly string[];
   /** The document row vanished during the run: the sandbox's objects are orphans the cleanup deletes. */
   readonly missing: boolean;
   /** THIS run persisted the verdict (false: another run did, or the row is gone): only then does the applicant hear of it. */
@@ -99,7 +98,13 @@ export class DocumentValidator {
   async run(io: DurableIo, documentId: string, sandbox: SandboxJobPort): Promise<ValidateOutcome> {
     const begun = await io.step('claim', () => this.d.store.begin(documentId));
     if (begun === 'MISSING') return 'NOT_FOUND';
-    if (begun === 'DONE') return 'ALREADY_DONE';
+    if (begun === 'DONE') {
+      // a VALIDATED verdict whose effects never completed (the earlier run died between the two): finish them, nothing else
+      if (!(await io.step('effects-pending', () => this.d.store.effectsPending(documentId))))
+        return 'ALREADY_DONE';
+      await this.notifyReady(await this.effects(io, documentId));
+      return 'VALIDATED';
+    }
     const work = begun;
     let settled: Settled;
     try {
@@ -133,7 +138,10 @@ export class DocumentValidator {
         await this.d.erasers.cleanVault.deleteObject(previewKeyOf(work));
       }
     });
-    await this.notify(work, settled);
+    // the verdict is durable; its effects are a separate phase so that their failure can never be mistaken for a verdict failure
+    const ready =
+      settled.verdict.status === 'VALIDATED' && settled.applied ? await this.effects(io, documentId) : [];
+    await this.notify(work, settled, ready);
     return settled.verdict.status;
   }
 
@@ -211,16 +219,12 @@ export class DocumentValidator {
       return this.finish(io, work, { status: 'VALIDATED', reasons: [], expiresOn: null }, baseFacts);
 
     // the very same verified bytes judged before for this applicant and slot type: the verdict is reused at $0
-    const prior = await io.step('dedupe', () =>
-      this.d.store.findPrior(work.documentId, work.documentType, r.input_sha256),
-    );
-    if (prior !== undefined) {
-      const verdict: Verdict =
-        prior.status === 'VALIDATED'
-          ? { status: 'VALIDATED', reasons: [], expiresOn: prior.expiresOn }
-          : { status: prior.status, reasons: prior.reasons };
-      return this.finish(io, work, verdict, { ...baseFacts, reused: true });
-    }
+    const reused = await io.step('dedupe', async () => {
+      const prior = await this.d.store.findPrior(work.documentId, work.documentType, r.input_sha256);
+      if (prior === undefined) return null;
+      return reusableVerdict(prior, facts.handling, work.constraints, this.d.now()) ?? null;
+    });
+    if (reused !== null) return this.finish(io, work, reused, { ...baseFacts, reused: true });
     if (previewKey === null || r.preview_sha256 === null)
       return this.finish(
         io,
@@ -241,22 +245,11 @@ export class DocumentValidator {
     const judged = await io.step('vlm-judge', () =>
       this.vlmJudge(work, facts, previewKey, r.preview_sha256 ?? '', capped),
     );
-    const settled = await this.finish(io, work, judged.verdict, {
+    return this.finish(io, work, judged.verdict, {
       ...baseFacts,
       docClass: judged.docClass,
       classConfidence: judged.classConfidence,
     });
-    if (judged.mrzHmacPresent && settled.verdict.status === 'VALIDATED')
-      await io.step('mrz-referral', async () => {
-        const input = await this.d.store.referralInput(work.documentId);
-        if (input === undefined) return;
-        await this.d.referrals.reconcile({
-          applicantId: input.applicantId,
-          icaoMrzHmac: input.icaoMrzHmac,
-          pepperVersion: PREVIEW_SPECIMEN_PEPPER_VERSION,
-        });
-      });
-    return settled;
   }
 
   /** Persists the verdict, then (VALIDATED only) links the checklist; one step each. */
@@ -288,10 +281,47 @@ export class DocumentValidator {
         },
       }),
     );
-    if (verdict.status !== 'VALIDATED' || !done.applied)
-      return { verdict, ready: [], missing: done.missing, applied: done.applied };
-    const linked = await io.step('link', () => this.d.store.link(work.documentId));
-    return { verdict, ready: linked.readyApplicationIds, missing: false, applied: true };
+    return { verdict, missing: done.missing, applied: done.applied };
+  }
+
+  /**
+   * The effects of a VALIDATED verdict: the passport fraud reconcile (when the judge parked a fraud HMAC) and the checklist link
+   * (which can make applications READY_TO_SUBMIT). Both are idempotent. A failure here leaves the document VALIDATED and its
+   * effects pending: it is logged P1 and the run ends in ERROR, and WF-21 re-drives the document (`effectsPending`).
+   */
+  private async effects(io: DurableIo, documentId: string): Promise<readonly string[]> {
+    try {
+      await io.step('mrz-referral', async () => {
+        const input = await this.d.store.referralInput(documentId);
+        if (input === undefined) return;
+        await this.d.referrals.reconcile({
+          applicantId: input.applicantId,
+          icaoMrzHmac: input.icaoMrzHmac,
+          pepperVersion: PREVIEW_SPECIMEN_PEPPER_VERSION,
+        });
+      });
+      const linked = await io.step('link', () => this.d.store.link(documentId));
+      await io.step('effects-done', () => this.d.store.markEffectsDone(documentId));
+      return linked.readyApplicationIds;
+    } catch (error) {
+      if (!(error instanceof WorkflowInterrupted))
+        this.d.log({
+          event: 'DOCUMENT_POST_VERDICT_FAILED',
+          severity: 'P1',
+          documentId,
+          error: error instanceof Error ? error.name : 'unknown',
+        });
+      throw error;
+    }
+  }
+
+  private async notifyReady(ready: readonly string[]): Promise<void> {
+    for (const applicationId of ready)
+      await this.d.notices.send({
+        kind: 'READY_TO_SUBMIT',
+        dedupeKey: `notice:ready:${applicationId}`,
+        applicationId,
+      });
   }
 
   /**
@@ -378,19 +408,16 @@ export class DocumentValidator {
           });
     const applicant = await this.d.store.judgeFacts(work.documentId);
     const judged = judgeWithModel(facts, work.constraints, applicant, vlm, this.d.now());
-    let mrzHmacPresent = false;
     if (judged.passport !== null && applicant.dob !== null) {
       await this.d.store.recordMrzHmac(
         work.documentId,
         mrzHmac(this.d.mrzPepper, judged.passport.issuer, judged.passport.documentNumber, applicant.dob),
       );
-      mrzHmacPresent = true;
     }
     return {
       verdict: judged.verdict,
       docClass: vlm.kind === 'RESULT' ? vlm.result.doc_class : null,
       classConfidence: vlm.kind === 'RESULT' ? vlm.result.confidence : null,
-      mrzHmacPresent,
     };
   }
 
@@ -407,7 +434,7 @@ export class DocumentValidator {
     return { mime: 'image/jpeg', base64: Buffer.from(bytes).toString('base64'), sha256: expectedSha256 };
   }
 
-  private async notify(work: DocumentWork, settled: Settled): Promise<void> {
+  private async notify(work: DocumentWork, settled: Settled, ready: readonly string[]): Promise<void> {
     if (!settled.applied) return;
     if (settled.verdict.status !== 'VALIDATED')
       await this.d.notices.send({
@@ -415,12 +442,7 @@ export class DocumentValidator {
         dedupeKey: `notice:doc-issue:${work.documentId}`,
         documentId: work.documentId,
       });
-    for (const applicationId of settled.ready)
-      await this.d.notices.send({
-        kind: 'READY_TO_SUBMIT',
-        dedupeKey: `notice:ready:${applicationId}`,
-        applicationId,
-      });
+    await this.notifyReady(ready);
   }
 }
 

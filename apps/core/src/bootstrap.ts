@@ -132,7 +132,6 @@ export interface CoreRuntimeOptions {
   readonly blueprintWiki?: (real: BlueprintWikiPort) => BlueprintWikiPort;
   /** Wraps the WF-02 starter that the settlement handlers and the restart sweep use (an IT that must observe or withhold starts). */
   readonly blueprintStarter?: (real: BlueprintStarter) => BlueprintStarter;
-  /** Wraps the doc-sandbox client (an IT that must observe job concurrency, slow a job or make it fail). Never set in production. */
   /** Shortens the WF-04 step retry schedules (an IT that must exhaust them). Never set in production. */
   readonly vaultWorkflow?: DocumentWorkflowOptions;
   /**

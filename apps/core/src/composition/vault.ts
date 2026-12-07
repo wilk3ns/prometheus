@@ -48,7 +48,11 @@ export interface VaultWiring {
    * WF-21 retention: starts the retention clock of applicants whose applications all have a final answer (the vault is the only
    * writer of `purge_after`) and drops the blob references of documents past it (the erasure outbox deletes the objects).
    */
-  retentionSweep(): Promise<{ readonly purged: number; readonly clocksStarted: number }>;
+  retentionSweep(): Promise<{
+    readonly purged: number;
+    readonly clocksStarted: number;
+    readonly clocksCleared: number;
+  }>;
   readonly validation: DocumentWorkflowPort | undefined;
   /** Registers the sandbox queue; call once after `launchCoreDurable`. */
   prepare(): Promise<void>;
@@ -78,8 +82,10 @@ export function wireVault(deps: {
   const season = config.commerce.seasonCode;
   const documentStore = new KyselyDocumentStore(db);
   const retention = async () => {
+    // clear first: a clock that a new application made stale must not fire in this very tick
+    const clocksCleared = await documentStore.clearStaleRetentionClocks(now(), PURGE_BATCH);
     const clocksStarted = await documentStore.startRetentionClocks(PURGE_BATCH);
-    return { clocksStarted, purged: await documentStore.purgeExpired(now(), PURGE_BATCH) };
+    return { clocksStarted, clocksCleared, purged: await documentStore.purgeExpired(now(), PURGE_BATCH) };
   };
   const essays = new EssayService({
     store: new KyselyEssayStore(db, season),
@@ -139,10 +145,13 @@ export function wireVault(deps: {
       }
       // TC-14 HIGH-3: a document in VALIDATING whose run is gone or finished without a verdict (the process died, the run ended in
       // ERROR) is re-driven under a fresh run id; a run still queued or running is left alone
-      const stuck = await documentStore.stuckValidating(
-        new Date(now().getTime() - STUCK_AFTER_MS),
-        RESTART_BATCH,
-      );
+      // TC-16 MEDIUM-1: and a VALIDATED document whose effects (link, passport reconcile) never completed: its run ended in ERROR
+      // between the verdict and them. The fresh run finds the verdict persisted and performs the effects only.
+      const stuckBefore = new Date(now().getTime() - STUCK_AFTER_MS);
+      const stuck = [
+        ...(await documentStore.stuckValidating(stuckBefore, RESTART_BATCH)),
+        ...(await documentStore.stuckEffects(stuckBefore, RESTART_BATCH)),
+      ];
       const run = Math.floor(now().getTime() / RESTART_BUCKET_MS) + 1;
       let redriven = 0;
       for (const id of stuck) {

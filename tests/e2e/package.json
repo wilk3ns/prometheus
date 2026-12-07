@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "lint": "eslint test smoke-t2.ts smoke-t3.ts smoke-t4.ts"
+    "lint": "eslint test smoke-t2.ts smoke-t3.ts smoke-t4.ts smoke-t5.ts support"
   },
   "dependencies": {
     "@prometheus/ai": "workspace:*",

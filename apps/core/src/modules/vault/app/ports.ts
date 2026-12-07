@@ -1,6 +1,5 @@
 import type {
   DocumentMime,
-  DocumentReasonCode,
   EssayReviewResult,
   PreviewFraming,
   SandboxJobResponse,
@@ -43,12 +42,8 @@ export interface DocumentWork {
   readonly seasonCode: string;
 }
 
-/** A previous verdict on the very same bytes of the same applicant and slot type: reused at $0 (no vision call, no metering). */
-export interface PriorVerdict {
-  readonly status: 'VALIDATED' | 'REJECTED' | 'NEEDS_HUMAN_GLANCE';
-  readonly reasons: readonly DocumentReasonCode[];
-  readonly expiresOn: string | null;
-}
+import type { PriorVerdict } from '../domain/verdict-reuse.js';
+export type { PriorVerdict };
 
 export interface FinishInput {
   readonly work: DocumentWork;
@@ -133,6 +128,10 @@ export interface ValidationStore {
    * applications would close a cycle. Idempotent: replaying it changes nothing.
    */
   link(documentId: string): Promise<{ readonly readyApplicationIds: readonly string[] }>;
+  /** A VALIDATED document whose effects (link, passport reconcile) have not completed: a run died between the verdict and them. */
+  effectsPending(documentId: string): Promise<boolean>;
+  /** Records that the effects of a VALIDATED document ran to the end. */
+  markEffectsDone(documentId: string): Promise<void>;
 }
 
 /** The vision model, blind: it receives a raster and the DECLARED class only, never a name or a date of birth. */

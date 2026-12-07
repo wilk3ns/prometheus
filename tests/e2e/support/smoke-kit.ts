@@ -1,0 +1,340 @@
+/**
+ * Shared plumbing of the host-run smokes against the built `apps/core` (`pnpm smoke:t5`): numbered steps, a thin HTTP client, Mailpit
+ * reads, shell runs and the student journey primitives (OTP sign-in, Profile Gate, signed voice intake). Nothing here knows a
+ * business rule; assertions live in the smoke.
+ */
+import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { copySha256 } from '@prometheus/copy';
+import { signPostCall } from '@prometheus/infra-adapters/elevenlabs';
+import { conversationIdFor } from '@prometheus/infra-adapters/local';
+
+export const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
+export const PORT = process.env['CORE_HTTP_PORT'] ?? '8787';
+export const BASE = `http://127.0.0.1:${PORT}`;
+export const MAILPIT = process.env['MAILPIT_HTTP_URL'] ?? 'http://localhost:8025';
+export const TURNSTILE = 'XXXX.DUMMY.TOKEN.XXXX';
+export const SEASON = '2027-FALL';
+
+export class StepFailed extends Error {
+  override readonly name = 'StepFailed';
+}
+
+export const log = (line: string): void => console.log(`[smoke:t5] ${line}`);
+export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+export const secret = (name: string): string =>
+  readFileSync(join(process.env['SECRETS_DIR'] ?? `${ROOT}.secrets`, name), 'utf8').replace(/\r?\n$/, '');
+
+export async function step<T>(label: string, work: () => Promise<T> | T): Promise<T> {
+  const started = performance.now();
+  try {
+    const value = await work();
+    log(`STEP ${label}: OK (${Math.round(performance.now() - started)} ms)`);
+    return value;
+  } catch (error) {
+    log(`STEP ${label}: FAILED - ${error instanceof Error ? error.message : String(error)}`);
+    throw error;
+  }
+}
+
+export function run(command: string, args: readonly string[], env: NodeJS.ProcessEnv = process.env): string {
+  const res = spawnSync(command, [...args], {
+    cwd: ROOT,
+    env,
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (res.status !== 0) {
+    throw new StepFailed(
+      `${[command, ...args].join(' ')} exited ${res.status}: ${(res.stderr || res.stdout).slice(-2_000)}`,
+    );
+  }
+  return res.stdout;
+}
+
+export interface Reply {
+  readonly status: number;
+  readonly body: Record<string, unknown>;
+  readonly headers: Headers;
+}
+
+export async function api(
+  method: string,
+  path: string,
+  o: {
+    token?: string;
+    body?: unknown;
+    raw?: string;
+    idem?: boolean | string;
+    headers?: Record<string, string>;
+  } = {},
+): Promise<Reply> {
+  // a fresh connection per call: the server closes idle keep-alive sockets after 5 s and a reused one would reset mid-flight
+  const headers: Record<string, string> = { connection: 'close', ...o.headers };
+  if (o.token !== undefined) headers['authorization'] = `Bearer ${o.token}`;
+  if (o.idem !== undefined && o.idem !== false)
+    headers['idempotency-key'] = o.idem === true ? randomUUID() : o.idem;
+  let body = o.raw;
+  if (o.body !== undefined) {
+    body = JSON.stringify(o.body);
+    headers['content-type'] = 'application/json';
+  }
+  let res: Response;
+  try {
+    res = await fetch(`${BASE}${path}`, { method, headers, ...(body === undefined ? {} : { body }) });
+  } catch (error) {
+    const cause =
+      error instanceof Error && error.cause instanceof Error ? error.cause.message : String(error);
+    throw new StepFailed(`${method} ${path}: ${cause}`);
+  }
+  const text = await res.text();
+  return {
+    status: res.status,
+    body: text === '' ? {} : (JSON.parse(text) as Record<string, unknown>),
+    headers: res.headers,
+  };
+}
+
+export function expectStatus(r: Reply, want: number, what: string): Reply {
+  if (r.status !== want)
+    throw new StepFailed(`${what}: HTTP ${r.status} ${JSON.stringify(r.body).slice(0, 500)}`);
+  return r;
+}
+
+export function check(condition: boolean, what: string, evidence?: unknown): void {
+  if (!condition)
+    throw new StepFailed(
+      `${what}${evidence === undefined ? '' : ` :: ${JSON.stringify(evidence).slice(0, 600)}`}`,
+    );
+}
+
+export async function waitFor<T>(
+  what: string,
+  timeoutMs: number,
+  probe: () => Promise<T | undefined> | T | undefined,
+): Promise<T> {
+  const until = Date.now() + timeoutMs;
+  for (;;) {
+    const got = await probe();
+    if (got !== undefined) return got;
+    if (Date.now() > until) throw new StepFailed(`timed out after ${timeoutMs} ms waiting for ${what}`);
+    await sleep(150);
+  }
+}
+
+export async function mailsTo(to: string): Promise<Array<{ ID: string; Subject: string }>> {
+  const found = (await (
+    await fetch(`${MAILPIT}/api/v1/search?query=${encodeURIComponent(`to:"${to}"`)}`)
+  ).json()) as { messages: Array<{ ID: string; Subject: string }> };
+  return found.messages;
+}
+
+export async function mailTo(
+  to: string,
+  subjectPart: string,
+  timeoutMs: number,
+): Promise<{ subject: string; html: string }> {
+  const hit = await waitFor(`mail "${subjectPart}" for ${to}`, timeoutMs, async () =>
+    (await mailsTo(to)).find((m) => m.Subject.includes(subjectPart)),
+  );
+  const msg = (await (await fetch(`${MAILPIT}/api/v1/message/${hit.ID}`)).json()) as { HTML: string };
+  return { subject: hit.Subject, html: msg.HTML };
+}
+
+export const consents = [
+  {
+    kind: 'TERMS_PRIVACY',
+    copy_key: 'auth.signup.terms',
+    copy_sha256: copySha256('en', 'auth.signup.terms'),
+  },
+  {
+    kind: 'NON_EU_CONFIRM',
+    copy_key: 'auth.signup.non_eu_confirm',
+    copy_sha256: copySha256('en', 'auth.signup.non_eu_confirm'),
+  },
+];
+
+export const attestations = () => [
+  {
+    copy_key: 'checkout.waiver.service_scope',
+    copy_sha256: copySha256('en', 'checkout.waiver.service_scope'),
+  },
+  {
+    copy_key: 'checkout.waiver.immediate_delivery',
+    copy_sha256: copySha256('en', 'checkout.waiver.immediate_delivery'),
+  },
+];
+
+export type Persona = 'BACHELOR_ATTESTAT' | 'MASTER_BACHELOR_DEGREE';
+
+/** Data Collection results of a finished call. */
+export function collected(persona: Persona): Record<string, { value: unknown }> {
+  const common = {
+    diploma_country: 'AZ',
+    diploma_status: 'IN_PROGRESS',
+    expected_diploma_month: '2027-06',
+    target_season: SEASON,
+    preferred_countries: [],
+    instruction_languages: ['en'],
+    household_income_under_25k_eur: 'UNKNOWN',
+    exams: [],
+    annual_budget_eur: 12000,
+  };
+  const specific =
+    persona === 'BACHELOR_ATTESTAT'
+      ? {
+          diploma_type: 'CIS_11YR_ATTESTAT',
+          years_of_schooling: 11,
+          prior_instruction_language: 'az',
+          prior_emi_pct: 100,
+          prior_field_code: 'STEM_QRUP_1',
+          gpa_normalized_100: 85,
+          target_degree: 'BACHELOR',
+          target_fields: ['computer science'],
+          open_to_scholarships: false,
+        }
+      : {
+          diploma_type: 'BACHELOR_DEGREE',
+          years_of_schooling: 15,
+          prior_instruction_language: 'en',
+          prior_emi_pct: 100,
+          prior_field_code: 'CS_IT',
+          gpa_normalized_100: 84,
+          target_degree: 'MASTER',
+          target_fields: ['computer science'],
+          open_to_scholarships: true,
+        };
+  return Object.fromEntries(Object.entries({ ...common, ...specific }).map(([k, v]) => [k, { value: v }]));
+}
+
+export interface Student {
+  readonly label: string;
+  readonly email: string;
+  readonly token: string;
+  readonly applicantId: string;
+  readonly ip: string;
+}
+
+/** Email OTP sign-in through the Mailpit HTTP API. */
+export async function signIn(label: string, ip: string): Promise<Student> {
+  const email = `smoke5.${label}.${randomUUID().slice(0, 10)}@example.test`;
+  expectStatus(
+    await api('POST', '/api/v1/auth/email/start', {
+      body: { email, turnstile_token: TURNSTILE, preferred_language: 'en' },
+    }),
+    202,
+    'email/start',
+  );
+  const mail = await mailTo(email, 'sign-in code', 10_000);
+  const otp = /(\d{6})/.exec(mail.subject)?.[1];
+  if (otp === undefined) throw new StepFailed('no OTP in the sign-in mail');
+  const session = expectStatus(
+    await api('POST', '/api/v1/auth/email/verify', { body: { email, otp } }),
+    200,
+    'email/verify',
+  ).body;
+  const token = String(session['access_token']);
+  // the access token's subject is the applicant id (what every ownership check scopes to)
+  const claims = JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8')) as {
+    sub?: string;
+  };
+  const applicantId = String(claims.sub ?? '');
+  return { label, email, token, applicantId, ip };
+}
+
+export interface Identity {
+  readonly fullNameLatin: string;
+  readonly dob: string;
+}
+
+export function completeProfile(s: Student, who: Identity): Promise<Reply> {
+  return api('PUT', '/api/v1/profile/completion', {
+    token: s.token,
+    body: {
+      full_name_latin: who.fullNameLatin,
+      dob: who.dob,
+      citizenship_country: 'AZ',
+      residence_country: 'AZ',
+      preferred_language: 'en',
+      consents,
+    },
+  });
+}
+
+/** A signed post-call (WF-11) for a fresh voice session, then `/complete`: persisted matches. */
+export async function voiceIntake(s: Student, persona: Persona): Promise<Array<Record<string, unknown>>> {
+  const start = expectStatus(
+    await api('POST', '/api/v1/intake/sessions', {
+      token: s.token,
+      idem: true,
+      body: {
+        modality: 'VOICE',
+        language: 'en',
+        ai_disclosure_acknowledged: true,
+        disclosure_copy_sha256: copySha256('en', 'intake.voice.ai_banner'),
+        store_audio: false,
+        turnstile_token: TURNSTILE,
+      },
+    }),
+    201,
+    'voice mint',
+  );
+  const sessionId = String(start.body['session_id']);
+  const raw = JSON.stringify({
+    type: 'post_call_transcription',
+    event_timestamp: Math.floor(Date.now() / 1000),
+    data: {
+      conversation_id: conversationIdFor(String(start.body['conversation_token'])),
+      status: 'done',
+      metadata: { call_duration_secs: 287 },
+      analysis: { data_collection_results: collected(persona) },
+    },
+  });
+  const signature = signPostCall(secret('voice_webhook_hmac_secret'), raw, Math.floor(Date.now() / 1000));
+  expectStatus(
+    await api('POST', '/api/v1/webhooks/elevenlabs/post-call', {
+      raw,
+      headers: { 'content-type': 'application/json', 'elevenlabs-signature': signature },
+    }),
+    200,
+    'signed post-call (WF-11)',
+  );
+  expectStatus(
+    await api('POST', `/api/v1/intake/sessions/${sessionId}/complete`, { token: s.token, idem: true }),
+    200,
+    '/complete',
+  );
+  const list = expectStatus(await api('GET', '/api/v1/matches', { token: s.token }), 200, 'GET /matches');
+  return list.body['matches'] as Array<Record<string, unknown>>;
+}
+
+/** Read-only superuser SELECT through the compose postgres container (the `dbos_core` tables are not readable by the application role). */
+export function adminQuery(statement: string): string {
+  const res = spawnSync(
+    'docker',
+    [
+      'compose',
+      '-f',
+      'deploy/compose/compose.yaml',
+      'exec',
+      '-T',
+      'postgres',
+      'psql',
+      '-U',
+      process.env['PG_ADMIN_USER'] ?? 'postgres',
+      '-d',
+      process.env['PG_DATABASE'] ?? 'prometheus',
+      '-At',
+      '-v',
+      'ON_ERROR_STOP=1',
+      '-c',
+      statement,
+    ],
+    { cwd: ROOT, encoding: 'utf8' },
+  );
+  if (res.status !== 0) throw new StepFailed(`psql failed: ${(res.stderr || res.stdout).slice(-500)}`);
+  return res.stdout.trim();
+}

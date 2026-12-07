@@ -1,6 +1,8 @@
 /** One checklist line of an application as the applicant sees it. */
 export interface ChecklistLine {
   readonly id: string;
+  /** The applicant-level slot group a document of this line is uploaded to (`POST /documents/upload-url`). */
+  readonly slot_group_id: string;
   readonly requirement_code: string;
   readonly is_mandatory: boolean;
   readonly status: string;

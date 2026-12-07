@@ -77,7 +77,7 @@ export const BlueprintPayloadSchema: z.ZodType<BlueprintPayload> = z.object({
 
 /** What the Valkey cache holds per composite key and node-version set. */
 export const CachedBlueprintSchema = z.object({
-  cache_version: z.literal(3),
+  cache_version: z.literal(4),
   payload: BlueprintPayloadSchema,
   specId: z.string(),
   originRuleId: z.string(),

@@ -84,6 +84,7 @@ export class KyselyStage6Store implements Stage6Store, PortalCheckPort {
       .leftJoin('vault.document as d', 'd.id', 'c.linked_document_id')
       .select([
         'c.id',
+        'c.slot_group_id',
         'c.requirement_code',
         'c.is_mandatory',
         'c.status',
@@ -120,6 +121,7 @@ export class KyselyStage6Store implements Stage6Store, PortalCheckPort {
       citations: Array.isArray(citations) ? (citations as unknown[]) : [],
       checklist: items.map((i): ChecklistLine => ({
         id: i.id,
+        slot_group_id: i.slot_group_id,
         requirement_code: i.requirement_code,
         is_mandatory: i.is_mandatory,
         status: i.status,

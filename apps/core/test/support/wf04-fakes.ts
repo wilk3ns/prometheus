@@ -81,6 +81,9 @@ export function build(
     finish?: { applied: boolean; missing: boolean };
     failuresSoFar?: number;
     textRecorded?: boolean;
+    /** `claim` answers DONE (a re-drive of a document that already has its verdict). */
+    done?: 'DONE';
+    effectsPending?: boolean;
   } = {},
 ) {
   const calls: string[] = [];
@@ -95,6 +98,7 @@ export function build(
   const texts: Array<string | null> = [];
   const parked: string[] = [];
   let failures = options.failuresSoFar ?? 0;
+  let linkFails = false;
   const work: DocumentWork = {
     documentId: '11111111-1111-4111-8111-111111111111',
     slotGroupId: '33333333-3333-4333-8333-333333333333',
@@ -107,7 +111,7 @@ export function build(
     seasonCode: '2027-FALL',
   };
   const store: ValidationStore = {
-    begin: () => Promise.resolve(work),
+    begin: () => Promise.resolve(options.done ?? work),
     recordCdr: () => (calls.push('cdr'), Promise.resolve(options.cdr ?? 'RECORDED')),
     recordSandboxText: (_id, text) => (texts.push(text), Promise.resolve(options.textRecorded ?? true)),
     noteSandboxFailure: () => ((failures += 1), Promise.resolve(failures)),
@@ -124,10 +128,14 @@ export function build(
       finished.push(i),
       Promise.resolve(options.finish ?? { applied: true, missing: false })
     ),
-    link: () => (
-      calls.push('link'),
-      Promise.resolve({ readyApplicationIds: ['44444444-4444-4444-8444-444444444444'] })
-    ),
+    link: () => {
+      calls.push('link');
+      return linkFails
+        ? Promise.reject(new Error('link failed'))
+        : Promise.resolve({ readyApplicationIds: ['44444444-4444-4444-8444-444444444444'] });
+    },
+    effectsPending: () => Promise.resolve(options.effectsPending ?? false),
+    markEffectsDone: () => (calls.push('effects-done'), Promise.resolve()),
   };
   const validator = new DocumentValidator({
     store,
@@ -196,6 +204,9 @@ export function build(
     parked,
     work,
     failures: () => failures,
+    failLink: () => {
+      linkFails = true;
+    },
   };
 }
 

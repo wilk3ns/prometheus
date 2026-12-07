@@ -2161,6 +2161,7 @@ CREATE TABLE vault.document (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     icao_mrz_hmac character(64),
     sandbox_failures smallint DEFAULT 0 NOT NULL,
+    effects_done_at timestamp with time zone,
     CONSTRAINT chk_document_clean_key CHECK (((clean_blob IS NULL) OR (clean_blob ~ '^doc/[0-9a-f-]{36}/'::text))),
     CONSTRAINT chk_document_icao_mrz_hmac CHECK (((icao_mrz_hmac IS NULL) OR (icao_mrz_hmac ~ '^[0-9a-f]{64}$'::text))),
     CONSTRAINT chk_document_preview_key CHECK (((preview_blob IS NULL) OR (preview_blob ~ '^doc/[0-9a-f-]{36}/'::text))),
@@ -3685,6 +3686,13 @@ CREATE INDEX idx_metered_call_slot ON vault.metered_call USING btree (slot_group
 --
 
 CREATE INDEX idx_vault_document_applicant ON vault.document USING btree (applicant_id, validation_status);
+
+
+--
+-- Name: idx_vault_document_effects_pending; Type: INDEX; Schema: vault; Owner: -
+--
+
+CREATE INDEX idx_vault_document_effects_pending ON vault.document USING btree (updated_at) WHERE ((validation_status = 'VALIDATED'::text) AND (effects_done_at IS NULL));
 
 
 --
@@ -5275,3 +5283,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026120700012
 -- 2026120700013
 -- 2026120700014
+-- 2026120700015

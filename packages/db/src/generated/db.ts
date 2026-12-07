@@ -668,6 +668,7 @@ export interface VaultDocument {
   clean_blob: string | null;
   created_at: Generated<Timestamp>;
   document_type: string;
+  effects_done_at: Timestamp | null;
   expires_on: string | null;
   extracted_text: string | null;
   icao_mrz_hmac: string | null;

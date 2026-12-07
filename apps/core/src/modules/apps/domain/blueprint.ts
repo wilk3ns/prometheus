@@ -226,6 +226,36 @@ function entryLimits(e: Readonly<Record<string, unknown>>): Constraints {
   return parsed.success ? parsed.data : {};
 }
 
+interface DocumentEntry {
+  readonly mandatory: boolean;
+  readonly phase: DocumentPhase;
+  readonly predicate: string | null;
+}
+
+const PHASE_ORDER: readonly DocumentPhase[] = ['SUBMISSION', 'POST_ADMISSION', 'ON_ARRIVAL'];
+
+/**
+ * One requirement code from every entry that names it (TC-16 MEDIUM-4): the entries are merged AS A WHOLE, never field by field.
+ *  - `is_mandatory`: any entry is mandatory;
+ *  - `phase`: the earliest phase among the MANDATORY entries (a recommended entry never pulls a document into an earlier phase); with
+ *    no mandatory entry, the earliest phase of any;
+ *  - `mandatory_if`: null (unconditionally mandatory) when any mandatory entry is unconditional, or when the mandatory entries carry
+ *    different predicates (fail closed); the shared predicate otherwise. An optional entry never contributes a predicate.
+ */
+function mergeEntries(
+  entries: readonly DocumentEntry[],
+): Pick<BlueprintDocument, 'is_mandatory' | 'phase' | 'mandatory_if'> {
+  const mandatory = entries.filter((e) => e.mandatory);
+  const pool = mandatory.length > 0 ? mandatory : entries;
+  const phase = pool.reduce<DocumentPhase>(
+    (best, e) => (PHASE_ORDER.indexOf(e.phase) < PHASE_ORDER.indexOf(best) ? e.phase : best),
+    pool[0]?.phase ?? 'SUBMISSION',
+  );
+  const predicates = new Set(mandatory.map((e) => e.predicate));
+  const only = predicates.size === 1 ? [...predicates][0] : undefined;
+  return { is_mandatory: mandatory.length > 0, phase, mandatory_if: only ?? null };
+}
+
 /**
  * Documents of the program: every entry with a well-formed `code` of `document_stages.<stage>[]` and of `application_documents[]`
  * (the shape of the PoliMi record, read as the stage `application_documents`). A malformed entry is skipped (it can never become a
@@ -234,7 +264,7 @@ function entryLimits(e: Readonly<Record<string, unknown>>): Constraints {
  */
 export function extractDocuments(requirements: Readonly<Record<string, unknown>>): BlueprintDocument[] {
   const caps = baseCaps(requirements);
-  const byCode = new Map<string, BlueprintDocument>();
+  const byCode = new Map<string, { stage: string; constraints: Constraints; entries: DocumentEntry[] }>();
   const ingest = (stage: string, list: unknown): void => {
     if (!Array.isArray(list)) return;
     for (const entry of list as unknown[]) {
@@ -244,37 +274,32 @@ export function extractDocuments(requirements: Readonly<Record<string, unknown>>
       if (typeof code !== 'string' || !REQUIREMENT_CODE.test(code)) continue;
       const own = DocumentConstraints.safeParse(e['constraints'] ?? {});
       const constraints = strictest(strictest(caps, entryLimits(e)), own.success ? own.data : {});
-      const mandatory = e['mandatory'] !== false && e['recommended'] !== true;
-      const predicate =
-        typeof e['mandatory_if'] === 'string' && e['mandatory'] === undefined ? e['mandatory_if'] : null;
-      const phase = phaseOf(stage, e['mandatory_stage']);
+      const merged: DocumentEntry = {
+        mandatory: e['mandatory'] !== false && e['recommended'] !== true,
+        phase: phaseOf(stage, e['mandatory_stage']),
+        predicate:
+          typeof e['mandatory_if'] === 'string' && e['mandatory'] === undefined ? e['mandatory_if'] : null,
+      };
       const prev = byCode.get(code);
-      byCode.set(code, {
-        requirement_code: code,
-        stage: prev?.stage ?? stage,
-        is_mandatory: (prev?.is_mandatory ?? false) || mandatory,
-        // the earliest phase wins (a document due at submission in ANY stage gates), an unconditional entry beats a conditional one
-        phase:
-          prev === undefined
-            ? phase
-            : prev.phase === 'SUBMISSION' || phase === 'SUBMISSION'
-              ? 'SUBMISSION'
-              : prev.phase,
-        mandatory_if:
-          prev === undefined
-            ? predicate
-            : prev.mandatory_if === null || predicate === null
-              ? null
-              : prev.mandatory_if,
-        constraints: prev === undefined ? constraints : strictest(prev.constraints, constraints),
-      });
+      if (prev === undefined) byCode.set(code, { stage, constraints, entries: [merged] });
+      else {
+        prev.constraints = strictest(prev.constraints, constraints);
+        prev.entries.push(merged);
+      }
     }
   };
   const stages = requirements['document_stages'];
   if (typeof stages === 'object' && stages !== null && !Array.isArray(stages))
     for (const stage of Object.keys(stages).sort()) ingest(stage, (stages as Record<string, unknown>)[stage]);
   ingest('application_documents', requirements['application_documents']);
-  return [...byCode.values()].sort((a, b) => a.requirement_code.localeCompare(b.requirement_code));
+  return [...byCode.entries()]
+    .map(([code, d]) => ({
+      requirement_code: code,
+      stage: d.stage,
+      constraints: d.constraints,
+      ...mergeEntries(d.entries),
+    }))
+    .sort((a, b) => a.requirement_code.localeCompare(b.requirement_code));
 }
 
 export function compileBlueprint(sources: BlueprintSources): BlueprintArtifact {

@@ -246,7 +246,7 @@ export class BlueprintResolver {
         artifactPayload = artifact.payload;
         blueprintId = await this.d.store.persistBlueprint(artifact, loaded.specId, loaded.originRuleId);
         cached = {
-          cache_version: 3,
+          cache_version: 4,
           payload: artifact.payload,
           specId: loaded.specId,
           originRuleId: loaded.originRuleId,

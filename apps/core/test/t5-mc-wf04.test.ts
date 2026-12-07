@@ -34,7 +34,17 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
   it('a clean transcript: sandbox -> cdr -> dedupe -> meter -> vision -> finish -> link, quarantine deleted AFTER finish, READY_TO_SUBMIT notified', async () => {
     const t = build();
     expect(await t.run()).toBe('VALIDATED');
-    expect(t.calls).toEqual(['sandbox', 'cdr', 'dedupe', 'meter', 'vlm', 'finish', 'link', 'cleanup']);
+    expect(t.calls).toEqual([
+      'sandbox',
+      'cdr',
+      'dedupe',
+      'meter',
+      'vlm',
+      'finish',
+      'cleanup',
+      'link',
+      'effects-done',
+    ]);
     expect(t.deleted).toEqual([t.work.quarantineKey]);
     expect(t.finished[0]?.facts).toMatchObject({
       cleanKey: `doc/${t.work.documentId}/c`,
@@ -112,10 +122,39 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
     });
   });
 
+  it('[TC-16 HIGH-1] a prior verdict that is NOT a statement about the bytes is not reused: the document is metered and read again', async () => {
+    for (const reason of ['VLM_UNAVAILABLE', 'INPUT_SHA256_MISMATCH'] as const) {
+      const t = build({ prior: { status: 'NEEDS_HUMAN_GLANCE', reasons: [reason], expiresOn: null } });
+      expect(await t.run()).toBe('VALIDATED');
+      expect(t.calls).toContain('meter');
+      expect(t.calls).toContain('vlm');
+    }
+  });
+
+  it('[TC-16 MEDIUM-1] the verdict is persisted before its effects; an effects failure is logged P1 and ends the run in ERROR with the verdict intact', async () => {
+    const t = build();
+    t.failLink();
+    await expect(t.run()).rejects.toThrow();
+    expect(t.finished).toHaveLength(1);
+    expect(
+      t.events.some((e) => e['event'] === 'DOCUMENT_POST_VERDICT_FAILED' && e['severity'] === 'P1'),
+    ).toBe(true);
+    expect(t.calls).not.toContain('effects-done');
+  });
+
+  it('[TC-16 MEDIUM-1] a re-drive of a VALIDATED document with pending effects runs the effects only', async () => {
+    const t = build({ done: 'DONE', effectsPending: true });
+    expect(await t.run()).toBe('VALIDATED');
+    expect(t.calls).toEqual(['link', 'effects-done']);
+    const again = build({ done: 'DONE', effectsPending: false });
+    expect(await again.run()).toBe('ALREADY_DONE');
+    expect(again.calls).toEqual([]);
+  });
+
   it('$0 dedupe: the same bytes judged before reuse that verdict with NO metering and NO vision call', async () => {
     const t = build({ prior: { status: 'VALIDATED', reasons: [], expiresOn: '2030-01-01' } });
     expect(await t.run()).toBe('VALIDATED');
-    expect(t.calls).toEqual(['sandbox', 'cdr', 'dedupe', 'finish', 'link', 'cleanup']);
+    expect(t.calls).toEqual(['sandbox', 'cdr', 'dedupe', 'finish', 'cleanup', 'link', 'effects-done']);
     expect(t.finished[0]).toMatchObject({
       verdict: { status: 'VALIDATED', expiresOn: '2030-01-01' },
       facts: { reused: true },
@@ -183,9 +222,10 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
       'meter',
       'vlm',
       'finish',
-      'link',
-      'mrz-referral',
       'cleanup',
+      'mrz-referral',
+      'link',
+      'effects-done',
     ]);
     expect(ok.reconciled).toEqual([
       {

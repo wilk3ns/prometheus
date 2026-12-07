@@ -164,6 +164,27 @@ export class KyselyValidationStore implements ValidationStore {
     };
   }
 
+  async effectsPending(documentId: string): Promise<boolean> {
+    const r = await this.db
+      .selectFrom('vault.document')
+      .select('id')
+      .where('id', '=', documentId)
+      .where('validation_status', '=', 'VALIDATED')
+      .where('effects_done_at', 'is', null)
+      .executeTakeFirst();
+    return r !== undefined;
+  }
+
+  async markEffectsDone(documentId: string): Promise<void> {
+    await this.db
+      .updateTable('vault.document')
+      .set({ effects_done_at: sql`now()` })
+      .where('id', '=', documentId)
+      .where('validation_status', '=', 'VALIDATED')
+      .where('effects_done_at', 'is', null)
+      .execute();
+  }
+
   async judgeFacts(documentId: string): Promise<ApplicantFacts> {
     const a = await this.db
       .selectFrom('vault.document as d')

@@ -89,11 +89,24 @@ export function registerDocumentWorkflow(
     (documentId: string, run: number): Promise<ValidateOutcome> => {
       const sandbox: SandboxJobPort = {
         async run(id) {
+          const childId = sandboxWorkflowId(id, run);
           const handle = await DBOS.startWorkflow(sandboxWf, {
-            workflowID: sandboxWorkflowId(id, run),
+            workflowID: childId,
             queueName: SANDBOX_QUEUE,
           })(id);
-          return handle.getResult();
+          try {
+            return await handle.getResult();
+          } catch (error) {
+            // only the child's RECORDED failure (its own retries exhausted) is a statement about the document; a cancelled or
+            // vanished child, or an engine fault while waiting, is an interruption and leaves the document VALIDATING for the sweep
+            if ((await DBOS.getWorkflowStatus(childId))?.status === 'ERROR') throw error;
+            throw new WorkflowInterrupted(
+              error instanceof Error ? error.message : 'sandbox job interrupted',
+              {
+                cause: error,
+              },
+            );
+          }
         },
       };
       return validator.run(io, documentId, sandbox);

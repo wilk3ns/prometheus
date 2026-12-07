@@ -202,6 +202,8 @@ Run `pnpm db:dev-roles` once after creating a fresh local cluster (before the in
 
 ```sh
 PROMETHEUS_VAULT_DIR=/abs/vault pnpm smoke:t4     # gate 9: <18 student -> intake -> quote -> parent link -> pay -> receipt -> chain-verify
+PROMETHEUS_VAULT_DIR=/abs/vault pnpm smoke:t5     # T5 gate 9: referral -> WF-02 -> paid swap -> real sandbox (TD3 / ID-1 / e-Apostille) -> essay -> Stage 6 -> Scenario A -> erasure
+PROMETHEUS_VAULT_DIR=/abs/vault pnpm smoke:t5:rekey  # after a sandbox image bump: re-measures the fixtures (tests/e2e/fixtures/smoke-t5/manifest.json) and the cassette hashes
 pnpm --filter @prometheus/core chain-verify        # exit 0 only when both compliance chains verify
 PROMETHEUS_VAULT_DIR=/abs/vault pnpm --filter @prometheus/core eval:intake-live   # Q6 live eval (AI_MODE=live, opt-in, never CI)
 UPDATE_CASSETTES=1 pnpm test                       # regenerates T3 chat + Q6 eval replay cassettes

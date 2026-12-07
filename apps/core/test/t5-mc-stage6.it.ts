@@ -120,7 +120,16 @@ describe('[T5-M-C][gate 8] Stage 6 guided self-submission', () => {
       portal_reminders_enabled: true,
       submitted_at: null,
     });
-    expect((detail.body['checklist'] as unknown[]).length).toBeGreaterThanOrEqual(2);
+    const lines = detail.body['checklist'] as Array<{ slot_group_id: string; requirement_code: string }>;
+    expect(lines.length).toBeGreaterThanOrEqual(2);
+    // a client can only upload into a slot group it was told about: every line names the one the vault routes take
+    const groups = await db()
+      .selectFrom('apps.slot_group')
+      .select(['id', 'requirement_code'])
+      .where('applicant_id', '=', s.applicantId)
+      .execute();
+    for (const line of lines)
+      expect(groups.find((g) => g.id === line.slot_group_id)?.requirement_code).toBe(line.requirement_code);
     expect(detail.body['blueprint']).toBeTruthy();
     expect((await row(app.id)).swap_locked_at).toBeNull();
     const stranger = await c.buyer('s6-stranger');

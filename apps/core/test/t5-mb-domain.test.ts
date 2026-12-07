@@ -232,6 +232,63 @@ describe('[T5-G4][M1] deterministic blueprint compile', () => {
     expect(docs[1]).toMatchObject({ is_mandatory: true, constraints: { max_mb: 10, max_pages: 8 } });
   });
 
+  it('[TC-16 MEDIUM-4] the entries of one code merge AS A WHOLE: a recommended entry never pulls a mandatory later-phase document into submission; a conditional mandatory entry beside an optional one stays conditional; the phase never depends on order', () => {
+    const doc = (requirements: Record<string, unknown>, code: string) =>
+      extractDocuments(requirements).find((d) => d.requirement_code === code);
+    // 1. recommended at SUBMISSION + mandatory ON_ARRIVAL: the document is due on arrival
+    const one = {
+      document_stages: {
+        a_recommended: [{ code: 'CV_X', recommended: true }],
+        stage_4_on_arrival_originals_iso: [{ code: 'CV_X' }],
+      },
+    };
+    expect(doc(one, 'CV_X')).toMatchObject({ is_mandatory: true, phase: 'ON_ARRIVAL' });
+    // 2. an unconditional OPTIONAL entry + a mandatory entry conditional on minority: mandatory only for minors
+    const two = {
+      document_stages: {
+        a_optional: [{ code: 'CONSENT_X', mandatory: false }],
+        b_minor: [{ code: 'CONSENT_X', mandatory_if: 'age_at_registration < 18' }],
+      },
+    };
+    expect(doc(two, 'CONSENT_X')).toMatchObject({
+      is_mandatory: true,
+      mandatory_if: 'age_at_registration < 18',
+    });
+    expect(doc(two, 'CONSENT_X')?.mandatory_if).not.toBeNull();
+    // 3. two mandatory entries of different phases: the earlier phase, whichever stage key sorts first
+    const three = (first: string, second: string) => ({
+      document_stages: {
+        [first]: [{ code: 'DOC_X' }],
+        [second]: [{ code: 'DOC_X', mandatory_stage: 'POST_APP_X' }],
+      },
+    });
+    expect(doc(three('a_first', 'z_last'), 'DOC_X')?.phase).toBe('SUBMISSION');
+    expect(doc(three('z_last', 'a_first'), 'DOC_X')?.phase).toBe('SUBMISSION');
+    const postOnArrival = (first: string, second: string) => ({
+      document_stages: {
+        [first]: [{ code: 'DOC_Y', mandatory_stage: 'POST_APP_X' }],
+        [second]: [{ code: 'DOC_Y' }],
+        stage_4_on_arrival_originals_iso: [{ code: 'DOC_Y' }],
+      },
+    });
+    expect(doc(postOnArrival('b1', 'b2'), 'DOC_Y')?.phase).toBe('SUBMISSION');
+    // an unconditional mandatory entry beats a conditional one; differing predicates fail closed (unconditional)
+    const mixed = {
+      document_stages: {
+        a: [{ code: 'M_X', mandatory_if: 'age_at_registration < 18' }],
+        b: [{ code: 'M_X' }],
+      },
+    };
+    expect(doc(mixed, 'M_X')?.mandatory_if).toBeNull();
+    const differing = {
+      document_stages: {
+        a: [{ code: 'D_X', mandatory_if: 'age_at_registration < 18' }],
+        b: [{ code: 'D_X', mandatory_if: 'x == y' }],
+      },
+    };
+    expect(doc(differing, 'D_X')?.mandatory_if).toBeNull();
+  });
+
   it('a payload carries no personal data and is profile independent; consent forms join the checklist of a MINOR only', () => {
     const { payload } = compileBlueprint(sources());
     expect(JSON.stringify(payload)).not.toMatch(/dob|birth|full_name|@/i);
@@ -1182,7 +1239,7 @@ describe('[T5-M-B][M-4] the Valkey payload is validated: a parse failure is a mi
   const good = (): string => {
     const artifact = compileBlueprint(sources());
     return JSON.stringify({
-      cache_version: 3,
+      cache_version: 4,
       payload: artifact.payload,
       specId: 'spec-1',
       originRuleId: 'rule-1',
@@ -1211,10 +1268,10 @@ describe('[T5-M-B][M-4] the Valkey payload is validated: a parse failure is a mi
     ['not JSON', '{nope'],
     ['an empty object', '{}'],
     ['an array', '[]'],
-    ['payload missing', JSON.stringify({ cache_version: 3, specId: 's', originRuleId: 'r' })],
+    ['payload missing', JSON.stringify({ cache_version: 4, specId: 's', originRuleId: 'r' })],
     [
       'payload layers missing',
-      JSON.stringify({ cache_version: 3, payload: { payload_version: 1 }, specId: 's', originRuleId: 'r' }),
+      JSON.stringify({ cache_version: 4, payload: { payload_version: 1 }, specId: 's', originRuleId: 'r' }),
     ],
     [
       'a v1 entry (before the predicted-grades flag, TC-13 L-4)',
@@ -1243,7 +1300,7 @@ describe('[T5-M-B][M-4] the Valkey payload is validated: a parse failure is a mi
       expect(await t.resolver.resolve(t.io, 'app-1')).toBe('COLLECTING_DOCS');
       expect(t.calls.loadSources).toBe(1);
       expect(cache.writes).toHaveLength(1);
-      expect(JSON.parse(cache.writes[0] ?? '{}')).toMatchObject({ cache_version: 3 });
+      expect(JSON.parse(cache.writes[0] ?? '{}')).toMatchObject({ cache_version: 4 });
     },
   );
 });

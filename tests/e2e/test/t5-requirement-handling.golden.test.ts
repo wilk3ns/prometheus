@@ -11,6 +11,7 @@ import {
   handlingOf,
   sandboxDeclaredType,
 } from '../../../apps/core/src/modules/vault/domain/requirement-handling.js';
+import { readGoldenPlan } from '../../../apps/wiki-curator/src/curator/golden-importer.js';
 import { goldenPath } from './support/golden.js';
 
 /**
@@ -30,6 +31,7 @@ const kinds = (docs: ReturnType<typeof extractDocuments>, of: typeof handlingOf 
 
 const WUT = extractDocuments(spec('golden-wut-bsc-cs-2027.json'));
 const POLIMI = extractDocuments(spec('golden-polimi-msc-cse-2027.json'));
+const wutPlan = await readGoldenPlan(goldenPath('golden-wut-bsc-cs-2027.json'));
 
 describe('[TC-15 Q3.2] the golden requirement codes and how the vault handles them', () => {
   it('WUT snapshot: exactly one PASSPORT, the photo is PORTRAIT_PHOTO, visa / medical are SENSITIVE_WITHHELD', () => {
@@ -111,13 +113,35 @@ describe('[H-3] phases and conditional mandatory documents on the real WUT check
     );
   });
 
-  it('a WUT minor: the parental consent becomes MANDATORY (an adult: not), but it sits in the on-arrival stage, so it stays on the list without gating (control for the adult case)', () => {
-    const consent = (isMinor: boolean) =>
-      checklistFor(payload(WUT), isMinor).find((i) => i.requirement_code === 'MINOR_PARENTAL_CONSENT_WUT');
-    expect(consent(false)?.is_mandatory).toBe(false);
-    expect(consent(true)?.is_mandatory).toBe(true);
-    expect(consent(true)?.phase).toBe('ON_ARRIVAL');
-    expect(gating(true)).toEqual(gating(false));
+  it('[TC-16 M-2] a WUT minor, compiled with the minor_consents of the REAL golden nodes: WUT_ISO_PARENTAL_CONSENT (the university layer) GATES at submission AND the program entry MINOR_PARENTAL_CONSENT_WUT (on-arrival) exists as a second item; an adult has neither as mandatory. This pins the CURRENT behaviour; whether the two collapse is a pending product decision', () => {
+    const consents = ['ORIGIN_EQUIVALENCY', 'UNIVERSITY', 'CITY'].flatMap((layer) =>
+      wutPlan.nodes
+        .filter((n) => n.layer === layer)
+        .flatMap(
+          (n) => (n.fields['minor_consents_json'] as Array<Record<string, unknown>> | undefined) ?? [],
+        ),
+    );
+    expect(consents.map((c) => c['code'])).toContain('WUT_ISO_PARENTAL_CONSENT');
+    const real = {
+      documents: WUT,
+      minor_consents: consents.map((c) => ({ ...c, source: 'UNIVERSITY' })),
+    } as unknown as BlueprintPayload;
+    const items = (isMinor: boolean) => checklistFor(real, isMinor);
+    const gates = (isMinor: boolean): string[] =>
+      items(isMinor)
+        .filter((i) => i.is_mandatory && i.phase === 'SUBMISSION')
+        .map((i) => i.requirement_code);
+    expect(gates(true)).toContain('WUT_ISO_PARENTAL_CONSENT');
+    expect(gates(true)).toContain('NFZ_PARENT_CONSENT');
+    const program = items(true).find((i) => i.requirement_code === 'MINOR_PARENTAL_CONSENT_WUT');
+    expect(program).toMatchObject({ is_mandatory: true, phase: 'ON_ARRIVAL' });
+    expect(items(true).some((i) => i.requirement_code === 'WUT_ISO_PARENTAL_CONSENT')).toBe(true);
+    // control: an adult is gated by none of the consents
+    for (const code of ['WUT_ISO_PARENTAL_CONSENT', 'NFZ_PARENT_CONSENT', 'NAWA_SYRENA_GUARDIAN_DECLARATION'])
+      expect(gates(false)).not.toContain(code);
+    expect(items(false).find((i) => i.requirement_code === 'MINOR_PARENTAL_CONSENT_WUT')?.is_mandatory).toBe(
+      false,
+    );
   });
 
   it('an unknown stage key and an unknown predicate GATE (fail closed); mandatory_stage POST_APP_* is post-admission', () => {

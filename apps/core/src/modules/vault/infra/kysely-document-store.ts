@@ -1,7 +1,7 @@
 import type { DocumentMime } from '@prometheus/contracts';
 import { runTx, type Database } from '@prometheus/db';
 import { sql } from 'kysely';
-import { retentionPurgeAfter } from '../../apps/index.js';
+import { CLOSED_STATUSES, FINAL_OUTCOMES, retentionPurgeAfter } from '../../apps/index.js';
 import type { ConfirmResult, DocumentRow, DocumentStore } from '../app/document-service.js';
 
 /** Upload slots, confirms and reads of `vault.document` over `app_core`; every query is scoped to the caller's applicant id. */
@@ -133,6 +133,20 @@ export class KyselyDocumentStore implements DocumentStore {
     return rows.map((r) => r.id);
   }
 
+  /** WF-21: VALIDATED documents whose effects never completed and that have not moved since `olderThan` (the run ended in ERROR between the two). */
+  async stuckEffects(olderThan: Date, limit: number): Promise<string[]> {
+    const rows = await this.db
+      .selectFrom('vault.document')
+      .select('id')
+      .where('validation_status', '=', 'VALIDATED')
+      .where('effects_done_at', 'is', null)
+      .where('updated_at', '<', olderThan)
+      .orderBy('updated_at')
+      .limit(limit)
+      .execute();
+    return rows.map((r) => r.id);
+  }
+
   /** Uploads the applicant has opened and not confirmed yet (the open-upload cap of reviewer M-4). */
   async countOpenUploads(applicantId: string): Promise<number> {
     const r = await this.db
@@ -165,11 +179,19 @@ export class KyselyDocumentStore implements DocumentStore {
    * without locks and writes only vault rows, so it can never close a lock cycle with Stage 6 `decide`.
    */
   async startRetentionClocks(limit: number): Promise<number> {
+    // the finality test is in the selection (TC-16 MEDIUM-3): an applicant with a pending application never occupies a slot of the batch,
+    // so a large backlog of non-final applicants cannot starve the final ones. Ordered, so a batch always makes progress.
+    const closed = [...CLOSED_STATUSES];
+    const final = [...FINAL_OUTCOMES];
     const applicants = await sql<{ applicant_id: string }>`
-      SELECT DISTINCT a.applicant_id
+      SELECT a.applicant_id
         FROM apps.application a
-       WHERE a.status = 'DECISION_RECEIVED'
-         AND EXISTS (SELECT 1 FROM vault.document d WHERE d.applicant_id = a.applicant_id AND d.purge_after IS NULL)
+       WHERE EXISTS (SELECT 1 FROM vault.document d WHERE d.applicant_id = a.applicant_id AND d.purge_after IS NULL)
+       GROUP BY a.applicant_id
+      HAVING bool_and(a.status = ANY(${closed}::text[])
+                      OR (a.status = 'DECISION_RECEIVED' AND a.decision_outcome = ANY(${final}::text[]) AND a.decided_at IS NOT NULL))
+         AND bool_or(NOT (a.status = ANY(${closed}::text[])))
+       ORDER BY a.applicant_id
        LIMIT ${limit}`.execute(this.db);
     let started = 0;
     for (const { applicant_id: applicantId } of applicants.rows) {
@@ -191,6 +213,27 @@ export class KyselyDocumentStore implements DocumentStore {
       started += Number(r.numUpdatedRows);
     }
     return started;
+  }
+
+  /**
+   * The reverse pass (TC-16 MEDIUM-3): a clock that was started and has not fired is cleared again when the applicant has since got an
+   * active application without a final answer (a new purchase, a swap), so `purgeExpired` can never drop the documents of a live application.
+   */
+  async clearStaleRetentionClocks(now: Date, limit: number): Promise<number> {
+    const closed = [...CLOSED_STATUSES];
+    const final = [...FINAL_OUTCOMES];
+    const r = await sql<{ id: string }>`
+      UPDATE vault.document
+         SET purge_after = NULL, updated_at = now()
+       WHERE id IN (SELECT d.id FROM vault.document d
+                     WHERE d.purge_after IS NOT NULL AND d.purge_after > ${now}
+                       AND EXISTS (SELECT 1 FROM apps.application a
+                                    WHERE a.applicant_id = d.applicant_id AND NOT (a.status = ANY(${closed}::text[]))
+                                      AND NOT (a.status = 'DECISION_RECEIVED' AND a.decision_outcome = ANY(${final}::text[])
+                                               AND a.decided_at IS NOT NULL))
+                     ORDER BY d.id LIMIT ${limit} FOR UPDATE OF d SKIP LOCKED)
+   RETURNING id`.execute(this.db);
+    return r.rows.length;
   }
 
   /**

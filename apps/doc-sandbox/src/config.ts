@@ -29,6 +29,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SandboxConfig 
     .split(',')
     .map((h) => h.trim())
     .filter((h) => h.length > 0);
+  // the client waits deadline + 15 s on the contract constant: a longer sandbox deadline would answer after the client gave up (L-1)
+  const jobDeadlineMs = Number(env['JOB_DEADLINE_MS'] ?? DEFAULT_JOB_DEADLINE_MS);
+  if (!Number.isFinite(jobDeadlineMs) || jobDeadlineMs < 1 || jobDeadlineMs > DEFAULT_JOB_DEADLINE_MS)
+    throw new Error(`JOB_DEADLINE_MS must be 1..${DEFAULT_JOB_DEADLINE_MS}`);
   return {
     port: Number(env['PORT'] ?? 8080),
     jobPublicJwk: JSON.parse(readFileSync(file, 'utf8')) as Jwk,
@@ -37,6 +41,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SandboxConfig 
     clamdPort: Number(env['CLAMD_PORT'] ?? 3310),
     jobsDir: env['JOBS_DIR'] ?? '/jobs',
     recycleAfterJobs: Number(env['RECYCLE_AFTER_JOBS'] ?? 25),
-    jobDeadlineMs: Number(env['JOB_DEADLINE_MS'] ?? DEFAULT_JOB_DEADLINE_MS),
+    jobDeadlineMs,
   };
 }

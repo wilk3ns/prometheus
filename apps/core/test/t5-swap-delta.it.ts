@@ -29,17 +29,31 @@ vi.mock('../src/modules/apps/infra/kysely-apps-store.js', async (importOriginal)
   };
 });
 
-/** Control switch (M2): T-CREATE(SWAP_DELTA) reads the swap lock WITHOUT L4 and checks it slowly (the decision outlives the row). */
-const unlockedRead = vi.hoisted(() => ({ on: false }));
+/**
+ * Control switch (M2): T-CREATE(SWAP_DELTA) reads the swap lock WITHOUT L4 and then PARKS (a barrier, not a sleep) between that read and its
+ * insert, so the pack can be driven to completion inside the window deterministically.
+ */
+const unlockedRead = vi.hoisted(() => ({
+  on: false,
+  park: undefined as undefined | (() => Promise<void>),
+  mutated: 0,
+}));
 vi.mock('../src/modules/commerce/infra/swap-origin.js', async (importOriginal) => {
   const real = await importOriginal<typeof SwapOrigin>();
   return {
     ...real,
-    loadSwapSubjectIn: (...a: Parameters<typeof real.loadSwapSubjectIn>) =>
-      real.loadSwapSubjectIn(a[0], a[1], a[2], unlockedRead.on ? false : a[3]),
+    loadSwapSubjectIn: (...a: Parameters<typeof real.loadSwapSubjectIn>) => {
+      // only the call that asked for L4 (the T-CREATE transaction) is mutated; the unlocked pre-check before it is left alone
+      if (unlockedRead.on && a[3]) unlockedRead.mutated = 2;
+      return real.loadSwapSubjectIn(a[0], a[1], a[2], unlockedRead.on ? false : a[3]);
+    },
     swapRefusalIn: async (...a: Parameters<typeof real.swapRefusalIn>) => {
       const r = await real.swapRefusalIn(...a);
-      if (unlockedRead.on) await new Promise((res) => setTimeout(res, 150));
+      // the T-CREATE transaction refuses twice (its own check, then the re-pricing's): park after the LAST read, right before the insert
+      if (unlockedRead.on && unlockedRead.mutated > 0) {
+        unlockedRead.mutated -= 1;
+        if (unlockedRead.mutated === 0) await unlockedRead.park?.();
+      }
       return r;
     },
   };
@@ -662,18 +676,36 @@ describe('[T5-G3][S-3] SWAP_DELTA paid upgrades', () => {
       expect((await appRow(app.id)).swap_locked_at).toBeNull();
     }, 180_000);
 
-    it('control: reading swap_locked_at BEFORE L4 lets the order and the pack both commit', async () => {
+    it('control (barrier): the mutant T-CREATE reads the swap lock WITHOUT L4 and is parked before its insert; the pack runs to 200 LOCKED inside that window; released, the order commits 201: BOTH commit, the invariant is broken', async () => {
+      const { s, app } = await referred('m2c-barrier');
+      await sql`UPDATE apps.application SET status = 'READY_TO_SUBMIT' WHERE id = ${app.id}::uuid`.execute(
+        db(),
+      );
+      await c.eligible(s.applicantId, [cat.t3]);
+      const q = await quoteDelta(s, (await swapCall(s, app.id, cat.t3)).body['swap_quote_inputs']);
+      let reached!: () => void;
+      let release!: () => void;
+      const parked = new Promise<void>((r) => (reached = r));
+      const open = new Promise<void>((r) => (release = r));
       unlockedRead.on = true;
-      let both = false;
+      unlockedRead.park = async () => {
+        unlockedRead.park = undefined;
+        reached();
+        await open;
+      };
       try {
-        for (let i = 0; i < 8 && !both; i += 1) {
-          const r = await race(`m2c-${i}`, 250);
-          both = r.created && r.packed === 'LOCKED';
-        }
+        const ordered = c.order(s, q.body['quote_id']);
+        await parked;
+        expect(await pack(s, app.id)).toBe('LOCKED');
+        release();
+        const o = await ordered;
+        expect(o.status, JSON.stringify(o.body)).toBe(201);
+        expect((await appRow(app.id)).swap_locked_at).not.toBeNull();
       } finally {
+        release();
         unlockedRead.on = false;
+        unlockedRead.park = undefined;
       }
-      expect(both).toBe(true);
-    }, 300_000);
+    }, 120_000);
   });
 });
