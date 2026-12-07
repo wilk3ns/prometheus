@@ -7,6 +7,8 @@ import {
   gatePdfsig,
   gateRender,
   gateRevisionDiff,
+  infoRewriteAllowed,
+  type RewriteAllowed,
   gateSignatureShape,
   type GateResult,
   type RevisionFacts,
@@ -185,6 +187,26 @@ describe('[T6-M-0][F-10][gate ii/iii] revision diff', () => {
     ],
   ])('SIGNED_OBJECT_CHANGED: %s', (_n, edit) => {
     expect(diff(edit)).toBe('SIGNED_OBJECT_CHANGED');
+  });
+  it('MUTATION CONTROL (TC-23 (c) stream clause): an /Info that is a STREAM rewritten with an identical dict is refused; a predicate without the stream clause wrongly accepts it (Track 2)', () => {
+    const withStreamInfo = (): RevisionFacts => {
+      const base = f2Facts((r) => {
+        r['10 0'] = { value: (r['10 0'] as Spec).value, stream: true, at: 1700 };
+      });
+      for (const [k, o] of base.o1.objects) if (k === '10 0') base.o1.objects.set(k, { ...o, stream: true });
+      return base;
+    };
+    expect(reason(gateRevisionDiff(withStreamInfo()))).toBe('SIGNED_OBJECT_CHANGED');
+    const noStreamClause: RewriteAllowed = (a, b, isInfo) =>
+      isInfo && JSON.stringify(a.value) === JSON.stringify(b.value);
+    expect(reason(gateRevisionDiff(withStreamInfo(), noStreamClause))).toBe('OK');
+    expect(
+      infoRewriteAllowed(
+        withStreamInfo().o1.objects.get('10 0') as never,
+        withStreamInfo().o2.objects.get('10 0') as never,
+        true,
+      ),
+    ).toBe(false);
   });
   it('control: an identical-content /Info rewrite is the ONLY non-catalog rewrite allowed (rewriting the stream is not)', () => {
     expect(diff((r) => (r['10 0'] = { value: { '/Producer': 'u:p' }, at: 1700 }))).toBe('OK');

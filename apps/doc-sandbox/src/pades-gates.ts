@@ -145,7 +145,16 @@ function rewrittenObjects(f: RevisionFacts): Set<string> {
   return rewritten;
 }
 
-export function gateRevisionDiff(f: RevisionFacts): GateResult {
+/**
+ * The ONLY rewrite of a signed object that Track 2 allows: the document /Info, as a non-stream object with identical content. The
+ * three clauses (a: it is the /Info of both revisions, b: neither side is a stream, c: the content is identical) are one predicate so a
+ * test can inject a weakened one (failing control of TC-23: without the stream clause an identical-dict stream rewrite passes).
+ */
+export type RewriteAllowed = (a: QObj, b: QObj, isInfo: boolean) => boolean;
+export const infoRewriteAllowed: RewriteAllowed = (a, b, isInfo) =>
+  isInfo && !a.stream && !b.stream && canon(a.value) === canon(b.value);
+
+export function gateRevisionDiff(f: RevisionFacts, allowed: RewriteAllowed = infoRewriteAllowed): GateResult {
   const { o1, o2 } = f;
   for (const k of o1.objects.keys()) if (!o2.objects.has(k)) return fail('OBJECT_REMOVED');
 
@@ -165,8 +174,7 @@ export function gateRevisionDiff(f: RevisionFacts): GateResult {
     const a = o1.objects.get(k) as QObj;
     const b = o2.objects.get(k) as QObj;
     const isInfo = k === info1 && k === info2;
-    if (!isInfo || a.stream || b.stream || canon(a.value) !== canon(b.value))
-      return fail('SIGNED_OBJECT_CHANGED');
+    if (!allowed(a, b, isInfo)) return fail('SIGNED_OBJECT_CHANGED');
   }
 
   const cat1 = o1.objects.get(root1) as QObj;
