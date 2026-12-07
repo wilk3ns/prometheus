@@ -40,6 +40,7 @@ import {
   sleep,
   step,
   voiceIntake,
+  confirmAndDeliverIntent,
   waitFor,
   type Student,
 } from './support/smoke-kit.js';
@@ -139,32 +140,7 @@ async function settleIntent(db: Database, who: Student, orderId: string, fingerp
       .where('id', '=', orderId)
       .executeTakeFirstOrThrow()
   ).provider_payment_intent_id;
-  const path = `/api/v1/dev/stripe/payment-intents/${intent ?? ''}`;
-  expectStatus(
-    await api('POST', `${path}/confirm`, {
-      body: {
-        outcome: 'succeeded',
-        card_country: 'AZ',
-        card_fingerprint: fingerprint,
-        payer_email: who.email,
-      },
-    }),
-    200,
-    'stripe-fake confirm',
-  );
-  const event = expectStatus(
-    await api('POST', `${path}/event`, { body: { type: 'payment_intent.succeeded' } }),
-    200,
-    'stripe-fake event',
-  ).body;
-  expectStatus(
-    await api('POST', '/api/v1/webhooks/stripe', {
-      raw: String(event['raw_body']),
-      headers: { 'content-type': 'application/json', 'stripe-signature': String(event['signature']) },
-    }),
-    200,
-    'signed Stripe webhook',
-  );
+  await confirmAndDeliverIntent(who.email, intent ?? '', fingerprint);
 }
 
 const cart = (programs: readonly string[], promo?: string) => ({

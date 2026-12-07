@@ -319,6 +319,44 @@ export async function voiceIntake(s: Student, persona: Persona): Promise<Array<R
   return list.body['matches'] as Array<Record<string, unknown>>;
 }
 
+/**
+ * The payer confirms in the stripe-fake and the signed `payment_intent.succeeded` event reaches the Stripe webhook (the order turns PAID
+ * through the settlement obligations). Resolves with the wall-clock time the webhook was acknowledged.
+ */
+export async function confirmAndDeliverIntent(
+  payerEmail: string,
+  intent: string,
+  fingerprint: string,
+): Promise<number> {
+  const path = `/api/v1/dev/stripe/payment-intents/${intent}`;
+  expectStatus(
+    await api('POST', `${path}/confirm`, {
+      body: {
+        outcome: 'succeeded',
+        card_country: 'AZ',
+        card_fingerprint: fingerprint,
+        payer_email: payerEmail,
+      },
+    }),
+    200,
+    'stripe-fake confirm',
+  );
+  const event = expectStatus(
+    await api('POST', `${path}/event`, { body: { type: 'payment_intent.succeeded' } }),
+    200,
+    'stripe-fake event',
+  ).body;
+  expectStatus(
+    await api('POST', '/api/v1/webhooks/stripe', {
+      raw: String(event['raw_body']),
+      headers: { 'content-type': 'application/json', 'stripe-signature': String(event['signature']) },
+    }),
+    200,
+    'signed Stripe webhook',
+  );
+  return Date.now();
+}
+
 /** Read-only superuser SELECT through the compose postgres container (the `dbos_core` tables are not readable by the application role). */
 export function adminQuery(statement: string): string {
   const res = spawnSync(

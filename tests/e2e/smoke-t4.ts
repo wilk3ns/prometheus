@@ -505,7 +505,7 @@ async function main(): Promise<void> {
         const receipt = await mailTo(email, `order #${String(order['order_ref'])}`, 60_000);
         const delivered = Date.now() - paidAt;
         await mailTo(`guardian.${email}`, `order #${String(order['order_ref'])}`, 10_000);
-        // the receipt is its own durable workflow: the proof commits right after the mail was accepted
+        // T6 TC-26: the receipt is an outbox row; the dispatcher sends it and the provider fake's signed DELIVERED webhook (posted to this core's own port) stamps VÕS § 55 and chains the proof
         let proofs = 0;
         for (let i = 0; i < 100 && proofs === 0; i += 1) {
           const proof = await sql<{ n: string }>`

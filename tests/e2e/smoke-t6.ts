@@ -9,6 +9,7 @@
  *
  * `tests/e2e/smoke-t6.ts` is a STAGE REGISTRY (TC-19 6): each sub-milestone appends its stage and `pnpm smoke:t6` runs every registered stage in order.
  *   s0 (M-0)  T1-T5 regression anchors + the `dbos_core` canary scan        s1 (M-A1) the e-mail outbox over the real HTTP surface (below)
+ *   s2 (M-A1c) a real paid order: the DELIVERED webhook stamps VÕS § 55 within the 60 s budget (measured)
  */
 import { spawn } from 'node:child_process';
 import { createHmac, randomUUID } from 'node:crypto';
@@ -21,20 +22,28 @@ import {
   REQUIREMENT_REGISTRY_VERSION,
   registryHandlingOf,
 } from '../../apps/core/src/modules/vault/domain/requirement-registry.js';
-import { GOLDEN_FILES, goldenPath } from './test/support/golden.js';
+import { GOLDEN_FILES, goldenPath, seedPath } from './test/support/golden.js';
 import {
   BASE,
   PORT,
   ROOT,
+  SEASON,
   StepFailed,
   adminQuery,
+  api,
+  attestations,
   check,
+  completeProfile,
+  confirmAndDeliverIntent,
+  expectStatus,
   mailsTo,
   run,
   secret,
   setSmokeTag,
+  signIn,
   sleep,
   step,
+  voiceIntake,
   waitFor,
 } from './support/smoke-kit.js';
 
@@ -244,10 +253,148 @@ async function stageS1(): Promise<void> {
   }
 }
 
+const CLI = `${ROOT}apps/wiki-curator/dist/cli.js`;
+const WUT = 'wut:bsc-cs-networks';
+/** The VÕS § 55 receipt budget (docs/06): claim latency + the dispatcher tick (<= 2 s) + the provider, until the DELIVERED webhook stamps the order. */
+const VOS55_BUDGET_MS = 60_000;
+
+/**
+ * s2 (M-A1c, TC-26 section 1): a REAL paid order. The SEND_RECEIPT obligation writes the role-keyed receipt row into the group
+ * `receipt:{orderId}` and settles ENQUEUED; the dispatcher sends it; the provider fake's signed DELIVERED webhook stamps VÕS § 55 and chains
+ * the DELIVERY_PROOF. The time from the acknowledged Stripe webhook to the stamp is measured against the 60 s budget [VERIFIED when this prints].
+ */
+async function stageS2(): Promise<void> {
+  let paidAt = 0;
+  await step('s2.0 seed allowlist + import the golden WUT / PoliMi nodes (idempotent)', () => {
+    run(process.execPath, [CLI, 'seed', '--file', seedPath()]);
+    for (const file of GOLDEN_FILES)
+      run(process.execPath, [CLI, 'import-golden', '--file', goldenPath(file)]);
+  });
+  const core = spawn(process.execPath, [CORE], {
+    cwd: ROOT,
+    env: { ...process.env, CORE_HTTP_PORT: PORT, CORE_SWEEP_INTERVAL_MS: '0' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let coreErr = '';
+  core.stderr?.on('data', (d: Buffer) => {
+    coreErr = (coreErr + d.toString()).slice(-4_000);
+  });
+  try {
+    await step('s2.1 start apps/core (dist; the outbox dispatcher runs on its own 2 s timer)', () =>
+      waitFor('core /healthz', 30_000, async () => {
+        if (core.exitCode !== null) throw new StepFailed(`core exited early (code ${core.exitCode})`);
+        try {
+          return (await fetch(`${BASE}/healthz`)).ok ? true : undefined;
+        } catch {
+          return undefined;
+        }
+      }),
+    );
+    const student = await step(
+      's2.2 adult student: sign-in, Profile Gate, voice intake -> matches',
+      async () => {
+        const s = await signIn('vos55', '203.0.113.60');
+        expectStatus(
+          await completeProfile(s, { fullNameLatin: 'Elchin Mammadov', dob: '1999-05-04' }),
+          200,
+          'profile',
+        );
+        const matches = (await voiceIntake(s, 'BACHELOR_ATTESTAT')).map((m) => String(m['program_id']));
+        check(matches.includes(WUT), `${WUT} is matched`, matches);
+        return { s, programs: [WUT, matches.find((p) => p !== WUT) ?? WUT] };
+      },
+    );
+    const { s } = student;
+    const orderId = await step(
+      's2.3 quote -> order (waivers attested) -> stripe-fake pay -> signed webhook',
+      async () => {
+        const quote = expectStatus(
+          await api('POST', '/api/v1/cart/quote', {
+            token: s.token,
+            idem: true,
+            body: {
+              items: [...new Set(student.programs)].map((program_id) => ({
+                program_id,
+                admission_season: SEASON,
+              })),
+            },
+          }),
+          201,
+          'quote',
+        ).body;
+        const order = expectStatus(
+          await api('POST', '/api/v1/orders', {
+            token: s.token,
+            idem: true,
+            body: { quote_id: quote['quote_id'], attestations: attestations() },
+            headers: { 'x-test-ip-country': 'AZ', 'cf-connecting-ip': s.ip },
+          }),
+          201,
+          'order',
+        ).body;
+        const id = String(order['order_id']);
+        const intent = adminQuery(`SELECT provider_payment_intent_id FROM commerce.order WHERE id = '${id}'`);
+        paidAt = await confirmAndDeliverIntent(s.email, intent, `fp_smoke6_${randomUUID().slice(0, 8)}`);
+        return id;
+      },
+    );
+    await step('s2.4 the stamp lands through the DELIVERED webhook inside the 60 s budget', async () => {
+      await waitFor('vos_55_email_delivered_at', VOS55_BUDGET_MS + 30_000, () =>
+        adminQuery(
+          `SELECT vos_55_email_delivered_at IS NOT NULL FROM commerce.order WHERE id = '${orderId}'`,
+        ) === 't'
+          ? true
+          : undefined,
+      );
+      const elapsedMs = Date.now() - paidAt;
+      log(
+        `  VÕS § 55 stamped ${elapsedMs} ms after the acknowledged Stripe webhook (budget ${VOS55_BUDGET_MS} ms)`,
+      );
+      check(elapsedMs <= VOS55_BUDGET_MS, 'VÕS § 55 stamp within the 60 s budget', elapsedMs);
+      const obligation = adminQuery(
+        `SELECT status || '|' || reason_code FROM commerce.settlement_obligation WHERE order_id = '${orderId}' AND kind = 'SEND_RECEIPT' AND dedupe_key LIKE 'mail:vos55:%'`,
+      );
+      check(obligation.startsWith('SUCCEEDED|'), 'the receipt obligation settled', obligation);
+      check(obligation === 'SUCCEEDED|ENQUEUED', 'it settled on ENQUEUE, not on a send', obligation);
+      check(
+        adminQuery(
+          `SELECT status FROM msg.outbox WHERE idempotency_key = 'receipt:${orderId}:APPLICANT' AND template_key = 'receipt.vos55'`,
+        ) === 'DELIVERED',
+        'the role-keyed receipt row is DELIVERED',
+      );
+      check(
+        adminQuery(`SELECT status FROM msg.delivery_group WHERE group_key = 'receipt:${orderId}'`) ===
+          'DELIVERED',
+        'the group receipt:{orderId} is DELIVERED',
+      );
+      check(
+        adminQuery(
+          `SELECT count(*) FROM msg.email_webhook_event e JOIN msg.outbox o ON o.id = e.outbox_id WHERE o.order_id = '${orderId}' AND e.event_type = 'DELIVERED'`,
+        ) === '1',
+        'exactly one DELIVERED event in the ledger drove the stamp',
+      );
+      check(
+        adminQuery(
+          `SELECT count(*) FROM compliance.checkout_attestation_log WHERE order_id = '${orderId}' AND kind = 'DELIVERY_PROOF' AND vos_55_email_delivered_at IS NOT NULL`,
+        ) === '1',
+        'exactly one chained DELIVERY_PROOF',
+      );
+      check((await mailsTo(s.email)).length >= 1, 'the receipt reached Mailpit');
+    });
+  } catch (error) {
+    if (coreErr !== '') log(`core stderr tail: ${coreErr.slice(-1_500)}`);
+    throw error;
+  } finally {
+    core.kill();
+    await sleep(300);
+  }
+}
+
 /** The stage registry: a sub-milestone appends its stage here, in order. */
 const STAGES: ReadonlyArray<{ readonly id: string; readonly run: () => Promise<void> }> = [
   { id: 's0', run: stageS0 },
   { id: 's1', run: stageS1 },
+  { id: 's2', run: stageS2 },
 ];
 
 async function main(): Promise<void> {
