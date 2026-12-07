@@ -131,6 +131,7 @@ async function stageS1(): Promise<void> {
   const canary = `canary.s1.${tag}@example.test`;
   const bounce = `bounce+${tag}@example.test`;
   const applicant = randomUUID();
+  const bounceApplicant = randomUUID();
   const hash = (email: string): string =>
     createHmac('sha256', Buffer.from(secret('msg_recipient_hmac_key'), 'base64url'))
       .update(email)
@@ -149,13 +150,13 @@ async function stageS1(): Promise<void> {
     });
     await step('s1.2 seed a canary applicant and two RECEIPT-group outbox rows', () => {
       adminQuery(
-        `INSERT INTO identity.applicant (id, personal_email, email_canonical_hmac, identity_anchor_hmac) VALUES ('${applicant}', '${canary}', '${hash(canary + 'x')}', '${hash(canary + 'y')}');
+        `INSERT INTO identity.applicant (id, personal_email, email_canonical_hmac, identity_anchor_hmac) VALUES ('${applicant}', '${canary}', '${hash(canary + 'x')}', '${hash(canary + 'y')}'), ('${bounceApplicant}', '${bounce}', '${hash(bounce + 'x')}', '${hash(bounce + 'y')}');
          INSERT INTO msg.delivery_group (group_key, kind) VALUES ('${groups.ok}', 'RECEIPT'), ('${groups.bounce}', 'RECEIPT');
          INSERT INTO msg.outbox (id, idempotency_key, delivery_group_key, applicant_id, recipient_role, channel, purpose, recipient_hmac, template_key, locale, payload_json, next_attempt_at)
          VALUES ('${randomUUID()}', 's1:ok:${tag}', '${groups.ok}', '${applicant}', 'APPLICANT', 'EMAIL', 'TRANSACTIONAL', '${hash(canary)}', 'msg.portal_check_reminder', 'en', '{"university_name":"Smoke University","uni_portal_url":"https://portal.example.test"}', now()),
-                ('${randomUUID()}', 's1:bounce:${tag}', '${groups.bounce}', '${applicant}', 'APPLICANT', 'EMAIL', 'TRANSACTIONAL', '${hash(bounce)}', 'msg.portal_check_reminder', 'en', '{"university_name":"Smoke University","uni_portal_url":"https://portal.example.test"}', now())`,
+                ('${randomUUID()}', 's1:bounce:${tag}', '${groups.bounce}', '${bounceApplicant}', 'APPLICANT', 'EMAIL', 'TRANSACTIONAL', '${hash(bounce)}', 'msg.portal_check_reminder', 'en', '{"university_name":"Smoke University","uni_portal_url":"https://portal.example.test"}', now())`,
       );
-      // the second row's address is the applicant's account address at send time; the webhook matches on the HASH of the address the event names
+      // an APPLICANT row is mailed at the account address and the webhook matches on the HASH of the address the event names
     });
     const providerOf = (key: string): string =>
       adminQuery(`SELECT coalesce(provider_message_id, '') FROM msg.outbox WHERE idempotency_key = '${key}'`);
@@ -172,11 +173,14 @@ async function stageS1(): Promise<void> {
           'local provider ids',
           ids,
         );
-        check((await mailsTo(canary)).length >= 2, 'both messages reached Mailpit');
+        check(
+          (await mailsTo(canary)).length >= 1 && (await mailsTo(bounce)).length >= 1,
+          'both messages reached Mailpit',
+        );
       },
     );
     await step(
-      's1.4 a signed DELIVERED flips the group once; a replay is DUPLICATE; a forged signature is 401',
+      's1.4 a signed DELIVERED flips the group; a forged signature is 401 (replay dedupe is proven in t6-msg-outbox.it)',
       async () => {
         const id = providerOf(`s1:ok:${tag}`);
         const first = await postEvent('email.delivered', id, canary);
@@ -198,7 +202,7 @@ async function stageS1(): Promise<void> {
       's1.5 bounce+: every row of the group hard-bounces -> portal fallback and ONE open P1 EMAIL_HARD_BOUNCE ticket',
       async () => {
         const id = providerOf(`s1:bounce:${tag}`);
-        const bounced = await postEvent('email.bounced', id, canary, {
+        const bounced = await postEvent('email.bounced', id, bounce, {
           bounce: { type: 'Permanent', subType: 'General' },
         });
         check(bounced.status === 200 && bounced.json['outcome'] === 'APPLIED', 'bounce applied', bounced);
@@ -234,8 +238,8 @@ async function stageS1(): Promise<void> {
     core.kill();
     await sleep(300);
     adminQuery(
-      `SET session_replication_role = replica; DELETE FROM msg.outbox WHERE applicant_id = '${applicant}'; DELETE FROM msg.delivery_group WHERE group_key IN ('${groups.ok}', '${groups.bounce}');
-       DELETE FROM identity.applicant WHERE id = '${applicant}'; DELETE FROM ops.discrepancy_ticket WHERE dedupe_key = 'BOUNCE:${groups.bounce}'; DELETE FROM msg.email_suppression WHERE recipient_hmac IN ('${hash(canary)}', '${hash(bounce)}')`,
+      `SET session_replication_role = replica; DELETE FROM msg.outbox WHERE applicant_id IN ('${applicant}', '${bounceApplicant}'); DELETE FROM msg.delivery_group WHERE group_key IN ('${groups.ok}', '${groups.bounce}');
+       DELETE FROM identity.applicant WHERE id IN ('${applicant}', '${bounceApplicant}'); DELETE FROM ops.discrepancy_ticket WHERE dedupe_key = 'BOUNCE:${groups.bounce}'; DELETE FROM msg.email_suppression WHERE recipient_hmac IN ('${hash(canary)}', '${hash(bounce)}')`,
     );
   }
 }

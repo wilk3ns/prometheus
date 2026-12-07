@@ -10,6 +10,18 @@ The sandbox response field `preview_screen` is a STRICT contract field: a core t
 it. Release the new doc-sandbox image BEFORE core, in the same release (never core first, never a core rollback without the
 matching sandbox image). Rebuild the image with `pnpm build` then `docker compose -f deploy/compose/compose.yaml build doc-sandbox`.
 
+## T6 M-A1 at a glance (pure backend: migration 0017, msg outbox, ops incident port)
+
+- **Migration 0017** (`db/migrations/2026120800017_t6_msg_ops_tel_fb.sql`, TC-21 section 5 verbatim plus the reviewer's M-1 `ORDER BY`): schemas `msg`, `ops`, `tel`, `fb`; group roles `telemetry_writer`, `feedback_analyst_ro`,
+  `ops_api`. `pnpm db:dev-roles` also creates the LOGIN roles `tel_ingest_login`, `fb_analyst_login`, `ops_api_login`. `pnpm db:verify` now runs the 0017 role assertions (TC-19 1.K a-g, k), proves the 0017 down restores the two
+  re-bodied functions byte for byte and leaves no ACL for the new roles. `pnpm db:rollback` of 0017 is refused while append-only or live T6 state exists (`scripts/db-rollback-preflights.mjs`).
+- **msg module** (`apps/core/src/modules/msg`): `OutboxEnqueuer.enqueueIn(tx, ...)` inside the caller's transaction, `OutboxDispatcher` (60 s sweep job `msgDispatch`; gate re-checked at send time; marketing has NO age gate),
+  Svix-verified Resend webhooks at `POST /api/v1/webhooks/email/events`, one-click unsubscribe at `POST /api/v1/public/unsubscribe/:token`. Local secrets (`pnpm secrets:init-local`): `msg_recipient_hmac_key`,
+  `msg_recipient_seal_key_1` (32 bytes hex), `unsubscribe_token_key`, `resend_webhook_secret`. Production mail is the Resend HTTP API only; `SmtpMailTransport` lives in `infra-adapters/local`.
+- **ops module** (`apps/core/src/modules/ops`): the one incident port (`IncidentSinkPort`, closed `Incident` union, `incidentKey()`), implemented over `ops.raise_ticket`.
+- **Smoke:** `PROMETHEUS_VAULT_DIR=/abs/vault pnpm smoke:t6` runs the stage registry `s0` (regression anchors, `dbos_core` canary scan; run `smoke:t5` first) and `s1` (outbox over the real HTTP surface). `pnpm test:golden` needs `PROMETHEUS_VAULT_DIR` too.
+- **Not yet moved to the outbox (M-A1 remainder):** `ReceiptSender`, `NoticeSender` and the T5 notices still call the mail port directly; the READY stamp and the signing fake's automatic events are open.
+
 ## T5 M-C cycle 2 (TECH_CONSULT-14 + reviewer cycle 1): what changed, how to run it
 
 - **Migration `0013`** (additive): `vault.document.icao_mrz_hmac` (the zone HMAC is computed and parked INSIDE the step that read the
@@ -268,7 +280,7 @@ APPLICANT_PII model endpoints are host-bound:
 `OPENAI_PII_ALLOWED_HOSTS` (default `*.openai.azure.com,*.cognitiveservices.azure.com`; `api.openai.com` only if listed)
 and `VERTEX_PII_ALLOWED_HOSTS` (default `*-aiplatform.googleapis.com,aiplatform.googleapis.com`); the consumer Gemini
 API is always refused for applicant data. Production adapter config (`loadProdAdapterConfig`): `MAIL_PROVIDER`,
-`MAIL_FROM`, `SMTP_HOST`, `TURNSTILE_HOSTNAMES`, `ELEVENLABS_BASE_URL`, `ELEVENLABS_AGENT_ID_{NO_AUDIO,QA_AUDIO_30D}` plus their `_RETRY` / `_BONUS` variants (six fixed-duration agents: 480 / 435 / 465 s),
+`MAIL_FROM` (provider is `RESEND` only: SMTP is the local Mailpit adapter), `TURNSTILE_HOSTNAMES`, `ELEVENLABS_BASE_URL`, `ELEVENLABS_AGENT_ID_{NO_AUDIO,QA_AUDIO_30D}` plus their `_RETRY` / `_BONUS` variants (six fixed-duration agents: 480 / 435 / 465 s),
 TLS `VALKEY_URL`; secrets via SecretsPort only.
 
 ## T2 at a glance
