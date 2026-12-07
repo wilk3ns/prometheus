@@ -11,14 +11,11 @@ export type IncidentKey = string & { readonly __brand: 'IncidentKey' };
 export function incidentKey(kind: 'REQ_UNCLASSIFIED', requirementCode: RequirementCode): IncidentKey;
 export function incidentKey(kind: 'DOC_REDRIVE', documentId: string): IncidentKey;
 export function incidentKey(kind: 'BOUNCE', deliveryGroupKey: string): IncidentKey;
-export function incidentKey(kind: 'PADES_FAULT', reason: PadesFaultReason, utcDay: string): IncidentKey;
 export function incidentKey(kind: string, subject: string, extra?: string): IncidentKey {
   const key = extra === undefined ? `${kind}:${subject}` : `${kind}:${subject}:${extra}`;
   if (key.length > 200) throw new RangeError('incident key too long');
   return key as IncidentKey;
 }
-
-export type PadesFaultReason = 'CRYPTO_ENV_FAULT' | 'QPDF_WARNINGS' | 'TOOL_FAILURE';
 
 export type Incident =
   | {
@@ -39,13 +36,6 @@ export type Incident =
       readonly category: 'EMAIL_HARD_BOUNCE';
       readonly dedupeKey: IncidentKey;
       readonly summary: { readonly groupKey: string; readonly recipients: number };
-    }
-  | {
-      /** The signed-PDF gate hit a fault that is the platform's, not the document's (TC-23): once per reason per UTC day. */
-      readonly priority: 'P1';
-      readonly category: 'PADES_GATE_FAULT';
-      readonly dedupeKey: IncidentKey;
-      readonly summary: { readonly reason: PadesFaultReason; readonly day: string };
     };
 
 export interface IncidentSinkPort {

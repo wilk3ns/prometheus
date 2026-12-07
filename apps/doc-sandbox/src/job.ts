@@ -7,6 +7,7 @@ import type { SandboxConfig } from './config.js';
 import { sniff, type Kind } from './magic.js';
 import { decodePng, encodePng, MAX_PIXELS, pngHeader, PngUnsupported, type Bitmap } from './png.js';
 import { classifyPades } from './pades-runner.js';
+import { classifyPadesSafely, decidePades, padesLogLine } from './pades-verdict.js';
 import { inspectPdf, pageOneText, pdfText } from './pdf-inspect.js';
 import { screenPreview, type PreviewScreen } from './prescreen.js';
 import {
@@ -170,7 +171,10 @@ async function pdfJob(
   if (facts.hasSignature) {
     // a signed PDF with ANY active key is refused, whatever else it is
     if (facts.activeKeys.length > 0) return reject('SIGNED_PDF_ACTIVE_CONTENT', inputSha);
-    if ((await classifyPades(dir, input, bytes, facts)).ok) {
+    const decision = decidePades(await classifyPadesSafely(() => classifyPades(dir, input, bytes, facts)));
+    console.error(JSON.stringify(padesLogLine(decision)));
+    if (decision.action === 'REJECT') return reject(decision.code, inputSha);
+    if (decision.action === 'TRACK_2') {
       // Track 2: verified + clean -> the ORIGINAL bytes, never mutated (pades_present is NOT proof of authenticity: no trust anchor)
       const first = await renderPage(dir, input, 1);
       return finishRaster(config, job, {
