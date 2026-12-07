@@ -193,8 +193,9 @@ describe('[T6-M-0][F-10][gate ii/iii] revision diff', () => {
       const base = f2Facts((r) => {
         r['10 0'] = { value: (r['10 0'] as Spec).value, stream: true, at: 1700 };
       });
-      for (const [k, o] of base.o1.objects) if (k === '10 0') base.o1.objects.set(k, { ...o, stream: true });
-      return base;
+      const o1 = new Map(base.o1.objects);
+      o1.set('10 0', { ...(o1.get('10 0') as QObj), stream: true });
+      return { ...base, o1: { ...base.o1, objects: o1 } };
     };
     expect(reason(gateRevisionDiff(withStreamInfo()))).toBe('SIGNED_OBJECT_CHANGED');
     const noStreamClause: RewriteAllowed = (a, b, isInfo) =>
