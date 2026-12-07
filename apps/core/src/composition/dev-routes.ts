@@ -34,6 +34,54 @@ function intentId(c: AppContext): string {
   return id;
 }
 
+/** What the clock routes need of the runtime (structural, so this file never imports the bootstrap). */
+export interface DevClockRuntime {
+  readonly commerce: {
+    readonly dueTimers: {
+      runDueTimersNow(asOfUtc: Date): Promise<{ claimed: number; fired: number; failed: number }>;
+    };
+    readonly driver: { drainOnce(): Promise<number> };
+  };
+  sweep(): Promise<object>;
+}
+
+const TimeTravel = z.strictObject({
+  hours: z
+    .number()
+    .min(0)
+    .max(24 * 400),
+});
+
+/**
+ * LOCAL ONLY (same registration gate as above): lets `pnpm smoke:t5` stand in for the passage of time and for the 60 s sweep without
+ * waiting for them. `time-travel` fires the data-driven timers (`apps.due_timer`) that would be due `hours` from now, exactly as
+ * `runDueTimersNow` does in the time-travel ITs, then drains the settlement outbox; `sweep` runs one WF-21 pass. Neither skips a
+ * check: timers and sweeps run their ordinary handlers.
+ */
+export function clockDevRoutes(runtime: DevClockRuntime): RouteSpec[] {
+  return [
+    {
+      method: 'POST',
+      path: '/api/v1/dev/time-travel',
+      audience: 'public',
+      handler: async (c) => {
+        const body = await readBody(c, TimeTravel);
+        const timers = await runtime.commerce.dueTimers.runDueTimersNow(
+          new Date(Date.now() + body.hours * 3_600_000),
+        );
+        const drained = await runtime.commerce.driver.drainOnce();
+        return c.json({ timers, drained });
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/v1/dev/sweep',
+      audience: 'public',
+      handler: async (c) => c.json({ report: await runtime.sweep() }),
+    },
+  ];
+}
+
 export function stripeFakeDevRoutes(fake: StripeFake): RouteSpec[] {
   return [
     {

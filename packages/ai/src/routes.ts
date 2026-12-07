@@ -120,4 +120,31 @@ export const ROUTES: Readonly<Record<RouteId, RouteSpec>> = {
     requiresExcludeFamily: false,
     promptId: 'intake.extract_slots',
   },
+  // ENG-T5 M-C: applicant document vision. Flash / Mini ONLY, APPLICANT_PII only (the router refuses a non-EU endpoint),
+  // no tools exist on any route; the prompt receives page rasters and slot metadata, never a name or a date of birth.
+  'RTE-doc.vlm': {
+    id: 'RTE-doc.vlm',
+    subsystem: 'DOC_VLM',
+    allowedDataClasses: ['APPLICANT_PII'],
+    primary: 'gg.flash',
+    fallback: 'oa.mini',
+    costCapUsd: 0.025,
+    maxOutputTokens: 800,
+    timeoutMs: 45_000,
+    requiresExcludeFamily: false,
+    promptId: 'doc.vlm',
+  },
+  // ENG-T5 M-C (GR-AI-034): comments on the applicant's own essay. Same tier and data-class constraints.
+  'RTE-essay.review': {
+    id: 'RTE-essay.review',
+    subsystem: 'ESSAY_REVIEW',
+    allowedDataClasses: ['APPLICANT_PII'],
+    primary: 'gg.flash',
+    fallback: 'oa.mini',
+    costCapUsd: 0.02,
+    maxOutputTokens: 2_000,
+    timeoutMs: 60_000,
+    requiresExcludeFamily: false,
+    promptId: 'essay.review',
+  },
 };

@@ -1,0 +1,8 @@
+{
+  "name": "doc-sandbox-runtime",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "jpeg-js": "0.4.4"
+  }
+}

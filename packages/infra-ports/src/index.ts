@@ -48,3 +48,16 @@ export {
   PaymentUnexpectedStateError,
 } from './payment.js';
 export { type EdgeContextPort, type EdgeContext } from './edge-context.js';
+export { type BlobEraserPort, type EraseOutcome, type VaultBlobs } from './blob-eraser.js';
+export {
+  type SandboxClientPort,
+  SandboxBusyError,
+  SandboxJobFailedError,
+  SandboxUnavailableError,
+} from './sandbox-client.js';
+export {
+  type PresignRequest,
+  type VaultBlobStorePort,
+  type VaultBucket,
+  MAX_PRESIGN_TTL_SECONDS,
+} from './vault-blob-store.js';

@@ -1,0 +1,17 @@
+{
+  "key": "bd875beaa6b9aa085eecfa59ad938b1d70ecbcf23689b821c1553c54b2ac37c4",
+  "material": {
+    "route": "RTE-essay.review",
+    "promptHash": "c78b164834c87c0e899878d846d52fe74edccb030f31357738d760b48f25008b",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "bf529a254943c54e06bfad4dc99675c7c3227fdf02cceb185e2dd8d03a992523"
+  },
+  "note": "t5 essay-review er-002",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"comments\":[{\"start\":0,\"end\":91,\"quote\":\"I grew up in Baku and I have always loved taking small machines apart to see how they work.\",\"category\":\"CLARITY\",\"comment\":\"What exactly drew you to this, and when did you first notice it?\"},{\"start\":92,\"end\":177,\"quote\":\"Last summer I worked on a solar-powered irrigation controller for my uncle's orchard.\",\"category\":\"SPECIFICITY\",\"comment\":\"What was your own part in this, and what did you learn from it?\"}],\"overall\":[]}",
+    "inputTokens": 900,
+    "outputTokens": 420
+  }
+}

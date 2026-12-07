@@ -20,6 +20,7 @@ import type { BlobStorePort } from '@prometheus/infra-ports';
 import type { IdGen } from '@prometheus/kernel';
 import { sql, type Selectable } from 'kysely';
 import { z } from 'zod';
+import type { QuarantineReasonCode } from '../curator/quarantine-reason.js';
 import {
   NodeVersionConflictError,
   type CardTarget,
@@ -659,6 +660,7 @@ class KyselyLayerStore implements WikiLayerStore {
         uncited_basis: w.uncitedBasis ?? [],
       },
       w.reason,
+      w.depth === 'QUARANTINED' ? (w.quarantineReasonCode ?? 'OTHER') : undefined,
     );
     return { rowId, version };
   }
@@ -688,6 +690,7 @@ class KyselyLayerStore implements WikiLayerStore {
         evidence: q.evidence,
       },
       q.reason,
+      q.reasonCode,
     );
     return version;
   }
@@ -701,6 +704,7 @@ class KyselyLayerStore implements WikiLayerStore {
       null,
       { verification_depth: 'QUARANTINED', evidence: q.evidence },
       q.reason,
+      q.reasonCode,
     );
   }
 
@@ -712,11 +716,13 @@ class KyselyLayerStore implements WikiLayerStore {
     before: unknown,
     after: unknown,
     reason: string,
-  ): Promise<void> {
+    quarantineReasonCode?: QuarantineReasonCode,
+  ): Promise<string> {
+    const id = this.ids.next();
     await this.db
       .insertInto('wiki.node_revision')
       .values({
-        id: this.ids.next(),
+        id,
         layer,
         node_key: nodeKey,
         version,
@@ -724,8 +730,127 @@ class KyselyLayerStore implements WikiLayerStore {
         before_json: before === null ? null : json(before),
         after_json: json(after),
         reason,
+        quarantine_reason_code: quarantineReasonCode ?? null,
       })
       .execute();
+    return id;
+  }
+
+  async countActiveSpecsHiddenBy(layer: WikiLayer, nodeKey: string, season: string): Promise<number> {
+    const base = this.db
+      .selectFrom('wiki.program_season_spec as s')
+      .innerJoin('wiki.program as p', 'p.id', 's.program_id')
+      .innerJoin('wiki.university as u', 'u.id', 'p.university_id')
+      .select(({ fn }) => fn.countAll<string>().as('n'))
+      .where('s.wiki_status', '=', 'ACTIVE')
+      .where('s.admission_season', '=', season);
+    let query;
+    switch (layer) {
+      case 'PROGRAM_SPEC':
+        query = base.where('s.program_id', '=', splitLast(nodeKey)[0]);
+        break;
+      case 'UNIVERSITY':
+        query = base.where('u.id', '=', nodeKey);
+        break;
+      case 'HOUSING':
+        query = base.where('u.id', '=', splitLast(nodeKey)[0]);
+        break;
+      case 'CITY':
+        query = base.where('u.city_id', '=', nodeKey);
+        break;
+      case 'COUNTRY':
+        query = base.where('u.country_iso2', '=', nodeKey.split(':')[0] ?? '');
+        break;
+      case 'ORIGIN_EQUIVALENCY':
+        query = base.where('u.country_iso2', '=', nodeKey.split(':')[0] ?? '');
+        break;
+    }
+    return Number((await query.executeTakeFirstOrThrow()).n);
+  }
+
+  async listQuarantined(filter?: { readonly layer?: WikiLayer; readonly nodeKey?: string }) {
+    const out: Array<{ layer: WikiLayer; nodeKey: string; version: number }> = [];
+    const want = (layer: WikiLayer): boolean => filter?.layer === undefined || filter.layer === layer;
+    const push = (layer: WikiLayer, nodeKey: string, version: number): void => {
+      if (filter?.nodeKey === undefined || filter.nodeKey === nodeKey) out.push({ layer, nodeKey, version });
+    };
+    if (want('COUNTRY'))
+      for (const r of await this.db
+        .selectFrom('wiki.destination_country_rule')
+        .select(['country_iso2', 'admission_season', 'version'])
+        .where('verification_depth', '=', 'QUARANTINED')
+        .execute())
+        push('COUNTRY', `${r.country_iso2}:${r.admission_season}`, r.version);
+    if (want('CITY'))
+      for (const r of await this.db
+        .selectFrom('wiki.city_profile')
+        .select(['id', 'version'])
+        .where('verification_depth', '=', 'QUARANTINED')
+        .execute())
+        push('CITY', r.id, r.version);
+    if (want('ORIGIN_EQUIVALENCY'))
+      for (const r of await this.db
+        .selectFrom('wiki.origin_equivalency_rule')
+        .select([
+          'destination_country_iso2',
+          'citizenship_country',
+          'diploma_origin_country',
+          'diploma_type',
+          'admission_season',
+          'version',
+        ])
+        .where('verification_depth', '=', 'QUARANTINED')
+        .execute())
+        push(
+          'ORIGIN_EQUIVALENCY',
+          [
+            r.destination_country_iso2,
+            r.citizenship_country,
+            r.diploma_origin_country,
+            r.diploma_type,
+            r.admission_season,
+          ].join(':'),
+          r.version,
+        );
+    if (want('UNIVERSITY'))
+      for (const r of await this.db
+        .selectFrom('wiki.university')
+        .select(['id', 'version'])
+        .where('verification_depth', '=', 'QUARANTINED')
+        .execute())
+        push('UNIVERSITY', r.id, r.version);
+    if (want('HOUSING'))
+      for (const r of await this.db
+        .selectFrom('wiki.university_housing')
+        .select(['university_id', 'rates_season', 'version'])
+        .where('verification_depth', '=', 'QUARANTINED')
+        .execute())
+        push('HOUSING', `${r.university_id}:${r.rates_season}`, r.version);
+    if (want('PROGRAM_SPEC'))
+      for (const r of await this.db
+        .selectFrom('wiki.program_season_spec')
+        .select(['program_id', 'admission_season', 'version'])
+        .where('verification_depth', '=', 'QUARANTINED')
+        .execute())
+        push('PROGRAM_SPEC', `${r.program_id}:${r.admission_season}`, r.version);
+    return out;
+  }
+
+  async recordHumanReceipt(r: {
+    readonly layer: WikiLayer;
+    readonly nodeKey: string;
+    readonly version: number;
+    readonly reason: string;
+  }): Promise<string> {
+    return this.revision(
+      r.layer,
+      r.nodeKey,
+      r.version,
+      'HUMAN',
+      { verification_depth: 'QUARANTINED' },
+      { verification_depth: 'QUARANTINED', revalidation_requested: true },
+      r.reason,
+    );
   }
 
   async setCard(target: CardTarget, card: SliceCard | null): Promise<void> {

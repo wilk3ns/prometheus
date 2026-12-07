@@ -1,0 +1,17 @@
+{
+  "key": "aa8ec185d5a2d2971b0f8c6e1047b828c47ce3a71eb223d8b6626da156babefa",
+  "material": {
+    "route": "RTE-doc.vlm",
+    "promptHash": "6a8e028be97f9bf9407709acac9ac2c174dead99a508e0a8aab4b4cb0350a863",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "a70c19397531f78a1534f9c123f6a1b8ba9f1f1cc157ecf3ad3b81198f7aa17e"
+  },
+  "note": "t5 doc-vlm dv-036",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"doc_class\":\"TRANSCRIPT\",\"confidence\":0.9400000000000001,\"tamper_flags\":[],\"mrz_lines\":null,\"printed_name_latin\":null,\"expiry_date\":null}",
+    "inputTokens": 1800,
+    "outputTokens": 260
+  }
+}

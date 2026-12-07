@@ -7,7 +7,7 @@ import { z } from 'zod';
 export const ComplianceTable = z.enum(['checkout_attestation_log', 'non_eu_vat_evidence']);
 export type ComplianceTable = z.infer<typeof ComplianceTable>;
 
-export const AttestationKind = z.enum(['ATTESTATION', 'DELIVERY_PROOF']);
+export const AttestationKind = z.enum(['ATTESTATION', 'DELIVERY_PROOF', 'STAGE6_SUBMITTED']);
 export type AttestationKind = z.infer<typeof AttestationKind>;
 
 export const VatEvidenceOutcome = z.enum(['ACCEPTED', 'REJECTED']);

@@ -1,0 +1,439 @@
+import type { Locale } from '@prometheus/contracts';
+import { isLocale } from '@prometheus/copy';
+import { runTx, type Database, type DB } from '@prometheus/db';
+import type { IdGen } from '@prometheus/kernel';
+import { sql, type Transaction } from 'kysely';
+import { appendAttestationIn, type FieldDigester } from '../../compliance/index.js';
+import type {
+  ApplicationRecord,
+  ChecklistLine,
+  DecisionResult,
+  PackItem,
+  PackResult,
+  PortalCheckPort,
+  RemindersResult,
+  Stage6Store,
+  SubmitEvidence,
+  SubmitResult,
+} from '../app/stage6-ports.js';
+import { countOpenMandatoryIn, syncReadinessIn } from './checklist-store.js';
+import { retentionPurgeAfter } from '../domain/retention.js';
+import { cancelTimersIn, lockApplicationForPackIn, scheduleTimerIn } from './kysely-apps-store.js';
+
+type Trx = Transaction<DB>;
+
+const DAY_MS = 86_400_000;
+const PORTAL_CHECK_MS = 7 * DAY_MS;
+
+/**
+ * Stage 6 over `app_core` (ENG-T5 5.4, TECH_CONSULT-9 M2): non-commerce transactions, never L0 / L1 / L2. Order of every writer:
+ * L4 (`lockApplicationForPackIn`: the application FOR UPDATE, THEN a plain read of an open SWAP_DELTA, so exactly one of
+ * {the pack locks the swap, the delta order is created} wins) -> checks -> writes -> the WORM append LAST.
+ */
+export class KyselyStage6Store implements Stage6Store, PortalCheckPort {
+  constructor(
+    private readonly db: Database,
+    private readonly ids: IdGen,
+    private readonly now: () => Date,
+    private readonly digester: FieldDigester,
+  ) {}
+
+  async list(applicantId: string): Promise<readonly ApplicationRecord[]> {
+    const rows = await this.db
+      .selectFrom('apps.application')
+      .select('id')
+      .where('applicant_id', '=', applicantId)
+      .orderBy('created_at')
+      .orderBy('id')
+      .execute();
+    const out: ApplicationRecord[] = [];
+    for (const r of rows) {
+      const d = await this.detail(applicantId, r.id);
+      if (d !== undefined) out.push(d);
+    }
+    return out;
+  }
+
+  async detail(applicantId: string, applicationId: string): Promise<ApplicationRecord | undefined> {
+    const a = await this.db
+      .selectFrom('apps.application as a')
+      .leftJoin('apps.compiled_blueprint as b', 'b.id', 'a.compiled_blueprint_id')
+      .select([
+        'a.id',
+        'a.status',
+        'a.program_id',
+        'a.program_season_spec_id',
+        'a.admission_season',
+        'a.eligibility_verdict',
+        'a.eligibility_reasons_json',
+        'a.portal_url',
+        'a.sends_email_notifications',
+        'a.swap_locked_at',
+        'a.portal_reminders_enabled',
+        'a.submitted_at',
+        'a.official_deadline_at',
+        'a.decision_outcome',
+        'b.payload_json',
+      ])
+      .where('a.id', '=', applicationId)
+      .where('a.applicant_id', '=', applicantId)
+      .executeTakeFirst();
+    if (a === undefined) return undefined;
+    const items = await this.db
+      .selectFrom('apps.checklist_item as c')
+      .leftJoin('vault.document as d', 'd.id', 'c.linked_document_id')
+      .select([
+        'c.id',
+        'c.slot_group_id',
+        'c.requirement_code',
+        'c.is_mandatory',
+        'c.status',
+        'c.constraints_json',
+        'c.due_at',
+        'd.id as document_id',
+        'd.mime',
+        'd.size_bytes',
+        'd.sha256',
+        'd.out_sha256',
+        'd.pades_present',
+        'd.clean_blob',
+      ])
+      .where('c.application_id', '=', applicationId)
+      .orderBy('c.requirement_code')
+      .execute();
+    const spec = await this.db
+      .selectFrom('wiki.program_season_spec')
+      .select('citations_json')
+      .where('id', '=', a.program_season_spec_id)
+      .executeTakeFirst();
+    const reasons: unknown = a.eligibility_reasons_json;
+    const citations: unknown = spec?.citations_json;
+    return {
+      id: a.id,
+      status: a.status,
+      program_id: a.program_id,
+      admission_season: a.admission_season,
+      eligibility_verdict: a.eligibility_verdict,
+      eligibility_reasons: Array.isArray(reasons)
+        ? reasons.filter((x): x is string => typeof x === 'string')
+        : [],
+      blueprint: a.payload_json,
+      citations: Array.isArray(citations) ? (citations as unknown[]) : [],
+      checklist: items.map((i): ChecklistLine => ({
+        id: i.id,
+        slot_group_id: i.slot_group_id,
+        requirement_code: i.requirement_code,
+        is_mandatory: i.is_mandatory,
+        status: i.status,
+        constraints:
+          typeof i.constraints_json === 'object' &&
+          i.constraints_json !== null &&
+          !Array.isArray(i.constraints_json)
+            ? (i.constraints_json as Record<string, unknown>)
+            : {},
+        due_at: i.due_at?.toISOString() ?? null,
+        document:
+          i.document_id === null
+            ? null
+            : {
+                id: i.document_id,
+                mime: i.mime ?? 'application/pdf',
+                size_bytes: Number(i.size_bytes ?? 0),
+                sha256: i.out_sha256 ?? i.sha256,
+                pades_present: i.pades_present === true,
+                cleanKey: i.clean_blob,
+              },
+      })),
+      portal_url: a.portal_url,
+      sends_email_notifications: a.sends_email_notifications,
+      swap_locked_at: a.swap_locked_at?.toISOString() ?? null,
+      portal_reminders_enabled: a.portal_reminders_enabled,
+      submitted_at: a.submitted_at?.toISOString() ?? null,
+      official_deadline_at: a.official_deadline_at?.toISOString() ?? null,
+      decision_outcome: a.decision_outcome,
+    };
+  }
+
+  lockForPack(applicantId: string, applicationId: string): Promise<PackResult> {
+    return runTx(
+      this.db,
+      'DEFAULT',
+      async (trx): Promise<PackResult> => {
+        const lock = await lockApplicationForPackIn(trx, applicationId);
+        if (lock === undefined || lock.applicantId !== applicantId) return { kind: 'NOT_FOUND' };
+        if (lock.status !== 'READY_TO_SUBMIT') return { kind: 'WRONG_STATUS', status: lock.status };
+        if (lock.openSwapDelta && lock.swapLockedAt === null) return { kind: 'OPEN_SWAP_DELTA' };
+        // the pack is built from VALIDATED items only: an item that regressed since READY_TO_SUBMIT demotes the application and
+        // refuses the pack (reviewer M-2); a swap already locked is a frozen pack and is not re-judged
+        if (lock.swapLockedAt === null) {
+          const open = await countOpenMandatoryIn(trx, applicationId);
+          if (open > 0) {
+            await syncReadinessIn(trx, applicationId);
+            return { kind: 'CHECKLIST_OPEN', open };
+          }
+        }
+        const locked = await trx
+          .updateTable('apps.application')
+          .set({ swap_locked_at: sql<Date>`coalesce(swap_locked_at, now())`, updated_at: sql`now()` })
+          .where('id', '=', applicationId)
+          .returning('swap_locked_at')
+          .executeTakeFirstOrThrow();
+        return {
+          kind: 'LOCKED',
+          swapLockedAt: locked.swap_locked_at ?? this.now(),
+          items: await this.packItemsIn(trx, applicationId),
+        };
+      },
+      { lockTimeoutMs: 5000, retry: { maxAttempts: 3, backoffMs: 20 }, label: 'stage6-pack' },
+    );
+  }
+
+  private async packItemsIn(trx: Trx, applicationId: string): Promise<PackItem[]> {
+    const rows = await trx
+      .selectFrom('apps.checklist_item as c')
+      .innerJoin('vault.document as d', 'd.id', 'c.linked_document_id')
+      .select([
+        'c.requirement_code',
+        'd.id',
+        'd.mime',
+        'd.size_bytes',
+        'd.sha256',
+        'd.out_sha256',
+        'd.pades_present',
+        'd.clean_blob',
+      ])
+      .where('c.application_id', '=', applicationId)
+      .where('c.status', '=', 'VALIDATED')
+      .orderBy('c.requirement_code')
+      .execute();
+    return rows.flatMap((r) =>
+      r.clean_blob === null
+        ? []
+        : [
+            {
+              requirement_code: r.requirement_code,
+              document_id: r.id,
+              mime: r.mime,
+              size_bytes: Number(r.size_bytes),
+              sha256: r.out_sha256 ?? r.sha256,
+              pades_present: r.pades_present,
+              cleanKey: r.clean_blob,
+            },
+          ],
+    );
+  }
+
+  markSubmitted(
+    applicantId: string,
+    applicationId: string,
+    input: {
+      readonly externalApplicationRef: string | undefined;
+      readonly receiptDocumentId: string | undefined;
+    },
+    evidence: SubmitEvidence,
+  ): Promise<SubmitResult> {
+    return runTx(
+      this.db,
+      'DEFAULT',
+      async (trx): Promise<SubmitResult> => {
+        const lock = await lockApplicationForPackIn(trx, applicationId);
+        if (lock === undefined || lock.applicantId !== applicantId) return { kind: 'NOT_FOUND' };
+        if (lock.status !== 'READY_TO_SUBMIT' && lock.status !== 'COLLECTING_DOCS')
+          return { kind: 'WRONG_STATUS', status: lock.status };
+        if (lock.openSwapDelta && lock.swapLockedAt === null) return { kind: 'OPEN_SWAP_DELTA' };
+        const open = await countOpenMandatoryIn(trx, applicationId);
+        if (open > 0) return { kind: 'CHECKLIST_OPEN', open };
+        if (input.receiptDocumentId !== undefined) {
+          const receipt = await trx
+            .selectFrom('vault.document')
+            .select('id')
+            .where('id', '=', input.receiptDocumentId)
+            .where('applicant_id', '=', applicantId)
+            .executeTakeFirst();
+          if (receipt === undefined) return { kind: 'RECEIPT_NOT_FOUND' };
+        }
+        const at = this.now();
+        const person = await trx
+          .selectFrom('identity.applicant')
+          .select('preferred_language')
+          .where('id', '=', applicantId)
+          .executeTakeFirst();
+        const locale: Locale =
+          person !== undefined && isLocale(person.preferred_language) ? person.preferred_language : 'en';
+        const app = await trx
+          .updateTable('apps.application')
+          .set({
+            status: 'SUBMITTED',
+            submitted_at: at,
+            swap_locked_at: sql<Date>`coalesce(swap_locked_at, ${at})`,
+            external_application_ref: input.externalApplicationRef ?? null,
+            receipt_document_id: input.receiptDocumentId ?? null,
+            updated_at: sql`now()`,
+          })
+          .where('id', '=', applicationId)
+          .returning([
+            'order_id',
+            'matched_profile_snapshot_json',
+            'sends_email_notifications',
+            'portal_reminders_enabled',
+          ])
+          .executeTakeFirstOrThrow();
+        await cancelTimersIn(trx, applicationId, ['DEADLINE_14D', 'DEADLINE_72H', 'APP_DEADLINE']);
+        const remind = !app.sends_email_notifications && app.portal_reminders_enabled;
+        if (remind) await this.armPortalCheckIn(trx, applicationId, 1, at);
+        // the WORM append is the LAST write: nothing after it can fail the transaction for a reason the chain would remember
+        await appendAttestationIn(trx, this.digester, {
+          id: this.ids.next(),
+          orderId: app.order_id,
+          kind: 'STAGE6_SUBMITTED',
+          items: [
+            {
+              application_id: applicationId,
+              snapshot_digest: this.digester.digest(
+                'matched_profile_snapshot',
+                app.matched_profile_snapshot_json ?? null,
+              ),
+              external_application_ref_digest:
+                input.externalApplicationRef === undefined
+                  ? null
+                  : this.digester.digest('external_application_ref', input.externalApplicationRef),
+            },
+          ],
+          locale,
+          signedAtUtc: at,
+          clientIp: evidence.clientIp,
+          userAgent: evidence.userAgent,
+          cardholderEmail: null,
+          guardianName: null,
+          guardianEmail: null,
+          vos55EmailDeliveredAt: null,
+        });
+        return { kind: 'SUBMITTED', submittedAt: at, remindersScheduled: remind };
+      },
+      { lockTimeoutMs: 5000, retry: { maxAttempts: 3, backoffMs: 20 }, label: 'stage6-submit' },
+    );
+  }
+
+  async portalCheckState(applicationId: string): Promise<{ readonly wanted: boolean } | undefined> {
+    const a = await this.db
+      .selectFrom('apps.application')
+      .select(['status', 'portal_reminders_enabled', 'sends_email_notifications'])
+      .where('id', '=', applicationId)
+      .executeTakeFirst();
+    if (a === undefined) return undefined;
+    return { wanted: a.status === 'SUBMITTED' && a.portal_reminders_enabled && !a.sends_email_notifications };
+  }
+
+  async rearmPortalCheck(applicationId: string, n: number, from: Date): Promise<void> {
+    await runTx(this.db, 'DEFAULT', async (trx) => {
+      await this.armPortalCheckIn(trx, applicationId, n, from);
+    });
+  }
+
+  private async armPortalCheckIn(trx: Trx, applicationId: string, n: number, from: Date): Promise<void> {
+    const runAt = new Date(from.getTime() + PORTAL_CHECK_MS);
+    await scheduleTimerIn(trx, this.ids, {
+      kind: 'PORTAL_CHECK_7D',
+      dedupeKey: `portal-check:${applicationId}:${n}`,
+      targetId: applicationId,
+      payload: { n },
+      runAt,
+    });
+    await trx
+      .updateTable('apps.application')
+      .set({ next_portal_reminder_at: runAt })
+      .where('id', '=', applicationId)
+      .execute();
+  }
+
+  setReminders(applicantId: string, applicationId: string, enabled: boolean): Promise<RemindersResult> {
+    return runTx(
+      this.db,
+      'DEFAULT',
+      async (trx): Promise<RemindersResult> => {
+        const lock = await lockApplicationForPackIn(trx, applicationId);
+        if (lock === undefined || lock.applicantId !== applicantId) return { kind: 'NOT_FOUND' };
+        const app = await trx
+          .updateTable('apps.application')
+          .set({
+            portal_reminders_enabled: enabled,
+            ...(enabled ? {} : { next_portal_reminder_at: null }),
+            updated_at: sql`now()`,
+          })
+          .where('id', '=', applicationId)
+          .returning('sends_email_notifications')
+          .executeTakeFirstOrThrow();
+        if (!enabled) {
+          await cancelTimersIn(trx, applicationId, ['PORTAL_CHECK_7D']);
+          return { kind: 'UPDATED', enabled, scheduled: false };
+        }
+        if (lock.status !== 'SUBMITTED' || app.sends_email_notifications)
+          return { kind: 'UPDATED', enabled, scheduled: false };
+        const pending = await trx
+          .selectFrom('apps.due_timer')
+          .select('id')
+          .where('target_id', '=', applicationId)
+          .where('kind', '=', 'PORTAL_CHECK_7D')
+          .where('fired_at', 'is', null)
+          .where('cancelled_at', 'is', null)
+          .executeTakeFirst();
+        if (pending !== undefined) return { kind: 'UPDATED', enabled, scheduled: true };
+        const history = await trx
+          .selectFrom('apps.due_timer')
+          .select(({ fn }) => fn.countAll<string>().as('n'))
+          .where('target_id', '=', applicationId)
+          .where('kind', '=', 'PORTAL_CHECK_7D')
+          .executeTakeFirstOrThrow();
+        await this.armPortalCheckIn(trx, applicationId, Number(history.n) + 1, this.now());
+        return { kind: 'UPDATED', enabled, scheduled: true };
+      },
+      { lockTimeoutMs: 5000, retry: { maxAttempts: 3, backoffMs: 20 }, label: 'stage6-reminders' },
+    );
+  }
+
+  decide(applicantId: string, applicationId: string, outcome: string): Promise<DecisionResult> {
+    return runTx(
+      this.db,
+      'DEFAULT',
+      async (trx): Promise<DecisionResult> => {
+        // every application of the applicant, ascending: the all-terminal check below reads them under their locks (TC-9 M2)
+        const mine = await trx
+          .selectFrom('apps.application')
+          .select(['id', 'status', 'decision_outcome', 'decided_at'])
+          .where('applicant_id', '=', applicantId)
+          .orderBy('id')
+          .forUpdate()
+          .execute();
+        const target = mine.find((r) => r.id === applicationId);
+        if (target === undefined) return { kind: 'NOT_FOUND' };
+        // a WAITLISTED answer is not final: the applicant may still be admitted or refused, so it can be decided again (TC-14 MEDIUM-3)
+        const waitlisted = target.status === 'DECISION_RECEIVED' && target.decision_outcome === 'WAITLISTED';
+        if (target.status !== 'SUBMITTED' && !waitlisted)
+          return { kind: 'WRONG_STATUS', status: target.status };
+        const at = this.now();
+        await trx
+          .updateTable('apps.application')
+          .set({
+            status: 'DECISION_RECEIVED',
+            decision_outcome: outcome,
+            decided_at: at,
+            updated_at: sql`now()`,
+            next_portal_reminder_at: null,
+          })
+          .where('id', '=', applicationId)
+          .execute();
+        await cancelTimersIn(trx, applicationId, ['PORTAL_CHECK_7D']);
+        // the date the policy implies; the vault's retention sweep is the one that writes it onto the documents (MEDIUM-2)
+        const purgeAfter = retentionPurgeAfter(
+          mine.map((r) =>
+            r.id === applicationId
+              ? { status: 'DECISION_RECEIVED', decisionOutcome: outcome, decidedAt: at }
+              : { status: r.status, decisionOutcome: r.decision_outcome, decidedAt: r.decided_at },
+          ),
+        );
+        return { kind: 'DECIDED', allTerminal: purgeAfter !== null, purgeAfter };
+      },
+      { lockTimeoutMs: 5000, retry: { maxAttempts: 3, backoffMs: 20 }, label: 'stage6-decision' },
+    );
+  }
+}

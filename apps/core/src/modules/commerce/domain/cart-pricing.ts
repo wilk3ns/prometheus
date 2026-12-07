@@ -1,6 +1,6 @@
 import type { AzVatRegime, CartItem, PricingCatalog } from '@prometheus/contracts';
 import {
-  applyCredits,
+  applyUpgradeCredits,
   STRIPE_MIN_CHARGE_CENTS,
   approxAzn,
   priceCart,
@@ -65,6 +65,8 @@ export interface PricedCart {
   readonly pricedSha256: string;
   /** The profile version every line was matched under (frozen into `order.priced_inputs_json`). */
   readonly matchedProfileVersion: number;
+  /** SWAP_DELTA only: the facts the delta was derived from. */
+  readonly swap?: SwapFacts;
   readonly lines: ReadonlyArray<{
     readonly programId: string;
     readonly admissionSeason: string;
@@ -79,19 +81,36 @@ export type PricingFailure =
   | { readonly kind: 'OUT_OF_CATALOG' | 'DEADLINE_BUFFER'; readonly programId: string }
   | {
       readonly kind: 'MIN_CART_2_APPS_115_EUR' | 'VAT_REGISTRATION_PENDING' | 'EMPTY_CART' | 'DUPLICATE_ITEM';
+    }
+  /** A SWAP_DELTA that cannot be quoted / created: the swap's own refusal (404 / 409 SWAP_LOCKED / 409 / 422). */
+  | {
+      readonly kind: 'SWAP_REFUSED';
+      readonly code: 'NOT_FOUND' | 'SWAP_LOCKED' | 'STATE_CONFLICT' | 'OUT_OF_CATALOG' | 'DEADLINE_BUFFER';
+      readonly detail?: string;
     };
 
 export type PricingOutcome =
   { readonly ok: true; readonly cart: PricedCart } | { readonly ok: false; readonly failure: PricingFailure };
 
+/**
+ * The priced lines of `items`, or the first reason none can be sold. The profile version is checked ONCE, before any line: a
+ * buyer with no matched profile has an empty catalogue, including for an empty cart, and every later use gets a plain number.
+ */
 function lineFacts(items: readonly CartItem[], state: PricingState, now: Date) {
+  const profileVersion = state.eligibility.profileVersion;
+  if (profileVersion === null) {
+    return {
+      ok: false as const,
+      failure: { kind: 'OUT_OF_CATALOG' as const, programId: items[0]?.program_id ?? '' },
+    };
+  }
   const seen = new Set<string>();
   const lines: CatalogEntry[] = [];
   for (const item of items) {
     const key = catalogKey(item.program_id, item.admission_season);
     if (seen.has(key)) return { ok: false as const, failure: { kind: 'DUPLICATE_ITEM' as const } };
     seen.add(key);
-    if (state.eligibility.profileVersion === null || !state.eligibility.matched.has(key)) {
+    if (!state.eligibility.matched.has(key)) {
       return {
         ok: false as const,
         failure: { kind: 'OUT_OF_CATALOG' as const, programId: item.program_id },
@@ -110,7 +129,7 @@ function lineFacts(items: readonly CartItem[], state: PricingState, now: Date) {
     }
     lines.push(entry);
   }
-  return { ok: true as const, lines };
+  return { ok: true as const, lines, profileVersion };
 }
 
 const describe = (e: CatalogEntry) => ({
@@ -157,37 +176,51 @@ export function priceFromState(
     cart: {
       priced: result.priced,
       pricedSha256: pricedSha256(result.priced),
-      matchedProfileVersion: state.eligibility.profileVersion ?? 0,
+      matchedProfileVersion: facts.profileVersion,
       lines: facts.lines.map(describe),
     },
   };
 }
 
+/** The frozen facts a SWAP_DELTA price was derived from (ENG-T5 section 3.2): written into `order.priced_inputs_json`. */
+export interface SwapFacts {
+  readonly applicationId: string;
+  readonly oldItemId: string;
+  /** `E` of the item being upgraded. */
+  readonly oldEntitledCents: bigint;
+  /** `N`: the new tier's price in the ORIGIN catalogue less the origin order's Tier-1 discount. */
+  readonly newPriceCents: bigint;
+  /** `N - E >= 50`. */
+  readonly deltaCents: bigint;
+}
+
 /**
- * A pre-submission swap to a DEARER programme (ENG-T4 §4.1): one line at the new tier price, the cash already paid
- * for the old application counted as its discount, then the shared credit + VAT stages on the delta.
+ * A paid upgrade swap (ENG-T5 section 3.2, `S-3`): ONE line for the new programme whose cash is the `delta` (the value
+ * already paid for the old application is its discount), then H10 credits and the shared VAT split. No Founding Beta
+ * seat count, no promo code, no `B10` cart floor (the delta is exempt from GR-TAX-007), `isAddOn` is irrelevant:
+ * the buyer is by definition an applicant who already paid.
  */
-export function priceSwapDelta(
-  item: CartItem,
-  paidCash: bigint,
-  state: PricingState,
-  ctx: PricingContext,
-): PricingOutcome {
-  const facts = lineFacts([item], state, ctx.nowUtc);
-  if (!facts.ok) return facts;
-  const entry = facts.lines[0];
+export function priceSwapDelta(args: {
+  readonly item: CartItem;
+  readonly facts: SwapFacts;
+  readonly listPriceCents: bigint;
+  readonly state: PricingState;
+  readonly ctx: PricingContext;
+}): PricingOutcome {
+  const { item, facts, listPriceCents, state, ctx } = args;
+  const looked = lineFacts([item], state, ctx.nowUtc);
+  if (!looked.ok) return looked;
+  const entry = looked.lines[0];
   if (entry === undefined || !isPricingTier(entry.pricingTier)) {
     return { ok: false, failure: { kind: 'OUT_OF_CATALOG', programId: item.program_id } };
   }
-  const unitPrice = state.prices[entry.pricingTier];
-  const rawDiscount = paidCash < unitPrice ? paidCash : unitPrice;
-  // review M-11: Stripe cannot charge 1..49 cents and there is no credit to trim back (the spec's guard only trims
-  // CREDITS up to a 50-cent charge): a delta below the minimum is WAIVED (gross 0, no charge), never charged
-  const rawCash = unitPrice - rawDiscount;
-  const waived = rawCash > 0n && rawCash < STRIPE_MIN_CHARGE_CENTS ? rawCash : 0n;
-  const discount = rawDiscount + waived;
-  const cash = unitPrice - discount;
-  const credits = applyCredits(cash, cash, ctx.isAddOn, state.credits);
+  const delta = facts.deltaCents;
+  if (delta < STRIPE_MIN_CHARGE_CENTS)
+    return {
+      ok: false,
+      failure: { kind: 'SWAP_REFUSED', code: 'STATE_CONFLICT', detail: 'not a paid upgrade' },
+    };
+  const credits = applyUpgradeCredits(delta, state.credits);
   const vat = splitVat(credits.gross, {
     jurisdiction: ctx.residenceCountry,
     azVatRegime: ctx.azVatRegime,
@@ -196,7 +229,7 @@ export function priceSwapDelta(
   if (!vat.ok) return { ok: false, failure: { kind: 'VAT_REGISTRATION_PENDING' } };
   const priced: PricedOrder = {
     catalog: ctx.catalog,
-    isAddOn: ctx.isAddOn,
+    isAddOn: true,
     tier1Kind: 'NONE',
     foundingBetaApplied: false,
     promoCode: null,
@@ -207,17 +240,17 @@ export function priceSwapDelta(
         programId: entry.programId,
         admissionSeason: entry.admissionSeason,
         tier: entry.pricingTier,
-        unitPrice,
-        tier1Discount: discount,
+        unitPrice: listPriceCents,
+        tier1Discount: listPriceCents - delta,
         promoDiscount: 0n,
-        effectiveCash: cash,
+        effectiveCash: delta,
       },
     ],
     totals: {
-      listSubtotal: unitPrice,
-      tier1Discount: discount,
+      listSubtotal: listPriceCents,
+      tier1Discount: listPriceCents - delta,
       promoDiscount: 0n,
-      cashBeforeCredits: cash,
+      cashBeforeCredits: delta,
       swapCreditUsed: credits.swapCreditUsed,
       promoCreditUsed: credits.promoCreditUsed,
       gross: credits.gross,
@@ -229,15 +262,15 @@ export function priceSwapDelta(
     allocations: credits.allocations,
     taxJurisdiction: ctx.residenceCountry,
     azVatRegime: ctx.azVatRegime,
-    waivedBelowMinimumCents: waived,
   };
   return {
     ok: true,
     cart: {
       priced,
       pricedSha256: pricedSha256(priced),
-      matchedProfileVersion: state.eligibility.profileVersion ?? 0,
+      matchedProfileVersion: looked.profileVersion,
       lines: [describe(entry)],
+      swap: facts,
     },
   };
 }

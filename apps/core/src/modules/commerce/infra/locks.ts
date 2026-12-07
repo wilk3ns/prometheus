@@ -1,6 +1,7 @@
 import { sql, type Selectable } from 'kysely';
 import type { DB } from '@prometheus/db';
 import type { Trx } from './commerce-runner.js';
+import { recordL1 } from './lock-set.js';
 
 /**
  * Row locks of the commerce lock hierarchy (ENG-T4 §4.1 item 3): `L0 mutex -> L1 applicant -> L2 order -> ... `.
@@ -14,6 +15,7 @@ export async function lockApplicant(trx: Trx, applicantId: string): Promise<bool
     .where('id', '=', applicantId)
     .forNoKeyUpdate()
     .executeTakeFirst();
+  if (r !== undefined) recordL1(trx, applicantId);
   return r !== undefined;
 }
 
@@ -86,6 +88,7 @@ export async function lockApplicantForErasure(trx: Trx, applicantId: string): Pr
     .where('id', '=', applicantId)
     .forUpdate()
     .executeTakeFirst();
+  if (r !== undefined) recordL1(trx, applicantId);
   return r !== undefined;
 }
 

@@ -1,0 +1,71 @@
+import type { DB } from '@prometheus/db';
+import type { IdGen } from '@prometheus/kernel';
+import { sql, type Transaction } from 'kysely';
+import type { LineageHead } from '../domain/cfo-guards.js';
+import { guard1Violated } from '../domain/cfo-guards.js';
+import { creditTransitionIn, transitionPayoutsIn } from './credit-ledger.js';
+
+type Trx = Transaction<DB>;
+
+/** The lineage heads of origin order `originOrderId` (swapped ancestors are not heads) with their application status. */
+export async function lineageHeadsIn(trx: Trx, originOrderId: string): Promise<LineageHead[]> {
+  const { rows } = await sql<{
+    id: string;
+    item_status: string;
+    refunded: string;
+    unit_price: string;
+    app_status: string | null;
+    pending: boolean;
+  }>`
+    SELECT i.id, i.item_status, i.refunded_eur_cents::text AS refunded, i.unit_price_eur_cents::text AS unit_price,
+           a.status AS app_status, i.scenario_a_choice_pending AS pending
+      FROM commerce.order_item i
+      LEFT JOIN apps.application a ON a.order_item_id = i.id
+     WHERE i.origin_order_id = ${originOrderId}::uuid
+       AND i.item_status <> 'SWAPPED_PRE_PREFILL'
+     ORDER BY i.created_at, i.id`.execute(trx);
+  return rows.map((r) => ({
+    itemId: r.id,
+    itemStatus: r.item_status,
+    refundedCents: BigInt(r.refunded),
+    unitPriceCents: BigInt(r.unit_price),
+    applicationStatus: r.app_status,
+    scenarioAChoicePending: r.pending,
+  }));
+}
+
+/**
+ * CFO guard 1 inside T-SCEN, T-REFUND and WF-09: when the retained lineages of `originOrderId` no longer reach the Beta
+ * minimum, the order's UNVESTED referral rewards (PROMO_CREDIT heads still pending, and the partner payout) are clawed
+ * back at once. The caller holds L0, L1 of every owner of the order's heads and L2 of the order (H6 lock set).
+ * `lockedOwners` is the L1 set of the caller's `lockScope`; rewards of any other owner are left untouched.
+ * Returns the number of rewards clawed back.
+ */
+export async function enforceCfoGuard1In(
+  trx: Trx,
+  ids: IdGen,
+  originOrderId: string,
+  lockedOwners: ReadonlySet<string>,
+): Promise<number> {
+  const heads = await lineageHeadsIn(trx, originOrderId);
+  if (heads.length === 0 || !guard1Violated(heads)) return 0;
+  // M-1: a reward whose owner has no applicant row (never locked) is skipped, not clawed back: the lock-scope P1 reports it
+  if (lockedOwners.size === 0) return 0;
+  const rewards = await trx
+    .selectFrom('commerce.credit_head')
+    .select('id')
+    .where('order_id', '=', originOrderId)
+    .where('applicant_id', 'in', [...lockedOwners])
+    .where('reason_code', 'in', ['REFERRAL_EARNED', 'VEST_RESULT'])
+    .where('status', 'in', ['PENDING_VEST', 'PENDING_PASSPORT_MRZ', 'HELD_SIBLING_REVIEW'])
+    .execute();
+  let clawed = 0;
+  for (const r of rewards) {
+    if (r.id === null) continue;
+    await creditTransitionIn(trx, ids, r.id, 'CLAWED_BACK', 'VEST_RESULT');
+    clawed += 1;
+  }
+  clawed += (await transitionPayoutsIn(trx, { refereeOrderId: originOrderId }, 'PENDING_VEST', 'CLAWED_BACK'))
+    .length;
+  return clawed;
+}

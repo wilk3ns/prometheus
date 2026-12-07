@@ -1,0 +1,17 @@
+{
+  "key": "164209eca8eaf198d932b3e9c06db2f3bdba682c8edb584e83aa4cc43fa68777",
+  "material": {
+    "route": "RTE-essay.review",
+    "promptHash": "c78b164834c87c0e899878d846d52fe74edccb030f31357738d760b48f25008b",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "26ab02ed9971564d839b4db87ab6b2c0cf8203f3363e29e32d4224e24d79d10c"
+  },
+  "note": "t5 essay-review er-033",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"comments\":[{\"start\":0,\"end\":86,\"quote\":\"During secondary school in Ganja I joined the robotics club and stayed for four years.\",\"category\":\"CLARITY\",\"comment\":\"What exactly drew you to this, and when did you first notice it?\"},{\"start\":87,\"end\":175,\"quote\":\"In 2023 I built a line-following robot with two teammates and we won a regional contest.\",\"category\":\"SPECIFICITY\",\"comment\":\"What was your own part in this, and what did you learn from it?\"},{\"start\":176,\"end\":297,\"quote\":\"I want to study mechatronics at Warsaw University of Technology because the programme links control theory with practice.\",\"category\":\"RELEVANCE\",\"comment\":\"Which part of the programme do you mean?\"},{\"start\":0,\"end\":86,\"quote\":\"During secondary school in Ganja I joined the robotics club and stayed for four years.\",\"category\":\"TONE\",\"comment\":\"Could this opening be more specific?\"},{\"start\":0,\"end\":88,\"quote\":\"In 2023 I built a line-following robot with two teammates and we won a regional contest.\",\"category\":\"SPECIFICITY\",\"comment\":\"Which robot did you build?\"}],\"overall\":[]}",
+    "inputTokens": 900,
+    "outputTokens": 420
+  }
+}

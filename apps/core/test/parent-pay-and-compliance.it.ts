@@ -57,7 +57,7 @@ describe('[T4-G6] parent pay, price re-validation and the compliance WORM chain'
     });
     expect(r.status, JSON.stringify(r.body)).toBe(201);
     const url = String(r.body['share_url']);
-    expect(url).toMatch(/^https:\/\/pay\.prometheus\.app\/p\/#[A-Za-z0-9_-]{43}$/);
+    expect(url).toMatch(/^https:\/\/pay\.prometheusedu\.eu\/p\/#[A-Za-z0-9_-]{43}$/);
     return { orderId: String(r.body['order_id']), token: url.split('#')[1] ?? '', quote: q };
   };
 

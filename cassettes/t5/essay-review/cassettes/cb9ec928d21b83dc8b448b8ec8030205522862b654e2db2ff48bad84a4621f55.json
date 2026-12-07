@@ -1,0 +1,17 @@
+{
+  "key": "cb9ec928d21b83dc8b448b8ec8030205522862b654e2db2ff48bad84a4621f55",
+  "material": {
+    "route": "RTE-essay.review",
+    "promptHash": "c78b164834c87c0e899878d846d52fe74edccb030f31357738d760b48f25008b",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "344b7a8cdcf19c2f75b1e722610c5f0aa637f568bdfa18b22b5f2b49d329bd8b"
+  },
+  "note": "t5 essay-review er-031",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"comments\":[{\"start\":0,\"end\":91,\"quote\":\"I grew up in Baku and I have always loved taking small machines apart to see how they work.\",\"category\":\"CLARITY\",\"comment\":\"What exactly drew you to this, and when did you first notice it?\"},{\"start\":92,\"end\":187,\"quote\":\"I taught myself control theory from open lectures and applied it to a self-balancing prototype.\",\"category\":\"SPECIFICITY\",\"comment\":\"What was your own part in this, and what did you learn from it?\"},{\"start\":188,\"end\":309,\"quote\":\"I want to study mechatronics at Warsaw University of Technology because the programme links control theory with practice.\",\"category\":\"RELEVANCE\",\"comment\":\"Which part of the programme do you mean?\"},{\"start\":0,\"end\":91,\"quote\":\"I grew up in Baku and I have always loved taking small machines apart to see how they work.\",\"category\":\"TONE\",\"comment\":\"Could this opening be more specific?\"},{\"start\":92,\"end\":187,\"quote\":\"I taught myself control theory from open lectures and applied it to a self-balancing prototype.\",\"category\":\"SPECIFICITY\",\"comment\":\"Did the team place in the top 3 of 40 entrants at Siemens?\"}],\"overall\":[]}",
+    "inputTokens": 900,
+    "outputTokens": 420
+  }
+}

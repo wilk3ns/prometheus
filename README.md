@@ -1,8 +1,127 @@
-# Prometheus — monorepo (Tranches T1 + T2 + T3 + T4)
+# Prometheus — monorepo (Tranches T1 + T2 + T3 + T4 + T5 M-A + M-B + M-C)
 
 Build spec: vault `engineering/02-active-tranche.md`. T1 = official crawler & snapshot engine; T2 = Knowledge
 Wiki wiki-v2.0 (6 layers), cross-family ModelRouter + dual-pass verifier (DBOS WF-03 / WF-19), <350-token Slice
 Cards, and the $0 deterministic matcher in `apps/core`.
+
+## T5 M-C cycle 2 (TECH_CONSULT-14 + reviewer cycle 1): what changed, how to run it
+
+- **Migration `0013`** (additive): `vault.document.icao_mrz_hmac` (the zone HMAC is computed and parked INSIDE the step that read the
+  zone), `sandbox_failures`, `vault.metered_call.inflight_key / released_at`, `UNIQUE (document_id, draft_sha256)` on `essay_review`.
+- **Durable step outputs carry no personal data** (ids, codes, hashes, counts, booleans). The sweep is
+  `SELECT count(*) FROM dbos_core.operation_outputs WHERE output ILIKE '%<needle>%'` (`t5-mc-cycle2.it.ts`, with a live control).
+- **Sandbox admission control**: WF-04 starts a child workflow `WF-04a.SandboxJob` (`wf04-sbx:{document_id}`) on the DBOS queue
+  `doc-sandbox` whose `globalConcurrency` is `SANDBOX_CONCURRENCY` (default 1 = the pool size; T8 raises it with the pool). The sandbox
+  step retries ~48 min; an exhausted step or a document that crashes the sandbox twice ends in REJECTED `PROCESSING_FAILED` (P1
+  `DOCUMENT_VALIDATION_FAILED`, DOC_ISSUE notice), never in VALIDATING forever; the WF-21 sweep re-drives a VALIDATING document whose
+  run is gone (fresh run id `wf04:{id}:r{bucket}`). An interruption of the engine (shutdown, cancel) is NOT a verdict (`WorkflowInterrupted`).
+- **Sandbox liveness**: `JOB_DEADLINE_MS=120000` (kill process groups, answer `PROCESSING_LIMIT`, exit; compose restarts the container,
+  so the in-memory replay set is lost on a recycle: an accepted erratum, a replayed job id is re-run idempotently), `/healthz` PINGs
+  clamd and answers 503 when busy longer than the deadline, the client waits deadline + 15 s. Pixel ceiling 40 MP, `/proc` audit.
+  clamd offers no switch for `SHUTDOWN` / `RELOAD`: a compromised sandbox can stop the scanner (availability only, fail closed).
+- **Pinned**: base image, clamd and socat by sha256 digest, apk by version, `jpeg-js` 0.4.4 by `package-lock.json` + `npm ci`.
+  A new image changes preview hashes (the keys of VLM cassettes): re-run the pre-flight / rekey of smoke:t5 when bumping any pin.
+- **MinIO** (reviewer M-5): the sandbox shares the object store's network, so the root credentials are NOT the public defaults.
+  `pnpm secrets:init-local` writes `deploy/compose/.env` (random root user + password) and rotates `.secrets/s3_secret_access_key`,
+  the secret of the SCOPED application user `minio-dev` (buckets only). The sandbox only ever sees presigned URLs. **T8 requirement**:
+  the Azure sandbox identity gets SAS URLs only, never an account key.
+- **Limits** (reviewer M-4): 30 upload slots and 20 confirms per applicant per hour, at most 10 open unconfirmed slots; a slot unconfirmed
+  for 30 min is deleted by the WF-21 sweep with its quarantine object.
+- **Essay review**: every model call consumes a marker (`essay_review:{reviewId}`), the route is idempotent, concurrent identical
+  drafts make one call (409 `STATE_CONFLICT` for the twin). Retention: `apps` no longer writes `vault.document.purge_after`; the vault's
+  WF-21 sweep does (`retentionPurgeAfter`). WAITLISTED -> final is a valid decision.
+- Test seams that never ship: `CoreRuntimeOptions.wrapAdapters` / `vaultWorkflow`, `lockApplicationForPackIn(..., afterLock)`.
+
+## T5 M-C at a glance (pure backend: doc-sandbox, WF-04, vision + MRZ, essay review, Stage 6 pack)
+
+Spec: vault `engineering/02-active-tranche.md` section 5 (M-C) as amended by `TECH_CONSULT-9` / `-10` / `-13` (binding).
+
+- **Migration `2026120700012`** (additive; `0011` stays as is): `apps.application.priced_profile_version` + `priced_at`
+  (both-or-neither CHECK; backfilled from the order). WF-02's drift gate and as-of date read the APPLICATION, so a free swap
+  after a profile edit is judged against its own version (TC-13 Q1). Down guard `MIGRATION_0012_DOWN_UNSAFE_DATA_PRESENT`.
+- **`apps/doc-sandbox`** (zero DB / DBOS / Valkey; depcruise enforced): `POST /v1/jobs`, ES256-signed (`X-Job-Issued-At`,
+  `X-Job-Signature`, 30 s window, replay-refused), one job at a time (`503 SANDBOX_BUSY`), byte-capped download from a
+  presigned `quarantine` URL, hash + offset-0 magic check, ClamAV `INSTREAM`, then `qpdf` / `mutool` / `pdfsig` as
+  `prlimit`-ed process groups. Track 1 rebuilds the document from 200-DPI pixels; Track 2 keeps a verified, clean PAdES PDF
+  byte for byte. A passport preview is the MRZ band only (everything above is opaque black). Recycles every 25 jobs or on
+  any anomaly. Compose: `sbx_internal` (`internal: true`), `clamd`, `doc-sandbox`, `sbx-gateway` (the dual-homed forwarder
+  that publishes `127.0.0.1:${SANDBOX_GATEWAY_PORT:-8099}`); build the image with `pnpm build` then
+  `docker compose -f deploy/compose/compose.yaml build doc-sandbox`.
+- **`apps/core` vault**: `POST /documents/upload-url` (presigned PUT, type + size signed), `POST /documents/:id/confirm` (202,
+  WF-04), `GET /documents/:id`; WF-04 = sandbox -> CDR hash check -> `$0` dedupe -> deterministic pre-checks -> metering ->
+  blind `RTE-doc.vlm` -> deterministic judge (`document-judge.ts`, `mrz.ts`, `transliteration.ts`) -> persist -> checklist link
+  (`READY_TO_SUBMIT`) -> passport fraud reconcile (`commerce.mrzReferrals`). `RTE-essay.review` behind `FEATURE_ESSAY_REVIEW`.
+- **Stage 6** (`/applications`, `submission-pack`, `mark-submitted` with the `STAGE6_SUBMITTED` WORM row, `reminders`,
+  `decision` with the 180 / 90 day retention clock): non-commerce transactions through `lockApplicationForPackIn` (L4 first).
+- New env: `SANDBOX_URL`, `S3_SANDBOX_ENDPOINT`, `FEATURE_ESSAY_REVIEW`; new local secrets `commerce_mrz_pepper`,
+  `sandbox_job_signing_private_jwk` (+ the public half `sandbox_job_public_jwk` mounted into the sandbox):
+  `pnpm secrets:init-local`.
+
+## T5 M-A at a glance (pure backend: migrator, SWAP_DELTA, Scenario A, vault erasure outbox)
+
+Spec: vault `engineering/02-active-tranche.md` (ENG-T5) as amended by the studio ruling `TECH_CONSULT-9` (binding).
+
+- **Migration `2026120700011`** (the only schema change; `0001`-`0010` stay frozen): creates the non-superuser `NOLOGIN`
+  `migrator` role and re-owns every app object to it (all 9 schemas incl. the new `vault`), then runs its own DDL as
+  `migrator` (`SET LOCAL ROLE`, `RESET ROLE` last). `pnpm db:dev-roles` also creates the local LOGIN role `migrator_local`
+  (`.secrets/migrator_local_db_password`, `INHERIT FALSE, SET TRUE`). New tables: `apps.compiled_blueprint`, `slot_group`,
+  `checklist_item`, `wiki_verify_request`, `vault.document`, `cdr_output`, `cdr_preview`, `essay_review`,
+  `blob_erasure_queue`, `metered_call` (M-B / M-C use them; M-A only the erasure outbox, `wiki_verify_request` pruning and
+  the schema). `wiki.university.portal_url` / `sends_email_notifications` and `wiki.program_season_spec.portal_url` already
+  existed since `0002` (ENG-T5 listed them as new: erratum, nothing added).
+- **Environment** (new): `PUBLIC_BASE_DOMAIN` (`prometheusedu.eu`; `PAY_PUBLIC_ORIGIN` defaults to `https://pay.${PUBLIC_BASE_DOMAIN}`),
+  `S3_ENDPOINT` / `S3_REGION` / `S3_ACCESS_KEY_ID` now also configure the core on the LOCAL profile (both endpoint and key id, or
+  neither: the Azure profile sets no S3 variable; secret `.secrets/s3_secret_access_key`),
+  `VAULT_QUARANTINE_BUCKET` (`quarantine`), `VAULT_CLEAN_BUCKET` (`clean-vault`). The prod composition receives the vault's
+  Azure containers from the T8 server entry (`buildProdAdapters(config, secrets, vaultBlobs)`).
+- **Commerce**: SWAP_DELTA paid upgrades (`POST /applications/:id/swap` answers `PAYMENT_REQUIRED` with `swap_quote_inputs`,
+  `POST /cart/quote` takes `{ kind: 'SWAP_DELTA', application_id, program_ids, admission_season }`, T-PAID rule 10); a delta of
+  1..49 cents is waived; Scenario A (`T-SCEN`, `finalizeItem`, `NEW-10` VAT credit notes, the CFO's two WF-09 guards); CSPRNG
+  `PRM-XXXXXXXX` codes; H3 `lineageDisputed`; H6 lock sets (`infra/lock-set.ts` primitives + tracer, `infra/lock-scope.ts` protocol).
+- **U-2**: `POST /api/v1/account/delete-cancel`, `ProfileService.autoErasePending` (WF-21 sweep job `accountAutoErase`),
+  the vault `BlobErasureDrainer` (`vaultBlobErasure` sweep job + the identity `afterErasure` listener list), orphan
+  reservation auto-heal (`ReservationHealer`).
+- **Ops**: `ops:resolve-obligation --help` text (`lhv:` carries only the LHV archive id) and the mod-97 IBAN window scan.
+- **Blueprint seam**: `BlueprintResolutionPort` (`modules/apps`), implemented since M-B by the DBOS WF-02 starter
+  (`registerBlueprintWorkflow`); the M-A recording placeholder is gone from `src/` (the IT harness keeps a test-local double).
+- **Verdict seam**: `IneligibilityPort.enterScenarioA` (`modules/apps`, implemented by commerce's `KyselyScenarioAEntryStore`, wired as
+  `commerce.ineligibility`): WF-02's INELIGIBLE transition owns its transaction (L0, H6 lock set, L4, L5) and one state CAS; a swap that
+  won, a replay or a drifted profile version answer `STALE` and write nothing. `lockApplicationForPackIn` (`modules/apps`) is the
+  non-commerce side of the M2 swap-lock race for the Stage 6 pack routes. Guard 1 reads `commerce.order_item.origin_order_id`
+  (generated column + index, `0011`); the guard-2 re-arm alerts P2 once, P1 `REWARD_VEST_STUCK_UNRESOLVED` at re-arm 7.
+
+Tests carry `[T5-G3]` (exit gate 3), `[T5-G2]` / `[A6]` (gate 2); every invariant test has a failing control (a test-local
+`vi.mock` switch, no production toggles). Run `pnpm test:it` with the compose stack up (`pnpm stack:up`).
+
+## T5 M-B at a glance (pure backend: WF-02 Blueprint Compiler, checklist dedupe, quarantine blast radius)
+
+- **WF-02 `ResolveBlueprint`** (`apps/core/src/modules/apps`, DBOS id `blueprint:{application_id}:{blueprint_attempt}`): started after
+  every paying commit and by the WF-21 `blueprintRestart` sweep job (two keyset windows over `PAID_RESOLVING_REQ`: 2-40 minutes old
+  with no `dbos_core` workflow row -> start it; older than the stall deadline + 10 minutes = dead (ERROR / old app version) ->
+  `OPS_REVIEW_REQ` + one P1 `BLUEPRINT_WORKFLOW_DEAD`, never an automatic `attempt + 1`). Database-lane steps retry 8 x (2 s x1.75),
+  mail-lane steps 10 x (10 s x1.6) then P1 `NOTICE_SEND_EXHAUSTED` (re-drive tool: T7). It resolves the 4+2 layers read-only as `app_core`; a `QUARANTINED` / missing node sends only that
+  application to `OPS_REVIEW_REQ` (P1); a `BASELINE` node is REQUESTED through the core-owned PII-free inbox `apps.wiki_verify_request`
+  (never a wiki write) and WF-02 polls every 15 s, at most 30 minutes (`WIKI_VERIFY_STALLED`); only when every node is `DEEP_VERIFIED`
+  does it compile (deterministic merge, `$0`, `apps.compiled_blueprint` keyed by `wiki_versions_hash`), evaluate
+  `evaluateBlueprintEligibility` against the FROZEN `matched_profile_snapshot_json`, and either apply the checklist
+  (`slot_group` strictest constraints, auto-linked documents, 3 deadline `due_timer`s, `COLLECTING_DOCS` / `READY_TO_SUBMIT`) or enter
+  Scenario A through `IneligibilityPort` (per-reason `STALE` handling of TECH_CONSULT-11 Q3).
+- **WF-07 notices** (`wf07:{item}:{timer}`, `notice:blueprint:{order|application}`, `notice:scenario-a:{item}`): verbatim COPY-U1
+  (`msg.checklist_ready`, `scenario_a.title` / `scenario_a.body`) through the existing mail port; the `BLUEPRINT_CONSOLIDATE_3M`
+  timer sends one notice for the applications ready at the 3-minute mark.
+- **Curator** (`apps/wiki-curator`): `pnpm --filter @prometheus/wiki-curator serve-verify-requests [--once]` walks the inbox every 10 s
+  (keyset over the 24 h window, 50 per page, <= 500 rows examined and <= 50 starts per tick) and starts WF-03 (`startVerify`, deterministic id = single-flight); every quarantine writes `quarantine_reason_code` on the
+  `node_revision` and raises P1 `WIKI_QUARANTINE_BLAST_RADIUS`; `pnpm --filter @prometheus/wiki-curator revalidate-quarantined
+--actor <id> --reason "<>= 10 chars>" [--layer <L>] [--node-id <key>] [--season <S>] [--dry-run]` writes the HUMAN receipt and re-runs
+  the full dual pass.
+- **Runner lanes**: `CommerceRunner.workflow` (2 permits, queue 64, 3 s) is the durable-step lane; `runner.ops` is the ops CLI's only
+  (`commerce-runner-lanes.test.ts` greps `src/`).
+- **IT harness**: `openHarness()` records the WF-02 start instead of running it (the commerce / swap / erasure catalogs hold BASELINE
+  nodes); `openHarness({}, undefined, { blueprint: 'REAL', blueprintTuning })` runs the real workflow (`t5-wf02.it.ts`).
+- **Lint integrity**: `pnpm lint:deps` has a negative control (`apps/core/test/depcruise-rules.test.ts`): a non-owner import of a vendor SDK must
+  exit non-zero. (`exclude` must anchor `dist` to the workspace: an unanchored one silently erased every edge into `node_modules/<sdk>/dist`.)
+- The compiled blueprint cache (`wiki_blueprint:{composite_key}:{wiki_versions_hash}`) uses the optional `CoreAdapters.blueprintCache`
+  (Valkey in the local composition; the T8 prod composition wires its TLS Valkey).
 
 ## T4 at a glance (pure backend: commerce, credit ledger, compliance, Stripe, parent pay)
 
@@ -24,7 +143,7 @@ re-reads the secret; tokens are SHA-256 at rest, body-only).
 
 T4 environment (local defaults in `packages/config`): `PRICING_CATALOG` (`BETA_PRE_VAT` | `OPTION_C_VAT_INCLUSIVE`),
 `AZ_VAT_REGIME` (`PRE_STS_BETA` | `POST_STS_INCLUSIVE`), `FOUNDING_BETA_ENABLED` (`true`), `VAT_REGISTRATIONS_JSON`
-(`{}`: KZ / GE / UZ refused with 422 VAT_REGISTRATION_PENDING), `PAY_PUBLIC_ORIGIN` (`https://pay.prometheus.app`),
+(`{}`: KZ / GE / UZ refused with 422 VAT_REGISTRATION_PENDING), `PUBLIC_BASE_DOMAIN` (`prometheusedu.eu`; `PAY_PUBLIC_ORIGIN` defaults to `https://pay.${PUBLIC_BASE_DOMAIN}`),
 `STRIPE_WEBHOOK_AWAIT_MS` (5000), `VOICE_SWEEP_ESCALATE_AFTER_DEFERRALS` (10). New local secrets (`pnpm
 secrets:init-local`): `stripe_webhook_secret`, `compliance_digest_key`, `commerce_signal_pepper`; prod additionally
 `stripe_secret_key`.
@@ -83,6 +202,8 @@ Run `pnpm db:dev-roles` once after creating a fresh local cluster (before the in
 
 ```sh
 PROMETHEUS_VAULT_DIR=/abs/vault pnpm smoke:t4     # gate 9: <18 student -> intake -> quote -> parent link -> pay -> receipt -> chain-verify
+PROMETHEUS_VAULT_DIR=/abs/vault pnpm smoke:t5     # T5 gate 9: referral -> WF-02 -> paid swap -> real sandbox (TD3 / ID-1 / e-Apostille) -> essay -> Stage 6 -> Scenario A -> erasure
+PROMETHEUS_VAULT_DIR=/abs/vault pnpm smoke:t5:rekey  # after a sandbox image bump: re-measures the fixtures (tests/e2e/fixtures/smoke-t5/manifest.json) and the cassette hashes
 pnpm --filter @prometheus/core chain-verify        # exit 0 only when both compliance chains verify
 PROMETHEUS_VAULT_DIR=/abs/vault pnpm --filter @prometheus/core eval:intake-live   # Q6 live eval (AI_MODE=live, opt-in, never CI)
 UPDATE_CASSETTES=1 pnpm test                       # regenerates T3 chat + Q6 eval replay cassettes
@@ -223,8 +344,11 @@ refuses to do so when `INFRA_PROFILE` is not `local`. Override any of them in yo
 | `INFRA_PROFILE`                                                                    | `local`                                                   | `azure` is validated but not composable before T8                                                                                     |
 | `PG_HOST` / `PG_PORT` / `PG_DATABASE`                                              | `localhost` / `5432` / `prometheus`                       |                                                                                                                                       |
 | `PG_ADMIN_USER` / `PG_ADMIN_PASSWORD`                                              | `postgres` / `postgres_dev`                               | tooling only (migrations, codegen, IT reset)                                                                                          |
-| `S3_ENDPOINT` / `S3_REGION` / `S3_ACCESS_KEY_ID`                                   | `http://localhost:9000` / `eu-central-1` / `minio-dev`    | secret key comes from `.secrets/s3_secret_access_key`                                                                                 |
+| `S3_ENDPOINT` / `S3_REGION` / `S3_ACCESS_KEY_ID`                                   | `http://localhost:9000` / `eu-central-1` / `minio-dev`    | the SCOPED MinIO user; its secret is `.secrets/s3_secret_access_key` (random per checkout, never the root credential)                 |
+| `SANDBOX_CONCURRENCY`                                                              | `1`                                                       | T5 cycle 2: size of the sandbox pool = concurrency of the `doc-sandbox` DBOS queue (1-16)                                             |
 | `WIKI_SNAPSHOT_BUCKET`                                                             | `wiki-snapshots`                                          |                                                                                                                                       |
+| `PUBLIC_BASE_DOMAIN`                                                               | `prometheusedu.eu`                                        | T5: public domain; `pay.`, `app.`, `ops.`, `hooks.` hang off it                                                                       |
+| `VAULT_QUARANTINE_BUCKET` / `VAULT_CLEAN_BUCKET`                                   | `quarantine` / `clean-vault`                              | T5: the vault's buckets (blob-erasure outbox drainer)                                                                                 |
 | `SECRETS_DIR`                                                                      | `<repo>/.secrets`                                         | must be absolute                                                                                                                      |
 | `VALKEY_URL`                                                                       | `redis://localhost:6379`                                  |                                                                                                                                       |
 | `FIXTURE_CANARY_ORIGIN`                                                            | `http://localhost:8089`                                   | raw TCP+UDP egress canary used by the escape ITs                                                                                      |

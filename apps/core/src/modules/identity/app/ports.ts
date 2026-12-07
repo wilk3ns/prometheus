@@ -167,6 +167,14 @@ export interface IdentityStore {
    * `SELECT identity.delete_account_cascade($id)` (SECURITY DEFINER, S1); true when a row was deleted.
    */
   eraseIn(trx: Transaction<DB>, applicantId: string): Promise<boolean>;
+  /**
+   * U-T4-1: applicants whose erasure request is PAUSED (`first_deletion_requested_at` set: the GDPR Art. 12(3) clock is
+   * running), oldest first (keyset order: request time, then id), the page after `after`. Served by
+   * `idx_applicant_pending_deletion`.
+   */
+  listPendingDeletion(limit: number, after?: PendingDeletion): Promise<PendingDeletion[]>;
+  /** U-T4-1 escape hatch: withdraws the request (`deletion_requested_at` and `first_deletion_requested_at` -> NULL); false when none was pending. */
+  cancelDeletion(applicantId: string): Promise<boolean>;
 }
 
 export type IdempotencyBegin =
@@ -187,6 +195,22 @@ export interface AccountCleanupHook {
   run(applicantId: string): Promise<void>;
 }
 
+/** An erasure request paused by a D3a block: the GDPR Art. 12(3) clock started at `firstRequestedAt`. */
+export interface PendingDeletion {
+  readonly applicantId: string;
+  readonly firstRequestedAt: Date;
+}
+
+/**
+ * Runs AFTER the erasure committed (U-2, ENG-T5 H5): modules that own blobs outside the database (the vault) learn that
+ * rows they own were erased and drain their transactional outbox. Identity stays vault-agnostic: it only knows this seam.
+ * A listener failure never undoes the erasure (the listener's own sweep is the backstop).
+ */
+export interface AfterErasureListener {
+  readonly name: string;
+  run(applicantId: string): Promise<void>;
+}
+
 /**
  * The payment side of U-2 (implemented by commerce, wired in the composition root). Identity owns the sequence
  * `prepare -> cleanup hooks -> finalize`:
@@ -196,7 +220,13 @@ export interface AccountCleanupHook {
  *    transaction. It returns whether the applicant row was deleted, and throws a typed error to refuse.
  */
 export interface AccountEraser {
-  prepare(applicantId: string): Promise<void>;
+  /** Advisory, lock-free: `true` while a D3a block (settlement in flight, manual refund pending, open dispute) still holds. */
+  isBlocked(applicantId: string): Promise<boolean>;
+  /**
+   * `requirePending` (the system's U-T4-1 retry): D1 re-marks the request ONLY while the paused request still stands; a
+   * request the user withdrew meanwhile answers a typed 409 `STATE_CONFLICT` and nothing is marked or erased.
+   */
+  prepare(applicantId: string, options?: { readonly requirePending: boolean }): Promise<void>;
   finalize(applicantId: string, erase: (trx: Transaction<DB>) => Promise<boolean>): Promise<boolean>;
 }
 

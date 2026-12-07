@@ -1,0 +1,106 @@
+/** One checklist line of an application as the applicant sees it. */
+export interface ChecklistLine {
+  readonly id: string;
+  /** The applicant-level slot group a document of this line is uploaded to (`POST /documents/upload-url`). */
+  readonly slot_group_id: string;
+  readonly requirement_code: string;
+  readonly is_mandatory: boolean;
+  readonly status: string;
+  readonly constraints: Readonly<Record<string, unknown>>;
+  readonly due_at: string | null;
+  readonly document: ChecklistDocument | null;
+}
+
+export interface ChecklistDocument {
+  readonly id: string;
+  readonly mime: string;
+  readonly size_bytes: number;
+  readonly sha256: string | null;
+  readonly pades_present: boolean;
+  /** Bucket-relative key of the sanitised document in `clean-vault`; the service turns it into a short-lived URL. */
+  readonly cleanKey: string | null;
+}
+
+export interface ApplicationRecord {
+  readonly id: string;
+  readonly status: string;
+  readonly program_id: string;
+  readonly admission_season: string;
+  readonly eligibility_verdict: string | null;
+  readonly eligibility_reasons: readonly string[];
+  readonly blueprint: unknown;
+  readonly citations: readonly unknown[];
+  readonly checklist: readonly ChecklistLine[];
+  readonly portal_url: string | null;
+  readonly sends_email_notifications: boolean;
+  readonly swap_locked_at: string | null;
+  readonly portal_reminders_enabled: boolean;
+  readonly submitted_at: string | null;
+  readonly official_deadline_at: string | null;
+  readonly decision_outcome: string | null;
+}
+
+export interface PackItem {
+  readonly requirement_code: string;
+  readonly document_id: string;
+  readonly mime: string;
+  readonly size_bytes: number;
+  readonly sha256: string | null;
+  readonly pades_present: boolean;
+  readonly cleanKey: string;
+}
+
+export type PackResult =
+  | { readonly kind: 'NOT_FOUND' }
+  | { readonly kind: 'WRONG_STATUS'; readonly status: string }
+  | { readonly kind: 'OPEN_SWAP_DELTA' }
+  | { readonly kind: 'CHECKLIST_OPEN'; readonly open: number }
+  | { readonly kind: 'LOCKED'; readonly swapLockedAt: Date; readonly items: readonly PackItem[] };
+
+export interface SubmitEvidence {
+  readonly clientIp: string | null;
+  readonly userAgent: string | null;
+}
+
+export type SubmitResult =
+  | { readonly kind: 'NOT_FOUND' }
+  | { readonly kind: 'WRONG_STATUS'; readonly status: string }
+  | { readonly kind: 'OPEN_SWAP_DELTA' }
+  | { readonly kind: 'CHECKLIST_OPEN'; readonly open: number }
+  | { readonly kind: 'RECEIPT_NOT_FOUND' }
+  | { readonly kind: 'SUBMITTED'; readonly submittedAt: Date; readonly remindersScheduled: boolean };
+
+export type RemindersResult =
+  | { readonly kind: 'NOT_FOUND' }
+  | { readonly kind: 'UPDATED'; readonly enabled: boolean; readonly scheduled: boolean };
+
+export type DecisionResult =
+  | { readonly kind: 'NOT_FOUND' }
+  | { readonly kind: 'WRONG_STATUS'; readonly status: string }
+  | { readonly kind: 'DECIDED'; readonly allTerminal: boolean; readonly purgeAfter: Date | null };
+
+/** Persistence of the Stage 6 guided self-submission (ENG-T5 5.4). Every method is one non-commerce transaction (never L0/L1/L2). */
+export interface Stage6Store {
+  list(applicantId: string): Promise<readonly ApplicationRecord[]>;
+  detail(applicantId: string, applicationId: string): Promise<ApplicationRecord | undefined>;
+  lockForPack(applicantId: string, applicationId: string): Promise<PackResult>;
+  markSubmitted(
+    applicantId: string,
+    applicationId: string,
+    input: {
+      readonly externalApplicationRef: string | undefined;
+      readonly receiptDocumentId: string | undefined;
+    },
+    evidence: SubmitEvidence,
+  ): Promise<SubmitResult>;
+  setReminders(applicantId: string, applicationId: string, enabled: boolean): Promise<RemindersResult>;
+  decide(applicantId: string, applicationId: string, outcome: string): Promise<DecisionResult>;
+}
+
+/** What the `PORTAL_CHECK_7D` timer handler needs (read + idempotent re-arm). */
+export interface PortalCheckPort {
+  /** `undefined` when the application is gone (erased). */
+  portalCheckState(applicationId: string): Promise<{ readonly wanted: boolean } | undefined>;
+  /** Arms reminder `n`; its dedupe key makes a second call a no-op. */
+  rearmPortalCheck(applicationId: string, n: number, from: Date): Promise<void>;
+}

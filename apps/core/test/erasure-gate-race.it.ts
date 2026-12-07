@@ -198,7 +198,7 @@ describe('[T4-G6][U-2][I12][I13][R-9] the erasure is atomic with its payment pre
     expect((await del(old.s)).status).toBe(204);
   });
 
-  it('[M-k][Counsel #4] a refund still owed blocks (P0 + copy key), starts the sticky DSR clock, escalates from day 20 once a day, and the clock resets when it is paid', async () => {
+  it('[M-k][Counsel #4] a refund still owed blocks (P0 + copy key), starts the sticky DSR clock, escalates from day 20 once a day, and the paused erasure is executed once it is paid (U-T4-1)', async () => {
     const { s, orderId } = await paidAccount('blk-manual');
     seedObligation(orderId, 'FULL_REFUND', 'MANUAL_PAYOUT_REQUIRED');
     const events = captureEvents();
@@ -241,7 +241,8 @@ describe('[T4-G6][U-2][I12][I13][R-9] the erasure is atomic with its payment pre
     } finally {
       events.restore();
     }
-    // the payer is repaid: the clock resets and the deletion goes through
+    // the payer is repaid: U-T4-1 (superseding the T4 "clock resets"): the audit leaves the clock alone and the 60 s sweep
+    // EXECUTES the paused erasure itself, so the data subject never has to ask a second time
     adminSql(
       `UPDATE commerce.settlement_obligation SET status = 'SUCCEEDED' WHERE order_id = '${orderId}' AND kind = 'FULL_REFUND'`,
     );
@@ -254,8 +255,11 @@ describe('[T4-G6][U-2][I12][I13][R-9] the erasure is atomic with its payment pre
           .where('id', '=', s.applicantId)
           .executeTakeFirstOrThrow()
       ).first_deletion_requested_at,
-    ).toBeNull();
-    expect((await del(s)).status).toBe(204);
+    ).not.toBeNull();
+    expect((await h.runtime.profile.autoErasePending()).failed).toBe(0);
+    expect(
+      await db().selectFrom('identity.applicant').select('id').where('id', '=', s.applicantId).execute(),
+    ).toEqual([]);
   });
 
   it('[R-9] an open obligation (RECORD_VAT_EVIDENCE included) blocks with Retry-After 900 until it settles', async () => {

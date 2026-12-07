@@ -31,6 +31,26 @@ const CoreEnv = z.object({
   /** L2 query embeddings through RTE-matching.embed (off: pg_trgm only, zero model calls). */
   MATCHING_EMBEDDINGS: z.enum(['on', 'off']).default('off'),
   VALKEY_URL: z.url({ protocol: /^rediss?$/ }),
+  /**
+   * ENG-T5 vault object store of the LOCAL profile (MinIO): endpoint, region, access key id; the secret key is the
+   * `s3_secret_access_key` secret. Both or neither: the Azure profile has no S3 and sets neither.
+   */
+  S3_ENDPOINT: z.url({ protocol: /^https?$/ }).optional(),
+  S3_REGION: z.string().min(1).default('eu-central-1'),
+  S3_ACCESS_KEY_ID: z.string().min(1).optional(),
+  /**
+   * How the doc-sandbox reaches the object store (`http://minio:9000` on the air-gapped `sbx_internal` network): presigned
+   * URLs handed to the sandbox are signed for THIS endpoint, those handed to a browser for `S3_ENDPOINT`.
+   */
+  S3_SANDBOX_ENDPOINT: z.url({ protocol: /^https?$/ }).optional(),
+  /** Where core reaches the doc-sandbox (the local `sbx-gateway` forwarder; prod transport is T8). Unset = no document pipeline. */
+  SANDBOX_URL: z.url({ protocol: /^https?$/ }).optional(),
+  /** How many sandbox jobs may run at once = the pool size behind the `doc-sandbox` queue (T8 raises it with the pool). */
+  SANDBOX_CONCURRENCY: z.coerce.number().int().min(1).max(16).default(1),
+  /** `feature.essay_review` (GR-AI-034): off answers 503 on the essay-review routes. */
+  FEATURE_ESSAY_REVIEW: z.enum(['on', 'off']).default('off'),
+  VAULT_QUARANTINE_BUCKET: z.string().min(3).default('quarantine'),
+  VAULT_CLEAN_BUCKET: z.string().min(3).default('clean-vault'),
   /** Public origin of the student app (magic links point at `${origin}/auth/magic#token=...`). */
   APP_PUBLIC_ORIGIN: z.url({ protocol: /^https?$/ }).default('http://localhost:5173'),
   /** Header carrying the client IP when behind a trusted proxy (Cloudflare: `cf-connecting-ip`); unset = socket. */
@@ -85,7 +105,15 @@ const CoreEnv = z.object({
    * under AZ_VAT_REGIME=POST_STS_INCLUSIVE; UA charges 20% only when its TIN is set.
    */
   VAT_REGISTRATIONS_JSON: z.string().default('{}'),
-  PAY_PUBLIC_ORIGIN: z.url({ protocol: /^https?$/ }).default('https://pay.prometheus.app'),
+  /** ENG-T5 section 2.1: the one public domain; `pay.`, `app.`, `ops.` and `hooks.` hang off it. */
+  PUBLIC_BASE_DOMAIN: z
+    .string()
+    .regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/, {
+      message: 'must be a lower-case DNS name',
+    })
+    .default('prometheusedu.eu'),
+  /** Origin of parent pay links; defaults to `https://pay.${PUBLIC_BASE_DOMAIN}`. */
+  PAY_PUBLIC_ORIGIN: z.url({ protocol: /^https?$/ }).optional(),
   /** How long the Stripe webhook waits for the obligation driver before acknowledging (it continues durably). */
   STRIPE_WEBHOOK_AWAIT_MS: z.coerce.number().int().min(0).max(30_000).default(5_000),
   /** Consult item 5: driver contenders for L0 per process (priority semaphore around the driver's commerceTx). */
@@ -142,6 +170,24 @@ export interface CoreConfig {
   /** Dev/test endpoints (`/api/v1/dev/*`): local profile only (LOW-5). */
   readonly devEndpoints: boolean;
   readonly valkeyUrl: string;
+  /** The S3-compatible vault store of the local profile; `undefined` when the profile has none (Azure). */
+  readonly vaultBlobs:
+    | {
+        readonly endpoint: string;
+        readonly region: string;
+        readonly accessKeyId: string;
+        readonly quarantineBucket: string;
+        readonly cleanVaultBucket: string;
+        /** The endpoint the doc-sandbox reaches the store at (defaults to `endpoint`). */
+        readonly sandboxEndpoint: string;
+      }
+    | undefined;
+  /** The doc-sandbox base URL, or `undefined` when the document pipeline is not composed. */
+  readonly sandboxUrl: string | undefined;
+  /** Size of the sandbox pool = concurrency of the `doc-sandbox` DBOS queue. */
+  readonly sandboxConcurrency: number;
+  readonly features: { readonly essayReview: boolean };
+  readonly publicBaseDomain: string;
   readonly appPublicOrigin: string;
   readonly clientIpHeader: string | undefined;
   readonly mockOidcUrl: string;
@@ -174,6 +220,8 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
   const parsed = CoreEnv.safeParse(env);
   if (!parsed.success) throw issues(parsed.error, 'INFRA_PROFILE');
   const e = parsed.data;
+  if ((e.S3_ENDPOINT === undefined) !== (e.S3_ACCESS_KEY_ID === undefined))
+    throw new ConfigError(['S3_ENDPOINT / S3_ACCESS_KEY_ID: set both (local MinIO) or neither']);
   return {
     postgres: {
       host: e.PG_HOST,
@@ -187,6 +235,21 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
     embeddings: e.MATCHING_EMBEDDINGS === 'on',
     devEndpoints: e.INFRA_PROFILE === 'local',
     valkeyUrl: e.VALKEY_URL,
+    vaultBlobs:
+      e.S3_ENDPOINT === undefined || e.S3_ACCESS_KEY_ID === undefined
+        ? undefined
+        : {
+            endpoint: e.S3_ENDPOINT,
+            region: e.S3_REGION,
+            accessKeyId: e.S3_ACCESS_KEY_ID,
+            quarantineBucket: e.VAULT_QUARANTINE_BUCKET,
+            cleanVaultBucket: e.VAULT_CLEAN_BUCKET,
+            sandboxEndpoint: e.S3_SANDBOX_ENDPOINT ?? e.S3_ENDPOINT,
+          },
+    sandboxUrl: e.SANDBOX_URL,
+    sandboxConcurrency: e.SANDBOX_CONCURRENCY,
+    features: { essayReview: e.FEATURE_ESSAY_REVIEW === 'on' },
+    publicBaseDomain: e.PUBLIC_BASE_DOMAIN,
     appPublicOrigin: e.APP_PUBLIC_ORIGIN.replace(/\/$/, ''),
     clientIpHeader: e.CLIENT_IP_HEADER,
     mockOidcUrl: e.MOCK_OIDC_URL,
@@ -214,7 +277,7 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
       foundingBetaEnabled: e.FOUNDING_BETA_ENABLED === 'true',
       vatTin: parseVatTin(e.VAT_REGISTRATIONS_JSON, e.AZ_VAT_REGIME),
       seasonCode: e.ACTIVE_SEASON,
-      payPublicOrigin: e.PAY_PUBLIC_ORIGIN.replace(/\/$/, ''),
+      payPublicOrigin: (e.PAY_PUBLIC_ORIGIN ?? `https://pay.${e.PUBLIC_BASE_DOMAIN}`).replace(/\/$/, ''),
       webhookAwaitMs: e.STRIPE_WEBHOOK_AWAIT_MS,
       driverL0Permits: e.COMMERCE_DRIVER_L0_PERMITS,
       driveWorkers: e.COMMERCE_DRIVE_WORKERS,

@@ -1,0 +1,17 @@
+{
+  "key": "17c976b520517078aef7578c230218bd2671a6bbf2fa544768f937fd9714073a",
+  "material": {
+    "route": "RTE-essay.review",
+    "promptHash": "c78b164834c87c0e899878d846d52fe74edccb030f31357738d760b48f25008b",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "05581de27841190d77e06300eee6ad42a9c8ade44d8820f37bb95e1efde7257c"
+  },
+  "note": "t5 essay-review er-019",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"comments\":[{\"start\":0,\"end\":92,\"quote\":\"When our school lab received its first 3D printer I volunteered to learn how to maintain it.\",\"category\":\"CLARITY\",\"comment\":\"What exactly drew you to this, and when did you first notice it?\"},{\"start\":93,\"end\":188,\"quote\":\"I taught myself control theory from open lectures and applied it to a self-balancing prototype.\",\"category\":\"SPECIFICITY\",\"comment\":\"What was your own part in this, and what did you learn from it?\"}],\"overall\":[]}",
+    "inputTokens": 900,
+    "outputTokens": 420
+  }
+}

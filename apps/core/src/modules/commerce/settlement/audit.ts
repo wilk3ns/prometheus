@@ -5,6 +5,7 @@ import { requestClose } from './close-requests.js';
 import { DeletionAudit } from './deletion-audit.js';
 import type { ObligationWriter } from '../infra/obligation-store.js';
 import type { OrphanIntentSweep } from './orphan-intents.js';
+import type { ReservationHealer } from './reservation-healer.js';
 
 /**
  * `settlementAudit` (ENG-T4 §5, the commerce half of the 60 s WF-21 sweep). It repairs what a crash or a bug can leave
@@ -18,9 +19,12 @@ import type { OrphanIntentSweep } from './orphan-intents.js';
  *  5. expired, unreferenced quotes are purged (F-4);
  *  6. settled orders are examined once for PaymentIntents nobody attached (`OrphanIntentSweep`, vendor I/O outside any
  *     transaction): each payable one gets a durable `CANCEL_INTENT`;
- *  7. U-2 hygiene (`DeletionAudit`): `D-CLEAR` of stale erasure flags, the DSR clock reset and its day-20 P0;
+ *  7. U-2 hygiene (`DeletionAudit`): `D-CLEAR` of stale erasure flags and the day-20 DSR P0 (the paused erasure itself is
+ *     executed by `ProfileService.autoErasePending`, U-T4-1);
  *  8. a manual payout claimed by an operator and neither settled nor aborted within `claimStaleAfterMs` raises P0
- *     `CLAIM_STALE` (a claimed obligation leaves the backlog count, so without this the money owed could go silent).
+ *     `CLAIM_STALE` (a claimed obligation leaves the backlog count, so without this the money owed could go silent);
+ * 10. `apps.wiki_verify_request` rows older than 7 days are pruned (ENG-T5 H4: the inbox of the wiki-curator);
+ *  9. credit heads left RESERVED by a CANCELLED order, or a FAILED one whose refund succeeded, are released (`ReservationHealer`).
  *
  * Alert dedupe lives in process memory: after a restart, or on another replica, the same alert repeats once. That is
  * deliberate (a duplicate P0 is harmless, a lost one is not) and keeps the sweep free of alert-state writes.
@@ -33,6 +37,8 @@ export interface AuditDeps {
   /** A `CLAIM_IN_PROGRESS` older than this (from its CLAIM audit row) is a P0 `CLAIM_STALE`: the money is still owed. */
   readonly claimStaleAfterMs: number;
   readonly orphanIntents: Pick<OrphanIntentSweep, 'run'>;
+  /** ENG-T5: deterministic heal of credit heads left RESERVED by a CANCELLED / refunded-FAILED order. */
+  readonly healer: Pick<ReservationHealer, 'run'>;
 }
 
 export interface AuditOutcome {
@@ -42,6 +48,7 @@ export interface AuditOutcome {
   readonly quotesPurged: number;
   readonly orphanIntentsCancelled: number;
   readonly deletionFlagsCleared: number;
+  readonly reservationsHealed: number;
 }
 
 /** M-l: a receipt (VOS55) during a mailer outage is P1 after 60 s and P0 after 15 min; every other kind 10 min / 1 h. */
@@ -119,6 +126,10 @@ export class SettlementAudit {
          ORDER BY o.created_at
          LIMIT 100`.execute(trx);
       this.alertAged(aged.rows);
+      // ENG-T5 H4: verify requests nobody served within a week are dead (the curator reads only the last 24 h)
+      await sql`DELETE FROM apps.wiki_verify_request WHERE requested_at < now() - interval '7 days'`.execute(
+        trx,
+      );
       const purged = await sql`
         DELETE FROM commerce.quote q
          WHERE q.expires_at < now() - interval '1 hour'
@@ -135,10 +146,12 @@ export class SettlementAudit {
     await this.alertStaleClaims(now);
     if (kicks.length > 0) await this.d.kick(kicks).catch(() => undefined);
     const orphans = await this.d.orphanIntents.run(now).catch(() => ({ ordersSwept: 0, cancelsEnqueued: 0 }));
+    const healed = await this.d.healer.run().catch(() => ({ healed: 0, unexplained: 0 }));
     return {
       ...out,
       orphanIntentsCancelled: orphans.cancelsEnqueued,
       deletionFlagsCleared: deletion.flagsCleared,
+      reservationsHealed: healed.healed,
     };
   }
 

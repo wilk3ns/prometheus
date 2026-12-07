@@ -20,6 +20,11 @@ export interface NewApplication {
   readonly programId: string;
   readonly programSeasonSpecId: string;
   readonly admissionSeason: string;
+  /** The profile version the buyer was matched and charged at, and when (TECH_CONSULT-13 Q1): WF-02's drift gate and as-of date. */
+  readonly pricedProfileVersion: number;
+  readonly pricedAt: Date;
+  /** Frozen PII-free profile snapshot (ENG-T5 M4): `undefined` leaves the column NULL. */
+  readonly matchedProfileSnapshot?: object;
 }
 
 export interface ApplicationRow {
@@ -52,6 +57,11 @@ export async function insertApplicationsIn(
         program_season_spec_id: r.programSeasonSpecId,
         admission_season: r.admissionSeason,
         status: 'PAID_RESOLVING_REQ',
+        priced_profile_version: r.pricedProfileVersion,
+        priced_at: r.pricedAt,
+        ...(r.matchedProfileSnapshot === undefined
+          ? {}
+          : { matched_profile_snapshot_json: JSON.stringify(r.matchedProfileSnapshot) }),
       })
       .onConflict((oc) => oc.column('order_item_id').doNothing())
       .returning('id')
@@ -59,6 +69,54 @@ export async function insertApplicationsIn(
     if (inserted !== undefined) out.push(inserted.id);
   }
   return out;
+}
+
+export interface PackLock {
+  readonly applicationId: string;
+  readonly applicantId: string;
+  readonly orderId: string;
+  readonly status: string;
+  readonly swapLockedAt: Date | null;
+  /** A SWAP_DELTA order for this application is still payable: the pack must not lock the swap (M2). */
+  readonly openSwapDelta: boolean;
+}
+
+/**
+ * The non-commerce side of the M2 race (Stage 6 `submission-pack`, `mark-submitted`, decision routes): L4 FIRST, THEN a
+ * plain read of the open SWAP_DELTA order. T-CREATE(SWAP_DELTA) holds the same L4 while it creates the order, so exactly
+ * one of {pack locks the swap, delta order exists} wins. Caller sets `swap_locked_at` only when `openSwapDelta` is false.
+ *
+ * `afterLock` runs between the lock and the read. It exists for ONE caller: the M2 barrier IT, which parks the pack there to prove
+ * that a T-CREATE arriving in the window waits for the lock (and that one that does not take the lock slips through).
+ */
+export async function lockApplicationForPackIn(
+  trx: Trx,
+  applicationId: string,
+  afterLock?: () => Promise<void>,
+): Promise<PackLock | undefined> {
+  const app = await trx
+    .selectFrom('apps.application')
+    .select(['id', 'applicant_id', 'order_id', 'status', 'swap_locked_at'])
+    .where('id', '=', applicationId)
+    .forUpdate()
+    .executeTakeFirst();
+  if (app === undefined) return undefined;
+  if (afterLock !== undefined) await afterLock();
+  const open = await trx
+    .selectFrom('commerce.order')
+    .select('id')
+    .where('order_kind', '=', 'SWAP_DELTA')
+    .where('swap_target_application_id', '=', app.id)
+    .where('status', 'in', ['PENDING_PAYMENT', 'PENDING_PARENT'])
+    .executeTakeFirst();
+  return {
+    applicationId: app.id,
+    applicantId: app.applicant_id,
+    orderId: app.order_id,
+    status: app.status,
+    swapLockedAt: app.swap_locked_at,
+    openSwapDelta: open !== undefined,
+  };
 }
 
 /** The applicant's application under a row lock (foreign / unknown -> undefined). */
@@ -96,7 +154,11 @@ export async function setApplicationStatusIn(trx: Trx, applicationId: string, st
     .execute();
 }
 
-/** CAS close of a swapped application: only a still-swappable, unlocked application moves. */
+/**
+ * CAS close of a swapped application: only a still-swappable, unlocked application moves, and in the SAME transaction every
+ * pending timer targeting it (its `DEADLINE_*` timers) is cancelled (TECH_CONSULT-12 MEDIUM-5), so a closed application never
+ * reminds anyone of a deadline. The two swap paths used to cancel after the close; the owner of the close now does it once.
+ */
 export async function closeApplicationForSwapIn(trx: Trx, applicationId: string): Promise<boolean> {
   const r = await trx
     .updateTable('apps.application')
@@ -105,7 +167,9 @@ export async function closeApplicationForSwapIn(trx: Trx, applicationId: string)
     .where('status', 'in', [...SWAPPABLE_STATUSES])
     .where('swap_locked_at', 'is', null)
     .executeTakeFirst();
-  return r.numUpdatedRows === 1n;
+  if (r.numUpdatedRows !== 1n) return false;
+  await cancelTimersIn(trx, applicationId);
+  return true;
 }
 
 /** Schedules a timer; a second schedule with the same `dedupeKey` is a no-op. */
@@ -120,6 +184,29 @@ export async function scheduleTimerIn(trx: Trx | Database, ids: IdGen, t: NewTim
       payload_json: JSON.stringify(t.payload ?? {}),
       run_at: t.runAt,
     })
+    .onConflict((oc) => oc.column('dedupe_key').doNothing())
+    .execute();
+}
+
+/** Several timers in ONE statement (each `dedupeKey` is still a no-op the second time). */
+export async function scheduleTimersIn(
+  trx: Trx | Database,
+  ids: IdGen,
+  timers: readonly NewTimer[],
+): Promise<void> {
+  if (timers.length === 0) return;
+  await trx
+    .insertInto('apps.due_timer')
+    .values(
+      timers.map((t) => ({
+        id: ids.next(),
+        kind: t.kind,
+        dedupe_key: t.dedupeKey,
+        target_id: t.targetId,
+        payload_json: JSON.stringify(t.payload ?? {}),
+        run_at: t.runAt,
+      })),
+    )
     .onConflict((oc) => oc.column('dedupe_key').doNothing())
     .execute();
 }

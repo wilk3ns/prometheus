@@ -17,9 +17,9 @@ const env = {
   VALKEY_URL: 'rediss://cache.internal:6380',
   GOOGLE_OIDC_CLIENT_IDS: 'web.apps.googleusercontent.com',
   APPLE_OIDC_CLIENT_IDS: 'app.prometheus.web',
-  TURNSTILE_HOSTNAMES: 'prometheus.app,pay.prometheus.app',
+  TURNSTILE_HOSTNAMES: 'prometheusedu.eu,pay.prometheusedu.eu',
   MAIL_PROVIDER: 'SMTP',
-  MAIL_FROM: 'Prometheus <no-reply@prometheus.app>',
+  MAIL_FROM: 'Prometheus <no-reply@prometheusedu.eu>',
   SMTP_HOST: 'smtp.eu.example.com',
   ELEVENLABS_AGENT_ID_NO_AUDIO: 'agent_no_audio',
   ELEVENLABS_AGENT_ID_NO_AUDIO_RETRY: 'agent_no_audio_retry',
@@ -56,7 +56,14 @@ describe('[T3-G1][T4-G1] production composition', () => {
   });
 
   it('builds every production adapter from config + SecretsPort', async () => {
-    const adapters = await buildProdAdapters(loadProdAdapterConfig(env), secrets);
+    const eraser = (bucket: string) => ({
+      bucket,
+      deleteObject: () => Promise.resolve('ABSENT' as const),
+      listKeys: () => Promise.resolve([]),
+    });
+    const vaultBlobs = { quarantine: eraser('quarantine'), cleanVault: eraser('clean-vault') };
+    const adapters = await buildProdAdapters(loadProdAdapterConfig(env), secrets, vaultBlobs);
+    expect(adapters.vaultBlobs).toBe(vaultBlobs);
     expect(adapters.identityProviders.GOOGLE).toBeInstanceOf(OidcIdTokenVerifier);
     expect(adapters.identityProviders.APPLE.provider).toBe('APPLE');
     expect(adapters.bot).toBeInstanceOf(CloudflareTurnstile);

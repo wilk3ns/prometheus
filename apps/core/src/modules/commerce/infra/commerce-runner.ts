@@ -2,6 +2,7 @@ import { ApiError } from '@prometheus/contracts';
 import { DbBusyError, DbSessionLostError, pgErrorCode, runTx, type Database, type DB } from '@prometheus/db';
 import type { RateLimitPort } from '@prometheus/infra-ports';
 import type { Transaction } from 'kysely';
+import { LockSetChanged } from './lock-set.js';
 
 /**
  * The only way commerce code opens an L0 transaction (ENG-T4 §4.1, consult items 1, 5, 6). Three entry points, one
@@ -12,7 +13,11 @@ import type { Transaction } from 'kysely';
  *               outside the transaction and the semaphore, retries once, then 503.
  *  - `driver` : a priority permit (default 1 per process) taken only around the transaction (never across vendor
  *               calls). A busy database is not retried here: the worker re-arms the obligation (T-REARM).
- *  - `ops`    : the ops CLI (own process, no semaphore, no permit).
+ *  - `workflow`: a durable workflow step (WF-02 -> Scenario A entry): its own small gate (2 permits, queue 64, 3 s), so
+ *               workflow fan-out can neither starve HTTP nor the settlement driver; busy / lost-session / queue-timeout
+ *               errors are raised untouched and the durable step retries them with exponential backoff.
+ *  - `ops`    : the ops CLI ONLY (own process, no semaphore, no permit); `src` never calls it from a service
+ *               (`commerce-runner-lanes.test.ts` greps for it).
  *
  * Units of work must be idempotent (CAS / dedupe): a retry or a COMMIT with an unknown outcome re-runs them.
  */
@@ -20,6 +25,8 @@ export type Trx = Transaction<DB>;
 
 export const HTTP_SEMAPHORE = { maxActive: 8, maxQueue: 32, queueTimeoutMs: 2500 } as const;
 export const COOLDOWN_MS = 3000;
+/** The workflow lane (TECH_CONSULT-11 Q2): durable steps that need L0 take one of these few permits, never an HTTP or driver one. */
+export const WORKFLOW_LANE = { permits: 2, maxQueue: 64, queueTimeoutMs: 3000 } as const;
 /**
  * The reserved lane (M-A acceptance, CANCEL_INTENT): its own small gate, so a full F-8 HTTP queue can never keep a
  * PaymentIntent that must not stay payable from being recorded. Few permits (it only carries tiny enqueues), a longer
@@ -125,6 +132,11 @@ export class CommerceRunner {
     RESERVED_LANE.maxQueue,
     RESERVED_LANE.queueTimeoutMs,
   );
+  private readonly workflowGate = new PrioritySemaphore(
+    WORKFLOW_LANE.permits,
+    WORKFLOW_LANE.maxQueue,
+    WORKFLOW_LANE.queueTimeoutMs,
+  );
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly random: () => number;
 
@@ -173,8 +185,12 @@ export class CommerceRunner {
         return await this.httpGate.run(0, () => runTx(this.db, 'COMMERCE', work));
       } catch (error) {
         const mapped = this.mapHttp(error);
-        if (mapped.retry && attempt === 1) {
-          if (!cooled) {
+        // H6: a changed lock set cannot happen under L0; if it ever does the whole unit of work re-runs, at most twice
+        const retries = error instanceof LockSetChanged ? 2 : 1;
+        if (mapped.retry && attempt <= retries) {
+          if (error instanceof LockSetChanged) {
+            this.log({ event: 'LOCK_SET_CHANGED', severity: 'P1', attempt });
+          } else if (!cooled) {
             cooled = true;
             await this.startCooldown(applicantId);
           }
@@ -211,6 +227,11 @@ export class CommerceRunner {
   }
 
   private mapHttp(error: unknown): { readonly error: unknown; readonly retry: boolean } {
+    if (error instanceof LockSetChanged)
+      return {
+        error: new ApiError('STATE_CONFLICT', 'the lock set of the request changed; retry'),
+        retry: true,
+      };
     if (error instanceof SemaphoreTimeoutError)
       return { error: unavailable('commerce queue full'), retry: false };
     if (error instanceof DbBusyError) {
@@ -248,6 +269,20 @@ export class CommerceRunner {
    */
   driver<T>(priority: number, work: (trx: Trx) => Promise<T>): Promise<T> {
     return this.driverGate.run(priority, () => runTx(this.db, 'COMMERCE', work));
+  }
+
+  /** The workflow gate (exposed so a test can bound and inspect it). */
+  get workflowQueue(): PrioritySemaphore {
+    return this.workflowGate;
+  }
+
+  /**
+   * Durable-workflow entry (WF-02 -> Scenario A): same `runTx('COMMERCE')` prelude and L0 as every other lane, behind
+   * its own {@link WORKFLOW_LANE} gate. `DbBusyError` / `DbSessionLostError` / `SemaphoreTimeoutError` are rethrown
+   * untouched: the workflow step retries (>= 3, exponential backoff), no jitter loop here.
+   */
+  workflow<T>(work: (trx: Trx) => Promise<T>): Promise<T> {
+    return this.workflowGate.run(0, () => runTx(this.db, 'COMMERCE', work));
   }
 
   /** Ops CLI entry: no semaphore, no permit, the same prelude and L0. */

@@ -674,10 +674,11 @@ function mapWut(f: FixtureNode, file: string): GoldenNode[] {
       sends_email_notifications: true, // column default; fixture silent
       credit_card_accepted: l3.at('payment_rails_and_refund_policy').bool('credit_card_accepted'), // false
       pricing_tier_code: pricingTierFor(l1.str('country_iso2')), // B5: by destination country (ops-owned)
-      // D-i: the WUT ISO parental consent is university-level (all WUT programmes)
+      // D-i: the WUT ISO parental consent is university-level (all WUT programmes). Ruling 2026-12-08 (B): it IS the program document
+      // entry it is derived from, so it carries that entry's requirement code (one checklist item, the entry's phase and predicate)
       minor_consents_json: [
         {
-          code: 'WUT_ISO_PARENTAL_CONSENT',
+          code: isoConsent.str('code'),
           authority: 'WUT International Students Office',
           description: isoConsent.str('rules'),
           form_url: null,

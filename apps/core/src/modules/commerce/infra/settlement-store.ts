@@ -8,9 +8,12 @@ import { appendVatEvidenceIn, type FieldDigester } from '../../compliance/index.
 import { DISPUTE_REVIEW_MS, OPEN_ORDER_STATUSES } from '../domain/rules.js';
 import { REFUND_FIRST_SEND_CUTOFF_MS, REFUND_RECHECK_DAYS } from '../domain/obligations.js';
 import type { Trx } from './commerce-runner.js';
-import { creditTransitionIn, releaseForOrderIn } from './credit-ledger.js';
+import { creditTransitionIn, releaseForOrderIn, transitionPayoutsIn } from './credit-ledger.js';
 import { clawbackSwapCreditsIn, restoreClawedSwapCreditIn } from './dispute-credits.js';
 import { lockApplicantAndOrder } from './locks.js';
+import { finalizeItemIn } from './finalize-item.js';
+import { lockScope } from './lock-scope.js';
+import { lineageRefsOf } from './lineage.js';
 import type { Claimed, ObligationWriter } from './obligation-store.js';
 
 /**
@@ -222,7 +225,7 @@ export class SettlementStore {
   async refundSucceededIn(trx: Trx, claimed: Claimed, rf: RefundFacts | undefined): Promise<CommitResult> {
     const { writer, ids, log } = this.d;
     const { ob } = claimed;
-    if (ob.orderId !== null) await lockApplicantAndOrder(trx, ob.orderId);
+    const owners = await this.lockRefundScopeIn(trx, claimed);
     const cur = await trx
       .selectFrom('commerce.settlement_obligation')
       .select(['attempts', 'status', 'ops_resolution', 'first_succeeded_at'])
@@ -246,6 +249,8 @@ export class SettlementStore {
       !(await writer.settleIn(trx, claimed, 'SUCCEEDED', rf === undefined ? 'ALREADY_REFUNDED' : 'REFUNDED'))
     )
       return 'FENCE_LOST';
+    if (ob.kind === 'PARTIAL_REFUND' && ob.orderItemId !== null)
+      await finalizeItemIn(trx, ids, writer, ob.orderItemId, owners);
     if (ob.kind === 'FULL_REFUND' && ob.orderId !== null) {
       const order = await trx
         .selectFrom('commerce.order')
@@ -289,7 +294,7 @@ export class SettlementStore {
   async manualIn(trx: Trx, claimed: Claimed, reason: string, vendorRefundId?: string): Promise<CommitResult> {
     const { writer, log } = this.d;
     const { ob } = claimed;
-    if (ob.orderId !== null) await lockApplicantAndOrder(trx, ob.orderId);
+    const owners = await this.lockRefundScopeIn(trx, claimed);
     const cur = await trx
       .selectFrom('commerce.settlement_obligation')
       .select(['ops_resolution', 'first_succeeded_at'])
@@ -309,6 +314,9 @@ export class SettlementStore {
         .execute();
     }
     if (!(await writer.settleIn(trx, claimed, 'MANUAL_PAYOUT_REQUIRED', why))) return 'FENCE_LOST';
+    // a refund that had succeeded and now FAILED_AFTER_SUCCESS moves the item / order / VAT figures back DOWN
+    if (ob.kind === 'PARTIAL_REFUND' && ob.orderItemId !== null)
+      await finalizeItemIn(trx, this.d.ids, writer, ob.orderItemId, owners);
     log({
       event:
         why.startsWith('VENDOR_') || why === 'FAILED_AFTER_SUCCESS'
@@ -331,13 +339,40 @@ export class SettlementStore {
     return 'DONE';
   }
 
+  /**
+   * The H6 lock set of a refund transaction. A Scenario A `PARTIAL_REFUND` touches the whole lineage of its item (every
+   * leg order, the origin order and the referrers whose rewards guard 1 may claw back); any other refund only its order.
+   */
+  private async lockRefundScopeIn(trx: Trx, claimed: Claimed): Promise<ReadonlySet<string>> {
+    const { ob } = claimed;
+    if (ob.orderId === null) return new Set();
+    const seed = new Set<string>([ob.orderId]);
+    if (ob.kind === 'PARTIAL_REFUND' && ob.orderItemId !== null) {
+      const item = await trx
+        .selectFrom('commerce.order_item')
+        .select(['order_id', 'source_payment_legs_json'])
+        .where('id', '=', ob.orderItemId)
+        .executeTakeFirst();
+      for (const id of (item === undefined ? undefined : lineageRefsOf(item, null))?.orderIds ?? [])
+        seed.add(id);
+    }
+    const scope = await lockScope(trx, [...seed], [], (owners) =>
+      this.d.log({
+        event: 'CREDIT_OWNER_MISSING',
+        severity: 'P1',
+        orderId: ob.orderId,
+        owners: owners.length,
+      }),
+    );
+    return scope.lockedOwners;
+  }
+
   // ---- disputes -----------------------------------------------------------------------------------------------
 
   /**
-   * T-DISPUTE (minimal in M-A): an active chargeback flips the order to DISPUTED, claws back the order's unvested
-   * rewards and arms the 20 h review reminder; `warning_*` only holds; `won` / `warning_closed` end the hold (a
-   * `won` dispute returns a DISPUTED order to PAID / PARTIALLY_REFUNDED). The SWAP_CREDIT clawback / restore of the
-   * M-B+ design is not part of M-A (swaps are deferred).
+   * T-DISPUTE: an active chargeback flips the order to DISPUTED (and stamps `chargeback_activated_at`, H3), claws back
+   * the order's unvested rewards and the SWAP_CREDIT it minted, and arms the 20 h review reminder; `warning_*` only
+   * holds; `won` / `warning_closed` end the hold (a `won` dispute returns a DISPUTED order to PAID / PARTIALLY_REFUNDED).
    */
   async disputeIn(trx: Trx, claimed: Claimed): Promise<CommitResult> {
     const { writer, ids, clock, log } = this.d;
@@ -347,7 +382,10 @@ export class SettlementStore {
       log({ event: 'DISPUTE_UNKNOWN_ORDER', severity: 'P0', disputeId });
       return (await writer.settleIn(trx, claimed, 'SUCCEEDED', 'UNKNOWN_ORDER')) ? 'DONE' : 'FENCE_LOST';
     }
-    await lockApplicantAndOrder(trx, ob.orderId);
+    // H6: the buyer AND the referrers whose rewards this dispute claws back (L1, ascending), then the order (L2)
+    await lockScope(trx, [ob.orderId], [], (owners) =>
+      log({ event: 'CREDIT_OWNER_MISSING', severity: 'P1', orderId: ob.orderId, owners: owners.length }),
+    );
     if (!(await writer.holdsFenceIn(trx, claimed))) return 'FENCE_LOST';
     const status = ob.disputeStatus ?? 'needs_response';
     const order = await trx
@@ -388,6 +426,12 @@ export class SettlementStore {
         .where('id', '=', ob.orderId)
         .where('status', 'in', ['PAID', 'PARTIALLY_REFUNDED'])
         .execute();
+      // H3: a chargeback (not an inquiry, not a first-seen `won`) is now active on this dispute; a later `won` keeps the lineage locked
+      await trx
+        .updateTable('commerce.settlement_obligation')
+        .set({ chargeback_activated_at: sql`coalesce(chargeback_activated_at, now())` })
+        .where('id', '=', ob.id)
+        .execute();
       let clawed = 0;
       const rewards = await trx
         .selectFrom('commerce.credit_head')
@@ -401,13 +445,12 @@ export class SettlementStore {
         await creditTransitionIn(trx, ids, r.id, 'CLAWED_BACK', 'VEST_RESULT');
         clawed += 1;
       }
-      const payouts = await trx
-        .updateTable('commerce.cac_payout')
-        .set({ status: 'CLAWED_BACK' })
-        .where('referee_order_id', '=', ob.orderId)
-        .where('status', '=', 'PENDING_VEST')
-        .returning('id')
-        .execute();
+      const payouts = await transitionPayoutsIn(
+        trx,
+        { refereeOrderId: ob.orderId },
+        'PENDING_VEST',
+        'CLAWED_BACK',
+      );
       clawed += payouts.length;
       if (ob.amountCents === null || ob.amountCents <= 0n) {
         // R-14 caps the clawback at dispute.amount_eur_cents: without it nothing is clawed, a human decides

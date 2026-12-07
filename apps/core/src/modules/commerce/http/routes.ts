@@ -109,12 +109,15 @@ export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
       handler: async (c) => c.json(await d.checkout.credits(principal(c).applicantId)),
     },
     {
-      // equal-tier / downgrade swap (M-B); an upgrade (N > E) answers 503 UPGRADE_SWAP_DEFERRED_TO_T5 (L4 / S-3)
+      // equal-tier / downgrade / waived-upgrade swap; a paid upgrade (N - E >= 50) answers PAYMENT_REQUIRED (S-3)
       method: 'POST',
       path: '/api/v1/applications/:id/swap',
       audience: 'app',
       idempotent: true,
       replayView: replayPick(
+        'result',
+        'swap_quote_inputs',
+        'delta_eur_cents',
         'swap_kind',
         'closed_application_id',
         'application_id',
@@ -126,15 +129,23 @@ export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
         c.json(await d.post.swap(principal(c).applicantId, pathId(c, 'id'), await readBody(c, SwapRequest))),
     },
     {
-      // `L5` / `S-4`: Scenario A is deferred to T5 for both choices
+      // `S-4`: the Scenario A choice (SWAP_CREDIT or CARD_REFUND) of a CREDITED_INELIGIBLE item
       method: 'POST',
       path: '/api/v1/orders/:id/items/:itemId/scenario-a-choice',
       audience: 'app',
+      idempotent: true,
+      replayView: replayPick(
+        'choice',
+        'item_status',
+        'swap_credit_eur_cents',
+        'card_refund_eur_cents',
+        'application_id',
+      ),
       handler: async (c) => {
-        pathId(c, 'id');
-        pathId(c, 'itemId');
-        await readBody(c, ScenarioAChoiceRequest);
-        return c.json(d.post.scenarioAChoice());
+        const orderId = pathId(c, 'id');
+        const itemId = pathId(c, 'itemId');
+        const body = await readBody(c, ScenarioAChoiceRequest);
+        return c.json(await d.post.scenarioAChoice(principal(c).applicantId, orderId, itemId, body.choice));
       },
     },
     {

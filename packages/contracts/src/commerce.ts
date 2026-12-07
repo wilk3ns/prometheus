@@ -9,6 +9,10 @@ import { AdmissionSeason } from './wiki.js';
 const Sha256Hex = z.string().regex(/^[0-9a-f]{64}$/, { message: 'must be lower-case hex SHA-256' });
 const ProgramId = z.string().min(1).max(160);
 
+/** L4 (TECH_CONSULT-9): the CSPRNG peer-referral code `PRM-XXXXXXXX` and the order reference `PRM-YYYY-XXXXXXXXXX` (no 0, 1, I, O). */
+export const PEER_PROMO_CODE_RE = /^PRM-[2-9A-HJ-NP-Z]{8}$/;
+export const ORDER_REF_RE = /^PRM-\d{4}-[2-9A-HJ-NP-Z]{10}$/;
+
 export const PricingCatalog = z.enum(['BETA_PRE_VAT', 'OPTION_C_VAT_INCLUSIVE']);
 export type PricingCatalog = z.infer<typeof PricingCatalog>;
 
@@ -39,14 +43,41 @@ export type CloseReason = z.infer<typeof CloseReason>;
 export const CartItem = z.strictObject({ program_id: ProgramId, admission_season: AdmissionSeason });
 export type CartItem = z.infer<typeof CartItem>;
 
-export const QuoteRequest = z.strictObject({
+export const CartQuoteRequest = z.strictObject({
+  kind: z.literal('CART').optional(),
   items: z.array(CartItem).min(1).max(8),
   promo_code: z
     .string()
     .regex(/^[A-Za-z0-9_-]{3,64}$/)
     .optional(),
 });
+
+/**
+ * ENG-T5 section 3.2: the paid-upgrade quote. `swap_quote_inputs` of `POST /applications/:id/swap` (`PAYMENT_REQUIRED`) is
+ * exactly this body. No promo code and no Founding Beta exist on a swap delta.
+ */
+export const SwapDeltaQuoteRequest = z.strictObject({
+  kind: z.literal('SWAP_DELTA'),
+  application_id: z.uuid(),
+  program_ids: z.array(ProgramId).length(1),
+  admission_season: AdmissionSeason,
+});
+
+/** `swap_quote_inputs` of the `PAYMENT_REQUIRED` swap answer: the same schema, so the client can post it back verbatim (TECH_CONSULT-10 Q1). */
+export const SwapQuoteInputs = SwapDeltaQuoteRequest;
+export type SwapQuoteInputs = z.infer<typeof SwapQuoteInputs>;
+
+/** The 200 body of `POST /applications/:id/swap` when the upgrade is a paid one (S-3). */
+export const SwapPaymentRequiredResponse = z.strictObject({
+  result: z.literal('PAYMENT_REQUIRED'),
+  swap_quote_inputs: SwapQuoteInputs,
+  delta_eur_cents: z.int().positive(),
+});
+export type SwapPaymentRequiredResponse = z.infer<typeof SwapPaymentRequiredResponse>;
+
+export const QuoteRequest = z.union([CartQuoteRequest, SwapDeltaQuoteRequest]);
 export type QuoteRequest = z.infer<typeof QuoteRequest>;
+export type SwapDeltaQuoteRequest = z.infer<typeof SwapDeltaQuoteRequest>;
 
 /** One checkbox the payer ticked: the COPY-U1 key and the SHA-256 of the exact string shown (GR-LEG-005). */
 export const Attestation = z.strictObject({ copy_key: z.string().min(1).max(128), copy_sha256: Sha256Hex });

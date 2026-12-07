@@ -3,7 +3,9 @@ import { buildAdapters, KyselyEconomics, ModelRouter } from '@prometheus/ai';
 import { connectAs, type Database } from '@prometheus/db';
 import { createUuidV7Generator, systemClock, type ClockPort } from '@prometheus/kernel';
 import type { CoreAdapters } from './composition/adapters.js';
+import { wireApps } from './composition/apps.js';
 import { wireCommerce, type CommerceWiring } from './composition/commerce.js';
+import { wireVault, type VaultWiring } from './composition/vault.js';
 import { launchCoreDurable, shutdownCoreDurable } from './durable/dbos.js';
 import {
   AuthService,
@@ -43,6 +45,14 @@ import {
   SqlSimilarity,
   type ProgramListingPort,
 } from './modules/matching/index.js';
+import type {
+  BlueprintStarter,
+  BlueprintTuning,
+  BlueprintWikiPort,
+  Stage6Service,
+} from './modules/apps/index.js';
+import type { RouteSpec } from './http/context.js';
+import { BlobErasureDrainer, type DocumentWorkflowOptions } from './modules/vault/index.js';
 
 /**
  * Wiring of apps/core (the only place services are assembled; adapters come from composition/dev.ts or
@@ -71,6 +81,11 @@ export interface CoreRuntime {
   readonly voicePolicy: VoicePolicyGate;
   /** ENG-T4: commerce services, durable workflows, the WF-21 due-timer runner and the compliance store. */
   readonly commerce: CommerceWiring;
+  /** ENG-T5 M-C: the document vault (WF-04, upload / confirm / status / essay review routes, WF-21 sweeps). */
+  readonly vault: VaultWiring;
+  /** Stage 6 (`/applications`) and the vault routes, handed to `buildApp`. */
+  readonly stage6: Stage6Service;
+  readonly vaultRoutes: readonly RouteSpec[];
   readonly edge: CoreAdapters['edge'];
   /**
    * One sweep, as independent isolated jobs (A1): voice policy re-verification (LOW-1), voice reconciliation,
@@ -106,11 +121,33 @@ function log(event: Record<string, unknown>): void {
   console.warn(JSON.stringify({ service: 'core', ...event }));
 }
 
+/**
+ * Test seams of the composition. Production passes none: WF-02 always runs the DBOS workflow with the defaults of ENG-T5
+ * 4.1 (15 s poll, 30 min stall deadline).
+ */
+export interface CoreRuntimeOptions {
+  /** Shortens the WF-02 wait loop (an IT that exercises the stall deadline). */
+  readonly blueprintTuning?: Partial<BlueprintTuning>;
+  /** Wraps the wiki reader of WF-02 (an IT that must fail the compile or move a node mid-read). */
+  readonly blueprintWiki?: (real: BlueprintWikiPort) => BlueprintWikiPort;
+  /** Wraps the WF-02 starter that the settlement handlers and the restart sweep use (an IT that must observe or withhold starts). */
+  readonly blueprintStarter?: (real: BlueprintStarter) => BlueprintStarter;
+  /** Shortens the WF-04 step retry schedules (an IT that must exhaust them). Never set in production. */
+  readonly vaultWorkflow?: DocumentWorkflowOptions;
+  /**
+   * Replaces or removes adapters before anything is composed from them (an IT that must observe sandbox concurrency, or compose WITHOUT
+   * the document pipeline as production does until T8). Never set in production.
+   */
+  readonly wrapAdapters?: (real: CoreAdapters) => CoreAdapters;
+}
+
 export async function openCoreRuntime(
   config: CoreConfig,
   ai: AiConfig,
-  adapters: CoreAdapters,
+  composed: CoreAdapters,
+  options: CoreRuntimeOptions = {},
 ): Promise<CoreRuntime> {
+  const adapters = options.wrapAdapters === undefined ? composed : options.wrapAdapters(composed);
   const { secrets } = adapters;
   const password = await secrets.getSecret('app_core_db_password');
   const db = await connectAs('app_core', {
@@ -177,9 +214,40 @@ export async function openCoreRuntime(
     idempotency: idempotencyStore,
     ipRef: (ip) => crypto.opaqueRef('pay-ip', ip),
     log,
+    wireApps: (ineligibility, digester) =>
+      wireApps({
+        db,
+        ids,
+        clock,
+        config,
+        adapters,
+        ineligibility,
+        digester,
+        log,
+        ...(options.blueprintTuning === undefined ? {} : { tuning: options.blueprintTuning }),
+        ...(adapters.blueprintCache === undefined ? {} : { cache: adapters.blueprintCache }),
+        ...(options.blueprintStarter === undefined ? {} : { wrapStarter: options.blueprintStarter }),
+        ...(options.blueprintWiki === undefined ? {} : { wrapWiki: options.blueprintWiki }),
+      }),
+  });
+  // ENG-T5 M-C: WF-04 is registered before DBOS launches too
+  const vault = wireVault({
+    db,
+    ids,
+    clock,
+    config,
+    adapters,
+    router,
+    rateLimit: adapters.rateLimit,
+    notices: commerce.apps.notices,
+    referrals: commerce.mrzReferrals,
+    ...(options.vaultWorkflow === undefined ? {} : { workflow: options.vaultWorkflow }),
+    mrzPepper: adapters.sandbox === undefined ? '' : await secrets.getSecret('commerce_mrz_pepper'),
+    log,
   });
   // D1: chat caps are keyed on an opaque reference of the identity anchor (aligned with the 180-day tombstone)
   const chatAnchorRef = (anchorHmac: string) => crypto.opaqueRef('chat-anchor', anchorHmac);
+  const blobDrainer = new BlobErasureDrainer(db, adapters.vaultBlobs, log);
   const profile = new ProfileService({
     store: identityStore,
     crypto,
@@ -191,6 +259,9 @@ export async function openCoreRuntime(
       chatTombstoneHook(intakeStore, chatAnchorRef, clock),
     ],
     eraser: commerce.eraser,
+    // ENG-T5 H5: listeners that run AFTER the erasure committed (the vault drains its blob-erasure outbox)
+    afterErasure: [{ name: 'vault-blob-erasure', run: async () => void (await blobDrainer.drain()) }],
+    log,
   });
   const intake = new IntakeService({
     store: intakeStore,
@@ -244,6 +315,8 @@ export async function openCoreRuntime(
   await launchCoreDurable(
     `postgres://dbos_sys:${encodeURIComponent(dbosPassword)}@${pg.host}:${pg.directPort}/${pg.database}?sslmode=${pg.sslmode}`,
   );
+  // a DBOS queue is a row in the system database: it exists only once DBOS has launched
+  await vault.prepare();
 
   return {
     db,
@@ -264,6 +337,9 @@ export async function openCoreRuntime(
     reconciler,
     voicePolicy,
     commerce,
+    vault,
+    stage6: commerce.apps.stage6,
+    vaultRoutes: vault.routes(),
     edge: adapters.edge,
     async sweep() {
       // T4 carry-in A1: independent jobs, each isolated, so one vendor error never halts the purges
@@ -274,7 +350,17 @@ export async function openCoreRuntime(
         credentialPurge: async () => ({ purged: await auth.purgeExpired() }),
         tombstonePurge: async () => ({ tombstonesPurged: await intakeStore.purgeExpiredTombstones() }),
         dueTimers: () => commerce.dueTimers.runDueTimersNow(clock.now()),
+        // ENG-T5 M-3: applications still PAID_RESOLVING_REQ after 2 min without a WF-02 run get one
+        blueprintRestart: () => commerce.apps.restartSweep(),
+        wikiVerifyPrune: () => commerce.apps.pruneVerifyRequests(),
+        // ENG-T5 M-C: confirmed uploads whose WF-04 never started; blob retention past `purge_after`
+        vaultRestart: () => vault.restartSweep(),
+        vaultRetention: () => vault.retentionSweep(),
         settlementAudit: () => commerce.audit.run(clock.now()),
+        // U-T4-1: paused erasure requests whose D3a blocks have cleared are executed by the system
+        accountAutoErase: () => profile.autoErasePending(),
+        // ENG-T5 H5: the vault's transactional blob-erasure outbox (also kicked after every erasure)
+        vaultBlobErasure: () => blobDrainer.drain(),
       });
     },
     async close() {

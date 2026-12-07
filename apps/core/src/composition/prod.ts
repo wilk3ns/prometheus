@@ -1,5 +1,5 @@
 import type { ProdAdapterConfig } from '@prometheus/config';
-import type { MailTransportPort, SecretsPort } from '@prometheus/infra-ports';
+import type { MailTransportPort, SecretsPort, VaultBlobs } from '@prometheus/infra-ports';
 import { appleIdentityProvider } from '@prometheus/infra-adapters/apple-oidc';
 import { CloudflareEdgeContext, CloudflareTurnstile } from '@prometheus/infra-adapters/cloudflare';
 import { ElevenLabsVoiceAgent } from '@prometheus/infra-adapters/elevenlabs';
@@ -18,6 +18,8 @@ import type { CoreAdapters } from './adapters.js';
 export async function buildProdAdapters(
   config: ProdAdapterConfig,
   secrets: SecretsPort,
+  /** The vault's Azure Blob containers (private endpoint, managed identity): injected by the T8 server entry. */
+  vaultBlobs: VaultBlobs,
 ): Promise<CoreAdapters> {
   const mail: MailTransportPort & { close?: () => void } =
     config.mail.provider === 'SMTP'
@@ -53,6 +55,7 @@ export async function buildProdAdapters(
       webhookSecret: await secrets.getSecret('stripe_webhook_secret'),
     }),
     edge: new CloudflareEdgeContext(),
+    vaultBlobs,
     async close() {
       mail.close?.();
       await rateLimit.close();

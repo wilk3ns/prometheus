@@ -11,7 +11,11 @@ import type { OrderStore } from './ports.js';
 
 /** Persistence of U-2 for commerce (implemented by `KyselyErasureStore`). */
 export interface ErasureStore {
-  markRequested(applicantId: string): Promise<boolean>;
+  /**
+   * D1. With `requirePending` only a request still paused by a D3a block (`first_deletion_requested_at` set) is
+   * re-marked; `NOT_PENDING` when the user withdrew it, `GONE` when the applicant no longer exists.
+   */
+  markRequested(applicantId: string, requirePending: boolean): Promise<'MARKED' | 'GONE' | 'NOT_PENDING'>;
   deleteQuotes(applicantId: string): Promise<number>;
   /** `true` only when this call started the clock. */
   startDsrClock(applicantId: string): Promise<boolean>;
@@ -53,9 +57,16 @@ const NOTICE: Readonly<Partial<Record<ErasureBlockReason, string>>> = {
 export class AccountErasureService {
   constructor(private readonly d: ErasureDeps) {}
 
+  /** U-T4-1: `true` while a D3a block still holds (advisory, lock-free; D3b repeats the check under the locks). */
+  async isBlocked(applicantId: string): Promise<boolean> {
+    return decideErasure(await this.d.store.facts(applicantId)) !== undefined;
+  }
+
   /** D1, quote cleanup (outside L0), D2, D3a. Throws a typed 409 when the account cannot be erased now. */
-  async prepare(applicantId: string): Promise<void> {
-    if (!(await this.d.store.markRequested(applicantId))) throw new ApiError('UNAUTHENTICATED');
+  async prepare(applicantId: string, options?: { readonly requirePending: boolean }): Promise<void> {
+    const marked = await this.d.store.markRequested(applicantId, options?.requirePending === true);
+    if (marked === 'GONE') throw new ApiError('UNAUTHENTICATED');
+    if (marked === 'NOT_PENDING') throw new ApiError('STATE_CONFLICT', 'the deletion request was withdrawn');
     await this.d.store.deleteQuotes(applicantId);
     await this.closeOpenOrders(applicantId);
     const facts = await this.d.store.facts(applicantId);

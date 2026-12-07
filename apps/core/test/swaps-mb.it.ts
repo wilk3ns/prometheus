@@ -226,7 +226,7 @@ describe('[T4-G7][M-B] equal-tier and downgrade swaps', () => {
     expect(BigInt(String(r.body['swap_credit_eur_cents'])) + (E2 - Pb2)).toBe(cash);
   });
 
-  it('[L4/S-3] an upgrade (N > E) is 503 UPGRADE_SWAP_DEFERRED_TO_T5 and changes nothing', async () => {
+  it('[T5-G3][S-3] an upgrade (T1 49.00 -> T3 95.00 = 46.00) answers PAYMENT_REQUIRED with the swap quote inputs and changes NOTHING', async () => {
     const s = await c.buyer('up');
     const { orderId } = await paid(s, [cat.t1, cat.t2]);
     const old = await appFor(s, cat.t1.program_id);
@@ -238,9 +238,69 @@ describe('[T4-G7][M-B] equal-tier and downgrade swaps', () => {
     });
     const before = await snapshot();
     const r = await swap(s, old.id, cat.t3);
-    expect(r.status).toBe(503);
-    expect(r.body['code']).toBe('UPGRADE_SWAP_DEFERRED_TO_T5');
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body['result']).toBe('PAYMENT_REQUIRED');
+    expect(r.body['swap_quote_inputs']).toEqual({
+      kind: 'SWAP_DELTA',
+      application_id: old.id,
+      program_ids: [cat.t3.program_id],
+      admission_season: cat.t3.admission_season,
+    });
+    expect(r.body['delta_eur_cents']).toBe(4600);
     expect(await snapshot()).toEqual(before);
+    expect(await h.runtime.commerce.orders.openOrderIds(s.applicantId)).toEqual([]);
+  });
+
+  it('[T5-G3][B10][S-3] a delta of 1..49 CENTS (the item is worth 94.70, the new programme 95.00) is WAIVED: instant EUR 0 swap, E / Pb / legs unchanged, waived-delta receipt, no order', async () => {
+    const s = await c.buyer('up-waive');
+    const { orderId } = await paid(s, [cat.t1, cat.t2]);
+    const old = await appFor(s, cat.t1.program_id);
+    // a lineage whose entitled value is 30 cents under the new price (e.g. after earlier discounts)
+    await sql`UPDATE commerce.order_item SET entitled_value_eur_cents = 9470 WHERE id = ${old.order_item_id}::uuid`.execute(
+      db(),
+    );
+    const oldItem = (await items(orderId)).find((i) => i.id === old.order_item_id);
+    const ordersBefore = await db()
+      .selectFrom('commerce.order')
+      .select((eb) => eb.fn.countAll<string>().as('n'))
+      .where('applicant_id', '=', s.applicantId)
+      .executeTakeFirstOrThrow();
+    const r = await swap(s, old.id, cat.t3);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body).toMatchObject({
+      result: 'SWAPPED',
+      swap_kind: 'SWAP_DELTA_WAIVED',
+      closed_application_id: old.id,
+      swap_credit_eur_cents: 0,
+      new_price_eur_cents: 9470,
+    });
+    const all = await items(orderId);
+    const fresh = all.find((i) => i.id === r.body['order_item_id']);
+    expect(all.find((i) => i.id === old.order_item_id)?.item_status).toBe('SWAPPED_PRE_PREFILL');
+    expect(fresh).toMatchObject({
+      item_status: 'ACTIVE',
+      program_id: cat.t3.program_id,
+      pricing_tier_code: 'T3',
+      entitled_value_eur_cents: '9470',
+      effective_cash_eur_cents: oldItem?.effective_cash_eur_cents,
+      promo_credit_backed_eur_cents: oldItem?.promo_credit_backed_eur_cents,
+      refunded_eur_cents: '0',
+    });
+    expect(fresh?.source_payment_legs_json).toEqual(oldItem?.source_payment_legs_json);
+    const ordersAfter = await db()
+      .selectFrom('commerce.order')
+      .select((eb) => eb.fn.countAll<string>().as('n'))
+      .where('applicant_id', '=', s.applicantId)
+      .executeTakeFirstOrThrow();
+    expect(ordersAfter.n).toBe(ordersBefore.n);
+    expect(await swapCredits(s.applicantId)).toEqual([]);
+    const receipts = await db()
+      .selectFrom('commerce.settlement_obligation')
+      .select(['kind', 'reason_code'])
+      .where('dedupe_key', '=', `mail:swap-waived:${String(r.body['order_item_id'])}`)
+      .execute();
+    expect(receipts).toEqual([{ kind: 'SEND_RECEIPT', reason_code: 'SWAP_DELTA_WAIVED' }]);
+    expect(c.fake().refunds).toEqual([]);
   });
 
   it('refusals change nothing: foreign applicant 404, unmatched 422, same programme 409, locked 409, dispute hold 409', async () => {

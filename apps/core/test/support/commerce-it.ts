@@ -299,6 +299,31 @@ export function commerceIt(harness: () => Harness) {
     return out;
   };
 
+  /**
+   * What WF-02 does for an application whose blueprint resolved (M-B): `PAID_RESOLVING_REQ -> COLLECTING_DOCS`. Until WF-02
+   * exists the tests that need a RESOLVED order (CFO guard 2 re-arms the 72 h vest while any lineage is unresolved) call it.
+   */
+  const resolveApplications = async (applicantId: string): Promise<void> => {
+    await sql`UPDATE apps.application SET status = 'COLLECTING_DOCS', updated_at = now()
+               WHERE applicant_id = ${applicantId}::uuid AND status = 'PAID_RESOLVING_REQ'`.execute(db());
+  };
+
+  /**
+   * What WF-02 does for an INELIGIBLE verdict (M-B): the `IneligibilityPort`, called with the profile version the
+   * application froze at payment (what the compiler evaluated). `version` overrides it to simulate a drifted verdict.
+   */
+  const enterIneligible = async (applicationId: string, version?: number) => {
+    const frozen = await db()
+      .selectFrom('apps.application')
+      .select(sql<number | null>`(matched_profile_snapshot_json ->> 'profile_version')::int`.as('v'))
+      .where('id', '=', applicationId)
+      .executeTakeFirstOrThrow();
+    return h().runtime.commerce.ineligibility.enterScenarioA({
+      applicationId,
+      expectedProfileVersion: version ?? frozen.v ?? -1,
+    });
+  };
+
   const obligations = (orderId: string) =>
     db()
       .selectFrom('commerce.settlement_obligation')
@@ -325,6 +350,8 @@ export function commerceIt(harness: () => Harness) {
     makeDue,
     payStatus,
     obligations,
+    resolveApplications,
+    enterIneligible,
   };
 }
 
@@ -366,4 +393,27 @@ export async function openRveObligation(h: Harness, orderId: string) {
     return got;
   };
   return { id, claim };
+}
+
+/**
+ * The peer-referral code of `ownerId`: the CSPRNG `PRM-` code minted by their first paid CART order (ENG-T5 L3) when it
+ * exists, else a test code is seeded (one active PEER_REFERRAL per owner: `uq_promo_code_peer_owner`).
+ */
+export async function ensurePeerCode(
+  db: Pick<Database, 'selectFrom' | 'insertInto'>,
+  ownerId: string,
+  seed: string,
+): Promise<string> {
+  const existing = await db
+    .selectFrom('commerce.promo_code')
+    .select('code')
+    .where('kind', '=', 'PEER_REFERRAL')
+    .where('owner_applicant_id', '=', ownerId)
+    .executeTakeFirst();
+  if (existing !== undefined) return existing.code;
+  await db
+    .insertInto('commerce.promo_code')
+    .values({ code: seed, kind: 'PEER_REFERRAL', owner_applicant_id: ownerId })
+    .execute();
+  return seed;
 }

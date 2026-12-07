@@ -2,25 +2,51 @@ import type { CreditType, Locale } from '@prometheus/contracts';
 import { COPY_SOURCE, copyText, isLocale, renderCopy } from '@prometheus/copy';
 import type { PaymentFacts } from '@prometheus/infra-ports';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
+import { randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
-import { cancelTimersIn, insertApplicationsIn, scheduleTimerIn } from '../../apps/index.js';
+import {
+  cancelTimersIn,
+  closeApplicationForSwapIn,
+  insertApplicationsIn,
+  readProfileSnapshotIn,
+  scheduleTimerIn,
+} from '../../apps/index.js';
 import { acceptedCheckoutIpCountryIn } from '../../compliance/index.js';
 import { markActiveApplicantIn } from '../../identity/index.js';
 import { grantPaidVoiceBonusIn } from '../../intake/index.js';
 import type { CommerceConfig, OrderView } from '../app/ports.js';
-import { decidePayment, type DecideFacts, type Decision, type FailReason } from '../domain/decide-payment.js';
-import { eurAmount, PROMO_SEASON_CAP_CENTS, REWARD_VEST_MS, referralRewardCents } from '../domain/rules.js';
+import {
+  applySwapStaleness,
+  decidePayment,
+  type DecideFacts,
+  type Decision,
+  type FailReason,
+} from '../domain/decide-payment.js';
+import { PRM_MINT_ATTEMPTS, peerCodeFromBytes } from '../domain/prm-code.js';
+import { legsJson } from '../domain/swap-legs.js';
+import {
+  eurAmount,
+  isPricingTier,
+  PROMO_SEASON_CAP_CENTS,
+  REWARD_VEST_MS,
+  referralRewardCents,
+} from '../domain/rules.js';
 import { largestRemainderSplit, type CreditAllocation } from '../domain/pricing.js';
 import type { Trx } from './commerce-runner.js';
-import { countPaidFoundingBeta, loadPromo, loadUsableHeads } from './commerce-reads.js';
+import { catalogKey } from '../domain/cart-pricing.js';
+import { countPaidFoundingBeta, loadCatalogEntries, loadPromo, loadUsableHeads } from './commerce-reads.js';
 import {
   consumeForOrderIn,
   creditEarnIn,
+  releaseForOrderIn,
   reserveAllocationsIn,
   seasonPromoRootsIn,
 } from './credit-ledger.js';
-import { lockApplicantAndOrder } from './locks.js';
-import { loadOrder } from './order-views.js';
+import { lockScope } from './lock-scope.js';
+import { lineageRefsOf } from './lineage.js';
+import { loadOrder, pricedFacts } from './order-views.js';
+import { closeItemForSwapIn } from './swap-guards.js';
+import { isRefusal, loadSwapSubjectIn, swapRefusalIn, type SwapSubject } from './swap-origin.js';
 import type { Claimed, ObligationWriter } from './obligation-store.js';
 
 /**
@@ -32,7 +58,12 @@ import type { Claimed, ObligationWriter } from './obligation-store.js';
 export type PaidOutcome =
   | { readonly kind: 'FENCE_LOST' }
   | { readonly kind: 'TRANSIENT'; readonly reason: string }
-  | { readonly kind: 'SETTLED'; readonly reason: string };
+  | {
+      readonly kind: 'SETTLED';
+      readonly reason: string;
+      /** Applications created by this commit: the caller starts their Blueprint resolution AFTER the commit. */
+      readonly startedApplications: readonly string[];
+    };
 
 /** One named P0 alert per FAIL reason (M-3): a refunded payment is never silent. */
 const FAIL_ALERT = {
@@ -42,6 +73,7 @@ const FAIL_ALERT = {
   APPLICANT_ERASED: 'PAYMENT_APPLICANT_ERASED',
   BETA_CAP_EXCEEDED: 'PAYMENT_BETA_CAP_EXCEEDED',
   LATE_UNFUNDED: 'PAYMENT_LATE_UNFUNDED',
+  SWAP_STALE: 'PAYMENT_SWAP_STALE',
 } as const satisfies Record<FailReason, string>;
 
 export type SignalHasher = (kind: 'card' | 'phone', value: string) => string;
@@ -86,7 +118,8 @@ export class PaidCommitter {
     const { ob } = claimed;
     const pi = ob.paymentIntentId;
     const orderId = await this.resolveOrderId(trx, claimed, facts);
-    if (orderId !== undefined) await lockApplicantAndOrder(trx, orderId);
+    // H6: buyer + referrers (L1), then the order and its swap lineage (L2), ascending; L4 / L5 for a SWAP_DELTA below
+    if (orderId !== undefined) await this.lockPaidScope(trx, orderId);
     if (!(await this.deps.writer.holdsFenceIn(trx, claimed))) return { kind: 'FENCE_LOST' };
     const order = orderId === undefined ? undefined : await loadOrder(trx, orderId);
     const fullRefundExists =
@@ -100,7 +133,7 @@ export class PaidCommitter {
         .executeTakeFirst()) !== undefined;
     const late = order?.status === 'CANCELLED';
     const plan = late && order !== undefined ? await this.fundingPlan(trx, order) : undefined;
-    const decision = decidePayment({
+    const decided = decidePayment({
       paymentIntentId: pi ?? '',
       facts: facts === undefined ? undefined : toDecideFacts(facts),
       order:
@@ -120,7 +153,50 @@ export class PaidCommitter {
       settledBetaSeats: order?.foundingBetaApplied === true ? await countPaidFoundingBeta(trx) : 0,
       lateFundingPossible: plan !== undefined,
     });
-    return this.apply(trx, claimed, decision, order, facts, plan);
+    let subject: SwapSubject | undefined;
+    let decision = decided;
+    if (decided.kind === 'PAY' && order?.orderKind === 'SWAP_DELTA') {
+      // rule 10: re-verify the old application under L4 / L5 (swap_locked_at is read only AFTER L4: M2)
+      const found = await this.swapSubjectIn(trx, order);
+      subject = found.subject;
+      decision = applySwapStaleness(decided, { grossCents: order.gross }, found.stale);
+    }
+    return this.apply(trx, claimed, decision, order, facts, plan, subject);
+  }
+
+  /** L1 + L2 of a paid order: the order itself, and for a SWAP_DELTA the whole lineage of the item it upgrades. */
+  private async lockPaidScope(trx: Trx, orderId: string): Promise<void> {
+    const head = await trx
+      .selectFrom('commerce.order')
+      .select(['applicant_id', 'order_kind', 'swap_from_order_item_id'])
+      .where('id', '=', orderId)
+      .executeTakeFirst();
+    const seed = new Set<string>([orderId]);
+    if (head?.order_kind === 'SWAP_DELTA' && head.swap_from_order_item_id !== null) {
+      const item = await trx
+        .selectFrom('commerce.order_item')
+        .select(['order_id', 'source_payment_legs_json'])
+        .where('id', '=', head.swap_from_order_item_id)
+        .executeTakeFirst();
+      const refs = item === undefined ? undefined : lineageRefsOf(item, null);
+      for (const id of refs?.orderIds ?? []) seed.add(id);
+    }
+    await lockScope(trx, [...seed], head?.applicant_id == null ? [] : [head.applicant_id], (owners) =>
+      this.deps.log({ event: 'CREDIT_OWNER_MISSING', severity: 'P1', orderId, owners: owners.length }),
+    );
+  }
+
+  /** The locked subject of a SWAP_DELTA order's old application and whether it is still swappable. */
+  private async swapSubjectIn(
+    trx: Trx,
+    order: OrderView,
+  ): Promise<{ readonly subject: SwapSubject | undefined; readonly stale: boolean }> {
+    if (order.applicantId === null || order.swapTargetApplicationId === null)
+      return { subject: undefined, stale: true };
+    const subject = await loadSwapSubjectIn(trx, order.applicantId, order.swapTargetApplicationId, true);
+    if (isRefusal(subject)) return { subject: undefined, stale: true };
+    if (subject.item.id !== order.swapFromOrderItemId) return { subject: undefined, stale: true };
+    return { subject, stale: (await swapRefusalIn(trx, subject)) !== undefined };
   }
 
   private async resolveOrderId(
@@ -165,6 +241,7 @@ export class PaidCommitter {
     order: OrderView | undefined,
     facts: PaymentFacts | undefined,
     plan: CreditAllocation[] | undefined,
+    subject: SwapSubject | undefined,
   ): Promise<PaidOutcome> {
     const { writer, log } = this.deps;
     const { ob } = claimed;
@@ -174,7 +251,7 @@ export class PaidCommitter {
       reason: string,
     ): Promise<PaidOutcome> => {
       if (!(await writer.settleIn(trx, claimed, status, reason))) return { kind: 'FENCE_LOST' };
-      return { kind: 'SETTLED', reason };
+      return { kind: 'SETTLED', reason, startedApplications: [] };
     };
     switch (d.kind) {
       case 'TRANSIENT':
@@ -183,6 +260,21 @@ export class PaidCommitter {
         if (d.severity !== undefined)
           log({ event: 'PAYMENT_DONE_UNEXPECTED', severity: d.severity, intentId: pi, reason: d.reason });
         return settle('SUCCEEDED', d.reason);
+      case 'CANCEL_STALE_ZERO': {
+        if (order === undefined) throw new Error('CANCEL_STALE_ZERO decision without an order');
+        // decideZero: no charge exists, so nothing is refunded; the reserved credits return to the buyer
+        await releaseForOrderIn(trx, order.id);
+        await trx
+          .updateTable('commerce.order')
+          .set({ status: 'CANCELLED', close_reason: 'OPS', closed_at: sql`coalesce(closed_at, now())` })
+          .where('id', '=', order.id)
+          .where('status', 'in', ['PENDING_PAYMENT', 'PENDING_PARENT'])
+          .execute();
+        await this.revokeLinks(trx, order.id);
+        await cancelTimersIn(trx, order.id, ['ORDER_PAYMENT_WINDOW']);
+        log({ event: FAIL_ALERT.SWAP_STALE, severity: 'P0', orderId: order.id, reason: 'SWAP_STALE' });
+        return settle('SUCCEEDED', 'SWAP_STALE');
+      }
       case 'UNKNOWN_ORDER':
         log({ event: 'PAYMENT_UNKNOWN_ORDER', severity: 'P0', intentId: pi });
         return settle('MANUAL_PAYOUT_REQUIRED', 'UNKNOWN_ORDER');
@@ -245,10 +337,10 @@ export class PaidCommitter {
           await reserveAllocationsIn(trx, this.deps.ids, order.id, plan);
           log({ event: 'PAYMENT_LATE_SUCCESS', severity: 'P1', orderId: order.id });
         }
-        await this.commitPaid(trx, order, facts);
+        const started = await this.commitPaid(trx, order, facts, subject);
         if (!(await writer.settleIn(trx, claimed, 'SUCCEEDED', d.late ? 'PAID_LATE' : 'PAID')))
           return { kind: 'FENCE_LOST' };
-        return { kind: 'SETTLED', reason: d.late ? 'PAID_LATE' : 'PAID' };
+        return { kind: 'SETTLED', reason: d.late ? 'PAID_LATE' : 'PAID', startedApplications: started };
       }
     }
   }
@@ -286,10 +378,17 @@ export class PaidCommitter {
     for (const l of links) await cancelTimersIn(trx, l.id, ['PARENT_LINK_EXPIRY']);
   }
 
-  private async commitPaid(trx: Trx, order: OrderView, facts: PaymentFacts | undefined): Promise<void> {
+  /** Commits a PAID order; returns the applications it created (their Blueprint resolution starts after the commit). */
+  private async commitPaid(
+    trx: Trx,
+    order: OrderView,
+    facts: PaymentFacts | undefined,
+    subject: SwapSubject | undefined,
+  ): Promise<string[]> {
     const { ids, writer } = this.deps;
     const applicantId = order.applicantId;
     if (applicantId === null) throw new Error('PAY decision on an erased applicant');
+    const swapDelta = order.orderKind === 'SWAP_DELTA';
     await consumeForOrderIn(trx, order.id);
     await trx
       .updateTable('commerce.order')
@@ -311,24 +410,40 @@ export class PaidCommitter {
     await cancelTimersIn(trx, order.id, ['ORDER_PAYMENT_WINDOW']);
     for (const l of links) await cancelTimersIn(trx, l.id, ['PARENT_LINK_EXPIRY']);
     await markActiveApplicantIn(trx, applicantId);
-    await grantPaidVoiceBonusIn(trx, applicantId);
+    if (!swapDelta) await grantPaidVoiceBonusIn(trx, applicantId);
     await this.upsertFraudSignalIn(trx, applicantId, facts?.cardFingerprint ?? null);
-    const active = order.items.filter((i) => i.itemStatus === 'ACTIVE');
-    await this.splitLegsIn(trx, order, active, facts?.intentId ?? null);
-    await insertApplicationsIn(
-      trx,
-      ids,
-      active.map((i) => ({
-        applicantId,
-        orderId: order.id,
-        orderItemId: i.id,
-        programId: i.programId,
-        programSeasonSpecId: i.programSeasonSpecId,
-        admissionSeason: i.admissionSeason,
-      })),
-    );
-    if (order.promoCode !== null && !order.foundingBetaApplied) {
-      await this.rewardIn(trx, order.id, order.promoCode, applicantId, order.seasonCode, active.length);
+    let started: string[];
+    if (swapDelta) {
+      if (subject === undefined) throw new Error('SWAP_DELTA paid without its locked subject');
+      started = await this.applySwapDeltaIn(
+        trx,
+        order,
+        subject,
+        facts?.intentId ?? order.providerPaymentIntentId,
+      );
+    } else {
+      const active = order.items.filter((i) => i.itemStatus === 'ACTIVE');
+      await this.splitLegsIn(trx, order, active, facts?.intentId ?? null);
+      // M4: the PII-free profile snapshot is frozen at payment; WF-02 evaluates against it, never against later edits
+      const snapshot = await readProfileSnapshotIn(trx, applicantId, this.deps.clock.now());
+      started = await insertApplicationsIn(
+        trx,
+        ids,
+        active.map((i) => ({
+          applicantId,
+          orderId: order.id,
+          orderItemId: i.id,
+          programId: i.programId,
+          programSeasonSpecId: i.programSeasonSpecId,
+          admissionSeason: i.admissionSeason,
+          ...pricedFacts(order),
+          ...(snapshot === undefined ? {} : { matchedProfileSnapshot: snapshot }),
+        })),
+      );
+      if (order.promoCode !== null && !order.foundingBetaApplied) {
+        await this.rewardIn(trx, order.id, order.promoCode, applicantId, order.seasonCode, active.length);
+      }
+      await this.mintPeerCodeIn(trx, applicantId);
     }
     const paid = await loadOrder(trx, order.id);
     if (paid === undefined || paid.paidAt === null)
@@ -345,6 +460,104 @@ export class PaidCommitter {
       paymentIntentId: facts?.intentId ?? null,
       reasonCode: 'VOS55',
     });
+    return started;
+  }
+
+  /**
+   * T-PAID rule 10 (ENG-T5 section 3.2): the old item becomes SWAPPED_PRE_PREFILL and its application SWAPPED_CLOSED
+   * (both CAS), a new item of the DELTA order carries `E' = E + delta`, `Pb' = Pb + promo credit used` and the legs of
+   * the lineage plus this order's card leg, and a new application is created with the frozen profile snapshot. A
+   * SWAP_DELTA never mints a referral reward or a partner bounty. Returns the new application id.
+   */
+  private async applySwapDeltaIn(
+    trx: Trx,
+    order: OrderView,
+    subject: SwapSubject,
+    pi: string | null,
+  ): Promise<string[]> {
+    const { ids, clock } = this.deps;
+    const { app, item: old } = subject;
+    const swap = order.inputs.swap;
+    const target = order.inputs.items[0];
+    if (swap?.deltaCents === undefined || target === undefined || order.applicantId === null)
+      throw new Error('a SWAP_DELTA order without its frozen swap facts');
+    const delta = BigInt(swap.deltaCents);
+    const entry = (await loadCatalogEntries(trx, [target])).get(
+      catalogKey(target.program_id, target.admission_season),
+    );
+    if (entry === undefined || !isPricingTier(entry.pricingTier))
+      throw new Error('the upgrade target left the catalog');
+    if (!(await closeItemForSwapIn(trx, old.id)) || !(await closeApplicationForSwapIn(trx, app.id)))
+      throw new Error('SWAP_DELTA rule 10: the old application moved under its locks');
+    const legs = [
+      ...subject.legs,
+      ...(order.gross > 0n ? [{ orderId: order.id, paymentIntentId: pi, cardCents: order.gross }] : []),
+    ];
+    const newItemId = ids.next();
+    const list = order.listSubtotal;
+    await trx
+      .insertInto('commerce.order_item')
+      .values({
+        id: newItemId,
+        order_id: order.id,
+        program_id: entry.programId,
+        program_season_spec_id: entry.programSeasonSpecId,
+        admission_season: entry.admissionSeason,
+        pricing_tier_code: entry.pricingTier,
+        unit_price_eur_cents: list.toString(),
+        discount_eur_cents: (list - delta).toString(),
+        effective_cash_eur_cents: delta.toString(),
+        entitled_value_eur_cents: (BigInt(old.entitled_value_eur_cents) + delta).toString(),
+        promo_credit_backed_eur_cents: (
+          BigInt(old.promo_credit_backed_eur_cents) + order.promoCreditUsed
+        ).toString(),
+        source_payment_legs_json: legsJson(legs),
+        refunded_eur_cents: '0',
+        item_status: 'ACTIVE',
+      })
+      .execute();
+    const snapshot = await readProfileSnapshotIn(trx, order.applicantId, clock.now());
+    return insertApplicationsIn(trx, ids, [
+      {
+        applicantId: order.applicantId,
+        orderId: order.id,
+        orderItemId: newItemId,
+        programId: entry.programId,
+        programSeasonSpecId: entry.programSeasonSpecId,
+        admissionSeason: entry.admissionSeason,
+        ...pricedFacts(order),
+        ...(snapshot === undefined ? {} : { matchedProfileSnapshot: snapshot }),
+      },
+    ]);
+  }
+
+  /**
+   * L3: the applicant's peer-referral code on a first paid CART order. `ON CONFLICT DO NOTHING RETURNING code`: no row
+   * means either the owner already has a code (done) or the random code collided (retry, at most 5 draws, never
+   * catching a 23505 inside the transaction); exhaustion pages P1 and skips: a payment never fails because of a code.
+   */
+  private async mintPeerCodeIn(trx: Trx, applicantId: string): Promise<void> {
+    for (let attempt = 0; attempt < PRM_MINT_ATTEMPTS; attempt += 1) {
+      const inserted = await trx
+        .insertInto('commerce.promo_code')
+        .values({
+          code: peerCodeFromBytes(randomBytes(8)),
+          kind: 'PEER_REFERRAL',
+          owner_applicant_id: applicantId,
+        })
+        .onConflict((oc) => oc.doNothing())
+        .returning('code')
+        .executeTakeFirst();
+      if (inserted !== undefined) return;
+      const mine = await trx
+        .selectFrom('commerce.promo_code')
+        .select('code')
+        .where('kind', '=', 'PEER_REFERRAL')
+        .where('owner_applicant_id', '=', applicantId)
+        .executeTakeFirst();
+      if (mine !== undefined) return;
+    }
+    this.deps.log({ event: 'PRM_MINT_EXHAUSTED', severity: 'P1', applicantId });
   }
 
   /**

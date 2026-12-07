@@ -297,6 +297,7 @@ describe('[T2-G6] Slice Cards: 8 cards <= 350 tokens in PG and Valkey (< 5 ms re
         nodeKey: 'cardsa',
         expectedVersion: uni.version,
         actor: 'HUMAN',
+        reasonCode: 'MANUAL_QUARANTINE',
         reason: 'it',
         evidence: {},
       });
@@ -335,6 +336,7 @@ describe('[T2-G6] Slice Cards: 8 cards <= 350 tokens in PG and Valkey (< 5 ms re
         nodeKey: `cardsb:bsc-cs:${SEASON}`,
         expectedVersion: spec.version,
         actor: 'HUMAN',
+        reasonCode: 'MANUAL_QUARANTINE',
         reason: 'it',
         evidence: {},
       });

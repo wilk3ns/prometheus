@@ -34,9 +34,13 @@ services:
   minio:
     image: &minio-image cgr.dev/chainguard/minio@sha256:b9b1cce81a4a6cc9bf250e68d621cc0b9fb8ed15aefe18fcd1840525eab6a81a
     command: ['server', '/data', '--console-address', ':9001']
+    # dual-homed on purpose: the host-run core reaches it on `default`, the air-gapped doc-sandbox on `sbx_internal` (presigned URLs only)
+    networks: [default, sbx_internal]
     environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minio-dev}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minio-dev-secret}
+      # no default: a root credential that is public in the repo would let a compromised doc-sandbox (same network) read every bucket.
+      # `pnpm secrets:init-local` writes deploy/compose/.env with random values.
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?run pnpm secrets:init-local}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?run pnpm secrets:init-local}
     ports:
       - '127.0.0.1:${MINIO_PORT:-9000}:9000'
       - '127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001'
@@ -54,13 +58,20 @@ services:
       minio:
         condition: service_healthy
     environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minio-dev}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minio-dev-secret}
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?run pnpm secrets:init-local}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?run pnpm secrets:init-local}
+      S3_APP_USER: ${S3_APP_USER:?run pnpm secrets:init-local}
+      S3_APP_SECRET: ${S3_APP_SECRET:?run pnpm secrets:init-local}
     entrypoint: ['/usr/bin/bash', '-c']
     command:
       - >
         mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" &&
-        for b in wiki-snapshots quarantine clean-vault exports; do mc mb --ignore-existing "local/$$b"; done
+        for b in wiki-snapshots quarantine clean-vault exports; do mc mb --ignore-existing "local/$$b"; done &&
+        { [ -n "$$(mc ilm rule ls local/quarantine 2>/dev/null)" ] || mc ilm rule add --expire-days 1 local/quarantine; } &&
+        printf '%s' '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:*"],"Resource":["arn:aws:s3:::wiki-snapshots","arn:aws:s3:::wiki-snapshots/*","arn:aws:s3:::quarantine","arn:aws:s3:::quarantine/*","arn:aws:s3:::clean-vault","arn:aws:s3:::clean-vault/*","arn:aws:s3:::exports","arn:aws:s3:::exports/*"]}]}' > /tmp/prometheus-app-policy.json &&
+        mc admin policy create local prometheus-app /tmp/prometheus-app-policy.json &&
+        mc admin user add local "$$S3_APP_USER" "$$S3_APP_SECRET" &&
+        { mc admin policy attach local prometheus-app --user "$$S3_APP_USER" || true; }
     restart: 'no'
 
   fixture-sites:
@@ -125,6 +136,96 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
+
+  # ENG-T5 M-C (ADR-003 / ADR-019, ADR-S-T5-03): the AIR-GAPPED document pipeline. `sbx_internal` is `internal: true`: no route out,
+  # no host port. Only `doc-sandbox`, `clamd`, `minio` and the `sbx-gateway` forwarder are on it; `postgres`, `valkey`, `mailpit`,
+  # `mock-oidc`, `fixture-sites` and the wiki-curator are NOT, and `doc-sandbox` is not on `default`.
+  clamd:
+    # the `stable` tag BAKES the signature database in (no freshclam: the network is closed; the image is rebuilt to refresh)
+    image: clamav/clamav@sha256:cc5dfc094ba3afcec914ce00a860e9263d24ac6625131fc69c943cdd2bae5f56 # was :stable (digest-pinned, MEDIUM-4)
+    networks: [sbx_internal]
+    dns: ['127.0.0.1']
+    environment:
+      CLAMAV_NO_FRESHCLAMD: 'true'
+      CLAMAV_NO_MILTERD: 'true'
+    # the image's own entrypoint (tini + chown of the baked DB, then it drops to the clamav user): it needs exactly these
+    # capabilities to do that and nothing else; no second init on top of its tini
+    # known and accepted (TC-14 L-4 / reviewer L-4): clamd offers no switch for its SHUTDOWN / RELOAD commands, so a sandbox that is
+    # already remote-code-executed could stop the scanner. That is availability only and it FAILS CLOSED (a dead scanner refuses every
+    # job, `/healthz` of the sandbox turns 503, the container restarts under `unless-stopped`); a socat command filter in front of
+    # clamd is the T8 hardening if the threat model wants it.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID]
+    security_opt: ['no-new-privileges:true']
+    mem_limit: 3072m
+    pids_limit: 128
+    healthcheck:
+      test: ['CMD-SHELL', 'clamdcheck.sh']
+      interval: 5s
+      timeout: 10s
+      retries: 60
+      start_period: 120s
+    restart: unless-stopped
+
+  doc-sandbox:
+    build:
+      context: ../../apps/doc-sandbox
+    image: prometheus/doc-sandbox:local
+    networks: [sbx_internal]
+    dns: ['127.0.0.1']
+    user: '10001:10001'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    init: true
+    mem_limit: 1536m
+    pids_limit: 64
+    tmpfs:
+      - /jobs:rw,noexec,nosuid,nodev,size=256m,mode=0700,uid=10001,gid=10001
+    environment:
+      PORT: '8080'
+      JOB_PUBLIC_JWK_FILE: /run/job_public_jwk
+      BLOB_HOSTS: minio:9000
+      JOB_DEADLINE_MS: '120000'
+      CLAMD_HOST: clamd
+      CLAMD_PORT: '3310'
+      JOBS_DIR: /jobs
+      RECYCLE_AFTER_JOBS: '25'
+    volumes:
+      - ../../.secrets/sandbox_job_public_jwk:/run/job_public_jwk:ro
+    depends_on:
+      clamd:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:8080/healthz']
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  # Untrusted, dual-homed TCP forwarder: the host-run core -> doc-sandbox:8080. It cannot forge a job (jobs are ES256-signed),
+  # it only moves bytes. Local only; the production transport is T8.
+  sbx-gateway:
+    image: alpine/socat@sha256:0e7fa20211dba39c1759e602901c4b0121a17ab626cdce7f2c001ad73a5f6771 # was :latest (digest-pinned, MEDIUM-4)
+    networks: [default, sbx_internal]
+    command: ['TCP-LISTEN:8080,fork,reuseaddr', 'TCP:doc-sandbox:8080']
+    ports:
+      - '127.0.0.1:${SANDBOX_GATEWAY_PORT:-8099}:8080'
+    depends_on:
+      doc-sandbox:
+        condition: service_healthy
+    user: '65534:65534'
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    read_only: true
+    restart: unless-stopped
+
+networks:
+  default: {}
+  sbx_internal:
+    internal: true
 
 volumes:
   pg_data:

@@ -90,7 +90,7 @@ describe('[T2-G6][T2-G7] golden fixture mapping (golden-mapping.ts)', async () =
     });
     expect(node(wut, 'UNIVERSITY', 'wut').fields).toMatchObject({
       credit_card_accepted: false,
-      minor_consents_json: [expect.objectContaining({ code: 'WUT_ISO_PARENTAL_CONSENT' })],
+      minor_consents_json: [expect.objectContaining({ code: 'MINOR_PARENTAL_CONSENT_WUT' })],
     });
     expect(node(wut, 'CITY', 'PL-WARSAW').fields).toMatchObject({
       monthly_living_min_eur: null,

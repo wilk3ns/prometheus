@@ -292,6 +292,36 @@ export function applyCredits(
   };
 }
 
+/**
+ * H10 (TECH_CONSULT-9): the credits of a paid-upgrade (`SWAP_DELTA`, `delta >= 50`) order. SWAP_CREDIT first, backed off so
+ * that the remainder is never 1..49 cents; PROMO_CREDIT then covers at most half of the remainder and always leaves a
+ * chargeable 50 cents. No Beta seat count, no promo code, no F2 floor (the delta is exempt from GR-TAX-007).
+ */
+export function applyUpgradeCredits(delta: bigint, credits: readonly CreditHeadInput[]): CreditStage {
+  const heads = [...credits].sort((a, b) =>
+    a.expiresAtMs === b.expiresAtMs
+      ? a.id < b.id
+        ? -1
+        : a.id > b.id
+          ? 1
+          : 0
+      : a.expiresAtMs - b.expiresAtMs,
+  );
+  const availSwap = heads.filter((h) => h.type === 'SWAP_CREDIT').reduce((a, h) => a + h.amount, 0n);
+  const availPromo = heads.filter((h) => h.type === 'PROMO_CREDIT').reduce((a, h) => a + h.amount, 0n);
+  let swapUsed = min(availSwap, delta);
+  const left = delta - swapUsed;
+  if (left > 0n && left < STRIPE_MIN_CHARGE_CENTS) swapUsed = delta - STRIPE_MIN_CHARGE_CENTS;
+  const rem = delta - swapUsed;
+  const promo =
+    rem >= STRIPE_MIN_CHARGE_CENTS ? min(availPromo, min(rem / 2n, rem - STRIPE_MIN_CHARGE_CENTS)) : 0n;
+  const allocations = [
+    ...allocate(heads, 'SWAP_CREDIT', swapUsed),
+    ...allocate(heads, 'PROMO_CREDIT', promo),
+  ];
+  return { allocations, swapCreditUsed: swapUsed, promoCreditUsed: promo, gross: rem - promo };
+}
+
 export type VatSplit =
   | { readonly ok: true; readonly vat: bigint; readonly net: bigint; readonly state: VatBlockState }
   | { readonly ok: false };

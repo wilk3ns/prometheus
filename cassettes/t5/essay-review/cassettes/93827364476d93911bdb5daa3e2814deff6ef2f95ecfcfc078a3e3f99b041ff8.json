@@ -1,0 +1,17 @@
+{
+  "key": "93827364476d93911bdb5daa3e2814deff6ef2f95ecfcfc078a3e3f99b041ff8",
+  "material": {
+    "route": "RTE-essay.review",
+    "promptHash": "c78b164834c87c0e899878d846d52fe74edccb030f31357738d760b48f25008b",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "8f2e6d899ef303feade8b30cb53b6a21b91a4cc7c80e70ced3c83676f3dd5308"
+  },
+  "note": "t5 essay-review er-005",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"comments\":[{\"start\":0,\"end\":97,\"quote\":\"My interest in engineering began when I repaired my grandfather's old radio at the age of twelve.\",\"category\":\"CLARITY\",\"comment\":\"What exactly drew you to this, and when did you first notice it?\"},{\"start\":98,\"end\":186,\"quote\":\"In 2023 I built a line-following robot with two teammates and we won a regional contest.\",\"category\":\"SPECIFICITY\",\"comment\":\"What was your own part in this, and what did you learn from it?\"}],\"overall\":[]}",
+    "inputTokens": 900,
+    "outputTokens": 420
+  }
+}

@@ -1,0 +1,454 @@
+import { createHash, randomUUID } from 'node:crypto';
+import type { SandboxJobResponse } from '@prometheus/contracts';
+import {
+  SandboxJobFailedError,
+  type SandboxClientPort,
+  type VaultBlobStorePort,
+  type VaultBlobs,
+} from '@prometheus/infra-ports';
+import type { DurableIo, NoticePort } from '../../apps/index.js';
+import {
+  judgeBeforeModel,
+  judgeWithModel,
+  type DocumentFacts,
+  type Verdict,
+  type VlmOutcome,
+} from '../domain/document-judge.js';
+import { mrzHmac } from '../domain/mrz.js';
+import { reusableVerdict } from '../domain/verdict-reuse.js';
+import { handlingOf, readsPreview, sandboxDeclaredType } from '../domain/requirement-handling.js';
+import type {
+  DocVlmPort,
+  DocumentWork,
+  FinishInput,
+  MrzReferralPort,
+  PageImage,
+  SandboxJobPort,
+  SandboxOk,
+  SandboxStepResult,
+  ValidationStore,
+} from './ports.js';
+import { WorkflowInterrupted } from './ports.js';
+
+/**
+ * WF-04 `DocumentValidate` (ENG-T5 5.2). Every external effect is a durable step keyed by the document, so a crash replays the
+ * step, never the effect twice:
+ *   claim -> sandbox job (child workflow on the admission queue: ES256 job, ClamAV, dual-track CDR) -> CDR hash check -> $0 dedupe ->
+ *   deterministic pre-checks -> metering -> `vlm-judge` (preview fetch, blind vision read, deterministic judge, fraud HMAC) ->
+ *   finish (persist the verdict) -> cleanup -> effects (passport fraud reconcile, checklist link) -> notices (from the workflow body).
+ *
+ * Two rules shape every step (TECH_CONSULT-14):
+ *  - HIGH-1: a durable step output carries ids, codes, hashes, counts and booleans ONLY. The extracted text, the zone, the printed
+ *    name, the date of birth and the applicant id live inside the step that needs them and in the application database, never in
+ *    `dbos_core` (which survives the U-2 erasure).
+ *  - HIGH-3: the quarantine object is deleted only AFTER a verdict is persisted. A pipeline failure (exhausted retries, a document that
+ *    crashed the sandbox twice) ends in a REJECTED `PROCESSING_FAILED` verdict, never in a document stuck in VALIDATING.
+ * The vision model is untrusted: its output is parsed against `DocVlmResult` by the router and then judged by code.
+ */
+export const PREVIEW_SPECIMEN_PEPPER_VERSION = 1;
+
+/** A document that fails the sandbox this many times (died / timed out while holding it) is a hard reject. */
+export const MAX_SANDBOX_JOB_FAILURES = 2;
+
+export interface ValidateDeps {
+  readonly store: ValidationStore;
+  readonly sandbox: SandboxClientPort;
+  readonly blobs: VaultBlobStorePort;
+  readonly erasers: VaultBlobs;
+  readonly vlm: DocVlmPort;
+  readonly referrals: MrzReferralPort;
+  readonly notices: NoticePort;
+  /** `commerce_mrz_pepper` (a secret): the fraud HMAC key. */
+  readonly mrzPepper: string;
+  readonly now: () => Date;
+  readonly log: (event: Record<string, unknown>) => void;
+  /** Where a fetch of the preview raster goes (the host-side endpoint; injectable for tests). */
+  readonly fetchBytes?: (url: string) => Promise<Uint8Array>;
+}
+
+export type ValidateOutcome = 'VALIDATED' | 'REJECTED' | 'NEEDS_HUMAN_GLANCE' | 'ALREADY_DONE' | 'NOT_FOUND';
+
+const URL_TTL_SECONDS = 300;
+const hex = (b: Uint8Array): string => createHash('sha256').update(b).digest('hex');
+
+async function defaultFetch(url: string): Promise<Uint8Array> {
+  const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+  if (!res.ok) throw new Error(`preview fetch answered ${res.status}`);
+  return new Uint8Array(await res.arrayBuffer());
+}
+
+/** What the `vlm-judge` step hands back: codes and booleans, nothing the model read. */
+interface JudgeStepResult {
+  readonly verdict: Verdict;
+  readonly docClass: string | null;
+  readonly classConfidence: number | null;
+}
+
+interface Settled {
+  readonly verdict: Verdict;
+  /** The document row vanished during the run: the sandbox's objects are orphans the cleanup deletes. */
+  readonly missing: boolean;
+  /** THIS run persisted the verdict (false: another run did, or the row is gone): only then does the applicant hear of it. */
+  readonly applied: boolean;
+}
+
+export class DocumentValidator {
+  constructor(private readonly d: ValidateDeps) {}
+
+  async run(io: DurableIo, documentId: string, sandbox: SandboxJobPort): Promise<ValidateOutcome> {
+    const begun = await io.step('claim', () => this.d.store.begin(documentId));
+    if (begun === 'MISSING') return 'NOT_FOUND';
+    if (begun === 'DONE') {
+      // a VALIDATED verdict whose effects never completed (the earlier run died between the two): finish them, nothing else
+      if (!(await io.step('effects-pending', () => this.d.store.effectsPending(documentId))))
+        return 'ALREADY_DONE';
+      // the lost run may already have moved an application to READY_TO_SUBMIT before it died (`link` then reports nothing for it
+      // now): every READY application of the slot group is told, once (the notice's dedupe key is the application)
+      const moved = await this.effects(io, documentId);
+      const standing = await io.step('ready-standing', () => this.d.store.readyApplications(documentId));
+      await this.notifyReady([...new Set([...moved, ...standing])]);
+      return 'VALIDATED';
+    }
+    const work = begun;
+    let settled: Settled;
+    try {
+      settled = await this.validate(io, work, sandbox);
+    } catch (error) {
+      // an interruption of the engine (shutdown, cancel) is not a statement about the document
+      if (error instanceof WorkflowInterrupted) throw error;
+      // exhausted retries or a non-retryable failure: the document gets a TERMINAL verdict (and the quarantine object survives
+      // until it is persisted); if even this fails the run ends in ERROR and the WF-21 sweep re-drives the document
+      this.d.log({
+        event: 'DOCUMENT_VALIDATION_FAILED',
+        severity: 'P1',
+        documentId,
+        error: error instanceof Error ? error.name : 'unknown',
+      });
+      settled = await this.finish(
+        io,
+        work,
+        { status: 'REJECTED', reasons: ['PROCESSING_FAILED'] },
+        {
+          cleanKey: cleanKeyOf(work),
+          previewKey: previewKeyOf(work),
+        },
+      );
+    }
+    // the verdict is persisted: now the untrusted upload may go (the row's trigger enqueues it too, as the 10 min backstop)
+    await io.step('cleanup', async () => {
+      await this.d.erasers.quarantine.deleteObject(work.quarantineKey);
+      if (settled.missing) {
+        await this.d.erasers.cleanVault.deleteObject(cleanKeyOf(work));
+        await this.d.erasers.cleanVault.deleteObject(previewKeyOf(work));
+      }
+    });
+    // the verdict is durable; its effects are a separate phase so that their failure can never be mistaken for a verdict failure
+    const ready =
+      settled.verdict.status === 'VALIDATED' && settled.applied ? await this.effects(io, documentId) : [];
+    await this.notify(work, settled, ready);
+    return settled.verdict.status;
+  }
+
+  /** The body of the child workflow `WF-04a`: ONE durable step with the long retry budget. Never returns the extracted text. */
+  async sandboxJob(io: DurableIo, documentId: string): Promise<SandboxStepResult> {
+    return io.step('sandbox-job', () => this.runSandboxJob(documentId));
+  }
+
+  private async validate(io: DurableIo, work: DocumentWork, sandbox: SandboxJobPort): Promise<Settled> {
+    const sbx = await sandbox.run(work.documentId);
+    if (sbx.kind === 'GONE')
+      return this.finish(io, work, { status: 'REJECTED', reasons: ['PROCESSING_FAILED'] });
+    if (sbx.kind === 'FAILED')
+      return this.finish(
+        io,
+        work,
+        { status: 'REJECTED', reasons: ['PROCESSING_FAILED'] },
+        { cleanKey: cleanKeyOf(work), previewKey: previewKeyOf(work) },
+      );
+    if (sbx.kind === 'REJECTED')
+      return this.finish(
+        io,
+        work,
+        { status: 'REJECTED', reasons: [sbx.rejectCode] },
+        {
+          inputSha256: sbx.inputSha256,
+        },
+      );
+    const r = sbx.response;
+    const cleanKey = cleanKeyOf(work);
+    const previewKey = r.preview_sha256 === null ? null : previewKeyOf(work);
+    const baseFacts: Partial<FinishInput['facts']> = {
+      inputSha256: r.input_sha256,
+      outSha256: r.out_sha256,
+      previewSha256: r.preview_sha256,
+      cleanKey,
+      previewKey,
+      outMime: r.out_mime,
+      outSizeBytes: r.out_size_bytes,
+      padesPresent: r.pades_present,
+      pages: r.pages,
+      framing: r.preview_framing,
+    };
+    if (r.input_sha256 !== work.declaredSha256)
+      // the sandbox wrote its objects before it reported this hash: they are named so the refused row owns (and erases) them
+      return this.finish(io, work, { status: 'REJECTED', reasons: ['INPUT_SHA256_MISMATCH'] }, baseFacts);
+    const cdr = await io.step('cdr', () =>
+      this.d.store.recordCdr({
+        inputSha256: r.input_sha256,
+        outSha256: r.out_sha256,
+        previewSha256: r.preview_sha256,
+      }),
+    );
+    if (cdr === 'COLLISION') {
+      this.d.log({ event: 'SANDBOX_OUTPUT_COLLISION', severity: 'P1', documentId: work.documentId });
+      return this.finish(
+        io,
+        work,
+        { status: 'NEEDS_HUMAN_GLANCE', reasons: ['SANDBOX_OUTPUT_COLLISION'] },
+        baseFacts,
+      );
+    }
+
+    const facts: DocumentFacts = {
+      handling: handlingOf(work.documentType),
+      mime: r.out_mime,
+      sizeBytes: r.out_size_bytes,
+      pages: r.pages,
+      framing: r.preview_framing,
+      textPresent: sbx.textPresent,
+    };
+    const before = judgeBeforeModel(facts, work.constraints);
+    if (before !== undefined) return this.finish(io, work, before, baseFacts);
+    if (!readsPreview(facts.handling))
+      return this.finish(io, work, { status: 'VALIDATED', reasons: [], expiresOn: null }, baseFacts);
+
+    // the very same verified bytes judged before for this applicant and slot type: the verdict is reused at $0
+    const reused = await io.step('dedupe', async () => {
+      const prior = await this.d.store.findPrior(work.documentId, work.documentType, r.input_sha256);
+      if (prior === undefined) return null;
+      return reusableVerdict(prior, facts.handling, work.constraints, this.d.now()) ?? null;
+    });
+    if (reused !== null) return this.finish(io, work, reused, { ...baseFacts, reused: true });
+    if (previewKey === null || r.preview_sha256 === null)
+      return this.finish(
+        io,
+        work,
+        { status: 'NEEDS_HUMAN_GLANCE', reasons: ['PREVIEW_WITHHELD_FRAMING'] },
+        baseFacts,
+      );
+
+    const meter = await io.step('meter', () =>
+      this.d.store.meterDocument(work.documentId, `doc_vlm:${work.documentId}`),
+    );
+    const capped =
+      meter === 'SLOT_CAP'
+        ? 'VLM_SLOT_CAP_REACHED'
+        : meter === 'APPLICANT_CAP'
+          ? 'VLM_APPLICANT_CAP_REACHED'
+          : undefined;
+    const judged = await io.step('vlm-judge', () =>
+      this.vlmJudge(work, facts, previewKey, r.preview_sha256 ?? '', capped),
+    );
+    return this.finish(io, work, judged.verdict, {
+      ...baseFacts,
+      docClass: judged.docClass,
+      classConfidence: judged.classConfidence,
+    });
+  }
+
+  /** Persists the verdict, then (VALIDATED only) links the checklist; one step each. */
+  private async finish(
+    io: DurableIo,
+    work: DocumentWork,
+    verdict: Verdict,
+    facts: Partial<FinishInput['facts']> = {},
+  ): Promise<Settled> {
+    const done = await io.step('finish', () =>
+      this.d.store.finish({
+        work,
+        verdict,
+        facts: {
+          inputSha256: null,
+          outSha256: null,
+          previewSha256: null,
+          cleanKey: null,
+          previewKey: null,
+          outMime: null,
+          outSizeBytes: null,
+          padesPresent: false,
+          pages: null,
+          framing: null,
+          docClass: null,
+          classConfidence: null,
+          reused: false,
+          ...facts,
+        },
+      }),
+    );
+    return { verdict, missing: done.missing, applied: done.applied };
+  }
+
+  /**
+   * The effects of a VALIDATED verdict: the passport fraud reconcile (when the judge parked a fraud HMAC) and the checklist link
+   * (which can make applications READY_TO_SUBMIT). Both are idempotent. A failure here leaves the document VALIDATED and its
+   * effects pending: it is logged P1 and the run ends in ERROR, and WF-21 re-drives the document (`effectsPending`).
+   */
+  private async effects(io: DurableIo, documentId: string): Promise<readonly string[]> {
+    try {
+      await io.step('mrz-referral', async () => {
+        const input = await this.d.store.referralInput(documentId);
+        if (input === undefined) return;
+        await this.d.referrals.reconcile({
+          applicantId: input.applicantId,
+          icaoMrzHmac: input.icaoMrzHmac,
+          pepperVersion: PREVIEW_SPECIMEN_PEPPER_VERSION,
+        });
+      });
+      const linked = await io.step('link', () => this.d.store.link(documentId));
+      await io.step('effects-done', () => this.d.store.markEffectsDone(documentId));
+      return linked.readyApplicationIds;
+    } catch (error) {
+      if (!(error instanceof WorkflowInterrupted))
+        this.d.log({
+          event: 'DOCUMENT_POST_VERDICT_FAILED',
+          severity: 'P1',
+          documentId,
+          error: error instanceof Error ? error.name : 'unknown',
+        });
+      throw error;
+    }
+  }
+
+  private async notifyReady(ready: readonly string[]): Promise<void> {
+    for (const applicationId of ready)
+      await this.d.notices.send({
+        kind: 'READY_TO_SUBMIT',
+        dedupeKey: `notice:ready:${applicationId}`,
+        applicationId,
+      });
+  }
+
+  /**
+   * One sandbox call. A busy sandbox (503) and an unreachable one throw, so the step retries on its long schedule. A sandbox that
+   * DIED or timed out while holding this document is counted: the second time the document is refused (`FAILED`) instead of being
+   * fed to the sandbox for the rest of the retry budget. The extracted text is persisted HERE and never returned.
+   */
+  private async runSandboxJob(documentId: string): Promise<SandboxStepResult> {
+    const begun = await this.d.store.begin(documentId);
+    if (typeof begun === 'string') return { kind: 'GONE' };
+    let response: SandboxJobResponse;
+    try {
+      response = await this.sendJob(begun);
+    } catch (error) {
+      if (error instanceof SandboxJobFailedError) {
+        const failures = await this.d.store.noteSandboxFailure(documentId);
+        this.d.log({ event: 'SANDBOX_JOB_FAILED', severity: 'P2', documentId, failures });
+        if (failures >= MAX_SANDBOX_JOB_FAILURES) return { kind: 'FAILED' };
+      }
+      throw error;
+    }
+    if (response.outcome === 'REJECTED') {
+      if (response.reject_code === 'PROCESSING_LIMIT') {
+        await this.d.store.noteSandboxFailure(documentId);
+        return { kind: 'FAILED' };
+      }
+      return { kind: 'REJECTED', rejectCode: response.reject_code, inputSha256: response.input_sha256 };
+    }
+    const { extracted_text: text, ...ok } = response;
+    const persisted = await this.d.store.recordSandboxText(documentId, text);
+    if (!persisted) return { kind: 'GONE' };
+    return { kind: 'OK', response: ok satisfies SandboxOk, textPresent: text !== null && text.trim() !== '' };
+  }
+
+  /** Builds the job (presigned URLs for the sandbox endpoint) and sends it. */
+  private async sendJob(work: DocumentWork): Promise<SandboxJobResponse> {
+    const sign = (
+      op: 'GET' | 'PUT',
+      bucket: 'quarantine' | 'clean-vault',
+      key: string,
+      extra: { contentType?: string } = {},
+    ) =>
+      this.d.blobs.presign({ op, bucket, key, ttlSeconds: URL_TTL_SECONDS, audience: 'SANDBOX', ...extra });
+    const handling = handlingOf(work.documentType);
+    const wantsPreview = readsPreview(handling);
+    return this.d.sandbox.runJob({
+      job_id: randomUUID(),
+      input_url: await sign('GET', 'quarantine', work.quarantineKey),
+      declared_sha256: work.declaredSha256,
+      declared_mime: work.mime,
+      declared_type: sandboxDeclaredType(work.documentType),
+      clean_put_url: await sign('PUT', 'clean-vault', cleanKeyOf(work)),
+      ...(wantsPreview
+        ? {
+            preview_put_url: await sign('PUT', 'clean-vault', previewKeyOf(work), {
+              contentType: 'image/jpeg',
+            }),
+          }
+        : {}),
+      want_text: handling.kind === 'TEXT',
+      max_pages: 50,
+    });
+  }
+
+  /**
+   * Preview fetch, the blind vision read, the deterministic judge and the fraud HMAC: ONE step, so the zone, the printed name and
+   * the applicant's date of birth exist only inside it. Returns codes and booleans (TC-14 HIGH-1).
+   */
+  private async vlmJudge(
+    work: DocumentWork,
+    facts: DocumentFacts,
+    previewKey: string,
+    previewSha256: string,
+    capped: 'VLM_SLOT_CAP_REACHED' | 'VLM_APPLICANT_CAP_REACHED' | undefined,
+  ): Promise<JudgeStepResult> {
+    const vlm: VlmOutcome =
+      capped !== undefined
+        ? { kind: 'UNAVAILABLE', reason: capped }
+        : await this.d.vlm.read({
+            idempotencyKey: `wf04:${work.documentId}:vlm`,
+            declaredClass: sandboxDeclaredType(work.documentType),
+            slot: work.documentType,
+            images: [await this.fetchPreview(previewKey, previewSha256)],
+          });
+    const applicant = await this.d.store.judgeFacts(work.documentId);
+    const judged = judgeWithModel(facts, work.constraints, applicant, vlm, this.d.now());
+    if (judged.passport !== null && applicant.dob !== null) {
+      await this.d.store.recordMrzHmac(
+        work.documentId,
+        mrzHmac(this.d.mrzPepper, judged.passport.issuer, judged.passport.documentNumber, applicant.dob),
+      );
+    }
+    return {
+      verdict: judged.verdict,
+      docClass: vlm.kind === 'RESULT' ? vlm.result.doc_class : null,
+      classConfidence: vlm.kind === 'RESULT' ? vlm.result.confidence : null,
+    };
+  }
+
+  private async fetchPreview(key: string, expectedSha256: string): Promise<PageImage> {
+    const url = await this.d.blobs.presign({
+      op: 'GET',
+      bucket: 'clean-vault',
+      key,
+      ttlSeconds: URL_TTL_SECONDS,
+      audience: 'CLIENT',
+    });
+    const bytes = await (this.d.fetchBytes ?? defaultFetch)(url);
+    if (hex(bytes) !== expectedSha256) throw new Error('the preview raster does not match the sandbox hash');
+    return { mime: 'image/jpeg', base64: Buffer.from(bytes).toString('base64'), sha256: expectedSha256 };
+  }
+
+  private async notify(work: DocumentWork, settled: Settled, ready: readonly string[]): Promise<void> {
+    if (!settled.applied) return;
+    if (settled.verdict.status !== 'VALIDATED')
+      await this.d.notices.send({
+        kind: 'DOC_ISSUE',
+        dedupeKey: `notice:doc-issue:${work.documentId}`,
+        documentId: work.documentId,
+      });
+    await this.notifyReady(ready);
+  }
+}
+
+const cleanKeyOf = (work: DocumentWork): string => `doc/${work.documentId}/c`;
+const previewKeyOf = (work: DocumentWork): string => `doc/${work.documentId}/p`;

@@ -15,6 +15,7 @@
     "mail",
     "elevenlabs",
     "valkey",
-    "stripe"
+    "stripe",
+    "sandbox"
   ]
 }

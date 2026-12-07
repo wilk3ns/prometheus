@@ -38,10 +38,12 @@ export const ErrorCode = z.enum([
   'SWAP_LOCKED',
   // ENG-T4 architect ruling (U-2 pre-merge): retryable, nothing was deleted
   'ACCOUNT_DELETE_PAYMENT_IN_FLIGHT',
-  // ENG-T4 M-A: database/lock pressure (consult item 1 error map) and the T5-deferred 503s
+  // ENG-T4 M-A: database/lock pressure (consult item 1 error map)
   'SERVICE_UNAVAILABLE',
-  'UPGRADE_SWAP_DEFERRED_TO_T5',
-  'SCENARIO_A_DEFERRED_TO_T5',
+  // ENG-T5: Scenario A with nothing refundable (S-4), per-applicant essay review cap (M-C), sandbox concurrency (M-C)
+  'REFUND_NOT_ALLOWED',
+  'ESSAY_REVIEW_CAP_REACHED',
+  'SANDBOX_BUSY',
 ]);
 export type ErrorCode = z.infer<typeof ErrorCode>;
 
@@ -107,8 +109,9 @@ export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   SWAP_LOCKED: 409,
   ACCOUNT_DELETE_PAYMENT_IN_FLIGHT: 409,
   SERVICE_UNAVAILABLE: 503,
-  UPGRADE_SWAP_DEFERRED_TO_T5: 503,
-  SCENARIO_A_DEFERRED_TO_T5: 503,
+  REFUND_NOT_ALLOWED: 422,
+  ESSAY_REVIEW_CAP_REACHED: 429,
+  SANDBOX_BUSY: 503,
 };
 
 /** Typed domain/application error carried to the HTTP boundary and rendered as problem+json. */

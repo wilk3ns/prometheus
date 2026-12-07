@@ -20,7 +20,7 @@ import { classifyPgFailure, DbBusyError, DbSessionLostError, type PgFailureClass
  */
 export type TxClass = 'COMMERCE' | 'REJECTED_GATE' | 'DEFAULT';
 
-export type TxIsolation = 'read committed' | 'serializable';
+export type TxIsolation = 'read committed' | 'repeatable read' | 'serializable';
 
 export interface TxRetry {
   /** Total attempts including the first. */
@@ -30,7 +30,7 @@ export interface TxRetry {
 }
 
 export interface TxOptions {
-  /** DEFAULT only: `serializable` for the T3 voice/identity units that need it. COMMERCE is always READ COMMITTED. */
+  /** DEFAULT only: `serializable` for the T3 voice/identity units that need it, `repeatable read` for a multi-statement read that must see one snapshot (WF-02 wiki read). COMMERCE is always READ COMMITTED. */
   readonly isolation?: TxIsolation;
   /** DEFAULT only: extra `lock_timeout` for transactions that take row locks (RVE uses 2 s). */
   readonly lockTimeoutMs?: number;

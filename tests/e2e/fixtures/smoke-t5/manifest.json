@@ -1,0 +1,117 @@
+{
+  "label": "SMOKE_T5_FIXTURES",
+  "fixtures": [
+    {
+      "fixture": "passport.png",
+      "file_sha256": "c1789f19eb4b6d34f2e6f1ef53899d06467f27ff237bf61a3a324691c16ca028",
+      "mime": "image/png",
+      "requirement_code": "PASSPORT",
+      "expect": {
+        "preview_framing": "TD3_MRZ_BAND",
+        "preview_sha256": "8d72c2632bf89ed9e21925cdda3d9886d8fd413d128c88ba0ef8833f448e45a1",
+        "pades_present": false,
+        "out_eq_input": true,
+        "extracted_text": null
+      },
+      "cassettes": [
+        {
+          "slot": "PASSPORT",
+          "answer": "PASSPORT",
+          "cassette_sha256": "39d39caeee3ef13a5608eb034cb3bd303ee50f0d281053d19474d0d70670e895"
+        }
+      ]
+    },
+    {
+      "fixture": "idaze.png",
+      "file_sha256": "256edfd64c8cc48acaa15252b7fcdecb236d09ffbe07f03beaf5a38e42efbeaf",
+      "mime": "image/png",
+      "requirement_code": "PASSPORT",
+      "expect": {
+        "preview_framing": "ID1",
+        "preview_sha256": null,
+        "pades_present": false,
+        "out_eq_input": true,
+        "extracted_text": null
+      },
+      "cassettes": []
+    },
+    {
+      "fixture": "photo.jpg",
+      "file_sha256": "2b3ed7fa672dbdb91b427b86d4f94d53d6ff0c078302576bf53fc174be0e39af",
+      "mime": "image/jpeg",
+      "requirement_code": "PASSPORT_PHOTO",
+      "expect": {
+        "preview_framing": "NOT_APPLICABLE",
+        "preview_sha256": null,
+        "pades_present": false,
+        "out_eq_input": false,
+        "extracted_text": null
+      },
+      "cassettes": []
+    },
+    {
+      "fixture": "apostille.pdf",
+      "file_sha256": "99514d14c2edc8112c75b0ac4a3e98aaf3256d42deabf71dafb502b6423873e1",
+      "mime": "application/pdf",
+      "requirement_code": "HAGUE_APOSTILLE_ON_ATTESTAT",
+      "expect": {
+        "preview_framing": "NOT_APPLICABLE",
+        "preview_sha256": "4d54c06924bc805234323070c6dd067b1e76ad73e8af11c8f5e5aa38be846808",
+        "pades_present": true,
+        "out_eq_input": true,
+        "extracted_text": null
+      },
+      "cassettes": [
+        {
+          "slot": "HAGUE_APOSTILLE_ON_ATTESTAT",
+          "answer": "CERTIFICATE",
+          "cassette_sha256": "2eac5479136534dc9163e0894d3dd674295f8e56cdaa13a83d8485a6d11d8af6"
+        }
+      ]
+    },
+    {
+      "fixture": "letter.pdf",
+      "file_sha256": "8581d4360c8e5fc8e19aa69b44fce3ad17b2c0f5ddec3779f7b8b91576760f39",
+      "mime": "application/pdf",
+      "requirement_code": "MOTIVATION_LETTER",
+      "expect": {
+        "preview_framing": "NOT_APPLICABLE",
+        "preview_sha256": null,
+        "pades_present": false,
+        "out_eq_input": false,
+        "extracted_text": "I am applying to study computer science because I \n\n\f\n"
+      },
+      "cassettes": []
+    },
+    {
+      "fixture": "page.png",
+      "file_sha256": "6825bb63280e8648fab076d9f78d9020c656257a0e8ca62f8984d65e10b2311a",
+      "mime": "image/png",
+      "requirement_code": "TRANSCRIPT_OF_RECORDS",
+      "expect": {
+        "preview_framing": "NOT_APPLICABLE",
+        "preview_sha256": "45d3720a4c4bf5f1ddc71c52ba86fabaeadcd0d0494def24ddf81421c5cbf23c",
+        "pades_present": false,
+        "out_eq_input": true,
+        "extracted_text": null
+      },
+      "cassettes": [
+        {
+          "slot": "HIGH_SCHOOL_CERT_FINAL",
+          "answer": "CERTIFICATE",
+          "cassette_sha256": "0601df967b31690872fcd5200e63b4b780d6f428cd7c0c142852ba601d41caa1"
+        },
+        {
+          "slot": "TRANSCRIPT_OF_RECORDS",
+          "answer": "TRANSCRIPT",
+          "cassette_sha256": "08268f13a5b9ab80ba086ae42ec24355295718ef88038b47adfbec5980793bad"
+        },
+        {
+          "slot": "APP_FEE_PROOF_85_PLN",
+          "answer": "OTHER",
+          "cassette_sha256": "1dcac053c5dc7481eb8a793d7b6b8f8c07f512b807d03e0ecf57cae661fef299"
+        }
+      ]
+    }
+  ]
+}

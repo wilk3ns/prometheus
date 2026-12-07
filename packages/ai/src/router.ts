@@ -2,7 +2,7 @@ import type { CallOutcome, DataClass, ModelFamily, ModelTier, RouteId } from '@p
 import { randomUUID } from 'node:crypto';
 import { canonicalJson, sha256Hex } from '@prometheus/kernel';
 import { z } from 'zod';
-import type { CassetteKeyMaterial, ModelAdapterPort } from './adapters/types.js';
+import type { CassetteKeyMaterial, ImageInput, ModelAdapterPort } from './adapters/types.js';
 import { CATALOG, EMBEDDING_DIMENSIONS, costUsd, estimateTokens, type TierSpec } from './catalog.js';
 import type { EconomicsPort } from './econ/economics.js';
 import { assertVariables, loadPrompt, renderTemplate, type LoadedPrompt } from './prompts/registry.js';
@@ -40,6 +40,8 @@ export interface GenerateCall<T> {
   /** Caller template variables (must match the prompt's placeholders exactly). */
   readonly vars: Readonly<Record<string, unknown>>;
   readonly untrusted?: readonly UntrustedDocument[];
+  /** Rasters of the user turn (RTE-doc.vlm). Their bytes are budgeted and sent, their SHA-256 keys the cassette. */
+  readonly images?: readonly ImageInput[];
   readonly schema: z.ZodType<T>;
   readonly schemaName: string;
 }
@@ -113,19 +115,25 @@ export function inputHashOf(
   vars: Readonly<Record<string, unknown>>,
   untrusted: readonly UntrustedDocument[],
   repair: string | null,
+  images: readonly ImageInput[] = [],
 ): string {
   return sha256Hex(
     canonicalJson({
       vars,
       untrusted: untrusted.map((d) => ({ kind: d.kind, url: d.url, text: sanitizeUntrusted(d.text) })),
       repair,
+      // only present when there are rasters, so every pre-vision cassette key is unchanged
+      ...(images.length === 0 ? {} : { images: images.map((i) => i.sha256) }),
     }),
   );
 }
 
+/** Conservative input tokens of one page raster (a 200-DPI A4 JPEG tiles to well below this on both vendors). */
+export const IMAGE_TOKENS_ESTIMATE = 2_000;
+
 /** The cassette key material a call will use on `tier` (shared with cassette synthesis tooling). */
 export function cassetteMaterialFor(
-  call: Pick<GenerateCall<unknown>, 'route' | 'excludeFamily' | 'vars' | 'untrusted'>,
+  call: Pick<GenerateCall<unknown>, 'route' | 'excludeFamily' | 'vars' | 'untrusted' | 'images'>,
   tier: ModelTier,
   repair: string | null = null,
 ): CassetteKeyMaterial {
@@ -136,7 +144,7 @@ export function cassetteMaterialFor(
     promptHash: loadPrompt(route.promptId).sha256,
     tier,
     excludeFamily: call.excludeFamily ?? null,
-    inputHash: inputHashOf(call.vars, call.untrusted ?? [], repair),
+    inputHash: inputHashOf(call.vars, call.untrusted ?? [], repair, call.images ?? []),
   };
 }
 
@@ -306,7 +314,11 @@ export class ModelRouter {
             : `${baseUser}\n\nYOUR PREVIOUS OUTPUT FAILED SCHEMA VALIDATION: ${repair}\nReturn corrected JSON only.`;
         // the structured-output JSON Schema is sent with the request and billed as input (MEDIUM-1)
         const schemaText = JSON.stringify(jsonSchemaOf(call.schema));
-        const reservation = costUsd(spec, estimateTokens(system + user + schemaText), route.maxOutputTokens);
+        const reservation = costUsd(
+          spec,
+          estimateTokens(system + user + schemaText) + (call.images?.length ?? 0) * IMAGE_TOKENS_ESTIMATE,
+          route.maxOutputTokens,
+        );
         if (!(await this.deps.economics.reserve(callKey, route.id, route.costCapUsd, reservation))) {
           await record(
             spec,
@@ -322,6 +334,7 @@ export class ModelRouter {
           model: spec.model,
           system,
           user,
+          ...(call.images === undefined || call.images.length === 0 ? {} : { images: call.images }),
           jsonSchema: jsonSchemaOf(call.schema),
           schemaName: call.schemaName,
           maxOutputTokens: route.maxOutputTokens,

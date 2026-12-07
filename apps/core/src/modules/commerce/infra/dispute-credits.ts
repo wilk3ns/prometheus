@@ -1,6 +1,6 @@
 import type { DB } from '@prometheus/db';
 import type { IdGen } from '@prometheus/kernel';
-import { sql, type Kysely, type Transaction } from 'kysely';
+import { sql, type Transaction } from 'kysely';
 import { planClawback, type LineageHead } from '../domain/clawback.js';
 import { clawbackUpToIn, creditEarnIn, scheduleCreditExpiryIn } from './credit-ledger.js';
 
@@ -108,33 +108,4 @@ export async function restoreClawedSwapCreditIn(
   });
   await scheduleCreditExpiryIn(trx, ids, rootId);
   return total;
-}
-
-/**
- * `lineageSwapLocked` (ENG-T4 Annex B §4.3.5, Annex H M-2): a swap is refused with `SWAP_LOCKED` while ANY dispute on the
- * lineage (every payment leg's order or PaymentIntent) is open or `won`: a `won` dispute stays locked until the T7 Ops
- * unlock. Only `warning_closed` (an inquiry that never became a chargeback) releases the lock. This is deliberately
- * not the refund gate (`SettlementStore.blockingDispute`, spec l.1540), which a `won` dispute does release.
- */
-export async function lineageSwapLockedIn(
-  ex: Pick<Kysely<DB>, 'selectFrom'>,
-  args: { readonly orderIds: readonly string[]; readonly paymentIntentIds: readonly string[] },
-): Promise<boolean> {
-  if (args.orderIds.length === 0 && args.paymentIntentIds.length === 0) return false;
-  const r = await ex
-    .selectFrom('commerce.settlement_obligation')
-    .select('id')
-    .where('kind', '=', 'DISPUTE')
-    .where((eb) =>
-      eb.or([
-        ...(args.orderIds.length > 0 ? [eb('order_id', 'in', [...args.orderIds])] : []),
-        ...(args.paymentIntentIds.length > 0
-          ? [eb('payment_intent_id', 'in', [...args.paymentIntentIds])]
-          : []),
-      ]),
-    )
-    .where((eb) => eb.or([eb('dispute_status', 'is', null), eb('dispute_status', '!=', 'warning_closed')]))
-    .limit(1)
-    .executeTakeFirst();
-  return r !== undefined;
 }

@@ -4,6 +4,7 @@ import { sql } from 'kysely';
 import { runTx, type Database } from '@prometheus/db';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import type * as AppsStore from '../src/modules/apps/infra/kysely-apps-store.js';
+import type * as LockSet from '../src/modules/commerce/infra/lock-set.js';
 import type * as Locks from '../src/modules/commerce/infra/locks.js';
 import type * as SwapGuards from '../src/modules/commerce/infra/swap-guards.js';
 import { KyselyPostPaymentStore, ObligationQueue, SettlementStore } from '../src/modules/commerce/index.js';
@@ -61,6 +62,21 @@ vi.mock('../src/modules/commerce/infra/locks.js', async (importOriginal) => {
       removed.l5
         ? a[0].selectFrom('commerce.order_item').selectAll().where('id', '=', a[1]).executeTakeFirst()
         : real.lockItem(...a),
+  };
+});
+
+vi.mock('../src/modules/commerce/infra/lock-set.js', async (importOriginal) => {
+  const real = await importOriginal<typeof LockSet>();
+  return {
+    ...real,
+    lockApplicantsAsc: (...a: Parameters<typeof real.lockApplicantsAsc>) => {
+      if (!removed.l1) return real.lockApplicantsAsc(...a);
+      const out = new Set(a[1]);
+      for (const id of out) real.recordL1(a[0], id);
+      return Promise.resolve(out);
+    },
+    lockOrdersAsc: (...a: Parameters<typeof real.lockOrdersAsc>) =>
+      removed.l2 ? Promise.resolve(new Set(a[1])) : real.lockOrdersAsc(...a),
   };
 });
 
@@ -507,7 +523,7 @@ describe('[T4-G5][consult-4 TQ1][M-B] L0+L2 pairwise and L3..L9 single removals 
 
   // ---- L9 (payout / referral reward): vest vs dispute -------------------------------------------------------------------
 
-  const post = () => new KyselyPostPaymentStore(h.runtime.commerce.runner, ids, systemClock);
+  const post = () => new KyselyPostPaymentStore(h.runtime.commerce.runner, ids, systemClock, () => undefined);
 
   /** One referrer + referee with a peer code (reward root) and one student with a partner code (CAC payout), all paid. */
   const referralOrders = async (tag: string) => {

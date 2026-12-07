@@ -41,11 +41,20 @@ export class KyselyErasureStore {
   ) {}
 
   /** D1: stamps the erasure flag (it stops new orders and checkouts; quotes stay allowed, a quote is the shopper withdrawing the request, M-k). `false` when the applicant is gone. */
-  async markRequested(applicantId: string): Promise<boolean> {
+  async markRequested(
+    applicantId: string,
+    requirePending: boolean,
+  ): Promise<'MARKED' | 'GONE' | 'NOT_PENDING'> {
+    // CAS of the system retry: a request the user withdrew (both flags NULL) is NOT resurrected by the sweep
     const r = await sql`
       UPDATE identity.applicant SET deletion_requested_at = coalesce(deletion_requested_at, now())
-       WHERE id = ${applicantId}::uuid`.execute(this.db);
-    return Number(r.numAffectedRows ?? 0n) > 0;
+       WHERE id = ${applicantId}::uuid
+         AND (NOT ${requirePending} OR first_deletion_requested_at IS NOT NULL)`.execute(this.db);
+    if (Number(r.numAffectedRows ?? 0n) > 0) return 'MARKED';
+    const exists = await sql`SELECT 1 FROM identity.applicant WHERE id = ${applicantId}::uuid`.execute(
+      this.db,
+    );
+    return exists.rows.length > 0 ? 'NOT_PENDING' : 'GONE';
   }
 
   /** F-4: quotes are a pure cache; deleted outside L0 so a large account never holds the mutex for them. */

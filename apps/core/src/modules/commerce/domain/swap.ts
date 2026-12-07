@@ -4,8 +4,9 @@ import { pctHalfUp, type PriceTable } from './pricing.js';
 /**
  * Pre-submission swap arithmetic (ENG-T4 §4.2 `POST /applications/:id/swap`, `F3` / `F4` / `Q5`), pure and integer:
  * no I/O, no clock. The old application's paid value is `E` (entitled value), `Pb` of it backed by PROMO_CREDIT, so
- * its "cash" part is `E - Pb`. The swap order never touches the card: value that does not move to the new
- * programme comes back as SWAP_CREDIT (`S`), never as a refund. UPGRADES (`N > E`) are T5 (`L4` / `S-3`).
+ * its "cash" part is `E - Pb`. A swap that does not raise the price never touches the card: value that does not move
+ * to the new programme comes back as SWAP_CREDIT (`S`), never as a refund. UPGRADES (`N > E`, ENG-T5 `S-3`) either
+ * waive a sub-EUR-0.50 delta (`B10`) or ask for a `SWAP_DELTA` payment of `delta >= 50` cents.
  */
 
 /** One payment leg of an order item: the order and PaymentIntent that paid it and the card cents it carries. */
@@ -44,8 +45,18 @@ export type SwapPlan =
   | { readonly kind: 'EQUAL'; readonly item: SwapItemMoney; readonly credit: 0n }
   /** F3: `N <= E`; `credit` (`S`) is minted as SWAP_CREDIT. */
   | { readonly kind: 'DOWNGRADE'; readonly item: SwapItemMoney; readonly credit: bigint }
-  /** `N > E`: deferred to T5 (nothing may change). */
-  | { readonly kind: 'UPGRADE_DEFERRED'; readonly newPrice: bigint };
+  /** `1 <= N - E <= 49` (B10): an instant EUR 0 swap, `E`, `Pb` and the legs unchanged (`SWAP_DELTA_WAIVED`). */
+  | {
+      readonly kind: 'UPGRADE_WAIVED';
+      readonly item: SwapItemMoney;
+      readonly credit: 0n;
+      readonly delta: bigint;
+    }
+  /** `N - E >= 50`: a `SWAP_DELTA` order of `delta` cents must be paid first; nothing may change before. */
+  | { readonly kind: 'UPGRADE_PAID'; readonly newPrice: bigint; readonly delta: bigint };
+
+/** The Stripe minimum charge: a delta below it is waived (B10), never charged. */
+export const SWAP_DELTA_MIN_CENTS = 50n;
 
 /**
  * The Tier-1 percentage frozen with the ORIGIN order (`F4`): 30% for a Founding Beta order, otherwise 15% for
@@ -62,7 +73,23 @@ export function swapNewPrice(prices: PriceTable, tier: PricingTier, tier1Pct: bi
   return list - pctHalfUp(list, tier1Pct);
 }
 
-const clampMin = (a: bigint, b: bigint): bigint => (a < b ? a : b);
+/**
+ * ENG-T5 section 0 rule 5 (oldest first): trims the card cents of the legs so that their sum fits `cardCap`, starting at
+ * `legs[0]` and moving up. `legs[0]` stays even at 0 (the frozen-origin marker); any later leg that reaches 0 is dropped.
+ * Card cents never GROW: value that was funded by SWAP_CREDIT in the origin order was not charged to the card.
+ */
+export function trimLegsOldestFirst(legs: readonly PaymentLeg[], cardCap: bigint): PaymentLeg[] {
+  const cap = cardCap > 0n ? cardCap : 0n;
+  let excess = legs.reduce((sum, l) => sum + l.cardCents, 0n) - cap;
+  const out: PaymentLeg[] = [];
+  for (const [i, leg] of legs.entries()) {
+    const take = excess > 0n ? (leg.cardCents < excess ? leg.cardCents : excess) : 0n;
+    excess -= take;
+    const cardCents = leg.cardCents - take;
+    if (i === 0 || cardCents > 0n) out.push({ ...leg, cardCents });
+  }
+  return out;
+}
 
 export function planSwap(args: {
   readonly origin: SwapOrigin;
@@ -87,18 +114,28 @@ export function planSwap(args: {
     };
   }
   const newPrice = swapNewPrice(prices, newTier, tier1Pct);
-  if (newPrice > origin.entitled) return { kind: 'UPGRADE_DEFERRED', newPrice };
+  if (newPrice > origin.entitled) {
+    const delta = newPrice - origin.entitled;
+    if (delta >= SWAP_DELTA_MIN_CENTS) return { kind: 'UPGRADE_PAID', newPrice, delta };
+    return {
+      kind: 'UPGRADE_WAIVED',
+      credit: 0n,
+      delta,
+      item: {
+        tier: newTier,
+        unitPrice: prices[newTier],
+        discount: prices[newTier] - origin.entitled,
+        effectiveCash: origin.effectiveCash,
+        entitled: origin.entitled,
+        promoBacked: origin.promoBacked,
+        legs: origin.legs,
+      },
+    };
+  }
   const cash = origin.entitled - origin.promoBacked;
   const credit = cash > newPrice ? cash - newPrice : 0n;
   const promoBacked = newPrice > cash ? newPrice - cash : 0n;
-  const cardCap = newPrice - promoBacked;
-  const [origin0, ...rest] = origin.legs;
-  // legs[0] stays the origin marker. Its card share is trimmed to the new cash part, and never GROWS: value that was
-  // funded by SWAP_CREDIT in the origin order was not charged to the card, so it cannot become card-refundable.
-  const legs: PaymentLeg[] =
-    origin0 === undefined
-      ? []
-      : [{ ...origin0, cardCents: clampMin(origin0.cardCents, cardCap > 0n ? cardCap : 0n) }, ...rest];
+  const legs = trimLegsOldestFirst(origin.legs, newPrice - promoBacked);
   return {
     kind: 'DOWNGRADE',
     credit,

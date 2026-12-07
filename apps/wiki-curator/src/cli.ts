@@ -19,9 +19,13 @@ import { importGolden, readGoldenPlan } from './curator/golden-importer.js';
 import type { GoldenPlan } from './curator/golden-mapping.js';
 import { citationAllowlistReport, goldenProvenanceReport } from './curator/golden-provenance.js';
 import { layerForHint } from './curator/layers.js';
+import { logEvent } from './curator/log.js';
 import { unquarantine, validateUnquarantineRequest } from './curator/unquarantine.js';
 import type { BaselineTargetSpec } from './curator/workflows.js';
 import { runCrawlBatch } from './ops/crawl-batch.js';
+import { revalidateQuarantined, validateRevalidateRequest } from './ops/revalidate-quarantined.js';
+import { VerifyRequestServer } from './ops/verify-requests.js';
+import { KyselyVerifyRequestSource } from './persistence/kysely-verify-request-source.js';
 import { applySeed, readSeedFile } from './seed/seed.js';
 
 const USAGE = `usage:
@@ -34,6 +38,10 @@ const USAGE = `usage:
                               (default: both vault golden fixtures + the vault seed allowlist)
   wiki-curator unquarantine   --layer <LAYER> --node <KEY> [--season <SEASON>] --depth <DEEP_VERIFIED|BASELINE>
                               [--activate] --actor <admin_handle> --reason "<>= 20 chars>"
+  wiki-curator serve-verify-requests [--once]
+                              (long-running: starts WF-03 for the BASELINE nodes the core's Blueprint compiler waits on)
+  wiki-curator revalidate-quarantined --actor <admin_handle> --reason "<>= 10 chars>" [--layer <LAYER>]
+                              [--node-id <KEY>] [--season <YYYY-FALL>] [--dry-run]
   wiki-curator eval-wiki-live [--target <program target_key>]   (AI_MODE=live only; dry run, writes nothing)`;
 
 class UsageError extends Error {
@@ -59,6 +67,9 @@ async function main(argv: readonly string[]): Promise<void> {
       activate: { type: 'boolean', default: false },
       actor: { type: 'string' },
       reason: { type: 'string' },
+      once: { type: 'boolean', default: false },
+      'node-id': { type: 'string' },
+      'dry-run': { type: 'boolean', default: false },
     },
     strict: true,
   });
@@ -227,6 +238,85 @@ async function main(argv: readonly string[]): Promise<void> {
         { layer: layer.data, nodeKey, season, depth, activate: values.activate, actor, reason },
       );
       console.log(JSON.stringify({ command: 'unquarantine', ...result, cards: result.cards.length }));
+    });
+    return;
+  }
+
+  if (command === 'serve-verify-requests') {
+    await withWiki(async (runtime, services) => {
+      const router = await openModelRouter(runtime, loadAiConfig(process.env));
+      const durable = await openDurableCurator(runtime, services, router);
+      const once = values.once;
+      const server = new VerifyRequestServer({
+        source: new KyselyVerifyRequestSource(runtime.db),
+        layers: services.layers,
+        targets: runtime.repo,
+        // `--once` waits for each run (an IT / a manual drain); the server never waits: DBOS dedupe is the single-flight
+        start: async (target, version) => {
+          if (!once) return durable.workflows.startVerify(target, version);
+          await durable.workflows.verify(target, version);
+          return { outcome: 'STARTED' };
+        },
+        log: logEvent,
+      });
+      try {
+        if (once) {
+          console.log(JSON.stringify({ command: 'serve-verify-requests', ...(await server.tick()) }));
+          return;
+        }
+        const stop = new AbortController();
+        process.once('SIGINT', () => stop.abort());
+        process.once('SIGTERM', () => stop.abort());
+        await server.serve(stop.signal);
+      } finally {
+        await durable.close();
+      }
+    });
+    return;
+  }
+
+  if (command === 'revalidate-quarantined') {
+    const actor = values.actor ?? '';
+    const reason = values.reason ?? '';
+    validateRevalidateRequest({ actor, reason }); // before opening any connection
+    const layer = values.layer === undefined ? undefined : WikiLayer.safeParse(values.layer);
+    if (layer !== undefined && !layer.success) throw new UsageError('--layer is not a wiki layer');
+    const dryRun = values['dry-run'];
+    const request = {
+      actor,
+      reason,
+      dryRun,
+      ...(layer === undefined ? {} : { layer: layer.data }),
+      ...(values['node-id'] === undefined ? {} : { nodeKey: values['node-id'] }),
+      ...(values.season === undefined ? {} : { season: AdmissionSeason.parse(values.season) }),
+    };
+    await withWiki(async (runtime, services) => {
+      // a dry run needs no model router and no durable runtime
+      const durable = dryRun
+        ? undefined
+        : await openDurableCurator(
+            runtime,
+            services,
+            await openModelRouter(runtime, loadAiConfig(process.env)),
+          );
+      try {
+        const lines = await revalidateQuarantined(
+          {
+            layers: services.layers,
+            targets: runtime.repo,
+            verify: (target, version) =>
+              durable === undefined
+                ? Promise.reject(new UsageError('unreachable: no durable runtime on a dry run'))
+                : durable.workflows.verify(target, version),
+            log: logEvent,
+          },
+          request,
+        );
+        for (const line of lines) console.log(JSON.stringify({ command: 'revalidate-quarantined', ...line }));
+        if (lines.some((l) => l.outcome === 'FAILED')) process.exitCode = 1;
+      } finally {
+        await durable?.close();
+      }
     });
     return;
   }

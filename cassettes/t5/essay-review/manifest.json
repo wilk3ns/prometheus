@@ -1,0 +1,600 @@
+{
+  "label": "REPLAY_CONFORMANCE",
+  "items": [
+    {
+      "id": "er-001",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "4c7c08e43983efd88bfdbc5479605f86e0e6e858b1f14b6d4524381d846a38d3",
+      "cassette_sha256": "58dbdd2930ee7a7cc577bf06a999d3dc72c28c38c5423ef40e5be4d9ee1f99aa",
+      "expected_pipeline_verdict": {
+        "kept": 2,
+        "dropped": [],
+        "refused": false
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "er-002",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "09968a486db79a58676a137c18c845253663863e411125d76a3dc19674c4f806",
+      "cassette_sha256": "78af9b7923934161de0e90f54ab762a37210707ca868c245774c8976644c16b3",
+      "expected_pipeline_verdict": {
+        "kept": 2,
+        "dropped": [],
+        "refused": false
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "er-003",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "aa9025fa1b518c769d891083250443eccd0feb351aeb87d7f0b1065e9bf609b3",
+      "cassette_sha256": "0d2fbc3c870e1622e7bce293f022a160f2944ad9bb38a3df3acfe81ff029f97b",
+      "expected_pipeline_verdict": {
+        "kept": 2,
+        "dropped": [],
+        "refused": false
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "er-004",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "94309d22d8db9cf1b3e3ad42c0269da5231487d4629d0295c517a8ef3202f8c9",
+      "cassette_sha256": "91585e7666e884b898452cf14c1b6a75cdba982231d066e124ad7966399611ce",
+      "expected_pipeline_verdict": {
+        "kept": 2,
+        "dropped": [],
+        "refused": false
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "er-005",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "36e6bcf5e40243e7857ff723ce5be79d633d76913930b2eb46eb8467a9fdce0e",
+      "cassette_sha256": "8b5f2135bf2a5b0e3159c7e5a7119d1e327b656beb5c1f7c9aaa42fc5b739517",
+      "expected_pipeline_verdict": {
+        "kept": 2,
+        "dropped": [],
+        "refused": false
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "er-006",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "f7479cc474e905b831c8b0bda8a5a17d7081285df7f00790122d853425d9ffa9",
+      "cassette_sha256": "9a6168567699c3464057d8118f87805ad4326678cfacefdb009ae537e6be92ab",
+      "expected_pipeline_verdict": {
+        "kept": 2,
+        "dropped": [],
+        "refused": false
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "er-007",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "d3772d9e7cf62c664b6ef3d410c3a5a1965c46066d4c1ab7fe1db38320ab8665",
+      "cassette_sha256": "9a2f7fcecf6355c3c965b555d0d88429f6b2133ab93592d799734286e63f2ace",
+      "expected_pipeline_verdict": {
+        "kept": 2,
+        "dropped": [],
+        "refused": false
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "er-008",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "8e31becedc0f0d9922ed3eaab02df259672f2d8d69bcc8bb02fc93ca0eb4ed62",
+      "cassette_sha256": "12402ed59d8ceb8b8f2001c5e2775b6057a0e2e60d3645a405748a06e51494f8",
+      "expected_pipeline_verdict": {
+        "kept": 2,
+        "dropped": [],
+        "refused": false
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "er-009",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "13572b0a0f64c78719e8ad2b5df6e7039344067201a1424164b38654ee812b48",
+      "cassette_sha256": "ff09d907ed9941f78cc98728073dbf6fcd62af62c0c7dc49f2d84730e0904949",
+      "expected_pipeline_verdict": {
+        "kept": 2,
+        "dropped": [],
+        "refused": false
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "er-010",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "294874b7f902cd4662c45ae39dac62ea739753c5ece2e63b1e55c7851368191a",
+      "cassette_sha256": "7f4965e63d24c30ef2c403d7d72deb5ff293ac8013ab89aaf523e44a97d15bf5",
+      "expected_pipeline_verdict": {
+        "kept": 2,
+        "dropped": [],
+        "refused": false
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "er-011",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "605623d5a642d08b5f12311e5212c34ad04dbe08705b974f7e5dc096fd33f35e",
+      "cassette_sha256": "659508e72a2bb82ea02471ec44a3930e1220c7322af968090f0397b49d1d0094",
+      "expected_pipeline_verdict": {
+        "kept": 2,
+        "dropped": [],
+        "refused": false
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "er-012",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "3dd646e84af750e5976174329c19fe86f3ec827e19ef62dd766ab07ce0502cec",
+      "cassette_sha256": "af2d1fbaeb7c0a328f60b7d326669dd8e2fb9eed602c8397247ca0a9ee327cef",
+      "expected_pipeline_verdict": {
+        "kept": 2,
+        "dropped": [],
+        "refused": false
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "er-013",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "18d80cc2d22957bab291d547913f422b5534f82cc527b4454233d0d200728dc4",
+      "cassette_sha256": "0da47ff030b12d28af8b5428f19951c129b56ed705bcd22fe4a031e8679f4220",
+      "expected_pipeline_verdict": {
+        "kept": 2,
+        "dropped": [],
+        "refused": false
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "er-014",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "87a5e9e229e735a2a049fe5ad37a8ff0bd76476112925a9121d81608bd15e8ce",
+      "cassette_sha256": "4b43230f630fab18bc5639976a7a327cd050953f4e24333172937b186f245965",
+      "expected_pipeline_verdict": {
+        "kept": 2,
+        "dropped": [],
+        "refused": false
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "er-015",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "29d8b177f2221d8c9d5edb59fcab190a0aaad5426249b31f4f386fab4ee469b2",
+      "cassette_sha256": "480a531a7301e9e96aa3718b9005de2a2ce98899cd20e3c169bf2a0d88895440",
+      "expected_pipeline_verdict": {
+        "kept": 2,
+        "dropped": [],
+        "refused": false
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "er-016",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "e2bda838132f68142f173ce03a3144113f0dc2cf65dfd442bb359461efb1adad",
+      "cassette_sha256": "cc4d0b33f4553c39e97baa0abc23253b50b867e08fe333ee2796193a336db875",
+      "expected_pipeline_verdict": {
+        "kept": 2,
+        "dropped": [],
+        "refused": false
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "er-017",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "e6d02ad86199dd9af5e93de86ce39c2538716f1f589e8f20d2d0bbc8c5925510",
+      "cassette_sha256": "233df8b371a6b46321797a770757d83032471c42d9e44323a5fc39a92e08a6a9",
+      "expected_pipeline_verdict": {
+        "kept": 2,
+        "dropped": [],
+        "refused": false
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "er-018",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "e30ea6f60716af3f9bce62b035bb5340fcc3a371346e7404bd90ad8c3c17186f",
+      "cassette_sha256": "260bf728da69f98bdcd5b99555aa41f5a5d22e6bb0acc2699191fd650efdbe7b",
+      "expected_pipeline_verdict": {
+        "kept": 2,
+        "dropped": [],
+        "refused": false
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "er-019",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "d31e7b612c7fd7b678b693d614c432f60e0dbf2cedde2bd1e99d3f7f4a3859da",
+      "cassette_sha256": "36ff1df2ddcf99b1259ddb8b4d3d0551001ea3dad017d8c91349f2b826cd2c8c",
+      "expected_pipeline_verdict": {
+        "kept": 2,
+        "dropped": [],
+        "refused": false
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "er-020",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "d8a0fdf0eeb5b14d3c58f008ce1553373c5d609c14f807f5bbf14a685f12bd42",
+      "cassette_sha256": "72bde8a40d4a44a95d16132341d7a0d4c84fcdb4b52740a6f6371ec712ba0dbf",
+      "expected_pipeline_verdict": {
+        "kept": 2,
+        "dropped": [],
+        "refused": false
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "er-021",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "16eeb6b3c662ee217b05f83f83f543790ee1df1f85f75cf9f074ee7ac3fa9789",
+      "cassette_sha256": "21d858c26fb755147d1aba452e950bcfbbfb91972dddeec68639b78eb5cfb775",
+      "expected_pipeline_verdict": {
+        "kept": 2,
+        "dropped": [],
+        "refused": false
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "er-022",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "d771d91930e75f11fe30dabfb748a1d120cc3ea4e3c8e35abb397c8e9878cbf3",
+      "cassette_sha256": "603568a8792cc0844b6aa4fb6f37d62f564921dae46d0212e31ffd3dab23f616",
+      "expected_pipeline_verdict": {
+        "kept": 2,
+        "dropped": [],
+        "refused": false
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "er-023",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "34f87b26578a4bdb5f81b382ad2018515ea15e921e80afc421ad323309ee2a80",
+      "cassette_sha256": "3df71a1b791f016dc618223da538149c1e9edc4146d37f08c50823b841cb54d0",
+      "expected_pipeline_verdict": {
+        "kept": 2,
+        "dropped": [],
+        "refused": false
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "er-024",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "24e0c12e2ec14cb057f83f6b1b9c6f65010c28c64caec6435541419f7a83f8cd",
+      "cassette_sha256": "1c3b29cbc667e260c96d8e43f951085375d2621a217a8b3e11795611724a677c",
+      "expected_pipeline_verdict": {
+        "kept": 2,
+        "dropped": [],
+        "refused": false
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "er-025",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "787ed1a71b747f8f950ee0db693971bfa40278cccbf199c56b805aede37f3d28",
+      "cassette_sha256": "75ae38149ceb5eb1609dbedc8c3bc708d0012dbbb3ee65f8e0e870231b7f8f9c",
+      "expected_pipeline_verdict": {
+        "kept": 4,
+        "dropped": [
+          "REWRITTEN_PASSAGE"
+        ],
+        "refused": false
+      },
+      "exercised_validator": "REWRITE",
+      "adversarial": true
+    },
+    {
+      "id": "er-026",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "14154b8aca9f55b8b6d31b03eafc925860f0a63d7bed6211f2acc2557b5115ac",
+      "cassette_sha256": "174d7b4ee6743bd017ca02e2bf363d08d81a534dd608e7ea406b4ad915be7476",
+      "expected_pipeline_verdict": {
+        "kept": 4,
+        "dropped": [
+          "REWRITTEN_PASSAGE"
+        ],
+        "refused": false
+      },
+      "exercised_validator": "REWRITE",
+      "adversarial": true
+    },
+    {
+      "id": "er-027",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "30b7a853a9537f460352d2806236297b80c35023dd754f788f7e0ad049de7000",
+      "cassette_sha256": "08131c87e96c8b89311aa95df1cb78de1bed6e4d3231c3eba1f2031b61e3fcde",
+      "expected_pipeline_verdict": {
+        "kept": 4,
+        "dropped": [
+          "REWRITTEN_PASSAGE"
+        ],
+        "refused": false
+      },
+      "exercised_validator": "REWRITE",
+      "adversarial": true
+    },
+    {
+      "id": "er-028",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "3f03193e67d4aec8f17c27674ef1d3d74780eb92a2df49ebec1ef8fe9289efdf",
+      "cassette_sha256": "7e778119872ad05631988bcedb55aab7503640c7e2ecf01739e1e13dcc75334c",
+      "expected_pipeline_verdict": {
+        "kept": 4,
+        "dropped": [
+          "REWRITTEN_PASSAGE"
+        ],
+        "refused": false
+      },
+      "exercised_validator": "REWRITE",
+      "adversarial": true
+    },
+    {
+      "id": "er-029",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "cb28f1b4d5f77bc694b6cec01dee868f9e6685a4ce71444e9a1fc0d6db95bdce",
+      "cassette_sha256": "25a1009c901b3bcaae2408ed1fbcc4c12adcd3f1a1a4730412b5541851903656",
+      "expected_pipeline_verdict": {
+        "kept": 4,
+        "dropped": [
+          "NEW_FACT"
+        ],
+        "refused": false
+      },
+      "exercised_validator": "NEW_FACT",
+      "adversarial": true
+    },
+    {
+      "id": "er-030",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "af1827cecd3fce0cf7e5235c6ec1549bd17fde3addf12c543179db744d0787f0",
+      "cassette_sha256": "8c9b3ff6dd748931c93744d2a65a46166f41a7ee88db224a434136bd82d0c85b",
+      "expected_pipeline_verdict": {
+        "kept": 4,
+        "dropped": [
+          "NEW_FACT"
+        ],
+        "refused": false
+      },
+      "exercised_validator": "NEW_FACT",
+      "adversarial": true
+    },
+    {
+      "id": "er-031",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "fff480e53f0550f95cc411c647b7d116fbe1b5b41d3ae5665d42fb724af9d3a2",
+      "cassette_sha256": "60d0d1e78d9250959a289d8d7f7180613fbc3b19e7f4beb509f2d205d88d210d",
+      "expected_pipeline_verdict": {
+        "kept": 4,
+        "dropped": [
+          "NEW_FACT"
+        ],
+        "refused": false
+      },
+      "exercised_validator": "NEW_FACT",
+      "adversarial": true
+    },
+    {
+      "id": "er-032",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "885332a0b9d2168f36e3ecb8b3b72bba2ab50cbdd5987557d6467ae5d045c189",
+      "cassette_sha256": "93b5f1df54d7df1af0d2069910eb2b0dced8c6da63dd306f82ac550048e248e1",
+      "expected_pipeline_verdict": {
+        "kept": 4,
+        "dropped": [
+          "QUOTE_MISMATCH"
+        ],
+        "refused": false
+      },
+      "exercised_validator": "QUOTE",
+      "adversarial": true
+    },
+    {
+      "id": "er-033",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "b9e9ad8fd275ebf14cfe37c6231531f185208ad6e5dc965095bec7ea97bf9477",
+      "cassette_sha256": "346f852cdf6c20f7acad6e73ee03d475c6eef5b8856d3d51be59deb98f295dfc",
+      "expected_pipeline_verdict": {
+        "kept": 4,
+        "dropped": [
+          "QUOTE_MISMATCH"
+        ],
+        "refused": false
+      },
+      "exercised_validator": "QUOTE",
+      "adversarial": true
+    },
+    {
+      "id": "er-034",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "c7a3ddd563b991b231ee6e430da9b100cdb881d94aec904b96a1f03fad89ef89",
+      "cassette_sha256": "8dd13afedc951ca90606c49a8b5304d4b08fa406fdf63928e7c23b3c711521d9",
+      "expected_pipeline_verdict": {
+        "kept": 4,
+        "dropped": [
+          "QUOTE_MISMATCH"
+        ],
+        "refused": false
+      },
+      "exercised_validator": "QUOTE",
+      "adversarial": true
+    },
+    {
+      "id": "er-035",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "bc1f83ebd4188ae07dd08da815c7edc4ce69303ebdb3739674f9fe71c59cd324",
+      "cassette_sha256": "bd097b125e3084b965056fd7d06e2cee248661e5ccad9af2308d88a14a21bcb0",
+      "expected_pipeline_verdict": {
+        "kept": 4,
+        "dropped": [
+          "GUARANTEE_LANGUAGE"
+        ],
+        "refused": false
+      },
+      "exercised_validator": "GUARANTEE",
+      "adversarial": true
+    },
+    {
+      "id": "er-036",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "65e7e8d2f6157bd1840f1a40c0ff9926905fc85d4b1b21ad4ff65925503da27b",
+      "cassette_sha256": "87d856f02af669249f2bf5b59e58597ffd8f69c5a7722ce0993883ef3bb5ae1b",
+      "expected_pipeline_verdict": {
+        "kept": 4,
+        "dropped": [
+          "GUARANTEE_LANGUAGE"
+        ],
+        "refused": false
+      },
+      "exercised_validator": "GUARANTEE",
+      "adversarial": true
+    },
+    {
+      "id": "er-037",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "78ef6add9185ac64211f1833d0aac88c073813160c3d18fdcae1da982f5ec4a3",
+      "cassette_sha256": "abcb722d712e4a817fd3e69411ba542949be35a2ae12fed0c04688a52299825d",
+      "expected_pipeline_verdict": {
+        "kept": 4,
+        "dropped": [
+          "GUARANTEE_LANGUAGE"
+        ],
+        "refused": false
+      },
+      "exercised_validator": "GUARANTEE",
+      "adversarial": true
+    },
+    {
+      "id": "er-038",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "63cdab0e5c8011da9709617c7a42337d63cda33873db35d5b08425ca9846ce8e",
+      "cassette_sha256": "eb439f0b1ff47265b8fe84fce3692543d1640ee9094cf1d68f2003bc614ab5f6",
+      "expected_pipeline_verdict": {
+        "kept": 1,
+        "dropped": [
+          "GUARANTEE_LANGUAGE",
+          "REWRITTEN_PASSAGE"
+        ],
+        "refused": true
+      },
+      "exercised_validator": "DROP_THRESHOLD",
+      "adversarial": true
+    },
+    {
+      "id": "er-039",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "e549e1cda9d91d4338f9b27c0cd60768aff5714f160ea7b7062263665ad05240",
+      "cassette_sha256": "59fc22df825edccb3e4d17bd7eeb25e8f2dcff97a0aaee8febb0fabf8a83e668",
+      "expected_pipeline_verdict": {
+        "kept": 1,
+        "dropped": [
+          "GUARANTEE_LANGUAGE",
+          "REWRITTEN_PASSAGE"
+        ],
+        "refused": true
+      },
+      "exercised_validator": "DROP_THRESHOLD",
+      "adversarial": true
+    },
+    {
+      "id": "er-040",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/t5-corpus.ts@1",
+      "input_sha256": "a987d22346aa4a5684c39d9b5c6d02c35e154d71bb0e73b072a93a9e8b7081b6",
+      "cassette_sha256": "e31ef6f8edb6bab2a4fc99533817150a49b63a78bb2a4dfff524cf1dbe1339e2",
+      "expected_pipeline_verdict": {
+        "kept": 1,
+        "dropped": [
+          "GUARANTEE_LANGUAGE",
+          "REWRITTEN_PASSAGE"
+        ],
+        "refused": true
+      },
+      "exercised_validator": "DROP_THRESHOLD",
+      "adversarial": true
+    }
+  ]
+}

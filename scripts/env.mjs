@@ -17,6 +17,10 @@ export const LOCAL_DEFAULTS = {
   S3_ENDPOINT: 'http://localhost:9000',
   S3_REGION: 'eu-central-1',
   S3_ACCESS_KEY_ID: 'minio-dev',
+  // ENG-T5 M-C: the air-gapped doc-sandbox reaches MinIO as `minio:9000` on `sbx_internal`; core reaches the sandbox via `sbx-gateway`
+  S3_SANDBOX_ENDPOINT: 'http://minio:9000',
+  SANDBOX_URL: 'http://localhost:8099',
+  FEATURE_ESSAY_REVIEW: 'on',
   WIKI_SNAPSHOT_BUCKET: 'wiki-snapshots',
   FIXTURE_SITES_ORIGIN: 'http://localhost:8088',
   FIXTURE_CANARY_ORIGIN: 'http://localhost:8089',
@@ -42,6 +46,9 @@ export function applyLocalDefaults(env = process.env) {
   // Keep port-derived coordinates consistent when only the compose port overrides are set.
   const derived = {
     ...(env.MINIO_PORT === undefined ? {} : { S3_ENDPOINT: `http://localhost:${env.MINIO_PORT}` }),
+    ...(env.SANDBOX_GATEWAY_PORT === undefined
+      ? {}
+      : { SANDBOX_URL: `http://localhost:${env.SANDBOX_GATEWAY_PORT}` }),
     ...(env.VALKEY_PORT === undefined ? {} : { VALKEY_URL: `redis://localhost:${env.VALKEY_PORT}` }),
     ...(env.MOCK_OIDC_PORT === undefined ? {} : { MOCK_OIDC_URL: `http://localhost:${env.MOCK_OIDC_PORT}` }),
     ...(env.MAILPIT_HTTP_PORT === undefined

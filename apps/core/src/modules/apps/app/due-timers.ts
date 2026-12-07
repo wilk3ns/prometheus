@@ -21,7 +21,8 @@ export type TimerKind =
   | 'PORTAL_CHECK_7D'
   | 'DEADLINE_14D'
   | 'DEADLINE_72H'
-  | 'APP_DEADLINE';
+  | 'APP_DEADLINE'
+  | 'BLUEPRINT_CONSOLIDATE_3M';
 
 export interface DueTimer {
   readonly id: string;

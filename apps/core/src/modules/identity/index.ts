@@ -11,6 +11,7 @@ export type {
   AccountEraser,
   AccessTokenPort,
   IdentityStore,
+  PendingDeletion,
   IdempotencyStore,
   IdempotencyBegin,
 } from './app/ports.js';

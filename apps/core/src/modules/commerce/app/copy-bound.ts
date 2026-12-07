@@ -170,7 +170,7 @@ export function renderParentInvite(args: {
   };
 }
 
-/** `email.refund_or_credit.*`; the outcome summary is the verbatim Scenario A button label of the executed choice. */
+/** `email.refund_or_credit.*`; the outcome summary is the verbatim `email.refund_or_credit.outcome_*` label of the executed choice. */
 export function renderRefundOrCredit(args: {
   readonly locale: Locale;
   readonly orderRef: string;
@@ -180,11 +180,11 @@ export function renderRefundOrCredit(args: {
   readonly portalUrl: string;
 }): RenderedMail {
   const amount = eurAmount(args.amountCents);
-  const summary = renderCopy(
+  const summary = copyText(
     args.locale,
-    args.choice === 'SWAP_CREDIT' ? 'scenario_a.btn_swap' : 'scenario_a.btn_refund',
-    { amount_eur: amount },
-    { escape: 'none' },
+    args.choice === 'SWAP_CREDIT'
+      ? 'email.refund_or_credit.outcome_swap_credit'
+      : 'email.refund_or_credit.outcome_card_refund',
   );
   return {
     subject: renderCopy(

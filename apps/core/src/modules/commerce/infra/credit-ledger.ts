@@ -4,6 +4,7 @@ import type { IdGen } from '@prometheus/kernel';
 import { sql, type Transaction } from 'kysely';
 import { scheduleTimerIn } from '../../apps/index.js';
 import type { CreditAllocation } from '../domain/pricing.js';
+import { assertOwnerLocked } from './lock-set.js';
 
 /**
  * The ONLY write path into `commerce.credit_ledger`: the SECURITY DEFINER functions of migration 0005 (app_core has
@@ -82,6 +83,20 @@ export async function consumeForOrderIn(trx: Trx, orderId: string): Promise<numb
   return rows[0]?.n ?? 0;
 }
 
+/** The applicant who owns a ledger row (a head or its root share the owner). */
+async function ownerOfEntry(trx: Trx, entryId: string): Promise<string | undefined> {
+  const r = await trx
+    .selectFrom('commerce.credit_ledger')
+    .select('applicant_id')
+    .where('id', '=', entryId)
+    .executeTakeFirst();
+  return r?.applicant_id;
+}
+
+/**
+ * Every transition asserts that THIS transaction holds L1 of the head's owner (H6 / M-12 tracer): a path that forgot a
+ * referrer in its lock set fails here instead of moving someone else's credit under a lock it never took.
+ */
 export async function creditTransitionIn(
   trx: Trx,
   ids: IdGen,
@@ -90,6 +105,8 @@ export async function creditTransitionIn(
   reasonCode: 'VEST_RESULT' | 'EXPIRY' | 'OPS_CORRECTION',
   justification?: string,
 ): Promise<string> {
+  const owner = await ownerOfEntry(trx, headId);
+  if (owner !== undefined) assertOwnerLocked(trx, owner);
   const id = ids.next();
   await sql`SELECT commerce.credit_transition(
       ${headId}::uuid, ${id}::uuid, ${to}, ${reasonCode}, ${justification ?? null}::text)`.execute(trx);
@@ -108,6 +125,8 @@ export async function clawbackUpToIn(
   capCents: bigint,
   justification: string,
 ): Promise<bigint> {
+  const owner = await ownerOfEntry(trx, headId);
+  if (owner !== undefined) assertOwnerLocked(trx, owner);
   const { rows } = await sql<{ taken: string }>`SELECT commerce.credit_clawback_up_to(
       ${headId}::uuid, ${ids.next()}::uuid, ${ids.next()}::uuid, ${capCents.toString()}::bigint,
       ${justification}::text)::text AS taken`.execute(trx);
@@ -213,4 +232,40 @@ export async function forfeitApplicantCreditsIn(
     ended += 1;
   }
   return { ended };
+}
+
+/**
+ * The ONLY writer of `commerce.cac_payout.status` transitions from a commerce transaction (H6 tracer): the referee order's
+ * buyer must be held (L1) by the caller. `where` picks the payout by id or by the order it hangs off; only rows still in
+ * `from` move (CAS), the moved ids are returned.
+ */
+export async function transitionPayoutsIn(
+  trx: Trx,
+  where: { readonly payoutId: string } | { readonly refereeOrderId: string },
+  from: 'PENDING_VEST',
+  to: 'CLAWED_BACK' | 'APPROVED',
+): Promise<string[]> {
+  const ref = await trx
+    .selectFrom('commerce.cac_payout as p')
+    .innerJoin('commerce.order as o', 'o.id', 'p.referee_order_id')
+    .select('o.applicant_id')
+    .$call((q) =>
+      'payoutId' in where
+        ? q.where('p.id', '=', where.payoutId)
+        : q.where('p.referee_order_id', '=', where.refereeOrderId),
+    )
+    .execute();
+  for (const r of ref) if (r.applicant_id !== null) assertOwnerLocked(trx, r.applicant_id);
+  const moved = await trx
+    .updateTable('commerce.cac_payout')
+    .set({ status: to })
+    .$call((q) =>
+      'payoutId' in where
+        ? q.where('id', '=', where.payoutId)
+        : q.where('referee_order_id', '=', where.refereeOrderId),
+    )
+    .where('status', '=', from)
+    .returning('id')
+    .execute();
+  return moved.map((m) => m.id);
 }

@@ -17,6 +17,8 @@ const env = {
   PG_DATABASE: 'p',
   SECRETS_DIR: resolve(tmpdir(), 'prometheus-secrets'),
   VALKEY_URL: 'redis://localhost:6379',
+  S3_ENDPOINT: 'http://localhost:9000',
+  S3_ACCESS_KEY_ID: 'minio-dev',
   MOCK_OIDC_URL: 'http://localhost:9999',
   GOOGLE_OIDC_CLIENT_IDS: 'g',
   APPLE_OIDC_CLIENT_IDS: 'a',
@@ -103,5 +105,25 @@ describe('[Q1] VAT TIN configuration and rates', () => {
     };
     const r = priceCart(base);
     expect(r.ok && r.priced.totals.vat).toBeGreaterThan(0n);
+  });
+});
+
+/** [T5-L] the vault object store is a LOCAL-profile concern: the Azure profile sets no S3 variable, and half a pair is refused. */
+describe('[T5-L] S3 settings of the vault store are optional as a pair', () => {
+  const noS3 = Object.fromEntries(
+    Object.entries(env).filter(([k]) => k !== 'S3_ENDPOINT' && k !== 'S3_ACCESS_KEY_ID'),
+  );
+  it('boots without any S3 variable (vaultBlobs undefined); with both it carries the buckets', () => {
+    expect(loadCoreConfig(noS3).vaultBlobs).toBeUndefined();
+    expect(loadCoreConfig(env).vaultBlobs).toMatchObject({
+      endpoint: 'http://localhost:9000',
+      accessKeyId: 'minio-dev',
+      quarantineBucket: 'quarantine',
+      cleanVaultBucket: 'clean-vault',
+    });
+  });
+  it('control: only one of the pair is a boot error', () => {
+    expect(() => loadCoreConfig({ ...noS3, S3_ENDPOINT: 'http://localhost:9000' })).toThrow(ConfigError);
+    expect(() => loadCoreConfig({ ...noS3, S3_ACCESS_KEY_ID: 'minio-dev' })).toThrow(ConfigError);
   });
 });

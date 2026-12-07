@@ -1,12 +1,16 @@
 import type { OidcProvider } from '@prometheus/contracts';
 import type {
   BotProtectionPort,
+  CachePort,
   EdgeContextPort,
   IdentityProviderPort,
   MailTransportPort,
   PaymentPort,
   RateLimitPort,
+  SandboxClientPort,
   SecretsPort,
+  VaultBlobStorePort,
+  VaultBlobs,
   VoiceAgentPort,
 } from '@prometheus/infra-ports';
 
@@ -24,5 +28,13 @@ export interface CoreAdapters {
   readonly rateLimit: RateLimitPort;
   readonly payments: PaymentPort;
   readonly edge: EdgeContextPort;
+  /** Valkey cache of compiled blueprints (non-authoritative; absent = every WF-02 compile reads the database). */
+  readonly blueprintCache?: CachePort;
+  /** The vault's object buckets, deletion side only (the blob-erasure outbox drainer). */
+  readonly vaultBlobs: VaultBlobs;
+  /** Presigned access to the vault buckets. Absent until the production object store is composed (T8): the document pipeline then answers 503. */
+  readonly vaultStore?: VaultBlobStorePort;
+  /** The air-gapped doc-sandbox client (ES256-signed jobs). Absent = no document pipeline. */
+  readonly sandbox?: SandboxClientPort;
   close(): Promise<void>;
 }

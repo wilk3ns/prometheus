@@ -236,6 +236,15 @@ export function identityRoutes(auth: AuthService, profile: ProfileService): Rout
       handler: async (c) => c.json(await profile.telegramLink(principal(c).applicantId), 201),
     },
     {
+      // U-T4-1: a paused deletion request can be withdrawn in one tap (Idempotency-Key honoured, safe to repeat)
+      method: 'POST',
+      path: '/api/v1/account/delete-cancel',
+      audience: 'app',
+      idempotent: true,
+      replayView: replayPick('cancelled'),
+      handler: async (c) => c.json(await profile.cancelDeletion(principal(c).applicantId)),
+    },
+    {
       method: 'DELETE',
       path: '/api/v1/account',
       audience: 'app',

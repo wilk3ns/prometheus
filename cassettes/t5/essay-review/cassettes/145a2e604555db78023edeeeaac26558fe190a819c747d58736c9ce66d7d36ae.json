@@ -1,0 +1,17 @@
+{
+  "key": "145a2e604555db78023edeeeaac26558fe190a819c747d58736c9ce66d7d36ae",
+  "material": {
+    "route": "RTE-essay.review",
+    "promptHash": "c78b164834c87c0e899878d846d52fe74edccb030f31357738d760b48f25008b",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "082ba8c8d6eb083c48b838233a8917314a40d31444647415b2b1cfc0f462c6f6"
+  },
+  "note": "t5 essay-review er-007",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"comments\":[{\"start\":0,\"end\":97,\"quote\":\"My interest in engineering began when I repaired my grandfather's old radio at the age of twelve.\",\"category\":\"CLARITY\",\"comment\":\"What exactly drew you to this, and when did you first notice it?\"},{\"start\":98,\"end\":193,\"quote\":\"I taught myself control theory from open lectures and applied it to a self-balancing prototype.\",\"category\":\"SPECIFICITY\",\"comment\":\"What was your own part in this, and what did you learn from it?\"}],\"overall\":[]}",
+    "inputTokens": 900,
+    "outputTokens": 420
+  }
+}

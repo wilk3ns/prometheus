@@ -32,26 +32,36 @@ const VENDOR_OWNERS = [
   {
     sdk: '@aws-sdk',
     path: '(^|/)node_modules/@aws-sdk/',
-    owner: '^packages/infra-adapters/local/s3-blob-store[.]ts$',
+    owner: '^packages/infra-adapters/local/s3-(blob|vault)-store[.]ts$',
   },
   {
     sdk: 'iovalkey',
     path: '(^|/)node_modules/iovalkey/',
     owner: '^packages/infra-adapters/(local/valkey-cache|valkey/valkey-rate-limiter)[.]ts$',
   },
-  { sdk: '@azure', path: '(^|/)node_modules/@azure/', owner: '^packages/infra-adapters/azure/' },
+  {
+    sdk: '@azure',
+    path: '(^|/)node_modules/@azure/',
+    owner: '^packages/infra-adapters/(azure/|test/azure-)',
+  },
   {
     sdk: 'pg',
     path: '(^|/)node_modules/pg/',
-    // the pool factory, plus the one test-only fault-injection module of the same package (connection-loss ITs)
-    owner: '^packages/db/(src/factory|test/pg-fault-support)[.]ts$',
+    // the pool factory, plus the two test-only modules of the same package (connection-loss ITs, raw login-role sessions)
+    owner: '^packages/db/(src/factory|test/pg-fault-support|test/raw-login)[.]ts$',
   },
   {
     sdk: 'kysely',
     path: '(^|/)node_modules/kysely/',
     owner:
-      '^(packages/db/(src|test)/|packages/ai/src/econ/kysely-|packages/ai/test/|apps/wiki-curator/src/persistence/|apps/wiki-curator/test/|apps/core/src/modules/[^/]+/infra/|apps/core/test/)',
+      '^(packages/db/(src|test)/|packages/ai/src/econ/kysely-|packages/ai/test/|apps/wiki-curator/src/persistence/|apps/wiki-curator/test/|apps/core/src/modules/[^/]+/infra/|apps/core/test/|' +
+      // EXCEPTIONS found when the rule became live (T5 M-B HIGH-3; it had been inert): pre-T5 transactional code outside infra/.
+      // An enumerated list so it cannot grow silently; architect to rule: move behind infra/ or accept (FYI in the M-B handoff)
+      'apps/core/src/modules/commerce/settlement/(audit|deletion-audit|orphan-intents|reservation-healer|resolution|webhooks)[.]ts$|' +
+      'apps/core/src/modules/identity/app/ports[.]ts$)',
   },
+  // TECH_CONSULT-9 H8: the independent ICAO oracle exists for the test tree only; src/ must never import it
+  { sdk: 'mrz', path: '(^|/)node_modules/mrz/', owner: '^apps/core/test/' },
   { sdk: 'openai', path: '(^|/)node_modules/openai/', owner: '^packages/ai/src/adapters/openai[.]ts$' },
   {
     sdk: '@google/genai',
@@ -62,7 +72,7 @@ const VENDOR_OWNERS = [
     sdk: '@dbos-inc',
     path: '(^|/)node_modules/@dbos-inc/',
     owner:
-      '^(apps/wiki-curator/src/curator/(workflows|durable)|apps/core/src/(durable/dbos|modules/intake/infra/post-call-workflow|modules/commerce/infra/commerce-workflows))[.]ts$',
+      '^(apps/wiki-curator/src/curator/(workflows|durable)|apps/core/src/(durable/dbos|modules/intake/infra/post-call-workflow|modules/apps/infra/dbos-blueprint|modules/vault/infra/dbos-validate)|apps/core/test/support/dbos-survival-child)[.]ts$',
   },
   {
     sdk: 'hono',
@@ -165,6 +175,18 @@ module.exports = {
       },
     },
     {
+      name: 'core-app-layer-never-imports-infra',
+      comment:
+        'the app/ layer of a core module owns its ports and never imports its own infra/ (ENG-01 section 1: dependencies point inward; T5 M-B LOW-1)',
+      severity: 'error',
+      // the one pre-existing T4 breach (two type-only imports) is named, not hidden; it may not grow
+      from: {
+        path: '^apps/core/src/modules/([^/]+)/app/',
+        pathNot: '^apps/core/src/modules/commerce/app/erasure-service[.]ts$',
+      },
+      to: { path: '^apps/core/src/modules/$1/infra/' },
+    },
+    {
       name: 'packages-never-import-apps',
       severity: 'error',
       from: { path: '^packages/' },
@@ -229,6 +251,23 @@ module.exports = {
       to: { path: '^apps/wiki-curator/src/persistence/kysely-' },
     },
     {
+      name: 'doc-sandbox-is-air-gapped-code',
+      comment:
+        'ENG-T5 5.1 / Gate 1: the only process that parses an untrusted document has ZERO database, durable-workflow, cache or vendor-SDK code, and imports nothing from the monorepo',
+      severity: 'error',
+      from: { path: '^apps/doc-sandbox/src/' },
+      to: {
+        path: '^(packages|apps)/(?!doc-sandbox/)|(^|/)node_modules/(pg|pg-[a-z]+|kysely|@dbos-inc|iovalkey|ioredis|redis|@aws-sdk|@smithy|stripe|openai|@google|@azure|hono|jose|nodemailer)(/|$)',
+      },
+    },
+    {
+      name: 'nothing-imports-doc-sandbox',
+      comment: 'the sandbox is reached over its signed HTTP envelope only, never imported',
+      severity: 'error',
+      from: { path: '^(apps/core|apps/wiki-curator|packages)/', pathNot: '/test/' },
+      to: { path: '^apps/doc-sandbox/' },
+    },
+    {
       name: 'no-test-imports-in-src',
       severity: 'error',
       from: { path: '/src/' },
@@ -237,7 +276,9 @@ module.exports = {
   ],
   options: {
     doNotFollow: { path: 'node_modules' },
-    exclude: { path: '(^|/)(dist|\\.turbo)/' },
+    // workspace build output only: an unanchored `dist` would also drop every vendor package whose types resolve to
+    // `node_modules/<sdk>/dist/*.d.ts`, silently erasing those edges from the vendor-confinement rules (T5 M-B HIGH-3)
+    exclude: { path: '^(packages|apps)/[^/]+/(dist|\\.turbo)/' },
     tsPreCompilationDeps: true,
     tsConfig: { fileName: 'tsconfig.base.json' },
     enhancedResolveOptions: {

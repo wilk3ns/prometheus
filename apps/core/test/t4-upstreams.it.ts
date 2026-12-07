@@ -56,18 +56,19 @@ describe('[T4-G8] T4 upstream rulings and carry-ins', () => {
   const db = () => h.runtime.db;
   const fake = () => h.runtime.adapters.voiceFake;
 
-  it('[CARRY-C1][5c] every app function pins a pg_catalog-first search_path; SECURITY DEFINER ones are owned by the migrator', async () => {
+  it('[CARRY-C1][5c][T5-A6] every app function pins a pg_catalog-first search_path; SECURITY DEFINER ones are owned by the NON-superuser migrator role', async () => {
     const { rows } = await sql<{ fn: string; secdef: boolean; owner: string; config: string | null }>`
       SELECT n.nspname || '.' || p.proname AS fn, p.prosecdef AS secdef, pg_get_userbyid(p.proowner) AS owner,
              array_to_string(p.proconfig, ',') AS config
         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-       WHERE n.nspname IN ('wiki','econ','identity','intake','matching','commerce','compliance','apps')`.execute(
+       WHERE n.nspname IN ('wiki','econ','identity','intake','matching','commerce','compliance','apps','vault')`.execute(
       db(),
     );
     expect(rows.length).toBeGreaterThanOrEqual(20);
     const unpinned = rows.filter((r) => !(r.config ?? '').startsWith('search_path=pg_catalog,'));
     expect(unpinned.map((r) => r.fn)).toEqual([]);
-    const migrator = process.env['PG_ADMIN_USER'] ?? 'postgres';
+    // A6 (ENG-T5): the dbmate superuser no longer owns anything; the NOLOGIN, non-superuser `migrator` does
+    const migrator = 'migrator';
     const definers = rows.filter((r) => r.secdef);
     expect(definers.length).toBeGreaterThanOrEqual(14);
     expect(definers.filter((r) => r.owner !== migrator).map((r) => `${r.fn}:${r.owner}`)).toEqual([]);

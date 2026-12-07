@@ -9,6 +9,7 @@ import {
   type PaymentPort,
   type RefundFacts,
 } from '@prometheus/infra-ports';
+import type { BlueprintResolutionPort } from '../../apps/index.js';
 import { KIND_PRIORITY, vendorPendingPollMs, type ObligationKind } from '../domain/obligations.js';
 import { PROCESSING_REARM_ALERT, PROCESSING_REARM_MS } from '../domain/rules.js';
 import type { CommerceRunner } from '../infra/commerce-runner.js';
@@ -31,6 +32,8 @@ export interface HandlerDeps {
   readonly paid: PaidCommitter;
   readonly writer: ObligationWriter;
   readonly receipts: ReceiptSender;
+  /** M4: told AFTER the paying commit which applications it created (WF-02 starts per application). */
+  readonly blueprint: BlueprintResolutionPort;
   readonly vendor: PaymentPort;
   readonly log: (event: Record<string, unknown>) => void;
 }
@@ -102,6 +105,14 @@ export class SettlementHandlers {
       case 'TRANSIENT':
         return { kind: 'REARM', error: out.reason };
       case 'SETTLED':
+        for (const applicationId of out.startedApplications) {
+          try {
+            await this.d.blueprint.start(applicationId);
+          } catch {
+            // the payment is committed and final (the WF-21 `blueprintRestart` sweep starts WF-02 for any application still PAID_RESOLVING_REQ after 2 min with no workflow row)
+            this.d.log({ event: 'BLUEPRINT_START_FAILED', severity: 'P1', applicationId });
+          }
+        }
         return { kind: 'DONE' };
     }
   }

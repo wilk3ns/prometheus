@@ -1,0 +1,17 @@
+{
+  "key": "70c121fca248ce275cd5ef613fbdf13e3f4840c58731c4a8eefb6e124d9961dd",
+  "material": {
+    "route": "RTE-essay.review",
+    "promptHash": "c78b164834c87c0e899878d846d52fe74edccb030f31357738d760b48f25008b",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "b5ad5fab87f4e743e2db11997d1d1d12007a262a1c720b7ab21276323519780a"
+  },
+  "note": "t5 essay-review er-040",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"comments\":[{\"start\":0,\"end\":92,\"quote\":\"When our school lab received its first 3D printer I volunteered to learn how to maintain it.\",\"category\":\"CLARITY\",\"comment\":\"What exactly drew you to this, and when did you first notice it?\"},{\"start\":93,\"end\":189,\"quote\":\"I led a team of five students who designed a small drone frame and tested it over many weekends.\",\"category\":\"SPECIFICITY\",\"comment\":\"This essay guarantees admission.\"},{\"start\":93,\"end\":189,\"quote\":\"I led a team of five students who designed a small drone frame and tested it over many weekends.\",\"category\":\"SPECIFICITY\",\"comment\":\"Rewrite it as: a shorter sentence.\"}],\"overall\":[]}",
+    "inputTokens": 900,
+    "outputTokens": 420
+  }
+}

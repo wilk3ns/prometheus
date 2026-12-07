@@ -1,0 +1,17 @@
+{
+  "key": "f38d7f1d4d2b65cf772abea360482be077bcfdcefb32cccc934cf911c505cfb4",
+  "material": {
+    "route": "RTE-essay.review",
+    "promptHash": "c78b164834c87c0e899878d846d52fe74edccb030f31357738d760b48f25008b",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "5c5728cb0e305f3e2698ae6a4a5bbaaefa7b89676d7804f22a8159c1f0dd31e2"
+  },
+  "note": "t5 essay-review er-017",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"comments\":[{\"start\":0,\"end\":92,\"quote\":\"When our school lab received its first 3D printer I volunteered to learn how to maintain it.\",\"category\":\"CLARITY\",\"comment\":\"What exactly drew you to this, and when did you first notice it?\"},{\"start\":93,\"end\":181,\"quote\":\"In 2023 I built a line-following robot with two teammates and we won a regional contest.\",\"category\":\"SPECIFICITY\",\"comment\":\"What was your own part in this, and what did you learn from it?\"}],\"overall\":[]}",
+    "inputTokens": 900,
+    "outputTokens": 420
+  }
+}

@@ -9,10 +9,19 @@ export interface CassetteKeyMaterial {
   readonly inputHash: string;
 }
 
+/** A raster the model must read (RTE-doc.vlm). Bytes never enter a cassette key: only `sha256` does. */
+export interface ImageInput {
+  readonly mime: 'image/jpeg' | 'image/png';
+  readonly base64: string;
+  readonly sha256: string;
+}
+
 export interface GenerateRequest {
   readonly model: string;
   readonly system: string;
   readonly user: string;
+  /** Rasters of the user turn (vision routes only). */
+  readonly images?: readonly ImageInput[];
   /** JSON Schema generated from the route's Zod output schema. */
   readonly jsonSchema: Record<string, unknown>;
   readonly schemaName: string;

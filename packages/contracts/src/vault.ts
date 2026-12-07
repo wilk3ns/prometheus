@@ -1,0 +1,238 @@
+import { z } from 'zod';
+
+/**
+ * Vault contracts (ENG-T5 M-C): document upload / status DTOs, the doc-sandbox job envelope, the VLM output and the
+ * essay-review output. Request bodies are strict. Model output schemas are the ONLY thing a model may return; their parse
+ * is still untrusted input to the deterministic validators of `apps/core/src/modules/vault`.
+ */
+const Sha256Hex = z.string().regex(/^[0-9a-f]{64}$/, { message: 'must be lower-case hex SHA-256' });
+
+/** Hard ceiling of one upload (quarantine presign, sandbox stream cap, `vault.document.size_bytes` CHECK). */
+export const MAX_UPLOAD_BYTES = 15_728_640;
+
+/**
+ * Wall clock of ONE sandbox job (TC-14 HIGH-3): past it the sandbox kills every process group, answers `PROCESSING_LIMIT` and exits.
+ * The core client waits for the deadline PLUS this slack, never less (a client that gives up first would leave the job running and
+ * the next job answered "busy"); `apps/doc-sandbox` mirrors the number (it imports nothing from the monorepo) and a test keeps them equal.
+ */
+export const SANDBOX_JOB_DEADLINE_MS = 120_000;
+export const SANDBOX_CLIENT_SLACK_MS = 15_000;
+
+export const DocumentMime = z.enum(['application/pdf', 'image/jpeg', 'image/png']);
+export type DocumentMime = z.infer<typeof DocumentMime>;
+
+/**
+ * A Wiki requirement code, verbatim (`PASSPORT`, `TRANSCRIPT_OF_RECORDS`, `HAGUE_APOSTILLE_ON_ATTESTAT`, ...). Never a handling class: how a
+ * code is handled is decided by `handlingOf` in apps/core; the sandbox is told `PASSPORT_BIO` only for a passport.
+ */
+export const RequirementCode = z.string().regex(/^[A-Z][A-Z0-9_]{1,63}$/);
+
+export const ValidationStatus = z.enum([
+  'PENDING',
+  'VALIDATING',
+  'VALIDATED',
+  'REJECTED',
+  'NEEDS_HUMAN_GLANCE',
+]);
+export type ValidationStatus = z.infer<typeof ValidationStatus>;
+
+export const UploadUrlRequest = z.strictObject({
+  slot_group_id: z.uuid(),
+  size_bytes: z.int().min(1).max(MAX_UPLOAD_BYTES),
+  mime: DocumentMime,
+});
+export type UploadUrlRequest = z.infer<typeof UploadUrlRequest>;
+
+export const UploadUrlResponse = z.strictObject({
+  document_id: z.uuid(),
+  upload_url: z.string(),
+  method: z.literal('PUT'),
+  headers: z.record(z.string(), z.string()),
+  expires_at: z.iso.datetime(),
+});
+export type UploadUrlResponse = z.infer<typeof UploadUrlResponse>;
+
+/** The client's own hash of the bytes it uploaded; the sandbox recomputes it from the quarantined object. */
+export const ConfirmRequest = z.strictObject({ sha256: Sha256Hex });
+export type ConfirmRequest = z.infer<typeof ConfirmRequest>;
+
+/** Why a document was refused or parked (stable codes; the UI text is a client-side COPY-U1 concern). */
+export const DocumentReasonCode = z.enum([
+  // sandbox
+  'MAGIC_BYTES_MISMATCH',
+  'INFECTED',
+  'SIGNED_PDF_ACTIVE_CONTENT',
+  'INPUT_SHA256_MISMATCH',
+  'INPUT_TOO_LARGE',
+  'TOO_MANY_PAGES',
+  'PIXEL_LIMIT',
+  'PDF_UNPARSABLE',
+  'SANDBOX_OUTPUT_COLLISION',
+  /** The sandbox hit its job deadline (a document that cannot be processed in time is refused, not retried forever). */
+  'PROCESSING_LIMIT',
+  /** The pipeline failed terminally (the sandbox crashed on this very document twice, or the retry budget was exhausted). */
+  'PROCESSING_FAILED',
+  // deterministic validators
+  'UNSUPPORTED_DOCUMENT_TYPE_DOMESTIC_ID',
+  'MRZ_DOB_MISMATCH',
+  'PASSPORT_VALIDITY_TOO_SHORT',
+  'WRONG_DOCUMENT_TYPE',
+  /** The model read a document class that the requirement code does not allow (interim map; a human glance decides). */
+  'CLASS_MISMATCH',
+  'CONSTRAINT_VIOLATION',
+  'FORMAT_NOT_ACCEPTED',
+  // human glance
+  'PREVIEW_WITHHELD_FRAMING',
+  /** An identity-, health- or biometric-like slot: no preview was made and no model read it; a human decides. */
+  'PREVIEW_WITHHELD_SENSITIVE',
+  'MRZ_CHECK_DIGIT_FAILED',
+  'MRZ_UNREADABLE',
+  'NAME_MISMATCH',
+  'LOW_CONFIDENCE',
+  'TAMPER_FLAGGED',
+  'VLM_UNAVAILABLE',
+  'VLM_OUTPUT_INVALID',
+  'VLM_SLOT_CAP_REACHED',
+  'VLM_APPLICANT_CAP_REACHED',
+  'APPLICANT_PROFILE_INCOMPLETE',
+]);
+export type DocumentReasonCode = z.infer<typeof DocumentReasonCode>;
+
+export const DocumentView = z.strictObject({
+  id: z.uuid(),
+  slot_group_id: z.uuid(),
+  document_type: z.string(),
+  validation_status: ValidationStatus,
+  reason_codes: z.array(z.string()),
+  size_bytes: z.int(),
+  mime: DocumentMime,
+  pades_present: z.boolean(),
+  /** `<= 5 min` download URL of the sanitised document; present only for a VALIDATED / NEEDS_HUMAN_GLANCE document. */
+  download_url: z.string().nullable(),
+  download_expires_at: z.iso.datetime().nullable(),
+  sha256: Sha256Hex.nullable(),
+  out_sha256: Sha256Hex.nullable(),
+});
+export type DocumentView = z.infer<typeof DocumentView>;
+
+// ---- doc-sandbox job envelope (ENG-T5 5.1, TECH_CONSULT-9 L5) ------------------------------------------------
+
+const HttpUrl = z.url({ protocol: /^https?$/ }).max(4096);
+
+export const SandboxRejectCode = z.enum([
+  'MAGIC_BYTES_MISMATCH',
+  'INFECTED',
+  'SIGNED_PDF_ACTIVE_CONTENT',
+  'INPUT_SHA256_MISMATCH',
+  'INPUT_TOO_LARGE',
+  'TOO_MANY_PAGES',
+  'PIXEL_LIMIT',
+  'PDF_UNPARSABLE',
+  'PROCESSING_LIMIT',
+]);
+export type SandboxRejectCode = z.infer<typeof SandboxRejectCode>;
+
+export const SandboxJobRequest = z.strictObject({
+  job_id: z.uuid(),
+  /** Presigned GET of the quarantined object (sandbox endpoint). Never logged. */
+  input_url: HttpUrl,
+  declared_sha256: Sha256Hex,
+  declared_mime: DocumentMime,
+  declared_type: RequirementCode,
+  /** Presigned PUT targets in `clean-vault` (sandbox endpoint). `preview_put_url` is absent when no preview is wanted. */
+  clean_put_url: HttpUrl,
+  preview_put_url: HttpUrl.optional(),
+  /** Extract bounded text (essay / CV types). */
+  want_text: z.boolean(),
+  max_pages: z.int().min(1).max(50),
+});
+export type SandboxJobRequest = z.infer<typeof SandboxJobRequest>;
+
+/** How the page-1 preview of a PASSPORT_BIO was framed (TECH_CONSULT-9 M8). */
+export const PreviewFraming = z.enum(['NOT_APPLICABLE', 'TD3_MRZ_BAND', 'ID1', 'OTHER']);
+export type PreviewFraming = z.infer<typeof PreviewFraming>;
+
+export const SandboxJobResponse = z.discriminatedUnion('outcome', [
+  z.strictObject({
+    job_id: z.uuid(),
+    outcome: z.literal('OK'),
+    input_sha256: Sha256Hex,
+    out_sha256: Sha256Hex,
+    out_size_bytes: z.int().min(1),
+    out_mime: DocumentMime,
+    /** The preview was produced and uploaded (JPEG); `null` when withheld (ID-1, off-aspect passport page). */
+    preview_sha256: Sha256Hex.nullable(),
+    preview_framing: PreviewFraming,
+    /** `ByteRange 0..EOF`, a CMS digest that matches, a clean AST. NOT proof of authenticity (no trust anchor). */
+    pades_present: z.boolean(),
+    pages: z.int().min(1),
+    preview_pages: z.int().min(0),
+    extracted_text: z.string().max(65_536).nullable(),
+    recycled: z.boolean(),
+  }),
+  z.strictObject({
+    job_id: z.uuid(),
+    outcome: z.literal('REJECTED'),
+    reject_code: SandboxRejectCode,
+    input_sha256: Sha256Hex.nullable(),
+    recycled: z.boolean(),
+  }),
+]);
+export type SandboxJobResponse = z.infer<typeof SandboxJobResponse>;
+
+// ---- RTE-doc.vlm (blind: the prompt never carries a name or a date of birth) -----------------------------------
+
+export const DocClass = z.enum([
+  'PASSPORT_BIO',
+  'NATIONAL_ID',
+  'TRANSCRIPT',
+  'DIPLOMA',
+  'CERTIFICATE',
+  'LETTER',
+  'PHOTO',
+  'OTHER',
+]);
+export type DocClass = z.infer<typeof DocClass>;
+
+export const DocVlmResult = z.strictObject({
+  doc_class: DocClass,
+  confidence: z.number().min(0).max(1),
+  /** Free text from the model; only an allowlisted code ever reaches a decision. */
+  tamper_flags: z
+    .array(z.enum(['EDITED_REGION', 'MISMATCHED_FONT', 'PHOTO_OF_SCREEN', 'ILLEGIBLE', 'OTHER']))
+    .max(5),
+  /** The machine readable zone exactly as printed, 2 lines (TD3) or 3 lines (TD1); `null` when there is none or it cannot be read. */
+  mrz_lines: z.array(z.string().max(44)).min(2).max(3).nullable(),
+  printed_name_latin: z.string().max(120).nullable(),
+  expiry_date: z.iso.date().nullable(),
+});
+export type DocVlmResult = z.infer<typeof DocVlmResult>;
+
+// ---- RTE-essay.review ----------------------------------------------------------------------------------------
+
+export const EssayComment = z.strictObject({
+  /** Exact characters of the draft, `draft.slice(start, end) === quote`. */
+  start: z.int().min(0),
+  end: z.int().min(1),
+  quote: z.string().min(1).max(400),
+  category: z.enum(['CLARITY', 'STRUCTURE', 'SPECIFICITY', 'TONE', 'GRAMMAR', 'RELEVANCE']),
+  /** A question or an observation about the passage; never a rewritten passage. */
+  comment: z.string().min(1).max(400),
+});
+export type EssayComment = z.infer<typeof EssayComment>;
+
+export const EssayReviewResult = z.strictObject({
+  comments: z.array(EssayComment).max(12),
+  overall: z.array(z.string().min(1).max(300)).max(5),
+});
+export type EssayReviewResult = z.infer<typeof EssayReviewResult>;
+
+export const EssayReviewView = z.strictObject({
+  id: z.uuid(),
+  document_id: z.uuid(),
+  application_id: z.uuid().nullable(),
+  comments: z.array(EssayComment),
+  overall: z.array(z.string()),
+  created_at: z.iso.datetime(),
+});
+export type EssayReviewView = z.infer<typeof EssayReviewView>;

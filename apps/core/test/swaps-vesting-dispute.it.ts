@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { call, openHarness, type Harness, type Session } from './support/core-it.js';
-import { commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
+import { commerceIt, ensurePeerCode, seedCatalog, type Catalog } from './support/commerce-it.js';
 
 /**
  * [T4-G7] Scenario A gate, 72 h referral vesting and dispute clawback (swaps: swaps-mb.it.ts, dispute credits: dispute-clawback.it.ts) (ENG-T4 §4.1, §4.3), on the
@@ -40,8 +40,7 @@ describe('[T4-G7] swaps, Scenario A, WF-09 vesting, WF-10 dispute', () => {
     return { orderId: row.id, intentId: row.provider_payment_intent_id ?? '', quote: q };
   };
 
-  it('[M-A gate] a Scenario A choice is refused with 503 SCENARIO_A_DEFERRED_TO_T5 and changes nothing', async () => {
-    // WF-02 and the Scenario A refund / credit machinery are T5 scope.
+  it('[T5-G3][S-4] a Scenario A choice on an item with no choice pending is 409 STATE_CONFLICT and changes nothing (the executed flows: scenario-a.it.ts)', async () => {
     const s = await c.buyer('scen-a');
     const { orderId } = await paidOrder(s);
     const [a] = await db()
@@ -55,8 +54,8 @@ describe('[T4-G7] swaps, Scenario A, WF-09 vesting, WF-10 dispute', () => {
       idem: true,
       body: { choice: 'SWAP_CREDIT' },
     });
-    expect(r.status).toBe(503);
-    expect(r.body['code']).toBe('SCENARIO_A_DEFERRED_TO_T5');
+    expect(r.status).toBe(409);
+    expect(r.body['code']).toBe('STATE_CONFLICT');
     expect((await c.orderRow(orderId)).status).toBe('PAID');
     expect(c.fake().refunds).toEqual([]);
   });
@@ -64,11 +63,11 @@ describe('[T4-G7] swaps, Scenario A, WF-09 vesting, WF-10 dispute', () => {
   it('WF-09 (72 h time travel): a distinct referee -> PENDING_PASSPORT_MRZ; a shared card fingerprint -> CLAWED_BACK', async () => {
     const referrer = await c.buyer('referrer');
     await paidOrder(referrer, [cat.t3, cat.t1], undefined, 'fp_referrer_card');
-    const codeA = `REF${randomUUID().slice(0, 8).toUpperCase()}`;
-    await db()
-      .insertInto('commerce.promo_code')
-      .values({ code: codeA, kind: 'PEER_REFERRAL', owner_applicant_id: referrer.applicantId })
-      .execute();
+    const codeA = await ensurePeerCode(
+      db(),
+      referrer.applicantId,
+      `REF${randomUUID().slice(0, 8).toUpperCase()}`,
+    );
 
     const referee = await c.buyer('referee');
     const paid = await paidOrder(referee, [cat.t3, cat.t1], codeA, 'fp_referee_card');
@@ -81,6 +80,8 @@ describe('[T4-G7] swaps, Scenario A, WF-09 vesting, WF-10 dispute', () => {
       .where('credit_type', '=', 'PROMO_CREDIT')
       .executeTakeFirstOrThrow();
     expect(reward).toMatchObject({ status: 'PENDING_VEST', amount_eur_cents: '2000' });
+    // CFO guard 2 (T5): the 72 h vest waits while any lineage is unresolved: WF-02 (M-B) resolves them, here the test does
+    await c.resolveApplications(referee.applicantId);
     await c.timeTravel(73);
     const vested = await db()
       .selectFrom('commerce.credit_head')
@@ -99,6 +100,7 @@ describe('[T4-G7] swaps, Scenario A, WF-09 vesting, WF-10 dispute', () => {
       .where('credit_type', '=', 'PROMO_CREDIT')
       .where('status', '=', 'PENDING_VEST')
       .executeTakeFirstOrThrow();
+    await c.resolveApplications(sock.applicantId);
     await c.timeTravel(73);
     const clawed = await db()
       .selectFrom('commerce.credit_head')
@@ -110,11 +112,11 @@ describe('[T4-G7] swaps, Scenario A, WF-09 vesting, WF-10 dispute', () => {
 
   it('WF-10: charge.dispute.created -> DISPUTED, unvested reward and partner payout clawed back, 20 h review timer', async () => {
     const referrer = await c.buyer('disp-referrer');
-    const code = `REF${randomUUID().slice(0, 8).toUpperCase()}`;
-    await db()
-      .insertInto('commerce.promo_code')
-      .values({ code, kind: 'PEER_REFERRAL', owner_applicant_id: referrer.applicantId })
-      .execute();
+    const code = await ensurePeerCode(
+      db(),
+      referrer.applicantId,
+      `REF${randomUUID().slice(0, 8).toUpperCase()}`,
+    );
     const referee = await c.buyer('disp-referee');
     const { orderId, intentId } = await paidOrder(referee, [cat.t3, cat.t1], code);
     const signed = c.fake().signedDispute(intentId);

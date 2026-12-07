@@ -1,10 +1,10 @@
 import type { HttpMethod } from '../../../http/context.js';
 
 /**
- * ENG-T3 §3.3: the COMPLETE T3 list of `aud=app` routes exempt from `requireCompletedProfile`. Every other
+ * ENG-T3 §3.3 (+ ENG-T5 U-T4-1): the COMPLETE list of `aud=app` routes exempt from `requireCompletedProfile`. Every other
  * authenticated route is gated (enforced by the route table, proven by the route-table fitness test).
  *   POST /api/v1/auth/*, GET|DELETE /api/v1/auth/sessions[/:id], GET|PUT /api/v1/profile/completion,
- *   PUT /api/v1/account/consents, DELETE /api/v1/account
+ *   PUT /api/v1/account/consents, DELETE /api/v1/account, POST /api/v1/account/delete-cancel (ENG-T5 U-T4-1)
  */
 export interface GateExemption {
   readonly method: HttpMethod;
@@ -20,6 +20,8 @@ export const PROFILE_GATE_EXEMPTIONS: readonly GateExemption[] = [
   { method: 'PUT', path: '/api/v1/profile/completion' },
   { method: 'PUT', path: '/api/v1/account/consents' },
   { method: 'DELETE', path: '/api/v1/account' },
+  // ENG-T5 U-T4-1: withdrawing a paused deletion needs no completed profile either
+  { method: 'POST', path: '/api/v1/account/delete-cancel' },
 ];
 
 export function isProfileGateExempt(method: HttpMethod, path: string): boolean {

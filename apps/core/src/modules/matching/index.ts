@@ -20,9 +20,16 @@ export {
   evaluateL1,
   defaultSeasonStart,
   isMinorOnDate,
+  predictedGradesBlocked,
   type L1Result,
   type L1Match,
 } from './domain/l1-rules.js';
+export {
+  evaluateBlueprintEligibility,
+  type BlueprintVerdict,
+  type EligibilityNodes,
+  type EligibilityProfile,
+} from './domain/blueprint-eligibility.js';
 export type { MatchCatalog, ProgramCandidate, OriginRuleView } from './domain/catalog.js';
 export { KyselyMatchCatalog, SqlSimilarity } from './infra/kysely-match-catalog.js';
 export { RouterTriage, RouterQueryEmbedder } from './infra/router-adapters.js';

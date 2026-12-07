@@ -94,6 +94,7 @@ export {
   HTTP_SEMAPHORE,
   COOLDOWN_MS,
   RESERVED_LANE,
+  WORKFLOW_LANE,
   type Trx,
 } from './infra/commerce-runner.js';
 export {
@@ -108,10 +109,18 @@ export { KyselyOrderStore } from './infra/kysely-order-store.js';
 export { KyselyPostPaymentStore } from './infra/kysely-post-payment-store.js';
 export { KyselyErasureStore, type ErasureOutcome } from './infra/kysely-erasure-store.js';
 export { KyselySwapStore } from './infra/kysely-swap-store.js';
+export { KyselyScenarioAStore } from './infra/scenario-a-store.js';
+export { KyselyScenarioAEntryStore, SCENARIO_A_REMINDER_MS } from './infra/scenario-a-entry.js';
+export { lineageDisputedIn, type LineageRefs } from './infra/lineage.js';
+export { LockSetChanged, CreditOwnerNotLockedError } from './infra/lock-set.js';
+export { lockScope, type LockScope } from './infra/lock-scope.js';
+export { computeVatCreditNoteReduction } from './domain/vat-credit-note.js';
+export { peerCodeFromBytes, PRM_ALPHABET } from './domain/prm-code.js';
 export { guardMailAgainstL0, guardPaymentsAgainstL0 } from './infra/l0-guard.js';
 export { SettlementHandlers } from './settlement/handlers.js';
 export { SettlementDriver, DEFAULT_DRIVER } from './settlement/driver.js';
 export { SettlementAudit } from './settlement/audit.js';
+export { ReservationHealer } from './settlement/reservation-healer.js';
 export {
   OrphanIntentSweep,
   DEFAULT_ORPHAN_SWEEP,
@@ -130,3 +139,5 @@ export {
   type SettleNoteCode,
   type RefusalCode,
 } from './domain/resolution.js';
+
+export { KyselyMrzReferralReconciler, type MrzReconcileOutcome } from './infra/mrz-reconcile.js';

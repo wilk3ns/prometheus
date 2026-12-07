@@ -16,11 +16,13 @@ import type { ClockPort, IdGen } from '@prometheus/kernel';
 import { QUOTE_TTL_MS, PARENT_LINK_TTL_MS, eurAmount, nonEuGate } from '../domain/rules.js';
 import type { PricedOrder } from '../domain/pricing.js';
 import { assertAttestations, renderParentInvite } from './copy-bound.js';
+import { assertNotDeleting } from './checkout-guards.js';
 import type {
   Buyer,
   CheckoutLogs,
   CommerceConfig,
   OrderStore,
+  OpenOrderScope,
   OrderView,
   PricedCart,
   PricingFailure,
@@ -122,6 +124,8 @@ export function pricingError(failure: PricingFailure): ApiError {
     case 'EMPTY_CART':
     case 'DUPLICATE_ITEM':
       return new ApiError('VALIDATION_FAILED', failure.kind, { status: 422 });
+    case 'SWAP_REFUSED':
+      return new ApiError(failure.code, failure.detail);
   }
 }
 
@@ -164,37 +168,55 @@ export class CheckoutService {
     return b;
   }
 
-  /** Cart edits supersede earlier unpaid orders: they are closed (CART_EDIT) before the new order reserves credits. */
-  private async closeOpenOrders(applicantId: string): Promise<void> {
+  /**
+   * Cart edits supersede earlier unpaid orders: they are closed (CART_EDIT) before the new order reserves credits. A CART
+   * closes open CARTs only; a SWAP_DELTA closes only the open SWAP_DELTA of the SAME application (ENG-T5 section 3.1).
+   */
+  private async closeOpenOrders(applicantId: string, scope: OpenOrderScope): Promise<void> {
     const requested: string[] = [];
-    for (const id of await this.deps.orders.openOrderIds(applicantId)) {
+    for (const id of await this.deps.orders.openOrderIds(applicantId, scope)) {
       const obligationId = await this.deps.orders.requestClose(id, 'CART_EDIT');
       if (obligationId !== undefined) requested.push(obligationId);
     }
     if (requested.length === 0) return;
     await this.deps.settle(requested);
     // a close that could not finish yet (a payment is processing) keeps its order open: the cart cannot change now
-    if ((await this.deps.orders.openOrderIds(applicantId)).length > 0) {
+    if ((await this.deps.orders.openOrderIds(applicantId, scope)).length > 0) {
       throw new ApiError('STATE_CONFLICT', 'a previous payment is still being processed');
     }
   }
 
   async quote(applicantId: string, request: QuoteRequest) {
     const buyer = await this.buyer(applicantId);
-    const inputs: QuoteInputs = {
-      kind: 'CART',
-      items: request.items,
-      promoCode: request.promo_code ?? null,
-      seasonCode: this.deps.config.seasonCode,
-    };
-    // credits reserved by the applicant's own unpaid orders count: a new order closes those first
+    const inputs: QuoteInputs =
+      request.kind === 'SWAP_DELTA'
+        ? {
+            kind: 'SWAP_DELTA',
+            items: [{ program_id: request.program_ids[0] ?? '', admission_season: request.admission_season }],
+            promoCode: null,
+            seasonCode: this.deps.config.seasonCode,
+            swap: { applicationId: request.application_id },
+          }
+        : {
+            kind: 'CART',
+            items: request.items,
+            promoCode: request.promo_code ?? null,
+            seasonCode: this.deps.config.seasonCode,
+          };
+    // credits reserved by the applicant's own unpaid orders of the same kind count: a new order closes those first
     const outcome = await this.deps.orders.price(
       buyer,
       inputs,
-      await this.deps.orders.openOrderIds(applicantId),
+      await this.deps.orders.openOrderIds(applicantId, this.scopeOf(inputs)),
     );
     if (!outcome.ok) throw pricingError(outcome.failure);
     return this.persistQuote(applicantId, inputs, outcome.cart);
+  }
+
+  private scopeOf(inputs: QuoteInputs): OpenOrderScope {
+    return inputs.kind === 'SWAP_DELTA' && inputs.swap !== undefined
+      ? { kind: 'SWAP_DELTA', applicationId: inputs.swap.applicationId }
+      : { kind: 'CART' };
   }
 
   async persistQuote(applicantId: string, inputs: QuoteInputs, cart: PricedCart) {
@@ -282,12 +304,12 @@ export class CheckoutService {
     const quote = await this.deps.orders.findQuote(body.quote_id, applicantId);
     if (quote === undefined) throw new ApiError('NOT_FOUND');
     if (quote.expiresAt.getTime() <= this.deps.clock.now().getTime()) throw new ApiError('QUOTE_EXPIRED');
-    if (quote.inputs.kind === 'SWAP_DELTA') throw new ApiError('UPGRADE_SWAP_DEFERRED_TO_T5');
+    assertNotDeleting(buyer);
     await this.assertNonEu(buyer, facts, null, undefined);
     const locale = body.locale ?? buyer.preferredLanguage;
     const minor = buyer.dob !== null && this.deps.isMinor(buyer.dob, this.deps.clock.now());
     assertAttestations(locale, body.attestations, minor, body.guardian);
-    await this.closeOpenOrders(applicantId);
+    await this.closeOpenOrders(applicantId, this.scopeOf(quote.inputs));
     const created = await this.deps.orders.createOrder({
       buyer,
       quote,
@@ -401,8 +423,8 @@ export class CheckoutService {
     const quote = await this.deps.orders.findQuote(body.quote_id, applicantId);
     if (quote === undefined) throw new ApiError('NOT_FOUND');
     if (quote.expiresAt.getTime() <= this.deps.clock.now().getTime()) throw new ApiError('QUOTE_EXPIRED');
-    if (quote.inputs.kind === 'SWAP_DELTA') throw new ApiError('UPGRADE_SWAP_DEFERRED_TO_T5');
-    await this.closeOpenOrders(applicantId);
+    assertNotDeleting(buyer);
+    await this.closeOpenOrders(applicantId, this.scopeOf(quote.inputs));
     const token = randomBytes(32).toString('base64url');
     const order = this.created(
       await this.deps.orders.createOrder({

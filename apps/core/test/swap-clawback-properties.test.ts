@@ -104,8 +104,9 @@ describe('[T4-G7][F3][Q5] downgrade swap: conservation, zero drift', () => {
       fc.property(originArb, tierArb, ({ origin, prices, pct }, newTier) => {
         fc.pre(newTier !== origin.tier);
         const plan = planSwap({ origin, newTier, prices, tier1Pct: pct });
-        if (plan.kind === 'UPGRADE_DEFERRED') {
-          expect(plan.newPrice).toBeGreaterThan(origin.entitled);
+        if (plan.kind === 'UPGRADE_PAID' || plan.kind === 'UPGRADE_WAIVED') {
+          // T5 lifts the T4 deferral: the upgrade branch is covered by swap-upgrade-properties.test.ts
+          expect(swapNewPrice(prices, newTier, pct)).toBeGreaterThan(origin.entitled);
           return;
         }
         downgrades += 1;
@@ -160,7 +161,7 @@ describe('[T4-G7][F3][Q5] downgrade swap: conservation, zero drift', () => {
           let credit = 0n;
           for (const t of path) {
             const plan = planSwap({ origin: cur, newTier: t, prices, tier1Pct: pct });
-            if (plan.kind === 'UPGRADE_DEFERRED') continue;
+            if (plan.kind === 'UPGRADE_PAID' || plan.kind === 'UPGRADE_WAIVED') continue;
             credit += plan.credit;
             cur = {
               tier: plan.item.tier,
