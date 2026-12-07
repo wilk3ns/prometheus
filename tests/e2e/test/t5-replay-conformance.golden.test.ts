@@ -196,8 +196,8 @@ describe('[T5-M-C][gate 6] RTE-doc.vlm over 50 synthetic items (REPLAY_CONFORMAN
   });
 
   it(
-    "BLIND: across all 50 calls the prompt contains 0 occurrences of the applicant's name, date of birth or any identity field (seeded nonce, 20 runs)",
-    { repeats: 19 },
+    "BLIND: across all 50 calls the prompt contains 0 occurrences of the applicant's name, date of birth or any identity field (one run with the seeded nonce: a fixed seed makes repeats byte-identical, so they added no coverage)",
+    {},
     async () => {
       const h = harness(DOC_CASSETTES);
       const vlm = new RouterDocVlm(h.router);

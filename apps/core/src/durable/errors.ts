@@ -2,6 +2,10 @@
  * What may leave a durable step (TECH_CONSULT-18 1.2). A step failure is recorded in `dbos_core.operation_outputs.error`
  * and survives U-2 erasure, so only errors from an explicit PII-free registry (constant messages, no cause) pass through
  * unchanged; anything else becomes {@link DurableStepFailed}: the step name and a SQLSTATE, nothing else.
+ *
+ * An `Error` (subclass) is deliberately NOT a Durable value (`Durable<T>` rejects it): a step may not RETURN one. This registry governs what a
+ * step may THROW, which the engine records in the error column. A registered class must have a constant message; the fitness test
+ * (`dbos-durable-shapes.test.ts`, M-4) enforces that every `new <RegisteredClass>(...)` takes literal-typed arguments only.
  */
 export class DurableStepFailed extends Error {
   override readonly name = 'DurableStepFailed';
