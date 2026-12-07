@@ -107,7 +107,8 @@ export { PaidCommitter, type SignalHasher } from './infra/paid-commit.js';
 export { SettlementStore } from './infra/settlement-store.js';
 export { KyselyOrderStore } from './infra/kysely-order-store.js';
 export { KyselyPostPaymentStore } from './infra/kysely-post-payment-store.js';
-export { KyselyErasureStore, type ErasureOutcome } from './infra/kysely-erasure-store.js';
+export { KyselyErasureStore } from './infra/kysely-erasure-store.js';
+export type { ErasureOutcome } from './domain/erasure.js';
 export { KyselySwapStore } from './infra/kysely-swap-store.js';
 export { KyselyScenarioAStore } from './infra/scenario-a-store.js';
 export { KyselyScenarioAEntryStore, SCENARIO_A_REMINDER_MS } from './infra/scenario-a-entry.js';
@@ -120,6 +121,11 @@ export { guardMailAgainstL0, guardPaymentsAgainstL0 } from './infra/l0-guard.js'
 export { SettlementHandlers } from './settlement/handlers.js';
 export { SettlementDriver, DEFAULT_DRIVER } from './settlement/driver.js';
 export { SettlementAudit } from './settlement/audit.js';
+export {
+  createResolutionStore,
+  createSettlementStores,
+  type SettlementStores,
+} from './infra/settlement/stores.js';
 export { ReservationHealer } from './settlement/reservation-healer.js';
 export {
   OrphanIntentSweep,

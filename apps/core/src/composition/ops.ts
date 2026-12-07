@@ -3,7 +3,12 @@ import { connectAsOps, type Database } from '@prometheus/db';
 import { FileSecretsAdapter } from '@prometheus/infra-adapters/local';
 import { StripePayments } from '@prometheus/infra-adapters/stripe';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
-import { ObligationResolver, ObligationWriter, guardPaymentsAgainstL0 } from '../modules/commerce/index.js';
+import {
+  ObligationResolver,
+  ObligationWriter,
+  createResolutionStore,
+  guardPaymentsAgainstL0,
+} from '../modules/commerce/index.js';
 
 /**
  * Composition of the ops CLI (ENG-T4 §4.4): the ops LOGIN role (member of `ops_admin`, never `app_core`), the real
@@ -32,8 +37,15 @@ export async function composeObligationResolver(
     }),
   );
   const ids = createUuidV7Generator(systemClock);
+  const writer = new ObligationWriter(ids, log);
   return {
-    resolver: new ObligationResolver({ db, payments, writer: new ObligationWriter(ids, log), ids, log }),
+    resolver: new ObligationResolver({
+      store: createResolutionStore({ db, writer, ids, log }),
+      payments,
+      writer,
+      ids,
+      log,
+    }),
     db,
   };
 }

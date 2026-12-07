@@ -175,12 +175,24 @@ module.exports = {
       comment:
         'the app/ layer of a core module owns its ports and never imports its own infra/ (ENG-01 section 1: dependencies point inward; T5 M-B LOW-1)',
       severity: 'error',
-      // the one pre-existing T4 breach (two type-only imports) is named, not hidden; it may not grow
-      from: {
-        path: '^apps/core/src/modules/([^/]+)/app/',
-        pathNot: '^apps/core/src/modules/commerce/app/erasure-service[.]ts$',
-      },
+      from: { path: '^apps/core/src/modules/([^/]+)/app/' },
       to: { path: '^apps/core/src/modules/$1/infra/' },
+    },
+    {
+      name: 'settlement-orchestrators-never-import-infra-settlement',
+      comment:
+        'the settlement orchestrators decide over their store ports; the composition root builds the Kysely adapters (TC-21 A-3 / architect L-1)',
+      severity: 'error',
+      from: { path: '^apps/core/src/modules/commerce/settlement/' },
+      to: { path: '^apps/core/src/modules/commerce/infra/settlement/' },
+    },
+    {
+      name: 'durable-is-leaf',
+      comment:
+        'apps/core/src/durable is the engine-facing funnel (Durable shapes, sanitation, keys): it never reaches a module, the composition or http (architect L-4)',
+      severity: 'error',
+      from: { path: '^apps/core/src/durable/' },
+      to: { path: '^apps/core/src/(modules|composition|http)/' },
     },
     {
       name: 'packages-never-import-apps',

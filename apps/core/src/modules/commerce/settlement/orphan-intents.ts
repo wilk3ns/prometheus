@@ -1,6 +1,4 @@
-import type { Database } from '@prometheus/db';
 import type { IntentSummary, PaymentPort } from '@prometheus/infra-ports';
-import { KyselyOrphanIntentStore } from '../infra/settlement/kysely-orphan-intent-store.js';
 import type { OrphanIntentStore } from './ports.js';
 
 /**
@@ -19,7 +17,6 @@ import type { OrphanIntentStore } from './ports.js';
  * leaves the head of the queue; one P1 `ORPHAN_SWEEP_STUCK` is raised when it reaches {@link STUCK_AFTER_ATTEMPTS}.
  */
 export interface OrphanSweepDeps {
-  readonly db: Database;
   readonly vendor: Pick<PaymentPort, 'listIntentsForOrder'>;
   /** Durable `CANCEL_INTENT` enqueue (the reserved-lane writer of the order store); returns the obligation id. */
   readonly enqueueCancel: (orderId: string, intentId: string) => Promise<string>;
@@ -30,8 +27,8 @@ export interface OrphanSweepDeps {
   /** Confirming second pass: this long after the order left the open state. */
   readonly confirmAfterMs: number;
   readonly batch: number;
-  /** Injectable persistence; the default is the Kysely adapter over `db`. */
-  readonly store?: OrphanIntentStore;
+  /** Persistence, built by the composition root. */
+  readonly store: OrphanIntentStore;
 }
 
 export const DEFAULT_ORPHAN_SWEEP = {
@@ -61,7 +58,7 @@ export class OrphanIntentSweep {
   private readonly store: OrphanIntentStore;
 
   constructor(private readonly d: OrphanSweepDeps) {
-    this.store = d.store ?? new KyselyOrphanIntentStore(d.db);
+    this.store = d.store;
   }
 
   async run(now: Date): Promise<OrphanSweepOutcome> {

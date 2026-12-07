@@ -1,13 +1,12 @@
 import { ApiError, type AccountDeleteBlockedReason } from '@prometheus/contracts';
-import { asTxScope, type TxScope } from '@prometheus/db';
-import type { Trx } from '../infra/commerce-runner.js';
+import type { TxScope } from '@prometheus/db';
 import {
   SETTLEMENT_RETRY_AFTER_S,
   decideErasure,
   type ErasureBlockReason,
   type ErasureFacts,
+  type ErasureOutcome,
 } from '../domain/erasure.js';
-import type { ErasureOutcome } from '../infra/kysely-erasure-store.js';
 import type { OrderStore } from './ports.js';
 
 /** Persistence of U-2 for commerce (implemented by `KyselyErasureStore`). */
@@ -21,7 +20,7 @@ export interface ErasureStore {
   /** `true` only when this call started the clock. */
   startDsrClock(applicantId: string): Promise<boolean>;
   facts(applicantId: string): Promise<ErasureFacts>;
-  erase(applicantId: string, erase: (trx: Trx) => Promise<boolean>): Promise<ErasureOutcome>;
+  erase(applicantId: string, erase: (tx: TxScope) => Promise<boolean>): Promise<ErasureOutcome>;
 }
 
 export interface ErasureDeps {
@@ -77,7 +76,7 @@ export class AccountErasureService {
 
   /** D3b. `erase` is identity's part (OTP purge + cascade), executed LAST inside the same transaction. */
   async finalize(applicantId: string, erase: (tx: TxScope) => Promise<boolean>): Promise<boolean> {
-    const out = await this.d.store.erase(applicantId, (trx) => erase(asTxScope(trx)));
+    const out = await this.d.store.erase(applicantId, erase);
     switch (out.kind) {
       case 'ERASED':
         return true;

@@ -124,6 +124,41 @@ describe("[T5-M-B][LOW-1] an app/ layer may not import its own module's infra/",
   });
 });
 
+describe('[T6-M-A1][architect A-3/L-1/L-4] settlement orchestrators and the durable funnel have live boundary rules', () => {
+  it('an orchestrator importing a Kysely settlement store fails; the real orchestrators and the composition-side factory pass', () => {
+    const bad = cruise(
+      fixture(
+        'apps/core/src/modules/commerce/settlement',
+        'dc-fixture-orchestrator-infra.ts',
+        "import { KyselyAuditStore } from '../infra/settlement/kysely-audit-store.js';\nexport const x = KyselyAuditStore;\n",
+      ),
+    );
+    expect(bad.status).not.toBe(0);
+    expect(bad.out).toContain('settlement-orchestrators-never-import-infra-settlement');
+    for (const real of ['audit', 'orphan-intents', 'reservation-healer', 'resolution', 'webhooks'])
+      expect(cruise(join(ROOT, `apps/core/src/modules/commerce/settlement/${real}.ts`)).status, real).toBe(0);
+    expect(cruise(join(ROOT, 'apps/core/src/composition/commerce.ts')).status).toBe(0);
+  }, 120_000);
+
+  it('src/durable importing a module, the composition or http fails; the real durable files pass', () => {
+    const bad = cruise(
+      fixture(
+        'apps/core/src/durable',
+        'dc-fixture-durable-imports-module.ts',
+        "import { AccountErasureService } from '../modules/commerce/index.js';\nexport const x = AccountErasureService;\n",
+      ),
+    );
+    expect(bad.status).not.toBe(0);
+    expect(bad.out).toContain('durable-is-leaf');
+    for (const real of ['dbos', 'durable-types', 'errors', 'keys'])
+      expect(cruise(join(ROOT, `apps/core/src/durable/${real}.ts`)).status, real).toBe(0);
+  }, 120_000);
+
+  it('the commerce erasure service has no named exception left in core-app-layer-never-imports-infra', () => {
+    expect(readRules()).not.toContain('erasure-service');
+  });
+});
+
 function readRules(): string {
   return readFileSync(join(ROOT, '.dependency-cruiser.cjs'), 'utf8');
 }

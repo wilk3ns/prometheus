@@ -1,7 +1,3 @@
-import type { Database } from '@prometheus/db';
-import type { IdGen } from '@prometheus/kernel';
-import { KyselyReservationHealStore } from '../infra/settlement/kysely-reservation-heal-store.js';
-import type { CommerceRunner } from '../infra/commerce-runner.js';
 import type { ReservationHealStore } from './ports.js';
 
 export interface HealReport {
@@ -24,14 +20,11 @@ export class ReservationHealer {
   private readonly log: (event: Record<string, unknown>) => void;
 
   constructor(d: {
-    readonly db: Database;
-    readonly runner: Pick<CommerceRunner, 'driver'>;
-    readonly ids: IdGen;
     readonly log: (event: Record<string, unknown>) => void;
-    /** Injectable persistence; the default is the Kysely adapter over `db`. */
-    readonly store?: ReservationHealStore;
+    /** Persistence, built by the composition root. */
+    readonly store: ReservationHealStore;
   }) {
-    this.store = d.store ?? new KyselyReservationHealStore(d.db, d.runner, d.ids);
+    this.store = d.store;
     this.log = d.log;
   }
 

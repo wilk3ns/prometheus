@@ -1,10 +1,7 @@
-import type { Database } from '@prometheus/db';
-import { KyselyAuditStore } from '../infra/settlement/kysely-audit-store.js';
-import { KyselyDeletionAuditStore } from '../infra/settlement/kysely-deletion-audit-store.js';
 import type { ObligationWriter } from '../infra/obligation-store.js';
 import { DeletionAudit } from './deletion-audit.js';
 import type { OrphanIntentSweep } from './orphan-intents.js';
-import type { AgedObligation, AuditStore } from './ports.js';
+import type { AgedObligation, AuditStore, DeletionAuditStore } from './ports.js';
 import type { ReservationHealer } from './reservation-healer.js';
 
 /**
@@ -30,7 +27,6 @@ import type { ReservationHealer } from './reservation-healer.js';
  * deliberate (a duplicate P0 is harmless, a lost one is not) and keeps the sweep free of alert-state writes.
  */
 export interface AuditDeps {
-  readonly db: Database;
   readonly writer: ObligationWriter;
   readonly log: (event: Record<string, unknown>) => void;
   readonly kick: (obligationIds: readonly string[]) => Promise<void>;
@@ -39,8 +35,9 @@ export interface AuditDeps {
   readonly orphanIntents: Pick<OrphanIntentSweep, 'run'>;
   /** ENG-T5: deterministic heal of credit heads left RESERVED by a CANCELLED / refunded-FAILED order. */
   readonly healer: Pick<ReservationHealer, 'run'>;
-  /** Injectable persistence; the default is the Kysely adapter over `db` + `writer`. */
-  readonly store?: AuditStore;
+  /** Persistence, built by the composition root (the orchestrator never imports its Kysely adapter). */
+  readonly store: AuditStore;
+  readonly deletionStore: DeletionAuditStore;
 }
 
 export interface AuditOutcome {
@@ -71,8 +68,8 @@ export class SettlementAudit {
   private readonly store: AuditStore;
 
   constructor(private readonly d: AuditDeps) {
-    this.deletions = new DeletionAudit(new KyselyDeletionAuditStore(d.db), d.log);
-    this.store = d.store ?? new KyselyAuditStore(d.db, d.writer);
+    this.deletions = new DeletionAudit(d.deletionStore, d.log);
+    this.store = d.store;
   }
 
   async run(now: Date): Promise<AuditOutcome> {

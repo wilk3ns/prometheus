@@ -19,6 +19,21 @@ export interface ErasureFacts {
   readonly openDispute: boolean;
 }
 
+/** What the authoritative D3b step returned (the store reports it, the service maps it to the wire). */
+export type ErasureOutcome =
+  | { readonly kind: 'ERASED' }
+  | { readonly kind: 'APPLICANT_GONE' }
+  /** D1 never ran, or D-CLEAR withdrew it: nothing may be erased without the flag that stops new commerce. */
+  | { readonly kind: 'NOT_REQUESTED' }
+  /** Refused before any erasure statement ran. `facts` is the snapshot decided on; `orphanReservedHeadId` is set when
+   *  the refusal is a credit still RESERVED while no open order or obligation explains it. */
+  | {
+      readonly kind: 'BLOCKED';
+      readonly reason: ErasureBlockReason;
+      readonly facts: ErasureFacts;
+      readonly orphanReservedHeadId?: string;
+    };
+
 export const DISPUTE_HOLD_DAYS = 120;
 /** Retry-After of a retryable block (seconds). */
 export const SETTLEMENT_RETRY_AFTER_S = 900;

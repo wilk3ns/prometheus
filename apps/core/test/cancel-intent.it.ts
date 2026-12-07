@@ -10,6 +10,9 @@ import {
   SettlementAudit,
   STUCK_AFTER_ATTEMPTS,
 } from '../src/modules/commerce/index.js';
+import { KyselyAuditStore } from '../src/modules/commerce/infra/settlement/kysely-audit-store.js';
+import { KyselyDeletionAuditStore } from '../src/modules/commerce/infra/settlement/kysely-deletion-audit-store.js';
+import { KyselyOrphanIntentStore } from '../src/modules/commerce/infra/settlement/kysely-orphan-intent-store.js';
 import { openHarness, type Harness } from './support/core-it.js';
 import {
   adminSql,
@@ -253,7 +256,8 @@ describe('[T4-G5][M-B] CANCEL_INTENT split, reserved lane and orphan-intent swee
     const { orderId, strayId } = await orderWithStray('sw-control');
     const { writer } = await settlementStoreFor(h);
     const noSweep = new SettlementAudit({
-      db: db(),
+      store: new KyselyAuditStore(db(), writer),
+      deletionStore: new KyselyDeletionAuditStore(db()),
       writer,
       log: () => undefined,
       kick: () => Promise.resolve(),
@@ -320,7 +324,7 @@ describe('[T4-G5][M-B] CANCEL_INTENT split, reserved lane and orphan-intent swee
 
   const sweeper = (vendor = h.runtime.adapters.stripeFake) =>
     new OrphanIntentSweep({
-      db: db(),
+      store: new KyselyOrphanIntentStore(db()),
       vendor,
       enqueueCancel: (orderId, intentId) => h.runtime.commerce.orders.enqueueCancelIntent(orderId, intentId),
       kick: () => Promise.resolve(),

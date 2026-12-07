@@ -1,4 +1,3 @@
-import type { Database } from '@prometheus/db';
 import type { PaymentPort } from '@prometheus/infra-ports';
 import type { IdGen } from '@prometheus/kernel';
 import {
@@ -12,7 +11,6 @@ import {
   type VendorFacts,
 } from '../domain/resolution.js';
 import type { ObligationWriter } from '../infra/obligation-store.js';
-import { KyselyResolutionStore } from '../infra/settlement/kysely-resolution-store.js';
 import type { ResolutionAction, ResolutionOutcome, ResolutionStore } from './ports.js';
 
 export type { ResolutionOutcome } from './ports.js';
@@ -31,14 +29,12 @@ export type { ResolutionOutcome } from './ports.js';
  * `STALE_SNAPSHOT`, and the operator re-runs it. Steps 1 and 3 are the `ResolutionStore` adapter; this class decides.
  */
 export interface ResolverDeps {
-  /** A pool connected as the ops LOGIN role (`connectAsOps`). */
-  readonly db: Database;
   readonly payments: PaymentPort;
   readonly writer: ObligationWriter;
   readonly ids: IdGen;
   readonly log: (event: Record<string, unknown>) => void;
-  /** Injectable persistence; the default is the Kysely adapter over `db`. */
-  readonly store?: ResolutionStore;
+  /** Persistence over a pool connected as the ops LOGIN role (`connectAsOps`), built by the composition root. */
+  readonly store: ResolutionStore;
 }
 
 const REFUSED = (refusal: RefusalCode | 'NOT_FOUND' | 'STALE_SNAPSHOT'): ResolutionOutcome => ({
@@ -50,7 +46,7 @@ export class ObligationResolver {
   private readonly store: ResolutionStore;
 
   constructor(private readonly d: ResolverDeps) {
-    this.store = d.store ?? new KyselyResolutionStore(d.db, d.writer, d.ids, d.log);
+    this.store = d.store;
   }
 
   claim(obligationId: string, operator: string): Promise<ResolutionOutcome> {

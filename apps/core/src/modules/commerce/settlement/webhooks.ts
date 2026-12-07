@@ -1,8 +1,6 @@
 import { ApiError } from '@prometheus/contracts';
-import type { Database } from '@prometheus/db';
 import type { PaymentFacts, PaymentPort, StripeWebhookEvent } from '@prometheus/infra-ports';
 import type { ObligationWriter } from '../infra/obligation-store.js';
-import { KyselyWebhookStore } from '../infra/settlement/kysely-webhook-store.js';
 import type { WebhookResult, WebhookStore } from './ports.js';
 
 export type { WebhookResult } from './ports.js';
@@ -16,7 +14,6 @@ export type { WebhookResult } from './ports.js';
  * a vendor error there answers 503 with nothing recorded, so Stripe retries.
  */
 export interface WebhookDeps {
-  readonly db: Database;
   readonly vendor: PaymentPort;
   readonly writer: ObligationWriter;
   readonly log: (event: Record<string, unknown>) => void;
@@ -25,15 +22,15 @@ export interface WebhookDeps {
   readonly kick: (obligationIds: readonly string[]) => Promise<void>;
   /** Upper bound on how long the HTTP answer waits for the inline kick. */
   readonly awaitMs: number;
-  /** Injectable persistence; the default is the Kysely adapter over `db` + `writer`. */
-  readonly store?: WebhookStore;
+  /** Persistence, built by the composition root. */
+  readonly store: WebhookStore;
 }
 
 export class StripeWebhooks {
   private readonly store: WebhookStore;
 
   constructor(private readonly d: WebhookDeps) {
-    this.store = d.store ?? new KyselyWebhookStore(d.db, d.writer, d.log);
+    this.store = d.store;
   }
 
   async handle(rawBody: string, signature: string | undefined): Promise<WebhookResult> {

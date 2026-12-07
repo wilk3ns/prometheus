@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { systemClock, createUuidV7Generator } from '@prometheus/kernel';
 import { ObligationWriter, SettlementAudit } from '../src/modules/commerce/index.js';
+import { KyselyAuditStore } from '../src/modules/commerce/infra/settlement/kysely-audit-store.js';
+import { KyselyDeletionAuditStore } from '../src/modules/commerce/infra/settlement/kysely-deletion-audit-store.js';
 import { openHarness, type Harness } from './support/core-it.js';
 import { adminCleanupTx, adminSql, commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
 import { captureEvents } from './support/voice-it.js';
@@ -167,9 +169,11 @@ describe('[T4-G6] settlement alerts (M-3)', () => {
       await h.runtime.commerce.audit.run(new Date(now.getTime() + 25 * 3_600_000));
       expect(staleFor(events, stale)).toHaveLength(2);
       // ... and a second replica (fresh in-memory dedupe) repeats it once: documented, deliberate
+      const replicaWriter = new ObligationWriter(createUuidV7Generator(systemClock), () => undefined);
       const replica = new SettlementAudit({
-        db: h.runtime.db,
-        writer: new ObligationWriter(createUuidV7Generator(systemClock), () => undefined),
+        store: new KyselyAuditStore(h.runtime.db, replicaWriter),
+        deletionStore: new KyselyDeletionAuditStore(h.runtime.db),
+        writer: replicaWriter,
         log: (e) => console.warn(JSON.stringify(e)),
         kick: () => Promise.resolve(),
         claimStaleAfterMs: 24 * 3_600_000,

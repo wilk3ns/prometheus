@@ -30,6 +30,7 @@ import {
   PostPaymentService,
   ReceiptSender,
   ReservationHealer,
+  createSettlementStores,
   SettlementAudit,
   SettlementDriver,
   SettlementHandlers,
@@ -199,8 +200,9 @@ export async function wireCommerce(deps: {
     ipRef: deps.ipRef,
     log,
   });
+  const stores = createSettlementStores({ db, writer, runner, ids, log });
   const webhooks = new StripeWebhooks({
-    db,
+    store: stores.webhook,
     vendor: payments,
     writer,
     log,
@@ -214,14 +216,15 @@ export async function wireCommerce(deps: {
     log,
   );
   const audit = new SettlementAudit({
-    db,
+    store: stores.audit,
+    deletionStore: stores.deletionAudit,
     writer,
     log,
     kick,
     claimStaleAfterMs: settings.claimStaleAfterHours * 3_600_000,
-    healer: new ReservationHealer({ db, runner, ids, log }),
+    healer: new ReservationHealer({ store: stores.reservationHeal, log }),
     orphanIntents: new OrphanIntentSweep({
-      db,
+      store: stores.orphanIntent,
       vendor: payments,
       enqueueCancel: (orderId, intentId) => orders.enqueueCancelIntent(orderId, intentId),
       kick,
