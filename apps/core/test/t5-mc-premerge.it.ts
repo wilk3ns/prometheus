@@ -124,7 +124,7 @@ describe('[T5-M-C][TC-17] pre-merge fixes', () => {
     await sql`INSERT INTO vault.document (id, applicant_id, slot_group_id, document_type, quarantine_blob, size_bytes, mime, sha256, validation_status, clean_blob, report_json, effects_done_at, purge_after, created_at, updated_at)
               VALUES (${id}::uuid, ${d.applicantId}::uuid, ${d.slotId}::uuid, 'PASSPORT', ${`doc/${id}/q`}, 100, 'application/pdf', ${sha(id)}, 'VALIDATED',
                       ${held ? `doc/${id}/c` : null}, '{}'::jsonb, ${d.effectsDone === true ? sql`now()` : null},
-                      ${d.purgeAfter === undefined ? null : sql`now() - ${d.purgeAfter}::interval`},
+                      ${d.purgeAfter === undefined ? null : sql`date_trunc('second', now() - ${d.purgeAfter}::interval)`},
                       now() - ${d.createdAgo}::interval, now() - interval '30 minutes')`.execute(db());
     return id;
   }
@@ -363,7 +363,7 @@ describe('[T5-M-C][TC-17] pre-merge fixes', () => {
       expect((await blob()).clean_blob).not.toBeNull();
 
       // control: the application is closed, so nothing protects the expired clock: the documents are purged
-      await sql`UPDATE vault.document SET purge_after = now() - interval '1 day' WHERE id = ${expired}::uuid`.execute(
+      await sql`UPDATE vault.document SET purge_after = date_trunc('second', now() - interval '1 day') WHERE id = ${expired}::uuid`.execute(
         db(),
       );
       await sql`UPDATE apps.application SET status = 'CANCELLED_INELIGIBLE' WHERE id = ${app.id}::uuid`.execute(

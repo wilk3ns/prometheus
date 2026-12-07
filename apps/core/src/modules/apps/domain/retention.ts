@@ -5,6 +5,8 @@
  * retention sweep (the only writer of `vault.document.purge_after`) sets it. `apps` therefore never writes a vault table (TC-14
  * MEDIUM-2).
  */
+import { toWholeSecond } from '@prometheus/kernel';
+
 export const RETENTION_ACCEPTED_DAYS = 180;
 export const RETENTION_OTHER_DAYS = 90;
 const DAY_MS = 86_400_000;
@@ -43,5 +45,5 @@ export function retentionPurgeAfter(applications: readonly DecisionFacts[]): Dat
   const days = active.some((a) => a.decisionOutcome === 'ACCEPTED')
     ? RETENTION_ACCEPTED_DAYS
     : RETENTION_OTHER_DAYS;
-  return new Date(last + days * DAY_MS);
+  return toWholeSecond(new Date(last + days * DAY_MS));
 }
