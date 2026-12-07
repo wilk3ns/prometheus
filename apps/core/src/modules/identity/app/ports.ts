@@ -1,6 +1,5 @@
 import type { ConsentKind, Locale, OidcProvider } from '@prometheus/contracts';
-import type { DB } from '@prometheus/db';
-import type { Transaction } from 'kysely';
+import type { TxScope } from '@prometheus/db';
 import type { ConsentToRecord } from '../domain/profile-completion.js';
 
 /** Persistence ports of the identity module (implemented in ../infra over the app_core connection). */
@@ -166,7 +165,7 @@ export interface IdentityStore {
    * purge the applicant's OTP challenges (no FK: matched by email HMAC, HIGH-4), then
    * `SELECT identity.delete_account_cascade($id)` (SECURITY DEFINER, S1); true when a row was deleted.
    */
-  eraseIn(trx: Transaction<DB>, applicantId: string): Promise<boolean>;
+  eraseIn(tx: TxScope, applicantId: string): Promise<boolean>;
   /**
    * U-T4-1: applicants whose erasure request is PAUSED (`first_deletion_requested_at` set: the GDPR Art. 12(3) clock is
    * running), oldest first (keyset order: request time, then id), the page after `after`. Served by
@@ -227,7 +226,7 @@ export interface AccountEraser {
    * request the user withdrew meanwhile answers a typed 409 `STATE_CONFLICT` and nothing is marked or erased.
    */
   prepare(applicantId: string, options?: { readonly requirePending: boolean }): Promise<void>;
-  finalize(applicantId: string, erase: (trx: Transaction<DB>) => Promise<boolean>): Promise<boolean>;
+  finalize(applicantId: string, erase: (tx: TxScope) => Promise<boolean>): Promise<boolean>;
 }
 
 /** Access-token issuer (ES256 JWT, aud=app, 15 min). */

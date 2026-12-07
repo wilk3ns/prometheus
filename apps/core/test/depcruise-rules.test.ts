@@ -82,32 +82,20 @@ describe('[T5-M-B][HIGH-3] vendor-sdk-confined rules are live: a non-owner impor
   });
 });
 
-describe('[T5-M-C][R2-L3] the frozen kysely exception list cannot grow', () => {
-  const EXPECTED = [
-    'audit',
-    'deletion-audit',
-    'orphan-intents',
-    'reservation-healer',
-    'resolution',
-    'webhooks',
-  ];
-
-  it('names exactly the 6 settlement files and identity/app/ports.ts (R-T6.0 deletes them, nothing adds to them)', () => {
+describe('[T6-G1][R-T6.0] the kysely exception list is gone (superseded: [T5-M-C][R2-L3] pinned its six + one entries)', () => {
+  it('the kysely owner list names NO settlement file and NO identity/app file: only infra/ folders, db, ai econ, curator persistence and tests', () => {
     const rules = readRules();
-    const settlement = /modules\/commerce\/settlement\/\(([^)]*)\)\[\.\]ts\$/.exec(rules)?.[1];
-    expect((settlement ?? '').split('|').sort()).toEqual([...EXPECTED].sort());
-    expect(rules).toContain("'apps/core/src/modules/identity/app/ports[.]ts$)'");
+    expect(rules).not.toContain('commerce/settlement/(');
+    expect(rules).not.toContain('identity/app/ports');
     // the WHOLE owner list is pinned: any new prefix, file or alternation changes this literal and fails here
     const owner = /sdk: 'kysely'[\s\S]*?owner:([\s\S]*?)\},/.exec(rules)?.[1] ?? '';
     const flat = [...owner.matchAll(/'([^']*)'/g)].map((m) => m[1]).join('');
     expect(flat).toBe(
-      '^(packages/db/(src|test)/|packages/ai/src/econ/kysely-|packages/ai/test/|apps/wiki-curator/src/persistence/|apps/wiki-curator/test/|apps/core/src/modules/[^/]+/infra/|apps/core/test/|' +
-        'apps/core/src/modules/commerce/settlement/(audit|deletion-audit|orphan-intents|reservation-healer|resolution|webhooks)[.]ts$|' +
-        'apps/core/src/modules/identity/app/ports[.]ts$)',
+      '^(packages/db/(src|test)/|packages/ai/src/econ/kysely-|packages/ai/test/|apps/wiki-curator/src/persistence/|apps/wiki-curator/test/|apps/core/src/modules/[^/]+/infra/|apps/core/test/)',
     );
   });
 
-  it('a NEW file beside the six in commerce/settlement is refused (control: an enumerated one passes)', () => {
+  it('a kysely import in ANY commerce/settlement file is refused (control: the six refactored orchestrators are clean)', () => {
     const fresh = fixture(
       'apps/core/src/modules/commerce/settlement',
       'dc-fixture-new-settlement.ts',

@@ -70,3 +70,4 @@ export type {
   EconAiUsageLedger,
   Json,
 } from './generated/db.js';
+export { asTxScope, toKysely, type TxScope } from './tx-scope.js';

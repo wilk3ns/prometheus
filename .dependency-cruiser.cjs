@@ -54,11 +54,7 @@ const VENDOR_OWNERS = [
     sdk: 'kysely',
     path: '(^|/)node_modules/kysely/',
     owner:
-      '^(packages/db/(src|test)/|packages/ai/src/econ/kysely-|packages/ai/test/|apps/wiki-curator/src/persistence/|apps/wiki-curator/test/|apps/core/src/modules/[^/]+/infra/|apps/core/test/|' +
-      // EXCEPTIONS found when the rule became live (T5 M-B HIGH-3; it had been inert): pre-T5 transactional code outside infra/.
-      // An enumerated list so it cannot grow silently; architect to rule: move behind infra/ or accept (FYI in the M-B handoff)
-      'apps/core/src/modules/commerce/settlement/(audit|deletion-audit|orphan-intents|reservation-healer|resolution|webhooks)[.]ts$|' +
-      'apps/core/src/modules/identity/app/ports[.]ts$)',
+      '^(packages/db/(src|test)/|packages/ai/src/econ/kysely-|packages/ai/test/|apps/wiki-curator/src/persistence/|apps/wiki-curator/test/|apps/core/src/modules/[^/]+/infra/|apps/core/test/)',
   },
   // TECH_CONSULT-9 H8: the independent ICAO oracle exists for the test tree only; src/ must never import it
   { sdk: 'mrz', path: '(^|/)node_modules/mrz/', owner: '^apps/core/test/' },

@@ -1,7 +1,8 @@
+import { toKysely, type TxScope } from '@prometheus/db';
 import type { ConsentKind, Locale, OidcProvider } from '@prometheus/contracts';
 import { pgErrorCode, runSerializable, runTx, type Database } from '@prometheus/db';
 import type { IdGen } from '@prometheus/kernel';
-import { sql, type Selectable, type Transaction } from 'kysely';
+import { sql, type Selectable } from 'kysely';
 import type { DB } from '@prometheus/db';
 import type {
   PendingDeletion,
@@ -486,7 +487,8 @@ export class KyselyIdentityStore implements IdentityStore {
       .execute();
   }
 
-  async eraseIn(trx: Transaction<DB>, applicantId: string): Promise<boolean> {
+  async eraseIn(tx: TxScope, applicantId: string): Promise<boolean> {
+    const trx = toKysely(tx);
     await sql`
       DELETE FROM identity.email_otp_challenge
        WHERE email_canonical_hmac = (SELECT email_canonical_hmac FROM identity.applicant WHERE id = ${applicantId}::uuid)`.execute(

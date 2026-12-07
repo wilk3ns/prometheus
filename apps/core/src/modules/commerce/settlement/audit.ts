@@ -1,10 +1,10 @@
 import type { Database } from '@prometheus/db';
-import { runTx } from '@prometheus/db';
-import { sql } from 'kysely';
-import { requestClose } from './close-requests.js';
-import { DeletionAudit } from './deletion-audit.js';
+import { KyselyAuditStore } from '../infra/settlement/kysely-audit-store.js';
+import { KyselyDeletionAuditStore } from '../infra/settlement/kysely-deletion-audit-store.js';
 import type { ObligationWriter } from '../infra/obligation-store.js';
+import { DeletionAudit } from './deletion-audit.js';
 import type { OrphanIntentSweep } from './orphan-intents.js';
+import type { AgedObligation, AuditStore } from './ports.js';
 import type { ReservationHealer } from './reservation-healer.js';
 
 /**
@@ -39,6 +39,8 @@ export interface AuditDeps {
   readonly orphanIntents: Pick<OrphanIntentSweep, 'run'>;
   /** ENG-T5: deterministic heal of credit heads left RESERVED by a CANCELLED / refunded-FAILED order. */
   readonly healer: Pick<ReservationHealer, 'run'>;
+  /** Injectable persistence; the default is the Kysely adapter over `db` + `writer`. */
+  readonly store?: AuditStore;
 }
 
 export interface AuditOutcome {
@@ -66,81 +68,21 @@ export class SettlementAudit {
   private readonly alerted = new Map<string, 'P1' | 'P0'>();
 
   private readonly deletions: DeletionAudit;
+  private readonly store: AuditStore;
 
   constructor(private readonly d: AuditDeps) {
-    this.deletions = new DeletionAudit(d.db, d.log);
+    this.deletions = new DeletionAudit(new KyselyDeletionAuditStore(d.db), d.log);
+    this.store = d.store ?? new KyselyAuditStore(d.db, d.writer);
   }
 
   async run(now: Date): Promise<AuditOutcome> {
-    const { db, writer, log } = this.d;
-    const kicks: string[] = [];
-    const out = await runTx(db, 'DEFAULT', async (trx) => {
-      const orphans = await sql<{ id: string }>`
-        SELECT o.id FROM commerce.settlement_obligation o
-         WHERE o.status IN ('PENDING','VENDOR_PENDING')
-           AND NOT EXISTS (SELECT 1 FROM apps.due_timer t
-                            WHERE t.dedupe_key = 'drive:' || o.id::text AND t.fired_at IS NULL AND t.cancelled_at IS NULL)`.execute(
-        trx,
-      );
-      for (const o of orphans.rows) {
-        await trx.deleteFrom('apps.due_timer').where('dedupe_key', '=', `drive:${o.id}`).execute();
-        await writer.armIn(trx, o.id, 0);
-        log({ event: 'OBLIGATION_ORPHANED', severity: 'P0', obligationId: o.id });
-        kicks.push(o.id);
-      }
-      const rechecks = await sql<{ id: string }>`
-        SELECT o.id FROM commerce.settlement_obligation o
-          JOIN apps.due_timer t ON t.dedupe_key = 'drive:' || o.id::text
-         WHERE o.kind IN ('FULL_REFUND','PARTIAL_REFUND') AND o.status = 'SUCCEEDED' AND o.ops_resolution IS NULL
-           AND t.fired_at IS NULL AND t.cancelled_at IS NULL AND t.run_at <= ${now}`.execute(trx);
-      let reopened = 0;
-      for (const r of rechecks.rows) {
-        if (await writer.reopenRefundIn(trx, r.id)) {
-          reopened += 1;
-          kicks.push(r.id);
-        }
-      }
-      const stale = await trx
-        .selectFrom('commerce.order')
-        .select('id')
-        .where('status', 'in', ['PENDING_PAYMENT', 'PENDING_PARENT'])
-        .where('payment_window_expires_at', '<', new Date(now.getTime() - 5 * 60_000))
-        .limit(200)
-        .execute();
-      let closes = 0;
-      for (const o of stale) {
-        const id = await requestClose(trx, writer, o.id, 'WINDOW_EXPIRED');
-        if (id !== undefined) {
-          closes += 1;
-          kicks.push(id);
-          log({ event: 'ORDER_WINDOW_OVERDUE', severity: 'P1', orderId: o.id });
-        }
-      }
-      const aged = await sql<{ id: string; kind: string; age_s: number }>`
-        SELECT o.id, o.kind, extract(epoch FROM (now() - o.created_at))::int AS age_s
-          FROM commerce.settlement_obligation o
-          LEFT JOIN apps.due_timer t ON t.dedupe_key = 'drive:' || o.id::text AND t.fired_at IS NULL AND t.cancelled_at IS NULL
-         WHERE o.status IN ('PENDING','VENDOR_PENDING')
-           AND (o.consecutive_failures > 0 OR t.run_at < now() - interval '2 minutes')
-           AND o.created_at < now() - ${AGE_FLOOR_S} * interval '1 second'
-         ORDER BY o.created_at
-         LIMIT 100`.execute(trx);
-      this.alertAged(aged.rows);
-      // ENG-T5 H4: verify requests nobody served within a week are dead (the curator reads only the last 24 h)
-      await sql`DELETE FROM apps.wiki_verify_request WHERE requested_at < now() - interval '7 days'`.execute(
-        trx,
-      );
-      const purged = await sql`
-        DELETE FROM commerce.quote q
-         WHERE q.expires_at < now() - interval '1 hour'
-           AND NOT EXISTS (SELECT 1 FROM commerce."order" o WHERE o.quote_id = q.id)`.execute(trx);
-      return {
-        orphansRepaired: orphans.rows.length,
-        rechecksReopened: reopened,
-        closesEnqueued: closes,
-        quotesPurged: Number(purged.numAffectedRows ?? 0n),
-      };
+    const { log } = this.d;
+    const repaired = await this.store.repair(now, AGE_FLOOR_S, {
+      orphaned: (obligationId) => log({ event: 'OBLIGATION_ORPHANED', severity: 'P0', obligationId }),
+      windowOverdue: (orderId) => log({ event: 'ORDER_WINDOW_OVERDUE', severity: 'P1', orderId }),
+      aged: (rows) => this.alertAged(rows),
     });
+    const { kicks, ...out } = repaired;
     const deletion = await this.deletions.run(now);
     await this.alertManual(now);
     await this.alertStaleClaims(now);
@@ -155,7 +97,7 @@ export class SettlementAudit {
     };
   }
 
-  private alertAged(rows: ReadonlyArray<{ id: string; kind: string; age_s: number }>): void {
+  private alertAged(rows: readonly AgedObligation[]): void {
     const live = new Set(rows.map((r) => r.id));
     for (const id of this.alerted.keys()) if (!live.has(id)) this.alerted.delete(id);
     for (const a of rows) {
@@ -179,15 +121,10 @@ export class SettlementAudit {
   private async alertManual(now: Date): Promise<void> {
     const day = now.toISOString().slice(0, 10);
     if (day === this.lastManualAlertDay) return;
-    const r = await this.d.db
-      .selectFrom('commerce.settlement_obligation')
-      .select((eb) => eb.fn.countAll<string>().as('n'))
-      .where('status', '=', 'MANUAL_PAYOUT_REQUIRED')
-      .where('ops_resolution', 'is', null)
-      .executeTakeFirstOrThrow();
-    if (Number(r.n) > 0) {
+    const open = await this.store.manualPayoutBacklog();
+    if (open > 0) {
       this.lastManualAlertDay = day;
-      this.d.log({ event: 'MANUAL_PAYOUT_BACKLOG', severity: 'P0', open: Number(r.n) });
+      this.d.log({ event: 'MANUAL_PAYOUT_BACKLOG', severity: 'P0', open });
     }
   }
 
@@ -195,16 +132,7 @@ export class SettlementAudit {
   private async alertStaleClaims(now: Date): Promise<void> {
     const day = now.toISOString().slice(0, 10);
     const cutoff = new Date(now.getTime() - this.d.claimStaleAfterMs);
-    const stale = await sql<{ id: string; claimed_at: Date }>`
-      SELECT o.id, coalesce(c.created_at, o.updated_at) AS claimed_at
-        FROM commerce.settlement_obligation o
-        LEFT JOIN LATERAL (SELECT a.created_at FROM commerce.settlement_resolution_audit a
-                            WHERE a.obligation_id = o.id AND a.action = 'CLAIM'
-                            ORDER BY a.created_at DESC LIMIT 1) c ON true
-       WHERE o.ops_resolution = 'CLAIM_IN_PROGRESS'
-         AND coalesce(c.created_at, o.updated_at) < ${cutoff}
-       ORDER BY claimed_at
-       LIMIT 100`.execute(this.d.db);
+    const stale = { rows: await this.store.staleClaims(cutoff) };
     const live = new Set(stale.rows.map((r) => r.id));
     for (const id of this.staleAlertDay.keys()) if (!live.has(id)) this.staleAlertDay.delete(id);
     for (const r of stale.rows) {

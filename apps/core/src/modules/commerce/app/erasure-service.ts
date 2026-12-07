@@ -1,4 +1,5 @@
 import { ApiError, type AccountDeleteBlockedReason } from '@prometheus/contracts';
+import { asTxScope, type TxScope } from '@prometheus/db';
 import type { Trx } from '../infra/commerce-runner.js';
 import {
   SETTLEMENT_RETRY_AFTER_S,
@@ -75,8 +76,8 @@ export class AccountErasureService {
   }
 
   /** D3b. `erase` is identity's part (OTP purge + cascade), executed LAST inside the same transaction. */
-  async finalize(applicantId: string, erase: (trx: Trx) => Promise<boolean>): Promise<boolean> {
-    const out = await this.d.store.erase(applicantId, erase);
+  async finalize(applicantId: string, erase: (tx: TxScope) => Promise<boolean>): Promise<boolean> {
+    const out = await this.d.store.erase(applicantId, (trx) => erase(asTxScope(trx)));
     switch (out.kind) {
       case 'ERASED':
         return true;
