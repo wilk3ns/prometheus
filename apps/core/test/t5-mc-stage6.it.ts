@@ -296,7 +296,7 @@ describe('[T5-M-C][gate 8] Stage 6 guided self-submission', () => {
       .executeTakeFirstOrThrow();
     const docId = randomUUID();
     await sql`INSERT INTO vault.document (id, applicant_id, slot_group_id, document_type, size_bytes, mime, clean_blob, validation_status)
-              VALUES (${docId}::uuid, ${s.applicantId}::uuid, ${slot.id}::uuid, 'TRANSCRIPT', 10, 'application/pdf', ${`doc/${docId}/c`}, 'VALIDATED')`.execute(
+              VALUES (${docId}::uuid, ${s.applicantId}::uuid, ${slot.id}::uuid, 'TRANSCRIPT_OF_RECORDS', 10, 'application/pdf', ${`doc/${docId}/c`}, 'VALIDATED')`.execute(
       db(),
     );
     const early = await api(s, 'POST', `/applications/${app.id}/decision`, { decision_outcome: 'ACCEPTED' });
@@ -365,7 +365,7 @@ describe('[T5-M-C][gate 8] Stage 6 guided self-submission', () => {
       .executeTakeFirstOrThrow();
     const docId = randomUUID();
     await sql`INSERT INTO vault.document (id, applicant_id, slot_group_id, document_type, size_bytes, mime, clean_blob, validation_status)
-              VALUES (${docId}::uuid, ${s.applicantId}::uuid, ${slot.id}::uuid, 'TRANSCRIPT', 10, 'application/pdf', ${`doc/${docId}/c`}, 'VALIDATED')`.execute(
+              VALUES (${docId}::uuid, ${s.applicantId}::uuid, ${slot.id}::uuid, 'TRANSCRIPT_OF_RECORDS', 10, 'application/pdf', ${`doc/${docId}/c`}, 'VALIDATED')`.execute(
       db(),
     );
     const wl = await api(s, 'POST', `/applications/${app.id}/decision`, { decision_outcome: 'WAITLISTED' });
@@ -408,7 +408,7 @@ describe('[T5-M-C][gate 8] Stage 6 guided self-submission', () => {
     const mk = async (purgeAfter: string) => {
       const id = randomUUID();
       await sql`INSERT INTO vault.document (id, applicant_id, slot_group_id, document_type, size_bytes, mime, clean_blob, preview_blob, extracted_text, validation_status, purge_after)
-                VALUES (${id}::uuid, ${s.applicantId}::uuid, ${slot.id}::uuid, 'TRANSCRIPT', 10, 'application/pdf', ${`doc/${id}/c`}, ${`doc/${id}/p`}, 'secret text', 'VALIDATED', ${purgeAfter}::timestamptz)`.execute(
+                VALUES (${id}::uuid, ${s.applicantId}::uuid, ${slot.id}::uuid, 'TRANSCRIPT_OF_RECORDS', 10, 'application/pdf', ${`doc/${id}/c`}, ${`doc/${id}/p`}, 'secret text', 'VALIDATED', ${purgeAfter}::timestamptz)`.execute(
         db(),
       );
       return id;

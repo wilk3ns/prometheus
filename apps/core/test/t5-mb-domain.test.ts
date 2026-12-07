@@ -203,12 +203,12 @@ const sources = (
       upload_caps: { max_mb: 10 },
       document_stages: {
         stage_2: [
-          { code: 'TRANSCRIPT', mandatory: false },
+          { code: 'TRANSCRIPT_OF_RECORDS', mandatory: false },
           { code: 'bad code!', mandatory: true },
         ],
         stage_1: [
           { code: 'PASSPORT', mandatory: true, constraints: { max_mb: 5, formats: ['PDF'] } },
-          { code: 'TRANSCRIPT', mandatory: true, constraints: { max_pages: 8 } },
+          { code: 'TRANSCRIPT_OF_RECORDS', mandatory: true, constraints: { max_pages: 8 } },
           'not an object',
         ],
       },
@@ -239,7 +239,7 @@ describe('[T5-G4][M1] deterministic blueprint compile', () => {
 
   it('documents: well-formed codes only, one requirement per code (mandatory if any stage says so, strictest caps), upload_caps inherited', () => {
     const docs = extractDocuments(sources().spec.programRequirements);
-    expect(docs.map((d) => d.requirement_code)).toEqual(['PASSPORT', 'TRANSCRIPT']);
+    expect(docs.map((d) => d.requirement_code)).toEqual(['PASSPORT', 'TRANSCRIPT_OF_RECORDS']);
     expect(docs[0]).toMatchObject({ is_mandatory: true, constraints: { max_mb: 5, formats: ['PDF'] } });
     expect(docs[1]).toMatchObject({ is_mandatory: true, constraints: { max_mb: 10, max_pages: 8 } });
   });
@@ -304,9 +304,16 @@ describe('[T5-G4][M1] deterministic blueprint compile', () => {
   it('a payload carries no personal data and is profile independent; consent forms join the checklist of a MINOR only', () => {
     const { payload } = compileBlueprint(sources());
     expect(JSON.stringify(payload)).not.toMatch(/dob|birth|full_name|@/i);
-    expect(checklistFor(payload, false).map((c) => c.requirement_code)).toEqual(['PASSPORT', 'TRANSCRIPT']);
+    expect(checklistFor(payload, false).map((c) => c.requirement_code)).toEqual([
+      'PASSPORT',
+      'TRANSCRIPT_OF_RECORDS',
+    ]);
     const minor = checklistFor(payload, true);
-    expect(minor.map((c) => c.requirement_code)).toEqual(['ORIGIN_FORM', 'PASSPORT', 'TRANSCRIPT']);
+    expect(minor.map((c) => c.requirement_code)).toEqual([
+      'ORIGIN_FORM',
+      'PASSPORT',
+      'TRANSCRIPT_OF_RECORDS',
+    ]);
     expect(minor.find((c) => c.requirement_code === 'ORIGIN_FORM')?.is_mandatory).toBe(true);
     expect(payload.portal).toEqual({
       portal_url: 'https://portal.example/apply',

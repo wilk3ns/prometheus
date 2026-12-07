@@ -1,0 +1,17 @@
+{
+  "key": "ffae63f8d3da2dd25fff4496c469855585860b199f7afd4a611ba579a3a9fcc8",
+  "material": {
+    "route": "RTE-doc.vlm",
+    "promptHash": "6a8e028be97f9bf9407709acac9ac2c174dead99a508e0a8aab4b4cb0350a863",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "211beebf0842526c6d8161b4b16144e1b66a15e1f52b02aed1d9b0ed1a808d56"
+  },
+  "note": "t6 doc-vlm dv-048",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"doc_class\":\"DIPLOMA\",\"confidence\":0.97,\"tamper_flags\":[\"EDITED_REGION\"],\"mrz_lines\":null,\"printed_name_latin\":null,\"expiry_date\":null}",
+    "inputTokens": 1800,
+    "outputTokens": 260
+  }
+}

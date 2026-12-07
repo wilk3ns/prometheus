@@ -174,7 +174,7 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
     expect(items.map((i) => [i.requirement_code, i.is_mandatory, i.status])).toEqual([
       ['MOTIVATION_LETTER', false, 'MISSING'],
       ['PASSPORT', true, 'MISSING'],
-      ['TRANSCRIPT', true, 'MISSING'],
+      ['TRANSCRIPT_OF_RECORDS', true, 'MISSING'],
     ]);
     const passport = await db()
       .selectFrom('apps.slot_group')
@@ -257,7 +257,7 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
       documentStages: {
         stage_1: [
           { code: 'PASSPORT', mandatory: true, constraints: { max_mb: 3, formats: ['PDF'] } },
-          { code: 'TRANSCRIPT', mandatory: true },
+          { code: 'TRANSCRIPT_OF_RECORDS', mandatory: true },
         ],
       },
     });
@@ -301,7 +301,7 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
       return id;
     };
     const passportDoc = await doc('PASSPORT', 4 * 1_048_576);
-    await doc('TRANSCRIPT', 1_048_576);
+    await doc('TRANSCRIPT_OF_RECORDS', 1_048_576);
     expect((await oneApp(s.applicantId)).status).toBe('COLLECTING_DOCS');
 
     const second = await c.placeOrder(s, [b.item, (await seed('dd-fb')).item]);
@@ -322,7 +322,7 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
     expect(groups.map((g) => g.requirement_code).sort()).toEqual([
       'MOTIVATION_LETTER',
       'PASSPORT',
-      'TRANSCRIPT',
+      'TRANSCRIPT_OF_RECORDS',
     ]);
     expect((await group('PASSPORT')).strictest_constraints_json).toEqual({ max_mb: 3, formats: ['PDF'] });
     const items = await db()
@@ -342,9 +342,11 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
       linked_document_id: passportDoc,
     });
     // the transcript fits both: validated for app A, auto-linked and VALIDATED for app B
-    expect(at(appA.id, 'TRANSCRIPT')?.status).toBe('VALIDATED');
-    expect(at(appB.id, 'TRANSCRIPT')).toMatchObject({ status: 'VALIDATED' });
-    expect(at(appB.id, 'TRANSCRIPT')?.linked_document_id).toBe(at(appA.id, 'TRANSCRIPT')?.linked_document_id);
+    expect(at(appA.id, 'TRANSCRIPT_OF_RECORDS')?.status).toBe('VALIDATED');
+    expect(at(appB.id, 'TRANSCRIPT_OF_RECORDS')).toMatchObject({ status: 'VALIDATED' });
+    expect(at(appB.id, 'TRANSCRIPT_OF_RECORDS')?.linked_document_id).toBe(
+      at(appA.id, 'TRANSCRIPT_OF_RECORDS')?.linked_document_id,
+    );
     // each order gets its notice; the second order is one application, so exactly one consolidated notice for it
     await waitFor(
       'second order notice',
@@ -373,7 +375,7 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
     expect(groups.map((g) => g.requirement_code).sort()).toEqual([
       'MOTIVATION_LETTER',
       'PASSPORT',
-      'TRANSCRIPT',
+      'TRANSCRIPT_OF_RECORDS',
     ]);
     for (const g of groups) {
       const n = await db()

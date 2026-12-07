@@ -32,16 +32,18 @@ import {
   AS_OF,
   PASSPORT_MIN_VALIDITY_MONTHS,
   PROGRAMME,
-  docCassette,
-  docItems,
-  docManifest,
   essayCassette,
   essayItems,
   essayManifest,
-  previewImage,
-  type DocItem,
   type ManifestEntry,
 } from '../../../apps/core/test/support/t5-corpus.js';
+import {
+  docCassette,
+  docItems,
+  docManifestText,
+  previewImage,
+  type DocItem,
+} from '../../../apps/core/test/support/doc-vlm-corpus.js';
 
 /**
  * [T5-M-C][gates 6 + 7][TECH_CONSULT-9 H8] REPLAY_CONFORMANCE of the two model subsystems over the committed SYNTHETIC corpora:
@@ -53,9 +55,10 @@ import {
  * and `false_rejection` are printed NOT_MEASURED (replay); the live >= 97% / <= 4% and essay accuracy gates are T8 (UPSTREAM).
  * Regenerate deliberately: `UPDATE_CASSETTES=1 pnpm test:golden`.
  */
-const ROOT = join(import.meta.dirname, '..', '..', '..', 'cassettes', 't5');
-const DOC_DIR = join(ROOT, 'doc-vlm');
-const ESSAY_DIR = join(ROOT, 'essay-review');
+const CASSETTES = join(import.meta.dirname, '..', '..', '..', 'cassettes');
+/** TC-22 TQ1: the vision corpus is keyed by registry codes and lives under `t6`; `t5/doc-vlm` is frozen lineage evidence read by no gate. */
+const DOC_DIR = join(CASSETTES, 't6', 'doc-vlm');
+const ESSAY_DIR = join(CASSETTES, 't5', 'essay-review');
 /** The manifest sits beside the cassettes directory: `CassetteStore.fromDirectory` reads every `*.json` of its directory. */
 const DOC_CASSETTES = join(DOC_DIR, 'cassettes');
 const ESSAY_CASSETTES = join(ESSAY_DIR, 'cassettes');
@@ -71,7 +74,7 @@ if (process.env['UPDATE_CASSETTES'] === '1') {
     if (c !== undefined) writeCassette(DOC_CASSETTES, c);
   }
   for (const i of essayItems()) writeCassette(ESSAY_CASSETTES, essayCassette(i));
-  writeFileSync(join(DOC_DIR, 'manifest.json'), sorted(docManifest()));
+  writeFileSync(join(DOC_DIR, 'manifest.json'), docManifestText());
   writeFileSync(join(ESSAY_DIR, 'manifest.json'), sorted(essayManifest()));
 }
 
@@ -155,7 +158,7 @@ describe('[T5-M-C][gate 6] RTE-doc.vlm over 50 synthetic items (REPLAY_CONFORMAN
   it('the corpus is 50 items, >= 30% adversarial, and the committed cassettes + manifest equal the generator (drift check)', () => {
     expect(items).toHaveLength(50);
     expect(items.filter((i) => i.adversarial).length / items.length).toBeGreaterThanOrEqual(0.3);
-    expect(readFileSync(join(DOC_DIR, 'manifest.json'), 'utf8')).toBe(sorted(docManifest()));
+    expect(readFileSync(join(DOC_DIR, 'manifest.json'), 'utf8')).toBe(docManifestText());
     const wanted = items
       .flatMap((i) => (docCassette(i) === undefined ? [] : [`${docCassette(i)?.key}.json`]))
       .sort();

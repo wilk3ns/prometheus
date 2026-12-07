@@ -83,7 +83,7 @@ describe('[T5-M-C][TC-16] verdict reuse and post-verdict effects', () => {
       cassetteMaterialFor(
         {
           route: 'RTE-doc.vlm',
-          vars: { declared_class: 'TRANSCRIPT', slot: 'TRANSCRIPT' },
+          vars: { declared_class: 'TRANSCRIPT_OF_RECORDS', slot: 'TRANSCRIPT_OF_RECORDS' },
           images: [image(WRONG_RASTER)],
         },
         'gg.flash',
@@ -243,7 +243,7 @@ describe('[T5-M-C][TC-16] verdict reuse and post-verdict effects', () => {
 
     it('CONTROL: a verdict that IS about the bytes (WRONG_DOCUMENT_TYPE) is reused at $0: no new metered call, no ledger row', async () => {
       const { s } = await owner('wrong');
-      const slot = await slotOf(s.applicantId, 'TRANSCRIPT');
+      const slot = await slotOf(s.applicantId, 'TRANSCRIPT_OF_RECORDS');
       const bytes = Buffer.from(`transcript-bytes-${randomUUID()}`);
       const a = await upload(s, slot, bytes);
       sandbox.scripts.set(a.id, { rasterBytes: WRONG_RASTER });

@@ -1,0 +1,17 @@
+{
+  "key": "b132ec24726e5d1b6488e8e25ba6fc30a434eba76cafaee6e3dfe6d3366ddaf3",
+  "material": {
+    "route": "RTE-doc.vlm",
+    "promptHash": "6a8e028be97f9bf9407709acac9ac2c174dead99a508e0a8aab4b4cb0350a863",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "33a1688f0f90a9606aaff6a87228c203c85569939bcee8de47dfe777b50983e8"
+  },
+  "note": "t6 doc-vlm dv-027",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"doc_class\":\"PASSPORT_BIO\",\"confidence\":0.97,\"tamper_flags\":[],\"mrz_lines\":[\"P<AZEALIYEV<<FARID<<<<<<<<<<<<<<<<<<<<<<<<<<\",\"C123456788AZE9905049M3201015<<<<<<<<<<<<<<<6\"],\"printed_name_latin\":null,\"expiry_date\":null}",
+    "inputTokens": 1800,
+    "outputTokens": 260
+  }
+}

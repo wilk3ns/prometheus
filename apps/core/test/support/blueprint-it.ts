@@ -60,7 +60,7 @@ export async function seedBlueprintCatalog(
       options.minorConsent === true
         ? JSON.stringify([
             {
-              code: 'PARENTAL_CONSENT_IT',
+              code: 'MINOR_PARENTAL_CONSENT_WUT',
               authority: 'Test Authority',
               description: 'Parent consent',
               form_url: null,
@@ -175,7 +175,7 @@ export async function seedBlueprintCatalog(
           document_stages: options.documentStages ?? {
             stage_1: [
               { code: 'PASSPORT', mandatory: true, constraints: { max_mb: 5, formats: ['PDF', 'JPEG'] } },
-              { code: 'TRANSCRIPT', mandatory: true },
+              { code: 'TRANSCRIPT_OF_RECORDS', mandatory: true },
               { code: 'MOTIVATION_LETTER', mandatory: false },
             ],
           },

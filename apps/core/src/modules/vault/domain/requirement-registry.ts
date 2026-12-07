@@ -28,7 +28,7 @@ const HEALTH: RegistryHandling = { kind: 'HEALTH_ART9' };
 const vlm = (...expected: DocClass[]): RegistryHandling => ({ kind: 'GENERAL_VLM', expected });
 
 /** One row per known code. The ONLY file that changes when a registry row does. */
-export const REQUIREMENT_REGISTRY: Readonly<Record<string, RegistryHandling>> = {
+const ROWS = {
   PASSPORT: PASSPORT,
   PASSPORT_BIO: PASSPORT,
   PASSPORT_PHOTO: PHOTO,
@@ -63,7 +63,22 @@ export const REQUIREMENT_REGISTRY: Readonly<Record<string, RegistryHandling>> = 
   MEDICAL_CERTIFICATE: HEALTH,
   VACCINATION_RECORD: HEALTH,
   DISABILITY_CERT: HEALTH,
-};
+} as const satisfies Readonly<Record<string, RegistryHandling>>;
+
+function deepFreeze<T extends object>(value: T): T {
+  for (const child of Object.values(value))
+    if (typeof child === 'object' && child !== null) deepFreeze(child);
+  return Object.freeze(value);
+}
+
+/**
+ * The registry, deep-frozen (map, rows and the `expected` arrays): no caller, test or environment can add or change a row at runtime.
+ * `ZZ_`-prefixed codes are reserved for tests of the UNKNOWN-code path and must never be registered.
+ */
+export const REQUIREMENT_REGISTRY: Readonly<typeof ROWS> = deepFreeze(ROWS);
+
+/** A requirement code the registry knows: the type of every code a test corpus may declare. */
+export type RegisteredRequirementCode = keyof typeof ROWS;
 
 /** The only tokens that make an UNKNOWN code health-like (they are treated as HEALTH_ART9 for the upload gate). */
 export const HEALTH_TOKENS: ReadonlySet<string> = new Set([
@@ -79,7 +94,9 @@ export const HEALTH_TOKENS: ReadonlySet<string> = new Set([
 
 /** Registry lookup; a miss is UNCLASSIFIED (never a guess), `healthLike` from the health tokens only. */
 export function registryHandlingOf(requirementCode: string): RegistryHandling {
-  const known = REQUIREMENT_REGISTRY[requirementCode];
+  const known: RegistryHandling | undefined = Object.hasOwn(REQUIREMENT_REGISTRY, requirementCode)
+    ? REQUIREMENT_REGISTRY[requirementCode as RegisteredRequirementCode]
+    : undefined;
   if (known !== undefined) return known;
   return { kind: 'UNCLASSIFIED', healthLike: requirementCode.split('_').some((t) => HEALTH_TOKENS.has(t)) };
 }

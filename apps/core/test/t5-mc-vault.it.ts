@@ -121,7 +121,7 @@ describe('[T5-M-C][gate 6] vault persistence', () => {
     const args = (n: number) => ({
       subsystem: 'DOC_VLM' as const,
       applicantId: s.applicantId,
-      slotGroupId: slot('TRANSCRIPT'),
+      slotGroupId: slot('TRANSCRIPT_OF_RECORDS'),
       applicationId: null,
       seasonCode: '2027-FALL',
       idempotencyKey: `doc_vlm:${randomUUID()}:${n}`,
@@ -133,7 +133,7 @@ describe('[T5-M-C][gate 6] vault persistence', () => {
     const markers = await db()
       .selectFrom('vault.metered_call')
       .select('idempotency_key')
-      .where('slot_group_id', '=', slot('TRANSCRIPT'))
+      .where('slot_group_id', '=', slot('TRANSCRIPT_OF_RECORDS'))
       .execute();
     expect(markers).toHaveLength(5);
     const kept = calls[out.indexOf('OK')];
@@ -149,7 +149,7 @@ describe('[T5-M-C][gate 6] vault persistence', () => {
           store().meter({
             subsystem: 'DOC_VLM',
             applicantId: s.applicantId,
-            slotGroupId: slot('TRANSCRIPT'),
+            slotGroupId: slot('TRANSCRIPT_OF_RECORDS'),
             applicationId: null,
             seasonCode: '2027-FALL',
             idempotencyKey: `doc_vlm:ctl:${randomUUID()}:${n}`,
@@ -162,7 +162,7 @@ describe('[T5-M-C][gate 6] vault persistence', () => {
     const markers = await db()
       .selectFrom('vault.metered_call')
       .select('idempotency_key')
-      .where('slot_group_id', '=', slot('TRANSCRIPT'))
+      .where('slot_group_id', '=', slot('TRANSCRIPT_OF_RECORDS'))
       .execute();
     expect(markers.length).toBeGreaterThan(5);
   }, 90_000);
@@ -171,9 +171,9 @@ describe('[T5-M-C][gate 6] vault persistence', () => {
     const { s, slot } = await applicant('cap');
     const other = slot('PASSPORT');
     for (let n = 0; n < 20; n += 1) {
-      const slotId = n < 5 ? slot('TRANSCRIPT') : n < 10 ? other : null;
+      const slotId = n < 5 ? slot('TRANSCRIPT_OF_RECORDS') : n < 10 ? other : null;
       await sql`INSERT INTO vault.metered_call (idempotency_key, applicant_id, subsystem, slot_group_id, season_code)
-                SELECT ${`doc_vlm:cap:${s.applicantId}:${n}`}, ${s.applicantId}::uuid, 'DOC_VLM', ${slotId ?? slot('TRANSCRIPT')}::uuid, '2027-FALL'`.execute(
+                SELECT ${`doc_vlm:cap:${s.applicantId}:${n}`}, ${s.applicantId}::uuid, 'DOC_VLM', ${slotId ?? slot('TRANSCRIPT_OF_RECORDS')}::uuid, '2027-FALL'`.execute(
         db(),
       );
     }
@@ -336,7 +336,7 @@ describe('[T5-M-C][gate 6] vault persistence', () => {
     ).toBe('COLLISION');
     // H11: the hash row is deleted by the trigger with the LAST document that references it
     const { s, slot } = await applicant('cdr');
-    const w = await upload(s.applicantId, slot('TRANSCRIPT'), 'TRANSCRIPT');
+    const w = await upload(s.applicantId, slot('TRANSCRIPT_OF_RECORDS'), 'TRANSCRIPT_OF_RECORDS');
     const o2 = randomUUID().replace(/-/g, '').repeat(2);
     await store().recordCdr({ inputSha256: w.declaredSha256, outSha256: o2, previewSha256: null });
     await store().finish({
@@ -399,32 +399,43 @@ describe('[T5-M-C][gate 6] vault persistence', () => {
       verdict: { status: 'VALIDATED', expiry: 'PARKED' },
       facts: facts(first, { inputSha256: sha }),
     });
-    const second = await upload(s.applicantId, slot('TRANSCRIPT'), 'TRANSCRIPT', { sha });
-    expect(await store().findPrior(second.documentId, 'TRANSCRIPT', sha)).toEqual({
+    const second = await upload(s.applicantId, slot('TRANSCRIPT_OF_RECORDS'), 'TRANSCRIPT_OF_RECORDS', {
+      sha,
+    });
+    expect(await store().findPrior(second.documentId, 'TRANSCRIPT_OF_RECORDS', sha)).toEqual({
       status: 'VALIDATED',
       reasons: [],
       expiresOn: '2030-05-05',
     });
-    expect(await store().findPrior(second.documentId, 'DIPLOMA', sha)).toBeUndefined();
+    expect(await store().findPrior(second.documentId, 'HIGH_SCHOOL_CERT_FINAL', sha)).toBeUndefined();
     const stranger = await applicant('prior-other');
-    const foreign = await upload(stranger.s.applicantId, stranger.slot('TRANSCRIPT'), 'TRANSCRIPT', { sha });
-    expect(await store().findPrior(foreign.documentId, 'TRANSCRIPT', sha)).toBeUndefined();
+    const foreign = await upload(
+      stranger.s.applicantId,
+      stranger.slot('TRANSCRIPT_OF_RECORDS'),
+      'TRANSCRIPT_OF_RECORDS',
+      { sha },
+    );
+    expect(await store().findPrior(foreign.documentId, 'TRANSCRIPT_OF_RECORDS', sha)).toBeUndefined();
   }, 90_000);
 
   it('[reviewer L-7] findPrior is keyed on the hash the SANDBOX measured: a document whose declaration lied cannot lend its verdict to the real bytes of that hash (the declared-hash key would)', async () => {
     const { s, slot } = await applicant('prior-lie');
     const declared = 'f'.repeat(64);
     const measured = '9'.repeat(64);
-    const liar = await upload(s.applicantId, slot('TRANSCRIPT'), 'TRANSCRIPT', { sha: declared });
+    const liar = await upload(s.applicantId, slot('TRANSCRIPT_OF_RECORDS'), 'TRANSCRIPT_OF_RECORDS', {
+      sha: declared,
+    });
     await store().finish({
       work: liar,
       verdict: { status: 'REJECTED', reasons: ['INPUT_SHA256_MISMATCH'] },
       facts: facts(liar, { inputSha256: measured }),
     });
-    const honest = await upload(s.applicantId, slot('TRANSCRIPT'), 'TRANSCRIPT', { sha: declared });
-    expect(await store().findPrior(honest.documentId, 'TRANSCRIPT', declared)).toBeUndefined();
+    const honest = await upload(s.applicantId, slot('TRANSCRIPT_OF_RECORDS'), 'TRANSCRIPT_OF_RECORDS', {
+      sha: declared,
+    });
+    expect(await store().findPrior(honest.documentId, 'TRANSCRIPT_OF_RECORDS', declared)).toBeUndefined();
     // control: the verified hash does find the verdict; and the DECLARED-hash key (the old query) would have found the lie
-    expect(await store().findPrior(honest.documentId, 'TRANSCRIPT', measured)).toMatchObject({
+    expect(await store().findPrior(honest.documentId, 'TRANSCRIPT_OF_RECORDS', measured)).toMatchObject({
       status: 'REJECTED',
     });
     expect(
@@ -460,7 +471,7 @@ describe('[T5-M-C][gate 6] vault persistence', () => {
 
   it('[reviewer M-3] noteSandboxFailure counts per document and only while VALIDATING', async () => {
     const { s, slot } = await applicant('fail');
-    const w = await upload(s.applicantId, slot('TRANSCRIPT'), 'TRANSCRIPT');
+    const w = await upload(s.applicantId, slot('TRANSCRIPT_OF_RECORDS'), 'TRANSCRIPT_OF_RECORDS');
     expect(await store().noteSandboxFailure(w.documentId)).toBe(1);
     expect(await store().noteSandboxFailure(w.documentId)).toBe(2);
     await store().finish({

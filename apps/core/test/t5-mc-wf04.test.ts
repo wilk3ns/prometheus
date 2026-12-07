@@ -71,7 +71,11 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
     expect(job.clean_put_url).toContain('/SANDBOX/PUT/clean-vault/');
     expect(job.preview_put_url).toContain('/SANDBOX/PUT/clean-vault/');
     expect(JSON.stringify(job)).not.toMatch(/Mammadov|1999-05-04|22222222-2222/);
-    expect(job).toMatchObject({ declared_sha256: INPUT_SHA, declared_type: 'TRANSCRIPT', want_text: false });
+    expect(job).toMatchObject({
+      declared_sha256: INPUT_SHA,
+      declared_type: 'TRANSCRIPT_OF_RECORDS',
+      want_text: false,
+    });
   });
 
   it('BLIND: the vision call carries the declared class, the slot and ONE raster; no name, no date of birth, no applicant id', async () => {

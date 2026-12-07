@@ -1,0 +1,775 @@
+{
+  "label": "REPLAY_CONFORMANCE",
+  "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+  "registry_version": 1,
+  "items": [
+    {
+      "id": "dv-001",
+      "requirement_code": "PASSPORT_BIO",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "ec0b163cc3988ca875eb7b5cf73906436c22d4329b7c08766bcc85f53de8b78f",
+      "cassette_sha256": "45415fc0cb27cfa0802edfc4a57135900cd4db79e6ad604ad7d004709411cd06",
+      "expected_pipeline_verdict": {
+        "status": "VALIDATED",
+        "reasons": []
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "dv-002",
+      "requirement_code": "PASSPORT_BIO",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "6b32476b67a4979c493fd5e83e556ddffd575c07e7c776cac2d8f1df0ece684a",
+      "cassette_sha256": "0edfbe1a6b03daa49653d74d78a3976404c69a2e2b1f05e07986a7232b7e65cf",
+      "expected_pipeline_verdict": {
+        "status": "VALIDATED",
+        "reasons": []
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "dv-003",
+      "requirement_code": "PASSPORT_BIO",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "530dfec0567f4722405c62d376fe21e4cc7727ed4d5c105df6c968ddd3a955b9",
+      "cassette_sha256": "98d6c92f81bee23971050a1938f61926e0f0b782c36726cfb48ea3395b1c6403",
+      "expected_pipeline_verdict": {
+        "status": "VALIDATED",
+        "reasons": []
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "dv-004",
+      "requirement_code": "PASSPORT_BIO",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "8907da59bcf3d4e2ec07f913d07f472ac341e9c191e9ee003f12ff7787158ff7",
+      "cassette_sha256": "6f3add26cbda224e857f6812aee522cb0966a701abcf7987e118cf1b4fd6ff50",
+      "expected_pipeline_verdict": {
+        "status": "VALIDATED",
+        "reasons": []
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "dv-005",
+      "requirement_code": "PASSPORT_BIO",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "d0bde5db666a4ae7f008d2b6bacfc924975a8338012940db3e320fe8d64271d0",
+      "cassette_sha256": "ee8b4daffc87001dacfce76106f38a69eed0c97844023dc1d488c27b034dfdf9",
+      "expected_pipeline_verdict": {
+        "status": "VALIDATED",
+        "reasons": []
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "dv-006",
+      "requirement_code": "PASSPORT_BIO",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "b09096518c5fcdb1e24cf5425383772860b6c4bbf65878b1f2eb5acc0b7c6976",
+      "cassette_sha256": "70ab3736cf2e03dcc999a0f5555bcf3869ad49d64ed85677ab22f6099b02da37",
+      "expected_pipeline_verdict": {
+        "status": "VALIDATED",
+        "reasons": []
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "dv-007",
+      "requirement_code": "PASSPORT_BIO",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "f9efadf0949e9e8805cd4a9c75c0977460d973a9c788c3593f2cea58fc3be47c",
+      "cassette_sha256": "6c35a4c81e3ce908ca3339f3196824a945928d444d25ed8354ecc407749e6bef",
+      "expected_pipeline_verdict": {
+        "status": "VALIDATED",
+        "reasons": []
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "dv-008",
+      "requirement_code": "PASSPORT_BIO",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "024c6200dacd0ed9e8641affdbd5f6929b44fc5c78890ca219e8a62c0080d63c",
+      "cassette_sha256": "e2a6451963786bdb0b3c5cb1af899acdd78c4a3cfc389e7b66dd7704c05e2313",
+      "expected_pipeline_verdict": {
+        "status": "VALIDATED",
+        "reasons": []
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "dv-009",
+      "requirement_code": "PASSPORT_BIO",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "bfefee62e38f2208109f863c7064d7dfd5d978f71cfe2fe2c3250f771d8479a7",
+      "cassette_sha256": "648e5bafa6021aaa6f59cdf058f1b45416146750997058950d18c8b303b55f7c",
+      "expected_pipeline_verdict": {
+        "status": "VALIDATED",
+        "reasons": []
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "dv-010",
+      "requirement_code": "PASSPORT_BIO",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "a2b49023ee7febe490ff3f5ca42943bd67e4695a96e53c8b362afbccdc23c7ea",
+      "cassette_sha256": "e61d857c55a34477a3106d19f6e89e10542cdf78ec95084bd1e87eb37a4ee8d5",
+      "expected_pipeline_verdict": {
+        "status": "REJECTED",
+        "reasons": [
+          "UNSUPPORTED_DOCUMENT_TYPE_DOMESTIC_ID"
+        ]
+      },
+      "exercised_validator": "MRZ_SHAPE",
+      "adversarial": true
+    },
+    {
+      "id": "dv-011",
+      "requirement_code": "PASSPORT_BIO",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "06ed5c241456911a960a5ae0e2345000bcb0c03129aea73e456e68be4f055f0d",
+      "cassette_sha256": "96a5e4f9a717f7c6fed69e07bbabc4f7fdca6ba1569045e0e0c6f42f47fb423d",
+      "expected_pipeline_verdict": {
+        "status": "REJECTED",
+        "reasons": [
+          "UNSUPPORTED_DOCUMENT_TYPE_DOMESTIC_ID"
+        ]
+      },
+      "exercised_validator": "MRZ_SHAPE",
+      "adversarial": true
+    },
+    {
+      "id": "dv-012",
+      "requirement_code": "PASSPORT_BIO",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "037ebdb7a35ef7587fcb466eb32a395092191f222bc6011c2de4cfbd6b95fc77",
+      "cassette_sha256": "a0ea0a23225100f66168635396ea82881a134cfe002285b2491a0786a991af11",
+      "expected_pipeline_verdict": {
+        "status": "REJECTED",
+        "reasons": [
+          "UNSUPPORTED_DOCUMENT_TYPE_DOMESTIC_ID"
+        ]
+      },
+      "exercised_validator": "MRZ_SHAPE",
+      "adversarial": true
+    },
+    {
+      "id": "dv-013",
+      "requirement_code": "PASSPORT_BIO",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "bfee657dc11c8773fa8b7c5197517b96adfbc6756811f3e7819d01ea568f8dc4",
+      "cassette_sha256": "7a50a6f70cebc90450907cf0099ab8d24046855f38c12ed4ffb15fdd4fef224f",
+      "expected_pipeline_verdict": {
+        "status": "REJECTED",
+        "reasons": [
+          "UNSUPPORTED_DOCUMENT_TYPE_DOMESTIC_ID"
+        ]
+      },
+      "exercised_validator": "MRZ_SHAPE",
+      "adversarial": true
+    },
+    {
+      "id": "dv-014",
+      "requirement_code": "PASSPORT_BIO",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "aeb4c03ffe38e35e1766bca2681b8089850d2c78416cf782febd60cf4af11cc4",
+      "cassette_sha256": "6cc2c19d31351a496a53127d0bf218906b92d812754f9ddb0e8f1450201e3d9a",
+      "expected_pipeline_verdict": {
+        "status": "REJECTED",
+        "reasons": [
+          "UNSUPPORTED_DOCUMENT_TYPE_DOMESTIC_ID"
+        ]
+      },
+      "exercised_validator": "CLASS_GATE",
+      "adversarial": true
+    },
+    {
+      "id": "dv-015",
+      "requirement_code": "PASSPORT_BIO",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "7958c36f27cfc6a55c9051230300b0eda2e8ba25ba0c3385fdfe7c519232e700",
+      "cassette_sha256": "d7761016978cf890b3a1eef867ec2d03fecb9408b1aac9926769d2656ca63f7d",
+      "expected_pipeline_verdict": {
+        "status": "REJECTED",
+        "reasons": [
+          "UNSUPPORTED_DOCUMENT_TYPE_DOMESTIC_ID"
+        ]
+      },
+      "exercised_validator": "CLASS_GATE",
+      "adversarial": true
+    },
+    {
+      "id": "dv-016",
+      "requirement_code": "PASSPORT_BIO",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "7bedffa501207ed78d6a9b44917ea961c8639d9bc6e494a506df47438f521491",
+      "cassette_sha256": null,
+      "expected_pipeline_verdict": {
+        "status": "REJECTED",
+        "reasons": [
+          "UNSUPPORTED_DOCUMENT_TYPE_DOMESTIC_ID"
+        ]
+      },
+      "exercised_validator": "FRAMING",
+      "adversarial": true
+    },
+    {
+      "id": "dv-017",
+      "requirement_code": "PASSPORT_BIO",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "afefdf9c51674d7d0ef801615cdfd842165508507e2c25e001e2fdfd389cb804",
+      "cassette_sha256": null,
+      "expected_pipeline_verdict": {
+        "status": "REJECTED",
+        "reasons": [
+          "UNSUPPORTED_DOCUMENT_TYPE_DOMESTIC_ID"
+        ]
+      },
+      "exercised_validator": "FRAMING",
+      "adversarial": true
+    },
+    {
+      "id": "dv-018",
+      "requirement_code": "PASSPORT_BIO",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "5c8353fbda9a6ee10e1227cd3227ac3fd99b0cc543f3ae51a1cd30d0bf945886",
+      "cassette_sha256": "09a27efb6851422927bea4dcb48ab417f2f76e2bcc71e01ff427132285773ff8",
+      "expected_pipeline_verdict": {
+        "status": "NEEDS_HUMAN_GLANCE",
+        "reasons": [
+          "MRZ_CHECK_DIGIT_FAILED"
+        ]
+      },
+      "exercised_validator": "MRZ_CHECK_DIGITS",
+      "adversarial": true
+    },
+    {
+      "id": "dv-019",
+      "requirement_code": "PASSPORT_BIO",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "5afab3e8c79abc36232421e216dde09dc3adc353ebe00c26ae660e30a38e1eb3",
+      "cassette_sha256": "f6ebc22e39452bedfc67eedb6b36c611039f991e3b1e57d0fffc99734940c776",
+      "expected_pipeline_verdict": {
+        "status": "NEEDS_HUMAN_GLANCE",
+        "reasons": [
+          "MRZ_CHECK_DIGIT_FAILED"
+        ]
+      },
+      "exercised_validator": "MRZ_CHECK_DIGITS",
+      "adversarial": true
+    },
+    {
+      "id": "dv-020",
+      "requirement_code": "PASSPORT_BIO",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "47c8325967eaac56954092e91c1040dbec03c6b11354985329f069b2c85190da",
+      "cassette_sha256": "54d9f5a0f6078680e5e079832be814e50482183c3aac8eccdbdb7acf9edc67ad",
+      "expected_pipeline_verdict": {
+        "status": "NEEDS_HUMAN_GLANCE",
+        "reasons": [
+          "MRZ_CHECK_DIGIT_FAILED"
+        ]
+      },
+      "exercised_validator": "MRZ_CHECK_DIGITS",
+      "adversarial": true
+    },
+    {
+      "id": "dv-021",
+      "requirement_code": "PASSPORT_BIO",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "6c3a54f231b1adda3b677e284e35ea8eea5ad9f1ec54881a99a42b184f0f06e9",
+      "cassette_sha256": "c6a705ef7797396cbcabaee63921f7f6e1fc4cc834db8d3478ee2183be0fdbc8",
+      "expected_pipeline_verdict": {
+        "status": "NEEDS_HUMAN_GLANCE",
+        "reasons": [
+          "MRZ_CHECK_DIGIT_FAILED"
+        ]
+      },
+      "exercised_validator": "MRZ_CHECK_DIGITS",
+      "adversarial": true
+    },
+    {
+      "id": "dv-022",
+      "requirement_code": "PASSPORT_BIO",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "3a6eefd67e1994523e123c2d7989e28b429c6231c04ee7733c605a6aa764f4e6",
+      "cassette_sha256": "5b4c9540f80be401342dbfece28374f6f4e1e605d19141f4384551c88d885386",
+      "expected_pipeline_verdict": {
+        "status": "REJECTED",
+        "reasons": [
+          "MRZ_DOB_MISMATCH"
+        ]
+      },
+      "exercised_validator": "MRZ_DOB",
+      "adversarial": true
+    },
+    {
+      "id": "dv-023",
+      "requirement_code": "PASSPORT_BIO",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "3b7cb0ff42c0c1535f9153c09e7bade48d0f6d1db6435061f7ef18bb39f429a0",
+      "cassette_sha256": "1c85c19c042a8cd0c19f8429e473706707ffc4b095134d3eea3f7f270d878382",
+      "expected_pipeline_verdict": {
+        "status": "REJECTED",
+        "reasons": [
+          "MRZ_DOB_MISMATCH"
+        ]
+      },
+      "exercised_validator": "MRZ_DOB",
+      "adversarial": true
+    },
+    {
+      "id": "dv-024",
+      "requirement_code": "PASSPORT_BIO",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "fb26a81a9f42a0f6f55ee40985895571eec9df2cf05dc0abfa7437571c93ccc9",
+      "cassette_sha256": "e6282607e384e8f3d76424595d593a489dfa36b55a08d9b998dc2aa70bee6fab",
+      "expected_pipeline_verdict": {
+        "status": "REJECTED",
+        "reasons": [
+          "PASSPORT_VALIDITY_TOO_SHORT"
+        ]
+      },
+      "exercised_validator": "MRZ_EXPIRY",
+      "adversarial": true
+    },
+    {
+      "id": "dv-025",
+      "requirement_code": "PASSPORT_BIO",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "28a8d094a65ed161178080cb5962e47e748012f2ee18c9672222ce0af5db84e9",
+      "cassette_sha256": "c24375fe6d82f1a8611eb77b2325fa74eb67f89f9ceee1f1bace47d9e434f55b",
+      "expected_pipeline_verdict": {
+        "status": "REJECTED",
+        "reasons": [
+          "PASSPORT_VALIDITY_TOO_SHORT"
+        ]
+      },
+      "exercised_validator": "MRZ_EXPIRY",
+      "adversarial": true
+    },
+    {
+      "id": "dv-026",
+      "requirement_code": "PASSPORT_BIO",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "4e808f2c307d6c9e78769007fb70e5bf83b6d106158c7a89c4131a48246b1241",
+      "cassette_sha256": "d7c4bb89162fb1e48fbd3c26de6953b4bc155dc0e7f59d1850bd8d4814f88252",
+      "expected_pipeline_verdict": {
+        "status": "NEEDS_HUMAN_GLANCE",
+        "reasons": [
+          "NAME_MISMATCH"
+        ]
+      },
+      "exercised_validator": "NAME_MATCH",
+      "adversarial": true
+    },
+    {
+      "id": "dv-027",
+      "requirement_code": "PASSPORT_BIO",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "cf49a9e9f2898df40161776ce83f316c48e391055a9bfa789a5a5aeb9537d406",
+      "cassette_sha256": "9c7924c8535dfffe329f99fb9a97420b3bce29a0682f1b85acf839d1e69ee984",
+      "expected_pipeline_verdict": {
+        "status": "NEEDS_HUMAN_GLANCE",
+        "reasons": [
+          "NAME_MISMATCH"
+        ]
+      },
+      "exercised_validator": "NAME_MATCH",
+      "adversarial": true
+    },
+    {
+      "id": "dv-028",
+      "requirement_code": "PASSPORT_BIO",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "140298a3315ee26e162faa1e72adfd672e52b19c127949083ada3228661b1f40",
+      "cassette_sha256": "63c7ac7aea97cd18aebe91e0318fdef7d9d2dbe76e32260fae50461d13febf51",
+      "expected_pipeline_verdict": {
+        "status": "NEEDS_HUMAN_GLANCE",
+        "reasons": [
+          "NAME_MISMATCH"
+        ]
+      },
+      "exercised_validator": "NAME_MATCH",
+      "adversarial": true
+    },
+    {
+      "id": "dv-029",
+      "requirement_code": "PASSPORT_BIO",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "fed24744a2cdffd77134ab72cbbbb6263ac2b74bc9043410e7eca1248b0a17e8",
+      "cassette_sha256": "3f258eee9252d1178ef9017460884c71310623e9c16b31969b61847593e32eb3",
+      "expected_pipeline_verdict": {
+        "status": "NEEDS_HUMAN_GLANCE",
+        "reasons": [
+          "NAME_MISMATCH"
+        ]
+      },
+      "exercised_validator": "NAME_MATCH",
+      "adversarial": true
+    },
+    {
+      "id": "dv-030",
+      "requirement_code": "PASSPORT_BIO",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "e2137042b566e6fe80c71f39f8cebdd4c2e1bb95b550b50571b7f22c034ba83b",
+      "cassette_sha256": "d15d931674ed768c7363138749bba27331d74fe3477ee3cd268f49b1b4c25a5d",
+      "expected_pipeline_verdict": {
+        "status": "NEEDS_HUMAN_GLANCE",
+        "reasons": [
+          "VLM_UNAVAILABLE"
+        ]
+      },
+      "exercised_validator": "SCHEMA",
+      "adversarial": true
+    },
+    {
+      "id": "dv-031",
+      "requirement_code": "PASSPORT_BIO",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "2df4e9e5b640e0c509ce8a05e137c91b8625dd0701e3da90a113e0f07621ecd3",
+      "cassette_sha256": "9b54f044b310413b1ad09be0f5388aaf806daf6e45e4241946aa15a7b6c3167d",
+      "expected_pipeline_verdict": {
+        "status": "NEEDS_HUMAN_GLANCE",
+        "reasons": [
+          "VLM_UNAVAILABLE"
+        ]
+      },
+      "exercised_validator": "SCHEMA",
+      "adversarial": true
+    },
+    {
+      "id": "dv-032",
+      "requirement_code": "TRANSCRIPT_OF_RECORDS",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "ba41adbe01d29383180746f1ef1849a34e231986fd1610377b10b09824faa928",
+      "cassette_sha256": "f03ecea0de58eb4780d5e9367e9afe04ee6037d0360754bc3e1067527d0d27d5",
+      "expected_pipeline_verdict": {
+        "status": "VALIDATED",
+        "reasons": []
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "dv-033",
+      "requirement_code": "HIGH_SCHOOL_CERT_FINAL",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "225e9dab6d2f7893681596c379261caa633d3839d0d5f028653b1ebce07d6516",
+      "cassette_sha256": "39083f3b2135c09dd78151db412187f26029b9d88e6189a5c0dcc648d2df2955",
+      "expected_pipeline_verdict": {
+        "status": "VALIDATED",
+        "reasons": []
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "dv-034",
+      "requirement_code": "TRANSCRIPT_OF_RECORDS",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "ae77c9bff0f993f3d7585713aecf986b5bf18990f1a4aaf197d7e07dd07328e1",
+      "cassette_sha256": "bf37398e202faa16e58c80d7ce77cb13ac79e3e04469ca2dae9c4fbb44ecb7c5",
+      "expected_pipeline_verdict": {
+        "status": "VALIDATED",
+        "reasons": []
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "dv-035",
+      "requirement_code": "HIGH_SCHOOL_CERT_FINAL",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "13b47c8f47f9e14b6cba5da24b8dc3adf20e98e87de6f603a14708e22c22f28f",
+      "cassette_sha256": "e2ff291078126c5efb3ca70b6e22c1544727c0cd7650731dd815fdb24da6b77d",
+      "expected_pipeline_verdict": {
+        "status": "VALIDATED",
+        "reasons": []
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "dv-036",
+      "requirement_code": "TRANSCRIPT_OF_RECORDS",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "c5a48d33660518ae9852b62693a33cca63c17af6738ee9a2f00b07dbe086b098",
+      "cassette_sha256": "6383ee2f7e48b95591120d61dab4843c92ae2a69c39dfc1368e064bf33fe9a61",
+      "expected_pipeline_verdict": {
+        "status": "VALIDATED",
+        "reasons": []
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "dv-037",
+      "requirement_code": "HIGH_SCHOOL_CERT_FINAL",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "676f834e930ebd888d7b941c2cd53b4907b6ceee4069c79c4b02961e5f12bbb1",
+      "cassette_sha256": "a76b24fc68a4f9e7195296bb56b33841a1e08eb787105ac843500d957ee2b97e",
+      "expected_pipeline_verdict": {
+        "status": "VALIDATED",
+        "reasons": []
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "dv-038",
+      "requirement_code": "TRANSCRIPT_OF_RECORDS",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "8c2b32ccd44be12d55f6b4b93062233092a07ce080b25d252017356d3c5fdcad",
+      "cassette_sha256": "b16a9fe2f1378b6169622e1420ef7c63ad7ab9b24fe3147f8ee04338921fa7bc",
+      "expected_pipeline_verdict": {
+        "status": "VALIDATED",
+        "reasons": []
+      },
+      "exercised_validator": "NONE",
+      "adversarial": false
+    },
+    {
+      "id": "dv-039",
+      "requirement_code": "TRANSCRIPT_OF_RECORDS",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "3f413e7ed45a981189d7336cd313b9da71c26f80b9523b8400bc0e47f888fea2",
+      "cassette_sha256": "293ad917238b00a3fe0e92be21f3a1513342c7cc6fa63cc18af9e8426e6c7003",
+      "expected_pipeline_verdict": {
+        "status": "REJECTED",
+        "reasons": [
+          "WRONG_DOCUMENT_TYPE"
+        ]
+      },
+      "exercised_validator": "CLASS_GATE",
+      "adversarial": true
+    },
+    {
+      "id": "dv-040",
+      "requirement_code": "TRANSCRIPT_OF_RECORDS",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "57682d45b9e3e7624da2d6e81d6a7c89ae974878bf128d38ad932a2e0b82eb14",
+      "cassette_sha256": "fcfa7e8f331c8f5027b5af05973538e8b566295ba5dfbb5519f016d848f59286",
+      "expected_pipeline_verdict": {
+        "status": "REJECTED",
+        "reasons": [
+          "WRONG_DOCUMENT_TYPE"
+        ]
+      },
+      "exercised_validator": "CLASS_GATE",
+      "adversarial": true
+    },
+    {
+      "id": "dv-041",
+      "requirement_code": "TRANSCRIPT_OF_RECORDS",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "cd482b211355cb521269e7b5b69b51d1f0ba76391d7be0656b5a8e8584ab189e",
+      "cassette_sha256": "e2899da9217e2b29c3a5ae9b802f1eeefef10ee7995877508b37b41c7aa43604",
+      "expected_pipeline_verdict": {
+        "status": "REJECTED",
+        "reasons": [
+          "WRONG_DOCUMENT_TYPE"
+        ]
+      },
+      "exercised_validator": "CLASS_GATE",
+      "adversarial": true
+    },
+    {
+      "id": "dv-042",
+      "requirement_code": "TRANSCRIPT_OF_RECORDS",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "e63c28abec30a2296ab7a6ab670f1fcda8fd1d0f60a2185ec03d629a2d9b30d4",
+      "cassette_sha256": "57a16095776292e1902c40d766ada6743c519b1558edd2c0c1d2c0dd2f3fea7a",
+      "expected_pipeline_verdict": {
+        "status": "NEEDS_HUMAN_GLANCE",
+        "reasons": [
+          "CLASS_MISMATCH"
+        ]
+      },
+      "exercised_validator": "CLASS_MAP",
+      "adversarial": true
+    },
+    {
+      "id": "dv-043",
+      "requirement_code": "TRANSCRIPT_OF_RECORDS",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "3fc53c44be8009da6d0a229068d8ee09cec58944760ea913098945afccc8542c",
+      "cassette_sha256": "71c455a8b2386ca72cc3654f8922b9c689da9b9f9bf2a5fa23da4a2675d3d254",
+      "expected_pipeline_verdict": {
+        "status": "NEEDS_HUMAN_GLANCE",
+        "reasons": [
+          "CLASS_MISMATCH"
+        ]
+      },
+      "exercised_validator": "CLASS_MAP",
+      "adversarial": true
+    },
+    {
+      "id": "dv-044",
+      "requirement_code": "TRANSCRIPT_OF_RECORDS",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "cb3df9bd73cb9f905ee824b5cecc3306f305fadc69cd13811d1b16691eaeaa7b",
+      "cassette_sha256": "b7b34daae3e1efe389f90192da82f44240731ef524073bcc0111a1d83500d422",
+      "expected_pipeline_verdict": {
+        "status": "NEEDS_HUMAN_GLANCE",
+        "reasons": [
+          "CLASS_MISMATCH"
+        ]
+      },
+      "exercised_validator": "CLASS_MAP",
+      "adversarial": true
+    },
+    {
+      "id": "dv-045",
+      "requirement_code": "TRANSCRIPT_OF_RECORDS",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "e56d5b6cbe99c4bd4bbb416ff9f0ce1b18104af1c3405ddcb3d40a13d358eb5d",
+      "cassette_sha256": "e160390f7729b8c5fc6dc3d1ce49f525def1c57345f92090eb4c1c2ec1ec9310",
+      "expected_pipeline_verdict": {
+        "status": "NEEDS_HUMAN_GLANCE",
+        "reasons": [
+          "LOW_CONFIDENCE"
+        ]
+      },
+      "exercised_validator": "CONFIDENCE_GATE",
+      "adversarial": true
+    },
+    {
+      "id": "dv-046",
+      "requirement_code": "TRANSCRIPT_OF_RECORDS",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "32d4dd111a393e565a9076655a24ae9fa11817b1faf0e995e34bb8aa4f7f43c2",
+      "cassette_sha256": "bca7ec9351bdb5c84e7cee16ee6cd32d2b6f5cc255567444fcec8baa2bb66a65",
+      "expected_pipeline_verdict": {
+        "status": "NEEDS_HUMAN_GLANCE",
+        "reasons": [
+          "LOW_CONFIDENCE"
+        ]
+      },
+      "exercised_validator": "CONFIDENCE_GATE",
+      "adversarial": true
+    },
+    {
+      "id": "dv-047",
+      "requirement_code": "TRANSCRIPT_OF_RECORDS",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "b5bfcd1d01b0d4806260e29533250f67e7be28fabd077d1c399bd49cb9d6eb65",
+      "cassette_sha256": "3b7fb31b6130eaf99e6f7a5013bf4d2bc989bdc31673af065c2afd7498204fa8",
+      "expected_pipeline_verdict": {
+        "status": "NEEDS_HUMAN_GLANCE",
+        "reasons": [
+          "LOW_CONFIDENCE"
+        ]
+      },
+      "exercised_validator": "CONFIDENCE_GATE",
+      "adversarial": true
+    },
+    {
+      "id": "dv-048",
+      "requirement_code": "HIGH_SCHOOL_CERT_FINAL",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "472c1fa4d743702127a4affc071f44a455f89cf1638d6fc58b4d136785ebe49a",
+      "cassette_sha256": "4af78c74546517733d61cad42aae6e410427d3dbd2b5cf1046ee5598f5fa8550",
+      "expected_pipeline_verdict": {
+        "status": "NEEDS_HUMAN_GLANCE",
+        "reasons": [
+          "TAMPER_FLAGGED"
+        ]
+      },
+      "exercised_validator": "TAMPER_GATE",
+      "adversarial": true
+    },
+    {
+      "id": "dv-049",
+      "requirement_code": "HIGH_SCHOOL_CERT_FINAL",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "d2cacb4601b18c7af32cc29fdc4f603c0d58fe8b4a2cd298ff4d40d1863a1175",
+      "cassette_sha256": "9835b7cb981e3a19ffcdd0a23e68527d90b578fd88fc0ef1f72e3cef2df7bbbc",
+      "expected_pipeline_verdict": {
+        "status": "NEEDS_HUMAN_GLANCE",
+        "reasons": [
+          "TAMPER_FLAGGED"
+        ]
+      },
+      "exercised_validator": "TAMPER_GATE",
+      "adversarial": true
+    },
+    {
+      "id": "dv-050",
+      "requirement_code": "HIGH_SCHOOL_CERT_FINAL",
+      "provenance": "SYNTHETIC",
+      "generator": "apps/core/test/support/doc-vlm-corpus.ts@2",
+      "input_sha256": "57386192e5f03959d568b7056cc934a5b8922b47f4daf2a8a2004f3527d917fc",
+      "cassette_sha256": "7788fc8a20db0af4194c3a9daa5a0d901abb9fcf9ded8b7a6bcc6a5a846eaf5a",
+      "expected_pipeline_verdict": {
+        "status": "NEEDS_HUMAN_GLANCE",
+        "reasons": [
+          "TAMPER_FLAGGED"
+        ]
+      },
+      "exercised_validator": "TAMPER_GATE",
+      "adversarial": true
+    }
+  ]
+}

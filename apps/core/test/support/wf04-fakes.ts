@@ -111,7 +111,7 @@ export function build(
   const work: DocumentWork = {
     documentId: toUuid('11111111-1111-4111-8111-111111111111'),
     slotGroupId: toUuid('33333333-3333-4333-8333-333333333333'),
-    documentType: toRequirementCode(options.type ?? 'TRANSCRIPT'),
+    documentType: toRequirementCode(options.type ?? 'TRANSCRIPT_OF_RECORDS'),
     mime: 'application/pdf',
     sizeBytes: 600,
     declaredSha256: toSha256Hex(INPUT_SHA),

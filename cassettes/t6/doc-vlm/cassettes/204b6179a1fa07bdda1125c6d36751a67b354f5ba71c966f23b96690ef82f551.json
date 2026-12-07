@@ -1,0 +1,17 @@
+{
+  "key": "204b6179a1fa07bdda1125c6d36751a67b354f5ba71c966f23b96690ef82f551",
+  "material": {
+    "route": "RTE-doc.vlm",
+    "promptHash": "6a8e028be97f9bf9407709acac9ac2c174dead99a508e0a8aab4b4cb0350a863",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "0e0d6fa1c2f3dd13fe3b3d3ef1033ffdc1db34a9bf49d2c8e171c8e38a1aeb7d"
+  },
+  "note": "t6 doc-vlm dv-018",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"doc_class\":\"PASSPORT_BIO\",\"confidence\":0.97,\"tamper_flags\":[],\"mrz_lines\":[\"P<AZEMAMMADOV<<ELCHIN<<<<<<<<<<<<<<<<<<<<<<<\",\"C123456781AZE9905049M3201015<<<<<<<<<<<<<<<6\"],\"printed_name_latin\":null,\"expiry_date\":null}",
+    "inputTokens": 1800,
+    "outputTokens": 260
+  }
+}

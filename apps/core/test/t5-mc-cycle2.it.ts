@@ -837,10 +837,10 @@ describe('[T5-M-C cycle 2] WF-04 durability, essay spend and checklist integrity
             .executeTakeFirstOrThrow()
         ).document_type,
       ).toBe('PASSPORT');
-      const other = await upload(s, await slotOf(s.applicantId, 'TRANSCRIPT'));
+      const other = await upload(s, await slotOf(s.applicantId, 'TRANSCRIPT_OF_RECORDS'));
       await confirm(s, other);
       await settled(s, other.id);
-      expect(sandbox.requests.get(other.id)?.declared_type).toBe('TRANSCRIPT');
+      expect(sandbox.requests.get(other.id)?.declared_type).toBe('TRANSCRIPT_OF_RECORDS');
       expect(metered(other.id)).toBe(1);
     }, 240_000);
 
@@ -860,7 +860,7 @@ describe('[T5-M-C cycle 2] WF-04 durability, essay spend and checklist integrity
           ),
         ),
       ).toBe(0);
-      const general = await upload(s, await addSlot(s.applicantId, app.id, 'DIPLOMA_X'));
+      const general = await upload(s, await addSlot(s.applicantId, app.id, 'HIGH_SCHOOL_CERT_FINAL'));
       await confirm(s, general);
       await settled(s, general.id);
       expect(sandbox.requests.get(general.id)?.preview_put_url).toBeDefined();
