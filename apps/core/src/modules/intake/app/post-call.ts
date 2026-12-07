@@ -3,6 +3,14 @@ import { voiceCallKey } from '../domain/voice-rules.js';
 import type { EndedReason, IntakeStore, PostCallApplied, ReconcileMode } from './ports.js';
 import type { MeterOutcome, StructuredLog, VoiceMeter } from './voice-meter.js';
 
+/** The narrow faces of the collaborators the post-call steps use (a test or another adapter supplies just these). */
+export type PostCallStore = Pick<IntakeStore, 'applyPostCall' | 'recordVendorAudio'>;
+export type PostCallMeter = Pick<VoiceMeter, 'platform' | 'llm'>;
+export type PostCallVoice = Pick<
+  VoiceAgentPort,
+  'getConversationFacts' | 'deleteConversation' | 'listConversations'
+>;
+
 /**
  * Step bodies of the durable voice workflows (ENG-T3 §4.4; T3 review V1 / HIGH-4 / HIGH-5). Each step is
  * idempotent, so a re-executed step after a crash never double-charges quota or double-meters cost:
@@ -27,9 +35,9 @@ export class VendorDeletionIncompleteError extends Error {
 
 export class PostCallSteps {
   constructor(
-    private readonly store: IntakeStore,
-    private readonly voice: VoiceAgentPort,
-    private readonly meter: VoiceMeter,
+    private readonly store: PostCallStore,
+    private readonly voice: PostCallVoice,
+    private readonly meter: PostCallMeter,
     private readonly log: StructuredLog,
   ) {}
 

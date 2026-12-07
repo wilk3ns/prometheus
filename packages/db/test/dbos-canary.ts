@@ -65,16 +65,19 @@ export function makeCanaryApplicant(): CanaryApplicant {
   };
 }
 
+/** `YYYY-MM-DD` as the MRZ writes it, `YYMMDD`. */
+const mrzDate = (iso: string): string => iso.slice(2).replaceAll('-', '');
+
 const labelled = (c: CanaryApplicant): Readonly<Record<string, string>> => ({
   name: c.fullName,
-  surname: 'Vqcanaryy',
+  surname: c.fullName.split(' ').at(-1) ?? c.fullName,
   email: c.email,
   phone: c.phone,
   fin: c.fin,
   passport: c.passport,
   dob: c.dob,
   expiry: c.passportExpiry,
-  expiryMrz: '310417',
+  expiryMrz: mrzDate(c.passportExpiry),
   expiryMs: String(Date.parse(`${c.passportExpiry}T00:00:00Z`)),
   gpa: c.gpa,
   mrz1: c.mrzLines[0],

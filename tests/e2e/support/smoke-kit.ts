@@ -219,8 +219,11 @@ export interface Student {
 }
 
 /** Email OTP sign-in through the Mailpit HTTP API. */
-export async function signIn(label: string, ip: string): Promise<Student> {
-  const email = `smoke5.${label}.${randomUUID().slice(0, 10)}@example.test`;
+export async function signIn(
+  label: string,
+  ip: string,
+  email: string = `smoke5.${label}.${randomUUID().slice(0, 10)}@example.test`,
+): Promise<Student> {
   expectStatus(
     await api('POST', '/api/v1/auth/email/start', {
       body: { email, turnstile_token: TURNSTILE, preferred_language: 'en' },

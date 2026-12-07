@@ -14,7 +14,11 @@ import { join } from 'node:path';
 import { sql } from 'kysely';
 import { ROUTES } from '@prometheus/ai';
 import { connectAs, type Database } from '@prometheus/db';
-import { scanDbosCore } from '../../packages/db/test/dbos-canary.js';
+import {
+  makeCanaryApplicant,
+  scanDbosCore,
+  type CanaryApplicant,
+} from '../../packages/db/test/dbos-canary.js';
 import { computeVatCreditNoteReduction } from '../../apps/core/src/modules/commerce/domain/vat-credit-note.js';
 import { GOLDEN_FILES, goldenPath, seedPath } from './test/support/golden.js';
 import {
@@ -71,6 +75,8 @@ const BASE = `http://127.0.0.1:${PORT}`;
 const FINAL = ['VALIDATED', 'REJECTED', 'NEEDS_HUMAN_GLANCE'];
 const DOC_ISSUE_SUBJECT = 'Issue found with';
 const READY_SUBJECT = 'Open your Submission Pack';
+/** The canary applicant of step 15 (TC-18 1.4): U2 signs up with these values; the dbos_core scan looks for them after the erasure. */
+const CANARY_U2 = makeCanaryApplicant();
 
 /** The mandatory SUBMISSION-phase documents of the adult WUT checklist (the rest is post-admission / on arrival and does not gate). */
 const SUBMISSION_GATE = [
@@ -171,8 +177,9 @@ async function createStudent(
   ip: string,
   who: { fullNameLatin: string; dob: string },
   persona: 'BACHELOR_ATTESTAT' | 'MASTER_BACHELOR_DEGREE',
+  email?: string,
 ): Promise<Student> {
-  const s = await signIn(label, ip);
+  const s = await signIn(label, ip, email);
   expectStatus(await completeProfile(s, who), 200, `${label} profile`);
   await voiceIntake(s, persona);
   return s;
@@ -962,8 +969,9 @@ async function main(): Promise<void> {
       createStudent(
         'u2',
         '203.0.113.40',
-        { fullNameLatin: 'Leyla Hasanova', dob: '2000-02-02' },
+        { fullNameLatin: CANARY_U2.fullName, dob: CANARY_U2.dob },
         'BACHELOR_ATTESTAT',
+        CANARY_U2.email,
       ),
     );
     const u2Order = await step(
@@ -1146,7 +1154,7 @@ async function main(): Promise<void> {
           leftovers,
         );
         // personal data (a date of birth, a name, the passport number): no durable step output or workflow input anywhere
-        for (const needle of ['2000-02-02', 'Hasanova', APPLICANT_A.dob, 'Mammadov', aNeedles[2] ?? '']) {
+        for (const needle of [CANARY_U2.dob, 'Vqcanaryy', APPLICANT_A.dob, 'Mammadov', aNeedles[2] ?? '']) {
           const hits = adminQuery(
             `SELECT (SELECT count(*) FROM dbos_core.operation_outputs WHERE output ILIKE '%${needle}%') + (SELECT count(*) FROM dbos_core.workflow_status WHERE inputs ILIKE '%${needle}%' OR output ILIKE '%${needle}%')`,
           );
@@ -1154,7 +1162,16 @@ async function main(): Promise<void> {
         }
         // [T6 M-0 / G9] the dynamic canary scan: every text-like column of every dbos_core table (discovered, not listed) holds no
         // snapshot / name / contact / identity / extracted-text KEY, and none of this run's applicant values in any encoding
-        const canary = scanDbosCore(adminQuery, []);
+        // the canary applicant U2 (name, e-mail, date of birth: TC-18 1.4 value set) and A (name, date of birth, the passport number and
+        // validity date of the real WF-04 passport run); the phone / FIN / GPA values of the canary never enter the smoke and are inert here
+        const canaryA: CanaryApplicant = {
+          ...makeCanaryApplicant(),
+          fullName: APPLICANT_A.fullNameLatin,
+          dob: APPLICANT_A.dob,
+          passport: aNeedles[2] ?? '',
+          passportExpiry: '2032-01-01',
+        };
+        const canary = scanDbosCore(adminQuery, [CANARY_U2, canaryA]);
         check(canary.length === 0, 'dbos_core canary scan = 0 hits', canary.slice(0, 5));
         // [TC-18a R-A] every wiki slug is mintable as a durable WikiNodeRef (a non-conforming one fails WF-02 closed at runtime)
         const badSlugs = adminQuery(
