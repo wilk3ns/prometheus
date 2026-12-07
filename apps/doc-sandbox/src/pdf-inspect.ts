@@ -92,9 +92,14 @@ const isHex = (b: number): boolean =>
  * A failure falls the document to Track 1 (rebuilt from pixels), never to a rejection: the signature simply is not trusted.
  */
 export function byteRangeSound(bytes: Uint8Array, r: readonly number[]): boolean {
+  return byteRangeGapSound(bytes, r) && (r[2] ?? 0) + (r[3] ?? 0) === bytes.length;
+}
+
+/** {@link byteRangeSound} without the end-of-file clause: the signed prefix may be followed by later revisions (PAdES-B-LT, TC-23). */
+export function byteRangeGapSound(bytes: Uint8Array, r: readonly number[]): boolean {
   if (r.length !== 4 || !r.every((n) => Number.isInteger(n) && n >= 0)) return false;
   const [a, b, c, d] = r as [number, number, number, number];
-  if (a !== 0 || a + b >= c || c + d !== bytes.length) return false;
+  if (a !== 0 || a + b >= c || c + d > bytes.length) return false;
   if (bytes[b] !== LT || bytes[c - 1] !== GT) return false;
   for (let i = b + 1; i < c - 1; i += 1) if (!isHex(bytes[i] ?? 0)) return false;
   return true;
