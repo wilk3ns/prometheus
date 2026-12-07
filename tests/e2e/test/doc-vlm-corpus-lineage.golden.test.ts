@@ -14,7 +14,7 @@ import {
  * [T6-M-0][TC-22 TQ1] lineage of the re-keyed vision corpus. `cassettes/t5/doc-vlm/` is frozen evidence (read by no other gate); the
  * T6 corpus must be the SAME corpus under the registry's codes: per item, the model answer is byte-identical, the cassette material
  * equals the T5 one once the requirement-code positions (`vars.declared_class`, `vars.slot`) are mapped back, and the two items that make
- * no model call have no cassette on either side. The expected verdicts are equal too. Delete this test with `cassettes/t5/doc-vlm/` at T8.
+ * no model call have no cassette on either side. The expected verdicts are equal too, except the three CLASS_MAP items (H-3). Delete this test with `cassettes/t5/doc-vlm/` at T8.
  */
 const CASSETTES = join(import.meta.dirname, '..', '..', '..', 'cassettes');
 const T5 = join(CASSETTES, 't5', 'doc-vlm');
@@ -26,6 +26,9 @@ const OLD_CODE: Readonly<Record<string, string>> = {
   HIGH_SCHOOL_CERT_FINAL: 'DIPLOMA',
   PASSPORT_BIO: 'PASSPORT_BIO',
 };
+
+const H3_VERDICT = { status: 'REJECTED', reasons: ['CLASS_MISMATCH'] };
+const H3_T5_VERDICT = { status: 'NEEDS_HUMAN_GLANCE', reasons: ['CLASS_MISMATCH'] };
 
 interface T5Manifest {
   readonly label: string;
@@ -64,8 +67,13 @@ function lineageDiffs(t6Cassette: (id: string) => Cassette | undefined, t6Items 
     }
     if (old.exercised_validator !== item.validator) diffs.push(`${item.id}: validator changed`);
     if (old.adversarial !== item.adversarial) diffs.push(`${item.id}: adversarial flag changed`);
-    if (JSON.stringify(old.expected_pipeline_verdict) !== JSON.stringify(item.expected))
+    // the ONE intended change of the cutover (H-3 = A, TC-18 3.4): a confident wrong class in a general slot is refused, not parked
+    const h3 = item.validator === 'CLASS_MAP';
+    const wanted = h3 ? H3_VERDICT : old.expected_pipeline_verdict;
+    if (JSON.stringify(wanted) !== JSON.stringify(item.expected))
       diffs.push(`${item.id}: expected verdict changed`);
+    if (h3 && JSON.stringify(old.expected_pipeline_verdict) !== JSON.stringify(H3_T5_VERDICT))
+      diffs.push(`${item.id}: T5 CLASS_MAP verdict is not the interim glance`);
     const c6 = t6Cassette(item.id);
     if (old.cassette_sha256 === null || c6 === undefined) {
       if (old.cassette_sha256 !== null || c6 !== undefined)
@@ -125,10 +133,23 @@ describe('[T6-M-0][TC-22 TQ1] the T6 vision corpus is the T5 corpus under regist
     expect(lineageDiffs(mutated)).toEqual([`${first.id}: model answer differs`]);
     const dropped = (id: string): Cassette | undefined => (id === first.id ? undefined : generated(id));
     expect(lineageDiffs(dropped)).toEqual([`${first.id}: a model call exists on one side only`]);
-    // CONTROL: any other verdict edit is a diff 
+    // CONTROL: any other verdict edit is a diff (only the CLASS_MAP trio may differ)
     const flipped = docItems().map((i) =>
       i.id === first.id ? { ...i, expected: { status: 'REJECTED' as const, reasons: [] } } : i,
     );
     expect(lineageDiffs(generated, flipped)).toContain(`${first.id}: expected verdict changed`);
+    // CONTROL: the trio at its T5 verdict (a glance) is a diff now
+    const trio = docItems().filter((i) => i.validator === 'CLASS_MAP');
+    expect(trio).toHaveLength(3);
+    const old = docItems().map((i) =>
+      i.validator === 'CLASS_MAP'
+        ? { ...i, expected: { status: 'NEEDS_HUMAN_GLANCE' as const, reasons: ['CLASS_MISMATCH'] } }
+        : i,
+    );
+    expect(lineageDiffs(generated, old)).toHaveLength(3);
+    const remapped = docItems().map((i) =>
+      i.id === first.id ? { ...i, declaredType: 'HIGH_SCHOOL_CERT_FINAL' as const } : i,
+    );
+    expect(lineageDiffs(generated, remapped).length).toBeGreaterThan(0);
   });
 });

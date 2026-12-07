@@ -16,9 +16,12 @@ import {
 } from './support/blueprint-it.js';
 import { GOOD, td3Lines } from './support/passport-fixtures.js';
 import { PREVIEW_BYTES, PREVIEW_WUT, ScriptedSandbox, sha } from './support/scripted-sandbox.js';
+import { vaultIt } from './support/vault-it.js';
 import { KyselyEssayStore } from '../src/modules/vault/infra/kysely-essay-store.js';
 import { KyselyValidationStore } from '../src/modules/vault/infra/kysely-validation-store.js';
+import { REQUIREMENT_REGISTRY } from '../src/modules/vault/domain/requirement-registry.js';
 import {
+  type IncidentSinkPort,
   MAX_OPEN_UPLOADS,
   SANDBOX_JOBS_PER_HOUR,
   UPLOAD_SLOTS_PER_HOUR,
@@ -39,7 +42,7 @@ const CANARY = 'CANARY-ESSAY-TEXT-91b7c2';
 const DRAFT = `I built a line-following robot in 2023 and won a regional contest. ${CANARY}`;
 const NAME = 'Mammadov Elchin';
 const DOB = '1999-05-04';
-const FINAL = ['VALIDATED', 'REJECTED', 'NEEDS_HUMAN_GLANCE'];
+type IncidentRaised = Parameters<IncidentSinkPort['raise']>[0];
 
 const DRAFT_OK = `I taught myself control theory and built a self-balancing prototype. ${CANARY}-OK`;
 const REVIEW_OK = {
@@ -65,6 +68,7 @@ const GUARANTEE = {
 
 describe('[T5-M-C cycle 2] WF-04 durability, essay spend and checklist integrity', () => {
   const sandbox = new ScriptedSandbox();
+  const incidents: IncidentRaised[] = [];
   let h: Harness;
   let c: ReturnType<typeof commerceIt>;
   let cat: BlueprintCatalog;
@@ -189,6 +193,7 @@ describe('[T5-M-C cycle 2] WF-04 durability, essay spend and checklist integrity
           cacheTtlSeconds: 60,
         },
         wrapAdapters: (real) => ({ ...real, sandbox }),
+        vaultIncidents: { raise: (i) => (incidents.push(i), Promise.resolve()) },
         // exhaustible schedules: the production ones wait the better part of an hour
         vaultWorkflow: {
           retry: { maxAttempts: 2, intervalSeconds: 1, backoffRate: 1 },
@@ -203,12 +208,7 @@ describe('[T5-M-C cycle 2] WF-04 durability, essay spend and checklist integrity
     await h?.close();
   });
 
-  const api = (s: Session, method: string, path: string, body?: unknown, idem = method === 'POST') =>
-    call(h, method, `/api/v1${path}`, {
-      token: s.accessToken,
-      ...(body === undefined ? {} : { body }),
-      ...(idem ? { idem: true } : {}),
-    });
+  const { api, addSlot, slotOf, upload, confirm, settled } = vaultIt(() => h);
 
   /** A buyer of two applications (the filler is closed unless `keepSiblings`), named and dated as the passport fixture says. */
   async function owner(tag: string, over: { keepSiblings?: boolean } = {}) {
@@ -234,54 +234,6 @@ describe('[T5-M-C cycle 2] WF-04 durability, essay spend and checklist integrity
     return { s, app, sibling };
   }
 
-  /** A slot group of `code` with a NON-mandatory checklist item on `appId` (so it never decides readiness unless asked). */
-  async function addSlot(
-    applicantId: string,
-    appId: string,
-    code: string,
-    mandatory = false,
-    phase = 'SUBMISSION',
-  ): Promise<string> {
-    const made = await sql<{
-      id: string;
-    }>`INSERT INTO apps.slot_group (id, applicant_id, requirement_code) VALUES (${randomUUID()}::uuid, ${applicantId}::uuid, ${code})
-              ON CONFLICT (applicant_id, requirement_code) DO UPDATE SET updated_at = now() RETURNING id`.execute(
-      db(),
-    );
-    const id = made.rows[0]?.id ?? '';
-    await sql`INSERT INTO apps.checklist_item (id, application_id, slot_group_id, requirement_code, is_mandatory, phase)
-              VALUES (${randomUUID()}::uuid, ${appId}::uuid, ${id}::uuid, ${code}, ${mandatory}, ${phase})
-              ON CONFLICT (application_id, requirement_code) DO NOTHING`.execute(db());
-    return id;
-  }
-
-  async function upload(s: Session, slotId: string, bytes = Buffer.from(`doc-${randomUUID()}`)) {
-    const r = await api(s, 'POST', '/documents/upload-url', {
-      slot_group_id: slotId,
-      size_bytes: bytes.length,
-      mime: 'application/pdf',
-    });
-    if (r.status !== 201) throw new Error(`upload-url answered ${r.status}: ${JSON.stringify(r.body)}`);
-    const put = await fetch(String(r.body['upload_url']), {
-      method: 'PUT',
-      headers: r.body['headers'] as Record<string, string>,
-      body: new Uint8Array(bytes),
-    });
-    expect(put.status).toBe(200);
-    return { id: String(r.body['document_id']), sha: sha(bytes) };
-  }
-  const confirm = (s: Session, d: { id: string; sha: string }) =>
-    api(s, 'POST', `/documents/${d.id}/confirm`, { sha256: d.sha });
-  async function settled(s: Session, id: string, timeoutMs = 90_000): Promise<Record<string, unknown>> {
-    return waitFor(
-      `document ${id} final`,
-      async () => {
-        const r = await api(s, 'GET', `/documents/${id}`);
-        return FINAL.includes(String(r.body['validation_status'])) ? r.body : undefined;
-      },
-      timeoutMs,
-    );
-  }
   const dbosCount = (needle: string): number =>
     Number(
       adminSql(
@@ -795,15 +747,6 @@ describe('[T5-M-C cycle 2] WF-04 durability, essay spend and checklist integrity
           `SELECT count(*) FROM vault.metered_call m JOIN vault.document d ON d.applicant_id = m.applicant_id WHERE d.id = '${documentId}' AND m.idempotency_key = 'doc_vlm:${documentId}'`,
         ),
       );
-    const slotOf = async (applicantId: string, code: string): Promise<string> =>
-      (
-        await db()
-          .selectFrom('apps.slot_group')
-          .select('id')
-          .where('applicant_id', '=', applicantId)
-          .where('requirement_code', '=', code)
-          .executeTakeFirstOrThrow()
-      ).id;
 
     it('PASSPORT (the Wiki code of WUT): declared PASSPORT_BIO to the sandbox, VALIDATED by the passport judge, zone HMAC parked, one metered call; the SAME image on a TRANSCRIPT slot is never declared a passport (control)', async () => {
       const { s } = await owner('handling-passport');
@@ -876,6 +819,136 @@ describe('[T5-M-C cycle 2] WF-04 durability, essay spend and checklist integrity
       expect(done['reason_codes']).toEqual(['PREVIEW_WITHHELD_SENSITIVE']);
       expect(sandbox.requests.get(d.id)?.preview_put_url).toBeUndefined();
       expect(metered(d.id)).toBe(0);
+    }, 240_000);
+  });
+
+  describe('[T6-G3][TC-18 3.3, 7] the registry gates the pipeline: unknown codes, health data', () => {
+    const previewObject = (documentId: string) =>
+      h.runtime.adapters.vaultStore?.head('clean-vault', `doc/${documentId}/p`);
+    const meteredFor = (documentId: string): number =>
+      Number(
+        adminSql(
+          `SELECT count(*) FROM vault.metered_call m JOIN vault.document d ON d.applicant_id = m.applicant_id WHERE d.id = '${documentId}' AND m.idempotency_key = 'doc_vlm:${documentId}'`,
+        ),
+      );
+
+    it('an UNREGISTERED code: one P1 incident (REQ_UNCLASSIFIED:<code>), NEEDS_HUMAN_GLANCE PREVIEW_WITHHELD_SENSITIVE, 0 vision calls, no preview object in clean-vault; a registered code raises none (control)', async () => {
+      const { s, app } = await owner('unclassified');
+      const code = 'ZZ_UNREGISTERED_SAMPLE';
+      const d = await upload(s, await addSlot(s.applicantId, app.id, code));
+      expect((await confirm(s, d)).status).toBe(202);
+      const done = await settled(s, d.id);
+      expect(done['validation_status'], JSON.stringify(done)).toBe('NEEDS_HUMAN_GLANCE');
+      expect(done['reason_codes']).toEqual(['PREVIEW_WITHHELD_SENSITIVE']);
+      expect(incidents.filter((i) => i.summary.requirementCode === code)).toEqual([
+        {
+          priority: 'P1',
+          category: 'REQUIREMENT_CODE_UNCLASSIFIED',
+          dedupeKey: `REQ_UNCLASSIFIED:${code}`,
+          summary: { requirementCode: code, registryVersion: 1 },
+        },
+      ]);
+      expect(sandbox.requests.get(d.id)?.preview_put_url).toBeUndefined();
+      expect(await previewObject(d.id)).toBeUndefined();
+      expect(meteredFor(d.id)).toBe(0);
+      expect(
+        Number(
+          adminSql(
+            `SELECT count(*) FROM econ.ai_usage_ledger WHERE subsystem = 'DOC_VLM' AND idempotency_key LIKE 'wf04:${d.id}%'`,
+          ),
+        ),
+      ).toBe(0);
+      const registered = await upload(s, await addSlot(s.applicantId, app.id, 'MOTIVATION_LETTER'));
+      await confirm(s, registered);
+      await settled(s, registered.id);
+      expect(incidents.filter((i) => i.summary.requirementCode === 'MOTIVATION_LETTER')).toEqual([]);
+    }, 240_000);
+
+    it('health data presented in person (ON_ARRIVAL only): upload-url is 409 STATE_CONFLICT for the real WUT code and a health-like unknown code; control: a SUBMISSION-phase health item uploads, is withheld (glance), 0 vision calls, no preview', async () => {
+      const { s, app } = await owner('health');
+      for (const code of ['OCCUPATIONAL_MEDICAL_EXAM', 'ZZ_MEDICAL_SAMPLE']) {
+        const slot = await addSlot(s.applicantId, app.id, code, true, 'ON_ARRIVAL');
+        const refused = await api(s, 'POST', '/documents/upload-url', {
+          slot_group_id: slot,
+          size_bytes: 10,
+          mime: 'application/pdf',
+        });
+        expect(refused.status, code).toBe(409);
+        expect(JSON.stringify(refused.body), code).toContain('presented in person on arrival');
+      }
+      const open = await addSlot(s.applicantId, app.id, 'MEDICAL_CERTIFICATE', false, 'SUBMISSION');
+      const d = await upload(s, open);
+      expect((await confirm(s, d)).status).toBe(202);
+      const done = await settled(s, d.id);
+      expect(done['validation_status']).toBe('NEEDS_HUMAN_GLANCE');
+      expect(done['reason_codes']).toEqual(['PREVIEW_WITHHELD_SENSITIVE']);
+      expect(sandbox.requests.get(d.id)?.preview_put_url).toBeUndefined();
+      expect(await previewObject(d.id)).toBeUndefined();
+      expect(meteredFor(d.id)).toBe(0);
+      expect(incidents.filter((i) => i.summary.requirementCode === 'MEDICAL_CERTIFICATE')).toEqual([]);
+    }, 240_000);
+  });
+
+  describe('[T6-G3][TC-18 2] the universal pre-screen: no preview, no model call, for anything but a passport or a screened general page', () => {
+    const previewObject = (documentId: string) =>
+      h.runtime.adapters.vaultStore?.head('clean-vault', `doc/${documentId}/p`);
+    const calls = (documentId: string) => ({
+      metered: Number(
+        adminSql(
+          `SELECT count(*) FROM vault.metered_call m JOIN vault.document d ON d.applicant_id = m.applicant_id WHERE d.id = '${documentId}' AND m.idempotency_key = 'doc_vlm:${documentId}'`,
+        ),
+      ),
+      ledger: Number(
+        adminSql(
+          `SELECT count(*) FROM econ.ai_usage_ledger WHERE subsystem = 'DOC_VLM' AND idempotency_key LIKE 'wf04:${documentId}%'`,
+        ),
+      ),
+    });
+
+    it('(i) every registry code that is not a passport or a general document, and one unknown code: 0 vision calls, no preview requested, no preview object in clean-vault', async () => {
+      const { s, app } = await owner('prescreen-kinds');
+      const codes = [
+        ...Object.entries(REQUIREMENT_REGISTRY)
+          .filter(([, row]) => row.kind !== 'PASSPORT' && row.kind !== 'GENERAL_VLM')
+          .map(([code]) => code),
+        'ZZ_UNREGISTERED_SAMPLE',
+      ];
+      expect(codes.length).toBe(17); // 16 registry codes + 1 unknown (below the 20 confirms an hour a applicant may spend)
+      for (const code of codes) {
+        // SUBMISSION phase everywhere: the health gate (ON_ARRIVAL) is tested elsewhere, this is the pipeline
+        const d = await upload(s, await addSlot(s.applicantId, app.id, code, false, 'SUBMISSION'));
+        expect((await confirm(s, d)).status, code).toBe(202);
+        await settled(s, d.id);
+        expect(sandbox.requests.get(d.id)?.preview_put_url, code).toBeUndefined();
+        expect(await previewObject(d.id), code).toBeUndefined();
+        expect(calls(d.id), code).toEqual({ metered: 0, ledger: 0 });
+      }
+    }, 600_000);
+
+    it.each(['ID1_GEOMETRY', 'MRZ_TEXT_LAYER'] as const)(
+      '(ii, iii) a general document whose preview the sandbox withheld (%s): NEEDS_HUMAN_GLANCE PREVIEW_WITHHELD_SENSITIVE, 0 vision calls, no preview object',
+      async (screen) => {
+        const { s } = await owner(`prescreen-${screen.toLowerCase()}`);
+        const d = await upload(s, await slotOf(s.applicantId, 'TRANSCRIPT_OF_RECORDS'));
+        sandbox.scripts.set(d.id, { screen });
+        expect((await confirm(s, d)).status).toBe(202);
+        const done = await settled(s, d.id);
+        expect(done['validation_status'], JSON.stringify(done)).toBe('NEEDS_HUMAN_GLANCE');
+        expect(done['reason_codes']).toEqual(['PREVIEW_WITHHELD_SENSITIVE']);
+        expect(await previewObject(d.id)).toBeUndefined();
+        expect(calls(d.id)).toEqual({ metered: 0, ledger: 0 });
+      },
+      240_000,
+    );
+
+    it('(iv) CONTROL: a screened-CLEAR general page is previewed and sent to the model once (the call is metered)', async () => {
+      const { s } = await owner('prescreen-clear');
+      const d = await upload(s, await slotOf(s.applicantId, 'TRANSCRIPT_OF_RECORDS'));
+      expect((await confirm(s, d)).status).toBe(202);
+      await settled(s, d.id);
+      expect(sandbox.requests.get(d.id)?.preview_put_url).toBeDefined();
+      expect(await previewObject(d.id)).toBeDefined();
+      expect(calls(d.id).metered).toBe(1);
     }, 240_000);
   });
 

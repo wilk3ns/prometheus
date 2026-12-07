@@ -40,6 +40,7 @@ const OK: JobResult = {
   out_mime: 'application/pdf',
   preview_sha256: null,
   preview_framing: 'NOT_APPLICABLE',
+  preview_screen: 'NOT_APPLICABLE',
   pades_present: false,
   pages: 1,
   preview_pages: 0,

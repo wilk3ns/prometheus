@@ -22,7 +22,14 @@ export {
 } from './app/document-service.js';
 export { EssayService, ESSAY_PROMPT_VERSION, type EssayStore } from './app/essay-service.js';
 export { DocumentValidator, type ValidateDeps, type ValidateOutcome } from './app/validate-document.js';
-export type { DocVlmPort, EssayModelPort, MrzReferralPort, ValidationStore } from './app/ports.js';
+export type {
+  DocVlmPort,
+  EssayModelPort,
+  IncidentSinkPort,
+  MrzReferralPort,
+  ValidationStore,
+} from './app/ports.js';
+export { LogIncidentSink } from './infra/log-incident-sink.js';
 export { KyselyDocumentStore } from './infra/kysely-document-store.js';
 export { KyselyValidationStore } from './infra/kysely-validation-store.js';
 export { KyselyEssayStore } from './infra/kysely-essay-store.js';

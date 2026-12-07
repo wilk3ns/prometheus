@@ -2,6 +2,7 @@ import type {
   DocumentMime,
   EssayReviewResult,
   PreviewFraming,
+  PreviewScreen,
   SandboxRejectCode,
 } from '@prometheus/contracts';
 import type { DurableKey, RequirementCode, Sha256Hex, Uuid } from '../../../durable/durable-types.js';
@@ -80,6 +81,7 @@ export interface SandboxFacts {
   readonly padesPresent: boolean;
   readonly pages: number;
   readonly framing: PreviewFraming;
+  readonly previewScreen: PreviewScreen;
 }
 
 /** Output of the durable sandbox job (child workflow `WF-04a`): a Durable shape. */
@@ -153,6 +155,20 @@ export interface ValidationStore {
   readyApplications(documentId: string): Promise<readonly Uuid[]>;
   /** Records that the effects of a VALIDATED document ran to the end. */
   markEffectsDone(documentId: string): Promise<void>;
+}
+
+/**
+ * Where engineering hears of a problem only it can fix (TC-18 3.3). One OPEN incident per `dedupeKey`: a second raise with the same key
+ * changes nothing. M-0 adapter: a structured P1 log line; M-A1 swaps in the `ops.discrepancy_ticket` adapter (INSERT ... ON CONFLICT on the
+ * open-dedupe index). The summary is public product data (a Wiki requirement code), never applicant data.
+ */
+export interface IncidentSinkPort {
+  raise(incident: {
+    readonly priority: 'P1';
+    readonly category: 'REQUIREMENT_CODE_UNCLASSIFIED';
+    readonly dedupeKey: string;
+    readonly summary: { readonly requirementCode: RequirementCode; readonly registryVersion: number };
+  }): Promise<void>;
 }
 
 /** The vision model, blind: it receives a raster and the DECLARED class only, never a name or a date of birth. */

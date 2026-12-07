@@ -261,6 +261,75 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
   });
 });
 
+describe('[T6-G3][TC-18 3.1 / 3.3] requirement handling in WF-04', () => {
+  const noPreview = () => sandboxOk({ preview_sha256: null, preview_framing: 'NOT_APPLICABLE' });
+
+  it('an UNCLASSIFIED code: ONE P1 incident (dedupe REQ_UNCLASSIFIED:<code>), no preview asked, no metering, no model; NEEDS_HUMAN_GLANCE PREVIEW_WITHHELD_SENSITIVE; the incident step output is empty', async () => {
+    const t = build({ type: 'ZZ_UNREGISTERED_SAMPLE', sandbox: noPreview });
+    expect(await t.run()).toBe('NEEDS_HUMAN_GLANCE');
+    expect(t.incidents).toEqual([
+      {
+        priority: 'P1',
+        category: 'REQUIREMENT_CODE_UNCLASSIFIED',
+        dedupeKey: 'REQ_UNCLASSIFIED:ZZ_UNREGISTERED_SAMPLE',
+        summary: { requirementCode: 'ZZ_UNREGISTERED_SAMPLE', registryVersion: 1 },
+      },
+    ]);
+    expect(reasonsOf(t.finished[0])).toEqual(['PREVIEW_WITHHELD_SENSITIVE']);
+    expect(t.jobs[0]?.preview_put_url).toBeUndefined();
+    expect(t.jobs[0]?.declared_type).toBe('ZZ_UNREGISTERED_SAMPLE');
+    expect(t.calls).not.toContain('vlm');
+    expect(t.calls).not.toContain('meter');
+    expect(t.rec.outputs.find((o) => o.name === 'incident-unclassified')?.json).toBe('null');
+  });
+
+  it('CONTROL: registered codes raise no incident (general, text, photo, consent, health); consents and health are withheld from the model without one', async () => {
+    for (const type of [
+      'TRANSCRIPT_OF_RECORDS',
+      'MOTIVATION_LETTER',
+      'PASSPORT_PHOTO',
+      'MINOR_PARENTAL_CONSENT_WUT',
+      'OCCUPATIONAL_MEDICAL_EXAM',
+    ]) {
+      const t = build({ type, sandbox: type === 'TRANSCRIPT_OF_RECORDS' ? sandboxOk : noPreview });
+      await t.run();
+      expect(t.incidents, type).toEqual([]);
+      if (type === 'MINOR_PARENTAL_CONSENT_WUT' || type === 'OCCUPATIONAL_MEDICAL_EXAM') {
+        expect(reasonsOf(t.finished[0]), type).toEqual(['PREVIEW_WITHHELD_SENSITIVE']);
+        expect(t.calls, type).not.toContain('vlm');
+        expect(t.jobs[0]?.preview_put_url, type).toBeUndefined();
+      }
+    }
+  });
+
+  it.each(['ID1_GEOMETRY', 'MRZ_TEXT_LAYER'] as const)(
+    '[TC-18 2] a general page the sandbox withheld the preview of (%s): NEEDS_HUMAN_GLANCE PREVIEW_WITHHELD_SENSITIVE before the dedupe, no metering, no model',
+    async (screen) => {
+      const t = build({ sandbox: () => sandboxOk({ preview_sha256: null, preview_screen: screen }) });
+      expect(await t.run()).toBe('NEEDS_HUMAN_GLANCE');
+      expect(reasonsOf(t.finished[0])).toEqual(['PREVIEW_WITHHELD_SENSITIVE']);
+      expect(t.calls).not.toContain('vlm');
+      expect(t.calls).not.toContain('meter');
+      expect(t.calls).not.toContain('dedupe');
+    },
+  );
+
+  it('[H-3] a confident wrong class in a general slot ends REJECTED CLASS_MISMATCH and the applicant is told; the prior CLASS_MISMATCH is not reused for the next upload', async () => {
+    const t = build({
+      vlm: { kind: 'RESULT', result: transcriptResult({ doc_class: 'PHOTO', confidence: 0.95 }) },
+    });
+    expect(await t.run()).toBe('REJECTED');
+    expect(reasonsOf(t.finished[0])).toEqual(['CLASS_MISMATCH']);
+    expect(t.notices.map((n) => n.kind)).toEqual(['DOC_ISSUE']);
+    const again = build({
+      prior: { status: 'REJECTED', reasons: ['CLASS_MISMATCH'], expiresOn: null },
+      vlm: { kind: 'RESULT', result: transcriptResult() },
+    });
+    expect(await again.run()).toBe('VALIDATED');
+    expect(again.calls).toContain('vlm'); // decided again, not reused
+  });
+});
+
 describe('[T5-M-C][TC-14 HIGH-1] durable step outputs carry no personal data', () => {
   const personal = [CANARY, DOB, NAME, 'Elchin', 'C12345678', APPLICANT_ID, 'P<AZE'];
   const EXPIRY_CANARIES = ['2031-04-17', '310417', String(Date.parse('2031-04-17T00:00:00Z'))];

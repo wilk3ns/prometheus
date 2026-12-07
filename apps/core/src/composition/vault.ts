@@ -13,6 +13,8 @@ import {
   KyselyDocumentStore,
   KyselyEssayStore,
   KyselyValidationStore,
+  LogIncidentSink,
+  type IncidentSinkPort,
   RouterDocVlm,
   RouterEssayModel,
   UNCONFIRMED_UPLOAD_TTL_MS,
@@ -76,6 +78,8 @@ export function wireVault(deps: {
   readonly mrzPepper: string;
   /** Test seam: shortens the step retry schedules of WF-04 (an IT that must exhaust them). Never set in production. */
   readonly workflow?: DocumentWorkflowOptions;
+  /** Where engineering hears of an unclassified requirement code; default a structured P1 log line. */
+  readonly incidents?: IncidentSinkPort;
   readonly log: (event: Record<string, unknown>) => void;
 }): VaultWiring {
   const { db, ids, clock, config, adapters, log } = deps;
@@ -114,6 +118,7 @@ export function wireVault(deps: {
     erasers: adapters.vaultBlobs,
     vlm: new RouterDocVlm(deps.router),
     referrals: deps.referrals,
+    incidents: deps.incidents ?? new LogIncidentSink(log),
     notices: deps.notices,
     mrzPepper: deps.mrzPepper,
     now,

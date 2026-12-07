@@ -1,27 +1,23 @@
 import { execFileSync } from 'node:child_process';
-import { createHash, createPrivateKey, randomUUID } from 'node:crypto';
+import { createPrivateKey, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { crc32, deflateSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { SandboxBusyError, SandboxJobFailedError, SandboxUnavailableError } from '@prometheus/infra-ports';
-import { HttpSandboxClient, signJob } from '@prometheus/infra-adapters/sandbox';
-import { S3VaultBlobStore } from '@prometheus/infra-adapters/local';
+import { SandboxBusyError } from '@prometheus/infra-ports';
+import { signJob } from '@prometheus/infra-adapters/sandbox';
 import type { SandboxJobRequest, SandboxJobResponse } from '@prometheus/contracts';
-import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import jpegJs from 'jpeg-js';
 import { decodeJpeg } from '../src/raster.js';
 import { bioPagePdf, EICAR, eicarPdf, plainPdf, PORTRAIT, SENTINEL, signedPdf } from './support/fixtures.js';
+import { createRig, REPO, SANDBOX_URL, secret, sha } from './support/rig.js';
 
 /**
  * [T5-M-C][gate 5][RT-03, RT-05, ADR-003, ADR-019] against the REAL containers: `doc-sandbox` + `clamd` on `sbx_internal`
  * (`internal: true`, `dns: 127.0.0.1`) reached through the `sbx-gateway` forwarder, MinIO for the objects. Needs
  * `pnpm build`, `docker compose build doc-sandbox` and `docker compose up -d --wait` (the stack the smokes use).
  */
-const REPO = join(import.meta.dirname, '..', '..', '..');
 const COMPOSE = ['compose', '-f', join(REPO, 'deploy/compose/compose.yaml')];
-const SANDBOX_URL = process.env['SANDBOX_URL'] ?? 'http://localhost:8099';
-const secret = (name: string): string => readFileSync(join(REPO, '.secrets', name), 'utf8').trim();
 
 const exec = (service: string, ...cmd: string[]): { status: number; out: string } => {
   try {
@@ -37,107 +33,11 @@ const exec = (service: string, ...cmd: string[]): { status: number; out: string 
     return { status: e.status ?? 1, out: `${e.stdout ?? ''}${e.stderr ?? ''}` };
   }
 };
-const sha = (b: Uint8Array): string => createHash('sha256').update(b).digest('hex');
 
 describe('[T5-M-C][gate 5] air-gapped doc-sandbox', () => {
-  const store = new S3VaultBlobStore({
-    endpoint: process.env['S3_ENDPOINT'] ?? 'http://localhost:9000',
-    sandboxEndpoint: process.env['S3_SANDBOX_ENDPOINT'] ?? 'http://minio:9000',
-    region: 'eu-central-1',
-    accessKeyId: process.env['S3_ACCESS_KEY_ID'] ?? 'minio-dev',
-    secretAccessKey: secret('s3_secret_access_key'),
-    quarantineBucket: 'quarantine',
-    cleanVaultBucket: 'clean-vault',
-  });
-  const client = new HttpSandboxClient({
-    baseUrl: SANDBOX_URL,
-    privateJwk: secret('sandbox_job_signing_private_jwk'),
-  });
+  const { store, run, fetchClean } = createRig();
   afterAll(() => store.destroy());
 
-  /** Uploads `bytes` as the quarantined object of a new document id, runs the job, returns the verdict and the keys. */
-  async function run(
-    bytes: Buffer,
-    type = 'TRANSCRIPT',
-    mime: SandboxJobRequest['declared_mime'] = 'application/pdf',
-    over: Partial<SandboxJobRequest> = {},
-    retryBusy = true,
-  ): Promise<{ r: SandboxJobResponse; id: string }> {
-    const id = randomUUID();
-    const put = await store.presign({
-      op: 'PUT',
-      bucket: 'quarantine',
-      key: `doc/${id}/q`,
-      ttlSeconds: 120,
-      audience: 'CLIENT',
-      contentType: mime,
-      contentLength: bytes.length,
-    });
-    const res = await fetch(put, {
-      method: 'PUT',
-      headers: { 'content-type': mime },
-      body: new Uint8Array(bytes),
-    });
-    expect(res.status).toBe(200);
-    const job: SandboxJobRequest = {
-      job_id: randomUUID(),
-      input_url: await store.presign({
-        op: 'GET',
-        bucket: 'quarantine',
-        key: `doc/${id}/q`,
-        ttlSeconds: 120,
-        audience: 'SANDBOX',
-      }),
-      declared_sha256: sha(bytes),
-      declared_mime: mime,
-      declared_type: type,
-      clean_put_url: await store.presign({
-        op: 'PUT',
-        bucket: 'clean-vault',
-        key: `doc/${id}/c`,
-        ttlSeconds: 120,
-        audience: 'SANDBOX',
-      }),
-      preview_put_url: await store.presign({
-        op: 'PUT',
-        bucket: 'clean-vault',
-        key: `doc/${id}/p`,
-        ttlSeconds: 120,
-        audience: 'SANDBOX',
-        contentType: 'image/jpeg',
-      }),
-      want_text: false,
-      max_pages: 50,
-      ...over,
-    };
-    // a busy sandbox answers 503 + Retry-After: the helper waits like the durable step would (the busy test passes `retryBusy` false)
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        return { r: await client.runJob({ ...job, job_id: randomUUID() }), id };
-      } catch (error) {
-        // a sandbox that recycled after its 25th job is restarting for a few seconds: its refused connection is waited out like "busy"
-        const restarting =
-          error instanceof SandboxUnavailableError && !(error instanceof SandboxJobFailedError);
-        const waitable = restarting || (error instanceof SandboxBusyError && retryBusy);
-        if (!waitable || attempt >= 40) throw error;
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-      }
-    }
-  }
-  const fetchClean = async (id: string, suffix: 'c' | 'p'): Promise<Buffer> =>
-    Buffer.from(
-      await (
-        await fetch(
-          await store.presign({
-            op: 'GET',
-            bucket: 'clean-vault',
-            key: `doc/${id}/${suffix}`,
-            ttlSeconds: 60,
-            audience: 'CLIENT',
-          }),
-        )
-      ).arrayBuffer(),
-    );
   const rejected = (r: SandboxJobResponse): string =>
     r.outcome === 'REJECTED' ? r.reject_code : `OK(${r.outcome})`;
 

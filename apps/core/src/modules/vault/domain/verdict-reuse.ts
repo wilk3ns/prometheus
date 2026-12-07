@@ -16,9 +16,10 @@ const REUSE = {
   MRZ_UNREADABLE: true,
   MRZ_CHECK_DIGIT_FAILED: true,
   LOW_CONFIDENCE: true,
-  CLASS_MISMATCH: true,
   TAMPER_FLAGGED: true,
-  // everything else is transient, or depends on the applicant / the slot / the sandbox run
+  // everything else is transient, or depends on the applicant / the slot / the sandbox run. CLASS_MISMATCH depends on the slot's
+  // `expected` classes (a registry row, versioned): a registry change must be able to clear it, so it is decided again
+  CLASS_MISMATCH: false,
   MAGIC_BYTES_MISMATCH: false,
   INFECTED: false,
   SIGNED_PDF_ACTIVE_CONTENT: false,

@@ -29,6 +29,7 @@ const passport: DocumentFacts = {
   sizeBytes: 1000,
   pages: 1,
   framing: 'TD3_MRZ_BAND',
+  previewScreen: 'NOT_APPLICABLE',
   textPresent: false,
 };
 const vlm = (over: Partial<DocVlmResult> = {}): VlmOutcome => ({
@@ -169,11 +170,12 @@ describe('[T5-M-C][gate 6] PASSPORT_BIO', () => {
 
 describe('[T5-M-C] other documents and limits', () => {
   const transcript: DocumentFacts = {
-    handling: handlingOf('TRANSCRIPT'),
+    handling: handlingOf('TRANSCRIPT_OF_RECORDS'),
     mime: 'application/pdf',
     sizeBytes: 3 * 1_048_576,
     pages: 4,
     framing: 'NOT_APPLICABLE',
+    previewScreen: 'CLEAR',
     textPresent: false,
   };
   it('slot limits are enforced before the model is paid: format, size, pages', () => {
@@ -210,7 +212,7 @@ describe('[T5-M-C] other documents and limits', () => {
   it('text types (CV, letters) never reach the vision model; an empty extraction parks', () => {
     expect(readsPreview(handlingOf('MOTIVATION_LETTER'))).toBe(false);
     expect(readsPreview(handlingOf('SOP'))).toBe(false);
-    expect(readsPreview(handlingOf('TRANSCRIPT'))).toBe(true);
+    expect(readsPreview(handlingOf('TRANSCRIPT_OF_RECORDS'))).toBe(true);
     const essay: DocumentFacts = {
       ...transcript,
       handling: handlingOf('MOTIVATION_LETTER'),
@@ -224,38 +226,121 @@ describe('[T5-M-C] other documents and limits', () => {
   });
 });
 
-describe('[T5-M-C][reviewer M-1][CLASS_MISMATCH] a class the requirement code does not allow parks for a human; it never rejects', () => {
-  const transcript: DocumentFacts = {
-    handling: handlingOf('TRANSCRIPT'),
+describe('[T6-G3][H-3][CLASS_MISMATCH] a class the slot does not accept, read at >= 0.85, is REJECTED; below 0.85 it parks (TC-18 3.4)', () => {
+  const facts = (code: string): DocumentFacts => ({
+    handling: handlingOf(code),
     mime: 'application/pdf',
     sizeBytes: 1000,
     pages: 2,
     framing: 'NOT_APPLICABLE',
+    previewScreen: 'CLEAR',
     textPresent: false,
-  };
-  const read = (docClass: DocVlmResult['doc_class'], over: Partial<DocumentFacts> = {}) =>
+  });
+  const read = (
+    code: string,
+    docClass: DocVlmResult['doc_class'],
+    confidence = 0.95,
+    over: Partial<DocVlmResult> = {},
+  ) =>
     judgeWithModel(
-      { ...transcript, ...over },
+      facts(code),
       {},
       APPLICANT,
-      vlm({ doc_class: docClass, mrz_lines: null }),
+      vlm({ doc_class: docClass, confidence, mrz_lines: null, ...over }),
       NOW,
     ).verdict;
 
-  it('a photo or an empty page read in a TRANSCRIPT slot is NEEDS_HUMAN_GLANCE CLASS_MISMATCH', () => {
+  // [H7: superseded by H-3 = A] the interim ruling (2026-12-07) parked these for a human (NEEDS_HUMAN_GLANCE); a confident wrong class is now refused
+  it('a photo, an empty page or a letter read in a TRANSCRIPT_OF_RECORDS slot at 0.95 is REJECTED CLASS_MISMATCH', () => {
     for (const docClass of ['PHOTO', 'OTHER', 'LETTER'] as const)
-      expect(read(docClass)).toEqual({ status: 'NEEDS_HUMAN_GLANCE', reasons: ['CLASS_MISMATCH'] });
+      expect(read('TRANSCRIPT_OF_RECORDS', docClass)).toEqual({
+        status: 'REJECTED',
+        reasons: ['CLASS_MISMATCH'],
+      });
   });
 
-  it('CONTROL: an allowed class validates in the same slot; a code outside the map is not gated', () => {
-    expect(read('TRANSCRIPT').status).toBe('VALIDATED');
-    expect(read('CERTIFICATE').status).toBe('VALIDATED');
-    expect(read('PHOTO', { handling: handlingOf('PORTFOLIO_SAMPLE') }).status).toBe('VALIDATED');
-    expect(handlingOf('TRANSCRIPT_FINAL')).toEqual({
-      kind: 'GENERAL',
-      allowed: ['TRANSCRIPT', 'CERTIFICATE', 'DIPLOMA'],
+  it('the 0.85 boundary: exactly 0.85 rejects; just below, or 0.8, is LOW_CONFIDENCE for a human; a diploma in a RECOMMENDATION_LETTER slot: 0.9 rejects, 0.8 parks', () => {
+    expect(read('TRANSCRIPT_OF_RECORDS', 'PHOTO', 0.85)).toEqual({
+      status: 'REJECTED',
+      reasons: ['CLASS_MISMATCH'],
     });
-    expect(handlingOf('PORTFOLIO_SAMPLE')).toEqual({ kind: 'GENERAL', allowed: undefined });
+    expect(read('TRANSCRIPT_OF_RECORDS', 'PHOTO', 0.8499)).toEqual({
+      status: 'NEEDS_HUMAN_GLANCE',
+      reasons: ['LOW_CONFIDENCE'],
+    });
+    expect(read('RECOMMENDATION_LETTER', 'DIPLOMA', 0.9)).toEqual({
+      status: 'REJECTED',
+      reasons: ['CLASS_MISMATCH'],
+    });
+    expect(read('RECOMMENDATION_LETTER', 'DIPLOMA', 0.8)).toEqual({
+      status: 'NEEDS_HUMAN_GLANCE',
+      reasons: ['LOW_CONFIDENCE'],
+    });
+  });
+
+  it('CONTROL: a class the slot accepts validates (a diploma-plus-apostille bundle in HIGH_SCHOOL_CERT_FINAL, a certificate or diploma in a transcript slot); the gate is the `expected` row of the slot, not the class', () => {
+    expect(read('HIGH_SCHOOL_CERT_FINAL', 'DIPLOMA').status).toBe('VALIDATED');
+    expect(read('HIGH_SCHOOL_CERT_FINAL', 'CERTIFICATE').status).toBe('VALIDATED');
+    expect(read('TRANSCRIPT_OF_RECORDS', 'TRANSCRIPT').status).toBe('VALIDATED');
+    expect(read('TRANSCRIPT_OF_RECORDS', 'CERTIFICATE').status).toBe('VALIDATED');
+    // the same PHOTO class that was refused above validates where the registry says OTHER is acceptable
+    expect(read('APP_FEE_PROOF_85_PLN', 'OTHER').status).toBe('VALIDATED');
+    expect(read('APP_FEE_PROOF_85_PLN', 'PHOTO').status).toBe('REJECTED');
+  });
+
+  it('an identity document read in a general slot stays WRONG_DOCUMENT_TYPE (not CLASS_MISMATCH); a tamper flag still parks an accepted class', () => {
+    expect(read('TRANSCRIPT_OF_RECORDS', 'PASSPORT_BIO')).toEqual({
+      status: 'REJECTED',
+      reasons: ['WRONG_DOCUMENT_TYPE'],
+    });
+    expect(read('TRANSCRIPT_OF_RECORDS', 'TRANSCRIPT', 0.95, { tamper_flags: ['EDITED_REGION'] })).toEqual({
+      status: 'NEEDS_HUMAN_GLANCE',
+      reasons: ['TAMPER_FLAGGED'],
+    });
+  });
+
+  it('[TC-18 2] a general document whose preview the sandbox withheld (ID-1 geometry, MRZ text layer, or none built) is parked, never read by the model; CLEAR proceeds; the screen does not touch other kinds', () => {
+    for (const previewScreen of ['ID1_GEOMETRY', 'MRZ_TEXT_LAYER', 'NOT_APPLICABLE'] as const)
+      expect(
+        judgeBeforeModel({ ...facts('TRANSCRIPT_OF_RECORDS'), previewScreen }, {}),
+        previewScreen,
+      ).toEqual({ status: 'NEEDS_HUMAN_GLANCE', reasons: ['PREVIEW_WITHHELD_SENSITIVE'] });
+    expect(
+      judgeBeforeModel({ ...facts('TRANSCRIPT_OF_RECORDS'), previewScreen: 'CLEAR' }, {}),
+    ).toBeUndefined();
+    // control: a passport has its own mask (NOT_APPLICABLE is its normal value) and a text type has no preview at all
+    expect(
+      judgeBeforeModel(
+        { ...facts('PASSPORT_BIO'), framing: 'TD3_MRZ_BAND', previewScreen: 'NOT_APPLICABLE' },
+        {},
+      ),
+    ).toBeUndefined();
+    expect(
+      judgeBeforeModel(
+        { ...facts('MOTIVATION_LETTER'), previewScreen: 'NOT_APPLICABLE', textPresent: true },
+        {},
+      ),
+    ).toBeUndefined();
+  });
+
+  it('[TC-18 3.1] an UNKNOWN code is UNCLASSIFIED (healthLike from the health tokens only); consents, language certificates, health and unknown codes never reach the model: PREVIEW_WITHHELD_SENSITIVE', () => {
+    expect(handlingOf('ZZ_UNREGISTERED_SAMPLE')).toEqual({ kind: 'UNCLASSIFIED', healthLike: false });
+    expect(handlingOf('ZZ_MEDICAL_SAMPLE')).toEqual({ kind: 'UNCLASSIFIED', healthLike: true });
+    for (const code of [
+      'ZZ_UNREGISTERED_SAMPLE',
+      'ZZ_MEDICAL_SAMPLE',
+      'OCCUPATIONAL_MEDICAL_EXAM',
+      'NFZ_PARENT_CONSENT',
+      'ENGLISH_B2_CERTIFICATE',
+    ]) {
+      expect(judgeBeforeModel(facts(code), {}), code).toEqual({
+        status: 'NEEDS_HUMAN_GLANCE',
+        reasons: ['PREVIEW_WITHHELD_SENSITIVE'],
+      });
+      expect(readsPreview(handlingOf(code)), code).toBe(false);
+    }
+    // control: a registered general code proceeds to the model
+    expect(judgeBeforeModel(facts('TRANSCRIPT_OF_RECORDS'), {})).toBeUndefined();
   });
 });
 

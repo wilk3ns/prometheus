@@ -8,6 +8,7 @@ import type {
   DocVlmPort,
   DocumentWork,
   FinishInput,
+  IncidentSinkPort,
   MrzReferralPort,
   SandboxJobPort,
   ValidationStore,
@@ -63,6 +64,7 @@ export function sandboxOk(
     out_mime: 'application/pdf',
     preview_sha256: sha(PREVIEW),
     preview_framing: 'NOT_APPLICABLE',
+    preview_screen: 'CLEAR',
     pades_present: false,
     pages: 2,
     preview_pages: 1,
@@ -105,6 +107,7 @@ export function build(
   const jobs: SandboxJobRequest[] = [];
   const texts: Array<string | null> = [];
   const parked: string[] = [];
+  const incidents: Array<Parameters<IncidentSinkPort['raise']>[0]> = [];
   const parkedExpiry: Array<{ documentId: string; expiresOn: string | null }> = [];
   let failures = options.failuresSoFar ?? 0;
   let linkFails = false;
@@ -181,6 +184,7 @@ export function build(
         Promise.resolve(options.vlm ?? { kind: 'RESULT', result: transcriptResult() })
       ),
     },
+    incidents: { raise: (i) => (incidents.push(i), Promise.resolve()) },
     referrals: {
       reconcile: (i) => (
         calls.push('mrz-referral'),
@@ -212,6 +216,7 @@ export function build(
     jobs,
     texts,
     parked,
+    incidents,
     parkedExpiry,
     work,
     failures: () => failures,

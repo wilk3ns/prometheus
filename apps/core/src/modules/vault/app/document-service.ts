@@ -7,6 +7,7 @@ import {
 } from '@prometheus/contracts';
 import type { RateLimitPort, VaultBlobStorePort } from '@prometheus/infra-ports';
 import type { IdGen } from '@prometheus/kernel';
+import { handlingOf, isInPersonOnly } from '../domain/requirement-handling.js';
 
 /** `<= 5 min` for every link the vault hands out (ENG-T5 5.2). */
 export const LINK_TTL_SECONDS = 300;
@@ -55,6 +56,11 @@ export interface DocumentStore {
    * `undefined` for a slot group the applicant does not own (or that does not exist): the caller answers 404 first.
    */
   isSlotFrozen(applicantId: string, slotGroupId: string): Promise<boolean | undefined>;
+  /** The requirement code of a slot group the applicant owns and the phase of every checklist item bound to it; `undefined` when it is not theirs. */
+  slotProfile(
+    applicantId: string,
+    slotGroupId: string,
+  ): Promise<{ readonly requirementCode: string; readonly phases: readonly string[] } | undefined>;
   /** Slots the applicant has opened and not confirmed. */
   countOpenUploads(applicantId: string): Promise<number>;
   /** Stores the client's hash once (a different second hash is a conflict). */
@@ -101,6 +107,11 @@ export class DocumentService {
     const frozen = await this.d.store.isSlotFrozen(applicantId, body.slot_group_id);
     if (frozen === undefined) throw new ApiError('NOT_FOUND');
     if (frozen) throw frozenSlot();
+    const profile = await this.d.store.slotProfile(applicantId, body.slot_group_id);
+    if (profile === undefined) throw new ApiError('NOT_FOUND');
+    // health data presented in person is never uploaded (TC-18 7)
+    if (isInPersonOnly(handlingOf(profile.requirementCode), profile.phases))
+      throw new ApiError('STATE_CONFLICT', 'this document is presented in person on arrival');
     const id = this.d.ids.next();
     const slot = await this.d.store.createUpload({
       id,

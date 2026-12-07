@@ -141,6 +141,7 @@ describe('[T5-M-C][gate 6] RTE-doc.vlm over 50 synthetic items (REPLAY_CONFORMAN
       sizeBytes: 1000,
       pages: 1,
       framing: i.framing,
+      previewScreen: i.framing === 'NOT_APPLICABLE' ? ('CLEAR' as const) : ('NOT_APPLICABLE' as const),
       textPresent: false,
     };
     const before = judgeBeforeModel(facts, constraintsOf(i));

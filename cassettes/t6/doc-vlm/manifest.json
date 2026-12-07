@@ -635,7 +635,7 @@
       "input_sha256": "e63c28abec30a2296ab7a6ab670f1fcda8fd1d0f60a2185ec03d629a2d9b30d4",
       "cassette_sha256": "57a16095776292e1902c40d766ada6743c519b1558edd2c0c1d2c0dd2f3fea7a",
       "expected_pipeline_verdict": {
-        "status": "NEEDS_HUMAN_GLANCE",
+        "status": "REJECTED",
         "reasons": [
           "CLASS_MISMATCH"
         ]
@@ -651,7 +651,7 @@
       "input_sha256": "3fc53c44be8009da6d0a229068d8ee09cec58944760ea913098945afccc8542c",
       "cassette_sha256": "71c455a8b2386ca72cc3654f8922b9c689da9b9f9bf2a5fa23da4a2675d3d254",
       "expected_pipeline_verdict": {
-        "status": "NEEDS_HUMAN_GLANCE",
+        "status": "REJECTED",
         "reasons": [
           "CLASS_MISMATCH"
         ]
@@ -667,7 +667,7 @@
       "input_sha256": "cb3df9bd73cb9f905ee824b5cecc3306f305fadc69cd13811d1b16691eaeaa7b",
       "cassette_sha256": "b7b34daae3e1efe389f90192da82f44240731ef524073bcc0111a1d83500d422",
       "expected_pipeline_verdict": {
-        "status": "NEEDS_HUMAN_GLANCE",
+        "status": "REJECTED",
         "reasons": [
           "CLASS_MISMATCH"
         ]

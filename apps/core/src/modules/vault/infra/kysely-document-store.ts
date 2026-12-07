@@ -100,6 +100,25 @@ export class KyselyDocumentStore implements DocumentStore {
     return own === undefined ? undefined : isSlotGroupFrozenIn(this.db, slotGroupId);
   }
 
+  async slotProfile(
+    applicantId: string,
+    slotGroupId: string,
+  ): Promise<{ readonly requirementCode: string; readonly phases: readonly string[] } | undefined> {
+    const slot = await this.db
+      .selectFrom('apps.slot_group')
+      .select('requirement_code')
+      .where('id', '=', slotGroupId)
+      .where('applicant_id', '=', applicantId)
+      .executeTakeFirst();
+    if (slot === undefined) return undefined;
+    const items = await this.db
+      .selectFrom('apps.checklist_item')
+      .select('phase')
+      .where('slot_group_id', '=', slotGroupId)
+      .execute();
+    return { requirementCode: slot.requirement_code, phases: items.map((i) => i.phase) };
+  }
+
   confirm(applicantId: string, documentId: string, sha256: string): Promise<ConfirmResult> {
     return runTx(this.db, 'DEFAULT', async (trx): Promise<ConfirmResult> => {
       const d = await trx

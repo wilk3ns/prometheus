@@ -19,10 +19,12 @@ import {
 import { mrzHmac } from '../domain/mrz.js';
 import { reusableVerdict } from '../domain/verdict-reuse.js';
 import { handlingOf, readsPreview, sandboxDeclaredType } from '../domain/requirement-handling.js';
+import { REQUIREMENT_REGISTRY_VERSION } from '../domain/requirement-registry.js';
 import type {
   DocVlmPort,
   DocumentWork,
   FinishInput,
+  IncidentSinkPort,
   MrzReferralPort,
   PageImage,
   SandboxJobPort,
@@ -60,6 +62,7 @@ export interface ValidateDeps {
   readonly erasers: VaultBlobs;
   readonly vlm: DocVlmPort;
   readonly referrals: MrzReferralPort;
+  readonly incidents: IncidentSinkPort;
   readonly notices: NoticePort;
   /** `commerce_mrz_pepper` (a secret): the fraud HMAC key. */
   readonly mrzPepper: string;
@@ -158,6 +161,17 @@ export class DocumentValidator {
   }
 
   private async validate(io: DurableIo, work: DocumentWork, sandbox: SandboxJobPort): Promise<Settled> {
+    // a code the registry does not know is a gap only engineering can close: one open P1 per code (TC-18 3.3); the document itself is
+    // withheld from every model below (UNCLASSIFIED never reads a preview) and parked for a human glance
+    if (handlingOf(work.documentType).kind === 'UNCLASSIFIED')
+      await io.step('incident-unclassified', () =>
+        this.d.incidents.raise({
+          priority: 'P1',
+          category: 'REQUIREMENT_CODE_UNCLASSIFIED',
+          dedupeKey: `REQ_UNCLASSIFIED:${work.documentType}`,
+          summary: { requirementCode: work.documentType, registryVersion: REQUIREMENT_REGISTRY_VERSION },
+        }),
+      );
     const sbx = await sandbox.run(work.documentId);
     if (sbx.kind === 'GONE')
       return this.finish(io, work, { status: 'REJECTED', reasons: ['PROCESSING_FAILED'] });
@@ -218,6 +232,7 @@ export class DocumentValidator {
       sizeBytes: r.outSizeBytes,
       pages: r.pages,
       framing: r.framing,
+      previewScreen: r.previewScreen,
       textPresent: sbx.textPresent,
     };
     const before = judgeBeforeModel(facts, work.constraints);
@@ -375,6 +390,7 @@ export class DocumentValidator {
       padesPresent: response.pades_present,
       pages: response.pages,
       framing: response.preview_framing,
+      previewScreen: response.preview_screen,
     };
     return { kind: 'OK', facts, textPresent: text !== null && text.trim() !== '' };
   }

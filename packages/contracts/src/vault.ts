@@ -152,6 +152,14 @@ export type SandboxJobRequest = z.infer<typeof SandboxJobRequest>;
 export const PreviewFraming = z.enum(['NOT_APPLICABLE', 'TD3_MRZ_BAND', 'ID1', 'OTHER']);
 export type PreviewFraming = z.infer<typeof PreviewFraming>;
 
+/**
+ * The sandbox's deterministic pre-screen of a preview it was asked to build for a GENERAL document (TC-18 2): `CLEAR` the preview was
+ * built; `ID1_GEOMETRY` / `MRZ_TEXT_LAYER` it was WITHHELD (the page looks like an ID-1 card, or its text layer carries a machine
+ * readable zone); `NOT_APPLICABLE` no preview was requested, or the type has its own mask (the passport).
+ */
+export const PreviewScreen = z.enum(['NOT_APPLICABLE', 'CLEAR', 'ID1_GEOMETRY', 'MRZ_TEXT_LAYER']);
+export type PreviewScreen = z.infer<typeof PreviewScreen>;
+
 export const SandboxJobResponse = z.discriminatedUnion('outcome', [
   z.strictObject({
     job_id: z.uuid(),
@@ -163,6 +171,7 @@ export const SandboxJobResponse = z.discriminatedUnion('outcome', [
     /** The preview was produced and uploaded (JPEG); `null` when withheld (ID-1, off-aspect passport page). */
     preview_sha256: Sha256Hex.nullable(),
     preview_framing: PreviewFraming,
+    preview_screen: PreviewScreen,
     /** `ByteRange 0..EOF`, a CMS digest that matches, a clean AST. NOT proof of authenticity (no trust anchor). */
     pades_present: z.boolean(),
     pages: z.int().min(1),

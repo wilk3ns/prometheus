@@ -210,7 +210,10 @@ services:
   sbx-gateway:
     image: alpine/socat@sha256:0e7fa20211dba39c1759e602901c4b0121a17ab626cdce7f2c001ad73a5f6771 # was :latest (digest-pinned, MEDIUM-4)
     networks: [default, sbx_internal]
-    command: ['TCP-LISTEN:8080,fork,reuseaddr', 'TCP:doc-sandbox:8080']
+    # the forwarder is a bounded hop (TC-18 2): at most 16 concurrent forks, 64 MiB, 64 pids
+    command: ['TCP-LISTEN:8080,fork,reuseaddr,max-children=16', 'TCP:doc-sandbox:8080']
+    mem_limit: 64m
+    pids_limit: 64
     ports:
       - '127.0.0.1:${SANDBOX_GATEWAY_PORT:-8099}:8080'
     depends_on:

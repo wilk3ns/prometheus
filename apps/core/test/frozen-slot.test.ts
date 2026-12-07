@@ -17,7 +17,10 @@ describe('[T6-G3][6.4] frozen slot group (409 STATE_CONFLICT)', () => {
     expect(isSlotGroupFrozen([app('SUBMITTED'), app('READY_TO_SUBMIT')])).toBe(false);
   });
 
-  function service(frozen: boolean): { svc: DocumentService; calls: string[] } {
+  function service(
+    frozen: boolean,
+    profile: { requirementCode: string; phases: string[] } = { requirementCode: 'X', phases: ['SUBMISSION'] },
+  ): { svc: DocumentService; calls: string[] } {
     const calls: string[] = [];
     const store: DocumentStore = {
       createUpload: () => (
@@ -41,6 +44,7 @@ describe('[T6-G3][6.4] frozen slot group (409 STATE_CONFLICT)', () => {
           reasonCodes: [],
         }),
       isSlotFrozen: () => Promise.resolve(frozen),
+      slotProfile: () => Promise.resolve(profile),
       countOpenUploads: () => Promise.resolve(0),
       confirm: () => Promise.resolve('OK'),
     };
@@ -68,5 +72,34 @@ describe('[T6-G3][6.4] frozen slot group (409 STATE_CONFLICT)', () => {
     const open = service(false);
     await open.svc.uploadUrl('a', { slot_group_id: 'g', mime: 'application/pdf', size_bytes: 1 } as never);
     expect(open.calls).toEqual(['createUpload']);
+  });
+
+  describe('[T6-G3][TC-18 7] health data presented in person is never uploaded', () => {
+    const upload = (svc: DocumentService) =>
+      svc.uploadUrl('a', { slot_group_id: 'g', mime: 'application/pdf', size_bytes: 1 } as never);
+
+    it('a health slot whose every bound item is ON_ARRIVAL answers 409 STATE_CONFLICT before any row exists: the registered codes and a health-like UNKNOWN code', async () => {
+      for (const code of ['OCCUPATIONAL_MEDICAL_EXAM', 'MEDICAL_CERTIFICATE', 'ZZ_MEDICAL_SAMPLE']) {
+        const closed = service(false, { requirementCode: code, phases: ['ON_ARRIVAL', 'ON_ARRIVAL'] });
+        await expect(upload(closed.svc), code).rejects.toMatchObject({
+          code: 'STATE_CONFLICT',
+          message: expect.stringContaining('presented in person on arrival'),
+        });
+        expect(closed.calls, code).toEqual([]);
+      }
+    });
+
+    it('CONTROL: a SUBMISSION-phase health item (or a mix) still takes an upload; so does a non-health ON_ARRIVAL code and an unknown non-health code', async () => {
+      for (const profile of [
+        { requirementCode: 'MEDICAL_CERTIFICATE', phases: ['SUBMISSION'] },
+        { requirementCode: 'MEDICAL_CERTIFICATE', phases: ['ON_ARRIVAL', 'SUBMISSION'] },
+        { requirementCode: 'ALL_ORIGINAL_DOCS_AND_VISA', phases: ['ON_ARRIVAL'] },
+        { requirementCode: 'ZZ_UNREGISTERED_SAMPLE', phases: ['ON_ARRIVAL'] },
+      ]) {
+        const open = service(false, profile);
+        await upload(open.svc);
+        expect(open.calls, profile.requirementCode).toEqual(['createUpload']);
+      }
+    });
   });
 });

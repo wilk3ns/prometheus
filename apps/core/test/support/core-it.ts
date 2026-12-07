@@ -4,7 +4,7 @@ import { loadAiConfig, loadCoreConfig } from '@prometheus/config';
 import { copySha256, type Locale } from '@prometheus/copy';
 import { TURNSTILE_TEST_PASS_TOKEN } from '@prometheus/infra-adapters/local';
 import type { CoreAdapters } from '../../src/composition/adapters.js';
-import type { DocumentWorkflowOptions } from '../../src/modules/vault/index.js';
+import type { DocumentWorkflowOptions, IncidentSinkPort } from '../../src/modules/vault/index.js';
 import type { Hono } from 'hono';
 import { adminSql } from '@prometheus/db/testing';
 import type { BlueprintTuning, BlueprintWikiPort } from '../../src/modules/apps/index.js';
@@ -57,6 +57,8 @@ export interface HarnessOptions {
   readonly blueprintWiki?: (real: BlueprintWikiPort) => BlueprintWikiPort;
   /** Shortens the WF-04 step retry schedules. */
   readonly vaultWorkflow?: DocumentWorkflowOptions;
+  /** Observes the incidents WF-04 raises (an unclassified requirement code). */
+  readonly vaultIncidents?: IncidentSinkPort;
   /** Replaces or removes adapters (a sandbox fake that tracks concurrency; no document pipeline at all). */
   readonly wrapAdapters?: (real: CoreAdapters) => CoreAdapters;
   /** `false` skips the once-per-file orphan quiesce: ONLY for the failing control of `quiesce-orphans.it.ts`. */
@@ -82,6 +84,7 @@ export async function openHarness(
     ...(options.blueprintWiki === undefined ? {} : { blueprintWiki: options.blueprintWiki }),
     ...(options.wrapAdapters === undefined ? {} : { wrapAdapters: options.wrapAdapters }),
     ...(options.vaultWorkflow === undefined ? {} : { vaultWorkflow: options.vaultWorkflow }),
+    ...(options.vaultIncidents === undefined ? {} : { vaultIncidents: options.vaultIncidents }),
   });
   if (!orphansQuiesced && options.quiesceOrphans !== false) {
     orphansQuiesced = true;

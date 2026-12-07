@@ -122,3 +122,14 @@ export async function pdfText(jobDir: string, file: string, maxBytes: number): P
     .toString('utf8')
     .replace(/\uFFFD$/, '');
 }
+
+/**
+ * The text layer of page 1 only (`pdftotext -f 1 -l 1`), bounded: the MRZ pre-screen reads it, nothing returns it. A tool failure
+ * propagates (the job is refused PDF_UNPARSABLE): a page we cannot screen is not previewed.
+ */
+export async function pageOneText(jobDir: string, file: string): Promise<string> {
+  const r = await runTool('pdftotext', ['-f', '1', '-l', '1', '-q', file, '-'], jobDir, {
+    maxStdoutBytes: 1024 * 1024,
+  });
+  return r.stdout.toString('utf8').replace(/\0/g, '');
+}
