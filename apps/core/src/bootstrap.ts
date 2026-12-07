@@ -5,6 +5,7 @@ import { createUuidV7Generator, systemClock, type ClockPort } from '@prometheus/
 import type { CoreAdapters } from './composition/adapters.js';
 import { wireApps } from './composition/apps.js';
 import { wireCommerce, type CommerceWiring } from './composition/commerce.js';
+import { wireMsg, type MsgWiring } from './composition/msg.js';
 import { wireVault, type VaultWiring } from './composition/vault.js';
 import { launchCoreDurable, shutdownCoreDurable } from './durable/dbos.js';
 import {
@@ -84,9 +85,12 @@ export interface CoreRuntime {
   readonly commerce: CommerceWiring;
   /** ENG-T5 M-C: the document vault (WF-04, upload / confirm / status / essay review routes, WF-21 sweeps). */
   readonly vault: VaultWiring;
+  /** T6 M-A1: the durable e-mail outbox, its dispatcher and the Resend delivery webhooks. */
+  readonly msg: MsgWiring;
   /** Stage 6 (`/applications`) and the vault routes, handed to `buildApp`. */
   readonly stage6: Stage6Service;
   readonly vaultRoutes: readonly RouteSpec[];
+  readonly msgRoutes: readonly RouteSpec[];
   readonly edge: CoreAdapters['edge'];
   /**
    * One sweep, as independent isolated jobs (A1): voice policy re-verification (LOW-1), voice reconciliation,
@@ -251,6 +255,7 @@ export async function openCoreRuntime(
     mrzPepper: adapters.sandbox === undefined ? '' : await secrets.getSecret('commerce_mrz_pepper'),
     log,
   });
+  const msg = await wireMsg({ db, ids, clock, config, adapters, incidents, log });
   // D1: chat caps are keyed on an opaque reference of the identity anchor (aligned with the 180-day tombstone)
   const chatAnchorRef = (anchorHmac: string) => crypto.opaqueRef('chat-anchor', anchorHmac);
   const blobDrainer = new BlobErasureDrainer(db, adapters.vaultBlobs, log);
@@ -347,6 +352,8 @@ export async function openCoreRuntime(
     vault,
     stage6: commerce.apps.stage6,
     vaultRoutes: vault.routes(),
+    msgRoutes: msg.routes(),
+    msg,
     edge: adapters.edge,
     async sweep() {
       // T4 carry-in A1: independent jobs, each isolated, so one vendor error never halts the purges
@@ -368,6 +375,8 @@ export async function openCoreRuntime(
         accountAutoErase: () => profile.autoErasePending(),
         // ENG-T5 H5: the vault's transactional blob-erasure outbox (also kicked after every erasure)
         vaultBlobErasure: () => blobDrainer.drain(),
+        // T6 M-A1: the e-mail outbox (due rows, retries, send-time gate)
+        msgDispatch: async () => ({ dispatched: (await msg.dispatcher.runOnce()).length }),
       });
     },
     async close() {

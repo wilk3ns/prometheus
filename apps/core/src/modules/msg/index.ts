@@ -24,3 +24,4 @@ export { signUnsubscribeToken } from './domain/unsubscribe-token.js';
 export { KyselyOutboxStore } from './infra/kysely-outbox-store.js';
 export { AesGcmSealing } from './infra/aes-seal.js';
 export { HmacRecipientHasher } from './infra/hmac-hasher.js';
+export { msgRoutes } from './http/routes.js';

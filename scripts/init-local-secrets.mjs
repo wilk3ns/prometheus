@@ -43,6 +43,11 @@ const devSecrets = {
   // ENG-T5 M-C: passport fraud-signal pepper (TECH_CONSULT-9 M9), ES256 key that signs doc-sandbox jobs (L5)
   commerce_mrz_pepper: random,
   sandbox_job_signing_private_jwk: es256Jwk,
+  // ENG-T6 M-A1 msg: recipient HMAC key, 32-byte AES-GCM sealing key (hex), one-click unsubscribe token key, Svix secret of the Resend webhook
+  msg_recipient_hmac_key: random,
+  msg_recipient_seal_key_1: () => randomBytes(32).toString('hex'),
+  unsubscribe_token_key: random,
+  resend_webhook_secret: () => `whsec_${randomBytes(24).toString('base64')}`,
 };
 
 mkdirSync(secretsDir, { recursive: true });
