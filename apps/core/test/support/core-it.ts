@@ -79,7 +79,19 @@ export async function openHarness(
     adminSql(
       `UPDATE dbos_core.workflow_status SET status = 'CANCELLED' WHERE status IN ('PENDING','ENQUEUED') AND name LIKE 'WF-0%'`,
     );
+  // the provider fake answers INTO this harness's own app, in process: no socket, so nothing reaches a dev core listening on 8787 (TC-26 section 3)
+  const inProcess: { app: Hono<AppEnv> | undefined } = { app: undefined };
   const runtime = await openDevRuntime(loadCoreConfig(merged), loadAiConfig(merged), prepare, {
+    mailEvents: {
+      post: (event) =>
+        inProcess.app === undefined
+          ? Promise.resolve()
+          : inProcess.app.request('/api/v1/webhooks/email/events', {
+              method: 'POST',
+              headers: event.headers,
+              body: event.body,
+            }),
+    },
     ...(recorder === undefined ? {} : { blueprintStarter: () => recorder }),
     ...(options.blueprintTuning === undefined ? {} : { blueprintTuning: options.blueprintTuning }),
     ...(options.blueprintWiki === undefined ? {} : { blueprintWiki: options.blueprintWiki }),
@@ -92,6 +104,7 @@ export async function openHarness(
     await quiesceOrphans(runtime);
   }
   const built = buildApp(runtime);
+  inProcess.app = built.app;
   return { runtime, blueprintRecorder: recorder, built, app: built.app, close: () => runtime.close() };
 }
 

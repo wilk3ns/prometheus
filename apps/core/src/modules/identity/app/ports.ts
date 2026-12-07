@@ -194,6 +194,15 @@ export interface AccountCleanupHook {
   run(applicantId: string): Promise<void>;
 }
 
+/**
+ * A module that owns personal data identity must not know about (e.g. the e-mail outbox's sealed addresses) and that has to act INSIDE the
+ * erasure transaction, BEFORE the account cascade (TC-26 section 1). Runs under the eraser's locks; a failure rolls the erasure back.
+ */
+export interface ErasureParticipant {
+  readonly name: string;
+  runIn(tx: TxScope, applicantId: string): Promise<void>;
+}
+
 /** An erasure request paused by a D3a block: the GDPR Art. 12(3) clock started at `firstRequestedAt`. */
 export interface PendingDeletion {
   readonly applicantId: string;

@@ -21,7 +21,7 @@ import { describe, expect, it } from 'vitest';
 import { renderCopy } from '@prometheus/copy';
 import { canonicalJson, sha256Hex } from '@prometheus/kernel';
 import type { CachePort } from '@prometheus/infra-ports';
-import { renderTemplate } from '../src/modules/msg/app/templates.js';
+import { renderBuiltInTemplate as renderTemplate } from '../src/modules/msg/app/templates.js';
 import {
   BLUEPRINT_COMPILER_VERSION,
   BlueprintResolver,

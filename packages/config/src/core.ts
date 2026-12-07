@@ -63,6 +63,13 @@ const CoreEnv = z.object({
   APPLE_OIDC_CLIENT_IDS: CsvIds,
   MAILPIT_SMTP_HOST: z.string().min(1).default('localhost'),
   MAILPIT_SMTP_PORT: Port.default(1025),
+  /**
+   * LOCAL provider fake (TC-26 section 3; the schema is local-profile only before T8): `auto` answers every accepted message with a
+   * signed delivery event, `off` does not. The event target is MAIL_FAKE_WEBHOOK_URL, or an in-process poster the composition injects
+   * (the IT harness), or the server's own port; `auto` with none of them fails at boot.
+   */
+  MAIL_FAKE_EVENTS: z.enum(['auto', 'off']).default('auto'),
+  MAIL_FAKE_WEBHOOK_URL: z.url({ protocol: /^https?$/ }).optional(),
   VOICE_MAX_CONCURRENT: z.coerce.number().int().min(1).max(1000).default(25),
   VOICE_PLAN_CONCURRENCY: z.coerce.number().int().min(1).max(1000).default(25),
   /** CB-01 hook: `CHAT_REDIRECT_COLD` sends cold paid traffic to chat instead of voice. */
@@ -195,6 +202,8 @@ export interface CoreConfig {
   readonly mockOidcUrl: string;
   readonly oidcClientIds: { readonly GOOGLE: readonly string[]; readonly APPLE: readonly string[] };
   readonly mailpit: { readonly host: string; readonly port: number };
+  /** The local provider fake; `webhookUrl` is honoured only when `events` is `auto`. */
+  readonly mailFake: { readonly events: 'auto' | 'off'; readonly webhookUrl: string | undefined };
   readonly voice: {
     readonly maxConcurrent: number;
     readonly planConcurrency: number;
@@ -258,6 +267,10 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
     mockOidcUrl: e.MOCK_OIDC_URL,
     oidcClientIds: { GOOGLE: e.GOOGLE_OIDC_CLIENT_IDS, APPLE: e.APPLE_OIDC_CLIENT_IDS },
     mailpit: { host: e.MAILPIT_SMTP_HOST, port: e.MAILPIT_SMTP_PORT },
+    mailFake: {
+      events: e.MAIL_FAKE_EVENTS,
+      webhookUrl: e.MAIL_FAKE_EVENTS === 'auto' ? e.MAIL_FAKE_WEBHOOK_URL : undefined,
+    },
     voice: {
       maxConcurrent: e.VOICE_MAX_CONCURRENT,
       planConcurrency: e.VOICE_PLAN_CONCURRENCY,

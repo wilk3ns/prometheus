@@ -16,12 +16,6 @@ export {
   HtmlExtractionError,
 } from './fetchers.js';
 export { type IdentityProviderPort, type VerifiedIdToken, IdTokenInvalidError } from './identity-provider.js';
-export {
-  type MailTransportPort,
-  type MailSendResult,
-  type OutboundMail,
-  MailDeliveryError,
-} from './mail-transport.js';
 export { type BotProtectionPort, type BotCheck } from './bot-protection.js';
 export {
   type VoiceAgentPort,

@@ -4,7 +4,6 @@ import type {
   CachePort,
   EdgeContextPort,
   IdentityProviderPort,
-  MailTransportPort,
   PaymentPort,
   RateLimitPort,
   SandboxClientPort,
@@ -13,6 +12,7 @@ import type {
   VaultBlobs,
   VoiceAgentPort,
 } from '@prometheus/infra-ports';
+import type { MailTransportPort } from '@prometheus/infra-ports/mail';
 
 /**
  * The external adapters apps/core needs (ENG-T3 §1, ENG-T4 §1). Two composition roots build them: `prod.ts` (real

@@ -6,7 +6,9 @@ import { retryDelayMs } from '../domain/backoff.js';
 import type { DeliveryEvent } from '../domain/resend-events.js';
 import type {
   EnqueueRequest,
-  HardBounceResult,
+  DeadRow,
+  DeadRowResult,
+  GroupKind,
   Locale,
   OutboxRow,
   OutboxStore,
@@ -32,6 +34,8 @@ interface RawRow {
   payload_json: Record<string, string>;
   list_unsubscribe: boolean;
   attempts: number;
+  order_id: string | null;
+  application_id: string | null;
 }
 
 const toRow = (r: RawRow): OutboxRow => ({
@@ -49,6 +53,8 @@ const toRow = (r: RawRow): OutboxRow => ({
   payload: r.payload_json,
   listUnsubscribe: r.list_unsubscribe,
   attempts: r.attempts,
+  orderId: r.order_id,
+  applicationId: r.application_id,
 });
 
 /**
@@ -95,7 +101,7 @@ export class KyselyOutboxStore implements OutboxStore, DeliveryStore {
                        WHERE status IN ('QUEUED','BOUNCED_SOFT','SENDING') AND next_attempt_at <= ${now}
                        ORDER BY next_attempt_at, id LIMIT ${limit} FOR UPDATE SKIP LOCKED)
       RETURNING o.id, o.idempotency_key, o.applicant_id, o.delivery_group_key, o.recipient_role, o.channel, o.purpose, o.recipient_hmac,
-                o.recipient_override_ciphertext, o.template_key, o.locale, o.payload_json, o.list_unsubscribe, o.attempts`.execute(
+                o.recipient_override_ciphertext, o.template_key, o.locale, o.payload_json, o.list_unsubscribe, o.attempts, o.order_id, o.application_id`.execute(
       this.db,
     );
     return r.rows.map(toRow);
@@ -133,19 +139,38 @@ export class KyselyOutboxStore implements OutboxStore, DeliveryStore {
                 last_error_code = NULL WHERE id = ${id}::uuid AND status = 'SENDING'`.execute(this.db);
   }
 
-  markSuppressed(id: string, reason: string, now: Date): Promise<HardBounceResult> {
+  markSuppressed(id: string, reason: string, now: Date): Promise<DeadRowResult> {
     return runTx(this.db, 'DEFAULT', async (trx) => {
-      const r = await sql<{ delivery_group_key: string | null }>`
-        UPDATE msg.outbox SET status = 'SUPPRESSED', recipient_override_ciphertext = NULL, next_attempt_at = NULL, last_error_code = ${reason}
-         WHERE id = ${id}::uuid AND status = 'SENDING' RETURNING delivery_group_key`.execute(trx);
-      const group = r.rows[0]?.delivery_group_key ?? null;
-      return group === null ? { fallbackGroup: null } : closeGroupIfDeadIn(trx, group, now);
+      await sql`UPDATE msg.outbox SET status = 'SUPPRESSED', recipient_override_ciphertext = NULL, next_attempt_at = NULL, last_error_code = ${reason}
+                 WHERE id = ${id}::uuid AND status = 'SENDING'`.execute(trx);
+      return settleDeadRowIn(trx, id, 'SUPPRESSED', now);
     });
   }
 
-  async markFailed(id: string, code: string): Promise<void> {
-    await sql`UPDATE msg.outbox SET status = 'FAILED', recipient_override_ciphertext = NULL, next_attempt_at = NULL, last_error_code = ${code}
-               WHERE id = ${id}::uuid AND status = 'SENDING'`.execute(this.db);
+  markFailed(id: string, code: string, now: Date): Promise<DeadRowResult> {
+    return runTx(this.db, 'DEFAULT', async (trx) => {
+      await sql`UPDATE msg.outbox SET status = 'FAILED', recipient_override_ciphertext = NULL, next_attempt_at = NULL, last_error_code = ${code}
+                 WHERE id = ${id}::uuid AND status = 'SENDING'`.execute(trx);
+      return settleDeadRowIn(trx, id, 'FAILED', now);
+    });
+  }
+
+  /**
+   * U-2: inside the erasure transaction, BEFORE the applicant row (and its rows, ON DELETE CASCADE) goes. A sealed GUARDIAN / PAYER address
+   * must never outlive the account: waiting rows die as FAILED / SOURCE_ERASED, a SENT row only loses its sealed address.
+   */
+  async purgeRecipientsIn(tx: TxScope, applicantId: string, now: Date): Promise<void> {
+    const trx = toKysely(tx);
+    const failed = await sql<{ id: string }>`
+      UPDATE msg.outbox SET status = 'FAILED', recipient_override_ciphertext = NULL, next_attempt_at = NULL, last_error_code = 'SOURCE_ERASED'
+       WHERE applicant_id = ${applicantId}::uuid AND status IN ('QUEUED','SENDING','BOUNCED_SOFT') RETURNING id`.execute(
+      trx,
+    );
+    await sql`UPDATE msg.outbox SET recipient_override_ciphertext = NULL
+               WHERE applicant_id = ${applicantId}::uuid AND recipient_override_ciphertext IS NOT NULL`.execute(
+      trx,
+    );
+    for (const row of failed.rows) await settleDeadRowIn(trx, row.id, 'FAILED', now);
   }
 
   async requeue(id: string, code: string, nextAttemptAt: Date): Promise<void> {
@@ -153,22 +178,15 @@ export class KyselyOutboxStore implements OutboxStore, DeliveryStore {
                WHERE id = ${id}::uuid AND status = 'SENDING'`.execute(this.db);
   }
 
-  hardBounce(id: string, now: Date): Promise<HardBounceResult> {
+  hardBounce(id: string, now: Date): Promise<DeadRowResult> {
     return runTx(this.db, 'DEFAULT', async (trx) => {
       const row = await sql<{ id: string; recipient_hmac: string; delivery_group_key: string | null }>`
         SELECT id, recipient_hmac, delivery_group_key FROM msg.outbox WHERE id = ${id}::uuid FOR UPDATE`.execute(
         trx,
       );
       const r = row.rows[0];
-      if (r === undefined) return { fallbackGroup: null };
-      return applyHardBounceIn(
-        trx,
-        r.id,
-        r.recipient_hmac.trim(),
-        r.delivery_group_key,
-        now,
-        'REJECTED_AT_SEND',
-      );
+      if (r === undefined) return { fallbackGroup: null, deadRow: null };
+      return applyHardBounceIn(trx, r.id, r.recipient_hmac.trim(), now, 'REJECTED_AT_SEND');
     });
   }
 
@@ -229,31 +247,35 @@ export class KyselyOutboxStore implements OutboxStore, DeliveryStore {
               n: string;
             }>`SELECT count(*)::text AS n FROM msg.outbox WHERE delivery_group_key = ${group}`.execute(trx);
             await hooks.receiptDelivered(asTxScope(trx), g.order_id, now, Number(n.rows[0]?.n ?? '1'));
+            // a sibling that died BEFORE this first delivery never got the receipt: surfaced now (the later ones are surfaced by their own death)
+            const dead = await sql<{ recipient_role: RecipientRole }>`
+              SELECT recipient_role FROM msg.outbox WHERE delivery_group_key = ${group} AND id <> ${row.id}::uuid
+                 AND (status IN ('BOUNCED_HARD','SUPPRESSED','FAILED')) ORDER BY recipient_role`.execute(trx);
+            return {
+              kind: 'APPLIED',
+              undelivered: { orderId: g.order_id, roles: dead.rows.map((d) => d.recipient_role) },
+            };
           }
           return { kind: 'APPLIED' };
         }
         case 'BOUNCED_SOFT': {
           const delay = retryDelayMs(Math.max(1, row.attempts));
-          if (delay === null)
+          if (delay === null) {
             await sql`UPDATE msg.outbox SET status = 'FAILED', recipient_override_ciphertext = NULL, next_attempt_at = NULL,
                         last_error_code = 'BOUNCE_RETRIES_EXHAUSTED' WHERE id = ${row.id}::uuid AND status IN ('SENDING','SENT')`.execute(
               trx,
             );
-          else
-            await sql`UPDATE msg.outbox SET status = 'BOUNCED_SOFT', next_attempt_at = ${new Date(now.getTime() + delay)}
+            return { kind: 'APPLIED', dead: await settleDeadRowIn(trx, row.id, 'FAILED', now) };
+          }
+          await sql`UPDATE msg.outbox SET status = 'BOUNCED_SOFT', next_attempt_at = ${new Date(now.getTime() + delay)}
                        WHERE id = ${row.id}::uuid AND status IN ('SENDING','SENT')`.execute(trx);
           return { kind: 'APPLIED' };
         }
         case 'BOUNCED_HARD': {
-          const result = await applyHardBounceIn(
-            trx,
-            row.id,
-            recipientHmac,
-            row.delivery_group_key,
-            now,
-            'WEBHOOK',
-          );
-          return { kind: 'APPLIED', fallbackGroup: result.fallbackGroup };
+          return {
+            kind: 'APPLIED',
+            dead: await applyHardBounceIn(trx, row.id, recipientHmac, now, 'WEBHOOK'),
+          };
         }
         case 'COMPLAINT': {
           await sql`UPDATE msg.outbox SET status = 'COMPLAINT', recipient_override_ciphertext = NULL, next_attempt_at = NULL
@@ -289,10 +311,9 @@ async function applyHardBounceIn(
   trx: Trx,
   outboxId: string,
   recipientHmac: string,
-  groupKey: string | null,
   now: Date,
   source: 'WEBHOOK' | 'REJECTED_AT_SEND',
-): Promise<HardBounceResult> {
+): Promise<DeadRowResult> {
   // a recipient rejected at the provider's door never got a provider message id, so it cannot be BOUNCED_HARD (chk_outbox_provider_id): FAILED + code
   if (source === 'WEBHOOK')
     await sql`UPDATE msg.outbox SET status = 'BOUNCED_HARD', recipient_override_ciphertext = NULL, next_attempt_at = NULL
@@ -302,28 +323,65 @@ async function applyHardBounceIn(
                WHERE id = ${outboxId}::uuid AND status = 'SENDING'`.execute(trx);
   await sql`INSERT INTO msg.email_suppression (recipient_hmac, reason) VALUES (${recipientHmac}, 'HARD_BOUNCE')
             ON CONFLICT (recipient_hmac) DO NOTHING`.execute(trx);
-  return groupKey === null ? { fallbackGroup: null } : closeGroupIfDeadIn(trx, groupKey, now);
+  return settleDeadRowIn(trx, outboxId, 'BOUNCED', now);
 }
 
 /**
- * A critical group is DEAD when no row of it can still reach the recipient: every row is hard-bounced, suppressed at send time, or was
- * rejected at the provider's door. Then the portal is the only channel left (DELIVERY_BOUNCED_PORTAL_FALLBACK) and the caller raises the
+ * A critical group is DEAD when no row of it can still reach the recipient: every row is hard-bounced, suppressed at send time, FAILED
+ * (unrenderable, source erased, retries exhausted, provider conflict) or was rejected at the provider's door (TC-26 section 1). Then the portal is the only channel left (DELIVERY_BOUNCED_PORTAL_FALLBACK) and the caller raises the
  * P1. One definition for the webhook bounce, the synchronous rejection and the gate suppression (TC-25 R-1). NON_CRITICAL groups never fall back.
  */
-async function closeGroupIfDeadIn(trx: Trx, groupKey: string, now: Date): Promise<HardBounceResult> {
+async function closeGroupIfDeadIn(
+  trx: Trx,
+  groupKey: string,
+  now: Date,
+): Promise<DeadRowResult['fallbackGroup']> {
   const live = await sql<{ n: string; total: string }>`
-    SELECT count(*) FILTER (WHERE status NOT IN ('BOUNCED_HARD','SUPPRESSED') AND last_error_code IS DISTINCT FROM 'RECIPIENT_REJECTED')::text AS n,
+    SELECT count(*) FILTER (WHERE status NOT IN ('BOUNCED_HARD','SUPPRESSED','FAILED') AND last_error_code IS DISTINCT FROM 'RECIPIENT_REJECTED')::text AS n,
            count(*)::text AS total
       FROM msg.outbox WHERE delivery_group_key = ${groupKey}`.execute(trx);
-  if (live.rows[0]?.n !== '0') return { fallbackGroup: null };
+  if (live.rows[0]?.n !== '0') return null;
   const moved =
     await sql`UPDATE msg.delivery_group SET status = 'DELIVERY_BOUNCED_PORTAL_FALLBACK', all_bounced_at = ${now}
       WHERE group_key = ${groupKey} AND status = 'PENDING' AND kind <> 'NON_CRITICAL' RETURNING 1`.execute(
       trx,
     );
-  return moved.rows.length === 1
-    ? { fallbackGroup: { groupKey, recipients: Number(live.rows[0]?.total ?? '1') } }
-    : { fallbackGroup: null };
+  return moved.rows.length === 1 ? { groupKey, recipients: Number(live.rows[0]?.total ?? '1') } : null;
+}
+
+/** A row just turned terminal: describe it and close its group when it was the last live row (the one place that does both). */
+async function settleDeadRowIn(
+  trx: Trx,
+  outboxId: string,
+  cause: DeadRow['cause'],
+  now: Date,
+): Promise<DeadRowResult> {
+  const r = await sql<{
+    recipient_role: RecipientRole;
+    template_key: string;
+    order_id: string | null;
+    delivery_group_key: string | null;
+    kind: GroupKind | null;
+    group_status: string | null;
+  }>`SELECT o.recipient_role, o.template_key, o.order_id, o.delivery_group_key, g.kind, g.status AS group_status
+       FROM msg.outbox o LEFT JOIN msg.delivery_group g ON g.group_key = o.delivery_group_key
+      WHERE o.id = ${outboxId}::uuid`.execute(trx);
+  const row = r.rows[0];
+  if (row === undefined) return { fallbackGroup: null, deadRow: null };
+  const fallbackGroup =
+    row.delivery_group_key === null ? null : await closeGroupIfDeadIn(trx, row.delivery_group_key, now);
+  return {
+    fallbackGroup,
+    deadRow: {
+      outboxId,
+      cause,
+      role: row.recipient_role,
+      templateKey: row.template_key,
+      orderId: row.order_id,
+      groupKind: row.kind,
+      groupDelivered: row.group_status === 'DELIVERED',
+    },
+  };
 }
 
 /**

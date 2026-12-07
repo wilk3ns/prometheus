@@ -15,8 +15,8 @@ export interface Vos55StampInput {
 
 /**
  * `vos_55_email_delivered_at` and the chained `DELIVERY_PROOF` (VÕS § 55), exactly once per order (idempotent: a second call finds the
- * stamp and does nothing). The ONE definition for both callers: the legacy receipt sender and the first verified DELIVERED webhook of a
- * RECEIPT group (T6 M-A1, TC-19 F-19). An erased account (U-2) still gets its legally required proof, chained WITHOUT personal data.
+ * stamp and does nothing). Its only caller is `recordReceiptDeliveredIn`, run by the first verified DELIVERED webhook of a RECEIPT group
+ * inside the webhook transaction (T6 M-A1, TC-19 F-19, TC-26). An erased account (U-2) still gets its legally required proof, chained WITHOUT personal data.
  */
 export async function stampVos55In(
   trx: Trx,

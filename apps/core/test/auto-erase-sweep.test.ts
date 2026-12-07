@@ -87,6 +87,7 @@ function serviceOf(w: World, opts: { readonly pagesIgnoreCursor?: boolean } = {}
     clock: { now: () => NOW },
     cleanupHooks: [],
     eraser,
+    erasureParticipants: [],
     afterErasure: [],
     log: (e) => {
       w.events.push(e);

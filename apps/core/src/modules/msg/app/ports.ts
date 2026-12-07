@@ -55,6 +55,54 @@ export interface OutboxRow {
   readonly payload: Readonly<Record<string, string>>;
   readonly listUnsubscribe: boolean;
   readonly attempts: number;
+  readonly orderId: string | null;
+  readonly applicationId: string | null;
+}
+
+/** A mail of the outbox as a renderer sees it: public facts only, never an address. */
+export interface RenderInput {
+  readonly templateKey: string;
+  readonly locale: Locale;
+  readonly payload: Readonly<Record<string, string>>;
+  readonly recipientRole: RecipientRole;
+  readonly orderId: string | null;
+  readonly applicationId: string | null;
+  readonly applicantId: string | null;
+}
+
+export interface RenderedMail {
+  readonly subject: string;
+  readonly html: string;
+}
+
+/** What enqueue and dispatch ask of the templates: COPY-U1 keys, msg's composed keys and the keys of the registered renderers. */
+export interface TemplateCatalog {
+  isKnown(key: string): boolean;
+  /** The renderer of a module-owned key; `undefined` for a built-in (COPY-U1 / composed) key. */
+  rendererFor(key: string): TemplateRenderer | undefined;
+  /** Renders a built-in key; `null` when the key is not built in or its variables do not fit. */
+  renderBuiltIn(key: string, locale: Locale, payload: Readonly<Record<string, string>>): RenderedMail | null;
+}
+
+/**
+ * What a module-owned renderer answers at send time. GONE: the source the mail speaks about (or its recipient) no longer exists, so
+ * nothing is sent. DRIFT: the source changed after the enqueue, so the bytes a retry would send are not the bytes that were promised.
+ */
+export type RenderResult =
+  | RenderedMail
+  | { readonly kind: 'GONE'; readonly code: 'SOURCE_ERASED' | 'RECIPIENT_GONE' }
+  | { readonly kind: 'DRIFT' };
+
+/**
+ * A module-owned template (T6 TC-26 section 1). msg owns the port, the owning module implements it, only the composition root builds the
+ * registry: msg never imports a module. Renderers are PURE over their sources (no clock, no random, no unordered read): a retry must
+ * send the same bytes, because the provider de-duplicates on the idempotency key and answers 409 to a different body.
+ */
+export interface TemplateRenderer {
+  readonly keys: readonly string[];
+  /** Keys whose permanent bounce is a P1 on its own (an order-bound mail the portal cannot replace). */
+  readonly p1OnBounce: readonly string[];
+  render(row: RenderInput): Promise<RenderResult>;
 }
 
 export interface Settled {
@@ -79,20 +127,45 @@ export interface OutboxStore {
   ): Promise<{ readonly latestMarketingConsent: boolean | null; readonly emailSuppressed: boolean }>;
   markSent(id: string, providerMessageId: string, now: Date): Promise<void>;
   /** Transactional with the group check: a suppressed row can be the last live row of a critical group (TC-25 R-1). */
-  markSuppressed(id: string, reason: string, now: Date): Promise<HardBounceResult>;
-  markFailed(id: string, code: string): Promise<void>;
+  markSuppressed(id: string, reason: string, now: Date): Promise<DeadRowResult>;
+  /** Transactional with the group check, like `markSuppressed`: a FAILED row is dead, and the last live row of a critical group falls back (TC-26 section 1). */
+  markFailed(id: string, code: string, now: Date): Promise<DeadRowResult>;
+  /** U-2: the applicant's waiting rows die as SOURCE_ERASED and no sealed address survives; groups are settled in the same transaction. */
+  purgeRecipientsIn(tx: TxScope, applicantId: string, now: Date): Promise<void>;
   /** A transient send failure: back to the queue at `nextAttemptAt`. */
   requeue(id: string, code: string, nextAttemptAt: Date): Promise<void>;
   /** A permanent recipient rejection at the provider's door: the same effects as a hard-bounce webhook. */
-  hardBounce(id: string, now: Date): Promise<HardBounceResult>;
+  hardBounce(id: string, now: Date): Promise<DeadRowResult>;
 }
 
-export interface HardBounceResult {
+/** An engineering-only fault of one row: its PII-free identity (TC-26 section 1). */
+export interface MsgIncident {
+  readonly code: 'RENDER_SOURCE_CHANGED' | 'IDEMPOTENCY_CONFLICT';
+  readonly outboxId: string;
+  readonly templateKey: string;
+  readonly orderId: string | null;
+}
+
+/** A row that can no longer reach its recipient, and what that did to its critical group. */
+export interface DeadRow {
+  readonly outboxId: string;
+  readonly cause: 'BOUNCED' | 'FAILED' | 'SUPPRESSED';
+  readonly role: RecipientRole;
+  readonly templateKey: string;
+  readonly orderId: string | null;
+  readonly groupKind: GroupKind | null;
+  /** The group already holds a delivery (its VÕS § 55 proof exists): this row is a recipient that missed a delivered receipt. */
+  readonly groupDelivered: boolean;
+}
+
+export interface DeadRowResult {
   readonly fallbackGroup: { readonly groupKey: string; readonly recipients: number } | null;
+  readonly deadRow: DeadRow | null;
 }
 
 export interface OutboxDeps {
   readonly store: OutboxStore;
+  readonly templates: TemplateCatalog;
   readonly hasher: RecipientHasher;
   readonly sealing: SealingPort;
   readonly ids: { next(): string };

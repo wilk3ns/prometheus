@@ -14,6 +14,7 @@ import { announceOnce, forgetAnnouncement } from './announce-once.js';
 import type {
   AccountCleanupHook,
   AccountEraser,
+  ErasureParticipant,
   AfterErasureListener,
   ApplicantRow,
   IdentityStore,
@@ -31,6 +32,8 @@ export interface ProfileServiceDeps {
   readonly cleanupHooks: readonly AccountCleanupHook[];
   /** The payment side of U-2 (see {@link AccountEraser}). */
   readonly eraser: AccountEraser;
+  /** Run inside the erasure transaction, in order, before identity's own cascade. */
+  readonly erasureParticipants: readonly ErasureParticipant[];
   /** Run after a successful erasure (the vault drains its blob-erasure outbox here: ENG-T5 H5). */
   readonly afterErasure: readonly AfterErasureListener[];
   readonly log: (event: Record<string, unknown>) => void;
@@ -209,9 +212,10 @@ export class ProfileService {
   private async erase(applicantId: string, requirePending = false): Promise<void> {
     await this.deps.eraser.prepare(applicantId, { requirePending });
     for (const hook of this.deps.cleanupHooks) await hook.run(applicantId);
-    const deleted = await this.deps.eraser.finalize(applicantId, (trx) =>
-      this.deps.store.eraseIn(trx, applicantId),
-    );
+    const deleted = await this.deps.eraser.finalize(applicantId, async (trx) => {
+      for (const participant of this.deps.erasureParticipants) await participant.runIn(trx, applicantId);
+      return this.deps.store.eraseIn(trx, applicantId);
+    });
     if (!deleted) throw new ApiError('UNAUTHENTICATED');
     await this.afterErasure(applicantId);
   }

@@ -4,7 +4,7 @@ import { PaymentProviderError } from '@prometheus/infra-ports';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import { DueTimerRunner, KyselyDueTimerStore, scheduleTimerIn } from '../src/modules/apps/index.js';
 import { call, openHarness, type Harness } from './support/core-it.js';
-import { commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
+import { adminSql, commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
 import { captureEvents } from './support/voice-it.js';
 
 /**
@@ -282,7 +282,7 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
     );
   });
 
-  it('[M-6] a failing receipt mail holds up neither the sweep nor the payment, and is retried by the obligation machine', async () => {
+  it('[M-6][TC-26] a failing receipt mail holds up neither the sweep nor the payment, and is retried by the outbox', async () => {
     const s = await c.buyer('m6-mail');
     const { orderId, intentId } = await c.placeOrder(s, [cat.t2, cat.t3]);
     c.fake().confirm(intentId, { outcome: 'succeeded' });
@@ -290,20 +290,28 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
     const started = performance.now();
     try {
       await c.timeTravel(1.1);
+      await c.flushMail();
       expect(performance.now() - started).toBeLessThan(5_000);
       expect((await c.orderRow(orderId)).status).toBe('PAID');
       expect((await c.orderRow(orderId)).vos_55_email_delivered_at).toBeNull();
+      // the obligation did its job (the receipt is promised durably in the outbox); the retry is the outbox's
       const receipt = (await c.obligations(orderId)).find((o) => o.kind === 'SEND_RECEIPT');
-      expect(receipt?.status).toBe('PENDING');
-      expect(receipt?.consecutive_failures).toBeGreaterThanOrEqual(1);
+      expect([receipt?.status, receipt?.reason_code]).toEqual(['SUCCEEDED', 'ENQUEUED']);
+      expect(
+        adminSql(`SELECT status || '|' || last_error_code FROM msg.outbox WHERE order_id = '${orderId}'`),
+      ).toBe('QUEUED|SEND_TRANSIENT');
     } finally {
       mail.mockRestore();
     }
-    // the mail is back: the obligation delivers on its next attempt, once
-    await c.makeDue();
-    await c.settle();
-    expect((await c.orderRow(orderId)).vos_55_email_delivered_at).not.toBeNull();
-    expect((await c.obligations(orderId)).find((o) => o.kind === 'SEND_RECEIPT')?.status).toBe('SUCCEEDED');
+    // the mail is back: the outbox delivers on its next attempt, once, and the DELIVERED webhook stamps VÕS § 55
+    adminSql(
+      `UPDATE msg.outbox SET next_attempt_at = now() WHERE order_id = '${orderId}' AND status = 'QUEUED'`,
+    );
+    await c.flushMail();
+    await c.until(async () => (await c.orderRow(orderId)).vos_55_email_delivered_at ?? undefined);
+    expect(
+      adminSql(`SELECT count(*) FROM msg.outbox WHERE order_id = '${orderId}' AND status = 'DELIVERED'`),
+    ).toBe('1');
   });
 
   it('[M-6] a close that fails on the vendor is really retried by the next attempt (T-REARM), not replayed', async () => {

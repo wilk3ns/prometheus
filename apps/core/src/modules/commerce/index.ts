@@ -56,6 +56,9 @@ export {
 export type {
   Buyer,
   CommerceConfig,
+  InviteMailPort,
+  MailOutboxPort,
+  MailOutboxRequest,
   OrderStore,
   OrderView,
   PostPaymentStore,
@@ -117,7 +120,7 @@ export { LockSetChanged, CreditOwnerNotLockedError } from './infra/lock-set.js';
 export { lockScope, type LockScope } from './infra/lock-scope.js';
 export { computeVatCreditNoteReduction } from './domain/vat-credit-note.js';
 export { peerCodeFromBytes, PRM_ALPHABET } from './domain/prm-code.js';
-export { guardMailAgainstL0, guardPaymentsAgainstL0 } from './infra/l0-guard.js';
+export { guardInviteMailAgainstL0, guardPaymentsAgainstL0 } from './infra/l0-guard.js';
 export { SettlementHandlers } from './settlement/handlers.js';
 export { SettlementDriver, DEFAULT_DRIVER } from './settlement/driver.js';
 export { SettlementAudit } from './settlement/audit.js';
@@ -132,7 +135,9 @@ export {
   DEFAULT_ORPHAN_SWEEP,
   STUCK_AFTER_ATTEMPTS,
 } from './settlement/orphan-intents.js';
-export { ReceiptSender } from './settlement/receipts.js';
+export { ReceiptHandler } from './settlement/receipts.js';
+export { receiptRenderers } from './infra/receipt-renderers.js';
+export { RECEIPT_TEMPLATE_KEYS } from './domain/receipt-source.js';
 export { recordReceiptDeliveredIn } from './infra/vos55-stamp.js';
 export { StripeWebhooks } from './settlement/webhooks.js';
 export { commerceTimerHandlers } from './settlement/timers.js';

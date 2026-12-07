@@ -6,12 +6,7 @@ import {
   type ParentLinkRequest,
   type QuoteRequest,
 } from '@prometheus/contracts';
-import {
-  PaymentProviderError,
-  type EdgeContext,
-  type MailTransportPort,
-  type PaymentPort,
-} from '@prometheus/infra-ports';
+import { PaymentProviderError, type EdgeContext, type PaymentPort } from '@prometheus/infra-ports';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
 import { QUOTE_TTL_MS, PARENT_LINK_TTL_MS, eurAmount, nonEuGate } from '../domain/rules.js';
 import type { PricedOrder } from '../domain/pricing.js';
@@ -20,6 +15,7 @@ import { assertNotDeleting } from './checkout-guards.js';
 import type {
   Buyer,
   CheckoutLogs,
+  InviteMailPort,
   CommerceConfig,
   OrderStore,
   OpenOrderScope,
@@ -60,7 +56,7 @@ export interface CheckoutServiceDeps {
   readonly settle: (obligationIds: readonly string[]) => Promise<void>;
   readonly payments: PaymentPort;
   readonly evidence: RejectedEvidencePort;
-  readonly mail: MailTransportPort;
+  readonly mail: InviteMailPort;
   readonly ids: IdGen;
   readonly clock: ClockPort;
   readonly config: CommerceConfig;

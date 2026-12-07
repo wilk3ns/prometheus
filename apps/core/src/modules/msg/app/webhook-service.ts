@@ -2,12 +2,17 @@ import type { TxScope } from '@prometheus/db';
 import { parseDeliveryEvent, type DeliveryEvent } from '../domain/resend-events.js';
 import { verifySvix, type SvixHeaders } from '../domain/svix.js';
 import { verifyUnsubscribeToken } from '../domain/unsubscribe-token.js';
-import type { HardBounceResult, RecipientHasher } from './ports.js';
+import { reportDeadRow } from './dead-row.js';
+import type { DeadRowResult, RecipientHasher, TemplateCatalog } from './ports.js';
 
 export type ApplyOutcome =
   | { readonly kind: 'DUPLICATE' }
   | { readonly kind: 'UNKNOWN_MESSAGE' }
-  | { readonly kind: 'APPLIED'; readonly fallbackGroup?: HardBounceResult['fallbackGroup'] };
+  | {
+      readonly kind: 'APPLIED';
+      readonly dead?: DeadRowResult;
+      readonly undelivered?: { readonly orderId: string; readonly roles: readonly string[] };
+    };
 
 /** What the first verified DELIVERED of a RECEIPT group triggers INSIDE the webhook transaction (VÕS §55: the stamp and its WORM proof). */
 export interface DeliveryHooks {
@@ -39,6 +44,7 @@ export interface WebhookDeps {
   readonly unsubscribeKey: Buffer;
   readonly clock: { now(): Date };
   readonly hooks: DeliveryHooks;
+  readonly templates: TemplateCatalog;
   readonly onHardBounceFallback: (group: {
     readonly groupKey: string;
     readonly recipients: number;
@@ -67,8 +73,22 @@ export class EmailWebhooks {
       now,
       this.d.hooks,
     );
-    if (outcome.kind === 'APPLIED' && outcome.fallbackGroup !== undefined && outcome.fallbackGroup !== null)
-      await this.d.onHardBounceFallback(outcome.fallbackGroup);
+    if (outcome.kind === 'APPLIED' && outcome.dead !== undefined)
+      await reportDeadRow(
+        { templates: this.d.templates, log: this.d.log, onFallback: this.d.onHardBounceFallback },
+        outcome.dead,
+      );
+    if (
+      outcome.kind === 'APPLIED' &&
+      outcome.undelivered !== undefined &&
+      outcome.undelivered.roles.length > 0
+    )
+      this.d.log({
+        event: 'RECEIPT_RECIPIENT_UNDELIVERED',
+        severity: 'P1',
+        orderId: outcome.undelivered.orderId,
+        roles: outcome.undelivered.roles,
+      });
     return outcome.kind;
   }
 

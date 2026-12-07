@@ -13,6 +13,7 @@ import {
   HmacRecipientHasher,
   KyselyOutboxStore,
   OutboxEnqueuer,
+  TemplateRegistry,
 } from '../src/modules/msg/index.js';
 import { toUuid } from '../src/durable/durable-types.js';
 import { durableKey } from '../src/durable/keys.js';
@@ -63,6 +64,7 @@ describe('[T6-M-A1b] READY stamp with the outbox', () => {
   const enqueuer = (): OutboxEnqueuer =>
     new OutboxEnqueuer({
       store: new KyselyOutboxStore(h.runtime.db, ids),
+      templates: new TemplateRegistry(),
       hasher: new HmacRecipientHasher(randomBytes(32)),
       sealing: new AesGcmSealing(new Map([[1, randomBytes(32)]]), 1),
       ids,

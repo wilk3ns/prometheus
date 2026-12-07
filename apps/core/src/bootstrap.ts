@@ -227,6 +227,7 @@ export async function openCoreRuntime(
     config,
     adapters,
     idempotency: idempotencyStore,
+    outbox: msg.receiptOutbox,
     ipRef: (ip) => crypto.opaqueRef('pay-ip', ip),
     log,
     wireApps: (ineligibility, digester) =>
@@ -277,6 +278,10 @@ export async function openCoreRuntime(
       chatTombstoneHook(intakeStore, chatAnchorRef, clock),
     ],
     eraser: commerce.eraser,
+    // TC-26: the outbox's sealed GUARDIAN / PAYER addresses die with the account, inside its transaction
+    erasureParticipants: [
+      { name: 'msg-outbox', runIn: (tx, applicantId) => msg.purger.purgeRecipientsIn(tx, applicantId) },
+    ],
     // ENG-T5 H5: listeners that run AFTER the erasure committed (the vault drains its blob-erasure outbox)
     afterErasure: [{ name: 'vault-blob-erasure', run: async () => void (await blobDrainer.drain()) }],
     log,

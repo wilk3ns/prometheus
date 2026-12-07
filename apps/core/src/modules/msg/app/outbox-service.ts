@@ -1,10 +1,17 @@
 import type { TxScope } from '@prometheus/db';
-import { isKnownTemplate, renderTemplate } from './templates.js';
-import { MailDeliveryError, type MailTransportPort } from '@prometheus/infra-ports';
+import { MailDeliveryError, type MailTransportPort } from '@prometheus/infra-ports/mail';
 import { MAX_ATTEMPTS, retryDelayMs } from '../domain/backoff.js';
 import { decideSend } from '../domain/gate.js';
 import { signUnsubscribeToken } from '../domain/unsubscribe-token.js';
-import type { EnqueueRequest, OutboxDeps, OutboxRow } from './ports.js';
+import { reportDeadRow, type DeadRowReporter } from './dead-row.js';
+import type {
+  EnqueueRequest,
+  MsgIncident,
+  OutboxDeps,
+  OutboxRow,
+  OutboxStore,
+  RenderedMail,
+} from './ports.js';
 
 /** The marketing row a gate refused, or any row whose message could not be built, is terminal; a transient provider failure re-queues. */
 export type DispatchOutcome = 'SENT' | 'SUPPRESSED' | 'FAILED' | 'REQUEUED' | 'BOUNCED_HARD';
@@ -19,7 +26,19 @@ export interface DispatcherDeps extends OutboxDeps {
     readonly groupKey: string;
     readonly recipients: number;
   }) => Promise<void>;
+  /** A fault only engineering can fix (a receipt whose source changed, a provider idempotency conflict): one P1 ticket. */
+  readonly onIncident: (incident: MsgIncident) => Promise<void>;
 }
+
+type Rendered =
+  { readonly kind: 'MAIL'; readonly mail: RenderedMail } | { readonly kind: 'FAIL'; readonly code: string };
+
+const incidentOf = (code: MsgIncident['code'], row: OutboxRow): MsgIncident => ({
+  code,
+  outboxId: row.id,
+  templateKey: row.templateKey,
+  orderId: row.orderId,
+});
 
 const EMAIL_LIKE = /[^\s@/]+@[^\s@/]+\.[^\s@/]+/;
 const LEASE_MS = 5 * 60_000;
@@ -30,7 +49,7 @@ export class OutboxEnqueuer {
   constructor(private readonly d: OutboxDeps) {}
 
   enqueueIn(tx: TxScope, req: EnqueueRequest): Promise<'ENQUEUED' | 'DUPLICATE'> {
-    if (!isKnownTemplate(req.templateKey))
+    if (!this.d.templates.isKnown(req.templateKey))
       throw new RangeError(`msg.outbox template ${req.templateKey} is not a known template`);
     for (const value of Object.values(req.payload))
       if (EMAIL_LIKE.test(value)) throw new RangeError('outbox payload carries no e-mail address');
@@ -40,6 +59,18 @@ export class OutboxEnqueuer {
         ? null
         : (id: string) => this.d.sealing.seal((req.recipient as { email: string }).email, id);
     return this.d.store.enqueueIn(tx, req, hmac, sealed);
+  }
+}
+
+/** U-2 side: the erasure transaction calls this before the account (and its rows) is deleted. */
+export class OutboxPurger {
+  constructor(
+    private readonly store: OutboxStore,
+    private readonly clock: { now(): Date },
+  ) {}
+
+  purgeRecipientsIn(tx: TxScope, applicantId: string): Promise<void> {
+    return this.store.purgeRecipientsIn(tx, applicantId, this.clock.now());
   }
 }
 
@@ -55,6 +86,20 @@ export class OutboxDispatcher {
     return out;
   }
 
+  private get reporter(): DeadRowReporter {
+    return {
+      templates: this.d.templates,
+      log: this.d.log,
+      onFallback: this.d.onHardBounceFallback,
+    };
+  }
+
+  /** FAILED is terminal and, like a suppression, can be the last live row of a critical group. */
+  private async fail(row: OutboxRow, code: string): Promise<DispatchOutcome> {
+    await reportDeadRow(this.reporter, await this.d.store.markFailed(row.id, code, this.d.clock.now()));
+    return 'FAILED';
+  }
+
   private async dispatch(row: OutboxRow): Promise<DispatchOutcome> {
     const { store } = this.d;
     const facts = await store.gateFacts(row);
@@ -66,31 +111,16 @@ export class OutboxDispatcher {
       listUnsubscribe: row.listUnsubscribe,
     });
     if (!gate.send) {
-      const closed = await store.markSuppressed(row.id, gate.reason, this.d.clock.now());
-      if (closed.fallbackGroup !== null) await this.d.onHardBounceFallback(closed.fallbackGroup);
+      await reportDeadRow(this.reporter, await store.markSuppressed(row.id, gate.reason, this.d.clock.now()));
       this.d.log({ event: 'OUTBOX_SUPPRESSED', outboxId: row.id, reason: gate.reason });
       return 'SUPPRESSED';
     }
-    if (row.channel !== 'EMAIL') {
-      await store.markFailed(row.id, 'CHANNEL_NOT_WIRED');
-      return 'FAILED';
-    }
+    if (row.channel !== 'EMAIL') return this.fail(row, 'CHANNEL_NOT_WIRED');
     const to = await this.addressOf(row);
-    if (to === null || !isKnownTemplate(row.templateKey)) {
-      await store.markFailed(row.id, to === null ? 'RECIPIENT_GONE' : 'TEMPLATE_INVALID');
-      return 'FAILED';
-    }
-    let mailText: ReturnType<typeof renderTemplate>;
-    try {
-      mailText = renderTemplate(row.templateKey, row.locale, row.payload);
-    } catch {
-      await store.markFailed(row.id, 'TEMPLATE_INVALID');
-      return 'FAILED';
-    }
-    if (mailText === null) {
-      await store.markFailed(row.id, 'TEMPLATE_INVALID');
-      return 'FAILED';
-    }
+    if (to === null) return this.fail(row, 'RECIPIENT_GONE');
+    const rendered = await this.render(row);
+    if (rendered.kind !== 'MAIL') return this.fail(row, rendered.code);
+    const mailText = rendered.mail;
     try {
       const result = await this.d.mail.send({
         to,
@@ -107,18 +137,48 @@ export class OutboxDispatcher {
       await store.markSent(row.id, result.providerMessageId, this.d.clock.now());
       return 'SENT';
     } catch (error) {
+      if (error instanceof MailDeliveryError && error.code === 'IDEMPOTENCY_CONFLICT') {
+        // the provider holds other bytes under this key: a retry can never succeed and a silent drop would hide it
+        const failed = await this.fail(row, 'IDEMPOTENCY_CONFLICT');
+        await this.d.onIncident(incidentOf('IDEMPOTENCY_CONFLICT', row));
+        return failed;
+      }
       if (error instanceof MailDeliveryError && error.permanent) {
-        const bounced = await store.hardBounce(row.id, this.d.clock.now());
-        if (bounced.fallbackGroup !== null) await this.d.onHardBounceFallback(bounced.fallbackGroup);
+        await reportDeadRow(this.reporter, await store.hardBounce(row.id, this.d.clock.now()));
         return 'BOUNCED_HARD';
       }
       const delay = row.attempts >= MAX_ATTEMPTS ? null : retryDelayMs(row.attempts);
-      if (delay === null) {
-        await store.markFailed(row.id, 'SEND_RETRIES_EXHAUSTED');
-        return 'FAILED';
-      }
+      if (delay === null) return this.fail(row, 'SEND_RETRIES_EXHAUSTED');
       await store.requeue(row.id, 'SEND_TRANSIENT', new Date(this.d.clock.now().getTime() + delay));
       return 'REQUEUED';
+    }
+  }
+
+  /** A built-in key renders from the row; a registered key goes to its module's renderer. Anything that does not render is TEMPLATE_INVALID. */
+  private async render(row: OutboxRow): Promise<Rendered> {
+    const { templates } = this.d;
+    if (!templates.isKnown(row.templateKey)) return { kind: 'FAIL', code: 'TEMPLATE_INVALID' };
+    const renderer = templates.rendererFor(row.templateKey);
+    try {
+      if (renderer === undefined) {
+        const mail = templates.renderBuiltIn(row.templateKey, row.locale, row.payload);
+        return mail === null ? { kind: 'FAIL', code: 'TEMPLATE_INVALID' } : { kind: 'MAIL', mail };
+      }
+      const result = await renderer.render({
+        templateKey: row.templateKey,
+        locale: row.locale,
+        payload: row.payload,
+        recipientRole: row.recipientRole,
+        orderId: row.orderId,
+        applicationId: row.applicationId,
+        applicantId: row.applicantId,
+      });
+      if (!('kind' in result)) return { kind: 'MAIL', mail: result };
+      if (result.kind === 'GONE') return { kind: 'FAIL', code: result.code };
+      await this.d.onIncident(incidentOf('RENDER_SOURCE_CHANGED', row));
+      return { kind: 'FAIL', code: 'RENDER_SOURCE_CHANGED' };
+    } catch {
+      return { kind: 'FAIL', code: 'TEMPLATE_INVALID' };
     }
   }
 

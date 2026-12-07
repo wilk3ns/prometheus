@@ -6,7 +6,7 @@ import {
   type MailSendResult,
   type MailTransportPort,
   type OutboundMail,
-} from '@prometheus/infra-ports';
+} from '@prometheus/infra-ports/mail';
 
 /**
  * LOCAL outbound mail (Mailpit over SMTP; TC-19 F-19: production is the Resend HTTP API only, so this file is excluded from the prod image

@@ -12,7 +12,10 @@ import { buildApp } from './http/app.js';
  */
 async function main(): Promise<void> {
   const config = loadCoreConfig(process.env);
-  const runtime = await openDevRuntime(config, loadAiConfig(process.env));
+  // the provider fake's events come back to this very process unless MAIL_FAKE_WEBHOOK_URL says otherwise (TC-26 section 3)
+  const runtime = await openDevRuntime(config, loadAiConfig(process.env), undefined, {
+    mailEvents: { defaultWebhookUrl: `http://127.0.0.1:${config.httpPort}/api/v1/webhooks/email/events` },
+  });
   const { fetch } = buildApp({
     ...runtime,
     devRoutes: [

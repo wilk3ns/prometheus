@@ -291,6 +291,26 @@ export function commerceIt(harness: () => Harness) {
   /** Runs every due obligation to completion (the production driver is not started in ITs). */
   const settle = (): Promise<number> => h().runtime.commerce.driver.drainOnce();
 
+  /**
+   * Runs the e-mail outbox dispatcher until nothing is due (the production timer is not started in ITs). The provider fake's signed events
+   * arrive ~200 ms later, in process: wait for them with {@link until}.
+   */
+  const flushMail = async (): Promise<void> => {
+    const { dispatcher } = h().runtime.msg;
+    for (let i = 0; i < 20; i += 1) if ((await dispatcher.runOnce()).length === 0) return;
+  };
+
+  /** Polls `check` until it holds (a webhook-driven effect), failing loudly with the last observed state. */
+  const until = async <T>(check: () => Promise<T | undefined>, timeoutMs = 8_000): Promise<T> => {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const value = await check();
+      if (value !== undefined) return value;
+      if (Date.now() > deadline) throw new Error(`condition not met within ${timeoutMs} ms`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  };
+
   /** WF-21 as of `hours` from now: timer handlers enqueue (and kick) their obligations, then the driver drains. */
   const timeTravel = async (hours: number) => {
     const out = await h().runtime.commerce.dueTimers.runDueTimersNow(
@@ -348,6 +368,8 @@ export function commerceIt(harness: () => Harness) {
     timeTravel,
     fake,
     settle,
+    flushMail,
+    until,
     makeDue,
     payStatus,
     obligations,

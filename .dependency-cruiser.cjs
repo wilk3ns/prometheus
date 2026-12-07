@@ -189,6 +189,32 @@ module.exports = {
       to: { path: '^apps/core/src/modules/commerce/infra/settlement/' },
     },
     {
+      name: 'msg-never-imports-modules',
+      comment:
+        'the msg module owns the TemplateRenderer port and never imports another module: the composition root builds the registry (TC-26 section 1)',
+      severity: 'error',
+      from: { path: '^apps/core/src/modules/msg/' },
+      to: { path: '^apps/core/src/modules/(?!msg/)' },
+    },
+    {
+      name: 'mail-transport-importers',
+      comment:
+        'the MailTransportPort subpath is imported only by msg, the OTP / magic-link path of identity (auth-service), the composition, the adapters and tests (TC-26 section 2)',
+      severity: 'error',
+      from: {
+        pathNot: [
+          '^apps/core/src/modules/msg/',
+          '^apps/core/src/modules/identity/app/auth-service[.]ts$',
+          '^apps/core/src/composition/',
+          '^packages/infra-adapters/',
+          '^packages/infra-ports/',
+          '(^|/)test/',
+          '^tests/',
+        ],
+      },
+      to: { path: '^packages/infra-ports/src/mail-transport[.]ts$' },
+    },
+    {
       name: 'durable-is-leaf',
       comment:
         'apps/core/src/durable is the engine-facing funnel (Durable shapes, sanitation, keys): it never reaches a module, the composition or http (architect L-4)',

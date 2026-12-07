@@ -1,5 +1,6 @@
 import type { ProdAdapterConfig } from '@prometheus/config';
-import type { MailTransportPort, SecretsPort, VaultBlobs } from '@prometheus/infra-ports';
+import type { SecretsPort, VaultBlobs } from '@prometheus/infra-ports';
+import type { MailTransportPort } from '@prometheus/infra-ports/mail';
 import { appleIdentityProvider } from '@prometheus/infra-adapters/apple-oidc';
 import { CloudflareEdgeContext, CloudflareTurnstile } from '@prometheus/infra-adapters/cloudflare';
 import { ElevenLabsVoiceAgent } from '@prometheus/infra-adapters/elevenlabs';

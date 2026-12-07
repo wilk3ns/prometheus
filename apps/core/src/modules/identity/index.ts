@@ -9,6 +9,7 @@ export { IdentityCrypto, type IdentityPeppers, sha256Hex } from './app/crypto.js
 export type {
   AccountCleanupHook,
   AccountEraser,
+  ErasureParticipant,
   AccessTokenPort,
   IdentityStore,
   PendingDeletion,

@@ -13,6 +13,7 @@ export function incidentKey(kind: 'REQ_UNCLASSIFIED', requirementCode: Requireme
 export function incidentKey(kind: 'DOC_REDRIVE', documentId: string): IncidentKey;
 export function incidentKey(kind: 'NOTICE_EXHAUSTED', dedupeKey: string): IncidentKey;
 export function incidentKey(kind: 'BOUNCE', deliveryGroupKey: string): IncidentKey;
+export function incidentKey(kind: 'EMAIL_ROW', outboxId: string, code: string): IncidentKey;
 export function incidentKey(kind: string, subject: string, extra?: string): IncidentKey {
   const key = extra === undefined ? `${kind}:${subject}` : `${kind}:${subject}:${extra}`;
   if (key.length > 200) throw new RangeError('incident key too long');
@@ -45,6 +46,21 @@ export type Incident =
       readonly category: 'EMAIL_HARD_BOUNCE';
       readonly dedupeKey: IncidentKey;
       readonly summary: { readonly groupKey: string; readonly recipients: number };
+    }
+  | {
+      /**
+       * One e-mail row failed for a reason only engineering can fix (TC-26 section 1): the receipt's source changed after the promise
+       * (`RENDER_SOURCE_CHANGED`) or the provider holds other bytes under its idempotency key (`IDEMPOTENCY_CONFLICT`).
+       */
+      readonly priority: 'P1';
+      readonly category: 'EMAIL_ROW_FAILED';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: {
+        readonly code: 'RENDER_SOURCE_CHANGED' | 'IDEMPOTENCY_CONFLICT';
+        readonly outboxId: string;
+        readonly templateKey: string;
+        readonly orderId: string | null;
+      };
     };
 
 export interface IncidentSinkPort {

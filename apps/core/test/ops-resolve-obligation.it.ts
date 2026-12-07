@@ -129,6 +129,7 @@ describe('[T4-G2][P-ops] ops:resolve-obligation', () => {
       await c.makeDue();
       await c.settle();
       expect((await obRow(mail?.id ?? '')).status).toBe('SUCCEEDED');
+      await c.flushMail();
       expect(sendSpy).toHaveBeenCalled();
     } finally {
       sendSpy.mockRestore();

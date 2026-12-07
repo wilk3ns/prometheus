@@ -12,6 +12,7 @@ const workspaceSources = {
       '@prometheus/kernel': src('./packages/kernel/src/index.ts'),
       '@prometheus/config': src('./packages/config/src/index.ts'),
       '@prometheus/contracts': src('./packages/contracts/src/index.ts'),
+      '@prometheus/infra-ports/mail': src('./packages/infra-ports/src/mail-transport.ts'),
       '@prometheus/infra-ports': src('./packages/infra-ports/src/index.ts'),
       '@prometheus/infra-adapters/local': src('./packages/infra-adapters/local/index.ts'),
       '@prometheus/infra-adapters/azure': src('./packages/infra-adapters/azure/index.ts'),

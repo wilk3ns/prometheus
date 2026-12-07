@@ -204,3 +204,66 @@ describe('[T5-M-C][TC-14 MEDIUM-5] the air-gap rules of the doc-sandbox are live
     }
   });
 });
+
+describe('[T6-M-A1c][TC-26 sections 1-2] msg imports no module; the mail transport has an exact importer list', () => {
+  it('a msg file importing another module fails msg-never-imports-modules; the real msg files pass (control)', () => {
+    const bad = cruise(
+      fixture(
+        'apps/core/src/modules/msg/app',
+        'dc-fixture-msg-imports-commerce.ts',
+        "import { receiptRenderers } from '../../commerce/index.js';\nexport const x = receiptRenderers;\n",
+      ),
+    );
+    expect(bad.status).not.toBe(0);
+    expect(bad.out).toContain('msg-never-imports-modules');
+    for (const real of ['app/outbox-service', 'app/templates', 'infra/kysely-outbox-store', 'index'])
+      expect(cruise(join(ROOT, `apps/core/src/modules/msg/${real}.ts`)).out, real).not.toContain(
+        'msg-never-imports-modules',
+      );
+  }, 120_000);
+
+  it.each([
+    ['commerce', 'apps/core/src/modules/commerce/app'],
+    ['apps', 'apps/core/src/modules/apps/app'],
+    ['identity-other-file', 'apps/core/src/modules/identity/app'],
+    ['http', 'apps/core/src/http'],
+  ])(
+    '%s importing @prometheus/infra-ports/mail fails mail-transport-importers',
+    (name, dir) => {
+      const bad = cruise(
+        fixture(
+          dir,
+          `dc-fixture-mail-${name}.ts`,
+          "import type { MailTransportPort } from '@prometheus/infra-ports/mail';\nexport type X = MailTransportPort;\n",
+        ),
+      );
+      expect(bad.status).not.toBe(0);
+      expect(bad.out).toContain('mail-transport-importers');
+    },
+    120_000,
+  );
+
+  it('CONTROL: the named importers pass the rule, and receipts.ts, checkout-service.ts and l0-guard.ts name the transport nowhere', () => {
+    for (const real of [
+      'apps/core/src/modules/msg/app/outbox-service.ts',
+      'apps/core/src/modules/identity/app/auth-service.ts',
+      'apps/core/src/composition/adapters.ts',
+      'packages/infra-adapters/mail/resend.ts',
+    ])
+      expect(cruise(join(ROOT, real)).out, real).not.toContain('mail-transport-importers');
+    for (const file of [
+      'modules/commerce/settlement/receipts.ts',
+      'modules/commerce/app/checkout-service.ts',
+      'modules/commerce/infra/l0-guard.ts',
+    ])
+      expect(readFileSync(join(ROOT, 'apps/core/src', file), 'utf8'), file).not.toMatch(
+        /MailTransportPort|MailDeliveryError/,
+      );
+  }, 120_000);
+
+  it('the barrel of infra-ports no longer exports the transport', () => {
+    expect(readFileSync(join(ROOT, 'packages/infra-ports/src/index.ts'), 'utf8')).not.toMatch(
+      /mail-transport|MailTransportPort/,
+    );
+  });
+});

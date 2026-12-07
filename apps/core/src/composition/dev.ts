@@ -10,6 +10,7 @@ import {
   VoiceAgentFake,
   mailpitTransport,
   SigningMailFake,
+  type SignedMailEvent,
   mockOidcIdentityProvider,
 } from '@prometheus/infra-adapters/local';
 import { HttpSandboxClient } from '@prometheus/infra-adapters/sandbox';
@@ -29,17 +30,35 @@ export interface DevAdapters extends CoreAdapters {
   readonly stripeFake: StripeFake;
 }
 
-export async function buildDevAdapters(config: CoreConfig): Promise<DevAdapters> {
+/** Where the local provider fake delivers its signed events (TC-26 section 3). */
+export interface MailEventWiring {
+  /** In-process delivery (the IT harness calls its own app: no socket, nothing leaks to a dev core on the default port). Wins over any URL. */
+  readonly post?: (event: SignedMailEvent) => unknown;
+  /** The target when neither `MAIL_FAKE_WEBHOOK_URL` nor `post` is given (the server: its own listening port). */
+  readonly defaultWebhookUrl?: string;
+}
+
+export async function buildDevAdapters(
+  config: CoreConfig,
+  events: MailEventWiring = {},
+): Promise<DevAdapters> {
   const secrets = new FileSecretsAdapter(config.secretsDir);
   const mailpit = mailpitTransport(config.mailpit.host, config.mailpit.port);
   // MAIL_FAKE_EVENTS=auto (default): the local provider answers every accepted message with a signed delivery event (or a bounce for bounce+...)
-  const mail =
-    process.env['MAIL_FAKE_EVENTS'] === 'off'
-      ? mailpit
-      : new SigningMailFake(mailpit, {
-          webhookUrl: `http://127.0.0.1:${config.httpPort}/api/v1/webhooks/email/events`,
-          secret: await secrets.getSecret('resend_webhook_secret'),
-        });
+  let mail: CoreAdapters['mail'] = mailpit;
+  if (config.mailFake.events === 'auto') {
+    const webhookUrl = config.mailFake.webhookUrl ?? events.defaultWebhookUrl;
+    if (events.post === undefined && webhookUrl === undefined)
+      throw new ConfigError([
+        'MAIL_FAKE_WEBHOOK_URL: MAIL_FAKE_EVENTS=auto needs a webhook target (set it, or set MAIL_FAKE_EVENTS=off)',
+      ]);
+    const post = events.post;
+    mail = new SigningMailFake(
+      mailpit,
+      { webhookUrl: webhookUrl ?? 'in-process', secret: await secrets.getSecret('resend_webhook_secret') },
+      post === undefined ? undefined : (_url, event) => Promise.resolve(post(event)),
+    );
+  }
   const rateLimit = new ValkeyRateLimiter(config.valkeyUrl);
   const voiceFake = new VoiceAgentFake(await secrets.getSecret('voice_webhook_hmac_secret'));
   const turnstile = new TurnstileTestFake();
@@ -108,10 +127,11 @@ export async function openDevRuntime(
   config: CoreConfig,
   ai: AiConfig,
   prepare: (adapters: DevAdapters) => void = () => undefined,
-  options: CoreRuntimeOptions = {},
+  options: CoreRuntimeOptions & { readonly mailEvents?: MailEventWiring } = {},
 ): Promise<DevRuntime> {
-  const adapters = await buildDevAdapters(config);
+  const { mailEvents, ...runtimeOptions } = options;
+  const adapters = await buildDevAdapters(config, mailEvents);
   prepare(adapters);
-  const runtime = await openCoreRuntime(config, ai, adapters, options);
+  const runtime = await openCoreRuntime(config, ai, adapters, runtimeOptions);
   return { ...runtime, adapters };
 }

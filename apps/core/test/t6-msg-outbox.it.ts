@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { asTxScope, runTx } from '@prometheus/db';
 import { adminSql } from '@prometheus/db/testing';
-import { MailDeliveryError, type MailTransportPort, type OutboundMail } from '@prometheus/infra-ports';
+import { MailDeliveryError, type MailTransportPort, type OutboundMail } from '@prometheus/infra-ports/mail';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import {
   AesGcmSealing,
@@ -11,10 +11,14 @@ import {
   KyselyOutboxStore,
   OutboxDispatcher,
   OutboxEnqueuer,
+  OutboxPurger,
+  TemplateRegistry,
   WebhookSignatureError,
   signSvix,
   signUnsubscribeToken,
   type EnqueueRequest,
+  type MsgIncident,
+  type TemplateRenderer,
 } from '../src/modules/msg/index.js';
 import { openHarness, type Harness } from './support/core-it.js';
 
@@ -31,12 +35,29 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
   const unsubKey = randomBytes(32);
   const webhookSecret = `whsec_${randomBytes(24).toString('base64')}`;
   const hasher = new HmacRecipientHasher(hashKey);
+  /** A module-owned renderer of the TC-26 registry: its payload says what it answers (ok / gone / drift / throws). */
+  const testRenderer: TemplateRenderer = {
+    keys: ['receipt.it_test'],
+    p1OnBounce: ['receipt.it_test'],
+    render: (row) => {
+      const mode = row.payload['mode'];
+      if (mode === 'gone') return Promise.resolve({ kind: 'GONE', code: 'SOURCE_ERASED' } as const);
+      if (mode === 'drift') return Promise.resolve({ kind: 'DRIFT' } as const);
+      if (mode === 'throws') return Promise.reject(new Error('renderer exploded'));
+      return Promise.resolve({ subject: `receipt ${row.recipientRole}`, html: `<p>${row.orderId}</p>` });
+    },
+  };
+  const templates = new TemplateRegistry([testRenderer]);
+  const logged: Array<Record<string, unknown>> = [];
+  const incidents: MsgIncident[] = [];
   const sealing = new AesGcmSealing(new Map([[1, randomBytes(32)]]), 1);
   const sent: OutboundMail[] = [];
-  let mailBehaviour: 'OK' | 'TRANSIENT' | 'PERMANENT' = 'OK';
+  let mailBehaviour: 'OK' | 'TRANSIENT' | 'PERMANENT' | 'CONFLICT' = 'OK';
   const mail: MailTransportPort = {
     send: (m) => {
       if (mailBehaviour === 'TRANSIENT') return Promise.reject(new MailDeliveryError('down'));
+      if (mailBehaviour === 'CONFLICT')
+        return Promise.reject(new MailDeliveryError('conflict', { code: 'IDEMPOTENCY_CONFLICT' }));
       if (mailBehaviour === 'PERMANENT')
         return Promise.reject(new MailDeliveryError('rejected', { permanent: true }));
       sent.push(m);
@@ -54,13 +75,14 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
   beforeAll(async () => {
     h = await openHarness();
     store = new KyselyOutboxStore(h.runtime.db, ids);
-    enqueuer = new OutboxEnqueuer({ store, hasher, sealing, ids });
+    enqueuer = new OutboxEnqueuer({ store, templates, hasher, sealing, ids });
     const onHardBounceFallback = (g: { groupKey: string }): Promise<void> => (
       fallbacks.push(g.groupKey),
       Promise.resolve()
     );
     dispatcher = new OutboxDispatcher({
       store,
+      templates,
       hasher,
       sealing,
       ids,
@@ -68,8 +90,9 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
       clock: systemClock,
       appPublicOrigin: 'https://app.example.test',
       unsubscribeKey: unsubKey,
-      log: () => undefined,
+      log: (e) => void logged.push(e),
       onHardBounceFallback,
+      onIncident: (i) => (incidents.push(i), Promise.resolve()),
     });
     webhooks = new EmailWebhooks({
       store,
@@ -77,6 +100,7 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
       secret: webhookSecret,
       unsubscribeKey: unsubKey,
       clock: systemClock,
+      templates,
       hooks: {
         receiptDelivered: (_tx, orderId, _at, recipients) => (
           stamped.push({ orderId, recipients }),
@@ -84,7 +108,7 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
         ),
       },
       onHardBounceFallback,
-      log: () => undefined,
+      log: (e) => void logged.push(e),
     });
   });
   afterAll(async () => {
@@ -444,6 +468,204 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
         'PENDING',
       );
       expect(fallbacks).toEqual([]);
+    });
+  });
+
+  describe('[TC-26 section 1] FAILED rows are dead rows; renderers, GONE, DRIFT, the provider conflict and the erasure purge', () => {
+    const receiptGroup = (): {
+      orderId: string;
+      group: { key: string; kind: 'RECEIPT'; orderId: string };
+    } => {
+      const orderId = randomUUID();
+      return { orderId, group: { key: `receipt:${orderId}`, kind: 'RECEIPT', orderId } };
+    };
+    const groupStatus = (key: string): string =>
+      adminSql(`SELECT status FROM msg.delivery_group WHERE group_key = '${key}'`);
+
+    it('the last live row of a RECEIPT group FAILS (channel not wired): the group falls back to the portal and ONE P1 fires', async () => {
+      const a = applicant(`tc26.f1.${randomUUID().slice(0, 8)}@example.test`);
+      const { orderId, group } = receiptGroup();
+      const only = request(a, 'f1@example.test', { group, orderId, channel: 'TELEGRAM' });
+      await enqueue(only);
+      fallbacks.length = 0;
+      await drain();
+      expect(status(only.idempotencyKey)).toBe('FAILED');
+      expect(field(only.idempotencyKey, 'last_error_code')).toBe('CHANNEL_NOT_WIRED');
+      expect(groupStatus(group.key)).toBe('DELIVERY_BOUNCED_PORTAL_FALLBACK');
+      expect(fallbacks).toEqual([group.key]);
+    });
+
+    it('CONTROL: a FAILED row next to a live one keeps the group PENDING (no fallback, no P1)', async () => {
+      const a = applicant(`tc26.f2.${randomUUID().slice(0, 8)}@example.test`);
+      const { orderId, group } = receiptGroup();
+      const dead = request(a, 'f2@example.test', { group, orderId, channel: 'TELEGRAM' });
+      const live = request(a, 'f2live@example.test', {
+        group,
+        orderId,
+        recipient: { role: 'PAYER', email: 'f2live@example.test' },
+      });
+      await enqueue(dead);
+      await enqueue(live);
+      fallbacks.length = 0;
+      await drain();
+      expect(status(dead.idempotencyKey)).toBe('FAILED');
+      expect(status(live.idempotencyKey)).toBe('SENT');
+      expect(groupStatus(group.key)).toBe('PENDING');
+      expect(fallbacks).toEqual([]);
+    });
+
+    it('a registered key is enqueued and rendered by its module renderer (role + order id reach it, never an address); an unregistered key is refused at enqueue', async () => {
+      const a = applicant(`tc26.r1.${randomUUID().slice(0, 8)}@example.test`);
+      const orderId = randomUUID();
+      const req = request(a, 'r1@example.test', {
+        orderId,
+        templateKey: 'receipt.it_test',
+        payload: { mode: 'ok' },
+      });
+      await enqueue(req);
+      await drain();
+      expect(sent.map((m) => [m.subject, m.html])).toEqual([['receipt APPLICANT', `<p>${orderId}</p>`]]);
+      await expect(enqueue(request(a, 'r1@example.test', { templateKey: 'receipt.nobody' }))).rejects.toThrow(
+        /not a known template/,
+      );
+      expect(() => new TemplateRegistry([testRenderer, testRenderer])).toThrow(/already taken/);
+      expect(() => templates.assertCovers(['receipt.it_test', 'receipt.missing'])).toThrow(/receipt.missing/);
+    });
+
+    it.each([
+      ['gone', 'SOURCE_ERASED'],
+      ['throws', 'TEMPLATE_INVALID'],
+    ])('a renderer answering %s FAILS the row as %s and sends nothing', async (mode, code) => {
+      const a = applicant(`tc26.g.${randomUUID().slice(0, 8)}@example.test`);
+      const req = request(a, 'g@example.test', {
+        orderId: randomUUID(),
+        templateKey: 'receipt.it_test',
+        payload: { mode },
+      });
+      await enqueue(req);
+      await drain();
+      expect(sent).toEqual([]);
+      expect(status(req.idempotencyKey)).toBe('FAILED');
+      expect(field(req.idempotencyKey, 'last_error_code')).toBe(code);
+    });
+
+    it('DRIFT: the row FAILS as RENDER_SOURCE_CHANGED, sends nothing and raises the P1 incident once', async () => {
+      const a = applicant(`tc26.d.${randomUUID().slice(0, 8)}@example.test`);
+      const req = request(a, 'd@example.test', {
+        orderId: randomUUID(),
+        templateKey: 'receipt.it_test',
+        payload: { mode: 'drift' },
+      });
+      incidents.length = 0;
+      await enqueue(req);
+      await drain();
+      expect(sent).toEqual([]);
+      expect(field(req.idempotencyKey, 'last_error_code')).toBe('RENDER_SOURCE_CHANGED');
+      expect(incidents).toMatchObject([{ code: 'RENDER_SOURCE_CHANGED', templateKey: 'receipt.it_test' }]);
+    });
+
+    it('the provider answers IDEMPOTENCY_CONFLICT: the row FAILS (not retried), a P1 incident fires and the group-close rule applies', async () => {
+      const a = applicant(`tc26.c.${randomUUID().slice(0, 8)}@example.test`);
+      const { orderId, group } = receiptGroup();
+      const only = request(a, 'c@example.test', { group, orderId });
+      await enqueue(only);
+      incidents.length = 0;
+      fallbacks.length = 0;
+      mailBehaviour = 'CONFLICT';
+      try {
+        await drain();
+      } finally {
+        mailBehaviour = 'OK';
+      }
+      expect(status(only.idempotencyKey)).toBe('FAILED');
+      expect(field(only.idempotencyKey, 'last_error_code')).toBe('IDEMPOTENCY_CONFLICT');
+      expect(field(only.idempotencyKey, 'attempts')).toBe('1');
+      expect(incidents).toMatchObject([{ code: 'IDEMPOTENCY_CONFLICT', outboxId: expect.any(String) }]);
+      expect(groupStatus(group.key)).toBe('DELIVERY_BOUNCED_PORTAL_FALLBACK');
+      expect(fallbacks).toEqual([group.key]);
+    });
+
+    it('ORDER_MAIL_BOUNCED parity: a hard bounce of a key the renderer marks p1OnBounce logs a P1; a plain key does not', async () => {
+      const a = applicant('bounce+tc26@example.test');
+      const flagged = request(a, 'bounce+tc26@example.test', {
+        orderId: randomUUID(),
+        templateKey: 'receipt.it_test',
+        payload: { mode: 'ok' },
+      });
+      const plain = request(a, 'bounce+tc26@example.test');
+      await enqueue(flagged);
+      await enqueue(plain);
+      await drain();
+      logged.length = 0;
+      for (const req of [flagged, plain])
+        await post(
+          `msg_${randomUUID()}`,
+          'email.bounced',
+          field(req.idempotencyKey, 'provider_message_id'),
+          'bounce+tc26@example.test',
+          { bounce: { type: 'Permanent', subType: 'General' } },
+        );
+      expect(logged.filter((e) => e['event'] === 'ORDER_MAIL_BOUNCED')).toEqual([
+        { event: 'ORDER_MAIL_BOUNCED', severity: 'P1', kind: 'receipt.it_test', orderId: flagged.orderId },
+      ]);
+    });
+
+    it('a row that died BEFORE the first delivery is surfaced when the group is delivered: P1 RECEIPT_RECIPIENT_UNDELIVERED with roles only', async () => {
+      const a = applicant(`tc26.u.${randomUUID().slice(0, 8)}@example.test`);
+      const { orderId, group } = receiptGroup();
+      const ok = request(a, 'u-ok@example.test', { group, orderId });
+      const bad = request(a, 'bounce+u@example.test', {
+        group,
+        orderId,
+        recipient: { role: 'PAYER', email: 'bounce+u@example.test' },
+      });
+      await enqueue(ok);
+      await enqueue(bad);
+      await drain();
+      await post(
+        `msg_${randomUUID()}`,
+        'email.bounced',
+        field(bad.idempotencyKey, 'provider_message_id'),
+        'bounce+u@example.test',
+        { bounce: { type: 'Permanent', subType: 'General' } },
+      );
+      logged.length = 0;
+      await post(
+        `msg_${randomUUID()}`,
+        'email.delivered',
+        field(ok.idempotencyKey, 'provider_message_id'),
+        'u-ok@example.test',
+      );
+      expect(logged.filter((e) => e['event'] === 'RECEIPT_RECIPIENT_UNDELIVERED')).toEqual([
+        { event: 'RECEIPT_RECIPIENT_UNDELIVERED', severity: 'P1', orderId, roles: ['PAYER'] },
+      ]);
+      expect(JSON.stringify(logged)).not.toContain('bounce+u@example.test');
+    });
+
+    it("[U-2] purgeRecipientsIn: the applicant's waiting rows die as SOURCE_ERASED with their sealed address NULLed, a SENT row only loses its sealed address, the group is settled; another applicant is untouched (control)", async () => {
+      const a = applicant(`tc26.p.${randomUUID().slice(0, 8)}@example.test`);
+      const other = applicant(`tc26.p2.${randomUUID().slice(0, 8)}@example.test`);
+      const { orderId, group } = receiptGroup();
+      const waiting = request(a, 'p-guardian@example.test', {
+        group,
+        orderId,
+        recipient: { role: 'GUARDIAN', email: 'p-guardian@example.test' },
+      });
+      const keep = request(other, 'p-other@example.test', {
+        recipient: { role: 'PAYER', email: 'p-other@example.test' },
+      });
+      await enqueue(waiting);
+      await enqueue(keep);
+      await runTx(h.runtime.db, 'DEFAULT', (trx) =>
+        new OutboxPurger(store, systemClock).purgeRecipientsIn(asTxScope(trx), a),
+      );
+      expect(status(waiting.idempotencyKey)).toBe('FAILED');
+      expect(field(waiting.idempotencyKey, 'last_error_code')).toBe('SOURCE_ERASED');
+      expect(field(waiting.idempotencyKey, 'recipient_override_ciphertext')).toBe('<null>');
+      expect(groupStatus(group.key)).toBe('DELIVERY_BOUNCED_PORTAL_FALLBACK');
+      expect(status(keep.idempotencyKey)).toBe('QUEUED');
+      expect(field(keep.idempotencyKey, 'recipient_override_ciphertext')).not.toBe('<null>');
+      await drain();
     });
   });
 

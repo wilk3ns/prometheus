@@ -11,6 +11,7 @@ import type {
   ScenarioAChoice,
   SwapQuoteInputs,
 } from '@prometheus/contracts';
+import type { TxScope } from '@prometheus/db';
 import type { PricedCart, PricingFailure, PricingOutcome } from '../domain/cart-pricing.js';
 
 export type { PricedCart, PricingFailure, PricingOutcome };
@@ -308,4 +309,40 @@ export interface ScenarioAStore {
     itemId: string,
     choice: ScenarioAChoice,
   ): Promise<ScenarioAOutcome>;
+}
+
+/**
+ * What the settlement handlers ask of the e-mail outbox (TC-26 section 1): commerce owns this shape, the composition root adapts it to
+ * the msg module's enqueuer (commerce never sends mail itself). `group` makes the rows one RECEIPT delivery group (VÕS § 55 only).
+ */
+export interface MailOutboxRequest {
+  /** Stable per message: a replayed settlement inserts nothing. */
+  readonly idempotencyKey: string;
+  readonly applicantId: string | null;
+  readonly orderId: string;
+  readonly group?: { readonly key: string };
+  readonly recipient: { readonly role: 'APPLICANT' | 'GUARDIAN' | 'PAYER'; readonly email: string };
+  readonly templateKey: string;
+  readonly locale: Locale;
+  /** Public facts only; the address, the name and the snapshot are read by the renderer at send time. */
+  readonly payload: Readonly<Record<string, string>>;
+}
+
+export interface MailOutboxPort {
+  /** Runs INSIDE the caller's transaction. */
+  enqueueIn(tx: TxScope, request: MailOutboxRequest): Promise<'ENQUEUED' | 'DUPLICATE'>;
+}
+
+/**
+ * The direct, non-durable mail of a checkout: the parent pay invite carries the pay link (a bearer secret in the URL fragment) and so can
+ * never sit in an outbox payload. Best effort by design (the student can share the link): the composition root adapts the transport.
+ */
+export interface InviteMailPort {
+  send(mail: {
+    readonly to: string;
+    readonly subject: string;
+    readonly html: string;
+    readonly language: Locale;
+    readonly idempotencyKey: string;
+  }): Promise<void>;
 }

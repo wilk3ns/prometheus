@@ -28,7 +28,7 @@ import {
   PaidCommitter,
   PayService,
   PostPaymentService,
-  ReceiptSender,
+  ReceiptHandler,
   ReservationHealer,
   createSettlementStores,
   SettlementAudit,
@@ -37,9 +37,11 @@ import {
   SettlementStore,
   StripeWebhooks,
   commerceTimerHandlers,
-  guardMailAgainstL0,
+  guardInviteMailAgainstL0,
   guardPaymentsAgainstL0,
   type CommerceConfig,
+  type InviteMailPort,
+  type MailOutboxPort,
   type OrderStore,
   type RejectedWrite,
 } from '../modules/commerce/index.js';
@@ -78,6 +80,13 @@ export interface CommerceWiring {
   kick(obligationIds: readonly string[]): Promise<void>;
 }
 
+/** The parent pay invite is the one mail commerce still sends itself (its link is a bearer secret): any provider failure is the caller's to swallow. */
+const inviteMailOver = (transport: CoreAdapters['mail']): InviteMailPort => ({
+  send: async (mail) => {
+    await transport.send(mail);
+  },
+});
+
 const REJECTED_PER_APPLICANT = { limit: 5, windowSeconds: 600 } as const;
 const REJECTED_PER_IP = { limit: 20, windowSeconds: 600 } as const;
 
@@ -88,6 +97,8 @@ export async function wireCommerce(deps: {
   readonly config: CoreConfig;
   readonly adapters: CoreAdapters;
   readonly idempotency: IdempotencyStore;
+  /** The msg outbox the receipts are enqueued into (built first, see composition/msg.ts). */
+  readonly outbox: MailOutboxPort;
   readonly ipRef: (ip: string) => string;
   readonly log: (event: Record<string, unknown>) => void;
   /**
@@ -112,7 +123,7 @@ export async function wireCommerce(deps: {
   const hashSignal = (kind: 'card' | 'phone', value: string) =>
     createHmac('sha256', pepper).update(`${kind}:${value}`, 'utf8').digest('hex');
   const payments = guardPaymentsAgainstL0(adapters.payments);
-  const mail = guardMailAgainstL0(adapters.mail);
+  const mail = guardInviteMailAgainstL0(inviteMailOver(adapters.mail));
 
   const compliance = new KyselyComplianceStore(db, digester);
   const runner = new CommerceRunner(db, adapters.rateLimit, log, { driverPermits: settings.driverL0Permits });
@@ -120,17 +131,7 @@ export async function wireCommerce(deps: {
   const queue = new ObligationQueue(db, log, writer);
   const store = new SettlementStore({ db, ids, clock, writer, digester, log });
   const paid = new PaidCommitter({ ids, clock, writer, hashSignal, config, log });
-  const receipts = new ReceiptSender({
-    db,
-    ids,
-    clock,
-    writer,
-    digester,
-    mail,
-    vendor: payments,
-    config,
-    log,
-  });
+  const receipts = new ReceiptHandler({ db, writer, outbox: deps.outbox, vendor: payments, log });
   const ineligibility = new KyselyScenarioAEntryStore(runner, ids, () => clock.now(), log);
   const apps = deps.wireApps(ineligibility, digester);
   const blueprint = apps.blueprint;

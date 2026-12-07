@@ -1,5 +1,5 @@
 import { createHmac, randomUUID } from 'node:crypto';
-import type { MailSendResult, MailTransportPort, OutboundMail } from '@prometheus/infra-ports';
+import type { MailSendResult, MailTransportPort, OutboundMail } from '@prometheus/infra-ports/mail';
 
 /**
  * LOCAL ONLY: what Resend would send back. `signedMailEvent` builds a Svix-signed delivery event (the same HMAC scheme the msg module

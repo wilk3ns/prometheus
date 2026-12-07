@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MailDeliveryError } from '@prometheus/infra-ports';
+import { MailDeliveryError } from '@prometheus/infra-ports/mail';
 import { ResendMailTransport } from '../mail/index.js';
 
 const mail = {
