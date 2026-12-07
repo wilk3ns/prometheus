@@ -18,6 +18,8 @@ import {
   RouterDocVlm,
   RouterEssayModel,
   UNCONFIRMED_UPLOAD_TTL_MS,
+  MAX_REDRIVES,
+  planRedrive,
   registerDocumentWorkflow,
   vaultRoutes,
   type DocumentWorkflowOptions,
@@ -30,8 +32,6 @@ import type { CoreAdapters } from './adapters.js';
 const RESTART_AFTER_MS = 120_000;
 /** A document that has sat in VALIDATING this long without a live run is re-driven under a fresh run id. */
 const STUCK_AFTER_MS = 10 * 60_000;
-/** A document is re-driven at most this many times (runs r1..r6); then a human is paged. */
-const MAX_REDRIVES = 6;
 const RESTART_BATCH = 100;
 const PURGE_BATCH = 500;
 
@@ -162,19 +162,18 @@ export function wireVault(deps: {
       let redriven = 0;
       for (const id of stuck) {
         // the engine's own table decides: any queued or running run (of ANY replica) means leave it; otherwise the next run id
-        const { active, highestRun } = await validation.runsOf(id);
-        if (active) continue;
-        const next = Math.max(1, highestRun + 1);
-        if (next > MAX_REDRIVES) {
+        const plan = planRedrive(await validation.runsOf(id), MAX_REDRIVES);
+        if (plan.kind === 'SKIP_ACTIVE') continue;
+        if (plan.kind === 'EXHAUSTED') {
           await incidents.raise({
             priority: 'P1',
             category: 'DOCUMENT_REDRIVE_EXHAUSTED',
             dedupeKey: `DOC_REDRIVE:${id}`,
-            summary: { documentId: id, runs: highestRun },
+            summary: { documentId: id, runs: plan.runs },
           });
           continue;
         }
-        await validation.restart(id, next);
+        await validation.restart(id, plan.run);
         redriven += 1;
         log({ event: 'DOCUMENT_VALIDATION_REDRIVEN_BY_SWEEP', severity: 'P1', documentId: id });
       }

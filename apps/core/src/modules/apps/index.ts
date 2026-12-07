@@ -56,6 +56,7 @@ export {
   blueprintCacheKey,
   withTuningDefaults,
   type BlueprintOutcome,
+  type BlueprintResolverDeps,
   type BlueprintTuning,
   type DurableIo,
   type StepRetry,
