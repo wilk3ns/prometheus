@@ -143,7 +143,7 @@ export function vlmCassette(
   const material = cassetteMaterialFor(
     {
       route: 'RTE-doc.vlm',
-      vars: { declared_class: sandboxDeclaredType(slot), slot },
+      vars: { declared_class: sandboxDeclaredType(slot, handlingOf(slot)), slot },
       images: [{ mime: 'image/jpeg', base64: '', sha256: previewSha256 }],
     },
     'gg.flash',
@@ -324,7 +324,7 @@ export async function measureThroughSandbox(
       input_url: await sign('GET', 'quarantine', `${base}/q`),
       declared_sha256: sha256(bytes),
       declared_mime: entry.mime,
-      declared_type: sandboxDeclaredType(entry.requirement_code),
+      declared_type: sandboxDeclaredType(entry.requirement_code, handling),
       clean_put_url: await sign('PUT', 'clean-vault', `${base}/c`),
       ...(readsPreview(handling)
         ? { preview_put_url: await sign('PUT', 'clean-vault', `${base}/p`, 'image/jpeg') }

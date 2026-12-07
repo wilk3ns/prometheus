@@ -53,7 +53,7 @@ describe('[TC-15 Q3.2] the golden requirement codes and how the vault handles th
       TUITION_WIRE_RECEIPT: 'GENERAL_VLM',
     });
     expect(Object.values(kinds(WUT)).filter((k) => k === 'PASSPORT')).toHaveLength(1);
-    expect(sandboxDeclaredType('PASSPORT')).toBe('PASSPORT_BIO');
+    expect(sandboxDeclaredType('PASSPORT', handlingOf('PASSPORT'))).toBe('PASSPORT_BIO');
   });
 
   it('PoliMi snapshot (H-2: the 10 documents of application_documents[]): CV and the letter are TEXT, no passport slot', () => {

@@ -17,6 +17,11 @@ const respond = (status: number, body: unknown): void => {
   );
 };
 afterEach(() => vi.unstubAllGlobals());
+const sentBody = (call: number): string => {
+  const body = vi.mocked(fetch).mock.calls[call]?.[1]?.body;
+  if (typeof body !== 'string') throw new Error('the adapter sends a JSON string body');
+  return body;
+};
 
 /** [T6-M-A1][TC-19 F-19] the production mail port answers with the provider message id the webhooks are matched on. */
 describe('ResendMailTransport', () => {
@@ -32,13 +37,13 @@ describe('ResendMailTransport', () => {
     respond(200, { id: 're_1' });
     const t = new ResendMailTransport('key', 'f@example.test');
     await t.send({ ...mail, listUnsubscribeUrl: 'https://app.example.test/u/tok' });
-    const sent = JSON.parse(String(vi.mocked(fetch).mock.calls[0]?.[1]?.body)) as {
+    const sent = JSON.parse(sentBody(0)) as {
       headers: Record<string, string>;
     };
     expect(sent.headers['List-Unsubscribe']).toBe('<https://app.example.test/u/tok>');
     expect(sent.headers['List-Unsubscribe-Post']).toBe('List-Unsubscribe=One-Click');
     await t.send(mail);
-    const plain = JSON.parse(String(vi.mocked(fetch).mock.calls[1]?.[1]?.body)) as {
+    const plain = JSON.parse(sentBody(1)) as {
       headers: Record<string, string>;
     };
     expect(plain.headers).not.toHaveProperty('List-Unsubscribe');
