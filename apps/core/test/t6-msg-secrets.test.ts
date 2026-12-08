@@ -14,6 +14,7 @@ describe('[T6-M-A1][M-3] readMsgSecrets', () => {
     expect(s.recipientSealKey.length).toBe(32);
     expect(s.unsubscribeKey.length).toBe(32);
     expect(s.resendWebhookSecret.startsWith('whsec_')).toBe(true);
+    expect(s.complianceDigestKey.length).toBeGreaterThanOrEqual(32);
   });
 
   const weak: ReadonlyArray<[string, MsgSecretName, string, RegExp]> = [
@@ -85,6 +86,9 @@ describe('[T6-M-A1][M-3] readMsgSecrets', () => {
       randomBytes(33).toString('hex'),
       /exactly 32 bytes/,
     ],
+    ['short compliance digest key', 'compliance_digest_key', b64u(randomBytes(16)), /at least 32 bytes/],
+    ['repeated compliance digest key', 'compliance_digest_key', b64u(Buffer.alloc(32, 0x61)), /repeated/],
+    ['placeholder compliance digest key', 'compliance_digest_key', 'changeme'.repeat(6), /placeholder/],
     ['seal key not hex', 'msg_recipient_seal_key_1', 'z'.repeat(64), /not hex/],
     ['zero seal key', 'msg_recipient_seal_key_1', '00'.repeat(32), /repeated/],
   ];
@@ -98,6 +102,7 @@ describe('[T6-M-A1][M-3] readMsgSecrets', () => {
     const message = (error as Error).message;
     expect(message.startsWith(`${name}:`)).toBe(true);
     expect(message).toMatch(why);
+    expect(message).toMatch(/regenerate the key/);
     if (value.length > 8) expect(message).not.toContain(value);
   });
 

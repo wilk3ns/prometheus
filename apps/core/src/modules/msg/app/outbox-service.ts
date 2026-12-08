@@ -210,7 +210,15 @@ export class OutboxDispatcher {
       if (result.kind === 'GONE') return { kind: 'FAIL', code: result.code };
       await this.d.onIncident(incidentOf('RENDER_SOURCE_CHANGED', row));
       return { kind: 'FAIL', code: 'RENDER_SOURCE_CHANGED' };
-    } catch {
+    } catch (e) {
+      // the error NAME only: a message can carry a SQL fragment or a recipient value
+      this.d.log({
+        event: 'OUTBOX_RENDER_THROWN',
+        outboxId: row.id,
+        templateKey: row.templateKey,
+        attempts: row.attempts,
+        error: e instanceof Error ? e.name : 'unknown',
+      });
       return { kind: 'TRANSIENT' };
     }
   }

@@ -21,6 +21,14 @@ import type { ApplyOutcome, DeliveryHooks, DeliveryStore } from '../app/webhook-
 
 type Trx = Transaction<DB>;
 
+interface MatchedRow {
+  readonly id: string;
+  readonly applicant_id: string | null;
+  readonly delivery_group_key: string | null;
+  readonly status: string;
+  readonly attempts: number;
+}
+
 /** The row was not ours to kill (a lease race): nothing died, nothing to report. */
 const NOT_DEAD: DeadRowResult = { fallbackGroup: null, deadRow: null };
 
@@ -239,15 +247,35 @@ export class KyselyOutboxStore implements OutboxStore, DeliveryStore {
   }
 
   /**
-   * An event for a message the outbox cannot match YET: the provider accepted it, but the row that sent it is still SENDING under a live
-   * lease with no provider id (the id is written after the provider answers). Such an event must be retried, never ledgered as terminal
-   * (M-A1 H-1). Protected so the regression control can reinstate the old behaviour.
+   * An event for a message the outbox cannot match YET: the provider may have accepted a send whose answer was lost (or whose provider id is
+   * not yet written), so a row of this recipient is still in flight: attempted at least once, no provider id, not terminal. Such an event
+   * must be retried, never ledgered as terminal (M-A1 H-1, M-1). There is no lease condition: the row leaves the predicate only as SENT
+   * (id written) or FAILED, which bounds it by the row's own lifetime (the backoff ends before the provider's own retries do). Protected so
+   * the regression controls can reinstate the old behaviour or interleave a commit.
    */
-  protected async sendInFlight(trx: Trx, recipientHmac: string, now: Date): Promise<boolean> {
+  protected async sendInFlight(trx: Trx, recipientHmac: string): Promise<boolean> {
     const r = await sql`SELECT 1 FROM msg.outbox
-       WHERE recipient_hmac = ${recipientHmac} AND status = 'SENDING' AND provider_message_id IS NULL AND next_attempt_at > ${now}
+       WHERE recipient_hmac = ${recipientHmac} AND provider_message_id IS NULL AND attempts >= 1 AND status IN ('SENDING','QUEUED')
        LIMIT 1`.execute(trx);
     return r.rows.length > 0;
+  }
+
+  /** Test seam: runs between the provider-id lookup and the in-flight check (where a concurrent `markSent` can commit). */
+  protected afterUnmatchedLookup(): Promise<void> {
+    return Promise.resolve();
+  }
+
+  protected async lookupByProviderId(
+    trx: Trx,
+    providerMessageId: string,
+    recipientHmac: string,
+  ): Promise<MatchedRow | null> {
+    const found =
+      await sql<MatchedRow>`SELECT id, applicant_id, delivery_group_key, status, attempts FROM msg.outbox
+          WHERE provider_message_id = ${providerMessageId} AND recipient_hmac = ${recipientHmac} FOR UPDATE`.execute(
+        trx,
+      );
+    return found.rows[0] ?? null;
   }
 
   /** One webhook delivery, applied atomically with its ledger row (dedupe on the Svix id). */
@@ -272,22 +300,18 @@ export class KyselyOutboxStore implements OutboxStore, DeliveryStore {
           );
         if (ledger.rows.length === 0) throw new DuplicateEvent();
       };
-      const found = await sql<{
-        id: string;
-        applicant_id: string | null;
-        delivery_group_key: string | null;
-        status: string;
-        attempts: number;
-      }>`SELECT id, applicant_id, delivery_group_key, status, attempts FROM msg.outbox
-          WHERE provider_message_id = ${event.providerMessageId} AND recipient_hmac = ${recipientHmac} FOR UPDATE`.execute(
-        trx,
-      );
-      const row = found.rows[0];
-      if (row === undefined) {
+      let row = await this.lookupByProviderId(trx, event.providerMessageId, recipientHmac);
+      if (row === null) {
+        await this.afterUnmatchedLookup();
         // nothing is ledgered: the retry carries the same Svix id and must be applied, not deduped
-        if (await this.sendInFlight(trx, recipientHmac, now)) return { kind: 'RETRY_LATER' };
-        await record('UNKNOWN_MESSAGE', null);
-        return { kind: 'UNKNOWN_MESSAGE' };
+        if (await this.sendInFlight(trx, recipientHmac)) return { kind: 'RETRY_LATER' };
+        // READ COMMITTED: a `markSent` may have committed between the lookup and the check above (the row left the in-flight set by gaining
+        // its id), so the lookup runs ONCE more before the event is declared unknown
+        row = await this.lookupByProviderId(trx, event.providerMessageId, recipientHmac);
+        if (row === null) {
+          await record('UNKNOWN_MESSAGE', null);
+          return { kind: 'UNKNOWN_MESSAGE' };
+        }
       }
       await record(event.kind, row.id);
       switch (event.kind) {

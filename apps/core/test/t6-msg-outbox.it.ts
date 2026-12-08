@@ -60,7 +60,9 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
   const incidents: MsgIncident[] = [];
   const sealing = new AesGcmSealing(new Map([[1, randomBytes(32)]]), 1);
   const sent: OutboundMail[] = [];
-  let mailBehaviour: 'OK' | 'TRANSIENT' | 'PERMANENT' | 'CONFLICT' = 'OK';
+  let mailBehaviour: 'OK' | 'TRANSIENT' | 'PERMANENT' | 'CONFLICT' | 'LOST_RESPONSE' = 'OK';
+  /** The provider's idempotency: one key, one message, one provider id, replayed on every later send of that key. */
+  const providerIds = new Map<string, string>();
   /** The provider's webhook outrunning the send's own bookkeeping: called with the provider id BEFORE `send` resolves (zero delay, no hiding). */
   let providerAccepted: ((providerId: string, to: string) => Promise<void>) | undefined;
   const mail: MailTransportPort = {
@@ -70,7 +72,11 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
         throw new MailDeliveryError('conflict', { code: 'IDEMPOTENCY_CONFLICT' });
       if (mailBehaviour === 'PERMANENT') throw new MailDeliveryError('rejected', { permanent: true });
       sent.push(m);
-      const providerMessageId = `re_${sent.length}_${randomUUID().slice(0, 8)}`;
+      const providerMessageId =
+        providerIds.get(m.idempotencyKey) ?? `re_${sent.length}_${randomUUID().slice(0, 8)}`;
+      providerIds.set(m.idempotencyKey, providerMessageId);
+      // the provider accepted and recorded the message, but its answer never reached us
+      if (mailBehaviour === 'LOST_RESPONSE') throw new MailDeliveryError('timeout after accept');
       await providerAccepted?.(providerMessageId, m.to);
       return { providerMessageId };
     },
@@ -804,7 +810,7 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
       expect(stamped.some((s) => s.orderId === r.orderId)).toBe(false);
     });
 
-    it('[H-1] the retry window is the live lease: after the lease expires an unmatched event is terminal (no endless 503); a matching recipient with an id is unaffected', async () => {
+    it('[H-1][M-1] an unmatched event is retried for as long as a send of the recipient is in flight (no lease): it is terminal only once the row is SENT or FAILED; a matching recipient with an id is unaffected', async () => {
       const email = `lease.${randomUUID().slice(0, 8)}@example.test`;
       const a = applicant(email);
       const req = request(a, email);
@@ -816,8 +822,15 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
         const svix = `msg_${randomUUID()}`;
         expect(await post(svix, 'email.delivered', 're_unmatched_1', email)).toBe('RETRY_LATER');
         expect(ledger(svix)).toBe('0');
+        // the lease expiring (a crashed worker) does not end the window: the send may still have reached the provider
         adminSql(
           `UPDATE msg.outbox SET next_attempt_at = now() - interval '1 minute' WHERE idempotency_key = '${req.idempotencyKey}'`,
+        );
+        expect(await post(svix, 'email.delivered', 're_unmatched_1', email)).toBe('RETRY_LATER');
+        expect(ledger(svix)).toBe('0');
+        // the row leaving the in-flight set as FAILED is what bounds the window
+        adminSql(
+          `UPDATE msg.outbox SET status = 'FAILED', next_attempt_at = NULL, last_error_code = 'IT_CLEANUP' WHERE idempotency_key = '${req.idempotencyKey}'`,
         );
         expect(await post(svix, 'email.delivered', 're_unmatched_1', email)).toBe('UNKNOWN_MESSAGE');
         expect(ledger(svix)).toBe('1');
@@ -826,6 +839,107 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
           `UPDATE msg.outbox SET status = 'FAILED', next_attempt_at = NULL, last_error_code = 'IT_CLEANUP' WHERE idempotency_key = '${req.idempotencyKey}'`,
         );
       }
+    });
+
+    /** A send whose response is lost (the provider recorded the message, the call threw): the row is QUEUED for a retry, with no provider id. */
+    const sendWithLostResponse = async () => {
+      const email = `lost.${randomUUID().slice(0, 8)}@example.test`;
+      const a = applicant(email);
+      const { orderId, group } = receiptGroup();
+      const req = request(a, email, { group, orderId });
+      await enqueue(req);
+      mailBehaviour = 'LOST_RESPONSE';
+      try {
+        await drain();
+      } finally {
+        mailBehaviour = 'OK';
+      }
+      return { email, req, orderId, group, providerId: providerIds.get(req.idempotencyKey) ?? '' };
+    };
+
+    it('[M-1] a DELIVERED for a send whose response was lost is RETRY_LATER with no ledger row; after the idempotent resend the same Svix id is applied and VOS 55 is stamped', async () => {
+      const r = await sendWithLostResponse();
+      expect(status(r.req.idempotencyKey)).toBe('QUEUED');
+      expect(field(r.req.idempotencyKey, 'provider_message_id')).toBe('<null>');
+      const svixId = `msg_${randomUUID()}`;
+      expect(await post(svixId, 'email.delivered', r.providerId, r.email)).toBe('RETRY_LATER');
+      expect(ledger(svixId)).toBe('0');
+      expect(stamped.some((s) => s.orderId === r.orderId)).toBe(false);
+      makeDue(r.req.idempotencyKey);
+      await drain();
+      expect(field(r.req.idempotencyKey, 'provider_message_id')).toBe(r.providerId); // the idempotent resend replays the id
+      expect(await post(svixId, 'email.delivered', r.providerId, r.email)).toBe('APPLIED');
+      expect(status(r.req.idempotencyKey)).toBe('DELIVERED');
+      expect(groupStatus(r.group.key)).toBe('DELIVERED');
+      expect(stamped.filter((s) => s.orderId === r.orderId)).toEqual([{ orderId: r.orderId, recipients: 1 }]);
+    });
+
+    it('MUTATION CONTROL [M-1]: with the old predicate (a SENDING row under a live lease) the same event is ledgered UNKNOWN_MESSAGE and the redelivery is lost', async () => {
+      class OldStore extends KyselyOutboxStore {
+        protected override sendInFlight(): Promise<boolean> {
+          return Promise.resolve(false); // a QUEUED row is never SENDING under a lease
+        }
+      }
+      const old = new EmailWebhooks({ ...webhookDeps, store: new OldStore(h.runtime.db, ids) });
+      const r = await sendWithLostResponse();
+      const svixId = `msg_${randomUUID()}`;
+      expect(await postTo(old, svixId, 'email.delivered', r.providerId, r.email)).toBe('UNKNOWN_MESSAGE');
+      expect(ledger(svixId)).toBe('1');
+      expect(stamped.some((s) => s.orderId === r.orderId)).toBe(false);
+    });
+
+    /** A SENDING row whose provider id is written by a concurrent `markSent` AFTER the event's id lookup missed and BEFORE the in-flight check. */
+    const racingStore = (relookup: boolean) => {
+      let lookups = 0;
+      class RacingStore extends KyselyOutboxStore {
+        constructor(
+          private readonly commit: () => Promise<void>,
+          db: typeof h.runtime.db,
+        ) {
+          super(db, ids);
+        }
+        protected override async afterUnmatchedLookup(): Promise<void> {
+          await this.commit();
+        }
+        protected override lookupByProviderId(
+          ...args: Parameters<KyselyOutboxStore['lookupByProviderId']>
+        ): ReturnType<KyselyOutboxStore['lookupByProviderId']> {
+          lookups += 1;
+          return !relookup && lookups > 1 ? Promise.resolve(null) : super.lookupByProviderId(...args);
+        }
+      }
+      return RacingStore;
+    };
+    const runRace = async (relookup: boolean) => {
+      const email = `race.${randomUUID().slice(0, 8)}@example.test`;
+      const a = applicant(email);
+      const req = request(a, email);
+      await enqueue(req);
+      adminSql(
+        `UPDATE msg.outbox SET status = 'SENDING', attempts = 1, next_attempt_at = now() + interval '5 minutes' WHERE idempotency_key = '${req.idempotencyKey}'`,
+      );
+      const id = field(req.idempotencyKey, 'id');
+      const providerId = `re_race_${randomUUID().slice(0, 8)}`;
+      const Racing = racingStore(relookup);
+      const racing = new EmailWebhooks({
+        ...webhookDeps,
+        store: new Racing(() => store.markSent(id, providerId, new Date()), h.runtime.db),
+      });
+      const svixId = `msg_${randomUUID()}`;
+      return { req, svixId, result: await postTo(racing, svixId, 'email.delivered', providerId, email) };
+    };
+
+    it('[M-1] READ COMMITTED race: a markSent that commits between the id lookup and the in-flight check does not make the event UNKNOWN; it is applied', async () => {
+      const r = await runRace(true);
+      expect(r.result).toBe('APPLIED');
+      expect(status(r.req.idempotencyKey)).toBe('DELIVERED');
+      expect(ledger(r.svixId)).toBe('1');
+    });
+
+    it('MUTATION CONTROL [M-1]: without the second lookup the same race ledgers UNKNOWN_MESSAGE', async () => {
+      const r = await runRace(false);
+      expect(r.result).toBe('UNKNOWN_MESSAGE');
+      expect(status(r.req.idempotencyKey)).toBe('SENT');
     });
 
     it('[F-2] a renderer that throws once is retried with backoff and the row reaches SENT', async () => {
@@ -841,6 +955,18 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
       expect(status(req.idempotencyKey)).toBe('QUEUED');
       expect(field(req.idempotencyKey, 'last_error_code')).toBe('RENDER_TRANSIENT');
       expect(field(req.idempotencyKey, 'attempts')).toBe('1');
+      // [L-3] the throw is logged by error NAME only, never its message
+      const thrown = logged.filter(
+        (e) => e['event'] === 'OUTBOX_RENDER_THROWN' && e['orderId'] === undefined,
+      );
+      expect(thrown.at(-1)).toEqual({
+        event: 'OUTBOX_RENDER_THROWN',
+        outboxId: field(req.idempotencyKey, 'id'),
+        templateKey: 'receipt.it_test',
+        attempts: 1,
+        error: 'Error',
+      });
+      expect(JSON.stringify(logged)).not.toContain('transient source read failed');
       makeDue(req.idempotencyKey);
       await drain();
       expect(status(req.idempotencyKey)).toBe('SENT');

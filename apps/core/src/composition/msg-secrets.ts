@@ -4,7 +4,7 @@ import type { SecretsPort } from '@prometheus/infra-ports';
 export class WeakSecretError extends Error {
   override readonly name = 'WeakSecretError';
   constructor(secret: string, why: string) {
-    super(`${secret}: ${why}`);
+    super(`${secret}: ${why}; regenerate the key`);
   }
 }
 
@@ -55,6 +55,8 @@ export interface MsgSecrets {
   readonly unsubscribeKey: Buffer;
   /** The Svix signing secret of the Resend webhook, as Resend shows it (`whsec_<base64>`). */
   readonly resendWebhookSecret: string;
+  /** Key of the compliance keyed digests (`FieldDigester`), as stored (base64url text; the digester keys HMAC with that text). */
+  readonly complianceDigestKey: string;
 }
 
 /** Reads and validates every secret the msg module signs, seals or verifies with. Fails closed on the first weak one. */
@@ -64,6 +66,7 @@ export async function readMsgSecrets(secrets: SecretsPort): Promise<MsgSecrets> 
   const sealRaw = await get('msg_recipient_seal_key_1');
   const unsubRaw = await get('unsubscribe_token_key');
   const whsecRaw = await get('resend_webhook_secret');
+  const digestRaw = await get('compliance_digest_key');
   const whsec = whsecRaw.startsWith('whsec_') ? whsecRaw.slice('whsec_'.length) : whsecRaw;
   const seal = assertStrongKey(
     'msg_recipient_seal_key_1',
@@ -78,6 +81,12 @@ export async function readMsgSecrets(secrets: SecretsPort): Promise<MsgSecrets> 
     whsec,
     decode('resend_webhook_secret', whsec, BASE64, 'base64'),
     MIN_WEBHOOK_SECRET_BYTES,
+  );
+  assertStrongKey(
+    'compliance_digest_key',
+    digestRaw,
+    decode('compliance_digest_key', digestRaw, BASE64URL, 'base64url'),
+    MIN_KEY_BYTES,
   );
   return {
     recipientHmacKey: assertStrongKey(
@@ -94,5 +103,6 @@ export async function readMsgSecrets(secrets: SecretsPort): Promise<MsgSecrets> 
       MIN_KEY_BYTES,
     ),
     resendWebhookSecret: whsecRaw,
+    complianceDigestKey: digestRaw,
   };
 }

@@ -74,7 +74,7 @@ export async function wireMsg(deps: {
   const hasher = new HmacRecipientHasher(keys.recipientHmacKey);
   const sealing = new AesGcmSealing(new Map([[1, keys.recipientSealKey]]), 1);
   const { unsubscribeKey } = keys;
-  const digester = new FieldDigester(await adapters.secrets.getSecret('compliance_digest_key'));
+  const digester = new FieldDigester(keys.complianceDigestKey);
   const store = new KyselyOutboxStore(db, ids);
   // the registry is built HERE and nowhere else: msg never imports a module (depcruise `msg-never-imports-modules`); a key without a renderer fails the boot
   const templates = new TemplateRegistry(
