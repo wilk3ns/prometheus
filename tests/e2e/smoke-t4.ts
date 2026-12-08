@@ -15,7 +15,7 @@
  * Exits 0 only when every step passes. Runs the built `dist/` entry points exactly as production would.
  */
 import { spawnSync } from 'node:child_process';
-import { CoreProcess } from './support/smoke-kit.js';
+import { CoreProcess, flushBlueprintCache } from './support/smoke-kit.js';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -194,6 +194,7 @@ async function main(): Promise<void> {
     run(process.execPath, ['scripts/db.mjs', 'migrate']),
   );
   await step(3, 'seed allowlist + import Golden PoliMi / WUT', () => {
+    flushBlueprintCache(); // a stale WF-02 cache entry of a reset database stalls the compile (step 12): see the helper
     run(process.execPath, [CLI, 'seed', '--file', seedPath()]);
     for (const file of GOLDEN_FILES)
       run(process.execPath, [CLI, 'import-golden', '--file', goldenPath(file)]);

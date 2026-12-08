@@ -36,6 +36,7 @@ import {
   completeProfile,
   confirmAndDeliverIntent,
   expectStatus,
+  flushBlueprintCache,
   mailsTo,
   run,
   secret,
@@ -628,14 +629,7 @@ async function stageS3(): Promise<void> {
   await step(
     's3.0 flush the Valkey blueprint cache (it outlives a reset database: its entries name row ids of the database that wrote them)',
     () => {
-      // the cache key is composite key + node-version hash and lives 1 h; after `db:reset-local` a stale entry would persist a blueprint that
-      // points at spec / rule ids the new database never had (a foreign-key failure inside the WF-02 compile step, retried silently)
-      const compose = ['compose', '-f', 'deploy/compose/compose.yaml', 'exec', '-T', 'valkey', 'valkey-cli'];
-      const keys = run('docker', [...compose, '--scan', '--pattern', 'wiki_blueprint:*'])
-        .split(/\r?\n/u)
-        .map((k) => k.trim())
-        .filter((k) => k !== '');
-      if (keys.length > 0) run('docker', [...compose, 'del', ...keys]);
+      flushBlueprintCache();
     },
   );
   await step(

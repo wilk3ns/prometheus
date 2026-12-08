@@ -513,3 +513,18 @@ export class CoreProcess {
     this.proc.kill();
   }
 }
+
+/**
+ * Deletes the Valkey WF-02 blueprint cache. The cache outlives a reset database (key = composite key + node-version hash, TTL 1 h) and its
+ * entries name the spec / rule ROW IDS of the database that wrote them: after `db:reset-local` a hit would persist a blueprint that points at ids
+ * the new database never had, a foreign-key failure inside the WF-02 compile step that DBOS retries silently (the application never leaves
+ * PAID_RESOLVING_REQ). A smoke that starts from a fresh database flushes it first.
+ */
+export function flushBlueprintCache(): void {
+  const compose = ['compose', '-f', 'deploy/compose/compose.yaml', 'exec', '-T', 'valkey', 'valkey-cli'];
+  const keys = run('docker', [...compose, '--scan', '--pattern', 'wiki_blueprint:*'])
+    .split('\n')
+    .map((k) => k.trim())
+    .filter((k) => k !== '');
+  if (keys.length > 0) run('docker', [...compose, 'del', ...keys]);
+}
