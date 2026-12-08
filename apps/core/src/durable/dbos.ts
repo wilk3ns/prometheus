@@ -29,8 +29,15 @@ export async function launchCoreDurable(
   await DBOS.launch();
 }
 
-export async function shutdownCoreDurable(): Promise<void> {
-  await DBOS.shutdown({ deregister: true });
+/**
+ * `keepRegistrations`: only an IT that simulates a deploy inside one process passes it. A real deploy is a NEW process that registers every workflow
+ * again before launching; in-process, `deregister` would leave the relaunched engine with no workflow, and a timer handler that starts a notice
+ * (the deadline reminders) could not run.
+ */
+export async function shutdownCoreDurable(
+  options: { readonly keepRegistrations?: boolean } = {},
+): Promise<void> {
+  await DBOS.shutdown({ deregister: options.keepRegistrations !== true });
 }
 
 type ErrorClass = abstract new (...args: never[]) => Error;

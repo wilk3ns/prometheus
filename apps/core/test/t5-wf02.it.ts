@@ -1020,7 +1020,7 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
     const config = loadCoreConfig({ ...process.env, CLIENT_IP_HEADER: 'cf-connecting-ip' });
     const password = (await h.runtime.adapters.secrets.getSecret('dbos_sys_db_password')).trim();
     const pg = config.postgres;
-    await shutdownCoreDurable();
+    await shutdownCoreDurable({ keepRegistrations: true });
     await launchCoreDurable(
       `postgres://dbos_sys:${encodeURIComponent(password)}@${pg.host}:${pg.directPort}/${pg.database}?sslmode=${pg.sslmode}`,
       'core-wf-epoch-p4-bump',
@@ -1046,9 +1046,22 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
         'DEADLINE_14D',
         'DEADLINE_72H',
       ]);
-      expect(events.named('APPLICATION_DEADLINE_14D_DUE').some((e) => e['applicationId'] === app.id)).toBe(
-        true,
-      );
+      // [T6 M-A3b] a deadline fire is a REMINDER now (COPY-U1 `msg.deadline_*`): one outbox row per kind, keyed by the application
+      expect(events.named('DUE_TIMER_DISPATCH_FAILED')).toEqual([]);
+      const reminders = async () =>
+        (
+          await h.runtime.db
+            .selectFrom('msg.outbox')
+            .select('template_key')
+            .where('application_id', '=', app.id)
+            .where('template_key', 'in', ['msg.deadline_14d', 'msg.deadline_72h', 'msg.app_deadline'])
+            .execute()
+        )
+          .map((r) => r.template_key)
+          .sort();
+      for (let i = 0; i < 100 && (await reminders()).length < 3; i += 1)
+        await new Promise((r) => setTimeout(r, 100)); // the WF-07 workflow enqueues asynchronously
+      expect(await reminders()).toEqual(['msg.app_deadline', 'msg.deadline_14d', 'msg.deadline_72h']);
     } finally {
       events.restore();
     }
