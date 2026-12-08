@@ -1,3 +1,4 @@
+import { consentLedger } from '../src/composition/msg.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { asTxScope, runTx } from '@prometheus/db';
@@ -92,7 +93,7 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
 
   beforeAll(async () => {
     h = await openHarness();
-    store = new KyselyOutboxStore(h.runtime.db, ids);
+    store = new KyselyOutboxStore(h.runtime.db, ids, consentLedger(ids));
     enqueuer = new OutboxEnqueuer({ store, templates, hasher, sealing, ids });
     const onHardBounceFallback = (g: { groupKey: string }): Promise<void> => (
       fallbacks.push(g.groupKey),
@@ -127,6 +128,7 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
       },
       onHardBounceFallback,
       log: (e) => void logged.push(e),
+      onIncident: (i) => (incidents.push(i), Promise.resolve()),
     };
     webhooks = new EmailWebhooks(webhookDeps);
   });
@@ -664,6 +666,12 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
       expect(logged.filter((e) => e['event'] === 'ORDER_MAIL_BOUNCED')).toEqual([
         { event: 'ORDER_MAIL_BOUNCED', severity: 'P1', kind: 'receipt.it_test', orderId: flagged.orderId },
       ]);
+      // C-2: the same fact is a typed incident (a ticket), not only a log line
+      expect(incidents).toContainEqual({
+        code: 'ORDER_MAIL_BOUNCED',
+        orderId: flagged.orderId,
+        templateKey: 'receipt.it_test',
+      });
     });
 
     it('a row that died BEFORE the first delivery is surfaced when the group is delivered: P1 RECEIPT_RECIPIENT_UNDELIVERED with roles only', async () => {
@@ -695,6 +703,7 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
       expect(logged.filter((e) => e['event'] === 'RECEIPT_RECIPIENT_UNDELIVERED')).toEqual([
         { event: 'RECEIPT_RECIPIENT_UNDELIVERED', severity: 'P1', orderId, roles: ['PAYER'] },
       ]);
+      expect(incidents).toContainEqual({ code: 'RECEIPT_RECIPIENT_UNDELIVERED', orderId, roles: ['PAYER'] });
       expect(JSON.stringify(logged)).not.toContain('bounce+u@example.test');
     });
 
@@ -800,7 +809,10 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
           return Promise.resolve(false);
         }
       }
-      const old = new EmailWebhooks({ ...webhookDeps, store: new OldStore(h.runtime.db, ids) });
+      const old = new EmailWebhooks({
+        ...webhookDeps,
+        store: new OldStore(h.runtime.db, ids, consentLedger(ids)),
+      });
       const r = await sendWithEarlyEvent(old);
       expect(r.early).toEqual(['UNKNOWN_MESSAGE']);
       expect(ledger(r.svixId)).toBe('1');
@@ -880,7 +892,10 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
           return Promise.resolve(false); // a QUEUED row is never SENDING under a lease
         }
       }
-      const old = new EmailWebhooks({ ...webhookDeps, store: new OldStore(h.runtime.db, ids) });
+      const old = new EmailWebhooks({
+        ...webhookDeps,
+        store: new OldStore(h.runtime.db, ids, consentLedger(ids)),
+      });
       const r = await sendWithLostResponse();
       const svixId = `msg_${randomUUID()}`;
       expect(await postTo(old, svixId, 'email.delivered', r.providerId, r.email)).toBe('UNKNOWN_MESSAGE');
@@ -896,7 +911,7 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
           private readonly commit: () => Promise<void>,
           db: typeof h.runtime.db,
         ) {
-          super(db, ids);
+          super(db, ids, consentLedger(ids));
         }
         protected override async afterUnmatchedLookup(): Promise<void> {
           await this.commit();

@@ -1,8 +1,14 @@
 import { runTx, type Database } from '@prometheus/db';
 import type { IdGen } from '@prometheus/kernel';
 import { sql } from 'kysely';
-import type { InboundTurn, TelegramStore, UploadLinkRedemption } from '../app/telegram-ports.js';
-import { ALL_MARKETING_KINDS, withdrawMarketingIn } from './consent-withdrawal.js';
+import {
+  UPDATE_LEASE_SECONDS,
+  type InboundTurn,
+  type TelegramStore,
+  type UploadLinkRedemption,
+} from '../app/telegram-ports.js';
+import { ALL_MARKETING_KINDS, type ConsentLedgerHook } from '../app/ports.js';
+import { withdrawMarketingIn } from './consent-withdrawal.js';
 
 /** At most this many live (unexpired, unconsumed) upload links per applicant: a flood of photos must not become a flood of rows. */
 const MAX_LIVE_UPLOAD_LINKS = 10;
@@ -13,12 +19,22 @@ export class KyselyTelegramStore implements TelegramStore {
   constructor(
     private readonly db: Database,
     private readonly ids: IdGen,
+    private readonly consent: ConsentLedgerHook,
   ) {}
 
   async claimUpdate(updateId: number): Promise<boolean> {
-    const r = await sql`INSERT INTO msg.telegram_update_dedupe (update_id) VALUES (${updateId})
-                         ON CONFLICT (update_id) DO NOTHING RETURNING 1`.execute(this.db);
+    // a new id, or a stale lease (claimed, never completed, older than the lease) taken over; a completed row is never re-claimed
+    const r = await sql`INSERT INTO msg.telegram_update_dedupe AS t (update_id) VALUES (${updateId})
+                         ON CONFLICT (update_id) DO UPDATE SET received_at = now()
+                          WHERE t.completed_at IS NULL AND t.received_at < now() - make_interval(secs => ${UPDATE_LEASE_SECONDS})
+                         RETURNING 1`.execute(this.db);
     return r.rows.length === 1;
+  }
+
+  async completeUpdate(updateId: number): Promise<void> {
+    await sql`UPDATE msg.telegram_update_dedupe SET completed_at = now() WHERE update_id = ${updateId}`.execute(
+      this.db,
+    );
   }
 
   async releaseUpdate(updateId: number): Promise<void> {
@@ -87,7 +103,7 @@ export class KyselyTelegramStore implements TelegramStore {
 
   async withdrawAllMarketing(applicantId: string): Promise<{ readonly withdrawnKinds: number }> {
     const withdrawnKinds = await runTx(this.db, 'DEFAULT', (trx) =>
-      withdrawMarketingIn(trx, () => this.ids.next(), applicantId, ALL_MARKETING_KINDS),
+      withdrawMarketingIn(trx, this.consent, applicantId, ALL_MARKETING_KINDS),
     );
     return { withdrawnKinds };
   }

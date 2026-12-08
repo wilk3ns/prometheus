@@ -2,7 +2,9 @@ import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { loadCoreConfig } from '@prometheus/config';
 import { copySha256, copyText, renderCopy } from '@prometheus/copy';
+import { pgErrorCode, pgErrorConstraint } from '@prometheus/db';
 import { adminSql } from '@prometheus/db/testing';
+import { KyselyTelegramAccounts } from '../src/modules/identity/infra/kysely-telegram-accounts.js';
 import { buildApp } from '../src/http/app.js';
 import { telegramDevRoutes } from '../src/composition/dev-routes.js';
 import { call, completedAccount, openHarness, type Harness, type Session } from './support/core-it.js';
@@ -134,6 +136,31 @@ describe('[T6-M-A2] Telegram bot channel', () => {
       expect(student().log().messages).toHaveLength(1);
     });
 
+    it('[F4] a crash mid-dispatch leaves a claim that a retry AFTER the lease processes; CONTROLS: a retry inside the lease and a retry of a COMPLETED update are DUPLICATE', async () => {
+      const chat = newChat();
+      const crashed = text(chat, 'hello');
+      adminSql(
+        `INSERT INTO msg.telegram_update_dedupe (update_id, received_at) VALUES (${crashed.update_id}, now() - interval '121 seconds')`,
+      );
+      expect((await post(crashed)).json).toEqual({ outcome: 'PROCESSED' }); // lease expired: taken over
+      expect(
+        adminSql(
+          `SELECT (completed_at IS NOT NULL)::text FROM msg.telegram_update_dedupe WHERE update_id = ${crashed.update_id}`,
+        ),
+      ).toBe('true'); // completed after the successful dispatch
+      expect((await post(crashed)).json).toEqual({ outcome: 'DUPLICATE' }); // a completed update is never taken over again
+      const inside = text(chat, 'hello again');
+      adminSql(
+        `INSERT INTO msg.telegram_update_dedupe (update_id, received_at) VALUES (${inside.update_id}, now() - interval '30 seconds')`,
+      );
+      expect((await post(inside)).json).toEqual({ outcome: 'DUPLICATE' }); // still inside the lease: the first delivery may be running
+      const doneLong = text(chat, 'done long ago');
+      adminSql(
+        `INSERT INTO msg.telegram_update_dedupe (update_id, received_at, completed_at) VALUES (${doneLong.update_id}, now() - interval '3 hours', now() - interval '3 hours')`,
+      );
+      expect((await post(doneLong)).json).toEqual({ outcome: 'DUPLICATE' });
+    });
+
     it('the 60 s sweep purges dedupe rows older than 7 days and keeps the recent ones', async () => {
       const old = randomInt(1, 900_000_000);
       const fresh = old + 1;
@@ -210,6 +237,32 @@ describe('[T6-M-A2] Telegram bot channel', () => {
       expect(adminSql(`SELECT telegram_chat_id FROM identity.applicant WHERE id = '${s.applicantId}'`)).toBe(
         String(chat),
       );
+    });
+
+    it('[M-A2 carry] only the chat`s own unique constraint means CHAT_TAKEN: another unique violation of the redeem UPDATE is rethrown; CONTROL: a real duplicate chat is CHAT_TAKEN', async () => {
+      const accounts = new KyselyTelegramAccounts(h.runtime.db);
+      const [a, b, c] = [
+        await completedAccount(h, 'tg-uq-a'),
+        await completedAccount(h, 'tg-uq-b'),
+        await completedAccount(h, 'tg-uq-c'),
+      ];
+      const [ta, tb, tc] = [await linkToken(a), await linkToken(b), await linkToken(c)];
+      const chatA = 5_000_000_000 + newChat();
+      // a probe index that only rows with a chat id above 5e9 can violate: the second redemption collides on IT, not on telegram_chat_id
+      adminSql(
+        `CREATE UNIQUE INDEX probe_tg_other_unique ON identity.applicant ((telegram_link_token_sha256 IS NULL)) WHERE telegram_chat_id >= 5000000000`,
+      );
+      try {
+        expect(await accounts.redeemLinkToken(sha(ta), BigInt(chatA))).toMatchObject({
+          applicantId: a.applicantId,
+        });
+        await expect(accounts.redeemLinkToken(sha(tb), BigInt(5_000_000_000 + newChat()))).rejects.toSatisfy(
+          (e: unknown) => pgErrorCode(e) === '23505' && pgErrorConstraint(e) === 'probe_tg_other_unique',
+        );
+      } finally {
+        adminSql('DROP INDEX identity.probe_tg_other_unique');
+      }
+      expect(await accounts.redeemLinkToken(sha(tc), BigInt(chatA))).toBe('CHAT_TAKEN'); // the chat of `a`
     });
 
     it('an expired token is refused and an unknown one too (the static text, 0 rows changed)', async () => {

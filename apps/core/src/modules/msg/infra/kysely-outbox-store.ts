@@ -5,6 +5,7 @@ import type { DB } from '@prometheus/db';
 import { MAX_ATTEMPTS, retryDelayMs } from '../domain/backoff.js';
 import type { DeliveryEvent } from '../domain/resend-events.js';
 import type {
+  ConsentLedgerHook,
   EnqueueRequest,
   DeadRow,
   DeadRowResult,
@@ -80,6 +81,7 @@ export class KyselyOutboxStore implements OutboxStore, DeliveryStore {
   constructor(
     private readonly db: Database,
     private readonly ids: IdGen,
+    private readonly consent: ConsentLedgerHook,
   ) {}
 
   async enqueueIn(
@@ -335,7 +337,7 @@ export class KyselyOutboxStore implements OutboxStore, DeliveryStore {
                WHERE delivery_group_key = ${group} AND status NOT IN ('BOUNCED_HARD','SUPPRESSED','FAILED')`.execute(
               trx,
             );
-            await hooks.receiptDelivered(asTxScope(trx), g.order_id, now, Number(n.rows[0]?.n ?? '1'));
+            await hooks.receiptDelivered(asTxScope(trx), g.order_id, now, Number(n.rows[0]?.n ?? '1'), group);
             // a sibling that died BEFORE this first delivery never got the receipt: surfaced now (the later ones are surfaced by their own death)
             const dead = await sql<{ recipient_role: RecipientRole }>`
               SELECT recipient_role FROM msg.outbox WHERE delivery_group_key = ${group} AND id <> ${row.id}::uuid
@@ -374,7 +376,7 @@ export class KyselyOutboxStore implements OutboxStore, DeliveryStore {
             trx,
           );
           if (row.applicant_id !== null)
-            await withdrawMarketingIn(trx, () => this.ids.next(), row.applicant_id, ['MARKETING_EMAIL']);
+            await withdrawMarketingIn(trx, this.consent, row.applicant_id, ['MARKETING_EMAIL']);
           return { kind: 'APPLIED' };
         }
       }
@@ -387,7 +389,7 @@ export class KyselyOutboxStore implements OutboxStore, DeliveryStore {
   /** The one-click unsubscribe: a withdrawal row (when a grant exists) and the queued marketing rows suppressed, in one transaction. */
   unsubscribeEmail(applicantId: string): Promise<'WITHDRAWN' | 'NO_GRANT'> {
     return runTx(this.db, 'DEFAULT', async (trx) =>
-      (await withdrawMarketingIn(trx, () => this.ids.next(), applicantId, ['MARKETING_EMAIL'])) > 0
+      (await withdrawMarketingIn(trx, this.consent, applicantId, ['MARKETING_EMAIL'])) > 0
         ? 'WITHDRAWN'
         : 'NO_GRANT',
     );

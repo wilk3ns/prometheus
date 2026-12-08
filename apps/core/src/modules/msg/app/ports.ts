@@ -165,12 +165,24 @@ export interface StaleReceiptGroup {
 }
 
 /** An engineering-only fault of one row: its PII-free identity (TC-26 section 1). */
-export interface MsgIncident {
+export interface MsgRowIncident {
   readonly code: 'RENDER_SOURCE_CHANGED' | 'IDEMPOTENCY_CONFLICT';
   readonly outboxId: string;
   readonly templateKey: string;
   readonly orderId: string | null;
 }
+
+/** Everything the msg module reports to engineering (typed, PII-free: ids, roles and template keys only). */
+export type MsgIncident =
+  | MsgRowIncident
+  /** A recipient never got a VÕS § 55 receipt the group already delivered (roles, never addresses). */
+  | {
+      readonly code: 'RECEIPT_RECIPIENT_UNDELIVERED';
+      readonly orderId: string;
+      readonly roles: readonly string[];
+    }
+  /** An order-bound mail the portal cannot replace hard-bounced (T4 parity). */
+  | { readonly code: 'ORDER_MAIL_BOUNCED'; readonly orderId: string; readonly templateKey: string };
 
 /** A row that can no longer reach its recipient, and what that did to its critical group. */
 export interface DeadRow {
@@ -195,4 +207,20 @@ export interface OutboxDeps {
   readonly hasher: RecipientHasher;
   readonly sealing: SealingPort;
   readonly ids: { next(): string };
+}
+
+/** The marketing consents msg can be told to withdraw (structurally the identity module's kinds; msg imports no module). */
+export type MarketingKind = 'MARKETING_EMAIL' | 'MARKETING_TELEGRAM' | 'MARKETING_WHATSAPP';
+export const ALL_MARKETING_KINDS: readonly MarketingKind[] = [
+  'MARKETING_EMAIL',
+  'MARKETING_TELEGRAM',
+  'MARKETING_WHATSAPP',
+];
+
+/**
+ * The consent ledger as msg needs it (architect F3): writes the system withdrawal rows INSIDE the caller's transaction and returns how many.
+ * The composition root injects the identity module's writer; msg keeps only the suppression of its own queued rows.
+ */
+export interface ConsentLedgerHook {
+  withdrawMarketingIn(tx: TxScope, applicantId: string, kinds: readonly MarketingKind[]): Promise<number>;
 }

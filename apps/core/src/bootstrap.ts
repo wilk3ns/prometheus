@@ -1,3 +1,4 @@
+import { assertCopyIntegrity } from '@prometheus/copy';
 import type { AiConfig, CoreConfig } from '@prometheus/config';
 import { buildAdapters, KyselyEconomics, ModelRouter } from '@prometheus/ai';
 import { connectAs, type Database } from '@prometheus/db';
@@ -160,6 +161,8 @@ export async function openCoreRuntime(
   composed: CoreAdapters,
   options: CoreRuntimeOptions = {},
 ): Promise<CoreRuntime> {
+  // the verbatim legal copy is verified once, whole, before anything is built from it (a drifted catalog must not serve a single request)
+  assertCopyIntegrity();
   const adapters = options.wrapAdapters === undefined ? composed : options.wrapAdapters(composed);
   const { secrets } = adapters;
   const password = await secrets.getSecret('app_core_db_password');

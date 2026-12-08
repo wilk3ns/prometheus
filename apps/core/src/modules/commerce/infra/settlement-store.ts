@@ -7,6 +7,7 @@ import { cancelTimersIn, scheduleTimerIn } from '../../apps/index.js';
 import { appendVatEvidenceIn, type FieldDigester } from '../../compliance/index.js';
 import { DISPUTE_REVIEW_MS, OPEN_ORDER_STATUSES } from '../domain/rules.js';
 import { REFUND_FIRST_SEND_CUTOFF_MS, REFUND_RECHECK_DAYS } from '../domain/obligations.js';
+import { refundMailKey } from '../domain/receipt-source.js';
 import type { Trx } from './commerce-runner.js';
 import { creditTransitionIn, releaseForOrderIn, transitionPayoutsIn } from './credit-ledger.js';
 import { clawbackSwapCreditsIn, restoreClawedSwapCreditIn } from './dispute-credits.js';
@@ -262,7 +263,7 @@ export class SettlementStore {
         if (order.applicant_id !== null) {
           await writer.enqueueIn(trx, {
             kind: 'SEND_RECEIPT',
-            dedupeKey: `mail:failed-refund:${ob.id}`,
+            dedupeKey: refundMailKey('failed-refund', ob.id),
             orderId: order.id,
             paymentIntentId: ob.paymentIntentId,
             reasonCode: 'FAILED_REFUND',
@@ -271,7 +272,7 @@ export class SettlementStore {
       } else if (ob.reasonCode === 'FOREIGN_INTENT' && order?.applicant_id) {
         await writer.enqueueIn(trx, {
           kind: 'SEND_RECEIPT',
-          dedupeKey: `mail:foreign-refund:${ob.id}`,
+          dedupeKey: refundMailKey('foreign-refund', ob.id),
           orderId: order.id,
           paymentIntentId: ob.paymentIntentId,
           reasonCode: 'FOREIGN_REFUND',
@@ -330,7 +331,7 @@ export class SettlementStore {
     if (MANUAL_MAIL_REASONS(why) && ob.orderId !== null) {
       await writer.enqueueIn(trx, {
         kind: 'SEND_RECEIPT',
-        dedupeKey: `mail:manual:${ob.id}`,
+        dedupeKey: refundMailKey('manual', ob.id),
         orderId: ob.orderId,
         paymentIntentId: ob.paymentIntentId,
         reasonCode: 'MANUAL_PAYOUT',

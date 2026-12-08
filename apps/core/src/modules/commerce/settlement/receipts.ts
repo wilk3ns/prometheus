@@ -4,7 +4,7 @@ import type { PaymentPort } from '@prometheus/infra-ports';
 import type { Locale } from '@prometheus/contracts';
 import type { MailOutboxPort, MailOutboxRequest } from '../app/ports.js';
 import { incidentKey, type IncidentSinkPort } from '../../ops/index.js';
-import { RECEIPT_TEMPLATE, receiptSourceSha256 } from '../domain/receipt-source.js';
+import { RECEIPT_TEMPLATE, receiptSourceSha256, refundObligationIdOf } from '../domain/receipt-source.js';
 import type { Claimed, ObligationWriter } from '../infra/obligation-store.js';
 import type { HandlerOutcome } from './outcome.js';
 
@@ -278,7 +278,7 @@ export class ReceiptHandler {
   /** The refunded amount the mail names: the refund obligation's own amount, else the charge the vendor reports. */
   private async refundAmount(claimed: Claimed, orderGross: string | bigint | number): Promise<bigint> {
     const pi = claimed.ob.paymentIntentId;
-    const refundObId = claimed.ob.dedupeKey.split(':').at(-1);
+    const refundObId = refundObligationIdOf(claimed.ob.dedupeKey);
     if (refundObId !== undefined) {
       const r = await this.d.db
         .selectFrom('commerce.settlement_obligation')

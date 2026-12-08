@@ -1,4 +1,4 @@
-import { pgErrorCode, type Database } from '@prometheus/db';
+import { pgErrorCode, pgErrorConstraint, type Database } from '@prometheus/db';
 import { sql } from 'kysely';
 import { firstName } from '../domain/email.js';
 
@@ -31,10 +31,13 @@ const accountOf = (r: AccountRow): TelegramAccount => ({
  * The account side of the Telegram link (TC-19 F-18). It owns every write to the link columns of `identity.applicant`: the token
  * redemption is ONE compare-and-set, so a token is single-use and two chats can never redeem the same one.
  */
+/** The auto-named UNIQUE constraint of `identity.applicant.telegram_chat_id` (0003). */
+const CHAT_UNIQUE = 'applicant_telegram_chat_id_key';
+
 export class KyselyTelegramAccounts {
   constructor(private readonly db: Database) {}
 
-  /** `'REFUSED'` for an unknown, expired or spent token and an account that is incomplete or being deleted; `'CHAT_TAKEN'` for a chat already bound to another account (23505). */
+  /** `'REFUSED'` for an unknown, expired or spent token and an account that is incomplete or being deleted; `'CHAT_TAKEN'` for a chat already bound to another account (unique `telegram_chat_id`). */
   async redeemLinkToken(
     tokenSha256: string,
     chatId: bigint,
@@ -52,7 +55,8 @@ export class KyselyTelegramAccounts {
       const row = r.rows[0];
       return row === undefined ? 'REFUSED' : accountOf(row);
     } catch (error) {
-      if (pgErrorCode(error) === '23505') return 'CHAT_TAKEN';
+      // ONLY the chat's own unique constraint means "taken"; any other violation is a bug and surfaces
+      if (pgErrorCode(error) === '23505' && pgErrorConstraint(error) === CHAT_UNIQUE) return 'CHAT_TAKEN';
       throw error;
     }
   }

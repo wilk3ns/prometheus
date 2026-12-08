@@ -16,12 +16,13 @@ export function incidentKey(kind: 'BOUNCE', deliveryGroupKey: string): IncidentK
 export function incidentKey(kind: 'EMAIL_ROW', outboxId: string, code: string): IncidentKey;
 export function incidentKey(kind: 'RECEIPT_AGE', deliveryGroupKey: string, level: 'P1' | 'P0'): IncidentKey;
 export function incidentKey(kind: 'RECEIPT_NO_RECIPIENT', orderId: string): IncidentKey;
+export function incidentKey(kind: 'RECEIPT_ROW_DEAD', orderId: string, role: string): IncidentKey;
+export function incidentKey(kind: 'ORDER_MAIL_BOUNCED', orderId: string, templateKey: string): IncidentKey;
 export function incidentKey(
   kind: 'refund-approval' | 'refund-overdue' | 'refund-stale20',
   requestId: string,
 ): IncidentKey;
 export function incidentKey(kind: 'refund-erasure' | 'refund-erasure-d20', applicantId: string): IncidentKey;
-export function incidentKey(kind: 'TELEGRAM_UNDELIVERABLE', window: string): IncidentKey;
 export function incidentKey(kind: string, subject: string, extra?: string): IncidentKey {
   const key = extra === undefined ? `${kind}:${subject}` : `${kind}:${subject}:${extra}`;
   if (key.length > 200) throw new RangeError('incident key too long');
@@ -100,13 +101,6 @@ export type Incident =
       readonly category: 'ORDER_MAIL_BOUNCED';
       readonly dedupeKey: IncidentKey;
       readonly summary: { readonly orderId: string; readonly templateKey: string };
-    }
-  | {
-      /** Telegram updates the bot could not process piled up beyond the threshold in the sweep window. */
-      readonly priority: 'P1';
-      readonly category: 'TELEGRAM_UPDATE_UNDELIVERABLE';
-      readonly dedupeKey: IncidentKey;
-      readonly summary: { readonly count: number; readonly windowS: number };
     }
   | {
       /** A WF-07 notice could not be enqueued after its retry budget: the message is LOST until Ops re-drives it. */

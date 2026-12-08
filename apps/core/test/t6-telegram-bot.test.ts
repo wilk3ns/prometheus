@@ -71,6 +71,11 @@ class MemoryStore implements TelegramStore {
     this.claimed.delete(id);
     return Promise.resolve();
   }
+  completed = new Set<number>();
+  completeUpdate(id: number): Promise<void> {
+    this.completed.add(id);
+    return Promise.resolve();
+  }
   recordInboundTurn(turn: InboundTurn): Promise<void> {
     this.turns.push(turn);
     return Promise.resolve();

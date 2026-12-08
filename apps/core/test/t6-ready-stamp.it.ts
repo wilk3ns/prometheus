@@ -1,3 +1,4 @@
+import { consentLedger } from '../src/composition/msg.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
@@ -63,7 +64,7 @@ describe('[T6-M-A1b] READY stamp with the outbox', () => {
   };
   const enqueuer = (): OutboxEnqueuer =>
     new OutboxEnqueuer({
-      store: new KyselyOutboxStore(h.runtime.db, ids),
+      store: new KyselyOutboxStore(h.runtime.db, ids, consentLedger(ids)),
       templates: new TemplateRegistry(),
       hasher: new HmacRecipientHasher(randomBytes(32)),
       sealing: new AesGcmSealing(new Map([[1, randomBytes(32)]]), 1),

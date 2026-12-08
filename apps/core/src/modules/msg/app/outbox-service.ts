@@ -7,6 +7,7 @@ import { reportDeadRow, type DeadRowReporter } from './dead-row.js';
 import type {
   EnqueueRequest,
   MsgIncident,
+  MsgRowIncident,
   OutboxDeps,
   OutboxRow,
   OutboxStore,
@@ -36,7 +37,7 @@ type Rendered =
   /** The renderer threw (a database blip while it read its source): the row is not at fault, the attempt is retried. */
   | { readonly kind: 'TRANSIENT' };
 
-const incidentOf = (code: MsgIncident['code'], row: OutboxRow): MsgIncident => ({
+const incidentOf = (code: MsgRowIncident['code'], row: OutboxRow): MsgIncident => ({
   code,
   outboxId: row.id,
   templateKey: row.templateKey,
@@ -110,6 +111,7 @@ export class OutboxDispatcher {
       templates: this.d.templates,
       log: this.d.log,
       onFallback: this.d.onHardBounceFallback,
+      onIncident: this.d.onIncident,
     };
   }
 

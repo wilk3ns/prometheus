@@ -3,7 +3,7 @@ import { parseDeliveryEvent, type DeliveryEvent } from '../domain/resend-events.
 import { verifySvix, type SvixHeaders } from '../domain/svix.js';
 import { verifyUnsubscribeToken } from '../domain/unsubscribe-token.js';
 import { reportDeadRow } from './dead-row.js';
-import type { DeadRowResult, RecipientHasher, TemplateCatalog } from './ports.js';
+import type { DeadRowResult, MsgIncident, RecipientHasher, TemplateCatalog } from './ports.js';
 
 export type ApplyOutcome =
   | { readonly kind: 'DUPLICATE' }
@@ -18,7 +18,13 @@ export type ApplyOutcome =
 
 /** What the first verified DELIVERED of a RECEIPT group triggers INSIDE the webhook transaction (VÕS §55: the stamp and its WORM proof). */
 export interface DeliveryHooks {
-  receiptDelivered(tx: TxScope, orderId: string, at: Date, recipients: number): Promise<void>;
+  receiptDelivered(
+    tx: TxScope,
+    orderId: string,
+    at: Date,
+    recipients: number,
+    groupKey: string,
+  ): Promise<void>;
 }
 
 export interface DeliveryStore {
@@ -52,6 +58,7 @@ export interface WebhookDeps {
     readonly recipients: number;
   }) => Promise<void>;
   readonly log: (event: Record<string, unknown>) => void;
+  readonly onIncident: (incident: MsgIncident) => Promise<void>;
 }
 
 /** Resend delivery webhooks and the one-click unsubscribe. Verification is on the RAW body; the matching is strictly `(provider_message_id, recipient_hmac)`. */
@@ -77,20 +84,31 @@ export class EmailWebhooks {
     );
     if (outcome.kind === 'APPLIED' && outcome.dead !== undefined)
       await reportDeadRow(
-        { templates: this.d.templates, log: this.d.log, onFallback: this.d.onHardBounceFallback },
+        {
+          templates: this.d.templates,
+          log: this.d.log,
+          onFallback: this.d.onHardBounceFallback,
+          onIncident: this.d.onIncident,
+        },
         outcome.dead,
       );
     if (
       outcome.kind === 'APPLIED' &&
       outcome.undelivered !== undefined &&
       outcome.undelivered.roles.length > 0
-    )
+    ) {
       this.d.log({
         event: 'RECEIPT_RECIPIENT_UNDELIVERED',
         severity: 'P1',
         orderId: outcome.undelivered.orderId,
         roles: outcome.undelivered.roles,
       });
+      await this.d.onIncident({
+        code: 'RECEIPT_RECIPIENT_UNDELIVERED',
+        orderId: outcome.undelivered.orderId,
+        roles: outcome.undelivered.roles,
+      });
+    }
     return outcome.kind;
   }
 

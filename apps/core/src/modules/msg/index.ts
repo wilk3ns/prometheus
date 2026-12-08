@@ -29,6 +29,8 @@ export type {
   EnqueueRequest,
   GroupKind,
   MsgIncident,
+  ConsentLedgerHook,
+  MarketingKind,
   OutboxStore,
   PurgeCounts,
   StaleReceiptGroup,

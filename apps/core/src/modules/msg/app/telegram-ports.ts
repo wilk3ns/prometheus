@@ -33,12 +33,20 @@ export interface InboundTurn {
   readonly scrubbedText: string;
 }
 
+/** How long a claimed, uncompleted update is protected from a retry. */
+export const UPDATE_LEASE_SECONDS = 120;
+
 export type UploadLinkRedemption = 'REDEEMED' | 'GONE' | 'NOT_FOUND';
 
 /** Persistence of the Telegram channel (one adapter: `KyselyTelegramStore`). */
 export interface TelegramStore {
-  /** `false` when this `update_id` was seen before (Telegram retries a webhook that did not answer 2xx in time). */
+  /**
+   * `false` when this `update_id` is already claimed. The claim is a LEASE (TC-MA2-C1 F4): a claim that was never completed and is older than
+   * {@link UPDATE_LEASE_SECONDS} is taken over, so a process that crashed mid-dispatch does not swallow Telegram's retry as a duplicate.
+   */
   claimUpdate(updateId: number): Promise<boolean>;
+  /** The dispatch succeeded (or failed permanently): the update is done for good and no retry may take it over. */
+  completeUpdate(updateId: number): Promise<void>;
   /** The processing failed: the claim is dropped so Telegram's retry is processed instead of swallowed as a duplicate. */
   releaseUpdate(updateId: number): Promise<void>;
   /** The conversation thread (created on first use) and the scrubbed inbound message; idempotent on the update id. */

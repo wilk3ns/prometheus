@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import type { Database } from '@prometheus/db';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
 import { FieldDigester } from '../modules/compliance/index.js';
-import { KyselyTelegramAccounts } from '../modules/identity/index.js';
+import { KyselyTelegramAccounts, withdrawMarketingConsentIn } from '../modules/identity/index.js';
 import {
   RECEIPT_TEMPLATE_KEYS,
   receiptRenderers,
@@ -28,6 +28,7 @@ import {
   type DeliveryHooks,
   type MsgIncident,
   type ReceiptAlarm,
+  type ConsentLedgerHook,
 } from '../modules/msg/index.js';
 import { incidentKey, type Incident, type IncidentSinkPort } from '../modules/ops/index.js';
 import { toKysely } from '@prometheus/db';
@@ -45,6 +46,23 @@ export function receiptAlarmIncident(alarm: ReceiptAlarm): Incident {
   return alarm.level === 'P0'
     ? { priority: 'P0', category: 'RECEIPT_UNDELIVERED', ...base }
     : { priority: 'P1', category: 'RECEIPT_NOT_SENT', ...base };
+}
+
+/** The consent ledger as msg sees it: the identity module's system-withdrawal writer behind msg's structural hook (architect F3). */
+export function consentLedger(ids: IdGen): ConsentLedgerHook {
+  return {
+    withdrawMarketingIn: (tx, applicantId, kinds) =>
+      withdrawMarketingConsentIn(toKysely(tx), () => ids.next(), applicantId, kinds),
+  };
+}
+
+/** Raises the alarm's ticket; raising the P0 resolves the P1 of the same group (MA1-C2 ruling 2: it escalated, it did not clear). */
+export function receiptAlarmHandler(incidents: IncidentSinkPort): (alarm: ReceiptAlarm) => Promise<void> {
+  return async (alarm) => {
+    await incidents.raise(receiptAlarmIncident(alarm));
+    if (alarm.level === 'P0')
+      await incidents.resolve(incidentKey('RECEIPT_AGE', alarm.groupKey, 'P1'), 'ESCALATED');
+  };
 }
 
 export interface MsgWiring {
@@ -86,7 +104,8 @@ export async function wireMsg(deps: {
   const sealing = new AesGcmSealing(new Map([[1, keys.recipientSealKey]]), 1);
   const { unsubscribeKey } = keys;
   const digester = new FieldDigester(keys.complianceDigestKey);
-  const store = new KyselyOutboxStore(db, ids);
+  const consent = consentLedger(ids);
+  const store = new KyselyOutboxStore(db, ids, consent);
   // the registry is built HERE and nowhere else: msg never imports a module (depcruise `msg-never-imports-modules`); a key without a renderer fails the boot
   const templates = new TemplateRegistry(
     receiptRenderers({ db, appPublicOrigin: deps.config.appPublicOrigin }),
@@ -102,17 +121,40 @@ export async function wireMsg(deps: {
       dedupeKey: incidentKey('BOUNCE', group.groupKey),
       summary: { groupKey: group.groupKey, recipients: group.recipients },
     });
-  const onIncident = (incident: MsgIncident): Promise<void> =>
-    incidents.raise({
-      priority: 'P1',
-      category: 'EMAIL_ROW_FAILED',
-      dedupeKey: incidentKey('EMAIL_ROW', incident.outboxId, incident.code),
-      summary: incident,
-    });
+  const onIncident = (incident: MsgIncident): Promise<void> => {
+    switch (incident.code) {
+      case 'RENDER_SOURCE_CHANGED':
+      case 'IDEMPOTENCY_CONFLICT':
+        return incidents.raise({
+          priority: 'P1',
+          category: 'EMAIL_ROW_FAILED',
+          dedupeKey: incidentKey('EMAIL_ROW', incident.outboxId, incident.code),
+          summary: { ...incident, code: incident.code },
+        });
+      case 'RECEIPT_RECIPIENT_UNDELIVERED':
+        return incidents.raise({
+          priority: 'P1',
+          category: 'RECEIPT_RECIPIENT_UNDELIVERED',
+          dedupeKey: incidentKey('RECEIPT_ROW_DEAD', incident.orderId, [...incident.roles].sort().join('+')),
+          summary: { orderId: incident.orderId, roles: incident.roles },
+        });
+      case 'ORDER_MAIL_BOUNCED':
+        return incidents.raise({
+          priority: 'P1',
+          category: 'ORDER_MAIL_BOUNCED',
+          dedupeKey: incidentKey('ORDER_MAIL_BOUNCED', incident.orderId, incident.templateKey),
+          summary: { orderId: incident.orderId, templateKey: incident.templateKey },
+        });
+    }
+  };
   const enqueuer = new OutboxEnqueuer({ store, templates, hasher, sealing, ids });
   const hooks: DeliveryHooks = {
-    receiptDelivered: (tx, orderId, at, recipients) =>
-      recordReceiptDeliveredIn(toKysely(tx), { ids, digester }, orderId, at, recipients),
+    receiptDelivered: async (tx, orderId, at, recipients, groupKey) => {
+      await recordReceiptDeliveredIn(toKysely(tx), { ids, digester }, orderId, at, recipients);
+      // ticket lifecycle (MA1-C2 ruling 2): the delivery that stamps the VÕS § 55 proof closes the group's age tickets, in the same transaction
+      for (const level of ['P1', 'P0'] as const)
+        await incidents.resolveIn(tx, incidentKey('RECEIPT_AGE', groupKey, level), 'DELIVERED');
+    },
   };
   const webhooks = new EmailWebhooks({
     store,
@@ -123,9 +165,10 @@ export async function wireMsg(deps: {
     hooks,
     templates,
     onHardBounceFallback,
+    onIncident,
     log,
   });
-  const telegramStore = new KyselyTelegramStore(db, ids);
+  const telegramStore = new KyselyTelegramStore(db, ids, consent);
   const telegramBot = new TelegramBot({
     telegram: adapters.telegram,
     accounts: new KyselyTelegramAccounts(db),
@@ -175,7 +218,7 @@ export async function wireMsg(deps: {
     receiptWatch: new ReceiptGroupWatch({
       store,
       clock,
-      onAlarm: (alarm) => incidents.raise(receiptAlarmIncident(alarm)),
+      onAlarm: receiptAlarmHandler(incidents),
     }),
     telegramBot,
     purgeTelegram: () => telegramStore.purgeExpired(),

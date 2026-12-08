@@ -24,6 +24,11 @@ export {
   type TelegramAccount,
   type TelegramLocale,
 } from './infra/kysely-telegram-accounts.js';
+export {
+  withdrawMarketingConsentIn,
+  ALL_MARKETING_KINDS,
+  type MarketingKind,
+} from './infra/consent-withdrawal.js';
 export { markActiveApplicantIn } from './infra/applicant-status.js';
 export { Es256AccessTokens, ACCESS_TOKEN_TTL_SECONDS } from './infra/jwt-es256.js';
 export { identityRoutes, REFRESH_COOKIE } from './http/routes.js';

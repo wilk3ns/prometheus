@@ -44,3 +44,17 @@ export const P1_ON_BOUNCE_KEYS: readonly ReceiptTemplateKey[] = [
   RECEIPT_TEMPLATE.OUTCOME_SWAP_CREDIT,
   RECEIPT_TEMPLATE.OUTCOME_CARD_REFUND,
 ];
+
+/**
+ * The dedupe keys of the mails a refund obligation owes (failed-order refund, foreign-intent refund, manual payout): ONE constructor and
+ * ONE parser, so the receipt handler reads the refund obligation's id from a typed result instead of splitting a string (TC-26 L-4).
+ */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export type RefundMailKind = 'failed-refund' | 'foreign-refund' | 'manual';
+export const refundMailKey = (kind: RefundMailKind, refundObligationId: string): string =>
+  `mail:${kind}:${refundObligationId}`;
+export function refundObligationIdOf(dedupeKey: string): string | undefined {
+  const m = /^mail:(?:failed-refund|foreign-refund|manual):(.+)$/.exec(dedupeKey);
+  const id = m?.[1];
+  return id !== undefined && UUID.test(id) ? id : undefined;
+}

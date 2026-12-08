@@ -70,6 +70,7 @@ export class TelegramBot {
           updateId: update.updateId,
           error: error instanceof Error ? error.name : 'unknown',
         });
+        await this.d.store.completeUpdate(update.updateId);
         return 'UNDELIVERABLE';
       }
       await this.d.store.releaseUpdate(update.updateId);
@@ -81,6 +82,7 @@ export class TelegramBot {
       });
       throw error;
     }
+    await this.d.store.completeUpdate(update.updateId);
     this.d.log({ event: 'TELEGRAM_UPDATE', updateId: update.updateId, kind: update.kind });
     return 'PROCESSED';
   }
