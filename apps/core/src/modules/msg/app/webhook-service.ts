@@ -8,6 +8,8 @@ import type { DeadRowResult, RecipientHasher, TemplateCatalog } from './ports.js
 export type ApplyOutcome =
   | { readonly kind: 'DUPLICATE' }
   | { readonly kind: 'UNKNOWN_MESSAGE' }
+  /** The message was sent but the row has not recorded its provider id yet: nothing was ledgered, the provider must retry. */
+  | { readonly kind: 'RETRY_LATER' }
   | {
       readonly kind: 'APPLIED';
       readonly dead?: DeadRowResult;
@@ -60,7 +62,7 @@ export class EmailWebhooks {
   async handle(
     rawBody: string,
     headers: SvixHeaders,
-  ): Promise<'APPLIED' | 'DUPLICATE' | 'UNKNOWN_MESSAGE' | 'IGNORED'> {
+  ): Promise<'APPLIED' | 'DUPLICATE' | 'UNKNOWN_MESSAGE' | 'RETRY_LATER' | 'IGNORED'> {
     const now = this.d.clock.now();
     if (verifySvix(this.d.secret, headers, rawBody, Math.floor(now.getTime() / 1000)) !== 'OK')
       throw new WebhookSignatureError();

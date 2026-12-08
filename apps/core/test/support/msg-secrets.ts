@@ -1,0 +1,24 @@
+import { randomBytes } from 'node:crypto';
+import { SecretNotFoundError, type SecretsPort } from '@prometheus/infra-ports';
+
+const strong = {
+  msg_recipient_hmac_key: () => randomBytes(32).toString('base64url'),
+  msg_recipient_seal_key_1: () => randomBytes(32).toString('hex'),
+  unsubscribe_token_key: () => randomBytes(32).toString('base64url'),
+  resend_webhook_secret: () => `whsec_${randomBytes(24).toString('base64')}`,
+} as const;
+export type MsgSecretName = keyof typeof strong;
+
+/** A SecretsPort holding the four msg secrets, with `over` replacing some of them. */
+export const msgSecretsWith = (over: Partial<Record<MsgSecretName, string>> = {}): SecretsPort => {
+  const values: Record<string, string> = Object.fromEntries(
+    Object.entries(strong).map(([name, make]) => [name, make()]),
+  );
+  Object.assign(values, over);
+  return {
+    getSecret: (name) => {
+      const value = values[name];
+      return value === undefined ? Promise.reject(new SecretNotFoundError(name)) : Promise.resolve(value);
+    },
+  };
+};

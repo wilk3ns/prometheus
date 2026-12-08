@@ -2,7 +2,7 @@ import { asTxScope, runTx, toKysely, type Database, type TxScope } from '@promet
 import type { IdGen } from '@prometheus/kernel';
 import { sql, type Transaction } from 'kysely';
 import type { DB } from '@prometheus/db';
-import { retryDelayMs } from '../domain/backoff.js';
+import { MAX_ATTEMPTS, retryDelayMs } from '../domain/backoff.js';
 import type { DeliveryEvent } from '../domain/resend-events.js';
 import type {
   EnqueueRequest,
@@ -12,7 +12,9 @@ import type {
   Locale,
   OutboxRow,
   OutboxStore,
+  PurgeCounts,
   RecipientRole,
+  StaleReceiptGroup,
 } from '../app/ports.js';
 import type { OutboxChannel, Purpose } from '../domain/gate.js';
 import type { ApplyOutcome, DeliveryHooks, DeliveryStore } from '../app/webhook-service.js';
@@ -96,12 +98,30 @@ export class KyselyOutboxStore implements OutboxStore, DeliveryStore {
     return r.rows.length === 1 ? 'ENQUEUED' : 'DUPLICATE';
   }
 
+  /**
+   * Rows that are due with no attempt left. The state set is the claim's own (QUEUED / BOUNCED_SOFT / lease-expired SENDING); the claim
+   * below also filters on `attempts`, so even a row this transaction raced to cannot be claimed past the CHECK.
+   */
+  failExhausted(now: Date): Promise<readonly DeadRowResult[]> {
+    return runTx(this.db, 'DEFAULT', async (trx) => {
+      const dead = await sql<{ id: string }>`
+        UPDATE msg.outbox SET status = 'FAILED', recipient_override_ciphertext = NULL, next_attempt_at = NULL, last_error_code = 'SEND_RETRIES_EXHAUSTED'
+         WHERE id IN (SELECT id FROM msg.outbox
+                       WHERE status IN ('QUEUED','BOUNCED_SOFT','SENDING') AND next_attempt_at <= ${now} AND attempts >= ${MAX_ATTEMPTS}
+                       ORDER BY next_attempt_at, id LIMIT 100 FOR UPDATE SKIP LOCKED)
+        RETURNING id`.execute(trx);
+      const results: DeadRowResult[] = [];
+      for (const row of dead.rows) results.push(await settleDeadRowIn(trx, row.id, 'FAILED', now));
+      return results;
+    });
+  }
+
   async claimDue(now: Date, limit: number, leaseMs: number): Promise<readonly OutboxRow[]> {
     const lease = new Date(now.getTime() + leaseMs);
     const r = await sql<RawRow>`
       UPDATE msg.outbox o SET status = 'SENDING', attempts = o.attempts + 1, next_attempt_at = ${lease}
        WHERE o.id IN (SELECT id FROM msg.outbox
-                       WHERE status IN ('QUEUED','BOUNCED_SOFT','SENDING') AND next_attempt_at <= ${now}
+                       WHERE status IN ('QUEUED','BOUNCED_SOFT','SENDING') AND next_attempt_at <= ${now} AND attempts < ${MAX_ATTEMPTS}
                        ORDER BY next_attempt_at, id LIMIT ${limit} FOR UPDATE SKIP LOCKED)
       RETURNING o.id, o.idempotency_key, o.applicant_id, o.delivery_group_key, o.recipient_role, o.channel, o.purpose, o.recipient_hmac,
                 o.recipient_override_ciphertext, o.template_key, o.locale, o.payload_json, o.list_unsubscribe, o.attempts, o.order_id, o.application_id`.execute(
@@ -164,11 +184,13 @@ export class KyselyOutboxStore implements OutboxStore, DeliveryStore {
    * U-2: inside the erasure transaction, BEFORE the applicant row (and its rows, ON DELETE CASCADE) goes. A sealed GUARDIAN / PAYER address
    * must never outlive the account: waiting rows die as FAILED / SOURCE_ERASED, a SENT row only loses its sealed address.
    */
-  async purgeRecipientsIn(tx: TxScope, applicantId: string, now: Date): Promise<void> {
+  async purgeRecipientsIn(tx: TxScope, applicantId: string, now: Date): Promise<PurgeCounts> {
     const trx = toKysely(tx);
-    const failed = await sql<{ id: string }>`
-      UPDATE msg.outbox SET status = 'FAILED', recipient_override_ciphertext = NULL, next_attempt_at = NULL, last_error_code = 'SOURCE_ERASED'
-       WHERE applicant_id = ${applicantId}::uuid AND status IN ('QUEUED','SENDING','BOUNCED_SOFT') RETURNING id`.execute(
+    const failed = await sql<{ id: string; group_key: string | null; kind: GroupKind | null }>`
+      WITH purged AS (
+        UPDATE msg.outbox SET status = 'FAILED', recipient_override_ciphertext = NULL, next_attempt_at = NULL, last_error_code = 'SOURCE_ERASED'
+         WHERE applicant_id = ${applicantId}::uuid AND status IN ('QUEUED','SENDING','BOUNCED_SOFT') RETURNING id, delivery_group_key)
+      SELECT p.id, g.group_key, g.kind FROM purged p LEFT JOIN msg.delivery_group g ON g.group_key = p.delivery_group_key`.execute(
       trx,
     );
     await sql`UPDATE msg.outbox SET recipient_override_ciphertext = NULL
@@ -176,6 +198,10 @@ export class KyselyOutboxStore implements OutboxStore, DeliveryStore {
       trx,
     );
     for (const row of failed.rows) await settleDeadRowIn(trx, row.id, 'FAILED', now);
+    return {
+      rows: failed.rows.length,
+      receiptGroups: new Set(failed.rows.filter((r) => r.kind === 'RECEIPT').map((r) => r.group_key)).size,
+    };
   }
 
   async requeue(id: string, code: string, nextAttemptAt: Date): Promise<void> {
@@ -193,6 +219,35 @@ export class KyselyOutboxStore implements OutboxStore, DeliveryStore {
       if (r === undefined) return NOT_DEAD;
       return applyHardBounceIn(trx, r.id, r.recipient_hmac.trim(), now, 'REJECTED_AT_SEND');
     });
+  }
+
+  async staleReceiptGroups(now: Date, minAgeS: number): Promise<readonly StaleReceiptGroup[]> {
+    const r = await sql<{ group_key: string; order_id: string; age_s: string; handed_over: boolean }>`
+      SELECT g.group_key, g.order_id, floor(extract(epoch FROM (${now}::timestamptz - min(o.created_at))))::text AS age_s,
+             bool_or(o.status IN ('SENT','DELIVERED','BOUNCED_SOFT')) AS handed_over
+        FROM msg.delivery_group g JOIN msg.outbox o ON o.delivery_group_key = g.group_key
+       WHERE g.kind = 'RECEIPT' AND g.status = 'PENDING' AND g.order_id IS NOT NULL
+       GROUP BY g.group_key, g.order_id
+      HAVING min(o.created_at) < ${now}::timestamptz - make_interval(secs => ${minAgeS})
+       ORDER BY min(o.created_at), g.group_key`.execute(this.db);
+    return r.rows.map((row) => ({
+      groupKey: row.group_key,
+      orderId: row.order_id,
+      ageS: Number(row.age_s),
+      handedOver: row.handed_over,
+    }));
+  }
+
+  /**
+   * An event for a message the outbox cannot match YET: the provider accepted it, but the row that sent it is still SENDING under a live
+   * lease with no provider id (the id is written after the provider answers). Such an event must be retried, never ledgered as terminal
+   * (M-A1 H-1). Protected so the regression control can reinstate the old behaviour.
+   */
+  protected async sendInFlight(trx: Trx, recipientHmac: string, now: Date): Promise<boolean> {
+    const r = await sql`SELECT 1 FROM msg.outbox
+       WHERE recipient_hmac = ${recipientHmac} AND status = 'SENDING' AND provider_message_id IS NULL AND next_attempt_at > ${now}
+       LIMIT 1`.execute(trx);
+    return r.rows.length > 0;
   }
 
   /** One webhook delivery, applied atomically with its ledger row (dedupe on the Svix id). */
@@ -229,6 +284,8 @@ export class KyselyOutboxStore implements OutboxStore, DeliveryStore {
       );
       const row = found.rows[0];
       if (row === undefined) {
+        // nothing is ledgered: the retry carries the same Svix id and must be applied, not deduped
+        if (await this.sendInFlight(trx, recipientHmac, now)) return { kind: 'RETRY_LATER' };
         await record('UNKNOWN_MESSAGE', null);
         return { kind: 'UNKNOWN_MESSAGE' };
       }
@@ -248,9 +305,11 @@ export class KyselyOutboxStore implements OutboxStore, DeliveryStore {
             RETURNING kind, order_id`.execute(trx);
           const g = first.rows[0];
           if (g?.kind === 'RECEIPT' && g.order_id !== null) {
-            const n = await sql<{
-              n: string;
-            }>`SELECT count(*)::text AS n FROM msg.outbox WHERE delivery_group_key = ${group}`.execute(trx);
+            // the proof's recipient count is the recipients the receipt can still reach (or reached): dead rows never got it
+            const n = await sql<{ n: string }>`SELECT count(*)::text AS n FROM msg.outbox
+               WHERE delivery_group_key = ${group} AND status NOT IN ('BOUNCED_HARD','SUPPRESSED','FAILED')`.execute(
+              trx,
+            );
             await hooks.receiptDelivered(asTxScope(trx), g.order_id, now, Number(n.rows[0]?.n ?? '1'));
             // a sibling that died BEFORE this first delivery never got the receipt: surfaced now (the later ones are surfaced by their own death)
             const dead = await sql<{ recipient_role: RecipientRole }>`
@@ -320,15 +379,18 @@ async function applyHardBounceIn(
   source: 'WEBHOOK' | 'REJECTED_AT_SEND',
 ): Promise<DeadRowResult> {
   // a recipient rejected at the provider's door never got a provider message id, so it cannot be BOUNCED_HARD (chk_outbox_provider_id): FAILED + code
-  if (source === 'WEBHOOK')
-    await sql`UPDATE msg.outbox SET status = 'BOUNCED_HARD', recipient_override_ciphertext = NULL, next_attempt_at = NULL
-               WHERE id = ${outboxId}::uuid AND status IN ('SENDING','SENT','BOUNCED_SOFT')`.execute(trx);
-  else
-    await sql`UPDATE msg.outbox SET status = 'FAILED', last_error_code = 'RECIPIENT_REJECTED', recipient_override_ciphertext = NULL, next_attempt_at = NULL
-               WHERE id = ${outboxId}::uuid AND status = 'SENDING'`.execute(trx);
+  const moved =
+    source === 'WEBHOOK'
+      ? await sql`UPDATE msg.outbox SET status = 'BOUNCED_HARD', recipient_override_ciphertext = NULL, next_attempt_at = NULL
+                   WHERE id = ${outboxId}::uuid AND status IN ('SENDING','SENT','BOUNCED_SOFT') RETURNING 1`.execute(
+          trx,
+        )
+      : await sql`UPDATE msg.outbox SET status = 'FAILED', last_error_code = 'RECIPIENT_REJECTED', recipient_override_ciphertext = NULL, next_attempt_at = NULL
+                   WHERE id = ${outboxId}::uuid AND status = 'SENDING' RETURNING 1`.execute(trx);
+  // the address is bad either way, so it is suppressed; but a row that did not die (a bounce after its DELIVERED, a lease race) is nothing to report
   await sql`INSERT INTO msg.email_suppression (recipient_hmac, reason) VALUES (${recipientHmac}, 'HARD_BOUNCE')
             ON CONFLICT (recipient_hmac) DO NOTHING`.execute(trx);
-  return settleDeadRowIn(trx, outboxId, 'BOUNCED', now);
+  return moved.rows.length === 0 ? NOT_DEAD : settleDeadRowIn(trx, outboxId, 'BOUNCED', now);
 }
 
 /**

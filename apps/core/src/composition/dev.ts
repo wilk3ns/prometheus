@@ -10,6 +10,7 @@ import {
   VoiceAgentFake,
   mailpitTransport,
   SigningMailFake,
+  type MailEventTiming,
   type SignedMailEvent,
   mockOidcIdentityProvider,
 } from '@prometheus/infra-adapters/local';
@@ -36,6 +37,8 @@ export interface MailEventWiring {
   readonly post?: (event: SignedMailEvent) => unknown;
   /** The target when neither `MAIL_FAKE_WEBHOOK_URL` nor `post` is given (the server: its own listening port). */
   readonly defaultWebhookUrl?: string;
+  /** Test mode: `eventDelayMs: 0` makes the event outrun the send's own bookkeeping (the H-1 race). Production-like defaults otherwise. */
+  readonly timing?: MailEventTiming;
 }
 
 export async function buildDevAdapters(
@@ -57,6 +60,7 @@ export async function buildDevAdapters(
       mailpit,
       { webhookUrl: webhookUrl ?? 'in-process', secret: await secrets.getSecret('resend_webhook_secret') },
       post === undefined ? undefined : (_url, event) => Promise.resolve(post(event)),
+      events.timing,
     );
   }
   const rateLimit = new ValkeyRateLimiter(config.valkeyUrl);

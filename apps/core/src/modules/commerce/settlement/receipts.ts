@@ -3,6 +3,7 @@ import { asTxScope, runTx, type Database } from '@prometheus/db';
 import type { PaymentPort } from '@prometheus/infra-ports';
 import type { Locale } from '@prometheus/contracts';
 import type { MailOutboxPort, MailOutboxRequest } from '../app/ports.js';
+import { incidentKey, type IncidentSinkPort } from '../../ops/index.js';
 import { RECEIPT_TEMPLATE, receiptSourceSha256 } from '../domain/receipt-source.js';
 import type { Claimed, ObligationWriter } from '../infra/obligation-store.js';
 import type { HandlerOutcome } from './outcome.js';
@@ -18,6 +19,8 @@ export interface ReceiptDeps {
   readonly db: Database;
   readonly writer: ObligationWriter;
   readonly outbox: MailOutboxPort;
+  /** The NO_RECIPIENT alarm commits with the obligation's settlement (ops `raiseIn`). */
+  readonly incidents: IncidentSinkPort;
   readonly vendor: PaymentPort;
   readonly log: (event: Record<string, unknown>) => void;
 }
@@ -59,6 +62,26 @@ export class ReceiptHandler {
       this.d.writer.settleIn(trx, claimed, status, reason),
     );
     return ok ? { kind: 'DONE' } : { kind: 'FENCE_LOST' };
+  }
+
+  /**
+   * A paid order with no address to send the VÕS § 55 receipt to settles without a mail, so the alarm is raised in the SAME transaction as
+   * the settlement: either both commit or neither (a lost fence raises nothing).
+   */
+  private async settleNoRecipient(claimed: Claimed, orderId: string): Promise<HandlerOutcome> {
+    const { d } = this;
+    const settled = await runTx(d.db, 'DEFAULT', async (trx) => {
+      const ok = await d.writer.settleIn(trx, claimed, 'SUCCEEDED', 'NO_RECIPIENT');
+      if (ok)
+        await d.incidents.raiseIn(asTxScope(trx), {
+          priority: 'P1',
+          category: 'RECEIPT_NO_RECIPIENT',
+          dedupeKey: incidentKey('RECEIPT_NO_RECIPIENT', orderId),
+          summary: { orderId },
+        });
+      return ok;
+    });
+    return settled ? { kind: 'DONE' } : { kind: 'FENCE_LOST' };
   }
 
   /** The one transaction of the section 1 ruling: `holdsFenceIn` -> `enqueueIn` x n -> `settleIn(SUCCEEDED, 'ENQUEUED')`. */
@@ -112,7 +135,6 @@ export class ReceiptHandler {
    * APPLICANT > GUARDIAN > PAYER), all in the group `receipt:{orderId}`. The stamp is the first verified DELIVERED of the group.
    */
   private async vos55(claimed: Claimed): Promise<HandlerOutcome> {
-    const { d } = this;
     const { ob } = claimed;
     if (ob.orderId === null) return this.settle(claimed, 'SUCCEEDED', 'NO_ORDER');
     const o = await this.orderRow(ob.orderId);
@@ -129,10 +151,7 @@ export class ReceiptHandler {
     addRecipient(o.applicant_email, 'APPLICANT');
     if (o.requires_guardian) addRecipient(o.guardian_email, 'GUARDIAN');
     if (o.paid_by_role === 'PARENT') addRecipient(o.payer_email, 'PAYER');
-    if (byAddress.size === 0) {
-      d.log({ event: 'RECEIPT_NO_RECIPIENT', severity: 'P1', orderId: o.id });
-      return this.settle(claimed, 'SUCCEEDED', 'NO_RECIPIENT');
-    }
+    if (byAddress.size === 0) return this.settleNoRecipient(claimed, o.id);
     const srcSha256 = receiptSourceSha256({
       snapshot: o.receipt_snapshot_json,
       orderRef: o.order_ref,
@@ -224,14 +243,25 @@ export class ReceiptHandler {
     ]);
   }
 
-  /** B10: the receipt of a sub-EUR-0.50 swap difference waived by the company (the renderer prints the verbatim waived-delta footer). */
+  /**
+   * B10: the receipt of a sub-EUR-0.50 swap difference waived by the company (the renderer prints the verbatim waived-delta footer). The
+   * university and program names are public catalogue data and are pinned in the payload NOW, so the mail a retry sends is the mail promised
+   * (the renderer never reads the wiki).
+   */
   private async waivedDeltaReceipt(claimed: Claimed): Promise<HandlerOutcome> {
     const { ob } = claimed;
-    const itemId = ob.dedupeKey.split(':')[2];
-    if (ob.orderId === null || itemId === undefined) return this.settle(claimed, 'SUCCEEDED', 'NO_ORDER');
+    if (ob.orderId === null || ob.orderItemId === null) return this.settle(claimed, 'SUCCEEDED', 'NO_ORDER');
     const o = await this.orderRow(ob.orderId);
     if (o === undefined || o.applicant_id === null || o.applicant_email === null)
       return this.settle(claimed, 'SUCCEEDED', 'APPLICANT_ERASED');
+    const item = await this.d.db
+      .selectFrom('commerce.order_item as i')
+      .innerJoin('wiki.program as p', 'p.id', 'i.program_id')
+      .innerJoin('wiki.university as u', 'u.id', 'p.university_id')
+      .select(['p.name_en as program', 'u.name_en as university'])
+      .where('i.id', '=', ob.orderItemId)
+      .executeTakeFirst();
+    if (item === undefined) return this.settle(claimed, 'SUCCEEDED', 'ITEM_GONE');
     return this.enqueueAndSettle(claimed, [
       {
         idempotencyKey: ob.dedupeKey,
@@ -240,7 +270,7 @@ export class ReceiptHandler {
         recipient: { role: 'APPLICANT', email: o.applicant_email },
         templateKey: RECEIPT_TEMPLATE.SWAP_DELTA_WAIVED,
         locale: this.localeOf(o.applicant_language),
-        payload: { order_item_id: itemId },
+        payload: { university_name: item.university, program_name: item.program },
       },
     ]);
   }

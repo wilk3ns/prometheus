@@ -301,6 +301,22 @@ describe('[T4-G7][M-B] equal-tier and downgrade swaps', () => {
       .execute();
     expect(receipts).toEqual([{ kind: 'SEND_RECEIPT', reason_code: 'SWAP_DELTA_WAIVED' }]);
     expect(c.fake().refunds).toEqual([]);
+    // [T6-M-A1 cycle 2][architect F-3 / L-1] the handler (keyed by the obligation's own order_item_id) pins the PUBLIC names in the payload
+    // at enqueue; the renderer never reads the wiki at send time
+    await c.settle();
+    const names = await sql<{ university: string; program: string }>`
+      SELECT u.name_en AS university, p.name_en AS program FROM wiki.program p JOIN wiki.university u ON u.id = p.university_id
+       WHERE p.id = ${cat.t3.program_id}`.execute(db());
+    const queued = await sql<{ payload_json: unknown; order_item_id: string | null }>`
+      SELECT o.payload_json, so.order_item_id FROM msg.outbox o
+        JOIN commerce.settlement_obligation so ON so.dedupe_key = o.idempotency_key
+       WHERE o.idempotency_key = ${`mail:swap-waived:${String(r.body['order_item_id'])}`}`.execute(db());
+    expect(queued.rows).toHaveLength(1);
+    expect(queued.rows[0]?.payload_json).toEqual({
+      university_name: names.rows[0]?.university,
+      program_name: names.rows[0]?.program,
+    });
+    expect(queued.rows[0]?.order_item_id).toBe(r.body['order_item_id']);
   });
 
   it('refusals change nothing: foreign applicant 404, unmatched 422, same programme 409, locked 409, dispute hold 409', async () => {

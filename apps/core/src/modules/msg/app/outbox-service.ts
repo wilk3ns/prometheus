@@ -1,6 +1,6 @@
 import type { TxScope } from '@prometheus/db';
 import { MailDeliveryError, type MailTransportPort } from '@prometheus/infra-ports/mail';
-import { MAX_ATTEMPTS, retryDelayMs } from '../domain/backoff.js';
+import { retryDelayMs } from '../domain/backoff.js';
 import { decideSend } from '../domain/gate.js';
 import { signUnsubscribeToken } from '../domain/unsubscribe-token.js';
 import { reportDeadRow, type DeadRowReporter } from './dead-row.js';
@@ -31,7 +31,10 @@ export interface DispatcherDeps extends OutboxDeps {
 }
 
 type Rendered =
-  { readonly kind: 'MAIL'; readonly mail: RenderedMail } | { readonly kind: 'FAIL'; readonly code: string };
+  | { readonly kind: 'MAIL'; readonly mail: RenderedMail }
+  | { readonly kind: 'FAIL'; readonly code: string }
+  /** The renderer threw (a database blip while it read its source): the row is not at fault, the attempt is retried. */
+  | { readonly kind: 'TRANSIENT' };
 
 const incidentOf = (code: MsgIncident['code'], row: OutboxRow): MsgIncident => ({
   code,
@@ -51,6 +54,11 @@ export class OutboxEnqueuer {
   enqueueIn(tx: TxScope, req: EnqueueRequest): Promise<'ENQUEUED' | 'DUPLICATE'> {
     if (!this.d.templates.isKnown(req.templateKey))
       throw new RangeError(`msg.outbox template ${req.templateKey} is not a known template`);
+    // the payload is public facts only: exactly the variables the template reads (a name, a phone number, a free-text field has no key to hide behind)
+    const allowed = this.d.templates.allowedPayloadKeys(req.templateKey);
+    for (const key of Object.keys(req.payload))
+      if (!allowed.has(key))
+        throw new RangeError(`msg.outbox template ${req.templateKey} does not take a payload key ${key}`);
     for (const value of Object.values(req.payload))
       if (EMAIL_LIKE.test(value)) throw new RangeError('outbox payload carries no e-mail address');
     const hmac = this.d.hasher.hash(req.recipient.email);
@@ -67,10 +75,19 @@ export class OutboxPurger {
   constructor(
     private readonly store: OutboxStore,
     private readonly clock: { now(): Date },
+    private readonly log: (event: Record<string, unknown>) => void,
   ) {}
 
-  purgeRecipientsIn(tx: TxScope, applicantId: string): Promise<void> {
-    return this.store.purgeRecipientsIn(tx, applicantId, this.clock.now());
+  /** No P1 for a purged receipt (the order and its receipt record are retained; D3a blocks erasure while money moves): a P3 line with counts only. */
+  async purgeRecipientsIn(tx: TxScope, applicantId: string): Promise<void> {
+    const counts = await this.store.purgeRecipientsIn(tx, applicantId, this.clock.now());
+    if (counts.rows > 0)
+      this.log({
+        event: 'OUTBOX_PURGED_BY_ERASURE',
+        severity: 'P3',
+        rows: counts.rows,
+        receiptGroups: counts.receiptGroups,
+      });
   }
 }
 
@@ -80,6 +97,8 @@ export class OutboxDispatcher {
 
   async runOnce(): Promise<readonly DispatchOutcome[]> {
     const now = this.d.clock.now();
+    // a row whose attempt budget is spent dies BEFORE the claim: claiming it would break the attempts CHECK and abort the whole batch
+    for (const dead of await this.d.store.failExhausted(now)) await reportDeadRow(this.reporter, dead);
     const rows = await this.d.store.claimDue(now, BATCH, LEASE_MS);
     const out: DispatchOutcome[] = [];
     for (const row of rows) out.push(await this.dispatch(row));
@@ -120,6 +139,7 @@ export class OutboxDispatcher {
     if (address.kind !== 'ADDRESS') return this.fail(row, address.kind);
     const to = address.to;
     const rendered = await this.render(row);
+    if (rendered.kind === 'TRANSIENT') return this.retryOrExhaust(row, 'RENDER_TRANSIENT');
     if (rendered.kind !== 'MAIL') return this.fail(row, rendered.code);
     const mailText = rendered.mail;
     try {
@@ -148,14 +168,26 @@ export class OutboxDispatcher {
         await reportDeadRow(this.reporter, await store.hardBounce(row.id, this.d.clock.now()));
         return 'BOUNCED_HARD';
       }
-      const delay = row.attempts >= MAX_ATTEMPTS ? null : retryDelayMs(row.attempts);
-      if (delay === null) return this.fail(row, 'SEND_RETRIES_EXHAUSTED');
-      await store.requeue(row.id, 'SEND_TRANSIENT', new Date(this.d.clock.now().getTime() + delay));
-      return 'REQUEUED';
+      return this.retryOrExhaust(row, 'SEND_TRANSIENT');
     }
   }
 
-  /** A built-in key renders from the row; a registered key goes to its module's renderer. Anything that does not render is TEMPLATE_INVALID. */
+  /** A transient failure (the provider, or a renderer's source): back off, and at the end of the budget the row is a dead row. */
+  private async retryOrExhaust(
+    row: OutboxRow,
+    code: 'SEND_TRANSIENT' | 'RENDER_TRANSIENT',
+  ): Promise<DispatchOutcome> {
+    const delay = retryDelayMs(row.attempts);
+    if (delay === null) return this.fail(row, 'SEND_RETRIES_EXHAUSTED');
+    await this.d.store.requeue(row.id, code, new Date(this.d.clock.now().getTime() + delay));
+    return 'REQUEUED';
+  }
+
+  /**
+   * A built-in key renders from the row; a registered key goes to its module's renderer. TEMPLATE_INVALID is only an unknown key or a
+   * built-in key that does not render (null): both are deterministic. A throw is never the row's fault (the renderer reads live sources,
+   * so a database blip throws) and is retried (M-A1 F-2).
+   */
   private async render(row: OutboxRow): Promise<Rendered> {
     const { templates } = this.d;
     if (!templates.isKnown(row.templateKey)) return { kind: 'FAIL', code: 'TEMPLATE_INVALID' };
@@ -179,7 +211,7 @@ export class OutboxDispatcher {
       await this.d.onIncident(incidentOf('RENDER_SOURCE_CHANGED', row));
       return { kind: 'FAIL', code: 'RENDER_SOURCE_CHANGED' };
     } catch {
-      return { kind: 'FAIL', code: 'TEMPLATE_INVALID' };
+      return { kind: 'TRANSIENT' };
     }
   }
 

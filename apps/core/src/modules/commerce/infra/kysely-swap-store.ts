@@ -133,6 +133,7 @@ export class KyselySwapStore implements SwapStore {
         kind: 'SEND_RECEIPT',
         dedupeKey: `mail:swap-waived:${newItemId}`,
         orderId: order.id,
+        orderItemId: newItemId,
         paymentIntentId: null,
         reasonCode: 'SWAP_DELTA_WAIVED',
       });

@@ -29,6 +29,16 @@ matching sandbox image). Rebuild the image with `pnpm build` then `docker compos
   `packages/infra-adapters/**`, `packages/infra-ports/**` and tests. The parent pay invite (a bearer link) is commerce's own `InviteMailPort`, adapted in the composition and wrapped by the L0 guard.
 - **Local provider fake (TC-26 s3):** `MAIL_FAKE_EVENTS=auto|off` (default `auto`), `MAIL_FAKE_WEBHOOK_URL` (optional, honoured only with `auto`). `server.ts` defaults the target to its own port; the IT harness injects an in-process poster (no socket);
   `auto` with no URL and no poster fails the boot. `POST /api/v1/dev/mail/emit-event` exists only in `server.ts`'s local composition.
+- **M-A1 cycle 2 (review fixes):**
+  - **Stuck receipts:** `ReceiptGroupWatch` (`msg/app/receipt-watch.ts`, run by `runtime.sweep()` as `receiptWatch`) raises a P1 `RECEIPT_NOT_SENT` for a RECEIPT group still PENDING 60 s after its first row with nothing handed to the provider, and a P0
+    `RECEIPT_UNDELIVERED` after 15 min; the ticket key is `RECEIPT_AGE:<group>:<P1|P0>`, so a repeat sweep rolls the open ticket. `NO_RECIPIENT` raises its P1 inside the settlement transaction (`IncidentSinkPort.raiseIn`).
+  - **Early webhooks:** an event that matches no provider id while a SENDING row of that recipient (live lease, no id yet) exists is answered `503` and ledgers nothing; Svix redelivers the same event after `markSent`. The window is the live lease only.
+    The local fake redelivers on non-2xx like Svix (`SigningMailFake` timing: `eventDelayMs` 200, `retryDelayMs` 1000, `maxDeliveries` 5; tests pass `eventDelayMs: 0` to make the event outrun the send).
+  - **Renders and budgets:** a throwing renderer is `RENDER_TRANSIENT` (backoff, then `SEND_RETRIES_EXHAUSTED`); `TEMPLATE_INVALID` is only an unknown key or a built-in key whose variables do not fit. Rows already at 20 attempts die as dead rows
+    BEFORE the claim (`failExhausted`), so one row can never abort a batch.
+  - **Secrets:** `composition/msg-secrets.ts` refuses (boot fails) an empty / short / repeated / sequential / placeholder / typed-text msg secret: HMAC, unsubscribe and sealing keys >= 32 bytes (sealing exactly 32), the Resend `whsec_` >= 24 bytes decoded.
+  - **Payload allowlist:** each template key declares the payload keys it reads (COPY-U1 placeholders, composed variables, or `TemplateRenderer.payloadKeys`); enqueue refuses any other key. The waived-delta mail pins `university_name` / `program_name` at enqueue.
+  - Erasure purge logs `OUTBOX_PURGED_BY_ERASURE` (P3, counts only). The DELIVERY_PROOF `recipients` count is the live rows of the group (dead rows never got the receipt).
 - **Smoke s2:** a real paid order; the stamp arrives through the DELIVERED webhook and the elapsed time from the acknowledged Stripe webhook is printed and asserted against the 60 s budget.
 
 ## T5 M-C cycle 2 (TECH_CONSULT-14 + reviewer cycle 1): what changed, how to run it

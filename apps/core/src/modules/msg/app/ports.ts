@@ -80,6 +80,8 @@ export interface TemplateCatalog {
   isKnown(key: string): boolean;
   /** The renderer of a module-owned key; `undefined` for a built-in (COPY-U1 / composed) key. */
   rendererFor(key: string): TemplateRenderer | undefined;
+  /** The payload keys a row of this key may carry (the variables of its COPY-U1 text, or what its renderer declares): enqueue refuses any other. */
+  allowedPayloadKeys(key: string): ReadonlySet<string>;
   /** Renders a built-in key; `null` when the key is not built in or its variables do not fit. */
   renderBuiltIn(key: string, locale: Locale, payload: Readonly<Record<string, string>>): RenderedMail | null;
 }
@@ -102,6 +104,8 @@ export interface TemplateRenderer {
   readonly keys: readonly string[];
   /** Keys whose permanent bounce is a P1 on its own (an order-bound mail the portal cannot replace). */
   readonly p1OnBounce: readonly string[];
+  /** Per key: the only payload keys a row may carry (public facts the renderer reads; never free text). */
+  readonly payloadKeys: Readonly<Record<string, readonly string[]>>;
   render(row: RenderInput): Promise<RenderResult>;
 }
 
@@ -118,7 +122,12 @@ export interface OutboxStore {
     recipientHmac: string,
     sealed: ((id: string) => Buffer) | null,
   ): Promise<'ENQUEUED' | 'DUPLICATE'>;
-  /** Moves up to `limit` due rows to SENDING (lease `leaseMs`), attempt counter incremented; SKIP LOCKED. */
+  /**
+   * Due rows whose attempt budget is already spent (a SENDING row whose lease expired at the last attempt): they die as
+   * FAILED / SEND_RETRIES_EXHAUSTED, group-checked like any dead row. Claiming one would push `attempts` past its CHECK (M-A1 M-2).
+   */
+  failExhausted(now: Date): Promise<readonly DeadRowResult[]>;
+  /** Moves up to `limit` due rows (attempts still below the budget) to SENDING (lease `leaseMs`), attempt counter incremented; SKIP LOCKED. */
   claimDue(now: Date, limit: number, leaseMs: number): Promise<readonly OutboxRow[]>;
   /** The applicant's account address (APPLICANT rows) or `null` when the account is gone. */
   applicantEmail(applicantId: string): Promise<string | null>;
@@ -131,11 +140,28 @@ export interface OutboxStore {
   /** Transactional with the group check, like `markSuppressed`: a FAILED row is dead, and the last live row of a critical group falls back (TC-26 section 1). */
   markFailed(id: string, code: string, now: Date): Promise<DeadRowResult>;
   /** U-2: the applicant's waiting rows die as SOURCE_ERASED and no sealed address survives; groups are settled in the same transaction. */
-  purgeRecipientsIn(tx: TxScope, applicantId: string, now: Date): Promise<void>;
+  purgeRecipientsIn(tx: TxScope, applicantId: string, now: Date): Promise<PurgeCounts>;
   /** A transient send failure: back to the queue at `nextAttemptAt`. */
   requeue(id: string, code: string, nextAttemptAt: Date): Promise<void>;
   /** A permanent recipient rejection at the provider's door: the same effects as a hard-bounce webhook. */
   hardBounce(id: string, now: Date): Promise<DeadRowResult>;
+  /** RECEIPT groups still PENDING more than `minAgeS` after their first row was enqueued (the VÕS § 55 age alarm reads this). */
+  staleReceiptGroups(now: Date, minAgeS: number): Promise<readonly StaleReceiptGroup[]>;
+}
+
+/** What an erasure purge removed: counts only, never ids (the P3 `OUTBOX_PURGED_BY_ERASURE` log line). */
+export interface PurgeCounts {
+  readonly rows: number;
+  readonly receiptGroups: number;
+}
+
+/** A VÕS § 55 receipt group that has not been delivered: how long it has waited, and whether any of its mails reached the provider. */
+export interface StaleReceiptGroup {
+  readonly groupKey: string;
+  readonly orderId: string;
+  readonly ageS: number;
+  /** At least one row is SENT / DELIVERED / BOUNCED_SOFT: the provider has it. */
+  readonly handedOver: boolean;
 }
 
 /** An engineering-only fault of one row: its PII-free identity (TC-26 section 1). */

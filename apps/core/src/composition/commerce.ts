@@ -46,6 +46,7 @@ import {
   type RejectedWrite,
 } from '../modules/commerce/index.js';
 import { FieldDigester, KyselyComplianceStore } from '../modules/compliance/index.js';
+import type { IncidentSinkPort } from '../modules/ops/index.js';
 import { isMinor, type AccountEraser, type IdempotencyStore } from '../modules/identity/index.js';
 import type { CoreAdapters } from './adapters.js';
 
@@ -99,6 +100,8 @@ export async function wireCommerce(deps: {
   readonly idempotency: IdempotencyStore;
   /** The msg outbox the receipts are enqueued into (built first, see composition/msg.ts). */
   readonly outbox: MailOutboxPort;
+  /** The ops incident port (the receipt handler's NO_RECIPIENT alarm commits inside its settlement transaction). */
+  readonly incidents: IncidentSinkPort;
   readonly ipRef: (ip: string) => string;
   readonly log: (event: Record<string, unknown>) => void;
   /**
@@ -131,7 +134,14 @@ export async function wireCommerce(deps: {
   const queue = new ObligationQueue(db, log, writer);
   const store = new SettlementStore({ db, ids, clock, writer, digester, log });
   const paid = new PaidCommitter({ ids, clock, writer, hashSignal, config, log });
-  const receipts = new ReceiptHandler({ db, writer, outbox: deps.outbox, vendor: payments, log });
+  const receipts = new ReceiptHandler({
+    db,
+    writer,
+    outbox: deps.outbox,
+    incidents: deps.incidents,
+    vendor: payments,
+    log,
+  });
   const ineligibility = new KyselyScenarioAEntryStore(runner, ids, () => clock.now(), log);
   const apps = deps.wireApps(ineligibility, digester);
   const blueprint = apps.blueprint;

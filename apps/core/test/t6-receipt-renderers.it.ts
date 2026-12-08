@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { asTxScope, runTx } from '@prometheus/db';
 import { RECEIPT_TEMPLATE_KEYS, receiptRenderers } from '../src/modules/commerce/index.js';
 import { TemplateRegistry } from '../src/modules/msg/index.js';
 import { adminSql, commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
@@ -45,12 +46,12 @@ describe('[T6-M-A1c][TC-26] receipt renderers: drift, GONE and byte-identical re
         .filter((l) => l !== '');
     return { orderId, payer, rows };
   };
-  const dispatch = async (orderId: string) => {
+  const dispatch = async (orderId: string, keyPrefix = `receipt:${orderId}:`) => {
     const transport = h.runtime.adapters.mail;
     const original = transport.send.bind(transport);
     const mails: Array<{ to: string; subject: string; html: string }> = [];
     const send = vi.spyOn(transport, 'send').mockImplementation((m) => {
-      if (m.idempotencyKey.startsWith(`receipt:${orderId}:`)) mails.push(m);
+      if (m.idempotencyKey.startsWith(keyPrefix)) mails.push(m);
       return original(m);
     });
     try {
@@ -153,5 +154,82 @@ describe('[T6-M-A1c][TC-26] receipt renderers: drift, GONE and byte-identical re
     }
     expect(attempts).toHaveLength(2);
     expect(attempts[1]).toEqual(attempts[0]);
+  });
+
+  it('[F-3] the waived-delta mail prints the names pinned in its payload; the renderer never reads the wiki (the names below exist in no catalogue)', async () => {
+    const s = await c.buyer('tc26-pin');
+    const { orderId, intentId } = await c.placeOrder(s, [cat.t2, cat.t3]);
+    expect(await c.payStatus(intentId)).toBe('PAID');
+    await c.settle();
+    const key = `it-waived:${randomUUID()}`;
+    const email = adminSql(`SELECT personal_email FROM identity.applicant WHERE id = '${s.applicantId}'`);
+    await runTx(h.runtime.db, 'DEFAULT', (trx) =>
+      h.runtime.msg.enqueuer.enqueueIn(asTxScope(trx), {
+        idempotencyKey: key,
+        applicantId: s.applicantId,
+        orderId,
+        recipient: { role: 'APPLICANT', email },
+        channel: 'EMAIL',
+        purpose: 'TRANSACTIONAL',
+        templateKey: 'receipt.swap_delta_waived',
+        locale: 'en',
+        payload: { university_name: 'Pinned University', program_name: 'Pinned Programme' },
+      }),
+    );
+    const mails = await dispatch(orderId, key);
+    expect(mails).toHaveLength(1);
+    expect(mails[0]?.html).toContain('Pinned University');
+    expect(mails[0]?.html).toContain('Pinned Programme');
+    // CONTROL: a payload key the template does not take (the old `order_item_id`) is refused at enqueue
+    await expect(
+      runTx(h.runtime.db, 'DEFAULT', (trx) =>
+        h.runtime.msg.enqueuer.enqueueIn(asTxScope(trx), {
+          idempotencyKey: `${key}:old`,
+          applicantId: s.applicantId,
+          orderId,
+          recipient: { role: 'APPLICANT', email },
+          channel: 'EMAIL',
+          purpose: 'TRANSACTIONAL',
+          templateKey: 'receipt.swap_delta_waived',
+          locale: 'en',
+          payload: { order_item_id: randomUUID() },
+        }),
+      ),
+    ).rejects.toThrow(/does not take a payload key order_item_id/);
+  });
+
+  it('[F-1] a paid order with no address to mail settles NO_RECIPIENT and raises ONE P1 RECEIPT_NO_RECIPIENT with the settlement; CONTROL: an ordinary order raises none', async () => {
+    const ordinary = await enqueued('tc26-has-rcpt');
+    const s = await c.buyer('tc26-no-rcpt');
+    const { orderId, intentId } = await c.placeOrder(s, [cat.t2, cat.t3]);
+    expect(await c.payStatus(intentId)).toBe('PAID');
+    await c.settle();
+    const queued = adminSql(`SELECT count(*) FROM msg.outbox WHERE order_id = '${orderId}'`);
+    // the account is gone (U-2 nulls the order's applicant and addresses) before a second receipt obligation of the order runs
+    adminSql(`UPDATE commerce.order SET applicant_id = NULL WHERE id = '${orderId}'`);
+    // the order's receipt obligation runs again (a re-drive): re-open it with its timer
+    const obligationId = adminSql(
+      `SELECT id FROM commerce.settlement_obligation WHERE order_id = '${orderId}' AND kind = 'SEND_RECEIPT' AND reason_code = 'ENQUEUED'`,
+    );
+    adminSql(
+      `UPDATE commerce.settlement_obligation SET status = 'PENDING', reason_code = 'VOS55' WHERE id = '${obligationId}'`,
+    );
+    adminSql(
+      `UPDATE apps.due_timer SET fired_at = NULL, run_at = now() WHERE kind = 'COMMERCE_DRIVE' AND target_id = '${obligationId}'`,
+    );
+    await c.settle();
+    const count = (id: string): string =>
+      adminSql(
+        `SELECT count(*) FROM ops.discrepancy_ticket WHERE category = 'RECEIPT_NO_RECIPIENT' AND dedupe_key = 'RECEIPT_NO_RECIPIENT:${id}'`,
+      );
+    expect(
+      adminSql(
+        `SELECT status || '|' || reason_code FROM commerce.settlement_obligation WHERE id = '${obligationId}'`,
+      ),
+    ).toBe('SUCCEEDED|NO_RECIPIENT');
+    expect(count(orderId)).toBe('1');
+    expect(adminSql(`SELECT count(*) FROM msg.outbox WHERE order_id = '${orderId}'`)).toBe(queued);
+    expect(count(ordinary.orderId)).toBe('0');
+    adminSql(`DELETE FROM ops.discrepancy_ticket WHERE dedupe_key = 'RECEIPT_NO_RECIPIENT:${orderId}'`);
   });
 });

@@ -18,13 +18,14 @@ export function msgRoutes(webhooks: EmailWebhooks): RouteSpec[] {
       handler: async (c) => {
         const raw = await c.req.text();
         try {
-          return c.json({
-            outcome: await webhooks.handle(raw, {
-              id: c.req.header('svix-id'),
-              timestamp: c.req.header('svix-timestamp'),
-              signature: c.req.header('svix-signature'),
-            }),
+          const outcome = await webhooks.handle(raw, {
+            id: c.req.header('svix-id'),
+            timestamp: c.req.header('svix-timestamp'),
+            signature: c.req.header('svix-signature'),
           });
+          // Resend / Svix retry every non-2xx: an event that outran the send's own bookkeeping is delivered again (M-A1 H-1)
+          if (outcome === 'RETRY_LATER') throw new ApiError('SERVICE_UNAVAILABLE');
+          return c.json({ outcome });
         } catch (error) {
           if (error instanceof WebhookSignatureError) throw new ApiError('WEBHOOK_SIGNATURE_INVALID');
           throw error;

@@ -15,16 +15,30 @@ import {
   OutboxDispatcher,
   OutboxEnqueuer,
   OutboxPurger,
+  ReceiptGroupWatch,
   TemplateRegistry,
   msgRoutes,
   type DeliveryHooks,
   type MsgIncident,
+  type ReceiptAlarm,
 } from '../modules/msg/index.js';
-import { incidentKey, type IncidentSinkPort } from '../modules/ops/index.js';
+import { incidentKey, type Incident, type IncidentSinkPort } from '../modules/ops/index.js';
 import { toKysely } from '@prometheus/db';
 import type { CoreConfig } from '@prometheus/config';
 import type { RouteSpec } from '../http/context.js';
 import type { CoreAdapters } from './adapters.js';
+import { readMsgSecrets } from './msg-secrets.js';
+
+/** The ticket of a stuck receipt: one OPEN ticket per (group, level), so a sweep that finds it again rolls the counter instead of paging twice. */
+export function receiptAlarmIncident(alarm: ReceiptAlarm): Incident {
+  const base = {
+    dedupeKey: incidentKey('RECEIPT_AGE', alarm.groupKey, alarm.level),
+    summary: { groupKey: alarm.groupKey, orderId: alarm.orderId, ageS: alarm.ageS },
+  } as const;
+  return alarm.level === 'P0'
+    ? { priority: 'P0', category: 'RECEIPT_UNDELIVERED', ...base }
+    : { priority: 'P1', category: 'RECEIPT_NOT_SENT', ...base };
+}
 
 export interface MsgWiring {
   /** Other modules enqueue through this INSIDE their own transaction. */
@@ -35,6 +49,8 @@ export interface MsgWiring {
   readonly purger: OutboxPurger;
   readonly dispatcher: OutboxDispatcher;
   readonly webhooks: EmailWebhooks;
+  /** The VÕS § 55 receipt-age alarm; the runtime sweep runs it. */
+  readonly receiptWatch: ReceiptGroupWatch;
   routes(): readonly RouteSpec[];
 }
 
@@ -53,14 +69,12 @@ export async function wireMsg(deps: {
   readonly log: (event: Record<string, unknown>) => void;
 }): Promise<MsgWiring> {
   const { db, ids, clock, adapters, incidents, log } = deps;
-  const secret = (name: string) => adapters.secrets.getSecret(name);
-  const hasher = new HmacRecipientHasher(Buffer.from(await secret('msg_recipient_hmac_key'), 'base64url'));
-  const sealing = new AesGcmSealing(
-    new Map([[1, Buffer.from(await secret('msg_recipient_seal_key_1'), 'hex')]]),
-    1,
-  );
-  const unsubscribeKey = Buffer.from(await secret('unsubscribe_token_key'), 'base64url');
-  const digester = new FieldDigester(await secret('compliance_digest_key'));
+  // every key is validated (length, placeholders, repeats) before anything is built from it: a weak key must fail the boot, never sign
+  const keys = await readMsgSecrets(adapters.secrets);
+  const hasher = new HmacRecipientHasher(keys.recipientHmacKey);
+  const sealing = new AesGcmSealing(new Map([[1, keys.recipientSealKey]]), 1);
+  const { unsubscribeKey } = keys;
+  const digester = new FieldDigester(await adapters.secrets.getSecret('compliance_digest_key'));
   const store = new KyselyOutboxStore(db, ids);
   // the registry is built HERE and nowhere else: msg never imports a module (depcruise `msg-never-imports-modules`); a key without a renderer fails the boot
   const templates = new TemplateRegistry(
@@ -92,7 +106,7 @@ export async function wireMsg(deps: {
   const webhooks = new EmailWebhooks({
     store,
     hasher,
-    secret: await secret('resend_webhook_secret'),
+    secret: keys.resendWebhookSecret,
     unsubscribeKey,
     clock,
     hooks,
@@ -119,7 +133,7 @@ export async function wireMsg(deps: {
           payload: request.payload,
         }),
     },
-    purger: new OutboxPurger(store, clock),
+    purger: new OutboxPurger(store, clock, log),
     dispatcher: new OutboxDispatcher({
       store,
       templates,
@@ -135,6 +149,11 @@ export async function wireMsg(deps: {
       onIncident,
     }),
     webhooks,
+    receiptWatch: new ReceiptGroupWatch({
+      store,
+      clock,
+      onAlarm: (alarm) => incidents.raise(receiptAlarmIncident(alarm)),
+    }),
     routes: () => msgRoutes(webhooks),
   };
 }

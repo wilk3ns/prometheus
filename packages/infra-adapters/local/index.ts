@@ -8,6 +8,7 @@ export {
   FAKE_BOUNCE_RECIPIENT,
   SigningMailFake,
   signedMailEvent,
+  type MailEventTiming,
   type MailEventType,
   type SignedMailEvent,
 } from './mail-event-fake.js';

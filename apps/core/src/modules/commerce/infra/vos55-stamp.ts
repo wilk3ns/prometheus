@@ -16,7 +16,7 @@ export interface Vos55StampInput {
 /**
  * `vos_55_email_delivered_at` and the chained `DELIVERY_PROOF` (VÕS § 55), exactly once per order (idempotent: a second call finds the
  * stamp and does nothing). Its only caller is `recordReceiptDeliveredIn`, run by the first verified DELIVERED webhook of a RECEIPT group
- * inside the webhook transaction (T6 M-A1, TC-19 F-19, TC-26). An erased account (U-2) still gets its legally required proof, chained WITHOUT personal data.
+ * inside the webhook transaction (T6 M-A1, TC-19 F-19, TC-26). An erased account (U-2) still gets its legally required proof: the erasure already nulled the guardian and payer columns read here, so the chain carries no personal data without any branch of its own.
  */
 export async function stampVos55In(
   trx: Trx,
@@ -26,7 +26,7 @@ export async function stampVos55In(
   await lockOrder(trx, input.orderId);
   const cur = await trx
     .selectFrom('commerce.order')
-    .select(['vos_55_email_delivered_at', 'guardian_name', 'guardian_email', 'applicant_id', 'payer_email'])
+    .select(['vos_55_email_delivered_at', 'guardian_name', 'guardian_email', 'payer_email'])
     .where('id', '=', input.orderId)
     .executeTakeFirst();
   if (cur === undefined || cur.vos_55_email_delivered_at !== null) return;
@@ -35,7 +35,6 @@ export async function stampVos55In(
     .set({ vos_55_email_delivered_at: input.at })
     .where('id', '=', input.orderId)
     .execute();
-  const erased = cur.applicant_id === null;
   await appendAttestationIn(trx, d.digester, {
     id: d.ids.next(),
     orderId: input.orderId,
@@ -52,9 +51,9 @@ export async function stampVos55In(
     signedAtUtc: input.at,
     clientIp: null,
     userAgent: null,
-    cardholderEmail: erased ? null : cur.payer_email,
-    guardianName: erased ? null : cur.guardian_name,
-    guardianEmail: erased ? null : cur.guardian_email,
+    cardholderEmail: cur.payer_email,
+    guardianName: cur.guardian_name,
+    guardianEmail: cur.guardian_email,
     vos55EmailDeliveredAt: input.at,
   });
 }

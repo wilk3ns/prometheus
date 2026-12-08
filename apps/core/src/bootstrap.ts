@@ -228,6 +228,7 @@ export async function openCoreRuntime(
     adapters,
     idempotency: idempotencyStore,
     outbox: msg.receiptOutbox,
+    incidents,
     ipRef: (ip) => crypto.opaqueRef('pay-ip', ip),
     log,
     wireApps: (ineligibility, digester) =>
@@ -383,6 +384,8 @@ export async function openCoreRuntime(
         vaultRestart: () => vault.restartSweep(),
         vaultRetention: () => vault.retentionSweep(),
         settlementAudit: () => commerce.audit.run(clock.now()),
+        // TC-26 F-1: the VÕS § 55 receipt-age alarm (settle-on-enqueue removed it from the settlement audit)
+        receiptWatch: () => msg.receiptWatch.run(),
         // U-T4-1: paused erasure requests whose D3a blocks have cleared are executed by the system
         accountAutoErase: () => profile.autoErasePending(),
         // ENG-T5 H5: the vault's transactional blob-erasure outbox (also kicked after every erasure)

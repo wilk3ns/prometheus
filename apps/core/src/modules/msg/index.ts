@@ -11,6 +11,13 @@ export {
   type DispatcherDeps,
 } from './app/outbox-service.js';
 export {
+  ReceiptGroupWatch,
+  RECEIPT_P0_AGE_S,
+  RECEIPT_P1_AGE_S,
+  type ReceiptAlarm,
+  type ReceiptWatchDeps,
+} from './app/receipt-watch.js';
+export {
   EmailWebhooks,
   WebhookSignatureError,
   type ApplyOutcome,
@@ -23,6 +30,8 @@ export type {
   GroupKind,
   MsgIncident,
   OutboxStore,
+  PurgeCounts,
+  StaleReceiptGroup,
   RecipientHasher,
   RenderInput,
   RenderResult,

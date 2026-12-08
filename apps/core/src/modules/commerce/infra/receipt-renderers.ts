@@ -95,6 +95,7 @@ export function receiptRenderers(deps: ReceiptRendererDeps): readonly TemplateRe
   const vos55: TemplateRenderer = {
     keys: [RECEIPT_TEMPLATE.VOS55],
     p1OnBounce: [],
+    payloadKeys: { [RECEIPT_TEMPLATE.VOS55]: ['src_sha256'] },
     render: (row) =>
       withOrder(row, (order) => {
         const expected = receiptSourceSha256({
@@ -121,6 +122,7 @@ export function receiptRenderers(deps: ReceiptRendererDeps): readonly TemplateRe
   const orderMail = (key: string, kind: OrderMailKind): TemplateRenderer => ({
     keys: [key],
     p1OnBounce: P1_ON_BOUNCE_KEYS.filter((k) => k === key),
+    payloadKeys: { [key]: ['amount_cents'] },
     render: (row) =>
       withOrder(row, (order) =>
         renderOrderMail(kind, {
@@ -135,6 +137,7 @@ export function receiptRenderers(deps: ReceiptRendererDeps): readonly TemplateRe
   const outcomeMail = (key: string, choice: 'SWAP_CREDIT' | 'CARD_REFUND'): TemplateRenderer => ({
     keys: [key],
     p1OnBounce: P1_ON_BOUNCE_KEYS.filter((k) => k === key),
+    payloadKeys: { [key]: ['amount_cents'] },
     render: (row) =>
       withOrder(row, (order) =>
         renderRefundOrCredit({
@@ -148,27 +151,25 @@ export function receiptRenderers(deps: ReceiptRendererDeps): readonly TemplateRe
       ),
   });
 
-  /** B10: the receipt of a sub-EUR-0.50 swap difference waived by the company: the verbatim waived-delta footer, EUR 0.00. */
+  /** B10: the receipt of a sub-EUR-0.50 swap difference waived by the company: the verbatim waived-delta footer, EUR 0.00. Names come from the payload (pinned at enqueue). */
   const waivedDelta: TemplateRenderer = {
     keys: [RECEIPT_TEMPLATE.SWAP_DELTA_WAIVED],
     p1OnBounce: [],
+    payloadKeys: { [RECEIPT_TEMPLATE.SWAP_DELTA_WAIVED]: ['university_name', 'program_name'] },
     render: (row) =>
-      withOrder(row, async (order) => {
-        const itemId = row.payload['order_item_id'] ?? '';
-        const item = await db
-          .selectFrom('commerce.order_item as i')
-          .innerJoin('wiki.program as p', 'p.id', 'i.program_id')
-          .innerJoin('wiki.university as u', 'u.id', 'p.university_id')
-          .select(['p.name_en as program', 'u.name_en as university'])
-          .where('i.id', '=', itemId)
-          .executeTakeFirst();
+      withOrder(row, (order) => {
         const locale: Locale = row.locale;
         return renderReceipt({
           locale,
           orderRef: order.order_ref,
           studentFullName: order.applicant_name ?? '',
           grossCents: 0n,
-          lines: [{ name: `${item?.university ?? ''} — ${item?.program ?? ''}`, cashCents: 0n }],
+          lines: [
+            {
+              name: `${row.payload['university_name'] ?? ''} — ${row.payload['program_name'] ?? ''}`,
+              cashCents: 0n,
+            },
+          ],
           portalUrl: deps.appPublicOrigin,
           jurisdiction: '',
           azVatRegime: 'PRE_STS_BETA',

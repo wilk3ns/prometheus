@@ -1,4 +1,4 @@
-import { isCopyKey, renderCopy } from '@prometheus/copy';
+import { CopyRenderError, LOCALES, copyText, isCopyKey, placeholders, renderCopy } from '@prometheus/copy';
 import type { Locale, RenderedMail, TemplateCatalog, TemplateRenderer } from './ports.js';
 
 /**
@@ -17,7 +17,32 @@ const isBuiltIn = (key: string): boolean =>
 const escapeText = (value: string): string =>
   value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
+/** The variables a composed key reads (see {@link renderBuiltInTemplate}). */
+const COMPOSED_PAYLOAD_KEYS: Readonly<Record<ComposedTemplate, readonly string[]>> = {
+  'notice.scenario_a': ['university_name', 'reason'],
+  'notice.scenario_a_zero_cash': ['university_name'],
+};
+
+/** The placeholders of a COPY-U1 text, over every locale (the three locales of a key share their variables; the union is the safe allowlist). */
+function copyPlaceholders(key: Parameters<typeof copyText>[1]): ReadonlySet<string> {
+  return new Set(LOCALES.flatMap((locale) => placeholders(copyText(locale, key))));
+}
+
+/** `null` when the key is not built in or its variables do not fit the text (a mismatch is deterministic: a retry can never fix it). */
 export function renderBuiltInTemplate(
+  key: string,
+  locale: Locale,
+  payload: Readonly<Record<string, string>>,
+): RenderedMail | null {
+  try {
+    return renderBuiltInUnchecked(key, locale, payload);
+  } catch (error) {
+    if (error instanceof CopyRenderError) return null;
+    throw error;
+  }
+}
+
+function renderBuiltInUnchecked(
   key: string,
   locale: Locale,
   payload: Readonly<Record<string, string>>,
@@ -54,6 +79,8 @@ export class TemplateRegistry implements TemplateCatalog {
       for (const key of renderer.keys) {
         if (isBuiltIn(key) || this.byKey.has(key))
           throw new RangeError(`msg template key ${key} is already taken`);
+        if (renderer.payloadKeys[key] === undefined)
+          throw new RangeError(`msg template key ${key} declares no payload keys`);
         this.byKey.set(key, renderer);
       }
   }
@@ -70,6 +97,13 @@ export class TemplateRegistry implements TemplateCatalog {
 
   rendererFor(key: string): TemplateRenderer | undefined {
     return this.byKey.get(key);
+  }
+
+  allowedPayloadKeys(key: string): ReadonlySet<string> {
+    const renderer = this.byKey.get(key);
+    if (renderer !== undefined) return new Set(renderer.payloadKeys[key] ?? []);
+    if (isCopyKey(key)) return copyPlaceholders(key);
+    return new Set(COMPOSED_PAYLOAD_KEYS[key as ComposedTemplate] ?? []);
   }
 
   renderBuiltIn(key: string, locale: Locale, payload: Readonly<Record<string, string>>): RenderedMail | null {

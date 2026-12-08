@@ -14,6 +14,8 @@ export function incidentKey(kind: 'DOC_REDRIVE', documentId: string): IncidentKe
 export function incidentKey(kind: 'NOTICE_EXHAUSTED', dedupeKey: string): IncidentKey;
 export function incidentKey(kind: 'BOUNCE', deliveryGroupKey: string): IncidentKey;
 export function incidentKey(kind: 'EMAIL_ROW', outboxId: string, code: string): IncidentKey;
+export function incidentKey(kind: 'RECEIPT_AGE', deliveryGroupKey: string, level: 'P1' | 'P0'): IncidentKey;
+export function incidentKey(kind: 'RECEIPT_NO_RECIPIENT', orderId: string): IncidentKey;
 export function incidentKey(kind: string, subject: string, extra?: string): IncidentKey {
   const key = extra === undefined ? `${kind}:${subject}` : `${kind}:${subject}:${extra}`;
   if (key.length > 200) throw new RangeError('incident key too long');
@@ -61,6 +63,27 @@ export type Incident =
         readonly templateKey: string;
         readonly orderId: string | null;
       };
+    }
+  | {
+      /** A VÕS § 55 receipt group is older than 60 s and no mail of it has reached the provider (T4 M-l, TC-26 F-1). */
+      readonly priority: 'P1';
+      readonly category: 'RECEIPT_NOT_SENT';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly groupKey: string; readonly orderId: string; readonly ageS: number };
+    }
+  | {
+      /** A VÕS § 55 receipt group is still undelivered 15 minutes after it was enqueued: the legal proof is missing (T4 M-l). */
+      readonly priority: 'P0';
+      readonly category: 'RECEIPT_UNDELIVERED';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly groupKey: string; readonly orderId: string; readonly ageS: number };
+    }
+  | {
+      /** A paid order has no address to send its VÕS § 55 receipt to; the obligation settled without a mail. */
+      readonly priority: 'P1';
+      readonly category: 'RECEIPT_NO_RECIPIENT';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly orderId: string };
     };
 
 export interface IncidentSinkPort {

@@ -7,6 +7,8 @@ import { StripePayments } from '@prometheus/infra-adapters/stripe';
 import { OidcIdTokenVerifier } from '@prometheus/infra-adapters/oidc';
 import { ResendMailTransport } from '@prometheus/infra-adapters/mail';
 import { buildProdAdapters } from '../src/composition/prod.js';
+import { WeakSecretError, readMsgSecrets } from '../src/composition/msg-secrets.js';
+import { msgSecretsWith } from './support/msg-secrets.js';
 
 /**
  * [T3-G1] composition/prod.ts wires the PRODUCTION adapters only (pinned Google / Apple OIDC, Cloudflare
@@ -78,5 +80,39 @@ describe('[T3-G1][T4-G1] production composition', () => {
     expect(() => loadProdAdapterConfig({ ...env, VALKEY_URL: 'redis://cache:6379' })).toThrow(ConfigError);
     expect(() => loadProdAdapterConfig({ ...env, MAIL_PROVIDER: 'SMTP' })).toThrow(ConfigError);
     expect(loadProdAdapterConfig(env).mail.provider).toBe('RESEND');
+  });
+
+  /**
+   * [T6-M-A1][M-3] production reads the msg secrets through the very function `wireMsg` boots with (`readMsgSecrets`), from the secrets
+   * port the PRODUCTION adapters carry. Control: strong secrets pass. The boot of the whole composition is proven in `t6-msg-routes.it.ts`.
+   */
+  it('[M-3] the production secrets port refuses a weak or empty msg secret and accepts a strong one', async () => {
+    const eraser = (bucket: string) => ({
+      bucket,
+      deleteObject: () => Promise.resolve('ABSENT' as const),
+      listKeys: () => Promise.resolve([]),
+    });
+    const prodSecrets = (over: Parameters<typeof msgSecretsWith>[0]): SecretsPort => {
+      const msg = msgSecretsWith(over);
+      return { getSecret: (name) => secrets.getSecret(name).catch(() => msg.getSecret(name)) };
+    };
+    const read = async (over: Parameters<typeof msgSecretsWith>[0]) => {
+      const adapters = await buildProdAdapters(loadProdAdapterConfig(env), prodSecrets(over), {
+        quarantine: eraser('quarantine'),
+        cleanVault: eraser('clean-vault'),
+      });
+      try {
+        return await readMsgSecrets(adapters.secrets);
+      } finally {
+        await adapters.close();
+      }
+    };
+    expect((await read({})).unsubscribeKey.length).toBe(32);
+    await expect(read({ unsubscribe_token_key: '' })).rejects.toBeInstanceOf(WeakSecretError);
+    await expect(read({ unsubscribe_token_key: Buffer.alloc(32, 7).toString('base64url') })).rejects.toThrow(
+      /repeated/,
+    );
+    await expect(read({ resend_webhook_secret: 'whsec_AAAA' })).rejects.toThrow(/at least 24 bytes/);
+    await expect(read({ msg_recipient_seal_key_1: 'changeme' })).rejects.toBeInstanceOf(WeakSecretError);
   });
 });
