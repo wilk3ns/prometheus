@@ -92,6 +92,19 @@ export interface AppsCompiledBlueprint {
   wiki_versions_json: Json;
 }
 
+export interface AppsDocumentCorrectionRequest {
+  checklist_item_id: string;
+  created_at: Generated<Timestamp>;
+  expires_at: Generated<Timestamp>;
+  flag_code: string;
+  id: string;
+  opened_by_admin_id: string | null;
+  replacement_document_id: string | null;
+  resolved_at: Timestamp | null;
+  source: string;
+  status: Generated<string>;
+}
+
 export interface AppsDueTimer {
   cancelled_at: Timestamp | null;
   claimed_at: Timestamp | null;
@@ -337,6 +350,23 @@ export interface CommercePromoCode {
   partner_bounty_cents: Int8 | null;
 }
 
+export interface CommerceRefundApprovalRequest {
+  amount_eur_cents: Int8 | null;
+  approved_at: Timestamp | null;
+  approved_by_admin_id: string | null;
+  approved_by_operator: string | null;
+  approver_role: string | null;
+  category: string;
+  created_at: Generated<Timestamp>;
+  group_key: string;
+  id: string;
+  order_id: string;
+  order_item_id: string | null;
+  status: Generated<string>;
+  step_up_challenge_sha256: string | null;
+  ticket_ref: string | null;
+}
+
 export interface CommerceSettlementMutex {
   id: Generated<boolean>;
 }
@@ -360,6 +390,8 @@ export interface CommerceSettlementObligation {
   order_item_id: string | null;
   payment_intent_id: string | null;
   reason_code: string;
+  refund_approval_request_id: string | null;
+  released_at: Timestamp | null;
   status: Generated<string>;
   updated_at: Generated<Timestamp>;
   vendor_refund_id: string | null;
@@ -879,6 +911,7 @@ export interface MsgOutbox {
 }
 
 export interface MsgTelegramUpdateDedupe {
+  completed_at: Timestamp | null;
   received_at: Generated<Timestamp>;
   update_id: Int8;
 }
@@ -1457,6 +1490,7 @@ export interface DB {
   "apps.application": AppsApplication;
   "apps.checklist_item": AppsChecklistItem;
   "apps.compiled_blueprint": AppsCompiledBlueprint;
+  "apps.document_correction_request": AppsDocumentCorrectionRequest;
   "apps.due_timer": AppsDueTimer;
   "apps.slot_group": AppsSlotGroup;
   "apps.wiki_curator_request": AppsWikiCuratorRequest;
@@ -1475,6 +1509,7 @@ export interface DB {
   "commerce.parent_pay_link": CommerceParentPayLink;
   "commerce.payment_attempt_log": CommercePaymentAttemptLog;
   "commerce.promo_code": CommercePromoCode;
+  "commerce.refund_approval_request": CommerceRefundApprovalRequest;
   "commerce.settlement_mutex": CommerceSettlementMutex;
   "commerce.settlement_obligation": CommerceSettlementObligation;
   "commerce.settlement_resolution_audit": CommerceSettlementResolutionAudit;

@@ -68,8 +68,32 @@ function check0017(psql, database) {
   };
 }
 
+/**
+ * 0018 (`2026120800018`, T6 M-A3, TC-20 1.P): its `down` drops the refund-approval request table (an append-only approval record), the
+ * correction requests and the AWAITING_APPROVAL status. It is refused while any of that state exists. Counts only.
+ */
+export const CHECK_0018_QUERIES = [
+  ['REFUND_APPROVAL_REQUESTS', 'SELECT count(*) FROM commerce.refund_approval_request'],
+  ['DOCUMENT_CORRECTION_REQUESTS', 'SELECT count(*) FROM apps.document_correction_request'],
+  [
+    'AWAITING_APPROVAL_OBLIGATIONS',
+    "SELECT count(*) FROM commerce.settlement_obligation WHERE status = 'AWAITING_APPROVAL'",
+  ],
+];
+
+function check0018(psql, database) {
+  const hits = CHECK_0018_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0018_REFUND_APPROVAL_STATE_EXISTS',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
 /** Migration version (the filename prefix) -> check. */
-export const PREFLIGHTS = { 2026120700016: check0016, 2026120800017: check0017 };
+export const PREFLIGHTS = { 2026120700016: check0016, 2026120800017: check0017, 2026120800018: check0018 };
 
 /** `undefined` when the rollback of `version` may proceed (no check registered, or the check passed). */
 export function runPreflight(psql, database, version) {

@@ -17,6 +17,7 @@
     "test:it": "vitest run --project it",
     "db:migrate": "node scripts/db.mjs migrate",
     "db:rollback": "node scripts/db.mjs rollback",
+    "db:reset": "node scripts/db.mjs reset-local",
     "db:dev-roles": "node scripts/db.mjs dev-roles",
     "db:verify": "node scripts/db.mjs verify",
     "secrets:init-local": "node scripts/init-local-secrets.mjs",

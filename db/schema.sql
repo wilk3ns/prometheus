@@ -167,6 +167,22 @@ COMMENT ON EXTENSION vector IS 'vector data type and ivfflat and hnsw access met
 
 
 --
+-- Name: close_corrections_on_application_exit(); Type: FUNCTION; Schema: apps; Owner: -
+--
+
+CREATE FUNCTION apps.close_corrections_on_application_exit() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'apps', 'pg_temp'
+    AS $$
+BEGIN
+  UPDATE apps.document_correction_request r SET status = 'CLOSED', resolved_at = now()
+    FROM apps.checklist_item ci
+   WHERE ci.id = r.checklist_item_id AND ci.application_id = NEW.id AND r.status = 'OPEN';
+  RETURN NULL;
+END $$;
+
+
+--
 -- Name: stamp_application_closed_at(); Type: FUNCTION; Schema: apps; Owner: -
 --
 
@@ -181,6 +197,79 @@ BEGIN
   END IF;
   RETURN NEW;
 END $$;
+
+
+--
+-- Name: approve_refund_request(uuid, uuid, character); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.approve_refund_request(p_request_id uuid, p_admin_user_id uuid, p_step_up_challenge_sha256 character) RETURNS TABLE(obligation_id uuid, newly_approved boolean)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'commerce', 'ops', 'pg_temp'
+    AS $$
+DECLARE v_req commerce.refund_approval_request%ROWTYPE; v_admin ops.admin_user%ROWTYPE; v_payload_sha text;
+BEGIN
+  SELECT * INTO v_req FROM commerce.refund_approval_request WHERE id = p_request_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'REFUND_REQUEST_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
+  IF v_req.status = 'APPROVED' THEN
+    RETURN QUERY SELECT s.id, false FROM commerce.settlement_obligation s
+                  WHERE s.refund_approval_request_id = p_request_id ORDER BY s.id;
+    RETURN;
+  END IF;
+  SELECT * INTO v_admin FROM ops.admin_user WHERE id = p_admin_user_id;
+  IF NOT FOUND OR v_admin.status <> 'ACTIVE' OR v_admin.role NOT IN ('SUPER_ADMIN','OPS_MANAGER','FINANCE_ANALYST') THEN
+    RAISE EXCEPTION 'REFUND_APPROVER_ROLE' USING ERRCODE = '42501'; END IF;
+  -- B-4: a FULL_REFUND moves whatever Stripe holds on the intent, which the DB cannot bind: SUPER_ADMIN only
+  IF v_admin.role <> 'SUPER_ADMIN' AND (v_req.amount_eur_cents IS NULL
+       OR v_req.amount_eur_cents > coalesce(v_admin.refund_cap_eur_cents, 0)
+       OR EXISTS (SELECT 1 FROM commerce.settlement_obligation s
+                   WHERE s.refund_approval_request_id = p_request_id AND s.kind = 'FULL_REFUND')) THEN
+    RAISE EXCEPTION 'REFUND_APPROVAL_CAP_EXCEEDED' USING ERRCODE = '42501'; END IF;
+  -- JCS of {"amount_eur_cents","group_key","request_id"}: keys sorted, ASCII-only values (JCS == to_json here)
+  v_payload_sha := pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.format(
+      '{"amount_eur_cents":%s,"group_key":%s,"request_id":%s}',
+      coalesce(v_req.amount_eur_cents::text, 'null'), pg_catalog.to_json(v_req.group_key)::text,
+      pg_catalog.to_json(v_req.id::text)::text), 'UTF8')), 'hex');
+  IF NOT EXISTS (SELECT 1 FROM ops.admin_webauthn_challenge c
+                  WHERE c.challenge_sha256 = p_step_up_challenge_sha256 AND c.admin_user_id = p_admin_user_id
+                    AND c.purpose = 'STEP_UP' AND c.action_type = 'REFUND_APPROVE' AND c.payload_sha256 = v_payload_sha
+                    AND c.consumed_at = pg_catalog.now()) THEN
+    RAISE EXCEPTION 'REFUND_APPROVAL_STEP_UP_MISSING' USING ERRCODE = '42501'; END IF;
+  UPDATE commerce.refund_approval_request SET status = 'APPROVED', approved_at = now(), approved_by_admin_id = p_admin_user_id,
+         approver_role = v_admin.role, step_up_challenge_sha256 = p_step_up_challenge_sha256 WHERE id = p_request_id;
+  RETURN QUERY WITH u AS (
+    UPDATE commerce.settlement_obligation s SET status = 'PENDING', released_at = now(), updated_at = now()
+     WHERE s.refund_approval_request_id = p_request_id AND s.status = 'AWAITING_APPROVAL' RETURNING s.id)
+    SELECT u.id, true FROM u ORDER BY u.id;
+END $$;
+
+
+--
+-- Name: approve_refund_request_cli(uuid, text, text); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.approve_refund_request_cli(p_request_id uuid, p_operator text, p_ticket_ref text) RETURNS TABLE(obligation_id uuid, newly_approved boolean)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'commerce', 'pg_temp'
+    AS $_$
+DECLARE v_req commerce.refund_approval_request%ROWTYPE;
+BEGIN
+  IF p_operator IS NULL OR p_operator !~ '^[a-z0-9][a-z0-9._-]{2,63}$' OR p_ticket_ref IS NULL OR p_ticket_ref !~ '^OPS-[0-9]{1,8}$' THEN
+    RAISE EXCEPTION 'REFUND_CLI_ARGS_INVALID' USING ERRCODE = '22023'; END IF;
+  SELECT * INTO v_req FROM commerce.refund_approval_request WHERE id = p_request_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'REFUND_REQUEST_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
+  IF v_req.status = 'APPROVED' THEN
+    RETURN QUERY SELECT s.id, false FROM commerce.settlement_obligation s
+                  WHERE s.refund_approval_request_id = p_request_id ORDER BY s.id;
+    RETURN;
+  END IF;
+  UPDATE commerce.refund_approval_request SET status = 'APPROVED', approved_at = now(),
+         approved_by_operator = p_operator, ticket_ref = p_ticket_ref WHERE id = p_request_id;
+  RETURN QUERY WITH u AS (
+    UPDATE commerce.settlement_obligation s SET status = 'PENDING', released_at = now(), updated_at = now()
+     WHERE s.refund_approval_request_id = p_request_id AND s.status = 'AWAITING_APPROVAL' RETURNING s.id)
+    SELECT u.id, true FROM u ORDER BY u.id;
+END $_$;
 
 
 --
@@ -727,6 +816,130 @@ BEGIN
   END IF;
   RETURN NEW;
 END $$;
+
+
+--
+-- Name: guard_order_receipt_source(); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.guard_order_receipt_source() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'commerce', 'pg_temp'
+    AS $$
+BEGIN
+  IF OLD.paid_at IS NULL THEN RETURN NEW; END IF;
+  IF NEW.order_ref IS DISTINCT FROM OLD.order_ref OR NEW.gross_eur_cents IS DISTINCT FROM OLD.gross_eur_cents
+     OR (OLD.receipt_snapshot_json IS NOT NULL AND NEW.receipt_snapshot_json IS DISTINCT FROM OLD.receipt_snapshot_json) THEN
+    RAISE EXCEPTION 'ORDER_RECEIPT_SOURCE_IMMUTABLE' USING ERRCODE = '42501'; END IF;
+  RETURN NEW;
+END $$;
+
+
+--
+-- Name: guard_refund_approval_request(); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.guard_refund_approval_request() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'commerce', 'pg_temp'
+    AS $$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.status <> 'PENDING_APPROVAL' THEN
+      RAISE EXCEPTION 'REFUND_APPROVAL_INSERT_PENDING_ONLY' USING ERRCODE = '42501'; END IF;
+    RETURN NEW;
+  END IF;
+  IF TG_OP <> 'UPDATE' THEN RAISE EXCEPTION 'REFUND_APPROVAL_APPEND_ONLY' USING ERRCODE = '42501'; END IF;
+  IF OLD.status = 'APPROVED' OR current_user <> 'migrator'
+     OR (NEW.id, NEW.group_key, NEW.category, NEW.order_id, NEW.order_item_id, NEW.amount_eur_cents, NEW.created_at)
+        IS DISTINCT FROM (OLD.id, OLD.group_key, OLD.category, OLD.order_id, OLD.order_item_id, OLD.amount_eur_cents, OLD.created_at) THEN
+    RAISE EXCEPTION 'REFUND_APPROVAL_IMMUTABLE' USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END $$;
+
+
+--
+-- Name: guard_refund_obligation(); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.guard_refund_obligation() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'commerce', 'pg_temp'
+    AS $$
+DECLARE v_req record; v_sum bigint; v_order_pi text;
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.kind NOT IN ('FULL_REFUND','PARTIAL_REFUND') THEN RETURN NEW; END IF;
+    IF NEW.refund_approval_request_id IS NULL THEN
+      RAISE EXCEPTION 'REFUND_REQUIRES_PENDING_APPROVAL' USING ERRCODE = '42501'; END IF;
+    SELECT * INTO v_req FROM commerce.lock_refund_request(NEW.refund_approval_request_id);
+    IF NOT FOUND THEN RAISE EXCEPTION 'REFUND_REQUIRES_PENDING_APPROVAL' USING ERRCODE = '42501'; END IF;
+    -- B-6: a replay of an existing obligation is left to the UNIQUE(dedupe_key) arbiter (ON CONFLICT DO NOTHING, else 23505)
+    IF EXISTS (SELECT 1 FROM commerce.settlement_obligation s WHERE s.dedupe_key = NEW.dedupe_key) THEN RETURN NEW; END IF;
+    IF v_req.req_status <> 'PENDING_APPROVAL' OR NEW.status <> 'AWAITING_APPROVAL' OR NEW.released_at IS NOT NULL THEN
+      RAISE EXCEPTION 'REFUND_REQUIRES_PENDING_APPROVAL' USING ERRCODE = '42501'; END IF;
+    IF v_req.req_category = 'OPS_MANUAL' THEN
+      SELECT o.provider_payment_intent_id INTO v_order_pi FROM commerce."order" o WHERE o.id = v_req.req_order_id;
+    END IF;
+    IF (v_req.req_category IN ('SCENARIO_A_BUYER','SCENARIO_A_AUTO_14D')
+          AND (NEW.kind <> 'PARTIAL_REFUND' OR NEW.order_item_id IS DISTINCT FROM v_req.req_order_item_id))
+       OR (v_req.req_category = 'PAYMENT_INTEGRITY'
+          AND (NEW.kind <> 'FULL_REFUND' OR NEW.order_id IS DISTINCT FROM v_req.req_order_id
+               OR v_req.req_group_key IS DISTINCT FROM ('pi:' || NEW.payment_intent_id)))
+       OR (v_req.req_category = 'OPS_MANUAL'
+          AND (NEW.kind <> 'PARTIAL_REFUND' OR NEW.order_id IS DISTINCT FROM v_req.req_order_id
+               OR v_order_pi IS NULL OR NEW.payment_intent_id IS DISTINCT FROM v_order_pi)) THEN
+      RAISE EXCEPTION 'REFUND_REQUEST_MISMATCH' USING ERRCODE = '23514'; END IF;
+    IF NEW.kind = 'PARTIAL_REFUND' THEN
+      IF NEW.amount_eur_cents IS NULL THEN RAISE EXCEPTION 'REFUND_PARTIAL_AMOUNT_REQUIRED' USING ERRCODE = '23514'; END IF;
+      SELECT coalesce(sum(s.amount_eur_cents), 0) INTO v_sum FROM commerce.settlement_obligation s
+       WHERE s.refund_approval_request_id = NEW.refund_approval_request_id;
+      IF v_sum + NEW.amount_eur_cents > v_req.req_amount THEN   -- req_amount NOT NULL here (chk_rar_amount)
+        RAISE EXCEPTION 'REFUND_EXCEEDS_REQUEST' USING ERRCODE = '23514'; END IF;
+    END IF;
+    RETURN NEW;
+  END IF;
+  -- UPDATE
+  IF OLD.kind NOT IN ('FULL_REFUND','PARTIAL_REFUND') AND NEW.kind NOT IN ('FULL_REFUND','PARTIAL_REFUND') THEN RETURN NEW; END IF;
+  IF (NEW.kind, NEW.dedupe_key, NEW.order_id, NEW.order_item_id, NEW.payment_intent_id, NEW.amount_eur_cents, NEW.refund_approval_request_id)
+     IS DISTINCT FROM (OLD.kind, OLD.dedupe_key, OLD.order_id, OLD.order_item_id, OLD.payment_intent_id, OLD.amount_eur_cents, OLD.refund_approval_request_id) THEN
+    RAISE EXCEPTION 'REFUND_OBLIGATION_IMMUTABLE' USING ERRCODE = '42501'; END IF;
+  IF OLD.status <> 'AWAITING_APPROVAL' THEN
+    IF NEW.status = 'AWAITING_APPROVAL' THEN
+      RAISE EXCEPTION 'REFUND_CANNOT_RETURN_TO_APPROVAL' USING ERRCODE = '42501'; END IF;
+    IF NEW.released_at IS DISTINCT FROM OLD.released_at THEN
+      RAISE EXCEPTION 'REFUND_RELEASE_REQUIRES_APPROVAL' USING ERRCODE = '42501'; END IF;
+    RETURN NEW;
+  END IF;
+  -- OLD is AWAITING_APPROVAL: frozen (B-11), except the release to PENDING by an approval function
+  IF (pg_catalog.to_jsonb(NEW) - ARRAY['status','released_at','updated_at'])
+     IS DISTINCT FROM (pg_catalog.to_jsonb(OLD) - ARRAY['status','released_at','updated_at']) THEN
+    RAISE EXCEPTION 'REFUND_AWAITING_FROZEN' USING ERRCODE = '42501'; END IF;
+  IF NEW.status = 'AWAITING_APPROVAL' THEN
+    IF NEW.released_at IS NOT NULL THEN RAISE EXCEPTION 'REFUND_RELEASE_REQUIRES_APPROVAL' USING ERRCODE = '42501'; END IF;
+    RETURN NEW;
+  END IF;
+  IF current_user <> 'migrator' THEN
+    RAISE EXCEPTION 'REFUND_RELEASE_REQUIRES_APPROVAL' USING ERRCODE = '42501'; END IF;
+  IF NEW.status <> 'PENDING' OR NEW.released_at IS NULL
+     OR NOT EXISTS (SELECT 1 FROM commerce.refund_approval_request r
+                     WHERE r.id = OLD.refund_approval_request_id AND r.status = 'APPROVED') THEN
+    RAISE EXCEPTION 'REFUND_RELEASE_REQUIRES_APPROVAL' USING ERRCODE = '42501'; END IF;
+  RETURN NEW;
+END $$;
+
+
+--
+-- Name: lock_refund_request(uuid); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.lock_refund_request(p_request_id uuid) RETURNS TABLE(req_status text, req_category text, req_group_key text, req_amount bigint, req_order_id uuid, req_order_item_id uuid)
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'commerce', 'pg_temp'
+    AS $$
+  SELECT r.status, r.category, r.group_key, r.amount_eur_cents, r.order_id, r.order_item_id
+    FROM commerce.refund_approval_request r WHERE r.id = p_request_id FOR UPDATE OF r $$;
 
 
 --
@@ -1688,6 +1901,30 @@ CREATE TABLE apps.compiled_blueprint (
 
 
 --
+-- Name: document_correction_request; Type: TABLE; Schema: apps; Owner: -
+--
+
+CREATE TABLE apps.document_correction_request (
+    id uuid NOT NULL,
+    checklist_item_id uuid NOT NULL,
+    source text NOT NULL,
+    flag_code text NOT NULL,
+    status text DEFAULT 'OPEN'::text NOT NULL,
+    opened_by_admin_id uuid,
+    replacement_document_id uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone DEFAULT (now() + '30 days'::interval) NOT NULL,
+    resolved_at timestamp with time zone,
+    CONSTRAINT chk_dcr_resolved CHECK (((status = 'OPEN'::text) = (resolved_at IS NULL))),
+    CONSTRAINT chk_dcr_source CHECK (((source = 'STAFF'::text) = (opened_by_admin_id IS NOT NULL))),
+    CONSTRAINT chk_dcr_ttl CHECK (((expires_at > created_at) AND (expires_at <= (created_at + '30 days'::interval)))),
+    CONSTRAINT document_correction_request_flag_code_check CHECK ((flag_code = ANY (ARRAY['ILLEGIBLE'::text, 'EXPIRED'::text, 'WRONG_DOCUMENT'::text, 'TRANSLATION_REQUIRED'::text, 'CERTIFICATION_REQUIRED'::text, 'OTHER'::text]))),
+    CONSTRAINT document_correction_request_source_check CHECK ((source = ANY (ARRAY['STUDENT'::text, 'STAFF'::text]))),
+    CONSTRAINT document_correction_request_status_check CHECK ((status = ANY (ARRAY['OPEN'::text, 'VERIFIED'::text, 'DECLINED'::text, 'EXPIRED'::text, 'CLOSED'::text])))
+);
+
+
+--
 -- Name: due_timer; Type: TABLE; Schema: apps; Owner: -
 --
 
@@ -2107,6 +2344,39 @@ CREATE TABLE commerce.quote (
 
 
 --
+-- Name: refund_approval_request; Type: TABLE; Schema: commerce; Owner: -
+--
+
+CREATE TABLE commerce.refund_approval_request (
+    id uuid NOT NULL,
+    group_key text NOT NULL,
+    category text NOT NULL,
+    order_id uuid NOT NULL,
+    order_item_id uuid,
+    amount_eur_cents bigint,
+    status text DEFAULT 'PENDING_APPROVAL'::text NOT NULL,
+    approved_by_admin_id uuid,
+    approver_role text,
+    step_up_challenge_sha256 character(64),
+    approved_by_operator text,
+    ticket_ref text,
+    approved_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chk_rar_amount CHECK (((category = 'PAYMENT_INTEGRITY'::text) OR (amount_eur_cents IS NOT NULL))),
+    CONSTRAINT chk_rar_decision CHECK ((((status = 'PENDING_APPROVAL'::text) AND (approved_at IS NULL) AND (approved_by_admin_id IS NULL) AND (approver_role IS NULL) AND (step_up_challenge_sha256 IS NULL) AND (approved_by_operator IS NULL) AND (ticket_ref IS NULL)) OR ((status = 'APPROVED'::text) AND (approved_at IS NOT NULL) AND (((approved_by_admin_id IS NOT NULL) AND (approver_role IS NOT NULL) AND (step_up_challenge_sha256 IS NOT NULL) AND (approved_by_operator IS NULL) AND (ticket_ref IS NULL)) OR ((approved_by_operator IS NOT NULL) AND (ticket_ref IS NOT NULL) AND (approved_by_admin_id IS NULL) AND (approver_role IS NULL) AND (step_up_challenge_sha256 IS NULL)))))),
+    CONSTRAINT chk_rar_group CHECK ((((category = ANY (ARRAY['SCENARIO_A_BUYER'::text, 'SCENARIO_A_AUTO_14D'::text])) AND (order_item_id IS NOT NULL) AND (group_key = ('item:'::text || (order_item_id)::text))) OR ((category = 'PAYMENT_INTEGRITY'::text) AND (order_item_id IS NULL) AND (group_key ~~ 'pi:%'::text)) OR ((category = 'OPS_MANUAL'::text) AND (group_key = ('ops:'::text || (id)::text))))),
+    CONSTRAINT refund_approval_request_amount_eur_cents_check CHECK (((amount_eur_cents IS NULL) OR (amount_eur_cents > 0))),
+    CONSTRAINT refund_approval_request_approved_by_operator_check CHECK (((approved_by_operator IS NULL) OR (approved_by_operator ~ '^[a-z0-9][a-z0-9._-]{2,63}$'::text))),
+    CONSTRAINT refund_approval_request_approver_role_check CHECK (((approver_role IS NULL) OR (approver_role = ANY (ARRAY['SUPER_ADMIN'::text, 'OPS_MANAGER'::text, 'FINANCE_ANALYST'::text])))),
+    CONSTRAINT refund_approval_request_category_check CHECK ((category = ANY (ARRAY['SCENARIO_A_BUYER'::text, 'SCENARIO_A_AUTO_14D'::text, 'PAYMENT_INTEGRITY'::text, 'OPS_MANUAL'::text]))),
+    CONSTRAINT refund_approval_request_group_key_check CHECK ((group_key ~ '^(item:[0-9a-f-]{36}|pi:pi_[A-Za-z0-9_]{1,128}|ops:[0-9a-f-]{36})$'::text)),
+    CONSTRAINT refund_approval_request_status_check CHECK ((status = ANY (ARRAY['PENDING_APPROVAL'::text, 'APPROVED'::text]))),
+    CONSTRAINT refund_approval_request_step_up_challenge_sha256_check CHECK (((step_up_challenge_sha256 IS NULL) OR (step_up_challenge_sha256 ~ '^[0-9a-f]{64}$'::text))),
+    CONSTRAINT refund_approval_request_ticket_ref_check CHECK (((ticket_ref IS NULL) OR (ticket_ref ~ '^OPS-[0-9]{1,8}$'::text)))
+);
+
+
+--
 -- Name: settlement_mutex; Type: TABLE; Schema: commerce; Owner: -
 --
 
@@ -2142,7 +2412,11 @@ CREATE TABLE commerce.settlement_obligation (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     chargeback_activated_at timestamp with time zone,
+    refund_approval_request_id uuid,
+    released_at timestamp with time zone,
     CONSTRAINT chk_so_chargeback_activated_kind CHECK (((chargeback_activated_at IS NULL) OR (kind = 'DISPUTE'::text))),
+    CONSTRAINT chk_so_refund_needs_approval CHECK (((kind = ANY (ARRAY['FULL_REFUND'::text, 'PARTIAL_REFUND'::text])) = (refund_approval_request_id IS NOT NULL))),
+    CONSTRAINT chk_so_release_shape CHECK ((((status <> 'AWAITING_APPROVAL'::text) OR ((refund_approval_request_id IS NOT NULL) AND (released_at IS NULL))) AND ((refund_approval_request_id IS NULL) OR (status = 'AWAITING_APPROVAL'::text) OR (released_at IS NOT NULL)))),
     CONSTRAINT settlement_obligation_amount_eur_cents_check CHECK (((amount_eur_cents IS NULL) OR (amount_eur_cents > 0))),
     CONSTRAINT settlement_obligation_attempts_check CHECK ((attempts >= 0)),
     CONSTRAINT settlement_obligation_consecutive_failures_check CHECK ((consecutive_failures >= 0)),
@@ -2151,7 +2425,7 @@ CREATE TABLE commerce.settlement_obligation (
     CONSTRAINT settlement_obligation_kind_check CHECK ((kind = ANY (ARRAY['ORDER_PAID'::text, 'CLOSE_ORDER'::text, 'CANCEL_INTENT'::text, 'FULL_REFUND'::text, 'PARTIAL_REFUND'::text, 'DISPUTE'::text, 'SEND_RECEIPT'::text, 'RECORD_VAT_EVIDENCE'::text]))),
     CONSTRAINT settlement_obligation_last_error_check CHECK (((last_error IS NULL) OR ((length(last_error) <= 160) AND (POSITION(('@'::text) IN (last_error)) = 0)))),
     CONSTRAINT settlement_obligation_ops_resolution_check CHECK ((ops_resolution = ANY (ARRAY['CLAIM_IN_PROGRESS'::text, 'PAID_MANUALLY'::text, 'SETTLED_VIA_CHARGEBACK'::text, 'DISPUTE_WON_REFUND_ISSUED'::text, 'UNKNOWN_ORDER_REFUNDED'::text, 'UNKNOWN_ORDER_RETAINED'::text]))),
-    CONSTRAINT settlement_obligation_status_check CHECK ((status = ANY (ARRAY['PENDING'::text, 'VENDOR_PENDING'::text, 'SUCCEEDED'::text, 'MANUAL_PAYOUT_REQUIRED'::text])))
+    CONSTRAINT settlement_obligation_status_check CHECK ((status = ANY (ARRAY['AWAITING_APPROVAL'::text, 'PENDING'::text, 'VENDOR_PENDING'::text, 'SUCCEEDED'::text, 'MANUAL_PAYOUT_REQUIRED'::text])))
 );
 
 
@@ -3029,7 +3303,8 @@ CREATE TABLE msg.outbox (
 
 CREATE TABLE msg.telegram_update_dedupe (
     update_id bigint NOT NULL,
-    received_at timestamp with time zone DEFAULT now() NOT NULL
+    received_at timestamp with time zone DEFAULT now() NOT NULL,
+    completed_at timestamp with time zone
 );
 
 
@@ -4142,6 +4417,14 @@ ALTER TABLE ONLY apps.compiled_blueprint
 
 
 --
+-- Name: document_correction_request document_correction_request_pkey; Type: CONSTRAINT; Schema: apps; Owner: -
+--
+
+ALTER TABLE ONLY apps.document_correction_request
+    ADD CONSTRAINT document_correction_request_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: due_timer due_timer_dedupe_key_key; Type: CONSTRAINT; Schema: apps; Owner: -
 --
 
@@ -4371,6 +4654,30 @@ ALTER TABLE ONLY commerce.promo_code
 
 ALTER TABLE ONLY commerce.quote
     ADD CONSTRAINT quote_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: refund_approval_request refund_approval_request_group_key_key; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.refund_approval_request
+    ADD CONSTRAINT refund_approval_request_group_key_key UNIQUE (group_key);
+
+
+--
+-- Name: refund_approval_request refund_approval_request_pkey; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.refund_approval_request
+    ADD CONSTRAINT refund_approval_request_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: refund_approval_request refund_approval_request_step_up_challenge_sha256_key; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.refund_approval_request
+    ADD CONSTRAINT refund_approval_request_step_up_challenge_sha256_key UNIQUE (step_up_challenge_sha256);
 
 
 --
@@ -5404,10 +5711,24 @@ CREATE INDEX idx_wiki_verify_request_requested ON apps.wiki_verify_request USING
 
 
 --
+-- Name: ix_dcr_replacement; Type: INDEX; Schema: apps; Owner: -
+--
+
+CREATE INDEX ix_dcr_replacement ON apps.document_correction_request USING btree (replacement_document_id) WHERE (replacement_document_id IS NOT NULL);
+
+
+--
 -- Name: ix_wcr_inbox; Type: INDEX; Schema: apps; Owner: -
 --
 
 CREATE INDEX ix_wcr_inbox ON apps.wiki_curator_request USING btree (((kind = 'QUARANTINE_URGENT'::text)) DESC, created_at, id);
+
+
+--
+-- Name: uq_dcr_open_item; Type: INDEX; Schema: apps; Owner: -
+--
+
+CREATE UNIQUE INDEX uq_dcr_open_item ON apps.document_correction_request USING btree (checklist_item_id) WHERE (status = 'OPEN'::text);
 
 
 --
@@ -5586,6 +5907,20 @@ CREATE INDEX ix_payment_attempt_created ON commerce.payment_attempt_log USING bt
 
 
 --
+-- Name: ix_rar_queue; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE INDEX ix_rar_queue ON commerce.refund_approval_request USING btree (created_at) WHERE (status = 'PENDING_APPROVAL'::text);
+
+
+--
+-- Name: ix_so_refund_approval; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE INDEX ix_so_refund_approval ON commerce.settlement_obligation USING btree (refund_approval_request_id) WHERE (refund_approval_request_id IS NOT NULL);
+
+
+--
 -- Name: uq_order_open_swap_delta_item; Type: INDEX; Schema: commerce; Owner: -
 --
 
@@ -5712,6 +6047,13 @@ CREATE INDEX ix_conv_msg_thread ON msg.conversation_message USING btree (thread_
 
 
 --
+-- Name: ix_dgroup_receipt_pending; Type: INDEX; Schema: msg; Owner: -
+--
+
+CREATE INDEX ix_dgroup_receipt_pending ON msg.delivery_group USING btree (created_at) WHERE ((kind = 'RECEIPT'::text) AND (status = 'PENDING'::text));
+
+
+--
 -- Name: ix_outbox_applicant; Type: INDEX; Schema: msg; Owner: -
 --
 
@@ -5730,6 +6072,13 @@ CREATE INDEX ix_outbox_due ON msg.outbox USING btree (next_attempt_at) WHERE (st
 --
 
 CREATE INDEX ix_outbox_group ON msg.outbox USING btree (delivery_group_key) WHERE (delivery_group_key IS NOT NULL);
+
+
+--
+-- Name: ix_outbox_inflight; Type: INDEX; Schema: msg; Owner: -
+--
+
+CREATE INDEX ix_outbox_inflight ON msg.outbox USING btree (recipient_hmac) WHERE ((provider_message_id IS NULL) AND (status = ANY (ARRAY['SENDING'::text, 'QUEUED'::text])));
 
 
 --
@@ -6097,6 +6446,13 @@ ALTER INDEX tel.ix_tel_event_session ATTACH PARTITION tel.user_behavior_event_de
 
 
 --
+-- Name: application trg_application_close_corrections; Type: TRIGGER; Schema: apps; Owner: -
+--
+
+CREATE TRIGGER trg_application_close_corrections AFTER UPDATE OF status ON apps.application FOR EACH ROW WHEN (((old.status = 'SUBMITTED'::text) AND (new.status IS DISTINCT FROM 'SUBMITTED'::text))) EXECUTE FUNCTION apps.close_corrections_on_application_exit();
+
+
+--
 -- Name: application trg_application_closed_at; Type: TRIGGER; Schema: apps; Owner: -
 --
 
@@ -6160,6 +6516,27 @@ CREATE TRIGGER trg_order_item_baseline_frozen BEFORE UPDATE ON commerce.order_it
 
 
 --
+-- Name: order trg_order_receipt_source; Type: TRIGGER; Schema: commerce; Owner: -
+--
+
+CREATE TRIGGER trg_order_receipt_source BEFORE UPDATE ON commerce."order" FOR EACH ROW EXECUTE FUNCTION commerce.guard_order_receipt_source();
+
+
+--
+-- Name: refund_approval_request trg_rar_guard; Type: TRIGGER; Schema: commerce; Owner: -
+--
+
+CREATE TRIGGER trg_rar_guard BEFORE INSERT OR DELETE OR UPDATE ON commerce.refund_approval_request FOR EACH ROW EXECUTE FUNCTION commerce.guard_refund_approval_request();
+
+
+--
+-- Name: refund_approval_request trg_rar_no_trunc; Type: TRIGGER; Schema: commerce; Owner: -
+--
+
+CREATE TRIGGER trg_rar_no_trunc BEFORE TRUNCATE ON commerce.refund_approval_request FOR EACH STATEMENT EXECUTE FUNCTION commerce.guard_refund_approval_request();
+
+
+--
 -- Name: settlement_resolution_audit trg_res_audit_no_mut; Type: TRIGGER; Schema: commerce; Owner: -
 --
 
@@ -6171,6 +6548,13 @@ CREATE TRIGGER trg_res_audit_no_mut BEFORE DELETE OR UPDATE ON commerce.settleme
 --
 
 CREATE TRIGGER trg_res_audit_no_trunc BEFORE TRUNCATE ON commerce.settlement_resolution_audit FOR EACH STATEMENT EXECUTE FUNCTION commerce.forbid_audit_mutation();
+
+
+--
+-- Name: settlement_obligation trg_so_refund_guard; Type: TRIGGER; Schema: commerce; Owner: -
+--
+
+CREATE TRIGGER trg_so_refund_guard BEFORE INSERT OR UPDATE ON commerce.settlement_obligation FOR EACH ROW EXECUTE FUNCTION commerce.guard_refund_obligation();
 
 
 --
@@ -6502,6 +6886,30 @@ ALTER TABLE ONLY apps.compiled_blueprint
 
 
 --
+-- Name: document_correction_request document_correction_request_checklist_item_id_fkey; Type: FK CONSTRAINT; Schema: apps; Owner: -
+--
+
+ALTER TABLE ONLY apps.document_correction_request
+    ADD CONSTRAINT document_correction_request_checklist_item_id_fkey FOREIGN KEY (checklist_item_id) REFERENCES apps.checklist_item(id) ON DELETE CASCADE;
+
+
+--
+-- Name: document_correction_request document_correction_request_opened_by_admin_id_fkey; Type: FK CONSTRAINT; Schema: apps; Owner: -
+--
+
+ALTER TABLE ONLY apps.document_correction_request
+    ADD CONSTRAINT document_correction_request_opened_by_admin_id_fkey FOREIGN KEY (opened_by_admin_id) REFERENCES ops.admin_user(id);
+
+
+--
+-- Name: document_correction_request document_correction_request_replacement_document_id_fkey; Type: FK CONSTRAINT; Schema: apps; Owner: -
+--
+
+ALTER TABLE ONLY apps.document_correction_request
+    ADD CONSTRAINT document_correction_request_replacement_document_id_fkey FOREIGN KEY (replacement_document_id) REFERENCES vault.document(id) ON DELETE SET NULL;
+
+
+--
 -- Name: slot_group slot_group_applicant_id_fkey; Type: FK CONSTRAINT; Schema: apps; Owner: -
 --
 
@@ -6678,6 +7086,30 @@ ALTER TABLE ONLY commerce.quote
 
 
 --
+-- Name: refund_approval_request refund_approval_request_approved_by_admin_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.refund_approval_request
+    ADD CONSTRAINT refund_approval_request_approved_by_admin_id_fkey FOREIGN KEY (approved_by_admin_id) REFERENCES ops.admin_user(id);
+
+
+--
+-- Name: refund_approval_request refund_approval_request_order_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.refund_approval_request
+    ADD CONSTRAINT refund_approval_request_order_id_fkey FOREIGN KEY (order_id) REFERENCES commerce."order"(id);
+
+
+--
+-- Name: refund_approval_request refund_approval_request_order_item_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.refund_approval_request
+    ADD CONSTRAINT refund_approval_request_order_item_id_fkey FOREIGN KEY (order_item_id) REFERENCES commerce.order_item(id);
+
+
+--
 -- Name: settlement_obligation settlement_obligation_order_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
 --
 
@@ -6691,6 +7123,14 @@ ALTER TABLE ONLY commerce.settlement_obligation
 
 ALTER TABLE ONLY commerce.settlement_obligation
     ADD CONSTRAINT settlement_obligation_order_item_id_fkey FOREIGN KEY (order_item_id) REFERENCES commerce.order_item(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: settlement_obligation settlement_obligation_refund_approval_request_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.settlement_obligation
+    ADD CONSTRAINT settlement_obligation_refund_approval_request_id_fkey FOREIGN KEY (refund_approval_request_id) REFERENCES commerce.refund_approval_request(id);
 
 
 --
@@ -7334,10 +7774,33 @@ GRANT USAGE ON SCHEMA wiki TO wiki_writer;
 
 
 --
+-- Name: FUNCTION close_corrections_on_application_exit(); Type: ACL; Schema: apps; Owner: -
+--
+
+REVOKE ALL ON FUNCTION apps.close_corrections_on_application_exit() FROM PUBLIC;
+
+
+--
 -- Name: FUNCTION stamp_application_closed_at(); Type: ACL; Schema: apps; Owner: -
 --
 
 REVOKE ALL ON FUNCTION apps.stamp_application_closed_at() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION approve_refund_request(p_request_id uuid, p_admin_user_id uuid, p_step_up_challenge_sha256 character); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.approve_refund_request(p_request_id uuid, p_admin_user_id uuid, p_step_up_challenge_sha256 character) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.approve_refund_request(p_request_id uuid, p_admin_user_id uuid, p_step_up_challenge_sha256 character) TO ops_api;
+
+
+--
+-- Name: FUNCTION approve_refund_request_cli(p_request_id uuid, p_operator text, p_ticket_ref text); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.approve_refund_request_cli(p_request_id uuid, p_operator text, p_ticket_ref text) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.approve_refund_request_cli(p_request_id uuid, p_operator text, p_ticket_ref text) TO ops_admin;
 
 
 --
@@ -7410,6 +7873,35 @@ GRANT ALL ON FUNCTION commerce.credit_transition(p_head_id uuid, p_new_id uuid, 
 --
 
 REVOKE ALL ON FUNCTION commerce.freeze_order_item_baseline() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION guard_order_receipt_source(); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.guard_order_receipt_source() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION guard_refund_approval_request(); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.guard_refund_approval_request() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION guard_refund_obligation(); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.guard_refund_obligation() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION lock_refund_request(p_request_id uuid); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.lock_refund_request(p_request_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.lock_refund_request(p_request_id uuid) TO app_core;
 
 
 --
@@ -7656,6 +8148,69 @@ GRANT SELECT,INSERT ON TABLE apps.compiled_blueprint TO app_core;
 
 
 --
+-- Name: TABLE document_correction_request; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT SELECT ON TABLE apps.document_correction_request TO app_core;
+
+
+--
+-- Name: COLUMN document_correction_request.id; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT INSERT(id) ON TABLE apps.document_correction_request TO app_core;
+
+
+--
+-- Name: COLUMN document_correction_request.checklist_item_id; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT INSERT(checklist_item_id) ON TABLE apps.document_correction_request TO app_core;
+
+
+--
+-- Name: COLUMN document_correction_request.source; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT INSERT(source) ON TABLE apps.document_correction_request TO app_core;
+
+
+--
+-- Name: COLUMN document_correction_request.flag_code; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT INSERT(flag_code) ON TABLE apps.document_correction_request TO app_core;
+
+
+--
+-- Name: COLUMN document_correction_request.status; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(status) ON TABLE apps.document_correction_request TO app_core;
+
+
+--
+-- Name: COLUMN document_correction_request.opened_by_admin_id; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT INSERT(opened_by_admin_id) ON TABLE apps.document_correction_request TO app_core;
+
+
+--
+-- Name: COLUMN document_correction_request.replacement_document_id; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(replacement_document_id) ON TABLE apps.document_correction_request TO app_core;
+
+
+--
+-- Name: COLUMN document_correction_request.resolved_at; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(resolved_at) ON TABLE apps.document_correction_request TO app_core;
+
+
+--
 -- Name: TABLE due_timer; Type: ACL; Schema: apps; Owner: -
 --
 
@@ -7786,6 +8341,55 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE commerce.promo_code TO app_core;
 --
 
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE commerce.quote TO app_core;
+
+
+--
+-- Name: TABLE refund_approval_request; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT ON TABLE commerce.refund_approval_request TO app_core;
+
+
+--
+-- Name: COLUMN refund_approval_request.id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(id) ON TABLE commerce.refund_approval_request TO app_core;
+
+
+--
+-- Name: COLUMN refund_approval_request.group_key; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(group_key) ON TABLE commerce.refund_approval_request TO app_core;
+
+
+--
+-- Name: COLUMN refund_approval_request.category; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(category) ON TABLE commerce.refund_approval_request TO app_core;
+
+
+--
+-- Name: COLUMN refund_approval_request.order_id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(order_id) ON TABLE commerce.refund_approval_request TO app_core;
+
+
+--
+-- Name: COLUMN refund_approval_request.order_item_id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(order_item_id) ON TABLE commerce.refund_approval_request TO app_core;
+
+
+--
+-- Name: COLUMN refund_approval_request.amount_eur_cents; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(amount_eur_cents) ON TABLE commerce.refund_approval_request TO app_core;
 
 
 --
@@ -8174,6 +8778,20 @@ GRANT SELECT,INSERT,UPDATE ON TABLE msg.outbox TO app_core;
 --
 
 GRANT SELECT,INSERT,DELETE ON TABLE msg.telegram_update_dedupe TO app_core;
+
+
+--
+-- Name: COLUMN telegram_update_dedupe.received_at; Type: ACL; Schema: msg; Owner: -
+--
+
+GRANT UPDATE(received_at) ON TABLE msg.telegram_update_dedupe TO app_core;
+
+
+--
+-- Name: COLUMN telegram_update_dedupe.completed_at; Type: ACL; Schema: msg; Owner: -
+--
+
+GRANT UPDATE(completed_at) ON TABLE msg.telegram_update_dedupe TO app_core;
 
 
 --
@@ -8808,3 +9426,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026120700015
 -- 2026120700016
 -- 2026120800017
+-- 2026120800018

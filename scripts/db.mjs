@@ -3,6 +3,7 @@
 //   node scripts/db.mjs rollback  -> dbmate rollback (one step), after the rollback preflight of that migration (db-rollback-preflights.mjs)
 //   node scripts/db.mjs rollback-check [--version V] -> only the preflight (of the latest applied migration, or V); exit 1 when it refuses
 //   node scripts/db.mjs reset     -> drop + up; only for databases named *_it (integration tests)
+//   node scripts/db.mjs reset-local -> LOCAL PROFILE ONLY: drop the dev database, then `migrate` (0018 needs it once: pre-T6 refund rows fail it)
 //   node scripts/db.mjs dev-roles -> LOCAL PROFILE ONLY: dev passwords for dbos_sys, LOGIN roles ops_local / migrator_local (INHERIT FALSE, SET TRUE)
 //   node scripts/db.mjs verify    -> on a scratch database: up -> dump A -> down (ALL) -> up -> dump B;
 //                                    asserts A == B == committed db/schema.sql and Kysely types up to date
@@ -402,7 +403,13 @@ function assertT6Roles(db) {
 const command = process.argv[2];
 const database = required('PG_DATABASE');
 
-if (command === 'migrate') {
+if (command === 'migrate' || command === 'reset-local') {
+  // reset-local: LOCAL PROFILE ONLY. Drops the local dev database first, then migrates as usual.
+  if (command === 'reset-local') {
+    if ((process.env.INFRA_PROFILE ?? 'local') !== 'local')
+      throw new Error('db reset-local runs only with INFRA_PROFILE=local');
+    dbmate(database, 'drop');
+  }
   dbmate(database, 'up');
   dbosMigrate(database);
   writeFileSync(SCHEMA_FILE, dumpSchema(database));
@@ -524,6 +531,8 @@ if (command === 'migrate') {
     dbmate(scratch, 'drop');
   }
 } else {
-  console.error('usage: node scripts/db.mjs <migrate|rollback|rollback-check|reset|verify|dev-roles>');
+  console.error(
+    'usage: node scripts/db.mjs <migrate|reset-local|rollback|rollback-check|reset|verify|dev-roles>',
+  );
   process.exit(2);
 }
