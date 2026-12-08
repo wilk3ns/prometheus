@@ -184,7 +184,9 @@ describe('[T4-G5][M-B] CANCEL_INTENT split, reserved lane and orphan-intent swee
     new Date((await windowEnd(orderId)).getTime() + 25 * 60 * MIN);
   /** Runs the audit until `done` holds (the batch is shared with the other orders of the test database). */
   const sweepUntil = async (at: Date, done: () => Promise<boolean>) => {
-    for (let i = 0; i < 40; i += 1) {
+    // a batch is 20 orders, oldest first: every paid order of every file that ran before this one is swept ahead of this order, so the bound is
+    // generous (an early exit as soon as `done` holds: it costs nothing when the database is small)
+    for (let i = 0; i < 400; i += 1) {
       await h.runtime.commerce.audit.run(at);
       if (await done()) return;
     }
