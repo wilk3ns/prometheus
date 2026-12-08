@@ -101,8 +101,10 @@ describe('[T6-M-A1c][TC-26] receipt renderers: drift, GONE and byte-identical re
 
   it('DRIFT: the receipt facts change after the enqueue -> the row FAILS as RENDER_SOURCE_CHANGED, nothing is sent, ONE P1 ticket', async () => {
     const o = await enqueued('tc26-drift');
+    // the order's receipt source is immutable once paid (0018 C-4), so the drift is simulated on the promise side: the hash the outbox row
+    // recorded at enqueue no longer matches what the order says (the same fact the renderer detects when the source moves)
     adminSql(
-      `UPDATE commerce.order SET receipt_snapshot_json = jsonb_set(receipt_snapshot_json, '{tax_footer}', '"edited after the promise"') WHERE id = '${o.orderId}'`,
+      `UPDATE msg.outbox SET payload_json = jsonb_set(payload_json, '{src_sha256}', to_jsonb(repeat('0', 64))) WHERE order_id = '${o.orderId}' AND template_key = 'receipt.vos55'`,
     );
     const mails = await dispatch(o.orderId);
     expect(mails).toEqual([]);

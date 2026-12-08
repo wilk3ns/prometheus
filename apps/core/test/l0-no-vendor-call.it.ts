@@ -131,6 +131,7 @@ describe('[T4-G2][9.5] L0 no-vendor-call', () => {
       const o2 = await c.placeOrder(bad, [cat.t2, cat.t3]);
       c.fake().tamper(o2.intentId, { amountCents: 100n, pricedSha256: '0'.repeat(64) });
       await c.pay(o2.intentId);
+      await c.approveRefunds(); // FO-T6-1: the refund reaches the vendor only after staff approval
       await c.settle();
       await c.flushMail();
     } finally {
