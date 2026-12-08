@@ -9,7 +9,7 @@
   "scripts": {
     "build": "turbo run build",
     "typecheck": "turbo run typecheck",
-    "lint": "turbo run lint && pnpm run lint:deps && pnpm run format:check",
+    "lint": "turbo run lint && pnpm run lint:deps && pnpm run lint:fitness && pnpm run format:check",
     "lint:deps": "depcruise --config .dependency-cruiser.cjs packages apps",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
@@ -32,7 +32,8 @@
     "smoke:t4": "pnpm run build && node scripts/init-local-secrets.mjs && node scripts/with-local-env.mjs node --conditions=@prometheus/source --import tsx tests/e2e/smoke-t4.ts",
     "smoke:t5": "pnpm run build && node scripts/init-local-secrets.mjs && node scripts/with-local-env.mjs node --conditions=@prometheus/source --import tsx tests/e2e/smoke-t5.ts",
     "smoke:t6": "pnpm run build && node scripts/init-local-secrets.mjs && node scripts/with-local-env.mjs node --conditions=@prometheus/source --import tsx tests/e2e/smoke-t6.ts",
-    "smoke:t5:rekey": "node scripts/init-local-secrets.mjs && node scripts/with-local-env.mjs node --conditions=@prometheus/source --import tsx tests/e2e/smoke-t5.ts --rekey"
+    "smoke:t5:rekey": "node scripts/init-local-secrets.mjs && node scripts/with-local-env.mjs node --conditions=@prometheus/source --import tsx tests/e2e/smoke-t5.ts --rekey",
+    "lint:fitness": "node scripts/fitness/telegram-no-getfile.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

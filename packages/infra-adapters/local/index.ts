@@ -17,3 +17,4 @@ export { TurnstileTestFake, TURNSTILE_TEST_PASS_TOKEN } from './turnstile-test.j
 export { VoiceAgentFake, conversationIdFor, type VoiceFakeBehaviour } from './voice-fake.js';
 export { StripeFake, type FakeConfirmation, type SignedStripeEvent } from './stripe-fake.js';
 export { LocalEdgeContext } from './local-edge.js';
+export { TelegramFake, type FakeSentMessage, type FakeTelegramLog } from './telegram-fake.js';

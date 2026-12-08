@@ -16,7 +16,8 @@
         "mail/**",
         "elevenlabs/**",
         "valkey/**",
-        "sandbox/**"
+        "sandbox/**",
+        "telegram/**"
       ],
       "outputs": ["dist/**"]
     },
@@ -36,7 +37,8 @@
         "mail/**",
         "elevenlabs/**",
         "valkey/**",
-        "sandbox/**"
+        "sandbox/**",
+        "telegram/**"
       ]
     },
     "lint": {
@@ -53,7 +55,8 @@
         "mail/**",
         "elevenlabs/**",
         "valkey/**",
-        "sandbox/**"
+        "sandbox/**",
+        "telegram/**"
       ],
       "dependsOn": ["build"]
     }

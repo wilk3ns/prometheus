@@ -12,6 +12,7 @@
     "valkey",
     "stripe",
     "sandbox",
+    "telegram",
     "test"
   ]
 }

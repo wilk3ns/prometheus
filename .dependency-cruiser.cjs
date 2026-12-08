@@ -215,6 +215,23 @@ module.exports = {
       to: { path: '^packages/infra-ports/src/mail-transport[.]ts$' },
     },
     {
+      name: 'telegram-port-importers',
+      comment:
+        'the TelegramPort subpath is imported only by msg (the student bot), the composition (which also wires the send-only ops alert bot), the adapters and tests (TC-19 F-26)',
+      severity: 'error',
+      from: {
+        pathNot: [
+          '^apps/core/src/modules/msg/',
+          '^apps/core/src/composition/',
+          '^packages/infra-adapters/',
+          '^packages/infra-ports/',
+          '(^|/)test/',
+          '^tests/',
+        ],
+      },
+      to: { path: '^packages/infra-ports/src/telegram[.]ts$' },
+    },
+    {
       name: 'durable-is-leaf',
       comment:
         'apps/core/src/durable is the engine-facing funnel (Durable shapes, sanitation, keys): it never reaches a module, the composition or http (architect L-4)',

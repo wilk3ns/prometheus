@@ -16,6 +16,7 @@
     "elevenlabs",
     "valkey",
     "stripe",
-    "sandbox"
+    "sandbox",
+    "telegram"
   ]
 }

@@ -1,5 +1,6 @@
 import js from '@eslint/js';
 import tseslint from 'typescript-eslint';
+import { NO_FILE_DOWNLOAD, NO_TELEGRAM_HOST } from './eslint.telegram-rules.js';
 
 export default tseslint.config(
   {
@@ -35,7 +36,18 @@ export default tseslint.config(
       // `_`-prefixed parameters are the gate rest-arguments of the durable helpers (`...durable: AssertDurable<T>`): type-only by design
       '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
       'no-console': 'off',
+      'no-restricted-syntax': ['error', ...NO_FILE_DOWNLOAD, ...NO_TELEGRAM_HOST],
     },
+  },
+  {
+    // the Telegram adapter is the one place that names the Bot API host; the file-download ban still applies to it
+    files: ['packages/infra-adapters/telegram/**/*.ts'],
+    rules: { 'no-restricted-syntax': ['error', ...NO_FILE_DOWNLOAD] },
+  },
+  {
+    // the failing controls of the Telegram bans (ESLint and the fitness script) hold the banned strings on purpose
+    files: ['**/test/fixtures/telegram/**'],
+    rules: { 'no-restricted-syntax': 'off' },
   },
   {
     files: ['**/test/**/*.ts'],
