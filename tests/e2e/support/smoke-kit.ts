@@ -437,10 +437,15 @@ export class CoreProcess {
   private tail = '';
   private readonly proc: ChildProcess;
 
-  private constructor(entry: string, sweepIntervalMs: string) {
+  private constructor(entry: string, sweepIntervalMs: string | undefined, extraEnv: NodeJS.ProcessEnv) {
     this.proc = spawn(process.execPath, [entry], {
       cwd: ROOT,
-      env: { ...process.env, CORE_HTTP_PORT: PORT, CORE_SWEEP_INTERVAL_MS: sweepIntervalMs },
+      env: {
+        ...process.env,
+        CORE_HTTP_PORT: PORT,
+        ...(sweepIntervalMs === undefined ? {} : { CORE_SWEEP_INTERVAL_MS: sweepIntervalMs }),
+        ...extraEnv,
+      },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     const keep = (d: Buffer): void => {
@@ -450,12 +455,17 @@ export class CoreProcess {
     this.proc.stderr?.on('data', keep);
   }
 
-  static async start(entry: string, sweepIntervalMs: string): Promise<CoreProcess> {
+  /** `sweepIntervalMs` unset keeps the core's own default; `extraEnv` is for the stage that needs a catalogue or a cassette directory. */
+  static async start(
+    entry: string,
+    sweepIntervalMs?: string,
+    extraEnv: NodeJS.ProcessEnv = {},
+  ): Promise<CoreProcess> {
     if (await portInUse())
       throw new StepFailed(
         `port ${PORT} is already in use before the core started (a stale core or another process owns it)`,
       );
-    return new CoreProcess(entry, sweepIntervalMs);
+    return new CoreProcess(entry, sweepIntervalMs, extraEnv);
   }
 
   /** The last 4 kB the core wrote to stdout/stderr. */

@@ -7,7 +7,6 @@
  * Students: R (referrer), A (the main journey), M (a master's applicant: the essay), U2 (Scenario A, refund, erasure).
  * Exits 0 only when every step passes; a failure prints the step and the evidence.
  */
-import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -23,7 +22,6 @@ import { computeVatCreditNoteReduction } from '../../apps/core/src/modules/comme
 import { GOLDEN_FILES, goldenPath, seedPath } from './test/support/golden.js';
 import {
   ROOT,
-  PORT,
   SEASON,
   StepFailed,
   adminQuery,
@@ -44,6 +42,7 @@ import {
   confirmAndDeliverIntent,
   waitFor,
   type Student,
+  CoreProcess,
 } from './support/smoke-kit.js';
 import {
   APPLICANT_A,
@@ -73,7 +72,6 @@ import {
 const CLI = `${ROOT}apps/wiki-curator/dist/cli.js`;
 const CORE = `${ROOT}apps/core/dist/server.js`;
 const CHAIN_VERIFY = `${ROOT}apps/core/dist/cli/chain-verify.js`;
-const BASE = `http://127.0.0.1:${PORT}`;
 const FINAL = ['VALIDATED', 'REJECTED', 'NEEDS_HUMAN_GLANCE'];
 const DOC_ISSUE_SUBJECT = 'Issue found with';
 const READY_SUBJECT = 'Open your Submission Pack';
@@ -335,8 +333,7 @@ async function main(): Promise<void> {
     password: secret('app_core_db_password'),
     applicationName: 'smoke-t5',
   });
-  let core: ReturnType<typeof spawn> | undefined;
-  let coreErr = '';
+  let core: CoreProcess | undefined;
   let aNeedles: string[] = [];
   let u2Doc = '';
   try {
@@ -358,32 +355,15 @@ async function main(): Promise<void> {
       essayCassette(letterText, { ...programme, admission_season: SEASON }),
     ]);
 
-    core = spawn(process.execPath, [CORE], {
-      cwd: ROOT,
-      env: {
-        ...process.env,
-        CORE_HTTP_PORT: PORT,
-        CORE_SWEEP_INTERVAL_MS: '0',
-        // the referral journey runs on the ordinary Option C catalogue; the founding-beta discount blocks peer-referral codes by design
-        FOUNDING_BETA_ENABLED: 'false',
-        PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE',
-        AI_CASSETTE_DIR: cassetteDir,
-      },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    core.stderr?.on('data', (d: Buffer) => {
-      coreErr = (coreErr + d.toString()).slice(-4_000);
+    core = await CoreProcess.start(CORE, '0', {
+      // the referral journey runs on the ordinary Option C catalogue; the founding-beta discount blocks peer-referral codes by design
+      FOUNDING_BETA_ENABLED: 'false',
+      PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE',
+      AI_CASSETTE_DIR: cassetteDir,
     });
     const proc = core;
     await step('1f start apps/core (dist, local composition, replay cassettes)', () =>
-      waitFor('core health', 30_000, async () => {
-        if (proc.exitCode !== null) throw new StepFailed(`core exited early (code ${proc.exitCode})`);
-        try {
-          return (await fetch(`${BASE}/healthz`)).ok ? true : undefined;
-        } catch {
-          return undefined;
-        }
-      }),
+      proc.waitHealthy(30_000),
     );
 
     // ---- 2: A signs in, the Profile Gate, intake, matches ----
@@ -1189,10 +1169,10 @@ async function main(): Promise<void> {
     });
     log(`total ${Math.round((Date.now() - started) / 1000)} s`);
   } catch (error) {
-    if (coreErr !== '') log(`core stderr tail: ${coreErr.slice(-1_500)}`);
+    if (core !== undefined && core.output !== '') log(`core output tail: ${core.output.slice(-1_500)}`);
     throw error;
   } finally {
-    core?.kill('SIGTERM');
+    core?.stop();
     await db.destroy();
     // the Wiki ends as the golden record says, whatever happened above
     try {

@@ -46,6 +46,7 @@ import {
   voiceIntake,
   waitFor,
 } from './support/smoke-kit.js';
+import { MUTE_TOKEN_TTL_MS, signMuteToken } from '../../apps/core/src/modules/msg/domain/mute-token.js';
 
 setSmokeTag('t6');
 const log = (line: string): void => console.log(`[smoke:t6] ${line}`);
@@ -608,12 +609,283 @@ async function stageS2b(): Promise<void> {
   }
 }
 
+/**
+ * s3 (M-A3b, TC-19 section 6 exit gate): the WF-21 durable timers on the REAL core process (dist, 1 s sweep). (1) A voice slot arms ONE
+ * `VOICE_SESSION_TIMEOUT` timer in its claim transaction; once the slot's TTL passes the timer releases it EXPIRED. (2) A paid WUT order
+ * resolves its checklist, which carries `ON_ARRIVAL` items that gate nothing. (3) The application is submitted and the student mutes the
+ * portal-check reminder with ONE signed tap (no outcome needed; a forged token is refused). (4) With every application closed, the
+ * closed-without-decision purge clock (`last closed_at + 90 d`, whole seconds) is armed as a WARNING and a DUE timer, and the DUE fire
+ * removes the document. The setup is SQL-assisted where the product has no path yet (documents, closing, back-dating); each assertion reads
+ * what the real code did.
+ */
+async function stageS3(): Promise<void> {
+  await step('s3.0 seed allowlist + import the golden WUT / PoliMi nodes (idempotent)', () => {
+    run(process.execPath, [CLI, 'seed', '--file', seedPath()]);
+    for (const file of GOLDEN_FILES)
+      run(process.execPath, [CLI, 'import-golden', '--file', goldenPath(file)]);
+  });
+  const core = await CoreProcess.start(CORE, '1000');
+  let applicantId = '';
+  let timerApplicant = '';
+  try {
+    await step('s3.1 start apps/core (dist; the 1 s sweep runs the due timers)', () =>
+      core.waitHealthy(30_000),
+    );
+
+    // ---- 1: the voice slot timer
+    await step(
+      's3.2 a voice slot arms ONE VOICE_SESSION_TIMEOUT timer; at its TTL the timer releases the slot EXPIRED',
+      async () => {
+        const v = await signIn('s3voice', '203.0.113.71');
+        timerApplicant = v.applicantId;
+        expectStatus(
+          await completeProfile(v, { fullNameLatin: 'Aysel Karimova', dob: '1999-02-03' }),
+          200,
+          'profile',
+        );
+        const start = expectStatus(
+          await api('POST', '/api/v1/intake/sessions', {
+            token: v.token,
+            idem: true,
+            body: {
+              modality: 'VOICE',
+              language: 'en',
+              ai_disclosure_acknowledged: true,
+              disclosure_copy_sha256: copySha256('en', 'intake.voice.ai_banner'),
+              store_audio: false,
+              turnstile_token: 'XXXX.DUMMY.TOKEN.XXXX',
+            },
+          }),
+          201,
+          'voice mint',
+        );
+        const slot = String(start.body['session_id']);
+        check(
+          adminQuery(
+            `SELECT count(*) FROM apps.due_timer WHERE kind = 'VOICE_SESSION_TIMEOUT' AND target_id = '${slot}'`,
+          ) === '1',
+          'exactly one VOICE_SESSION_TIMEOUT timer for the slot',
+        );
+        check(
+          adminQuery(`SELECT released_at IS NULL FROM intake.voice_slot WHERE id = '${slot}'`) === 't',
+          'the slot is held until its TTL (CONTROL: the timer is not due yet)',
+        );
+        adminQuery(
+          `UPDATE intake.voice_slot SET expires_at = now() - interval '1 minute' WHERE id = '${slot}'`,
+        );
+        adminQuery(
+          `UPDATE apps.due_timer SET run_at = now() - interval '1 minute' WHERE kind = 'VOICE_SESSION_TIMEOUT' AND target_id = '${slot}'`,
+        );
+        await waitFor('the timer releases the slot', 30_000, () =>
+          adminQuery(`SELECT coalesce(release_reason, '-') FROM intake.voice_slot WHERE id = '${slot}'`) ===
+          'EXPIRED'
+            ? true
+            : undefined,
+        );
+        check(
+          adminQuery(
+            `SELECT fired_at IS NOT NULL FROM apps.due_timer WHERE kind = 'VOICE_SESSION_TIMEOUT' AND target_id = '${slot}'`,
+          ) === 't',
+          'the timer is fired',
+        );
+      },
+    );
+
+    // ---- 2: a paid WUT order resolves; ON_ARRIVAL items on the checklist
+    const student = await step('s3.3 adult student: sign-in, intake, WUT order paid', async () => {
+      const s = await signIn('s3wut', '203.0.113.72');
+      applicantId = s.applicantId;
+      expectStatus(
+        await completeProfile(s, { fullNameLatin: 'Elchin Mammadov', dob: '1999-05-04' }),
+        200,
+        'profile',
+      );
+      const matches = (await voiceIntake(s, 'BACHELOR_ATTESTAT')).map((m) => String(m['program_id']));
+      check(matches.includes(WUT), `${WUT} is matched`, matches);
+      const quote = expectStatus(
+        await api('POST', '/api/v1/cart/quote', {
+          token: s.token,
+          idem: true,
+          body: { items: [{ program_id: WUT, admission_season: SEASON }] },
+        }),
+        201,
+        'quote',
+      ).body;
+      const order = expectStatus(
+        await api('POST', '/api/v1/orders', {
+          token: s.token,
+          idem: true,
+          body: { quote_id: quote['quote_id'], attestations: attestations() },
+          headers: { 'x-test-ip-country': 'AZ', 'cf-connecting-ip': s.ip },
+        }),
+        201,
+        'order',
+      ).body;
+      const id = String(order['order_id']);
+      const intent = adminQuery(`SELECT provider_payment_intent_id FROM commerce.order WHERE id = '${id}'`);
+      await confirmAndDeliverIntent(s.email, intent, `fp_smoke6s3_${randomUUID().slice(0, 8)}`);
+      return s;
+    });
+    const appId = await step(
+      's3.4 WF-02 resolves the WUT application; its checklist carries ON_ARRIVAL items that gate nothing',
+      async () => {
+        const id = await waitFor('the WUT application is COLLECTING_DOCS', 60_000, () => {
+          const row = adminQuery(
+            `SELECT id || '|' || status FROM apps.application WHERE applicant_id = '${student.applicantId}' AND program_id = '${WUT}'`,
+          );
+          return row.endsWith('|COLLECTING_DOCS') ? row.split('|')[0] : undefined;
+        });
+        const onArrival = adminQuery(
+          `SELECT count(*) FROM apps.checklist_item WHERE application_id = '${String(id)}' AND phase = 'ON_ARRIVAL'`,
+        );
+        check(Number(onArrival) >= 1, 'the checklist has ON_ARRIVAL items', onArrival);
+        return String(id);
+      },
+    );
+
+    // ---- 3: submit, then ONE signed tap mutes the portal-check reminder
+    await step(
+      's3.5 the application is submitted: the 7-day portal check is armed; ONE signed tap mutes it (no outcome); a forged token is refused',
+      async () => {
+        adminQuery(
+          `UPDATE apps.checklist_item SET status = 'VALIDATED' WHERE application_id = '${appId}' AND phase = 'SUBMISSION'`,
+        );
+        adminQuery(`UPDATE apps.application SET status = 'READY_TO_SUBMIT' WHERE id = '${appId}'`);
+        check(
+          Number(
+            adminQuery(
+              `SELECT count(*) FROM apps.checklist_item WHERE application_id = '${appId}' AND phase = 'ON_ARRIVAL' AND status <> 'VALIDATED'`,
+            ),
+          ) >= 1,
+          'ON_ARRIVAL items are still open when the application is submitted: they gate nothing',
+        );
+        expectStatus(
+          await api('POST', `/api/v1/applications/${appId}/mark-submitted`, {
+            token: student.token,
+            idem: true,
+            body: {},
+          }),
+          200,
+          'mark-submitted',
+        );
+        check(
+          adminQuery(
+            `SELECT count(*) FROM apps.due_timer WHERE kind = 'PORTAL_CHECK_7D' AND target_id = '${appId}' AND fired_at IS NULL AND cancelled_at IS NULL`,
+          ) === '1',
+          'one PORTAL_CHECK_7D timer is pending',
+        );
+        const key = Buffer.from(secret('reminder_mute_key').trim(), 'base64url');
+        const token = signMuteToken(key, {
+          applicationId: appId,
+          expiresAt: new Date(Date.now() + MUTE_TOKEN_TTL_MS),
+        });
+        const forged = expectStatus(
+          await api('POST', '/api/v1/public/reminders/mute', { body: { token: `${token}x` } }),
+          404,
+          'forged mute',
+        );
+        check(forged.status === 404, 'a forged token is a uniform 404');
+        check(
+          adminQuery(`SELECT portal_reminders_enabled FROM apps.application WHERE id = '${appId}'`) === 't',
+          'CONTROL: the refused call changed nothing',
+        );
+        expectStatus(
+          await api('POST', '/api/v1/public/reminders/mute', { body: { token } }),
+          200,
+          'mute (first tap, no outcome)',
+        );
+        check(
+          adminQuery(`SELECT portal_reminders_enabled FROM apps.application WHERE id = '${appId}'`) === 'f',
+          'reminders are off after the first tap',
+        );
+        check(
+          adminQuery(
+            `SELECT count(*) FROM apps.due_timer WHERE kind = 'PORTAL_CHECK_7D' AND target_id = '${appId}' AND fired_at IS NULL AND cancelled_at IS NULL`,
+          ) === '0',
+          'the pending portal check is cancelled',
+        );
+        check(
+          adminQuery(
+            `SELECT status || '|' || coalesce(decision_outcome, '-') FROM apps.application WHERE id = '${appId}'`,
+          ) === 'SUBMITTED|-',
+          'no outcome was needed: the application stays SUBMITTED',
+        );
+      },
+    );
+
+    // ---- 4: closed application -> purge clock -> DUE removes the document
+    await step(
+      's3.6 every application closed: the closed-without-decision clock = closed_at + 90 d (whole seconds); its DUE timer removes the document',
+      async () => {
+        const doc = randomUUID();
+        adminQuery(
+          `INSERT INTO vault.document (id, applicant_id, slot_group_id, document_type, quarantine_blob, size_bytes, mime, sha256, validation_status, clean_blob, report_json, effects_done_at)
+         VALUES ('${doc}', '${student.applicantId}', '${randomUUID()}', 'PASSPORT_BIO', 'doc/${doc}/q', 100, 'application/pdf', '${doc.replaceAll('-', '').padEnd(64, '0')}', 'VALIDATED', 'doc/${doc}/c', '{}', now())`,
+        );
+        check(
+          adminQuery(`SELECT purge_after IS NULL FROM vault.document WHERE id = '${doc}'`) === 't',
+          'the document carries no clock while its application is open (CONTROL)',
+        );
+        adminQuery(
+          `SET session_replication_role = replica; UPDATE apps.application SET status = 'SWAPPED_CLOSED' WHERE applicant_id = '${student.applicantId}'`,
+        );
+        adminQuery(
+          `UPDATE apps.application SET closed_at = date_trunc('second', now() - interval '100 days') WHERE applicant_id = '${student.applicantId}'`,
+        );
+        await waitFor('the purge timers are armed', 30_000, () =>
+          adminQuery(
+            `SELECT count(*) FROM apps.due_timer WHERE target_id = '${doc}' AND kind IN ('VAULT_PURGE_DUE', 'VAULT_PURGE_WARNING_7D')`,
+          ) === '2'
+            ? true
+            : undefined,
+        );
+        // the clock is 10 days in the past, so the DUE fire may already have deleted the row: the armed timers carry the clock
+        const timers = adminQuery(
+          `SELECT string_agg(kind || ':' || (payload_json ->> 'purge_after_epoch'), ',' ORDER BY kind) FROM apps.due_timer WHERE target_id = '${doc}' AND kind IN ('VAULT_PURGE_DUE', 'VAULT_PURGE_WARNING_7D')`,
+        );
+        const closedEpoch = Number(
+          adminQuery(
+            `SELECT extract(epoch FROM max(closed_at))::bigint FROM apps.application WHERE applicant_id = '${student.applicantId}'`,
+          ),
+        );
+        const want = closedEpoch + 90 * 86_400;
+        check(
+          timers === `VAULT_PURGE_DUE:${want},VAULT_PURGE_WARNING_7D:${want}`,
+          'a WARNING and a DUE timer are armed for closed_at + 90 d, keyed by the epoch second',
+          timers,
+        );
+        await waitFor('the DUE timer removes the document', 30_000, () =>
+          adminQuery(`SELECT count(*) FROM vault.document WHERE id = '${doc}'`) === '0' ? true : undefined,
+        );
+        await waitFor('the 7-day notice is a copy-bound outbox row', 30_000, () =>
+          adminQuery(
+            `SELECT count(*) FROM msg.outbox WHERE applicant_id = '${student.applicantId}' AND template_key = 'msg.vault_purge_7d_notice'`,
+          ) === '1'
+            ? true
+            : undefined,
+        );
+      },
+    );
+  } catch (error) {
+    if (core.output !== '') log(`core output tail: ${core.output.slice(-1_500)}`);
+    throw error;
+  } finally {
+    core.stop();
+    await sleep(300);
+    for (const id of [applicantId, timerApplicant].filter((x) => x !== ''))
+      adminQuery(
+        `SET session_replication_role = replica; DELETE FROM msg.outbox WHERE applicant_id = '${id}'; DELETE FROM identity.applicant WHERE id = '${id}'`,
+      );
+  }
+}
+
 /** The stage registry: a sub-milestone appends its stage here, in order. */
 const STAGES: ReadonlyArray<{ readonly id: string; readonly run: () => Promise<void> }> = [
   { id: 's0', run: stageS0 },
   { id: 's1', run: stageS1 },
   { id: 's2', run: stageS2 },
   { id: 's2b', run: stageS2b },
+  { id: 's3', run: stageS3 },
 ];
 
 async function main(): Promise<void> {

@@ -9,7 +9,8 @@
  * Step 2 also seeds the vault allowlist + targets: import-golden asserts Q4 (100% allowlisted citation hosts).
  * Exits 0 only when every step passes. Runs the built `dist/` entry points exactly as production would.
  */
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
+import { CoreProcess } from './support/smoke-kit.js';
 import { fileURLToPath } from 'node:url';
 import { loadCacheConfig, loadWikiCuratorConfig } from '@prometheus/config';
 import { MatchResult, SliceCard } from '@prometheus/contracts';
@@ -77,19 +78,6 @@ function lastJson(stdout: string): Record<string, unknown> {
   const parsed: unknown = JSON.parse(line);
   if (typeof parsed !== 'object' || parsed === null) throw new StepFailed('CLI output is not an object');
   return { ...parsed };
-}
-
-async function waitForHealth(url: string, child: ChildProcess): Promise<void> {
-  for (let i = 0; i < 100; i += 1) {
-    if (child.exitCode !== null) throw new StepFailed(`core exited early (code ${child.exitCode})`);
-    try {
-      if ((await fetch(url)).ok) return;
-    } catch {
-      // not listening yet
-    }
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  throw new StepFailed('core did not become healthy within 10 s');
 }
 
 async function main(): Promise<void> {
@@ -163,13 +151,9 @@ async function main(): Promise<void> {
   });
 
   await step(5, 'POST /api/v1/dev/match Profiles 1-3 (as app_core, $0)', async () => {
-    const core = spawn(process.execPath, [CORE], {
-      cwd: ROOT,
-      env: { ...process.env, CORE_HTTP_PORT: PORT },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    const core = await CoreProcess.start(CORE);
     try {
-      await waitForHealth(`http://127.0.0.1:${PORT}/healthz`, core);
+      await core.waitHealthy(10_000);
       for (const p of loadGate7Profiles()) {
         const res = await fetch(`http://127.0.0.1:${PORT}/api/v1/dev/match`, {
           method: 'POST',
@@ -189,7 +173,7 @@ async function main(): Promise<void> {
         );
       }
     } finally {
-      core.kill('SIGTERM');
+      core.stop();
     }
   });
 
