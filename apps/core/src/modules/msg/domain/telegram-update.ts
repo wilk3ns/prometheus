@@ -142,16 +142,27 @@ export type TextCommand =
   | { readonly kind: 'STOP' }
   | { readonly kind: 'PLAIN' };
 
-/** `STOP`, `/stop`, `DAYANDIR`, `СТОП` (any case, the dotless-i spelling of Azerbaijani, `/stop@botname`) withdraw marketing consent. */
-const STOP_WORDS: ReadonlySet<string> = new Set([
-  'stop',
-  '/stop',
-  'dayandir',
-  'dayandır',
-  '/dayandir',
-  'стоп',
-  '/стоп',
-]);
+/** `STOP`, `/stop`, `DAYANDIR`, `СТОП` withdraw marketing consent; the entries are compared in the folded form `stopCandidate` produces. */
+const STOP_WORDS: ReadonlySet<string> = new Set(['stop', 'dayandir', 'стоп']);
+
+const EDGE_NOISE = /^[\p{P}\p{S}\p{Z}\s]+|[\p{P}\p{S}\p{Z}\s]+$/gu;
+
+/**
+ * The opt-out spelling of a whole message, or `undefined` when it is not one token: NFKC (width and compatibility forms), surrounding
+ * whitespace, punctuation and symbols (emoji, the `/` of a command) trimmed, the `@botname` suffix of a group-style command dropped, then
+ * a case fold that treats the Azerbaijani dotted capital I (U+0130) as `i`; the dotless `ı` is folded to `i` as well, so every
+ * spelling of DAYANDIR meets the one list entry.
+ */
+function stopCandidate(text: string): string | undefined {
+  const edged = text.normalize('NFKC').replace(EDGE_NOISE, '');
+  if (/[\s\p{Z}]/u.test(edged)) return undefined;
+  return edged
+    .replace(/@PrometheusEduBot$/i, '')
+    .replace(/\u0130/g, 'i')
+    .toLowerCase()
+    .replace(/\u0307/g, '')
+    .replace(/\u0131/g, 'i');
+}
 
 export function parseTextCommand(text: string): TextCommand {
   const trimmed = text.trim();
@@ -162,6 +173,7 @@ export function parseTextCommand(text: string): TextCommand {
     return { kind: 'START', token: token !== undefined && LINK_TOKEN.test(token) ? token : undefined };
   }
   // the whole message is the word: "please stop sending" is a sentence for the counselor, not an opt-out
-  if (rest.length === 0 && STOP_WORDS.has(command.toLocaleLowerCase('en'))) return { kind: 'STOP' };
+  const word = stopCandidate(trimmed);
+  if (word !== undefined && STOP_WORDS.has(word)) return { kind: 'STOP' };
   return { kind: 'PLAIN' };
 }

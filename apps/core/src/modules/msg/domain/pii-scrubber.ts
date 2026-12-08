@@ -7,8 +7,10 @@
  *   IBAN      2 letters, 2 digits, then the national part; spaces allowed between characters. The match is cut at the registry length of
  *             its country, so the words that follow an IBAN stay; a country outside the table is redacted only up to the first space
  *   PAN       13..19 digits (spaces and hyphens allowed between them) that pass the Luhn check
- *   PASSPORT  9 alphanumerics containing at least one digit, as a whole word
- *   FIN       7 alphanumerics containing at least one digit, as a whole word (the Azerbaijani personal identification number)
+ *   PASSPORT  `AZE` + 8 digits; the 10-digit Russian domestic passport (series and number, spaces allowed: "45 06 123456"); 9
+ *             alphanumerics containing at least one digit, as a whole word
+ *   FIN       7 alphanumerics containing at least one digit, as a whole word (the Azerbaijani personal identification number), also
+ *             when one space or hyphen splits it ("1AB 2C3D", "1AB-2C3D")
  * The replacement tokens contain no digits.
  */
 export interface ScrubResult {
@@ -100,8 +102,45 @@ const IBAN_LENGTH: Readonly<Record<string, number>> = {
 
 const IBAN = /\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]){11,34}/gi;
 const PAN_CANDIDATE = /(?<![\d-])\d(?:[ -]?\d){12,18}(?![\d-])/g;
+const AZE_PASSPORT = /\bAZE\d{8}\b/gi;
+const RU_PASSPORT = /(?<![\d-])\d{2} ?\d{2} ?\d{6}(?![\d-])/g;
 const NINE = /\b(?=[A-Z0-9]*\d)[A-Z0-9]{9}\b/gi;
 const SEVEN = /\b(?=[A-Z0-9]*\d)[A-Z0-9]{7}\b/gi;
+/** Seven characters with ONE space or hyphen at any inner position ("1AB 2C3D", "1AB-2C3D"); a lookahead, so overlapping windows are all found. */
+const SPLIT_SEVEN = new RegExp(
+  String.raw`(?=(\b(?:${Array.from({ length: 6 }, (_, i) => `[A-Z0-9]{${i + 1}}[ -][A-Z0-9]{${6 - i}}`).join('|')})\b))`,
+  'gi',
+);
+
+/**
+ * Redacts every split-FIN window that holds a digit. Windows may overlap ("fin 5ARX XK7" holds "fin 5ARX" and "5ARX XK7"): the union is
+ * redacted, so no half of the identifier survives (an over-redaction of the neighbouring word is the accepted price).
+ */
+function redactSplitFins(text: string, onRedact: () => void): string {
+  const spans: Array<{ start: number; end: number }> = [];
+  for (const m of text.matchAll(SPLIT_SEVEN)) {
+    const window = m[1] ?? '';
+    if (/\d/.test(window)) spans.push({ start: m.index, end: m.index + window.length });
+  }
+  let out = '';
+  let cursor = 0;
+  let open: { start: number; end: number } | undefined;
+  const flush = (): void => {
+    if (open === undefined) return;
+    out += `${text.slice(cursor, open.start)}[FIN]`;
+    cursor = open.end;
+    onRedact();
+  };
+  for (const span of spans) {
+    if (open !== undefined && span.start < open.end) open.end = Math.max(open.end, span.end);
+    else {
+      flush();
+      open = { ...span };
+    }
+  }
+  flush();
+  return out + text.slice(cursor);
+}
 
 export function luhnValid(digits: string): boolean {
   let sum = 0;
@@ -148,6 +187,14 @@ export function scrubText(input: string): ScrubResult {
     redactions.pan += 1;
     return '[CARD]';
   });
+  text = text.replace(AZE_PASSPORT, () => {
+    redactions.passport += 1;
+    return '[PASSPORT]';
+  });
+  text = text.replace(RU_PASSPORT, () => {
+    redactions.passport += 1;
+    return '[PASSPORT]';
+  });
   text = text.replace(NINE, () => {
     redactions.passport += 1;
     return '[PASSPORT]';
@@ -155,6 +202,9 @@ export function scrubText(input: string): ScrubResult {
   text = text.replace(SEVEN, () => {
     redactions.fin += 1;
     return '[FIN]';
+  });
+  text = redactSplitFins(text, () => {
+    redactions.fin += 1;
   });
   return { text, redactions };
 }

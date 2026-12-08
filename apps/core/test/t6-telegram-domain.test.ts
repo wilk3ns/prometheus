@@ -180,6 +180,40 @@ describe('[T6-M-A2][F-26][F-18] parseTextCommand', () => {
     expect(parseTextCommand(word)).toEqual({ kind: 'STOP' });
   });
 
+  // [T6 M-A2 cycle 1, reviewer M-2] NFKC, case fold with the Azerbaijani dotted/dotless i, surrounding whitespace and punctuation trimmed
+  it.each([
+    'Stop.',
+    'STOP!',
+    'СТОП!',
+    'Стоп!!',
+    'DAYANDİR',
+    'dayandİr',
+    'dayandır',
+    'DAYANDIR.',
+    ' /STOP ',
+    '/stop!',
+    '"stop"',
+    'ＳＴＯＰ',
+    'stop \u{1F6D1}',
+    '\n/Stop@PrometheusEduBot.\n',
+  ])('[M-2] %j is STOP after normalisation', (word) => {
+    expect(parseTextCommand(word)).toEqual({ kind: 'STOP' });
+  });
+
+  it('[M-2] CONTROL: more than one token, or a different word, is still PLAIN after normalisation', () => {
+    for (const text of [
+      'please stop sending',
+      'stopper',
+      'stop, please',
+      'stop! stop!',
+      'stop-kran',
+      'dayandirma',
+      '...',
+      '!',
+    ])
+      expect(parseTextCommand(text)).toEqual({ kind: 'PLAIN' });
+  });
+
   it('CONTROL: a sentence that contains the word is PLAIN (a question for the counselor, not an opt-out)', () => {
     for (const text of ['please stop sending', 'stop it now', 'how do I stop', 'стоп-кран', 'hello', ''])
       expect(parseTextCommand(text)).toEqual({ kind: 'PLAIN' });
@@ -243,6 +277,41 @@ describe('[T6-M-A2][F-26] scrubText: FIN, passport, IBAN and Luhn PAN never surv
       expect(out).not.toContain(fin);
       expect(out).not.toContain(passport);
     }
+  });
+
+  // [T6 M-A2 cycle 1, reviewer M-4] recall: the common Azerbaijani / CIS shapes outside the literal 7 / 9 character words
+  it.each(['AZE12345678', 'aze12345678', '4510123456', '4510 123456', '45 06 123456'])(
+    '[M-4] passport shape %s is redacted',
+    (shape) => {
+      const r = clean(`my passport ${shape} thanks`);
+      expect(r.text).toBe('my passport [PASSPORT] thanks');
+      expect(r.redactions.passport).toBe(1);
+    },
+  );
+
+  it.each(['1AB 2C3D', '1AB-2C3D', '5-ARXXK7', '1AB2C3 D'])(
+    '[M-4] a FIN split by one space or hyphen (%s) is redacted',
+    (shape) => {
+      const r = clean(`fin ${shape} ok`);
+      expect(r.text).toBe('fin [FIN] ok');
+      expect(r.redactions.fin).toBe(1);
+    },
+  );
+
+  it('[M-4] overlapping windows are redacted as a union, so no half of the FIN survives (the neighbouring word goes too: accepted over-redaction)', () => {
+    const r = clean('fin 5ARX XK7 ok');
+    expect(r.text).toBe('[FIN] ok');
+    expect(r.redactions.fin).toBe(1);
+  });
+
+  it('[M-4] CONTROL: a date, scores, a longer digit run and plain words are not passports or FINs', () => {
+    for (const text of [
+      'call me on 12-03-2024 about it',
+      'my score is 3.8 and 7.5 overall',
+      'bring a big folder with you',
+      'Order 12345678901 shipped',
+    ])
+      expect(clean(text)).toEqual({ text, redactions: { iban: 0, pan: 0, passport: 0, fin: 0 } });
   });
 
   it('the replacement tokens carry no digits (a redacted text can never match a pattern again)', () => {
