@@ -36,16 +36,29 @@ export {
   KyselyDueTimerStore,
   SWAPPABLE_STATUSES,
   cancelTimersIn,
+  cancelTimersForTargetsIn,
   closeApplicationForSwapIn,
   insertApplicationsIn,
+  pullTimersForwardIn,
   lockApplicationIn,
+  markApplicationIneligibleIn,
   lockApplicationForPackIn,
   scheduleTimerIn,
+  scheduleTimersIn,
   setApplicationStatusIn,
   type ApplicationRow,
   type PackLock,
   type NewApplication,
 } from './infra/kysely-apps-store.js';
+export type { MaterialBaselinePort } from './app/material-change-port.js';
+export type { ResolutionEventsPort } from './app/resolution-events-port.js';
+export {
+  materialChangeOf,
+  type MaterialBaseline,
+  type MaterialChange,
+  type MaterialReason,
+} from './domain/material-change.js';
+export type { CommerceFacing } from './app/commerce-facing.js';
 export type {
   BlueprintLiveness,
   BlueprintResolutionPort,

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { adminSql } from '@prometheus/db/testing';
 import { KyselyDocumentStore } from '../src/modules/vault/infra/kysely-document-store.js';
+import { testIds } from './support/ids.js';
 import { retentionPurgeAfter } from '../src/modules/apps/domain/retention.js';
 import { openHarness, type Harness } from './support/core-it.js';
 
@@ -18,7 +19,7 @@ describe('[T6-M-A1][A-2] purge clock in whole seconds', () => {
 
   beforeAll(async () => {
     h = await openHarness();
-    await new KyselyDocumentStore(h.runtime.db).startRetentionClocks(100_000); // drain other applicants' clocks
+    await new KyselyDocumentStore(h.runtime.db, testIds()).startRetentionClocks(100_000); // drain other applicants' clocks
   });
   afterAll(async () => {
     adminSql(
@@ -44,7 +45,7 @@ describe('[T6-M-A1][A-2] purge clock in whole seconds', () => {
   it('decisions at .437 and .999 store the floor second (90 days after), with no 23514', async () => {
     seed(ids[0] as string, '2026-03-01T10:00:00.437Z');
     seed(ids[1] as string, '2026-03-01T10:00:00.999Z');
-    expect(await new KyselyDocumentStore(h.runtime.db).startRetentionClocks(100_000)).toBe(2);
+    expect(await new KyselyDocumentStore(h.runtime.db, testIds()).startRetentionClocks(100_000)).toBe(2);
     expect(stored(ids[0] as string)).toBe('2026-05-30T10:00:00.000');
     expect(stored(ids[1] as string)).toBe('2026-05-30T10:00:00.000');
   });

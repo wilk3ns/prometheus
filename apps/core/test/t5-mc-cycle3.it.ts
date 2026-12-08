@@ -17,6 +17,7 @@ import {
 import { GOOD, td3Lines } from './support/passport-fixtures.js';
 import { ScriptedSandbox, sha } from './support/scripted-sandbox.js';
 import { KyselyDocumentStore } from '../src/modules/vault/index.js';
+import { testIds } from './support/ids.js';
 
 /**
  * [T5-M-C][TC-16 HIGH-1, MEDIUM-1] verdict reuse and post-verdict effects against the real engine, database and router (replay):
@@ -363,7 +364,7 @@ describe('[T5-M-C][TC-16] verdict reuse and post-verdict effects', () => {
       const waiting = [await holder('ret-w1'), await holder('ret-w2'), await holder('ret-w3')];
       const final = await holder('ret-final');
       await decide(final.app.id);
-      const store = new KyselyDocumentStore(db());
+      const store = new KyselyDocumentStore(db(), testIds());
       expect(await store.startRetentionClocks(3)).toBeGreaterThanOrEqual(1);
       expect(await final.clock()).not.toBeNull();
       // control: nobody who is still waiting got a clock
@@ -373,7 +374,7 @@ describe('[T5-M-C][TC-16] verdict reuse and post-verdict effects', () => {
     it('a started clock is cleared again when a new active application appears, so the documents of a live application are never purged; with every application final again it restarts', async () => {
       const t = await holder('ret-clear');
       await decide(t.app.id);
-      const store = new KyselyDocumentStore(db());
+      const store = new KyselyDocumentStore(db(), testIds());
       await store.startRetentionClocks(500);
       expect(await t.clock()).not.toBeNull();
       // a stable control: a clock of a still-final applicant survives the reverse pass

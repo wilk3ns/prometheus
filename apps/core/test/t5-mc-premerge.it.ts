@@ -15,6 +15,7 @@ import {
 import { ScriptedSandbox, sha } from './support/scripted-sandbox.js';
 import { BLUEPRINT_COMPILER_VERSION, KyselyBlueprintStore } from '../src/modules/apps/index.js';
 import { KyselyDocumentStore } from '../src/modules/vault/index.js';
+import { testIds } from './support/ids.js';
 import { buildApp } from '../src/http/app.js';
 import { clockDevRoutes, stripeFakeDevRoutes } from '../src/composition/dev-routes.js';
 
@@ -318,7 +319,7 @@ describe('[T5-M-C][TC-17] pre-merge fixes', () => {
       adminSql(`SELECT purge_after IS NOT NULL FROM vault.document WHERE id = '${id}'`) === 't';
 
     it('three WAITLISTED applicants (not final) with the lowest ids fill a batch of three: the FINAL applicant with the greatest id still gets its clock in that tick; control: the pre-fix SELECT returns the three waiters and not the final', async () => {
-      const store = new KyselyDocumentStore(db());
+      const store = new KyselyDocumentStore(db(), testIds());
       await store.startRetentionClocks(100_000); // drain: every other unclocked applicant of the database is clocked or not final
       clean();
       try {
@@ -340,8 +341,8 @@ describe('[T5-M-C][TC-17] pre-merge fixes', () => {
       }
     }, 120_000);
 
-    it('the reverse pass protects a live application even AFTER its clock expired: cleared, never purged; control: with no live application the same documents are purged', async () => {
-      const store = new KyselyDocumentStore(db());
+    it('the reverse pass protects a live application even AFTER its clock expired: cleared, never purged; control: with no live application the same document is deleted by the backstop', async () => {
+      const store = new KyselyDocumentStore(db(), testIds());
       const { s, app } = await owner('ret-live');
       const slot = await slotOf(s.applicantId, 'PASSPORT');
       const expired = await seedDocument({
@@ -359,7 +360,7 @@ describe('[T5-M-C][TC-17] pre-merge fixes', () => {
       // the application is live (COLLECTING_DOCS, a new purchase after the clock started)
       expect(await store.clearStaleRetentionClocks(500)).toBeGreaterThanOrEqual(1);
       expect((await blob()).purge_after).toBeNull();
-      await store.purgeExpired(new Date(), 500);
+      await store.purgeOverdue(500);
       expect((await blob()).clean_blob).not.toBeNull();
 
       // control: the application is closed, so nothing protects the expired clock: the documents are purged
@@ -371,14 +372,11 @@ describe('[T5-M-C][TC-17] pre-merge fixes', () => {
       );
       await store.clearStaleRetentionClocks(500);
       expect((await blob()).purge_after).not.toBeNull();
-      await store.purgeExpired(new Date(), 500);
-      expect((await blob()).clean_blob).toBeNull();
-      // a purged row keeps its clock and is not "cleared" later by a new application (nothing is left to protect)
-      await sql`UPDATE apps.application SET status = 'COLLECTING_DOCS' WHERE id = ${app.id}::uuid`.execute(
-        db(),
-      );
-      await store.clearStaleRetentionClocks(500);
-      expect((await blob()).purge_after).not.toBeNull();
+      expect(await store.purgeOverdue(500)).toContain(expired);
+      // the backstop deletes the row (architect ruling 6): nothing is left to protect or to relink
+      expect(
+        await db().selectFrom('vault.document').select('id').where('id', '=', expired).execute(),
+      ).toEqual([]);
     }, 240_000);
   });
 

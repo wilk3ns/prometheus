@@ -48,6 +48,7 @@ export function vaultPurgeHandlers(deps: {
       const outcome = epoch === undefined ? 'STALE' : await deps.store.purgeDue(t.targetId, epoch);
       if (outcome === 'STALE')
         deps.log({ event: 'VAULT_PURGE_STALE', severity: 'P3', documentId: t.targetId, kind: t.kind });
+      else deps.log({ event: 'VAULT_PURGED', severity: 'P3', documentId: t.targetId, via: 'TIMER' });
     },
   };
 }

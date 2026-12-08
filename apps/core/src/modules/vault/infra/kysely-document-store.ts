@@ -1,18 +1,25 @@
 import type { DocumentMime } from '@prometheus/contracts';
 import { runTx, type Database, type DB } from '@prometheus/db';
+import type { IdGen } from '@prometheus/kernel';
 import { sql, type Transaction } from 'kysely';
 import {
   CLOSED_STATUSES,
   FINAL_OUTCOMES,
+  cancelTimersForTargetsIn,
   isSlotGroupFrozenIn,
   retentionPurgeAfter,
+  scheduleTimersIn,
   undecidedPurgeAfter,
 } from '../../apps/index.js';
+import { PURGE_TIMER_KINDS, purgeTimersOf } from '../domain/purge-timers.js';
 import type { ConfirmResult, DocumentRow, DocumentStore } from '../app/document-service.js';
 
 /** Upload slots, confirms and reads of `vault.document` over `app_core`; every query is scoped to the caller's applicant id. */
 export class KyselyDocumentStore implements DocumentStore {
-  constructor(private readonly db: Database) {}
+  constructor(
+    private readonly db: Database,
+    private readonly ids: IdGen,
+  ) {}
 
   async createUpload(args: {
     readonly id: string;
@@ -249,6 +256,7 @@ export class KyselyDocumentStore implements DocumentStore {
           .execute();
         await armPurgeTimersIn(
           trx,
+          this.ids,
           set.map((d) => d.id),
         );
         return set.length;
@@ -260,8 +268,8 @@ export class KyselyDocumentStore implements DocumentStore {
   /**
    * The reverse pass (TC-16 MEDIUM-3, TC-17 M-3): a clock is cleared again when the applicant has since got an active application
    * without a final answer (a new purchase, a swap) and the documents are not yet purged (blobs or text still present) - an expired
-   * clock included, so `purgeExpired` (which runs after this pass) can never drop the documents of a live application. A purged row
-   * has nothing left to protect and keeps its clock as the record of when it was dropped.
+   * clock included, so the backstop (which runs after this pass) can never drop the documents of a live application. A purge deletes the
+   * row (TC-20 H-01); the proof is the fired `VAULT_PURGE_DUE` timer and the `VAULT_PURGED` log line, not a surviving verdict row.
    */
   async clearStaleRetentionClocks(limit: number): Promise<number> {
     const closed = [...CLOSED_STATUSES];
@@ -283,9 +291,10 @@ export class KyselyDocumentStore implements DocumentStore {
                                                  AND a.official_deadline_at + interval '270 days' <= now()))
                        ORDER BY d.id LIMIT ${limit} FOR UPDATE OF d SKIP LOCKED)
      RETURNING id`.execute(trx);
-      await cancelPurgeTimersIn(
+      await cancelTimersForTargetsIn(
         trx,
         r.rows.map((x) => x.id),
+        PURGE_TIMER_KINDS,
       );
       return r.rows.length;
     });
@@ -340,6 +349,7 @@ export class KyselyDocumentStore implements DocumentStore {
             .execute();
           await armPurgeTimersIn(
             trx,
+            this.ids,
             set.map((d) => d.id),
           );
           return set.length;
@@ -379,40 +389,35 @@ export class KyselyDocumentStore implements DocumentStore {
   }
 
   /**
-   * WF-21 retention (ENG-T5 5.4): the blobs of every document past `purge_after` are dropped. Nulling the references enqueues the
-   * objects in the transactional erasure outbox (H5), so the drainer deletes them; the row keeps its verdict, hashes and report.
+   * WF-21 retention backstop (architect ruling 6): deletes the rows whose clock expired more than an hour ago and whose `VAULT_PURGE_DUE`
+   * timer did not (cancelled, dead-lettered, lost). The hour lets the timer win the race on a healthy system. Runs after
+   * `clearStaleRetentionClocks`, so a live application's documents are never selected; the row delete enqueues its blobs (H5 trigger).
+   * Returns the deleted ids so the caller can log them (`VAULT_PURGED`).
    */
-  async purgeExpired(now: Date, limit: number): Promise<number> {
+  async purgeOverdue(limit: number): Promise<readonly string[]> {
     const r = await sql<{ id: string }>`
-      UPDATE vault.document
-         SET clean_blob = NULL, preview_blob = NULL, extracted_text = NULL, updated_at = now()
+      DELETE FROM vault.document
        WHERE id IN (SELECT id FROM vault.document
-                     WHERE purge_after IS NOT NULL AND purge_after <= ${now}
-                       AND (clean_blob IS NOT NULL OR preview_blob IS NOT NULL OR extracted_text IS NOT NULL)
+                     WHERE purge_after IS NOT NULL AND purge_after <= now() - interval '1 hour'
                      ORDER BY purge_after, id LIMIT ${limit} FOR UPDATE SKIP LOCKED)
    RETURNING id`.execute(this.db);
-    return r.rows.length;
+    return r.rows.map((x) => x.id);
   }
 }
 
-/** The two `apps.due_timer` rows of a clock (F-17): a 7-day warning and the hard purge, both keyed by the clock's epoch second. */
-async function armPurgeTimersIn(trx: Transaction<DB>, documentIds: readonly string[]): Promise<void> {
+/** Arms the warning and the DUE timer of every document that carries a clock; a dead row of the same epoch is resurrected (a cleared clock that recomputes to the same second). */
+async function armPurgeTimersIn(
+  trx: Transaction<DB>,
+  ids: IdGen,
+  documentIds: readonly string[],
+): Promise<void> {
   if (documentIds.length === 0) return;
-  await sql`
-    INSERT INTO apps.due_timer (id, kind, dedupe_key, target_id, payload_json, run_at)
-    SELECT gen_random_uuid(), k.kind, k.prefix || d.id::text || ':' || extract(epoch FROM d.purge_after)::bigint::text, d.id,
-           jsonb_build_object('purge_after_epoch', extract(epoch FROM d.purge_after)::bigint), k.run_at
-      FROM vault.document d
-     CROSS JOIN LATERAL (VALUES ('VAULT_PURGE_WARNING_7D', 'vault-purge-warn:', d.purge_after - interval '7 days'),
-                                ('VAULT_PURGE_DUE', 'vault-purge:', d.purge_after)) AS k(kind, prefix, run_at)
-     WHERE d.id = ANY(${documentIds}::uuid[]) AND d.purge_after IS NOT NULL
-    ON CONFLICT (dedupe_key) DO NOTHING`.execute(trx);
-}
-
-async function cancelPurgeTimersIn(trx: Transaction<DB>, documentIds: readonly string[]): Promise<void> {
-  if (documentIds.length === 0) return;
-  await sql`
-    UPDATE apps.due_timer SET cancelled_at = now()
-     WHERE target_id = ANY(${documentIds}::uuid[]) AND kind IN ('VAULT_PURGE_WARNING_7D', 'VAULT_PURGE_DUE')
-       AND fired_at IS NULL AND cancelled_at IS NULL`.execute(trx);
+  const docs = await trx
+    .selectFrom('vault.document')
+    .select(['id', 'purge_after'])
+    .where('id', 'in', [...documentIds])
+    .where('purge_after', 'is not', null)
+    .execute();
+  const timers = docs.flatMap((d) => (d.purge_after === null ? [] : purgeTimersOf(d.id, d.purge_after)));
+  await scheduleTimersIn(trx, ids, timers, { resurrect: true });
 }

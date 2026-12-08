@@ -35,7 +35,8 @@ let orphansQuiesced = false;
  * Integration files share one database. Timers and obligations that an EARLIER file left behind belong to a harness
  * (and a fake Stripe) that no longer exists: running them in this file's `timeTravel` / drain only produces vendor
  * errors and makes the file's own work wait behind a backlog that depends on file order (the root cause of the
- * flaky `/pay/resolve` and `[M-6]` ITs in a full run). They are closed here, before the file's first harness runs.
+ * flaky `/pay/resolve` and `[M-6]` ITs in a full run). They are closed here, before the file's first harness runs. Open tickets
+ * and queued blob erasures are retired the same way (a file's own `afterAll` retires what it created: `it-isolation.ts`).
  */
 async function quiesceOrphans(runtime: DevRuntime): Promise<void> {
   await sql`UPDATE apps.due_timer SET cancelled_at = now() WHERE fired_at IS NULL AND cancelled_at IS NULL`.execute(
@@ -55,6 +56,14 @@ async function quiesceOrphans(runtime: DevRuntime): Promise<void> {
              WHERE status IN ('PENDING', 'VENDOR_PENDING')`.execute(runtime.db);
   // the same for the e-mail outbox: every commerce IT leaves receipt rows QUEUED, sealed under ITS harness's key, and a later file's dispatcher
   // would claim them first (a dispatcher batch is the 25 oldest due rows), send other tests' mail and starve its own rows
+  // open tickets and queued blob erasures of earlier files: the ops-alert dispatcher would page them and the erasure drainer (a bounded
+  // batch of the oldest rows) would work through them before this file's own rows
+  adminSql(
+    `UPDATE ops.discrepancy_ticket
+        SET status = 'RESOLVED', resolved_at = now(), updated_at = now(), tg_alert_sent_at = coalesce(tg_alert_sent_at, now())
+      WHERE status IN ('OPEN', 'IN_PROGRESS')`,
+  );
+  adminSql('DELETE FROM vault.blob_erasure_queue');
   await sql`UPDATE msg.outbox
                SET status = 'FAILED', last_error_code = 'IT_ORPHAN_QUIESCED', next_attempt_at = NULL, recipient_override_ciphertext = NULL
              WHERE status IN ('QUEUED', 'SENDING', 'BOUNCED_SOFT')`.execute(runtime.db);

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { fileClock, retireStateSince } from './support/it-isolation.js';
 import { runTx } from '@prometheus/db';
 import { adminSql } from '@prometheus/db/testing';
 import { call, openHarness, type Harness, type Session } from './support/core-it.js';
@@ -9,6 +10,7 @@ import { seedBlueprintCatalog, seedBuyerProfile, waitFor } from './support/bluep
 import { isSlotGroupFrozenIn, uploadTargetIn, verifyCorrectionsIn } from '../src/modules/apps/index.js';
 import { KyselyValidationStore } from '../src/modules/vault/infra/kysely-validation-store.js';
 import { KyselyDocumentStore } from '../src/modules/vault/infra/kysely-document-store.js';
+import { testIds } from './support/ids.js';
 
 /**
  * [T6-M-A3][FO-T6-2][TC-20 3][TC-21 B-8, B-9] the student's corrected-document path on a real database: open, decline, list (IDOR, rate
@@ -20,7 +22,9 @@ describe('[T6-M-A3][FO-T6-2] corrected documents after submission', () => {
   let c: ReturnType<typeof commerceIt>;
   const db = () => h.runtime.db;
 
+  let startedAt = '';
   beforeAll(async () => {
+    startedAt = fileClock();
     h = await openHarness(
       { PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', FOUNDING_BETA_ENABLED: 'false' },
       undefined,
@@ -38,6 +42,7 @@ describe('[T6-M-A3][FO-T6-2] corrected documents after submission', () => {
     c = commerceIt(() => h);
   });
   afterAll(async () => {
+    if (startedAt !== '') retireStateSince(startedAt); // this file's tickets, timers and queued blob erasures must not reach the next file
     await h?.close();
   });
 
@@ -422,7 +427,7 @@ describe('[T6-M-A3][FO-T6-2] corrected documents after submission', () => {
     adminSql(
       `UPDATE apps.document_correction_request SET replacement_document_id = '${replacement}' WHERE id = '${cid}'`,
     );
-    const store = new KyselyDocumentStore(db());
+    const store = new KyselyDocumentStore(db(), testIds());
     await store.startRetentionClocks(100_000);
     const clock = (id: string): string =>
       adminSql(`SELECT coalesce(purge_after::text, 'NULL') FROM vault.document WHERE id = '${id}'`);

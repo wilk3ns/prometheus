@@ -793,11 +793,18 @@ describe('[T6-M-A2] Telegram bot channel', () => {
 
     it('the sweep runs the alert job and the purge job (isolated, reported)', async () => {
       const id = randomUUID();
-      // earlier files of the run leave open P0 / P1 tickets behind: only the ticket this test raises may be unalerted
-      adminSql('UPDATE ops.discrepancy_ticket SET tg_alert_sent_at = now() WHERE tg_alert_sent_at IS NULL');
       raise(id, 'P1', 'EMAIL_ROW_FAILED', `IT_TG_ALERT:${id}`, {});
       const report = await h.runtime.sweep();
-      expect(report['opsAlerts']).toEqual({ sent: 1, failed: 0 });
+      // the sweep also runs every other job (timers, dead-run sweeps): tickets they raise are paged too, so the assertion is on THIS ticket
+      expect((report['opsAlerts'] as { sent: number; failed: number }).failed).toBe(0);
+      expect(
+        ops()
+          .log()
+          .messages.filter((m) => m.text.includes(`ticket ${id.slice(0, 8)}`)),
+      ).toHaveLength(1);
+      expect(
+        adminSql(`SELECT tg_alert_sent_at IS NOT NULL FROM ops.discrepancy_ticket WHERE id = '${id}'`),
+      ).toBe('t');
       expect(report['opsAlertsError']).toBeUndefined();
     });
   });

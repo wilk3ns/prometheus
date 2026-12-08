@@ -214,7 +214,13 @@ describe('[T5-M-C][carry] WF-02 sweep liveness, claim release, priced version, p
         }),
         () => undefined,
       );
+      // this runner must claim only ITS timer: the shared database may hold other due timers of the handled kinds (a batch is the oldest 100)
+      await sql`UPDATE apps.due_timer SET cancelled_at = now()
+                 WHERE fired_at IS NULL AND cancelled_at IS NULL AND run_at <= now() AND id <> ${ours.id}::uuid`.execute(
+        db(),
+      );
       const out = await runner.runDueTimersNow(new Date());
+      expect(out.claimed).toBe(1);
       expect(out.failed).toBe(1);
       expect(sent).toHaveLength(1);
       expect(sent[0]).toMatchObject({ dedupeKey: `notice:blueprint:${orderId}` });

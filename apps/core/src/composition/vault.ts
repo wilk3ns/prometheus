@@ -89,18 +89,17 @@ export function wireVault(deps: {
   const { db, ids, clock, config, adapters, log } = deps;
   const now = (): Date => clock.now();
   const season = config.commerce.seasonCode;
-  const documentStore = new KyselyDocumentStore(db);
+  const documentStore = new KyselyDocumentStore(db, ids);
   const retention = async () => {
     // clear first: a clock that a new application made stale must not fire in this very tick
     const clocksCleared = await documentStore.clearStaleRetentionClocks(PURGE_BATCH);
     const clocksStarted = await documentStore.startRetentionClocks(PURGE_BATCH);
     const clocksUndecided = await documentStore.startUndecidedClocks(PURGE_BATCH, now());
-    return {
-      clocksStarted,
-      clocksCleared,
-      clocksUndecided,
-      purged: await documentStore.purgeExpired(now(), PURGE_BATCH),
-    };
+    // backstop (ruling 6): a clock that expired an hour ago without its timer firing; the proof of a purge is a log line, not a surviving row
+    const overdue = await documentStore.purgeOverdue(PURGE_BATCH);
+    for (const documentId of overdue)
+      log({ event: 'VAULT_PURGED', severity: 'P3', documentId, via: 'BACKSTOP' });
+    return { clocksStarted, clocksCleared, clocksUndecided, purged: overdue.length };
   };
   const { incidents } = deps;
   const timerHandlers = vaultPurgeHandlers({ store: documentStore, notices: deps.notices, log });
