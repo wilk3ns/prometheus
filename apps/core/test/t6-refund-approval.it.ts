@@ -475,19 +475,21 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
       const other = seedRefundObligations({ category: 'PAYMENT_INTEGRITY', orderId: a.orderId }, [
         { kind: 'FULL_REFUND', paymentIntentId: pi(), status: 'MANUAL_PAYOUT_REQUIRED' },
       ]);
-      adminSql(
-        `INSERT INTO commerce.settlement_resolution_audit (obligation_id, action, operator_id, note_code, created_at)
-         VALUES ('${other.obligationIds[0]}', 'CLAIM', 'finance.anna', 'CLAIM_FOR_WIRE_EXECUTION', now())`,
-      );
+      const otherId = other.obligationIds[0] ?? '';
       await runTx(
         approverDb,
         'DEFAULT',
-        (trx) =>
-          sql`UPDATE commerce.settlement_obligation SET ops_resolution = 'CLAIM_IN_PROGRESS' WHERE id = ${other.obligationIds[0] ?? ''}::uuid`.execute(
+        async (trx) => {
+          await sql`INSERT INTO commerce.settlement_resolution_audit (obligation_id, action, operator_id, note_code, created_at)
+            VALUES (${otherId}::uuid, 'CLAIM', 'finance.anna', 'CLAIM_FOR_WIRE_EXECUTION', now())`.execute(
             trx,
-          ),
+          );
+          await sql`UPDATE commerce.settlement_obligation SET ops_resolution = 'CLAIM_IN_PROGRESS' WHERE id = ${otherId}::uuid`.execute(
+            trx,
+          );
+        },
         { localRole: 'ops_admin' },
-      );
+      ); // the CONTROL: the identical audited claim on a released leg passes
     });
 
     it("an APPROVED request is append-only: UPDATE / DELETE / TRUNCATE -> 42501; a refund row's amount is immutable while a DISPUTE row's amount still updates", async () => {

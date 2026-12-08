@@ -16,6 +16,7 @@ const DB = 'prometheus_pf_it';
 const COMPOSE = `${ROOT}deploy/compose/compose.yaml`;
 const V0016 = '2026120700016';
 const V0017 = '2026120800017';
+const V0018 = '2026120800018';
 
 import { adminUrl } from '../../../scripts/env.mjs';
 
@@ -64,6 +65,7 @@ function seedDuplicatePair(): void {
 describe('[T6-G2][F-23] 0016 rollback preflight', () => {
   it('(a) refuses to roll back 0016 over a referenced older compiler version, and 0016 stays applied; (b) the raw dbmate rollback fails 23505', () => {
     expect(db('reset').status).toBe(0);
+    expect(db('rollback').status).toBe(0); // 0018 (clean database: its preflight passes)
     expect(db('rollback').status).toBe(0); // 0017 (clean database: its preflight passes)
     expect(psql('SELECT max(version) FROM public.schema_migrations')).toBe(V0016);
     seedDuplicatePair();
@@ -82,6 +84,7 @@ describe('[T6-G2][F-23] 0016 rollback preflight', () => {
     expect(db('reset').status).toBe(0);
     expect(db('rollback-check', '--version', V0016).status).toBe(0);
     expect(db('rollback-check', '--version', V0017).status).toBe(0);
+    expect(db('rollback-check', '--version', V0018).status).toBe(0);
     const verify = db('verify');
     expect(verify.stderr + verify.stdout).toContain('db:verify OK');
   }, 600_000);
@@ -89,6 +92,7 @@ describe('[T6-G2][F-23] 0016 rollback preflight', () => {
   it('[T6-G2][TC-20 1.P] (e) the 0017 rollback is refused over an append-only audit row (counts only) and stays applied; the raw dbmate down destroys it (control); an empty database passes', () => {
     expect(db('reset').status).toBe(0);
     expect(db('rollback-check').status).toBe(0);
+    expect(db('rollback').status).toBe(0); // 0018 first (clean database: its preflight passes)
     psql(
       `INSERT INTO ops.admin_audit_log (event_uuid, admin_role, action, target_type, target_id, reason, ip_hmac)
        VALUES ('${randomUUID()}', 'SUPER_ADMIN', 'TEST_ACTION', 'TEST_TARGET', 'canary-target', 'preflight test', '${'a'.repeat(64)}')`,
@@ -102,6 +106,23 @@ describe('[T6-G2][F-23] 0016 rollback preflight', () => {
     // control: without the preflight the down silently destroys the audit log
     rawRollback();
     expect(psql(`SELECT count(*) FROM public.schema_migrations WHERE version = '${V0017}'`)).toBe('0');
+  }, 180_000);
+
+  it('[T6-M-A3][TC-20 1.P] (f) the 0018 rollback is refused over an approval request (counts only) and stays applied; the raw dbmate down destroys the approval record (control)', () => {
+    expect(db('reset').status).toBe(0);
+    const order = randomUUID();
+    // a scratch database: the request's FK parents are not the subject of this probe, only the count the preflight reads
+    psql(`SET session_replication_role = replica;
+      INSERT INTO commerce.refund_approval_request (id, group_key, category, order_id, amount_eur_cents)
+        VALUES ('${randomUUID()}', 'pi:pi_probe_${order.slice(0, 8)}', 'PAYMENT_INTEGRITY', '${order}', 100)`);
+    const refused = db('rollback');
+    expect(refused.status).not.toBe(0);
+    expect(refused.stderr).toContain('ROLLBACK_PREFLIGHT_0018_REFUND_APPROVAL_STATE_EXISTS');
+    expect(refused.stderr).toContain('REFUND_APPROVAL_REQUESTS=1');
+    expect(refused.stderr).not.toContain('pi_probe_');
+    expect(psql(`SELECT count(*) FROM public.schema_migrations WHERE version = '${V0018}'`)).toBe('1');
+    rawRollback(); // control: no preflight, the approval record is dropped with its table
+    expect(psql(`SELECT count(*) FROM public.schema_migrations WHERE version = '${V0018}'`)).toBe('0');
   }, 180_000);
 
   it('(d) migrations 0001-0016 are byte-frozen: one sha256 per file, pinned at master 2bef0bd (a failure names the edited file)', () => {

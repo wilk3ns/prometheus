@@ -172,7 +172,7 @@ describe('[T6-M-A3][FO-T6-2] corrected documents after submission', () => {
     const sixth = await open(s, app.id, item.id);
     expect([sixth.status, sixth.body['code']]).toEqual([429, 'RATE_LIMITED']);
     adminSql(
-      `UPDATE apps.document_correction_request SET created_at = now() - interval '25 hours', expires_at = now() + interval '29 days' WHERE checklist_item_id = '${item.id}'`,
+      `UPDATE apps.document_correction_request SET created_at = now() - interval '25 hours', expires_at = now() + interval '29 days 23 hours' WHERE checklist_item_id = '${item.id}'`,
     );
     expect((await open(s, app.id, item.id)).status).toBe(201);
     void others;

@@ -453,7 +453,23 @@ if (command === 'migrate' || command === 'reset-local') {
     dbmate(scratch, 'up');
     assertT6Roles(scratch);
     const first = dumpSchema(scratch);
-    // 0017 is the latest migration: its down alone must restore the two re-bodied functions and leave no ACL for the new roles
+    // 0018 is the latest migration: its down alone must leave EXACTLY the schema of 0001-0017 (compared with a database migrated to 0017 only)
+    rollbackOne(scratch);
+    const at17 = `${scratch}_at17`;
+    dbmate(at17, 'drop');
+    try {
+      const dir17 = migrationsBefore('2026120800018');
+      try {
+        dbmateIn(dir17, at17, 'up');
+      } finally {
+        rmSync(dir17, { recursive: true, force: true });
+      }
+      if (dumpSchema(at17) !== dumpSchema(scratch))
+        throw new Error('the 0018 down did not restore the schema of 0017 byte-for-byte');
+    } finally {
+      dbmate(at17, 'drop');
+    }
+    // 0017 is now the latest migration: its down alone must restore the two re-bodied functions and leave no ACL for the new roles
     rollbackOne(scratch);
     // TC-20 1.K(3)(i): the roles survive a down (cluster-wide) but hold no privilege
     const residualAcl = psql(scratch, RESIDUAL_ACL_SQL);
@@ -463,7 +479,7 @@ if (command === 'migrate' || command === 'reset-local') {
       throw new Error(
         'the 0017 down did not restore commerce.credit_before_insert_guard / identity.snapshot_quota_tombstone_before_delete byte-for-byte',
       );
-    for (let i = 1; i < migrationCount(); i += 1) rollbackOne(scratch);
+    for (let i = 2; i < migrationCount(); i += 1) rollbackOne(scratch); // 0018 and 0017 are already down
     const leftover = psql(
       scratch,
       `SELECT count(*) FROM pg_namespace WHERE nspname IN (${APP_SCHEMAS_SQL}, 'dbos_core') AND nspname <> 'public'`,

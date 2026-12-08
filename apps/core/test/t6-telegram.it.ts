@@ -774,6 +774,8 @@ describe('[T6-M-A2] Telegram bot channel', () => {
 
     it('the sweep runs the alert job and the purge job (isolated, reported)', async () => {
       const id = randomUUID();
+      // earlier files of the run leave open P0 / P1 tickets behind: only the ticket this test raises may be unalerted
+      adminSql('UPDATE ops.discrepancy_ticket SET tg_alert_sent_at = now() WHERE tg_alert_sent_at IS NULL');
       raise(id, 'P1', 'EMAIL_ROW_FAILED', `IT_TG_ALERT:${id}`, {});
       const report = await h.runtime.sweep();
       expect(report['opsAlerts']).toEqual({ sent: 1, failed: 0 });
