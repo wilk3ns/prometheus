@@ -395,8 +395,7 @@ export function approvePendingRefundsViaCli(operator = 'smoke.operator', ticketR
   const pending = adminQuery(
     "SELECT id FROM commerce.refund_approval_request WHERE status = 'PENDING_APPROVAL' ORDER BY created_at, id",
   );
-  const ids = pending === '' ? [] : pending.split('
-');
+  const ids = pending === '' ? [] : pending.split('\n');
   let password = 'dev_ops_api_login';
   try {
     password = readFileSync(join(ROOT, '.secrets', 'ops_api_login_db_password'), 'utf8').trim();
@@ -409,6 +408,10 @@ export function approvePendingRefundsViaCli(operator = 'smoke.operator', ticketR
     OPS_API_DATABASE_URL: `postgres://ops_api_login:${password}@${process.env['PG_HOST'] ?? 'localhost'}:${process.env['PG_PORT'] ?? '5432'}/${process.env['PG_DATABASE'] ?? 'prometheus'}`,
   };
   for (const id of ids)
-    run(process.execPath, ['apps/core/dist/cli/refund.js', 'approve', id, '--operator', operator, '--ticket', ticketRef], env);
+    run(
+      process.execPath,
+      ['apps/core/dist/cli/refund.js', 'approve', id, '--operator', operator, '--ticket', ticketRef],
+      env,
+    );
   return ids;
 }
