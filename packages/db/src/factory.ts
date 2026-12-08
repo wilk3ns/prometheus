@@ -241,6 +241,81 @@ export async function connectAsOps(options: OpsConnectionOptions): Promise<Datab
 }
 
 /**
+ * What `connectAsOpsApi` reads about the approver login (TC-21 B-5): ops_api_login holds `app_core` and `ops_api` WITH INHERIT TRUE, SET FALSE
+ * (its reads and the approval function EXECUTE come by inheritance, it can never SET ROLE to either) and `ops_admin` WITH INHERIT FALSE,
+ * SET TRUE (the interim CLI function only, after an explicit SET LOCAL ROLE).
+ */
+export interface OpsApiLoginFacts {
+  readonly superuser: boolean;
+  readonly memberOfWikiWriter: boolean;
+  readonly inheritsAppCore: boolean;
+  readonly inheritsOpsApi: boolean;
+  readonly canSetAppCore: boolean;
+  readonly canSetOpsApi: boolean;
+  /** The DIRECT (login, ops_admin) grant: `undefined` = none. */
+  readonly opsAdmin: { readonly inherit: boolean; readonly set: boolean } | undefined;
+}
+
+export function assertOpsApiLoginFacts(user: string, f: OpsApiLoginFacts): void {
+  if (f.superuser) throw new OpsRoleError(`'${user}' is a superuser`);
+  if (f.memberOfWikiWriter) throw new OpsRoleError(`'${user}' must not be a member of wiki_writer`);
+  if (!f.inheritsAppCore || !f.inheritsOpsApi)
+    throw new OpsRoleError(`'${user}' must inherit app_core and ops_api (INHERIT TRUE)`);
+  if (f.canSetAppCore || f.canSetOpsApi)
+    throw new OpsRoleError(`'${user}' must not be able to SET ROLE app_core or ops_api (SET FALSE)`);
+  if (f.opsAdmin === undefined || f.opsAdmin.inherit || !f.opsAdmin.set)
+    throw new OpsRoleError(`'${user}' must hold ops_admin WITH INHERIT FALSE, SET TRUE`);
+}
+
+/**
+ * The refund approver's pool (interim CLI now, the admin API at M-C2): a login with the memberships of `assertOpsApiLoginFacts`.
+ * Verified before returning, so a mis-granted credential can never approve with broader (or narrower) privileges than designed.
+ */
+export async function connectAsOpsApi(options: OpsConnectionOptions): Promise<Database> {
+  if (options.user === 'app_core' || options.user === 'wiki_writer' || options.user === 'ops_admin') {
+    throw new OpsRoleError(`'${options.user}' is not an ops api login role`);
+  }
+  const pool = createPool({ ...options, applicationName: options.applicationName ?? 'ops-api' });
+  const db = new Kysely<DB>({ dialect: new PostgresDialect({ pool }) });
+  try {
+    const { rows } = await sql<{
+      super: boolean;
+      wiki: boolean;
+      inh_core: boolean;
+      inh_api: boolean;
+      set_core: boolean;
+      set_api: boolean;
+      adm: { inherit: boolean; set: boolean } | null;
+    }>`
+      SELECT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) AS super,
+             pg_catalog.pg_has_role(current_user, 'wiki_writer', 'MEMBER') AS wiki,
+             pg_catalog.pg_has_role(current_user, 'app_core', 'USAGE') AS inh_core,
+             pg_catalog.pg_has_role(current_user, 'ops_api', 'USAGE') AS inh_api,
+             pg_catalog.pg_has_role(current_user, 'app_core', 'SET') AS set_core,
+             pg_catalog.pg_has_role(current_user, 'ops_api', 'SET') AS set_api,
+             (SELECT jsonb_build_object('inherit', m.inherit_option, 'set', m.set_option) FROM pg_catalog.pg_auth_members m
+               WHERE m.roleid = 'ops_admin'::regrole AND m.member = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user)
+               LIMIT 1) AS adm`.execute(db);
+    const r = rows[0];
+    assertOpsApiLoginFacts(options.user, {
+      superuser: r?.super !== false,
+      memberOfWikiWriter: r?.wiki !== false,
+      inheritsAppCore: r?.inh_core === true,
+      inheritsOpsApi: r?.inh_api === true,
+      canSetAppCore: r?.set_core !== false,
+      canSetOpsApi: r?.set_api !== false,
+      opsAdmin: r?.adm == null ? undefined : r.adm,
+    });
+    await assertPostgresVersion(db);
+    await assertNoSessionTransactionTimeout(db);
+    return db;
+  } catch (error) {
+    await db.destroy();
+    throw error;
+  }
+}
+
+/**
  * Creates a Kysely instance that logs in as exactly `role` and verifies it (`current_user`) before
  * returning, so a mis-wired credential can never silently run with broader privileges.
  */

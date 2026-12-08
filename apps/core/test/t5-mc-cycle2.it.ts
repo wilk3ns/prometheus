@@ -198,6 +198,7 @@ describe('[T5-M-C cycle 2] WF-04 durability, essay spend and checklist integrity
         incidentSink: (real) => ({
           raise: (i) => (incidents.push(i), real.raise(i)),
           raiseIn: (tx, i) => (incidents.push({ ...i, inTx: true }), real.raiseIn(tx, i)),
+          resolveIn: (tx, key, reason) => real.resolveIn(tx, key, reason),
         }),
         // exhaustible schedules: the production ones wait the better part of an hour
         vaultWorkflow: {

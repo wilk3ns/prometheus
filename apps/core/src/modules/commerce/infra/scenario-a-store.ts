@@ -4,6 +4,7 @@ import type { IdGen } from '@prometheus/kernel';
 import type { Transaction } from 'kysely';
 import { cancelTimersIn, setApplicationStatusIn } from '../../apps/index.js';
 import type { ScenarioAOutcome, ScenarioAStore } from '../app/ports.js';
+import { requestGroupKey } from '../domain/refund-approval.js';
 import { parseLegs } from '../domain/swap-legs.js';
 import { enforceCfoGuard1In } from './cfo-guards.js';
 import type { CommerceRunner } from './commerce-runner.js';
@@ -11,6 +12,7 @@ import { creditEarnIn, scheduleCreditExpiryIn } from './credit-ledger.js';
 import { lineageDisputedIn, lineageRefsOf } from './lineage.js';
 import { lockScope } from './lock-scope.js';
 import type { ObligationWriter } from './obligation-store.js';
+import type { RefundApprovalStore } from './refund-approval-store.js';
 
 type Trx = Transaction<DB>;
 
@@ -30,6 +32,7 @@ export class KyselyScenarioAStore implements ScenarioAStore {
     private readonly runner: CommerceRunner,
     private readonly ids: IdGen,
     private readonly writer: ObligationWriter,
+    private readonly approvals: RefundApprovalStore,
     private readonly log: (event: Record<string, unknown>) => void,
   ) {}
 
@@ -38,8 +41,11 @@ export class KyselyScenarioAStore implements ScenarioAStore {
     orderId: string,
     itemId: string,
     choice: ScenarioAChoice,
+    origin: 'BUYER' | 'AUTO_14D',
   ): Promise<ScenarioAOutcome> {
-    return this.runner.http(applicantId, (trx) => this.chooseIn(trx, applicantId, orderId, itemId, choice));
+    return this.runner.http(applicantId, (trx) =>
+      this.chooseIn(trx, applicantId, orderId, itemId, choice, origin),
+    );
   }
 
   private async chooseIn(
@@ -48,6 +54,7 @@ export class KyselyScenarioAStore implements ScenarioAStore {
     orderId: string,
     itemId: string,
     choice: ScenarioAChoice,
+    origin: 'BUYER' | 'AUTO_14D',
   ): Promise<ScenarioAOutcome> {
     // unlocked reads seed the lock scope: ownership first (a foreign order or item is a 404 and nothing is locked)
     const head = await trx
@@ -103,7 +110,7 @@ export class KyselyScenarioAStore implements ScenarioAStore {
       .where('id', '=', item.order_id)
       .executeTakeFirstOrThrow();
 
-    const obligationIds: string[] = [];
+    let refundApprovalRequestId: string | null = null;
     const swapCredit = choice === 'SWAP_CREDIT' ? cash : cash - card;
     if (choice === 'SWAP_CREDIT') {
       await trx
@@ -117,10 +124,20 @@ export class KyselyScenarioAStore implements ScenarioAStore {
         .set({ item_status: 'REFUND_PENDING', scenario_a_choice_pending: false })
         .where('id', '=', itemId)
         .execute();
+      // FO-T6-1: the card refund is ONE approval request (group key = the item) whose legs start AWAITING_APPROVAL
+      const request = await this.approvals.openIn(trx, {
+        category: origin === 'BUYER' ? 'SCENARIO_A_BUYER' : 'SCENARIO_A_AUTO_14D',
+        orderId: item.order_id,
+        orderItemId: itemId,
+        groupKey: requestGroupKey.item(itemId),
+        amountCents: card,
+      });
+      refundApprovalRequestId = request.id;
       for (const [idx, leg] of legs.entries()) {
         if (leg.cardCents <= 0n) continue;
-        const r = await this.writer.enqueueIn(trx, {
+        await this.writer.enqueueIn(trx, {
           kind: 'PARTIAL_REFUND',
+          refundApprovalRequestId: request.id,
           dedupeKey: `refund:item:${itemId}:${idx}`,
           orderId: leg.orderId,
           orderItemId: itemId,
@@ -128,7 +145,6 @@ export class KyselyScenarioAStore implements ScenarioAStore {
           amountCents: leg.cardCents,
           reasonCode: 'SCENARIO_A',
         });
-        obligationIds.push(r.id);
       }
     }
     if (app !== undefined) await setApplicationStatusIn(trx, app.id, 'CANCELLED_INELIGIBLE');
@@ -164,7 +180,7 @@ export class KyselyScenarioAStore implements ScenarioAStore {
       swapCreditCents: swapCredit,
       cardRefundCents: choice === 'CARD_REFUND' ? card : 0n,
       applicationId: app?.id ?? null,
-      obligationIds,
+      refundApprovalRequestId,
     };
   }
 }

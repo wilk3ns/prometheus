@@ -19,7 +19,8 @@ export interface DeletionAuditStore {
 }
 
 // ---- orphan credit-reservation heal -------------------------------------------------------------------------------
-export type HealOutcome = 'GONE' | 'HEALED' | 'UNEXPLAINED';
+/** `AWAITING_APPROVAL`: the order's FULL_REFUND waits for staff approval (FO-T6-1): nothing to heal, nothing to page (the request has its own P0). */
+export type HealOutcome = 'GONE' | 'HEALED' | 'UNEXPLAINED' | 'AWAITING_APPROVAL';
 export interface ReservationHealStore {
   /** Orders that left a credit head RESERVED while being CANCELLED or FAILED (at most 100). */
   orphanedOrders(): Promise<readonly string[]>;

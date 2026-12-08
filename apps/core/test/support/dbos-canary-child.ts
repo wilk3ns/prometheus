@@ -185,6 +185,7 @@ async function wf07(): Promise<void> {
   const port = registerNoticeWorkflow(sender, {
     raise: () => Promise.resolve(),
     raiseIn: () => Promise.resolve(),
+    resolveIn: () => Promise.resolve(0),
   });
   await launchCoreDurable(dbosUrl);
   const app = toUuid(randomUUID());

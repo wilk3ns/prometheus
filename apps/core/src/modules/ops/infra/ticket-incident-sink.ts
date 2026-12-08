@@ -1,7 +1,12 @@
 import { toKysely, type Database, type TxScope } from '@prometheus/db';
 import type { IdGen } from '@prometheus/kernel';
 import { sql } from 'kysely';
-import type { Incident, IncidentSinkPort } from '../app/incident.js';
+import {
+  AUTO_RESOLVABLE_CATEGORIES,
+  type Incident,
+  type IncidentKey,
+  type IncidentSinkPort,
+} from '../app/incident.js';
 
 /**
  * The production incident sink: `ops.raise_ticket` (SECURITY DEFINER, EXECUTE granted to app_core) inserts one OPEN ticket per
@@ -17,7 +22,8 @@ export class TicketIncidentSink implements IncidentSinkPort {
   /** ONE statement builder for both entry points (TC-25 R-2): the standalone and the in-transaction raise cannot drift apart. */
   private statement(incident: Incident) {
     return sql`SELECT ops.raise_ticket(${this.ids.next()}::uuid, ${incident.priority}, ${incident.category}, ${incident.dedupeKey},
-        NULL::uuid, NULL::uuid, NULL::text, NULL::timestamptz, ${JSON.stringify(incident.summary)}::jsonb, false)`;
+        ${'applicantId' in incident ? incident.applicantId : null}::uuid, NULL::uuid, NULL::text, NULL::timestamptz,
+        ${JSON.stringify(incident.summary)}::jsonb, ${AUTO_RESOLVABLE_CATEGORIES.has(incident.category)})`;
   }
 
   async raise(incident: Incident): Promise<void> {
@@ -26,5 +32,12 @@ export class TicketIncidentSink implements IncidentSinkPort {
 
   async raiseIn(tx: TxScope, incident: Incident): Promise<void> {
     await this.statement(incident).execute(toKysely(tx));
+  }
+
+  async resolveIn(tx: TxScope, dedupeKey: IncidentKey, reason: string): Promise<number> {
+    const r = await sql<{ n: number }>`SELECT ops.ticket_auto_resolve(${dedupeKey}, ${reason}) AS n`.execute(
+      toKysely(tx),
+    );
+    return r.rows[0]?.n ?? 0;
   }
 }

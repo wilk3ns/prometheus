@@ -50,6 +50,15 @@ export class KyselyReservationHealStore implements ReservationHealStore {
           await releaseCreditsAfterRefundIn(trx, this.ids, orderId);
           return 'HEALED' as const;
         }
+        const awaiting = await trx
+          .selectFrom('commerce.settlement_obligation')
+          .select('id')
+          .where('kind', '=', 'FULL_REFUND')
+          .where('status', '=', 'AWAITING_APPROVAL')
+          .where('payment_intent_id', '=', o.provider_payment_intent_id)
+          .limit(1)
+          .executeTakeFirst();
+        if (awaiting !== undefined) return 'AWAITING_APPROVAL' as const;
       }
       return 'UNEXPLAINED' as const;
     });

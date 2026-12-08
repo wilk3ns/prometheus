@@ -109,11 +109,17 @@ async function deleteQuotesIn(q: Queryable, applicantId: string): Promise<number
 
 /** The four payment facts of `decideErasure`, in ONE statement (a consistent snapshot of one instant). */
 async function factsIn(q: Queryable, applicantId: string): Promise<ErasureFacts> {
-  const open = sql`so.status IN ('PENDING', 'VENDOR_PENDING')`;
+  const open = sql`so.status IN ('AWAITING_APPROVAL', 'PENDING', 'VENDOR_PENDING')`;
   const terminal = sql`coalesce(so.dispute_status, 'needs_response') IN ('won', 'lost', 'warning_closed')`;
   const young = sql`so.created_at > now() - ${DISPUTE_HOLD_DAYS} * interval '1 day'`;
   const mine = sql`JOIN commerce."order" o ON o.id = so.order_id WHERE o.applicant_id = ${applicantId}::uuid`;
-  const r = await sql<{ open_order: boolean; open_ob: boolean; manual: boolean; dispute: boolean }>`
+  const r = await sql<{
+    open_order: boolean;
+    open_ob: boolean;
+    manual: boolean;
+    awaiting: boolean;
+    dispute: boolean;
+  }>`
     SELECT
       EXISTS (SELECT 1 FROM commerce."order" WHERE applicant_id = ${applicantId}::uuid
                  AND status IN ('PENDING_PAYMENT', 'PENDING_PARENT')) AS open_order,
@@ -122,12 +128,15 @@ async function factsIn(q: Queryable, applicantId: string): Promise<ErasureFacts>
       EXISTS (SELECT 1 FROM commerce.settlement_obligation so ${mine}
                  AND so.status = 'MANUAL_PAYOUT_REQUIRED') AS manual,
       EXISTS (SELECT 1 FROM commerce.settlement_obligation so ${mine}
+                 AND so.status = 'AWAITING_APPROVAL') AS awaiting,
+      EXISTS (SELECT 1 FROM commerce.settlement_obligation so ${mine}
                  AND so.kind = 'DISPUTE' AND NOT (${terminal}) AND ${young}) AS dispute`.execute(q);
   const row = r.rows[0];
   return {
     openOrder: row?.open_order === true,
     openObligation: row?.open_ob === true,
     manualRefundPending: row?.manual === true,
+    refundAwaitingApproval: row?.awaiting === true,
     openDispute: row?.dispute === true,
   };
 }

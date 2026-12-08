@@ -3,7 +3,7 @@
  * `ops.discrepancy_ticket`. The admin plane (sessions, step-up, endpoints) arrives with M-C.
  */
 export { incidentKey } from './app/incident.js';
-export type { Incident, IncidentKey, IncidentSinkPort } from './app/incident.js';
+export type { Incident, IncidentKey, IncidentSinkPort, RefundRequestSummary } from './app/incident.js';
 export { TicketIncidentSink } from './infra/ticket-incident-sink.js';
 export {
   TicketAlertDispatcher,

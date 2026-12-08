@@ -125,7 +125,9 @@ export class AccountErasureService {
     orphanReservedHeadId?: string,
   ): Promise<never> {
     const copyKey = NOTICE[reason];
-    const clockStarted = facts.manualRefundPending && (await this.d.store.startDsrClock(applicantId));
+    const clockStarted =
+      (facts.manualRefundPending || facts.refundAwaitingApproval) &&
+      (await this.d.store.startDsrClock(applicantId));
     if (clockStarted) {
       this.d.log({ event: 'ACCOUNT_DELETE_BLOCKED_MANUAL_REFUND', severity: 'P0', applicantId, reason });
     } else {

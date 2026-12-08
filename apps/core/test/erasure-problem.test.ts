@@ -12,6 +12,7 @@ import type { ErasureFacts } from '../src/modules/commerce/domain/erasure.js';
 const NO_FACTS: ErasureFacts = {
   openOrder: false,
   openObligation: false,
+  refundAwaitingApproval: false,
   manualRefundPending: false,
   openDispute: false,
 };

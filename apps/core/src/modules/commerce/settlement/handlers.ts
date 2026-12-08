@@ -266,7 +266,8 @@ export class SettlementHandlers {
       }
       case 'pending':
       case 'requires_action': {
-        const age = Date.now() - ob.createdAt.getTime();
+        // the poll clock starts when approval released the leg (an approval that took days must not read as an old refund)
+        const age = Date.now() - (ob.releasedAt ?? ob.createdAt).getTime();
         return { kind: 'VENDOR_PENDING', pollMs: vendorPendingPollMs(age), refundId: rf.refundId };
       }
       case 'failed':

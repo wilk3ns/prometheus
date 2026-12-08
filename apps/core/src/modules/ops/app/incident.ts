@@ -16,13 +16,98 @@ export function incidentKey(kind: 'BOUNCE', deliveryGroupKey: string): IncidentK
 export function incidentKey(kind: 'EMAIL_ROW', outboxId: string, code: string): IncidentKey;
 export function incidentKey(kind: 'RECEIPT_AGE', deliveryGroupKey: string, level: 'P1' | 'P0'): IncidentKey;
 export function incidentKey(kind: 'RECEIPT_NO_RECIPIENT', orderId: string): IncidentKey;
+export function incidentKey(
+  kind: 'refund-approval' | 'refund-overdue' | 'refund-stale20',
+  requestId: string,
+): IncidentKey;
+export function incidentKey(kind: 'refund-erasure' | 'refund-erasure-d20', applicantId: string): IncidentKey;
+export function incidentKey(kind: 'TELEGRAM_UNDELIVERABLE', window: string): IncidentKey;
 export function incidentKey(kind: string, subject: string, extra?: string): IncidentKey {
   const key = extra === undefined ? `${kind}:${subject}` : `${kind}:${subject}:${extra}`;
   if (key.length > 200) throw new RangeError('incident key too long');
   return key as IncidentKey;
 }
 
+/** The only closed set of categories whose ticket a later fact may close (`ops.ticket_auto_resolve` acts on `auto_resolvable` rows only). */
+export const AUTO_RESOLVABLE_CATEGORIES: ReadonlySet<Incident['category']> = new Set<Incident['category']>([
+  'RECEIPT_NOT_SENT',
+  'RECEIPT_UNDELIVERED',
+  'REFUND_APPROVAL_PENDING',
+  'REFUND_APPROVAL_OVERDUE',
+  'REFUND_APPROVAL_STALE_20D',
+  'REFUND_BLOCKS_ERASURE',
+  'REFUND_BLOCKS_ERASURE_D20',
+]);
+
+/** PII-free by type: ids, the category, ages and deadlines only (TC-21 B-7). */
+export interface RefundRequestSummary {
+  readonly requestId: string;
+  readonly category: 'SCENARIO_A_BUYER' | 'SCENARIO_A_AUTO_14D' | 'PAYMENT_INTEGRITY' | 'OPS_MANUAL';
+  readonly amountCents: number | null;
+}
+
 export type Incident =
+  | {
+      /** A refund waits for staff approval (founder override FO-T6-1): P0 for payment-integrity refunds, P1 otherwise. */
+      readonly priority: 'P0' | 'P1';
+      readonly category: 'REFUND_APPROVAL_PENDING';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: RefundRequestSummary;
+    }
+  | {
+      /** A refund request is still unapproved after 72 hours. */
+      readonly priority: 'P0';
+      readonly category: 'REFUND_APPROVAL_OVERDUE';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: RefundRequestSummary & { readonly ageS: number };
+    }
+  | {
+      /** Unapproved after 20 days: the founder is paged (approve-only: the system can escalate, never approve). */
+      readonly priority: 'P0';
+      readonly category: 'REFUND_APPROVAL_STALE_20D';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: RefundRequestSummary & { readonly ageS: number; readonly escalation: 'FOUNDER' };
+    }
+  | {
+      /** An awaiting refund blocks a requested account deletion: the GDPR Art. 12(3) clock is running. */
+      readonly priority: 'P0';
+      readonly category: 'REFUND_BLOCKS_ERASURE';
+      readonly dedupeKey: IncidentKey;
+      readonly applicantId: string;
+      readonly summary: { readonly requestIds: readonly string[]; readonly dsrDeadlineAt: string };
+    }
+  | {
+      readonly priority: 'P0';
+      readonly category: 'REFUND_BLOCKS_ERASURE_D20';
+      readonly dedupeKey: IncidentKey;
+      readonly applicantId: string;
+      readonly summary: {
+        readonly requestIds: readonly string[];
+        readonly dsrDeadlineAt: string;
+        readonly escalation: 'FOUNDER';
+      };
+    }
+  | {
+      /** A receipt row of a delivered group is dead: a recipient never got the VÕS § 55 receipt (roles only, no address). */
+      readonly priority: 'P1';
+      readonly category: 'RECEIPT_RECIPIENT_UNDELIVERED';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly orderId: string; readonly roles: readonly string[] };
+    }
+  | {
+      /** An order-bound mail the portal cannot replace hard-bounced (T4 parity). */
+      readonly priority: 'P1';
+      readonly category: 'ORDER_MAIL_BOUNCED';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly orderId: string; readonly templateKey: string };
+    }
+  | {
+      /** Telegram updates the bot could not process piled up beyond the threshold in the sweep window. */
+      readonly priority: 'P1';
+      readonly category: 'TELEGRAM_UPDATE_UNDELIVERABLE';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly count: number; readonly windowS: number };
+    }
   | {
       /** A WF-07 notice could not be enqueued after its retry budget: the message is LOST until Ops re-drives it. */
       readonly priority: 'P1';
@@ -94,4 +179,9 @@ export interface IncidentSinkPort {
    * leaves no ticket. Never catches: a failing ticket write fails the caller's transaction.
    */
   raiseIn(tx: TxScope, incident: Incident): Promise<void>;
+  /**
+   * Closes the OPEN ticket of `dedupeKey` in the caller's transaction (`ops.ticket_auto_resolve`: only `auto_resolvable` rows, a closed set of
+   * categories). Returns how many tickets closed; a key with no open ticket is 0, never an error. `reason` is an UPPER_SNAKE code, no free text.
+   */
+  resolveIn(tx: TxScope, dedupeKey: IncidentKey, reason: string): Promise<number>;
 }

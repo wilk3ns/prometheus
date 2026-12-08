@@ -8,8 +8,10 @@ import {
   LEASE_MS,
   RESERVED_MAX_PRIORITY,
   backoffMs,
+  isRefundKind,
   type ObligationKind,
   type ObligationStatus,
+  type RefundKind,
 } from '../domain/obligations.js';
 import type { Trx } from './commerce-runner.js';
 
@@ -19,8 +21,7 @@ import type { Trx } from './commerce-runner.js';
  * the business transaction that made it necessary (`enqueueIn`), so there is never a state change without its
  * follow-up and never a follow-up without its state change.
  */
-export interface NewObligation {
-  readonly kind: ObligationKind;
+interface NewObligationBase {
   readonly dedupeKey: string;
   readonly orderId?: string | null;
   readonly orderItemId?: string | null;
@@ -30,6 +31,14 @@ export interface NewObligation {
   /** Delay before the first attempt (default: immediately). */
   readonly delayMs?: number;
 }
+
+/**
+ * A refund kind REQUIRES its approval request (FO-T6-1): it is inserted `AWAITING_APPROVAL` with no timer, and only the approval
+ * function releases it. Any other kind is born `PENDING` with its timer. The union makes a refund without a request unrepresentable.
+ */
+export type NewObligation =
+  | (NewObligationBase & { readonly kind: RefundKind; readonly refundApprovalRequestId: string })
+  | (NewObligationBase & { readonly kind: Exclude<ObligationKind, RefundKind> });
 
 export interface ObligationRow {
   readonly id: string;
@@ -41,6 +50,8 @@ export interface ObligationRow {
   readonly amountCents: bigint | null;
   readonly reasonCode: string;
   readonly status: ObligationStatus;
+  readonly refundApprovalRequestId: string | null;
+  readonly releasedAt: Date | null;
   readonly failureEpoch: number;
   readonly vendorRefundId: string | null;
   readonly attempts: number;
@@ -64,6 +75,8 @@ export function toObligation(r: Selectable<DB['commerce.settlement_obligation']>
     amountCents: r.amount_eur_cents === null ? null : BigInt(r.amount_eur_cents),
     reasonCode: r.reason_code,
     status: r.status as ObligationStatus,
+    refundApprovalRequestId: r.refund_approval_request_id,
+    releasedAt: r.released_at,
     failureEpoch: r.failure_epoch,
     vendorRefundId: r.vendor_refund_id,
     attempts: r.attempts,
@@ -79,6 +92,12 @@ export function toObligation(r: Selectable<DB['commerce.settlement_obligation']>
 
 const OPEN: readonly string[] = ['PENDING', 'VENDOR_PENDING'];
 export const isOpen = (s: ObligationStatus): boolean => OPEN.includes(s);
+
+function refundRequestOf(n: NewObligation): string {
+  if (!isRefundKind(n.kind) || !('refundApprovalRequestId' in n))
+    throw new Error('a refund obligation needs its approval request');
+  return n.refundApprovalRequestId;
+}
 
 /** A claim handed to a handler: the row and the attempt number that fences every vendor write. */
 export interface Claimed {
@@ -113,12 +132,16 @@ export class ObligationWriter {
         amount_eur_cents:
           n.amountCents === null || n.amountCents === undefined ? null : n.amountCents.toString(),
         reason_code: n.reasonCode,
+        ...(isRefundKind(n.kind)
+          ? { status: 'AWAITING_APPROVAL', refund_approval_request_id: refundRequestOf(n) }
+          : {}),
       })
       .onConflict((oc) => oc.column('dedupe_key').doNothing())
       .returning('id')
       .executeTakeFirst();
     if (inserted !== undefined) {
-      await this.armIn(trx, id, n.delayMs ?? 0);
+      // M-6: a refund obligation arms NO timer before approval (the approval transaction arms it); the claim query would skip it anyway
+      if (!isRefundKind(n.kind)) await this.armIn(trx, id, n.delayMs ?? 0);
       return { id, inserted: true };
     }
     const existing = await trx

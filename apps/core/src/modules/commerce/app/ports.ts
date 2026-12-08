@@ -291,8 +291,11 @@ export type ScenarioAOutcome =
       /** Cents sent back to the card (`K`); `0n` for the SWAP_CREDIT choice. */
       readonly cardRefundCents: bigint;
       readonly applicationId: string | null;
-      /** The `PARTIAL_REFUND` obligations to kick after the commit. */
-      readonly obligationIds: readonly string[];
+      /**
+       * FO-T6-1: a card refund is an approval request, never a send. NULL for SWAP_CREDIT. The legs wait `AWAITING_APPROVAL`; nothing is
+       * kicked here (the approval transaction arms and kicks them).
+       */
+      readonly refundApprovalRequestId: string | null;
     }
   | { readonly kind: 'NOT_FOUND' }
   /** Disputed lineage (`lineageDisputed`): the T7 Ops unlock is the only way out. */
@@ -308,6 +311,8 @@ export interface ScenarioAStore {
     orderId: string,
     itemId: string,
     choice: ScenarioAChoice,
+    /** Who chose: the student, or the 14-day auto-resolve (which opens a pending request, never a refund). */
+    origin: 'BUYER' | 'AUTO_14D',
   ): Promise<ScenarioAOutcome>;
 }
 
@@ -345,4 +350,44 @@ export interface InviteMailPort {
     readonly language: Locale;
     readonly idempotencyKey: string;
   }): Promise<void>;
+}
+
+/** Who approves (TC-21 B-5): an ADMIN with a step-up bound to the request, or the interim ops CLI (M-A3 to M-C2; 0020 drops it). */
+export type RefundApprover =
+  | {
+      readonly kind: 'ADMIN';
+      readonly adminUserId: string;
+      readonly adminRole: string;
+      /** The WebAuthn step-up challenge, bound to `{request_id, group_key, amount_eur_cents}` and consumed in the approval transaction. */
+      readonly stepUpChallengeSha256: string;
+      readonly reason: string;
+      readonly ipHmac: string;
+    }
+  | { readonly kind: 'OPS_CLI'; readonly operator: string; readonly ticketRef: string };
+
+export type ApprovalResult =
+  | {
+      readonly kind: 'APPROVED';
+      /** Legs released by THIS call (empty when the request was already approved). */
+      readonly newlyApproved: readonly string[];
+      readonly obligationIds: readonly string[];
+    }
+  | { readonly kind: 'NOT_FOUND' }
+  | { readonly kind: 'STEP_UP_INVALID' }
+  | { readonly kind: 'REFUSED'; readonly code: 'ROLE' | 'CAP_EXCEEDED' | 'STEP_UP_MISSING' };
+
+/** One approval transaction (L0, challenge, SQL release, arming, tickets, audit): the adapter owns it, the service kicks after the commit. */
+export interface RefundApprovalPort {
+  approve(requestId: string, approver: RefundApprover): Promise<ApprovalResult>;
+  /** The queue, oldest first: ids, category, amounts and ages only (no PII). */
+  listPending(): Promise<readonly PendingRefundRequest[]>;
+}
+
+export interface PendingRefundRequest {
+  readonly id: string;
+  readonly category: string;
+  readonly groupKey: string;
+  readonly amountCents: bigint | null;
+  readonly ageS: number;
+  readonly legs: number;
 }

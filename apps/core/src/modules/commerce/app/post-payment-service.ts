@@ -13,7 +13,6 @@ export class PostPaymentService {
     private readonly swaps: SwapStore,
     private readonly scenarios: ScenarioAStore,
     private readonly blueprint: BlueprintResolutionPort,
-    private readonly kick: (obligationIds: readonly string[]) => Promise<void>,
     private readonly log: (event: Record<string, unknown>) => void,
   ) {}
 
@@ -64,15 +63,16 @@ export class PostPaymentService {
 
   /** `POST /orders/:id/items/:itemId/scenario-a-choice` (S-4). */
   async scenarioAChoice(applicantId: string, orderId: string, itemId: string, choice: ScenarioAChoice) {
-    const out = await this.scenarios.choose(applicantId, orderId, itemId, choice);
+    const out = await this.scenarios.choose(applicantId, orderId, itemId, choice, 'BUYER');
     switch (out.kind) {
       case 'CHOSEN':
-        if (out.obligationIds.length > 0) await this.kick(out.obligationIds).catch(() => undefined);
         return {
           choice: out.choice,
           item_status: out.itemStatus,
           swap_credit_eur_cents: Number(out.swapCreditCents),
           card_refund_eur_cents: Number(out.cardRefundCents),
+          card_refund_state:
+            out.refundApprovalRequestId === null ? ('NONE' as const) : ('AWAITING_APPROVAL' as const),
           application_id: out.applicationId,
         };
       case 'NOT_FOUND':

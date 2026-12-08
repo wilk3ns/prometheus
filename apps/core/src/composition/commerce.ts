@@ -18,6 +18,7 @@ import {
   KyselyMrzReferralReconciler,
   KyselyOrderStore,
   KyselyPostPaymentStore,
+  RefundApprovalStore,
   KyselyScenarioAEntryStore,
   KyselyScenarioAStore,
   KyselySwapStore,
@@ -133,7 +134,8 @@ export async function wireCommerce(deps: {
   const writer = new ObligationWriter(ids, log);
   const queue = new ObligationQueue(db, log, writer);
   const store = new SettlementStore({ db, ids, clock, writer, digester, log });
-  const paid = new PaidCommitter({ ids, clock, writer, hashSignal, config, log });
+  const approvals = new RefundApprovalStore(ids, deps.incidents);
+  const paid = new PaidCommitter({ ids, clock, writer, approvals, hashSignal, config, log });
   const receipts = new ReceiptHandler({
     db,
     writer,
@@ -248,9 +250,8 @@ export async function wireCommerce(deps: {
     pay,
     post: new PostPaymentService(
       new KyselySwapStore(runner, ids, clock, writer, log),
-      new KyselyScenarioAStore(runner, ids, writer, log),
+      new KyselyScenarioAStore(runner, ids, writer, approvals, log),
       blueprint,
-      kick,
       log,
     ),
     blueprint,

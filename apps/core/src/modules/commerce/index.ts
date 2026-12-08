@@ -114,6 +114,28 @@ export { KyselyErasureStore } from './infra/kysely-erasure-store.js';
 export type { ErasureOutcome } from './domain/erasure.js';
 export { KyselySwapStore } from './infra/kysely-swap-store.js';
 export { KyselyScenarioAStore } from './infra/scenario-a-store.js';
+export { RefundApprovalStore, type OpenRefundRequest } from './infra/refund-approval-store.js';
+export { KyselyRefundApprover } from './infra/refund-approver.js';
+export { RefundApprovalService } from './app/refund-approval-service.js';
+export {
+  canApprove,
+  refundApprovePayload,
+  refundApprovePayloadSha256,
+  requestGroupKey,
+  paymentIntegrityAmount,
+  REFUND_CATEGORIES,
+  APPROVER_ROLES,
+  REFUND_OVERDUE_MS,
+  REFUND_STALE_MS,
+  type RefundCategory,
+  type ApproverRole,
+} from './domain/refund-approval.js';
+export type {
+  ApprovalResult,
+  PendingRefundRequest,
+  RefundApprovalPort,
+  RefundApprover,
+} from './app/ports.js';
 export { KyselyScenarioAEntryStore, SCENARIO_A_REMINDER_MS } from './infra/scenario-a-entry.js';
 export { lineageDisputedIn, type LineageRefs } from './infra/lineage.js';
 export { LockSetChanged, CreditOwnerNotLockedError } from './infra/lock-set.js';

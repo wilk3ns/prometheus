@@ -1,6 +1,9 @@
 export {
   connectAs,
   connectAsOps,
+  connectAsOpsApi,
+  assertOpsApiLoginFacts,
+  type OpsApiLoginFacts,
   assertPostgresVersion,
   assertServerVersionNum,
   MIN_SERVER_VERSION_NUM,
