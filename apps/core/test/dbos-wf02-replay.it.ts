@@ -33,6 +33,16 @@ const spawnChild = (script: string, args: string[], extraEnv: Record<string, str
     p.stderr.on('data', (d: Buffer) => (err += d.toString()));
     p.on('close', (code) => resolve({ code, out, err }));
   });
+/**
+ * A child process that launches the engine RECOVERS every PENDING workflow of its executor and application version, whoever started it:
+ * the unfinished `blueprint:*` runs an earlier FILE left behind (vitest runs previously failed files first) would then be executed by this
+ * child's fakes and counted by the effect log (`applies: 2` instead of 1). Each child run starts from an engine with nothing foreign pending.
+ */
+const quiesceForeignWorkflows = (): void => {
+  adminSql(
+    `UPDATE dbos_core.workflow_status SET status = 'CANCELLED' WHERE status IN ('PENDING','ENQUEUED')`,
+  );
+};
 const lastJson = <T>(c: Child): T => JSON.parse(c.out.trim().split('\n').at(-1) ?? '{}') as T;
 
 interface Recorded {
@@ -55,6 +65,7 @@ async function wf02Run(
   crashBefore: string | null,
   opts: { resetWiki?: boolean } = {},
 ): Promise<Recorded> {
+  quiesceForeignWorkflows();
   const dir = mkdtempSync(join(tmpdir(), 'wf02-replay-'));
   const env = { CURSOR_FILE: join(dir, 'cursor'), EFFECT_LOG: join(dir, 'effects') };
   const app = randomUUID();
@@ -142,6 +153,7 @@ describe('[T6-G3][H-1] WF-02 recorded replay across a process kill (real DBOS)',
   }, 180_000);
 
   it('[M-6] WF-04 re-drive: a run started long ago and still PENDING is left alone (engine table); the pre-6.3 clock-bucket sweep CONTROL would have started a duplicate', async () => {
+    quiesceForeignWorkflows();
     const c = await spawnChild(WF04_CHILD, [], {});
     expect(c.code, c.err.slice(-600)).toBe(0);
     const r = lastJson<{

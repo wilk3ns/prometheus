@@ -100,7 +100,9 @@ describe('[T6-M-A1c][TC-26] receipt renderers: drift, GONE and byte-identical re
 
   it('DRIFT: the receipt facts change after the enqueue -> the row FAILS as RENDER_SOURCE_CHANGED, nothing is sent, ONE P1 ticket', async () => {
     const o = await enqueued('tc26-drift');
-    adminSql(`UPDATE commerce.order SET gross_eur_cents = gross_eur_cents + 100 WHERE id = '${o.orderId}'`);
+    adminSql(
+      `UPDATE commerce.order SET receipt_snapshot_json = jsonb_set(receipt_snapshot_json, '{tax_footer}', '"edited after the promise"') WHERE id = '${o.orderId}'`,
+    );
     const mails = await dispatch(o.orderId);
     expect(mails).toEqual([]);
     expect(o.rows()).toEqual(['APPLICANT|FAILED|RENDER_SOURCE_CHANGED']);

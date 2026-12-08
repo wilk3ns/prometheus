@@ -61,9 +61,13 @@ describe('[T6-M-A1c] pending-deletion keyset paging', () => {
     const seen = await walk((after) => h.runtime.identityStore.listPendingDeletion(2, after));
     expect(new Set(seen).size).toBe(seen.length);
     for (const id of ids) expect(seen.filter((s) => s === id)).toHaveLength(1);
-    // ordered by the request time, then id
-    const ours = seen.filter((s) => ids.includes(s));
-    expect(ours).toEqual(ids);
+    // ordered by the request time truncated to the millisecond (what a Date cursor carries), then id
+    const msOf = [0, 0, 0, 1, 1] as const;
+    const expected = ids
+      .map((id, i) => ({ id, ms: msOf[i] ?? 0 }))
+      .sort((a, b) => a.ms - b.ms || (a.id < b.id ? -1 : 1))
+      .map((x) => x.id);
+    expect(seen.filter((s) => ids.includes(s))).toEqual(expected);
   });
 
   it('CONTROL: the old raw-column comparison with the same cursor re-returns the boundary row', async () => {

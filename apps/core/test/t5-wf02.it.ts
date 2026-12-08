@@ -609,6 +609,10 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
       await waitFor('both applications to settle', async () =>
         (await appOf(s.applicantId)).every((r) => r.status !== 'PAID_RESOLVING_REQ') ? true : undefined,
       );
+      // the P1 is logged AFTER the status commit of its application, so a settled status does not yet mean the event is out: wait for it
+      await waitFor('both BLUEPRINT_NODE_MISSING events', () =>
+        events.named('BLUEPRINT_NODE_MISSING').length >= 2 ? true : undefined,
+      );
       const missing = events.named('BLUEPRINT_NODE_MISSING');
       expect(missing).toHaveLength(2); // one per application (the filler has no GE-diploma rule either)
       expect(missing[0]).toMatchObject({ layers: ['ORIGIN_EQUIVALENCY'] });
