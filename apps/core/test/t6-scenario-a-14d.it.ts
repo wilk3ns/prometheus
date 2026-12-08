@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { fileClock, retireStateSince } from './support/it-isolation.js';
 import { adminSql } from '@prometheus/db/testing';
 import { call, openHarness, type Harness, type Session } from './support/core-it.js';
 import { commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
@@ -15,7 +16,9 @@ describe('[T6-M-A3b] Scenario A: 14-day auto-resolve, promo restoration', () => 
   let h: Harness;
   let cat: Catalog;
   let c: ReturnType<typeof commerceIt>;
+  let startedAt = '';
   beforeAll(async () => {
+    startedAt = fileClock();
     h = await openHarness({
       PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE',
       AZ_VAT_REGIME: 'POST_STS_INCLUSIVE',
@@ -26,6 +29,7 @@ describe('[T6-M-A3b] Scenario A: 14-day auto-resolve, promo restoration', () => 
     c = commerceIt(() => h);
   });
   afterAll(async () => {
+    if (startedAt !== '') retireStateSince(startedAt); // this file's tickets, timers and queued blob erasures must not reach the next file
     await h?.close();
   });
   const db = () => h.runtime.db;
@@ -263,5 +267,101 @@ describe('[T6-M-A3b] Scenario A: 14-day auto-resolve, promo restoration', () => 
       BigInt(item.promo_credit_backed_eur_cents),
     ]);
     expect(await autoTimer(item.id)).toEqual([]); // no choice, no timer
+  });
+
+  const tickets = (key: string) =>
+    db()
+      .selectFrom('ops.discrepancy_ticket')
+      .select(['priority', 'category', 'status', 'summary_struct'])
+      .where('dedupe_key', '=', key)
+      .execute();
+
+  it('[M11 + 1.R6] a SHORT restoration (nothing consumed on the lineage to give back) leaves the item CREDITED_INELIGIBLE and raises a P1 ticket with ids and cents only; the full restoration above raises none (control)', async () => {
+    const { s } = await paidPair('zero-short');
+    const app = await appOf(s.applicantId, cat.t3.program_id);
+    // the item claims to be fully promo-backed, but no consumed promo exists on its lineage (inconsistent data)
+    adminSql(
+      `SET session_replication_role = replica; UPDATE commerce.order_item SET promo_credit_backed_eur_cents = entitled_value_eur_cents WHERE id = '${app.order_item_id}'`,
+    );
+    expect((await c.enterIneligible(app.id)).kind).toBe('ZERO_CASH');
+    expect((await itemOf(app.order_item_id)).item_status).toBe('CREDITED_INELIGIBLE'); // left for a human
+    const [t, ...rest] = await tickets(`scenario-a-promo-short:${app.order_item_id}`);
+    expect(rest).toEqual([]);
+    expect(t).toMatchObject({
+      priority: 'P1',
+      category: 'SCENARIO_A_PROMO_RESTORATION_SHORT',
+      status: 'OPEN',
+    });
+    expect(Object.keys(t?.summary_struct as object).sort()).toEqual([
+      'orderItemId',
+      'promoBackedCents',
+      'restoredCents',
+    ]);
+    expect(Number((t?.summary_struct as { restoredCents: number }).restoredCents)).toBe(0);
+    // CONTROL: the full restoration of the test above raised no ticket
+    const full = await c.buyer('zero-full');
+    const { item } = await paidAddOn(full, 6000);
+    const fullApp = await appOf(full.applicantId, cat.t3.program_id);
+    adminSql(
+      `SET session_replication_role = replica; UPDATE commerce.order_item SET entitled_value_eur_cents = promo_credit_backed_eur_cents WHERE id = '${item.id}'`,
+    );
+    expect((await c.enterIneligible(fullApp.id)).kind).toBe('ZERO_CASH');
+    expect(await tickets(`scenario-a-promo-short:${item.id}`)).toEqual([]);
+  });
+
+  describe('[t10] the 14-day timer never swallows a refusal (architect L-1 / reviewer MEDIUM)', () => {
+    const stuck = async (tag: string, break_: (itemId: string, applicantId: string) => void) => {
+      const { s } = await paidPair(tag);
+      const app = await appOf(s.applicantId, cat.t3.program_id);
+      expect((await c.enterIneligible(app.id)).kind).toBe('CHOICE_PENDING');
+      break_(app.order_item_id, s.applicantId);
+      await c.timeTravel(14 * DAY_H + 1);
+      const timers = await autoTimer(app.order_item_id);
+      return {
+        itemId: app.order_item_id,
+        timers,
+        ticket: await tickets(`scenario-a-auto-stuck:${app.order_item_id}`),
+      };
+    };
+
+    it('an unreadable lineage, a deleting account and "nothing refundable" each raise ONE P1 SCENARIO_A_AUTO_RESOLVE_STUCK (the timer is spent, the ticket is the record)', async () => {
+      const lineage = await stuck('stuck-lineage', (itemId) =>
+        adminSql(
+          `UPDATE commerce.order_item SET source_payment_legs_json = '"junk"'::jsonb WHERE id = '${itemId}'`,
+        ),
+      );
+      expect(lineage.ticket).toMatchObject([
+        {
+          priority: 'P1',
+          category: 'SCENARIO_A_AUTO_RESOLVE_STUCK',
+          status: 'OPEN',
+          summary_struct: { outcome: 'LINEAGE_UNREADABLE' },
+        },
+      ]);
+      expect(lineage.timers[0]?.fired_at).not.toBeNull();
+      const deleting = await stuck('stuck-deleting', (_i, applicantId) =>
+        adminSql(`UPDATE identity.applicant SET deletion_requested_at = now() WHERE id = '${applicantId}'`),
+      );
+      expect(deleting.ticket).toMatchObject([{ summary_struct: { outcome: 'ACCOUNT_DELETING' } }]);
+      const nothing = await stuck('stuck-nothing', (itemId) =>
+        adminSql(
+          `SET session_replication_role = replica; UPDATE commerce.order_item SET source_payment_legs_json = '[]'::jsonb, promo_credit_backed_eur_cents = entitled_value_eur_cents WHERE id = '${itemId}'`,
+        ),
+      );
+      expect(nothing.ticket).toMatchObject([{ summary_struct: { outcome: 'REFUND_NOT_ALLOWED' } }]);
+      for (const r of [lineage, deleting, nothing]) {
+        const row = await itemOf(r.itemId);
+        expect(row).toMatchObject({ item_status: 'CREDITED_INELIGIBLE', scenario_a_choice_pending: true }); // nothing moved
+        expect(Object.keys(r.ticket[0]?.summary_struct as object).sort()).toEqual(['orderItemId', 'outcome']);
+      }
+    });
+
+    it('CONTROL: a buyer who already chose another way (choice no longer pending) is a benign no-op: no ticket', async () => {
+      const r = await stuck('stuck-benign', (itemId) =>
+        adminSql(`UPDATE commerce.order_item SET scenario_a_choice_pending = false WHERE id = '${itemId}'`),
+      );
+      expect(r.ticket).toEqual([]);
+      expect(r.timers[0]?.fired_at).not.toBeNull();
+    });
   });
 });

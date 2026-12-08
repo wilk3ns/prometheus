@@ -5,10 +5,13 @@ import { toUuid } from '../../../durable/durable-types.js';
 import {
   scheduleTimerIn,
   lockApplicationIn,
+  markApplicationIneligibleIn,
   type EnterScenarioAInput,
   type EnterScenarioAResult,
   type IneligibilityPort,
 } from '../../apps/index.js';
+import { asTxScope } from '@prometheus/db';
+import { incidentKey, type IncidentSinkPort } from '../../ops/index.js';
 import { isZeroCash, scenarioAAlreadyEntered, scenarioAStaleReason } from '../domain/scenario-a.js';
 import { parseLegs } from '../domain/swap-legs.js';
 import type { CommerceRunner } from './commerce-runner.js';
@@ -40,6 +43,7 @@ export class KyselyScenarioAEntryStore implements IneligibilityPort {
   constructor(
     private readonly runner: CommerceRunner,
     private readonly ids: IdGen,
+    private readonly incidents: IncidentSinkPort,
     private readonly now: () => Date,
     private readonly log: (event: Record<string, unknown>) => void,
   ) {}
@@ -109,11 +113,7 @@ export class KyselyScenarioAEntryStore implements IneligibilityPort {
     });
     if (stale !== undefined) return { kind: 'STALE', reason: stale };
 
-    await trx
-      .updateTable('apps.application')
-      .set({ status: 'CANCELLED_INELIGIBLE', eligibility_verdict: 'INELIGIBLE', updated_at: sql`now()` })
-      .where('id', '=', app.id)
-      .execute();
+    await markApplicationIneligibleIn(trx, app.id);
     if (isZeroCash(entitled, promoBacked)) {
       await trx
         .updateTable('commerce.order_item')
@@ -136,12 +136,17 @@ export class KyselyScenarioAEntryStore implements IneligibilityPort {
           .where('id', '=', item.id)
           .execute();
       } else {
-        this.log({
-          event: 'SCENARIO_A_PROMO_RESTORATION_SHORT',
-          severity: 'P1',
-          itemId: item.id,
-          promoBackedCents: promoBacked.toString(),
-          restoredCents: restored.toString(),
+        // in this transaction: a rolled-back entry leaves no ticket
+        await this.incidents.raiseIn(asTxScope(trx), {
+          priority: 'P1',
+          category: 'SCENARIO_A_PROMO_RESTORATION_SHORT',
+          dedupeKey: incidentKey('scenario-a-promo-short', item.id),
+          applicantId: seed.applicant_id,
+          summary: {
+            orderItemId: item.id,
+            promoBackedCents: Number(promoBacked),
+            restoredCents: Number(restored),
+          },
         });
       }
       this.log({

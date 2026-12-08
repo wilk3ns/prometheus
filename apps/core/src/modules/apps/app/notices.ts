@@ -150,12 +150,31 @@ export class NoticeSender {
           { applicationId: request.applicationId },
         );
       }
+      case 'UNI_UPDATE': {
+        const data = await this.source.application(request.applicationId);
+        if (data === null || data.recipient.email === null) return 'SKIPPED_NO_RECIPIENT';
+        // COPY-U1 binds the sentence (`msg.uni_update`); the summary slot carries the two public figures only (no descriptive prose is invented)
+        return this.enqueue(
+          request.dedupeKey,
+          data.applicantId,
+          data.recipient,
+          'msg.uni_update',
+          {
+            university_name: data.universityName,
+            summary: `${request.fromTuitionEur} → ${request.toTuitionEur} EUR`,
+            app_url: `${this.appPublicOrigin}/applications/${request.applicationId}`,
+          },
+          { applicationId: request.applicationId },
+        );
+      }
       case 'DEADLINE': {
         const data = await this.source.application(request.applicationId);
         if (data === null || data.recipient.email === null) return 'SKIPPED_NO_RECIPIENT';
         // an application that was submitted, closed or swapped since the timer was armed has no deadline to remind about
         if (data.status !== 'COLLECTING_DOCS' && data.status !== 'READY_TO_SUBMIT')
           return 'SKIPPED_NOT_PENDING';
+        // no deadline on file: there is nothing to remind about, and a made-up date (1970-01-01) must never reach an applicant
+        if (data.officialDeadlineAt === null) return 'SKIPPED_NOT_PENDING';
         return this.enqueue(
           request.dedupeKey,
           data.applicantId,
@@ -163,7 +182,7 @@ export class NoticeSender {
           DEADLINE_TEMPLATE[request.which],
           {
             university_name: data.universityName,
-            deadline_date: (data.officialDeadlineAt ?? new Date(0)).toISOString().slice(0, 10),
+            deadline_date: data.officialDeadlineAt.toISOString().slice(0, 10),
             missing_count: String(data.missingMandatory),
             vault_url: `${this.appPublicOrigin}/applications/${request.applicationId}`,
           },

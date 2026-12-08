@@ -228,7 +228,16 @@ export async function openCoreRuntime(
   const ticketSink = new TicketIncidentSink(db, ids);
   const incidents = options.incidentSink === undefined ? ticketSink : options.incidentSink(ticketSink);
   // T6 M-A1: the e-mail outbox is wired before commerce, whose notices and receipts enqueue into it
-  const msg = await wireMsg({ db, ids, clock, config, adapters, incidents, log });
+  const msg = await wireMsg({
+    db,
+    ids,
+    clock,
+    config,
+    adapters,
+    incidents,
+    ipRef: (ip) => crypto.opaqueRef('mute-ip', ip),
+    log,
+  });
   const { opsAlerts } = await wireOps({ db, adapters, log });
   const noticeOutbox: NoticeOutbox = new KyselyNoticeOutbox(db, (tx, req) => msg.enqueuer.enqueueIn(tx, req));
 
@@ -244,7 +253,7 @@ export async function openCoreRuntime(
     incidents,
     ipRef: (ip) => crypto.opaqueRef('pay-ip', ip),
     log,
-    wireApps: (ineligibility, digester) =>
+    wireApps: (ineligibility, digester, commerceFacing) =>
       wireApps({
         db,
         ids,
@@ -252,6 +261,7 @@ export async function openCoreRuntime(
         config,
         adapters,
         ineligibility,
+        commerce: commerceFacing,
         digester,
         outbox: noticeOutbox,
         incidents,

@@ -33,6 +33,7 @@ export function parseApplicationStatus(raw: string): ApplicationStatus {
 export interface BlueprintHead {
   readonly applicationId: Uuid;
   readonly orderId: Uuid;
+  readonly orderItemId: Uuid;
   readonly status: ApplicationStatus;
   readonly hasSnapshot: boolean;
   readonly profileVersion: number | null;
@@ -191,6 +192,17 @@ export type NoticeRequest =
       readonly applicationId: Uuid;
     }
   /** WF-21 `VAULT_PURGE_WARNING_7D`: the applicant's vault documents are deleted in 7 days (`purgeEpoch`: epoch seconds of the clock; a number crosses the durable boundary, a free string may not). */
+  /**
+   * The Wiki's verified tuition moved a little after payment (not a material change): the applicant is told. The figures are public Wiki
+   * facts (the buyer's own budget never enters a notice or the durable store).
+   */
+  | {
+      readonly kind: 'UNI_UPDATE';
+      readonly dedupeKey: DurableKey;
+      readonly applicationId: Uuid;
+      readonly fromTuitionEur: number;
+      readonly toTuitionEur: number;
+    }
   | {
       readonly kind: 'VAULT_PURGE_NOTICE';
       readonly dedupeKey: DurableKey;

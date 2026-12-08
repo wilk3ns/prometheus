@@ -201,7 +201,7 @@ export class VoiceReconciler {
   /** Reconciliation job (A1: one slot's failure never stops the others). */
   async reconcile(): Promise<SweepReport> {
     const { store } = this.deps;
-    const expired = await store.expireStaleSlots();
+    const expired = await store.expireOverdueSlots(this.config.graceSeconds);
     const slots = await store.unreconciledExpiredSlots(this.config.graceSeconds);
     const located = await this.locate(slots);
     let reconciled = 0;

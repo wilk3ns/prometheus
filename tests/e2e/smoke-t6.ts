@@ -36,7 +36,6 @@ import {
   completeProfile,
   confirmAndDeliverIntent,
   expectStatus,
-  flushBlueprintCache,
   mailsTo,
   run,
   secret,
@@ -627,12 +626,6 @@ async function stageS3(): Promise<void> {
       run(process.execPath, [CLI, 'import-golden', '--file', goldenPath(file)]);
   });
   await step(
-    's3.0 flush the Valkey blueprint cache (it outlives a reset database: its entries name row ids of the database that wrote them)',
-    () => {
-      flushBlueprintCache();
-    },
-  );
-  await step(
     's3.0a bump the golden WUT node versions (tightened, then the base record again), as smoke:t5 does',
     () => {
       // a compiled blueprint is an immutable artifact keyed by the node versions: bumping them makes this stage compile under TODAY's compiler
@@ -926,6 +919,13 @@ const STAGES: ReadonlyArray<{ readonly id: string; readonly run: () => Promise<v
 async function main(): Promise<void> {
   // local debugging only: SMOKE_T6_ONLY=s0,s3 runs just those stages (the gate always runs the whole registry)
   const only = process.env['SMOKE_T6_ONLY']?.split(',');
+  // the CI gate always runs the whole registry: a partial run is a local shortcut and must never go green there
+  if (only !== undefined && process.env['CI'] !== undefined) {
+    log('SMOKE_T6_ONLY is set under CI: refusing a partial smoke');
+    log('SMOKE T6 FAILED');
+    process.exitCode = 1;
+    return;
+  }
   for (const stage of STAGES) {
     if (only !== undefined && !only.includes(stage.id)) continue;
     log(`stage ${stage.id}`);

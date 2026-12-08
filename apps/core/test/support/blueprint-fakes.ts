@@ -1,4 +1,10 @@
 import type { CachePort } from '@prometheus/infra-ports';
+import type {
+  MaterialBaseline,
+  MaterialBaselinePort,
+  ResolutionEventsPort,
+} from '../../src/modules/apps/index.js';
+import type { Incident, IncidentSinkPort } from '../../src/modules/ops/index.js';
 import type { Uuid } from '../../src/durable/durable-types.js';
 import {
   BlueprintResolver,
@@ -76,6 +82,7 @@ export const sources = (
   spec: {
     degreeLevel: 'BACHELOR',
     instructionLanguage: 'en',
+    tuitionAnnualEur: 4000,
     closeAt: '2027-07-15T21:59:00.000Z',
     qualifiedDocsDeadlineAt: null,
     minGpa100: null,
@@ -143,6 +150,7 @@ export const FACTS: ApplicationFacts = {
 export const headOf = (f: ApplicationFacts): BlueprintHead => ({
   applicationId: f.id,
   orderId: f.orderId,
+  orderItemId: f.orderItemId,
   status: f.status,
   hasSnapshot: f.snapshot !== null,
   profileVersion: f.snapshot?.profile_version ?? null,
@@ -175,6 +183,10 @@ export interface BuildOptions {
   opsMove?: OpsReviewMove;
   cancel?: ConsolidatedCancel;
   cache?: CachePort;
+  /** `persistBlueprint` throws on its first call (a cache hit naming rows this database does not have: the foreign key). */
+  persistFailsOnce?: boolean;
+  /** The item's frozen baseline (default: matches the fixture; `null`: the item has none). */
+  baseline?: MaterialBaseline | null;
   /** Which scripted round the next `resolveRefs` answers (default: an in-process counter). A crash IT keeps it outside the process: the Wiki outlives a crash. */
   roundCursor?: () => number;
 }
@@ -197,6 +209,9 @@ export function build(opts: BuildOptions) {
     linked: [] as string[],
     found: [] as number[],
     persisted: [] as number[],
+    /** `[specId, originRuleId]` of every persist, in order. */
+    persistIds: [] as Array<[string, string]>,
+    coldEscalations: 0,
   };
   let round = 0;
   const nextRound = opts.roundCursor ?? ((): number => round++);
@@ -245,7 +260,13 @@ export function build(opts: BuildOptions) {
       calls.found.push(compilerVersion),
       Promise.resolve(null)
     ),
-    persistBlueprint: (artifact) => (calls.persisted.push(artifact.compilerVersion), Promise.resolve(BP_1)),
+    persistBlueprint: (artifact, specId, originRuleId) => {
+      calls.persistIds.push([specId, originRuleId]);
+      if (opts.persistFailsOnce === true && calls.persistIds.length === 1)
+        return Promise.reject(new Error('foreign key violation'));
+      calls.persisted.push(artifact.compilerVersion);
+      return Promise.resolve(BP_1);
+    },
     applyEligible: () => {
       const script = opts.apply ?? [{ kind: 'APPLIED' as const, status: 'COLLECTING_DOCS' as const }];
       const answer = script[Math.min(calls.applied, script.length - 1)];
@@ -262,7 +283,10 @@ export function build(opts: BuildOptions) {
       calls.ops += 1;
       return Promise.resolve(opts.opsMove ?? { moved: true, status: 'OPS_REVIEW_REQ' });
     },
-    scheduleColdEscalation: () => Promise.resolve(),
+    scheduleColdEscalation: () => {
+      calls.coldEscalations += 1;
+      return Promise.resolve();
+    },
     scheduleConsolidatedNotice: () => {
       calls.schedule += 1;
       return Promise.resolve();
@@ -280,6 +304,7 @@ export function build(opts: BuildOptions) {
         ...opts.siblings,
       }),
   };
+  const facing = fakeFacing(opts.baseline === undefined ? MATCHING_BASELINE : opts.baseline);
   const queue = [...(opts.enter ?? [])];
   const notices_: NoticePort = {
     send: (r) => {
@@ -297,6 +322,9 @@ export function build(opts: BuildOptions) {
       },
     },
     notices: notices_,
+    baselines: facing.baselines,
+    events: facing.events,
+    incidents: facing.incidents,
     ...(opts.cache === undefined ? {} : { cache: opts.cache }),
     now: () => new Date(clock),
     log: (e) => events.push(e),
@@ -318,5 +346,33 @@ export function build(opts: BuildOptions) {
       return Promise.resolve();
     },
   };
-  return { resolver, deps, io, sleeps, events, notices, calls };
+  return { resolver, deps, io, sleeps, events, notices, calls, facing };
+}
+
+/** The frozen baseline of the default fixture: the same tuition and language as `sources()`, so nothing is material by default. */
+export const MATCHING_BASELINE: MaterialBaseline = {
+  tuitionAnnualEur: 4000,
+  instructionLanguage: 'en',
+  annualBudgetEur: 20_000,
+  specVersion: 1,
+};
+
+/** In-memory ports commerce implements for WF-02: the frozen baseline, the head-resolution events and the ops incident sink. */
+export function fakeFacing(baseline: MaterialBaseline | null = MATCHING_BASELINE) {
+  const raised: Incident[] = [];
+  const resolved: string[] = [];
+  return {
+    raised,
+    resolved,
+    baselines: { baselineOf: () => Promise.resolve(baseline) } satisfies MaterialBaselinePort,
+    events: {
+      headResolved: (id: string) => (resolved.push(id), Promise.resolve()),
+    } satisfies ResolutionEventsPort,
+    incidents: {
+      raise: (i: Incident) => (raised.push(i), Promise.resolve()),
+      raiseIn: (_tx: unknown, i: Incident) => (raised.push(i), Promise.resolve()),
+      resolveIn: () => Promise.resolve(0),
+      resolve: () => Promise.resolve(0),
+    } satisfies IncidentSinkPort,
+  };
 }

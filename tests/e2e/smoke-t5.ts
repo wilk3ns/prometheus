@@ -43,7 +43,6 @@ import {
   waitFor,
   type Student,
   CoreProcess,
-  flushBlueprintCache,
 } from './support/smoke-kit.js';
 import {
   APPLICANT_A,
@@ -309,7 +308,6 @@ async function main(): Promise<void> {
   );
   await step('1b migrations', () => run(process.execPath, ['scripts/db.mjs', 'migrate']));
   await step('1c seed allowlist + import the golden records', () => {
-    flushBlueprintCache(); // a stale WF-02 cache entry of a reset database would stall the compile (see the helper)
     run(process.execPath, [CLI, 'seed', '--file', seedPath()]);
     for (const file of GOLDEN_FILES)
       run(process.execPath, [CLI, 'import-golden', '--file', goldenPath(file)]);

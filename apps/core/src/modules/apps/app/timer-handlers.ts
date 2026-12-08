@@ -128,7 +128,7 @@ export function applicationTimerHandlers(
  * `PORTAL_CHECK_7D` (ENG-T5 5.4): while the application is submitted, reminders are on and the university sends no e-mail of its own,
  * ONE reminder per fire (workflow id = `wf07:portal-check:{application}:{timer}` = its dedupe key), then the next one 7 days on.
  * A muted / decided application fires harmlessly into nothing: no notice, no re-arm. The reminder also goes to a linked Telegram chat with
- * the 1-tap mute button (best effort: a failed push is logged and never blocks the re-arm).
+ * the 1-tap mute button, once per fire (best effort: a failed push is logged; a retried fire never pushes twice).
  */
 function portalCheckHandler(
   port: PortalCheckPort,
@@ -143,27 +143,28 @@ function portalCheckHandler(
       dedupeKey: durableKey('wf07:portal-check', toUuid(t.targetId), toUuid(t.id)),
       applicationId: toUuid(t.targetId),
     });
-    if (deps.pushPortalCheck !== undefined) {
-      try {
-        const data = await deps.facts.application(t.targetId);
-        if (data !== null)
-          await deps.pushPortalCheck({
-            applicantId: data.applicantId,
-            applicationId: t.targetId,
-            locale: data.recipient.language,
-            universityName: data.universityName,
-            portalUrl: data.portalUrl ?? '',
-          });
-      } catch (error) {
-        deps.log({
-          event: 'PORTAL_CHECK_PUSH_FAILED',
-          severity: 'P2',
-          applicationId: t.targetId,
-          error: error instanceof Error ? error.name : 'unknown',
-        });
-      }
-    }
+    // the re-arm is the once-only marker of the Telegram push: a retry after a crash finds reminder n+1 already armed and does not push again
+    // (the e-mail above is idempotent by its own key). The push is the LAST step and best effort: it can neither fail the fire nor repeat.
     const n = typeof t.payload['n'] === 'number' ? t.payload['n'] : 1;
-    await port.rearmPortalCheck(t.targetId, n + 1, now());
+    const armed = await port.rearmPortalCheck(t.targetId, n + 1, now());
+    if (!armed || deps.pushPortalCheck === undefined) return;
+    try {
+      const data = await deps.facts.application(t.targetId);
+      if (data !== null)
+        await deps.pushPortalCheck({
+          applicantId: data.applicantId,
+          applicationId: t.targetId,
+          locale: data.recipient.language,
+          universityName: data.universityName,
+          portalUrl: data.portalUrl ?? '',
+        });
+    } catch (error) {
+      deps.log({
+        event: 'PORTAL_CHECK_PUSH_FAILED',
+        severity: 'P2',
+        applicationId: t.targetId,
+        error: error instanceof Error ? error.name : 'unknown',
+      });
+    }
   };
 }

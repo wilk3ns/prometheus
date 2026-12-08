@@ -1046,6 +1046,9 @@ describe('[T5-M-B][MEDIUM-3] a priced order without matched_profile_version is a
         ),
       },
       notices: { send: () => Promise.resolve() },
+      baselines: t.facing.baselines,
+      events: t.facing.events,
+      incidents: t.facing.incidents,
       now: () => new Date(),
       log: () => undefined,
     });
@@ -1077,8 +1080,6 @@ describe('[T5-M-B][M-4] the Valkey payload is validated: a parse failure is a mi
     return JSON.stringify({
       cache_version: BLUEPRINT_COMPILER_VERSION,
       payload: artifact.payload,
-      specId: 'spec-1',
-      originRuleId: 'rule-1',
     });
   };
   const goodEntry = (): { payload: Record<string, unknown> } & Record<string, unknown> =>
@@ -1104,27 +1105,16 @@ describe('[T5-M-B][M-4] the Valkey payload is validated: a parse failure is a mi
     ['not JSON', '{nope'],
     ['an empty object', '{}'],
     ['an array', '[]'],
-    [
-      'payload missing',
-      JSON.stringify({ cache_version: BLUEPRINT_COMPILER_VERSION, specId: 's', originRuleId: 'r' }),
-    ],
+    ['payload missing', JSON.stringify({ cache_version: BLUEPRINT_COMPILER_VERSION })],
     [
       'payload layers missing',
-      JSON.stringify({
-        cache_version: BLUEPRINT_COMPILER_VERSION,
-        payload: { payload_version: 1 },
-        specId: 's',
-        originRuleId: 'r',
-      }),
+      JSON.stringify({ cache_version: BLUEPRINT_COMPILER_VERSION, payload: { payload_version: 1 } }),
     ],
     [
       'a v1 entry (before the predicted-grades flag, TC-13 L-4)',
       JSON.stringify({ ...goodEntry(), cache_version: 1 }),
     ],
-    [
-      'an old entry without cache_version',
-      JSON.stringify({ payload: goodEntry().payload, specId: 's', originRuleId: 'r' }),
-    ],
+    ['an old entry without cache_version', JSON.stringify({ payload: goodEntry().payload })],
     [
       'payload_version 2',
       JSON.stringify({
@@ -1151,6 +1141,58 @@ describe('[T5-M-B][M-4] the Valkey payload is validated: a parse failure is a mi
   );
 });
 
+describe('[T6-M-A3b][architect M-4] a cache hit never carries row ids and never outlives a failed persist', () => {
+  const entry = (): string =>
+    JSON.stringify({
+      cache_version: BLUEPRINT_COMPILER_VERSION,
+      payload: compileBlueprint(sources()).payload,
+    });
+  const spy = (value: string | undefined) => {
+    const deleted: string[] = [];
+    const cache: CachePort = {
+      get: () => Promise.resolve(value),
+      set: () => Promise.resolve(),
+      delete: (k) => (deleted.push(k), Promise.resolve()),
+      close: () => Promise.resolve(),
+    };
+    return { cache, deleted };
+  };
+
+  it('a hit persists with the application spec id and the origin node of this run (no id comes from the cache); the cold-stall timer is armed on the hit path too', async () => {
+    const { cache, deleted } = spy(entry());
+    const t = build({ cache });
+    expect(await t.resolver.resolve(t.io, APP_1)).toBe('COLLECTING_DOCS');
+    expect(t.calls.loadSources).toBe(0);
+    const origin = REFS.find((r) => r.layer === 'ORIGIN_EQUIVALENCY')?.nodeId;
+    expect(t.calls.persistIds).toEqual([[FACTS.specId, origin]]);
+    expect(t.calls.coldEscalations).toBe(1);
+    expect(deleted).toEqual([]);
+  });
+
+  it('a persist that fails after a hit (a restored database: the foreign key) DELETES the entry and recompiles from the Wiki in the same run; control: no failure, no delete', async () => {
+    const { cache, deleted } = spy(entry());
+    const t = build({ cache, persistFailsOnce: true });
+    expect(await t.resolver.resolve(t.io, APP_1)).toBe('COLLECTING_DOCS');
+    expect(deleted).toHaveLength(1);
+    expect(t.calls.loadSources).toBe(1); // recompiled from the Wiki, not retried silently from the cache
+    expect(t.calls.persistIds).toHaveLength(2);
+    expect(t.events.filter((e) => e['event'] === 'BLUEPRINT_CACHE_HIT_REJECTED')).toHaveLength(1);
+  });
+
+  it('an entry that still carries the pre-fix row ids is read without them (they are ignored, never used)', async () => {
+    const withIds = JSON.stringify({
+      ...(JSON.parse(entry()) as object),
+      specId: 'foreign-spec',
+      originRuleId: 'foreign-rule',
+    });
+    const { cache } = spy(withIds);
+    const t = build({ cache });
+    expect(await t.resolver.resolve(t.io, APP_1)).toBe('COLLECTING_DOCS');
+    expect(t.calls.persistIds.flat()).not.toContain('foreign-spec');
+    expect(t.calls.persistIds.flat()).not.toContain('foreign-rule');
+  });
+});
+
 describe('[TC-17 M-1] the artifact is keyed by the compiler version: the constant reaches the store read, the store write and the cache key', () => {
   it('findBlueprint and persistBlueprint carry BLUEPRINT_COMPILER_VERSION; the cache entry is written under a key that names it', async () => {
     const keys: string[] = [];
@@ -1174,8 +1216,6 @@ describe('[TC-17 M-1] the artifact is keyed by the compiler version: the constan
     const entry = JSON.stringify({
       cache_version: BLUEPRINT_COMPILER_VERSION,
       payload: compiled.payload,
-      specId: 'spec-1',
-      originRuleId: 'rule-1',
     });
     const cache: CachePort = {
       // the entry lives only under the key of the PREVIOUS compiler version

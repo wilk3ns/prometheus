@@ -278,9 +278,23 @@ export type VestOutcome =
   /** CFO guard 2: unresolved lineages would drop the order below 2 apps / EUR 115: vesting is re-armed (+24 h). */
   | 'REARMED';
 
+/**
+ * What a re-armed `REWARD_VEST_72H` timer carries from one fire to the next (architect ruling 4): how often the hold was re-read, when it began
+ * (epoch seconds of its first re-arm), which pages already went out, and the logical time of this fire (`atMs`: the timer's own due time, so a
+ * time-travelling IT and a late sweep both see the hold age the timer says; the store never goes below its clock).
+ */
+export interface VestState {
+  readonly rearm: number;
+  readonly stalledSinceS: number | null;
+  readonly alerted: { readonly d14: boolean; readonly d30: boolean };
+  readonly atMs?: number;
+}
+
+export const FRESH_VEST: VestState = { rearm: 0, stalledSinceS: null, alerted: { d14: false, d30: false } };
+
 /** Post-payment units of work that stay in M-A: reward vesting and credit expiry (swaps / Scenario A are T5 / M-B). */
 export interface PostPaymentStore {
-  vest(targetId: string, target: 'CREDIT' | 'CAC_PAYOUT', rearm?: number): Promise<VestOutcome>;
+  vest(targetId: string, target: 'CREDIT' | 'CAC_PAYOUT', state?: VestState): Promise<VestOutcome>;
   expireCreditRoot(rootId: string): Promise<number>;
 }
 
@@ -305,7 +319,12 @@ export type ScenarioAOutcome =
   | { readonly kind: 'SWAP_LOCKED' }
   /** Nothing refundable for the chosen path (`A <= 0` or `K <= 0`). */
   | { readonly kind: 'REFUND_NOT_ALLOWED' }
-  | { readonly kind: 'STATE_CONFLICT'; readonly detail: string };
+  | {
+      readonly kind: 'STATE_CONFLICT';
+      readonly detail: string;
+      /** `NOT_PENDING`: the choice was made (or the item settled) another way, which is benign for the 14-day timer; the others are anomalies. */
+      readonly reason: 'NOT_PENDING' | 'ACCOUNT_DELETING' | 'LINEAGE_UNREADABLE';
+    };
 
 /** The Scenario A unit of work (`T-SCEN`, one `commerceTx`): `L0, L1 + referrers, L2 lineage orders, L4, L5, L6, L8, L9`. */
 export interface ScenarioAStore {
@@ -318,7 +337,7 @@ export interface ScenarioAStore {
     origin: 'BUYER' | 'AUTO_14D',
   ): Promise<ScenarioAOutcome>;
   /** The 14-day timer: chooses for a buyer who did not (see `KyselyScenarioAStore.autoResolve`). */
-  autoResolve(itemId: string, rearm: number): Promise<'RESOLVED' | 'REARMED' | 'NOOP'>;
+  autoResolve(itemId: string, rearm: number): Promise<'RESOLVED' | 'REARMED' | 'NOOP' | 'ESCALATED'>;
 }
 
 /**

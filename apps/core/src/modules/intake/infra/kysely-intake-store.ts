@@ -689,12 +689,16 @@ export class KyselyIntakeStore implements IntakeStore {
     return rows.length > 0;
   }
 
-  async expireStaleSlots(): Promise<number> {
+  /**
+   * The reconciler's backstop for slots the `VOICE_SESSION_TIMEOUT` timer did not release (pre-0017 slots, a lost timer): only slots overdue by
+   * more than `graceSeconds`, so the timer (which fires on the same 60 s sweep) wins the race and the release reason stays attributable.
+   */
+  async expireOverdueSlots(graceSeconds = 120): Promise<number> {
     const rows = await this.db
       .updateTable('intake.voice_slot')
       .set({ released_at: sql`now()`, release_reason: 'EXPIRED' })
       .where('released_at', 'is', null)
-      .where('expires_at', '<=', sql<Date>`now()`)
+      .where('expires_at', '<=', sql<Date>`now() - make_interval(secs => ${graceSeconds})`)
       .returning('id')
       .execute();
     return rows.length;

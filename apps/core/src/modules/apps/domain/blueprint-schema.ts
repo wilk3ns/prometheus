@@ -50,6 +50,11 @@ export const BlueprintPayloadSchema: z.ZodType<BlueprintPayload> = z.object({
     program: z.object({
       degree_level: z.string(),
       instruction_language: z.string(),
+      tuition_annual_eur: z.number().int().nullable().default(null),
+      translation_waiver_languages: z
+        .array(z.string().regex(/^[a-z]{2}$/))
+        .max(10)
+        .default([]),
       app_window_close_at: z.string(),
       qualified_docs_deadline_at: z.string().nullable(),
       min_gpa_100: Nullable(z.number()),
@@ -80,11 +85,12 @@ export const BlueprintPayloadSchema: z.ZodType<BlueprintPayload> = z.object({
   ),
 });
 
-/** What the Valkey cache holds per composite key and node-version set. */
+/**
+ * What the Valkey cache holds per composite key and node-version set: the compiled payload and nothing else. Row ids (the spec, the origin rule)
+ * are NEVER cached: they name rows of the database that wrote the entry, and a restored or re-seeded database would fail the foreign key at persist.
+ */
 export const CachedBlueprintSchema = z.object({
   cache_version: z.literal(BLUEPRINT_COMPILER_VERSION),
   payload: BlueprintPayloadSchema,
-  specId: z.string(),
-  originRuleId: z.string(),
 });
 export type CachedBlueprint = z.infer<typeof CachedBlueprintSchema>;

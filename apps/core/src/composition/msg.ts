@@ -103,6 +103,8 @@ export async function wireMsg(deps: {
   readonly config: CoreConfig;
   readonly adapters: CoreAdapters;
   readonly incidents: IncidentSinkPort;
+  /** An opaque reference of a client address (the public mute route's rate-limit key). */
+  readonly ipRef: (ip: string) => string;
   readonly log: (event: Record<string, unknown>) => void;
 }): Promise<MsgWiring> {
   const { db, ids, clock, adapters, incidents, log } = deps;
@@ -255,7 +257,7 @@ export async function wireMsg(deps: {
     purgeTelegram: () => telegramStore.purgeExpired(),
     routes: () => [
       ...emailRoutes(webhooks),
-      ...muteRoutes(reminderMute),
+      ...muteRoutes(reminderMute, { rateLimit: adapters.rateLimit, ipRef: deps.ipRef, log }),
       ...telegramRoutes({
         bot: telegramBot,
         uploadLinks: new UploadLinks(telegramStore),

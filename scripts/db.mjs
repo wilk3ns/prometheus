@@ -3,7 +3,7 @@
 //   node scripts/db.mjs rollback  -> dbmate rollback (one step), after the rollback preflight of that migration (db-rollback-preflights.mjs)
 //   node scripts/db.mjs rollback-check [--version V] -> only the preflight (of the latest applied migration, or V); exit 1 when it refuses
 //   node scripts/db.mjs reset     -> drop + up; only for databases named *_it (integration tests)
-//   node scripts/db.mjs reset-local -> LOCAL PROFILE ONLY: drop the dev database, then `migrate` (0018 needs it once: pre-T6 refund rows fail it)
+//   node scripts/db.mjs reset-local -> LOCAL PROFILE ONLY: drop the dev database, flush the Valkey `wiki_blueprint:*` cache, then `migrate` (0018 needs it once: pre-T6 refund rows fail it)
 //   node scripts/db.mjs dev-roles -> LOCAL PROFILE ONLY: dev passwords for dbos_sys, LOGIN roles ops_local / migrator_local (INHERIT FALSE, SET TRUE)
 //   node scripts/db.mjs verify    -> on a scratch database: up -> dump A -> down (ALL) -> up -> dump B;
 //                                    asserts A == B == committed db/schema.sql and Kysely types up to date
@@ -400,6 +400,23 @@ function assertT6Roles(db) {
   if (external !== '0') fail(`(k) ${external} public/dbos object(s) depend on ops|msg|tel|fb`);
 }
 
+/**
+ * Deletes the Valkey WF-02 blueprint cache of the local stack. The cache outlives a dropped database (key = composite key + node-version hash, TTL
+ * 1 h) and its payload is a pure function of the wiki versions, so a stale entry is harmless to correctness (WF-02 never trusts row ids from it);
+ * flushing keeps a fresh database from serving a blueprint compiled against the previous one's wiki.
+ */
+function flushBlueprintCache() {
+  const valkey = ['compose', '-f', COMPOSE_FILE, 'exec', '-T', 'valkey', 'valkey-cli'];
+  const keys = execFileSync('docker', [...valkey, '--scan', '--pattern', 'wiki_blueprint:*'], {
+    encoding: 'utf8',
+  })
+    .split(/\r?\n/)
+    .map((k) => k.trim())
+    .filter((k) => k !== '');
+  if (keys.length > 0) execFileSync('docker', [...valkey, 'del', ...keys], { stdio: 'ignore' });
+  console.log(`db:reset-local flushed ${keys.length} wiki_blueprint cache key(s)`);
+}
+
 const command = process.argv[2];
 const database = required('PG_DATABASE');
 
@@ -409,6 +426,7 @@ if (command === 'migrate' || command === 'reset-local') {
     if ((process.env.INFRA_PROFILE ?? 'local') !== 'local')
       throw new Error('db reset-local runs only with INFRA_PROFILE=local');
     dbmate(database, 'drop');
+    flushBlueprintCache();
   }
   dbmate(database, 'up');
   dbosMigrate(database);

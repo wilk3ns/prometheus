@@ -10,6 +10,7 @@ import {
   type Uuid,
 } from '../../../durable/durable-types.js';
 import { durableKey } from '../../../durable/keys.js';
+import { incidentKey, type IncidentSinkPort } from '../../ops/index.js';
 import { evaluateBlueprintEligibility, type BlueprintVerdict } from '../../matching/index.js';
 import {
   BLUEPRINT_COMPILER_VERSION,
@@ -32,7 +33,10 @@ import type {
   NoticeRequest,
 } from './blueprint-ports.js';
 import { CachedBlueprintSchema, type CachedBlueprint } from '../domain/blueprint-schema.js';
+import { materialChangeOf, type MaterialChange } from '../domain/material-change.js';
 import type { IneligibilityPort } from './ineligibility-port.js';
+import type { MaterialBaselinePort } from './material-change-port.js';
+import type { ResolutionEventsPort } from './resolution-events-port.js';
 
 /**
  * WF-02 `ResolveBlueprint` (ENG-T5 4.1, TECH_CONSULT-9 H4 / M1 / M12, TECH_CONSULT-11 Q3). The orchestration, free of
@@ -113,6 +117,8 @@ interface Compiled {
   /** The `profile_version` of the snapshot the blueprint was judged against (the drift loop compares it with a reload). */
   readonly profileVersion: number;
   readonly verdict: BlueprintVerdict;
+  /** What the verified Wiki says now against the item's frozen baseline: enums and two public tuition figures, never the buyer's budget. */
+  readonly material: MaterialChange;
 }
 /** `RECHECK`: a node moved between the poll and the compile. `GONE`: the application or its snapshot vanished (U-2). */
 type CompileStep = Compiled | { readonly kind: 'RECHECK' } | { readonly kind: 'GONE' };
@@ -158,6 +164,11 @@ export interface BlueprintResolverDeps {
   readonly store: BlueprintStorePort;
   readonly ineligibility: IneligibilityPort;
   readonly notices: NoticePort;
+  /** The baseline the paid item froze at checkout (commerce implements it): the material-change comparison reads it inside the compile step. */
+  readonly baselines: MaterialBaselinePort;
+  /** Told when a head leaves "unresolved" (best-effort: it only shortens a poll). */
+  readonly events: ResolutionEventsPort;
+  readonly incidents: IncidentSinkPort;
   readonly cache?: CachePort | undefined;
   readonly now: () => Date;
   readonly log: Log;
@@ -328,22 +339,22 @@ export class BlueprintResolver {
       diplomaType: snapshot.diploma_type,
     });
     const cacheKey = blueprintCacheKey(compositeKey, hash, BLUEPRINT_COMPILER_VERSION);
-    let cached = await this.readCache(cacheKey);
+    const cached = await this.readCache(cacheKey);
     let artifactPayload: BlueprintPayload;
     let blueprintId: Uuid;
-    if (cached !== undefined) {
-      artifactPayload = cached.payload;
-      blueprintId = await this.d.store.persistBlueprint(
-        {
-          compositeKey,
-          versionsJson: versions,
-          versionsHash: hash,
-          compilerVersion: BLUEPRINT_COMPILER_VERSION,
-          payload: cached.payload,
-        },
-        cached.specId,
-        cached.originRuleId,
-      );
+    const fromCache =
+      cached === undefined
+        ? undefined
+        : await this.persistCached(facts, refs, cacheKey, cached, {
+            compositeKey,
+            versionsJson: versions,
+            versionsHash: hash,
+            compilerVersion: BLUEPRINT_COMPILER_VERSION,
+            payload: cached.payload,
+          });
+    if (fromCache !== undefined) {
+      artifactPayload = fromCache.payload;
+      blueprintId = fromCache.id;
     } else {
       const stored = await this.d.store.findBlueprint(compositeKey, hash, BLUEPRINT_COMPILER_VERSION);
       if (stored !== null) {
@@ -355,13 +366,10 @@ export class BlueprintResolver {
         const artifact: BlueprintArtifact = compileBlueprint(loaded.sources);
         artifactPayload = artifact.payload;
         blueprintId = await this.d.store.persistBlueprint(artifact, loaded.specId, loaded.originRuleId);
-        cached = {
+        await this.writeCache(cacheKey, {
           cache_version: BLUEPRINT_COMPILER_VERSION,
           payload: artifact.payload,
-          specId: loaded.specId,
-          originRuleId: loaded.originRuleId,
-        };
-        await this.writeCache(cacheKey, cached);
+        });
       }
     }
     return {
@@ -369,7 +377,45 @@ export class BlueprintResolver {
       blueprintId,
       profileVersion: snapshot.profile_version,
       verdict: this.verdictOf(facts, artifactPayload),
+      material: materialChangeOf(await this.d.baselines.baselineOf(facts.orderItemId), {
+        instructionLanguage: artifactPayload.layers.program.instruction_language,
+        tuitionAnnualEur: artifactPayload.layers.program.tuition_annual_eur,
+      }),
     };
+  }
+
+  /**
+   * The cache-hit path (architect M-4): the spec id is the application's own (`facts.specId`) and the origin rule id is the origin node of THIS run's
+   * refs, so no id is ever read from the cache. A hit is never trusted past the database: any failure to persist it (a restored database, a re-keyed
+   * node) deletes the entry and answers `undefined`, and the caller recompiles from the Wiki. The cold-stall timer is armed here too, so a hit that
+   * keeps failing downstream is still paged (WIKI_COLD_STALL) instead of retrying silently.
+   */
+  private async persistCached(
+    facts: ApplicationFacts,
+    refs: readonly NodeRef[],
+    cacheKey: string,
+    cached: CachedBlueprint,
+    artifact: BlueprintArtifact,
+  ): Promise<{ readonly id: Uuid; readonly payload: BlueprintPayload } | undefined> {
+    const originRuleId = refs.find((r) => r.layer === 'ORIGIN_EQUIVALENCY')?.nodeId;
+    try {
+      await this.d.store.scheduleColdEscalation(
+        facts.id,
+        new Date(this.d.now().getTime() + this.tuning.stallAfterMs),
+      );
+      if (originRuleId === undefined) throw new RangeError('the run holds no origin node');
+      const id = await this.d.store.persistBlueprint(artifact, facts.specId, originRuleId);
+      return { id, payload: cached.payload };
+    } catch (error) {
+      this.d.log({
+        event: 'BLUEPRINT_CACHE_HIT_REJECTED',
+        severity: 'P2',
+        applicationId: facts.id,
+        error: error instanceof Error ? error.name : 'unknown',
+      });
+      await this.dropCache(cacheKey);
+      return undefined;
+    }
   }
 
   private verdictOf(facts: ApplicationFacts, payload: BlueprintPayload): BlueprintVerdict {
@@ -406,6 +452,15 @@ export class BlueprintResolver {
     }
   }
 
+  private async dropCache(key: string): Promise<void> {
+    if (this.d.cache === undefined) return;
+    try {
+      await this.d.cache.delete(key);
+    } catch {
+      this.d.log({ event: 'BLUEPRINT_CACHE_DELETE_FAILED', severity: 'P2' });
+    }
+  }
+
   private async writeCache(key: string, value: CachedBlueprint): Promise<void> {
     if (this.d.cache === undefined) return;
     try {
@@ -418,23 +473,76 @@ export class BlueprintResolver {
   // ---- decisions ----------------------------------------------------------------------------------------------
 
   private async decide(io: DurableIo, head: BlueprintHead, c: Compiled): Promise<BlueprintOutcome> {
-    if (c.verdict.verdict !== 'INELIGIBLE') return this.eligible(io, head, c.blueprintId, c.verdict);
-    await this.linkIneligible(io, head, c, 'link-blueprint');
+    const admitted = await this.admitOrDivert(io, head, c, 'link-blueprint');
+    if (admitted !== undefined) return admitted;
     return this.enterScenarioA(io, head, c.profileVersion);
+  }
+
+  /**
+   * The ONE place a compiled blueprint is judged (the first run and the drift recompile both come through here). INELIGIBLE wins; otherwise a
+   * MATERIAL change against the item's frozen baseline diverts to Scenario A exactly like an ineligibility (a refund REQUEST, never an
+   * automatic refund: FO-T6-1), recording its reason code so the verbatim COPY-U1 `scenario_a.reason.*` label reaches the applicant. Returns
+   * the outcome when the application was admitted, `undefined` when the caller must enter Scenario A.
+   */
+  private async admitOrDivert(
+    io: DurableIo,
+    head: BlueprintHead,
+    c: Compiled,
+    linkStep: 'link-blueprint' | 'relink',
+  ): Promise<BlueprintOutcome | undefined> {
+    const v = c.verdict;
+    if (v.verdict === 'INELIGIBLE') {
+      await this.linkIneligible(io, head, c.blueprintId, v.reasons, linkStep);
+      return undefined;
+    }
+    if (c.material.kind === 'MATERIAL') {
+      await this.linkIneligible(io, head, c.blueprintId, c.material.reasons, linkStep);
+      return undefined;
+    }
+    await this.reportMaterial(io, head, c.blueprintId, c.material);
+    return this.eligible(io, head, c.blueprintId, v);
+  }
+
+  /** The admitted path's side effects of a material finding: no baseline / no tuition fact -> ONE P2 (no automatic outcome); a minor tuition move -> the applicant is told. */
+  private async reportMaterial(
+    io: DurableIo,
+    head: BlueprintHead,
+    blueprintId: Uuid,
+    material: MaterialChange,
+  ): Promise<void> {
+    if (material.kind === 'BASELINE_MISSING' || material.kind === 'FACTS_MISSING') {
+      await io.step('material-incident', async () => {
+        const facts = await this.d.store.loadFacts(head.applicationId);
+        if (facts === null) return;
+        await this.d.incidents.raise({
+          priority: 'P2',
+          category: 'MATERIAL_CHANGE_BASELINE_MISSING',
+          dedupeKey: incidentKey('material-baseline-missing', head.applicationId),
+          applicantId: facts.applicantId,
+          summary: { applicationId: head.applicationId, reason: material.kind },
+        });
+      });
+    } else if (material.kind === 'MINOR') {
+      await this.d.notices.send({
+        kind: 'UNI_UPDATE',
+        dedupeKey: durableKey('notice:uni-update', head.applicationId, blueprintId),
+        applicationId: head.applicationId,
+        fromTuitionEur: material.fromTuitionEur,
+        toTuitionEur: material.toTuitionEur,
+      });
+    }
   }
 
   private linkIneligible(
     io: DurableIo,
     head: BlueprintHead,
-    c: Compiled,
+    blueprintId: Uuid,
+    reasons: readonly string[],
     stepName: 'link-blueprint' | 'relink',
   ): Promise<void> {
     return io.step(stepName, async () => {
-      await this.d.store.linkBlueprint(head.applicationId, c.blueprintId);
-      await this.d.store.recordIneligibleReasons(
-        head.applicationId,
-        c.verdict.verdict === 'INELIGIBLE' ? c.verdict.reasons : [],
-      );
+      await this.d.store.linkBlueprint(head.applicationId, blueprintId);
+      await this.d.store.recordIneligibleReasons(head.applicationId, reasons);
     });
   }
 
@@ -471,10 +579,31 @@ export class BlueprintResolver {
       if (applied.status !== 'COLLECTING_DOCS' && applied.status !== 'READY_TO_SUBMIT')
         return 'NOT_RESOLVING';
       await this.settleOrder(io, head, true);
+      await this.headResolved(io, head);
       return applied.status;
     }
     await this.settleOrder(io, head, true);
+    await this.headResolved(io, head);
     return applied.status;
+  }
+
+  /**
+   * Tells the platform this application's head left "unresolved" (architect ruling 4): waiting reward-vest timers of its lineage are pulled
+   * forward. Best-effort: a failure costs the poll interval, never the resolution.
+   */
+  private headResolved(io: DurableIo, head: BlueprintHead): Promise<void> {
+    return io.step('head-resolved', async () => {
+      try {
+        await this.d.events.headResolved(head.orderItemId);
+      } catch (error) {
+        this.d.log({
+          event: 'HEAD_RESOLVED_EVENT_FAILED',
+          severity: 'P3',
+          applicationId: head.applicationId,
+          error: error instanceof Error ? error.name : 'unknown',
+        });
+      }
+    });
   }
 
   private async enterScenarioA(
@@ -505,12 +634,14 @@ export class BlueprintResolver {
         case 'CHOICE_PENDING':
           await this.noticeScenarioA(r.itemId, false);
           await this.settleOrder(io, first, false);
+          await this.headResolved(io, first);
           return 'INELIGIBLE_CHOICE_PENDING';
         case 'ZERO_CASH':
         case 'ALREADY_ENTERED': {
           const zeroCash = r.kind === 'ZERO_CASH' || r.zeroCash;
           await this.noticeScenarioA(r.itemId, zeroCash);
           await this.settleOrder(io, first, false);
+          await this.headResolved(io, first);
           return zeroCash ? 'INELIGIBLE_ZERO_CASH' : 'INELIGIBLE_CHOICE_PENDING';
         }
         case 'NOT_FOUND':
@@ -539,10 +670,11 @@ export class BlueprintResolver {
               if (fresh === null || !fresh.hasSnapshot) return this.snapshotMissing(io, first);
               if (fresh.profileVersion !== currentProfileVersion) {
                 const again = await io.step('recompile', () => this.recompileStep(first.applicationId));
-                if (again.kind === 'COMPILED' && again.verdict.verdict !== 'INELIGIBLE')
-                  return this.eligible(io, fresh, again.blueprintId, again.verdict);
-                // still INELIGIBLE: the recompile may have found another blueprint and other reasons; record those, not the stale ones
-                if (again.kind === 'COMPILED') await this.linkIneligible(io, fresh, again, 'relink');
+                if (again.kind === 'COMPILED') {
+                  // admitted after all, or still diverted: the recompile may have found another blueprint and other reasons; record those, not the stale ones
+                  const admitted = await this.admitOrDivert(io, fresh, again, 'relink');
+                  if (admitted !== undefined) return admitted;
+                }
               }
               current = fresh;
               currentProfileVersion = fresh.profileVersion ?? currentProfileVersion;

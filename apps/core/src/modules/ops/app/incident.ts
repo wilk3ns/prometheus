@@ -24,7 +24,11 @@ export function incidentKey(
 ): IncidentKey;
 export function incidentKey(kind: 'refund-erasure' | 'refund-erasure-d20', applicantId: string): IncidentKey;
 export function incidentKey(kind: 'deadline-breach' | 'wiki-cold-stall', subject: string): IncidentKey;
-export function incidentKey(kind: 'material-baseline-missing', itemId: string): IncidentKey;
+export function incidentKey(kind: 'material-baseline-missing', applicationId: string): IncidentKey;
+export function incidentKey(
+  kind: 'scenario-a-auto-stuck' | 'scenario-a-promo-short' | 'vest-stalled-14d' | 'vest-stalled-30d',
+  subject: string,
+): IncidentKey;
 export function incidentKey(kind: 'tg-undeliverable', subject: 'spike'): IncidentKey;
 export function incidentKey(kind: string, subject: string, extra?: string): IncidentKey {
   const key = extra === undefined ? `${kind}:${subject}` : `${kind}:${subject}:${extra}`;
@@ -43,6 +47,12 @@ export const AUTO_RESOLVABLE_CATEGORIES: ReadonlySet<Incident['category']> = new
   'REFUND_BLOCKS_ERASURE_D20',
   'TELEGRAM_UNDELIVERABLE_SPIKE',
 ]);
+
+export interface VestStalledSummary {
+  readonly orderId: string;
+  readonly targetId: string;
+  readonly unresolvedHeads: number;
+}
 
 /** PII-free by type: ids, the category, ages and deadlines only (TC-21 B-7). */
 export interface RefundRequestSummary {
@@ -190,7 +200,47 @@ export type Incident =
       readonly category: 'MATERIAL_CHANGE_BASELINE_MISSING';
       readonly dedupeKey: IncidentKey;
       readonly applicantId: string;
-      readonly summary: { readonly orderItemId: string; readonly applicationId: string };
+      readonly summary: {
+        readonly applicationId: string;
+        readonly reason: 'BASELINE_MISSING' | 'FACTS_MISSING';
+      };
+    }
+  | {
+      /** The 14-day Scenario A timer could not choose for the buyer (a refusal other than "already chosen"): the item would wait forever. */
+      readonly priority: 'P1';
+      readonly category: 'SCENARIO_A_AUTO_RESOLVE_STUCK';
+      readonly dedupeKey: IncidentKey;
+      readonly applicantId: string | null;
+      readonly summary: {
+        readonly orderItemId: string;
+        readonly outcome: 'NOT_FOUND' | 'REFUND_NOT_ALLOWED' | 'ACCOUNT_DELETING' | 'LINEAGE_UNREADABLE';
+      };
+    }
+  | {
+      /** A ZERO_CASH item's promo credit could not be restored in full: the item stays CREDITED_INELIGIBLE for a human. */
+      readonly priority: 'P1';
+      readonly category: 'SCENARIO_A_PROMO_RESTORATION_SHORT';
+      readonly dedupeKey: IncidentKey;
+      readonly applicantId: string;
+      readonly summary: {
+        readonly orderItemId: string;
+        readonly promoBackedCents: number;
+        readonly restoredCents: number;
+      };
+    }
+  | {
+      /** Referral rewards of a lineage whose heads are still unresolved after 14 days (ops looks); nothing vests or claws back on elapsed time. */
+      readonly priority: 'P1';
+      readonly category: 'REWARD_VEST_STALLED_OPS_14D';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: VestStalledSummary;
+    }
+  | {
+      /** The same lineage after 30 days: the vest keeps waiting on the resolution event only (a weekly backstop poll). */
+      readonly priority: 'P1';
+      readonly category: 'REWARD_VEST_STALLED_30D';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: VestStalledSummary;
     }
   | {
       /** Telegram permanently refused (400) at least `threshold` replies within 10 minutes: the bot or its payload is broken. */

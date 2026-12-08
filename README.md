@@ -12,7 +12,7 @@ matching sandbox image). Rebuild the image with `pnpm build` then `docker compos
 
 ## T6 M-A3a at a glance (refund approval gate, interim CLI, corrections)
 
-- **Existing dev databases:** 0018 requires a dev DB without pre-T6 refund rows: `pnpm db:reset` (local profile only; it drops the dev database and migrates it again). CI scratch databases are fresh.
+- **Existing dev databases:** 0018 requires a dev DB without pre-T6 refund rows: `pnpm db:reset` (local profile only; it drops the dev database, flushes the Valkey `wiki_blueprint:*` cache and migrates it again). CI scratch databases are fresh.
 - **Every cash or card refund waits for staff approval** (founder override FO-T6-1). A refund obligation is born `AWAITING_APPROVAL` under a `commerce.refund_approval_request`; no timer, no claim, no Stripe call until a SECURITY DEFINER approval function releases it. Credit and promo restores stay automatic. There is no deny: an unanswered request escalates (P0 at creation for payment-integrity refunds, P0 at 72 h, founder P0 at 20 d), it is never closed by the system.
 - **Interim approval CLI (until M-C2; migration 0020 drops the SQL function):**
   `pnpm --filter @prometheus/core ops:refund list` and `pnpm --filter @prometheus/core ops:refund approve <requestId> --operator <id> --ticket OPS-<n>`.
@@ -262,6 +262,7 @@ Run `pnpm db:dev-roles` once after creating a fresh local cluster (before the in
 ```sh
 PROMETHEUS_VAULT_DIR=/abs/vault pnpm smoke:t4     # gate 9: <18 student -> intake -> quote -> parent link -> pay -> receipt -> chain-verify
 PROMETHEUS_VAULT_DIR=/abs/vault pnpm smoke:t5     # T5 gate 9: referral -> WF-02 -> paid swap -> real sandbox (TD3 / ID-1 / e-Apostille) -> essay -> Stage 6 -> Scenario A -> erasure
+PROMETHEUS_VAULT_DIR=/abs/vault pnpm smoke:t6     # T6 gate 9: outbox, VÕS § 55, Telegram, WF-21 timers (needs the vault: step 1 imports the golden records from it)
 PROMETHEUS_VAULT_DIR=/abs/vault pnpm smoke:t5:rekey  # after a sandbox image bump: re-measures the fixtures (tests/e2e/fixtures/smoke-t5/manifest.json) and the cassette hashes
 pnpm --filter @prometheus/core chain-verify        # exit 0 only when both compliance chains verify
 PROMETHEUS_VAULT_DIR=/abs/vault pnpm --filter @prometheus/core eval:intake-live   # Q6 live eval (AI_MODE=live, opt-in, never CI)
