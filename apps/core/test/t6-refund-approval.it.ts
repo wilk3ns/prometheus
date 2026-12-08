@@ -19,7 +19,7 @@ import { captureEvents } from './support/voice-it.js';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import { call, openHarness, type Harness, type Session } from './support/core-it.js';
 import { commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
-import { seedRefundObligations } from './support/refund-approval.js';
+import { approvePendingRefunds, seedRefundObligations } from './support/refund-approval.js';
 import {
   CommerceRunner,
   KyselyRefundApprover,
@@ -210,6 +210,86 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
     // idempotent: a second approval changes nothing and releases nothing
     expect(await cli(req.id)).toMatchObject({ kind: 'APPROVED', newlyApproved: [] });
   }, 60_000);
+
+  // ---- t9: a lineage dispute, THEN the approval -------------------------------------------------------------------------------
+
+  it('[TC-20 2.10 t9] a lineage dispute and then an approval: the leg goes MANUAL_PAYOUT_REQUIRED BLOCKED_BY_DISPUTE and the Stripe fake sees 0 refund calls; CONTROL: the same item without a dispute refunds', async () => {
+    const run = async (tag: string, disputed: boolean) => {
+      const { s, orderId, intentId } = await paid(tag);
+      const app = await db()
+        .selectFrom('apps.application')
+        .selectAll()
+        .where('applicant_id', '=', s.applicantId)
+        .where('program_id', '=', cat.t3.program_id)
+        .executeTakeFirstOrThrow();
+      expect((await c.enterIneligible(app.id)).kind).toBe('CHOICE_PENDING');
+      const choice = await call(
+        h,
+        'POST',
+        `/api/v1/orders/${orderId}/items/${app.order_item_id}/scenario-a-choice`,
+        { token: s.accessToken, idem: true, body: { choice: 'CARD_REFUND' } },
+      );
+      expect(choice.status, JSON.stringify(choice.body)).toBe(200);
+      if (disputed) {
+        const id = randomUUID();
+        await sql`INSERT INTO commerce.settlement_obligation
+            (id, dedupe_key, kind, order_id, payment_intent_id, reason_code, status, dispute_status)
+          VALUES (${id}::uuid, ${`dispute:${id}`}, 'DISPUTE', ${orderId}::uuid, ${intentId}, 'T6_T9', 'SUCCEEDED', 'needs_response')`.execute(
+          db(),
+        );
+      }
+      const req = await db()
+        .selectFrom('commerce.refund_approval_request')
+        .select('id')
+        .where('order_item_id', '=', app.order_item_id)
+        .executeTakeFirstOrThrow();
+      const mark = c.fake().refunds.length;
+      expect(await cli(req.id)).toMatchObject({ kind: 'APPROVED' });
+      await c.settle();
+      return { req, calls: c.fake().refunds.length - mark };
+    };
+    const blocked = await run('ra-t9-dispute', true);
+    expect(blocked.calls).toBe(0);
+    const leg = (await legs(blocked.req.id))[0];
+    expect(leg?.status).toBe('MANUAL_PAYOUT_REQUIRED');
+    const reason = await db()
+      .selectFrom('commerce.settlement_obligation')
+      .select('reason_code')
+      .where('id', '=', leg?.id ?? randomUUID())
+      .executeTakeFirstOrThrow();
+    expect(reason.reason_code).toBe('BLOCKED_BY_DISPUTE');
+    const control = await run('ra-t9-clear', false);
+    expect(control.calls).toBe(1);
+    expect((await legs(control.req.id))[0]?.status).toBe('SUCCEEDED');
+  }, 90_000);
+
+  // ---- L-5: one shape of the drive timer ----------------------------------------------------------------------------------
+
+  it('[MA3A-C1 L-5] the drive timer the testkit arms (approvePendingRefunds) has the SAME shape as the one the real approval arms; CONTROL: a hand-written other shape is detected', async () => {
+    const shapeOf = async (obligationId: string) => {
+      const t = await db()
+        .selectFrom('apps.due_timer')
+        .select(['kind', 'dedupe_key', 'target_id', 'payload_json'])
+        .where('target_id', '=', obligationId)
+        .where('kind', '=', 'COMMERCE_DRIVE')
+        .executeTakeFirstOrThrow();
+      return { kind: t.kind, dedupe: t.dedupe_key.replace(obligationId, '<id>'), payload: t.payload_json };
+    };
+    const a = await paid('ra-l5-real');
+    const real = seedRefundObligations({ category: 'PAYMENT_INTEGRITY', orderId: a.orderId }, [
+      { kind: 'FULL_REFUND', paymentIntentId: pi(), status: 'AWAITING_APPROVAL' },
+    ]);
+    expect(await cli(real.requestId)).toMatchObject({ kind: 'APPROVED' });
+    const b = await paid('ra-l5-kit');
+    const kit = seedRefundObligations({ category: 'PAYMENT_INTEGRITY', orderId: b.orderId }, [
+      { kind: 'FULL_REFUND', paymentIntentId: pi(), status: 'AWAITING_APPROVAL' },
+    ]);
+    expect(approvePendingRefunds()).toContain(kit.obligationIds[0]);
+    const [realShape, kitShape] = [await shapeOf(real.obligationIds[0] as string), await shapeOf(kit.obligationIds[0] as string)];
+    expect(kitShape).toEqual(realShape);
+    expect(realShape).toEqual({ kind: 'COMMERCE_DRIVE', dedupe: 'drive:<id>', payload: {} });
+    expect({ ...realShape, dedupe: 'drv:<id>' }).not.toEqual(kitShape);
+  }, 90_000);
 
   // ---- the database gate, as app_core ---------------------------------------------------------------------------------------
 
