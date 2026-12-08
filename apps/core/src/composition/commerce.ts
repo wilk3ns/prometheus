@@ -224,9 +224,13 @@ export async function wireCommerce(deps: {
     kick,
     awaitMs: settings.webhookAwaitMs,
   });
+  const scenarioStore = new KyselyScenarioAStore(runner, ids, writer, approvals, log);
   const dueTimers = new DueTimerRunner(
     new KyselyDueTimerStore(db),
-    { ...commerceTimerHandlers({ db, writer, post: postStore, kick, log }), ...apps.timerHandlers },
+    {
+      ...commerceTimerHandlers({ db, writer, post: postStore, scenarios: scenarioStore, kick, log }),
+      ...apps.timerHandlers,
+    },
     log,
   );
   const audit = new SettlementAudit({
@@ -252,7 +256,7 @@ export async function wireCommerce(deps: {
     pay,
     post: new PostPaymentService(
       new KyselySwapStore(runner, ids, clock, writer, log),
-      new KyselyScenarioAStore(runner, ids, writer, approvals, log),
+      scenarioStore,
       blueprint,
       log,
     ),

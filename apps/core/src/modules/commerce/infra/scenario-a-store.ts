@@ -2,7 +2,7 @@ import type { ScenarioAChoice } from '@prometheus/contracts';
 import type { DB } from '@prometheus/db';
 import type { IdGen } from '@prometheus/kernel';
 import type { Transaction } from 'kysely';
-import { cancelTimersIn, setApplicationStatusIn } from '../../apps/index.js';
+import { cancelTimersIn, scheduleTimerIn, setApplicationStatusIn } from '../../apps/index.js';
 import type { ScenarioAOutcome, ScenarioAStore } from '../app/ports.js';
 import { requestGroupKey } from '../domain/refund-approval.js';
 import { parseLegs } from '../domain/swap-legs.js';
@@ -11,6 +11,7 @@ import type { CommerceRunner } from './commerce-runner.js';
 import { creditEarnIn, scheduleCreditExpiryIn } from './credit-ledger.js';
 import { lineageDisputedIn, lineageRefsOf } from './lineage.js';
 import { lockScope } from './lock-scope.js';
+import { restorePromoIn } from './promo-restore.js';
 import type { ObligationWriter } from './obligation-store.js';
 import type { RefundApprovalStore } from './refund-approval-store.js';
 
@@ -46,6 +47,40 @@ export class KyselyScenarioAStore implements ScenarioAStore {
     return this.runner.http(applicantId, (trx) =>
       this.chooseIn(trx, applicantId, orderId, itemId, choice, origin),
     );
+  }
+
+  /**
+   * `SCENARIO_A_AUTO_RESOLVE_14D` (TC-20 2.10 t10): the choice the buyer did not make in 14 days. A card leg exists: `CARD_REFUND`, which only
+   * OPENS a PENDING_APPROVAL request (founder override FO-T6-1: the system never releases cash); no card leg: `SWAP_CREDIT`, no request.
+   * A lineage dispute re-arms the timer +24 h and creates nothing (finance 1(d)); the refund machine stays the owner of disputes.
+   * `NOOP`: the buyer already chose, or the item is gone.
+   */
+  async autoResolve(itemId: string, rearm: number): Promise<'RESOLVED' | 'REARMED' | 'NOOP'> {
+    const head = await this.runner.workflow((trx) =>
+      trx
+        .selectFrom('commerce.order_item as i')
+        .innerJoin('commerce.order as o', 'o.id', 'i.order_id')
+        .select(['i.order_id', 'i.source_payment_legs_json', 'o.applicant_id'])
+        .where('i.id', '=', itemId)
+        .executeTakeFirst(),
+    );
+    if (head === undefined || head.applicant_id === null) return 'NOOP';
+    const legs = parseLegs(head.source_payment_legs_json);
+    if (legs === undefined) return 'NOOP';
+    const choice: ScenarioAChoice = legs.some((l) => l.cardCents > 0n) ? 'CARD_REFUND' : 'SWAP_CREDIT';
+    const out = await this.choose(head.applicant_id, head.order_id, itemId, choice, 'AUTO_14D');
+    if (out.kind === 'CHOSEN') return 'RESOLVED';
+    if (out.kind !== 'SWAP_LOCKED') return 'NOOP';
+    await this.runner.workflow((trx) =>
+      scheduleTimerIn(trx, this.ids, {
+        kind: 'SCENARIO_A_AUTO_RESOLVE_14D',
+        dedupeKey: `scenario-a-auto:${itemId}:r${rearm + 1}`,
+        targetId: itemId,
+        payload: { rearm: rearm + 1 },
+        runAt: new Date(Date.now() + 24 * 3_600_000),
+      }),
+    );
+    return 'REARMED';
   }
 
   private async chooseIn(
@@ -103,7 +138,7 @@ export class KyselyScenarioAStore implements ScenarioAStore {
     const cash = BigInt(item.entitled_value_eur_cents) - BigInt(item.promo_credit_backed_eur_cents);
     const card = legs.reduce((a, l) => a + l.cardCents, 0n);
     if (choice === 'SWAP_CREDIT' ? cash <= 0n : card <= 0n) return { kind: 'REFUND_NOT_ALLOWED' };
-    await cancelTimersIn(trx, itemId, ['SCENARIO_A_REMINDER_48H']);
+    await cancelTimersIn(trx, itemId, ['SCENARIO_A_REMINDER_48H', 'SCENARIO_A_AUTO_RESOLVE_14D']);
     const order = await trx
       .selectFrom('commerce.order')
       .select(['season_code'])
@@ -147,6 +182,14 @@ export class KyselyScenarioAStore implements ScenarioAStore {
         });
       }
     }
+    // the promo credit the item consumed comes back as SCENARIO_A roots (automatic: only CASH waits for staff approval)
+    await restorePromoIn(
+      trx,
+      this.ids,
+      { id: itemId, promoCreditBackedCents: BigInt(item.promo_credit_backed_eur_cents) },
+      applicantId,
+      [...new Set([item.order_id, ...legs.map((l) => l.orderId)])],
+    );
     if (app !== undefined) await setApplicationStatusIn(trx, app.id, 'CANCELLED_INELIGIBLE');
     if (swapCredit > 0n) {
       const rootId = await creditEarnIn(trx, this.ids, {

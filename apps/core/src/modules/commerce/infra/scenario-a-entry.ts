@@ -15,10 +15,13 @@ import type { CommerceRunner } from './commerce-runner.js';
 import { LockSetChanged } from './lock-set.js';
 import { lockScope } from './lock-scope.js';
 import { lockItem } from './locks.js';
+import { restorePromoIn } from './promo-restore.js';
 
 type Trx = Transaction<DB>;
 
 export const SCENARIO_A_REMINDER_MS = 48 * 3_600_000;
+/** The buyer's window to choose; after it `SCENARIO_A_AUTO_RESOLVE_14D` chooses for them (a refund request, never a payout). */
+export const SCENARIO_A_AUTO_RESOLVE_MS = 14 * 86_400_000;
 /** A lock set that changed between the unlocked seed read and the locks is re-read at most this many times. */
 const LOCK_SET_RETRIES = 2;
 
@@ -117,6 +120,30 @@ export class KyselyScenarioAEntryStore implements IneligibilityPort {
         .set({ item_status: 'CREDITED_INELIGIBLE', scenario_a_choice_pending: false })
         .where('id', '=', item.id)
         .execute();
+      // ZERO_CASH auto-resolves at once: the whole entitlement was promo credit, and it comes back as a SCENARIO_A root. A restoration
+      // that cannot be made in full (no consumed promo on the lineage: inconsistent data) leaves the item CREDITED_INELIGIBLE for a human.
+      const restored = await restorePromoIn(
+        trx,
+        this.ids,
+        { id: item.id, promoCreditBackedCents: promoBacked },
+        seed.applicant_id,
+        orderIds,
+      );
+      if (restored === promoBacked) {
+        await trx
+          .updateTable('commerce.order_item')
+          .set({ item_status: 'REFUNDED' })
+          .where('id', '=', item.id)
+          .execute();
+      } else {
+        this.log({
+          event: 'SCENARIO_A_PROMO_RESTORATION_SHORT',
+          severity: 'P1',
+          itemId: item.id,
+          promoBackedCents: promoBacked.toString(),
+          restoredCents: restored.toString(),
+        });
+      }
       this.log({
         event: 'SCENARIO_A_ZERO_CASH',
         severity: 'P2',
@@ -135,6 +162,13 @@ export class KyselyScenarioAEntryStore implements IneligibilityPort {
       dedupeKey: `scenario-a-reminder:${item.id}`,
       targetId: item.id,
       runAt: new Date(this.now().getTime() + SCENARIO_A_REMINDER_MS),
+    });
+    await scheduleTimerIn(trx, this.ids, {
+      kind: 'SCENARIO_A_AUTO_RESOLVE_14D',
+      dedupeKey: `scenario-a-auto:${item.id}:r0`,
+      targetId: item.id,
+      payload: { rearm: 0 },
+      runAt: new Date(this.now().getTime() + SCENARIO_A_AUTO_RESOLVE_MS),
     });
     return { kind: 'CHOICE_PENDING', itemId: toUuid(item.id) };
   }

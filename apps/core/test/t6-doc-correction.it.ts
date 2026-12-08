@@ -8,6 +8,7 @@ import { commerceIt } from './support/commerce-it.js';
 import { seedBlueprintCatalog, seedBuyerProfile, waitFor } from './support/blueprint-it.js';
 import { isSlotGroupFrozenIn, uploadTargetIn, verifyCorrectionsIn } from '../src/modules/apps/index.js';
 import { KyselyValidationStore } from '../src/modules/vault/infra/kysely-validation-store.js';
+import { KyselyDocumentStore } from '../src/modules/vault/infra/kysely-document-store.js';
 
 /**
  * [T6-M-A3][FO-T6-2][TC-20 3][TC-21 B-8, B-9] the student's corrected-document path on a real database: open, decline, list (IDOR, rate
@@ -352,5 +353,76 @@ describe('[T6-M-A3][FO-T6-2] corrected documents after submission', () => {
           (e: unknown) => (e as { code?: string }).code,
         );
     expect(staff).toBe('23514');
+  }, 120_000);
+
+  const sweep = () => h.runtime.commerce.apps.expireCorrections();
+
+  it('[M-A3b][TC-20 3.3] the WF-21 sweep moves an OPEN request past expires_at to EXPIRED (resolved_at set); an unexpired one is left alone (control); the application and the checklist stay byte-equal', async () => {
+    const { s, app, item } = await submitted('sweep');
+    const fresh = await open(s, app.id, item.id);
+    const cid = String(fresh.body['id']);
+    const before = snapshot(app.id);
+    await sweep();
+    expect(statusOf(cid)).toBe('OPEN|NULL'); // CONTROL: 30 days not over
+    adminSql(
+      `UPDATE apps.document_correction_request SET created_at = now() - interval '31 days', expires_at = now() - interval '1 day' WHERE id = '${cid}'`,
+    );
+    expect((await sweep()).expired).toBeGreaterThanOrEqual(1);
+    expect(statusOf(cid)).toBe('EXPIRED|NULL');
+    expect(adminSql(`SELECT resolved_at IS NOT NULL FROM apps.document_correction_request WHERE id = '${cid}'`)).toBe('t');
+    expect(snapshot(app.id)).toBe(before);
+    expect((await sweep()).expired).toBe(0); // idempotent
+  }, 120_000);
+
+  it('[M-A3b] decline-then-expiry: a DECLINED request is never touched by the sweep; a request opened after it expires on its own clock', async () => {
+    const { s, app, item } = await submitted('decline-expiry');
+    const first = await open(s, app.id, item.id);
+    const firstId = String(first.body['id']);
+    expect(
+      (await api(s, 'POST', `/applications/${app.id}/checklist/${item.id}/corrections/${firstId}/decline`)).status,
+    ).toBe(200);
+    adminSql(
+      `UPDATE apps.document_correction_request SET created_at = now() - interval '31 days', expires_at = now() - interval '1 day' WHERE id = '${firstId}'`,
+    );
+    await sweep();
+    expect(statusOf(firstId)).toBe('DECLINED|NULL'); // CONTROL: not EXPIRED, whatever its dates say
+    const second = await open(s, app.id, item.id);
+    expect(second.status, JSON.stringify(second.body)).toBe(201);
+    const secondId = String(second.body['id']);
+    adminSql(
+      `UPDATE apps.document_correction_request SET created_at = now() - interval '31 days', expires_at = now() - interval '1 day' WHERE id = '${secondId}'`,
+    );
+    await sweep();
+    expect(statusOf(secondId)).toBe('EXPIRED|NULL');
+    expect(statusOf(firstId)).toBe('DECLINED|NULL');
+  }, 120_000);
+
+  it('[M-A3b][U-2] erasing the account cascades its correction requests (no row survives); CONTROL: a bystander keeps hers', async () => {
+    const a = await submitted('u2-a');
+    const b = await submitted('u2-b');
+    const ra = String((await open(a.s, a.app.id, a.item.id)).body['id']);
+    const rb = String((await open(b.s, b.app.id, b.item.id)).body['id']);
+    const del = await call(h, 'DELETE', '/api/v1/account', { token: a.s.accessToken, body: { confirm: true } });
+    expect(del.status, JSON.stringify(del.body)).toBeLessThan(300);
+    expect(adminSql(`SELECT count(*) FROM apps.document_correction_request WHERE id = '${ra}'`)).toBe('0');
+    expect(adminSql(`SELECT count(*) FROM apps.document_correction_request WHERE id = '${rb}'`)).toBe('1');
+  }, 120_000);
+
+  it('[M-A3b][ruling 4] no clock starts while the application awaits its answer (an OPEN correction included); once decided, the original and the replacement carry the SAME purge_after', async () => {
+    const { s, app, item, doc } = await submitted('purge-eq');
+    const opened = await open(s, app.id, item.id);
+    const cid = String(opened.body['id']);
+    const replacement = insertDoc(s.applicantId, item.slot_group_id, 'VALIDATED');
+    adminSql(`UPDATE apps.document_correction_request SET replacement_document_id = '${replacement}' WHERE id = '${cid}'`);
+    const store = new KyselyDocumentStore(db());
+    await store.startRetentionClocks(100_000);
+    const clock = (id: string): string => adminSql(`SELECT coalesce(purge_after::text, 'NULL') FROM vault.document WHERE id = '${id}'`);
+    expect([clock(doc), clock(replacement)]).toEqual(['NULL', 'NULL']);
+    const decided = await api(s, 'POST', `/applications/${app.id}/decision`, { decision_outcome: 'REJECTED' });
+    expect(decided.status, JSON.stringify(decided.body)).toBe(200);
+    await store.startRetentionClocks(100_000);
+    const [original, replaced] = [clock(doc), clock(replacement)];
+    expect(original).not.toBe('NULL');
+    expect(replaced).toBe(original);
   }, 120_000);
 });

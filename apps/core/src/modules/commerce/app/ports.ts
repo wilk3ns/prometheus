@@ -317,6 +317,8 @@ export interface ScenarioAStore {
     /** Who chose: the student, or the 14-day auto-resolve (which opens a pending request, never a refund). */
     origin: 'BUYER' | 'AUTO_14D',
   ): Promise<ScenarioAOutcome>;
+  /** The 14-day timer: chooses for a buyer who did not (see `KyselyScenarioAStore.autoResolve`). */
+  autoResolve(itemId: string, rearm: number): Promise<'RESOLVED' | 'REARMED' | 'NOOP'>;
 }
 
 /**

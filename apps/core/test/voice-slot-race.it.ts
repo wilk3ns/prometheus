@@ -61,6 +61,22 @@ describe('[T3-G5] voice-slot-race: 50-way race, global cap, mint compensation', 
     ).toBe(true);
     expect(await activeSlots(s.applicantId)).toBe(1);
     const winner = results.find((r) => r.status === 201);
+    // [T6 F-25] the winner's SERIALIZABLE transaction armed exactly ONE `VOICE_SESSION_TIMEOUT` timer; the 49 losers armed none
+    const timers = await h.runtime.db
+      .selectFrom('apps.due_timer')
+      .select(['target_id', 'run_at', 'dedupe_key'])
+      .where('kind', '=', 'VOICE_SESSION_TIMEOUT')
+      .where(
+        'target_id',
+        'in',
+        (await h.runtime.db.selectFrom('intake.voice_slot').select('id').where('applicant_id', '=', s.applicantId).execute()).map(
+          (x) => x.id,
+        ),
+      )
+      .execute();
+    expect(timers).toHaveLength(1);
+    expect(timers[0]?.target_id).toBe(winner?.body['session_id']);
+    expect(timers[0]?.dedupe_key).toBe(`voice-timeout:${String(winner?.body['session_id'])}`);
     expect(winner?.body).toMatchObject({ voice_agent_profile: 'NO_AUDIO' });
     expect(typeof winner?.body['conversation_token']).toBe('string');
     // V1: the confirmed response shape only; no dynamic variables / session_ref ever reach the client

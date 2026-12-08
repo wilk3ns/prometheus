@@ -3,7 +3,7 @@ import { runTx, type Database } from '@prometheus/db';
 import type { TimerHandler, TimerKind } from '../../apps/index.js';
 import { requestClose } from './close-requests.js';
 import type { ObligationWriter } from '../infra/obligation-store.js';
-import type { PostPaymentStore } from '../app/ports.js';
+import type { PostPaymentStore, ScenarioAStore } from '../app/ports.js';
 
 /**
  * WF-21 dispatch table of the commerce timers (ENG-T4 §5). `COMMERCE_DRIVE` is never listed here: the settlement
@@ -15,6 +15,7 @@ export interface CommerceTimerDeps {
   readonly db: Database;
   readonly writer: ObligationWriter;
   readonly post: Pick<PostPaymentStore, 'vest' | 'expireCreditRoot'>;
+  readonly scenarios: Pick<ScenarioAStore, 'autoResolve'>;
   readonly kick: (obligationIds: readonly string[]) => Promise<void>;
   readonly log: (event: Record<string, unknown>) => void;
 }
@@ -40,6 +41,9 @@ export function commerceTimerHandlers(deps: CommerceTimerDeps): Partial<Record<T
     },
     CREDIT_EXPIRY: async (t) => {
       await deps.post.expireCreditRoot(t.targetId);
+    },
+    SCENARIO_A_AUTO_RESOLVE_14D: async (t) => {
+      await deps.scenarios.autoResolve(t.targetId, typeof t.payload['rearm'] === 'number' ? t.payload['rearm'] : 0);
     },
     DISPUTE_REVIEW_20H: (t) => {
       deps.log({
