@@ -142,7 +142,10 @@ describe('[T5-G3][S-4] Scenario A, finalizeItem, NEW-10, CFO guards', () => {
     expect(obs.map((o) => [o.dedupe_key, o.amount_eur_cents, o.payment_intent_id])).toEqual([
       [`refund:item:${item.id}:0`, '9500', intentId],
     ]);
+    expect(obs.map((o) => o.status)).toEqual(['AWAITING_APPROVAL']);
     await c.settle();
+    expect(refundsSince(m1)).toEqual([]); // failing control: nothing moves without the approval
+    await c.approveRefunds();
     expect(refundsSince(m1).map((x) => x.amount)).toEqual([9500n]);
     expect(await itemOf(item.id)).toMatchObject({ item_status: 'REFUNDED', refunded_eur_cents: '9500' });
     const order = await c.orderRow(orderId);
@@ -164,6 +167,7 @@ describe('[T5-G3][S-4] Scenario A, finalizeItem, NEW-10, CFO guards', () => {
     const m2 = mark();
     c.fake().failNextRefunds(['error']); // the first create attempt stamps first_create_sent_at, then the vendor is down
     expect((await choose(s, orderId, item.id, 'CARD_REFUND')).status).toBe(200);
+    await c.approveRefunds(); // the first (failing) attempt happens at approval
     await sql`UPDATE commerce.settlement_obligation SET first_create_sent_at = now() - interval '23 hours'
                WHERE kind = 'PARTIAL_REFUND' AND order_item_id = ${item.id}::uuid`.execute(db());
     await c.makeDue();
@@ -231,6 +235,7 @@ describe('[T5-G3][S-4] Scenario A, finalizeItem, NEW-10, CFO guards', () => {
     const afterChoice = (await c.heads(referrer.applicantId)).find((x) => x.root_id === reward?.root_id);
     expect(afterChoice?.status).toBe('CLAWED_BACK');
     expect(refundsSince(m3)).toEqual([]);
+    await c.approveRefunds();
     await c.makeDue();
     await c.settle();
     expect(await itemOf(item.id)).toMatchObject({ item_status: 'REFUNDED', refunded_eur_cents: '9500' });
@@ -258,7 +263,7 @@ describe('[T5-G3][S-4] Scenario A, finalizeItem, NEW-10, CFO guards', () => {
     const item = await itemOf(upgradedApp.order_item_id);
     await enter(upgradedApp.id);
     expect((await choose(s, delta.id, item.id, 'CARD_REFUND')).status).toBe(200);
-    await c.settle();
+    await c.approveRefunds();
     expect(await itemOf(item.id)).toMatchObject({ item_status: 'REFUNDED' });
     expect((await c.orderRow(delta.id)).status).toBe('REFUNDED');
     expect(BigInt((await c.orderRow(delta.id)).vat_credit_note_eur_cents)).toBeGreaterThan(0n);

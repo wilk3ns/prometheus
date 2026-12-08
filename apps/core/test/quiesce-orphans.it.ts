@@ -21,7 +21,7 @@ const seedOrphans = (): string => {
     SELECT gen_random_uuid(), 'ORDER_PAYMENT_WINDOW', '${MARK}' || gen_random_uuid(), gen_random_uuid(), '{}', now() - interval '3 hours'
       FROM generate_series(1, ${ORPHANS - 10});
     INSERT INTO commerce.settlement_obligation (id, dedupe_key, kind, payment_intent_id, reason_code)
-    SELECT gen_random_uuid(), '${MARK}ob-' || gen_random_uuid(), 'FULL_REFUND', 'pi_gone_' || g, 'FOREIGN_INTENT'
+    SELECT gen_random_uuid(), '${MARK}ob-' || gen_random_uuid(), 'CANCEL_INTENT', 'pi_gone_' || g, 'FOREIGN_INTENT'
       FROM generate_series(1, 10) g;
     INSERT INTO apps.due_timer (id, kind, dedupe_key, target_id, payload_json, run_at)
     SELECT gen_random_uuid(), 'COMMERCE_DRIVE', 'drive:' || id, id, '{}', now() - interval '2 hours'

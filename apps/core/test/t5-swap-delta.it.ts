@@ -385,6 +385,7 @@ describe('[T5-G3][S-3] SWAP_DELTA paid upgrades', () => {
         c.fake().signedEvent('payment_intent.succeeded', deltaOrder.provider_payment_intent_id ?? ''),
       );
       await h.runtime.commerce.driver.drainOnce();
+      await c.approveRefunds();
     } finally {
       events.restore();
     }

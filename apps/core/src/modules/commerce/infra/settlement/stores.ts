@@ -4,6 +4,7 @@ import type {
   AuditStore,
   DeletionAuditStore,
   OrphanIntentStore,
+  RefundWatchStore,
   ReservationHealStore,
   ResolutionStore,
   WebhookStore,
@@ -13,6 +14,7 @@ import type { ObligationWriter } from '../obligation-store.js';
 import { KyselyAuditStore } from './kysely-audit-store.js';
 import { KyselyDeletionAuditStore } from './kysely-deletion-audit-store.js';
 import { KyselyOrphanIntentStore } from './kysely-orphan-intent-store.js';
+import { KyselyRefundWatchStore } from './kysely-refund-watch-store.js';
 import { KyselyReservationHealStore } from './kysely-reservation-heal-store.js';
 import { KyselyResolutionStore } from './kysely-resolution-store.js';
 import { KyselyWebhookStore } from './kysely-webhook-store.js';
@@ -30,6 +32,7 @@ export interface SettlementStores {
   readonly deletionAudit: DeletionAuditStore;
   readonly orphanIntent: OrphanIntentStore;
   readonly reservationHeal: ReservationHealStore;
+  readonly refundWatch: RefundWatchStore;
   readonly resolution: ResolutionStore;
   readonly webhook: WebhookStore;
 }
@@ -48,6 +51,7 @@ export function createSettlementStores(d: SettlementStoreDeps): SettlementStores
     deletionAudit: new KyselyDeletionAuditStore(d.db),
     orphanIntent: new KyselyOrphanIntentStore(d.db),
     reservationHeal: new KyselyReservationHealStore(d.db, d.runner, d.ids),
+    refundWatch: new KyselyRefundWatchStore(d.db),
     resolution: createResolutionStore(d),
     webhook: new KyselyWebhookStore(d.db, d.writer, d.log),
   };

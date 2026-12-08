@@ -184,6 +184,7 @@ describe('[T5-G3][CFO] guard price basis, bounded re-arm alerts, OPS_REVIEW_REQ,
       let res;
       try {
         res = await choose(a.s, a.order.id, app.order_item_id);
+        await c.approveRefunds();
         await c.makeDue();
         await c.settle();
       } finally {

@@ -2,6 +2,7 @@ import type { ObligationWriter } from '../infra/obligation-store.js';
 import { DeletionAudit } from './deletion-audit.js';
 import type { OrphanIntentSweep } from './orphan-intents.js';
 import type { AgedObligation, AuditStore, DeletionAuditStore } from './ports.js';
+import type { RefundApprovalWatch } from './refund-watch.js';
 import type { ReservationHealer } from './reservation-healer.js';
 
 /**
@@ -21,6 +22,7 @@ import type { ReservationHealer } from './reservation-healer.js';
  *  8. a manual payout claimed by an operator and neither settled nor aborted within `claimStaleAfterMs` raises P0
  *     `CLAIM_STALE` (a claimed obligation leaves the backlog count, so without this the money owed could go silent);
  * 10. `apps.wiki_verify_request` rows older than 7 days are pruned (ENG-T5 H4: the inbox of the wiki-curator);
+ * 11. the refund-approval escalation ladder (`RefundApprovalWatch`, TC-21 B-7): 72 h and 20 d requests, awaiting legs that block an erasure.
  *  9. credit heads left RESERVED by a CANCELLED order, or a FAILED one whose refund succeeded, are released (`ReservationHealer`).
  *
  * Alert dedupe lives in process memory: after a restart, or on another replica, the same alert repeats once. That is
@@ -33,6 +35,8 @@ export interface AuditDeps {
   /** A `CLAIM_IN_PROGRESS` older than this (from its CLAIM audit row) is a P0 `CLAIM_STALE`: the money is still owed. */
   readonly claimStaleAfterMs: number;
   readonly orphanIntents: Pick<OrphanIntentSweep, 'run'>;
+  /** FO-T6-1: the escalation ladder of unapproved refunds (it escalates, it never approves). */
+  readonly refundWatch: Pick<RefundApprovalWatch, 'run'>;
   /** ENG-T5: deterministic heal of credit heads left RESERVED by a CANCELLED / refunded-FAILED order. */
   readonly healer: Pick<ReservationHealer, 'run'>;
   /** Persistence, built by the composition root (the orchestrator never imports its Kysely adapter). */
@@ -86,6 +90,14 @@ export class SettlementAudit {
     if (kicks.length > 0) await this.d.kick(kicks).catch(() => undefined);
     const orphans = await this.d.orphanIntents.run(now).catch(() => ({ ordersSwept: 0, cancelsEnqueued: 0 }));
     const healed = await this.d.healer.run().catch(() => ({ healed: 0, unexplained: 0 }));
+    await this.d.refundWatch.run().catch((e: unknown) => {
+      // a failing escalation sweep must never stop the repairs above; it is itself reported, by error class only
+      this.d.log({
+        event: 'REFUND_WATCH_FAILED',
+        severity: 'P1',
+        error: e instanceof Error ? e.name : 'unknown',
+      });
+    });
     return {
       ...out,
       orphanIntentsCancelled: orphans.cancelsEnqueued,

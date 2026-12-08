@@ -186,6 +186,7 @@ async function wf07(): Promise<void> {
     raise: () => Promise.resolve(),
     raiseIn: () => Promise.resolve(),
     resolveIn: () => Promise.resolve(0),
+    resolve: () => Promise.resolve(0),
   });
   await launchCoreDurable(dbosUrl);
   const app = toUuid(randomUUID());

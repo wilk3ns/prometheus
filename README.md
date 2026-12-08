@@ -10,6 +10,15 @@ The sandbox response field `preview_screen` is a STRICT contract field: a core t
 it. Release the new doc-sandbox image BEFORE core, in the same release (never core first, never a core rollback without the
 matching sandbox image). Rebuild the image with `pnpm build` then `docker compose -f deploy/compose/compose.yaml build doc-sandbox`.
 
+## T6 M-A3a at a glance (refund approval gate, interim CLI, corrections)
+
+- **Existing dev databases:** 0018 requires a dev DB without pre-T6 refund rows: `pnpm db:reset` (local profile only; it drops the dev database and migrates it again). CI scratch databases are fresh.
+- **Every cash or card refund waits for staff approval** (founder override FO-T6-1). A refund obligation is born `AWAITING_APPROVAL` under a `commerce.refund_approval_request`; no timer, no claim, no Stripe call until a SECURITY DEFINER approval function releases it. Credit and promo restores stay automatic. There is no deny: an unanswered request escalates (P0 at creation for payment-integrity refunds, P0 at 72 h, founder P0 at 20 d), it is never closed by the system.
+- **Interim approval CLI (until M-C2; migration 0020 drops the SQL function):**
+  `pnpm --filter @prometheus/core ops:refund list` and `pnpm --filter @prometheus/core ops:refund approve <requestId> --operator <id> --ticket OPS-<n>`.
+  It connects with `OPS_API_DATABASE_URL` as `ops_api_login` (created by `pnpm db:dev-roles`; app_core and ops_api inherited, `ops_admin` only through `SET ROLE`). Until per-role caps exist only SUPER_ADMIN may approve through the admin API; this CLI has NO human identity (free-text operator + ticket reference), so it must never ship in a production image: a fitness test proves the server and prod composition cannot reach it, and `ops_admin` has no member in the migration-defined role set.
+- Test fixtures create refunds through `apps/core/test/support/refund-approval.ts` (`seedRefundObligations`, `approvePendingRefunds`); tests never disable the trigger.
+
 ## T6 M-A1 at a glance (pure backend: migration 0017, msg outbox, ops incident port)
 
 - **Migration 0017** (`db/migrations/2026120800017_t6_msg_ops_tel_fb.sql`, TC-21 section 5 verbatim plus the reviewer's M-1 `ORDER BY`): schemas `msg`, `ops`, `tel`, `fb`; group roles `telemetry_writer`, `feedback_analyst_ro`,

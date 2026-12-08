@@ -34,10 +34,16 @@ export class TicketIncidentSink implements IncidentSinkPort {
     await this.statement(incident).execute(toKysely(tx));
   }
 
+  /** ONE statement for both closers, like {@link statement} for the raisers. */
+  private resolution(dedupeKey: IncidentKey, reason: string) {
+    return sql<{ n: number }>`SELECT ops.ticket_auto_resolve(${dedupeKey}, ${reason}) AS n`;
+  }
+
   async resolveIn(tx: TxScope, dedupeKey: IncidentKey, reason: string): Promise<number> {
-    const r = await sql<{ n: number }>`SELECT ops.ticket_auto_resolve(${dedupeKey}, ${reason}) AS n`.execute(
-      toKysely(tx),
-    );
-    return r.rows[0]?.n ?? 0;
+    return (await this.resolution(dedupeKey, reason).execute(toKysely(tx))).rows[0]?.n ?? 0;
+  }
+
+  async resolve(dedupeKey: IncidentKey, reason: string): Promise<number> {
+    return (await this.resolution(dedupeKey, reason).execute(this.db)).rows[0]?.n ?? 0;
   }
 }

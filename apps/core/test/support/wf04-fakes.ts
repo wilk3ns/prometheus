@@ -194,6 +194,7 @@ export function build(
       raise: (i) => (incidents.push(i), Promise.resolve()),
       raiseIn: (_tx, i) => (incidents.push({ ...i, inTx: true }), Promise.resolve()),
       resolveIn: () => Promise.resolve(0),
+      resolve: () => Promise.resolve(0),
     },
     referrals: {
       reconcile: (i) => (

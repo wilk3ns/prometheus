@@ -77,6 +77,7 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
     let r;
     try {
       r = await c.pay(row.provider_payment_intent_id ?? '', { cardCountry: 'DE' });
+      await c.approveRefunds();
     } finally {
       events.restore();
     }
@@ -143,6 +144,7 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
     let r;
     try {
       r = await c.pay(dup.intentId);
+      await c.approveRefunds();
     } finally {
       events.restore();
     }
@@ -241,6 +243,7 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
     try {
       const r = await c.pay(row.provider_payment_intent_id ?? '', { cardCountry: 'DE' });
       expect(r.status).toBe(200);
+      await c.approveRefunds();
     } finally {
       events.restore();
       refund.mockRestore();
@@ -265,6 +268,7 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
     const refund = vi.spyOn(c.fake(), 'createRefund').mockRejectedValue(new PaymentProviderError('down'));
     try {
       expect((await c.pay(intentId)).status).toBe(200);
+      await c.approveRefunds();
     } finally {
       events.restore();
       refund.mockRestore();
@@ -393,6 +397,7 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
       // the cancel hit unexpected_state: it looks again after 5 s (pulled due) and finds the payment
       await c.makeDue();
       await c.settle();
+      await c.approveRefunds();
     } finally {
       events.restore();
     }

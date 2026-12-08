@@ -11,6 +11,7 @@ import { itConnection } from '@prometheus/db/testing';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import { FieldDigester } from '../../src/modules/compliance/index.js';
 import { ObligationWriter, SettlementStore, type Claimed } from '../../src/modules/commerce/index.js';
+import { approvePendingRefunds } from './refund-approval.js';
 import { call, completedAccount, type CallResult, type Harness, type Session } from './core-it.js';
 
 /**
@@ -292,6 +293,17 @@ export function commerceIt(harness: () => Harness) {
   const settle = (): Promise<number> => h().runtime.commerce.driver.drainOnce();
 
   /**
+   * FO-T6-1: every refund waits for staff approval. Approves each pending request through the interim CLI function (as `ops_admin`), arms
+   * its legs and drains the driver. Call it ONCE after the action that creates a refund; without it the leg stays AWAITING_APPROVAL and
+   * the vendor fake records no call (every converted test keeps that as its failing control).
+   */
+  const approveRefunds = async (): Promise<readonly string[]> => {
+    const ids = approvePendingRefunds();
+    await settle();
+    return ids;
+  };
+
+  /**
    * Runs the e-mail outbox dispatcher until nothing is due (the production timer is not started in ITs). The provider fake's signed events
    * arrive ~200 ms later, in process: wait for them with {@link until}.
    */
@@ -368,6 +380,7 @@ export function commerceIt(harness: () => Harness) {
     timeTravel,
     fake,
     settle,
+    approveRefunds,
     flushMail,
     until,
     makeDue,

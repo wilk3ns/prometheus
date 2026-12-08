@@ -31,6 +31,7 @@ import {
   PostPaymentService,
   ReceiptHandler,
   ReservationHealer,
+  RefundApprovalWatch,
   createSettlementStores,
   SettlementAudit,
   SettlementDriver,
@@ -236,6 +237,7 @@ export async function wireCommerce(deps: {
     kick,
     claimStaleAfterMs: settings.claimStaleAfterHours * 3_600_000,
     healer: new ReservationHealer({ store: stores.reservationHeal, log }),
+    refundWatch: new RefundApprovalWatch({ store: stores.refundWatch, incidents: deps.incidents }),
     orphanIntents: new OrphanIntentSweep({
       store: stores.orphanIntent,
       vendor: payments,

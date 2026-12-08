@@ -184,4 +184,6 @@ export interface IncidentSinkPort {
    * categories). Returns how many tickets closed; a key with no open ticket is 0, never an error. `reason` is an UPPER_SNAKE code, no free text.
    */
   resolveIn(tx: TxScope, dedupeKey: IncidentKey, reason: string): Promise<number>;
+  /** The same close in its own statement (sweeps and workers only). */
+  resolve(dedupeKey: IncidentKey, reason: string): Promise<number>;
 }

@@ -146,6 +146,7 @@ export { guardInviteMailAgainstL0, guardPaymentsAgainstL0 } from './infra/l0-gua
 export { SettlementHandlers } from './settlement/handlers.js';
 export { SettlementDriver, DEFAULT_DRIVER } from './settlement/driver.js';
 export { SettlementAudit } from './settlement/audit.js';
+export { RefundApprovalWatch } from './settlement/refund-watch.js';
 export {
   createResolutionStore,
   createSettlementStores,

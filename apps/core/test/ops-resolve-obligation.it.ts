@@ -71,6 +71,7 @@ describe('[T4-G2][P-ops] ops:resolve-obligation', () => {
     c.fake().setNextRefundStatus('failed');
     try {
       await c.pay(intentId);
+      await c.approveRefunds();
     } finally {
       c.fake().setNextRefundStatus('succeeded');
     }

@@ -126,3 +126,29 @@ export interface WebhookStore {
     prefetched: PaymentFacts | undefined,
   ): Promise<{ readonly result: WebhookResult; readonly kicks: readonly string[] }>;
 }
+
+// ---- refund approval escalation (TC-21 B-7) -----------------------------------------------------------------------
+export interface WatchedRefundRequest {
+  readonly id: string;
+  readonly category: 'SCENARIO_A_BUYER' | 'SCENARIO_A_AUTO_14D' | 'PAYMENT_INTEGRITY' | 'OPS_MANUAL';
+  readonly amountCents: number | null;
+  /** Database clock: the request's age in whole seconds. */
+  readonly ageS: number;
+}
+
+export interface BlockedErasure {
+  readonly applicantId: string;
+  readonly requestIds: readonly string[];
+  readonly firstDeletionRequestedAt: Date;
+  /** Database clock: whole seconds since `first_deletion_requested_at`. */
+  readonly ageS: number;
+}
+
+export interface RefundWatchStore {
+  /** Requests still `PENDING_APPROVAL`, oldest first. */
+  pendingRequests(): Promise<readonly WatchedRefundRequest[]>;
+  /** Applicants with a requested deletion and an `AWAITING_APPROVAL` leg: the SAME predicate as the erasure gate's `open_ob` for those rows. */
+  blockedErasures(): Promise<readonly BlockedErasure[]>;
+  /** Applicants holding an OPEN `refund-erasure*` ticket (the sweep closes the ones whose block cleared). */
+  applicantsWithOpenErasureTickets(): Promise<readonly string[]>;
+}

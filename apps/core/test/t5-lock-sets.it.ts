@@ -298,6 +298,7 @@ describe('[T5-G3][H6] lock sets of credit-head transitions', () => {
         },
       );
       expect(r.status, JSON.stringify(r.body)).toBe(200);
+      await c.approveRefunds();
       await c.makeDue();
       await c.settle();
     } finally {
