@@ -43,7 +43,10 @@ export function commerceTimerHandlers(deps: CommerceTimerDeps): Partial<Record<T
       await deps.post.expireCreditRoot(t.targetId);
     },
     SCENARIO_A_AUTO_RESOLVE_14D: async (t) => {
-      await deps.scenarios.autoResolve(t.targetId, typeof t.payload['rearm'] === 'number' ? t.payload['rearm'] : 0);
+      await deps.scenarios.autoResolve(
+        t.targetId,
+        typeof t.payload['rearm'] === 'number' ? t.payload['rearm'] : 0,
+      );
     },
     DISPUTE_REVIEW_20H: (t) => {
       deps.log({

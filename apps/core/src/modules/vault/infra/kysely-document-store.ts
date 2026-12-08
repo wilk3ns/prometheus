@@ -405,7 +405,7 @@ async function armPurgeTimersIn(trx: Transaction<DB>, documentIds: readonly stri
       FROM vault.document d
      CROSS JOIN LATERAL (VALUES ('VAULT_PURGE_WARNING_7D', 'vault-purge-warn:', d.purge_after - interval '7 days'),
                                 ('VAULT_PURGE_DUE', 'vault-purge:', d.purge_after)) AS k(kind, prefix, run_at)
-     WHERE d.id = ANY(${documentIds as string[]}::uuid[]) AND d.purge_after IS NOT NULL
+     WHERE d.id = ANY(${documentIds}::uuid[]) AND d.purge_after IS NOT NULL
     ON CONFLICT (dedupe_key) DO NOTHING`.execute(trx);
 }
 
@@ -413,6 +413,6 @@ async function cancelPurgeTimersIn(trx: Transaction<DB>, documentIds: readonly s
   if (documentIds.length === 0) return;
   await sql`
     UPDATE apps.due_timer SET cancelled_at = now()
-     WHERE target_id = ANY(${documentIds as string[]}::uuid[]) AND kind IN ('VAULT_PURGE_WARNING_7D', 'VAULT_PURGE_DUE')
+     WHERE target_id = ANY(${documentIds}::uuid[]) AND kind IN ('VAULT_PURGE_WARNING_7D', 'VAULT_PURGE_DUE')
        AND fired_at IS NULL AND cancelled_at IS NULL`.execute(trx);
 }

@@ -125,11 +125,16 @@ describe('[T6-M-A3b] Scenario A: 14-day auto-resolve, promo restoration', () => 
     const { s, orderId } = await paidPair('14d-chose');
     const app = await appOf(s.applicantId, cat.t3.program_id);
     await c.enterIneligible(app.id);
-    const r = await call(h, 'POST', `/api/v1/orders/${orderId}/items/${app.order_item_id}/scenario-a-choice`, {
-      token: s.accessToken,
-      idem: true,
-      body: { choice: 'SWAP_CREDIT' },
-    });
+    const r = await call(
+      h,
+      'POST',
+      `/api/v1/orders/${orderId}/items/${app.order_item_id}/scenario-a-choice`,
+      {
+        token: s.accessToken,
+        idem: true,
+        body: { choice: 'SWAP_CREDIT' },
+      },
+    );
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     expect((await autoTimer(app.order_item_id)).every((t) => t.cancelled_at !== null)).toBe(true);
     await c.timeTravel(15 * DAY_H);
@@ -254,7 +259,9 @@ describe('[T6-M-A3b] Scenario A: 14-day auto-resolve, promo restoration', () => 
     const restored = (await c.heads(s.applicantId)).filter(
       (x) => x.credit_type === 'PROMO_CREDIT' && x.reason_code === 'SCENARIO_A',
     );
-    expect(restored.map((x) => BigInt(x.amount_eur_cents ?? '0'))).toEqual([BigInt(item.promo_credit_backed_eur_cents)]);
+    expect(restored.map((x) => BigInt(x.amount_eur_cents ?? '0'))).toEqual([
+      BigInt(item.promo_credit_backed_eur_cents),
+    ]);
     expect(await autoTimer(item.id)).toEqual([]); // no choice, no timer
   });
 });

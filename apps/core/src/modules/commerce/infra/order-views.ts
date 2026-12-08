@@ -157,12 +157,20 @@ export async function loadOrder(ex: Executor, id: string): Promise<OrderView | u
     .orderBy('created_at')
     .orderBy('id')
     .execute();
-  const legs = await ex
-    .selectFrom('commerce.settlement_obligation')
-    .select(['order_item_id', 'kind', 'status', 'ops_resolution'])
-    .where('order_item_id', 'in', items.length === 0 ? [''] : items.map((i) => i.id))
-    .where('kind', 'in', [...REFUND_KINDS])
-    .execute();
+  // an order with no item yet (a SWAP_DELTA order is built in steps) has no refund leg to read; `IN ()` would not be valid SQL anyway
+  const legs =
+    items.length === 0
+      ? []
+      : await ex
+          .selectFrom('commerce.settlement_obligation')
+          .select(['order_item_id', 'kind', 'status', 'ops_resolution'])
+          .where(
+            'order_item_id',
+            'in',
+            items.map((i) => i.id),
+          )
+          .where('kind', 'in', [...REFUND_KINDS])
+          .execute();
   const byItem = new Map<string, RefundLegFacts[]>();
   for (const l of legs) {
     if (l.order_item_id === null) continue;

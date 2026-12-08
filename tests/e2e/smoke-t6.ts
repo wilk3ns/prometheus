@@ -46,6 +46,7 @@ import {
   voiceIntake,
   waitFor,
 } from './support/smoke-kit.js';
+import { SECOND_DEEP, seedClones, tightenedGoldenFile, writerConnection } from './support/smoke-wiki.js';
 import { MUTE_TOKEN_TTL_MS, signMuteToken } from '../../apps/core/src/modules/msg/domain/mute-token.js';
 
 setSmokeTag('t6');
@@ -624,6 +625,38 @@ async function stageS3(): Promise<void> {
     for (const file of GOLDEN_FILES)
       run(process.execPath, [CLI, 'import-golden', '--file', goldenPath(file)]);
   });
+  await step(
+    's3.0 flush the Valkey blueprint cache (it outlives a reset database: its entries name row ids of the database that wrote them)',
+    () => {
+      // the cache key is composite key + node-version hash and lives 1 h; after `db:reset-local` a stale entry would persist a blueprint that
+      // points at spec / rule ids the new database never had (a foreign-key failure inside the WF-02 compile step, retried silently)
+      const compose = ['compose', '-f', 'deploy/compose/compose.yaml', 'exec', '-T', 'valkey', 'valkey-cli'];
+      const keys = run('docker', [...compose, '--scan', '--pattern', 'wiki_blueprint:*'])
+        .split(/\r?\n/u)
+        .map((k) => k.trim())
+        .filter((k) => k !== '');
+      if (keys.length > 0) run('docker', [...compose, 'del', ...keys]);
+    },
+  );
+  await step(
+    's3.0a bump the golden WUT node versions (tightened, then the base record again), as smoke:t5 does',
+    () => {
+      // a compiled blueprint is an immutable artifact keyed by the node versions: bumping them makes this stage compile under TODAY's compiler
+      run(process.execPath, [CLI, 'import-golden', '--file', tightenedGoldenFile()]);
+      run(process.execPath, [CLI, 'import-golden', '--file', goldenPath('golden-wut-bsc-cs-2027.json')]);
+    },
+  );
+  await step(
+    's3.0b clone the golden spec into a second DEEP programme (WF-02 resolves a DEEP_VERIFIED Wiki without a model call)',
+    async () => {
+      const wiki = await writerConnection();
+      try {
+        await seedClones(wiki);
+      } finally {
+        await wiki.destroy();
+      }
+    },
+  );
   const core = await CoreProcess.start(CORE, '1000');
   let applicantId = '';
   let timerApplicant = '';
@@ -701,12 +734,17 @@ async function stageS3(): Promise<void> {
         'profile',
       );
       const matches = (await voiceIntake(s, 'BACHELOR_ATTESTAT')).map((m) => String(m['program_id']));
-      check(matches.includes(WUT), `${WUT} is matched`, matches);
+      check(matches.includes(WUT) && matches.includes(SECOND_DEEP), 'both programmes are matched', matches);
       const quote = expectStatus(
         await api('POST', '/api/v1/cart/quote', {
           token: s.token,
           idem: true,
-          body: { items: [{ program_id: WUT, admission_season: SEASON }] },
+          body: {
+            items: [WUT, SECOND_DEEP].map((program_id) => ({
+              program_id,
+              admission_season: SEASON,
+            })),
+          },
         }),
         201,
         'quote',
@@ -750,7 +788,10 @@ async function stageS3(): Promise<void> {
         adminQuery(
           `UPDATE apps.checklist_item SET status = 'VALIDATED' WHERE application_id = '${appId}' AND phase = 'SUBMISSION'`,
         );
-        adminQuery(`UPDATE apps.application SET status = 'READY_TO_SUBMIT' WHERE id = '${appId}'`);
+        // the university's own mails would make the reminder pointless (`sends_email_notifications`): this application is one that sends none
+        adminQuery(
+          `UPDATE apps.application SET status = 'READY_TO_SUBMIT', sends_email_notifications = false WHERE id = '${appId}'`,
+        );
         check(
           Number(
             adminQuery(
@@ -820,7 +861,7 @@ async function stageS3(): Promise<void> {
         const doc = randomUUID();
         adminQuery(
           `INSERT INTO vault.document (id, applicant_id, slot_group_id, document_type, quarantine_blob, size_bytes, mime, sha256, validation_status, clean_blob, report_json, effects_done_at)
-         VALUES ('${doc}', '${student.applicantId}', '${randomUUID()}', 'PASSPORT_BIO', 'doc/${doc}/q', 100, 'application/pdf', '${doc.replaceAll('-', '').padEnd(64, '0')}', 'VALIDATED', 'doc/${doc}/c', '{}', now())`,
+         SELECT '${doc}', '${student.applicantId}', slot_group_id, 'PASSPORT_BIO', 'doc/${doc}/q', 100, 'application/pdf', '${doc.replaceAll('-', '').padEnd(64, '0')}', 'VALIDATED', 'doc/${doc}/c', '{}', now() FROM apps.checklist_item WHERE application_id = '${appId}' AND phase = 'SUBMISSION' LIMIT 1`,
         );
         check(
           adminQuery(`SELECT purge_after IS NULL FROM vault.document WHERE id = '${doc}'`) === 't',
@@ -889,7 +930,10 @@ const STAGES: ReadonlyArray<{ readonly id: string; readonly run: () => Promise<v
 ];
 
 async function main(): Promise<void> {
+  // local debugging only: SMOKE_T6_ONLY=s0,s3 runs just those stages (the gate always runs the whole registry)
+  const only = process.env['SMOKE_T6_ONLY']?.split(',');
   for (const stage of STAGES) {
+    if (only !== undefined && !only.includes(stage.id)) continue;
     log(`stage ${stage.id}`);
     await stage.run();
   }

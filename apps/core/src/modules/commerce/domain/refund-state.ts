@@ -4,7 +4,13 @@ import { REFUND_KINDS } from './obligations.js';
  * What the buyer sees of an item's refund (TC-20 2.9, MA3A-C1 ruling 5): a single word derived from the item's refund obligations (the
  * refund kinds only). It answers "where is my money", never "who approves": the approval queue is staff-side.
  */
-export const REFUND_STATES = ['NONE', 'AWAITING_APPROVAL', 'IN_PROGRESS', 'REFUNDED', 'ACTION_NEEDED'] as const;
+export const REFUND_STATES = [
+  'NONE',
+  'AWAITING_APPROVAL',
+  'IN_PROGRESS',
+  'REFUNDED',
+  'ACTION_NEEDED',
+] as const;
 export type RefundState = (typeof REFUND_STATES)[number];
 
 export interface RefundLegFacts {
@@ -29,7 +35,8 @@ export function refundStateOf(legs: readonly RefundLegFacts[]): RefundState {
   if (
     refunds.some(
       (l) =>
-        l.status === 'MANUAL_PAYOUT_REQUIRED' && (l.opsResolution === null || l.opsResolution === 'CLAIM_IN_PROGRESS'),
+        l.status === 'MANUAL_PAYOUT_REQUIRED' &&
+        (l.opsResolution === null || l.opsResolution === 'CLAIM_IN_PROGRESS'),
     )
   )
     return 'ACTION_NEEDED';

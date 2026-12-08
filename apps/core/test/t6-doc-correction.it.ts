@@ -369,7 +369,9 @@ describe('[T6-M-A3][FO-T6-2] corrected documents after submission', () => {
     );
     expect((await sweep()).expired).toBeGreaterThanOrEqual(1);
     expect(statusOf(cid)).toBe('EXPIRED|NULL');
-    expect(adminSql(`SELECT resolved_at IS NOT NULL FROM apps.document_correction_request WHERE id = '${cid}'`)).toBe('t');
+    expect(
+      adminSql(`SELECT resolved_at IS NOT NULL FROM apps.document_correction_request WHERE id = '${cid}'`),
+    ).toBe('t');
     expect(snapshot(app.id)).toBe(before);
     expect((await sweep()).expired).toBe(0); // idempotent
   }, 120_000);
@@ -379,7 +381,8 @@ describe('[T6-M-A3][FO-T6-2] corrected documents after submission', () => {
     const first = await open(s, app.id, item.id);
     const firstId = String(first.body['id']);
     expect(
-      (await api(s, 'POST', `/applications/${app.id}/checklist/${item.id}/corrections/${firstId}/decline`)).status,
+      (await api(s, 'POST', `/applications/${app.id}/checklist/${item.id}/corrections/${firstId}/decline`))
+        .status,
     ).toBe(200);
     adminSql(
       `UPDATE apps.document_correction_request SET created_at = now() - interval '31 days', expires_at = now() - interval '1 day' WHERE id = '${firstId}'`,
@@ -402,7 +405,10 @@ describe('[T6-M-A3][FO-T6-2] corrected documents after submission', () => {
     const b = await submitted('u2-b');
     const ra = String((await open(a.s, a.app.id, a.item.id)).body['id']);
     const rb = String((await open(b.s, b.app.id, b.item.id)).body['id']);
-    const del = await call(h, 'DELETE', '/api/v1/account', { token: a.s.accessToken, body: { confirm: true } });
+    const del = await call(h, 'DELETE', '/api/v1/account', {
+      token: a.s.accessToken,
+      body: { confirm: true },
+    });
     expect(del.status, JSON.stringify(del.body)).toBeLessThan(300);
     expect(adminSql(`SELECT count(*) FROM apps.document_correction_request WHERE id = '${ra}'`)).toBe('0');
     expect(adminSql(`SELECT count(*) FROM apps.document_correction_request WHERE id = '${rb}'`)).toBe('1');
@@ -413,12 +419,17 @@ describe('[T6-M-A3][FO-T6-2] corrected documents after submission', () => {
     const opened = await open(s, app.id, item.id);
     const cid = String(opened.body['id']);
     const replacement = insertDoc(s.applicantId, item.slot_group_id, 'VALIDATED');
-    adminSql(`UPDATE apps.document_correction_request SET replacement_document_id = '${replacement}' WHERE id = '${cid}'`);
+    adminSql(
+      `UPDATE apps.document_correction_request SET replacement_document_id = '${replacement}' WHERE id = '${cid}'`,
+    );
     const store = new KyselyDocumentStore(db());
     await store.startRetentionClocks(100_000);
-    const clock = (id: string): string => adminSql(`SELECT coalesce(purge_after::text, 'NULL') FROM vault.document WHERE id = '${id}'`);
+    const clock = (id: string): string =>
+      adminSql(`SELECT coalesce(purge_after::text, 'NULL') FROM vault.document WHERE id = '${id}'`);
     expect([clock(doc), clock(replacement)]).toEqual(['NULL', 'NULL']);
-    const decided = await api(s, 'POST', `/applications/${app.id}/decision`, { decision_outcome: 'REJECTED' });
+    const decided = await api(s, 'POST', `/applications/${app.id}/decision`, {
+      decision_outcome: 'REJECTED',
+    });
     expect(decided.status, JSON.stringify(decided.body)).toBe(200);
     await store.startRetentionClocks(100_000);
     const [original, replaced] = [clock(doc), clock(replacement)];

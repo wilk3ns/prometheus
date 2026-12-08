@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { refundStateOf, type RefundLegFacts } from '../src/modules/commerce/domain/refund-state.js';
 
-const leg = (status: string, opsResolution: string | null = null, kind = 'PARTIAL_REFUND'): RefundLegFacts => ({
+const leg = (
+  status: string,
+  opsResolution: string | null = null,
+  kind = 'PARTIAL_REFUND',
+): RefundLegFacts => ({
   kind,
   status,
   opsResolution,
@@ -14,9 +18,9 @@ const leg = (status: string, opsResolution: string | null = null, kind = 'PARTIA
 describe('[T6-M-A3b][ruling 5] refundStateOf', () => {
   it('NONE: no refund leg at all, and legs of other kinds do not count (control: the same status on a refund kind does)', () => {
     expect(refundStateOf([])).toBe('NONE');
-    expect(refundStateOf([leg('AWAITING_APPROVAL', null, 'SEND_RECEIPT'), leg('PENDING', null, 'DISPUTE')])).toBe(
-      'NONE',
-    );
+    expect(
+      refundStateOf([leg('AWAITING_APPROVAL', null, 'SEND_RECEIPT'), leg('PENDING', null, 'DISPUTE')]),
+    ).toBe('NONE');
     expect(refundStateOf([leg('AWAITING_APPROVAL', null, 'FULL_REFUND')])).toBe('AWAITING_APPROVAL');
   });
 
@@ -39,11 +43,15 @@ describe('[T6-M-A3b][ruling 5] refundStateOf', () => {
 
   it('REFUNDED: every leg succeeded (or settled by ops)', () => {
     expect(refundStateOf([leg('SUCCEEDED')])).toBe('REFUNDED');
-    expect(refundStateOf([leg('SUCCEEDED'), leg('MANUAL_PAYOUT_REQUIRED', 'PAID_MANUALLY')])).toBe('REFUNDED');
+    expect(refundStateOf([leg('SUCCEEDED'), leg('MANUAL_PAYOUT_REQUIRED', 'PAID_MANUALLY')])).toBe(
+      'REFUNDED',
+    );
   });
 
   it('precedence: AWAITING_APPROVAL > ACTION_NEEDED > IN_PROGRESS (the order of the ruling)', () => {
-    expect(refundStateOf([leg('MANUAL_PAYOUT_REQUIRED'), leg('AWAITING_APPROVAL')])).toBe('AWAITING_APPROVAL');
+    expect(refundStateOf([leg('MANUAL_PAYOUT_REQUIRED'), leg('AWAITING_APPROVAL')])).toBe(
+      'AWAITING_APPROVAL',
+    );
     expect(refundStateOf([leg('PENDING'), leg('MANUAL_PAYOUT_REQUIRED')])).toBe('ACTION_NEEDED');
     expect(refundStateOf([leg('PENDING'), leg('SUCCEEDED')])).toBe('IN_PROGRESS');
   });

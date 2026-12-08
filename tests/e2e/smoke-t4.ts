@@ -467,12 +467,16 @@ async function main(): Promise<void> {
           rows.every((a) =>
             a.depth === 'DEEP_VERIFIED' ? WF02_SETTLED.has(a.status) : a.status === 'PAID_RESOLVING_REQ',
           );
+        const wf02Started = Date.now();
         let apps = await read();
         for (let i = 0; i < 150 && !expectedOk(apps); i += 1) {
           await new Promise((r) => setTimeout(r, 200));
           apps = await read();
         }
-        if (!expectedOk(apps)) throw new StepFailed(`WF-02 outcome unexpected: ${JSON.stringify(apps)}`);
+        if (!expectedOk(apps))
+          throw new StepFailed(
+            `WF-02 outcome unexpected after ${Date.now() - wf02Started} ms: ${JSON.stringify(apps)}`,
+          );
         for (const a of apps.filter((x) => x.depth !== 'DEEP_VERIFIED')) {
           const req = await sql<{ n: string }>`
             SELECT count(*) AS n FROM apps.wiki_verify_request WHERE node_key = ${`${a.program_id}:2027-FALL`}`.execute(
@@ -481,6 +485,7 @@ async function main(): Promise<void> {
           if (Number(req.rows[0]?.n ?? 0) < 1)
             throw new StepFailed(`no curator inbox request for ${a.program_id}`);
         }
+        log(`  WF-02 settled in ${Date.now() - wf02Started} ms (budget 30000 ms)`);
         log(`  WF-02: ${apps.map((a) => `${a.program_id}=${a.status} (${a.depth})`).join(', ')}`);
         const receipt = await mailTo(email, `order #${String(order['order_ref'])}`, 60_000);
         const delivered = Date.now() - paidAt;

@@ -285,7 +285,10 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
       { kind: 'FULL_REFUND', paymentIntentId: pi(), status: 'AWAITING_APPROVAL' },
     ]);
     expect(approvePendingRefunds()).toContain(kit.obligationIds[0]);
-    const [realShape, kitShape] = [await shapeOf(real.obligationIds[0] as string), await shapeOf(kit.obligationIds[0] as string)];
+    const [realShape, kitShape] = [
+      await shapeOf(real.obligationIds[0] as string),
+      await shapeOf(kit.obligationIds[0] as string),
+    ];
     expect(kitShape).toEqual(realShape);
     expect(realShape).toEqual({ kind: 'COMMERCE_DRIVE', dedupe: 'drive:<id>', payload: {} });
     expect({ ...realShape, dedupe: 'drv:<id>' }).not.toEqual(kitShape);

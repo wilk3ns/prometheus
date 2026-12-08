@@ -26,7 +26,8 @@ describe('[T6-M-A3b][WF-21] timer suite', () => {
     await h?.close();
   });
   const db = () => h.runtime.db;
-  const sweepAt = (offsetMs: number) => h.runtime.commerce.dueTimers.runDueTimersNow(new Date(Date.now() + offsetMs));
+  const sweepAt = (offsetMs: number) =>
+    h.runtime.commerce.dueTimers.runDueTimersNow(new Date(Date.now() + offsetMs));
   const tickets = (key: string) =>
     db()
       .selectFrom('ops.discrepancy_ticket')
@@ -34,7 +35,7 @@ describe('[T6-M-A3b][WF-21] timer suite', () => {
       .where('dedupe_key', '=', key)
       .execute();
 
-  it('[M-01] every kind apps.due_timer_kind_check admits has a TypeScript kind and vice versa (control: an extra kind is detected)', async () => {
+  it('[M-01] every kind apps.due_timer_kind_check admits has a TypeScript kind and vice versa (control: an extra kind is detected)', () => {
     const def = adminSql(
       `SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'due_timer_kind_check' AND conrelid = 'apps.due_timer'::regclass`,
     );
@@ -60,7 +61,11 @@ describe('[T6-M-A3b][WF-21] timer suite', () => {
       .execute();
     expect(timer).toHaveLength(1);
     const slot = () =>
-      db().selectFrom('intake.voice_slot').select(['released_at', 'release_reason', 'expires_at']).where('id', '=', slotId).executeTakeFirstOrThrow();
+      db()
+        .selectFrom('intake.voice_slot')
+        .select(['released_at', 'release_reason', 'expires_at'])
+        .where('id', '=', slotId)
+        .executeTakeFirstOrThrow();
     const held = await slot();
     expect(held.released_at).toBeNull();
     expect(timer[0]?.run_at.getTime()).toBe(held.expires_at.getTime());
@@ -68,12 +73,20 @@ describe('[T6-M-A3b][WF-21] timer suite', () => {
     expect((await slot()).released_at).toBeNull();
     // the slot's TTL passes (the database clock is real: both rows are back-dated)
     adminSql(`UPDATE intake.voice_slot SET expires_at = now() - interval '1 minute' WHERE id = '${slotId}'`);
-    adminSql(`UPDATE apps.due_timer SET run_at = now() - interval '1 minute' WHERE target_id = '${slotId}' AND kind = 'VOICE_SESSION_TIMEOUT'`);
+    adminSql(
+      `UPDATE apps.due_timer SET run_at = now() - interval '1 minute' WHERE target_id = '${slotId}' AND kind = 'VOICE_SESSION_TIMEOUT'`,
+    );
     await sweepAt(0);
     expect(await slot()).toMatchObject({ release_reason: 'EXPIRED' });
     expect((await slot()).released_at).not.toBeNull();
     expect(
-      (await db().selectFrom('apps.due_timer').select('fired_at').where('target_id', '=', slotId).executeTakeFirstOrThrow()).fired_at,
+      (
+        await db()
+          .selectFrom('apps.due_timer')
+          .select('fired_at')
+          .where('target_id', '=', slotId)
+          .executeTakeFirstOrThrow()
+      ).fired_at,
     ).not.toBeNull();
     const releasedAt = (await slot()).released_at;
     await sweepAt(60_000);
@@ -110,7 +123,9 @@ describe('[T6-M-A3b][WF-21] timer suite', () => {
     armTimer('APP_DEADLINE', open.appId, 'dl');
     armTimer('APP_DEADLINE', done.appId, 'dl');
     await sweepAt(0);
-    expect(await tickets(`deadline-breach:${open.appId}`)).toMatchObject([{ priority: 'P0', category: 'DEADLINE_BREACH', status: 'OPEN' }]);
+    expect(await tickets(`deadline-breach:${open.appId}`)).toMatchObject([
+      { priority: 'P0', category: 'DEADLINE_BREACH', status: 'OPEN' },
+    ]);
     expect(await tickets(`deadline-breach:${done.appId}`)).toEqual([]);
     const mail = await db()
       .selectFrom('msg.outbox')
@@ -134,31 +149,54 @@ describe('[T6-M-A3b][WF-21] timer suite', () => {
     armTimer('BLUEPRINT_COLD_ESCALATE', stuck.appId, 'cold');
     armTimer('BLUEPRINT_COLD_ESCALATE', fine.appId, 'cold');
     await sweepAt(0);
-    expect(await tickets(`wiki-cold-stall:${stuck.appId}`)).toMatchObject([{ priority: 'P1', category: 'WIKI_COLD_STALL' }]);
+    expect(await tickets(`wiki-cold-stall:${stuck.appId}`)).toMatchObject([
+      { priority: 'P1', category: 'WIKI_COLD_STALL' },
+    ]);
     expect(await tickets(`wiki-cold-stall:${fine.appId}`)).toEqual([]);
-    const store = new KyselyBlueprintStore(db(), { next: () => toUuid(randomUUID()) }, () => new Date(), () => undefined);
+    const store = new KyselyBlueprintStore(
+      db(),
+      { next: () => toUuid(randomUUID()) },
+      () => new Date(),
+      () => undefined,
+    );
     const at = new Date(Date.now() + 1_800_000);
     await store.scheduleColdEscalation(toUuid(fine.appId), at);
     await store.scheduleColdEscalation(toUuid(fine.appId), at);
-    const rows = await db().selectFrom('apps.due_timer').select('id').where('dedupe_key', '=', `cold-stall:${fine.appId}`).execute();
+    const rows = await db()
+      .selectFrom('apps.due_timer')
+      .select('id')
+      .where('dedupe_key', '=', `cold-stall:${fine.appId}`)
+      .execute();
     expect(rows).toHaveLength(1);
   });
 
   it('[F-32] the signed mute: the first call mutes (reminders off, PORTAL_CHECK_7D cancelled) even with no outcome; a decision applies only once (CAS); a forged or expired token is a uniform 404', async () => {
     const a = await buyerApp('mute-a', 'SUBMITTED');
     armTimer('PORTAL_CHECK_7D', a.appId, 'mute');
-    await sql`UPDATE apps.application SET portal_reminders_enabled = true, sends_email_notifications = false WHERE id = ${a.appId}::uuid`.execute(db());
+    await sql`UPDATE apps.application SET portal_reminders_enabled = true, sends_email_notifications = false WHERE id = ${a.appId}::uuid`.execute(
+      db(),
+    );
     const mute = (token: string, outcome?: string) =>
-      call(h, 'POST', '/api/v1/public/reminders/mute', { body: { token, ...(outcome === undefined ? {} : { outcome }) } });
+      call(h, 'POST', '/api/v1/public/reminders/mute', {
+        body: { token, ...(outcome === undefined ? {} : { outcome }) },
+      });
     const token = h.runtime.msg.reminderMute.mintToken(a.appId);
     expect((await mute(`${token}x`)).status).toBe(404);
     expect((await mute('not-a-token')).status).toBe(404);
     const live = () =>
-      db().selectFrom('apps.application').select(['portal_reminders_enabled', 'status', 'decision_outcome']).where('id', '=', a.appId).executeTakeFirstOrThrow();
+      db()
+        .selectFrom('apps.application')
+        .select(['portal_reminders_enabled', 'status', 'decision_outcome'])
+        .where('id', '=', a.appId)
+        .executeTakeFirstOrThrow();
     expect((await live()).portal_reminders_enabled).toBe(true); // CONTROL: the refused calls changed nothing
     const first = await mute(token); // no outcome: the 1-tap mute still happens
     expect(first.status, JSON.stringify(first.body)).toBe(200);
-    expect(await live()).toMatchObject({ portal_reminders_enabled: false, status: 'SUBMITTED', decision_outcome: null });
+    expect(await live()).toMatchObject({
+      portal_reminders_enabled: false,
+      status: 'SUBMITTED',
+      decision_outcome: null,
+    });
     const pending = await db()
       .selectFrom('apps.due_timer')
       .select('cancelled_at')
@@ -189,9 +227,13 @@ describe('[T6-M-A3b][WF-21] timer suite', () => {
     return id;
   };
   const clock = (id: string): string =>
-    adminSql(`SELECT coalesce(to_char(purge_after AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS'), 'NULL') FROM vault.document WHERE id = '${id}'`);
+    adminSql(
+      `SELECT coalesce(to_char(purge_after AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS'), 'NULL') FROM vault.document WHERE id = '${id}'`,
+    );
   const iso = (agoDays: number, plusDays: number): string =>
-    new Date(Math.floor((Date.now() - agoDays * 86_400_000 + plusDays * 86_400_000) / 1000) * 1000).toISOString().slice(0, 19);
+    new Date(Math.floor((Date.now() - agoDays * 86_400_000 + plusDays * 86_400_000) / 1000) * 1000)
+      .toISOString()
+      .slice(0, 19);
 
   it('[F-17] closed-without-decision: purge_after = last closed_at + 90 d (whole seconds); a decided / handed-over / still-open applicant gets none from this rule (controls)', async () => {
     const store = new KyselyDocumentStore(db());
@@ -222,7 +264,9 @@ describe('[T6-M-A3b][WF-21] timer suite', () => {
     const store = new KyselyDocumentStore(db());
     const id = seedVault({ status: 'CANCELLED_INELIGIBLE', closedAgo: '100 days', docAgo: '120 days' });
     await store.startUndecidedClocks(100_000, new Date());
-    const epoch = adminSql(`SELECT extract(epoch FROM purge_after)::bigint FROM vault.document WHERE id = '${id}'`);
+    const epoch = adminSql(
+      `SELECT extract(epoch FROM purge_after)::bigint FROM vault.document WHERE id = '${id}'`,
+    );
     const timers = await db()
       .selectFrom('apps.due_timer')
       .select(['kind', 'dedupe_key', 'payload_json'])
@@ -265,7 +309,9 @@ describe('[T6-M-A3b][WF-21] timer suite', () => {
     insert('BAD_REQUEST', 1);
     expect((await run()).state).toBe('RAISED');
     await run(); // the 60 s repeat is a no-op (one OPEN ticket per key)
-    expect((await tickets(key)).filter((t) => t.status === 'OPEN')).toMatchObject([{ priority: 'P1', category: 'TELEGRAM_UNDELIVERABLE_SPIKE' }]);
+    expect((await tickets(key)).filter((t) => t.status === 'OPEN')).toMatchObject([
+      { priority: 'P1', category: 'TELEGRAM_UNDELIVERABLE_SPIKE' },
+    ]);
     clear();
     expect((await run()).state).toBe('RESOLVED');
     expect((await tickets(key)).filter((t) => t.status === 'OPEN')).toEqual([]);

@@ -6,7 +6,11 @@ import { TelegramSpikeWatch, TELEGRAM_SPIKE_THRESHOLD } from '../src/modules/msg
 import { signMuteToken, verifyMuteToken, MUTE_TOKEN_TTL_MS } from '../src/modules/msg/domain/mute-token.js';
 import { verifyCallbackData } from '../src/modules/msg/domain/callback-data.js';
 import { planPromoRestoration } from '../src/modules/commerce/domain/promo-restore.js';
-import { isAbandoned, undecidedPurgeAfter, type UndecidedFacts } from '../src/modules/apps/domain/retention.js';
+import {
+  isAbandoned,
+  undecidedPurgeAfter,
+  type UndecidedFacts,
+} from '../src/modules/apps/domain/retention.js';
 
 const NOW = new Date('2027-03-01T10:00:00Z');
 const DAY = 86_400_000;
@@ -15,7 +19,10 @@ const APPLICANT = '0190a1b2-0000-7000-8000-0000000000a1';
 
 describe('[T6-M-A3b][F-32] reminder-mute token', () => {
   const key = randomBytes(32);
-  const token = signMuteToken(key, { applicationId: APP, expiresAt: new Date(NOW.getTime() + MUTE_TOKEN_TTL_MS) });
+  const token = signMuteToken(key, {
+    applicationId: APP,
+    expiresAt: new Date(NOW.getTime() + MUTE_TOKEN_TTL_MS),
+  });
   it('CONTROL: a token verifies for its application until its expiry', () => {
     expect(verifyMuteToken(key, token, NOW)?.applicationId).toBe(APP);
     expect(verifyMuteToken(key, token, new Date(NOW.getTime() + 29 * DAY))).toBeDefined();
@@ -25,7 +32,9 @@ describe('[T6-M-A3b][F-32] reminder-mute token', () => {
     expect(verifyMuteToken(key, `${token}x`, NOW)).toBeUndefined();
     expect(verifyMuteToken(key, token.slice(0, -2), NOW)).toBeUndefined();
     const [body, sig] = token.split('.') as [string, string];
-    const other = Buffer.from(JSON.stringify({ a: '0190a1b2-0000-7000-8000-0000000000bb', e: 4_102_444_800 })).toString('base64url');
+    const other = Buffer.from(
+      JSON.stringify({ a: '0190a1b2-0000-7000-8000-0000000000bb', e: 4_102_444_800 }),
+    ).toString('base64url');
     expect(verifyMuteToken(key, `${other}.${sig}`, NOW)).toBeUndefined();
     expect(verifyMuteToken(key, `${body}.${sig}.extra`, NOW)).toBeUndefined();
     expect(verifyMuteToken(key, token, new Date(NOW.getTime() + 31 * DAY))).toBeUndefined();
@@ -51,7 +60,9 @@ describe('[T6-M-A3b][F-32][F-26] ReminderMute: two doors, one use case', () => {
       callbackKey,
       now: () => NOW,
       telegram,
-      accounts: { findChatByApplicant: () => Promise.resolve(linked.chat === null ? null : { chatId: linked.chat }) },
+      accounts: {
+        findChatByApplicant: () => Promise.resolve(linked.chat === null ? null : { chatId: linked.chat }),
+      },
       log: () => undefined,
     });
     mute.bind({
@@ -81,15 +92,25 @@ describe('[T6-M-A3b][F-32][F-26] ReminderMute: two doors, one use case', () => {
   it('the Telegram door: the push carries ONE signed button that verifies for THIS applicant and runs the mute for THIS application; another applicant cannot use it', async () => {
     const { mute, calls, telegram, callbackKey } = build();
     expect(
-      await mute.pushPortalCheck({ applicantId: APPLICANT, applicationId: APP, locale: 'en', universityName: 'Uni', portalUrl: 'https://p.example.test' }),
+      await mute.pushPortalCheck({
+        applicantId: APPLICANT,
+        applicationId: APP,
+        locale: 'en',
+        universityName: 'Uni',
+        portalUrl: 'https://p.example.test',
+      }),
     ).toBe(true);
     const sent = telegram.log().messages;
     expect(sent).toHaveLength(1);
     const data = sent[0]?.inlineKeyboard?.[0]?.[0]?.callbackData ?? '';
     const verified = verifyCallbackData(callbackKey, APPLICANT, data, NOW);
     expect(verified?.action).toBe(MUTE_ACTION);
-    expect(verifyCallbackData(callbackKey, '0190a1b2-0000-7000-8000-0000000000b2', data, NOW)).toBeUndefined();
-    expect(verifyCallbackData(callbackKey, APPLICANT, data, new Date(NOW.getTime() + 31 * DAY))).toBeUndefined();
+    expect(
+      verifyCallbackData(callbackKey, '0190a1b2-0000-7000-8000-0000000000b2', data, NOW),
+    ).toBeUndefined();
+    expect(
+      verifyCallbackData(callbackKey, APPLICANT, data, new Date(NOW.getTime() + 31 * DAY)),
+    ).toBeUndefined();
     await mute.callbackAction()({ applicantId: APPLICANT, chatId: 5150n, payload: verified?.payload ?? '' });
     expect(calls).toEqual([{ applicationId: APP, outcome: undefined }]);
     // CONTROL: a payload that is not an application id runs nothing
@@ -101,7 +122,13 @@ describe('[T6-M-A3b][F-32][F-26] ReminderMute: two doors, one use case', () => {
     const { mute, telegram, linked } = build();
     linked.chat = null;
     expect(
-      await mute.pushPortalCheck({ applicantId: APPLICANT, applicationId: APP, locale: 'en', universityName: 'U', portalUrl: '' }),
+      await mute.pushPortalCheck({
+        applicantId: APPLICANT,
+        applicationId: APP,
+        locale: 'en',
+        universityName: 'U',
+        portalUrl: '',
+      }),
     ).toBe(false);
     expect(telegram.log().messages).toHaveLength(0);
   });
@@ -150,11 +177,15 @@ describe('[T6-M-A3b][1.R6] planPromoRestoration', () => {
     expiresAt: new Date(NOW.getTime() + expiresDays * DAY),
   });
   it('restores exactly Pb, earliest-expiring origin first, never more than an origin still has', () => {
-    expect(planPromoRestoration(4750n, [origin('b', 3000n, 0n, 200), origin('a', 2000n, 500n, 100)])).toEqual([
-      { originRootId: 'a', amountCents: 1500n },
-      { originRootId: 'b', amountCents: 3000n },
+    expect(planPromoRestoration(4750n, [origin('b', 3000n, 0n, 200), origin('a', 2000n, 500n, 100)])).toEqual(
+      [
+        { originRootId: 'a', amountCents: 1500n },
+        { originRootId: 'b', amountCents: 3000n },
+      ],
+    );
+    expect(planPromoRestoration(1000n, [origin('a', 2000n, 0n, 1)])).toEqual([
+      { originRootId: 'a', amountCents: 1000n },
     ]);
-    expect(planPromoRestoration(1000n, [origin('a', 2000n, 0n, 1)])).toEqual([{ originRootId: 'a', amountCents: 1000n }]);
   });
   it('CONTROL: nothing consumed, nothing already available, or Pb = 0 restores nothing', () => {
     expect(planPromoRestoration(500n, [])).toEqual([]);
@@ -185,15 +216,31 @@ describe('[T6-M-A3b][F-17] undecidedPurgeAfter / isAbandoned', () => {
     const want = Math.max(window.getTime() + 270 * DAY, created.getTime() + 365 * DAY);
     expect(undecidedPurgeAfter([app], created, NOW)?.getTime()).toBe(Math.floor(want / 1000) * 1000);
     const young = new Date(NOW.getTime() - 10 * DAY); // document created + 365 d is later than window + 270 d
-    expect(undecidedPurgeAfter([app], young, NOW)?.getTime()).toBe(Math.floor((young.getTime() + 365 * DAY) / 1000) * 1000);
-    expect(isAbandoned(fact('COLLECTING_DOCS', { officialDeadlineAt: new Date(NOW.getTime() - 100 * DAY) }), NOW)).toBe(false);
-    expect(undecidedPurgeAfter([fact('COLLECTING_DOCS', { officialDeadlineAt: new Date(NOW.getTime() - 100 * DAY) })], created, NOW)).toBeNull();
+    expect(undecidedPurgeAfter([app], young, NOW)?.getTime()).toBe(
+      Math.floor((young.getTime() + 365 * DAY) / 1000) * 1000,
+    );
+    expect(
+      isAbandoned(fact('COLLECTING_DOCS', { officialDeadlineAt: new Date(NOW.getTime() - 100 * DAY) }), NOW),
+    ).toBe(false);
+    expect(
+      undecidedPurgeAfter(
+        [fact('COLLECTING_DOCS', { officialDeadlineAt: new Date(NOW.getTime() - 100 * DAY) })],
+        created,
+        NOW,
+      ),
+    ).toBeNull();
   });
   it('a decided or handed-over applicant, and a mix with a live application, get no clock from this rule', () => {
     const closed = fact('SWAPPED_CLOSED', { closedAt: new Date(NOW.getTime() - 5 * DAY) });
     expect(undecidedPurgeAfter([closed, fact('DECISION_RECEIVED')], created, NOW)).toBeNull();
     expect(undecidedPurgeAfter([closed, fact('HANDED_OVER')], created, NOW)).toBeNull();
-    expect(undecidedPurgeAfter([closed, fact('COLLECTING_DOCS', { officialDeadlineAt: new Date(NOW.getTime() + 30 * DAY) })], created, NOW)).toBeNull();
+    expect(
+      undecidedPurgeAfter(
+        [closed, fact('COLLECTING_DOCS', { officialDeadlineAt: new Date(NOW.getTime() + 30 * DAY) })],
+        created,
+        NOW,
+      ),
+    ).toBeNull();
     expect(undecidedPurgeAfter([], created, NOW)).toBeNull();
   });
 });

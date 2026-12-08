@@ -69,9 +69,13 @@ describe('[T3-G5] voice-slot-race: 50-way race, global cap, mint compensation', 
       .where(
         'target_id',
         'in',
-        (await h.runtime.db.selectFrom('intake.voice_slot').select('id').where('applicant_id', '=', s.applicantId).execute()).map(
-          (x) => x.id,
-        ),
+        (
+          await h.runtime.db
+            .selectFrom('intake.voice_slot')
+            .select('id')
+            .where('applicant_id', '=', s.applicantId)
+            .execute()
+        ).map((x) => x.id),
       )
       .execute();
     expect(timers).toHaveLength(1);

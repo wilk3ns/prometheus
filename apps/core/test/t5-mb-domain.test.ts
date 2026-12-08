@@ -835,7 +835,7 @@ describe('[T5-G4][WF-21] application timer handlers', () => {
         }),
     },
     incidents: {
-      raise: (i) => (raised.push(i as never), Promise.resolve()),
+      raise: (i) => (raised.push(i), Promise.resolve()),
       raiseIn: () => Promise.resolve(),
       resolveIn: () => Promise.resolve(0),
       resolve: () => Promise.resolve(0),

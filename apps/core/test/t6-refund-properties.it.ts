@@ -81,7 +81,12 @@ describe('[T6-M-A3b][t14] refund approval: fast-check exit gate', () => {
       .where('program_id', '=', cat.t3.program_id)
       .executeTakeFirstOrThrow();
     expect((await c.enterIneligible(app.id)).kind).toBe('CHOICE_PENDING');
-    return { orderId: placed.orderId, intentId: placed.intentId, itemId: app.order_item_id, token: s.accessToken };
+    return {
+      orderId: placed.orderId,
+      intentId: placed.intentId,
+      itemId: app.order_item_id,
+      token: s.accessToken,
+    };
   };
 
   const apply = async (fx: readonly Fixture[], op: Op): Promise<void> => {
@@ -125,7 +130,11 @@ describe('[T6-M-A3b][t14] refund approval: fast-check exit gate', () => {
     const orderIds = fx.map((f) => f.orderId);
     // I1 conservation, per chosen item
     for (const f of fx) {
-      const it = await db().selectFrom('commerce.order_item').selectAll().where('id', '=', f.itemId).executeTakeFirstOrThrow();
+      const it = await db()
+        .selectFrom('commerce.order_item')
+        .selectAll()
+        .where('id', '=', f.itemId)
+        .executeTakeFirstOrThrow();
       if (it.item_status === 'CREDITED_INELIGIBLE') continue;
       const swap = await db()
         .selectFrom('commerce.credit_ledger')
@@ -159,7 +168,8 @@ describe('[T6-M-A3b][t14] refund approval: fast-check exit gate', () => {
         WHERE so.kind IN ('FULL_REFUND','PARTIAL_REFUND') AND so.status <> 'AWAITING_APPROVAL'
           AND NOT EXISTS (SELECT 1 FROM commerce.refund_approval_request r WHERE r.id = so.refund_approval_request_id AND r.status = 'APPROVED')`,
     );
-    if (unapproved !== '0') out.push(`I3 ${unapproved} refund legs left AWAITING_APPROVAL without an approved request`);
+    if (unapproved !== '0')
+      out.push(`I3 ${unapproved} refund legs left AWAITING_APPROVAL without an approved request`);
     // I4 + I5: every vendor call of this run belongs to a RELEASED leg, at most once per leg
     const calls = c.fake().refundCalls.slice(refundsBefore);
     const perLeg = new Map<string, number>();
@@ -174,7 +184,8 @@ describe('[T6-M-A3b][t14] refund approval: fast-check exit gate', () => {
       if (row.order_id === null || !orderIds.includes(row.order_id)) continue;
       if (row.released_at === null) out.push(`I4 createRefund for the unreleased leg ${obligationId}`);
       const keys = new Set(calls.filter((x) => x.obligationId === obligationId).map((x) => x.idempotencyKey));
-      if (keys.size > 1) out.push(`I5 leg ${obligationId} reached the vendor under ${keys.size} keys (${n} calls)`);
+      if (keys.size > 1)
+        out.push(`I5 leg ${obligationId} reached the vendor under ${keys.size} keys (${n} calls)`);
     }
     void items;
     return out;
@@ -184,7 +195,9 @@ describe('[T6-M-A3b][t14] refund approval: fast-check exit gate', () => {
     console.log(`[T6-M-A3b][t14] fast-check seed=${SEED} runs=${RUNS}`);
     await fc.assert(
       fc.asyncProperty(
-        fc.integer({ min: 1, max: 3 }).chain((n) => fc.tuple(fc.constant(n), fc.array(opArb(n), { minLength: 1, maxLength: 8 }))),
+        fc
+          .integer({ min: 1, max: 3 })
+          .chain((n) => fc.tuple(fc.constant(n), fc.array(opArb(n), { minLength: 1, maxLength: 8 }))),
         async ([orders, ops]) => {
           const before = c.fake().refundCalls.length;
           const fx: Fixture[] = [];
