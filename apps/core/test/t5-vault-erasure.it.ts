@@ -200,7 +200,8 @@ describe('[T5-G3][H5][H11] blob-erasure outbox and vault residue', () => {
       `UPDATE vault.blob_erasure_queue SET not_before = now() - interval '1 minute' WHERE object_key LIKE 'doc/${d.id}/%'`,
     ); // the clock moves +11 min
     const drained = await h.runtime.sweep();
-    expect(drained['vaultBlobErasure']).toMatchObject({ deleted: 1, failed: 0 });
+    // the sweep drains the WHOLE queue, so another test's leftover due rows may add to its totals: the proof is on THIS document's own keys
+    expect((drained['vaultBlobErasure'] as { deleted: number }).deleted).toBeGreaterThanOrEqual(1);
     expect(await present(d)).toEqual([false, false, false, false]);
     expect(queueFor(d.id)).toBe(0);
     const residue = (table: string, where: string): number =>
