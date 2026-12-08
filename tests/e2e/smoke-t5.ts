@@ -27,6 +27,7 @@ import {
   SEASON,
   StepFailed,
   adminQuery,
+  approvePendingRefundsViaCli,
   api,
   attestations,
   check,
@@ -1034,8 +1035,10 @@ async function main(): Promise<void> {
           'scenario-a-choice',
         ).body;
         log(
-          `  choice -> ${String(r['item_status'])}, card refund ${String(r['card_refund_eur_cents'])} cents`,
+          `  choice -> ${String(r['item_status'])}, card refund ${String(r['card_refund_eur_cents'])} cents (${String(r['card_refund_state'])})`,
         );
+        check(r['card_refund_state'] === 'AWAITING_APPROVAL', 'the card refund waits for staff approval', r);
+        check(approvePendingRefundsViaCli().length >= 1, 'the interim CLI approved the pending request', r);
         const item = await waitFor('item REFUNDED', 30_000, async () => {
           await clock(0);
           const i = await db

@@ -66,7 +66,7 @@ describe('[T6-M-A3][TC-21 residual 3][M-4] the interim approval CLI is not on th
   const prod = join(CORE, 'src/composition/prod.ts');
   it('neither the server, the bootstrap nor the prod composition can reach anything under `cli/` (the approval CLI and its composition live there)', () => {
     for (const entry of [server, prod, join(CORE, 'src/bootstrap.ts')]) {
-      const hit = [...reachable(entry)].filter((f) => /[\\/]cli[\\/]|ops-refund\.ts$/.test(f));
+      const hit = [...reachable(entry)].filter((f) => /[\\/]cli[\\/]/.test(f));
       expect(hit, entry).toEqual([]);
     }
   });

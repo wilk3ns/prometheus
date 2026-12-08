@@ -384,3 +384,31 @@ export function adminQuery(statement: string): string {
   if (res.status !== 0) throw new StepFailed(`psql failed: ${(res.stderr || res.stdout).slice(-500)}`);
   return res.stdout.trim();
 }
+
+/**
+ * FO-T6-1: every refund waits for staff approval. Approves each pending request through the REAL interim CLI (`ops:refund approve`, the
+ * `ops_api_login` pool and its `SET ROLE ops_admin`), exactly as an operator would until the Backoffice (M-C2). The running core's driver tick
+ * claims the armed legs; the caller waits for the outcome. Returns the approved request ids.
+ */
+export function approvePendingRefundsViaCli(operator = 'smoke.operator', ticketRef = 'OPS-1'): string[] {
+  run(process.execPath, ['scripts/db.mjs', 'dev-roles']);
+  const pending = adminQuery(
+    "SELECT id FROM commerce.refund_approval_request WHERE status = 'PENDING_APPROVAL' ORDER BY created_at, id",
+  );
+  const ids = pending === '' ? [] : pending.split('
+');
+  let password = 'dev_ops_api_login';
+  try {
+    password = readFileSync(join(ROOT, '.secrets', 'ops_api_login_db_password'), 'utf8').trim();
+  } catch {
+    /* the dev default of `db:dev-roles` */
+  }
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    INFRA_PROFILE: 'local',
+    OPS_API_DATABASE_URL: `postgres://ops_api_login:${password}@${process.env['PG_HOST'] ?? 'localhost'}:${process.env['PG_PORT'] ?? '5432'}/${process.env['PG_DATABASE'] ?? 'prometheus'}`,
+  };
+  for (const id of ids)
+    run(process.execPath, ['apps/core/dist/cli/refund.js', 'approve', id, '--operator', operator, '--ticket', ticketRef], env);
+  return ids;
+}
