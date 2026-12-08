@@ -63,6 +63,11 @@ export class KyselyCorrectionStore implements CorrectionStore {
       if (item === undefined) return { kind: 'NOT_FOUND' };
       if (app.status !== 'SUBMITTED' || item.phase !== 'SUBMISSION' || item.linked_document_id === null)
         return { kind: 'STATE_CONFLICT' };
+      // an OPEN request past its expiry is dead: close it now so the one-open-per-item index cannot block a new request (the sweep is M-A3b)
+      await sql`UPDATE apps.document_correction_request SET status = 'EXPIRED', resolved_at = now()
+                 WHERE checklist_item_id = ${itemId}::uuid AND status = 'OPEN' AND expires_at <= now()`.execute(
+        trx,
+      );
       const recent = await sql<{ n: string }>`
         SELECT count(*)::text AS n FROM apps.document_correction_request r
           JOIN apps.checklist_item ci ON ci.id = r.checklist_item_id
@@ -160,8 +165,9 @@ export class KyselyCorrectionStore implements CorrectionStore {
 
 /**
  * The WF-04 effect of a VALIDATED document (TC-20 3.3): every OPEN request on an item of the document's slot group (of this applicant)
- * is VERIFIED with the document as its replacement. It never writes `checklist_item` or `application`: the original link stays.
- * Returns how many requests it verified.
+ * is VERIFIED with the document as its replacement, provided the request has not expired and the document was created AFTER the request
+ * (an older document of the slot cannot answer a request opened later). It never writes `checklist_item` or `application`: the original
+ * link stays. Returns how many requests it verified.
  */
 export async function verifyCorrectionsIn(
   trx: Trx,
@@ -174,7 +180,8 @@ export async function verifyCorrectionsIn(
        SET status = 'VERIFIED', replacement_document_id = ${documentId}::uuid, resolved_at = now()
       FROM apps.checklist_item ci JOIN apps.application a ON a.id = ci.application_id
      WHERE ci.id = r.checklist_item_id AND ci.slot_group_id = ${slotGroupId}::uuid
-       AND a.applicant_id = ${applicantId}::uuid AND a.status = 'SUBMITTED' AND r.status = 'OPEN'
+       AND a.applicant_id = ${applicantId}::uuid AND a.status = 'SUBMITTED' AND r.status = 'OPEN' AND r.expires_at > now()
+       AND EXISTS (SELECT 1 FROM vault.document d WHERE d.id = ${documentId}::uuid AND d.created_at > r.created_at)
     RETURNING 1`.execute(trx);
   return r.rows.length;
 }

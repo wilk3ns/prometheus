@@ -136,6 +136,25 @@ describe('[T6-M-A2] Telegram bot channel', () => {
       expect(student().log().messages).toHaveLength(1);
     });
 
+    it('[M-A3a ruling 2] a permanently refused update records its undeliverable_class (403 FORBIDDEN, 400 BAD_REQUEST); CONTROL: a processed update records none', async () => {
+      const chat = newChat();
+      const forbidden = text(chat, 'hello');
+      student().failNextSends(1, 403);
+      expect((await post(forbidden)).json).toEqual({ outcome: 'UNDELIVERABLE' });
+      const bad = text(chat, 'again');
+      student().failNextSends(1, 400);
+      expect((await post(bad)).json).toEqual({ outcome: 'UNDELIVERABLE' });
+      const ok = text(chat, 'fine');
+      expect((await post(ok)).json).toEqual({ outcome: 'PROCESSED' });
+      const cls = (id: number): string =>
+        adminSql(
+          `SELECT coalesce(undeliverable_class, 'NULL') FROM msg.telegram_update_dedupe WHERE update_id = ${id}`,
+        );
+      expect(cls(forbidden.update_id)).toBe('FORBIDDEN');
+      expect(cls(bad.update_id)).toBe('BAD_REQUEST');
+      expect(cls(ok.update_id)).toBe('NULL');
+    });
+
     it('[F4] a crash mid-dispatch leaves a claim that a retry AFTER the lease processes; CONTROLS: a retry inside the lease and a retry of a COMPLETED update are DUPLICATE', async () => {
       const chat = newChat();
       const crashed = text(chat, 'hello');

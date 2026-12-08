@@ -1,8 +1,16 @@
 export {
+  assertOpsAdminSealed,
+  assertOpsAdminSealedIn,
+  OPS_ADMIN_ALLOWED_MEMBER,
+  type OpsAdminMember,
+} from './ops-admin-seal.js';
+export {
   connectAs,
   connectAsOps,
   connectAsOpsApi,
+  connectAsRefundCli,
   assertOpsApiLoginFacts,
+  assertRefundCliLoginFacts,
   type OpsApiLoginFacts,
   assertPostgresVersion,
   assertServerVersionNum,

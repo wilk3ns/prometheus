@@ -241,9 +241,9 @@ export async function connectAsOps(options: OpsConnectionOptions): Promise<Datab
 }
 
 /**
- * What `connectAsOpsApi` reads about the approver login (TC-21 B-5): ops_api_login holds `app_core` and `ops_api` WITH INHERIT TRUE, SET FALSE
- * (its reads and the approval function EXECUTE come by inheritance, it can never SET ROLE to either) and `ops_admin` WITH INHERIT FALSE,
- * SET TRUE (the interim CLI function only, after an explicit SET LOCAL ROLE).
+ * What the approver-login connectors read about the login (TC-21 B-5): both approver pools hold `app_core` and `ops_api` WITH INHERIT TRUE,
+ * SET FALSE (their reads and the approval function EXECUTE come by inheritance, they can never SET ROLE to either). They differ ONLY in
+ * `ops_admin`: the admin API holds no membership of it, the interim refund CLI holds it WITH INHERIT FALSE, SET TRUE.
  */
 export interface OpsApiLoginFacts {
   readonly superuser: boolean;
@@ -256,22 +256,43 @@ export interface OpsApiLoginFacts {
   readonly opsAdmin: { readonly inherit: boolean; readonly set: boolean } | undefined;
 }
 
-export function assertOpsApiLoginFacts(user: string, f: OpsApiLoginFacts): void {
+function assertApproverBase(user: string, f: OpsApiLoginFacts): void {
   if (f.superuser) throw new OpsRoleError(`'${user}' is a superuser`);
   if (f.memberOfWikiWriter) throw new OpsRoleError(`'${user}' must not be a member of wiki_writer`);
   if (!f.inheritsAppCore || !f.inheritsOpsApi)
     throw new OpsRoleError(`'${user}' must inherit app_core and ops_api (INHERIT TRUE)`);
   if (f.canSetAppCore || f.canSetOpsApi)
     throw new OpsRoleError(`'${user}' must not be able to SET ROLE app_core or ops_api (SET FALSE)`);
+}
+
+/** The ADMIN API's login (M-C2 reuses it): `ops_admin` must be ABSENT, so no code path of the API can ever SET ROLE to it. */
+export function assertOpsApiLoginFacts(user: string, f: OpsApiLoginFacts): void {
+  assertApproverBase(user, f);
+  if (f.opsAdmin !== undefined) throw new OpsRoleError(`'${user}' must not be a member of ops_admin`);
+}
+
+/** The interim refund CLI's login: `ops_admin` WITH INHERIT FALSE, SET TRUE (the CLI function only, after an explicit SET LOCAL ROLE). */
+export function assertRefundCliLoginFacts(user: string, f: OpsApiLoginFacts): void {
+  assertApproverBase(user, f);
   if (f.opsAdmin === undefined || f.opsAdmin.inherit || !f.opsAdmin.set)
     throw new OpsRoleError(`'${user}' must hold ops_admin WITH INHERIT FALSE, SET TRUE`);
 }
 
-/**
- * The refund approver's pool (interim CLI now, the admin API at M-C2): a login with the memberships of `assertOpsApiLoginFacts`.
- * Verified before returning, so a mis-granted credential can never approve with broader (or narrower) privileges than designed.
- */
-export async function connectAsOpsApi(options: OpsConnectionOptions): Promise<Database> {
+/** The ADMIN API's pool: a login with the memberships of `assertOpsApiLoginFacts`, verified before returning. */
+export function connectAsOpsApi(options: OpsConnectionOptions): Promise<Database> {
+  return connectApprover(options, assertOpsApiLoginFacts);
+}
+
+/** The interim refund CLI's pool (dropped with migration 0020): a login with the memberships of `assertRefundCliLoginFacts`. */
+export function connectAsRefundCli(options: OpsConnectionOptions): Promise<Database> {
+  return connectApprover(options, assertRefundCliLoginFacts);
+}
+
+/** Verified before returning, so a mis-granted credential can never approve with broader (or narrower) privileges than designed. */
+async function connectApprover(
+  options: OpsConnectionOptions,
+  assertFacts: (user: string, f: OpsApiLoginFacts) => void,
+): Promise<Database> {
   if (options.user === 'app_core' || options.user === 'wiki_writer' || options.user === 'ops_admin') {
     throw new OpsRoleError(`'${options.user}' is not an ops api login role`);
   }
@@ -297,7 +318,7 @@ export async function connectAsOpsApi(options: OpsConnectionOptions): Promise<Da
                WHERE m.roleid = 'ops_admin'::regrole AND m.member = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user)
                LIMIT 1) AS adm`.execute(db);
     const r = rows[0];
-    assertOpsApiLoginFacts(options.user, {
+    assertFacts(options.user, {
       superuser: r?.super !== false,
       memberOfWikiWriter: r?.wiki !== false,
       inheritsAppCore: r?.inh_core === true,

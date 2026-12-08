@@ -913,6 +913,7 @@ export interface MsgOutbox {
 export interface MsgTelegramUpdateDedupe {
   completed_at: Timestamp | null;
   received_at: Generated<Timestamp>;
+  undeliverable_class: string | null;
   update_id: Int8;
 }
 

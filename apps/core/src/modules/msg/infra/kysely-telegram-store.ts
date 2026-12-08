@@ -1,3 +1,4 @@
+import type { TelegramUndeliverableClass } from '@prometheus/infra-ports/telegram';
 import { runTx, type Database } from '@prometheus/db';
 import type { IdGen } from '@prometheus/kernel';
 import { sql } from 'kysely';
@@ -31,10 +32,9 @@ export class KyselyTelegramStore implements TelegramStore {
     return r.rows.length === 1;
   }
 
-  async completeUpdate(updateId: number): Promise<void> {
-    await sql`UPDATE msg.telegram_update_dedupe SET completed_at = now() WHERE update_id = ${updateId}`.execute(
-      this.db,
-    );
+  async completeUpdate(updateId: number, undeliverableClass?: TelegramUndeliverableClass): Promise<void> {
+    await sql`UPDATE msg.telegram_update_dedupe SET completed_at = now(), undeliverable_class = ${undeliverableClass ?? null}
+               WHERE update_id = ${updateId}`.execute(this.db);
   }
 
   async releaseUpdate(updateId: number): Promise<void> {

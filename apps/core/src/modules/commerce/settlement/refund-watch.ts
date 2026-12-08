@@ -7,8 +7,6 @@ export interface RefundWatchDeps {
   readonly incidents: IncidentSinkPort;
 }
 
-const MONTH_MS = 30 * 86_400_000;
-
 /**
  * The escalation ladder of the approve-only refund gate (TC-21 B-7), run by the 60 s `SettlementAudit` sweep. The system can escalate, it
  * can never approve: nothing here touches a request or an obligation. Every ticket is auto-resolvable, PII-free (ids, category, ages and
@@ -17,8 +15,9 @@ const MONTH_MS = 30 * 86_400_000;
  *
  *   >= 72 h unapproved                       -> P0 REFUND_APPROVAL_OVERDUE
  *   >= 20 d unapproved                       -> P0 REFUND_APPROVAL_STALE_20D (founder)
- *   deletion requested + awaiting leg        -> P0 REFUND_BLOCKS_ERASURE (Art. 12(3) deadline: first request + 1 month)
- *   ... and the request is 20 d old          -> P0 REFUND_BLOCKS_ERASURE_D20 (founder)
+ *   deletion requested + awaiting leg        -> P0 REFUND_BLOCKS_ERASURE (Art. 12(3) deadline: first request + 1 calendar month, in SQL)
+ *   ... and the first deletion request is 20 d old -> P0 REFUND_BLOCKS_ERASURE_D20 (founder; keyed on first_deletion_requested_at,
+ *                                              not on the request's age)
  */
 export class RefundApprovalWatch {
   constructor(private readonly d: RefundWatchDeps) {}
@@ -49,7 +48,7 @@ export class RefundApprovalWatch {
     }
     const blocked = await store.blockedErasures();
     for (const b of blocked) {
-      const dsrDeadlineAt = new Date(b.firstDeletionRequestedAt.getTime() + MONTH_MS).toISOString();
+      const dsrDeadlineAt = b.dsrDeadlineAt.toISOString();
       await incidents.raise({
         priority: 'P0',
         category: 'REFUND_BLOCKS_ERASURE',

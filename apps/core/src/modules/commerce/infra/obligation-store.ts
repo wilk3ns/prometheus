@@ -153,7 +153,8 @@ export class ObligationWriter {
     if (
       row.kind !== n.kind ||
       row.paymentIntentId !== (n.paymentIntentId ?? null) ||
-      (n.orderId !== undefined && n.orderId !== null && row.orderId !== null && row.orderId !== n.orderId)
+      (n.orderId !== undefined && n.orderId !== null && row.orderId !== null && row.orderId !== n.orderId) ||
+      (isRefundKind(n.kind) && row.refundApprovalRequestId !== refundRequestOf(n))
     ) {
       this.log({ event: 'OBLIGATION_KEY_CLASH', severity: 'P0', dedupeKey: n.dedupeKey, kind: n.kind });
     }

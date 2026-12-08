@@ -1,3 +1,4 @@
+import type { TelegramUndeliverableClass } from '@prometheus/infra-ports/telegram';
 import type { Locale } from './ports.js';
 
 /** What the Telegram bot knows of the account behind a chat. Never the e-mail, phone, birth date or any document field. */
@@ -45,8 +46,11 @@ export interface TelegramStore {
    * {@link UPDATE_LEASE_SECONDS} is taken over, so a process that crashed mid-dispatch does not swallow Telegram's retry as a duplicate.
    */
   claimUpdate(updateId: number): Promise<boolean>;
-  /** The dispatch succeeded (or failed permanently): the update is done for good and no retry may take it over. */
-  completeUpdate(updateId: number): Promise<void>;
+  /**
+   * The dispatch succeeded (or failed permanently): the update is done for good and no retry may take it over. `undeliverableClass` records why
+   * a permanently refused update was undeliverable (the M-A3b spike sweep counts it); absent on success.
+   */
+  completeUpdate(updateId: number, undeliverableClass?: TelegramUndeliverableClass): Promise<void>;
   /** The processing failed: the claim is dropped so Telegram's retry is processed instead of swallowed as a duplicate. */
   releaseUpdate(updateId: number): Promise<void>;
   /** The conversation thread (created on first use) and the scrubbed inbound message; idempotent on the update id. */

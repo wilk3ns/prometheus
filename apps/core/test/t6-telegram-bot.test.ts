@@ -72,8 +72,10 @@ class MemoryStore implements TelegramStore {
     return Promise.resolve();
   }
   completed = new Set<number>();
-  completeUpdate(id: number): Promise<void> {
+  undeliverable = new Map<number, string>();
+  completeUpdate(id: number, undeliverableClass?: string): Promise<void> {
     this.completed.add(id);
+    if (undeliverableClass !== undefined) this.undeliverable.set(id, undeliverableClass);
     return Promise.resolve();
   }
   recordInboundTurn(turn: InboundTurn): Promise<void> {
@@ -449,6 +451,18 @@ describe('[T6-M-A2][F-26][F-18] the Telegram bot', () => {
         { event: 'TELEGRAM_UPDATE_UNDELIVERABLE', severity: 'P3', updateId: 44, error: 'TelegramApiError' },
       ]);
       expect(await r.bot.handleUpdate(photoUpdate(44))).toBe('DUPLICATE');
+      expect(r.store.undeliverable.get(44)).toBe('FORBIDDEN');
+    });
+
+    it.each([400, 404])('[M-A3a ruling 2] a %s refusal is recorded as BAD_REQUEST', async (status) => {
+      r.telegram.failNextSends(1, status);
+      expect(await r.bot.handleUpdate(photoUpdate(47))).toBe('UNDELIVERABLE');
+      expect(r.store.undeliverable.get(47)).toBe('BAD_REQUEST');
+    });
+
+    it('[M-A3a ruling 2] CONTROL: a processed update records no undeliverable class', async () => {
+      expect(await r.bot.handleUpdate(photoUpdate(48))).toBe('PROCESSED');
+      expect(r.store.undeliverable.has(48)).toBe(false);
     });
 
     it('[M-A2-3] a STOP is still withdrawn when the acknowledgement hits a blocked bot (400 chat not found)', async () => {

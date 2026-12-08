@@ -83,3 +83,50 @@ describe('[T4-G6][U-2] typed blocked_reason of a refused account deletion', () =
     ]);
   });
 });
+
+describe('[B-7][M-4] the D2 close-wait does not poll while a refund awaits approval', () => {
+  function waitingService(
+    facts: Partial<ErasureFacts>,
+    closeWaitMs: number,
+    sleep: (ms: number) => Promise<void>,
+  ) {
+    const store: ErasureStore = {
+      markRequested: () => Promise.resolve('MARKED'),
+      deleteQuotes: () => Promise.resolve(0),
+      startDsrClock: () => Promise.resolve(true),
+      facts: () => Promise.resolve({ ...NO_FACTS, openOrder: true, ...facts }),
+      erase: () => Promise.reject(new Error('not used')),
+    };
+    return new AccountErasureService({
+      store,
+      orders: { openOrderIds: () => Promise.resolve(['o1']), requestClose: () => Promise.resolve(undefined) },
+      kick: () => Promise.resolve(),
+      log: () => undefined,
+      closeWaitMs,
+      sleep,
+    });
+  }
+  const id = '00000000-0000-7000-8000-000000000001';
+
+  it('an open order plus an awaiting leg: 409 at once, the stubbed sleep is called 0 times', async () => {
+    let sleeps = 0;
+    const svc = waitingService({ refundAwaitingApproval: true }, 10_000, () => {
+      sleeps += 1;
+      return Promise.resolve();
+    });
+    const error = await svc.prepare(id).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(sleeps).toBe(0);
+  });
+
+  it('CONTROL: an open order with no awaiting leg still waits (the sleep is called) and then refuses', async () => {
+    let sleeps = 0;
+    const svc = waitingService({ openObligation: true }, 20, async () => {
+      sleeps += 1;
+      await new Promise<void>((r) => setTimeout(r, 15));
+    });
+    const error = await svc.prepare(id).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(sleeps).toBeGreaterThan(0);
+  });
+});

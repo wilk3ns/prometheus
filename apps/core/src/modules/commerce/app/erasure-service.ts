@@ -107,7 +107,8 @@ export class AccountErasureService {
     const deadline = Date.now() + this.d.closeWaitMs;
     for (;;) {
       const f = await this.d.store.facts(applicantId);
-      if (!f.openOrder && !f.openObligation) return;
+      // an awaiting-approval leg never clears by itself within the wait: the refusal follows at once
+      if (f.refundAwaitingApproval || (!f.openOrder && !f.openObligation)) return;
       if (Date.now() >= deadline) return;
       await sleep(POLL_MS);
     }

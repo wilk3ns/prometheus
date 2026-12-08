@@ -1,7 +1,8 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { refundLooseningHits } from './literal-scan.js';
 
 const CORE = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const REPO = resolve(CORE, '../..');
@@ -35,29 +36,54 @@ const reachable = (entry: string): Set<string> => {
   return seen;
 };
 
+/** Files that may loosen a trigger on a refund table, with the one-line reason and how many statements they may hold. */
+const LOOSENING_ALLOWLIST: Readonly<Record<string, { readonly reason: string; readonly max: number }>> = {
+  'rollback-preflight.it.ts': {
+    reason:
+      'seeds a bare request row in a scratch database (no FK parents) to probe the 0018 rollback preflight count',
+    max: 1,
+  },
+  'settlement-alerts.it.ts': {
+    reason:
+      'back-dates a CLAIM audit row and its obligation inside one SET LOCAL transaction (the audit guard demands same-instant rows)',
+    max: 1,
+  },
+};
+
 describe('[T6-M-A3][B-3] the trigger is never loosened by a test', () => {
-  it('no file under test/ or tests/ disables a trigger or the replication role on the refund tables', () => {
+  it('no statement under test/, tests/ or packages/ disables a trigger or the replication role on a refund table (allowlist: two audited files)', () => {
     const roots = [join(CORE, 'test'), join(REPO, 'tests'), join(REPO, 'packages')];
     const offenders = roots
       .flatMap((r) => files(r))
-      .filter((f) => !f.endsWith('t6-refund-gate.test.ts'))
-      .filter((f) =>
-        readFileSync(f, 'utf8')
-          .split('\n')
-          .some(
-            (line) =>
-              /DISABLE TRIGGER|session_replication_role/i.test(line) &&
-              /settlement_obligation|refund_approval_request/i.test(line),
-          ),
-      );
+      .filter((f) => !/t6-refund-gate\.test\.ts$|literal-scan\.ts$/.test(f))
+      .map((f) => ({ f, hits: refundLooseningHits(readFileSync(f, 'utf8')).length }))
+      .filter(({ f, hits }) => hits > (LOOSENING_ALLOWLIST[basename(f)]?.max ?? 0))
+      .map(({ f }) => relative(REPO, f));
     expect(offenders).toEqual([]);
   });
-  it('control: the matcher flags a loosening line', () => {
+  it('the allowlist is exact: every entry still holds the statement it excuses (a stale entry must be removed)', () => {
+    for (const [name, entry] of Object.entries(LOOSENING_ALLOWLIST)) {
+      const file = files(join(CORE, 'test')).find((f) => f.endsWith(name));
+      expect(file, name).toBeDefined();
+      expect(refundLooseningHits(readFileSync(file ?? '', 'utf8')).length, `${name}: ${entry.reason}`).toBe(
+        entry.max,
+      );
+    }
+  });
+  it('control: the matcher flags a multi-line literal and an adminCleanupTx call, and ignores a comment and a non-refund table', () => {
+    const multiLine = [
+      'const s = `SET session_replication_role = replica;',
+      '  DELETE FROM commerce.settlement_obligation`;',
+    ].join(String.fromCharCode(10));
+    const cleanup = "adminCleanupTx(['UPDATE commerce.refund_approval_request SET status = 1']);";
+    expect(refundLooseningHits(multiLine)).toHaveLength(1);
+    expect(refundLooseningHits(cleanup)).toHaveLength(1);
     expect(
-      /DISABLE TRIGGER|session_replication_role/i.test(
-        'ALTER TABLE commerce.settlement_obligation DISABLE TRIGGER trg_so_refund_guard',
-      ),
-    ).toBe(true);
+      refundLooseningHits('// SET session_replication_role = replica on commerce.settlement_obligation'),
+    ).toEqual([]);
+    expect(
+      refundLooseningHits("adminSql('SET session_replication_role = replica; DELETE FROM msg.outbox')"),
+    ).toEqual([]);
   });
 });
 

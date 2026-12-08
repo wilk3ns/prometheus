@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { sql } from 'kysely';
 import { call, completedAccount, openHarness, type Harness } from './support/core-it.js';
 import { adminSql, commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
+import { approvePendingRefunds, seedRefundObligations } from './support/refund-approval.js';
 
 /**
  * [T4-G5][consult-4 Q9] The root cause of the flaky `/pay/resolve` and `[M-6]` ITs in a full run: timers and obligations
@@ -12,27 +13,42 @@ import { adminSql, commerceIt, seedCatalog, type Catalog } from './support/comme
  * The fix is test hygiene only (`openHarness` quiesces the backlog once per file); no product code changed.
  */
 const ORPHANS = 150;
+const REFUND_LEGS = 10;
 
-/** Seeds one backlog and returns its marker (every row of the run carries it in its dedupe key). */
+/** Seeds one backlog of due timers and returns its marker (every row of the run carries it in its dedupe key). */
 const seedOrphans = (): string => {
   const MARK = `orphan-${randomUUID().slice(0, 8)}:`;
   adminSql(`
     INSERT INTO apps.due_timer (id, kind, dedupe_key, target_id, payload_json, run_at)
     SELECT gen_random_uuid(), 'ORDER_PAYMENT_WINDOW', '${MARK}' || gen_random_uuid(), gen_random_uuid(), '{}', now() - interval '3 hours'
-      FROM generate_series(1, ${ORPHANS - 10});
-    INSERT INTO commerce.settlement_obligation (id, dedupe_key, kind, payment_intent_id, reason_code)
-    SELECT gen_random_uuid(), '${MARK}ob-' || gen_random_uuid(), 'CANCEL_INTENT', 'pi_gone_' || g, 'FOREIGN_INTENT'
-      FROM generate_series(1, 10) g;
-    INSERT INTO apps.due_timer (id, kind, dedupe_key, target_id, payload_json, run_at)
-    SELECT gen_random_uuid(), 'COMMERCE_DRIVE', 'drive:' || id, id, '{}', now() - interval '2 hours'
-      FROM commerce.settlement_obligation WHERE dedupe_key LIKE '${MARK}ob-%'`);
+      FROM generate_series(1, ${ORPHANS - REFUND_LEGS})`);
   return MARK;
 };
+
+/**
+ * The foreign refund workload of an "earlier file": REFUND_LEGS legs of requests still awaiting approval, seeded THROUGH the gate (the
+ * testkit). Nothing is released here: releasing is what a later file's `approvePendingRefunds()` would do to them.
+ */
+const seedForeignRefunds = (mark: string, orderId: string): readonly string[] =>
+  Array.from(
+    { length: REFUND_LEGS },
+    (_, g) =>
+      seedRefundObligations({ category: 'PAYMENT_INTEGRITY', orderId }, [
+        {
+          kind: 'FULL_REFUND',
+          paymentIntentId: `pi_gone_${g}_${randomUUID().slice(0, 8)}`,
+          dedupeKey: `${mark}ob-${randomUUID()}`,
+          reasonCode: 'FOREIGN_INTENT',
+          status: 'AWAITING_APPROVAL',
+        },
+      ]).obligationIds[0] ?? '',
+  );
 
 // the control runs FIRST: the quiesce is once per file, and only the first harness of a file may skip or run it
 describe('[T4-G5][Q9] first openHarness of a file quiesces foreign due work', () => {
   let h: Harness | undefined;
   let cat: Catalog;
+  let foreignOrderId = '';
   beforeEach(() => {
     h = undefined;
   });
@@ -74,10 +90,16 @@ describe('[T4-G5][Q9] first openHarness of a file quiesces foreign due work', ()
       undefined,
       { quiesceOrphans: false },
     );
-    expect((await claimable(h, mark)).timers).toBeGreaterThan(100);
     cat = await seedCatalog(randomUUID().slice(0, 6));
     const harness = h;
     const c = commerceIt(() => harness);
+    foreignOrderId = (await c.placeOrder(await c.buyer('q9-foreign'), [cat.t3, cat.t2])).orderId;
+    // CONTROL of the refund workload: without the quiesce, the next approval pass releases the foreign legs and arms their drive timers
+    const foreign = seedForeignRefunds(mark, foreignOrderId);
+    const releasedByControl = approvePendingRefunds();
+    expect(foreign.filter((id) => !releasedByControl.includes(id))).toEqual([]);
+    expect((await claimable(h, mark)).obligations).toBe(REFUND_LEGS);
+    expect((await claimable(h, mark)).timers).toBeGreaterThan(100);
     const { orderId } = await linkExpiryAfterOneSweep(c, harness, 'q9-control');
     const afterOne = await c.orderRow(orderId);
     expect(afterOne.status, 'the single sweep is starved by the backlog').not.toBe('CANCELLED');
@@ -90,10 +112,18 @@ describe('[T4-G5][Q9] first openHarness of a file quiesces foreign due work', ()
     expect(done.close_reason).toBe('LINK_EXPIRED');
   }, 120_000);
 
-  it('seeded foreign timers + obligations: zero claimable orphans after openHarness, and the scenario passes', async () => {
+  it('seeded foreign timers + refund legs awaiting approval: zero claimable orphans after openHarness, no leg is released by a later approval pass, and the scenario passes', async () => {
     const mark = seedOrphans();
+    const foreign = seedForeignRefunds(mark, foreignOrderId);
     h = await openHarness({ PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', FOUNDING_BETA_ENABLED: 'false' });
     expect(await claimable(h, mark)).toEqual({ timers: 0, obligations: 0 });
+    // the quiesce approved and retired the requests: this file's own approval pass finds nothing of the foreign workload to release
+    const released = approvePendingRefunds();
+    expect(foreign.filter((id) => released.includes(id))).toEqual([]);
+    const statuses = adminSql(
+      `SELECT string_agg(DISTINCT status || '/' || reason_code, ',') FROM commerce.settlement_obligation WHERE id IN (${foreign.map((id) => `'${id}'`).join(',')})`,
+    );
+    expect(statuses).toBe('SUCCEEDED/IT_ORPHAN_QUIESCED');
     cat = await seedCatalog(randomUUID().slice(0, 6));
     const harness = h;
     const c = commerceIt(() => harness);

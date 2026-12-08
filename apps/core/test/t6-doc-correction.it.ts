@@ -7,6 +7,7 @@ import { call, openHarness, type Harness, type Session } from './support/core-it
 import { commerceIt } from './support/commerce-it.js';
 import { seedBlueprintCatalog, seedBuyerProfile, waitFor } from './support/blueprint-it.js';
 import { isSlotGroupFrozenIn, uploadTargetIn, verifyCorrectionsIn } from '../src/modules/apps/index.js';
+import { KyselyValidationStore } from '../src/modules/vault/infra/kysely-validation-store.js';
 
 /**
  * [T6-M-A3][FO-T6-2][TC-20 3][TC-21 B-8, B-9] the student's corrected-document path on a real database: open, decline, list (IDOR, rate
@@ -226,6 +227,80 @@ describe('[T6-M-A3][FO-T6-2] corrected documents after submission', () => {
         verifyCorrectionsIn(trx, s.applicantId, item.slot_group_id, replacement),
       ),
     ).toBe(0); // idempotent
+  }, 120_000);
+
+  const insertDoc = (
+    applicantId: string,
+    slotGroupId: string,
+    status: string,
+    createdAgo = '0 seconds',
+  ): string => {
+    const id = randomUUID();
+    adminSql(
+      `INSERT INTO vault.document (id, applicant_id, slot_group_id, document_type, size_bytes, mime, validation_status, created_at)
+       VALUES ('${id}', '${applicantId}', '${slotGroupId}', 'PASSPORT_BIO', 100, 'application/pdf', '${status}', now() - interval '${createdAgo}')`,
+    );
+    return id;
+  };
+  const statusOf = (id: string): string =>
+    adminSql(
+      `SELECT status || '|' || coalesce(replacement_document_id::text, 'NULL') FROM apps.document_correction_request WHERE id = '${id}'`,
+    );
+
+  it('[M-5][TC-20 3.3] a REJECTED replacement leaves the request OPEN with no replacement; a later VALIDATED upload verifies it with the SECOND document id', async () => {
+    const { s, app, item } = await submitted('rejected');
+    const r = await open(s, app.id, item.id);
+    const cid = String(r.body['id']);
+    const store = new KyselyValidationStore(db(), '2027-FALL', () => new Date());
+    const rejected = insertDoc(s.applicantId, item.slot_group_id, 'REJECTED');
+    await store.link(rejected);
+    expect(statusOf(cid)).toBe('OPEN|NULL');
+    expect((await uploadTargetIn(db(), item.slot_group_id)).kind).toBe('CORRECTION'); // still answerable
+    const second = insertDoc(s.applicantId, item.slot_group_id, 'VALIDATED');
+    await store.link(second);
+    expect(statusOf(cid)).toBe(`VERIFIED|${second}`);
+  }, 120_000);
+
+  it('[M-A3a-3] an expired OPEN request answers no upload, verifies nothing and does not block a new request; CONTROL: an unexpired one does all three', async () => {
+    const { s, app, item } = await submitted('expiry');
+    const first = await open(s, app.id, item.id);
+    const cid = String(first.body['id']);
+    // CONTROL (not yet expired): the slot is open and a repeat open is ALREADY_OPEN
+    expect((await uploadTargetIn(db(), item.slot_group_id)).kind).toBe('CORRECTION');
+    expect((await open(s, app.id, item.id)).status).toBe(409);
+    adminSql(
+      `UPDATE apps.document_correction_request SET created_at = now() - interval '31 days', expires_at = now() - interval '1 day' WHERE id = '${cid}'`,
+    );
+    expect((await uploadTargetIn(db(), item.slot_group_id)).kind).toBe('FROZEN'); // an expired row must not unfreeze the slot
+    expect(await isSlotGroupFrozenIn(db(), item.slot_group_id)).toBe(true);
+    const doc = insertDoc(s.applicantId, item.slot_group_id, 'VALIDATED');
+    expect(
+      await runTx(db(), 'DEFAULT', (trx) => verifyCorrectionsIn(trx, s.applicantId, item.slot_group_id, doc)),
+    ).toBe(0);
+    expect(statusOf(cid)).toBe('OPEN|NULL'); // nothing wrote a verdict on a dead request
+    const again = await open(s, app.id, item.id);
+    expect(again.status, JSON.stringify(again.body)).toBe(201); // the expired row does not hold the one-open-per-item index
+    expect(statusOf(cid)).toBe('EXPIRED|NULL');
+  }, 120_000);
+
+  it('[M-A3a-9] a document older than the request cannot verify it; CONTROL: one created after it does', async () => {
+    const { s, app, item } = await submitted('older');
+    const r = await open(s, app.id, item.id);
+    const cid = String(r.body['id']);
+    const older = insertDoc(s.applicantId, item.slot_group_id, 'VALIDATED', '1 hour');
+    expect(
+      await runTx(db(), 'DEFAULT', (trx) =>
+        verifyCorrectionsIn(trx, s.applicantId, item.slot_group_id, older),
+      ),
+    ).toBe(0);
+    expect(statusOf(cid)).toBe('OPEN|NULL');
+    const newer = insertDoc(s.applicantId, item.slot_group_id, 'VALIDATED');
+    expect(
+      await runTx(db(), 'DEFAULT', (trx) =>
+        verifyCorrectionsIn(trx, s.applicantId, item.slot_group_id, newer),
+      ),
+    ).toBe(1);
+    expect(statusOf(cid)).toBe(`VERIFIED|${newer}`);
   }, 120_000);
 
   it('[B-8] an application leaving SUBMITTED closes its OPEN requests in the same transaction (an upload then goes nowhere); CONTROL: with the trigger dropped the request stays OPEN', async () => {

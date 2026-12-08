@@ -27,8 +27,8 @@ export class KyselyRefundWatchStore implements RefundWatchStore {
 
   /** The join mirrors `factsIn` of the erasure store: an obligation of the applicant's orders in AWAITING_APPROVAL. */
   async blockedErasures(): Promise<readonly BlockedErasure[]> {
-    const r = await sql<{ applicant_id: string; first: Date; age_s: string; request_ids: string[] }>`
-      SELECT o.applicant_id, a.first_deletion_requested_at AS first,
+    const r = await sql<{ applicant_id: string; deadline: Date; age_s: string; request_ids: string[] }>`
+      SELECT o.applicant_id, a.first_deletion_requested_at + interval '1 month' AS deadline,
              extract(epoch FROM now() - a.first_deletion_requested_at)::bigint::text AS age_s,
              array_agg(DISTINCT so.refund_approval_request_id::text ORDER BY so.refund_approval_request_id::text) AS request_ids
         FROM commerce.settlement_obligation so
@@ -40,7 +40,7 @@ export class KyselyRefundWatchStore implements RefundWatchStore {
     return r.rows.map((x) => ({
       applicantId: x.applicant_id,
       requestIds: x.request_ids,
-      firstDeletionRequestedAt: x.first,
+      dsrDeadlineAt: x.deadline,
       ageS: Number(x.age_s),
     }));
   }

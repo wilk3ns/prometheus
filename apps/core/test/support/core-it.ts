@@ -41,6 +41,15 @@ async function quiesceOrphans(runtime: DevRuntime): Promise<void> {
   await sql`UPDATE apps.due_timer SET cancelled_at = now() WHERE fired_at IS NULL AND cancelled_at IS NULL`.execute(
     runtime.db,
   );
+  // a refund leg left AWAITING_APPROVAL by an earlier file would be released by THIS file's `approvePendingRefunds()` and driven against this
+  // file's fake Stripe: approve those requests through the interim CLI function (as `ops_admin`, the one release path) so that the UPDATE
+  // below retires their released legs with the rest. The trigger is not bypassed
+  adminSql(`DO $$ DECLARE r record; BEGIN
+    FOR r IN SELECT id FROM commerce.refund_approval_request WHERE status = 'PENDING_APPROVAL' LOOP
+      SET LOCAL ROLE ops_admin;
+      PERFORM commerce.approve_refund_request_cli(r.id, 'it-quiesce', 'OPS-0');
+      RESET ROLE;
+    END LOOP; END $$`);
   await sql`UPDATE commerce.settlement_obligation
                SET status = 'SUCCEEDED', reason_code = 'IT_ORPHAN_QUIESCED', updated_at = now()
              WHERE status IN ('PENDING', 'VENDOR_PENDING')`.execute(runtime.db);

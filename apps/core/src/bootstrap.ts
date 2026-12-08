@@ -1,7 +1,7 @@
 import { assertCopyIntegrity } from '@prometheus/copy';
 import type { AiConfig, CoreConfig } from '@prometheus/config';
 import { buildAdapters, KyselyEconomics, ModelRouter } from '@prometheus/ai';
-import { connectAs, type Database } from '@prometheus/db';
+import { assertOpsAdminSealedIn, connectAs, type Database } from '@prometheus/db';
 import { createUuidV7Generator, systemClock, type ClockPort } from '@prometheus/kernel';
 import type { CoreAdapters } from './composition/adapters.js';
 import { wireApps } from './composition/apps.js';
@@ -174,6 +174,8 @@ export async function openCoreRuntime(
     applicationName: 'core',
     maxConnections: 20,
   });
+  // production only: a local database holds the dev logins (ops_local, ops_api_login) as ops_admin members by design
+  if (!config.devEndpoints) await assertOpsAdminSealedIn(db);
   const clock = systemClock;
   const ids = createUuidV7Generator(clock);
   const economics = new KyselyEconomics(db, ids);

@@ -827,9 +827,10 @@ CREATE FUNCTION commerce.guard_order_receipt_source() RETURNS trigger
     SET search_path TO 'pg_catalog', 'commerce', 'pg_temp'
     AS $$
 BEGIN
-  IF OLD.paid_at IS NULL THEN RETURN NEW; END IF;
-  IF NEW.order_ref IS DISTINCT FROM OLD.order_ref OR NEW.gross_eur_cents IS DISTINCT FROM OLD.gross_eur_cents
-     OR (OLD.receipt_snapshot_json IS NOT NULL AND NEW.receipt_snapshot_json IS DISTINCT FROM OLD.receipt_snapshot_json) THEN
+  IF NEW.order_ref IS DISTINCT FROM OLD.order_ref OR NEW.gross_eur_cents IS DISTINCT FROM OLD.gross_eur_cents THEN
+    RAISE EXCEPTION 'ORDER_RECEIPT_SOURCE_IMMUTABLE' USING ERRCODE = '42501'; END IF;
+  IF NEW.receipt_snapshot_json IS DISTINCT FROM OLD.receipt_snapshot_json
+     AND (OLD.receipt_snapshot_json IS NOT NULL OR NEW.paid_at IS NULL) THEN
     RAISE EXCEPTION 'ORDER_RECEIPT_SOURCE_IMMUTABLE' USING ERRCODE = '42501'; END IF;
   RETURN NEW;
 END $$;
@@ -3304,7 +3305,9 @@ CREATE TABLE msg.outbox (
 CREATE TABLE msg.telegram_update_dedupe (
     update_id bigint NOT NULL,
     received_at timestamp with time zone DEFAULT now() NOT NULL,
-    completed_at timestamp with time zone
+    completed_at timestamp with time zone,
+    undeliverable_class text,
+    CONSTRAINT telegram_update_dedupe_undeliverable_class_check CHECK ((undeliverable_class = ANY (ARRAY['FORBIDDEN'::text, 'BAD_REQUEST'::text])))
 );
 
 
@@ -6519,7 +6522,7 @@ CREATE TRIGGER trg_order_item_baseline_frozen BEFORE UPDATE ON commerce.order_it
 -- Name: order trg_order_receipt_source; Type: TRIGGER; Schema: commerce; Owner: -
 --
 
-CREATE TRIGGER trg_order_receipt_source BEFORE UPDATE ON commerce."order" FOR EACH ROW EXECUTE FUNCTION commerce.guard_order_receipt_source();
+CREATE TRIGGER trg_order_receipt_source BEFORE UPDATE OF order_ref, gross_eur_cents, receipt_snapshot_json ON commerce."order" FOR EACH ROW EXECUTE FUNCTION commerce.guard_order_receipt_source();
 
 
 --
@@ -8792,6 +8795,13 @@ GRANT UPDATE(received_at) ON TABLE msg.telegram_update_dedupe TO app_core;
 --
 
 GRANT UPDATE(completed_at) ON TABLE msg.telegram_update_dedupe TO app_core;
+
+
+--
+-- Name: COLUMN telegram_update_dedupe.undeliverable_class; Type: ACL; Schema: msg; Owner: -
+--
+
+GRANT UPDATE(undeliverable_class) ON TABLE msg.telegram_update_dedupe TO app_core;
 
 
 --

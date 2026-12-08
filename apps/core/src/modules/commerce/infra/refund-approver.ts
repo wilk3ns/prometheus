@@ -83,7 +83,9 @@ export class KyselyRefundApprover implements RefundApprovalPort {
       const newly = released.legs.filter((l) => l.newly_approved).map((l) => l.obligation_id);
       for (const id of newly) await this.writer.armIn(trx, id, 0);
       await this.closeTickets(trx, requestId);
-      if (approver.kind === 'ADMIN') await this.audit(trx, requestId, row, approver);
+      // the WORM audit row records the approval THIS transaction made: a concurrent loser (idempotent answer) writes none
+      if (approver.kind === 'ADMIN' && (await this.flippedBy(trx, requestId, approver)))
+        await this.audit(trx, requestId, row, approver);
       return {
         kind: 'APPROVED',
         newlyApproved: newly,
@@ -176,6 +178,23 @@ export class KyselyRefundApprover implements RefundApprovalPort {
     if (a === undefined || a.still_waiting) return;
     for (const kind of ['refund-erasure', 'refund-erasure-d20'] as const)
       await this.incidents.resolveIn(scope, incidentKey(kind, a.applicant_id), 'REFUND_APPROVED');
+  }
+
+  /**
+   * `true` when this transaction's step-up challenge is the one that approved the request. The challenge is single-use and consumed in this
+   * transaction, so it identifies the approver that flipped the status even for a request with no legs (where `newly_approved` is silent).
+   */
+  private async flippedBy(
+    trx: Trx,
+    requestId: string,
+    a: Extract<RefundApprover, { kind: 'ADMIN' }>,
+  ): Promise<boolean> {
+    const r = await sql`
+      SELECT 1 FROM commerce.refund_approval_request
+       WHERE id = ${requestId}::uuid AND status = 'APPROVED' AND step_up_challenge_sha256 = ${a.stepUpChallengeSha256}`.execute(
+      trx,
+    );
+    return r.rows.length === 1;
   }
 
   private async audit(

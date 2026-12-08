@@ -24,6 +24,7 @@ export class RefundApprovalStore {
   constructor(
     private readonly ids: IdGen,
     private readonly incidents: IncidentSinkPort,
+    private readonly log: (event: Record<string, unknown>) => void,
   ) {}
 
   /** `INSERT ... ON CONFLICT (group_key) DO NOTHING`, then the winner's id; the ticket is raised once, by the transaction that created the row. */
@@ -45,9 +46,22 @@ export class RefundApprovalStore {
     if (inserted === undefined) {
       const existing = await trx
         .selectFrom('commerce.refund_approval_request')
-        .select('id')
+        .select(['id', 'category', 'order_id', 'order_item_id'])
         .where('group_key', '=', r.groupKey)
         .executeTakeFirstOrThrow();
+      // the existing request stands (it may already be approved): a different shape under the same key is logged, never thrown
+      if (
+        existing.category !== r.category ||
+        existing.order_id !== r.orderId ||
+        existing.order_item_id !== r.orderItemId
+      ) {
+        this.log({
+          event: 'REFUND_REQUEST_KEY_CLASH',
+          severity: 'P0',
+          groupKey: r.groupKey,
+          category: r.category,
+        });
+      }
       return { id: existing.id, created: false };
     }
     await this.incidents.raiseIn(asTxScope(trx), {

@@ -117,6 +117,7 @@ export async function uploadTargetIn(q: Trx | Database, slotGroupId: string): Pr
     .select(['r.id', 'a.status as applicationStatus'])
     .where('ci.slot_group_id', '=', slotGroupId)
     .where('r.status', '=', 'OPEN')
+    .where('r.expires_at', '>', sql<Date>`now()`) // an expired request answers no upload, whether or not anything has written EXPIRED yet
     .execute();
   return uploadTarget(bound, open);
 }

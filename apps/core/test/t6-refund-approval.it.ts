@@ -5,7 +5,14 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { connectAsOpsApi, pgErrorCode, runTx, type Database } from '@prometheus/db';
+import {
+  assertOpsAdminSealedIn,
+  connectAsOpsApi,
+  connectAsRefundCli,
+  pgErrorCode,
+  runTx,
+  type Database,
+} from '@prometheus/db';
 import { adminSql, itConnection } from '@prometheus/db/testing';
 import { withRawLogin } from '../../../packages/db/test/raw-login.js';
 import { captureEvents } from './support/voice-it.js';
@@ -71,7 +78,7 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
     cat = await seedCatalog(randomUUID().slice(0, 6));
     c = commerceIt(() => h);
     const conn = itConnection('app_core');
-    approverDb = await connectAsOpsApi({
+    approverDb = await connectAsRefundCli({
       host: conn.host,
       port: conn.port,
       database: conn.database,
@@ -718,6 +725,20 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
       expect(await request(r.requestId)).toMatchObject({ status: 'PENDING_APPROVAL' });
     });
 
+    it('[M-A3a-5] the CLI login connects through connectAsRefundCli only: connectAsOpsApi (ops_admin ABSENT) refuses it, and the sealed-ops_admin boot check names the dev logins', async () => {
+      const conn = itConnection('app_core');
+      await expect(
+        connectAsOpsApi({
+          host: conn.host,
+          port: conn.port,
+          database: conn.database,
+          user: 'ops_api_login',
+          password: LOGIN_PASSWORD(),
+        }),
+      ).rejects.toThrow(/must not be a member of ops_admin/);
+      await expect(assertOpsAdminSealedIn(db())).rejects.toThrow(/ops_api_login/);
+    });
+
     it('[B-5][T-concurrent] ten simultaneous approvals (CLI and ADMIN mixed) release each leg exactly once: one newly_approved set, one drive timer per leg', async () => {
       const o = await paid('rb-conc');
       const seeded = seedRefundObligations({ category: 'OPS_MANUAL', orderId: o.orderId }, [
@@ -752,6 +773,38 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
       expect(await driveTimers(seeded.obligationIds)).toBe(2);
       const after = await legs(seeded.requestId);
       expect(after.every((l) => l.released_at !== null && l.status !== 'AWAITING_APPROVAL')).toBe(true);
+      // [L-3] the WORM audit row records the approval that happened: ONE row when an ADMIN won, none when the CLI won; never one per loser
+      const winner = await request(seeded.requestId);
+      expect(
+        adminSql(
+          `SELECT count(*) FROM ops.admin_audit_log WHERE action = 'REFUND_APPROVE' AND target_id = '${seeded.requestId}'`,
+        ),
+      ).toBe(winner.step_up_challenge_sha256 === null ? '0' : '1');
+    });
+
+    it('[L-3] an ADMIN approval of a request with NO legs still writes its audit row; CONTROL: the idempotent repeat writes none', async () => {
+      const o = await paid('rb-zero');
+      const seeded = seedRefundObligations(
+        { category: 'OPS_MANUAL', orderId: o.orderId, amountCents: 300 },
+        [],
+      );
+      const sa = adminUser('SUPER_ADMIN', null);
+      const gk = `ops:${seeded.requestId}`;
+      const first = await service.approve(
+        seeded.requestId,
+        admin(sa, 'SUPER_ADMIN', challenge(sa, seeded.requestId, gk, 300n)),
+      );
+      expect(first).toMatchObject({ kind: 'APPROVED', newlyApproved: [] });
+      const rows = () =>
+        adminSql(
+          `SELECT count(*) FROM ops.admin_audit_log WHERE action = 'REFUND_APPROVE' AND target_id = '${seeded.requestId}'`,
+        );
+      expect(rows()).toBe('1');
+      await service.approve(
+        seeded.requestId,
+        admin(sa, 'SUPER_ADMIN', challenge(sa, seeded.requestId, gk, 300n)),
+      );
+      expect(rows()).toBe('1');
     });
   });
 
@@ -838,7 +891,7 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
 
   it('[B-11 c] openIn raises its ticket in the SAME transaction: a rollback after openIn leaves no request and no ticket; CONTROL: commit leaves both', async () => {
     const { orderId } = await paid('ra-roll');
-    const store = new RefundApprovalStore(ids, new TicketIncidentSink(db(), ids));
+    const store = new RefundApprovalStore(ids, new TicketIncidentSink(db(), ids), () => undefined);
     const input = (p: string) => ({
       category: 'PAYMENT_INTEGRITY' as const,
       orderId,
@@ -871,6 +924,58 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
     });
   });
 
+  it('[L-2] openIn on an existing group key with a DIFFERENT shape logs P0 REFUND_REQUEST_KEY_CLASH and returns the existing request; CONTROL: the same shape logs nothing', async () => {
+    const { orderId } = await paid('ra-l2');
+    const logs: Array<Record<string, unknown>> = [];
+    const store = new RefundApprovalStore(ids, new TicketIncidentSink(db(), ids), (e) => logs.push(e));
+    const key = `pi:${pi()}`;
+    const base = {
+      category: 'PAYMENT_INTEGRITY' as const,
+      orderId,
+      orderItemId: null,
+      groupKey: key,
+      amountCents: 100n,
+    };
+    const first = await runTx(db(), 'COMMERCE', (trx) => store.openIn(trx, base));
+    expect(first.created).toBe(true);
+    const same = await runTx(db(), 'COMMERCE', (trx) => store.openIn(trx, base));
+    expect([same.created, same.id, logs]).toEqual([false, first.id, []]);
+    const other = await paid('ra-l2b');
+    const clash = await runTx(db(), 'COMMERCE', (trx) =>
+      store.openIn(trx, { ...base, orderId: other.orderId }),
+    );
+    expect([clash.created, clash.id]).toEqual([false, first.id]);
+    expect(logs).toMatchObject([{ event: 'REFUND_REQUEST_KEY_CLASH', severity: 'P0', groupKey: key }]);
+  });
+
+  it('[L-1] a refund leg re-enqueued under the same dedupe key but ANOTHER approval request logs P0 OBLIGATION_KEY_CLASH; CONTROL: the same request logs nothing', async () => {
+    const { orderId } = await paid('ra-l1');
+    const orderPi = adminSql(
+      `SELECT provider_payment_intent_id FROM commerce."order" WHERE id = '${orderId}'`,
+    );
+    const logs: Array<Record<string, unknown>> = [];
+    const writer = new ObligationWriter(ids, (e) => logs.push(e));
+    const mk = () =>
+      Promise.resolve(
+        seedRefundObligations({ category: 'OPS_MANUAL', orderId, amountCents: 500 }, []).requestId,
+      );
+    const [a, b] = [await mk(), await mk()];
+    const leg = (requestId: string) => ({
+      kind: 'PARTIAL_REFUND' as const,
+      refundApprovalRequestId: requestId,
+      dedupeKey: `refund:l1:${a}`,
+      orderId,
+      paymentIntentId: orderPi,
+      amountCents: 100n,
+      reasonCode: 'TEST',
+    });
+    await runTx(db(), 'COMMERCE', (trx) => writer.enqueueIn(trx, leg(a)));
+    await runTx(db(), 'COMMERCE', (trx) => writer.enqueueIn(trx, leg(a)));
+    expect(logs).toEqual([]);
+    await runTx(db(), 'COMMERCE', (trx) => writer.enqueueIn(trx, leg(b)));
+    expect(logs).toMatchObject([{ event: 'OBLIGATION_KEY_CLASH', severity: 'P0' }]);
+  });
+
   it('[TC-20 2.10 t8][B-7] deletion with a refund awaiting approval is refused 409 SETTLEMENT_IN_FLIGHT and starts the DSR clock', async () => {
     const { s, orderId } = await paid('ra-erase');
     seedRefundObligations({ category: 'PAYMENT_INTEGRITY', orderId }, [
@@ -887,7 +992,7 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
     expect(flags.first_deletion_requested_at).not.toBeNull();
   });
 
-  it('[M-A3 C-4] the receipt source of a paid order is immutable: order_ref, gross and a written snapshot; CONTROL: an unpaid order may still change', async () => {
+  it('[M-A3 C-4] order_ref and gross are immutable from INSERT, paid or not; a written snapshot never changes; a snapshot write needs paid_at', async () => {
     const { orderId } = await paid('ra-c4');
     for (const stmt of [
       `UPDATE commerce."order" SET order_ref = 'PRM-9999-ZZZZ' WHERE id = '${orderId}'`,
@@ -897,7 +1002,48 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
       expect(() => adminSql(stmt)).toThrow(/ORDER_RECEIPT_SOURCE_IMMUTABLE/);
     const s: Session = await c.buyer('ra-c4b');
     const open = await c.placeOrder(s, [cat.t3, cat.t2]);
-    adminSql(`UPDATE commerce."order" SET order_ref = 'PRM-2027-CHANGED1' WHERE id = '${open.orderId}'`); // not paid yet: allowed
+    // flipped control: the receipt source of an UNPAID order is immutable too
+    expect(() =>
+      adminSql(`UPDATE commerce."order" SET order_ref = 'PRM-2027-CHANGED1' WHERE id = '${open.orderId}'`),
+    ).toThrow(/ORDER_RECEIPT_SOURCE_IMMUTABLE/);
+    expect(() =>
+      adminSql(
+        `UPDATE commerce."order" SET gross_eur_cents = gross_eur_cents + 1 WHERE id = '${open.orderId}'`,
+      ),
+    ).toThrow(/ORDER_RECEIPT_SOURCE_IMMUTABLE/);
+    // a snapshot write with paid_at NULL is refused
+    expect(() =>
+      adminSql(
+        `UPDATE commerce."order" SET receipt_snapshot_json = '{}'::jsonb WHERE id = '${open.orderId}'`,
+      ),
+    ).toThrow(/ORDER_RECEIPT_SOURCE_IMMUTABLE/);
+    // CONTROL: the other columns of an unpaid order still update (the trigger is column-scoped)
+    adminSql(
+      `UPDATE commerce."order" SET payment_window_expires_at = payment_window_expires_at + interval '1 minute' WHERE id = '${open.orderId}'`,
+    );
+    adminSql(`UPDATE commerce."order" SET status = status WHERE id = '${open.orderId}'`);
+  });
+
+  it('[M-A3 C-4] CONTROL: the paid-commit write (snapshot NULL -> value, paid_at set) commits; the second write is refused', async () => {
+    const { orderId } = await paid('ra-c4c');
+    // reproduce the pre-commit state (paid, snapshot not yet written) with triggers bypassed ONLY inside this transaction
+    adminSql(
+      [
+        'BEGIN',
+        'SET LOCAL session_replication_role = replica',
+        `UPDATE commerce."order" SET receipt_snapshot_json = NULL WHERE id = '${orderId}'`,
+        'COMMIT',
+      ].join('; '),
+    );
+    adminSql(`UPDATE commerce."order" SET receipt_snapshot_json = '{"k":1}'::jsonb WHERE id = '${orderId}'`);
+    expect(adminSql(`SELECT receipt_snapshot_json->>'k' FROM commerce."order" WHERE id = '${orderId}'`)).toBe(
+      '1',
+    );
+    expect(() =>
+      adminSql(
+        `UPDATE commerce."order" SET receipt_snapshot_json = '{"k":2}'::jsonb WHERE id = '${orderId}'`,
+      ),
+    ).toThrow(/ORDER_RECEIPT_SOURCE_IMMUTABLE/);
   });
 
   // ---- the escalation ladder (B-7) -----------------------------------------------------------------------------------------
@@ -970,5 +1116,28 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
       expect(await open(`refund-erasure:${s.applicantId}`)).toEqual([]);
       expect(await open(`refund-erasure-d20:${s.applicantId}`)).toEqual([]);
     });
+
+    it.each([
+      ['2027-01-31T10:00:00Z', '2027-02-28', 'lad-m28'],
+      ['2028-01-31T10:00:00Z', '2028-02-29', 'lad-m29'],
+      // CONTROL: a month with no clamp is a plain +1 month (a fixed 30-day constant would give 2027-03-02 for the first row)
+      ['2027-03-15T10:00:00Z', '2027-04-15', 'lad-m15'],
+    ])(
+      '[M-3] the Art. 12(3) deadline is computed in SQL: %s + 1 calendar month = %s',
+      async (first, expected, tag) => {
+        const { s, orderId } = await paid(tag);
+        seedRefundObligations({ category: 'PAYMENT_INTEGRITY', orderId }, [
+          { kind: 'FULL_REFUND', paymentIntentId: pi(), status: 'AWAITING_APPROVAL' },
+        ]);
+        adminSql(
+          `UPDATE identity.applicant SET first_deletion_requested_at = '${first}' WHERE id = '${s.applicantId}'`,
+        );
+        await sweep();
+        const [blocked] = await open(`refund-erasure:${s.applicantId}`);
+        expect(
+          String((blocked?.summary_struct as { dsrDeadlineAt?: string }).dsrDeadlineAt).slice(0, 10),
+        ).toBe(expected);
+      },
+    );
   });
 });

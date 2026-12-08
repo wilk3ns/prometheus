@@ -139,7 +139,8 @@ export interface WatchedRefundRequest {
 export interface BlockedErasure {
   readonly applicantId: string;
   readonly requestIds: readonly string[];
-  readonly firstDeletionRequestedAt: Date;
+  /** GDPR Art. 12(3): `first_deletion_requested_at + 1 calendar month`, computed by the database (Jan 31 -> Feb 28/29). */
+  readonly dsrDeadlineAt: Date;
   /** Database clock: whole seconds since `first_deletion_requested_at`. */
   readonly ageS: number;
 }

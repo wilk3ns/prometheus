@@ -254,26 +254,29 @@ GRANT UPDATE (status, replacement_document_id, resolved_at) ON apps.document_cor
 
 -- D. T6 M-A3 carries (rulings after TC-21) --------------------------------------------------------------------------
 -- MA2-C1 F4: crash-safe Telegram update dedupe (lease claim; completed_at is set after a successful dispatch)
-ALTER TABLE msg.telegram_update_dedupe ADD COLUMN completed_at timestamptz NULL;
-GRANT UPDATE (received_at, completed_at) ON msg.telegram_update_dedupe TO app_core;
+-- undeliverable_class: why a completed update was undeliverable (read by the M-A3b spike sweep; no ticket logic here)
+ALTER TABLE msg.telegram_update_dedupe ADD COLUMN completed_at timestamptz NULL,
+  ADD COLUMN undeliverable_class text NULL CHECK (undeliverable_class IN ('FORBIDDEN','BAD_REQUEST'));
+GRANT UPDATE (received_at, completed_at, undeliverable_class) ON msg.telegram_update_dedupe TO app_core;
 
 -- MA1-C2: partial indexes for the receipt watch and the lost-response (503) predicate
 CREATE INDEX ix_dgroup_receipt_pending ON msg.delivery_group (created_at) WHERE kind = 'RECEIPT' AND status = 'PENDING';
 CREATE INDEX ix_outbox_inflight ON msg.outbox (recipient_hmac) WHERE provider_message_id IS NULL AND status IN ('SENDING','QUEUED');
 
--- MA1-C1 C-4: the receipt source fields are what the VOS 55 receipt renders; once the order is paid they never change
--- (the snapshot is written exactly once, in the paid-commit transaction: NULL -> value)
+-- MA1-C1 C-4: the receipt source fields are what the VOS 55 receipt renders. order_ref and gross_eur_cents are immutable from
+-- INSERT; the snapshot is written exactly once, NULL -> value, and only in the paid-commit transaction (paid_at set)
 CREATE FUNCTION commerce.guard_order_receipt_source() RETURNS trigger LANGUAGE plpgsql
   SET search_path = pg_catalog, commerce, pg_temp AS $$
 BEGIN
-  IF OLD.paid_at IS NULL THEN RETURN NEW; END IF;
-  IF NEW.order_ref IS DISTINCT FROM OLD.order_ref OR NEW.gross_eur_cents IS DISTINCT FROM OLD.gross_eur_cents
-     OR (OLD.receipt_snapshot_json IS NOT NULL AND NEW.receipt_snapshot_json IS DISTINCT FROM OLD.receipt_snapshot_json) THEN
+  IF NEW.order_ref IS DISTINCT FROM OLD.order_ref OR NEW.gross_eur_cents IS DISTINCT FROM OLD.gross_eur_cents THEN
+    RAISE EXCEPTION 'ORDER_RECEIPT_SOURCE_IMMUTABLE' USING ERRCODE = '42501'; END IF;
+  IF NEW.receipt_snapshot_json IS DISTINCT FROM OLD.receipt_snapshot_json
+     AND (OLD.receipt_snapshot_json IS NOT NULL OR NEW.paid_at IS NULL) THEN
     RAISE EXCEPTION 'ORDER_RECEIPT_SOURCE_IMMUTABLE' USING ERRCODE = '42501'; END IF;
   RETURN NEW;
 END $$;
-CREATE TRIGGER trg_order_receipt_source BEFORE UPDATE ON commerce."order"
-  FOR EACH ROW EXECUTE FUNCTION commerce.guard_order_receipt_source();
+CREATE TRIGGER trg_order_receipt_source BEFORE UPDATE OF order_ref, gross_eur_cents, receipt_snapshot_json
+  ON commerce."order" FOR EACH ROW EXECUTE FUNCTION commerce.guard_order_receipt_source();
 REVOKE ALL ON FUNCTION commerce.guard_order_receipt_source() FROM PUBLIC;
 RESET ROLE;
 
@@ -284,8 +287,8 @@ DROP TRIGGER trg_order_receipt_source ON commerce."order";
 DROP FUNCTION commerce.guard_order_receipt_source();
 DROP INDEX msg.ix_outbox_inflight;
 DROP INDEX msg.ix_dgroup_receipt_pending;
-REVOKE UPDATE (received_at, completed_at) ON msg.telegram_update_dedupe FROM app_core;
-ALTER TABLE msg.telegram_update_dedupe DROP COLUMN completed_at;
+REVOKE UPDATE (received_at, completed_at, undeliverable_class) ON msg.telegram_update_dedupe FROM app_core;
+ALTER TABLE msg.telegram_update_dedupe DROP COLUMN undeliverable_class, DROP COLUMN completed_at;
 DROP TRIGGER trg_application_close_corrections ON apps.application;
 DROP FUNCTION apps.close_corrections_on_application_exit();
 DROP TABLE apps.document_correction_request;

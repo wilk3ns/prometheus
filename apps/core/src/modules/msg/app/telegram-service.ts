@@ -1,6 +1,6 @@
 import { copyText, renderCopy } from '@prometheus/copy';
 import { sha256Hex } from '@prometheus/kernel';
-import { isPermanentTelegramFailure, type TelegramPort } from '@prometheus/infra-ports/telegram';
+import { undeliverableClassOf, type TelegramPort } from '@prometheus/infra-ports/telegram';
 import { verifyCallbackData } from '../domain/callback-data.js';
 import { scrubText } from '../domain/pii-scrubber.js';
 import {
@@ -62,7 +62,8 @@ export class TelegramBot {
     try {
       await this.dispatch(update);
     } catch (error) {
-      if (isPermanentTelegramFailure(error)) {
+      const undeliverableClass = undeliverableClassOf(error);
+      if (undeliverableClass !== null) {
         // a retry cannot succeed: the claim stays, the failure is logged by class only, and Telegram is answered 200
         this.d.log({
           event: 'TELEGRAM_UPDATE_UNDELIVERABLE',
@@ -70,7 +71,7 @@ export class TelegramBot {
           updateId: update.updateId,
           error: error instanceof Error ? error.name : 'unknown',
         });
-        await this.d.store.completeUpdate(update.updateId);
+        await this.d.store.completeUpdate(update.updateId, undeliverableClass);
         return 'UNDELIVERABLE';
       }
       await this.d.store.releaseUpdate(update.updateId);

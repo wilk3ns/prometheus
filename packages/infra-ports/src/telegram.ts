@@ -45,6 +45,15 @@ export class TelegramApiError extends Error {
  * exist or the request is malformed (400, 404). 429, 5xx and a network failure carry no such status and stay transient.
  */
 export function isPermanentTelegramFailure(error: unknown): boolean {
-  if (!(error instanceof TelegramApiError)) return false;
-  return error.status === 400 || error.status === 403 || error.status === 404;
+  return undeliverableClassOf(error) !== null;
+}
+
+/** Why a permanently refused update was undeliverable: the user blocked the bot (FORBIDDEN) or the request itself was refused (BAD_REQUEST). */
+export type TelegramUndeliverableClass = 'FORBIDDEN' | 'BAD_REQUEST';
+
+/** `null` for a transient failure (429, 5xx, network) and for anything that is not a Telegram API refusal. */
+export function undeliverableClassOf(error: unknown): TelegramUndeliverableClass | null {
+  if (!(error instanceof TelegramApiError)) return null;
+  if (error.status === 403) return 'FORBIDDEN';
+  return error.status === 400 || error.status === 404 ? 'BAD_REQUEST' : null;
 }

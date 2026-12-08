@@ -1,5 +1,5 @@
 import { loadOpsConfig } from '@prometheus/config';
-import { connectAsOpsApi, type Database } from '@prometheus/db';
+import { connectAsRefundCli, type Database } from '@prometheus/db';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import {
   CommerceRunner,
@@ -22,7 +22,7 @@ export async function composeRefundApproval(
   log: (event: Record<string, unknown>) => void,
 ): Promise<{ readonly service: RefundApprovalService; readonly db: Database }> {
   const config = loadOpsConfig({ ...env, OPS_DATABASE_URL: env['OPS_API_DATABASE_URL'] });
-  const db = await connectAsOpsApi({
+  const db = await connectAsRefundCli({
     host: config.postgres.host,
     port: config.postgres.port,
     database: config.postgres.database,
