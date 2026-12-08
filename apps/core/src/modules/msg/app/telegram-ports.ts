@@ -17,10 +17,10 @@ export interface LinkedAccount {
 export interface AccountDirectory {
   /**
    * One CAS: binds `chatId` to the account whose live, unexpired link token hashes to `tokenSha256`, consuming the token. `REFUSED` for an
-   * unknown or expired token, an account that cannot be linked (profile incomplete, deletion requested), and a chat already bound to
-   * another account (the unique constraint): the caller cannot tell them apart.
+   * unknown, expired or already spent token and an account that cannot be linked (profile incomplete, deletion requested);
+   * `CHAT_TAKEN` when the chat is already bound to another account (the unique constraint; the token stays unspent).
    */
-  redeemLinkToken(tokenSha256: string, chatId: bigint): Promise<LinkedAccount | 'REFUSED'>;
+  redeemLinkToken(tokenSha256: string, chatId: bigint): Promise<LinkedAccount | 'REFUSED' | 'CHAT_TAKEN'>;
   findByChat(chatId: bigint): Promise<LinkedAccount | null>;
 }
 
@@ -45,7 +45,7 @@ export interface TelegramStore {
   recordInboundTurn(turn: InboundTurn): Promise<void>;
   /** The first message of a chat carried the AI disclosure (EU AI Act Art. 50(1)): stamped once on the thread. */
   markDisclosureShown(applicantId: string): Promise<void>;
-  /** A single-use 15-minute vault upload link; `false` when the applicant already holds too many live ones (the reply is then withheld). */
+  /** A single-use 15-minute vault upload link; `false` when the applicant already holds too many live ones (the reply then carries no minted link). */
   mintUploadLink(applicantId: string, tokenSha256: string): Promise<boolean>;
   redeemUploadLink(applicantId: string, tokenSha256: string): Promise<UploadLinkRedemption>;
   /** STOP: withdraws every marketing consent that is still granted and suppresses the queued marketing messages, in one transaction. */
@@ -60,6 +60,8 @@ export interface TelegramStore {
  */
 export interface CounselorTurnPort {
   handleTurn(turn: {
+    /** `tg:in:<update_id>`: the key `recordInboundTurn` stores the message under; the counselor workflow (M-B1) is keyed by it. */
+    readonly inboundKey: string;
     readonly applicantId: string;
     readonly chatId: bigint;
     readonly locale: Locale;

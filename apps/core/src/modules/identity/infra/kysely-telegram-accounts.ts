@@ -34,8 +34,11 @@ const accountOf = (r: AccountRow): TelegramAccount => ({
 export class KyselyTelegramAccounts {
   constructor(private readonly db: Database) {}
 
-  /** `'REFUSED'` for an unknown or expired token, an account that is incomplete or being deleted, and a chat already bound to another account (23505). */
-  async redeemLinkToken(tokenSha256: string, chatId: bigint): Promise<TelegramAccount | 'REFUSED'> {
+  /** `'REFUSED'` for an unknown, expired or spent token and an account that is incomplete or being deleted; `'CHAT_TAKEN'` for a chat already bound to another account (23505). */
+  async redeemLinkToken(
+    tokenSha256: string,
+    chatId: bigint,
+  ): Promise<TelegramAccount | 'REFUSED' | 'CHAT_TAKEN'> {
     try {
       const r = await sql<AccountRow>`
         UPDATE identity.applicant
@@ -49,7 +52,7 @@ export class KyselyTelegramAccounts {
       const row = r.rows[0];
       return row === undefined ? 'REFUSED' : accountOf(row);
     } catch (error) {
-      if (pgErrorCode(error) === '23505') return 'REFUSED';
+      if (pgErrorCode(error) === '23505') return 'CHAT_TAKEN';
       throw error;
     }
   }

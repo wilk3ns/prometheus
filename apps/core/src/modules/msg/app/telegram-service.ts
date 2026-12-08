@@ -1,6 +1,6 @@
 import { copyText, renderCopy } from '@prometheus/copy';
 import { sha256Hex } from '@prometheus/kernel';
-import type { TelegramPort } from '@prometheus/infra-ports/telegram';
+import { isPermanentTelegramFailure, type TelegramPort } from '@prometheus/infra-ports/telegram';
 import { verifyCallbackData } from '../domain/callback-data.js';
 import { scrubText } from '../domain/pii-scrubber.js';
 import {
@@ -18,7 +18,8 @@ import type {
   TelegramStore,
 } from './telegram-ports.js';
 
-export type UpdateOutcome = 'PROCESSED' | 'DUPLICATE' | 'IGNORED';
+/** `UNDELIVERABLE`: Telegram permanently refused the reply (bot blocked, chat gone); the claim is kept and Telegram must not retry. */
+export type UpdateOutcome = 'PROCESSED' | 'DUPLICATE' | 'IGNORED' | 'UNDELIVERABLE';
 
 export interface TelegramBotDeps {
   readonly telegram: TelegramPort;
@@ -61,6 +62,16 @@ export class TelegramBot {
     try {
       await this.dispatch(update);
     } catch (error) {
+      if (isPermanentTelegramFailure(error)) {
+        // a retry cannot succeed: the claim stays, the failure is logged by class only, and Telegram is answered 200
+        this.d.log({
+          event: 'TELEGRAM_UPDATE_UNDELIVERABLE',
+          severity: 'P3',
+          updateId: update.updateId,
+          error: error instanceof Error ? error.name : 'unknown',
+        });
+        return 'UNDELIVERABLE';
+      }
       await this.d.store.releaseUpdate(update.updateId);
       this.d.log({
         event: 'TELEGRAM_UPDATE_FAILED',
@@ -94,9 +105,11 @@ export class TelegramBot {
       return;
     }
     const token = this.d.newToken();
-    if (!(await this.d.store.mintUploadLink(account.applicantId, sha256Hex(token)))) return;
-    // the token travels in the URL FRAGMENT: it is never sent to a server, so a link scanner cannot redeem it (and it only routes, never authenticates)
-    const uploadUrl = `${this.d.appPublicOrigin}/vault/upload#t=${token}`;
+    const minted = await this.d.store.mintUploadLink(account.applicantId, sha256Hex(token));
+    if (!minted) this.d.log({ event: 'TELEGRAM_UPLOAD_LINK_CAP', severity: 'P3', updateId: update.updateId });
+    // the token travels in the URL FRAGMENT: it is never sent to a server, so a link scanner cannot redeem it (and it only routes, never
+    // authenticates). Past the live-link cap the reply still goes out (the file was deleted), pointing at the upload page without a link.
+    const uploadUrl = `${this.d.appPublicOrigin}/vault/upload${minted ? `#t=${token}` : ''}`;
     await this.send(
       update.chatId,
       renderCopy(account.locale, 'msg.telegram_media_blocked', { upload_url: uploadUrl }, { escape: 'none' }),
@@ -112,8 +125,15 @@ export class TelegramBot {
         command.token !== undefined && ownChat
           ? await this.d.accounts.redeemLinkToken(sha256Hex(command.token), update.chatId)
           : 'REFUSED';
-      if (account === 'REFUSED')
+      if (account === 'CHAT_TAKEN')
         return this.sendUnlinked(update.chatId, localeOfTelegram(update.languageCode));
+      if (account === 'REFUSED') {
+        // a retried or repeated /start (the token is spent) of a chat that is already linked is a greeting, not a refusal
+        const linked = ownChat ? await this.d.accounts.findByChat(update.chatId) : null;
+        if (linked === null || !linked.eligible)
+          return this.sendUnlinked(update.chatId, localeOfTelegram(update.languageCode));
+        return this.greet(update.chatId, linked);
+      }
       return this.greet(update.chatId, account);
     }
     const account = await this.d.accounts.findByChat(update.chatId);
@@ -136,6 +156,7 @@ export class TelegramBot {
       scrubbedText,
     });
     await this.d.counselor.handleTurn({
+      inboundKey: `tg:in:${update.updateId}`,
       applicantId: account.applicantId,
       chatId: update.chatId,
       locale: account.locale,

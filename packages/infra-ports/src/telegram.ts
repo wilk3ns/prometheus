@@ -39,3 +39,12 @@ export class TelegramApiError extends Error {
     this.retryAfterSeconds = options?.retryAfterSeconds;
   }
 }
+
+/**
+ * A refusal that repeating the same call can never fix: the bot was blocked or the user deactivated (403), the chat or message does not
+ * exist or the request is malformed (400, 404). 429, 5xx and a network failure carry no such status and stay transient.
+ */
+export function isPermanentTelegramFailure(error: unknown): boolean {
+  if (!(error instanceof TelegramApiError)) return false;
+  return error.status === 400 || error.status === 403 || error.status === 404;
+}

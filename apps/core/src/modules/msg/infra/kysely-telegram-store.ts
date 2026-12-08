@@ -54,14 +54,21 @@ export class KyselyTelegramStore implements TelegramStore {
   }
 
   async mintUploadLink(applicantId: string, tokenSha256: string): Promise<boolean> {
-    // created_at / expires_at both come from the database clock: chk_deeplink_ttl (<= 15 minutes) can never trip on clock skew
-    const r = await sql`
-      INSERT INTO msg.vault_upload_deeplink (token_hash, applicant_id, created_at, expires_at)
-      SELECT ${tokenSha256}, ${applicantId}::uuid, now(), now() + INTERVAL '15 minutes'
-       WHERE (SELECT count(*) FROM msg.vault_upload_deeplink
-               WHERE applicant_id = ${applicantId}::uuid AND consumed_at IS NULL AND expires_at > now()) < ${MAX_LIVE_UPLOAD_LINKS}
-      RETURNING 1`.execute(this.db);
-    return r.rows.length === 1;
+    // the per-applicant advisory lock serialises concurrent mints, so the count below cannot be read by two deliveries at once
+    // (READ COMMITTED: the statement after the lock sees every link committed before it). created_at / expires_at both come from the
+    // database clock: chk_deeplink_ttl (<= 15 minutes) can never trip on clock skew
+    return runTx(this.db, 'DEFAULT', async (trx) => {
+      await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`tg-upload-link:${applicantId}`}, 0))`.execute(
+        trx,
+      );
+      const r = await sql`
+        INSERT INTO msg.vault_upload_deeplink (token_hash, applicant_id, created_at, expires_at)
+        SELECT ${tokenSha256}, ${applicantId}::uuid, now(), now() + INTERVAL '15 minutes'
+         WHERE (SELECT count(*) FROM msg.vault_upload_deeplink
+                 WHERE applicant_id = ${applicantId}::uuid AND consumed_at IS NULL AND expires_at > now()) < ${MAX_LIVE_UPLOAD_LINKS}
+        RETURNING 1`.execute(trx);
+      return r.rows.length === 1;
+    });
   }
 
   async redeemUploadLink(applicantId: string, tokenSha256: string): Promise<UploadLinkRedemption> {

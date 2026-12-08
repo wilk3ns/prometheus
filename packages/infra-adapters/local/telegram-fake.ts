@@ -30,6 +30,7 @@ export class TelegramFake implements TelegramPort {
   private callbackAnswers: Array<{ callbackQueryId: string; text: string | null }> = [];
   private nextMessageId = 1000;
   private failures = 0;
+  private failureStatus: number | undefined;
   private deleteShouldFail = false;
 
   async sendMessage(
@@ -40,7 +41,10 @@ export class TelegramFake implements TelegramPort {
     await Promise.resolve();
     if (this.failures > 0) {
       this.failures -= 1;
-      throw new TelegramApiError('fake: Telegram unreachable');
+      throw new TelegramApiError(
+        'fake: Telegram unreachable',
+        this.failureStatus === undefined ? {} : { status: this.failureStatus },
+      );
     }
     if (text.length === 0 || text.length > 4096)
       throw new RangeError('a Telegram message is 1..4096 characters');
@@ -70,9 +74,10 @@ export class TelegramFake implements TelegramPort {
     this.callbackAnswers.push({ callbackQueryId, text: text ?? null });
   }
 
-  /** Failure injection: the next `count` sends throw. */
-  failNextSends(count: number): void {
+  /** Failure injection: the next `count` sends throw (a network-style failure, or an HTTP `status` such as 403 or 429). */
+  failNextSends(count: number, status?: number): void {
     this.failures = count;
+    this.failureStatus = status;
   }
 
   failDeletes(on: boolean): void {
