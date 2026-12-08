@@ -10,10 +10,12 @@
  * `tests/e2e/smoke-t6.ts` is a STAGE REGISTRY (TC-19 6): each sub-milestone appends its stage and `pnpm smoke:t6` runs every registered stage in order.
  *   s0 (M-0)  T1-T5 regression anchors + the `dbos_core` canary scan        s1 (M-A1) the e-mail outbox over the real HTTP surface (below)
  *   s2 (M-A1c) a real paid order: the DELIVERED webhook stamps VÕS § 55 within the 60 s budget (measured)
+ *   s2b (M-A2) @PrometheusEduBot over the real webhook: link -> text turn (scrubbed) -> media drop + #t= link -> redeem -> STOP within 60 s
  */
 import { spawn } from 'node:child_process';
-import { createHmac, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { copySha256, copyText, renderCopy } from '@prometheus/copy';
 import { signSvix } from '../../apps/core/src/modules/msg/domain/svix.js';
 import { makeCanaryApplicant, scanDbosCore } from '../../packages/db/test/dbos-canary.js';
 import { extractDocuments } from '../../apps/core/src/modules/apps/domain/blueprint.js';
@@ -390,11 +392,270 @@ async function stageS2(): Promise<void> {
   }
 }
 
+/** The STOP budget (docs/06, ENG-T6 section 4): marketing consent revoked across channels, measured from the webhook POST to the acknowledged reply. */
+const STOP_BUDGET_MS = 60_000;
+
+/**
+ * s2b (M-A2, TC-19 section 6 exit gate): @PrometheusEduBot against the REAL core process (dist) and the recording Telegram fake. A signed-in
+ * student mints the link, `/start <token>` binds the chat (welcome + AI disclosure), a text with a card number and a FIN is stored scrubbed,
+ * a photo is dropped (deleted, nothing stored) and answered with a #t= fragment link that the student redeems once, and STOP revokes every
+ * marketing consent inside the 60 s budget. Every Telegram call is read back from `GET /api/v1/dev/telegram/sent`.
+ */
+async function stageS2b(): Promise<void> {
+  const core = spawn(process.execPath, [CORE], {
+    cwd: ROOT,
+    env: { ...process.env, CORE_HTTP_PORT: PORT, CORE_SWEEP_INTERVAL_MS: '0' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let coreErr = '';
+  core.stderr?.on('data', (d: Buffer) => {
+    coreErr = (coreErr + d.toString()).slice(-4_000);
+  });
+  const webhookSecret = secret('telegram_webhook_secret').trim();
+  const chat = 2_000_000_000 + Math.floor(Math.random() * 900_000_000);
+  let updateId = Date.now() % 1_000_000_000;
+  const send = async (extra: Record<string, unknown>) => {
+    updateId += 1;
+    const res = await fetch(`${BASE}/api/v1/webhooks/telegram`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-telegram-bot-api-secret-token': webhookSecret,
+        connection: 'close',
+      },
+      body: JSON.stringify({
+        update_id: updateId,
+        message: {
+          message_id: updateId % 1_000_000,
+          date: Math.floor(Date.now() / 1000),
+          from: { id: chat, is_bot: false, language_code: 'en' },
+          chat: { id: chat, type: 'private' },
+          ...extra,
+        },
+      }),
+    });
+    return { status: res.status, json: (await res.json().catch(() => ({}))) as Record<string, unknown> };
+  };
+  interface Sent {
+    messages: Array<{ chatId: string; text: string }>;
+    deleted: Array<{ chatId: string; messageId: number }>;
+  }
+  const sent = async (): Promise<{ messages: string[]; deleted: number }> => {
+    const res = await api('GET', '/api/v1/dev/telegram/sent');
+    const log = res.body as unknown as Sent;
+    const mine = log.messages.filter((m) => m.chatId === String(chat));
+    return {
+      messages: mine.map((m) => m.text),
+      deleted: log.deleted.filter((d) => d.chatId === String(chat)).length,
+    };
+  };
+  const sha = (value: string): string => createHash('sha256').update(value).digest('hex');
+  let applicantId = '';
+  try {
+    await step('s2b.1 start apps/core (dist)', () =>
+      waitFor('core /healthz', 30_000, async () => {
+        if (core.exitCode !== null) throw new StepFailed(`core exited early (code ${core.exitCode})`);
+        try {
+          return (await fetch(`${BASE}/healthz`)).ok ? true : undefined;
+        } catch {
+          return undefined;
+        }
+      }),
+    );
+    const s = await step(
+      's2b.2 student: sign-in, Profile Gate, marketing consents granted on Telegram, WhatsApp and e-mail',
+      async () => {
+        const student = await signIn('tg', '203.0.113.71');
+        expectStatus(
+          await completeProfile(student, { fullNameLatin: 'Elchin Mammadov', dob: '1999-05-04' }),
+          200,
+          'profile',
+        );
+        expectStatus(
+          await api('PUT', '/api/v1/account/consents', {
+            token: student.token,
+            body: {
+              locale: 'en',
+              consents: (['telegram', 'whatsapp', 'email'] as const).map((c) => ({
+                kind: `MARKETING_${c.toUpperCase()}`,
+                granted: true,
+                copy_key: `auth.consent.marketing_${c}`,
+                copy_sha256: copySha256(
+                  'en',
+                  `auth.consent.marketing_${c}` as 'auth.consent.marketing_email',
+                ),
+              })),
+            },
+          }),
+          200,
+          'consents',
+        );
+        applicantId = student.applicantId;
+        return student;
+      },
+    );
+    await step(
+      's2b.3 a forged secret token is 401; /start <token> links the chat and delivers welcome + AI disclosure verbatim',
+      async () => {
+        const forged = await fetch(`${BASE}/api/v1/webhooks/telegram`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-telegram-bot-api-secret-token': 'forged',
+            connection: 'close',
+          },
+          body: '{}',
+        });
+        check(forged.status === 401, 'forged secret token is 401', forged.status);
+        const minted = expectStatus(
+          await api('POST', '/api/v1/account/telegram-link', { token: s.token, idem: true }),
+          201,
+          'telegram-link',
+        ).body;
+        const token = new URL(String(minted['deep_link'])).searchParams.get('start') ?? '';
+        const res = await send({ text: `/start ${token}` });
+        check(res.status === 200 && res.json['outcome'] === 'PROCESSED', '/start processed', res);
+        const log = await sent();
+        check(
+          log.messages.length === 2 &&
+            log.messages[0] ===
+              renderCopy('en', 'msg.welcome', { first_name: 'Elchin' }, { escape: 'none' }) &&
+            log.messages[1] === copyText('en', 'msg.counselor_ai_disclosure'),
+          'welcome then AI disclosure, verbatim',
+          log.messages,
+        );
+        check(
+          adminQuery(`SELECT telegram_chat_id FROM identity.applicant WHERE id = '${applicantId}'`) ===
+            String(chat),
+          'chat bound',
+        );
+      },
+    );
+    await step(
+      's2b.4 text turn (stub): the card number and the FIN are scrubbed BEFORE the database; the stub says nothing',
+      async () => {
+        const before = (await sent()).messages.length;
+        const res = await send({
+          text: 'my card 4111 1111 1111 1111 and fin 5ARXXK7: when is the WUT deadline?',
+        });
+        check(res.status === 200, 'text turn accepted', res);
+        check(
+          adminQuery(
+            `SELECT content_scrubbed FROM msg.conversation_message WHERE applicant_id = '${applicantId}'`,
+          ) === 'my card [CARD] and fin [FIN]: when is the WUT deadline?',
+          'the stored message is the scrubbed one',
+        );
+        check((await sent()).messages.length === before, 'the M-A2 counselor stub sends nothing');
+      },
+    );
+    await step(
+      's2b.5 media drop: a photo with a caption is deleted, nothing is stored, the reply carries a #t= link; the student redeems it once (then 410)',
+      async () => {
+        const before = await sent();
+        const res = await send({
+          photo: [{ file_id: 'AgACsmoke', file_unique_id: 'u', width: 1, height: 1 }],
+          caption: 'smoke passport page',
+        });
+        check(res.status === 200 && res.json['outcome'] === 'PROCESSED', 'media processed', res);
+        const after = await sent();
+        check(after.deleted === before.deleted + 1, 'the message was deleted (best effort)', after);
+        const reply = after.messages.at(-1) ?? '';
+        const link = /(https?:\/\/\S+)/.exec(reply)?.[1] ?? '';
+        const token = new URL(link).hash.replace(/^#t=/, '');
+        check(
+          /^[A-Za-z0-9_-]{43}$/.test(token) && new URL(link).search === '',
+          'a #t= FRAGMENT link, 256-bit token',
+          link,
+        );
+        check(
+          reply === renderCopy('en', 'msg.telegram_media_blocked', { upload_url: link }, { escape: 'none' }),
+          'msg.telegram_media_blocked verbatim',
+        );
+        for (const table of [
+          'msg.conversation_message',
+          'msg.telegram_update_dedupe',
+          'msg.vault_upload_deeplink',
+        ])
+          check(
+            adminQuery(
+              `SELECT count(*) FROM ${table} t WHERE t::text ILIKE '%smoke passport%' OR t::text LIKE '%AgACsmoke%'`,
+            ) === '0',
+            `${table} holds no caption or file id`,
+          );
+        check(
+          adminQuery(
+            `SELECT count(*) FROM msg.vault_upload_deeplink WHERE token_hash = '${sha(token)}' AND applicant_id = '${applicantId}' AND consumed_at IS NULL`,
+          ) === '1',
+          'the link row holds only the token hash',
+        );
+        const first = await api('POST', '/api/v1/vault/upload-links/redeem', {
+          token: s.token,
+          body: { token },
+        });
+        check(first.status === 200 && first.body['route'] === 'VAULT_UPLOAD', 'redeemed once', first);
+        check(
+          (await api('POST', '/api/v1/vault/upload-links/redeem', { token: s.token, body: { token } }))
+            .status === 410,
+          'a spent link is 410',
+        );
+      },
+    );
+    await step(
+      's2b.6 STOP revokes marketing consent on every channel inside the 60 s budget and is acknowledged',
+      async () => {
+        const started = Date.now();
+        const res = await send({ text: 'STOP' });
+        const reply = (await sent()).messages.at(-1);
+        const elapsedMs = Date.now() - started;
+        check(res.status === 200, 'STOP accepted', res);
+        check(
+          reply === copyText('en', 'msg.marketing_unsubscribed'),
+          'msg.marketing_unsubscribed verbatim',
+          reply,
+        );
+        for (const c of ['TELEGRAM', 'WHATSAPP', 'EMAIL'])
+          check(
+            adminQuery(
+              `SELECT granted FROM identity.consent_record WHERE applicant_id = '${applicantId}' AND consent_kind = 'MARKETING_${c}' ORDER BY created_at DESC, id DESC LIMIT 1`,
+            ) === 'f',
+            `MARKETING_${c} withdrawn`,
+          );
+        log(`  STOP -> consents withdrawn and acknowledged in ${elapsedMs} ms (budget ${STOP_BUDGET_MS} ms)`);
+        check(elapsedMs <= STOP_BUDGET_MS, 'STOP inside the 60 s budget', elapsedMs);
+      },
+    );
+    await step(
+      's2b.7 canary scan: dbos_core holds nothing of the chat, and msg.* holds no raw card number or FIN',
+      () => {
+        for (const piece of ['4111 1111', '5ARXXK7'])
+          for (const table of ['msg.conversation_message', 'msg.conversation_thread', 'msg.outbox'])
+            check(
+              adminQuery(`SELECT count(*) FROM ${table} t WHERE t::text LIKE '%${piece}%'`) === '0',
+              `${table} holds no ${piece}`,
+            );
+        const hits = scanDbosCore(adminQuery, [makeCanaryApplicant()]);
+        check(hits.length === 0, 'dbos_core canary scan = 0 hits', hits.slice(0, 5));
+      },
+    );
+  } catch (error) {
+    if (coreErr !== '') log(`core stderr tail: ${coreErr.slice(-1_500)}`);
+    throw error;
+  } finally {
+    core.kill();
+    await sleep(300);
+    if (applicantId !== '')
+      adminQuery(
+        `SET session_replication_role = replica; DELETE FROM msg.outbox WHERE applicant_id = '${applicantId}'; DELETE FROM identity.applicant WHERE id = '${applicantId}'`,
+      );
+  }
+}
+
 /** The stage registry: a sub-milestone appends its stage here, in order. */
 const STAGES: ReadonlyArray<{ readonly id: string; readonly run: () => Promise<void> }> = [
   { id: 's0', run: stageS0 },
   { id: 's1', run: stageS1 },
   { id: 's2', run: stageS2 },
+  { id: 's2b', run: stageS2b },
 ];
 
 async function main(): Promise<void> {
