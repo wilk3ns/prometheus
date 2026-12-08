@@ -1,0 +1,433 @@
+import { randomBytes } from 'node:crypto';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { copyText, renderCopy, type Locale } from '@prometheus/copy';
+import { TelegramFake } from '@prometheus/infra-adapters/local';
+import { sha256Hex } from '@prometheus/kernel';
+import { signCallbackData } from '../src/modules/msg/domain/callback-data.js';
+import { TelegramBot } from '../src/modules/msg/app/telegram-service.js';
+import type {
+  AccountDirectory,
+  CallbackAction,
+  InboundTurn,
+  LinkedAccount,
+  TelegramStore,
+} from '../src/modules/msg/app/telegram-ports.js';
+
+const dump = (value: unknown): string =>
+  JSON.stringify(value, (_k, v: unknown) =>
+    typeof v === 'bigint' ? v.toString() : v instanceof Set ? [...v] : v,
+  );
+
+const ORIGIN = 'https://app.prometheus.test';
+const CHAT = 5150n;
+const APPLICANT = '0190a1b2-0000-7000-8000-0000000000a1';
+const account = (over: Partial<LinkedAccount> = {}): LinkedAccount => ({
+  applicantId: APPLICANT,
+  firstName: 'Aysel',
+  locale: 'ru',
+  eligible: true,
+  ...over,
+});
+
+const textUpdate = (
+  updateId: number,
+  text: string,
+  over: { chat?: number; from?: number; lang?: string } = {},
+) => ({
+  update_id: updateId,
+  message: {
+    message_id: updateId * 10,
+    date: 1,
+    text,
+    from: { id: over.from ?? 5150, is_bot: false, language_code: over.lang ?? 'en' },
+    chat: { id: over.chat ?? 5150, type: 'private' },
+  },
+});
+const photoUpdate = (updateId: number, lang = 'en') => ({
+  update_id: updateId,
+  message: {
+    message_id: updateId * 10,
+    date: 1,
+    photo: [{ file_id: 'f' }],
+    caption: 'my passport page',
+    from: { id: 5150, is_bot: false, language_code: lang },
+    chat: { id: 5150, type: 'private' },
+  },
+});
+
+class MemoryStore implements TelegramStore {
+  claimed = new Set<number>();
+  turns: InboundTurn[] = [];
+  disclosed: string[] = [];
+  minted: Array<{ applicantId: string; tokenSha256: string }> = [];
+  withdrawn: string[] = [];
+  mintAllowed = true;
+  claimUpdate(id: number): Promise<boolean> {
+    if (this.claimed.has(id)) return Promise.resolve(false);
+    this.claimed.add(id);
+    return Promise.resolve(true);
+  }
+  releaseUpdate(id: number): Promise<void> {
+    this.claimed.delete(id);
+    return Promise.resolve();
+  }
+  recordInboundTurn(turn: InboundTurn): Promise<void> {
+    this.turns.push(turn);
+    return Promise.resolve();
+  }
+  markDisclosureShown(applicantId: string): Promise<void> {
+    this.disclosed.push(applicantId);
+    return Promise.resolve();
+  }
+  mintUploadLink(applicantId: string, tokenSha256: string): Promise<boolean> {
+    if (this.mintAllowed) this.minted.push({ applicantId, tokenSha256 });
+    return Promise.resolve(this.mintAllowed);
+  }
+  redeemUploadLink(): Promise<'REDEEMED'> {
+    return Promise.resolve('REDEEMED');
+  }
+  withdrawAllMarketing(applicantId: string): Promise<{ withdrawnKinds: number }> {
+    this.withdrawn.push(applicantId);
+    return Promise.resolve({ withdrawnKinds: 3 });
+  }
+  purgeExpired(): Promise<{ updates: number; links: number }> {
+    return Promise.resolve({ updates: 0, links: 0 });
+  }
+}
+
+interface Rig {
+  readonly bot: TelegramBot;
+  readonly telegram: TelegramFake;
+  readonly store: MemoryStore;
+  readonly counselorTurns: Array<{ applicantId: string; scrubbedText: string; locale: Locale }>;
+  readonly redeemed: Array<{ sha: string; chatId: bigint }>;
+  readonly actions: Array<{ applicantId: string; payload: string }>;
+  readonly logs: Array<Record<string, unknown>>;
+  readonly key: Buffer;
+  readonly linkable: Map<string, LinkedAccount>;
+  chats: Map<bigint, LinkedAccount>;
+}
+
+function rig(): Rig {
+  const telegram = new TelegramFake();
+  const store = new MemoryStore();
+  const counselorTurns: Rig['counselorTurns'] = [];
+  const redeemed: Rig['redeemed'] = [];
+  const actions: Rig['actions'] = [];
+  const logs: Rig['logs'] = [];
+  const key = randomBytes(32);
+  const chats = new Map<bigint, LinkedAccount>([[CHAT, account()]]);
+  const linkable = new Map<string, LinkedAccount>();
+  const accounts: AccountDirectory = {
+    redeemLinkToken(sha, chatId) {
+      redeemed.push({ sha, chatId });
+      const found = linkable.get(sha);
+      if (found === undefined) return Promise.resolve('REFUSED');
+      linkable.delete(sha);
+      return Promise.resolve(found);
+    },
+    findByChat: (chatId) => Promise.resolve(chats.get(chatId) ?? null),
+  };
+  const mute: CallbackAction = (ctx) => {
+    actions.push({ applicantId: ctx.applicantId, payload: ctx.payload });
+    return Promise.resolve();
+  };
+  let minted = 0;
+  const bot = new TelegramBot({
+    telegram,
+    accounts,
+    store,
+    counselor: {
+      handleTurn: (turn) => {
+        counselorTurns.push({
+          applicantId: turn.applicantId,
+          scrubbedText: turn.scrubbedText,
+          locale: turn.locale,
+        });
+        return Promise.resolve();
+      },
+    },
+    callbackKey: key,
+    callbackActions: new Map([['mute', mute]]),
+    appPublicOrigin: ORIGIN,
+    newToken: () => Buffer.from(`token-${(minted += 1)}`.padEnd(32, '0')).toString('base64url'),
+    log: (event) => logs.push(event),
+  });
+  return { bot, telegram, store, counselorTurns, redeemed, actions, logs, key, linkable, chats };
+}
+
+describe('[T6-M-A2][F-26][F-18] the Telegram bot', () => {
+  let r: Rig;
+  beforeEach(() => {
+    r = rig();
+  });
+
+  describe('unlinked chats: static text, 0 model calls, nothing stored', () => {
+    it('CONTROL: the same text from a LINKED chat reaches the counselor stub', async () => {
+      await r.bot.handleUpdate(textUpdate(1, 'What are the deadlines?'));
+      expect(r.counselorTurns).toHaveLength(1);
+      expect(r.store.turns).toHaveLength(1);
+    });
+
+    it('a text from an unlinked chat gets msg.telegram_unlinked verbatim (locale from Telegram language_code, portal url filled) and nothing else', async () => {
+      await r.bot.handleUpdate(textUpdate(2, 'hello', { chat: 999, from: 999, lang: 'ru-RU' }));
+      expect(r.telegram.log().messages).toEqual([
+        expect.objectContaining({
+          chatId: '999',
+          text: renderCopy('ru', 'msg.telegram_unlinked', { portal_url: ORIGIN }, { escape: 'none' }),
+        }),
+      ]);
+      expect(r.counselorTurns).toHaveLength(0);
+      expect(r.store.turns).toHaveLength(0);
+    });
+
+    it('an unsupported Telegram language falls back to the platform default (az)', async () => {
+      await r.bot.handleUpdate(textUpdate(3, 'hi', { chat: 998, from: 998, lang: 'de' }));
+      expect(r.telegram.log().messages[0]?.text).toBe(
+        renderCopy('az', 'msg.telegram_unlinked', { portal_url: ORIGIN }, { escape: 'none' }),
+      );
+    });
+
+    it('a linked chat whose profile is incomplete or being deleted is treated as unlinked (0 counselor calls)', async () => {
+      r.chats.set(CHAT, account({ eligible: false }));
+      await r.bot.handleUpdate(textUpdate(4, 'hello'));
+      expect(r.telegram.log().messages[0]?.text).toBe(
+        renderCopy('en', 'msg.telegram_unlinked', { portal_url: ORIGIN }, { escape: 'none' }),
+      );
+      expect(r.counselorTurns).toHaveLength(0);
+      expect(r.store.turns).toHaveLength(0);
+    });
+  });
+
+  describe('scrubbing happens before storage and before the counselor', () => {
+    it('a text with a card number, an IBAN, a FIN and a passport number reaches the store and the counselor only scrubbed', async () => {
+      const raw =
+        'card 4111 1111 1111 1111 iban AZ21NABZ00000000137010001944 fin 5ARXXK7 passport AA1234567 question: when is the deadline?';
+      await r.bot.handleUpdate(textUpdate(5, raw));
+      const seen = dump([r.store.turns, r.counselorTurns]);
+      for (const secret of ['4111', 'NABZ0000', '5ARXXK7', 'AA1234567']) expect(seen).not.toContain(secret);
+      expect(r.store.turns[0]?.scrubbedText).toBe(
+        'card [CARD] iban [IBAN] fin [FIN] passport [PASSPORT] question: when is the deadline?',
+      );
+      expect(r.counselorTurns[0]?.scrubbedText).toBe(r.store.turns[0]?.scrubbedText);
+      expect(r.counselorTurns[0]?.locale).toBe('ru');
+    });
+  });
+
+  describe('the synchronous media firewall', () => {
+    it('linked chat: the message is deleted, nothing is stored, and the reply is msg.telegram_media_blocked with a #t= fragment link whose token is the one minted', async () => {
+      await r.bot.handleUpdate(photoUpdate(10));
+      const log = r.telegram.log();
+      expect(log.deleted).toEqual([{ chatId: '5150', messageId: 100 }]);
+      expect(r.store.turns).toHaveLength(0);
+      expect(r.counselorTurns).toHaveLength(0);
+      const reply = log.messages[0]?.text ?? '';
+      const link = /(https:\/\/\S+)/.exec(reply)?.[1] ?? '';
+      const url = new URL(link);
+      expect(url.origin + url.pathname).toBe(`${ORIGIN}/vault/upload`);
+      expect(url.search).toBe('');
+      const token = url.hash.replace(/^#t=/, '');
+      expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      expect(r.store.minted).toEqual([{ applicantId: APPLICANT, tokenSha256: sha256Hex(token) }]);
+      expect(reply).toBe(
+        renderCopy('ru', 'msg.telegram_media_blocked', { upload_url: link }, { escape: 'none' }),
+      );
+      // the caption ("my passport page") is nowhere
+      expect(dump([r.store, r.logs, log])).not.toContain('my passport page');
+    });
+
+    it('an unlinked chat: the message is still deleted, the reply is the static unlinked text, and no link is minted', async () => {
+      r.chats.delete(CHAT);
+      await r.bot.handleUpdate(photoUpdate(11, 'en'));
+      expect(r.telegram.log().deleted).toHaveLength(1);
+      expect(r.store.minted).toHaveLength(0);
+      expect(r.telegram.log().messages[0]?.text).toBe(
+        renderCopy('en', 'msg.telegram_unlinked', { portal_url: ORIGIN }, { escape: 'none' }),
+      );
+    });
+
+    it('a failing deleteMessage never blocks the reply (best effort)', async () => {
+      r.telegram.failDeletes(true);
+      await r.bot.handleUpdate(photoUpdate(12));
+      expect(r.telegram.log().deleted).toHaveLength(0);
+      expect(r.telegram.log().messages).toHaveLength(1);
+    });
+
+    it('a flood of media past the live-link cap deletes the messages and withholds the reply', async () => {
+      r.store.mintAllowed = false;
+      await r.bot.handleUpdate(photoUpdate(13));
+      expect(r.telegram.log().deleted).toHaveLength(1);
+      expect(r.telegram.log().messages).toHaveLength(0);
+    });
+
+    it('an edited message with media is firewalled like a new one', async () => {
+      const edited = { update_id: 14, edited_message: { ...photoUpdate(14).message, edit_date: 5 } };
+      await r.bot.handleUpdate(edited);
+      expect(r.telegram.log().deleted).toHaveLength(1);
+      expect(r.telegram.log().messages).toHaveLength(1);
+    });
+  });
+
+  describe('account link: /start <token> from the student`s own private chat', () => {
+    const token = randomBytes(32).toString('base64url');
+
+    it('CONTROL: a live token links, and the first turn is msg.welcome then msg.counselor_ai_disclosure, verbatim, in the stored locale', async () => {
+      r.chats.clear();
+      r.linkable.set(sha256Hex(token), account({ locale: 'az', firstName: 'Nigar' }));
+      await r.bot.handleUpdate(textUpdate(20, `/start ${token}`));
+      expect(r.redeemed).toEqual([{ sha: sha256Hex(token), chatId: CHAT }]);
+      expect(r.telegram.log().messages.map((m) => m.text)).toEqual([
+        renderCopy('az', 'msg.welcome', { first_name: 'Nigar' }, { escape: 'none' }),
+        copyText('az', 'msg.counselor_ai_disclosure'),
+      ]);
+      expect(r.store.disclosed).toEqual([APPLICANT]);
+      expect(r.counselorTurns).toHaveLength(0);
+    });
+
+    it('an unknown, expired or already used token is the static unlinked text (single use: the second redemption is refused)', async () => {
+      r.chats.clear();
+      r.linkable.set(sha256Hex(token), account());
+      await r.bot.handleUpdate(textUpdate(21, `/start ${token}`));
+      await r.bot.handleUpdate(textUpdate(22, `/start ${token}`));
+      await r.bot.handleUpdate(textUpdate(23, '/start'));
+      await r.bot.handleUpdate(textUpdate(24, '/start not-a-token'));
+      const texts = r.telegram.log().messages.map((m) => m.text);
+      const unlinked = renderCopy('en', 'msg.telegram_unlinked', { portal_url: ORIGIN }, { escape: 'none' });
+      expect(texts.slice(2)).toEqual([unlinked, unlinked, unlinked]);
+      // a malformed token never reaches the database
+      expect(r.redeemed).toHaveLength(2);
+    });
+
+    it('a /start whose sender is not the chat is refused WITHOUT touching the token (from.id must equal chat.id)', async () => {
+      r.chats.clear();
+      r.linkable.set(sha256Hex(token), account());
+      await r.bot.handleUpdate(textUpdate(25, `/start ${token}`, { chat: 5150, from: 7777 }));
+      expect(r.redeemed).toHaveLength(0);
+      expect(r.telegram.log().messages).toHaveLength(1);
+      expect(r.telegram.log().messages[0]?.text).toBe(
+        renderCopy('en', 'msg.telegram_unlinked', { portal_url: ORIGIN }, { escape: 'none' }),
+      );
+      expect(r.linkable.size).toBe(1);
+    });
+  });
+
+  describe('STOP: marketing consent is revoked across channels and acknowledged', () => {
+    it.each(['STOP', '/stop', 'DAYANDIR', 'СТОП'])(
+      '"%s" withdraws every marketing consent and replies msg.marketing_unsubscribed in the stored locale',
+      async (word) => {
+        await r.bot.handleUpdate(textUpdate(30, word));
+        expect(r.store.withdrawn).toEqual([APPLICANT]);
+        expect(r.telegram.log().messages.map((m) => m.text)).toEqual([
+          copyText('ru', 'msg.marketing_unsubscribed'),
+        ]);
+        expect(r.counselorTurns).toHaveLength(0);
+        expect(r.store.turns).toHaveLength(0);
+      },
+    );
+
+    it('STOP is honoured even when the profile is not eligible for the counselor', async () => {
+      r.chats.set(CHAT, account({ eligible: false }));
+      await r.bot.handleUpdate(textUpdate(31, 'stop'));
+      expect(r.store.withdrawn).toEqual([APPLICANT]);
+    });
+
+    it('CONTROL: a sentence containing stop is a counselor question, not an opt-out', async () => {
+      await r.bot.handleUpdate(textUpdate(32, 'how do I stop my application?'));
+      expect(r.store.withdrawn).toHaveLength(0);
+      expect(r.counselorTurns).toHaveLength(1);
+    });
+
+    it('STOP from an unlinked chat withdraws nothing (there is no account) and answers with the static text', async () => {
+      r.chats.clear();
+      await r.bot.handleUpdate(textUpdate(33, 'STOP'));
+      expect(r.store.withdrawn).toHaveLength(0);
+      expect(r.telegram.log().messages).toHaveLength(1);
+    });
+  });
+
+  describe('update_id dedupe and failure', () => {
+    it('a replayed update is answered DUPLICATE and does nothing twice', async () => {
+      expect(await r.bot.handleUpdate(textUpdate(40, 'hello'))).toBe('PROCESSED');
+      expect(await r.bot.handleUpdate(textUpdate(40, 'hello'))).toBe('DUPLICATE');
+      expect(r.counselorTurns).toHaveLength(1);
+    });
+
+    it('a processing failure releases the claim, rethrows (so Telegram retries) and the retry is processed', async () => {
+      r.telegram.failNextSends(1);
+      await expect(r.bot.handleUpdate(photoUpdate(41))).rejects.toThrow();
+      expect(r.store.claimed.has(41)).toBe(false);
+      expect(await r.bot.handleUpdate(photoUpdate(41))).toBe('PROCESSED');
+      expect(r.telegram.log().messages).toHaveLength(1);
+    });
+
+    it('ignored updates (groups, unknown kinds, edited text) claim nothing and send nothing', async () => {
+      const group = {
+        update_id: 42,
+        message: { ...textUpdate(42, 'hi').message, chat: { id: -100, type: 'group' } },
+      };
+      expect(await r.bot.handleUpdate(group)).toBe('IGNORED');
+      expect(await r.bot.handleUpdate({ update_id: 43, channel_post: {} })).toBe('IGNORED');
+      expect(r.store.claimed.size).toBe(0);
+      expect(r.telegram.log().messages).toHaveLength(0);
+    });
+  });
+
+  describe('signed callback_query data (applicant-bound)', () => {
+    const callback = (updateId: number, data: string) => ({
+      update_id: updateId,
+      callback_query: {
+        id: `cb${updateId}`,
+        from: { id: 5150 },
+        message: { message_id: 1, chat: { id: 5150, type: 'private' } },
+        data,
+      },
+    });
+
+    it('CONTROL: a value signed for this applicant runs its action with the payload and is answered', async () => {
+      await r.bot.handleUpdate(callback(50, signCallbackData(r.key, APPLICANT, 'mute', 'app_1')));
+      expect(r.actions).toEqual([{ applicantId: APPLICANT, payload: 'app_1' }]);
+      expect(r.telegram.log().answers).toEqual([{ callbackQueryId: 'cb50', text: null }]);
+    });
+
+    it('a value signed for ANOTHER applicant, a forged value and an unregistered action run nothing, and are still answered', async () => {
+      const other = '0190a1b2-0000-7000-8000-0000000000b2';
+      await r.bot.handleUpdate(callback(51, signCallbackData(r.key, other, 'mute', 'app_1')));
+      await r.bot.handleUpdate(callback(52, 'mute:app_1:AAAAAAAAAAAAAAAAAAAAAA'));
+      await r.bot.handleUpdate(callback(53, signCallbackData(r.key, APPLICANT, 'unknown', 'x')));
+      await r.bot.handleUpdate(callback(54, signCallbackData(randomBytes(32), APPLICANT, 'mute', 'x')));
+      expect(r.actions).toHaveLength(0);
+      expect(r.telegram.log().answers.map((a) => a.callbackQueryId)).toEqual([
+        'cb51',
+        'cb52',
+        'cb53',
+        'cb54',
+      ]);
+    });
+
+    it('a callback from a chat that is not linked runs nothing', async () => {
+      r.chats.clear();
+      await r.bot.handleUpdate(callback(55, signCallbackData(r.key, APPLICANT, 'mute', 'x')));
+      expect(r.actions).toHaveLength(0);
+      expect(r.telegram.log().answers).toHaveLength(1);
+    });
+  });
+
+  describe('logging allowlist', () => {
+    it('operational events carry the update id and the kind only: never a text, a caption, a chat id or a file id', async () => {
+      await r.bot.handleUpdate(textUpdate(60, 'my secret question about 5ARXXK7'));
+      await r.bot.handleUpdate(photoUpdate(61));
+      expect(r.logs).toEqual([
+        { event: 'TELEGRAM_UPDATE', updateId: 60, kind: 'TEXT' },
+        { event: 'TELEGRAM_UPDATE', updateId: 61, kind: 'BLOCKED_MEDIA' },
+      ]);
+    });
+
+    it('a failure is logged with the error class only', async () => {
+      r.telegram.failNextSends(1);
+      await expect(r.bot.handleUpdate(photoUpdate(62))).rejects.toThrow();
+      expect(r.logs).toEqual([
+        { event: 'TELEGRAM_UPDATE_FAILED', severity: 'P2', updateId: 62, error: 'TelegramApiError' },
+      ]);
+    });
+  });
+});

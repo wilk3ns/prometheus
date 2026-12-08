@@ -261,6 +261,43 @@ describe('[T6-M-A1c][TC-26 sections 1-2] msg imports no module; the mail transpo
       );
   }, 120_000);
 
+  it.each([
+    ['commerce', 'apps/core/src/modules/commerce/app'],
+    ['identity', 'apps/core/src/modules/identity/app'],
+    ['ops', 'apps/core/src/modules/ops/app'],
+    ['http', 'apps/core/src/http'],
+  ])(
+    '[T6-M-A2] %s importing @prometheus/infra-ports/telegram fails telegram-port-importers',
+    (name, dir) => {
+      const bad = cruise(
+        fixture(
+          dir,
+          `dc-fixture-telegram-${name}.ts`,
+          "import type { TelegramPort } from '@prometheus/infra-ports/telegram';\nexport type X = TelegramPort;\n",
+        ),
+      );
+      expect(bad.status).not.toBe(0);
+      expect(bad.out).toContain('telegram-port-importers');
+    },
+    120_000,
+  );
+
+  it('[T6-M-A2] CONTROL: the named importers pass the rule, and the production composition reaches neither the local adapters nor the fake', () => {
+    for (const real of [
+      'apps/core/src/modules/msg/app/telegram-service.ts',
+      'apps/core/src/composition/adapters.ts',
+      'packages/infra-adapters/telegram/bot-api.ts',
+      'packages/infra-adapters/local/telegram-fake.ts',
+    ])
+      expect(cruise(join(ROOT, real)).out, real).not.toContain('telegram-port-importers');
+    const prod = cruise(join(ROOT, 'apps/core/src/composition/prod.ts'));
+    expect(prod.status).toBe(0);
+    expect(prod.out).not.toContain('prod-composition-never-local');
+    expect(readFileSync(join(ROOT, 'apps/core/src/composition/prod.ts'), 'utf8')).not.toMatch(
+      /TelegramFake|telegram-fake|from '@prometheus\/infra-adapters\/local'/,
+    );
+  }, 120_000);
+
   it('the barrel of infra-ports no longer exports the transport', () => {
     expect(readFileSync(join(ROOT, 'packages/infra-ports/src/index.ts'), 'utf8')).not.toMatch(
       /mail-transport|MailTransportPort/,
