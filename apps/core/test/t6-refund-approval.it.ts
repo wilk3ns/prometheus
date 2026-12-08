@@ -7,6 +7,8 @@ import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { connectAsOpsApi, pgErrorCode, runTx, type Database } from '@prometheus/db';
 import { adminSql, itConnection } from '@prometheus/db/testing';
+import { withRawLogin } from '../../../packages/db/test/raw-login.js';
+import { captureEvents } from './support/voice-it.js';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import { call, openHarness, type Harness, type Session } from './support/core-it.js';
 import { commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
@@ -751,6 +753,85 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
       const after = await legs(seeded.requestId);
       expect(after.every((l) => l.released_at !== null && l.status !== 'AWAITING_APPROVAL')).toBe(true);
     });
+  });
+
+  // ---- R5: an order FAILED after a charge ------------------------------------------------------------------------------------
+
+  it('[R5][TC-20 2.10 t7] a price-MISMATCH payment FAILS the order and opens a PAYMENT_INTEGRITY request with a P0 ticket (amount = the vendor charge); the credits stay RESERVED, the healer neither heals nor pages while it waits; a second ORDER_PAID for the intent is DONE; nothing is sent until approval', async () => {
+    const s = await c.buyer('ra-r5');
+    await c.earn(s.applicantId, 'SWAP_CREDIT', 2300);
+    const { orderId, intentId } = await c.placeOrder(s, [cat.t2, cat.t3]);
+    c.fake().tamper(intentId, { amountCents: 100n, pricedSha256: '0'.repeat(64) });
+    const mark = c.fake().refunds.length;
+    expect((await c.pay(intentId)).status).toBe(200);
+    expect((await c.orderRow(orderId)).status).toBe('FAILED');
+    const req = await db()
+      .selectFrom('commerce.refund_approval_request')
+      .selectAll()
+      .where('group_key', '=', `pi:${intentId}`)
+      .executeTakeFirstOrThrow();
+    expect(req).toMatchObject({
+      category: 'PAYMENT_INTEGRITY',
+      status: 'PENDING_APPROVAL',
+      amount_eur_cents: '100',
+    });
+    expect((await tickets(`refund-approval:${req.id}`))[0]).toMatchObject({ priority: 'P0', status: 'OPEN' });
+    expect((await legs(req.id)).map((l) => l.status)).toEqual(['AWAITING_APPROVAL']);
+    expect((await c.heads(s.applicantId)).map((x) => x.status)).toEqual(['RESERVED']);
+    const events = captureEvents();
+    try {
+      await h.runtime.commerce.audit.run(new Date());
+    } finally {
+      events.restore();
+    }
+    expect(events.named('CREDIT_RESERVATION_UNEXPLAINED')).toEqual([]); // the healer answers AWAITING_APPROVAL: no page
+    // a second payment event for the same intent: DONE (fullRefundExists), no second request
+    await c.webhook(c.fake().signedEvent('payment_intent.succeeded', intentId));
+    await h.runtime.commerce.driver.drainOnce();
+    expect(
+      await db()
+        .selectFrom('commerce.refund_approval_request')
+        .select('id')
+        .where('group_key', '=', `pi:${intentId}`)
+        .execute(),
+    ).toHaveLength(1);
+    expect(c.fake().refunds.slice(mark)).toEqual([]);
+    expect(await cli(req.id)).toMatchObject({ kind: 'APPROVED' });
+    await c.settle();
+    expect(c.fake().refunds.slice(mark)).toHaveLength(1);
+    expect((await c.heads(s.applicantId)).map((x) => x.status)).toEqual(['AVAILABLE']); // released on refund success, as before
+  }, 60_000);
+
+  it('[B-5 vi] the dev ops_local login (member of ops_admin, nothing inherited) can run the CLI function after SET ROLE but cannot arm the timer: 42501 on the insert', async () => {
+    const o = await paid('ra-opslocal');
+    const seeded = seedRefundObligations({ category: 'PAYMENT_INTEGRITY', orderId: o.orderId }, [
+      { kind: 'FULL_REFUND', paymentIntentId: pi(), status: 'AWAITING_APPROVAL' },
+    ]);
+    const password = (() => {
+      const file = join(process.env['SECRETS_DIR'] ?? `${REPO}.secrets`, 'ops_local_db_password');
+      return existsSync(file) ? readFileSync(file, 'utf8').trim() : 'dev_ops_local';
+    })();
+    const attempt = await withRawLogin({ user: 'ops_local', password }, async (session) => {
+      await session.query('BEGIN');
+      try {
+        await session.query('SET LOCAL ROLE ops_admin');
+        await session.query(
+          `SELECT * FROM commerce.approve_refund_request_cli('${seeded.requestId}', 'finance.anna', 'OPS-9')`,
+        );
+        await session.query('RESET ROLE');
+        await session.query(
+          `INSERT INTO apps.due_timer (id, kind, dedupe_key, target_id, payload_json, run_at)
+           VALUES (gen_random_uuid(), 'COMMERCE_DRIVE', 'drive:${seeded.obligationIds[0]}', '${seeded.obligationIds[0]}', '{}', now())`,
+        );
+        return 'ARMED';
+      } catch (e) {
+        return (e as { code?: string }).code ?? 'ERROR';
+      } finally {
+        await session.query('ROLLBACK');
+      }
+    });
+    expect(attempt).toBe('42501');
+    expect((await request(seeded.requestId)).status).toBe('PENDING_APPROVAL'); // rolled back with it
   });
 
   // ---- R4/R5 tickets, rollback, erasure ------------------------------------------------------------------------------------
