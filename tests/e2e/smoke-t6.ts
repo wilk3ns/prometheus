@@ -12,7 +12,6 @@
  *   s2 (M-A1c) a real paid order: the DELIVERED webhook stamps VÕS § 55 within the 60 s budget (measured)
  *   s2b (M-A2) @PrometheusEduBot over the real webhook: link -> text turn (scrubbed) -> media drop + #t= link -> redeem -> STOP within 60 s
  */
-import { spawn } from 'node:child_process';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { copySha256, copyText, renderCopy } from '@prometheus/copy';
@@ -27,10 +26,9 @@ import {
 import { GOLDEN_FILES, goldenPath, seedPath } from './test/support/golden.js';
 import {
   BASE,
-  PORT,
+  CoreProcess,
   ROOT,
   SEASON,
-  StepFailed,
   adminQuery,
   api,
   attestations,
@@ -133,11 +131,7 @@ const postEvent = async (
 
 /** s1 (M-A1): outbox row -> dispatcher (the core's sweep) -> Mailpit -> signed DELIVERED / bounce+ over the real route -> group states, P1 ticket, canary scan. */
 async function stageS1(): Promise<void> {
-  const core = spawn(process.execPath, [CORE], {
-    cwd: ROOT,
-    env: { ...process.env, CORE_HTTP_PORT: PORT, CORE_SWEEP_INTERVAL_MS: '1000' },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  const core = await CoreProcess.start(CORE, '1000');
   const tag = randomUUID().slice(0, 8);
   const canary = `canary.s1.${tag}@example.test`;
   const bounce = `bounce+${tag}@example.test`;
@@ -149,16 +143,9 @@ async function stageS1(): Promise<void> {
       .digest('hex');
   const groups = { ok: `receipt:${randomUUID()}`, bounce: `receipt:${randomUUID()}` };
   try {
-    await step('s1.1 start apps/core (dist; the 1 s sweep runs the outbox dispatcher)', async () => {
-      await waitFor('core /healthz', 20_000, async () => {
-        if (core.exitCode !== null) throw new StepFailed(`core exited early (code ${core.exitCode})`);
-        try {
-          return (await fetch(`${BASE}/healthz`)).ok ? true : undefined;
-        } catch {
-          return undefined;
-        }
-      });
-    });
+    await step('s1.1 start apps/core (dist; the 1 s sweep runs the outbox dispatcher)', () =>
+      core.waitHealthy(20_000),
+    );
     await step('s1.2 seed a canary applicant and two RECEIPT-group outbox rows', () => {
       adminQuery(
         `INSERT INTO identity.applicant (id, personal_email, email_canonical_hmac, identity_anchor_hmac) VALUES ('${applicant}', '${canary}', '${hash(canary + 'x')}', '${hash(canary + 'y')}'), ('${bounceApplicant}', '${bounce}', '${hash(bounce + 'x')}', '${hash(bounce + 'y')}');
@@ -192,41 +179,44 @@ async function stageS1(): Promise<void> {
     );
     await step(
       's1.4 a signed DELIVERED flips the group; a forged signature is 401 (replay dedupe is proven in t6-msg-outbox.it)',
-      async () => {
-        const id = providerOf(`s1:ok:${tag}`);
-        const first = await postEvent('email.delivered', id, canary);
-        check(first.status === 200 && first.json['outcome'] === 'APPLIED', 'DELIVERED applied', first);
-        check(
-          adminQuery(`SELECT status FROM msg.delivery_group WHERE group_key = '${groups.ok}'`) ===
-            'DELIVERED',
-          'group DELIVERED',
-        );
-        check(
-          adminQuery(`SELECT status FROM msg.outbox WHERE idempotency_key = 's1:ok:${tag}'`) === 'DELIVERED',
-          'row DELIVERED',
-        );
-        const forged = await postEvent('email.delivered', id, canary, {}, 'whsec_AAAA');
-        check(forged.status === 401, 'forged signature is 401', forged);
-      },
+      () =>
+        core.guard(async () => {
+          const id = providerOf(`s1:ok:${tag}`);
+          const first = await postEvent('email.delivered', id, canary);
+          check(first.status === 200 && first.json['outcome'] === 'APPLIED', 'DELIVERED applied', first);
+          check(
+            adminQuery(`SELECT status FROM msg.delivery_group WHERE group_key = '${groups.ok}'`) ===
+              'DELIVERED',
+            'group DELIVERED',
+          );
+          check(
+            adminQuery(`SELECT status FROM msg.outbox WHERE idempotency_key = 's1:ok:${tag}'`) ===
+              'DELIVERED',
+            'row DELIVERED',
+          );
+          const forged = await postEvent('email.delivered', id, canary, {}, 'whsec_AAAA');
+          check(forged.status === 401, 'forged signature is 401', forged);
+        }),
     );
     await step(
       's1.5 bounce+: every row of the group hard-bounces -> portal fallback and ONE open P1 EMAIL_HARD_BOUNCE ticket',
-      async () => {
-        const id = providerOf(`s1:bounce:${tag}`);
-        const bounced = await postEvent('email.bounced', id, bounce, {
-          bounce: { type: 'Permanent', subType: 'General' },
-        });
-        check(bounced.status === 200 && bounced.json['outcome'] === 'APPLIED', 'bounce applied', bounced);
-        check(
-          adminQuery(`SELECT status FROM msg.delivery_group WHERE group_key = '${groups.bounce}'`) ===
-            'DELIVERY_BOUNCED_PORTAL_FALLBACK',
-          'group fell back to the portal',
-        );
-        const tickets = adminQuery(
-          `SELECT count(*) FROM ops.discrepancy_ticket WHERE category = 'EMAIL_HARD_BOUNCE' AND priority = 'P1' AND status = 'OPEN' AND dedupe_key = 'BOUNCE:${groups.bounce}'`,
-        );
-        check(tickets === '1', 'one open P1 ticket', tickets);
-      },
+      () =>
+        core.guard(async () => {
+          const id = providerOf(`s1:bounce:${tag}`);
+          const bounced = await postEvent('email.bounced', id, bounce, {
+            bounce: { type: 'Permanent', subType: 'General' },
+          });
+          check(bounced.status === 200 && bounced.json['outcome'] === 'APPLIED', 'bounce applied', bounced);
+          check(
+            adminQuery(`SELECT status FROM msg.delivery_group WHERE group_key = '${groups.bounce}'`) ===
+              'DELIVERY_BOUNCED_PORTAL_FALLBACK',
+            'group fell back to the portal',
+          );
+          const tickets = adminQuery(
+            `SELECT count(*) FROM ops.discrepancy_ticket WHERE category = 'EMAIL_HARD_BOUNCE' AND priority = 'P1' AND status = 'OPEN' AND dedupe_key = 'BOUNCE:${groups.bounce}'`,
+          );
+          check(tickets === '1', 'one open P1 ticket', tickets);
+        }),
     );
     await step(
       's1.6 canary scan: the outbox, the webhook ledger, the tickets and dbos_core hold no canary address',
@@ -246,7 +236,7 @@ async function stageS1(): Promise<void> {
       },
     );
   } finally {
-    core.kill();
+    core.stop();
     await sleep(300);
     adminQuery(
       `SET session_replication_role = replica; DELETE FROM msg.outbox WHERE applicant_id IN ('${applicant}', '${bounceApplicant}'); DELETE FROM msg.delivery_group WHERE group_key IN ('${groups.ok}', '${groups.bounce}');
@@ -272,25 +262,10 @@ async function stageS2(): Promise<void> {
     for (const file of GOLDEN_FILES)
       run(process.execPath, [CLI, 'import-golden', '--file', goldenPath(file)]);
   });
-  const core = spawn(process.execPath, [CORE], {
-    cwd: ROOT,
-    env: { ...process.env, CORE_HTTP_PORT: PORT, CORE_SWEEP_INTERVAL_MS: '0' },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let coreErr = '';
-  core.stderr?.on('data', (d: Buffer) => {
-    coreErr = (coreErr + d.toString()).slice(-4_000);
-  });
+  const core = await CoreProcess.start(CORE, '0');
   try {
     await step('s2.1 start apps/core (dist; the outbox dispatcher runs on its own 2 s timer)', () =>
-      waitFor('core /healthz', 30_000, async () => {
-        if (core.exitCode !== null) throw new StepFailed(`core exited early (code ${core.exitCode})`);
-        try {
-          return (await fetch(`${BASE}/healthz`)).ok ? true : undefined;
-        } catch {
-          return undefined;
-        }
-      }),
+      core.waitHealthy(30_000),
     );
     const student = await step(
       's2.2 adult student: sign-in, Profile Gate, voice intake -> matches',
@@ -384,10 +359,10 @@ async function stageS2(): Promise<void> {
       check((await mailsTo(s.email)).length >= 1, 'the receipt reached Mailpit');
     });
   } catch (error) {
-    if (coreErr !== '') log(`core stderr tail: ${coreErr.slice(-1_500)}`);
+    if (core.output !== '') log(`core output tail: ${core.output.slice(-1_500)}`);
     throw error;
   } finally {
-    core.kill();
+    core.stop();
     await sleep(300);
   }
 }
@@ -402,15 +377,7 @@ const STOP_BUDGET_MS = 60_000;
  * marketing consent inside the 60 s budget. Every Telegram call is read back from `GET /api/v1/dev/telegram/sent`.
  */
 async function stageS2b(): Promise<void> {
-  const core = spawn(process.execPath, [CORE], {
-    cwd: ROOT,
-    env: { ...process.env, CORE_HTTP_PORT: PORT, CORE_SWEEP_INTERVAL_MS: '0' },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let coreErr = '';
-  core.stderr?.on('data', (d: Buffer) => {
-    coreErr = (coreErr + d.toString()).slice(-4_000);
-  });
+  const core = await CoreProcess.start(CORE, '0');
   const webhookSecret = secret('telegram_webhook_secret').trim();
   const chat = 2_000_000_000 + Math.floor(Math.random() * 900_000_000);
   let updateId = Date.now() % 1_000_000_000;
@@ -452,16 +419,7 @@ async function stageS2b(): Promise<void> {
   const sha = (value: string): string => createHash('sha256').update(value).digest('hex');
   let applicantId = '';
   try {
-    await step('s2b.1 start apps/core (dist)', () =>
-      waitFor('core /healthz', 30_000, async () => {
-        if (core.exitCode !== null) throw new StepFailed(`core exited early (code ${core.exitCode})`);
-        try {
-          return (await fetch(`${BASE}/healthz`)).ok ? true : undefined;
-        } catch {
-          return undefined;
-        }
-      }),
-    );
+    await step('s2b.1 start apps/core (dist)', () => core.waitHealthy(30_000));
     const s = await step(
       's2b.2 student: sign-in, Profile Gate, marketing consents granted on Telegram, WhatsApp and e-mail',
       async () => {
@@ -638,10 +596,10 @@ async function stageS2b(): Promise<void> {
       },
     );
   } catch (error) {
-    if (coreErr !== '') log(`core stderr tail: ${coreErr.slice(-1_500)}`);
+    if (core.output !== '') log(`core output tail: ${core.output.slice(-1_500)}`);
     throw error;
   } finally {
-    core.kill();
+    core.stop();
     await sleep(300);
     if (applicantId !== '')
       adminQuery(

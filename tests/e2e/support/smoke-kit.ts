@@ -3,7 +3,8 @@
  * reads, shell runs and the student journey primitives (OTP sign-in, Profile Gate, signed voice intake). Nothing here knows a
  * business rule; assertions live in the smoke.
  */
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { createConnection } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -414,4 +415,91 @@ export function approvePendingRefundsViaCli(operator = 'smoke.operator', ticketR
       env,
     );
   return ids;
+}
+
+/** True when something already accepts TCP connections on `PORT` (a stale core, another smoke, a reviewer's IT server). */
+const portInUse = (): Promise<boolean> =>
+  new Promise((resolve) => {
+    const socket = createConnection({ host: '127.0.0.1', port: Number(PORT) });
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once('error', () => resolve(false));
+  });
+
+/**
+ * The built `apps/core` as a child process the smoke owns. Fails closed on the two environment faults that otherwise surface as a bare
+ * "fetch failed" steps later: a foreign listener already on `PORT` (its /healthz would pass while our core dies on EADDRINUSE) and a core
+ * that exits mid-stage. Both pipes are drained (an undrained pipe blocks the child once the OS buffer fills) and the tail is kept for reports.
+ */
+export class CoreProcess {
+  private tail = '';
+  private readonly proc: ChildProcess;
+
+  private constructor(entry: string, sweepIntervalMs: string) {
+    this.proc = spawn(process.execPath, [entry], {
+      cwd: ROOT,
+      env: { ...process.env, CORE_HTTP_PORT: PORT, CORE_SWEEP_INTERVAL_MS: sweepIntervalMs },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const keep = (d: Buffer): void => {
+      this.tail = (this.tail + d.toString()).slice(-4_000);
+    };
+    this.proc.stdout?.on('data', keep);
+    this.proc.stderr?.on('data', keep);
+  }
+
+  static async start(entry: string, sweepIntervalMs: string): Promise<CoreProcess> {
+    if (await portInUse())
+      throw new StepFailed(
+        `port ${PORT} is already in use before the core started (a stale core or another process owns it)`,
+      );
+    return new CoreProcess(entry, sweepIntervalMs);
+  }
+
+  /** The last 4 kB the core wrote to stdout/stderr. */
+  get output(): string {
+    return this.tail;
+  }
+
+  /** Throws with the exit code and the last output when the process is gone. */
+  assertAlive(): void {
+    if (this.proc.exitCode !== null || this.proc.signalCode !== null)
+      throw new StepFailed(
+        `core exited (code ${this.proc.exitCode}, signal ${this.proc.signalCode}); last output: ${this.tail.slice(-1_500)}`,
+      );
+  }
+
+  async waitHealthy(timeoutMs: number): Promise<void> {
+    await waitFor('core /healthz', timeoutMs, async () => {
+      this.assertAlive();
+      try {
+        return (await fetch(`${BASE}/healthz`)).ok ? true : undefined;
+      } catch {
+        return undefined;
+      }
+    });
+    this.assertAlive();
+  }
+
+  /** Runs one step body; a failure is re-thrown with the core's liveness and last output attached. */
+  async guard<T>(work: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } catch (error) {
+      const base = error instanceof Error ? error.message : String(error);
+      const state =
+        this.proc.exitCode === null && this.proc.signalCode === null
+          ? 'core still running'
+          : `core exited (code ${this.proc.exitCode}, signal ${this.proc.signalCode})`;
+      throw new StepFailed(`${base} [${state}; core output tail: ${this.tail.slice(-1_500)}]`, {
+        cause: error,
+      });
+    }
+  }
+
+  stop(): void {
+    this.proc.kill();
+  }
 }
