@@ -56,6 +56,7 @@ import {
   type BlueprintWikiPort,
   type NoticeOutbox,
   type Stage6Service,
+  type CorrectionService,
 } from './modules/apps/index.js';
 import type { RouteSpec } from './http/context.js';
 import { BlobErasureDrainer, type DocumentWorkflowOptions } from './modules/vault/index.js';
@@ -96,6 +97,7 @@ export interface CoreRuntime {
   readonly opsAlerts: TicketAlertDispatcher;
   /** Stage 6 (`/applications`) and the vault routes, handed to `buildApp`. */
   readonly stage6: Stage6Service;
+  readonly corrections: CorrectionService;
   readonly vaultRoutes: readonly RouteSpec[];
   readonly msgRoutes: readonly RouteSpec[];
   readonly edge: CoreAdapters['edge'];
@@ -372,6 +374,7 @@ export async function openCoreRuntime(
     commerce,
     vault,
     stage6: commerce.apps.stage6,
+    corrections: commerce.apps.corrections,
     vaultRoutes: vault.routes(),
     msgRoutes: msg.routes(),
     msg,

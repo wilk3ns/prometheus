@@ -1,4 +1,5 @@
-import { isLinkable, isSlotGroupFrozen } from '../domain/linkability.js';
+import { uploadTarget, type UploadTarget } from '../domain/corrections.js';
+import { isLinkable } from '../domain/linkability.js';
 import type { DB, Database } from '@prometheus/db';
 import { sql, type Transaction } from 'kysely';
 import {
@@ -94,18 +95,35 @@ export async function syncReadinessIn(
 }
 
 /** Applications that own a checklist item of the slot group (an UNLOCKED read: it seeds the L4 set). */
-/** The frozen-slot gate of the upload routes (TC-18 6.4): no application bound to the slot group can still be changed by a document. */
-export async function isSlotGroupFrozenIn(q: Trx | Database, slotGroupId: string): Promise<boolean> {
+/**
+ * Where an upload to a slot group may go (TC-18 6.4 as amended by FO-T6-2): the bound applications and the OPEN correction requests on the
+ * group's items are read together, and the pure `uploadTarget` decides.
+ */
+export async function uploadTargetIn(q: Trx | Database, slotGroupId: string): Promise<UploadTarget> {
+  const items = q
+    .selectFrom('apps.checklist_item')
+    .select('application_id')
+    .where('slot_group_id', '=', slotGroupId);
   const bound = await q
     .selectFrom('apps.application as a')
     .select(['a.status', 'a.swap_locked_at'])
-    .where(
-      'a.id',
-      'in',
-      q.selectFrom('apps.checklist_item').select('application_id').where('slot_group_id', '=', slotGroupId),
-    )
+    .where('a.id', 'in', items)
     .execute();
-  return isSlotGroupFrozen(bound);
+  if (bound.some(isLinkable)) return { kind: 'LINKABLE' };
+  const open = await q
+    .selectFrom('apps.document_correction_request as r')
+    .innerJoin('apps.checklist_item as ci', 'ci.id', 'r.checklist_item_id')
+    .innerJoin('apps.application as a', 'a.id', 'ci.application_id')
+    .select(['r.id', 'a.status as applicationStatus'])
+    .where('ci.slot_group_id', '=', slotGroupId)
+    .where('r.status', '=', 'OPEN')
+    .execute();
+  return uploadTarget(bound, open);
+}
+
+/** The frozen-slot gate of the upload routes: a slot group is frozen unless a document may still change an application or answer an open correction. */
+export async function isSlotGroupFrozenIn(q: Trx | Database, slotGroupId: string): Promise<boolean> {
+  return (await uploadTargetIn(q, slotGroupId)).kind === 'FROZEN';
 }
 
 async function applicationsOfSlotIn(trx: Trx, slotGroupId: string): Promise<string[]> {

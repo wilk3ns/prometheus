@@ -1,6 +1,7 @@
 import type { BlueprintResolutionPort } from './app/blueprint-port.js';
 import type { BlueprintSweepOutcome } from './app/blueprint-sweep.js';
 import type { NoticePort } from './app/blueprint-ports.js';
+import type { CorrectionService } from './app/correction-service.js';
 import type { Stage6Service } from './app/stage6-service.js';
 import type { TimerHandler, TimerKind } from './app/due-timers.js';
 
@@ -122,6 +123,8 @@ export interface AppsWiring {
   readonly blueprint: BlueprintResolutionPort;
   /** Stage 6 guided self-submission (the HTTP routes and the vault's checklist notices use it). */
   readonly stage6: Stage6Service;
+  /** FO-T6-2: the student's corrected-document requests (open / decline / list). */
+  readonly corrections: CorrectionService;
   /** WF-07 sender (the vault's WF-04 notifies through the same port). */
   readonly notices: NoticePort;
   readonly timerHandlers: Partial<Record<TimerKind, TimerHandler>>;
@@ -140,6 +143,7 @@ export { projectExams, type MatchedProfileSnapshot, type SnapshotExam } from './
 
 export {
   isSlotGroupFrozenIn,
+  uploadTargetIn,
   countOpenMandatoryIn,
   linkDocumentIn,
   type LinkOutcome,
@@ -155,3 +159,6 @@ export type {
 } from './app/stage6-ports.js';
 export { KyselyStage6Store } from './infra/kysely-stage6-store.js';
 export { applicationRoutes } from './http/routes.js';
+export { CorrectionService } from './app/correction-service.js';
+export { KyselyCorrectionStore, verifyCorrectionsIn } from './infra/kysely-correction-store.js';
+export { uploadTarget, type UploadTarget } from './domain/corrections.js';

@@ -44,6 +44,8 @@ export const ErrorCode = z.enum([
   'REFUND_NOT_ALLOWED',
   'ESSAY_REVIEW_CAP_REACHED',
   'SANDBOX_BUSY',
+  // ENG-T6 FO-T6-2: one open correction per checklist item
+  'CORRECTION_ALREADY_OPEN',
 ]);
 export type ErrorCode = z.infer<typeof ErrorCode>;
 
@@ -112,6 +114,7 @@ export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   REFUND_NOT_ALLOWED: 422,
   ESSAY_REVIEW_CAP_REACHED: 429,
   SANDBOX_BUSY: 503,
+  CORRECTION_ALREADY_OPEN: 409,
 };
 
 /** Typed domain/application error carried to the HTTP boundary and rendered as problem+json. */

@@ -19,3 +19,17 @@ export type DecisionRequest = z.infer<typeof DecisionRequest>;
 
 export const EssayReviewRequest = z.strictObject({ application_id: z.uuid() });
 export type EssayReviewRequest = z.infer<typeof EssayReviewRequest>;
+
+/** FO-T6-2: why the applicant asks to upload a corrected document after submission (closed set; no free text, so no PII). */
+export const CorrectionFlagCode = z.enum([
+  'ILLEGIBLE',
+  'EXPIRED',
+  'WRONG_DOCUMENT',
+  'TRANSLATION_REQUIRED',
+  'CERTIFICATION_REQUIRED',
+  'OTHER',
+]);
+export type CorrectionFlagCode = z.infer<typeof CorrectionFlagCode>;
+
+export const OpenCorrectionRequest = z.strictObject({ flag_code: CorrectionFlagCode });
+export type OpenCorrectionRequest = z.infer<typeof OpenCorrectionRequest>;

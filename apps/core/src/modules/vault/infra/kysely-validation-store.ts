@@ -9,7 +9,7 @@ import {
   type Uuid,
 } from '../../../durable/durable-types.js';
 import { documentObjectKey } from '../../../durable/keys.js';
-import { DocumentConstraints, linkDocumentIn } from '../../apps/index.js';
+import { DocumentConstraints, linkDocumentIn, verifyCorrectionsIn } from '../../apps/index.js';
 import type { ApplicantFacts } from '../domain/document-judge.js';
 import { handlingOf } from '../domain/requirement-handling.js';
 import { REQUIREMENT_REGISTRY_VERSION } from '../domain/requirement-registry.js';
@@ -383,6 +383,8 @@ export class KyselyValidationStore implements ValidationStore {
           newerDocumentIds: new Set(newer.rows.map((r) => r.id)),
           asOf: this.now(),
         });
+        // FO-T6-2: a VALIDATED corrected document verifies the OPEN correction requests of its slot group (the checklist stays untouched)
+        await verifyCorrectionsIn(trx, d.applicant_id, d.slot_group_id, documentId);
         return { readyApplicationIds: out.ready.map(toUuid) };
       },
       { lockTimeoutMs: 5000, retry: { maxAttempts: 3, backoffMs: 20 }, label: 'wf04-link' },

@@ -10,6 +10,8 @@ import {
   KyselyBlueprintWiki,
   KyselyNoticeSource,
   KyselyStage6Store,
+  CorrectionService,
+  KyselyCorrectionStore,
   Stage6Service,
   NoticeSender,
   applicationTimerHandlers,
@@ -83,6 +85,7 @@ export function wireApps(deps: {
   return {
     blueprint: starter,
     stage6: new Stage6Service({ store: stage6Store, blobs: deps.adapters.vaultStore, now }),
+    corrections: new CorrectionService(new KyselyCorrectionStore(db, ids)),
     notices,
     timerHandlers: applicationTimerHandlers({ store, notices, log, portalCheck: stage6Store, now }),
     restartSweep: () => sweep.run(),

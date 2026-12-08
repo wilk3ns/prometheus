@@ -45,6 +45,7 @@ const TITLES: Readonly<Record<ErrorCode, string>> = {
   REFUND_NOT_ALLOWED: 'Nothing is refundable for this choice',
   ESSAY_REVIEW_CAP_REACHED: 'The essay review limit has been reached',
   SANDBOX_BUSY: 'The document sandbox is busy; retry shortly',
+  CORRECTION_ALREADY_OPEN: 'A correction request is already open for this document',
 };
 
 export function problemBody(error: ApiError, traceId: string): ProblemDetails {
