@@ -3,6 +3,9 @@ import { connectAsOps, type Database } from '@prometheus/db';
 import { FileSecretsAdapter } from '@prometheus/infra-adapters/local';
 import { StripePayments } from '@prometheus/infra-adapters/stripe';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
+import { KyselyTicketAlertStore, TicketAlertDispatcher } from '../modules/ops/index.js';
+import type { CoreAdapters } from './adapters.js';
+import { readOpsAlertChatId } from './ops-secrets.js';
 import {
   ObligationResolver,
   ObligationWriter,
@@ -47,5 +50,25 @@ export async function composeObligationResolver(
       log,
     }),
     db,
+  };
+}
+
+/**
+ * The ops module's runtime composition (T6 architect F5): the 60 s sweep that pages the ops chat about new P0 / P1 tickets through the
+ * SEPARATE send-only ops alert bot. The ops chat id is read and validated here, once, so a bad one fails the boot.
+ */
+export async function wireOps(deps: {
+  readonly db: Database;
+  readonly adapters: Pick<CoreAdapters, 'secrets' | 'opsAlertBot'>;
+  readonly log: (event: Record<string, unknown>) => void;
+}): Promise<{ readonly opsAlerts: TicketAlertDispatcher }> {
+  const chatId = await readOpsAlertChatId(deps.adapters.secrets);
+  const { opsAlertBot } = deps.adapters;
+  return {
+    opsAlerts: new TicketAlertDispatcher({
+      store: new KyselyTicketAlertStore(deps.db),
+      sink: { send: async (text) => void (await opsAlertBot.sendMessage(chatId, text)) },
+      log: deps.log,
+    }),
   };
 }

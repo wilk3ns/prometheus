@@ -256,6 +256,25 @@ describe('[T6-M-A2] Telegram bot channel', () => {
       ).toBe(String(first.chat));
     });
 
+    it('[F1] the welcome send fails after the token was consumed: Telegram retries the same update and the student gets the welcome and the disclosure, not "unlinked"', async () => {
+      const s = await completedAccount(h, 'tg-start-retry');
+      const token = await linkToken(s);
+      const chat = newChat();
+      const update = text(chat, `/start ${token}`);
+      student().failNextSends(1);
+      expect((await post(update)).status).toBe(500);
+      expect(adminSql(`SELECT telegram_chat_id FROM identity.applicant WHERE id = '${s.applicantId}'`)).toBe(
+        String(chat),
+      );
+      expect((await post(update)).status).toBe(200);
+      const texts = student()
+        .log()
+        .messages.map((m) => m.text);
+      expect(texts).toHaveLength(2);
+      expect(texts).not.toContain(unlinkedText('en'));
+      expect(texts[1]).toBe(copyText('en', 'msg.counselor_ai_disclosure'));
+    });
+
     it('/start only works from the student`s OWN private chat: a mismatched sender and a group never touch the token', async () => {
       const s = await completedAccount(h, 'tg-own-chat');
       const token = await linkToken(s);
@@ -430,14 +449,30 @@ describe('[T6-M-A2] Telegram bot channel', () => {
       expect(student().log().messages).toHaveLength(1);
     });
 
-    it('a flood past 10 live links keeps deleting but stops minting and replying', async () => {
+    it('[M-A2-6] a flood past 10 live links keeps deleting and keeps replying: the 11th and 12th replies carry the upload page, no token', async () => {
       const { s, chat } = await linked('tg-media-flood');
       for (let i = 0; i < 12; i += 1) await post(message(chat, { photo: [{ file_id: 'x' }] }));
       expect(
         adminSql(`SELECT count(*) FROM msg.vault_upload_deeplink WHERE applicant_id = '${s.applicantId}'`),
       ).toBe('10');
       expect(student().log().deleted).toHaveLength(12);
-      expect(student().log().messages).toHaveLength(10);
+      const replies = student()
+        .log()
+        .messages.map((m) => m.text);
+      expect(replies).toHaveLength(12);
+      expect(replies.filter((t) => t.includes('#t='))).toHaveLength(10);
+      expect(
+        replies.slice(10).every((t) => t.includes(`${appOrigin}/vault/upload`) && !t.includes('#t=')),
+      ).toBe(true);
+    });
+
+    it('[M-A2-6] the cap holds under concurrent deliveries (an advisory lock per applicant): 25 simultaneous photos mint exactly 10 links', async () => {
+      const { s, chat } = await linked('tg-media-race');
+      await Promise.all(Array.from({ length: 25 }, () => post(message(chat, { photo: [{ file_id: 'x' }] }))));
+      expect(
+        adminSql(`SELECT count(*) FROM msg.vault_upload_deeplink WHERE applicant_id = '${s.applicantId}'`),
+      ).toBe('10');
+      expect(student().log().messages).toHaveLength(25);
     });
   });
 
@@ -651,7 +686,7 @@ describe('[T6-M-A2] Telegram bot channel', () => {
         note: 'my passport is AA1234567',
       });
       raise(randomUUID(), 'P2', 'SWEEP_JOB_FAILED', `IT_TG_ALERT:p2:${id}`, { note: 'P2-FREE-TEXT' });
-      expect(await h.runtime.msg.opsAlerts.run()).toEqual({ sent: 1, failed: 0 });
+      expect(await h.runtime.opsAlerts.run()).toEqual({ sent: 1, failed: 0 });
       expect(ops().log().messages).toEqual([
         expect.objectContaining({ text: `[P1] EMAIL_HARD_BOUNCE | ticket ${id.slice(0, 8)} | count 1` }),
       ]);
@@ -665,18 +700,18 @@ describe('[T6-M-A2] Telegram bot channel', () => {
       expect(adminSql(`SELECT tg_digest_roll_count FROM ops.discrepancy_ticket WHERE id = '${id}'`)).toBe(
         '2',
       );
-      expect(await h.runtime.msg.opsAlerts.run()).toEqual({ sent: 0, failed: 0 });
+      expect(await h.runtime.opsAlerts.run()).toEqual({ sent: 0, failed: 0 });
     });
 
     it('an outage leaves the ticket unalerted and the next sweep pages it (no page is lost)', async () => {
       const id = randomUUID();
       raise(id, 'P0', 'RECEIPT_UNDELIVERED', `IT_TG_ALERT:${id}`, {});
       ops().failNextSends(1);
-      expect(await h.runtime.msg.opsAlerts.run()).toEqual({ sent: 0, failed: 1 });
+      expect(await h.runtime.opsAlerts.run()).toEqual({ sent: 0, failed: 1 });
       expect(adminSql(`SELECT tg_alert_sent_at IS NULL FROM ops.discrepancy_ticket WHERE id = '${id}'`)).toBe(
         't',
       );
-      expect(await h.runtime.msg.opsAlerts.run()).toEqual({ sent: 1, failed: 0 });
+      expect(await h.runtime.opsAlerts.run()).toEqual({ sent: 1, failed: 0 });
       expect(
         ops()
           .log()

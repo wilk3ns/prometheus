@@ -35,6 +35,8 @@ export function assertStrongKey(name: string, raw: string, key: Buffer, minBytes
 }
 
 const BASE64URL = /^[A-Za-z0-9_-]*={0,2}$/;
+/** Telegram's `secret_token` alphabet: A-Z a-z 0-9 _ - exactly (a `=` padding is refused; the length is bounded separately). */
+const TELEGRAM_SECRET_TOKEN = /^[A-Za-z0-9_-]*$/;
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 const HEX = /^[0-9a-fA-F]*$/;
 
@@ -64,13 +66,11 @@ export interface MsgSecrets {
   /** Key of the applicant-bound HMAC on inline-button `callback_data`. */
   readonly telegramCallbackKey: Buffer;
   readonly telegramBotToken: string;
-  /** The SEPARATE send-only ops alert bot, and the ops chat it writes to. */
+  /** The SEPARATE send-only ops alert bot (`wireOps` reads the ops chat it writes to). */
   readonly opsAlertBotToken: string;
-  readonly opsAlertChatId: bigint;
 }
 
 const BOT_TOKEN = /^(\d{6,12}):([A-Za-z0-9_-]{30,64})$/;
-const CHAT_ID = /^-?[1-9]\d{4,15}$/;
 
 /**
  * A Telegram bot token (`<bot id>:<secret>`): the shape, no placeholder word and no repeated pattern in the secret part. Exported
@@ -85,12 +85,6 @@ export function assertBotToken(name: string, raw: string): string {
   return raw;
 }
 
-function assertChatId(name: string, raw: string): bigint {
-  if (!CHAT_ID.test(raw) || new Set(raw.replace('-', '')).size < 3)
-    throw new WeakSecretError(name, 'is not a Telegram chat id');
-  return BigInt(raw);
-}
-
 /** Reads and validates every secret the msg module signs, seals or verifies with. Fails closed on the first weak one. */
 export async function readMsgSecrets(secrets: SecretsPort): Promise<MsgSecrets> {
   const get = async (name: string): Promise<string> => (await secrets.getSecret(name)).trim();
@@ -103,7 +97,6 @@ export async function readMsgSecrets(secrets: SecretsPort): Promise<MsgSecrets> 
   const tgCallbackRaw = await get('telegram_callback_hmac_key');
   const tgBotRaw = await get('telegram_bot_token');
   const opsBotRaw = await get('ops_alert_bot_token');
-  const opsChatRaw = await get('ops_alert_chat_id');
   const whsec = whsecRaw.startsWith('whsec_') ? whsecRaw.slice('whsec_'.length) : whsecRaw;
   const seal = assertStrongKey(
     'msg_recipient_seal_key_1',
@@ -128,7 +121,7 @@ export async function readMsgSecrets(secrets: SecretsPort): Promise<MsgSecrets> 
   assertStrongKey(
     'telegram_webhook_secret',
     tgWebhookRaw,
-    decode('telegram_webhook_secret', tgWebhookRaw, BASE64URL, 'base64url'),
+    decode('telegram_webhook_secret', tgWebhookRaw, TELEGRAM_SECRET_TOKEN, 'base64url'),
     MIN_KEY_BYTES,
   );
   if (tgWebhookRaw.length > MAX_TELEGRAM_SECRET_CHARS)
@@ -148,7 +141,6 @@ export async function readMsgSecrets(secrets: SecretsPort): Promise<MsgSecrets> 
     ),
     telegramBotToken,
     opsAlertBotToken,
-    opsAlertChatId: assertChatId('ops_alert_chat_id', opsChatRaw),
     recipientHmacKey: assertStrongKey(
       'msg_recipient_hmac_key',
       hmacRaw,

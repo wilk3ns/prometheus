@@ -17,13 +17,12 @@ describe('[T6-M-A1][M-3] readMsgSecrets', () => {
     expect(s.complianceDigestKey.length).toBeGreaterThanOrEqual(32);
   });
 
-  it('CONTROL [T6-M-A2]: the Telegram secrets are accepted and decoded (secret token, callback key, two distinct bot tokens, the ops chat id)', async () => {
+  it('CONTROL [T6-M-A2]: the Telegram secrets are accepted and decoded (secret token, callback key, two distinct bot tokens)', async () => {
     const s = await readMsgSecrets(msgSecretsWith());
     expect(s.telegramWebhookSecret).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(s.telegramCallbackKey.length).toBe(32);
     expect(s.telegramBotToken).toMatch(/^\d{9}:[A-Za-z0-9_-]{35}$/);
     expect(s.opsAlertBotToken).not.toBe(s.telegramBotToken);
-    expect(s.opsAlertChatId < 0n).toBe(true);
   });
 
   const weak: ReadonlyArray<[string, MsgSecretName, string, RegExp]> = [
@@ -110,6 +109,12 @@ describe('[T6-M-A1][M-3] readMsgSecrets', () => {
       /not base64url/,
     ],
     [
+      'telegram webhook secret with = padding (Telegram allows A-Za-z0-9_- only)',
+      'telegram_webhook_secret',
+      `${b64u(randomBytes(32))}=`,
+      /not base64url/,
+    ],
+    [
       'telegram webhook secret longer than Telegram accepts',
       'telegram_webhook_secret',
       b64u(randomBytes(200)),
@@ -137,9 +142,6 @@ describe('[T6-M-A1][M-3] readMsgSecrets', () => {
       `:${b64u(randomBytes(26))}`,
       /not a Telegram bot token/,
     ],
-    ['non-numeric ops chat id', 'ops_alert_chat_id', 'ops-room', /not a Telegram chat id/],
-    ['zero ops chat id', 'ops_alert_chat_id', '0', /not a Telegram chat id/],
-    ['repeated-digit ops chat id', 'ops_alert_chat_id', '-1111111111111', /not a Telegram chat id/],
     ['zero seal key', 'msg_recipient_seal_key_1', '00'.repeat(32), /repeated/],
   ];
 

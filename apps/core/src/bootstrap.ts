@@ -6,6 +6,8 @@ import type { CoreAdapters } from './composition/adapters.js';
 import { wireApps } from './composition/apps.js';
 import { wireCommerce, type CommerceWiring } from './composition/commerce.js';
 import { wireMsg, type MsgWiring } from './composition/msg.js';
+import { wireOps } from './composition/ops.js';
+import type { TicketAlertDispatcher } from './modules/ops/index.js';
 import { wireVault, type VaultWiring } from './composition/vault.js';
 import { launchCoreDurable, shutdownCoreDurable } from './durable/dbos.js';
 import {
@@ -89,6 +91,8 @@ export interface CoreRuntime {
   readonly vault: VaultWiring;
   /** T6 M-A1: the durable e-mail outbox, its dispatcher and the Resend delivery webhooks. */
   readonly msg: MsgWiring;
+  /** T6 M-A2: pages the ops chat about new P0 / P1 tickets through the separate ops alert bot (the 60 s sweep runs it). */
+  readonly opsAlerts: TicketAlertDispatcher;
   /** Stage 6 (`/applications`) and the vault routes, handed to `buildApp`. */
   readonly stage6: Stage6Service;
   readonly vaultRoutes: readonly RouteSpec[];
@@ -217,6 +221,7 @@ export async function openCoreRuntime(
   const incidents = options.incidentSink === undefined ? ticketSink : options.incidentSink(ticketSink);
   // T6 M-A1: the e-mail outbox is wired before commerce, whose notices and receipts enqueue into it
   const msg = await wireMsg({ db, ids, clock, config, adapters, incidents, log });
+  const { opsAlerts } = await wireOps({ db, adapters, log });
   const noticeOutbox: NoticeOutbox = new KyselyNoticeOutbox(db, (tx, req) => msg.enqueuer.enqueueIn(tx, req));
 
   // ENG-T4: commerce workflows are registered here too, before DBOS launches
@@ -367,6 +372,7 @@ export async function openCoreRuntime(
     vaultRoutes: vault.routes(),
     msgRoutes: msg.routes(),
     msg,
+    opsAlerts,
     edge: adapters.edge,
     async sweep() {
       // T4 carry-in A1: independent jobs, each isolated, so one vendor error never halts the purges
@@ -388,7 +394,7 @@ export async function openCoreRuntime(
         receiptWatch: () => msg.receiptWatch.run(),
         // T6 M-A2: the 7-day update_id dedupe purge and spent vault upload links; new P0 / P1 tickets page the ops chat
         telegramPurge: () => msg.purgeTelegram(),
-        opsAlerts: () => msg.opsAlerts.run(),
+        opsAlerts: () => opsAlerts.run(),
         // U-T4-1: paused erasure requests whose D3a blocks have cleared are executed by the system
         accountAutoErase: () => profile.autoErasePending(),
         // ENG-T5 H5: the vault's transactional blob-erasure outbox (also kicked after every erasure)

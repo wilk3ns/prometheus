@@ -29,13 +29,7 @@ import {
   type MsgIncident,
   type ReceiptAlarm,
 } from '../modules/msg/index.js';
-import {
-  KyselyTicketAlertStore,
-  TicketAlertDispatcher,
-  incidentKey,
-  type Incident,
-  type IncidentSinkPort,
-} from '../modules/ops/index.js';
+import { incidentKey, type Incident, type IncidentSinkPort } from '../modules/ops/index.js';
 import { toKysely } from '@prometheus/db';
 import type { CoreConfig } from '@prometheus/config';
 import type { RouteSpec } from '../http/context.js';
@@ -68,8 +62,6 @@ export interface MsgWiring {
   readonly telegramBot: TelegramBot;
   /** The 60 s sweep: 7-day update-id dedupe purge and spent upload links. */
   purgeTelegram(): Promise<{ readonly updates: number; readonly links: number }>;
-  /** The 60 s sweep: pages the ops chat about new P0 / P1 tickets through the separate ops alert bot. */
-  readonly opsAlerts: TicketAlertDispatcher;
   routes(): readonly RouteSpec[];
 }
 
@@ -145,11 +137,6 @@ export async function wireMsg(deps: {
     newToken: () => randomBytes(32).toString('base64url'),
     log,
   });
-  const opsAlerts = new TicketAlertDispatcher({
-    store: new KyselyTicketAlertStore(db),
-    sink: { send: async (text) => void (await adapters.opsAlertBot.sendMessage(keys.opsAlertChatId, text)) },
-    log,
-  });
   return {
     enqueuer,
     receiptOutbox: {
@@ -192,7 +179,6 @@ export async function wireMsg(deps: {
     }),
     telegramBot,
     purgeTelegram: () => telegramStore.purgeExpired(),
-    opsAlerts,
     routes: () => [
       ...emailRoutes(webhooks),
       ...telegramRoutes({
