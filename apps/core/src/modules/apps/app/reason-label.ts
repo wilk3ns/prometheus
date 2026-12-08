@@ -21,6 +21,9 @@ const COPY_KEY_OF_REASON: Readonly<Record<string, CopyKey>> = {
   MRZ_UNREADABLE: 'doc.issue.unreadable_or_low_resolution',
   PREVIEW_WITHHELD_SENSITIVE: 'doc.issue.preview_withheld_sensitive',
   WRONG_DOCUMENT_TYPE: 'doc.issue.wrong_document_class',
+  // HUMAN-2 / FO-T6-4: a material change after payment is a Scenario A reason, bound by COPY-U1 section 4
+  INSTRUCTION_LANGUAGE_CHANGED: 'scenario_a.reason.instruction_language_changed',
+  MATERIAL_TUITION_INCREASE: 'scenario_a.reason.material_tuition_increase',
 };
 
 /**

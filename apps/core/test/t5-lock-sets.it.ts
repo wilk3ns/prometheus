@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import type * as LockSet from '../src/modules/commerce/infra/lock-set.js';
 import { CreditOwnerNotLockedError } from '../src/modules/commerce/infra/lock-set.js';
 import { creditTransitionIn } from '../src/modules/commerce/infra/credit-ledger.js';
+import { TicketIncidentSink } from '../src/modules/ops/index.js';
 import { KyselyPostPaymentStore } from '../src/modules/commerce/index.js';
 import { call, openHarness, type Harness, type Session } from './support/core-it.js';
 import { commerceIt, ensurePeerCode, seedCatalog, type Catalog } from './support/commerce-it.js';
@@ -197,7 +198,13 @@ describe('[T5-G3][H6] lock sets of credit-head transitions', () => {
 
   it('control: dropping the REFERRER from the L1 set makes the vest REFUSE the head (NOT_PENDING, head untouched; M-1) instead of transitioning an owner it did not lock', async () => {
     const a = await referred('h6-drop');
-    const post = new KyselyPostPaymentStore(h.runtime.commerce.runner, ids, systemClock, () => undefined);
+    const post = new KyselyPostPaymentStore(
+      h.runtime.commerce.runner,
+      ids,
+      systemClock,
+      new TicketIncidentSink(h.runtime.db, ids),
+      () => undefined,
+    );
     probe.dropOwners.add(a.referrer.applicantId);
     expect(await post.vest(a.rootId, 'CREDIT')).toBe('NOT_PENDING');
     expect((await c.heads(a.referrer.applicantId)).find((x) => x.root_id === a.rootId)?.status).toBe(

@@ -9,6 +9,7 @@ import type * as Locks from '../src/modules/commerce/infra/locks.js';
 import type * as SwapGuards from '../src/modules/commerce/infra/swap-guards.js';
 import { KyselyPostPaymentStore, ObligationQueue, SettlementStore } from '../src/modules/commerce/index.js';
 import { scheduleTimerIn } from '../src/modules/apps/index.js';
+import { TicketIncidentSink } from '../src/modules/ops/index.js';
 import { call, openHarness, type Harness, type Session } from './support/core-it.js';
 import {
   adminSql,
@@ -523,7 +524,14 @@ describe('[T4-G5][consult-4 TQ1][M-B] L0+L2 pairwise and L3..L9 single removals 
 
   // ---- L9 (payout / referral reward): vest vs dispute -------------------------------------------------------------------
 
-  const post = () => new KyselyPostPaymentStore(h.runtime.commerce.runner, ids, systemClock, () => undefined);
+  const post = () =>
+    new KyselyPostPaymentStore(
+      h.runtime.commerce.runner,
+      ids,
+      systemClock,
+      new TicketIncidentSink(h.runtime.db, ids),
+      () => undefined,
+    );
 
   /** One referrer + referee with a peer code (reward root) and one student with a partner code (CAC payout), all paid. */
   const referralOrders = async (tag: string) => {

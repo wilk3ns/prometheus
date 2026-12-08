@@ -2,10 +2,12 @@ import { randomUUID } from 'node:crypto';
 import fc from 'fast-check';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { fileClock, retireStateSince } from './support/it-isolation.js';
 import { adminSql } from '@prometheus/db/testing';
 import { call, openHarness, type Harness } from './support/core-it.js';
 import { commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
 import { approvePendingRefunds } from './support/refund-approval.js';
+import { CLOSED_STATUSES } from '../src/modules/apps/index.js';
 
 /**
  * [T6-M-A3b][TC-20 2.10 t14][MA3A-C1 fast-check] EXIT GATE of the refund-approval gate: a random interleaving of the operations that move
@@ -19,13 +21,38 @@ import { approvePendingRefunds } from './support/refund-approval.js';
  *     I4 `createRefund` is only called for a RELEASED leg
  *     I5 each leg is released at most once and reaches the vendor at most once (one idempotency key per leg)
  *
- * The run count and the seed are logged. `FC_RUNS` raises the count; the gate is >= 200. CONTROL (failing): a model that skips the approval
- * (legs inserted PENDING by a hand-written statement) violates I3 / I4, so the checker is able to see a violation.
- * Deviation (reported): the ADMIN approval path and the R5 paid-commit refund are not in the operation set (they need WebAuthn / failed-order
- * fixtures that cost seconds per run); both have their own ITs in `t6-refund-approval.it.ts`.
+ *     I6 (architect ruling 7): an item in a refund state (REFUND_PENDING / REFUNDED) always belongs to a CLOSED application
+ *
+ * The run count and the seed are logged: the seed defaults to the pinned 20261208 (`FC_SEED` overrides it; a failing run is reproduced with
+ * `FC_SEED=<seed>`), `FC_RUNS` changes the count (the gate is >= 200). CONTROLS (each fails a checker on purpose, so the checker can see a
+ * violation): I3 by a leg hand-written PENDING and released under a request nobody approved; I4 by injecting a vendor refund of an
+ * unreleased leg (the checker is sensitive; the driver itself is not mutated); I6 by an item moved to REFUNDED under a live application.
+ * Deviation (architect-accepted, MA3B-C1): the ADMIN approval path and the R5 paid-commit refund are not in the operation set (they need
+ * WebAuthn / failed-order fixtures that cost seconds per run); the ADMIN-vs-CLI differential IT (`t6-refund-differential.it.ts`) proves the
+ * two release doors leave identical request and leg states; ADMIN joins t14 in M-C2.
  */
+/**
+ * I3 / I6 as SQL over named relations, so the controls can run the SAME statements over scratch (temporary) tables: a refund table is never
+ * loosened by a test (`fitness/t6-refund-gate.test.ts`), and the database refuses a refund leg with no request anyway.
+ */
+const i3Sql = (
+  obligation = 'commerce.settlement_obligation',
+  request = 'commerce.refund_approval_request',
+): string =>
+  `SELECT count(*) FROM ${obligation} so
+    WHERE so.kind IN ('FULL_REFUND','PARTIAL_REFUND') AND so.status <> 'AWAITING_APPROVAL'
+      AND NOT EXISTS (SELECT 1 FROM ${request} r WHERE r.id = so.refund_approval_request_id AND r.status = 'APPROVED')`;
+const i6Sql = (
+  itemIds: readonly string[],
+  item = 'commerce.order_item',
+  application = 'apps.application',
+): string =>
+  `SELECT count(*) FROM ${item} i JOIN ${application} a ON a.order_item_id = i.id
+    WHERE i.id IN (${itemIds.map((i) => `'${i}'`).join(',')}) AND i.item_status IN ('REFUND_PENDING', 'REFUNDED')
+      AND NOT (a.status = ANY (ARRAY[${[...CLOSED_STATUSES].map((x) => `'${x}'`).join(',')}]))`;
+
 const RUNS = Number(process.env['FC_RUNS'] ?? 200); // the gate is 200; only a local debug run lowers it
-const SEED = Number(process.env['FC_SEED'] ?? Date.now() % 2_147_483_647);
+const SEED = Number(process.env['FC_SEED'] ?? 20_261_208);
 
 type Op =
   | { kind: 'CARD'; order: number }
@@ -49,7 +76,9 @@ describe('[T6-M-A3b][t14] refund approval: fast-check exit gate', () => {
   let h: Harness;
   let cat: Catalog;
   let c: ReturnType<typeof commerceIt>;
+  let startedAt = '';
   beforeAll(async () => {
+    startedAt = fileClock();
     h = await openHarness({
       PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE',
       AZ_VAT_REGIME: 'POST_STS_INCLUSIVE',
@@ -60,6 +89,7 @@ describe('[T6-M-A3b][t14] refund approval: fast-check exit gate', () => {
     c = commerceIt(() => h);
   });
   afterAll(async () => {
+    if (startedAt !== '') retireStateSince(startedAt); // this file's tickets, timers and queued blob erasures must not reach the next file
     await h?.close();
   });
   const db = () => h.runtime.db;
@@ -163,11 +193,7 @@ describe('[T6-M-A3b][t14] refund approval: fast-check exit gate', () => {
       if (accepted > captured) out.push(`I2 ${f.intentId}: refunded ${accepted} > captured ${captured}`);
     }
     // I3 (global): a refund leg that is not AWAITING_APPROVAL has an APPROVED request
-    const unapproved = adminSql(
-      `SELECT count(*) FROM commerce.settlement_obligation so
-        WHERE so.kind IN ('FULL_REFUND','PARTIAL_REFUND') AND so.status <> 'AWAITING_APPROVAL'
-          AND NOT EXISTS (SELECT 1 FROM commerce.refund_approval_request r WHERE r.id = so.refund_approval_request_id AND r.status = 'APPROVED')`,
-    );
+    const unapproved = adminSql(i3Sql());
     if (unapproved !== '0')
       out.push(`I3 ${unapproved} refund legs left AWAITING_APPROVAL without an approved request`);
     // I4 + I5: every vendor call of this run belongs to a RELEASED leg, at most once per leg
@@ -187,7 +213,10 @@ describe('[T6-M-A3b][t14] refund approval: fast-check exit gate', () => {
       if (keys.size > 1)
         out.push(`I5 leg ${obligationId} reached the vendor under ${keys.size} keys (${n} calls)`);
     }
-    void items;
+    // I6 (ruling 7): an item in a refund state belongs to a closed application (the status trigger stamped `closed_at`)
+    const open = adminSql(i6Sql(items));
+    if (open !== '0')
+      out.push(`I6 ${open} item(s) in a refund state under an application that is not closed`);
     return out;
   };
 
@@ -240,4 +269,25 @@ describe('[T6-M-A3b][t14] refund approval: fast-check exit gate', () => {
     });
     expect((await violations([f], before)).some((x) => x.startsWith('I4'))).toBe(true);
   }, 120_000);
+
+  it('[t14][CONTROL] I3 and I6: the checker SQL reports a violation over scratch tables (a leg released under a request nobody approved; an item in a refund state under an open application) and is clean on the corrected rows', () => {
+    const scratch = (legRequestStatus: string, appStatus: string): { i3: string; i6: string } => {
+      const out = adminSql(
+        `CREATE TEMP TABLE so (id uuid, kind text, status text, refund_approval_request_id uuid);
+         CREATE TEMP TABLE req (id uuid, status text);
+         CREATE TEMP TABLE item (id uuid, item_status text);
+         CREATE TEMP TABLE app (order_item_id uuid, status text);
+         INSERT INTO req VALUES ('00000000-0000-4000-8000-0000000000a1', '${legRequestStatus}');
+         INSERT INTO so VALUES ('00000000-0000-4000-8000-0000000000b1', 'PARTIAL_REFUND', 'PENDING', '00000000-0000-4000-8000-0000000000a1');
+         INSERT INTO item VALUES ('00000000-0000-4000-8000-0000000000c1', 'REFUNDED');
+         INSERT INTO app VALUES ('00000000-0000-4000-8000-0000000000c1', '${appStatus}');
+         SELECT (${i3Sql('so', 'req')}) || '|' || (${i6Sql(['00000000-0000-4000-8000-0000000000c1'], 'item', 'app')})`,
+      );
+      // psql prints a command tag per statement: the verdict is the last line
+      const [i3 = '', i6 = ''] = (out.split(String.fromCharCode(10)).pop() ?? '').split('|');
+      return { i3, i6 };
+    };
+    expect(scratch('PENDING_APPROVAL', 'COLLECTING_DOCS')).toEqual({ i3: '1', i6: '1' }); // both violations seen
+    expect(scratch('APPROVED', 'CANCELLED_INELIGIBLE')).toEqual({ i3: '0', i6: '0' }); // corrected rows are clean
+  });
 });

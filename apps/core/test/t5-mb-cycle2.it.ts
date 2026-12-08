@@ -17,6 +17,9 @@ import {
   type EnterScenarioAResult,
   type NoticeRequest,
 } from '../src/modules/apps/index.js';
+import { KyselyMaterialBaselineReader, KyselyResolutionEvents } from '../src/modules/commerce/index.js';
+import { TicketIncidentSink } from '../src/modules/ops/index.js';
+import { testIds } from './support/ids.js';
 import { call, openHarness, type Harness, type Session } from './support/core-it.js';
 import { commerceIt } from './support/commerce-it.js';
 import { captureEvents } from './support/voice-it.js';
@@ -163,6 +166,9 @@ describe('[T5-M-B][cycle 2] WF-02 / WF-07 hardening', () => {
       store,
       ineligibility: h.runtime.commerce.ineligibility,
       notices: { send: (r) => (notices.push(r), Promise.resolve()) },
+      baselines: new KyselyMaterialBaselineReader(db()),
+      events: new KyselyResolutionEvents(db()),
+      incidents: new TicketIncidentSink(db(), testIds()),
       now: () => new Date(),
       log: (e) => events.push(e),
     });

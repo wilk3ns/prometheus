@@ -43,6 +43,7 @@ import {
   seasonPromoRootsIn,
 } from './credit-ledger.js';
 import { lockScope } from './lock-scope.js';
+import { baselineColumnsIn } from './material-baseline.js';
 import { lineageRefsOf } from './lineage.js';
 import { loadOrder, pricedFacts } from './order-views.js';
 import { closeItemForSwapIn } from './swap-guards.js';
@@ -543,6 +544,8 @@ export class PaidCommitter {
         source_payment_legs_json: legsJson(legs),
         refunded_eur_cents: '0',
         item_status: 'ACTIVE',
+        // ruling 1: the upgrade freezes the target programme's facts and the buyer's budget at this moment
+        ...(await baselineColumnsIn(trx, entry, order.applicantId)),
       })
       .execute();
     const snapshot = await readProfileSnapshotIn(trx, order.applicantId, clock.now());
@@ -687,7 +690,7 @@ export class PaidCommitter {
         kind: 'REWARD_VEST_72H',
         dedupeKey: `vest:${rootId}`,
         targetId: rootId,
-        payload: { target: 'CREDIT' },
+        payload: { target: 'CREDIT', origin_order_id: orderId },
         runAt: vestAt,
       });
       return;
@@ -711,7 +714,7 @@ export class PaidCommitter {
       kind: 'REWARD_VEST_72H',
       dedupeKey: `vest:${payoutId}`,
       targetId: payoutId,
-      payload: { target: 'CAC_PAYOUT' },
+      payload: { target: 'CAC_PAYOUT', origin_order_id: orderId },
       runAt: vestAt,
     });
   }

@@ -411,7 +411,7 @@ function loadFixture(name: string): { program: ts.Program; sf: ts.SourceFile } {
 
 /** The durable call sites of apps/core/src: a new one changes this on purpose. */
 const PINNED_SITES: Sites = {
-  step: 35,
+  step: 37,
   workflow: 6,
   direct: 0,
   payload: 0,

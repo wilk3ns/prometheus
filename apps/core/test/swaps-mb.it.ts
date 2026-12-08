@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { expectFrozenBaseline } from './support/baseline-it.js';
 import { call, openHarness, type Harness, type Session } from './support/core-it.js';
 import { commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
 
@@ -92,6 +93,7 @@ describe('[T4-G7][M-B] equal-tier and downgrade swaps', () => {
     const all = await items(orderId);
     const fresh = all.find((i) => i.id === r.body['order_item_id']);
     const closed = all.find((i) => i.id === old.order_item_id);
+    expectFrozenBaseline(String(r.body['order_item_id'])); // ruling 1: the swap froze the NEW programme's facts
     expect(closed?.item_status).toBe('SWAPPED_PRE_PREFILL');
     expect(fresh).toMatchObject({
       item_status: 'ACTIVE',
@@ -131,6 +133,7 @@ describe('[T4-G7][M-B] equal-tier and downgrade swaps', () => {
       swap_credit_eur_cents: 4600,
     });
     const fresh = (await items(orderId)).find((i) => i.id === r.body['order_item_id']);
+    expectFrozenBaseline(String(r.body['order_item_id']));
     expect(fresh).toMatchObject({
       pricing_tier_code: 'T1',
       effective_cash_eur_cents: '4900',

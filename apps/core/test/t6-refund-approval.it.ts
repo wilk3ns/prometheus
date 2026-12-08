@@ -766,6 +766,47 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
       expect(f).toMatchObject({ code: '42501', message: 'REFUND_APPROVAL_STEP_UP_MISSING' });
     });
 
+    it('[MA3B-C1 deviation 1] the ADMIN door and the CLI door leave IDENTICAL request, leg, timer and ticket states from the same seed (ADMIN is not in the t14 operation set); CONTROL: an unapproved request differs', async () => {
+      const viaCli = await integrity('diff-cli', 4_000);
+      const viaAdmin = await integrity('diff-admin', 4_000);
+      const untouched = await integrity('diff-none', 4_000);
+      const sa = adminUser('SUPER_ADMIN', null);
+      expect(await cli(viaCli.requestId)).toMatchObject({ kind: 'APPROVED' });
+      expect(
+        await service.approve(
+          viaAdmin.requestId,
+          admin(sa, 'SUPER_ADMIN', challenge(sa, viaAdmin.requestId, viaAdmin.groupKey, 4_000n)),
+        ),
+      ).toMatchObject({ kind: 'APPROVED' });
+      const shape = async (x: { requestId: string; obligationIds: readonly string[] }) => {
+        const req = await request(x.requestId);
+        return {
+          request: {
+            category: req.category,
+            status: req.status,
+            amount: req.amount_eur_cents,
+            decided: req.approved_at !== null,
+          },
+          legs: (await legs(x.requestId)).map((l) => ({
+            kind: l.kind,
+            status: l.status,
+            released: l.released_at !== null,
+          })),
+          driveTimers: await driveTimers(x.obligationIds),
+          openTickets: (await tickets(`refund-approval:${x.requestId}`)).filter((t) => t.status === 'OPEN')
+            .length,
+        };
+      };
+      const cliShape = await shape(viaCli);
+      expect(cliShape).toMatchObject({
+        request: { status: 'APPROVED', decided: true },
+        driveTimers: 1,
+        openTickets: 0,
+      });
+      expect(await shape(viaAdmin)).toEqual(cliShape);
+      expect(await shape(untouched)).not.toEqual(cliShape); // the failing control: the comparison can see a difference
+    });
+
     it('[B-5 iii-vi][M-5] controls on the real logins: the CLI function without SET ROLE, app_core, ops_admin and ops_local are all refused', async () => {
       const r = await integrity('rb-ctl', 100);
       const sa = adminUser('SUPER_ADMIN', null);

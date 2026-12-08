@@ -7,6 +7,7 @@ import {
   KyselyDueTimerStore,
   type AppsWiring,
   type BlueprintResolutionPort,
+  type CommerceFacing,
   type IneligibilityPort,
 } from '../modules/apps/index.js';
 import {
@@ -15,9 +16,11 @@ import {
   CheckoutService,
   CommerceRunner,
   KyselyErasureStore,
+  KyselyMaterialBaselineReader,
   KyselyMrzReferralReconciler,
   KyselyOrderStore,
   KyselyPostPaymentStore,
+  KyselyResolutionEvents,
   RefundApprovalStore,
   KyselyScenarioAEntryStore,
   KyselyScenarioAStore,
@@ -110,7 +113,11 @@ export async function wireCommerce(deps: {
    * Builds the apps wiring around the money port this function owns (apps never imports commerce): the WF-02 workflow
    * calls `IneligibilityPort`, and the settlement handlers call the resulting `BlueprintResolutionPort` after payment.
    */
-  readonly wireApps: (ineligibility: IneligibilityPort, digester: FieldDigester) => AppsWiring;
+  readonly wireApps: (
+    ineligibility: IneligibilityPort,
+    digester: FieldDigester,
+    facing: CommerceFacing,
+  ) => AppsWiring;
 }): Promise<CommerceWiring> {
   const { db, ids, clock, adapters, log } = deps;
   const settings = deps.config.commerce;
@@ -145,8 +152,11 @@ export async function wireCommerce(deps: {
     vendor: payments,
     log,
   });
-  const ineligibility = new KyselyScenarioAEntryStore(runner, ids, () => clock.now(), log);
-  const apps = deps.wireApps(ineligibility, digester);
+  const ineligibility = new KyselyScenarioAEntryStore(runner, ids, deps.incidents, () => clock.now(), log);
+  const apps = deps.wireApps(ineligibility, digester, {
+    baselines: new KyselyMaterialBaselineReader(db),
+    resolution: new KyselyResolutionEvents(db),
+  });
   const blueprint = apps.blueprint;
   const handlers = new SettlementHandlers({
     db,
@@ -170,7 +180,7 @@ export async function wireCommerce(deps: {
   };
 
   const orders = new KyselyOrderStore(db, runner, writer, ids, clock, config, digester, log);
-  const postStore = new KyselyPostPaymentStore(runner, ids, clock, log);
+  const postStore = new KyselyPostPaymentStore(runner, ids, clock, deps.incidents, log);
   const checkout = new CheckoutService({
     orders,
     settle: kick,
@@ -224,7 +234,15 @@ export async function wireCommerce(deps: {
     kick,
     awaitMs: settings.webhookAwaitMs,
   });
-  const scenarioStore = new KyselyScenarioAStore(runner, ids, writer, approvals, log);
+  const scenarioStore = new KyselyScenarioAStore(
+    runner,
+    ids,
+    writer,
+    approvals,
+    deps.incidents,
+    () => clock.now(),
+    log,
+  );
   const dueTimers = new DueTimerRunner(
     new KyselyDueTimerStore(db),
     {

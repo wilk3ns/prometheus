@@ -320,6 +320,7 @@ export class KyselyBlueprintWiki implements BlueprintWikiPort {
       spec: {
         degreeLevel: program.degree_level,
         instructionLanguage: program.instruction_language,
+        tuitionAnnualEur: spec.tuition_annual_eur,
         closeAt: new Date(spec.app_window_close_at).toISOString(),
         qualifiedDocsDeadlineAt:
           spec.qualified_docs_deadline_at === null

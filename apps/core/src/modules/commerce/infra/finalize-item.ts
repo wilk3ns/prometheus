@@ -105,6 +105,6 @@ export async function finalizeItemIn(
       .where('id', '=', orderId)
       .execute();
   }
-  const origin = legs[0]?.orderId;
-  if (origin !== undefined) await enforceCfoGuard1In(trx, ids, origin, lockedOwners);
+  // ruling 3: the lineage's CART order is the item's stored `origin_order_id` (generated from `legs[0]`, which a swap keeps as the frozen origin)
+  if (item.origin_order_id !== null) await enforceCfoGuard1In(trx, ids, item.origin_order_id, lockedOwners);
 }

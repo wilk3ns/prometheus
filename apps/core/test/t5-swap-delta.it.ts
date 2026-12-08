@@ -4,6 +4,7 @@ import { SwapPaymentRequiredResponse } from '@prometheus/contracts';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type * as AppsStore from '../src/modules/apps/infra/kysely-apps-store.js';
 import type * as SwapOrigin from '../src/modules/commerce/infra/swap-origin.js';
+import { expectFrozenBaseline } from './support/baseline-it.js';
 import { call, openHarness, type Harness, type Session } from './support/core-it.js';
 import {
   attestations,
@@ -186,6 +187,9 @@ describe('[T5-G3][S-3] SWAP_DELTA paid upgrades', () => {
       .selectAll()
       .where('order_id', '=', deltaOrder.id)
       .executeTakeFirstOrThrow();
+    expectFrozenBaseline(fresh.id); // ruling 1: the paid upgrade froze the TARGET programme's facts
+    expect(fresh.origin_order_id).toBe(oldItem.origin_order_id); // ruling 3: the lineage's CART order, never the delta order
+    expect(fresh.origin_order_id).not.toBe(deltaOrder.id);
     expect(fresh).toMatchObject({
       program_id: cat.t3.program_id,
       pricing_tier_code: 'T3',

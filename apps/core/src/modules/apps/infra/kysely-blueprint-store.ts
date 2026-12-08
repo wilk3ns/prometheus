@@ -65,6 +65,7 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
       .select([
         'a.id',
         'a.order_id',
+        'a.order_item_id',
         'a.status',
         'a.priced_profile_version',
         sql<boolean>`a.matched_profile_snapshot_json IS NOT NULL AND jsonb_typeof(a.matched_profile_snapshot_json) = 'object'`.as(
@@ -80,6 +81,7 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
     return {
       applicationId: toUuid(r.id),
       orderId: toUuid(r.order_id),
+      orderItemId: toUuid(r.order_item_id),
       status: parseApplicationStatus(r.status),
       hasSnapshot: r.has_snapshot,
       profileVersion: r.profile_version,

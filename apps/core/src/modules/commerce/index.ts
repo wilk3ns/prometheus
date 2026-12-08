@@ -114,6 +114,8 @@ export { KyselyErasureStore } from './infra/kysely-erasure-store.js';
 export type { ErasureOutcome } from './domain/erasure.js';
 export { KyselySwapStore } from './infra/kysely-swap-store.js';
 export { KyselyScenarioAStore } from './infra/scenario-a-store.js';
+export { KyselyMaterialBaselineReader } from './infra/material-baseline-reader.js';
+export { KyselyResolutionEvents } from './infra/resolution-events.js';
 export { RefundApprovalStore, type OpenRefundRequest } from './infra/refund-approval-store.js';
 export { KyselyRefundApprover } from './infra/refund-approver.js';
 export { RefundApprovalService } from './app/refund-approval-service.js';

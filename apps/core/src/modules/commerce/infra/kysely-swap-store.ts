@@ -4,11 +4,13 @@ import type { ClockPort, IdGen } from '@prometheus/kernel';
 import type { Transaction } from 'kysely';
 import { insertApplicationsIn, closeApplicationForSwapIn, readProfileSnapshotIn } from '../../apps/index.js';
 import type { SwapOutcome, SwapStore } from '../app/ports.js';
+import type { CatalogEntry } from '../domain/cart-pricing.js';
 import type { SwapItemMoney } from '../domain/swap.js';
 import { legsJson } from '../domain/swap-legs.js';
 import type { CommerceRunner } from './commerce-runner.js';
 import { creditEarnIn, scheduleCreditExpiryIn } from './credit-ledger.js';
 import { lockScope } from './lock-scope.js';
+import { baselineColumnsIn } from './material-baseline.js';
 import { closeItemForSwapIn } from './swap-guards.js';
 import type { ObligationWriter } from './obligation-store.js';
 import {
@@ -94,7 +96,7 @@ export class KyselySwapStore implements SwapStore {
       };
     }
     const { app, item: old, order } = subject;
-    const newItemId = await this.insertItemIn(trx, order.id, entry, plan.item);
+    const newItemId = await this.insertItemIn(trx, order.id, applicantId, entry, plan.item);
     // the CAS owners of "one swap per application": each close moves exactly the row it read (a second swap that lost
     // every lock finds 0 rows, rolls back and answers SWAP_LOCKED)
     if (!(await closeItemForSwapIn(trx, old.id)) || !(await closeApplicationForSwapIn(trx, app.id)))
@@ -153,7 +155,8 @@ export class KyselySwapStore implements SwapStore {
   private async insertItemIn(
     trx: Trx,
     orderId: string,
-    entry: { programId: string; programSeasonSpecId: string; admissionSeason: string },
+    buyerId: string,
+    entry: CatalogEntry,
     m: SwapItemMoney,
   ): Promise<string> {
     const id = this.ids.next();
@@ -174,6 +177,8 @@ export class KyselySwapStore implements SwapStore {
         source_payment_legs_json: legsJson(m.legs),
         refunded_eur_cents: '0',
         item_status: 'ACTIVE',
+        // ruling 1: a swap freezes the NEW programme's facts and the buyer's budget at this moment
+        ...(await baselineColumnsIn(trx, entry, buyerId)),
       })
       .execute();
     return id;

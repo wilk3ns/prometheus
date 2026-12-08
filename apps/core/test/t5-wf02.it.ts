@@ -14,6 +14,8 @@ import {
   type EnterScenarioAResult,
 } from '../src/modules/apps/index.js';
 import { launchCoreDurable, shutdownCoreDurable } from '../src/durable/dbos.js';
+import { KyselyMaterialBaselineReader, KyselyResolutionEvents } from '../src/modules/commerce/index.js';
+import { TicketIncidentSink } from '../src/modules/ops/index.js';
 import { openHarness, type Harness, type Session } from './support/core-it.js';
 import { commerceIt } from './support/commerce-it.js';
 import { captureEvents } from './support/voice-it.js';
@@ -237,6 +239,9 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
       store: new KyselyBlueprintStore(db(), ids, () => new Date(), log),
       ineligibility: h.runtime.commerce.ineligibility,
       notices: { send: () => Promise.resolve() },
+      baselines: new KyselyMaterialBaselineReader(db()),
+      events: new KyselyResolutionEvents(db()),
+      incidents: new TicketIncidentSink(db(), ids),
       now: () => new Date(),
       log,
     });

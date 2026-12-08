@@ -76,6 +76,8 @@ export interface BlueprintSources {
   readonly spec: {
     readonly degreeLevel: string;
     readonly instructionLanguage: string;
+    /** `program_season_spec.tuition_annual_eur`: the Wiki's non-EU / CIS annual tuition (int EUR per year). */
+    readonly tuitionAnnualEur: number;
     readonly closeAt: string;
     readonly qualifiedDocsDeadlineAt: string | null;
     readonly minGpa100: number | null;
@@ -162,6 +164,10 @@ export interface BlueprintPayload {
     readonly program: {
       readonly degree_level: string;
       readonly instruction_language: string;
+      /** Absent (`null`) in a blueprint compiled before compiler version 7: WF-02 then reports `FACTS_MISSING`, never guesses. */
+      readonly tuition_annual_eur: number | null;
+      /** ISO 639-1 languages in which a prior degree needs no translation (`program_requirements_json.accepted_languages_without_translation`). */
+      readonly translation_waiver_languages: readonly string[];
       readonly app_window_close_at: string;
       readonly qualified_docs_deadline_at: string | null;
       readonly min_gpa_100: number | null;
@@ -191,7 +197,7 @@ export interface BlueprintPayload {
  * compiler version): a change to what the compiler emits from the SAME Wiki nodes must bump this constant, or stale artifacts are
  * served. The golden fingerprint test pins the compile output next to this value and fails until both move together.
  */
-export const BLUEPRINT_COMPILER_VERSION = 6 as const;
+export const BLUEPRINT_COMPILER_VERSION = 7 as const;
 
 /**
  * Minor-consent forms that are presented IN PERSON on arrival, so they never gate READY_TO_SUBMIT (TC-18 7, product ruling H-3).
@@ -232,6 +238,19 @@ export function versionsOf(refs: readonly NodeRef[]): Readonly<Record<string, nu
 
 export function versionsHashOf(versions: Readonly<Record<string, number>>): string {
   return sha256Hex(canonicalJson(versions));
+}
+
+/**
+ * `program_requirements_json.accepted_languages_without_translation` (architect ruling 2): the languages a prior degree may be written in
+ * without a translation. Untrusted shape: anything but an array of at most 10 two-letter codes is no waiver at all (fails closed).
+ */
+export function translationWaiverLanguagesOf(
+  programRequirements: Readonly<Record<string, unknown>>,
+): string[] {
+  const raw = programRequirements['accepted_languages_without_translation'];
+  if (!Array.isArray(raw) || raw.length > 10) return [];
+  const codes = raw.filter((x): x is string => typeof x === 'string' && /^[a-z]{2}$/.test(x));
+  return codes.length === raw.length ? [...new Set(codes)].sort() : [];
 }
 
 /** The caps every document of a program inherits (`program_requirements_json.upload_caps`), when it states any. */
@@ -380,6 +399,8 @@ export function compileBlueprint(sources: BlueprintSources): BlueprintArtifact {
       program: {
         degree_level: spec.degreeLevel,
         instruction_language: spec.instructionLanguage,
+        tuition_annual_eur: spec.tuitionAnnualEur,
+        translation_waiver_languages: translationWaiverLanguagesOf(spec.programRequirements),
         app_window_close_at: spec.closeAt,
         qualified_docs_deadline_at: spec.qualifiedDocsDeadlineAt,
         min_gpa_100: spec.minGpa100,

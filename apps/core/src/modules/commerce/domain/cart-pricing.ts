@@ -1,3 +1,4 @@
+import type { BaselineFacts } from './material-baseline.js';
 import type { AzVatRegime, CartItem, PricingCatalog } from '@prometheus/contracts';
 import {
   applyUpgradeCredits,
@@ -26,6 +27,8 @@ export interface CatalogEntry extends CatalogFacts {
   readonly programName: string;
   readonly universityName: string;
   readonly officialPortalFeeEurCents: bigint | null;
+  /** The Wiki facts a new order item freezes as its material-change baseline (architect ruling 1). */
+  readonly baselineFacts: BaselineFacts;
 }
 
 export const catalogKey = (programId: string, admissionSeason: string): string =>
@@ -74,6 +77,7 @@ export interface PricedCart {
     readonly programName: string;
     readonly universityName: string;
     readonly officialPortalFeeEurCents: bigint | null;
+    readonly baselineFacts: BaselineFacts;
   }>;
 }
 
@@ -139,6 +143,7 @@ const describe = (e: CatalogEntry) => ({
   programName: e.programName,
   universityName: e.universityName,
   officialPortalFeeEurCents: e.officialPortalFeeEurCents,
+  baselineFacts: e.baselineFacts,
 });
 
 export function priceFromState(

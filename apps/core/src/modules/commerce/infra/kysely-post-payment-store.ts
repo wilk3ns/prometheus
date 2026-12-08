@@ -1,16 +1,12 @@
 import type { ClockPort, IdGen } from '@prometheus/kernel';
 import type { Transaction } from 'kysely';
 import type { DB } from '@prometheus/db';
-import type { PostPaymentStore, VestOutcome } from '../app/ports.js';
+import { asTxScope } from '@prometheus/db';
+import { FRESH_VEST, type PostPaymentStore, type VestOutcome, type VestState } from '../app/ports.js';
 import { scheduleTimerIn } from '../../apps/index.js';
+import { incidentKey, type IncidentSinkPort } from '../../ops/index.js';
 import type { CommerceRunner } from './commerce-runner.js';
-import {
-  guard1Violated,
-  guard2Violated,
-  isUnresolved,
-  VEST_REARM_MS,
-  VEST_STUCK_AT_REARM,
-} from '../domain/cfo-guards.js';
+import { guard1Violated, guard2Violated, isUnresolved, vestStallStep } from '../domain/cfo-guards.js';
 import {
   creditTransitionIn,
   headsOfRootIn,
@@ -40,6 +36,7 @@ export class KyselyPostPaymentStore implements PostPaymentStore {
     private readonly runner: CommerceRunner,
     private readonly ids: IdGen,
     private readonly clock: ClockPort,
+    private readonly incidents: IncidentSinkPort,
     private readonly log: (event: Record<string, unknown>) => void,
   ) {}
 
@@ -61,7 +58,11 @@ export class KyselyPostPaymentStore implements PostPaymentStore {
     return head?.orderId ?? undefined;
   }
 
-  vest(targetId: string, target: 'CREDIT' | 'CAC_PAYOUT', rearm = 0): Promise<VestOutcome> {
+  vest(
+    targetId: string,
+    target: 'CREDIT' | 'CAC_PAYOUT',
+    state: VestState = FRESH_VEST,
+  ): Promise<VestOutcome> {
     return this.runner.driver(PRIORITY, async (trx): Promise<VestOutcome> => {
       const orderId = await this.vestOrderIdIn(trx, targetId, target);
       if (orderId === undefined) return 'NOT_PENDING';
@@ -70,20 +71,37 @@ export class KyselyPostPaymentStore implements PostPaymentStore {
       );
       const heads = await lineageHeadsIn(trx, orderId);
       if (heads.length > 0 && guard2Violated(heads) && !guard1Violated(heads)) {
-        // CFO guard 2: unresolved lineages (WF-02 not done, Scenario A pending) must not be counted away: look again in 24 h
+        // CFO guard 2: unresolved lineages (WF-02 not done, Scenario A pending) must not be counted away: look again later. Time only decides
+        // who is told and how often: it never vests or claws back (architect ruling 4); a head-resolution event pulls the timer forward.
+        const atMs = Math.max(state.atMs ?? 0, this.clock.now().getTime());
+        const stalledSinceMs = state.stalledSinceS === null ? atMs : state.stalledSinceS * 1000;
+        const step = vestStallStep(stalledSinceMs, atMs, state.alerted);
+        const unresolved = heads.filter(isUnresolved).map((h) => h.itemId);
         await scheduleTimerIn(trx, this.ids, {
           kind: 'REWARD_VEST_72H',
-          dedupeKey: `vest:${targetId}:rearm:${rearm + 1}`,
+          dedupeKey: `vest:${targetId}:rearm:${state.rearm + 1}`,
           targetId,
-          payload: { target, rearm: rearm + 1 },
-          runAt: new Date(this.clock.now().getTime() + VEST_REARM_MS),
+          payload: {
+            target,
+            rearm: state.rearm + 1,
+            stalled_since: Math.floor(stalledSinceMs / 1000),
+            a14: state.alerted.d14 || step.raise !== null,
+            a30: state.alerted.d30 || step.raise === 'REWARD_VEST_STALLED_30D',
+            origin_order_id: orderId,
+          },
+          runAt: new Date(atMs + step.nextRunInMs),
         });
-        this.alertRearm(
-          orderId,
-          targetId,
-          rearm + 1,
-          heads.filter(isUnresolved).map((h) => h.itemId),
-        );
+        if (step.raise !== null)
+          await this.incidents.raiseIn(asTxScope(trx), {
+            priority: 'P1',
+            category: step.raise,
+            dedupeKey: incidentKey(
+              step.raise === 'REWARD_VEST_STALLED_30D' ? 'vest-stalled-30d' : 'vest-stalled-14d',
+              targetId,
+            ),
+            summary: { orderId, targetId, unresolvedHeads: unresolved.length },
+          });
+        this.alertRearm(orderId, targetId, state.rearm + 1);
         return 'REARMED';
       }
       const belowMinimum = heads.length > 0 && guard1Violated(heads);
@@ -141,27 +159,17 @@ export class KyselyPostPaymentStore implements PostPaymentStore {
   }
 
   /**
-   * Bounded alerting of the unbounded guard-2 re-arm (TECH_CONSULT-10 Q3): a P2 on the first re-arm, ONE P1 when the
-   * seventh is reached (a week of unresolved applications), information only in between. There is no automatic vest or
-   * clawback: the money decision stays with WF-02 / Ops.
+   * The re-arm log: a P2 on the first re-arm, information after (the pages at 14 and 30 days are tickets, raised by `vestStallStep`'s
+   * decision above). There is no automatic vest or clawback: the money decision stays with WF-02 / Ops.
    */
-  private alertRearm(
-    orderId: string,
-    targetId: string,
-    rearm: number,
-    unresolvedHeadIds: readonly string[],
-  ): void {
-    if (rearm === 1)
-      this.log({ event: 'REWARD_VEST_REARMED_UNRESOLVED', severity: 'P2', orderId, targetId, rearm });
-    else if (rearm === VEST_STUCK_AT_REARM)
-      this.log({
-        event: 'REWARD_VEST_STUCK_UNRESOLVED',
-        severity: 'P1',
-        orderId,
-        targetId,
-        unresolvedHeadIds,
-      });
-    else this.log({ event: 'REWARD_VEST_REARMED_UNRESOLVED', severity: 'INFO', orderId, targetId, rearm });
+  private alertRearm(orderId: string, targetId: string, rearm: number): void {
+    this.log({
+      event: 'REWARD_VEST_REARMED_UNRESOLVED',
+      severity: rearm === 1 ? 'P2' : 'INFO',
+      orderId,
+      targetId,
+      rearm,
+    });
   }
 
   /** Expires the AVAILABLE heads of a root whose own expiry has passed; a future head (a +45 d refund extension) is left alone (R-4). */

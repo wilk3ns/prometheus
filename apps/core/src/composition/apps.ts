@@ -18,6 +18,7 @@ import {
   registerBlueprintWorkflow,
   registerNoticeWorkflow,
   type AppsWiring,
+  type CommerceFacing,
   type PortalCheckPush,
   type BlueprintStarter,
   type BlueprintTuning,
@@ -45,6 +46,8 @@ export function wireApps(deps: {
   readonly config: CoreConfig;
   readonly adapters: CoreAdapters;
   readonly ineligibility: IneligibilityPort;
+  /** What commerce implements for WF-02: the frozen material-change baseline and the head-resolution events. */
+  readonly commerce: CommerceFacing;
   /** The compliance digest key owner (the Stage 6 WORM row is keyed-digested like every other). */
   readonly digester: FieldDigester;
   /** The e-mail outbox the notices are enqueued in (T6 M-A1b). */
@@ -75,6 +78,9 @@ export function wireApps(deps: {
     store,
     ineligibility: deps.ineligibility,
     notices,
+    baselines: deps.commerce.baselines,
+    events: deps.commerce.resolution,
+    incidents: deps.incidents,
     cache: deps.cache,
     now,
     log,
