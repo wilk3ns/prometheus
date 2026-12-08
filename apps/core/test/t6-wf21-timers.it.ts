@@ -2,8 +2,16 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { fileClock, retireStateSince } from './support/it-isolation.js';
+import { captureEvents } from './support/voice-it.js';
 import { adminSql } from '@prometheus/db/testing';
-import { call, completedAccount, openHarness, voiceSessionBody, type Harness } from './support/core-it.js';
+import {
+  call,
+  completedAccount,
+  openHarness,
+  randomIp,
+  voiceSessionBody,
+  type Harness,
+} from './support/core-it.js';
 import { commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
 import { TIMER_KINDS } from '../src/modules/apps/app/due-timers.js';
 import { KyselyBlueprintStore } from '../src/modules/apps/infra/kysely-blueprint-store.js';
@@ -299,17 +307,17 @@ describe('[T6-M-A3b][WF-21] timer suite', () => {
     const mute = (tok: string, ip: string) =>
       call(h, 'POST', '/api/v1/public/reminders/mute', { body: { token: tok }, ip });
     // per token: 10 calls an hour from distinct clients, the 11th is refused wherever it comes from
-    for (let i = 0; i < 10; i += 1) expect((await mute(token, `10.77.${i}.1`)).status).toBe(200);
-    const refused = await mute(token, '10.77.200.1');
+    for (let i = 0; i < 10; i += 1) expect((await mute(token, randomIp())).status).toBe(200);
+    const refused = await mute(token, randomIp());
     expect(refused.status).toBe(429);
     expect(Number(refused.headers.get('retry-after'))).toBeGreaterThan(0);
     const other = await buyerApp('mute-rate-2', 'SUBMITTED');
-    expect((await mute(h.runtime.msg.reminderMute.mintToken(other.appId), '10.77.201.1')).status).toBe(200); // control: another token
+    expect((await mute(h.runtime.msg.reminderMute.mintToken(other.appId), randomIp())).status).toBe(200); // control: another token
     // per client: 30 forged tokens in 10 minutes from ONE address, the 31st is refused; another address is not
-    const ip = '10.78.0.1';
+    const ip = randomIp(); // Valkey outlives the run: a fixed address would still carry the last run's budget
     for (let i = 0; i < 30; i += 1) expect((await mute(`forged-${i}`, ip)).status).toBe(404);
     expect((await mute('forged-30', ip)).status).toBe(429);
-    expect((await mute('forged-31', '10.78.0.2')).status).toBe(404);
+    expect((await mute('forged-31', randomIp())).status).toBe(404);
   });
 
   /** Seeds an applicant row with one application and one VALIDATED document through the SQL kit (FK checks off for the application row). */
@@ -343,7 +351,11 @@ describe('[T6-M-A3b][WF-21] timer suite', () => {
     const handed = seedVault({ status: 'HANDED_OVER', closedAgo: '10 days', docAgo: '20 days' });
     expect(await store.startUndecidedClocks(100_000, new Date())).toBeGreaterThanOrEqual(1);
     const got = clock(closed);
-    expect(got.slice(0, 16)).toBe(iso(10, 90).slice(0, 16)); // minute-level: the closed_at second differs
+    // expected from the row's own closed_at (a wall-clock comparison flaked across a minute boundary): closed_at + 90 d, whole seconds
+    const expected = adminSql(
+      `SELECT to_char(date_trunc('second', closed_at + interval '90 days') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS') FROM apps.application WHERE id = '${closed}'`,
+    );
+    expect(got).toBe(expected);
     expect([clock(open), clock(handed)]).toEqual(['NULL', 'NULL']);
   });
 
@@ -461,7 +473,16 @@ describe('[T6-M-A3b][WF-21] timer suite', () => {
     adminSql(
       `UPDATE apps.due_timer SET run_at = now() - interval '1 second' WHERE target_id = '${t.docId}' AND kind = 'VAULT_PURGE_DUE'`,
     );
-    await sweepAt(0);
+    const events = captureEvents();
+    try {
+      await sweepAt(0);
+    } finally {
+      events.restore();
+    }
+    expect(events.named('VAULT_PURGED').map((e) => [e['documentId'], e['via']])).toContainEqual([
+      t.docId,
+      'TIMER',
+    ]);
     expect(adminSql(`SELECT count(*) FROM vault.document WHERE id = '${t.docId}'`)).toBe('0');
     expect(live()).toBe('0');
     expect(notices()).toBe('1');
@@ -491,10 +512,17 @@ describe('[T6-M-A3b][WF-21] timer suite', () => {
       `UPDATE apps.application SET status = 'COLLECTING_DOCS', closed_at = NULL, official_deadline_at = now() + interval '30 days' WHERE applicant_id = '${live.s.applicantId}'`,
     );
     await store.clearStaleRetentionClocks(100_000);
-    const deleted = await store.purgeOverdue(100_000);
-    expect(deleted).toContain(gone.docId);
-    expect(deleted).not.toContain(fresh.docId);
-    expect(deleted).not.toContain(live.docId);
+    // the production sweep: clear, start, then the backstop; its proof of a purge is a VAULT_PURGED line (the row is gone)
+    const events = captureEvents();
+    try {
+      await h.runtime.vault.retentionSweep();
+    } finally {
+      events.restore();
+    }
+    const purged = events.named('VAULT_PURGED').map((e) => [e['documentId'], e['via']]);
+    expect(purged).toContainEqual([gone.docId, 'BACKSTOP']);
+    expect(purged.map((p) => p[0])).not.toContain(fresh.docId);
+    expect(purged.map((p) => p[0])).not.toContain(live.docId);
     const present = (id: string): string =>
       adminSql(`SELECT count(*) FROM vault.document WHERE id = '${id}'`);
     expect([present(gone.docId), present(fresh.docId), present(live.docId)]).toEqual(['0', '1', '1']);

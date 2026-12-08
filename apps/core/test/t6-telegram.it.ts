@@ -389,15 +389,17 @@ describe('[T6-M-A2] Telegram bot channel', () => {
         `SELECT content_scrubbed FROM msg.conversation_message WHERE applicant_id = '${s.applicantId}' AND direction = 'INBOUND'`,
       );
       expect(stored).toBe('card [CARD] iban [IBAN] fin [FIN] passport [PASSPORT] when is the WUT deadline?');
+      // only THIS update's rows: a table-wide `LIKE '%4111%'` also matches any id, hash or timestamp of the other files that share the database
+      const mine: ReadonlyArray<[string, string]> = [
+        ['msg.conversation_message', `t.applicant_id = '${s.applicantId}'`],
+        ['msg.conversation_thread', `t.applicant_id = '${s.applicantId}'`],
+        ['msg.outbox', `t.applicant_id = '${s.applicantId}'`],
+        ['msg.telegram_update_dedupe', `t.update_id = ${u.update_id}`],
+      ];
       for (const piece of ['4111', 'NABZ0000', '5ARXXK7', 'AA1234567'])
-        for (const table of [
-          'msg.conversation_message',
-          'msg.conversation_thread',
-          'msg.telegram_update_dedupe',
-          'msg.outbox',
-        ])
+        for (const [table, own] of mine)
           expect(
-            adminSql(`SELECT count(*) FROM ${table} t WHERE t::text LIKE '%${piece}%'`),
+            adminSql(`SELECT count(*) FROM ${table} t WHERE ${own} AND t::text LIKE '%${piece}%'`),
             `${table} ${piece}`,
           ).toBe('0');
       expect(
