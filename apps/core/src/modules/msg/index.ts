@@ -65,3 +65,18 @@ export { classifyUpdate, parseTextCommand, type ClassifiedUpdate } from './domai
 export { scrubText } from './domain/pii-scrubber.js';
 export { signCallbackData, verifyCallbackData } from './domain/callback-data.js';
 export { KyselyTelegramStore } from './infra/kysely-telegram-store.js';
+export {
+  TelegramSpikeWatch,
+  TELEGRAM_SPIKE_THRESHOLD,
+  type TelegramSpikeHook,
+  type TelegramSpikeReport,
+} from './app/telegram-spike.js';
+export {
+  ReminderMute,
+  MUTE_ACTION,
+  MuteOutcomeSchema,
+  type MuteOutcome,
+  type ReminderMutePort,
+} from './app/reminder-mute.js';
+export { muteRoutes } from './http/mute-routes.js';
+export { signMuteToken, verifyMuteToken, MUTE_TOKEN_TTL_MS } from './domain/mute-token.js';

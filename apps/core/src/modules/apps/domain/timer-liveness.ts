@@ -9,4 +9,6 @@ export const APPLICATION_TIMER_LIVE: Readonly<Record<string, readonly string[]>>
   DEADLINE_72H: ['PAID_RESOLVING_REQ', 'OPS_REVIEW_REQ', 'COLLECTING_DOCS', 'READY_TO_SUBMIT'],
   APP_DEADLINE: ['PAID_RESOLVING_REQ', 'OPS_REVIEW_REQ', 'COLLECTING_DOCS', 'READY_TO_SUBMIT'],
   PORTAL_CHECK_7D: ['SUBMITTED'],
+  // the handler re-checks; an application that left the wait (checklist ready, swapped, erased) has nothing to escalate
+  BLUEPRINT_COLD_ESCALATE: ['PAID_RESOLVING_REQ', 'OPS_REVIEW_REQ'],
 };

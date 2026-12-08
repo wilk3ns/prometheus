@@ -262,6 +262,7 @@ export function build(opts: BuildOptions) {
       calls.ops += 1;
       return Promise.resolve(opts.opsMove ?? { moved: true, status: 'OPS_REVIEW_REQ' });
     },
+    scheduleColdEscalation: () => Promise.resolve(),
     scheduleConsolidatedNotice: () => {
       calls.schedule += 1;
       return Promise.resolve();

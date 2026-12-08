@@ -20,6 +20,7 @@ const dump = (value: unknown): string =>
 
 const ORIGIN = 'https://app.prometheus.test';
 const CHAT = 5150n;
+const IN_30_DAYS = new Date(Date.now() + 30 * 86_400_000);
 const APPLICANT = '0190a1b2-0000-7000-8000-0000000000a1';
 const account = (over: Partial<LinkedAccount> = {}): LinkedAccount => ({
   applicantId: APPLICANT,
@@ -66,6 +67,9 @@ class MemoryStore implements TelegramStore {
     if (this.claimed.has(id)) return Promise.resolve(false);
     this.claimed.add(id);
     return Promise.resolve(true);
+  }
+  badRequestCounts(): Promise<{ last10m: number; last60m: number }> {
+    return Promise.resolve({ last10m: 0, last60m: 0 });
   }
   releaseUpdate(id: number): Promise<void> {
     this.claimed.delete(id);
@@ -143,6 +147,7 @@ function rig(): Rig {
       return Promise.resolve(found);
     },
     findByChat: (chatId) => Promise.resolve(chats.get(chatId) ?? null),
+    findChatByApplicant: () => Promise.resolve(null),
   };
   const mute: CallbackAction = (ctx) => {
     actions.push({ applicantId: ctx.applicantId, payload: ctx.payload });
@@ -152,6 +157,7 @@ function rig(): Rig {
   const bot = new TelegramBot({
     telegram,
     accounts,
+    now: () => new Date(),
     store,
     counselor: {
       handleTurn: (turn) => {
@@ -505,17 +511,19 @@ describe('[T6-M-A2][F-26][F-18] the Telegram bot', () => {
     });
 
     it('CONTROL: a value signed for this applicant runs its action with the payload and is answered', async () => {
-      await r.bot.handleUpdate(callback(50, signCallbackData(r.key, APPLICANT, 'mute', 'app_1')));
+      await r.bot.handleUpdate(callback(50, signCallbackData(r.key, APPLICANT, 'mute', 'app_1', IN_30_DAYS)));
       expect(r.actions).toEqual([{ applicantId: APPLICANT, payload: 'app_1' }]);
       expect(r.telegram.log().answers).toEqual([{ callbackQueryId: 'cb50', text: null }]);
     });
 
     it('a value signed for ANOTHER applicant, a forged value and an unregistered action run nothing, and are still answered', async () => {
       const other = '0190a1b2-0000-7000-8000-0000000000b2';
-      await r.bot.handleUpdate(callback(51, signCallbackData(r.key, other, 'mute', 'app_1')));
-      await r.bot.handleUpdate(callback(52, 'mute:app_1:AAAAAAAAAAAAAAAAAAAAAA'));
-      await r.bot.handleUpdate(callback(53, signCallbackData(r.key, APPLICANT, 'unknown', 'x')));
-      await r.bot.handleUpdate(callback(54, signCallbackData(randomBytes(32), APPLICANT, 'mute', 'x')));
+      await r.bot.handleUpdate(callback(51, signCallbackData(r.key, other, 'mute', 'app_1', IN_30_DAYS)));
+      await r.bot.handleUpdate(callback(52, 'mute:app_1:0000:AAAAAAAAAAAAAAAAAAAAAA'));
+      await r.bot.handleUpdate(callback(53, signCallbackData(r.key, APPLICANT, 'unknown', 'x', IN_30_DAYS)));
+      await r.bot.handleUpdate(
+        callback(54, signCallbackData(randomBytes(32), APPLICANT, 'mute', 'x', IN_30_DAYS)),
+      );
       expect(r.actions).toHaveLength(0);
       expect(r.telegram.log().answers.map((a) => a.callbackQueryId)).toEqual([
         'cb51',
@@ -527,7 +535,7 @@ describe('[T6-M-A2][F-26][F-18] the Telegram bot', () => {
 
     it('a callback from a chat that is not linked runs nothing', async () => {
       r.chats.clear();
-      await r.bot.handleUpdate(callback(55, signCallbackData(r.key, APPLICANT, 'mute', 'x')));
+      await r.bot.handleUpdate(callback(55, signCallbackData(r.key, APPLICANT, 'mute', 'x', IN_30_DAYS)));
       expect(r.actions).toHaveLength(0);
       expect(r.telegram.log().answers).toHaveLength(1);
     });

@@ -39,6 +39,14 @@ export interface ApplicationNoticeData {
   readonly portalUrl: string | null;
   /** The reminder is still wanted (submitted, reminders on, the university sends no mail of its own). */
   readonly portalCheckWanted: boolean;
+  readonly status: string;
+  readonly officialDeadlineAt: Date | null;
+  /** Mandatory SUBMISSION-phase checklist lines that are neither VALIDATED nor WAIVED. */
+  readonly missingMandatory: number;
+}
+
+export interface VaultPurgeNoticeData {
+  readonly recipient: NoticeRecipient;
 }
 
 export interface DocIssueData {
@@ -53,6 +61,7 @@ export interface NoticeSource {
   scenarioA(orderItemId: string): Promise<ScenarioAData | null>;
   application(applicationId: string): Promise<ApplicationNoticeData | null>;
   docIssue(documentId: string): Promise<DocIssueData | null>;
+  vaultPurge(applicantId: string): Promise<VaultPurgeNoticeData | null>;
 }
 
 export type NoticeResult = 'SENT' | 'SKIPPED_NO_RECIPIENT' | 'SKIPPED_NOT_PENDING';
@@ -65,6 +74,12 @@ export interface NoticeOutbox {
    */
   enqueue(req: EnqueueRequest, opts?: { readonly readyStamp: string }): Promise<'ENQUEUED' | 'DUPLICATE'>;
 }
+
+const DEADLINE_TEMPLATE = {
+  '14D': 'msg.deadline_14d',
+  '72H': 'msg.deadline_72h',
+  APP: 'msg.app_deadline',
+} as const;
 
 export class NoticeSender {
   constructor(
@@ -133,6 +148,40 @@ export class NoticeSender {
           'msg.portal_check_reminder',
           { university_name: data.universityName, uni_portal_url: data.portalUrl ?? '' },
           { applicationId: request.applicationId },
+        );
+      }
+      case 'DEADLINE': {
+        const data = await this.source.application(request.applicationId);
+        if (data === null || data.recipient.email === null) return 'SKIPPED_NO_RECIPIENT';
+        // an application that was submitted, closed or swapped since the timer was armed has no deadline to remind about
+        if (data.status !== 'COLLECTING_DOCS' && data.status !== 'READY_TO_SUBMIT')
+          return 'SKIPPED_NOT_PENDING';
+        return this.enqueue(
+          request.dedupeKey,
+          data.applicantId,
+          data.recipient,
+          DEADLINE_TEMPLATE[request.which],
+          {
+            university_name: data.universityName,
+            deadline_date: (data.officialDeadlineAt ?? new Date(0)).toISOString().slice(0, 10),
+            missing_count: String(data.missingMandatory),
+            vault_url: `${this.appPublicOrigin}/applications/${request.applicationId}`,
+          },
+          { applicationId: request.applicationId },
+        );
+      }
+      case 'VAULT_PURGE_NOTICE': {
+        const data = await this.source.vaultPurge(request.applicantId);
+        if (data === null || data.recipient.email === null) return 'SKIPPED_NO_RECIPIENT';
+        return this.enqueue(
+          request.dedupeKey,
+          request.applicantId,
+          data.recipient,
+          'msg.vault_purge_7d_notice',
+          {
+            purge_date: new Date(request.purgeEpoch * 1000).toISOString().slice(0, 10),
+            portal_url: `${this.appPublicOrigin}/applications`,
+          },
         );
       }
       case 'DOC_ISSUE': {

@@ -36,6 +36,7 @@ import {
   VoiceWebhooks,
   registerPostCallWorkflow,
   voiceCleanupHook,
+  intakeTimerHandlers,
   chatTombstoneHook,
   type IntakeStore,
 } from './modules/intake/index.js';
@@ -254,6 +255,7 @@ export async function openCoreRuntime(
         digester,
         outbox: noticeOutbox,
         incidents,
+        pushPortalCheck: (input) => msg.reminderMute.pushPortalCheck(input),
         log,
         ...(options.blueprintTuning === undefined ? {} : { tuning: options.blueprintTuning }),
         ...(adapters.blueprintCache === undefined ? {} : { cache: adapters.blueprintCache }),
@@ -277,6 +279,10 @@ export async function openCoreRuntime(
     mrzPepper: adapters.sandbox === undefined ? '' : await secrets.getSecret('commerce_mrz_pepper'),
     log,
   });
+  // F-32: the application module's mute is what the signed e-mail token and the signed Telegram button call
+  msg.reminderMute.bind(commerce.apps.reminderMute);
+  // WF-21 kinds owned by modules composed after the runner (voice slot expiry, vault retention clocks)
+  commerce.dueTimers.register({ ...intakeTimerHandlers(intakeStore, log), ...vault.timerHandlers });
   // D1: chat caps are keyed on an opaque reference of the identity anchor (aligned with the 180-day tombstone)
   const chatAnchorRef = (anchorHmac: string) => crypto.opaqueRef('chat-anchor', anchorHmac);
   const blobDrainer = new BlobErasureDrainer(db, adapters.vaultBlobs, log);
@@ -402,6 +408,9 @@ export async function openCoreRuntime(
         receiptWatch: () => msg.receiptWatch.run(),
         // T6 M-A2: the 7-day update_id dedupe purge and spent vault upload links; new P0 / P1 tickets page the ops chat
         telegramPurge: () => msg.purgeTelegram(),
+        telegramSpike: () => msg.telegramSpike.run(),
+        // TC-20 3.3: OPEN correction requests past their 30 days become EXPIRED
+        correctionExpiry: () => commerce.apps.expireCorrections(),
         opsAlerts: () => opsAlerts.run(),
         // U-T4-1: paused erasure requests whose D3a blocks have cleared are executed by the system
         accountAutoErase: () => profile.autoErasePending(),

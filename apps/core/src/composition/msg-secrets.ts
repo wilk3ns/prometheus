@@ -63,6 +63,8 @@ export interface MsgSecrets {
   readonly complianceDigestKey: string;
   /** `X-Telegram-Bot-Api-Secret-Token` of the student bot's webhook (`A-Za-z0-9_-`, as Telegram requires). */
   readonly telegramWebhookSecret: string;
+  /** Key of the stateless reminder-mute token (F-32). */
+  readonly reminderMuteKey: Buffer;
   /** Key of the applicant-bound HMAC on inline-button `callback_data`. */
   readonly telegramCallbackKey: Buffer;
   readonly telegramBotToken: string;
@@ -91,6 +93,7 @@ export async function readMsgSecrets(secrets: SecretsPort): Promise<MsgSecrets> 
   const hmacRaw = await get('msg_recipient_hmac_key');
   const sealRaw = await get('msg_recipient_seal_key_1');
   const unsubRaw = await get('unsubscribe_token_key');
+  const muteRaw = await get('reminder_mute_key');
   const whsecRaw = await get('resend_webhook_secret');
   const digestRaw = await get('compliance_digest_key');
   const tgWebhookRaw = await get('telegram_webhook_secret');
@@ -152,6 +155,12 @@ export async function readMsgSecrets(secrets: SecretsPort): Promise<MsgSecrets> 
       'unsubscribe_token_key',
       unsubRaw,
       decode('unsubscribe_token_key', unsubRaw, BASE64URL, 'base64url'),
+      MIN_KEY_BYTES,
+    ),
+    reminderMuteKey: assertStrongKey(
+      'reminder_mute_key',
+      muteRaw,
+      decode('reminder_mute_key', muteRaw, BASE64URL, 'base64url'),
       MIN_KEY_BYTES,
     ),
     resendWebhookSecret: whsecRaw,

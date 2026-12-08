@@ -4,7 +4,7 @@ import { ApiError } from '@prometheus/contracts';
 import type { Database } from '@prometheus/db';
 import type { RateLimitPort } from '@prometheus/infra-ports';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
-import type { NoticePort } from '../modules/apps/index.js';
+import type { NoticePort, TimerHandler, TimerKind } from '../modules/apps/index.js';
 import { incidentKey, type IncidentSinkPort } from '../modules/ops/index.js';
 import type { RouteSpec } from '../http/context.js';
 import {
@@ -24,6 +24,7 @@ import {
   type DocumentWorkflowOptions,
   type DocumentWorkflowPort,
   type MrzReferralPort,
+  vaultPurgeHandlers,
 } from '../modules/vault/index.js';
 import type { CoreAdapters } from './adapters.js';
 
@@ -54,7 +55,11 @@ export interface VaultWiring {
     readonly purged: number;
     readonly clocksStarted: number;
     readonly clocksCleared: number;
+    /** Clocks of applicants with no decision (closed unanswered / abandoned). */
+    readonly clocksUndecided: number;
   }>;
+  /** WF-21 `VAULT_PURGE_WARNING_7D` / `VAULT_PURGE_DUE`. */
+  readonly timerHandlers: Partial<Record<TimerKind, TimerHandler>>;
   readonly validation: DocumentWorkflowPort | undefined;
   /** Registers the sandbox queue; call once after `launchCoreDurable`. */
   prepare(): Promise<void>;
@@ -89,9 +94,16 @@ export function wireVault(deps: {
     // clear first: a clock that a new application made stale must not fire in this very tick
     const clocksCleared = await documentStore.clearStaleRetentionClocks(PURGE_BATCH);
     const clocksStarted = await documentStore.startRetentionClocks(PURGE_BATCH);
-    return { clocksStarted, clocksCleared, purged: await documentStore.purgeExpired(now(), PURGE_BATCH) };
+    const clocksUndecided = await documentStore.startUndecidedClocks(PURGE_BATCH, now());
+    return {
+      clocksStarted,
+      clocksCleared,
+      clocksUndecided,
+      purged: await documentStore.purgeExpired(now(), PURGE_BATCH),
+    };
   };
   const { incidents } = deps;
+  const timerHandlers = vaultPurgeHandlers({ store: documentStore, notices: deps.notices, log });
   const essays = new EssayService({
     store: new KyselyEssayStore(db, season),
     model: new RouterEssayModel(deps.router),
@@ -109,6 +121,7 @@ export function wireVault(deps: {
       prepare: () => Promise.resolve(),
       restartSweep: () => Promise.resolve({ restarted: 0, redriven: 0, abandoned: 0 }),
       retentionSweep: retention,
+      timerHandlers,
     };
   }
   const validator = new DocumentValidator({
@@ -183,6 +196,7 @@ export function wireVault(deps: {
       return { restarted, redriven, abandoned };
     },
     retentionSweep: retention,
+    timerHandlers,
   };
 }
 

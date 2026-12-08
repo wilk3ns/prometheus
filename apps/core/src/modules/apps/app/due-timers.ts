@@ -12,19 +12,28 @@
  */
 import { APPLICATION_TIMER_LIVE } from '../domain/timer-liveness.js';
 
-export type TimerKind =
-  | 'COMMERCE_DRIVE'
-  | 'ORDER_PAYMENT_WINDOW'
-  | 'PARENT_LINK_EXPIRY'
-  | 'REWARD_VEST_72H'
-  | 'SCENARIO_A_REMINDER_48H'
-  | 'CREDIT_EXPIRY'
-  | 'DISPUTE_REVIEW_20H'
-  | 'PORTAL_CHECK_7D'
-  | 'DEADLINE_14D'
-  | 'DEADLINE_72H'
-  | 'APP_DEADLINE'
-  | 'BLUEPRINT_CONSOLIDATE_3M';
+/** Every kind `apps.due_timer_kind_check` admits (an IT compares this list with the constraint, so a migration cannot add one silently). */
+export const TIMER_KINDS = [
+  'COMMERCE_DRIVE',
+  'ORDER_PAYMENT_WINDOW',
+  'PARENT_LINK_EXPIRY',
+  'REWARD_VEST_72H',
+  'SCENARIO_A_REMINDER_48H',
+  'CREDIT_EXPIRY',
+  'DISPUTE_REVIEW_20H',
+  'PORTAL_CHECK_7D',
+  'DEADLINE_14D',
+  'DEADLINE_72H',
+  'APP_DEADLINE',
+  'BLUEPRINT_CONSOLIDATE_3M',
+  'VOICE_SESSION_TIMEOUT',
+  'SCENARIO_A_AUTO_RESOLVE_14D',
+  'VAULT_PURGE_WARNING_7D',
+  'VAULT_PURGE_DUE',
+  'BLUEPRINT_COLD_ESCALATE',
+  'HANDOVER_EXPORT_EXPIRE',
+] as const;
+export type TimerKind = (typeof TIMER_KINDS)[number];
 
 export interface DueTimer {
   readonly id: string;
@@ -110,16 +119,30 @@ async function withDeadline(work: Promise<void>, ms: number): Promise<void> {
 }
 
 export class DueTimerRunner {
-  private readonly kinds: readonly TimerKind[];
+  private readonly handlers: Partial<Record<TimerKind, TimerHandler>>;
 
   constructor(
     private readonly store: DueTimerStore,
-    private readonly handlers: Readonly<Partial<Record<TimerKind, TimerHandler>>>,
+    handlers: Readonly<Partial<Record<TimerKind, TimerHandler>>>,
     private readonly log: (event: Record<string, unknown>) => void,
     private readonly policy: TimerRetryPolicy = DEFAULT_TIMER_RETRY,
   ) {
-    // kinds owned by later tranches are never claimed, so they cannot fill a batch either
-    this.kinds = Object.keys(handlers) as TimerKind[];
+    this.handlers = { ...handlers };
+  }
+
+  /**
+   * Adds the handlers of modules that are composed AFTER the runner (voice, vault, msg). A kind with no handler is never claimed, so it
+   * cannot fill a batch either; a kind owned twice is a composition bug and fails loudly at boot.
+   */
+  register(more: Readonly<Partial<Record<TimerKind, TimerHandler>>>): void {
+    for (const [kind, handler] of Object.entries(more) as [TimerKind, TimerHandler][]) {
+      if (this.handlers[kind] !== undefined) throw new Error(`timer kind ${kind} already has a handler`);
+      this.handlers[kind] = handler;
+    }
+  }
+
+  private get kinds(): readonly TimerKind[] {
+    return Object.keys(this.handlers) as TimerKind[];
   }
 
   /** WF-21: one sweep as of `asOfUtc` (the 60 s runner passes the wall clock). */

@@ -252,7 +252,9 @@ export class BlueprintResolver {
         requested.set(r.layer, layer);
       }
       const consolidateAt = started + this.tuning.consolidateAfterMs;
-      await io.step(`request-${round}`, () => this.requestStep(head, fresh, consolidateAt));
+      await io.step(`request-${round}`, () =>
+        this.requestStep(head, fresh, consolidateAt, started + this.tuning.stallAfterMs),
+      );
       const now = await io.step(`clock-${round}`, () => Promise.resolve(this.d.now().getTime()));
       if (now - started >= this.tuning.stallAfterMs) {
         return this.opsReview(io, head, 'OPS_STALLED', `stalled-${round}`, {
@@ -294,12 +296,15 @@ export class BlueprintResolver {
     head: BlueprintHead,
     fresh: readonly DurableNodeRef[],
     consolidateAt: number,
+    stallAt: number,
   ): Promise<void> {
     if (fresh.length > 0) {
       const facts = await this.factsWithSnapshot(head.applicationId);
       if (facts !== null) await this.d.wiki.requestVerify(facts, fresh);
     }
     await this.d.store.scheduleConsolidatedNotice(head.orderId, new Date(consolidateAt));
+    // WF-21: a cold wait that outlives the stall deadline pages P1 WIKI_COLD_STALL (a durable timer: it fires even if this run is dead)
+    await this.d.store.scheduleColdEscalation(head.applicationId, new Date(stallAt));
   }
 
   /** The application (or its snapshot) vanished mid-run (U-2): nothing left to resolve. */

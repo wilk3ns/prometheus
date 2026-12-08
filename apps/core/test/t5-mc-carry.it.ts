@@ -203,6 +203,13 @@ describe('[T5-M-C][carry] WF-02 sweep liveness, claim release, priced version, p
         applicationTimerHandlers({
           store: store(),
           notices: { send: (r) => (sent.push(r), Promise.resolve()) },
+          facts: { application: () => Promise.resolve(null) },
+          incidents: {
+            raise: () => Promise.resolve(),
+            raiseIn: () => Promise.resolve(),
+            resolveIn: () => Promise.resolve(0),
+            resolve: () => Promise.resolve(0),
+          },
           log: () => undefined,
         }),
         () => undefined,

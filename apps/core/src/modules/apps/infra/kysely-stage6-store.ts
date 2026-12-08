@@ -391,6 +391,36 @@ export class KyselyStage6Store implements Stage6Store, PortalCheckPort {
     );
   }
 
+  /**
+   * F-32: the 1-tap mute, authorised by a signed token or a signed button (the caller proved the application, not a session). It mutes at once
+   * and for good whatever the status (idempotent), cancelling the pending `PORTAL_CHECK_7D` timers; an `outcome` is then applied through
+   * `decide`, whose status guard is the CAS `decision_outcome IS NULL`: an application that already has an answer keeps it.
+   */
+  async muteReminders(
+    applicationId: string,
+    outcome: 'ACCEPTED' | 'REJECTED' | undefined,
+  ): Promise<'MUTED' | 'NOT_FOUND'> {
+    const applicantId = await runTx(
+      this.db,
+      'DEFAULT',
+      async (trx): Promise<string | undefined> => {
+        const lock = await lockApplicationForPackIn(trx, applicationId);
+        if (lock === undefined) return undefined;
+        await trx
+          .updateTable('apps.application')
+          .set({ portal_reminders_enabled: false, next_portal_reminder_at: null, updated_at: sql`now()` })
+          .where('id', '=', applicationId)
+          .execute();
+        await cancelTimersIn(trx, applicationId, ['PORTAL_CHECK_7D']);
+        return lock.applicantId;
+      },
+      { lockTimeoutMs: 5000, retry: { maxAttempts: 3, backoffMs: 20 }, label: 'stage6-mute' },
+    );
+    if (applicantId === undefined) return 'NOT_FOUND';
+    if (outcome !== undefined) await this.decide(applicantId, applicationId, outcome);
+    return 'MUTED';
+  }
+
   decide(applicantId: string, applicationId: string, outcome: string): Promise<DecisionResult> {
     return runTx(
       this.db,

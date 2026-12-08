@@ -153,6 +153,8 @@ export interface BlueprintStorePort {
   /** CAS `PAID_RESOLVING_REQ -> OPS_REVIEW_REQ`; `moved: false` when the application is no longer resolving (with its status). */
   markOpsReview(applicationId: Uuid): Promise<OpsReviewMove>;
   scheduleConsolidatedNotice(orderId: Uuid, runAt: Date): Promise<void>;
+  /** WF-21 `BLUEPRINT_COLD_ESCALATE`: one timer per application (its dedupe key), armed when WF-02 first waits on a cold Wiki. */
+  scheduleColdEscalation(applicationId: Uuid, runAt: Date): Promise<void>;
   cancelConsolidatedNotice(orderId: Uuid): Promise<ConsolidatedCancel>;
   siblings(orderId: Uuid): Promise<OrderSiblingState>;
 }
@@ -180,7 +182,21 @@ export type NoticeRequest =
   /** A document was rejected or needs a human glance: tell the applicant what to fix. */
   | { readonly kind: 'DOC_ISSUE'; readonly dedupeKey: DurableKey; readonly documentId: Uuid }
   /** WF-21 `PORTAL_CHECK_7D`: look at the university portal / the personal inbox (sent only while the reminder is still wanted). */
-  | { readonly kind: 'PORTAL_CHECK_REMINDER'; readonly dedupeKey: DurableKey; readonly applicationId: Uuid };
+  | { readonly kind: 'PORTAL_CHECK_REMINDER'; readonly dedupeKey: DurableKey; readonly applicationId: Uuid }
+  /** WF-21 `DEADLINE_14D` / `DEADLINE_72H` / `APP_DEADLINE`: sent only while the application is still unsubmitted. */
+  | {
+      readonly kind: 'DEADLINE';
+      readonly which: '14D' | '72H' | 'APP';
+      readonly dedupeKey: DurableKey;
+      readonly applicationId: Uuid;
+    }
+  /** WF-21 `VAULT_PURGE_WARNING_7D`: the applicant's vault documents are deleted in 7 days (`purgeEpoch`: epoch seconds of the clock; a number crosses the durable boundary, a free string may not). */
+  | {
+      readonly kind: 'VAULT_PURGE_NOTICE';
+      readonly dedupeKey: DurableKey;
+      readonly applicantId: Uuid;
+      readonly purgeEpoch: number;
+    };
 
 /** Starts the durable WF-07 notice sender under the request's dedupe key (a second start of the same key joins it). */
 export interface NoticePort {

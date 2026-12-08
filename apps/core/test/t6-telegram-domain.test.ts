@@ -322,47 +322,81 @@ describe('[T6-M-A2][F-26] scrubText: FIN, passport, IBAN and Luhn PAN never surv
   });
 });
 
-describe('[T6-M-A2][F-32][F-26] signed callback_data: applicant-bound HMAC-SHA256 truncated to 16 bytes, at most 64 bytes', () => {
+describe('[T6-M-A3][F-32][F-26] signed callback_data: applicant-bound, length-prefixed HMAC-SHA256 truncated to 16 bytes, expiring, at most 64 bytes', () => {
   const key = randomBytes(32);
   const applicant = '0190a1b2-0000-7000-8000-000000000001';
+  const NOW = new Date('2027-03-01T10:00:00Z');
+  const DAY = 86_400_000;
+  const inDays = (n: number): Date => new Date(NOW.getTime() + n * DAY);
 
   it('CONTROL: a signed value verifies for the applicant it was made for and carries action and payload', () => {
-    const data = signCallbackData(key, applicant, 'mute', 'app_123');
+    const data = signCallbackData(key, applicant, 'mute', 'app_123', inDays(30));
     expect(Buffer.byteLength(data)).toBeLessThanOrEqual(64);
-    expect(verifyCallbackData(key, applicant, data)).toEqual({ action: 'mute', payload: 'app_123' });
-    expect(verifyCallbackData(key, applicant, signCallbackData(key, applicant, 'ok'))).toEqual({
-      action: 'ok',
-      payload: '',
-    });
+    expect(verifyCallbackData(key, applicant, data, NOW)).toEqual({ action: 'mute', payload: 'app_123' });
+    expect(
+      verifyCallbackData(key, applicant, signCallbackData(key, applicant, 'ok', '', inDays(1)), NOW),
+    ).toEqual({ action: 'ok', payload: '' });
   });
 
   it('the longest allowed action and payload still fit in 64 bytes', () => {
-    const data = signCallbackData(key, applicant, 'a'.repeat(12), 'p'.repeat(28));
+    const data = signCallbackData(key, applicant, 'a'.repeat(12), 'p'.repeat(23), inDays(30));
     expect(Buffer.byteLength(data)).toBe(64);
-    expect(verifyCallbackData(key, applicant, data)).toBeDefined();
+    expect(verifyCallbackData(key, applicant, data, NOW)).toBeDefined();
   });
 
-  it('it is bound to the applicant, the key, the action and the payload', () => {
-    const data = signCallbackData(key, applicant, 'mute', 'app_123');
-    expect(verifyCallbackData(key, '0190a1b2-0000-7000-8000-000000000002', data)).toBeUndefined();
-    expect(verifyCallbackData(randomBytes(32), applicant, data)).toBeUndefined();
-    const [action, payload, mac] = data.split(':');
-    expect(verifyCallbackData(key, applicant, `unmute:${payload}:${mac}`)).toBeUndefined();
-    expect(verifyCallbackData(key, applicant, `${action}:app_124:${mac}`)).toBeUndefined();
-    expect(verifyCallbackData(key, applicant, `${action}:${payload}:${'A'.repeat(22)}`)).toBeUndefined();
+  it('it is bound to the applicant, the key, the action, the payload AND the expiry', () => {
+    const data = signCallbackData(key, applicant, 'mute', 'app_123', inDays(30));
+    expect(verifyCallbackData(key, '0190a1b2-0000-7000-8000-000000000002', data, NOW)).toBeUndefined();
+    expect(verifyCallbackData(randomBytes(32), applicant, data, NOW)).toBeUndefined();
+    const [action, payload, expiry, mac] = data.split(':');
+    expect(verifyCallbackData(key, applicant, `unmute:${payload}:${expiry}:${mac}`, NOW)).toBeUndefined();
+    expect(verifyCallbackData(key, applicant, `${action}:app_124:${expiry}:${mac}`, NOW)).toBeUndefined();
+    // a later expiry cannot be forged onto an old value (the expiry is inside the MAC)
+    expect(verifyCallbackData(key, applicant, `${action}:${payload}:zzzz:${mac}`, NOW)).toBeUndefined();
+    expect(
+      verifyCallbackData(key, applicant, `${action}:${payload}:${expiry}:${'A'.repeat(22)}`, NOW),
+    ).toBeUndefined();
+  });
+
+  it('[replay bound] a value is refused after its expiry (control: valid up to it), whatever the signature', () => {
+    const data = signCallbackData(key, applicant, 'mute', 'app_123', inDays(30));
+    expect(verifyCallbackData(key, applicant, data, inDays(29))).toBeDefined();
+    expect(verifyCallbackData(key, applicant, data, inDays(30))).toBeDefined(); // the expiry is rounded UP to the hour
+    expect(
+      verifyCallbackData(key, applicant, data, new Date(inDays(30).getTime() + 2 * 3_600_000)),
+    ).toBeUndefined();
+    expect(verifyCallbackData(key, applicant, data, inDays(31))).toBeUndefined();
+  });
+
+  it('[canonical encoding] the MAC input is length-prefixed: fields that concatenate to the same bytes do not collide', () => {
+    // with a bare delimiter or plain concatenation ('ab' + 'c' vs 'a' + 'bc') these two would hash the same input
+    const one = signCallbackData(key, applicant, 'ab', 'c', inDays(5));
+    const two = signCallbackData(key, applicant, 'a', 'bc', inDays(5));
+    expect(one.split(':')[3]).not.toBe(two.split(':')[3]);
+    const [, , expiry, mac] = one.split(':');
+    expect(verifyCallbackData(key, applicant, `a:bc:${expiry}:${mac}`, NOW)).toBeUndefined();
   });
 
   it('forged, truncated, padded and oversized values are refused', () => {
-    const data = signCallbackData(key, applicant, 'mute', 'app_123');
-    for (const bad of ['', 'mute', 'mute:x', `${data}:extra`, data.slice(0, -1), `${data}A`, 'x'.repeat(65)])
-      expect(verifyCallbackData(key, applicant, bad)).toBeUndefined();
+    const data = signCallbackData(key, applicant, 'mute', 'app_123', inDays(30));
+    for (const bad of [
+      '',
+      'mute',
+      'mute:x',
+      'mute:x:y',
+      `${data}:extra`,
+      data.slice(0, -1),
+      `${data}A`,
+      'x'.repeat(65),
+    ])
+      expect(verifyCallbackData(key, applicant, bad, NOW)).toBeUndefined();
   });
 
   it('the sender cannot make an unsignable shape', () => {
-    expect(() => signCallbackData(key, applicant, 'Mute')).toThrow(RangeError);
-    expect(() => signCallbackData(key, applicant, 'mute', 'has space')).toThrow(RangeError);
-    expect(() => signCallbackData(key, applicant, 'a'.repeat(13))).toThrow(RangeError);
-    expect(() => signCallbackData(key, applicant, 'mute', 'p'.repeat(29))).toThrow(RangeError);
+    expect(() => signCallbackData(key, applicant, 'Mute', '', inDays(1))).toThrow(RangeError);
+    expect(() => signCallbackData(key, applicant, 'mute', 'has space', inDays(1))).toThrow(RangeError);
+    expect(() => signCallbackData(key, applicant, 'a'.repeat(13), '', inDays(1))).toThrow(RangeError);
+    expect(() => signCallbackData(key, applicant, 'mute', 'p'.repeat(24), inDays(1))).toThrow(RangeError);
   });
 });
 

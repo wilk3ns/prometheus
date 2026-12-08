@@ -48,6 +48,7 @@ const devSecrets = {
   msg_recipient_hmac_key: random,
   msg_recipient_seal_key_1: () => randomBytes(32).toString('hex'),
   unsubscribe_token_key: random,
+  reminder_mute_key: random,
   resend_webhook_secret: () => `whsec_${randomBytes(24).toString('base64')}`,
   // ENG-T6 M-A2 Telegram: webhook secret token (A-Za-z0-9_-), applicant-bound callback HMAC key, and two DISTINCT bot tokens in the real
   // `<bot id>:<35 chars>` shape (the student bot and the send-only ops alert bot; the local fake never uses them, the boot validates them)

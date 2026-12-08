@@ -111,6 +111,20 @@ export class KyselyCorrectionStore implements CorrectionStore {
     });
   }
 
+  /**
+   * WF-21 daily sweep (TC-20 3.3, no new timer kind): OPEN requests past `expires_at` move to EXPIRED with `resolved_at` set. The application
+   * and its checklist are never touched (the correction never changed them). Idempotent: an EXPIRED row is not OPEN any more.
+   */
+  async expireDue(limit: number): Promise<{ readonly expired: number }> {
+    const r = await sql<{ id: string }>`
+      UPDATE apps.document_correction_request
+         SET status = 'EXPIRED', resolved_at = now()
+       WHERE id IN (SELECT id FROM apps.document_correction_request
+                     WHERE status = 'OPEN' AND expires_at <= now() ORDER BY expires_at, id LIMIT ${limit} FOR UPDATE SKIP LOCKED)
+   RETURNING id`.execute(this.db);
+    return { expired: r.rows.length };
+  }
+
   async list(applicantId: string, applicationId: string): Promise<readonly CorrectionView[] | undefined> {
     const own = await this.db
       .selectFrom('apps.application')

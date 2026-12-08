@@ -8,6 +8,7 @@ const strong = {
   msg_recipient_hmac_key: () => randomBytes(32).toString('base64url'),
   msg_recipient_seal_key_1: () => randomBytes(32).toString('hex'),
   unsubscribe_token_key: () => randomBytes(32).toString('base64url'),
+  reminder_mute_key: () => randomBytes(32).toString('base64url'),
   compliance_digest_key: () => randomBytes(32).toString('base64url'),
   resend_webhook_secret: () => `whsec_${randomBytes(24).toString('base64')}`,
   telegram_webhook_secret: () => randomBytes(32).toString('base64url'),

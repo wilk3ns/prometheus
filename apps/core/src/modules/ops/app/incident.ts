@@ -23,6 +23,9 @@ export function incidentKey(
   requestId: string,
 ): IncidentKey;
 export function incidentKey(kind: 'refund-erasure' | 'refund-erasure-d20', applicantId: string): IncidentKey;
+export function incidentKey(kind: 'deadline-breach' | 'wiki-cold-stall', subject: string): IncidentKey;
+export function incidentKey(kind: 'material-baseline-missing', itemId: string): IncidentKey;
+export function incidentKey(kind: 'tg-undeliverable', subject: 'spike'): IncidentKey;
 export function incidentKey(kind: string, subject: string, extra?: string): IncidentKey {
   const key = extra === undefined ? `${kind}:${subject}` : `${kind}:${subject}:${extra}`;
   if (key.length > 200) throw new RangeError('incident key too long');
@@ -38,6 +41,7 @@ export const AUTO_RESOLVABLE_CATEGORIES: ReadonlySet<Incident['category']> = new
   'REFUND_APPROVAL_STALE_20D',
   'REFUND_BLOCKS_ERASURE',
   'REFUND_BLOCKS_ERASURE_D20',
+  'TELEGRAM_UNDELIVERABLE_SPIKE',
 ]);
 
 /** PII-free by type: ids, the category, ages and deadlines only (TC-21 B-7). */
@@ -163,6 +167,37 @@ export type Incident =
       readonly category: 'RECEIPT_NO_RECIPIENT';
       readonly dedupeKey: IncidentKey;
       readonly summary: { readonly orderId: string };
+    }
+  | {
+      /** The official deadline of an application that is still unsubmitted has passed (WF-21 `APP_DEADLINE`). */
+      readonly priority: 'P0';
+      readonly category: 'DEADLINE_BREACH';
+      readonly dedupeKey: IncidentKey;
+      readonly applicantId: string;
+      readonly summary: { readonly applicationId: string; readonly missingMandatory: number };
+    }
+  | {
+      /** WF-02 has waited on a cold Wiki for more than 30 minutes: the applicant is stuck without a checklist. */
+      readonly priority: 'P1';
+      readonly category: 'WIKI_COLD_STALL';
+      readonly dedupeKey: IncidentKey;
+      readonly applicantId: string;
+      readonly summary: { readonly applicationId: string; readonly status: string };
+    }
+  | {
+      /** A paid item that predates the material-change baseline got a deep-verified Wiki node: a human decides (no automatic trigger). */
+      readonly priority: 'P2';
+      readonly category: 'MATERIAL_CHANGE_BASELINE_MISSING';
+      readonly dedupeKey: IncidentKey;
+      readonly applicantId: string;
+      readonly summary: { readonly orderItemId: string; readonly applicationId: string };
+    }
+  | {
+      /** Telegram permanently refused (400) at least `threshold` replies within 10 minutes: the bot or its payload is broken. */
+      readonly priority: 'P1';
+      readonly category: 'TELEGRAM_UNDELIVERABLE_SPIKE';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly count10m: number; readonly threshold: number };
     };
 
 export interface IncidentSinkPort {

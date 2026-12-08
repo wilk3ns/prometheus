@@ -215,6 +215,8 @@ export interface IntakeStore {
   ): Promise<void>;
   /** Sweeper: releases every expired held slot as EXPIRED (the reservation stays charged). */
   expireStaleSlots(): Promise<number>;
+  /** The idempotent CAS of ONE slot's expiry (the `VOICE_SESSION_TIMEOUT` handler); `true` when this call released it. */
+  expireSlot(slotId: string): Promise<boolean>;
   /** Sweeper: expired slots without a reconciliation, older than `graceSeconds` past expiry. */
   unreconciledExpiredSlots(graceSeconds: number): Promise<ExpiredSlot[]>;
   /**

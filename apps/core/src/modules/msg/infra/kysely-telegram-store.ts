@@ -37,6 +37,16 @@ export class KyselyTelegramStore implements TelegramStore {
                WHERE update_id = ${updateId}`.execute(this.db);
   }
 
+  async badRequestCounts(): Promise<{ readonly last10m: number; readonly last60m: number }> {
+    const r = await sql<{ n10: string; n60: string }>`
+      SELECT count(*) FILTER (WHERE completed_at > now() - interval '10 minutes')::text AS n10, count(*)::text AS n60
+        FROM msg.telegram_update_dedupe
+       WHERE undeliverable_class = 'BAD_REQUEST' AND completed_at > now() - interval '60 minutes'`.execute(
+      this.db,
+    );
+    return { last10m: Number(r.rows[0]?.n10 ?? 0), last60m: Number(r.rows[0]?.n60 ?? 0) };
+  }
+
   async releaseUpdate(updateId: number): Promise<void> {
     await sql`DELETE FROM msg.telegram_update_dedupe WHERE update_id = ${updateId}`.execute(this.db);
   }

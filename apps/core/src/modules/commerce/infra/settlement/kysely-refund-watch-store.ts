@@ -2,6 +2,12 @@ import type { Database } from '@prometheus/db';
 import { sql } from 'kysely';
 import type { BlockedErasure, RefundWatchStore, WatchedRefundRequest } from '../../settlement/ports.js';
 
+/**
+ * Art. 12(3) GDPR: the answer is due one CALENDAR month after the first request. Calendar arithmetic on a timestamptz follows the
+ * SESSION time zone, so the month is added on the UTC wall clock: the deadline never depends on how the pool is configured.
+ */
+export const DSR_DEADLINE_SQL = `((a.first_deletion_requested_at AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC'`;
+
 /** Reads of the escalation ladder (TC-21 B-7). No PII: ids, the category, ages (database clock) and the amount. */
 export class KyselyRefundWatchStore implements RefundWatchStore {
   constructor(private readonly db: Database) {}
@@ -28,7 +34,7 @@ export class KyselyRefundWatchStore implements RefundWatchStore {
   /** The join mirrors `factsIn` of the erasure store: an obligation of the applicant's orders in AWAITING_APPROVAL. */
   async blockedErasures(): Promise<readonly BlockedErasure[]> {
     const r = await sql<{ applicant_id: string; deadline: Date; age_s: string; request_ids: string[] }>`
-      SELECT o.applicant_id, a.first_deletion_requested_at + interval '1 month' AS deadline,
+      SELECT o.applicant_id, ${sql.raw(DSR_DEADLINE_SQL)} AS deadline,
              extract(epoch FROM now() - a.first_deletion_requested_at)::bigint::text AS age_s,
              array_agg(DISTINCT so.refund_approval_request_id::text ORDER BY so.refund_approval_request_id::text) AS request_ids
         FROM commerce.settlement_obligation so

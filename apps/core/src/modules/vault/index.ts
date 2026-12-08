@@ -40,3 +40,4 @@ export {
   type WorkflowState,
 } from './infra/dbos-validate.js';
 export { vaultRoutes } from './http/routes.js';
+export { vaultPurgeHandlers, type PurgeTimerStore } from './app/purge-timers.js';

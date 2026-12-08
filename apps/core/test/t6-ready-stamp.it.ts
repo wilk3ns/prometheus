@@ -53,6 +53,7 @@ describe('[T6-M-A1b] READY stamp with the outbox', () => {
     checklistReady: () => Promise.resolve(null),
     scenarioA: () => Promise.resolve(null),
     docIssue: () => Promise.resolve(null),
+    vaultPurge: () => Promise.resolve(null),
     application: () =>
       Promise.resolve({
         applicantId: applicant,
@@ -60,6 +61,9 @@ describe('[T6-M-A1b] READY stamp with the outbox', () => {
         universityName: 'Uni',
         portalUrl: null,
         portalCheckWanted: false,
+        status: 'SUBMITTED',
+        officialDeadlineAt: null,
+        missingMandatory: 0,
       }),
   };
   const enqueuer = (): OutboxEnqueuer =>

@@ -548,6 +548,7 @@ export function orderView(o: OrderView) {
       refunded_eur_cents: Number(i.refunded),
       item_status: i.itemStatus,
       scenario_a_choice_pending: i.scenarioAChoicePending,
+      refund_state: i.refundState,
     })),
   };
 }

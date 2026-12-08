@@ -13,6 +13,7 @@ import type {
 } from '@prometheus/contracts';
 import type { TxScope } from '@prometheus/db';
 import type { PricedCart, PricingFailure, PricingOutcome } from '../domain/cart-pricing.js';
+import type { RefundState } from '../domain/refund-state.js';
 
 export type { PricedCart, PricingFailure, PricingOutcome };
 
@@ -136,6 +137,8 @@ export interface OrderItemView {
   readonly refunded: bigint;
   readonly itemStatus: string;
   readonly scenarioAChoicePending: boolean;
+  /** Where the item's refund money is (derived from its refund obligations; `NONE` when it has none). */
+  readonly refundState: RefundState;
 }
 
 export interface CheckoutLogs {

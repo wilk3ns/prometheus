@@ -23,6 +23,8 @@ export interface AccountDirectory {
    */
   redeemLinkToken(tokenSha256: string, chatId: bigint): Promise<LinkedAccount | 'REFUSED' | 'CHAT_TAKEN'>;
   findByChat(chatId: bigint): Promise<LinkedAccount | null>;
+  /** The chat a live, undeleted account is linked to (`null`: not linked). Outbound pushes only; nothing else about the account. */
+  findChatByApplicant(applicantId: string): Promise<{ readonly chatId: bigint } | null>;
 }
 
 export interface InboundTurn {
@@ -51,6 +53,8 @@ export interface TelegramStore {
    * a permanently refused update was undeliverable (the M-A3b spike sweep counts it); absent on success.
    */
   completeUpdate(updateId: number, undeliverableClass?: TelegramUndeliverableClass): Promise<void>;
+  /** Updates Telegram permanently refused as `BAD_REQUEST` (FORBIDDEN, a blocked bot, is a user's choice and never counted), completed within the last 10 and 60 minutes. */
+  badRequestCounts(): Promise<{ readonly last10m: number; readonly last60m: number }>;
   /** The processing failed: the claim is dropped so Telegram's retry is processed instead of swallowed as a duplicate. */
   releaseUpdate(updateId: number): Promise<void>;
   /** The conversation thread (created on first use) and the scrubbed inbound message; idempotent on the update id. */

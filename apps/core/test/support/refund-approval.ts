@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { adminSql } from '@prometheus/db/testing';
+import { DRIVE_TIMER } from '../../src/modules/commerce/domain/obligations.js';
 
 /**
  * Refund-approval testkit (TC-21 B-3). Fixtures that need a refund obligation in some status go THROUGH the gate: the request row, the legs
@@ -141,7 +142,7 @@ export function approvePendingRefunds(): readonly string[] {
         RESET ROLE;
       END LOOP;
       INSERT INTO apps.due_timer (id, kind, dedupe_key, target_id, payload_json, run_at)
-        SELECT gen_random_uuid(), 'COMMERCE_DRIVE', 'drive:' || s.id, s.id, '{}', now()
+        SELECT gen_random_uuid(), '${DRIVE_TIMER.kind}', ${lit(DRIVE_TIMER.dedupeKey(''))} || s.id, s.id, ${lit(DRIVE_TIMER.payloadJson)}, now()
           FROM commerce.settlement_obligation s
          WHERE s.released_at >= '${since}'::timestamptz AND s.status IN ('PENDING','VENDOR_PENDING')
         ON CONFLICT (dedupe_key) DO NOTHING;

@@ -163,6 +163,7 @@ async function wf07(): Promise<void> {
           reasons: ['GPA_BELOW_MIN'],
           choicePending: true,
         }),
+      vaultPurge: () => Promise.resolve(null),
       application: () =>
         Promise.resolve({
           applicantId: 'a-1',
@@ -170,6 +171,9 @@ async function wf07(): Promise<void> {
           universityName: 'Uni',
           portalUrl: 'https://portal.example.test/apply',
           portalCheckWanted: true,
+          status: 'SUBMITTED',
+          officialDeadlineAt: null,
+          missingMandatory: 0,
         }),
       docIssue: () =>
         Promise.resolve({

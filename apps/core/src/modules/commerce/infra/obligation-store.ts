@@ -4,6 +4,7 @@ import type { IdGen } from '@prometheus/kernel';
 import { sql, type Selectable } from 'kysely';
 import type { DB } from '@prometheus/db';
 import {
+  DRIVE_TIMER,
   KIND_PRIORITY,
   LEASE_MS,
   RESERVED_MAX_PRIORITY,
@@ -168,10 +169,10 @@ export class ObligationWriter {
       .insertInto('apps.due_timer')
       .values({
         id: this.ids.next(),
-        kind: 'COMMERCE_DRIVE',
-        dedupe_key: `drive:${obligationId}`,
+        kind: DRIVE_TIMER.kind,
+        dedupe_key: DRIVE_TIMER.dedupeKey(obligationId),
         target_id: obligationId,
-        payload_json: '{}',
+        payload_json: DRIVE_TIMER.payloadJson,
         run_at: sql<Date>`now() + ${delayMs} * interval '1 millisecond'`,
       })
       .onConflict((oc) => oc.column('dedupe_key').doNothing())

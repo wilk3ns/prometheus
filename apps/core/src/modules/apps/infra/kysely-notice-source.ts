@@ -4,6 +4,7 @@ import type {
   ApplicationNoticeData,
   ChecklistReadyData,
   DocIssueData,
+  VaultPurgeNoticeData,
   NoticeSource,
   ScenarioAData,
 } from '../app/notices.js';
@@ -73,6 +74,7 @@ export class KyselyNoticeSource implements NoticeSource {
         'p.id as applicant_id',
         'a.status',
         'a.portal_url',
+        'a.official_deadline_at',
         'a.portal_reminders_enabled',
         'a.sends_email_notifications',
         'p.personal_email',
@@ -82,14 +84,34 @@ export class KyselyNoticeSource implements NoticeSource {
       .where('a.id', '=', applicationId)
       .executeTakeFirst();
     if (r === undefined) return null;
+    const missing = await this.db
+      .selectFrom('apps.checklist_item')
+      .select(({ fn }) => fn.countAll<string>().as('n'))
+      .where('application_id', '=', applicationId)
+      .where('phase', '=', 'SUBMISSION')
+      .where('is_mandatory', '=', true)
+      .where('status', 'not in', ['VALIDATED', 'WAIVED'])
+      .executeTakeFirstOrThrow();
     return {
       applicantId: r.applicant_id,
       recipient: recipientOf(r.personal_email, r.preferred_language),
       universityName: r.name_en,
       portalUrl: r.portal_url,
+      status: r.status,
+      officialDeadlineAt: r.official_deadline_at,
+      missingMandatory: Number(missing.n),
       portalCheckWanted:
         r.status === 'SUBMITTED' && r.portal_reminders_enabled && !r.sends_email_notifications,
     };
+  }
+
+  async vaultPurge(applicantId: string): Promise<VaultPurgeNoticeData | null> {
+    const r = await this.db
+      .selectFrom('identity.applicant')
+      .select(['personal_email', 'preferred_language'])
+      .where('id', '=', applicantId)
+      .executeTakeFirst();
+    return r === undefined ? null : { recipient: recipientOf(r.personal_email, r.preferred_language) };
   }
 
   async docIssue(documentId: string): Promise<DocIssueData | null> {

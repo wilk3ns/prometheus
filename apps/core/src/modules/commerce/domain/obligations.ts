@@ -69,3 +69,13 @@ export const REFUND_RECHECK_DAYS = 35;
 
 export const PAID_LIKE_STATUSES = ['PAID', 'PARTIALLY_REFUNDED', 'REFUNDED', 'DISPUTED'] as const;
 export const BETA_SEAT_CAP = 50;
+
+/**
+ * The `apps.due_timer` row that wakes the settlement driver for one obligation. ONE definition: `ObligationWriter.armIn` writes it and the
+ * refund-approval testkit (`approvePendingRefunds`) builds its SQL from it, so the two can never drift (TC-21 L-5).
+ */
+export const DRIVE_TIMER = {
+  kind: 'COMMERCE_DRIVE',
+  payloadJson: '{}',
+  dedupeKey: (obligationId: string): string => `drive:${obligationId}`,
+} as const;

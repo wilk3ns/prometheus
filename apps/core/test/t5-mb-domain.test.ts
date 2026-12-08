@@ -625,6 +625,7 @@ describe('[T5-G4][M3] WF-07 notices are enqueued in the outbox and render VERBAT
                 choicePending: id !== 'settled',
               },
         ),
+      vaultPurge: () => Promise.resolve(null),
       application: (id) =>
         Promise.resolve(
           id === 'gone'
@@ -635,6 +636,9 @@ describe('[T5-G4][M3] WF-07 notices are enqueued in the outbox and render VERBAT
                 universityName: 'Uni <X>',
                 portalUrl: 'https://portal.example.test/apply?a=1&b=2',
                 portalCheckWanted: id !== 'muted',
+                status: 'SUBMITTED',
+                officialDeadlineAt: null,
+                missingMandatory: 0,
               },
         ),
       docIssue: (id) =>
@@ -787,15 +791,24 @@ describe('[T5-G4][M3] WF-07 notices are enqueued in the outbox and render VERBAT
 });
 
 describe('[T5-G4][WF-21] application timer handlers', () => {
+  const A_READY = uuidOf('app-ready');
+  const A_CLOSED = uuidOf('app-closed');
+  const A_OPS = uuidOf('app-ops');
+  const A_SUBMITTED = uuidOf('app-submitted');
+  const A_GONE = uuidOf('app-gone');
+  const A_COLD = uuidOf('app-cold');
   const statuses: Record<string, string> = {
     [APP_1]: 'COLLECTING_DOCS',
-    'app-ready': 'READY_TO_SUBMIT',
-    'app-closed': 'SWAPPED_CLOSED',
-    'app-ops': 'OPS_REVIEW_REQ',
-    'app-submitted': 'SUBMITTED',
+    [A_READY]: 'READY_TO_SUBMIT',
+    [A_CLOSED]: 'SWAPPED_CLOSED',
+    [A_OPS]: 'OPS_REVIEW_REQ',
+    [A_SUBMITTED]: 'SUBMITTED',
   };
   const sent: NoticeRequest[] = [];
   const logs: Array<Record<string, unknown>> = [];
+  const raised: Array<Record<string, unknown>> = [];
+  const RUN_AT = new Date('2027-01-01T00:00:00Z');
+  let clock = RUN_AT;
   const handlers = applicationTimerHandlers({
     store: {
       siblings: () =>
@@ -808,7 +821,27 @@ describe('[T5-G4][WF-21] application timer handlers', () => {
         return Promise.resolve();
       },
     },
+    facts: {
+      application: () =>
+        Promise.resolve({
+          applicantId: 'p1',
+          recipient: { email: 'a@example.test', language: 'en' as const },
+          universityName: 'Uni',
+          portalUrl: null,
+          portalCheckWanted: false,
+          status: 'COLLECTING_DOCS',
+          officialDeadlineAt: RUN_AT,
+          missingMandatory: 2,
+        }),
+    },
+    incidents: {
+      raise: (i) => (raised.push(i as never), Promise.resolve()),
+      raiseIn: () => Promise.resolve(),
+      resolveIn: () => Promise.resolve(0),
+      resolve: () => Promise.resolve(0),
+    },
     log: (e) => logs.push(e),
+    now: () => clock,
   });
   const timer = (kind: string, targetId: string) =>
     ({
@@ -817,11 +850,13 @@ describe('[T5-G4][WF-21] application timer handlers', () => {
       dedupeKey: 'k',
       targetId,
       payload: {},
-      runAt: new Date('2027-01-01T00:00:00Z'),
+      runAt: RUN_AT,
       attempts: 0,
     }) as never;
 
-  it('the 3-minute mark sends one notice for the ready applications; the 48 h timer starts wf07:{item}:{timer}; deadlines only log', async () => {
+  it('[WF-21] the 3-minute mark sends one notice for the ready applications; the 48 h timer starts wf07:{item}:{timer}; each deadline kind sends ITS reminder; only APP_DEADLINE pages a P0 breach', async () => {
+    sent.length = 0;
+    raised.length = 0;
     await handlers.BLUEPRINT_CONSOLIDATE_3M?.(timer('BLUEPRINT_CONSOLIDATE_3M', ORD_1));
     await handlers.SCENARIO_A_REMINDER_48H?.(timer('SCENARIO_A_REMINDER_48H', ITEM_1));
     for (const k of ['DEADLINE_14D', 'DEADLINE_72H', 'APP_DEADLINE'] as const)
@@ -829,25 +864,61 @@ describe('[T5-G4][WF-21] application timer handlers', () => {
     expect(sent).toEqual([
       { kind: 'CHECKLIST_READY', dedupeKey: `notice:blueprint:${ORD_1}`, applicationIds: [uuidOf('a')] },
       { kind: 'SCENARIO_A_REMINDER', dedupeKey: `wf07:${ITEM_1}:${TM_1}`, orderItemId: ITEM_1 },
+      { kind: 'DEADLINE', which: '14D', dedupeKey: `wf07:deadline-14d:${APP_1}`, applicationId: APP_1 },
+      { kind: 'DEADLINE', which: '72H', dedupeKey: `wf07:deadline-72h:${APP_1}`, applicationId: APP_1 },
+      { kind: 'DEADLINE', which: 'APP', dedupeKey: `wf07:deadline-app:${APP_1}`, applicationId: APP_1 },
     ]);
-    expect(logs.map((l) => l['event'])).toEqual([
-      'APPLICATION_DEADLINE_14D_DUE',
-      'APPLICATION_DEADLINE_72H_DUE',
-      'APPLICATION_DEADLINE_REACHED',
+    expect(raised).toEqual([
+      {
+        priority: 'P0',
+        category: 'DEADLINE_BREACH',
+        dedupeKey: `deadline-breach:${APP_1}`,
+        applicantId: 'p1',
+        summary: { applicationId: APP_1, missingMandatory: 2 },
+      },
     ]);
-    // [Q4] informational, never a P2 page: nothing is wrong when a deadline passes
-    expect(logs.every((l) => l['severity'] === 'INFO')).toBe(true);
   });
 
-  it('[Q4] a deadline handler is a no-op unless the application is COLLECTING_DOCS / READY_TO_SUBMIT (control: those two log)', async () => {
-    logs.length = 0;
-    for (const id of ['app-closed', 'app-ops', 'app-submitted', 'app-gone'])
+  it('[Q4] a deadline handler is a no-op unless the application is COLLECTING_DOCS / READY_TO_SUBMIT (control: those two send)', async () => {
+    sent.length = 0;
+    raised.length = 0;
+    for (const id of [A_CLOSED, A_OPS, A_SUBMITTED, A_GONE])
       for (const k of ['DEADLINE_14D', 'DEADLINE_72H', 'APP_DEADLINE'] as const)
         await handlers[k]?.(timer(k, id));
-    expect(logs).toEqual([]);
-    await handlers.DEADLINE_72H?.(timer('DEADLINE_72H', 'app-ready'));
+    expect(sent).toEqual([]);
+    expect(raised).toEqual([]);
+    await handlers.DEADLINE_72H?.(timer('DEADLINE_72H', A_READY));
     await handlers.DEADLINE_72H?.(timer('DEADLINE_72H', APP_1));
-    expect(logs).toHaveLength(2);
+    expect(sent).toHaveLength(2);
+  });
+
+  it('[T5 carry] a fire more than 24 h late sends NO reminder (its date is behind us), but the APP_DEADLINE breach is still paged', async () => {
+    sent.length = 0;
+    raised.length = 0;
+    clock = new Date(RUN_AT.getTime() + 25 * 3_600_000);
+    for (const k of ['DEADLINE_14D', 'DEADLINE_72H', 'APP_DEADLINE'] as const)
+      await handlers[k]?.(timer(k, APP_1));
+    expect(sent).toEqual([]);
+    expect(raised.map((r) => r['category'])).toEqual(['DEADLINE_BREACH']);
+    clock = new Date(RUN_AT.getTime() + 23 * 3_600_000); // CONTROL: inside the 24 h window the reminders go out
+    await handlers.DEADLINE_14D?.(timer('DEADLINE_14D', APP_1));
+    expect(sent).toHaveLength(1);
+    clock = RUN_AT;
+  });
+
+  it('[WF-21 cold stall] BLUEPRINT_COLD_ESCALATE pages P1 WIKI_COLD_STALL only while WF-02 still has no checklist (control: ready / closed pages nothing)', async () => {
+    raised.length = 0;
+    statuses[A_COLD] = 'PAID_RESOLVING_REQ';
+    await handlers.BLUEPRINT_COLD_ESCALATE?.(timer('BLUEPRINT_COLD_ESCALATE', A_COLD));
+    await handlers.BLUEPRINT_COLD_ESCALATE?.(timer('BLUEPRINT_COLD_ESCALATE', A_OPS));
+    expect(raised.map((r) => [r['priority'], r['category'], r['dedupeKey']])).toEqual([
+      ['P1', 'WIKI_COLD_STALL', `wiki-cold-stall:${A_COLD}`],
+      ['P1', 'WIKI_COLD_STALL', `wiki-cold-stall:${A_OPS}`],
+    ]);
+    raised.length = 0;
+    for (const id of [APP_1, A_CLOSED, A_SUBMITTED, A_GONE])
+      await handlers.BLUEPRINT_COLD_ESCALATE?.(timer('BLUEPRINT_COLD_ESCALATE', id));
+    expect(raised).toEqual([]);
   });
 });
 
@@ -963,6 +1034,7 @@ describe('[T5-M-B][MEDIUM-3] a priced order without matched_profile_version is a
         linkBlueprint: () => Promise.resolve(),
         recordIneligibleReasons: () => Promise.resolve(),
         markOpsReview: () => Promise.resolve({ moved: true, status: 'OPS_REVIEW_REQ' }),
+        scheduleColdEscalation: () => Promise.resolve(),
         scheduleConsolidatedNotice: () => Promise.resolve(),
         cancelConsolidatedNotice: () => Promise.resolve('NO_TIMER'),
         siblings: () => Promise.resolve({ total: 1, settled: 1, ready: [], consolidatedTimerFired: false }),

@@ -27,6 +27,8 @@ export interface TelegramBotDeps {
   readonly store: TelegramStore;
   readonly counselor: CounselorTurnPort;
   readonly callbackKey: Buffer;
+  /** The clock the callback replay bound is read against. */
+  readonly now: () => Date;
   /** Actions a signed button may trigger, by action token. */
   readonly callbackActions: ReadonlyMap<string, CallbackAction>;
   /** `https://app.<domain>`: the portal and the vault upload page. */
@@ -180,7 +182,9 @@ export class TelegramBot {
   private async callback(update: Extract<ClassifiedUpdate, { kind: 'CALLBACK' }>): Promise<void> {
     const account = update.fromId === update.chatId ? await this.d.accounts.findByChat(update.chatId) : null;
     const verified =
-      account === null ? undefined : verifyCallbackData(this.d.callbackKey, account.applicantId, update.data);
+      account === null
+        ? undefined
+        : verifyCallbackData(this.d.callbackKey, account.applicantId, update.data, this.d.now());
     const action = verified === undefined ? undefined : this.d.callbackActions.get(verified.action);
     if (account !== null && verified !== undefined && action !== undefined)
       await action({ applicantId: account.applicantId, chatId: update.chatId, payload: verified.payload });

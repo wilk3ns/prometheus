@@ -14,6 +14,8 @@ export {
   RETENTION_ACCEPTED_DAYS,
   RETENTION_OTHER_DAYS,
   retentionPurgeAfter,
+  undecidedPurgeAfter,
+  type UndecidedFacts,
   CLOSED_STATUSES,
   FINAL_OUTCOMES,
   type DecisionFacts,
@@ -81,7 +83,7 @@ export type {
 export { parseApplicationStatus } from './app/blueprint-ports.js';
 export { KyselyNoticeOutbox } from './infra/kysely-notice-outbox.js';
 export { NoticeSender, type NoticeOutbox, type NoticeSource } from './app/notices.js';
-export { applicationTimerHandlers } from './app/timer-handlers.js';
+export { applicationTimerHandlers, type PortalCheckPush } from './app/timer-handlers.js';
 export { reasonLabel, isCopyBoundReason, UNBOUND_PENDING_COPY } from './app/reason-label.js';
 export {
   BlueprintRestartSweep,
@@ -128,6 +130,12 @@ export interface AppsWiring {
   /** WF-07 sender (the vault's WF-04 notifies through the same port). */
   readonly notices: NoticePort;
   readonly timerHandlers: Partial<Record<TimerKind, TimerHandler>>;
+  /** F-32: what the signed mute (e-mail token, Telegram button) calls: mutes at once, then applies an optional decision under its own CAS. */
+  readonly reminderMute: {
+    mute(applicationId: string, outcome: 'ACCEPTED' | 'REJECTED' | undefined): Promise<'MUTED' | 'NOT_FOUND'>;
+  };
+  /** WF-21 daily: OPEN correction requests past `expires_at` become EXPIRED. */
+  readonly expireCorrections: () => Promise<{ readonly expired: number }>;
   readonly restartSweep: () => Promise<BlueprintSweepOutcome>;
   /** WF-21: deletes `apps.wiki_verify_request` rows older than 7 days. */
   readonly pruneVerifyRequests: () => Promise<{ readonly pruned: number }>;

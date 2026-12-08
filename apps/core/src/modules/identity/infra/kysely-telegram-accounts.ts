@@ -68,4 +68,14 @@ export class KyselyTelegramAccounts {
     const row = r.rows[0];
     return row === undefined ? null : accountOf(row);
   }
+
+  async findChatByApplicant(applicantId: string): Promise<{ readonly chatId: bigint } | null> {
+    const r = await sql<{ telegram_chat_id: string | null }>`
+      SELECT telegram_chat_id::text AS telegram_chat_id FROM identity.applicant
+       WHERE id = ${applicantId}::uuid AND telegram_chat_id IS NOT NULL AND deletion_requested_at IS NULL`.execute(
+      this.db,
+    );
+    const id = r.rows[0]?.telegram_chat_id;
+    return id === undefined || id === null ? null : { chatId: BigInt(id) };
+  }
 }

@@ -248,6 +248,15 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
     return { moved: false, status: now === undefined ? 'MISSING' : parseApplicationStatus(now.status) };
   }
 
+  async scheduleColdEscalation(applicationId: Uuid, runAt: Date): Promise<void> {
+    await scheduleTimerIn(this.db, this.ids, {
+      kind: 'BLUEPRINT_COLD_ESCALATE',
+      dedupeKey: `cold-stall:${applicationId}`,
+      targetId: applicationId,
+      runAt,
+    });
+  }
+
   async scheduleConsolidatedNotice(orderId: Uuid, runAt: Date): Promise<void> {
     await scheduleTimerIn(this.db, this.ids, {
       kind: 'BLUEPRINT_CONSOLIDATE_3M',

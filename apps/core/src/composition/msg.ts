@@ -16,14 +16,18 @@ import {
   HmacRecipientHasher,
   KyselyOutboxStore,
   KyselyTelegramStore,
+  MUTE_ACTION,
   OutboxDispatcher,
   OutboxEnqueuer,
   OutboxPurger,
   ReceiptGroupWatch,
+  ReminderMute,
   TelegramBot,
+  TelegramSpikeWatch,
   TemplateRegistry,
   UploadLinks,
   emailRoutes,
+  muteRoutes,
   telegramRoutes,
   type DeliveryHooks,
   type MsgIncident,
@@ -78,6 +82,10 @@ export interface MsgWiring {
   readonly receiptWatch: ReceiptGroupWatch;
   /** T6 M-A2: the student bot's update handler (the webhook route calls it). */
   readonly telegramBot: TelegramBot;
+  /** F-32: the reminder mute (e-mail token door, Telegram button door, Telegram push); the application module binds it after msg is composed. */
+  readonly reminderMute: ReminderMute;
+  /** MA3A-C1 ruling 2: the BAD_REQUEST spike ticket (the 60 s sweep runs it). */
+  readonly telegramSpike: TelegramSpikeWatch;
   /** The 60 s sweep: 7-day update-id dedupe purge and spent upload links. */
   purgeTelegram(): Promise<{ readonly updates: number; readonly links: number }>;
   routes(): readonly RouteSpec[];
@@ -169,13 +177,23 @@ export async function wireMsg(deps: {
     log,
   });
   const telegramStore = new KyselyTelegramStore(db, ids, consent);
+  const telegramAccounts = new KyselyTelegramAccounts(db);
+  const reminderMute = new ReminderMute({
+    muteKey: keys.reminderMuteKey,
+    callbackKey: keys.telegramCallbackKey,
+    now: () => clock.now(),
+    telegram: adapters.telegram,
+    accounts: telegramAccounts,
+    log,
+  });
   const telegramBot = new TelegramBot({
     telegram: adapters.telegram,
-    accounts: new KyselyTelegramAccounts(db),
+    accounts: telegramAccounts,
+    now: () => clock.now(),
     store: telegramStore,
     counselor: new CounselorStub(),
     callbackKey: keys.telegramCallbackKey,
-    callbackActions: new Map(),
+    callbackActions: new Map([[MUTE_ACTION, reminderMute.callbackAction()]]),
     appPublicOrigin: deps.config.appPublicOrigin,
     newToken: () => randomBytes(32).toString('base64url'),
     log,
@@ -221,9 +239,23 @@ export async function wireMsg(deps: {
       onAlarm: receiptAlarmHandler(incidents),
     }),
     telegramBot,
+    reminderMute,
+    telegramSpike: new TelegramSpikeWatch(telegramStore, {
+      raise: (summary) =>
+        incidents.raise({
+          priority: 'P1',
+          category: 'TELEGRAM_UNDELIVERABLE_SPIKE',
+          dedupeKey: incidentKey('tg-undeliverable', 'spike'),
+          summary,
+        }),
+      resolve: async () => {
+        await incidents.resolve(incidentKey('tg-undeliverable', 'spike'), 'RECOVERED');
+      },
+    }),
     purgeTelegram: () => telegramStore.purgeExpired(),
     routes: () => [
       ...emailRoutes(webhooks),
+      ...muteRoutes(reminderMute),
       ...telegramRoutes({
         bot: telegramBot,
         uploadLinks: new UploadLinks(telegramStore),
