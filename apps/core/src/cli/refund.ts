@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { composeRefundApproval } from '../composition/ops-refund.js';
+import { composeRefundApproval } from './refund-composition.js';
 import { RefundUsageError, parseRefundArgs } from './refund-args.js';
 
 /**

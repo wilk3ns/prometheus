@@ -64,7 +64,7 @@ describe('[T6-M-A3][B-3] the trigger is never loosened by a test', () => {
 describe('[T6-M-A3][TC-21 residual 3][M-4] the interim approval CLI is not on the prod path', () => {
   const server = join(CORE, 'src/server.ts');
   const prod = join(CORE, 'src/composition/prod.ts');
-  it('neither the server nor the prod composition can reach `cli/` or the ops-refund composition', () => {
+  it('neither the server, the bootstrap nor the prod composition can reach anything under `cli/` (the approval CLI and its composition live there)', () => {
     for (const entry of [server, prod, join(CORE, 'src/bootstrap.ts')]) {
       const hit = [...reachable(entry)].filter((f) => /[\\/]cli[\\/]|ops-refund\.ts$/.test(f));
       expect(hit, entry).toEqual([]);
