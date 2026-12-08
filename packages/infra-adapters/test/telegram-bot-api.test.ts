@@ -13,8 +13,9 @@ interface Call {
 function api(answer: (method: string) => Response | Promise<Response>) {
   const calls: Call[] = [];
   const doFetch = vi.fn((input: string | URL | Request, init?: RequestInit) => {
-    const url = String(input);
-    calls.push({ url, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const body = typeof init?.body === 'string' ? init.body : '{}';
+    calls.push({ url, body: JSON.parse(body) as Record<string, unknown> });
     return Promise.resolve(answer(url.slice(url.lastIndexOf('/') + 1)));
   }) as unknown as typeof fetch;
   return { bot: new TelegramBotApi({ token: TOKEN, fetch: doFetch }), calls };
@@ -65,7 +66,7 @@ describe('TelegramBotApi', () => {
     expect(refused.bot.deleteFailures).toBe(1);
     const down = new TelegramBotApi({
       token: TOKEN,
-      fetch: (() => Promise.reject(new Error('ECONNRESET'))) as typeof fetch,
+      fetch: () => Promise.reject(new Error('ECONNRESET')),
     });
     await expect(down.deleteMessage(1n, 5)).resolves.toBeUndefined();
     expect(down.deleteFailures).toBe(1);
@@ -89,8 +90,7 @@ describe('TelegramBotApi', () => {
     expect((error as TelegramApiError).retryAfterSeconds).toBe(7);
     const down = new TelegramBotApi({
       token: TOKEN,
-      fetch: (() =>
-        Promise.reject(new Error(`getaddrinfo ENOTFOUND host /bot${TOKEN}/sendMessage`))) as typeof fetch,
+      fetch: () => Promise.reject(new Error(`getaddrinfo ENOTFOUND host /bot${TOKEN}/sendMessage`)),
     });
     const outage = await down.sendMessage(1n, 'x').catch((e: unknown) => e);
     expect(outage).toBeInstanceOf(TelegramApiError);
