@@ -1,8 +1,8 @@
 import { z } from 'zod';
 import { ApiError } from '@prometheus/contracts';
-import { signedMailEvent, type StripeFake } from '@prometheus/infra-adapters/local';
+import { signedMailEvent, type StripeFake, type TelegramFake } from '@prometheus/infra-adapters/local';
 import { WebhookSignatureError, type EmailWebhooks } from '../modules/msg/index.js';
-import { readBody } from '../http/body.js';
+import { readBody, readQuery } from '../http/body.js';
 import type { AppContext, RouteSpec } from '../http/context.js';
 
 /**
@@ -158,6 +158,27 @@ export function mailDevRoutes(webhooks: EmailWebhooks, secret: string): RouteSpe
           if (error instanceof WebhookSignatureError) throw new ApiError('WEBHOOK_SIGNATURE_INVALID');
           throw error;
         }
+      },
+    },
+  ];
+}
+
+const TelegramSentQuery = z.strictObject({ bot: z.enum(['student', 'ops']).default('student') });
+
+/**
+ * LOCAL ONLY: `GET /api/v1/dev/telegram/sent[?bot=ops]` lists what the recording Telegram fakes were asked to do (messages with their
+ * inline keyboards, best-effort deletions, callback answers). The student bot is the default; `bot=ops` reads the separate ops alert bot.
+ * Absent from the production composition (reachable only from `server.ts`; the prod image check forbids `/api/v1/dev/*`).
+ */
+export function telegramDevRoutes(student: TelegramFake, ops: TelegramFake): RouteSpec[] {
+  return [
+    {
+      method: 'GET',
+      path: '/api/v1/dev/telegram/sent',
+      audience: 'public',
+      handler: (c) => {
+        const query = readQuery(c, TelegramSentQuery);
+        return Promise.resolve(c.json((query.bot === 'ops' ? ops : student).log()));
       },
     },
   ];

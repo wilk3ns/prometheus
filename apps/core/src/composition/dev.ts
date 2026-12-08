@@ -5,6 +5,7 @@ import {
   S3VaultBlobStore,
   LocalEdgeContext,
   StripeFake,
+  TelegramFake,
   ValkeyCacheAdapter,
   TurnstileTestFake,
   VoiceAgentFake,
@@ -29,6 +30,9 @@ export interface DevAdapters extends CoreAdapters {
   readonly voiceFake: VoiceAgentFake;
   readonly turnstile: TurnstileTestFake;
   readonly stripeFake: StripeFake;
+  /** The student bot and the ops alert bot, as two recording fakes (T6 M-A2). */
+  readonly telegramFake: TelegramFake;
+  readonly opsAlertFake: TelegramFake;
 }
 
 /** Where the local provider fake delivers its signed events (TC-26 section 3). */
@@ -66,6 +70,8 @@ export async function buildDevAdapters(
   const rateLimit = new ValkeyRateLimiter(config.valkeyUrl);
   const voiceFake = new VoiceAgentFake(await secrets.getSecret('voice_webhook_hmac_secret'));
   const turnstile = new TurnstileTestFake();
+  const telegramFake = new TelegramFake();
+  const opsAlertFake = new TelegramFake();
   const stripeFake = new StripeFake(await secrets.getSecret('stripe_webhook_secret'));
   const blueprintCache = new ValkeyCacheAdapter(config.valkeyUrl);
   const vault = config.vaultBlobs;
@@ -99,6 +105,10 @@ export async function buildDevAdapters(
       APPLE: mockOidcIdentityProvider(config.mockOidcUrl, 'APPLE', config.oidcClientIds.APPLE),
     },
     mail,
+    telegram: telegramFake,
+    opsAlertBot: opsAlertFake,
+    telegramFake,
+    opsAlertFake,
     bot: turnstile,
     voice: voiceFake,
     rateLimit,

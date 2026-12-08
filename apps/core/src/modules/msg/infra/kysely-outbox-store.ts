@@ -18,6 +18,7 @@ import type {
 } from '../app/ports.js';
 import type { OutboxChannel, Purpose } from '../domain/gate.js';
 import type { ApplyOutcome, DeliveryHooks, DeliveryStore } from '../app/webhook-service.js';
+import { withdrawMarketingIn } from './consent-withdrawal.js';
 
 type Trx = Transaction<DB>;
 
@@ -373,7 +374,7 @@ export class KyselyOutboxStore implements OutboxStore, DeliveryStore {
             trx,
           );
           if (row.applicant_id !== null)
-            await withdrawMarketingEmailIn(trx, this.ids.next(), row.applicant_id);
+            await withdrawMarketingIn(trx, () => this.ids.next(), row.applicant_id, ['MARKETING_EMAIL']);
           return { kind: 'APPLIED' };
         }
       }
@@ -386,7 +387,9 @@ export class KyselyOutboxStore implements OutboxStore, DeliveryStore {
   /** The one-click unsubscribe: a withdrawal row (when a grant exists) and the queued marketing rows suppressed, in one transaction. */
   unsubscribeEmail(applicantId: string): Promise<'WITHDRAWN' | 'NO_GRANT'> {
     return runTx(this.db, 'DEFAULT', async (trx) =>
-      (await withdrawMarketingEmailIn(trx, this.ids.next(), applicantId)) ? 'WITHDRAWN' : 'NO_GRANT',
+      (await withdrawMarketingIn(trx, () => this.ids.next(), applicantId, ['MARKETING_EMAIL'])) > 0
+        ? 'WITHDRAWN'
+        : 'NO_GRANT',
     );
   }
 }
@@ -473,23 +476,4 @@ async function settleDeadRowIn(
       groupDelivered: row.group_status === 'DELIVERED',
     },
   };
-}
-
-/**
- * A system-written MARKETING_EMAIL withdrawal records the consent statement being withdrawn: copy key, hash and locale come from the
- * latest row, so the triple is guaranteed consistent (TC-21 A-6). No grant, or already withdrawn: no row. Queued marketing rows of the
- * applicant are suppressed either way (the gate already refuses them at dispatch).
- */
-async function withdrawMarketingEmailIn(trx: Trx, id: string, applicantId: string): Promise<boolean> {
-  const inserted = await sql`
-    INSERT INTO identity.consent_record (id, applicant_id, consent_kind, granted, copy_key, copy_sha256, locale)
-    SELECT ${id}::uuid, c.applicant_id, c.consent_kind, false, c.copy_key, c.copy_sha256, c.locale
-      FROM (SELECT * FROM identity.consent_record WHERE applicant_id = ${applicantId}::uuid AND consent_kind = 'MARKETING_EMAIL'
-             ORDER BY created_at DESC, id DESC LIMIT 1) c
-     WHERE c.granted RETURNING 1`.execute(trx);
-  await sql`UPDATE msg.outbox SET status = 'SUPPRESSED', recipient_override_ciphertext = NULL, next_attempt_at = NULL
-             WHERE applicant_id = ${applicantId}::uuid AND purpose = 'MARKETING' AND channel = 'EMAIL' AND status IN ('QUEUED','BOUNCED_SOFT')`.execute(
-    trx,
-  );
-  return inserted.rows.length === 1;
 }

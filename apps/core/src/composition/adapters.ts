@@ -13,6 +13,7 @@ import type {
   VoiceAgentPort,
 } from '@prometheus/infra-ports';
 import type { MailTransportPort } from '@prometheus/infra-ports/mail';
+import type { TelegramPort } from '@prometheus/infra-ports/telegram';
 
 /**
  * The external adapters apps/core needs (ENG-T3 §1, ENG-T4 §1). Two composition roots build them: `prod.ts` (real
@@ -23,6 +24,10 @@ export interface CoreAdapters {
   readonly secrets: SecretsPort;
   readonly identityProviders: Readonly<Record<OidcProvider, IdentityProviderPort>>;
   readonly mail: MailTransportPort;
+  /** The student bot (@PrometheusEduBot): replies, media-firewall deletes, callback answers. */
+  readonly telegram: TelegramPort;
+  /** The SEPARATE send-only ops alert bot (a second bot, never webhooked): enum-rendered ticket alerts only. */
+  readonly opsAlertBot: TelegramPort;
   readonly bot: BotProtectionPort;
   readonly voice: VoiceAgentPort;
   readonly rateLimit: RateLimitPort;

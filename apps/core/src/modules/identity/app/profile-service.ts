@@ -51,7 +51,7 @@ export interface AutoEraseReport {
 /** Rows scanned per WF-21 pass, and per page: permanently blocked requests must not starve the cleared ones behind them. */
 const AUTO_ERASE_SCAN_CAP = 500;
 
-export const TELEGRAM_LINK_TTL_MS = 15 * 60_000;
+export const TELEGRAM_LINK_TTL_MS = 10 * 60_000;
 export const TELEGRAM_BOT_URL = 'https://t.me/PrometheusEduBot';
 
 export function profileView(a: ApplicantRow) {

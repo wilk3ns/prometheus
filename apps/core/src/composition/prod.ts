@@ -7,8 +7,10 @@ import { ElevenLabsVoiceAgent } from '@prometheus/infra-adapters/elevenlabs';
 import { googleIdentityProvider } from '@prometheus/infra-adapters/google-oidc';
 import { ResendMailTransport } from '@prometheus/infra-adapters/mail';
 import { StripePayments } from '@prometheus/infra-adapters/stripe';
+import { TelegramBotApi } from '@prometheus/infra-adapters/telegram';
 import { ValkeyRateLimiter } from '@prometheus/infra-adapters/valkey';
 import type { CoreAdapters } from './adapters.js';
+import { assertBotToken } from './msg-secrets.js';
 
 /**
  * PRODUCTION composition (ENG-T3 §1 `prod.ts`): compile-time pinned Google / Apple issuers + JWKS, Cloudflare
@@ -34,6 +36,13 @@ export async function buildProdAdapters(
       APPLE: appleIdentityProvider(config.oidcClientIds.APPLE),
     },
     mail,
+    // a placeholder or malformed bot token fails the boot here (DECISIONS 2026-12-09), before any bot exists
+    telegram: new TelegramBotApi({
+      token: assertBotToken('telegram_bot_token', (await secrets.getSecret('telegram_bot_token')).trim()),
+    }),
+    opsAlertBot: new TelegramBotApi({
+      token: assertBotToken('ops_alert_bot_token', (await secrets.getSecret('ops_alert_bot_token')).trim()),
+    }),
     bot: new CloudflareTurnstile(await secrets.getSecret('turnstile_secret_key'), config.turnstileHostnames),
     voice: new ElevenLabsVoiceAgent({
       apiKey: await secrets.getSecret('elevenlabs_api_key'),

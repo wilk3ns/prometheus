@@ -19,6 +19,11 @@ export type {
 export { isMinor, adultCutoffDate } from './domain/age.js';
 export { canonicalEmail, firstName } from './domain/email.js';
 export { KyselyIdentityStore, KyselyIdempotencyStore } from './infra/kysely-identity-store.js';
+export {
+  KyselyTelegramAccounts,
+  type TelegramAccount,
+  type TelegramLocale,
+} from './infra/kysely-telegram-accounts.js';
 export { markActiveApplicantIn } from './infra/applicant-status.js';
 export { Es256AccessTokens, ACCESS_TOKEN_TTL_SECONDS } from './infra/jwt-es256.js';
 export { identityRoutes, REFRESH_COOKIE } from './http/routes.js';

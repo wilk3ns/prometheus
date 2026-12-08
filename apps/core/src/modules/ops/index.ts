@@ -5,3 +5,12 @@
 export { incidentKey } from './app/incident.js';
 export type { Incident, IncidentKey, IncidentSinkPort } from './app/incident.js';
 export { TicketIncidentSink } from './infra/ticket-incident-sink.js';
+export {
+  TicketAlertDispatcher,
+  type AlertReport,
+  type AlertSink,
+  type TicketAlertStore,
+  type UnalertedTicket,
+} from './app/alert-dispatcher.js';
+export { renderTicketAlert, type TicketAlertFacts } from './domain/alert-text.js';
+export { KyselyTicketAlertStore } from './infra/kysely-ticket-alert-store.js';

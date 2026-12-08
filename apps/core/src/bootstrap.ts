@@ -386,6 +386,9 @@ export async function openCoreRuntime(
         settlementAudit: () => commerce.audit.run(clock.now()),
         // TC-26 F-1: the VÕS § 55 receipt-age alarm (settle-on-enqueue removed it from the settlement audit)
         receiptWatch: () => msg.receiptWatch.run(),
+        // T6 M-A2: the 7-day update_id dedupe purge and spent vault upload links; new P0 / P1 tickets page the ops chat
+        telegramPurge: () => msg.purgeTelegram(),
+        opsAlerts: () => msg.opsAlerts.run(),
         // U-T4-1: paused erasure requests whose D3a blocks have cleared are executed by the system
         accountAutoErase: () => profile.autoErasePending(),
         // ENG-T5 H5: the vault's transactional blob-erasure outbox (also kicked after every erasure)

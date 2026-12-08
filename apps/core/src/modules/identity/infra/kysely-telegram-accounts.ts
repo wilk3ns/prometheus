@@ -1,0 +1,64 @@
+import { pgErrorCode, type Database } from '@prometheus/db';
+import { sql } from 'kysely';
+import { firstName } from '../domain/email.js';
+
+export type TelegramLocale = 'az' | 'ru' | 'en';
+
+/** What the Telegram bot may know of an account: a first name, the preferred language and whether the account may be served. */
+export interface TelegramAccount {
+  readonly applicantId: string;
+  readonly firstName: string;
+  readonly locale: TelegramLocale;
+  readonly eligible: boolean;
+}
+
+interface AccountRow {
+  readonly id: string;
+  readonly full_name_latin: string | null;
+  readonly preferred_language: string;
+  readonly profile_completed_at: Date | null;
+  readonly deletion_requested_at: Date | null;
+}
+
+const accountOf = (r: AccountRow): TelegramAccount => ({
+  applicantId: r.id,
+  firstName: firstName(r.full_name_latin),
+  locale: r.preferred_language.trim() as TelegramLocale,
+  eligible: r.profile_completed_at !== null && r.deletion_requested_at === null,
+});
+
+/**
+ * The account side of the Telegram link (TC-19 F-18). It owns every write to the link columns of `identity.applicant`: the token
+ * redemption is ONE compare-and-set, so a token is single-use and two chats can never redeem the same one.
+ */
+export class KyselyTelegramAccounts {
+  constructor(private readonly db: Database) {}
+
+  /** `'REFUSED'` for an unknown or expired token, an account that is incomplete or being deleted, and a chat already bound to another account (23505). */
+  async redeemLinkToken(tokenSha256: string, chatId: bigint): Promise<TelegramAccount | 'REFUSED'> {
+    try {
+      const r = await sql<AccountRow>`
+        UPDATE identity.applicant
+           SET telegram_chat_id = ${chatId.toString()}::bigint, telegram_linked_at = now(),
+               telegram_link_token_sha256 = NULL, telegram_link_expires_at = NULL
+         WHERE telegram_link_token_sha256 = ${tokenSha256} AND telegram_link_expires_at > now()
+           AND profile_completed_at IS NOT NULL AND deletion_requested_at IS NULL
+        RETURNING id, full_name_latin, preferred_language, profile_completed_at, deletion_requested_at`.execute(
+        this.db,
+      );
+      const row = r.rows[0];
+      return row === undefined ? 'REFUSED' : accountOf(row);
+    } catch (error) {
+      if (pgErrorCode(error) === '23505') return 'REFUSED';
+      throw error;
+    }
+  }
+
+  async findByChat(chatId: bigint): Promise<TelegramAccount | null> {
+    const r = await sql<AccountRow>`
+      SELECT id, full_name_latin, preferred_language, profile_completed_at, deletion_requested_at
+        FROM identity.applicant WHERE telegram_chat_id = ${chatId.toString()}::bigint`.execute(this.db);
+    const row = r.rows[0];
+    return row === undefined ? null : accountOf(row);
+  }
+}

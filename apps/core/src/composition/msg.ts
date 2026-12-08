@@ -1,6 +1,8 @@
+import { randomBytes } from 'node:crypto';
 import type { Database } from '@prometheus/db';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
 import { FieldDigester } from '../modules/compliance/index.js';
+import { KyselyTelegramAccounts } from '../modules/identity/index.js';
 import {
   RECEIPT_TEMPLATE_KEYS,
   receiptRenderers,
@@ -9,20 +11,31 @@ import {
 } from '../modules/commerce/index.js';
 import {
   AesGcmSealing,
+  CounselorStub,
   EmailWebhooks,
   HmacRecipientHasher,
   KyselyOutboxStore,
+  KyselyTelegramStore,
   OutboxDispatcher,
   OutboxEnqueuer,
   OutboxPurger,
   ReceiptGroupWatch,
+  TelegramBot,
   TemplateRegistry,
-  msgRoutes,
+  UploadLinks,
+  emailRoutes,
+  telegramRoutes,
   type DeliveryHooks,
   type MsgIncident,
   type ReceiptAlarm,
 } from '../modules/msg/index.js';
-import { incidentKey, type Incident, type IncidentSinkPort } from '../modules/ops/index.js';
+import {
+  KyselyTicketAlertStore,
+  TicketAlertDispatcher,
+  incidentKey,
+  type Incident,
+  type IncidentSinkPort,
+} from '../modules/ops/index.js';
 import { toKysely } from '@prometheus/db';
 import type { CoreConfig } from '@prometheus/config';
 import type { RouteSpec } from '../http/context.js';
@@ -51,11 +64,17 @@ export interface MsgWiring {
   readonly webhooks: EmailWebhooks;
   /** The VÕS § 55 receipt-age alarm; the runtime sweep runs it. */
   readonly receiptWatch: ReceiptGroupWatch;
+  /** T6 M-A2: the student bot's update handler (the webhook route calls it). */
+  readonly telegramBot: TelegramBot;
+  /** The 60 s sweep: 7-day update-id dedupe purge and spent upload links. */
+  purgeTelegram(): Promise<{ readonly updates: number; readonly links: number }>;
+  /** The 60 s sweep: pages the ops chat about new P0 / P1 tickets through the separate ops alert bot. */
+  readonly opsAlerts: TicketAlertDispatcher;
   routes(): readonly RouteSpec[];
 }
 
 /**
- * The msg module's composition (TC-19 F-19). Secrets are read here, once: the recipient HMAC key, the 32-byte sealing key (hex), the
+ * The msg module's composition (TC-19 F-19, F-26). Secrets are read here, once: the recipient HMAC key, the 32-byte sealing key (hex), the
  * unsubscribe-token key and the Svix signing secret of the Resend webhook. The VOS55 stamp hook is commerce's `recordReceiptDeliveredIn`,
  * run inside the webhook transaction.
  */
@@ -114,6 +133,23 @@ export async function wireMsg(deps: {
     onHardBounceFallback,
     log,
   });
+  const telegramStore = new KyselyTelegramStore(db, ids);
+  const telegramBot = new TelegramBot({
+    telegram: adapters.telegram,
+    accounts: new KyselyTelegramAccounts(db),
+    store: telegramStore,
+    counselor: new CounselorStub(),
+    callbackKey: keys.telegramCallbackKey,
+    callbackActions: new Map(),
+    appPublicOrigin: deps.config.appPublicOrigin,
+    newToken: () => randomBytes(32).toString('base64url'),
+    log,
+  });
+  const opsAlerts = new TicketAlertDispatcher({
+    store: new KyselyTicketAlertStore(db),
+    sink: { send: async (text) => void (await adapters.opsAlertBot.sendMessage(keys.opsAlertChatId, text)) },
+    log,
+  });
   return {
     enqueuer,
     receiptOutbox: {
@@ -154,6 +190,16 @@ export async function wireMsg(deps: {
       clock,
       onAlarm: (alarm) => incidents.raise(receiptAlarmIncident(alarm)),
     }),
-    routes: () => msgRoutes(webhooks),
+    telegramBot,
+    purgeTelegram: () => telegramStore.purgeExpired(),
+    opsAlerts,
+    routes: () => [
+      ...emailRoutes(webhooks),
+      ...telegramRoutes({
+        bot: telegramBot,
+        uploadLinks: new UploadLinks(telegramStore),
+        webhookSecret: keys.telegramWebhookSecret,
+      }),
+    ],
   };
 }

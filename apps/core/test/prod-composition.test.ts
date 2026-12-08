@@ -6,6 +6,7 @@ import { CloudflareEdgeContext, CloudflareTurnstile } from '@prometheus/infra-ad
 import { StripePayments } from '@prometheus/infra-adapters/stripe';
 import { OidcIdTokenVerifier } from '@prometheus/infra-adapters/oidc';
 import { ResendMailTransport } from '@prometheus/infra-adapters/mail';
+import { TelegramBotApi } from '@prometheus/infra-adapters/telegram';
 import { buildProdAdapters } from '../src/composition/prod.js';
 import { WeakSecretError, readMsgSecrets } from '../src/composition/msg-secrets.js';
 import { msgSecretsWith } from './support/msg-secrets.js';
@@ -30,19 +31,22 @@ const env = {
   ELEVENLABS_AGENT_ID_QA_AUDIO_30D_BONUS: 'agent_qa_30d_bonus',
 };
 
+const telegramSecrets = msgSecretsWith();
 const secrets: SecretsPort = {
   getSecret: (name) =>
-    [
-      'resend_api_key',
-      'turnstile_secret_key',
-      'elevenlabs_api_key',
-      'voice_webhook_hmac_secret',
-      'stripe_webhook_secret',
-    ].includes(name)
-      ? Promise.resolve(`test-${name}`)
-      : name === 'stripe_secret_key'
-        ? Promise.resolve('sk_test_never_used_offline')
-        : Promise.reject(new SecretNotFoundError(name)),
+    name === 'telegram_bot_token' || name === 'ops_alert_bot_token'
+      ? telegramSecrets.getSecret(name)
+      : [
+            'resend_api_key',
+            'turnstile_secret_key',
+            'elevenlabs_api_key',
+            'voice_webhook_hmac_secret',
+            'stripe_webhook_secret',
+          ].includes(name)
+        ? Promise.resolve(`test-${name}`)
+        : name === 'stripe_secret_key'
+          ? Promise.resolve('sk_test_never_used_offline')
+          : Promise.reject(new SecretNotFoundError(name)),
 };
 
 describe('[T3-G1][T4-G1] production composition', () => {
@@ -73,7 +77,38 @@ describe('[T3-G1][T4-G1] production composition', () => {
     // [T4-G1] Stripe (official SDK, prod adapter only) and the Cloudflare edge headers
     expect(adapters.payments).toBeInstanceOf(StripePayments);
     expect(adapters.edge).toBeInstanceOf(CloudflareEdgeContext);
+    // [T6-M-A2] the student bot and the separate ops alert bot are two production Bot API clients
+    expect(adapters.telegram).toBeInstanceOf(TelegramBotApi);
+    expect(adapters.opsAlertBot).toBeInstanceOf(TelegramBotApi);
+    expect(adapters.opsAlertBot).not.toBe(adapters.telegram);
     await adapters.close();
+  });
+
+  /**
+   * [T6-M-A2][DECISIONS 2026-12-09] real bot keys arrive later; until then a placeholder must never boot the production composition. CONTROL: the
+   * test above builds with well-formed tokens.
+   */
+  it.each([
+    ['telegram_bot_token', 'placeholder'],
+    ['telegram_bot_token', 'test-telegram_bot_token'],
+    ['telegram_bot_token', '123456789:changeme-changeme-changeme-change'],
+    ['ops_alert_bot_token', ''],
+    ['ops_alert_bot_token', '123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'],
+  ])('[T6-M-A2] buildProdAdapters refuses %s = %j (fail closed at boot)', async (name, value) => {
+    const eraser = (bucket: string) => ({
+      bucket,
+      deleteObject: () => Promise.resolve('ABSENT' as const),
+      listKeys: () => Promise.resolve([]),
+    });
+    const withPlaceholder: SecretsPort = {
+      getSecret: (secret) => (secret === name ? Promise.resolve(value) : secrets.getSecret(secret)),
+    };
+    await expect(
+      buildProdAdapters(loadProdAdapterConfig(env), withPlaceholder, {
+        quarantine: eraser('quarantine'),
+        cleanVault: eraser('clean-vault'),
+      }),
+    ).rejects.toBeInstanceOf(WeakSecretError);
   });
 
   it('refuses plaintext Valkey and any mail provider but Resend (SMTP is a local adapter)', () => {

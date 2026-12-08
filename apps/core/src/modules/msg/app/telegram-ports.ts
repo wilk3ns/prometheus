@@ -1,0 +1,75 @@
+import type { Locale } from './ports.js';
+
+/** What the Telegram bot knows of the account behind a chat. Never the e-mail, phone, birth date or any document field. */
+export interface LinkedAccount {
+  readonly applicantId: string;
+  /** First word of the Latin name: the `{first_name}` of the welcome. */
+  readonly firstName: string;
+  readonly locale: Locale;
+  /** A completed profile that is not being deleted. An ineligible chat gets the static unlinked text and 0 model calls. */
+  readonly eligible: boolean;
+}
+
+/**
+ * The identity side of the account link (TC-19 F-18). msg owns this port and never imports the identity module: the composition root hands
+ * it the identity module's adapter (structurally the same shape).
+ */
+export interface AccountDirectory {
+  /**
+   * One CAS: binds `chatId` to the account whose live, unexpired link token hashes to `tokenSha256`, consuming the token. `REFUSED` for an
+   * unknown or expired token, an account that cannot be linked (profile incomplete, deletion requested), and a chat already bound to
+   * another account (the unique constraint): the caller cannot tell them apart.
+   */
+  redeemLinkToken(tokenSha256: string, chatId: bigint): Promise<LinkedAccount | 'REFUSED'>;
+  findByChat(chatId: bigint): Promise<LinkedAccount | null>;
+}
+
+export interface InboundTurn {
+  readonly applicantId: string;
+  readonly chatId: bigint;
+  readonly updateId: number;
+  readonly messageId: number;
+  /** Already PII-scrubbed. */
+  readonly scrubbedText: string;
+}
+
+export type UploadLinkRedemption = 'REDEEMED' | 'GONE' | 'NOT_FOUND';
+
+/** Persistence of the Telegram channel (one adapter: `KyselyTelegramStore`). */
+export interface TelegramStore {
+  /** `false` when this `update_id` was seen before (Telegram retries a webhook that did not answer 2xx in time). */
+  claimUpdate(updateId: number): Promise<boolean>;
+  /** The processing failed: the claim is dropped so Telegram's retry is processed instead of swallowed as a duplicate. */
+  releaseUpdate(updateId: number): Promise<void>;
+  /** The conversation thread (created on first use) and the scrubbed inbound message; idempotent on the update id. */
+  recordInboundTurn(turn: InboundTurn): Promise<void>;
+  /** The first message of a chat carried the AI disclosure (EU AI Act Art. 50(1)): stamped once on the thread. */
+  markDisclosureShown(applicantId: string): Promise<void>;
+  /** A single-use 15-minute vault upload link; `false` when the applicant already holds too many live ones (the reply is then withheld). */
+  mintUploadLink(applicantId: string, tokenSha256: string): Promise<boolean>;
+  redeemUploadLink(applicantId: string, tokenSha256: string): Promise<UploadLinkRedemption>;
+  /** STOP: withdraws every marketing consent that is still granted and suppresses the queued marketing messages, in one transaction. */
+  withdrawAllMarketing(applicantId: string): Promise<{ readonly withdrawnKinds: number }>;
+  /** The 60 s sweep: dedupe rows older than 7 days and upload links a day past their expiry. */
+  purgeExpired(): Promise<{ readonly updates: number; readonly links: number }>;
+}
+
+/**
+ * The counselor turn. M-A2 ships a stub that only receives the SCRUBBED text (0 model calls); the counselor itself (grounding, claim
+ * validator, quotas, takeover short-circuit) is M-B1, which replaces the stub behind this port.
+ */
+export interface CounselorTurnPort {
+  handleTurn(turn: {
+    readonly applicantId: string;
+    readonly chatId: bigint;
+    readonly locale: Locale;
+    readonly scrubbedText: string;
+  }): Promise<void>;
+}
+
+/** An action a signed inline button may trigger (the reminder mute of M-A3 is the first). */
+export type CallbackAction = (ctx: {
+  readonly applicantId: string;
+  readonly chatId: bigint;
+  readonly payload: string;
+}) => Promise<void>;

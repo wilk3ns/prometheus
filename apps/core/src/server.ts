@@ -3,7 +3,12 @@ import { serve } from '@hono/node-server';
 import { loadAiConfig, loadCoreConfig } from '@prometheus/config';
 import { openDevRuntime } from './composition/dev.js';
 import { FileSecretsAdapter } from '@prometheus/infra-adapters/local';
-import { clockDevRoutes, mailDevRoutes, stripeFakeDevRoutes } from './composition/dev-routes.js';
+import {
+  clockDevRoutes,
+  mailDevRoutes,
+  stripeFakeDevRoutes,
+  telegramDevRoutes,
+} from './composition/dev-routes.js';
 import { buildApp } from './http/app.js';
 
 /**
@@ -21,6 +26,7 @@ async function main(): Promise<void> {
     devRoutes: [
       ...stripeFakeDevRoutes(runtime.adapters.stripeFake),
       ...clockDevRoutes(runtime),
+      ...telegramDevRoutes(runtime.adapters.telegramFake, runtime.adapters.opsAlertFake),
       ...mailDevRoutes(
         runtime.msg.webhooks,
         await new FileSecretsAdapter(config.secretsDir).getSecret('resend_webhook_secret'),

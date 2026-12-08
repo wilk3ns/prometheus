@@ -11,6 +11,8 @@ export class WeakSecretError extends Error {
 export const MIN_KEY_BYTES = 32;
 export const MIN_WEBHOOK_SECRET_BYTES = 24;
 const MIN_DISTINCT_BYTES = 8;
+const MIN_DISTINCT_TOKEN_CHARS = 12;
+const MAX_TELEGRAM_SECRET_CHARS = 256;
 const WORDS = /change.?me|placeholder|dummy|example|replace|secret|password|fixme|your.?key/i;
 
 const isPrintableAscii = (key: Buffer): boolean => key.every((b) => b >= 0x20 && b <= 0x7e);
@@ -57,6 +59,36 @@ export interface MsgSecrets {
   readonly resendWebhookSecret: string;
   /** Key of the compliance keyed digests (`FieldDigester`), as stored (base64url text; the digester keys HMAC with that text). */
   readonly complianceDigestKey: string;
+  /** `X-Telegram-Bot-Api-Secret-Token` of the student bot's webhook (`A-Za-z0-9_-`, as Telegram requires). */
+  readonly telegramWebhookSecret: string;
+  /** Key of the applicant-bound HMAC on inline-button `callback_data`. */
+  readonly telegramCallbackKey: Buffer;
+  readonly telegramBotToken: string;
+  /** The SEPARATE send-only ops alert bot, and the ops chat it writes to. */
+  readonly opsAlertBotToken: string;
+  readonly opsAlertChatId: bigint;
+}
+
+const BOT_TOKEN = /^(\d{6,12}):([A-Za-z0-9_-]{30,64})$/;
+const CHAT_ID = /^-?[1-9]\d{4,15}$/;
+
+/**
+ * A Telegram bot token (`<bot id>:<secret>`): the shape, no placeholder word and no repeated pattern in the secret part. Exported
+ * because the PRODUCTION adapter composition validates the token it builds the bot from with this very function (a placeholder never ships).
+ */
+export function assertBotToken(name: string, raw: string): string {
+  const match = BOT_TOKEN.exec(raw);
+  if (match === null) throw new WeakSecretError(name, 'is not a Telegram bot token (<bot id>:<secret>)');
+  if (WORDS.test(raw)) throw new WeakSecretError(name, 'is a placeholder');
+  if (new Set(match[2]).size < MIN_DISTINCT_TOKEN_CHARS)
+    throw new WeakSecretError(name, 'is a repeated pattern');
+  return raw;
+}
+
+function assertChatId(name: string, raw: string): bigint {
+  if (!CHAT_ID.test(raw) || new Set(raw.replace('-', '')).size < 3)
+    throw new WeakSecretError(name, 'is not a Telegram chat id');
+  return BigInt(raw);
 }
 
 /** Reads and validates every secret the msg module signs, seals or verifies with. Fails closed on the first weak one. */
@@ -67,6 +99,11 @@ export async function readMsgSecrets(secrets: SecretsPort): Promise<MsgSecrets> 
   const unsubRaw = await get('unsubscribe_token_key');
   const whsecRaw = await get('resend_webhook_secret');
   const digestRaw = await get('compliance_digest_key');
+  const tgWebhookRaw = await get('telegram_webhook_secret');
+  const tgCallbackRaw = await get('telegram_callback_hmac_key');
+  const tgBotRaw = await get('telegram_bot_token');
+  const opsBotRaw = await get('ops_alert_bot_token');
+  const opsChatRaw = await get('ops_alert_chat_id');
   const whsec = whsecRaw.startsWith('whsec_') ? whsecRaw.slice('whsec_'.length) : whsecRaw;
   const seal = assertStrongKey(
     'msg_recipient_seal_key_1',
@@ -88,7 +125,30 @@ export async function readMsgSecrets(secrets: SecretsPort): Promise<MsgSecrets> 
     decode('compliance_digest_key', digestRaw, BASE64URL, 'base64url'),
     MIN_KEY_BYTES,
   );
+  assertStrongKey(
+    'telegram_webhook_secret',
+    tgWebhookRaw,
+    decode('telegram_webhook_secret', tgWebhookRaw, BASE64URL, 'base64url'),
+    MIN_KEY_BYTES,
+  );
+  if (tgWebhookRaw.length > MAX_TELEGRAM_SECRET_CHARS)
+    throw new WeakSecretError('telegram_webhook_secret', 'is longer than Telegram accepts');
+  const telegramBotToken = assertBotToken('telegram_bot_token', tgBotRaw);
+  const opsAlertBotToken = assertBotToken('ops_alert_bot_token', opsBotRaw);
+  // the ops alert bot is a DIFFERENT bot: a student-facing token must never be the one that writes to the ops chat
+  if (opsAlertBotToken === telegramBotToken)
+    throw new WeakSecretError('ops_alert_bot_token', 'must be a different bot than telegram_bot_token');
   return {
+    telegramWebhookSecret: tgWebhookRaw,
+    telegramCallbackKey: assertStrongKey(
+      'telegram_callback_hmac_key',
+      tgCallbackRaw,
+      decode('telegram_callback_hmac_key', tgCallbackRaw, BASE64URL, 'base64url'),
+      MIN_KEY_BYTES,
+    ),
+    telegramBotToken,
+    opsAlertBotToken,
+    opsAlertChatId: assertChatId('ops_alert_chat_id', opsChatRaw),
     recipientHmacKey: assertStrongKey(
       'msg_recipient_hmac_key',
       hmacRaw,

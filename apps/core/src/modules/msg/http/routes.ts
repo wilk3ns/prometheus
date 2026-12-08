@@ -4,11 +4,11 @@ import { WebhookSignatureError, type EmailWebhooks } from '../app/webhook-servic
 import { WEBHOOK_BODY_LIMIT_BYTES } from '../domain/svix.js';
 
 /**
- * msg HTTP surface (TC-19 F-19):
+ * msg e-mail HTTP surface (TC-19 F-19; the Telegram routes are in telegram-routes.ts):
  *   vendor: POST /webhooks/email/events (Svix-signed Resend delivery events; the signature covers the RAW body)
  *   public: POST /public/unsubscribe/:token (RFC 8058 one-click; the stateless token IS the authorisation, a bad one is a uniform 404)
  */
-export function msgRoutes(webhooks: EmailWebhooks): RouteSpec[] {
+export function emailRoutes(webhooks: EmailWebhooks): RouteSpec[] {
   return [
     {
       method: 'POST',

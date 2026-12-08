@@ -1,5 +1,8 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomInt } from 'node:crypto';
 import { SecretNotFoundError, type SecretsPort } from '@prometheus/infra-ports';
+
+const botToken = (): string =>
+  `${randomInt(100_000_000, 999_999_999)}:${randomBytes(26).toString('base64url')}`;
 
 const strong = {
   msg_recipient_hmac_key: () => randomBytes(32).toString('base64url'),
@@ -7,6 +10,11 @@ const strong = {
   unsubscribe_token_key: () => randomBytes(32).toString('base64url'),
   compliance_digest_key: () => randomBytes(32).toString('base64url'),
   resend_webhook_secret: () => `whsec_${randomBytes(24).toString('base64')}`,
+  telegram_webhook_secret: () => randomBytes(32).toString('base64url'),
+  telegram_callback_hmac_key: () => randomBytes(32).toString('base64url'),
+  telegram_bot_token: botToken,
+  ops_alert_bot_token: botToken,
+  ops_alert_chat_id: () => `-100${randomInt(1_000_000_000, 9_999_999_999)}`,
 } as const;
 export type MsgSecretName = keyof typeof strong;
 

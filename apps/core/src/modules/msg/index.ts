@@ -1,5 +1,5 @@
 /**
- * The msg module (T6 M-A1, TC-19 F-19): the durable e-mail outbox, its dispatcher and the Resend delivery webhooks. Other modules enqueue
+ * The msg module (T6 M-A1/M-A2, TC-19 F-19 / F-26): the durable e-mail outbox, its dispatcher, the Resend delivery webhooks and the Telegram bot channel. Other modules enqueue
  * through `OutboxEnqueuer.enqueueIn(tx, ...)` inside their own transaction; only this module (and the direct OTP / magic-link path of
  * identity) talks to the `MailTransportPort` (depcruise rule `mail-transport-importers`).
  */
@@ -45,4 +45,21 @@ export { signUnsubscribeToken } from './domain/unsubscribe-token.js';
 export { KyselyOutboxStore } from './infra/kysely-outbox-store.js';
 export { AesGcmSealing } from './infra/aes-seal.js';
 export { HmacRecipientHasher } from './infra/hmac-hasher.js';
-export { msgRoutes } from './http/routes.js';
+export { emailRoutes } from './http/routes.js';
+export { telegramRoutes } from './http/telegram-routes.js';
+export { TelegramBot, type TelegramBotDeps, type UpdateOutcome } from './app/telegram-service.js';
+export { UploadLinks } from './app/upload-links.js';
+export { CounselorStub } from './app/counselor-stub.js';
+export type {
+  AccountDirectory,
+  CallbackAction,
+  CounselorTurnPort,
+  InboundTurn,
+  LinkedAccount,
+  TelegramStore,
+  UploadLinkRedemption,
+} from './app/telegram-ports.js';
+export { classifyUpdate, parseTextCommand, type ClassifiedUpdate } from './domain/telegram-update.js';
+export { scrubText } from './domain/pii-scrubber.js';
+export { signCallbackData, verifyCallbackData } from './domain/callback-data.js';
+export { KyselyTelegramStore } from './infra/kysely-telegram-store.js';
