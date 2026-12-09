@@ -843,7 +843,7 @@ async function stageS3(): Promise<void> {
 
     // ---- 4: closed application -> purge clock -> DUE removes the document
     await step(
-      's3.6 every application closed: the closed-without-decision clock = closed_at + 90 d (whole seconds); its DUE timer removes the document',
+      's3.6 every application closed: the closed-without-decision clock = closed_at + 90 d (whole seconds), a WARNING and a DUE timer armed, the 7-day notice sent; a DUE timer whose clock is due removes the document',
       async () => {
         const doc = randomUUID();
         adminQuery(
@@ -858,7 +858,7 @@ async function stageS3(): Promise<void> {
           `SET session_replication_role = replica; UPDATE apps.application SET status = 'SWAPPED_CLOSED' WHERE applicant_id = '${student.applicantId}'`,
         );
         adminQuery(
-          `UPDATE apps.application SET closed_at = date_trunc('second', now() - interval '100 days') WHERE applicant_id = '${student.applicantId}'`,
+          `UPDATE apps.application SET closed_at = date_trunc('second', now() - interval '84 days') WHERE applicant_id = '${student.applicantId}'`,
         );
         await waitFor('the purge timers are armed', 30_000, () =>
           adminQuery(
@@ -867,7 +867,7 @@ async function stageS3(): Promise<void> {
             ? true
             : undefined,
         );
-        // the clock is 10 days in the past, so the DUE fire may already have deleted the row: the armed timers carry the clock
+        // the clock is 6 days ahead: the WARNING (7 days before) is due and the DUE timer is not, so the two cannot race on the document
         const timers = adminQuery(
           `SELECT string_agg(kind || ':' || (payload_json ->> 'purge_after_epoch'), ',' ORDER BY kind) FROM apps.due_timer WHERE target_id = '${doc}' AND kind IN ('VAULT_PURGE_DUE', 'VAULT_PURGE_WARNING_7D')`,
         );
@@ -882,15 +882,30 @@ async function stageS3(): Promise<void> {
           'a WARNING and a DUE timer are armed for closed_at + 90 d, keyed by the epoch second',
           timers,
         );
-        await waitFor('the DUE timer removes the document', 30_000, () =>
-          adminQuery(`SELECT count(*) FROM vault.document WHERE id = '${doc}'`) === '0' ? true : undefined,
-        );
         await waitFor('the 7-day notice is a copy-bound outbox row', 30_000, () =>
           adminQuery(
             `SELECT count(*) FROM msg.outbox WHERE applicant_id = '${student.applicantId}' AND template_key = 'msg.vault_purge_7d_notice'`,
           ) === '1'
             ? true
             : undefined,
+        );
+        check(
+          adminQuery(`SELECT count(*) FROM vault.document WHERE id = '${doc}'`) === '1',
+          'the DUE timer is not due yet: the document is still held (CONTROL)',
+        );
+        // a DUE timer whose clock has come removes its document through the same sweep (the clock and the timer are written the way the retention sweep writes them)
+        const due = randomUUID();
+        adminQuery(
+          `INSERT INTO vault.document (id, applicant_id, slot_group_id, document_type, quarantine_blob, size_bytes, mime, sha256, validation_status, clean_blob, report_json, effects_done_at, purge_after)
+           SELECT '${due}', '${student.applicantId}', slot_group_id, 'PASSPORT_BIO', 'doc/${due}/q', 100, 'application/pdf', '${due.replaceAll('-', '').padEnd(64, '0')}', 'VALIDATED', 'doc/${due}/c', '{}', now(), date_trunc('second', now() - interval '2 seconds') FROM vault.document WHERE id = '${doc}'`,
+        );
+        adminQuery(
+          `INSERT INTO apps.due_timer (id, kind, dedupe_key, target_id, payload_json, run_at)
+           SELECT gen_random_uuid(), 'VAULT_PURGE_DUE', 'vault-purge:${due}:' || extract(epoch FROM purge_after)::bigint, id,
+                  jsonb_build_object('purge_after_epoch', extract(epoch FROM purge_after)::bigint), now() FROM vault.document WHERE id = '${due}'`,
+        );
+        await waitFor('the DUE timer removes the document', 30_000, () =>
+          adminQuery(`SELECT count(*) FROM vault.document WHERE id = '${due}'`) === '0' ? true : undefined,
         );
       },
     );
