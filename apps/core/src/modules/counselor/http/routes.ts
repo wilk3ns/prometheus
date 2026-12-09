@@ -52,19 +52,22 @@ export function counselorRoutes(deps: {
         });
         switch (result.kind) {
           case 'REPLY': {
-            const prompt = await deps.feedback?.promptFor({
-              applicantId,
-              sessionId,
-              messageId: result.messageId,
-              result: result.result,
-            });
+            // the offer is a courtesy: the answer is already stored and paid for, so a failing feedback engine never fails it
+            const prompt = await Promise.resolve(
+              deps.feedback?.promptFor({
+                applicantId,
+                sessionId,
+                messageId: result.messageId,
+                result: result.result,
+              }) ?? null,
+            ).catch(() => null);
             return c.json({
               reply: result.text,
               is_ai_generated: result.isAiGenerated,
               claim_validator_result: result.result,
               ai_disclosure: result.disclosure,
               human_takeover: false,
-              ...(prompt === null || prompt === undefined ? {} : { _feedback_prompt: prompt }),
+              ...(prompt === null ? {} : { _feedback_prompt: prompt }),
             });
           }
           case 'TAKEOVER':

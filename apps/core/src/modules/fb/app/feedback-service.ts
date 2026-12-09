@@ -1,9 +1,9 @@
 import {
   ApiError,
+  FeedbackSubjectType,
   type FeedbackEligibilityRequest,
   type FeedbackEligibilityResponse,
   type FeedbackPromptView,
-  type FeedbackSubjectType,
   type FeedbackSuppressionReason,
   type ImplicitSignalRequest,
   type ParentFeedbackRequest,
@@ -152,10 +152,15 @@ export class FeedbackService {
   }
 
   /** The claims of a prompt of THIS applicant; a forged, expired or foreign token is the uniform 404. */
-  private claims(applicantId: string, token: string) {
+  private claims(
+    applicantId: string,
+    token: string,
+  ): { readonly subjectType: FeedbackSubjectType; readonly targetId: string; readonly surfaceCode: string } {
     const claims = verifyPrompt(token, this.d.promptKey, Math.floor(this.d.clock.now().getTime() / 1000));
-    if (claims === undefined || claims.applicantId !== applicantId) throw new ApiError('NOT_FOUND');
-    return claims;
+    const subject = FeedbackSubjectType.safeParse(claims?.subjectType);
+    if (claims === undefined || claims.applicantId !== applicantId || !subject.success)
+      throw new ApiError('NOT_FOUND');
+    return { subjectType: subject.data, targetId: claims.targetId, surfaceCode: claims.surfaceCode };
   }
 
   private async throttle(key: string, limit: number): Promise<void> {
@@ -173,7 +178,7 @@ export class FeedbackService {
       applicantId,
       orderId: null,
       respondentRole: 'APPLICANT',
-      subjectType: claims.subjectType as FeedbackSubjectType,
+      subjectType: claims.subjectType,
       targetId: claims.targetId,
       surfaceCode: claims.surfaceCode,
       sentiment: req.sentiment,
