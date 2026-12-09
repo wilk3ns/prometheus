@@ -3543,6 +3543,16 @@ CREATE TABLE ops.discrepancy_ticket (
 
 
 --
+-- Name: instance_epoch; Type: TABLE; Schema: ops; Owner: -
+--
+
+CREATE TABLE ops.instance_epoch (
+    id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
 -- Name: sibling_card_override; Type: TABLE; Schema: ops; Owner: -
 --
 
@@ -5300,6 +5310,14 @@ ALTER TABLE ONLY ops.discrepancy_ticket
 
 
 --
+-- Name: instance_epoch instance_epoch_pkey; Type: CONSTRAINT; Schema: ops; Owner: -
+--
+
+ALTER TABLE ONLY ops.instance_epoch
+    ADD CONSTRAINT instance_epoch_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: sibling_card_override sibling_card_override_pkey; Type: CONSTRAINT; Schema: ops; Owner: -
 --
 
@@ -6145,6 +6163,13 @@ CREATE INDEX ix_ops_ticket_queue ON ops.discrepancy_ticket USING btree (status, 
 --
 
 CREATE INDEX ix_ops_ticket_unalerted ON ops.discrepancy_ticket USING btree (created_at) WHERE (tg_alert_sent_at IS NULL);
+
+
+--
+-- Name: uq_instance_epoch_singleton; Type: INDEX; Schema: ops; Owner: -
+--
+
+CREATE UNIQUE INDEX uq_instance_epoch_singleton ON ops.instance_epoch USING btree ((true));
 
 
 --
@@ -9072,6 +9097,13 @@ GRANT UPDATE(updated_at) ON TABLE ops.discrepancy_ticket TO ops_api;
 
 
 --
+-- Name: TABLE instance_epoch; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT SELECT ON TABLE ops.instance_epoch TO app_core;
+
+
+--
 -- Name: TABLE sibling_card_override; Type: ACL; Schema: ops; Owner: -
 --
 
@@ -9437,3 +9469,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026120700016
 -- 2026120800017
 -- 2026120800018
+-- 2026120800019

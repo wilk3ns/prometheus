@@ -60,6 +60,8 @@ export function wireApps(deps: {
   /** Test seam for the wait loop timings (production uses the defaults of ENG-T5 4.1). */
   readonly tuning?: Partial<BlueprintTuning>;
   readonly cache?: CachePort;
+  /** `ops.instance_epoch`, read once at boot (required with `cache`). */
+  readonly cacheEpoch?: string;
   /** Test seam: wraps the wiki reader WF-02 uses (an IT that makes the compile fail permanently, or moves a node mid-read). */
   readonly wrapWiki?: (real: BlueprintWikiPort) => BlueprintWikiPort;
   /** Test seam: wraps the starter the settlement handlers AND the restart sweep use (an IT that must withhold or observe starts). */
@@ -82,6 +84,7 @@ export function wireApps(deps: {
     events: deps.commerce.resolution,
     incidents: deps.incidents,
     cache: deps.cache,
+    cacheEpoch: deps.cacheEpoch,
     now,
     log,
     tuning,

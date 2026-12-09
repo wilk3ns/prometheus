@@ -10,6 +10,20 @@ The sandbox response field `preview_screen` is a STRICT contract field: a core t
 it. Release the new doc-sandbox image BEFORE core, in the same release (never core first, never a core rollback without the
 matching sandbox image). Rebuild the image with `pnpm build` then `docker compose -f deploy/compose/compose.yaml build doc-sandbox`.
 
+## Runbook: point-in-time restore (PITR) and the Valkey blueprint cache (T6 M-B1, TC-MA3B-C1)
+
+Every Valkey blueprint cache key starts `wiki_blueprint:{epoch}:`, where `epoch` is the single row of `ops.instance_epoch` (created by migration
+0019, read ONCE at core boot). A new database, a clone and a `pnpm db:reset` get a new epoch, so they can never read another database's cached
+blueprints. A point-in-time restore of the SAME database brings the epoch back with the data, so the old keys stay addressable. Therefore, after
+every PITR (and before core is started against the restored database):
+
+1. start no core replica yet;
+2. flush the cache: `valkey-cli --scan --pattern 'wiki_blueprint:*' | xargs -r valkey-cli del` (TLS flags as the prod Valkey needs);
+3. then start core.
+
+The cache is never authoritative (a hit is re-persisted against the database and dropped on a failed persist), so a missed flush costs a recompile,
+not correctness; the step keeps a restored database from serving blueprints compiled against wiki versions that no longer exist in it.
+
 ## T6 M-A3a at a glance (refund approval gate, interim CLI, corrections)
 
 - **Existing dev databases:** 0018 requires a dev DB without pre-T6 refund rows: `pnpm db:reset` (local profile only; it drops the dev database, flushes the Valkey `wiki_blueprint:*` cache and migrates it again). CI scratch databases are fresh.
@@ -196,7 +210,7 @@ Tests carry `[T5-G3]` (exit gate 3), `[T5-G2]` / `[A6]` (gate 2); every invarian
   nodes); `openHarness({}, undefined, { blueprint: 'REAL', blueprintTuning })` runs the real workflow (`t5-wf02.it.ts`).
 - **Lint integrity**: `pnpm lint:deps` has a negative control (`apps/core/test/depcruise-rules.test.ts`): a non-owner import of a vendor SDK must
   exit non-zero. (`exclude` must anchor `dist` to the workspace: an unanchored one silently erased every edge into `node_modules/<sdk>/dist`.)
-- The compiled blueprint cache (`wiki_blueprint:{composite_key}:{wiki_versions_hash}`) uses the optional `CoreAdapters.blueprintCache`
+- The compiled blueprint cache (`wiki_blueprint:{epoch}:{composite_key}:{wiki_versions_hash}:c{compiler_version}`, `epoch` = `ops.instance_epoch`, read once at boot, T6 M-B1) uses the optional `CoreAdapters.blueprintCache`
   (Valkey in the local composition; the T8 prod composition wires its TLS Valkey).
 
 ## T4 at a glance (pure backend: commerce, credit ledger, compliance, Stripe, parent pay)

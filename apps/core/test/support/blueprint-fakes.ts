@@ -325,7 +325,7 @@ export function build(opts: BuildOptions) {
     baselines: facing.baselines,
     events: facing.events,
     incidents: facing.incidents,
-    ...(opts.cache === undefined ? {} : { cache: opts.cache }),
+    ...(opts.cache === undefined ? {} : { cache: opts.cache, cacheEpoch: 'epoch-1' }),
     now: () => new Date(clock),
     log: (e) => events.push(e),
     tuning: {

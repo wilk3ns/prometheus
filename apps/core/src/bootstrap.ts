@@ -61,7 +61,7 @@ import {
 } from './modules/apps/index.js';
 import type { RouteSpec } from './http/context.js';
 import { BlobErasureDrainer, type DocumentWorkflowOptions } from './modules/vault/index.js';
-import { TicketIncidentSink, type IncidentSinkPort } from './modules/ops/index.js';
+import { TicketIncidentSink, readInstanceEpoch, type IncidentSinkPort } from './modules/ops/index.js';
 
 /**
  * Wiring of apps/core (the only place services are assembled; adapters come from composition/dev.ts or
@@ -241,6 +241,8 @@ export async function openCoreRuntime(
   const { opsAlerts } = await wireOps({ db, adapters, log });
   const noticeOutbox: NoticeOutbox = new KyselyNoticeOutbox(db, (tx, req) => msg.enqueuer.enqueueIn(tx, req));
 
+  // TC-MA3B-C1: read ONCE; a restore or clone of the database never keeps another instance's cache keys
+  const cacheEpoch = adapters.blueprintCache === undefined ? undefined : await readInstanceEpoch(db);
   // ENG-T4: commerce workflows are registered here too, before DBOS launches
   const commerce = await wireCommerce({
     db,
@@ -268,7 +270,9 @@ export async function openCoreRuntime(
         pushPortalCheck: (input) => msg.reminderMute.pushPortalCheck(input),
         log,
         ...(options.blueprintTuning === undefined ? {} : { tuning: options.blueprintTuning }),
-        ...(adapters.blueprintCache === undefined ? {} : { cache: adapters.blueprintCache }),
+        ...(adapters.blueprintCache === undefined || cacheEpoch === undefined
+          ? {}
+          : { cache: adapters.blueprintCache, cacheEpoch }),
         ...(options.blueprintStarter === undefined ? {} : { wrapStarter: options.blueprintStarter }),
         ...(options.blueprintWiki === undefined ? {} : { wrapWiki: options.blueprintWiki }),
       }),

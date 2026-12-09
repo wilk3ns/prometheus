@@ -170,17 +170,20 @@ export interface BlueprintResolverDeps {
   readonly events: ResolutionEventsPort;
   readonly incidents: IncidentSinkPort;
   readonly cache?: CachePort | undefined;
+  /** The database's `ops.instance_epoch`, read once at boot: it prefixes every cache key, so a fresh database never reads another one's blueprints from a shared Valkey. */
+  readonly cacheEpoch?: string | undefined;
   readonly now: () => Date;
   readonly log: Log;
   readonly tuning?: Partial<BlueprintTuning>;
 }
 
-/** One Wiki-cache key per composite key and node-version set (ENG-T5 4.1 step 3). */
+/** One Wiki-cache key per database instance, composite key and node-version set (ENG-T5 4.1 step 3; TC-MA3B-C1: the epoch prefix). */
 export const blueprintCacheKey = (
+  epoch: string,
   compositeKey: string,
   versionsHash: string,
   compilerVersion: number,
-): string => `wiki_blueprint:${compositeKey}:${versionsHash}:c${compilerVersion}`;
+): string => `wiki_blueprint:${epoch}:${compositeKey}:${versionsHash}:c${compilerVersion}`;
 
 /** The ops-review step keys are code-authored (they name durable steps recorded in dbos_core): a closed set, plus a round counter. */
 type OpsReviewStepKey =
@@ -195,6 +198,8 @@ export class BlueprintResolver {
   private readonly tuning: BlueprintTuning;
 
   constructor(private readonly d: BlueprintResolverDeps) {
+    if (d.cache !== undefined && (d.cacheEpoch === undefined || d.cacheEpoch === ''))
+      throw new Error('a blueprint cache needs the database instance epoch (ops.instance_epoch)');
     this.tuning = withTuningDefaults(d.tuning);
   }
 
@@ -338,7 +343,12 @@ export class BlueprintResolver {
       diplomaOrigin: snapshot.diploma_country,
       diplomaType: snapshot.diploma_type,
     });
-    const cacheKey = blueprintCacheKey(compositeKey, hash, BLUEPRINT_COMPILER_VERSION);
+    const cacheKey = blueprintCacheKey(
+      this.d.cacheEpoch ?? '',
+      compositeKey,
+      hash,
+      BLUEPRINT_COMPILER_VERSION,
+    );
     const cached = await this.readCache(cacheKey);
     let artifactPayload: BlueprintPayload;
     let blueprintId: Uuid;

@@ -1037,6 +1037,11 @@ export interface OpsDiscrepancyTicket {
   wiki_node_id: string | null;
 }
 
+export interface OpsInstanceEpoch {
+  created_at: Generated<Timestamp>;
+  id: string;
+}
+
 export interface OpsSiblingCardOverride {
   admin_user_id: string;
   admission_season: string;
@@ -1563,6 +1568,7 @@ export interface DB {
   "ops.alert_throttle_bucket": OpsAlertThrottleBucket;
   "ops.break_glass_grant": OpsBreakGlassGrant;
   "ops.discrepancy_ticket": OpsDiscrepancyTicket;
+  "ops.instance_epoch": OpsInstanceEpoch;
   "ops.sibling_card_override": OpsSiblingCardOverride;
   "ops.system_feature_flag": OpsSystemFeatureFlag;
   "tel.analytics_session": TelAnalyticsSession;

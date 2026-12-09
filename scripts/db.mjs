@@ -471,21 +471,26 @@ if (command === 'migrate' || command === 'reset-local') {
     dbmate(scratch, 'up');
     assertT6Roles(scratch);
     const first = dumpSchema(scratch);
-    // 0018 is the latest migration: its down alone must leave EXACTLY the schema of 0001-0017 (compared with a database migrated to 0017 only)
-    rollbackOne(scratch);
-    const at17 = `${scratch}_at17`;
-    dbmate(at17, 'drop');
-    try {
-      const dir17 = migrationsBefore('2026120800018');
+    // each of the newest migrations in turn: its down alone must leave EXACTLY the schema of the migrations before it (compared with a database migrated only that far)
+    for (const [label, before, previous] of [
+      ['0019', '2026120800019', '0018'],
+      ['0018', '2026120800018', '0017'],
+    ]) {
+      rollbackOne(scratch);
+      const reference = `${scratch}_at${previous}`;
+      dbmate(reference, 'drop');
       try {
-        dbmateIn(dir17, at17, 'up');
+        const dir = migrationsBefore(before);
+        try {
+          dbmateIn(dir, reference, 'up');
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+        if (dumpSchema(reference) !== dumpSchema(scratch))
+          throw new Error(`the ${label} down did not restore the schema of ${previous} byte-for-byte`);
       } finally {
-        rmSync(dir17, { recursive: true, force: true });
+        dbmate(reference, 'drop');
       }
-      if (dumpSchema(at17) !== dumpSchema(scratch))
-        throw new Error('the 0018 down did not restore the schema of 0017 byte-for-byte');
-    } finally {
-      dbmate(at17, 'drop');
     }
     // 0017 is now the latest migration: its down alone must restore the two re-bodied functions and leave no ACL for the new roles
     rollbackOne(scratch);
@@ -497,7 +502,7 @@ if (command === 'migrate' || command === 'reset-local') {
       throw new Error(
         'the 0017 down did not restore commerce.credit_before_insert_guard / identity.snapshot_quota_tombstone_before_delete byte-for-byte',
       );
-    for (let i = 2; i < migrationCount(); i += 1) rollbackOne(scratch); // 0018 and 0017 are already down
+    for (let i = 3; i < migrationCount(); i += 1) rollbackOne(scratch); // 0019, 0018 and 0017 are already down
     const leftover = psql(
       scratch,
       `SELECT count(*) FROM pg_namespace WHERE nspname IN (${APP_SCHEMAS_SQL}, 'dbos_core') AND nspname <> 'public'`,
@@ -549,6 +554,21 @@ if (command === 'migrate' || command === 'reset-local') {
       throw new Error('app_core can still EXECUTE identity.ops_correct_applicant_profile');
     const rates = psql(scratch, "SELECT count(*) FROM econ.rate_card WHERE valid_from = '2026-01-01'");
     if (rates !== '12') throw new Error(`econ.rate_card has ${rates} official 2026-01-01 rows, expected 12`);
+    // TC-19 F-12 / 0019: the EU SKUs of RTE-counselor.answer (4 SKUs x input/output), priced 2026-12-09
+    const euRates = psql(
+      scratch,
+      "SELECT count(*) FROM econ.rate_card WHERE valid_from = '2026-12-09' AND provider IN ('vertex-ai-eu','azure-openai-eu')",
+    );
+    if (euRates !== '8')
+      throw new Error(`econ.rate_card has ${euRates} EU counselor rows (2026-12-09), expected 8`);
+    // TC-MA3B-C1: exactly one instance epoch (the blueprint cache key prefix), readable by app_core and writable by nobody at runtime
+    const epochs = psql(scratch, 'SELECT count(*) FROM ops.instance_epoch');
+    if (epochs !== '1') throw new Error(`ops.instance_epoch has ${epochs} rows, expected 1`);
+    const epochWrite = psql(
+      scratch,
+      "SELECT has_table_privilege('app_core','ops.instance_epoch','INSERT') OR has_table_privilege('app_core','ops.instance_epoch','UPDATE') OR has_table_privilege('app_core','ops.instance_epoch','DELETE')",
+    );
+    if (epochWrite !== 'f') throw new Error('app_core can write ops.instance_epoch');
     if (first !== second) throw new Error('schema differs between first up and up-after-down');
     const committed = readFileSync(SCHEMA_FILE, 'utf8').replace(/\r\n/g, '\n');
     if (committed !== first)

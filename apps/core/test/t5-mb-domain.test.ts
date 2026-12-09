@@ -1231,9 +1231,12 @@ describe('[TC-17 M-1] the artifact is keyed by the compiler version: the constan
     expect(await t.resolver.resolve(t.io, APP_1)).toBe('COLLECTING_DOCS');
     expect(t.calls.loadSources).toBe(1);
     expect(stale[0]).toBe(
-      blueprintCacheKey(compiled.compositeKey, compiled.versionsHash, BLUEPRINT_COMPILER_VERSION),
+      blueprintCacheKey('epoch-1', compiled.compositeKey, compiled.versionsHash, BLUEPRINT_COMPILER_VERSION),
     );
-    expect(blueprintCacheKey('k', 'h', 3)).not.toBe(blueprintCacheKey('k', 'h', 4));
+    expect(blueprintCacheKey('e', 'k', 'h', 3)).not.toBe(blueprintCacheKey('e', 'k', 'h', 4));
+    // TC-MA3B-C1: another database instance never shares a key
+    expect(blueprintCacheKey('e1', 'k', 'h', 3)).not.toBe(blueprintCacheKey('e2', 'k', 'h', 3));
+    expect(blueprintCacheKey('e1', 'k', 'h', 3)).toBe('wiki_blueprint:e1:k:h:c3');
   });
 });
 

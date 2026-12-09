@@ -13,4 +13,5 @@ export {
   type UnalertedTicket,
 } from './app/alert-dispatcher.js';
 export { renderTicketAlert, type TicketAlertFacts } from './domain/alert-text.js';
+export { readInstanceEpoch } from './infra/kysely-instance-epoch.js';
 export { KyselyTicketAlertStore } from './infra/kysely-ticket-alert-store.js';
