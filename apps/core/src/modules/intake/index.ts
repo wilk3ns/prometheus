@@ -31,6 +31,9 @@ export {
   type SweepReport,
 } from './app/voice-reconciler.js';
 export type {
+  ReplyGuardPort,
+  ReplyScreening,
+  ReplyWithheldReason,
   ChatBudgetPort,
   ChatInheritance,
   IntakeStore,
@@ -38,7 +41,6 @@ export type {
   PostCallSummary,
   PostCallWorkflowPort,
 } from './app/ports.js';
-export { screenReply } from './domain/reply-filter.js';
 export {
   completeness,
   validatePatches,

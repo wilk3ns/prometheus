@@ -40,6 +40,8 @@ import {
   chatTombstoneHook,
   type IntakeStore,
 } from './modules/intake/index.js';
+import { ClaimReplyGuard } from './modules/intake/infra/claim-reply-guard.js';
+import { OfficialHosts } from './composition/official-hosts.js';
 import {
   KyselyMatchCatalog,
   KyselyPersistedMatches,
@@ -320,7 +322,13 @@ export async function openCoreRuntime(
     afterErasure: [{ name: 'vault-blob-erasure', run: async () => void (await blobDrainer.drain()) }],
     log,
   });
+  const officialHosts = new OfficialHosts(
+    () => intakeStore.allowlistedHosts(),
+    config.publicBaseDomain,
+    () => clock.now().getTime(),
+  );
   const intake = new IntakeService({
+    replyGuard: new ClaimReplyGuard(officialHosts),
     store: intakeStore,
     chat: new RouterIntakeChat(router),
     matcher: matching,

@@ -127,6 +127,21 @@ export interface VoiceLedgerRow {
   readonly costBasis: 'MEASURED' | 'RESERVATION';
 }
 
+/** Why a chat reply was withheld: the kind of the first finding of the shared claim validator (TC-19 F-13). */
+export type ReplyWithheldReason = 'URL' | 'MONEY' | 'DATE' | 'GUARANTEE' | 'CREDENTIAL';
+
+export type ReplyScreening =
+  { readonly ok: true } | { readonly ok: false; readonly reason: ReplyWithheldReason };
+
+/**
+ * The intake chat's door to the shared claim validator (T3's `reply-filter.ts` is gone). The intake assistant has no facts to state, so
+ * the implementation runs the validator in INTAKE mode: any amount, date, guarantee or link that is not on the official allowlist withholds
+ * the reply, and nothing is repaired.
+ */
+export interface ReplyGuardPort {
+  screen(reply: string): Promise<ReplyScreening>;
+}
+
 export interface IntakeStore {
   readGate(applicantId: string): Promise<ApplicantGate | undefined>;
   readQuota(applicantId: string): Promise<QuotaState | undefined>;
@@ -150,7 +165,7 @@ export interface IntakeStore {
   purgeExpiredTombstones(): Promise<number>;
   /** C1: server-side turn index (1-based) under the 40-turn cap; `undefined` once the cap is reached. */
   nextChatTurn(sessionId: string, maxTurns: number): Promise<number | undefined>;
-  /** Hosts of `wiki.official_domain_allowlist` (read via wiki_reader) for the chat reply filter (M7). */
+  /** Hosts of `wiki.official_domain_allowlist` (read via wiki_reader) for the reply guard's allowlist (M7). */
   allowlistedHosts(): Promise<ReadonlyArray<{ readonly host: string; readonly allowSubdomains: boolean }>>;
   /**
    * ENG-T3 §4.2 `acquireVoiceSlot`, SERIALIZABLE with bounded retries on 40001/40P01: gate re-assertion, lazy
