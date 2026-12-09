@@ -1,0 +1,156 @@
+import type { Finding } from './types.js';
+
+/**
+ * Month names (en / az / ru). Latin and Cyrillic names are matched as a whole word, with the suffixed spellings Azerbaijani and Russian
+ * add (`iyulun`, `июля`, `июлю`): the stem plus at most 4 letters.
+ */
+const MONTH_STEMS: ReadonlyArray<readonly [string, number]> = [
+  ['january', 1],
+  ['jan', 1],
+  ['yanvar', 1],
+  ['январ', 1],
+  ['february', 2],
+  ['feb', 2],
+  ['fevral', 2],
+  ['феврал', 2],
+  ['march', 3],
+  ['mar', 3],
+  ['mart', 3],
+  ['март', 3],
+  ['april', 4],
+  ['apr', 4],
+  ['aprel', 4],
+  ['апрел', 4],
+  ['may', 5],
+  ['mayın', 5],
+  ['мая', 5],
+  ['май', 5],
+  ['june', 6],
+  ['jun', 6],
+  ['iyun', 6],
+  ['июн', 6],
+  ['july', 7],
+  ['jul', 7],
+  ['iyul', 7],
+  ['июл', 7],
+  ['august', 8],
+  ['aug', 8],
+  ['avqust', 8],
+  ['август', 8],
+  ['september', 9],
+  ['sept', 9],
+  ['sep', 9],
+  ['sentyabr', 9],
+  ['сентябр', 9],
+  ['october', 10],
+  ['oct', 10],
+  ['oktyabr', 10],
+  ['октябр', 10],
+  ['november', 11],
+  ['nov', 11],
+  ['noyabr', 11],
+  ['ноябр', 11],
+  ['december', 12],
+  ['dec', 12],
+  ['dekabr', 12],
+  ['декабр', 12],
+];
+
+/** Short English forms (`mar`, `may`, `sep`) must be the whole word; the longer stems may carry an Azerbaijani or Russian case suffix. */
+const EXACT_ONLY: ReadonlySet<string> = new Set([
+  'jan',
+  'feb',
+  'mar',
+  'apr',
+  'may',
+  'jun',
+  'jul',
+  'aug',
+  'sep',
+  'sept',
+  'oct',
+  'nov',
+  'dec',
+]);
+const CASE_SUFFIX =
+  /^(?:ın|in|un|ün|ı|i|u|ü|a|ə|dan|dən|tan|tən|dək|da|də|ta|tə|ya|yə|а|я|ь|е|у|ю|ом|ем|ы|и)$/u;
+
+function monthOf(word: string): number | undefined {
+  const w = word.toLowerCase().replace(/\.$/, '');
+  for (const [stem, month] of MONTH_STEMS) {
+    if (w === stem) return month;
+    if (!EXACT_ONLY.has(stem) && w.startsWith(stem) && CASE_SUFFIX.test(w.slice(stem.length))) return month;
+  }
+  return undefined;
+}
+
+const ORDINAL = '(?:st|nd|rd|th|-?(?:ci|cı|cu|cü|inci|ıncı|uncu|üncü)|-?(?:го|е|ое|ого))?';
+const WORDS = '[\\p{L}]{3,12}\\.?';
+const YEAR = '(?:\\s?(?:,\\s?)?(\\d{4}))?';
+// `15 July`, `15th of July 2027`, `15 июля`, `15-ci iyul`, and `July 15`, `July 15, 2027`
+const DAY_FIRST = new RegExp(`(?<![\\d.])(\\d{1,2})${ORDINAL}\\s?(?:of\\s)?(${WORDS})${YEAR}`, 'giu');
+const MONTH_FIRST = new RegExp(`(${WORDS})\\s(\\d{1,2})${ORDINAL}(?!\\d)${YEAR}`, 'giu');
+const ISO = /(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)/g;
+// numeric: dd.mm.yyyy / dd.mm.yy (any), dd.mm (both padded: `3.5` is a score, `03.05` a date), dd/mm and dd/mm/yyyy
+const DOTTED_FULL = /(?<![\d.])(\d{1,2})\.(\d{1,2})\.(\d{2,4})(?![\d])/g;
+const DOTTED_SHORT = /(?<![\d.,])(\d{2})\.(\d{2})(?![\d.]|\.\d)/g;
+const SLASHED = /(?<![\d/])(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?(?![\d/])/g;
+
+export interface WrittenDate {
+  readonly year: number | undefined;
+  readonly month: number;
+  readonly day: number;
+}
+
+const pad = (n: number): string => String(n).padStart(2, '0');
+const valid = (month: number, day: number): boolean => month >= 1 && month <= 12 && day >= 1 && day <= 31;
+const fullYear = (written: string | undefined): number | undefined => {
+  if (written === undefined) return undefined;
+  const n = Number(written);
+  return written.length === 2 ? 2000 + n : n;
+};
+
+/** Every date written in a (normalised) text. */
+export function writtenDates(text: string): WrittenDate[] {
+  const out: WrittenDate[] = [];
+  const add = (year: number | undefined, month: number, day: number): void => {
+    if (valid(month, day)) out.push({ year, month, day });
+  };
+  for (const m of text.matchAll(ISO)) add(Number(m[1]), Number(m[2]), Number(m[3]));
+  for (const m of text.matchAll(DOTTED_FULL)) add(fullYear(m[3]), Number(m[2]), Number(m[1]));
+  for (const m of text.matchAll(DOTTED_SHORT)) add(undefined, Number(m[2]), Number(m[1]));
+  for (const m of text.matchAll(SLASHED)) add(fullYear(m[3]), Number(m[2]), Number(m[1]));
+  for (const m of text.matchAll(DAY_FIRST)) {
+    const month = monthOf(m[2] ?? '');
+    if (month !== undefined) add(fullYear(m[3]), month, Number(m[1]));
+  }
+  for (const m of text.matchAll(MONTH_FIRST)) {
+    const month = monthOf(m[1] ?? '');
+    if (month !== undefined) add(fullYear(m[3]), month, Number(m[2]));
+  }
+  return out;
+}
+
+/** `YYYY-MM-DD` (with a year) and `MM-DD` (any year) keys of the dates written in `text`: how facts are stored. */
+export function dateFactKeys(text: string): string[] {
+  return writtenDates(text).flatMap((d) => [
+    `${pad(d.month)}-${pad(d.day)}`,
+    ...(d.year === undefined ? [] : [`${d.year}-${pad(d.month)}-${pad(d.day)}`]),
+  ]);
+}
+
+/**
+ * INTAKE: any date is a finding. COUNSELOR: a date with a year must equal a fact date of that year; a date without a year must match the
+ * month and day of some fact date.
+ */
+export function findDateFindings(normalized: string, facts: ReadonlySet<string>, entail: boolean): Finding[] {
+  const dates = writtenDates(normalized);
+  if (dates.length === 0) return [];
+  if (!entail) return [{ kind: 'DATE', code: 'DATE_NOT_ALLOWED' }];
+  const unproven = dates.some((d) =>
+    d.year === undefined
+      ? !facts.has(`${pad(d.month)}-${pad(d.day)}`)
+      : !facts.has(`${d.year}-${pad(d.month)}-${pad(d.day)}`),
+  );
+  return unproven ? [{ kind: 'DATE', code: 'DATE_NOT_ENTAILED' }] : [];
+}

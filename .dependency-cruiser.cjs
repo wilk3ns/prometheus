@@ -123,6 +123,13 @@ module.exports = {
       to: { path: '^(packages|apps)/', pathNot: '^packages/kernel/' },
     },
     {
+      name: 'claim-validator-is-pure',
+      comment: 'the shared claim validator is pure: it imports nothing from the workspace (no kernel, no contracts, no I/O ports)',
+      severity: 'error',
+      from: { path: '^packages/claim-validator/' },
+      to: { path: '^(packages|apps)/', pathNot: '^packages/claim-validator/' },
+    },
+    {
       name: 'contracts-only-kernel',
       severity: 'error',
       from: { path: '^packages/contracts/' },

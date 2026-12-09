@@ -17,6 +17,7 @@
     "@dbos-inc/dbos-sdk": "^5.7.0",
     "@hono/node-server": "^2.1.11",
     "@prometheus/ai": "workspace:*",
+    "@prometheus/claim-validator": "workspace:*",
     "@prometheus/config": "workspace:*",
     "@prometheus/contracts": "workspace:*",
     "@prometheus/copy": "workspace:*",

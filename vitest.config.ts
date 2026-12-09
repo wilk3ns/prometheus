@@ -10,6 +10,7 @@ const workspaceSources = {
   resolve: {
     alias: {
       '@prometheus/kernel': src('./packages/kernel/src/index.ts'),
+      '@prometheus/claim-validator': src('./packages/claim-validator/src/index.ts'),
       '@prometheus/config': src('./packages/config/src/index.ts'),
       '@prometheus/contracts': src('./packages/contracts/src/index.ts'),
       '@prometheus/infra-ports/telegram': src('./packages/infra-ports/src/telegram.ts'),

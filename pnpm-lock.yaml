@@ -229,6 +229,9 @@ importers:
       '@prometheus/ai':
         specifier: workspace:*
         version: link:../../packages/ai
+      '@prometheus/claim-validator':
+        specifier: workspace:*
+        version: link:../../packages/claim-validator
       '@prometheus/config':
         specifier: workspace:*
         version: link:../../packages/config
@@ -364,6 +367,8 @@ importers:
       zod:
         specifier: ^4.6.7
         version: 4.6.7
+
+  packages/claim-validator: {}
 
   packages/config:
     dependencies:
