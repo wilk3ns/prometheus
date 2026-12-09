@@ -40,4 +40,11 @@ export {
   type WorkflowState,
 } from './infra/dbos-validate.js';
 export { vaultRoutes } from './http/routes.js';
-export { vaultPurgeHandlers, type PurgeTimerStore } from './app/purge-timers.js';
+export {
+  vaultPurgeHandlers,
+  handoverExpiryHandlers,
+  type PurgeTimerStore,
+  type ExportTimerStore,
+} from './app/purge-timers.js';
+export { HandoverService, type HandoverStore, type HandoverDeps } from './app/handover-service.js';
+export { KyselyHandoverStore } from './infra/kysely-handover-store.js';

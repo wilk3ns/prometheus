@@ -25,6 +25,9 @@ import {
   type DocumentWorkflowPort,
   type MrzReferralPort,
   vaultPurgeHandlers,
+  handoverExpiryHandlers,
+  HandoverService,
+  KyselyHandoverStore,
 } from '../modules/vault/index.js';
 import type { CoreAdapters } from './adapters.js';
 
@@ -57,6 +60,8 @@ export interface VaultWiring {
     readonly clocksCleared: number;
     /** Clocks of applicants with no decision (closed unanswered / abandoned). */
     readonly clocksUndecided: number;
+    /** Stage 8 handover archives past their `expires_at` whose timer did not fire (the backstop). */
+    readonly exportsExpired: number;
   }>;
   /** WF-21 `VAULT_PURGE_WARNING_7D` / `VAULT_PURGE_DUE`. */
   readonly timerHandlers: Partial<Record<TimerKind, TimerHandler>>;
@@ -90,6 +95,7 @@ export function wireVault(deps: {
   const now = (): Date => clock.now();
   const season = config.commerce.seasonCode;
   const documentStore = new KyselyDocumentStore(db, ids);
+  const handoverStore = new KyselyHandoverStore(db, ids);
   const retention = async () => {
     // clear first: a clock that a new application made stale must not fire in this very tick
     const clocksCleared = await documentStore.clearStaleRetentionClocks(PURGE_BATCH);
@@ -99,10 +105,15 @@ export function wireVault(deps: {
     const overdue = await documentStore.purgeOverdue(PURGE_BATCH);
     for (const documentId of overdue)
       log({ event: 'VAULT_PURGED', severity: 'P3', documentId, via: 'BACKSTOP' });
-    return { clocksStarted, clocksCleared, clocksUndecided, purged: overdue.length };
+    // F-16 backstop: an archive past its expiry whose timer was lost (the row's deletion enqueues the object for erasure)
+    const exportsExpired = await handoverStore.expireOverdue(PURGE_BATCH);
+    return { clocksStarted, clocksCleared, clocksUndecided, purged: overdue.length, exportsExpired };
   };
   const { incidents } = deps;
-  const timerHandlers = vaultPurgeHandlers({ store: documentStore, notices: deps.notices, log });
+  const timerHandlers = {
+    ...vaultPurgeHandlers({ store: documentStore, notices: deps.notices, log }),
+    ...handoverExpiryHandlers({ store: handoverStore, log }),
+  };
   const essays = new EssayService({
     store: new KyselyEssayStore(db, season),
     model: new RouterEssayModel(deps.router),
@@ -148,10 +159,24 @@ export function wireVault(deps: {
     ids,
     now,
   });
+  const handover =
+    adapters.vaultStreams === undefined
+      ? undefined
+      : new HandoverService({
+          store: handoverStore,
+          links: adapters.vaultStore,
+          objects: adapters.vaultStreams,
+          exportsEraser: adapters.vaultBlobs.exports,
+          rateLimit: deps.rateLimit,
+          ids,
+          now,
+          season,
+          log,
+        });
   return {
     validation,
     prepare: () => validation.prepare(),
-    routes: () => vaultRoutes(documents, essays),
+    routes: () => vaultRoutes(documents, essays, handover),
     async restartSweep() {
       const due = await documentStore.unstarted(new Date(now().getTime() - RESTART_AFTER_MS), RESTART_BATCH);
       let restarted = 0;
@@ -205,6 +230,7 @@ const PIPELINE_PATHS: ReadonlyArray<readonly [RouteSpec['method'], string]> = [
   ['GET', '/api/v1/documents/:id'],
   ['POST', '/api/v1/documents/:id/essay-review'],
   ['GET', '/api/v1/essay-reviews/:id'],
+  ['POST', '/api/v1/handover/archive'],
 ];
 
 function unavailableRoutes(): RouteSpec[] {

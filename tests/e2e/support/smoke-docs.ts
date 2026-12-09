@@ -21,7 +21,12 @@ import {
 import { loadCoreConfig } from '@prometheus/config';
 import type { DocVlmResult, EssayReviewResult, PreviewFraming } from '@prometheus/contracts';
 import { HttpSandboxClient } from '@prometheus/infra-adapters/sandbox';
-import { FileSecretsAdapter, S3BlobEraserAdapter, S3VaultBlobStore } from '@prometheus/infra-adapters/local';
+import {
+  FileSecretsAdapter,
+  S3BlobEraserAdapter,
+  S3BlobStoreAdapter,
+  S3VaultBlobStore,
+} from '@prometheus/infra-adapters/local';
 import { GOOD, td3Lines } from '../../../apps/core/test/support/passport-fixtures.js';
 import {
   handlingOf,
@@ -278,6 +283,7 @@ export async function measureThroughSandbox(
     sandboxEndpoint: vault.sandboxEndpoint,
     quarantineBucket: vault.quarantineBucket,
     cleanVaultBucket: vault.cleanVaultBucket,
+    exportsBucket: vault.exportsBucket,
   });
   const quarantine = new S3BlobEraserAdapter({ ...s3, bucket: vault.quarantineBucket });
   const clean = new S3BlobEraserAdapter({ ...s3, bucket: vault.cleanVaultBucket });
@@ -421,7 +427,10 @@ export async function rekey(): Promise<Manifest> {
 }
 
 /** HEAD of a vault object with the application's own credentials: `true` when it exists. */
-export async function objectExists(bucket: 'quarantine' | 'clean-vault', key: string): Promise<boolean> {
+export async function objectExists(
+  bucket: 'quarantine' | 'clean-vault' | 'exports',
+  key: string,
+): Promise<boolean> {
   const config = loadCoreConfig(process.env);
   const vault = config.vaultBlobs;
   if (vault === undefined) throw new StepFailed('the object store is not configured');
@@ -434,6 +443,7 @@ export async function objectExists(bucket: 'quarantine' | 'clean-vault', key: st
     sandboxEndpoint: vault.sandboxEndpoint,
     quarantineBucket: vault.quarantineBucket,
     cleanVaultBucket: vault.cleanVaultBucket,
+    exportsBucket: vault.exportsBucket,
   });
   try {
     return (await store.head(bucket, key)) !== undefined;
@@ -441,3 +451,34 @@ export async function objectExists(bucket: 'quarantine' | 'clean-vault', key: st
     store.destroy();
   }
 }
+
+/** A bucket of the vault opened with the application's own credentials (`fn` runs and the client is closed). */
+async function withBucket<T>(
+  bucket: 'clean-vault' | 'exports',
+  fn: (store: S3BlobStoreAdapter) => Promise<T>,
+): Promise<T> {
+  const config = loadCoreConfig(process.env);
+  const vault = config.vaultBlobs;
+  if (vault === undefined) throw new StepFailed('the object store is not configured');
+  const secrets = new FileSecretsAdapter(config.secretsDir);
+  const store = new S3BlobStoreAdapter({
+    endpoint: vault.endpoint,
+    region: vault.region,
+    accessKeyId: vault.accessKeyId,
+    secretAccessKey: await secrets.getSecret('s3_secret_access_key'),
+    bucket: bucket === 'exports' ? vault.exportsBucket : vault.cleanVaultBucket,
+  });
+  try {
+    return await fn(store);
+  } finally {
+    store.destroy();
+  }
+}
+
+/** Writes the object the sandbox's CDR would have left in `clean-vault` (the stage seeds a document the sandbox pipeline is not needed for). */
+export const putCleanObject = (key: string, bytes: Uint8Array, contentType: string): Promise<void> =>
+  withBucket('clean-vault', async (s) => void (await s.putIfAbsent(key, bytes, contentType)));
+
+/** Every key of the `exports` bucket under `prefix` (the Stage 8 archives). */
+export const exportKeys = (prefix: string): Promise<string[]> =>
+  withBucket('exports', (s) => s.listKeys(prefix));

@@ -51,6 +51,7 @@ const CoreEnv = z.object({
   FEATURE_ESSAY_REVIEW: z.enum(['on', 'off']).default('off'),
   VAULT_QUARANTINE_BUCKET: z.string().min(3).default('quarantine'),
   VAULT_CLEAN_BUCKET: z.string().min(3).default('clean-vault'),
+  VAULT_EXPORTS_BUCKET: z.string().min(3).default('exports'),
   /** Public origin of the student app (magic links point at `${origin}/auth/magic#token=...`). */
   APP_PUBLIC_ORIGIN: z.url({ protocol: /^https?$/ }).default('http://localhost:5173'),
   /** Header carrying the client IP when behind a trusted proxy (Cloudflare: `cf-connecting-ip`); unset = socket. */
@@ -187,6 +188,7 @@ export interface CoreConfig {
         readonly accessKeyId: string;
         readonly quarantineBucket: string;
         readonly cleanVaultBucket: string;
+        readonly exportsBucket: string;
         /** The endpoint the doc-sandbox reaches the store at (defaults to `endpoint`). */
         readonly sandboxEndpoint: string;
       }
@@ -256,6 +258,7 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
             accessKeyId: e.S3_ACCESS_KEY_ID,
             quarantineBucket: e.VAULT_QUARANTINE_BUCKET,
             cleanVaultBucket: e.VAULT_CLEAN_BUCKET,
+            exportsBucket: e.VAULT_EXPORTS_BUCKET,
             sandboxEndpoint: e.S3_SANDBOX_ENDPOINT ?? e.S3_ENDPOINT,
           },
     sandboxUrl: e.SANDBOX_URL,

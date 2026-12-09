@@ -29,7 +29,7 @@ matching sandbox image). Rebuild the image with `pnpm build` then `docker compos
   `msg_recipient_seal_key_1` (32 bytes hex), `unsubscribe_token_key`, `reminder_mute_key`, `resend_webhook_secret`. Production mail is the Resend HTTP API only; `SmtpMailTransport` lives in `infra-adapters/local`.
 - **ops module** (`apps/core/src/modules/ops`): the one incident port (`IncidentSinkPort`, closed `Incident` union, `incidentKey()`), implemented over `ops.raise_ticket`.
 - **WF-21 timers (M-A3b):** every durable timer is an `apps.due_timer` row (`TIMER_KINDS` mirrors the CHECK; an IT compares them). Handlers live next to their module (`apps` deadlines / cold stall / portal check, `intake` voice slot expiry, `vault` purge clocks, `commerce` Scenario A 14-day auto-resolve) and are registered on the one `DueTimerRunner`. The 60 s sweep also runs the Telegram `BAD_REQUEST` spike watch and the correction expiry. The signed reminder mute has two doors: `POST /api/v1/public/reminders/mute {token, outcome?}` (token minted with `reminder_mute_key`) and the Telegram `mute:` inline button (`callback_data` = `action:payload:expiry:mac`, length-prefixed MAC, expiring). The e-mail link carrying the token waits for marketing copy (no COPY-U1 key has the placeholder). `FC_RUNS` (default 200, the exit gate) and `FC_SEED` control `t6-refund-properties.it.ts`.
-- **Smoke:** `PROMETHEUS_VAULT_DIR=/abs/vault pnpm smoke:t6` runs the stage registry `s0` (regression anchors, `dbos_core` canary scan; run `smoke:t5` first) and `s1` (outbox over the real HTTP surface), `s2` (VÕS § 55 on a real paid order) `s2b` (Telegram, M-A2) and `s3` (WF-21 timers, M-A3b: voice slot timer, ON_ARRIVAL items, the 1-tap reminder mute, the closed-application purge clock). `pnpm test:golden` needs `PROMETHEUS_VAULT_DIR` too.
+- **Smoke:** `PROMETHEUS_VAULT_DIR=/abs/vault pnpm smoke:t6` runs the stage registry `s0` (regression anchors, `dbos_core` canary scan; run `smoke:t5` first) and `s1` (outbox over the real HTTP surface), `s2` (VÕS § 55 on a real paid order) `s2b` (Telegram, M-A2) `s3` (WF-21 timers, M-A3b: voice slot timer, ON_ARRIVAL items, the 1-tap reminder mute, the closed-application purge clock) and `s4` (M-A4: Stage 8 ZIP over the real HTTP surface and MinIO, a <= 5 min link, expiry, then U-2 leaves the `exports` bucket empty). `pnpm test:golden` needs `PROMETHEUS_VAULT_DIR` too.
 - **Notices and receipts ride the outbox (M-A1b / M-A1c):** WF-07 notices enqueue composed templates; commerce's `ReceiptHandler` (the `SEND_RECEIPT` obligation) writes the receipts into `msg.outbox` and settles `ENQUEUED` in ONE
   transaction (`holdsFenceIn` -> `enqueueIn` x n -> `settleIn`). `msg` owns the `TemplateRenderer` port (`msg/app/ports.ts`), commerce exports `receiptRenderers`, only `composition/msg.ts` builds the `TemplateRegistry` (a `receipt.*` key
   without a renderer fails the boot; `msg` imports no module: depcruise `msg-never-imports-modules`). Renderers are pure; the payload pins `src_sha256` of the PII-free receipt facts (a changed source is FAILED `RENDER_SOURCE_CHANGED` + a P1 ticket
@@ -110,6 +110,16 @@ Spec: vault `engineering/02-active-tranche.md` section 5 (M-C) as amended by `TE
   WF-04), `GET /documents/:id`; WF-04 = sandbox -> CDR hash check -> `$0` dedupe -> deterministic pre-checks -> metering ->
   blind `RTE-doc.vlm` -> deterministic judge (`document-judge.ts`, `mrz.ts`, `transliteration.ts`) -> persist -> checklist link
   (`READY_TO_SUBMIT`) -> passport fraud reconcile (`commerce.mrzReferrals`). `RTE-essay.review` behind `FEATURE_ESSAY_REVIEW`.
+- **Stage 8 Clean Handover ZIP** (T6 M-A4, F-16): `POST /api/v1/handover/archive` (3 per hour per applicant) streams the caller's own
+  `VALIDATED` `clean-vault` documents, submission receipts and compiled blueprints into ONE STORE-mode ZIP in the `exports` bucket
+  (no quarantine read, <= 150 MiB, Zip-Slip-proof deterministic paths, never held in memory: `vault/app/archive-plan.ts` +
+  `vault/domain/zip-layout.ts`, no zip dependency) and answers a <= 5 minute `no-store` link. The `vault.handover_export` row is written
+  BEFORE the object; it expires at `LEAST(created + 24 h, earliest purge_after of an included document)` (`HANDOVER_EXPORT_EXPIRE` timer,
+  backstop in the WF-21 retention sweep), a purge of any of the applicant's documents drops their exports in the same statement, and the
+  U-2 cascade queues the objects for the `exports` bucket of the blob-erasure drainer. Retention clocks are never touched by an archive.
+- **PoliMi translation waiver** (HUMAN-4): a prior-degree translation item is `WAIVED` (system, `INSTRUCTION_LANGUAGE_ACCEPTED`) when the
+  blueprint lists the language AND the frozen profile AND a `VALIDATED` diploma's `report_json.instruction_language` (`RTE-doc.vlm` prompt
+  `doc.vlm` 1.1.0) all name it (`apps/domain/translation-waiver.ts`; applied in WF-02 `applyEligible` and on every document link).
 - **Stage 6** (`/applications`, `submission-pack`, `mark-submitted` with the `STAGE6_SUBMITTED` WORM row, `reminders`,
   `decision` with the 180 / 90 day retention clock): non-commerce transactions through `lockApplicationForPackIn` (L4 first).
 - New env: `SANDBOX_URL`, `S3_SANDBOX_ENDPOINT`, `FEATURE_ESSAY_REVIEW`; new local secrets `commerce_mrz_pepper`,
@@ -131,7 +141,7 @@ Spec: vault `engineering/02-active-tranche.md` (ENG-T5) as amended by the studio
 - **Environment** (new): `PUBLIC_BASE_DOMAIN` (`prometheusedu.eu`; `PAY_PUBLIC_ORIGIN` defaults to `https://pay.${PUBLIC_BASE_DOMAIN}`),
   `S3_ENDPOINT` / `S3_REGION` / `S3_ACCESS_KEY_ID` now also configure the core on the LOCAL profile (both endpoint and key id, or
   neither: the Azure profile sets no S3 variable; secret `.secrets/s3_secret_access_key`),
-  `VAULT_QUARANTINE_BUCKET` (`quarantine`), `VAULT_CLEAN_BUCKET` (`clean-vault`). The prod composition receives the vault's
+  `VAULT_QUARANTINE_BUCKET` (`quarantine`), `VAULT_CLEAN_BUCKET` (`clean-vault`), `VAULT_EXPORTS_BUCKET` (`exports`). The prod composition receives the vault's
   Azure containers from the T8 server entry (`buildProdAdapters(config, secrets, vaultBlobs)`).
 - **Commerce**: SWAP_DELTA paid upgrades (`POST /applications/:id/swap` answers `PAYMENT_REQUIRED` with `swap_quote_inputs`,
   `POST /cart/quote` takes `{ kind: 'SWAP_DELTA', application_id, program_ids, admission_season }`, T-PAID rule 10); a delta of
@@ -408,7 +418,7 @@ refuses to do so when `INFRA_PROFILE` is not `local`. Override any of them in yo
 | `SANDBOX_CONCURRENCY`                                                              | `1`                                                       | T5 cycle 2: size of the sandbox pool = concurrency of the `doc-sandbox` DBOS queue (1-16)                                             |
 | `WIKI_SNAPSHOT_BUCKET`                                                             | `wiki-snapshots`                                          |                                                                                                                                       |
 | `PUBLIC_BASE_DOMAIN`                                                               | `prometheusedu.eu`                                        | T5: public domain; `pay.`, `app.`, `ops.`, `hooks.` hang off it                                                                       |
-| `VAULT_QUARANTINE_BUCKET` / `VAULT_CLEAN_BUCKET`                                   | `quarantine` / `clean-vault`                              | T5: the vault's buckets (blob-erasure outbox drainer)                                                                                 |
+| `VAULT_QUARANTINE_BUCKET` / `VAULT_CLEAN_BUCKET` / `VAULT_EXPORTS_BUCKET`          | `quarantine` / `clean-vault` / `exports`                  | T5 / T6 M-A4: the vault's buckets (blob-erasure outbox drainer; `exports` holds the Stage 8 handover archives)                        |
 | `SECRETS_DIR`                                                                      | `<repo>/.secrets`                                         | must be absolute                                                                                                                      |
 | `VALKEY_URL`                                                                       | `redis://localhost:6379`                                  |                                                                                                                                       |
 | `FIXTURE_CANARY_ORIGIN`                                                            | `http://localhost:8089`                                   | raw TCP+UDP egress canary used by the escape ITs                                                                                      |

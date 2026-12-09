@@ -22,6 +22,7 @@ export function createRig() {
     secretAccessKey: secret('s3_secret_access_key'),
     quarantineBucket: 'quarantine',
     cleanVaultBucket: 'clean-vault',
+    exportsBucket: 'exports',
   });
   const client = new HttpSandboxClient({
     baseUrl: SANDBOX_URL,

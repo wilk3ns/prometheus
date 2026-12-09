@@ -52,3 +52,25 @@ export function vaultPurgeHandlers(deps: {
     },
   };
 }
+
+/** What the export expiry handler needs of the handover store. */
+export interface ExportTimerStore {
+  expireExport(exportId: string): Promise<boolean>;
+}
+
+/**
+ * WF-21 `HANDOVER_EXPORT_EXPIRE` (F-16): the export's row is deleted when its timer fires (24 h after it was made, or at the earliest
+ * `purge_after` of a document it contains). The `AFTER DELETE` trigger enqueues the object for erasure in the same statement; the blob-erasure
+ * drainer removes it. An export already gone (U-2, a failed build) is a no-op.
+ */
+export function handoverExpiryHandlers(deps: {
+  readonly store: ExportTimerStore;
+  readonly log: (event: Record<string, unknown>) => void;
+}): Partial<Record<TimerKind, TimerHandler>> {
+  return {
+    HANDOVER_EXPORT_EXPIRE: async (t) => {
+      const expired = await deps.store.expireExport(t.targetId);
+      if (expired) deps.log({ event: 'HANDOVER_EXPORT_EXPIRED', severity: 'P3', exportId: t.targetId });
+    },
+  };
+}

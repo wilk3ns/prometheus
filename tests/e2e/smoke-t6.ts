@@ -11,6 +11,7 @@
  *   s0 (M-0)  T1-T5 regression anchors + the `dbos_core` canary scan        s1 (M-A1) the e-mail outbox over the real HTTP surface (below)
  *   s2 (M-A1c) a real paid order: the DELIVERED webhook stamps VÕS § 55 within the 60 s budget (measured)
  *   s2b (M-A2) @PrometheusEduBot over the real webhook: link -> text turn (scrubbed) -> media drop + #t= link -> redeem -> STOP within 60 s
+ *   s4 (M-A4) the Stage 8 Clean Handover ZIP: archive -> <= 5 min link -> independent reader -> expiry / timer -> U-2 -> exports bucket empty
  */
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -48,6 +49,8 @@ import {
 } from './support/smoke-kit.js';
 import { SECOND_DEEP, seedClones, tightenedGoldenFile, writerConnection } from './support/smoke-wiki.js';
 import { MUTE_TOKEN_TTL_MS, signMuteToken } from '../../apps/core/src/modules/msg/domain/mute-token.js';
+import { readStoreZip } from '../../apps/core/test/support/zip-reader.js';
+import { exportKeys, putCleanObject } from './support/smoke-docs.js';
 
 setSmokeTag('t6');
 const log = (line: string): void => console.log(`[smoke:t6] ${line}`);
@@ -922,6 +925,199 @@ async function stageS3(): Promise<void> {
   }
 }
 
+/**
+ * s4 (M-A4, F-16): the Stage 8 Clean Handover ZIP over the real HTTP surface and MinIO. A student holding sanitised documents asks for the
+ * archive; the answer is a signed link of at most 5 minutes served `no-store`; an independent reader recovers every document byte-for-byte;
+ * the export carries its 24 h expiry and timer; then U-2 erases the account and the `exports` bucket holds nothing of it.
+ */
+async function stageS4(): Promise<void> {
+  const core = await CoreProcess.start(CORE, '1000');
+  let applicantId = '';
+  try {
+    await step(
+      's4.1 start apps/core (dist; the 1 s sweep runs the due timers and the blob-erasure drainer)',
+      () => core.waitHealthy(30_000),
+    );
+    const student = await step(
+      's4.2 a student with two sanitised documents in clean-vault (one with a retention clock)',
+      async () => {
+        const s = await signIn('s4zip', '203.0.113.74');
+        applicantId = s.applicantId;
+        expectStatus(
+          await completeProfile(s, { fullNameLatin: 'Leyla Aliyeva', dob: '2000-01-02' }),
+          200,
+          'profile',
+        );
+        return s;
+      },
+    );
+    const docs: Array<{ id: string; code: string; bytes: Buffer }> = [];
+    await step(
+      's4.3 documents: VALIDATED rows with real objects; a quarantine-only upload stays out',
+      async () => {
+        for (const [code, clock] of [
+          ['PASSPORT_BIO', 'NULL'],
+          ['TRANSCRIPT_OF_RECORDS', "date_trunc('second', now() + interval '6 hours')"],
+        ] as const) {
+          const id = randomUUID();
+          const bytes = Buffer.from(`%PDF-1.7 ${code} ${id}\n`.repeat(200));
+          await putCleanObject(`doc/${id}/c`, bytes, 'application/pdf');
+          adminQuery(
+            `SET session_replication_role = replica;
+           INSERT INTO vault.document (id, applicant_id, slot_group_id, document_type, clean_blob, size_bytes, mime, validation_status, report_json, effects_done_at, purge_after)
+             VALUES ('${id}', '${student.applicantId}', '${id}', '${code}', 'doc/${id}/c', ${bytes.length}, 'application/pdf', 'VALIDATED', '{}', now(), ${clock})`,
+          );
+          docs.push({ id, code, bytes });
+        }
+        const refused = randomUUID();
+        adminQuery(
+          `SET session_replication_role = replica;
+         INSERT INTO vault.document (id, applicant_id, slot_group_id, document_type, quarantine_blob, size_bytes, mime, validation_status, report_json)
+           VALUES ('${refused}', '${student.applicantId}', '${refused}', 'PASSPORT_BIO', 'doc/${refused}/q', 100, 'application/pdf', 'PENDING', '{}')`,
+        );
+      },
+    );
+    const clocksBefore = adminQuery(
+      `SELECT string_agg(id::text || '=' || coalesce(purge_after::text, 'NULL'), ',' ORDER BY id) FROM vault.document WHERE applicant_id = '${student.applicantId}'`,
+    );
+    const archive = await step(
+      's4.4 POST /handover/archive: 201, a <= 5 minute single-blob link, no-store',
+      async () => {
+        const r = expectStatus(
+          await api('POST', '/api/v1/handover/archive', { token: student.token }),
+          201,
+          'archive',
+        );
+        check(
+          r.headers.get('cache-control') === 'no-store',
+          'the answer is no-store',
+          r.headers.get('cache-control'),
+        );
+        const url = new URL(String(r.body['download_url']));
+        const expires = Number(url.searchParams.get('X-Amz-Expires'));
+        check(expires > 0 && expires <= 300, 'the link lives at most 5 minutes', expires);
+        check(
+          r.body['entries'] === 2,
+          'two documents, no blueprint (no application), nothing from quarantine',
+          r.body['entries'],
+        );
+        return r.body;
+      },
+    );
+    await step(
+      's4.5 the link serves the ZIP: an independent reader recovers every document byte-for-byte under deterministic paths',
+      async () => {
+        const started = Date.now();
+        const res = await fetch(String(archive['download_url']));
+        check(res.status === 200, 'the link answers 200', res.status);
+        check(
+          res.headers.get('cache-control') === 'no-store',
+          'the SAS is served no-store',
+          res.headers.get('cache-control'),
+        );
+        check(
+          res.headers.get('content-type') === 'application/zip',
+          'application/zip',
+          res.headers.get('content-type'),
+        );
+        check(
+          /^attachment; filename="prometheus-handover-[a-z0-9-]+\.zip"$/.test(
+            res.headers.get('content-disposition') ?? '',
+          ),
+          'an attachment with an ASCII filename',
+          res.headers.get('content-disposition'),
+        );
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        check(bytes.length === archive['size_bytes'], 'the size is the predicted one', [
+          bytes.length,
+          archive['size_bytes'],
+        ]);
+        const entries = readStoreZip(bytes);
+        check(entries.length === 2, 'two entries', entries.length);
+        for (const d of docs) {
+          const e = entries.find((x) => x.path.includes(`-${d.id.replaceAll('-', '').slice(0, 8)}.pdf`));
+          check(e !== undefined && e.data.equals(d.bytes), `${d.code}: the bytes are the sanitised object`);
+          check(
+            e?.mode === 0o100644 && e.path.startsWith('prometheus-handover-'),
+            'a regular 0644 file under the archive root',
+            e?.path,
+          );
+        }
+        check(Date.now() - started < 300_000, 'the download completed inside the 5 minute link');
+      },
+    );
+    const exportRow = await step(
+      's4.6 the export row: <= 24 h, bounded by the earliest purge_after, expiry timer armed; retention clocks untouched',
+      async () => {
+        const id = String(archive['export_id']);
+        const row = adminQuery(
+          `SELECT export_blob || '|' || extract(epoch FROM expires_at - created_at)::bigint || '|' || (expires_at = (SELECT min(purge_after) FROM vault.document WHERE applicant_id = '${student.applicantId}'))::text FROM vault.handover_export WHERE id = '${id}'`,
+        ).split('|');
+        check(
+          Number(row[1]) <= 24 * 3600 && Number(row[1]) > 5 * 3600 && Number(row[1]) <= 6 * 3600 + 5,
+          'expires at the earlier of 24 h and the 6 h clock',
+          row[1],
+        );
+        check(row[2] === 'true', 'expires_at = the earliest purge_after of an included document', row[2]);
+        check(
+          adminQuery(
+            `SELECT count(*) FROM apps.due_timer WHERE kind = 'HANDOVER_EXPORT_EXPIRE' AND target_id = '${id}' AND fired_at IS NULL`,
+          ) === '1',
+          'one HANDOVER_EXPORT_EXPIRE timer',
+        );
+        check(
+          adminQuery(
+            `SELECT string_agg(id::text || '=' || coalesce(purge_after::text, 'NULL'), ',' ORDER BY id) FROM vault.document WHERE applicant_id = '${student.applicantId}'`,
+          ) === clocksBefore,
+          'the retention clocks are exactly as they were (preserved)',
+        );
+        check((await exportKeys(`export/${id}/`)).length === 1, 'exactly one object in the exports bucket');
+        return String(row[0]);
+      },
+    );
+    await step(
+      's4.7 U-2: the account is erased, the archive row cascades, the drainer empties the exports bucket (0 objects, 0 queue rows, 0 rows)',
+      async () => {
+        expectStatus(
+          await api('DELETE', '/api/v1/account', { token: student.token, body: { confirm: true } }),
+          204,
+          'account delete',
+        );
+        check(
+          adminQuery(
+            `SELECT count(*) FROM vault.handover_export WHERE applicant_id = '${student.applicantId}'`,
+          ) === '0',
+          'no export row survives the cascade',
+        );
+        await waitFor('the exports bucket holds nothing of the archive', 90_000, async () => {
+          await api('POST', '/api/v1/dev/sweep', {});
+          return (await exportKeys(exportRow)).length === 0 &&
+            adminQuery(`SELECT count(*) FROM vault.blob_erasure_queue WHERE object_key = '${exportRow}'`) ===
+              '0'
+            ? true
+            : undefined;
+        });
+        check(
+          adminQuery(`SELECT count(*) FROM vault.document WHERE applicant_id = '${student.applicantId}'`) ===
+            '0',
+          'no document survives either',
+        );
+        applicantId = '';
+      },
+    );
+  } catch (error) {
+    if (core.output !== '') log(`core output tail: ${core.output.slice(-1_500)}`);
+    throw error;
+  } finally {
+    core.stop();
+    await sleep(300);
+    if (applicantId !== '')
+      adminQuery(
+        `SET session_replication_role = replica; DELETE FROM msg.outbox WHERE applicant_id = '${applicantId}'; DELETE FROM identity.applicant WHERE id = '${applicantId}'`,
+      );
+  }
+}
+
 /** The stage registry: a sub-milestone appends its stage here, in order. */
 const STAGES: ReadonlyArray<{ readonly id: string; readonly run: () => Promise<void> }> = [
   { id: 's0', run: stageS0 },
@@ -929,6 +1125,7 @@ const STAGES: ReadonlyArray<{ readonly id: string; readonly run: () => Promise<v
   { id: 's2', run: stageS2 },
   { id: 's2b', run: stageS2b },
   { id: 's3', run: stageS3 },
+  { id: 's4', run: stageS4 },
 ];
 
 async function main(): Promise<void> {

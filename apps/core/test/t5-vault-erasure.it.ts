@@ -335,7 +335,11 @@ describe('[T5-G3][H5][H11] blob-erasure outbox and vault residue', () => {
     };
     const drainer = new BlobErasureDrainer(
       db(),
-      { quarantine: h.runtime.adapters.vaultBlobs.quarantine, cleanVault: slowClean },
+      {
+        quarantine: h.runtime.adapters.vaultBlobs.quarantine,
+        cleanVault: slowClean,
+        exports: h.runtime.adapters.vaultBlobs.exports,
+      },
       () => undefined,
     );
 

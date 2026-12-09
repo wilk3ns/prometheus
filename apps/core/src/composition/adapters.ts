@@ -9,6 +9,7 @@ import type {
   SandboxClientPort,
   SecretsPort,
   VaultBlobStorePort,
+  VaultObjectStreamPort,
   VaultBlobs,
   VoiceAgentPort,
 } from '@prometheus/infra-ports';
@@ -39,6 +40,8 @@ export interface CoreAdapters {
   readonly vaultBlobs: VaultBlobs;
   /** Presigned access to the vault buckets. Absent until the production object store is composed (T8): the document pipeline then answers 503. */
   readonly vaultStore?: VaultBlobStorePort;
+  /** Streaming object access of the Stage 8 handover archive; composed with `vaultStore` (absent together: the archive answers 503). */
+  readonly vaultStreams?: VaultObjectStreamPort;
   /** The air-gapped doc-sandbox client (ES256-signed jobs). Absent = no document pipeline. */
   readonly sandbox?: SandboxClientPort;
   close(): Promise<void>;

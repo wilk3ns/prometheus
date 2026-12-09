@@ -85,11 +85,13 @@ export async function buildDevAdapters(
   };
   const quarantine = new S3BlobEraserAdapter({ ...s3, bucket: vault.quarantineBucket });
   const cleanVault = new S3BlobEraserAdapter({ ...s3, bucket: vault.cleanVaultBucket });
+  const exportsEraser = new S3BlobEraserAdapter({ ...s3, bucket: vault.exportsBucket });
   const vaultStore = new S3VaultBlobStore({
     ...s3,
     sandboxEndpoint: vault.sandboxEndpoint,
     quarantineBucket: vault.quarantineBucket,
     cleanVaultBucket: vault.cleanVaultBucket,
+    exportsBucket: vault.exportsBucket,
   });
   const sandbox =
     config.sandboxUrl === undefined
@@ -117,8 +119,9 @@ export async function buildDevAdapters(
     payments: stripeFake,
     stripeFake,
     edge: new LocalEdgeContext(config.clientIpHeader ?? 'cf-connecting-ip'),
-    vaultBlobs: { quarantine, cleanVault },
+    vaultBlobs: { quarantine, cleanVault, exports: exportsEraser },
     vaultStore,
+    vaultStreams: vaultStore,
     ...(sandbox === undefined ? {} : { sandbox }),
     blueprintCache,
     async close() {
@@ -126,6 +129,7 @@ export async function buildDevAdapters(
       quarantine.destroy();
       vaultStore.destroy();
       cleanVault.destroy();
+      exportsEraser.destroy();
       mailpit.close();
       await rateLimit.close();
     },

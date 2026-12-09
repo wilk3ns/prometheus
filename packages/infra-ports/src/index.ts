@@ -58,5 +58,6 @@ export {
   type PresignRequest,
   type VaultBlobStorePort,
   type VaultBucket,
+  type VaultObjectStreamPort,
   MAX_PRESIGN_TTL_SECONDS,
 } from './vault-blob-store.js';

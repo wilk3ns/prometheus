@@ -68,6 +68,7 @@ services:
         mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" &&
         for b in wiki-snapshots quarantine clean-vault exports; do mc mb --ignore-existing "local/$$b"; done &&
         { [ -n "$$(mc ilm rule ls local/quarantine 2>/dev/null)" ] || mc ilm rule add --expire-days 1 local/quarantine; } &&
+        { [ -n "$$(mc ilm rule ls local/exports 2>/dev/null)" ] || mc ilm rule add --expire-days 1 local/exports; } &&
         printf '%s' '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:*"],"Resource":["arn:aws:s3:::wiki-snapshots","arn:aws:s3:::wiki-snapshots/*","arn:aws:s3:::quarantine","arn:aws:s3:::quarantine/*","arn:aws:s3:::clean-vault","arn:aws:s3:::clean-vault/*","arn:aws:s3:::exports","arn:aws:s3:::exports/*"]}]}' > /tmp/prometheus-app-policy.json &&
         mc admin policy create local prometheus-app /tmp/prometheus-app-policy.json &&
         mc admin user add local "$$S3_APP_USER" "$$S3_APP_SECRET" &&

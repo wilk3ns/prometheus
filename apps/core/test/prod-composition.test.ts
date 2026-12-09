@@ -65,7 +65,11 @@ describe('[T3-G1][T4-G1] production composition', () => {
       deleteObject: () => Promise.resolve('ABSENT' as const),
       listKeys: () => Promise.resolve([]),
     });
-    const vaultBlobs = { quarantine: eraser('quarantine'), cleanVault: eraser('clean-vault') };
+    const vaultBlobs = {
+      quarantine: eraser('quarantine'),
+      cleanVault: eraser('clean-vault'),
+      exports: eraser('exports'),
+    };
     const adapters = await buildProdAdapters(loadProdAdapterConfig(env), secrets, vaultBlobs);
     expect(adapters.vaultBlobs).toBe(vaultBlobs);
     expect(adapters.identityProviders.GOOGLE).toBeInstanceOf(OidcIdTokenVerifier);
@@ -107,6 +111,7 @@ describe('[T3-G1][T4-G1] production composition', () => {
       buildProdAdapters(loadProdAdapterConfig(env), withPlaceholder, {
         quarantine: eraser('quarantine'),
         cleanVault: eraser('clean-vault'),
+        exports: eraser('exports'),
       }),
     ).rejects.toBeInstanceOf(WeakSecretError);
   });
@@ -135,6 +140,7 @@ describe('[T3-G1][T4-G1] production composition', () => {
       const adapters = await buildProdAdapters(loadProdAdapterConfig(env), prodSecrets(over), {
         quarantine: eraser('quarantine'),
         cleanVault: eraser('clean-vault'),
+        exports: eraser('exports'),
       });
       try {
         return await readMsgSecrets(adapters.secrets);
