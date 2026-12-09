@@ -18,6 +18,7 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { copySha256, copyText, renderCopy } from '@prometheus/copy';
+import { ownCounselorCalls } from '../../apps/core/test/support/counselor-keys.js';
 import { signSvix } from '../../apps/core/src/modules/msg/domain/svix.js';
 import { makeCanaryApplicant, scanDbosCore } from '../../packages/db/test/dbos-canary.js';
 import { extractDocuments } from '../../apps/core/src/modules/apps/domain/blueprint.js';
@@ -1343,7 +1344,7 @@ async function stageS5(): Promise<void> {
     const ledger = (): number =>
       Number(
         adminQuery(
-          `SELECT count(*) FROM econ.ai_usage_ledger WHERE call_key LIKE 'counselor:${applicantId}:%'`,
+          `SELECT count(*) FROM econ.ai_usage_ledger WHERE ${ownCounselorCalls(applicantId)}`,
         ),
       );
 
@@ -1361,7 +1362,7 @@ async function stageS5(): Promise<void> {
         check(ledger() === 1, 'one ledger row', ledger());
         check(
           adminQuery(
-            `SELECT route || ',' || subsystem || ',' || outcome || ',' || (estimated_cost_usd <= 0.003)::text FROM econ.ai_usage_ledger WHERE call_key LIKE 'counselor:${applicantId}:%'`,
+            `SELECT route || ',' || subsystem || ',' || outcome || ',' || (estimated_cost_usd <= 0.003)::text FROM econ.ai_usage_ledger WHERE ${ownCounselorCalls(applicantId)}`,
           ) === 'RTE-counselor.answer,COUNSELOR,OK,true',
           'the row is the counselor route, COUNSELOR subsystem, OK, within the budget',
         );
@@ -1391,7 +1392,7 @@ async function stageS5(): Promise<void> {
         check(
           Number(
             adminQuery(
-              `SELECT max(reserved_usd) FROM econ.call_budget WHERE call_key LIKE 'counselor:${applicantId}:web:in:%'`,
+              `SELECT max(reserved_usd) FROM econ.call_budget WHERE ${ownCounselorCalls(applicantId)}`,
             ),
           ) <= 0.003,
           'the call budget held',

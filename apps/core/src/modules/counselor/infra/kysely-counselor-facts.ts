@@ -9,12 +9,11 @@ import type {
   ChecklistState,
 } from '../domain/account-facts.js';
 import type { ProgramContext } from '../domain/cards.js';
+import { officialDate } from '../domain/official-time.js';
 
 const LANGUAGES: ReadonlySet<string> = new Set(['az', 'ru', 'en']);
 const STATES: ReadonlySet<string> = new Set(['MISSING', 'NEEDS_REVISION', 'VALIDATED', 'WAIVED']);
 const PHASES: ReadonlySet<string> = new Set(['SUBMISSION', 'POST_ADMISSION', 'ON_ARRIVAL']);
-
-const isoDate = (d: Date | null): string | null => (d === null ? null : d.toISOString().slice(0, 10));
 
 /**
  * The read-only tools `get_applicant_overview` and `get_my_applications_and_checklist`, plus the programme lookup the card selector needs.
@@ -45,8 +44,10 @@ export class KyselyCounselorFacts implements CounselorFactsPort {
     }>`SELECT id, program_id, admission_season, status, official_deadline_at FROM apps.application
         WHERE applicant_id = ${applicantId}::uuid AND closed_at IS NULL
         ORDER BY created_at DESC LIMIT 5`.execute(this.db);
+    const countries = await this.countriesOfPrograms(apps.rows.map((r) => r.program_id));
     const applications: ApplicationFact[] = [];
     for (const app of apps.rows) {
+      const country = countries.get(app.program_id) ?? null;
       const items = await sql<{
         requirement_code: string;
         is_mandatory: boolean;
@@ -64,7 +65,7 @@ export class KyselyCounselorFacts implements CounselorFactsPort {
                 mandatory: i.is_mandatory,
                 status: i.status as ChecklistState,
                 phase: i.phase as ChecklistFact['phase'],
-                dueDate: isoDate(i.due_at),
+                dueDate: officialDate(i.due_at, country),
                 waiverReason: i.waiver_reason,
               },
             ]
@@ -74,7 +75,7 @@ export class KyselyCounselorFacts implements CounselorFactsPort {
         programId: app.program_id,
         admissionSeason: app.admission_season,
         status: app.status,
-        officialDeadlineDate: isoDate(app.official_deadline_at),
+        officialDeadlineDate: officialDate(app.official_deadline_at, country),
         checklist,
       });
     }
@@ -87,6 +88,22 @@ export class KyselyCounselorFacts implements CounselorFactsPort {
       },
       applications,
     };
+  }
+
+  /** The country of the university of each programme (the zone its deadlines are read in), through the read-only Wiki role. */
+  private async countriesOfPrograms(programIds: readonly string[]): Promise<ReadonlyMap<string, string>> {
+    const ids = [...new Set(programIds)];
+    if (ids.length === 0) return new Map();
+    const rows = await runTx(this.db, 'DEFAULT', async (trx) => {
+      await sql`SET LOCAL ROLE wiki_reader`.execute(trx);
+      return (
+        await sql<{ id: string; country: string }>`
+          SELECT p.id, u.country_iso2::text AS country
+            FROM wiki.program p JOIN wiki.university u ON u.id = p.university_id
+           WHERE p.id = ANY(${ids}::text[])`.execute(trx)
+      ).rows;
+    });
+    return new Map(rows.map((r) => [r.id, r.country]));
   }
 
   async language(applicantId: string): Promise<'az' | 'ru' | 'en'> {

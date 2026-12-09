@@ -256,3 +256,44 @@ describe('[T6-M-B1][F-12.3] the input the model gets', () => {
     expect(r.model.calls).toHaveLength(0);
   });
 });
+
+/**
+ * [T6-M-B1-C1][architect M-1 / TQ4][reviewer L-5] the web turn claims its own Idempotency-Key inside the admission transaction; the call key
+ * that reaches the economics ledger carries no applicant id.
+ */
+describe('[T6-M-B1-C1][TQ4] claim at admission', () => {
+  it('a web turn hands its inbound key and text to admission; a Telegram turn hands none (its update id is the dedupe)', async () => {
+    const r = rig([said('Fine.'), said('Fine.')]);
+    await r.service.answerTurn(turn('documents?', 'web:in:u:1'));
+    await r.service.answerTurn(turn('documents?', 'tg:in:5', 'TELEGRAM'));
+    expect(r.store.claims).toEqual([{ inboundKey: 'web:in:u:1', scrubbedText: 'documents?' }, undefined]);
+  });
+
+  it('IN_FLIGHT: the same key is being answered elsewhere: no model call, no reply, a Retry-After', async () => {
+    const r = rig([said('never used')]);
+    r.store.forcedAdmission = { kind: 'IN_FLIGHT' };
+    const out = await r.service.answerTurn(turn('documents?', 'web:in:u:2'));
+    expect(out).toEqual({ kind: 'IN_FLIGHT', retryAfterSeconds: 2 });
+    expect(r.model.calls).toHaveLength(0);
+    expect(r.store.settled).toEqual([]);
+  });
+
+  it('REPLAY: the key was answered between the first read and the claim: that reply, 0 model calls', async () => {
+    const r = rig([said('never used')]);
+    r.store.forcedAdmission = {
+      kind: 'REPLAY',
+      reply: { text: 'The first answer.', result: 'PASSED', isAiGenerated: true },
+    };
+    const out = await r.service.answerTurn(turn('documents?', 'web:in:u:3'));
+    expect(out).toMatchObject({ kind: 'REPLY', text: 'The first answer.', result: 'PASSED' });
+    expect(r.model.calls).toHaveLength(0);
+  });
+
+  it('[L-5] the model call key is an opaque hash of the inbound key: no applicant id, no inbound key', async () => {
+    const r = rig([said('Fine.')]);
+    await r.service.answerTurn(turn('documents?', 'web:in:the-applicant:7'));
+    const key = r.model.calls[0]?.callKey ?? '';
+    expect(key).toMatch(/^counselor:[0-9a-f]{48}$/);
+    expect(key).not.toContain('the-applicant');
+  });
+});

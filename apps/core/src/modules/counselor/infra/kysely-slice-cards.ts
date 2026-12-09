@@ -4,13 +4,18 @@ import { runTx, type Database } from '@prometheus/db';
 import { sql } from 'kysely';
 import type { SliceCardPort } from '../app/ports.js';
 import { MAX_CARDS_PER_TURN, type CardKind, type CardRef } from '../domain/cards.js';
+import { officialDate } from '../domain/official-time.js';
 import type { CardFacts, CardView } from '../domain/turn-input.js';
 
 interface NodeRow {
   readonly key: string;
   readonly card: unknown;
   readonly amounts: ReadonlyArray<number | string | null>;
-  readonly dates: ReadonlyArray<Date | string | null>;
+  /** Instants (`timestamptz`): their date is the one of the university's country. */
+  readonly instants: ReadonlyArray<Date | null>;
+  /** Calendar dates (`date` columns, selected `::text`): taken as written, no zone applies. */
+  readonly days: ReadonlyArray<string | null>;
+  readonly country: string | null;
 }
 
 const NO_FACTS: CardFacts = { amounts: [], dates: [] };
@@ -20,16 +25,17 @@ const amountOf = (n: number | string | null): string[] => {
   const canonical = canonicalAmount(String(n));
   return canonical === undefined ? [] : [canonical];
 };
-const dateOf = (d: Date | string | null): string[] => {
-  if (d === null) return [];
-  const iso = d instanceof Date ? d.toISOString() : String(d);
-  return /^\d{4}-\d{2}-\d{2}/.test(iso) ? [iso.slice(0, 10)] : [];
-};
+const dayOf = (d: string | null): string[] => (d !== null && /^\d{4}-\d{2}-\d{2}$/.test(d) ? [d] : []);
 
 function factsOf(row: NodeRow): CardFacts {
   return {
     amounts: [...new Set(row.amounts.flatMap(amountOf))],
-    dates: [...new Set(row.dates.flatMap(dateOf))],
+    dates: [
+      ...new Set([
+        ...row.instants.flatMap((i) => officialDate(i, row.country) ?? []),
+        ...row.days.flatMap(dayOf),
+      ]),
+    ],
   };
 }
 
@@ -66,9 +72,12 @@ export class KyselySliceCards implements SliceCardPort {
             await sql<NodeRow>`
               SELECT id::text AS key, agent_slice_card_json AS card,
                      ARRAY[tuition_annual_eur, official_portal_fee_eur_cents / 100.0] AS amounts,
-                     ARRAY[app_window_open_at, app_window_close_at, qualified_docs_deadline_at, classes_start_date::timestamptz] AS dates
-                FROM wiki.program_season_spec
-               WHERE id = ANY(${docs}::uuid[]) AND wiki_status = 'ACTIVE' AND verification_depth <> 'QUARANTINED'`.execute(
+                     ARRAY[app_window_open_at, app_window_close_at, qualified_docs_deadline_at] AS instants,
+                     ARRAY[classes_start_date::text] AS days,
+                     (SELECT u.country_iso2::text FROM wiki.program p JOIN wiki.university u ON u.id = p.university_id
+                       WHERE p.id = s.program_id) AS country
+                FROM wiki.program_season_spec s
+               WHERE s.id = ANY(${docs}::uuid[]) AND s.wiki_status = 'ACTIVE' AND s.verification_depth <> 'QUARANTINED'`.execute(
               trx,
             )
           ).rows,
@@ -84,7 +93,7 @@ export class KyselySliceCards implements SliceCardPort {
                                  JOIN wiki.program p ON p.id = s.program_id
                                 WHERE p.university_id = u.id AND s.wiki_status = 'ACTIVE' AND s.verification_depth <> 'QUARANTINED'),
                               ARRAY[]::integer[]) AS amounts,
-                     ARRAY[]::timestamptz[] AS dates
+                     ARRAY[]::timestamptz[] AS instants, ARRAY[]::text[] AS days, u.country_iso2::text AS country
                 FROM wiki.university u
                WHERE u.id = ANY(${universities}::text[]) AND u.verification_depth <> 'QUARANTINED'`.execute(
               trx,
@@ -98,7 +107,8 @@ export class KyselySliceCards implements SliceCardPort {
           (
             await sql<NodeRow>`
               SELECT id AS key, agent_slice_card_json AS card,
-                     ARRAY[monthly_living_min_eur, monthly_living_max_eur] AS amounts, ARRAY[]::timestamptz[] AS dates
+                     ARRAY[monthly_living_min_eur, monthly_living_max_eur] AS amounts,
+                     ARRAY[]::timestamptz[] AS instants, ARRAY[]::text[] AS days, NULL::text AS country
                 FROM wiki.city_profile
                WHERE id = ANY(${cities}::text[]) AND verification_depth <> 'QUARANTINED'`.execute(trx)
           ).rows,
@@ -110,7 +120,8 @@ export class KyselySliceCards implements SliceCardPort {
           (
             await sql<NodeRow>`
               SELECT DISTINCT ON (university_id) university_id AS key, agent_slice_card_json AS card,
-                     ARRAY[monthly_min_eur, monthly_max_eur] AS amounts, ARRAY[]::timestamptz[] AS dates
+                     ARRAY[monthly_min_eur, monthly_max_eur] AS amounts,
+                     ARRAY[]::timestamptz[] AS instants, ARRAY[]::text[] AS days, NULL::text AS country
                 FROM wiki.university_housing
                WHERE university_id = ANY(${dorms}::text[]) AND verification_depth <> 'QUARANTINED'
                ORDER BY university_id, rates_season DESC`.execute(trx)

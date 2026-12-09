@@ -26,6 +26,9 @@ import type {
   TurnResult,
 } from './ports.js';
 
+/** `Retry-After` of a web turn whose key is still being answered. */
+const IN_FLIGHT_RETRY_SECONDS = 2;
+
 /** The input ceilings of one leg (TC-19 F-12.3): the first call, and a repair (which carries a closed-code note on top). */
 export const INPUT_CEILING_TOKENS = 3_200;
 
@@ -90,7 +93,14 @@ export class CounselorService {
       return this.finish(req, state, [], { text: this.staticFallback(req), result: 'FALLBACK_SAFE' });
     }
 
-    const admission = await this.d.store.admit(req.applicantId);
+    // a web turn claims its own key in the same transaction as its quota reservation: a concurrent retry never reaches the model twice
+    const admission = await this.d.store.admit(
+      req.applicantId,
+      req.channel === 'WEB' ? { inboundKey: req.inboundKey, scrubbedText: req.scrubbedText } : undefined,
+    );
+    if (admission.kind === 'REPLAY') return this.reply(req, state, admission.reply, false);
+    if (admission.kind === 'IN_FLIGHT')
+      return { kind: 'IN_FLIGHT', retryAfterSeconds: IN_FLIGHT_RETRY_SECONDS };
     if (admission.kind === 'DENIED') {
       if (admission.reason === 'PAID_SEASON_CAP') {
         await this.d.incidents.raise({
@@ -110,7 +120,8 @@ export class CounselorService {
   private async admitted(req: TurnRequest, state: ThreadState, ticket: AdmissionTicket): Promise<TurnResult> {
     let measuredUsd = 0;
     try {
-      const callKey = `counselor:${req.applicantId}:${req.inboundKey}`;
+      // an opaque key: no applicant id reaches the economics ledger (the inbound key of a web turn carries it, its hash does not)
+      const callKey = `counselor:${sha256Hex(req.inboundKey).slice(0, 48)}`;
       // the read-only tools: the applicant comes from the principal, nothing is chosen by a model
       const [account, programs] = await Promise.all([
         this.d.facts.accountFacts(req.applicantId),

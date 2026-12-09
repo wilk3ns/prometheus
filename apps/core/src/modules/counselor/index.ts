@@ -10,6 +10,7 @@ export {
 export type {
   AdmissionOutcome,
   AdmissionTicket,
+  InboundClaim,
   AllowHostsSource,
   Channel,
   ClaimResult,

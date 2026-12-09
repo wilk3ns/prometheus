@@ -44,7 +44,7 @@ export function counselorRoutes(deps: {
         const result = await deps.service.answerTurn({
           applicantId,
           channel: 'WEB',
-          inboundKey: `web:in:${key}`,
+          inboundKey: `web:in:${applicantId}:${key}`,
           locale: await deps.facts.language(applicantId),
           scrubbedText: deps.scrub(body.message),
         });
@@ -64,6 +64,10 @@ export function counselorRoutes(deps: {
               claim_validator_result: 'NOT_APPLICABLE',
               ai_disclosure: null,
               human_takeover: true,
+            });
+          case 'IN_FLIGHT':
+            throw new ApiError('IDEMPOTENCY_IN_PROGRESS', 'this Idempotency-Key is still being answered; retry in a moment', {
+              retryAfterSeconds: result.retryAfterSeconds,
             });
           case 'THROTTLED':
             throw new ApiError('RATE_LIMITED', THROTTLE_DETAIL[result.reason], {

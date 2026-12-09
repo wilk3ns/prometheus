@@ -46,6 +46,7 @@ const TITLES: Readonly<Record<ErrorCode, string>> = {
   ESSAY_REVIEW_CAP_REACHED: 'The essay review limit has been reached',
   SANDBOX_BUSY: 'The document sandbox is busy; retry shortly',
   CORRECTION_ALREADY_OPEN: 'A correction request is already open for this document',
+  IDEMPOTENCY_IN_PROGRESS: 'A request with this Idempotency-Key is still being answered',
 };
 
 export function problemBody(error: ApiError, traceId: string): ProblemDetails {

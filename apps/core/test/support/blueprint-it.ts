@@ -50,9 +50,11 @@ const deepCols = (depth: Depth) =>
     : { verification_depth: depth };
 
 export async function seedBlueprintCatalog(
-  tag: string,
+  callerTag: string,
   options: BlueprintCatalogOptions = {},
 ): Promise<BlueprintCatalog> {
+  // 64 bits of randomness on top of the caller's label: a 4-hex suffix collided on `city_profile_pkey` now and then across a long run
+  const tag = `${callerTag}${randomUUID().replaceAll('-', '').slice(0, 16)}`;
   const writer: Database = await connectAs('wiki_writer', itConnection('wiki_writer'));
   try {
     const cityId = `TR-B${tag.toUpperCase()}`;

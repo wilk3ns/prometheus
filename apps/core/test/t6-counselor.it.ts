@@ -7,6 +7,7 @@ import { adminSql, itConnection } from '@prometheus/db/testing';
 import { copyText } from '@prometheus/copy';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import { KyselyCounselorStore, KyselySliceCards } from '../src/modules/counselor/index.js';
+import { ownCounselorCalls } from './support/counselor-keys.js';
 import { call, completedAccount, openHarness, type Harness, type Session } from './support/core-it.js';
 import { SEASON, seedBlueprintCatalog, type BlueprintCatalog } from './support/blueprint-it.js';
 
@@ -77,6 +78,9 @@ describe('[T6-M-B1] counselor over real persistence', () => {
         catalog.specKey,
         'Documents: passport, transcript of records. Tuition: EUR 4,000/yr. Portal fee: EUR 85. Application window closes 2027-07-15. Sources: example.edu.tr',
       )}::jsonb WHERE id = ${catalog.specId}::uuid`.execute(writer);
+      // the university is Turkish: its deadline is the wall clock of Istanbul (UTC+3), 23:59 on 15 July = 20:59 UTC
+      await sql`UPDATE wiki.program_season_spec SET app_window_close_at = '2027-07-15T20:59:00Z'::timestamptz
+                 WHERE id = ${catalog.specId}::uuid`.execute(writer);
     } finally {
       await writer.destroy();
     }
@@ -109,7 +113,7 @@ describe('[T6-M-B1] counselor over real persistence', () => {
     });
   const ledgerRows = (applicantId: string): number =>
     Number(
-      adminSql(`SELECT count(*) FROM econ.ai_usage_ledger WHERE call_key LIKE 'counselor:${applicantId}:%'`),
+      adminSql(`SELECT count(*) FROM econ.ai_usage_ledger WHERE ${ownCounselorCalls(applicantId)}`),
     );
   const usage = (applicantId: string) =>
     adminSql(
@@ -141,7 +145,7 @@ describe('[T6-M-B1] counselor over real persistence', () => {
     expect(hedge.requests).toHaveLength(0);
     // ledger: ONE row, in the COUNSELOR subsystem, on the counselor route, within the $0.003 call budget
     const row = adminSql(
-      `SELECT subsystem || ',' || route || ',' || outcome || ',' || cost_basis FROM econ.ai_usage_ledger WHERE call_key LIKE 'counselor:${s.applicantId}:%'`,
+      `SELECT subsystem || ',' || route || ',' || outcome || ',' || cost_basis FROM econ.ai_usage_ledger WHERE ${ownCounselorCalls(s.applicantId)}`,
     );
     expect(row).toBe('COUNSELOR,RTE-counselor.answer,OK,MEASURED');
     const [turns, reserved, spent] = usage(s.applicantId);
@@ -150,7 +154,7 @@ describe('[T6-M-B1] counselor over real persistence', () => {
     expect(Number(spent)).toBeLessThanOrEqual(3_000);
     expect(
       adminSql(
-        `SELECT cap_usd::text FROM econ.call_budget WHERE call_key LIKE 'counselor:${s.applicantId}:%'`,
+        `SELECT cap_usd::text FROM econ.call_budget WHERE ${ownCounselorCalls(s.applicantId)}`,
       ),
     ).toBe('0.003000');
     // the conversation: the inbound and the outbound, the outbound grounded in the card
@@ -179,6 +183,89 @@ describe('[T6-M-B1] counselor over real persistence', () => {
     expect(again.body['ai_disclosure']).toBeNull(); // shown once
   });
 
+  it('[architect M-1 / TQ4] two concurrent requests with ONE Idempotency-Key: exactly one model call, one 200 and one 409 IDEMPOTENCY_IN_PROGRESS; a later retry is the stored 200', async () => {
+    const s = await student('ctr-race');
+    const key = randomUUID();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    primary.queue = [
+      async () => {
+        await gate;
+        return said('Your checklist is on the portal.');
+      },
+    ];
+    const first = ask(s, 'What is next?', key);
+    // the first request is inside the model call (claimed) when its twin arrives
+    for (let i = 0; i < 100 && primary.requests.length === 0; i += 1) await new Promise((r) => setTimeout(r, 20));
+    expect(primary.requests).toHaveLength(1);
+    const twin = await ask(s, 'What is next?', key);
+    expect(twin.status).toBe(409);
+    expect(twin.body['code']).toBe('IDEMPOTENCY_IN_PROGRESS');
+    expect(twin.headers.get('retry-after')).toBe('2');
+    release();
+    const done = await first;
+    expect(done.status).toBe(200);
+    const later = await ask(s, 'What is next?', key);
+    expect(later.status).toBe(200);
+    expect(later.body['reply']).toBe(done.body['reply']);
+    expect(primary.requests).toHaveLength(1); // ONE model call for three requests
+    expect(ledgerRows(s.applicantId)).toBe(1);
+    expect(usage(s.applicantId)[0]).toBe('1');
+    expect(
+      adminSql(
+        `SELECT count(*) FROM msg.conversation_message WHERE applicant_id = '${s.applicantId}' AND direction = 'INBOUND'`,
+      ),
+    ).toBe('1');
+  });
+
+  it('[TQ4 control] without the claim two concurrent admissions of one key BOTH reserve (what the claim prevents)', async () => {
+    const s = await student('ctr-norace');
+    const store = new KyselyCounselorStore(h.runtime.db, createUuidV7Generator(systemClock));
+    const both = await Promise.all([store.admit(s.applicantId), store.admit(s.applicantId)]);
+    expect(both.map((o) => o.kind)).toEqual(['ADMITTED', 'ADMITTED']);
+    const claim = { inboundKey: `web:in:${s.applicantId}:${randomUUID()}`, scrubbedText: 'hello there' };
+    const claimed = await Promise.all([store.admit(s.applicantId, claim), store.admit(s.applicantId, claim)]);
+    expect(claimed.map((o) => o.kind).sort()).toEqual(['ADMITTED', 'IN_FLIGHT']);
+    // settle every reservation so the shared quota rows stay clean
+    for (const o of [...both, ...claimed]) if (o.kind === 'ADMITTED') await store.settle(o.ticket, 0);
+  });
+
+  it('[M-1] one account reusing ANOTHER accounts Idempotency-Key gets its own answer (no 500, no leak, no dropped inbound)', async () => {
+    const a = await student('ctr-xa');
+    const b = await student('ctr-xb');
+    const key = randomUUID();
+    primary.queue = [said('Answer for A.'), said('Answer for B.')];
+    const ra = await ask(a, 'What do I need?', key);
+    const rb = await ask(b, 'What do I need?', key);
+    expect([ra.status, rb.status]).toEqual([200, 200]);
+    expect([ra.body['reply'], rb.body['reply']]).toEqual(['Answer for A.', 'Answer for B.']);
+    expect(primary.requests).toHaveLength(2);
+    expect(
+      adminSql(`SELECT count(*) FROM msg.conversation_message WHERE applicant_id = '${b.applicantId}' AND direction = 'INBOUND'`),
+    ).toBe('1');
+  });
+
+  it('[reviewer M-4 / architect L-2] a deadline at 15 July 00:00 Istanbul (14 July 21:00 UTC) is 15 July: "15 July" passes, the UTC day "14 July" is refused', async () => {
+    const writer = await wikiWriter();
+    try {
+      await sql`UPDATE wiki.program_season_spec SET app_window_close_at = '2027-07-14T21:00:00Z'::timestamptz
+                 WHERE id = ${catalog.specId}::uuid`.execute(writer);
+      const s = await student('ctr-tz');
+      primary.queue = [said('Applications close on 15 July.')];
+      const ok = await ask(s, 'When do applications close?');
+      expect(ok.body['claim_validator_result']).toBe('PASSED');
+      primary.queue = [said('Applications close on 14 July.'), said('Applications close on 14 July.')];
+      const wrong = await ask(s, 'When do applications close, exactly?');
+      expect(wrong.body['claim_validator_result']).toBe('FALLBACK_SAFE');
+    } finally {
+      await sql`UPDATE wiki.program_season_spec SET app_window_close_at = '2027-07-15T20:59:00Z'::timestamptz
+                 WHERE id = ${catalog.specId}::uuid`.execute(writer);
+      await writer.destroy();
+    }
+  });
+
   it('a leaking draft is repaired once on the primary, and a draft that leaks twice is the verbatim static fallback (never the leak)', async () => {
     const s = await student('ctr-leak');
     primary.queue = [
@@ -204,13 +291,13 @@ describe('[T6-M-B1] counselor over real persistence', () => {
     ).toBe('0');
     // two turns, each within the call budget: repair is a second ledger row of the SAME call key
     const perCall = adminSql(
-      `SELECT max(n)::text FROM (SELECT count(*) AS n FROM econ.ai_usage_ledger WHERE call_key LIKE 'counselor:${s.applicantId}:%' GROUP BY call_key) x`,
+      `SELECT max(n)::text FROM (SELECT count(*) AS n FROM econ.ai_usage_ledger WHERE ${ownCounselorCalls(s.applicantId)} GROUP BY call_key) x`,
     );
     expect(perCall).toBe('2');
     expect(
       Number(
         adminSql(
-          `SELECT max(reserved_usd) FROM econ.call_budget WHERE call_key LIKE 'counselor:${s.applicantId}:%'`,
+          `SELECT max(reserved_usd) FROM econ.call_budget WHERE ${ownCounselorCalls(s.applicantId)}`,
         ),
       ),
     ).toBeLessThanOrEqual(0.003);
@@ -223,13 +310,13 @@ describe('[T6-M-B1] counselor over real persistence', () => {
     const r = await ask(s, 'Which documents?');
     expect(r.body['reply']).toBe('Your documents are listed on the portal.');
     const legs = adminSql(
-      `SELECT string_agg(family || ':' || outcome, ',' ORDER BY created_at) FROM econ.ai_usage_ledger WHERE call_key LIKE 'counselor:${s.applicantId}:%'`,
+      `SELECT string_agg(family || ':' || outcome, ',' ORDER BY created_at) FROM econ.ai_usage_ledger WHERE ${ownCounselorCalls(s.applicantId)}`,
     );
     expect(legs).toBe('google-gemini:ERROR,openai-gpt:OK');
     expect(
       Number(
         adminSql(
-          `SELECT sum(estimated_cost_usd) FROM econ.ai_usage_ledger WHERE call_key LIKE 'counselor:${s.applicantId}:%'`,
+          `SELECT sum(estimated_cost_usd) FROM econ.ai_usage_ledger WHERE ${ownCounselorCalls(s.applicantId)}`,
         ),
       ),
     ).toBeLessThanOrEqual(0.003);
@@ -253,7 +340,7 @@ describe('[T6-M-B1] counselor over real persistence', () => {
     expect(r.body['reply']).toBe('The portal lists your documents.');
     expect(
       adminSql(
-        `SELECT string_agg(family || ':' || outcome || ':' || cost_basis, ',' ORDER BY outcome) FROM econ.ai_usage_ledger WHERE call_key LIKE 'counselor:${s.applicantId}:%'`,
+        `SELECT string_agg(family || ':' || outcome || ':' || cost_basis, ',' ORDER BY outcome) FROM econ.ai_usage_ledger WHERE ${ownCounselorCalls(s.applicantId)}`,
       ),
     ).toBe('google-gemini:HEDGE_CANCELLED:RESERVATION,openai-gpt:OK:MEASURED');
   });

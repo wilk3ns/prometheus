@@ -4,14 +4,16 @@ import { sql, type Transaction } from 'kysely';
 import type { DB } from '@prometheus/db';
 import { admitTurn, TURN_RESERVE_MICROS, type QuotaPhase } from '../domain/quota.js';
 import type { HistoryMessage } from '../domain/turn-input.js';
-import type {
-  AdmissionOutcome,
-  AdmissionTicket,
-  ClaimResult,
-  CounselorStore,
-  ReplyRecord,
-  StoredReply,
-  ThreadState,
+import {
+  CLAIM_WINDOW_SECONDS,
+  type AdmissionOutcome,
+  type AdmissionTicket,
+  type ClaimResult,
+  type CounselorStore,
+  type InboundClaim,
+  type ReplyRecord,
+  type StoredReply,
+  type ThreadState,
 } from '../app/ports.js';
 
 /** Advisory-lock class of the per-applicant counselor quota (TC-19 F-14: `pg_advisory_xact_lock(7418, hashtext(applicant_id))`). */
@@ -127,11 +129,16 @@ export class KyselyCounselorStore implements CounselorStore {
     });
   }
 
-  async admit(applicantId: string): Promise<AdmissionOutcome> {
+  async admit(applicantId: string, claim?: InboundClaim): Promise<AdmissionOutcome> {
     return runTx(this.db, 'DEFAULT', async (trx): Promise<AdmissionOutcome> => {
       await sql`SELECT pg_advisory_xact_lock(${QUOTA_LOCK_CLASS}::int, hashtext(${applicantId}::text))`.execute(
         trx,
       );
+      // under the lock, before any quota is read: a key that is already answered (or being answered) is not a new turn
+      if (claim !== undefined) {
+        const prior = await this.priorClaim(trx, applicantId, claim.inboundKey);
+        if (prior !== undefined) return prior;
+      }
       const who = (
         await sql<{
           status: string;
@@ -168,6 +175,14 @@ export class KyselyCounselorStore implements CounselorStore {
           : await seasonMicros(trx, applicantId, season ?? '');
       const decision = admitTurn({ phase, dailyTurns: row?.turns ?? 0, spentAndReservedMicros: used });
       if (decision.kind === 'DENIED') return decision;
+      if (claim !== undefined) {
+        const threadId = await this.threadIn(trx, applicantId);
+        await sql`
+          INSERT INTO msg.conversation_message (id, thread_id, applicant_id, channel, direction, content_scrubbed, idempotency_key)
+          VALUES (${this.ids.next()}::uuid, ${threadId}::uuid, ${applicantId}::uuid, 'WEB', 'INBOUND', ${claim.scrubbedText},
+                  ${claim.inboundKey})
+          ON CONFLICT (idempotency_key) DO NOTHING`.execute(trx);
+      }
       await sql`
         UPDATE econ.counselor_usage
            SET reserved_usd_micros = reserved_usd_micros + ${TURN_RESERVE_MICROS}, turns = turns + 1, updated_at = now()
@@ -175,6 +190,38 @@ export class KyselyCounselorStore implements CounselorStore {
            AND season_code IS NOT DISTINCT FROM ${season}`.execute(trx);
       return { kind: 'ADMITTED', ticket: { applicantId, dayUtc: today, phase, seasonCode: season } };
     });
+  }
+
+  /**
+   * The state of an inbound key already stored for this applicant: its reply (`REPLAY`), a claim younger than the window and without a reply
+   * (`IN_FLIGHT`), or nothing / an abandoned claim (`undefined`: admit it; the stale reservation of the crashed turn stays charged, F-14).
+   */
+  private async priorClaim(
+    trx: Trx,
+    applicantId: string,
+    inboundKey: string,
+  ): Promise<AdmissionOutcome | undefined> {
+    const answered = (
+      await sql<{ content_scrubbed: string; claim_validator_result: string; is_ai_generated: boolean }>`
+        SELECT content_scrubbed, claim_validator_result, is_ai_generated FROM msg.conversation_message
+         WHERE applicant_id = ${applicantId}::uuid AND idempotency_key = ${`out:${inboundKey}`}`.execute(trx)
+    ).rows[0];
+    if (answered !== undefined)
+      return {
+        kind: 'REPLAY',
+        reply: {
+          text: answered.content_scrubbed,
+          result: claimResultOf(answered.claim_validator_result),
+          isAiGenerated: answered.is_ai_generated,
+        },
+      };
+    const claimed = (
+      await sql<{ fresh: boolean }>`
+        SELECT created_at > now() - make_interval(secs => ${CLAIM_WINDOW_SECONDS}) AS fresh
+          FROM msg.conversation_message
+         WHERE applicant_id = ${applicantId}::uuid AND idempotency_key = ${inboundKey}`.execute(trx)
+    ).rows[0];
+    return claimed?.fresh === true ? { kind: 'IN_FLIGHT' } : undefined;
   }
 
   async settle(ticket: AdmissionTicket, measuredMicros: number): Promise<void> {

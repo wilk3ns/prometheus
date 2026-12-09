@@ -35,9 +35,25 @@ export interface AdmissionTicket {
   readonly seasonCode: string | null;
 }
 
+/**
+ * The web turn's claim on its own idempotency key. It is taken in the SAME transaction (and under the same per-applicant lock) as the quota
+ * reservation, so two concurrent requests with one `Idempotency-Key` can never both reach the model.
+ */
+export interface InboundClaim {
+  readonly inboundKey: string;
+  readonly scrubbedText: string;
+}
+
 export type AdmissionOutcome =
   | { readonly kind: 'ADMITTED'; readonly ticket: AdmissionTicket }
-  | { readonly kind: 'DENIED'; readonly reason: QuotaDenial };
+  | { readonly kind: 'DENIED'; readonly reason: QuotaDenial }
+  /** The key was answered between the first read and the claim: return that reply, 0 calls. */
+  | { readonly kind: 'REPLAY'; readonly reply: StoredReply }
+  /** The key is being answered right now (claimed less than `CLAIM_WINDOW_SECONDS` ago, no reply yet): the caller retries. */
+  | { readonly kind: 'IN_FLIGHT' };
+
+/** A claim without a reply older than this is an abandoned turn (crashed process): a retry may be admitted again. Longer than the worst-case turn. */
+export const CLAIM_WINDOW_SECONDS = 60;
 
 export interface GroundedSource {
   readonly kind: string;
@@ -69,8 +85,11 @@ export interface CounselorStore {
     readonly inboundKey: string;
     readonly scrubbedText: string;
   }): Promise<void>;
-  /** TC-19 F-14: one transaction under an advisory lock; on admit the full turn budget is reserved. */
-  admit(applicantId: string): Promise<AdmissionOutcome>;
+  /**
+   * TC-19 F-14: one transaction under an advisory lock; on admit the full turn budget is reserved. With a `claim` (web) the inbound message is
+   * stored in the same transaction as the reservation: a key that is already claimed returns `REPLAY` or `IN_FLIGHT` before any quota is read.
+   */
+  admit(applicantId: string, claim?: InboundClaim): Promise<AdmissionOutcome>;
   /** `reserved -= 3000; spent += measuredMicros`. */
   settle(ticket: AdmissionTicket, measuredMicros: number): Promise<void>;
   /** Stores the reply under `out:<inboundKey>`; idempotent (a second call returns the first). */
@@ -129,7 +148,7 @@ export interface AllowHostsSource {
 export interface TurnRequest {
   readonly applicantId: string;
   readonly channel: Channel;
-  /** `web:in:<key>` or `tg:in:<update id>`: one turn per key, whatever the retries. */
+  /** `web:in:<applicant id>:<key>` (scoped to the applicant: another account's key can never collide) or `tg:in:<update id>`: one turn per key. */
   readonly inboundKey: string;
   readonly locale: Locale;
   /** Already PII-scrubbed. */
@@ -147,6 +166,8 @@ export type TurnResult =
     }
   /** A human owns the thread: the message is stored, 0 model calls, no reply. */
   | { readonly kind: 'TAKEOVER' }
+  /** The same web `Idempotency-Key` is being answered by another request right now (HTTP 409 `IDEMPOTENCY_IN_PROGRESS`, `Retry-After`). */
+  | { readonly kind: 'IN_FLIGHT'; readonly retryAfterSeconds: number }
   /** Nothing was sent and no model was called. `BURST` is the 6/min limit (HTTP 429). */
   | {
       readonly kind: 'THROTTLED';

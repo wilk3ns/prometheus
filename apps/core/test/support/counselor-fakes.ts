@@ -7,6 +7,7 @@ import {
   type AdmissionOutcome,
   type AdmissionTicket,
   type CardView,
+  type InboundClaim,
   type CounselorFactsPort,
   type CounselorGlobalGate,
   type CounselorModelPort,
@@ -41,6 +42,9 @@ export class MemoryCounselorStore implements CounselorStore {
   spentAndReserved = 0;
   settled: number[] = [];
   admits = 0;
+  /** The claims `admit` was given (`undefined` for a Telegram turn), and an outcome to force (a concurrent duplicate of the same key). */
+  claims: Array<InboundClaim | undefined> = [];
+  forcedAdmission: AdmissionOutcome | undefined;
 
   readState(_a: string, key: string): Promise<ThreadState> {
     const answered = this.replies.get(`out:${key}`);
@@ -59,8 +63,10 @@ export class MemoryCounselorStore implements CounselorStore {
     this.inbound.push({ key: args.inboundKey, text: args.scrubbedText });
     return Promise.resolve();
   }
-  admit(applicantId: string): Promise<AdmissionOutcome> {
+  admit(applicantId: string, claim?: InboundClaim): Promise<AdmissionOutcome> {
     this.admits += 1;
+    this.claims.push(claim);
+    if (this.forcedAdmission !== undefined) return Promise.resolve(this.forcedAdmission);
     const decision = admitTurn({
       phase: this.phase,
       dailyTurns: this.dailyTurns,
@@ -103,7 +109,7 @@ export class MemoryCounselorStore implements CounselorStore {
 }
 
 export class ScriptedModel implements CounselorModelPort {
-  calls: Array<{ kind: 'answer' | 'repair'; input: TurnInput; codes?: readonly string[] }> = [];
+  calls: Array<{ kind: 'answer' | 'repair'; callKey: string; input: TurnInput; codes?: readonly string[] }> = [];
   constructor(
     private readonly answers: Array<ModelOutcome | (() => ModelOutcome)>,
     private readonly size: (i: TurnInput) => number = (i) =>
@@ -114,12 +120,12 @@ export class ScriptedModel implements CounselorModelPort {
     if (a === undefined) return { ok: false, costUsd: 0 };
     return typeof a === 'function' ? a() : a;
   }
-  answer(t: { input: TurnInput }): Promise<ModelOutcome> {
-    this.calls.push({ kind: 'answer', input: t.input });
+  answer(t: { callKey: string; input: TurnInput }): Promise<ModelOutcome> {
+    this.calls.push({ kind: 'answer', callKey: t.callKey, input: t.input });
     return Promise.resolve(this.next());
   }
-  repair(t: { input: TurnInput; codes: readonly string[] }): Promise<ModelOutcome> {
-    this.calls.push({ kind: 'repair', input: t.input, codes: t.codes });
+  repair(t: { callKey: string; input: TurnInput; codes: readonly string[] }): Promise<ModelOutcome> {
+    this.calls.push({ kind: 'repair', callKey: t.callKey, input: t.input, codes: t.codes });
     return Promise.resolve(this.next());
   }
   sizeOf(input: TurnInput): number {

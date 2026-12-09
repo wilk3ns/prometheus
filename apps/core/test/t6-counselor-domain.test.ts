@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { officialDate } from '../src/modules/counselor/domain/official-time.js';
 import {
   COUNSELOR_LIMITS,
   MAX_CARDS_PER_TURN,
@@ -98,6 +99,25 @@ describe('[T6-M-B1][F-12.2] the deterministic Slice Card selector', () => {
   it('two programmes of one university share its tuition / dorms cards', () => {
     const refs = selectCardRefs([P1, { ...P1, specId: 'spec-3' }], 'tuition and dorm');
     expect(refs.filter((r) => r.kind === 'tuition_aid')).toHaveLength(1);
+  });
+});
+
+describe('[T6-M-B1-C1][reviewer M-4 / architect L-2] a deadline is the calendar day of the university country, not the UTC day', () => {
+  it.each([
+    ['2027-01-14T23:00:00Z', 'IT', '2027-01-15'], // 15 January 00:00 Rome (CET)
+    ['2027-07-14T22:00:00Z', 'IT', '2027-07-15'], // 15 July 00:00 Rome (CEST)
+    ['2027-01-15T22:59:00Z', 'IT', '2027-01-15'], // 23:59 Rome
+    ['2027-01-15T23:00:00Z', 'IT', '2027-01-16'],
+    ['2027-03-14T23:30:00Z', 'PL', '2027-03-15'],
+    ['2027-03-14T21:30:00Z', 'TR', '2027-03-15'], // UTC+3 all year
+    ['2027-03-14T23:30:00Z', null, '2027-03-14'], // unknown country: UTC
+    ['2027-03-14T23:30:00Z', 'XX', '2027-03-14'],
+  ])('%s in %s is %s', (iso, country, day) => {
+    expect(officialDate(new Date(iso), country)).toBe(day);
+  });
+
+  it('a missing instant stays missing', () => {
+    expect(officialDate(null, 'IT')).toBeNull();
   });
 });
 

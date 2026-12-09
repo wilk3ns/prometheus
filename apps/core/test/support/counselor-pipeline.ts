@@ -7,6 +7,7 @@ import {
   type UsageRecord,
 } from '@prometheus/ai';
 import { MemoryRateLimiter } from '@prometheus/infra-adapters/local';
+import { sha256Hex } from '@prometheus/kernel';
 import {
   CounselorService,
   type AccountFacts,
@@ -147,7 +148,7 @@ export async function runPipeline(args: {
     scrubbedText: args.question,
   });
   if (out.kind !== 'REPLY') throw new Error(`expected a reply, got ${out.kind}`);
-  const budget = economics.budgets.get(`counselor:${APPLICANT}:web:in:eval`);
+  const budget = economics.budgets.get(`counselor:${sha256Hex('web:in:eval').slice(0, 48)}`);
   return {
     text: out.text,
     result: out.result,
