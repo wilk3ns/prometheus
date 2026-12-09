@@ -290,9 +290,9 @@ describe('[T6-M-A2] Telegram bot channel', () => {
       adminSql(
         `UPDATE identity.applicant SET telegram_link_expires_at = now() - interval '1 second' WHERE id = '${s.applicantId}'`,
       );
-      const chat = newChat();
-      await post(text(chat, `/start ${token}`));
-      await post(text(chat, `/start ${'A'.repeat(43)}`));
+      // one static reply per chat per 10 minutes: the unknown token comes from a second chat
+      await post(text(newChat(), `/start ${token}`));
+      await post(text(newChat(), `/start ${'A'.repeat(43)}`));
       expect(
         student()
           .log()
@@ -409,6 +409,30 @@ describe('[T6-M-A2] Telegram bot channel', () => {
       ).toBe('TELEGRAM|INBOUND|true|false');
       // the M-A2 counselor is a stub: nothing is answered
       expect(student().log().messages).toHaveLength(0);
+    });
+  });
+
+  describe('[M-B1 hardening] per-chat flood limits over the real limiter', () => {
+    it('the 21st update of a minute from one chat is RATE_LIMITED (200, nothing claimed); another chat is unaffected', async () => {
+      const chat = newChat();
+      for (let i = 0; i < 20; i += 1)
+        expect((await post(text(chat, `q ${i}`))).json['outcome']).toBe('PROCESSED');
+      const over = text(chat, 'q 21');
+      expect(await post(over)).toEqual({ status: 200, json: { outcome: 'RATE_LIMITED' } });
+      expect(
+        adminSql(`SELECT count(*) FROM msg.telegram_update_dedupe WHERE update_id = ${over.update_id}`),
+      ).toBe('0');
+      expect((await post(text(newChat(), 'hello'))).json['outcome']).toBe('PROCESSED');
+    });
+
+    it('an unlinked chat gets one static reply per 10 minutes: its 20 texts are answered once', async () => {
+      const chat = newChat();
+      for (let i = 0; i < 5; i += 1) await post(text(chat, `hello ${i}`));
+      expect(
+        student()
+          .log()
+          .messages.filter((m) => m.chatId === String(chat)),
+      ).toHaveLength(1);
     });
   });
 
@@ -540,13 +564,13 @@ describe('[T6-M-A2] Telegram bot channel', () => {
       ).toBe(true);
     });
 
-    it('[M-A2-6] the cap holds under concurrent deliveries (an advisory lock per applicant): 25 simultaneous photos mint exactly 10 links', async () => {
+    it('[M-A2-6] the cap holds under concurrent deliveries (an advisory lock per applicant): 18 simultaneous photos mint exactly 10 links (18 stays under the 20 updates/min chat limit)', async () => {
       const { s, chat } = await linked('tg-media-race');
-      await Promise.all(Array.from({ length: 25 }, () => post(message(chat, { photo: [{ file_id: 'x' }] }))));
+      await Promise.all(Array.from({ length: 18 }, () => post(message(chat, { photo: [{ file_id: 'x' }] }))));
       expect(
         adminSql(`SELECT count(*) FROM msg.vault_upload_deeplink WHERE applicant_id = '${s.applicantId}'`),
       ).toBe('10');
-      expect(student().log().messages).toHaveLength(25);
+      expect(student().log().messages).toHaveLength(18);
     });
   });
 

@@ -54,6 +54,11 @@ const CoreEnv = z.object({
   VAULT_EXPORTS_BUCKET: z.string().min(3).default('exports'),
   /** Public origin of the student app (magic links point at `${origin}/auth/magic#token=...`). */
   APP_PUBLIC_ORIGIN: z.url({ protocol: /^https?$/ }).default('http://localhost:5173'),
+  /** Username of the student bot (no `@`): the `/cmd@bot` suffix Telegram appends in groups and the `t.me` deep link are derived from it. */
+  TELEGRAM_BOT_USERNAME: z
+    .string()
+    .regex(/^[A-Za-z][A-Za-z0-9_]{4,31}$/)
+    .default('PrometheusEduBot'),
   /** Header carrying the client IP when behind a trusted proxy (Cloudflare: `cf-connecting-ip`); unset = socket. */
   CLIENT_IP_HEADER: z
     .string()
@@ -200,6 +205,7 @@ export interface CoreConfig {
   readonly features: { readonly essayReview: boolean };
   readonly publicBaseDomain: string;
   readonly appPublicOrigin: string;
+  readonly telegramBotUsername: string;
   readonly clientIpHeader: string | undefined;
   readonly mockOidcUrl: string;
   readonly oidcClientIds: { readonly GOOGLE: readonly string[]; readonly APPLE: readonly string[] };
@@ -266,6 +272,7 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
     features: { essayReview: e.FEATURE_ESSAY_REVIEW === 'on' },
     publicBaseDomain: e.PUBLIC_BASE_DOMAIN,
     appPublicOrigin: e.APP_PUBLIC_ORIGIN.replace(/\/$/, ''),
+    telegramBotUsername: e.TELEGRAM_BOT_USERNAME,
     clientIpHeader: e.CLIENT_IP_HEADER,
     mockOidcUrl: e.MOCK_OIDC_URL,
     oidcClientIds: { GOOGLE: e.GOOGLE_OIDC_CLIENT_IDS, APPLE: e.APPLE_OIDC_CLIENT_IDS },

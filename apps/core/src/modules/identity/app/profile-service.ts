@@ -29,6 +29,8 @@ export interface ProfileServiceDeps {
   readonly crypto: IdentityCrypto;
   readonly rateLimit: RateLimitPort;
   readonly clock: ClockPort;
+  /** `https://t.me/<bot username>`: the deep link's prefix, built from config. */
+  readonly telegramBotUrl: string;
   readonly cleanupHooks: readonly AccountCleanupHook[];
   /** The payment side of U-2 (see {@link AccountEraser}). */
   readonly eraser: AccountEraser;
@@ -52,7 +54,6 @@ export interface AutoEraseReport {
 const AUTO_ERASE_SCAN_CAP = 500;
 
 export const TELEGRAM_LINK_TTL_MS = 10 * 60_000;
-export const TELEGRAM_BOT_URL = 'https://t.me/PrometheusEduBot';
 
 export function profileView(a: ApplicantRow) {
   return {
@@ -194,7 +195,7 @@ export class ProfileService {
     const token = this.deps.crypto.newToken();
     const expiresAt = new Date(this.deps.clock.now().getTime() + TELEGRAM_LINK_TTL_MS);
     await this.deps.store.setTelegramLink(applicantId, sha256Hex(token), expiresAt);
-    return { deep_link: `${TELEGRAM_BOT_URL}?start=${token}`, expires_at: expiresAt.toISOString() };
+    return { deep_link: `${this.deps.telegramBotUrl}?start=${token}`, expires_at: expiresAt.toISOString() };
   }
 
   /**

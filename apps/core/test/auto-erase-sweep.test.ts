@@ -85,6 +85,7 @@ function serviceOf(w: World, opts: { readonly pagesIgnoreCursor?: boolean } = {}
     crypto: {} as unknown as IdentityCrypto,
     rateLimit: {} as unknown as RateLimitPort,
     clock: { now: () => NOW },
+    telegramBotUrl: 'https://t.me/TestBot',
     cleanupHooks: [],
     eraser,
     erasureParticipants: [],

@@ -301,6 +301,7 @@ export async function openCoreRuntime(
     crypto,
     rateLimit: adapters.rateLimit,
     clock,
+    telegramBotUrl: `https://t.me/${config.telegramBotUsername}`,
     // U-2 sequence (owned by ProfileService): eraser.prepare (D1, quotes, D2, D3a) -> these hooks -> eraser.finalize (D3b)
     cleanupHooks: [
       voiceCleanupHook(intakeStore, workflow),

@@ -146,34 +146,41 @@ export type TextCommand =
 const STOP_WORDS: ReadonlySet<string> = new Set(['stop', 'dayandir', 'стоп']);
 
 const EDGE_NOISE = /^[\p{P}\p{S}\p{Z}\s]+|[\p{P}\p{S}\p{Z}\s]+$/gu;
+/** Format characters (zero-width space / joiner, BOM, soft hyphen, BiDi marks): invisible, so a keyboard or a paste can add them anywhere. */
+const FORMAT_CHARS = /\p{Cf}/gu;
+
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
+
+/** `@botname` at the end of a command word: the suffix Telegram appends in a group. Case-insensitive, built from the configured username. */
+const botSuffixOf = (botUsername: string): RegExp => new RegExp(`@${escapeRegExp(botUsername)}$`, 'i');
 
 /**
- * The opt-out spelling of a whole message, or `undefined` when it is not one token: NFKC (width and compatibility forms), surrounding
- * whitespace, punctuation and symbols (emoji, the `/` of a command) trimmed, the `@botname` suffix of a group-style command dropped, then
- * a case fold that treats the Azerbaijani dotted capital I (U+0130) as `i`; the dotless `ı` is folded to `i` as well, so every
- * spelling of DAYANDIR meets the one list entry.
+ * The opt-out spelling of a whole message, or `undefined` when it is not one token: NFKC (width and compatibility forms), invisible format
+ * characters (Cf) removed wherever they sit, surrounding whitespace, punctuation and symbols (emoji, the `/` of a command) trimmed, the
+ * `@botname` suffix of a group-style command dropped, then a case fold that treats the Azerbaijani dotted capital I (U+0130) as `i`; the
+ * dotless `ı` is folded to `i` as well, so every spelling of DAYANDIR meets the one list entry.
  */
-function stopCandidate(text: string): string | undefined {
-  const edged = text.normalize('NFKC').replace(EDGE_NOISE, '');
+function stopCandidate(text: string, botSuffix: RegExp): string | undefined {
+  const edged = text.normalize('NFKC').replace(FORMAT_CHARS, '').replace(EDGE_NOISE, '');
   if (/[\s\p{Z}]/u.test(edged)) return undefined;
-  return edged
-    .replace(/@PrometheusEduBot$/i, '')
-    .replace(/\u0130/g, 'i')
-    .toLowerCase()
-    .replace(/\u0307/g, '')
-    .replace(/\u0131/g, 'i');
+  return edged.replace(botSuffix, '').replace(/İ/g, 'i').toLowerCase().replace(/̇/g, '').replace(/ı/g, 'i');
 }
 
-export function parseTextCommand(text: string): TextCommand {
+/** The key `recordInboundTurn` stores a Telegram text under and the counselor turn is keyed by: one per update, so a retry never forks a turn. */
+export const inboundKeyOf = (updateId: number): string => `tg:in:${updateId}`;
+
+/** `botUsername` (no `@`) comes from config: a renamed bot keeps `/stop@newname` working. */
+export function parseTextCommand(text: string, botUsername: string): TextCommand {
+  const botSuffix = botSuffixOf(botUsername);
   const trimmed = text.trim();
   const [head = '', ...rest] = trimmed.split(/\s+/);
-  const command = head.replace(/@PrometheusEduBot$/i, '');
+  const command = head.replace(botSuffix, '');
   if (command === '/start') {
     const token = rest[0];
     return { kind: 'START', token: token !== undefined && LINK_TOKEN.test(token) ? token : undefined };
   }
   // the whole message is the word: "please stop sending" is a sentence for the counselor, not an opt-out
-  const word = stopCandidate(trimmed);
+  const word = stopCandidate(trimmed, botSuffix);
   if (word !== undefined && STOP_WORDS.has(word)) return { kind: 'STOP' };
   return { kind: 'PLAIN' };
 }

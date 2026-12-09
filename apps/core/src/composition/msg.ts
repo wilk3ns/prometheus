@@ -195,6 +195,8 @@ export async function wireMsg(deps: {
     store: telegramStore,
     counselor: new CounselorStub(),
     callbackKey: keys.telegramCallbackKey,
+    botUsername: deps.config.telegramBotUsername,
+    rateLimit: adapters.rateLimit,
     callbackActions: new Map([[MUTE_ACTION, reminderMute.callbackAction()]]),
     appPublicOrigin: deps.config.appPublicOrigin,
     newToken: () => randomBytes(32).toString('base64url'),

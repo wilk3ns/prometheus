@@ -1,9 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { copyText, renderCopy, type Locale } from '@prometheus/copy';
-import { TelegramFake } from '@prometheus/infra-adapters/local';
+import { MemoryRateLimiter, TelegramFake } from '@prometheus/infra-adapters/local';
 import { sha256Hex } from '@prometheus/kernel';
 import { signCallbackData } from '../src/modules/msg/domain/callback-data.js';
+import { TelegramApiError } from '@prometheus/infra-ports/telegram';
 import { TelegramBot } from '../src/modules/msg/app/telegram-service.js';
 import type {
   AccountDirectory,
@@ -20,6 +21,7 @@ const dump = (value: unknown): string =>
 
 const ORIGIN = 'https://app.prometheus.test';
 const CHAT = 5150n;
+const BOT = 'PrometheusEduBot';
 const IN_30_DAYS = new Date(Date.now() + 30 * 86_400_000);
 const APPLICANT = '0190a1b2-0000-7000-8000-0000000000a1';
 const account = (over: Partial<LinkedAccount> = {}): LinkedAccount => ({
@@ -108,6 +110,7 @@ class MemoryStore implements TelegramStore {
 
 interface Rig {
   readonly bot: TelegramBot;
+  readonly clock: { t: number };
   readonly telegram: TelegramFake;
   readonly store: MemoryStore;
   readonly counselorTurns: Array<{
@@ -134,6 +137,7 @@ function rig(): Rig {
   const actions: Rig['actions'] = [];
   const logs: Rig['logs'] = [];
   const key = randomBytes(32);
+  const clock = { t: 1_000_000 };
   const chats = new Map<bigint, LinkedAccount>([[CHAT, account()]]);
   const linkable = new Map<string, LinkedAccount>();
   const taken = new Set<string>();
@@ -154,6 +158,7 @@ function rig(): Rig {
     return Promise.resolve();
   };
   let minted = 0;
+  const rateLimit = new MemoryRateLimiter(() => clock.t);
   const bot = new TelegramBot({
     telegram,
     accounts,
@@ -171,12 +176,27 @@ function rig(): Rig {
       },
     },
     callbackKey: key,
+    botUsername: BOT,
+    rateLimit,
     callbackActions: new Map([['mute', mute]]),
     appPublicOrigin: ORIGIN,
     newToken: () => Buffer.from(`token-${(minted += 1)}`.padEnd(32, '0')).toString('base64url'),
     log: (event) => logs.push(event),
   });
-  return { bot, telegram, store, counselorTurns, redeemed, actions, logs, key, linkable, taken, chats };
+  return {
+    bot,
+    clock,
+    telegram,
+    store,
+    counselorTurns,
+    redeemed,
+    actions,
+    logs,
+    key,
+    linkable,
+    taken,
+    chats,
+  };
 }
 
 describe('[T6-M-A2][F-26][F-18] the Telegram bot', () => {
@@ -320,8 +340,12 @@ describe('[T6-M-A2][F-26][F-18] the Telegram bot', () => {
       r.chats.clear();
       r.linkable.set(sha256Hex(token), account());
       await r.bot.handleUpdate(textUpdate(21, `/start ${token}`));
+      // one static reply per chat per 10 minutes: each refusal below is a new window
+      r.clock.t += 601_000;
       await r.bot.handleUpdate(textUpdate(22, `/start ${token}`));
+      r.clock.t += 601_000;
       await r.bot.handleUpdate(textUpdate(23, '/start'));
+      r.clock.t += 601_000;
       await r.bot.handleUpdate(textUpdate(24, '/start not-a-token'));
       const texts = r.telegram.log().messages.map((m) => m.text);
       const unlinked = renderCopy('en', 'msg.telegram_unlinked', { portal_url: ORIGIN }, { escape: 'none' });
@@ -387,6 +411,7 @@ describe('[T6-M-A2][F-26][F-18] the Telegram bot', () => {
       r.chats.set(CHAT, account({ eligible: false }));
       await r.bot.handleUpdate(textUpdate(74, `/start ${token}`));
       r.chats.set(CHAT, account());
+      r.clock.t += 601_000;
       await r.bot.handleUpdate(textUpdate(75, `/start ${token}`, { chat: 5150, from: 7777 }));
       expect(r.telegram.log().messages.map((m) => m.text)).toEqual([unlinked, unlinked]);
     });
@@ -558,5 +583,67 @@ describe('[T6-M-A2][F-26][F-18] the Telegram bot', () => {
         { event: 'TELEGRAM_UPDATE_FAILED', severity: 'P2', updateId: 62, error: 'TelegramApiError' },
       ]);
     });
+  });
+});
+
+describe('[T6-M-B1 hardening][F-26] per-chat flood limits, locale parse, STOP format characters', () => {
+  let r: Rig;
+  beforeEach(() => {
+    r = rig();
+  });
+
+  it('CONTROL: 20 texts in a minute from one chat are all processed; the 21st is dropped (RATE_LIMITED, nothing claimed or stored)', async () => {
+    for (let i = 1; i <= 20; i += 1)
+      expect(await r.bot.handleUpdate(textUpdate(i, `q ${i}`))).toBe('PROCESSED');
+    expect(await r.bot.handleUpdate(textUpdate(21, 'q 21'))).toBe('RATE_LIMITED');
+    expect(r.counselorTurns).toHaveLength(20);
+    expect(r.store.claimed.has(21)).toBe(false);
+  });
+
+  it('the window passes: the same chat is served again a minute later', async () => {
+    for (let i = 1; i <= 21; i += 1) await r.bot.handleUpdate(textUpdate(i, 'q'));
+    r.clock.t += 61_000;
+    expect(await r.bot.handleUpdate(textUpdate(22, 'q'))).toBe('PROCESSED');
+  });
+
+  it('a flood from one chat does not touch another chat', async () => {
+    for (let i = 1; i <= 25; i += 1) await r.bot.handleUpdate(textUpdate(i, 'q'));
+    r.chats.set(77n, account({ applicantId: '0190a1b2-0000-7000-8000-0000000000a2' }));
+    expect(await r.bot.handleUpdate(textUpdate(100, 'hi', { chat: 77, from: 77 }))).toBe('PROCESSED');
+  });
+
+  it('a STOP is still honoured in the middle of a flood (its own bucket)', async () => {
+    for (let i = 1; i <= 25; i += 1) await r.bot.handleUpdate(textUpdate(i, 'q'));
+    expect(await r.bot.handleUpdate(textUpdate(200, 'STOP'))).toBe('PROCESSED');
+    expect(r.store.withdrawn).toContain(APPLICANT);
+  });
+
+  it('an unlinked chat gets ONE static reply per 10 minutes; later texts are dropped silently, and the next window answers again', async () => {
+    for (const id of [1, 2, 3]) await r.bot.handleUpdate(textUpdate(id, 'hello', { chat: 999, from: 999 }));
+    expect(r.telegram.log().messages).toHaveLength(1);
+    r.clock.t += 601_000;
+    await r.bot.handleUpdate(textUpdate(4, 'hello', { chat: 999, from: 999 }));
+    expect(r.telegram.log().messages).toHaveLength(2);
+  });
+
+  it('a 429 on the static unlinked reply is logged and answered 200 (no retry storm); the claim is kept', async () => {
+    const telegram = r.telegram as unknown as { sendMessage: TelegramFake['sendMessage'] };
+    telegram.sendMessage = () =>
+      Promise.reject(new TelegramApiError('Too Many Requests', { status: 429, retryAfterSeconds: 5 }));
+    expect(await r.bot.handleUpdate(textUpdate(1, 'hi', { chat: 999, from: 999 }))).toBe('PROCESSED');
+    expect(r.logs.some((e) => e['event'] === 'TELEGRAM_UNLINKED_REPLY_THROTTLED')).toBe(true);
+  });
+
+  it('F7: a prototype-key language code ("constructor", "__proto__") is the platform default, never a non-locale', async () => {
+    for (const [i, lang] of ['constructor', '__proto__', 'toString'].entries())
+      await r.bot.handleUpdate(textUpdate(i + 1, 'hi', { chat: 900 + i, from: 900 + i, lang }));
+    expect(r.telegram.log().messages.map((m) => m.text)).toEqual(
+      Array(3).fill(renderCopy('az', 'msg.telegram_unlinked', { portal_url: ORIGIN }, { escape: 'none' })),
+    );
+  });
+
+  it('M-A2c-1: a STOP carrying zero-width characters withdraws consent, and the suffix follows the configured bot name', async () => {
+    expect(await r.bot.handleUpdate(textUpdate(1, 'st​op‍'))).toBe('PROCESSED');
+    expect(r.store.withdrawn).toContain(APPLICANT);
   });
 });

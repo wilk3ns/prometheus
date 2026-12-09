@@ -1,4 +1,5 @@
 import { pgErrorCode, pgErrorConstraint, type Database } from '@prometheus/db';
+import { isLocale } from '@prometheus/copy';
 import { sql } from 'kysely';
 import { firstName } from '../domain/email.js';
 
@@ -20,10 +21,16 @@ interface AccountRow {
   readonly deletion_requested_at: Date | null;
 }
 
+/** The stored preference, parsed against the closed set; anything else (a legacy value) is the platform default. */
+const localeOf = (stored: string): TelegramLocale => {
+  const value = stored.trim();
+  return isLocale(value) ? value : 'az';
+};
+
 const accountOf = (r: AccountRow): TelegramAccount => ({
   applicantId: r.id,
   firstName: firstName(r.full_name_latin),
-  locale: r.preferred_language.trim() as TelegramLocale,
+  locale: localeOf(r.preferred_language),
   eligible: r.profile_completed_at !== null && r.deletion_requested_at === null,
 });
 

@@ -1,11 +1,13 @@
-import { copyText, renderCopy } from '@prometheus/copy';
+import { copyText, isLocale, renderCopy } from '@prometheus/copy';
+import type { RateLimitPort } from '@prometheus/infra-ports';
 import { sha256Hex } from '@prometheus/kernel';
-import { undeliverableClassOf, type TelegramPort } from '@prometheus/infra-ports/telegram';
+import { TelegramApiError, undeliverableClassOf, type TelegramPort } from '@prometheus/infra-ports/telegram';
 import { verifyCallbackData } from '../domain/callback-data.js';
 import { scrubText } from '../domain/pii-scrubber.js';
 import {
   MAX_TEXT_CHARS,
   classifyUpdate,
+  inboundKeyOf,
   parseTextCommand,
   type ClassifiedUpdate,
 } from '../domain/telegram-update.js';
@@ -19,7 +21,15 @@ import type {
 } from './telegram-ports.js';
 
 /** `UNDELIVERABLE`: Telegram permanently refused the reply (bot blocked, chat gone); the claim is kept and Telegram must not retry. */
-export type UpdateOutcome = 'PROCESSED' | 'DUPLICATE' | 'IGNORED' | 'UNDELIVERABLE';
+export type UpdateOutcome = 'PROCESSED' | 'DUPLICATE' | 'IGNORED' | 'UNDELIVERABLE' | 'RATE_LIMITED';
+
+/**
+ * Per-chat flood limits (architect MA2-C1): 20 updates a minute per chat (a STOP has its own bucket of the same size, so a flood of other
+ * text never starves an opt-out), and one static "unlinked" reply per chat every 10 minutes. Over a limit the update is dropped and
+ * answered 200, so Telegram does not retry it.
+ */
+export const CHAT_UPDATE_LIMIT = { limit: 20, windowSeconds: 60 } as const;
+export const UNLINKED_REPLY_COOLDOWN_MS = 10 * 60 * 1000;
 
 export interface TelegramBotDeps {
   readonly telegram: TelegramPort;
@@ -27,6 +37,9 @@ export interface TelegramBotDeps {
   readonly store: TelegramStore;
   readonly counselor: CounselorTurnPort;
   readonly callbackKey: Buffer;
+  /** Username of the bot without `@` (from config): the `/cmd@bot` suffix of a group-style command. */
+  readonly botUsername: string;
+  readonly rateLimit: RateLimitPort;
   /** The clock the callback replay bound is read against. */
   readonly now: () => Date;
   /** Actions a signed button may trigger, by action token. */
@@ -39,13 +52,12 @@ export interface TelegramBotDeps {
   readonly log: (event: Record<string, unknown>) => void;
 }
 
-const LOCALE_OF_LANGUAGE: Readonly<Record<string, Locale>> = { az: 'az', ru: 'ru', en: 'en' };
 /** An unlinked chat has no stored preference: Telegram's UI language picks one of the three product locales; the platform default is Azerbaijani. */
 const DEFAULT_LOCALE: Locale = 'az';
 
 function localeOfTelegram(languageCode: string | undefined): Locale {
   const base = languageCode?.toLowerCase().split('-')[0] ?? '';
-  return LOCALE_OF_LANGUAGE[base] ?? DEFAULT_LOCALE;
+  return isLocale(base) ? base : DEFAULT_LOCALE;
 }
 
 /**
@@ -60,6 +72,7 @@ export class TelegramBot {
   async handleUpdate(raw: unknown): Promise<UpdateOutcome> {
     const update = classifyUpdate(raw);
     if (update.kind === 'IGNORED') return 'IGNORED';
+    if (!(await this.withinChatLimit(update))) return 'RATE_LIMITED';
     if (!(await this.d.store.claimUpdate(update.updateId))) return 'DUPLICATE';
     try {
       await this.dispatch(update);
@@ -88,6 +101,24 @@ export class TelegramBot {
     await this.d.store.completeUpdate(update.updateId);
     this.d.log({ event: 'TELEGRAM_UPDATE', updateId: update.updateId, kind: update.kind });
     return 'PROCESSED';
+  }
+
+  /** Counted before the claim, so a flood costs one Valkey hit per update and no database write. A limiter outage fails open: the counselor has its own durable quotas. */
+  private async withinChatLimit(update: Exclude<ClassifiedUpdate, { kind: 'IGNORED' }>): Promise<boolean> {
+    const stop = update.kind === 'TEXT' && parseTextCommand(update.text, this.d.botUsername).kind === 'STOP';
+    const key = `tg:${stop ? 'stop' : 'upd'}:${update.chatId}`;
+    try {
+      const decision = await this.d.rateLimit.hit(
+        key,
+        CHAT_UPDATE_LIMIT.limit,
+        CHAT_UPDATE_LIMIT.windowSeconds,
+      );
+      if (!decision.allowed) this.d.log({ event: 'TELEGRAM_CHAT_RATE_LIMITED', updateId: update.updateId });
+      return decision.allowed;
+    } catch {
+      this.d.log({ event: 'TELEGRAM_RATE_LIMITER_DOWN', severity: 'P2', updateId: update.updateId });
+      return true;
+    }
   }
 
   private async dispatch(update: Exclude<ClassifiedUpdate, { kind: 'IGNORED' }>): Promise<void> {
@@ -122,7 +153,7 @@ export class TelegramBot {
   }
 
   private async text(update: Extract<ClassifiedUpdate, { kind: 'TEXT' }>): Promise<void> {
-    const command = parseTextCommand(update.text);
+    const command = parseTextCommand(update.text, this.d.botUsername);
     // the link is only redeemable from the student's OWN private chat
     const ownChat = update.fromId === update.chatId;
     if (command.kind === 'START') {
@@ -161,7 +192,7 @@ export class TelegramBot {
       scrubbedText,
     });
     await this.d.counselor.handleTurn({
-      inboundKey: `tg:in:${update.updateId}`,
+      inboundKey: inboundKeyOf(update.updateId),
       applicantId: account.applicantId,
       chatId: update.chatId,
       locale: account.locale,
@@ -193,11 +224,36 @@ export class TelegramBot {
     await this.d.telegram.answerCallbackQuery(update.callbackQueryId);
   }
 
-  private sendUnlinked(chatId: bigint, locale: Locale): Promise<void> {
-    return this.send(
-      chatId,
-      renderCopy(locale, 'msg.telegram_unlinked', { portal_url: this.d.appPublicOrigin }, { escape: 'none' }),
-    );
+  /**
+   * At most one static reply per chat per 10 minutes. The cooldown starts only AFTER the reply was accepted, so a failed send that Telegram
+   * retries is still answered; a 429 on the reply is logged and swallowed (a retry would only feed the flood).
+   */
+  private async sendUnlinked(chatId: bigint, locale: Locale): Promise<void> {
+    const key = `tg:unl:${chatId}`;
+    try {
+      if (await this.d.rateLimit.cooldownActive(key)) return;
+    } catch {
+      this.d.log({ event: 'TELEGRAM_RATE_LIMITER_DOWN', severity: 'P2' });
+      return;
+    }
+    try {
+      await this.send(
+        chatId,
+        renderCopy(
+          locale,
+          'msg.telegram_unlinked',
+          { portal_url: this.d.appPublicOrigin },
+          { escape: 'none' },
+        ),
+      );
+    } catch (error) {
+      if (!(error instanceof TelegramApiError) || error.status !== 429) throw error;
+      this.d.log({ event: 'TELEGRAM_UNLINKED_REPLY_THROTTLED', severity: 'P3' });
+      return;
+    }
+    await this.d.rateLimit.startCooldown(key, UNLINKED_REPLY_COOLDOWN_MS).catch(() => {
+      this.d.log({ event: 'TELEGRAM_RATE_LIMITER_DOWN', severity: 'P2' });
+    });
   }
 
   private async send(chatId: bigint, text: string): Promise<void> {

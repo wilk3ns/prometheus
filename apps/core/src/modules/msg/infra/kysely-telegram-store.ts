@@ -9,6 +9,7 @@ import {
   type UploadLinkRedemption,
 } from '../app/telegram-ports.js';
 import { ALL_MARKETING_KINDS, type ConsentLedgerHook } from '../app/ports.js';
+import { inboundKeyOf } from '../domain/telegram-update.js';
 import { withdrawMarketingIn } from './consent-withdrawal.js';
 
 /** At most this many live (unexpired, unconsumed) upload links per applicant: a flood of photos must not become a flood of rows. */
@@ -64,7 +65,7 @@ export class KyselyTelegramStore implements TelegramStore {
       await sql`
         INSERT INTO msg.conversation_message (id, thread_id, applicant_id, channel, direction, provider_msg_id, content_scrubbed, idempotency_key)
         VALUES (${this.ids.next()}::uuid, ${threadId}::uuid, ${turn.applicantId}::uuid, 'TELEGRAM', 'INBOUND',
-                ${`${turn.chatId}:${turn.messageId}`}, ${turn.scrubbedText}, ${`tg:in:${turn.updateId}`})
+                ${`${turn.chatId}:${turn.messageId}`}, ${turn.scrubbedText}, ${inboundKeyOf(turn.updateId)})
         ON CONFLICT DO NOTHING`.execute(trx);
     });
   }

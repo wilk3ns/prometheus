@@ -3,7 +3,9 @@ import { describe, expect, it } from 'vitest';
 import { signCallbackData, verifyCallbackData } from '../src/modules/msg/domain/callback-data.js';
 import { luhnValid, scrubText } from '../src/modules/msg/domain/pii-scrubber.js';
 import { verifySecretToken } from '../src/modules/msg/domain/telegram-secret.js';
-import { classifyUpdate, parseTextCommand } from '../src/modules/msg/domain/telegram-update.js';
+import { classifyUpdate, inboundKeyOf, parseTextCommand } from '../src/modules/msg/domain/telegram-update.js';
+
+const BOT = 'PrometheusEduBot';
 
 const PRIVATE_CHAT = { id: 4242, type: 'private' } as const;
 const FROM = { id: 4242, is_bot: false, language_code: 'ru' } as const;
@@ -158,11 +160,11 @@ describe('[T6-M-A2][F-26][F-18] parseTextCommand', () => {
   const token = randomBytes(32).toString('base64url');
 
   it('/start with a 256-bit base64url token is START with it; anything else after /start has no token', () => {
-    expect(parseTextCommand(`/start ${token}`)).toEqual({ kind: 'START', token });
-    expect(parseTextCommand(`/start@PrometheusEduBot ${token}`)).toEqual({ kind: 'START', token });
-    expect(parseTextCommand('/start')).toEqual({ kind: 'START', token: undefined });
-    expect(parseTextCommand('/start short')).toEqual({ kind: 'START', token: undefined });
-    expect(parseTextCommand(`/start ${token}x`)).toEqual({ kind: 'START', token: undefined });
+    expect(parseTextCommand(`/start ${token}`, BOT)).toEqual({ kind: 'START', token });
+    expect(parseTextCommand(`/start@PrometheusEduBot ${token}`, BOT)).toEqual({ kind: 'START', token });
+    expect(parseTextCommand('/start', BOT)).toEqual({ kind: 'START', token: undefined });
+    expect(parseTextCommand('/start short', BOT)).toEqual({ kind: 'START', token: undefined });
+    expect(parseTextCommand(`/start ${token}x`, BOT)).toEqual({ kind: 'START', token: undefined });
   });
 
   it.each([
@@ -177,7 +179,7 @@ describe('[T6-M-A2][F-26][F-18] parseTextCommand', () => {
     'стоп',
     '  STOP  ',
   ])('"%s" is STOP', (word) => {
-    expect(parseTextCommand(word)).toEqual({ kind: 'STOP' });
+    expect(parseTextCommand(word, BOT)).toEqual({ kind: 'STOP' });
   });
 
   // [T6 M-A2 cycle 1, reviewer M-2] NFKC, case fold with the Azerbaijani dotted/dotless i, surrounding whitespace and punctuation trimmed
@@ -197,7 +199,7 @@ describe('[T6-M-A2][F-26][F-18] parseTextCommand', () => {
     'stop \u{1F6D1}',
     '\n/Stop@PrometheusEduBot.\n',
   ])('[M-2] %j is STOP after normalisation', (word) => {
-    expect(parseTextCommand(word)).toEqual({ kind: 'STOP' });
+    expect(parseTextCommand(word, BOT)).toEqual({ kind: 'STOP' });
   });
 
   it('[M-2] CONTROL: more than one token, or a different word, is still PLAIN after normalisation', () => {
@@ -211,12 +213,37 @@ describe('[T6-M-A2][F-26][F-18] parseTextCommand', () => {
       '...',
       '!',
     ])
-      expect(parseTextCommand(text)).toEqual({ kind: 'PLAIN' });
+      expect(parseTextCommand(text, BOT)).toEqual({ kind: 'PLAIN' });
+  });
+
+  // [M-A2c-1] format characters (Cf) are invisible: zero-width space / joiner / BOM / BiDi marks anywhere in the word
+  it.each(['stop​', 'st​op', '​stop', 'STOP‍', '﻿/stop', 'dayan­dir', '‮стоп‬', '/sto⁠p'])(
+    '[M-A2c-1] %j is STOP with its format characters removed',
+    (word) => {
+      expect(parseTextCommand(word, BOT)).toEqual({ kind: 'STOP' });
+    },
+  );
+
+  it('[M-A2c-1] CONTROL: removing format characters does not merge two tokens, and a format character is no token separator', () => {
+    expect(parseTextCommand('stop​ stop', BOT)).toEqual({ kind: 'PLAIN' });
+    expect(parseTextCommand('please​stop', BOT)).toEqual({ kind: 'PLAIN' });
+  });
+
+  it('[M-A2c-1] the bot suffix comes from the configured username: a renamed bot works, the old name does not', () => {
+    expect(parseTextCommand('/stop@NewEduBot', 'NewEduBot')).toEqual({ kind: 'STOP' });
+    expect(parseTextCommand('/stop@newedubot', 'NewEduBot')).toEqual({ kind: 'STOP' });
+    expect(parseTextCommand('/stop@PrometheusEduBot', 'NewEduBot')).toEqual({ kind: 'PLAIN' });
+    const token = randomBytes(32).toString('base64url');
+    expect(parseTextCommand(`/start@NewEduBot ${token}`, 'NewEduBot')).toEqual({ kind: 'START', token });
+  });
+
+  it('inboundKeyOf is the one spelling of the per-update turn key', () => {
+    expect(inboundKeyOf(42)).toBe('tg:in:42');
   });
 
   it('CONTROL: a sentence that contains the word is PLAIN (a question for the counselor, not an opt-out)', () => {
     for (const text of ['please stop sending', 'stop it now', 'how do I stop', 'стоп-кран', 'hello', ''])
-      expect(parseTextCommand(text)).toEqual({ kind: 'PLAIN' });
+      expect(parseTextCommand(text, BOT)).toEqual({ kind: 'PLAIN' });
   });
 });
 
