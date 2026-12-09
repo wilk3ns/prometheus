@@ -1,16 +1,22 @@
+import { foldDecimalDigits, foldLookalikes } from './fold.js';
+
 /**
  * The pre-database text PII scrubber (TC-19 F-26, ENG-T6 section 4): runs on every inbound Telegram text BEFORE a `content_scrubbed` write
  * or any model call, so a student's FIN, passport number, IBAN or card number never reaches the database or a vendor. Pure. It errs on the
  * side of redacting: a string that merely looks like one of these identifiers is replaced too.
  *
  * Order matters: the longest identifiers go first, so a 7-character FIN pattern never carves a piece out of an IBAN.
- *   IBAN      2 letters, 2 digits, then the national part; spaces allowed between characters. The match is cut at the registry length of
- *             its country, so the words that follow an IBAN stay; a country outside the table is redacted only up to the first space
- *   PAN       13..19 digits (spaces and hyphens allowed between them) that pass the Luhn check
- *   PASSPORT  `AZE` + 8 digits; the 10-digit Russian domestic passport (series and number, spaces allowed: "45 06 123456"); 9
- *             alphanumerics containing at least one digit, as a whole word
+ *   IBAN      2 letters, 2 digits, then the national part; spaces, hyphens and dots allowed between characters. The match is cut at the
+ *             registry length of its country, so the words that follow an IBAN stay; a country outside the table is redacted only up to
+ *             the first separator
+ *   PAN       13..19 digits (up to three spaces, hyphens, dots, slashes, underscores, middle dots or bars, or one comma, between them) that
+ *             pass the Luhn check
+ *   PASSPORT  `AZE` (a space or hyphen allowed) + 8 digits; the 10-digit Russian domestic passport (series and number, spaces allowed:
+ *             "45 06 123456"); 9 alphanumerics containing at least one digit, as a whole word
  *   FIN       7 alphanumerics containing at least one digit, as a whole word (the Azerbaijani personal identification number), also
- *             when one space or hyphen splits it ("1AB 2C3D", "1AB-2C3D")
+ *             when ONE separator splits it ("1AB 2C3D", "1AB-2C3D", "1AB_2C3D", "1AB.2C3D", two spaces, a line break) and when it is spelled
+ *             out character by character ("5 A R X X K 7"). A digit of another script and a Cyrillic look-alike letter inside a short
+ *             token are read as the ASCII character they stand for (`foldDecimalDigits`, `foldLookalikes`)
  * The replacement tokens contain no digits.
  */
 export interface ScrubResult {
@@ -100,15 +106,29 @@ const IBAN_LENGTH: Readonly<Record<string, number>> = {
   XK: 20,
 };
 
-const IBAN = /\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]){11,34}/gi;
-const PAN_CANDIDATE = /(?<![\d-])\d(?:[ -]?\d){12,18}(?![\d-])/g;
-const AZE_PASSPORT = /\bAZE\d{8}\b/gi;
+/** What a sender puts inside an IBAN: a space, a hyphen or a dot. */
+const IBAN_SEPARATOR = /[ .-]/;
+const IBAN_SEPARATORS = /[ .-]/g;
+const IBAN = /\b[A-Z]{2}\d{2}(?:[ .-]?[A-Z0-9]){11,34}/gi;
+/** Between the digits of a card number: up to three spaces, hyphens, dots, slashes, underscores, middle dots, apostrophes or bars, or one comma. */
+const DIGIT_GAP = String.raw`(?:[\s.\-/_\u00b7\u2022'\u2019|\\]{0,3}|,)`;
+const PAN_CANDIDATE = new RegExp(String.raw`(?<![\d-])\d(?:${DIGIT_GAP}\d){12,18}(?![\d-])`, 'g');
+const AZE_PASSPORT = /\bAZE[ -]?\d{8}\b/gi;
 const RU_PASSPORT = /(?<![\d-])\d{2} ?\d{2} ?\d{6}(?![\d-])/g;
 const NINE = /\b(?=[A-Z0-9]*\d)[A-Z0-9]{9}\b/gi;
 const SEVEN = /\b(?=[A-Z0-9]*\d)[A-Z0-9]{7}\b/gi;
-/** Seven characters with ONE space or hyphen at any inner position ("1AB 2C3D", "1AB-2C3D"); a lookahead, so overlapping windows are all found. */
+/**
+ * Seven characters with ONE separator (up to three of a space, tab, line break, hyphen, dot or underscore) at any inner position ("1AB 2C3D",
+ * "1AB-2C3D", "1AB_2C3D", "1AB.2C3D", "1AB  2C3D", "5ARX<newline>XK7"); a lookahead, so overlapping windows are all found. The window is never
+ * entered from inside a word: `_` binds like a letter on the outside, so "plan_pro_2027" and "checkout_step_2" are not identifiers.
+ */
 const SPLIT_SEVEN = new RegExp(
-  String.raw`(?=(\b(?:${Array.from({ length: 6 }, (_, i) => `[A-Z0-9]{${i + 1}}[ -][A-Z0-9]{${6 - i}}`).join('|')})\b))`,
+  String.raw`(?=((?<![A-Z0-9_])(?:${Array.from({ length: 6 }, (_, i) => `[A-Z0-9]{${i + 1}}[\\s._-]{1,3}[A-Z0-9]{${6 - i}}`).join('|')})(?![A-Z0-9_])))`,
+  'gi',
+);
+/** Seven characters each set apart by a separator ("5 A R X X K 7"): an identifier spelled out. */
+const SPELLED_SEVEN = new RegExp(
+  String.raw`(?=((?<![A-Z0-9_])[A-Z0-9](?:[\s._-]{1,2}[A-Z0-9]){6}(?![A-Z0-9_])))`,
   'gi',
 );
 
@@ -122,6 +142,13 @@ function redactSplitFins(text: string, onRedact: () => void): string {
     const window = m[1] ?? '';
     if (/\d/.test(window)) spans.push({ start: m.index, end: m.index + window.length });
   }
+  for (const m of text.matchAll(SPELLED_SEVEN)) {
+    const window = m[1] ?? '';
+    // spelled out, a window must read like an identifier: letters AND digits
+    if (/\d/.test(window) && /[A-Z]/i.test(window))
+      spans.push({ start: m.index, end: m.index + window.length });
+  }
+  spans.sort((a, b) => a.start - b.start);
   let out = '';
   let cursor = 0;
   let open: { start: number; end: number } | undefined;
@@ -161,28 +188,36 @@ export function luhnValid(digits: string): boolean {
 function ibanEnd(match: string): number {
   const expected = IBAN_LENGTH[match.slice(0, 2).toUpperCase()];
   if (expected === undefined) {
-    const space = match.indexOf(' ');
+    const space = match.search(IBAN_SEPARATOR);
     return space === -1 ? match.length : space;
   }
   let counted = 0;
   for (let i = 0; i < match.length; i += 1) {
-    if (match[i] !== ' ') counted += 1;
+    if (!IBAN_SEPARATOR.test(match[i] ?? '')) counted += 1;
     if (counted === expected) return i + 1;
   }
   return match.length;
 }
 
-export function scrubText(input: string): ScrubResult {
-  const redactions = { iban: 0, pan: 0, passport: 0, fin: 0 };
-  let text = input.replace(IBAN, (match) => {
+/** Every IBAN (spaces, hyphens and dots allowed between its characters) replaced by `[IBAN]`; the words that follow it stay. */
+export function redactIbans(input: string, onRedact: () => void): string {
+  return input.replace(IBAN, (match) => {
     const end = ibanEnd(match);
-    const length = match.slice(0, end).replace(/ /g, '').length;
+    const length = match.slice(0, end).replace(IBAN_SEPARATORS, '').length;
     if (length < 15 || length > 34) return match;
-    redactions.iban += 1;
+    onRedact();
     return `[IBAN]${match.slice(end)}`;
   });
+}
+
+export function scrubText(input: string): ScrubResult {
+  const redactions = { iban: 0, pan: 0, passport: 0, fin: 0 };
+  // a digit of another script and a Cyrillic look-alike inside an identifier are read as the ASCII character they stand for
+  let text = redactIbans(foldLookalikes(foldDecimalDigits(input)), () => {
+    redactions.iban += 1;
+  });
   text = text.replace(PAN_CANDIDATE, (match) => {
-    const digits = match.replace(/[ -]/g, '');
+    const digits = match.replace(/\D/g, '');
     if (digits.length < 13 || digits.length > 19 || !luhnValid(digits)) return match;
     redactions.pan += 1;
     return '[CARD]';

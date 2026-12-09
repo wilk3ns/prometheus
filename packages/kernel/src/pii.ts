@@ -1,4 +1,5 @@
-import { luhnValid, scrubText } from './pii-scrubber.js';
+import { foldDecimalDigits, foldLookalikes } from './fold.js';
+import { luhnValid, redactIbans, scrubText } from './pii-scrubber.js';
 import { stripInvisible } from './text.js';
 
 /**
@@ -27,10 +28,12 @@ const URL_OR_PAY_PATH =
 const MRZ = /(?<![A-Z0-9<])(?=[A-Z0-9<]*<)[A-Z0-9<]{24,}(?![A-Z0-9<])/g;
 const EMAIL = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.[\p{L}]{2,}/gu;
 const PASSWORD =
-  /(?<![\p{L}])(?:passwords?|passwd|pwd|passcode|pin\s?code|парол[ьяюе]\p{L}*|пин[- ]?код|parol\p{L}*|şifr\p{L}*|sifr\p{L}*)(?![\p{L}])\s*(?:is|are|was|:|=|-|—|идет|это|budur|dir)?\s*[^\s,;]{1,64}/giu;
+  /(?<![\p{L}])(?:passwords?|passwd|pwd|passcode|pin\s?code|парол\p{L}*|пин[- ]?код|parol\p{L}*|şifr\p{L}*|sifr\p{L}*)(?![\p{L}])\s*(?:is|are|was|:|=|-|—|идет|это|budur|dir)?\s*[^\s,;]{1,64}/giu;
 const CVV =
   /(?<![\p{L}])(?:cvv2?|cvc2?|csc|cid|security\s+code|код\s+безопасности|təhlükəsizlik\s+kodu)(?![\p{L}])\s*(?:code|is|:|=|#|-)?\s*\d{3,4}(?!\d)/giu;
-const PHONE = /(?<![\p{L}\p{N}])\+?\(?\d[\d\s().-]{7,}\d(?![\p{L}\p{N}])/gu;
+/** Between the digits of a phone or card number: up to three spaces, brackets, dots, hyphens, slashes, underscores, middle dots, apostrophes or bars, or one comma. */
+const DIGIT_GAP = String.raw`(?:[\s().\-/_\u00b7\u2022'\u2019|\\]{0,3}|,)`;
+const PHONE = new RegExp(String.raw`(?<![\p{L}\p{N}])\+?\(?\d(?:${DIGIT_GAP}\d){8,}(?![\p{L}\p{N}])`, 'gu');
 const LONG_DIGITS = /\d{9,}/g;
 
 /** The text with every sensitive substring replaced by a digit-free token, and the kinds that were found. */
@@ -42,13 +45,16 @@ export function redactSensitiveText(input: string): RedactedText {
       return token;
     });
   // NFKC folds full-width and compatibility forms; the invisible characters a sender splices into an identifier are removed
-  let text = stripInvisible(input.normalize('NFKC'));
+  // (digits of other scripts, Arabic-Indic and Devanagari, are read as the ASCII digits they stand for)
+  let text = foldDecimalDigits(stripInvisible(input.normalize('NFKC')));
   text = swap(text, JWT, 'JWT', '[TOKEN]');
   text = swap(text, URL_OR_PAY_PATH, 'LINK', '[LINK]');
   text = swap(text, MRZ, 'MRZ', '[MRZ]');
   text = swap(text, EMAIL, 'EMAIL', '[EMAIL]');
   text = swap(text, PASSWORD, 'PASSWORD', '[SECRET]');
   text = swap(text, CVV, 'CVV', '[CVV]');
+  // an IBAN before the digit runs below: they would carve its digit tail out of "AZ21 NABZ 0000 ..." and leave the bank prefix
+  text = redactIbans(foldLookalikes(text), () => kinds.add('IBAN'));
   // a run of nine or more digits is a phone number or a card number: read FIRST (the msg scrubber's FIN rule would otherwise carve a piece out
   // of a spaced phone number and leave the rest), and a Luhn-valid run of 13..19 digits is named a card
   text = text.replace(PHONE, (match) => {

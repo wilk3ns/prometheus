@@ -86,3 +86,86 @@ describe('[T6-M-B2] normalizeRoutePath', () => {
     expect(normalizeRoutePath(`/${'a/'.repeat(400)}`).length).toBeLessThanOrEqual(256);
   });
 });
+
+/**
+ * [T6 M-B2 fix cycle 1][reviewer M-1][guardrails: FIN-FB-01 feedback holds no PII/PCI, analytics zero-PII gate] separators, digits of other scripts,
+ * look-alike letters: every spelling of a card, phone, FIN, IBAN, passport and password a person can type is read like its plain form.
+ */
+describe('[T6-M-B2-C1][M-1] scrubber bypasses are closed', () => {
+  const PAN = '4111 1111 1111 1111';
+  it.each<[string, string, SensitiveKind]>([
+    ['PAN with slashes', '4111/1111/1111/1111', 'CARD'],
+    ['PAN with underscores', '4111_1111_1111_1111', 'CARD'],
+    ['PAN with commas', '4111,1111,1111,1111', 'CARD'],
+    ['PAN with middle dots', '4111\u00b71111\u00b71111\u00b71111', 'CARD'],
+    ['PAN with a bar and a double space', '4111|1111  1111 | 1111', 'CARD'],
+    [
+      'PAN in Arabic-Indic digits',
+      '\u0664\u0661\u0661\u0661 \u0661\u0661\u0661\u0661 \u0661\u0661\u0661\u0661 \u0661\u0661\u0661\u0661',
+      'CARD',
+    ],
+    [
+      'PAN in Devanagari digits',
+      '\u096a\u0967\u0967\u0967-\u0967\u0967\u0967\u0967-\u0967\u0967\u0967\u0967-\u0967\u0967\u0967\u0967',
+      'CARD',
+    ],
+    [
+      'PAN in Bengali digits spliced with zero-width spaces',
+      '\u09ea\u09e7\u09e7\u09e7\u200b\u09e7\u09e7\u09e7\u09e7 \u09e7\u09e7\u09e7\u09e7 \u09e7\u09e7\u09e7\u09e7',
+      'CARD',
+    ],
+    ['phone with slashes', '994/50/123/45/67', 'PHONE'],
+    ['local phone with slashes', '050/123/45/67', 'PHONE'],
+    ['phone with underscores', '+994_50_123_45_67', 'PHONE'],
+    ['FIN with an underscore', 'fin 1AB_2C3D ok', 'FIN'],
+    ['FIN with a dot', 'fin 1AB.2C3D ok', 'FIN'],
+    ['FIN with two spaces', 'fin 1AB  2C3D ok', 'FIN'],
+    ['FIN split by a line break', 'fin 5ARX\nXK7 ok', 'FIN'],
+    ['FIN spelled out letter by letter', 'fin 5 A R X X K 7 ok', 'FIN'],
+    ['FIN with Cyrillic look-alike letters', 'fin 1\u0410\u04122\u04213D ok', 'FIN'],
+    ['FIN written all in look-alikes', 'fin 5\u0410\u0420\u0425\u041a7\u041c ok', 'FIN'],
+    ['passport with a hyphen', 'passport AZE-12345678', 'PASSPORT'],
+    ['hyphenated IBAN', 'AZ21-NABZ-0000-0000-1370-1000-1944 thanks', 'IBAN'],
+    ['dotted IBAN', 'AZ21.NABZ.0000.0000.1370.1000.1944 thanks', 'IBAN'],
+    ['spaced IBAN', 'AZ21 NABZ 0000 0000 1370 1000 1944 thanks', 'IBAN'],
+    ['bare Cyrillic password word', 'мой парол 12345', 'PASSWORD'],
+    ['bare Latin password word', 'parol 12345', 'PASSWORD'],
+  ])('%s is redacted (%s)', (_name, text, kind) => {
+    const out = redactSensitiveText(text);
+    expect(out.kinds, out.text).toContain(kind);
+    expect(out.text, out.text).not.toMatch(/\d{3}|NABZ|1AB|2C3D|XK7|12345|\u0410|\u0412|\u0421/u);
+  });
+
+  it('the IBAN is cut at its registry length: the words after it stay', () => {
+    expect(redactSensitiveText('AZ21-NABZ-0000-0000-1370-1000-1944 thanks a lot').text).toBe(
+      '[IBAN] thanks a lot',
+    );
+  });
+
+  it.each([
+    'I rated it 5 out of 5, will recommend',
+    'Fee 1,500 or 2,000 or 3,000 EUR',
+    'IELTS 6.5; 3.5 GPA; 12.5 ECTS; room 3.12',
+    'Lines 1, 2, 3, 4, 5, 6, 7, 8 were fine',
+    'step_2',
+    'checkout_step_2',
+    'plan_pro_2027',
+    'ab_test_3',
+    'v2.0.1',
+    'Кв 12 и дом 5, ответ был полезным',
+    'Cavab \u00e7ox faydal\u0131 idi: 5/5',
+    `${PAN.slice(0, 4)} is only a prefix`,
+  ])('CONTROL: %j is left untouched', (text) => {
+    expect(redactSensitiveText(text)).toEqual({ text, kinds: [] });
+  });
+
+  it('a look-alike letter in a plain Russian sentence is not changed (only a short token with a digit is read as an identifier)', () => {
+    const text =
+      'Спасибо, очень \u043f\u043e\u043b\u0435\u0437\u043d\u043e: \u0441\u0440\u043e\u043a 5 \u0434\u043d\u0435\u0439';
+    expect(redactSensitiveText(text).text).toBe(text);
+  });
+
+  it('KNOWN OVER-REDACTION: a seven-character identifier-shaped word with one separator (pro_2027) reads as a FIN, as pro-2027 always did', () => {
+    expect(redactSensitiveText('pro_2027').kinds).toEqual(['FIN']);
+  });
+});

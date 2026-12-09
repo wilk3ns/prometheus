@@ -19,7 +19,7 @@ const BARE_ASCII =
   /(?<![\p{L}\p{N}@])((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:xn--[a-z0-9-]{2,59}|[a-z]{2,63}))(?![\p{L}\p{N}])/gu;
 const BARE_UNICODE =
   /(?<![\p{L}\p{N}@])((?:[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?\.)+[\p{L}]{2,63})(?![\p{L}\p{N}])/gu;
-const DEFANGED_DOT = /[[({]\s?(?:\.|dot)\s?[\])}]/g;
+const DEFANGED_DOT = /\s?[[({]\s?(?:\.|dot)\s?[\])}]\s?/g;
 const TRAILING_PUNCTUATION = /[.,;:!?)\]}'"]+$/;
 
 function hostAllowed(host: string, allowHosts: ReadonlySet<string>): boolean {

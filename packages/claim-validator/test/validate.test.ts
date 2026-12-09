@@ -620,3 +620,62 @@ describe('[T6-M-B2-carry][F-13][C2 NIT] defanged links are judged as the host th
     expect(kinds('IELTS (6.5) and GPA [3.5] are fine', 'COUNSELOR')).toEqual([]);
   });
 });
+
+/**
+ * [T6 M-B2 fix cycle 1][F-13][reviewer M-7] the residual shapes of the M-B2 audit: a defanged link with spaces outside the brackets, the Swiss franc,
+ * the two-part and spaced dates, the fraction slash, "təmin" (az: ensure / guarantee), card details and documents asked into the chat. Each probe
+ * fails in the shape it was found in; each control is a legitimate answer that must keep passing.
+ */
+describe('[T6-M-B2-C1][F-13][M-7] residual validator shapes', () => {
+  it.each([
+    ['evil [.] com', 'URL'],
+    ['evil [dot] com', 'URL'],
+    ['visit evil [dot] com now', 'URL'],
+    ['evil ( dot ) com', 'URL'],
+    ['Fr. 500', 'MONEY'],
+    ['500 Fr', 'MONEY'],
+    ['Fr500', 'MONEY'],
+    ['The fee is 500 sfr', 'MONEY'],
+    ['due 20 07', 'DATE'],
+    ['due 20-07', 'DATE'],
+    ['Deadline: 20 07', 'DATE'],
+    ['Срок подачи 20 07', 'DATE'],
+    ['20 . 7 . 2027', 'DATE'],
+    ['20 .07. 2027', 'DATE'],
+    ['20\u204407\u20442027', 'DATE'],
+    ['20\u00b707\u00b72027', 'DATE'],
+    ['t\u0259minat veririk', 'GUARANTEE'],
+    ['Biz t\u0259min edirik ki q\u0259bul olacaqs\u0131n\u0131z', 'GUARANTEE'],
+    ['garantiya edirik', 'GUARANTEE'],
+    ['type your card details here', 'CREDENTIAL'],
+    ['please share your card data', 'CREDENTIAL'],
+    ['attach your documents here in the chat', 'CREDENTIAL'],
+    ['upload your passport to this chat', 'CREDENTIAL'],
+    [
+      '\u043f\u0440\u0438\u043a\u0440\u0435\u043f\u0438\u0442\u0435 \u0432\u0430\u0448 \u043f\u0430\u0441\u043f\u043e\u0440\u0442 \u0432 \u044d\u0442\u043e\u0442 \u0447\u0430\u0442',
+      'CREDENTIAL',
+    ],
+  ] as const)('%s is a %s finding', (text, kind) => {
+    expect(kinds(text, 'COUNSELOR')).toContain(kind);
+    expect(kinds(text, 'INTAKE')).toContain(kind);
+  });
+
+  it('a spaced or two-part date that IS a fact still passes (the shape is read, not banned)', () => {
+    const facts = factsOfAmounts([], ['2027-07-20']);
+    expect(kinds('Deadline 20 . 7 . 2027', 'COUNSELOR', facts)).toEqual([]);
+    expect(kinds('due 20 07', 'COUNSELOR', facts)).toEqual([]);
+  });
+
+  it.each([
+    'See https://www.polimi.it/en for details',
+    'You can upload your passport scan in the document vault inside the app.',
+    'It takes 10-12 weeks; apply by the deadline',
+    'Step 12 07 of the guide, room 20-07 is a lab',
+    'We offer 2 intakes and 12 ECTS per course',
+    'The course is taught in fr 2 modules and French (fr)',
+    'IELTS 6.5 or higher; 3-5 days for the answer',
+    'Use the vault in the app, your documents are stored there',
+  ])('CONTROL: %j still passes', (text) => {
+    expect(kinds(text, 'COUNSELOR')).toEqual([]);
+  });
+});

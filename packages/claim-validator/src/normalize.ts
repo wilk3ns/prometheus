@@ -54,6 +54,9 @@ export function normalizeReply(text: string): string {
       .replace(/[\t\n\r\u2028\u2029]/g, ' ')
       .replace(INVISIBLE, '')
       .replace(/[\u3002\uff0e\uff61]/g, '.')
+      // the fraction slash and the division slash are a `/`; a middle dot or bullet between two digits is a dot ("20·07·2027")
+      .replace(/[\u2044\u2215]/g, '/')
+      .replace(/(?<=\d)[\u00b7\u2022\u2027](?=\d)/g, '.')
       .replace(DASHES, '-'),
   );
 }

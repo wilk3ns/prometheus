@@ -98,7 +98,15 @@ const DOTTED_FULL = /(?<![\d.])(\d{1,2})\.(\d{1,2})\.(\d{2,4})(?![\d])/g;
 const DOTTED_SHORT = /(?<![\d.,])(\d{1,2})\.(\d{1,2})(?!\d|\.\d)/g;
 const SLASHED = /(?<![\d/])(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?(?![\d/])/g;
 const DASHED = /(?<![\d-])(\d{1,2})-(\d{1,2})-(\d{4})(?![\d-])/g;
-const SPACED = /(?<![\d.,])(\d{1,2})\.?\s(\d{1,2})\.?\s(20\d{2})(?!\d)/g;
+const SPACED = /(?<![\d.,])(\d{1,2})(?:\s?\.\s?|\s)(\d{1,2})(?:\s?\.\s?|\s)(20\d{2})(?!\d)/g;
+// `due 20 07`, `deadline 20-07`: two TWO-digit numbers and nothing else; read as a date only next to a deadline word (see `DEADLINE_WORD`)
+const TWO_PART = /(?<![\d.,/-])(\d{2})[\s-](\d{2})(?![\d.,/-]|\s\d)/g;
+const DEADLINE_WORD =
+  /(?<![\p{L}])(?:due|deadline|by|until|till|before|closes?|closing|apply|applications?|submit\p{L}*|last\s+day|срок\p{L}*|до|дедлайн\p{L}*|подач\p{L}*|müddət\p{L}*|son\s+tarix\p{L}*|qədər|tarix\p{L}*|bitir\p{L}*)(?![\p{L}])/iu;
+const DEADLINE_REACH = 20;
+/** A two-part number followed by a unit is a range of days, documents or points, not a date. */
+const RANGE_UNIT_AFTER =
+  /^\s?(?:%|days?|weeks?|months?|years?|hours?|ects|credits?|points?|students?|documents?|places?|seats?|дн\p{L}*|недел\p{L}*|месяц\p{L}*|лет\b|год\p{L}*|gün\p{L}*|həftə\p{L}*|ay\b|il\b)/iu;
 /** A short dotted token that is a score or a measure, not a date: `IELTS 6.5`, `GPA 3.05`, `12.5 ECTS`, `12.5%`. */
 const SCORE_BEFORE =
   /(?:ielts|toefl|pte|duolingo|gpa|cgpa|band|score|level|grade|cefr|gre|gmat|sat|балл\p{L}*|оценк\p{L}*|bal|skor|nəticə)\s*[:=]?\s*$/iu;
@@ -161,6 +169,16 @@ export function writtenDates(text: string): WrittenDate[] {
     if (SCORE_BEFORE.test(text.slice(Math.max(0, at - 16), at))) continue;
     if (MEASURE_AFTER.test(text.slice(at + m[0].length, at + m[0].length + 12))) continue;
     addDayMonth(m, Number(d), Number(mo), undefined, twoDigitDay && twoDigitMonth);
+  }
+  for (const m of text.matchAll(TWO_PART)) {
+    const at = m.index ?? 0;
+    const near = `${text.slice(Math.max(0, at - DEADLINE_REACH), at)}|${text.slice(at + m[0].length, at + m[0].length + DEADLINE_REACH)}`;
+    if (
+      !DEADLINE_WORD.test(near) ||
+      RANGE_UNIT_AFTER.test(text.slice(at + m[0].length, at + m[0].length + 12))
+    )
+      continue;
+    addDayMonth(m, Number(m[1]), Number(m[2]), undefined);
   }
   for (const m of text.matchAll(SLASHED)) addDayMonth(m, Number(m[1]), Number(m[2]), fullYear(m[3]));
   for (const m of text.matchAll(DAY_FIRST)) {
