@@ -1,7 +1,7 @@
 import type { DocumentMime } from '@prometheus/contracts';
 import { runTx, type Database, type DB } from '@prometheus/db';
 import type { IdGen } from '@prometheus/kernel';
-import { sql, type Transaction } from 'kysely';
+import { sql, type RawBuilder, type Transaction } from 'kysely';
 import {
   CLOSED_STATUSES,
   FINAL_OUTCOMES,
@@ -216,9 +216,11 @@ export class KyselyDocumentStore implements DocumentStore {
   }
 
   /**
-   * WF-21 (the ONLY writer of `purge_after`, TC-14 MEDIUM-2): for every applicant whose active applications all have a final answer
-   * and whose documents carry no clock yet, sets `purge_after` to the date `retentionPurgeAfter` implies. Reads `apps.application`
-   * without locks and writes only vault rows, so it can never close a lock cycle with Stage 6 `decide`.
+   * WF-21 (the ONLY writer of `purge_after`, TC-14 MEDIUM-2): for every applicant whose active applications all have a final answer,
+   * sets `purge_after` to the date `retentionPurgeAfter` implies on every document that carries no clock yet AND on every document whose
+   * clock reads differently now (architect M-A3b C1: a RECOMPUTE, not a fill). A clock is never moved on a document of an applicant with a
+   * handed-over application (Stage 8 preserves it: never cleared, never extended). Reads `apps.application` without locks and writes
+   * only vault rows, so it can never close a lock cycle with Stage 6 `decide`.
    */
   async startRetentionClocks(limit: number): Promise<number> {
     // the finality test is in the selection (TC-16 MEDIUM-3): an applicant with a pending application never occupies a slot of the batch,
@@ -228,9 +230,10 @@ export class KyselyDocumentStore implements DocumentStore {
     const applicants = await sql<{ applicant_id: string }>`
       SELECT a.applicant_id
         FROM apps.application a
-       WHERE EXISTS (SELECT 1 FROM vault.document d WHERE d.applicant_id = a.applicant_id AND d.purge_after IS NULL)
+       WHERE EXISTS (SELECT 1 FROM vault.document d WHERE d.applicant_id = a.applicant_id)
        GROUP BY a.applicant_id
-      HAVING bool_and(a.status = ANY(${closed}::text[])
+      HAVING ${needsEvaluation()}
+         AND bool_and(a.status = ANY(${closed}::text[])
                       OR (a.status = 'DECISION_RECEIVED' AND a.decision_outcome = ANY(${final}::text[]) AND a.decided_at IS NOT NULL))
          AND bool_or(NOT (a.status = ANY(${closed}::text[])))
        ORDER BY a.applicant_id
@@ -246,23 +249,34 @@ export class KyselyDocumentStore implements DocumentStore {
         apps.map((r) => ({ status: r.status, decisionOutcome: r.decision_outcome, decidedAt: r.decided_at })),
       );
       if (purgeAfter === null) continue;
-      started += await runTx(this.db, 'DEFAULT', async (trx) => {
-        const set = await trx
-          .updateTable('vault.document')
-          .set({ purge_after: purgeAfter, updated_at: sql`now()` })
-          .where('applicant_id', '=', applicantId)
-          .where('purge_after', 'is', null)
-          .returning('id')
-          .execute();
-        await armPurgeTimersIn(
-          trx,
-          this.ids,
-          set.map((d) => d.id),
-        );
-        return set.length;
-      });
+      started += await runTx(this.db, 'DEFAULT', (trx) =>
+        this.setClockIn(trx, sql`d.applicant_id = ${applicantId}::uuid`, purgeAfter),
+      );
     }
     return started;
+  }
+
+  /**
+   * Sets the clock of the documents `which` selects (SQL alias `d`) to `purgeAfter`: a document with no clock gets it, a document whose clock
+   * differs gets it moved (its pending purge timers are cancelled and the new pair is armed under the new epoch), unless the applicant has a
+   * handed-over application (the preserved clock stays). Returns how many documents changed.
+   */
+  private async setClockIn(
+    trx: Transaction<DB>,
+    which: RawBuilder<unknown>,
+    purgeAfter: Date,
+  ): Promise<number> {
+    const set = await sql<{ id: string }>`
+      UPDATE vault.document d SET purge_after = ${purgeAfter}, updated_at = now()
+       WHERE ${which}
+         AND (d.purge_after IS NULL
+              OR (d.purge_after <> ${purgeAfter}
+                  AND NOT EXISTS (SELECT 1 FROM apps.application h WHERE h.applicant_id = d.applicant_id AND h.status = 'HANDED_OVER')))
+   RETURNING d.id`.execute(trx);
+    const ids = set.rows.map((r) => r.id);
+    await cancelTimersForTargetsIn(trx, ids, PURGE_TIMER_KINDS);
+    await armPurgeTimersIn(trx, this.ids, ids);
+    return ids.length;
   }
 
   /**
@@ -294,17 +308,19 @@ export class KyselyDocumentStore implements DocumentStore {
 
   /**
    * WF-21 (MA3 F-17): the clocks of an applicant with NO decision (`undecidedPurgeAfter`): `last_closed_at + 90 d` when every application closed
-   * unanswered, `GREATEST(window close + 270 d, document.created_at + 365 d)` when every open one is abandoned. Sets only documents that carry
-   * no clock; a decided or handed-over applicant is never selected (their clocks are the decided clock and the preserved one).
+   * unanswered, `GREATEST(window close + 270 d, document.created_at + 365 d)` when every open one is abandoned. A RECOMPUTE: a document with no
+   * clock gets one, and one whose clock reads differently now is moved (an abandoned application that is closed later changes the answer). A
+   * decided or handed-over applicant is never selected (their clocks are the decided clock and the preserved one).
    */
   async startUndecidedClocks(limit: number, now: Date): Promise<number> {
     const closed = [...CLOSED_STATUSES];
     const applicants = await sql<{ applicant_id: string }>`
       SELECT a.applicant_id
         FROM apps.application a
-       WHERE EXISTS (SELECT 1 FROM vault.document d WHERE d.applicant_id = a.applicant_id AND d.purge_after IS NULL)
+       WHERE EXISTS (SELECT 1 FROM vault.document d WHERE d.applicant_id = a.applicant_id)
        GROUP BY a.applicant_id
-      HAVING bool_and(a.status = ANY(${closed}::text[])
+      HAVING ${needsEvaluation()}
+         AND bool_and(a.status = ANY(${closed}::text[])
                       OR (a.status NOT IN ('DECISION_RECEIVED','HANDED_OVER') AND a.official_deadline_at IS NOT NULL
                           AND a.official_deadline_at + interval '270 days' <= ${now}))
          AND NOT bool_or(a.status IN ('DECISION_RECEIVED','HANDED_OVER'))
@@ -326,26 +342,13 @@ export class KyselyDocumentStore implements DocumentStore {
         .selectFrom('vault.document')
         .select(['id', 'created_at'])
         .where('applicant_id', '=', applicantId)
-        .where('purge_after', 'is', null)
         .execute();
       for (const doc of docs) {
         const purgeAfter = undecidedPurgeAfter(facts, doc.created_at, now);
         if (purgeAfter === null) continue;
-        started += await runTx(this.db, 'DEFAULT', async (trx) => {
-          const set = await trx
-            .updateTable('vault.document')
-            .set({ purge_after: purgeAfter, updated_at: sql`now()` })
-            .where('id', '=', doc.id)
-            .where('purge_after', 'is', null)
-            .returning('id')
-            .execute();
-          await armPurgeTimersIn(
-            trx,
-            this.ids,
-            set.map((d) => d.id),
-          );
-          return set.length;
-        });
+        started += await runTx(this.db, 'DEFAULT', (trx) =>
+          this.setClockIn(trx, sql`d.id = ${doc.id}::uuid`, purgeAfter),
+        );
       }
     }
     return started;
@@ -357,11 +360,14 @@ export class KyselyDocumentStore implements DocumentStore {
    */
   async purgeDue(documentId: string, purgeAfterEpoch: number): Promise<'PURGED' | 'STALE'> {
     const r = await sql<{ id: string }>`
-      DELETE FROM vault.document d
-       WHERE d.id = ${documentId}::uuid AND d.purge_after IS NOT NULL AND d.purge_after = to_timestamp(${purgeAfterEpoch})
-         AND d.purge_after <= now()
-         AND NOT ${liveApplicationExists()}
-   RETURNING d.id`.execute(this.db);
+      WITH gone AS (
+        DELETE FROM vault.document d
+         WHERE d.id = ${documentId}::uuid AND d.purge_after IS NOT NULL AND d.purge_after = to_timestamp(${purgeAfterEpoch})
+           AND d.purge_after <= now()
+           AND NOT ${liveApplicationExists()}
+     RETURNING d.id, d.applicant_id)
+      ${dropExports()}
+      SELECT id FROM gone`.execute(this.db);
     return r.rows.length === 1 ? 'PURGED' : 'STALE';
   }
 
@@ -389,14 +395,39 @@ export class KyselyDocumentStore implements DocumentStore {
    */
   async purgeOverdue(limit: number): Promise<readonly string[]> {
     const r = await sql<{ id: string }>`
-      DELETE FROM vault.document
-       WHERE id IN (SELECT d.id FROM vault.document d
-                     WHERE d.purge_after IS NOT NULL AND d.purge_after <= now() - interval '1 hour'
-                       AND NOT ${liveApplicationExists()}
-                     ORDER BY d.purge_after, d.id LIMIT ${limit} FOR UPDATE OF d SKIP LOCKED)
-   RETURNING id`.execute(this.db);
+      WITH gone AS (
+        DELETE FROM vault.document
+         WHERE id IN (SELECT d.id FROM vault.document d
+                       WHERE d.purge_after IS NOT NULL AND d.purge_after <= now() - interval '1 hour'
+                         AND NOT ${liveApplicationExists()}
+                       ORDER BY d.purge_after, d.id LIMIT ${limit} FOR UPDATE OF d SKIP LOCKED)
+     RETURNING id, applicant_id)
+      ${dropExports()}
+      SELECT id FROM gone`.execute(this.db);
     return r.rows.map((x) => x.id);
   }
+}
+
+/**
+ * A purge ends the applicant's Stage 8 archives in the SAME statement (F-16): an export is built from documents, so it never outlives a
+ * purge of one of them even when a retention clock moved earlier after the export was made (the export row's `AFTER DELETE` trigger enqueues
+ * its object for erasure). Continues a `WITH gone AS (... RETURNING id, applicant_id)` clause.
+ */
+function dropExports() {
+  return sql`, dropped AS (DELETE FROM vault.handover_export e WHERE e.applicant_id IN (SELECT applicant_id FROM gone) RETURNING e.id)`;
+}
+
+/** An application changed within this long ago is re-evaluated by the retention sweep even when every document of its applicant carries a clock. */
+const RECOMPUTE_WINDOW_HOURS = 25;
+
+/**
+ * HAVING-clause predicate of the clock sweeps (grouped by applicant over `apps.application a`): the applicant has a document with no clock yet,
+ * or an application that changed lately. The second half is what makes the sweep a recompute without a full scan on every tick: a clock only
+ * ever needs to move because an application changed, and the sweep runs every minute.
+ */
+function needsEvaluation() {
+  return sql`(bool_or(a.updated_at >= now() - ${RECOMPUTE_WINDOW_HOURS} * interval '1 hour')
+              OR EXISTS (SELECT 1 FROM vault.document nd WHERE nd.applicant_id = a.applicant_id AND nd.purge_after IS NULL))`;
 }
 
 /**
