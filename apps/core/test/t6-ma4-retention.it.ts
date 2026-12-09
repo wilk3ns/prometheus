@@ -28,6 +28,7 @@ describe('[T6-M-A4][F-17] retention clock recompute', () => {
     const s = store();
     await s.startRetentionClocks(100_000);
     await s.startUndecidedClocks(100_000, new Date());
+    await s.recomputeClocks(100_000, new Date());
   };
 
   /** An applicant (the SQL kit: no FK checks) with one document aged `docAgo`. */
@@ -184,5 +185,33 @@ describe('[T6-M-A4][F-17] retention clock recompute', () => {
       `UPDATE vault.document SET purge_after = date_trunc('second', now() - interval '3 hours') WHERE id = '${gone.docId}'`,
     );
     expect(await store().purgeOverdue(1000)).toContain(gone.docId);
+  });
+
+  it('[recompute] the walk is a cursor that wraps: with a batch of ONE every candidate is reached in turn (a no-op applicant never starves the one behind it); the fill passes are untouched by it', async () => {
+    const { applicantId, docId } = applicant('400 days');
+    const appId = application(applicantId, { status: 'COLLECTING_DOCS', deadlineAgo: '300 days' });
+    await store().startUndecidedClocks(100_000, new Date());
+    const abandoned = clockOf(docId);
+    adminSql(
+      `UPDATE apps.application SET status = 'CANCELLED_INELIGIBLE', closed_at = date_trunc('second', now() - interval '1 day'), updated_at = now() WHERE id = '${appId}'`,
+    );
+    const walker = store(); // a fresh cursor
+    let calls = 0;
+    while (clockOf(docId) === abandoned && calls < 5_000) {
+      await walker.recomputeClocks(1, new Date());
+      calls += 1;
+    }
+    expect(clockOf(docId)).not.toBe(abandoned);
+    expect(calls).toBeLessThan(5_000);
+    // CONTROL: an applicant whose application did not change lately is never moved, however often the walk passes it
+    const quiet = applicant('400 days');
+    const quietApp = application(quiet.applicantId, { status: 'COLLECTING_DOCS', deadlineAgo: '300 days' });
+    await store().startUndecidedClocks(100_000, new Date());
+    const kept = clockOf(quiet.docId);
+    adminSql(
+      `SET session_replication_role = replica; UPDATE apps.application SET status = 'CANCELLED_INELIGIBLE', closed_at = date_trunc('second', now() - interval '1 day'), updated_at = now() - interval '3 days' WHERE id = '${quietApp}'`,
+    );
+    for (let i = 0; i < 3; i += 1) await store().recomputeClocks(100_000, new Date());
+    expect(clockOf(quiet.docId)).toBe(kept);
   });
 });

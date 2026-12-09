@@ -117,6 +117,9 @@ Spec: vault `engineering/02-active-tranche.md` section 5 (M-C) as amended by `TE
   BEFORE the object; it expires at `LEAST(created + 24 h, earliest purge_after of an included document)` (`HANDOVER_EXPORT_EXPIRE` timer,
   backstop in the WF-21 retention sweep), a purge of any of the applicant's documents drops their exports in the same statement, and the
   U-2 cascade queues the objects for the `exports` bucket of the blob-erasure drainer. Retention clocks are never touched by an archive.
+- **Retention clocks** (F-17): the fill passes (`startRetentionClocks`, `startUndecidedClocks`) set a clock where none exists; `recomputeClocks`
+  (WF-21, a wrapping cursor over applicants whose application changed in the last 25 h) MOVES a clock an application change made wrong
+  (an abandoned application closed later) and re-arms its purge timers; an applicant with a `HANDED_OVER` application is never moved.
 - **PoliMi translation waiver** (HUMAN-4): a prior-degree translation item is `WAIVED` (system, `INSTRUCTION_LANGUAGE_ACCEPTED`) when the
   blueprint lists the language AND the frozen profile AND a `VALIDATED` diploma's `report_json.instruction_language` (`RTE-doc.vlm` prompt
   `doc.vlm` 1.1.0) all name it (`apps/domain/translation-waiver.ts`; applied in WF-02 `applyEligible` and on every document link).

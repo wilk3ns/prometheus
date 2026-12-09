@@ -507,6 +507,10 @@ describe('[T6-M-A3b][WF-21] timer suite', () => {
     adminSql(
       `UPDATE vault.document SET purge_after = date_trunc('second', now() - interval '2 hours') WHERE id = '${live.docId}'`,
     );
+    // the applications of the two closed buyers last changed days ago: the recompute pass (recently changed applicants only) leaves the hand-set clocks alone
+    adminSql(
+      `UPDATE apps.application SET updated_at = now() - interval '3 days' WHERE applicant_id IN ('${gone.s.applicantId}', '${fresh.s.applicantId}')`,
+    );
     // the live applicant bought again: the reverse pass runs first and clears the clock
     adminSql(
       `UPDATE apps.application SET status = 'COLLECTING_DOCS', closed_at = NULL, official_deadline_at = now() + interval '30 days' WHERE applicant_id = '${live.s.applicantId}'`,

@@ -60,6 +60,8 @@ export interface VaultWiring {
     readonly clocksCleared: number;
     /** Clocks of applicants with no decision (closed unanswered / abandoned). */
     readonly clocksUndecided: number;
+    /** Clocks of documents moved because an application change made them wrong (recompute). */
+    readonly clocksRecomputed: number;
     /** Stage 8 handover archives past their `expires_at` whose timer did not fire (the backstop). */
     readonly exportsExpired: number;
   }>;
@@ -101,13 +103,22 @@ export function wireVault(deps: {
     const clocksCleared = await documentStore.clearStaleRetentionClocks(PURGE_BATCH);
     const clocksStarted = await documentStore.startRetentionClocks(PURGE_BATCH);
     const clocksUndecided = await documentStore.startUndecidedClocks(PURGE_BATCH, now());
+    // a clock that an application change made wrong moves (an abandoned application closed later), its timers re-armed
+    const clocksRecomputed = await documentStore.recomputeClocks(PURGE_BATCH, now());
     // backstop (ruling 6): a clock that expired an hour ago without its timer firing; the proof of a purge is a log line, not a surviving row
     const overdue = await documentStore.purgeOverdue(PURGE_BATCH);
     for (const documentId of overdue)
       log({ event: 'VAULT_PURGED', severity: 'P3', documentId, via: 'BACKSTOP' });
     // F-16 backstop: an archive past its expiry whose timer was lost (the row's deletion enqueues the object for erasure)
     const exportsExpired = await handoverStore.expireOverdue(PURGE_BATCH);
-    return { clocksStarted, clocksCleared, clocksUndecided, purged: overdue.length, exportsExpired };
+    return {
+      clocksStarted,
+      clocksCleared,
+      clocksUndecided,
+      clocksRecomputed,
+      purged: overdue.length,
+      exportsExpired,
+    };
   };
   const { incidents } = deps;
   const timerHandlers = {
