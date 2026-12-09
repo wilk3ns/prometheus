@@ -9,7 +9,7 @@ import {
   setApplicationStatusIn,
 } from '../../apps/index.js';
 import { incidentKey, type IncidentSinkPort } from '../../ops/index.js';
-import type { ScenarioAOutcome, ScenarioAStore } from '../app/ports.js';
+import { VEST_HOLD_MARKER, type ScenarioAOutcome, type ScenarioAStore } from '../app/ports.js';
 import { requestGroupKey } from '../domain/refund-approval.js';
 import { parseLegs } from '../domain/swap-legs.js';
 import { enforceCfoGuard1In } from './cfo-guards.js';
@@ -259,7 +259,13 @@ export class KyselyScenarioAStore implements ScenarioAStore {
     }
     // ruling 4: this head is resolved now: a reward vest that waits on the lineage is read again at once instead of at its next poll
     if (item.origin_order_id !== null)
-      await pullTimersForwardIn(trx, 'REWARD_VEST_72H', 'origin_order_id', item.origin_order_id);
+      await pullTimersForwardIn(
+        trx,
+        'REWARD_VEST_72H',
+        'origin_order_id',
+        item.origin_order_id,
+        VEST_HOLD_MARKER,
+      );
     // ruling 3: Guard 1 evaluates the lineage's CART order, the item's stored `origin_order_id` (legs[0] = the frozen origin of a swap)
     if (choice === 'CARD_REFUND' && item.origin_order_id !== null)
       await enforceCfoGuard1In(trx, this.ids, item.origin_order_id, scope.lockedOwners);

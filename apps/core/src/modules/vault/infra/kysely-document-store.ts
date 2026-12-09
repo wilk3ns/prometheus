@@ -272,23 +272,15 @@ export class KyselyDocumentStore implements DocumentStore {
    * row (TC-20 H-01); the proof is the fired `VAULT_PURGE_DUE` timer and the `VAULT_PURGED` log line, not a surviving verdict row.
    */
   async clearStaleRetentionClocks(limit: number): Promise<number> {
-    const closed = [...CLOSED_STATUSES];
-    const final = [...FINAL_OUTCOMES];
-    // an ABANDONED application (window close + 270 d passed, never answered) no longer protects the clock: it is what the abandoned clock is about
     return runTx(this.db, 'DEFAULT', async (trx) => {
+      // an ABANDONED application (window close + 270 d passed, never answered) no longer protects the clock: see `liveApplicationExists`
       const r = await sql<{ id: string }>`
         UPDATE vault.document
            SET purge_after = NULL, updated_at = now()
          WHERE id IN (SELECT d.id FROM vault.document d
                        WHERE d.purge_after IS NOT NULL
                          AND (d.clean_blob IS NOT NULL OR d.preview_blob IS NOT NULL OR d.extracted_text IS NOT NULL)
-                         AND EXISTS (SELECT 1 FROM apps.application a
-                                      WHERE a.applicant_id = d.applicant_id AND NOT (a.status = ANY(${closed}::text[]))
-                                        AND NOT (a.status = 'DECISION_RECEIVED' AND a.decision_outcome = ANY(${final}::text[])
-                                                 AND a.decided_at IS NOT NULL)
-                                        AND NOT (a.status <> 'DECISION_RECEIVED' AND a.status <> 'HANDED_OVER'
-                                                 AND a.official_deadline_at IS NOT NULL
-                                                 AND a.official_deadline_at + interval '270 days' <= now()))
+                         AND ${liveApplicationExists()}
                        ORDER BY d.id LIMIT ${limit} FOR UPDATE OF d SKIP LOCKED)
      RETURNING id`.execute(trx);
       await cancelTimersForTargetsIn(
@@ -365,10 +357,11 @@ export class KyselyDocumentStore implements DocumentStore {
    */
   async purgeDue(documentId: string, purgeAfterEpoch: number): Promise<'PURGED' | 'STALE'> {
     const r = await sql<{ id: string }>`
-      DELETE FROM vault.document
-       WHERE id = ${documentId}::uuid AND purge_after IS NOT NULL AND purge_after = to_timestamp(${purgeAfterEpoch})
-         AND purge_after <= now()
-   RETURNING id`.execute(this.db);
+      DELETE FROM vault.document d
+       WHERE d.id = ${documentId}::uuid AND d.purge_after IS NOT NULL AND d.purge_after = to_timestamp(${purgeAfterEpoch})
+         AND d.purge_after <= now()
+         AND NOT ${liveApplicationExists()}
+   RETURNING d.id`.execute(this.db);
     return r.rows.length === 1 ? 'PURGED' : 'STALE';
   }
 
@@ -397,12 +390,30 @@ export class KyselyDocumentStore implements DocumentStore {
   async purgeOverdue(limit: number): Promise<readonly string[]> {
     const r = await sql<{ id: string }>`
       DELETE FROM vault.document
-       WHERE id IN (SELECT id FROM vault.document
-                     WHERE purge_after IS NOT NULL AND purge_after <= now() - interval '1 hour'
-                     ORDER BY purge_after, id LIMIT ${limit} FOR UPDATE SKIP LOCKED)
+       WHERE id IN (SELECT d.id FROM vault.document d
+                     WHERE d.purge_after IS NOT NULL AND d.purge_after <= now() - interval '1 hour'
+                       AND NOT ${liveApplicationExists()}
+                     ORDER BY d.purge_after, d.id LIMIT ${limit} FOR UPDATE OF d SKIP LOCKED)
    RETURNING id`.execute(this.db);
     return r.rows.map((x) => x.id);
   }
+}
+
+/**
+ * The applicant of document `d` (the SQL alias in scope) has an active application without a final answer: a new purchase or swap since the
+ * clock started. An ABANDONED one (window close + 270 d passed, never answered) does not count. One predicate for the clear pass and for BOTH
+ * deletes (`purgeDue`, `purgeOverdue`), so a clock cleared-then-expired race between the passes can never drop a live application's documents.
+ */
+function liveApplicationExists() {
+  const closed = [...CLOSED_STATUSES];
+  const final = [...FINAL_OUTCOMES];
+  return sql`EXISTS (SELECT 1 FROM apps.application a
+                      WHERE a.applicant_id = d.applicant_id AND NOT (a.status = ANY(${closed}::text[]))
+                        AND NOT (a.status = 'DECISION_RECEIVED' AND a.decision_outcome = ANY(${final}::text[])
+                                 AND a.decided_at IS NOT NULL)
+                        AND NOT (a.status <> 'DECISION_RECEIVED' AND a.status <> 'HANDED_OVER'
+                                 AND a.official_deadline_at IS NOT NULL
+                                 AND a.official_deadline_at + interval '270 days' <= now()))`;
 }
 
 /** Arms the warning and the DUE timer of every document that carries a clock; a dead row of the same epoch is resurrected (a cleared clock that recomputes to the same second). */

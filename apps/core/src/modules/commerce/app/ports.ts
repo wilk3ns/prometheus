@@ -290,6 +290,12 @@ export interface VestState {
   readonly atMs?: number;
 }
 
+/**
+ * The payload key that exists ONLY on a guard-2 hold (a re-armed `REWARD_VEST_72H`; the first 72 h timer never carries it). A head-resolution
+ * event pulls forward only timers that carry it, so the first timer keeps its full 72 h and a refund/dispute in the window still claws back.
+ */
+export const VEST_HOLD_MARKER = 'stalled_since';
+
 export const FRESH_VEST: VestState = { rearm: 0, stalledSinceS: null, alerted: { d14: false, d30: false } };
 
 /** Post-payment units of work that stay in M-A: reward vesting and credit expiry (swaps / Scenario A are T5 / M-B). */

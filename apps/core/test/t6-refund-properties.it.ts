@@ -28,7 +28,7 @@ import { CLOSED_STATUSES } from '../src/modules/apps/index.js';
  * violation): I3 by a leg hand-written PENDING and released under a request nobody approved; I4 by injecting a vendor refund of an
  * unreleased leg (the checker is sensitive; the driver itself is not mutated); I6 by an item moved to REFUNDED under a live application.
  * Deviation (architect-accepted, MA3B-C1): the ADMIN approval path and the R5 paid-commit refund are not in the operation set (they need
- * WebAuthn / failed-order fixtures that cost seconds per run); the ADMIN-vs-CLI differential IT (`t6-refund-differential.it.ts`) proves the
+ * WebAuthn / failed-order fixtures that cost seconds per run); the ADMIN-vs-CLI differential IT (`t6-refund-approval.it.ts`) proves the
  * two release doors leave identical request and leg states; ADMIN joins t14 in M-C2.
  */
 /**

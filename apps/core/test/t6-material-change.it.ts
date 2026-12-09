@@ -90,6 +90,7 @@ describe('[T6-M-A3b][HUMAN-2] material change after payment', () => {
     const filler = await seed('fil');
     const s: Session = await c.buyer(tag);
     await seedBuyerProfile(h, s.applicantId);
+    const refundsBefore = c.fake().refunds.length; // the snapshot precedes the order: nothing the flow does may hide behind it
     const start = vi.spyOn(h.runtime.commerce.blueprint, 'start').mockResolvedValue();
     let placed;
     try {
@@ -127,7 +128,7 @@ describe('[T6-M-A3b][HUMAN-2] material change after payment', () => {
       },
       30_000,
     );
-    return { s, cat, app: after, item, orderId: placed.orderId };
+    return { s, cat, app: after, item, orderId: placed.orderId, refundsBefore };
   };
   const itemRow = (id: string) =>
     db().selectFrom('commerce.order_item').selectAll().where('id', '=', id).executeTakeFirstOrThrow();
@@ -237,7 +238,7 @@ describe('[T6-M-A3b][HUMAN-2] material change after payment', () => {
   it('[FO-T6-1] the material path opens a PENDING_APPROVAL request and makes ZERO Stripe refund calls until a staff approval (control: the approval makes the calls)', async () => {
     const r = await released('refund', (cat) => curate(cat, { language: 'de' }));
     expect(r.app.status).toBe('CANCELLED_INELIGIBLE');
-    const before = c.fake().refunds.length;
+    const before = r.refundsBefore;
     const choice = await call(h, 'POST', `/api/v1/orders/${r.orderId}/items/${r.item.id}/scenario-a-choice`, {
       token: r.s.accessToken,
       idem: true,

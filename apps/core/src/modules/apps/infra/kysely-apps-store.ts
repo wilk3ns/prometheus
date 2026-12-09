@@ -263,19 +263,22 @@ export async function cancelTimersIn(
 
 /**
  * An event that a waiting timer is about to be answered by (a head of the lineage resolved): moves the pending timers of `kind` whose payload
- * carries `payloadKey = value` to run now. Only live timers still in the future move; nothing is created, fired or cancelled here.
+ * carries `payloadKey = value` AND the `heldMarkerKey` key to run now (the marker keeps a first, never-held timer out of it). Only live timers
+ * still in the future move; nothing is created, fired or cancelled here.
  */
 export async function pullTimersForwardIn(
   trx: Trx | Database,
   kind: TimerKind,
   payloadKey: string,
   value: string,
+  heldMarkerKey: string,
 ): Promise<number> {
   const r = await trx
     .updateTable('apps.due_timer')
     .set({ run_at: sql`now()` })
     .where('kind', '=', kind)
     .where(sql<boolean>`payload_json ->> ${payloadKey} = ${value}`)
+    .where(sql<boolean>`payload_json ->> ${heldMarkerKey} is not null`)
     .where('fired_at', 'is', null)
     .where('cancelled_at', 'is', null)
     .where('run_at', '>', sql<Date>`now()`)

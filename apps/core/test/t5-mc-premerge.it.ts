@@ -378,6 +378,49 @@ describe('[T5-M-C][TC-17] pre-merge fixes', () => {
         await db().selectFrom('vault.document').select('id').where('id', '=', expired).execute(),
       ).toEqual([]);
     }, 240_000);
+
+    it('[L-5] a live application created AFTER the clear and BEFORE the purge protects the expired clock from BOTH deletes (purgeDue timer path, purgeOverdue backstop); control: no new application, both delete', async () => {
+      const store = new KyselyDocumentStore(db(), testIds());
+      const { s, app } = await owner('ret-l5');
+      const slot = await slotOf(s.applicantId, 'PASSPORT');
+      const expiredDoc = async (): Promise<{ id: string; epoch: number }> => {
+        const id = await seedDocument({
+          applicantId: s.applicantId,
+          slotId: slot,
+          createdAgo: '1 hour',
+          purgeAfter: '1 day',
+        });
+        await sql`UPDATE vault.document SET purge_after = date_trunc('second', now() - interval '1 day') WHERE id = ${id}::uuid`.execute(
+          db(),
+        );
+        const r = await sql<{
+          e: string;
+        }>`SELECT extract(epoch FROM purge_after)::text AS e FROM vault.document WHERE id = ${id}::uuid`.execute(
+          db(),
+        );
+        return { id, epoch: Number(r.rows[0]?.e) };
+      };
+      const exists = async (id: string): Promise<boolean> =>
+        (await db().selectFrom('vault.document').select('id').where('id', '=', id).execute()).length === 1;
+      const setStatus = (status: string) =>
+        sql`UPDATE apps.application SET status = ${status} WHERE id = ${app.id}::uuid`.execute(db());
+
+      // the clear pass ran while nothing was live; then a new application appears (a purchase) before the deletes run
+      await setStatus('CANCELLED_INELIGIBLE');
+      const a = await expiredDoc();
+      const b = await expiredDoc();
+      await store.clearStaleRetentionClocks(500);
+      await setStatus('COLLECTING_DOCS');
+      expect(await store.purgeDue(a.id, a.epoch)).toBe('STALE');
+      expect(await store.purgeOverdue(500)).not.toContain(b.id);
+      expect([await exists(a.id), await exists(b.id)]).toEqual([true, true]);
+
+      // control: the application is closed again, so the very same two expired rows are deleted by their paths
+      await setStatus('CANCELLED_INELIGIBLE');
+      expect(await store.purgeDue(a.id, a.epoch)).toBe('PURGED');
+      expect(await store.purgeOverdue(500)).toContain(b.id);
+      expect([await exists(a.id), await exists(b.id)]).toEqual([false, false]);
+    }, 240_000);
   });
 
   // ---- M-4 ---------------------------------------------------------------------------------------------------

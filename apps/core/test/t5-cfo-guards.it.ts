@@ -171,8 +171,34 @@ describe('[T5-G3][CFO] guard price basis, bounded re-arm alerts, OPS_REVIEW_REQ,
       );
       expect(res.status, JSON.stringify(res.body)).toBe(200);
       expect(await rewardStatus(a.referrer.applicantId, a.rootId)).toBe('PENDING_VEST');
-      // ruling 4: the choice resolved this head, so the waiting vest was pulled forward to now (the head-resolution event of the choice)
-      expect((await vestAt()) - Date.now()).toBeLessThan(5_000);
+      // a head resolving never pulls the FIRST vest timer (it carries no hold marker): the 72 h clawback window stays whole
+      expect((await vestAt()) - Date.now()).toBeGreaterThan(60 * 3_600_000);
+    });
+
+    it('CONTROL (fails on the old predicate): without the hold marker, matching on origin_order_id alone WOULD pull the first 72 h timer to now', async () => {
+      const a = await referredPair('r3-oldpred');
+      const first = () =>
+        db()
+          .selectFrom('apps.due_timer')
+          .select(['run_at', 'payload_json'])
+          .where('kind', '=', 'REWARD_VEST_72H')
+          .where('target_id', '=', a.rootId)
+          .where('fired_at', 'is', null)
+          .where('cancelled_at', 'is', null)
+          .executeTakeFirstOrThrow();
+      const before = await first();
+      expect(before.payload_json).toMatchObject({ origin_order_id: a.order.id }); // the first timer is matchable by origin ...
+      expect(before.payload_json).not.toHaveProperty('stalled_since'); // ... but is not a hold
+      expect(before.run_at.getTime() - Date.now()).toBeGreaterThan(60 * 3_600_000);
+      await new KyselyResolutionEvents(db()).headResolved(
+        (await appOf(a.s.applicantId, cat.t3.program_id)).order_item_id,
+      );
+      expect((await first()).run_at.getTime() - Date.now()).toBeGreaterThan(60 * 3_600_000); // the new predicate leaves it
+      // the OLD predicate (origin_order_id only), run verbatim: it moves the first timer to now, which is exactly the defect
+      await sql`UPDATE apps.due_timer SET run_at = now() WHERE kind = 'REWARD_VEST_72H' AND payload_json ->> 'origin_order_id' = ${a.order.id} AND fired_at IS NULL AND cancelled_at IS NULL AND run_at > now()`.execute(
+        db(),
+      );
+      expect((await first()).run_at.getTime() - Date.now()).toBeLessThan(5_000);
     });
   });
 
@@ -263,6 +289,9 @@ describe('[T5-G3][CFO] guard price basis, bounded re-arm alerts, OPS_REVIEW_REQ,
       await c.resolveApplications(without.s.applicantId);
       const item = await appOf(withEvent.s.applicantId, cat.t3.program_id);
       await new KyselyResolutionEvents(db()).headResolved(item.order_item_id); // WF-02 tells the platform its head resolved
+      const held = await liveTimers(withEvent.rootId);
+      expect(held[0]?.payload_json).toHaveProperty('stalled_since'); // a re-armed hold ...
+      expect((held[0]?.run_at.getTime() ?? Infinity) - Date.now()).toBeLessThan(5_000); // ... is pulled to now
       await c.timeTravel(24 * 34 + 2);
       expect(['PENDING_PASSPORT_MRZ', 'AVAILABLE']).toContain(
         await rewardStatus(withEvent.referrer.applicantId, withEvent.rootId),

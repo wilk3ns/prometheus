@@ -2,7 +2,13 @@ import type { ClockPort, IdGen } from '@prometheus/kernel';
 import type { Transaction } from 'kysely';
 import type { DB } from '@prometheus/db';
 import { asTxScope } from '@prometheus/db';
-import { FRESH_VEST, type PostPaymentStore, type VestOutcome, type VestState } from '../app/ports.js';
+import {
+  FRESH_VEST,
+  VEST_HOLD_MARKER,
+  type PostPaymentStore,
+  type VestOutcome,
+  type VestState,
+} from '../app/ports.js';
 import { scheduleTimerIn } from '../../apps/index.js';
 import { incidentKey, type IncidentSinkPort } from '../../ops/index.js';
 import type { CommerceRunner } from './commerce-runner.js';
@@ -84,7 +90,7 @@ export class KyselyPostPaymentStore implements PostPaymentStore {
           payload: {
             target,
             rearm: state.rearm + 1,
-            stalled_since: Math.floor(stalledSinceMs / 1000),
+            [VEST_HOLD_MARKER]: Math.floor(stalledSinceMs / 1000),
             a14: state.alerted.d14 || step.raise !== null,
             a30: state.alerted.d30 || step.raise === 'REWARD_VEST_STALLED_30D',
             origin_order_id: orderId,
