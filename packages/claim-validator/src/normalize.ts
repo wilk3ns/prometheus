@@ -29,7 +29,7 @@ function digitTable(): ReadonlyMap<number, string> {
 
 /** Every Unicode decimal digit (Arabic-Indic, Devanagari, Bengali, ...) as its ASCII digit, so one set of detectors reads them all. */
 export function foldDigits(text: string): string {
-  if (!/[^\u0000-\u007f]/u.test(text)) return text;
+  if (!/\P{ASCII}/u.test(text)) return text;
   const table = digitTable();
   return text.replace(/\p{Nd}/gu, (ch) => table.get(ch.codePointAt(0) ?? 0) ?? ch);
 }

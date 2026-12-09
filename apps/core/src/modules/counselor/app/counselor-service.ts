@@ -168,7 +168,7 @@ export class CounselorService {
         result = 'REPAIRED';
       }
       if (!verdict.ok || !outcome.ok) {
-        this.d.log({ event: 'COUNSELOR_FALLBACK', severity: 'P3', codes: verdict.ok ? [] : verdict.codes });
+        this.countFallback(verdict.ok ? ['NO_ANSWER'] : verdict.codes, fitted.cards);
         return this.finish(req, state, grounded, { text: this.staticFallback(req), result: 'FALLBACK_SAFE' });
       }
 
@@ -184,6 +184,24 @@ export class CounselorService {
         this.d.log({ event: 'COUNSELOR_SPEND_COUNTER_FAILED', severity: 'P3' });
       });
     }
+  }
+
+  /**
+   * The availability signal of typed-column facts (architect ruling 1, condition i): one counter per (finding code, card kind) of a turn that ended
+   * in the static fallback, so T8 can measure how often the strict gate costs a real answer. Closed codes and card kinds only, never text.
+   */
+  private countFallback(codes: readonly string[], cards: readonly CardView[]): void {
+    const kinds = cards.length === 0 ? ['none'] : [...new Set(cards.map((c) => c.kind))].sort();
+    for (const code of codes)
+      for (const cardKind of kinds)
+        this.d.log({
+          event: 'COUNSELOR_FALLBACK',
+          metric: 'counter',
+          value: 1,
+          severity: 'P3',
+          code,
+          card_kind: cardKind,
+        });
   }
 
   private staticFallback(req: TurnRequest): string {

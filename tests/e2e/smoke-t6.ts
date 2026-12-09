@@ -1342,11 +1342,7 @@ async function stageS5(): Promise<void> {
     const proc = core;
     await step('s5.3 restart apps/core (dist, replay cassettes)', () => proc.waitHealthy(30_000));
     const ledger = (): number =>
-      Number(
-        adminQuery(
-          `SELECT count(*) FROM econ.ai_usage_ledger WHERE ${ownCounselorCalls(applicantId)}`,
-        ),
-      );
+      Number(adminQuery(`SELECT count(*) FROM econ.ai_usage_ledger WHERE ${ownCounselorCalls(applicantId)}`));
 
     await step(
       's5.4 a Telegram question gets the grounded answer through the bot (1 ledger row, <= $0.003)',

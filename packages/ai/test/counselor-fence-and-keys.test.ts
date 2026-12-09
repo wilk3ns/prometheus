@@ -95,9 +95,12 @@ describe('[T6-M-B1][human decision 2026-12-09] a placeholder provider key fails 
     'sk-proj-Qexample7d4E5f6G7h8I9j0K1l2M3',
     'a3f9c1d2e4b5xxx6a7c8d9e0f1a2b3c4d5e6f',
     'sk-ant-api03-Zdummy9Yx8Wv7Ut6Sr5Qp4On3Mm2',
-  ])('[reviewer L-4] CONTROL: a real-shaped key that merely contains a placeholder word is NOT refused: %s', (key) => {
-    expect(assertRealApiKey('openai_api_key', key)).toBe(key);
-  });
+  ])(
+    '[reviewer L-4] CONTROL: a real-shaped key that merely contains a placeholder word is NOT refused: %s',
+    (key) => {
+      expect(assertRealApiKey('openai_api_key', key)).toBe(key);
+    },
+  );
 
   it('the live adapter factory refuses a placeholder key before any adapter exists', async () => {
     const secrets = { getSecret: () => Promise.resolve('placeholder-placeholder-placeholder') };

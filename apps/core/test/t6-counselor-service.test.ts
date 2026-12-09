@@ -297,3 +297,28 @@ describe('[T6-M-B1-C1][TQ4] claim at admission', () => {
     expect(key).not.toContain('the-applicant');
   });
 });
+
+describe('[T6-M-B1-C1][architect ruling 1 (i)] the fallback is counted by finding code and card kind', () => {
+  it('a turn that ends in the static fallback emits COUNSELOR_FALLBACK{code, card_kind} once per code and kind, closed values only', async () => {
+    const r = rig([
+      said('The fee is 10 EUR at https://evil.example.com'),
+      said('Still 10 EUR, see evil.example.com'),
+    ]);
+    const out = await r.service.answerTurn(turn('how much?'));
+    expect(out).toMatchObject({ kind: 'REPLY', result: 'FALLBACK_SAFE' });
+    const counters = r.logs.filter((l) => l['event'] === 'COUNSELOR_FALLBACK');
+    expect(counters.length).toBeGreaterThan(0);
+    for (const c of counters) {
+      expect(c).toMatchObject({ metric: 'counter', value: 1, card_kind: 'docs' });
+      expect(typeof c['code']).toBe('string');
+    }
+    expect(JSON.stringify(counters)).not.toContain('evil.example');
+    expect(new Set(counters.map((c) => c['code'])).size).toBe(counters.length);
+  });
+
+  it('CONTROL: a passed turn emits no fallback counter', async () => {
+    const r = rig([said('Your checklist is on the portal.')]);
+    await r.service.answerTurn(turn('what next?'));
+    expect(r.logs.filter((l) => l['event'] === 'COUNSELOR_FALLBACK')).toEqual([]);
+  });
+});

@@ -278,16 +278,16 @@ export class HedgedExecutor {
       role,
       controller,
       // an infrastructure failure inside a leg (the budget store, the ledger) is a typed ERROR of that leg, never an unhandled rejection of the race
-      done: this.runLeg(call, leg, budget, repairNote, controller, attempts, spend).catch(
-        (error: unknown): LegResult<T> => ({
+      done: this.runLeg(call, leg, budget, repairNote, controller, attempts, spend)
+        .catch((error: unknown): LegResult<T> => ({
           kind: 'FAILED',
           outcome: 'ERROR',
           detail: `leg failed: ${error instanceof Error ? error.name + ' ' + error.message : 'unknown'}`,
+        }))
+        .finally(() => {
+          // the leg is over: the parent signal no longer holds a reference to it
+          stopListening.abort();
         }),
-      ).finally(() => {
-        // the leg is over: the parent signal no longer holds a reference to it
-        stopListening.abort();
-      }),
     };
   }
 
@@ -331,7 +331,16 @@ export class HedgedExecutor {
     if (controller.signal.aborted) {
       // aborted while reserving (the race was decided, or the caller gave up): nothing is sent, nothing is spent
       await this.deps.economics.settle(budget.callKey, reservation, 0);
-      await this.record(call, spec, adapter, 'HEDGE_CANCELLED', 'aborted before the call', ZERO, 'MEASURED', attempts);
+      await this.record(
+        call,
+        spec,
+        adapter,
+        'HEDGE_CANCELLED',
+        'aborted before the call',
+        ZERO,
+        'MEASURED',
+        attempts,
+      );
       return { kind: 'CANCELLED' };
     }
 

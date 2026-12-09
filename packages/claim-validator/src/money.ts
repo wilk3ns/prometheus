@@ -14,7 +14,8 @@ const CURRENCY_NAMES =
   'euro\\p{L}*|avro\\p{L}*|евро|dollar\\p{L}*|dolar\\p{L}*|долл\\p{L}*|manat\\p{L}*|манат\\p{L}*|руб\\p{L}*|lira\\p{L}*|лир\\p{L}*|zł|zloty|zlotych|forint\\p{L}*|franc\\p{L}*|франк\\p{L}*|kr|krone\\p{L}*|kron\\p{L}*|крон\\p{L}*|pound\\p{L}*|sterling|фунт\\p{L}*|yen|йен\\p{L}*|yuan|юан\\p{L}*|rupee\\p{L}*|рупи\\p{L}*|tenge|тенге|lei|лей|leu|сум|сом|dirham\\p{L}*|дирхам\\p{L}*|dinar\\p{L}*|динар\\p{L}*|riyal\\p{L}*|hryvn\\p{L}*|гривн\\p{L}*|lari|лари|драм|美元|欧元|人民币|英镑|日元|円|元';
 const WORD = `(?:${ISO_CODES}|${CURRENCY_NAMES})`;
 /** `5k`, `5 mln`, `5 млн`, `5 тыс.`, `5 thousand`: a multiplier right after a number. */
-const MULT = '(?:\\s?(?:(?:k|m|mn|mln|mio|тыс|млн|min|мың)\\.?|thousand|million|тысяч\\p{L}*|миллион\\p{L}*)(?![\\p{L}]))';
+const MULT =
+  '(?:\\s?(?:(?:k|m|mn|mln|mio|тыс|млн|min|мың)\\.?|thousand|million|тысяч\\p{L}*|миллион\\p{L}*)(?![\\p{L}]))';
 const NUMBER = '\\d[\\d\\s.,\u00a0\u202f]*\\d|\\d';
 const PIECE = `(?:${NUMBER})(?:${MULT})?`;
 const RANGE_TAIL = `(?:\\s?[-–—]\\s?(?:${PIECE}))?`;
@@ -116,7 +117,8 @@ const MONEY_LEXEME = new RegExp(
   'giu',
 );
 /** A figure that is a score or a grade, not money. */
-const SCORE_BEFORE = /(?:ielts|toefl|pte|duolingo|gpa|cgpa|band|score|level|grade|cefr|gre|gmat|sat|балл\p{L}*|оценк\p{L}*|bal|skor)\s*[:=]?\s*$/iu;
+const SCORE_BEFORE =
+  /(?:ielts|toefl|pte|duolingo|gpa|cgpa|band|score|level|grade|cefr|gre|gmat|sat|балл\p{L}*|оценк\p{L}*|bal|skor)\s*[:=]?\s*$/iu;
 /** A figure followed by a unit that makes it a duration, a count or a share: `3 years`, `2 documents`, `30%`, `60 ECTS`. */
 const UNIT_AFTER =
   /^\s?-?\s?(?:%|years?|yrs?|months?|weeks?|days?|hours?|semesters?|terms?|credits?|ects|points?|students?|places?|seats?|courses?|programm?es?|universit\p{L}*|documents?|steps?|times?|il\b|ildir|ay\b|həftə\p{L}*|gün\p{L}*|saat\p{L}*|semestr\p{L}*|kredit\p{L}*|bal\b|tələbə\p{L}*|yer\b|fənn\p{L}*|sənəd\p{L}*|год\p{L}*|лет\b|месяц\p{L}*|недел\p{L}*|дн\p{L}*|час\p{L}*|семестр\p{L}*|кредит\p{L}*|балл\p{L}*|студент\p{L}*|мест\p{L}*|документ\p{L}*|шаг\p{L}*|раз\b|курс\p{L}*)/iu;
@@ -130,7 +132,9 @@ const LEXEME_DISTANCE = 20;
 function bareMoneyNotEntailed(normalized: string, facts: ReadonlySet<string>): boolean {
   const text = withoutDates(withoutAmounts(normalized));
   for (const sentence of text.split(/(?<=[.!?])\s+/u)) {
-    const lexemes = [...sentence.matchAll(MONEY_LEXEME)].map((m) => [m.index ?? 0, (m.index ?? 0) + m[0].length] as const);
+    const lexemes = [...sentence.matchAll(MONEY_LEXEME)].map(
+      (m) => [m.index ?? 0, (m.index ?? 0) + m[0].length] as const,
+    );
     if (lexemes.length === 0) continue;
     for (const m of sentence.matchAll(PIECE_IN)) {
       const at = m.index ?? 0;
@@ -144,7 +148,9 @@ function bareMoneyNotEntailed(normalized: string, facts: ReadonlySet<string>): b
       if (!value.startsWith('?') && facts.has(value)) continue;
       const integerDigits = value.replace(/^\?/, '').split('.')[0]?.length ?? 0;
       if (/^(?:19|20|21)\d{2}$/.test(value) && !PER_YEAR_AFTER.test(after)) continue;
-      const adjacent = lexemes.some(([from, to]) => at - to <= LEXEME_DISTANCE && from - end <= LEXEME_DISTANCE);
+      const adjacent = lexemes.some(
+        ([from, to]) => at - to <= LEXEME_DISTANCE && from - end <= LEXEME_DISTANCE,
+      );
       if (integerDigits >= 3 || adjacent) return true;
     }
   }

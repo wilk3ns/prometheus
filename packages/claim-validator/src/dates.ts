@@ -131,7 +131,8 @@ export function writtenDates(text: string): WrittenDate[] {
     usOrder = false,
   ): void => {
     const start = m.index ?? 0;
-    if (valid(month, day)) out.push({ year, month, day, start, end: start + m[0].length, ...(usOrder ? { usOrder } : {}) });
+    if (valid(month, day))
+      out.push({ year, month, day, start, end: start + m[0].length, ...(usOrder ? { usOrder } : {}) });
   };
   for (const m of text.matchAll(ISO)) add(m, Number(m[1]), Number(m[2]), Number(m[3]));
   for (const m of text.matchAll(DOTTED_FULL)) add(m, fullYear(m[3]), Number(m[2]), Number(m[1]));
@@ -164,7 +165,8 @@ export function writtenDates(text: string): WrittenDate[] {
 /** The text with every written date blanked (the bare-number scan of the money detector must not read `15` of `15 July` as a figure). */
 export function withoutDates(text: string): string {
   const chars = [...text];
-  for (const d of writtenDates(text)) for (let i = d.start; i < d.end && i < chars.length; i += 1) chars[i] = ' ';
+  for (const d of writtenDates(text))
+    for (let i = d.start; i < d.end && i < chars.length; i += 1) chars[i] = ' ';
   return chars.join('');
 }
 

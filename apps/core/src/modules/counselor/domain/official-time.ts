@@ -12,7 +12,11 @@ const ZONE_OF_COUNTRY: Readonly<Record<string, string>> = {
 
 /** A country the table does not know is read in UTC (the stored instants are UTC). */
 export function officialZone(countryIso2: string | null | undefined): string {
-  return (countryIso2 === null || countryIso2 === undefined ? undefined : ZONE_OF_COUNTRY[countryIso2.trim().toUpperCase()]) ?? 'UTC';
+  return (
+    (countryIso2 === null || countryIso2 === undefined
+      ? undefined
+      : ZONE_OF_COUNTRY[countryIso2.trim().toUpperCase()]) ?? 'UTC'
+  );
 }
 
 const formatters = new Map<string, Intl.DateTimeFormat>();

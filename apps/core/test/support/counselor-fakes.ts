@@ -109,7 +109,8 @@ export class MemoryCounselorStore implements CounselorStore {
 }
 
 export class ScriptedModel implements CounselorModelPort {
-  calls: Array<{ kind: 'answer' | 'repair'; callKey: string; input: TurnInput; codes?: readonly string[] }> = [];
+  calls: Array<{ kind: 'answer' | 'repair'; callKey: string; input: TurnInput; codes?: readonly string[] }> =
+    [];
   constructor(
     private readonly answers: Array<ModelOutcome | (() => ModelOutcome)>,
     private readonly size: (i: TurnInput) => number = (i) =>
@@ -164,6 +165,7 @@ export interface Rig {
   readonly incidents: FakeIncidents;
   readonly gate: { open: boolean; spent: number[] };
   readonly cardReads: number[];
+  readonly logs: Array<Record<string, unknown>>;
 }
 
 export function rig(
@@ -179,6 +181,7 @@ export function rig(
   const incidents = new FakeIncidents();
   const gate = { open: true, spent: [] as number[] };
   const cardReads: number[] = [];
+  const logs: Array<Record<string, unknown>> = [];
   const facts: CounselorFactsPort = {
     accountFacts: () =>
       Promise.resolve({
@@ -228,9 +231,11 @@ export function rig(
     },
     rateLimit: new MemoryRateLimiter(),
     incidents,
-    log: () => undefined,
+    log: (event) => {
+      logs.push(event);
+    },
   });
-  return { service, store, model, incidents, gate, cardReads };
+  return { service, store, model, incidents, gate, cardReads, logs };
 }
 
 export const turn = (

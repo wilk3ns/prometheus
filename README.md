@@ -13,12 +13,13 @@ matching sandbox image). Rebuild the image with `pnpm build` then `docker compos
 ## Runbook: point-in-time restore (PITR) and the Valkey blueprint cache (T6 M-B1, TC-MA3B-C1)
 
 Every Valkey blueprint cache key starts `wiki_blueprint:{epoch}:`, where `epoch` is the single row of `ops.instance_epoch` (created by migration
-0019, read ONCE at core boot). A new database, a clone and a `pnpm db:reset` get a new epoch, so they can never read another database's cached
-blueprints. A point-in-time restore of the SAME database brings the epoch back with the data, so the old keys stay addressable. Therefore, after
-every PITR (and before core is started against the restored database):
+0019, read ONCE at core boot). A database created by running the migrations (a new environment, `pnpm db:reset`) gets a new epoch, so it can never
+read another database's cached blueprints. A dump, snapshot or storage-level CLONE and a point-in-time restore carry the epoch row WITH the data, so
+the old keys stay addressable. Therefore, after every PITR and after every clone (and before core is started against the restored database or the
+clone), rotate the epoch as the migrator role (`UPDATE ops.instance_epoch SET id = gen_random_uuid()`) or flush the cache:
 
 1. start no core replica yet;
-2. flush the cache: `valkey-cli --scan --pattern 'wiki_blueprint:*' | xargs -r valkey-cli del` (TLS flags as the prod Valkey needs);
+2. rotate the epoch (clone) and/or flush the cache: `valkey-cli --scan --pattern 'wiki_blueprint:*' | xargs -r valkey-cli del` (TLS flags as the prod Valkey needs);
 3. then start core.
 
 The cache is never authoritative (a hit is re-persisted against the database and dropped on a failed persist), so a missed flush costs a recompile,

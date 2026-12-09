@@ -396,12 +396,18 @@ describe('[T6-M-B1-C1][F-13][M-1] a bare figure in a sentence about money is jud
 });
 
 describe('[T6-M-B1-C1][F-13][M-2] a domain next to _, - or a leading . is still judged', () => {
-  it.each(['_evil.com_', 'visit _evil.com', 'visit -evil.com', 'visit .evil.com', '*evil.com*', '__evil.com__', 'see evil.com-', '(evil.com)'])(
-    '%s is a URL finding',
-    (text) => {
-      expect(kinds(`Please ${text} today`, 'COUNSELOR')).toContain('URL');
-    },
-  );
+  it.each([
+    '_evil.com_',
+    'visit _evil.com',
+    'visit -evil.com',
+    'visit .evil.com',
+    '*evil.com*',
+    '__evil.com__',
+    'see evil.com-',
+    '(evil.com)',
+  ])('%s is a URL finding', (text) => {
+    expect(kinds(`Please ${text} today`, 'COUNSELOR')).toContain('URL');
+  });
 
   it('CONTROL: an allowlisted host in the same wrappers passes; prose with dots and hyphens passes', () => {
     expect(kinds('Please _polimi.it_ today', 'COUNSELOR')).toEqual([]);
@@ -467,6 +473,8 @@ describe('[T6-M-B1-C1][F-13][L-2] denylist gaps', () => {
 
   it('CONTROL: the vault pointer and a plain question still pass', () => {
     expect(kinds('Do you have a passport? You can upload it in your vault.', 'COUNSELOR')).toEqual([]);
-    expect(kinds('Is your diploma ready? Open the Vault of your portal. Then continue here.', 'COUNSELOR')).toEqual([]);
+    expect(
+      kinds('Is your diploma ready? Open the Vault of your portal. Then continue here.', 'COUNSELOR'),
+    ).toEqual([]);
   });
 });

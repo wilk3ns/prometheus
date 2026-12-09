@@ -66,9 +66,13 @@ export function counselorRoutes(deps: {
               human_takeover: true,
             });
           case 'IN_FLIGHT':
-            throw new ApiError('IDEMPOTENCY_IN_PROGRESS', 'this Idempotency-Key is still being answered; retry in a moment', {
-              retryAfterSeconds: result.retryAfterSeconds,
-            });
+            throw new ApiError(
+              'IDEMPOTENCY_IN_PROGRESS',
+              'this Idempotency-Key is still being answered; retry in a moment',
+              {
+                retryAfterSeconds: result.retryAfterSeconds,
+              },
+            );
           case 'THROTTLED':
             throw new ApiError('RATE_LIMITED', THROTTLE_DETAIL[result.reason], {
               retryAfterSeconds: result.retryAfterSeconds,

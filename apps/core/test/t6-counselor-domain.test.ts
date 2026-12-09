@@ -178,7 +178,9 @@ describe('[T6-M-B1][ENG-T6 5.1] escalation by the student own words', () => {
     expect(repeatsOf('ok', ['ok', 'ok', 'ok'])).toBe(0);
     expect(repeatsOf('thanks', ['thanks', 'Thanks!', 'thanks'])).toBe(0);
     expect(repeatsOf('yes please', ['yes please', 'yes please'])).toBe(0);
-    expect(repeatsOf('What documents do I need?', ['What documents do I need?', 'what documents do I need'])).toBe(2);
+    expect(
+      repeatsOf('What documents do I need?', ['What documents do I need?', 'what documents do I need']),
+    ).toBe(2);
   });
 
   it('the re-ask counter counts near-identical earlier messages (case, punctuation, word order of a repeat)', () => {

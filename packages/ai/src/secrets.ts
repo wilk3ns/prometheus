@@ -10,7 +10,8 @@
  */
 const PLACEHOLDER_TOKEN =
   /^(?:placeholder|changeme|replaceme|example|dummy|fake|sample|todo|tbd|x{3,}|notset|inserthere)$/i;
-const PLACEHOLDER_PHRASE = /(?:^| )(?:change me|replace me|your key|your api|test key|not set|insert here)(?: |$)/i;
+const PLACEHOLDER_PHRASE =
+  /(?:^| )(?:change me|replace me|your key|your api|test key|not set|insert here)(?: |$)/i;
 const ANGLE_PLACEHOLDER = /<[^>]*>/;
 
 export class PlaceholderApiKeyError extends Error {

@@ -112,9 +112,7 @@ describe('[T6-M-B1] counselor over real persistence', () => {
       headers: { 'idempotency-key': key },
     });
   const ledgerRows = (applicantId: string): number =>
-    Number(
-      adminSql(`SELECT count(*) FROM econ.ai_usage_ledger WHERE ${ownCounselorCalls(applicantId)}`),
-    );
+    Number(adminSql(`SELECT count(*) FROM econ.ai_usage_ledger WHERE ${ownCounselorCalls(applicantId)}`));
   const usage = (applicantId: string) =>
     adminSql(
       `SELECT coalesce(sum(turns),0) || ',' || coalesce(sum(reserved_usd_micros),0) || ',' || coalesce(sum(spent_usd_micros),0) FROM econ.counselor_usage WHERE applicant_id = '${applicantId}'`,
@@ -153,9 +151,7 @@ describe('[T6-M-B1] counselor over real persistence', () => {
     expect(Number(spent)).toBeGreaterThan(0);
     expect(Number(spent)).toBeLessThanOrEqual(3_000);
     expect(
-      adminSql(
-        `SELECT cap_usd::text FROM econ.call_budget WHERE ${ownCounselorCalls(s.applicantId)}`,
-      ),
+      adminSql(`SELECT cap_usd::text FROM econ.call_budget WHERE ${ownCounselorCalls(s.applicantId)}`),
     ).toBe('0.003000');
     // the conversation: the inbound and the outbound, the outbound grounded in the card
     expect(
@@ -198,7 +194,8 @@ describe('[T6-M-B1] counselor over real persistence', () => {
     ];
     const first = ask(s, 'What is next?', key);
     // the first request is inside the model call (claimed) when its twin arrives
-    for (let i = 0; i < 100 && primary.requests.length === 0; i += 1) await new Promise((r) => setTimeout(r, 20));
+    for (let i = 0; i < 100 && primary.requests.length === 0; i += 1)
+      await new Promise((r) => setTimeout(r, 20));
     expect(primary.requests).toHaveLength(1);
     const twin = await ask(s, 'What is next?', key);
     expect(twin.status).toBe(409);
@@ -243,7 +240,9 @@ describe('[T6-M-B1] counselor over real persistence', () => {
     expect([ra.body['reply'], rb.body['reply']]).toEqual(['Answer for A.', 'Answer for B.']);
     expect(primary.requests).toHaveLength(2);
     expect(
-      adminSql(`SELECT count(*) FROM msg.conversation_message WHERE applicant_id = '${b.applicantId}' AND direction = 'INBOUND'`),
+      adminSql(
+        `SELECT count(*) FROM msg.conversation_message WHERE applicant_id = '${b.applicantId}' AND direction = 'INBOUND'`,
+      ),
     ).toBe('1');
   });
 
@@ -296,9 +295,7 @@ describe('[T6-M-B1] counselor over real persistence', () => {
     expect(perCall).toBe('2');
     expect(
       Number(
-        adminSql(
-          `SELECT max(reserved_usd) FROM econ.call_budget WHERE ${ownCounselorCalls(s.applicantId)}`,
-        ),
+        adminSql(`SELECT max(reserved_usd) FROM econ.call_budget WHERE ${ownCounselorCalls(s.applicantId)}`),
       ),
     ).toBeLessThanOrEqual(0.003);
   });
