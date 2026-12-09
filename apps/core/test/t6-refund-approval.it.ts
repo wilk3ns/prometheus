@@ -85,6 +85,8 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
       user: 'ops_api_login',
       password: LOGIN_PASSWORD(),
       applicationName: 'it-ops-api-login',
+      // the concurrency IT really runs ten approvals at once: a pool of 5 queued half of them behind the 5 s connection timeout under load
+      maxConnections: 12,
     });
     const runner = new CommerceRunner(approverDb, undefined, () => undefined, { driverPermits: 1 });
     approver = new KyselyRefundApprover(
@@ -881,14 +883,15 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
       ]);
       const sa = adminUser('SUPER_ADMIN', null);
       const gk = `ops:${seeded.requestId}`;
+      // the five step-up challenges first (each is a synchronous `docker exec`), then the pool is warmed to its 12 connections: the burst
+      // must race on the REQUEST, not on how fast Docker accepts twelve new logins inside the pool's 5 s connect timeout
+      const challenges = Array.from({ length: 5 }, () => challenge(sa, seeded.requestId, gk, 300n));
+      await Promise.all(Array.from({ length: 12 }, () => sql`SELECT 1`.execute(approverDb)));
       const outs = await Promise.all(
         Array.from({ length: 10 }, (_, i) =>
           i % 2 === 0
             ? cli(seeded.requestId)
-            : service.approve(
-                seeded.requestId,
-                admin(sa, 'SUPER_ADMIN', challenge(sa, seeded.requestId, gk, 300n)),
-              ),
+            : service.approve(seeded.requestId, admin(sa, 'SUPER_ADMIN', challenges[(i - 1) / 2] ?? '')),
         ),
       );
       const first = outs.filter((x) => x.kind === 'APPROVED' && x.newlyApproved.length > 0);
