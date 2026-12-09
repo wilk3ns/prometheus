@@ -1,4 +1,4 @@
-import type { DocumentReasonCode } from '@prometheus/contracts';
+import type { DocClass, DocumentReasonCode } from '@prometheus/contracts';
 import type { JudgeConstraints, Verdict } from './document-judge.js';
 import { validForMonths } from './mrz.js';
 import type { Handling } from './requirement-handling.js';
@@ -57,6 +57,8 @@ export interface PriorVerdict {
 export interface PriorDocument extends PriorVerdict {
   /** The prior document's parked language of instruction (a two-letter code), so a re-uploaded identical diploma can still waive a translation. */
   readonly instructionLanguage: string | null;
+  /** The prior document's recorded class: the waiver reads `doc_class = DIPLOMA`, so a reused diploma must keep it. Null when none or unrecognised. */
+  readonly docClass: DocClass | null;
 }
 
 /**

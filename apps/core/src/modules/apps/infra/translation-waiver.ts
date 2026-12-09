@@ -21,7 +21,7 @@ export async function applyTranslationWaiverIn(
   trx: Trx,
   applicationIds: readonly string[],
 ): Promise<string[]> {
-  const waived: string[] = [];
+  const changed: string[] = [];
   for (const applicationId of [...applicationIds].sort()) {
     const app = await trx
       .selectFrom('apps.application as a')
@@ -51,7 +51,7 @@ export async function applyTranslationWaiverIn(
         diplomaLanguages: diplomas.map((d) => languageCodeOf(d.language)),
       });
     if (!applies) {
-      if (await revertSystemWaiverIn(trx, applicationId)) waived.push(applicationId);
+      if (await revertSystemWaiverIn(trx, applicationId)) changed.push(applicationId);
       continue;
     }
     const moved = await trx
@@ -67,9 +67,9 @@ export async function applyTranslationWaiverIn(
       .where('status', 'not in', ['VALIDATED', 'WAIVED'])
       .returning('id')
       .execute();
-    if (moved.length > 0) waived.push(applicationId);
+    if (moved.length > 0) changed.push(applicationId);
   }
-  return waived;
+  return changed;
 }
 
 /** Application statuses before submission: the only ones whose checklist may still move (a submitted application is frozen). */
@@ -103,7 +103,8 @@ async function revertSystemWaiverIn(trx: Trx, applicationId: string): Promise<bo
       qb
         .selectFrom('apps.application')
         .select('id')
-        .where('status', 'in', [...PRE_SUBMISSION_STATUSES]),
+        .where('status', 'in', [...PRE_SUBMISSION_STATUSES])
+        .where('swap_locked_at', 'is', null),
     )
     .returning('id')
     .execute();

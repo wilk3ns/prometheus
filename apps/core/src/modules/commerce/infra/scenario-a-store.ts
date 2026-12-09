@@ -267,6 +267,7 @@ export class KyselyScenarioAStore implements ScenarioAStore {
         VEST_HOLD_MARKER,
       );
     // ruling 3: Guard 1 evaluates the lineage's CART order, the item's stored `origin_order_id` (legs[0] = the frozen origin of a swap)
+    // origin_order_id is non-null here by construction: card>0 at :185 => legs non-empty => GENERATED origin non-null. The helper's CFO_GUARD_ORIGIN_MISSING branch is a tripwire for this call site (reachable via finalize-item; failing control t6-ma4-guard1.it.ts:57).
     if (choice === 'CARD_REFUND')
       await enforceItemCfoGuard1In(trx, this.ids, this.incidents, item, scope.lockedOwners);
     return {

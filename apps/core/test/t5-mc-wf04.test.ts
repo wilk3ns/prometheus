@@ -137,6 +137,7 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
           reasons: [reason],
           expiresOn: null,
           instructionLanguage: null,
+          docClass: null,
         },
       });
       expect(await t.run()).toBe('VALIDATED');
@@ -184,7 +185,13 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
 
   it('$0 dedupe: the same bytes judged before reuse that verdict with NO metering and NO vision call', async () => {
     const t = build({
-      prior: { status: 'VALIDATED', reasons: [], expiresOn: '2030-01-01', instructionLanguage: null },
+      prior: {
+        status: 'VALIDATED',
+        reasons: [],
+        expiresOn: '2030-01-01',
+        instructionLanguage: null,
+        docClass: null,
+      },
     });
     expect(await t.run()).toBe('VALIDATED');
     expect(t.calls).toEqual(['sandbox', 'cdr', 'dedupe', 'finish', 'cleanup', 'link', 'effects-done']);
@@ -198,6 +205,7 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
         reasons: ['WRONG_DOCUMENT_TYPE'],
         expiresOn: null,
         instructionLanguage: null,
+        docClass: null,
       },
     });
     expect(await rejected.run()).toBe('REJECTED');
@@ -354,7 +362,13 @@ describe('[T6-G3][TC-18 3.1 / 3.3] requirement handling in WF-04', () => {
     expect(reasonsOf(t.finished[0])).toEqual(['CLASS_MISMATCH']);
     expect(t.notices.map((n) => n.kind)).toEqual(['DOC_ISSUE']);
     const again = build({
-      prior: { status: 'REJECTED', reasons: ['CLASS_MISMATCH'], expiresOn: null, instructionLanguage: null },
+      prior: {
+        status: 'REJECTED',
+        reasons: ['CLASS_MISMATCH'],
+        expiresOn: null,
+        instructionLanguage: null,
+        docClass: null,
+      },
       vlm: { kind: 'RESULT', result: transcriptResult() },
     });
     expect(await again.run()).toBe('VALIDATED');
@@ -435,7 +449,13 @@ describe('[T5-M-C][TC-14 HIGH-1] durable step outputs carry no personal data', (
 
   it('[TC-22 TQ4] a $0 dedupe reuse parks the prior expiry the same way; a refused or glance verdict parks null', async () => {
     const reused = build({
-      prior: { status: 'VALIDATED', reasons: [], expiresOn: '2031-04-17', instructionLanguage: null },
+      prior: {
+        status: 'VALIDATED',
+        reasons: [],
+        expiresOn: '2031-04-17',
+        instructionLanguage: null,
+        docClass: null,
+      },
     });
     expect(await reused.run()).toBe('VALIDATED');
     expect(reused.parkedExpiry).toEqual([{ documentId: reused.work.documentId, expiresOn: '2031-04-17' }]);
@@ -447,10 +467,17 @@ describe('[T5-M-C][TC-14 HIGH-1] durable step outputs carry no personal data', (
 
   it('[T6-M-A4][HUMAN-4][reviewer M-1] a $0 dedupe reuse carries the prior diploma language of instruction (so a re-uploaded identical diploma can still waive); a refused reuse parks none', async () => {
     const reused = build({
-      prior: { status: 'VALIDATED', reasons: [], expiresOn: null, instructionLanguage: 'en' },
+      prior: {
+        status: 'VALIDATED',
+        reasons: [],
+        expiresOn: null,
+        instructionLanguage: 'en',
+        docClass: 'DIPLOMA',
+      },
     });
     expect(await reused.run()).toBe('VALIDATED');
     expect(reused.parkedLanguage).toEqual([{ documentId: reused.work.documentId, language: 'en' }]);
+    expect(reused.finished[0]?.facts).toMatchObject({ reused: true, docClass: 'DIPLOMA' }); // arch M-5: the waiver reads the class
     // CONTROL: a refused prior verdict is reused as refused and parks no language (the park nulls it for any non-VALIDATED verdict)
     const refused = build({
       prior: {
@@ -458,6 +485,7 @@ describe('[T5-M-C][TC-14 HIGH-1] durable step outputs carry no personal data', (
         reasons: ['WRONG_DOCUMENT_TYPE'],
         expiresOn: null,
         instructionLanguage: 'en',
+        docClass: 'DIPLOMA',
       },
     });
     expect(await refused.run()).toBe('REJECTED');

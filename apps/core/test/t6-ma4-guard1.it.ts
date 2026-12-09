@@ -74,7 +74,7 @@ describe('[T6-M-A4][L-4] CFO_GUARD_ORIGIN_MISSING', () => {
     expect(await tickets(t.itemId)).toHaveLength(1);
   });
 
-  it('[scenario-A branch] reviewer M-3: legs blanked BEFORE the choice leave nothing to refund, so the choice is refused (422 REFUND_NOT_ALLOWED) before the guard is reached: the guard cannot see a null origin from this branch and no ticket is raised (the branch is unreachable defensive code)', async () => {
+  it('[scenario-A precondition] arch L-8: legs blanked BEFORE the choice leave nothing to refund, so the choice is refused (422 REFUND_NOT_ALLOWED, 0 tickets) before the guard: pins card>0 => non-null origin at the scenario-A call site; turns red if empty legs ever pass the card check', async () => {
     const s = await c.buyer('g1-scen');
     const placed = await c.placeOrder(s, [cat.t3, cat.t2]);
     expect(await c.payStatus(placed.intentId)).toBe('PAID');

@@ -407,6 +407,7 @@ describe('[T5-M-C][gate 6] vault persistence', () => {
       status: 'VALIDATED',
       reasons: [],
       expiresOn: '2030-05-05',
+      docClass: 'TRANSCRIPT', // arch M-5: the recorded class travels too
       instructionLanguage: 'en', // [T6-M-A4][reviewer M-1] the reading parked on the prior document travels with the reused verdict
     });
     expect(await store().findPrior(second.documentId, 'HIGH_SCHOOL_CERT_FINAL', sha)).toBeUndefined();

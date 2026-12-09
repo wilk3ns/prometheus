@@ -1,4 +1,4 @@
-import type { DocumentMime, DocumentReasonCode } from '@prometheus/contracts';
+import { DocClass, type DocumentMime, type DocumentReasonCode } from '@prometheus/contracts';
 import { runTx, type Database } from '@prometheus/db';
 import { sql } from 'kysely';
 import {
@@ -181,6 +181,7 @@ export class KyselyValidationStore implements ValidationStore {
       reasons,
       expiresOn: row.expires_on,
       instructionLanguage: parkedLanguage(report),
+      docClass: recordedDocClass(report),
     };
   }
 
@@ -476,6 +477,14 @@ export async function meterIn(
 }
 
 /** The language of instruction `parkInstructionLanguage` left in a document's report: a two-letter code, or nothing. */
+/** The class a document's report recorded, or null when absent or not a member of the enum (a stored value is re-checked, never trusted). */
+function recordedDocClass(report: unknown): DocClass | null {
+  const parsed = DocClass.safeParse(
+    typeof report === 'object' && report !== null && 'doc_class' in report ? report.doc_class : undefined,
+  );
+  return parsed.success ? parsed.data : null;
+}
+
 function parkedLanguage(report: unknown): string | null {
   if (typeof report !== 'object' || report === null) return null;
   const language = (report as Record<string, unknown>)['instruction_language'];

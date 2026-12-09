@@ -414,5 +414,13 @@ describe('[T6-M-A4][HUMAN-4] PoliMi translation waiver', () => {
       expect(await reevaluate(r.appId)).toEqual([]);
       expect((await translation(r.appId))?.status).toBe('WAIVED');
     }, 120_000);
+
+    it('[reviewer LOW-1] CONTROL: a swap-locked application is frozen too (as syncReadinessIn treats it): its waiver stays', async () => {
+      const r = await waived('pm-rev-l');
+      adminSql(`UPDATE apps.application SET swap_locked_at = now() WHERE id = '${r.appId}'`);
+      await seedDiploma(r.s.applicantId, { status: 'VALIDATED', language: 'it' });
+      expect(await reevaluate(r.appId)).toEqual([]);
+      expect((await translation(r.appId))?.status).toBe('WAIVED');
+    }, 120_000);
   });
 });
