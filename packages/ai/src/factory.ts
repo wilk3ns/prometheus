@@ -2,6 +2,8 @@ import type { ModelFamily } from '@prometheus/contracts';
 import type { SecretsPort } from '@prometheus/infra-ports';
 import { CassetteStore, ReplayAdapter } from './adapters/replay.js';
 import type { ModelAdapterPort } from './adapters/types.js';
+import type { RaceClock } from './clock.js';
+import { assertRealApiKey } from './secrets.js';
 
 /** Adapter selection by AI mode (the composition roots call this; nothing else picks adapters). */
 export type AdapterMode =
@@ -22,9 +24,11 @@ export type AdapterMode =
 export async function buildAdapters(
   mode: AdapterMode,
   secrets: SecretsPort,
+  /** Replay only: the clock a cassette's recorded latency sleeps on (hedged races). */
+  replayClock?: RaceClock,
 ): Promise<Readonly<Record<ModelFamily, ModelAdapterPort>>> {
   if (mode.mode === 'replay') {
-    const replay = new ReplayAdapter(CassetteStore.fromDirectory(mode.cassetteDir));
+    const replay = new ReplayAdapter(CassetteStore.fromDirectory(mode.cassetteDir), replayClock);
     return { 'openai-gpt': replay, 'google-gemini': replay };
   }
   // Vendor SDKs load only in live mode (replay processes never import them).
@@ -33,13 +37,16 @@ export async function buildAdapters(
     import('./adapters/gemini.js'),
   ]);
   const openai = new OpenAiAdapter({
-    apiKey: await secrets.getSecret('openai_api_key'),
+    apiKey: assertRealApiKey('openai_api_key', await secrets.getSecret('openai_api_key')),
     piiApproved: mode.openai.piiApproved,
     ...(mode.openai.baseURL === undefined ? {} : { baseURL: mode.openai.baseURL }),
   });
   const gemini =
     mode.gemini.mode === 'direct'
-      ? new GeminiAdapter({ mode: 'direct', apiKey: await secrets.getSecret('gemini_api_key') })
+      ? new GeminiAdapter({
+          mode: 'direct',
+          apiKey: assertRealApiKey('gemini_api_key', await secrets.getSecret('gemini_api_key')),
+        })
       : new GeminiAdapter({
           mode: 'vertex',
           project: mode.gemini.project,

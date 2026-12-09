@@ -20,6 +20,7 @@ export {
   cryptoNonce,
   type UntrustedDocument,
   type NonceSource,
+  type CounselorFenceKind,
 } from './untrusted.js';
 export {
   loadPrompt,
@@ -63,3 +64,17 @@ export {
 } from './econ/kysely-econ-ledger.js';
 export { KyselyEconomics } from './econ/kysely-economics.js';
 export { buildAdapters, type AdapterMode } from './factory.js';
+export {
+  HedgedExecutor,
+  type CallBudget,
+  type HedgeLeg,
+  type HedgeOptions,
+  type HedgedResult,
+  type LegOptions,
+  type LegPrice,
+  type LegRole,
+} from './hedge.js';
+export { realClock, VirtualClock, type RaceClock } from './clock.js';
+export { HEDGEABLE_TIERS, assertRegistrable } from './routes.js';
+export { estimateTokensUtf8, priceUsd } from './catalog.js';
+export { assertRealApiKey } from './secrets.js';
