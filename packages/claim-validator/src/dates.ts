@@ -74,7 +74,6 @@ const EXACT_ONLY: ReadonlySet<string> = new Set([
 ]);
 const CASE_SUFFIX =
   /^(?:ın|in|un|ün|ı|i|u|ü|a|ə|dan|dən|tan|tən|dək|da|də|ta|tə|ya|yə|d[uüıi]r|d[uüıi]|а|я|ь|е|у|ю|ом|ем|ы|и)$/u;
-/^(?:ın|in|un|ün|ı|i|u|ü|a|ə|dan|dən|tan|tən|dək|da|də|ta|tə|ya|yə|а|я|ь|е|у|ю|ом|ем|ы|и)$/u;
 
 function monthOf(word: string): number | undefined {
   const w = word.toLowerCase().replace(/\.$/, '');
