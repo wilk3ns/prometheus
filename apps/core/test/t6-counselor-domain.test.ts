@@ -119,6 +119,48 @@ describe('[T6-M-B1][ENG-T6 5.1] escalation by the student own words', () => {
       expect(asksForHuman(text)).toBe(false);
   });
 
+  it.each([
+    'Human Resource Management',
+    'Is the manager programme taught in English?',
+    'I want to study Human Resource Management in Milan',
+    'I want a human resource management degree',
+    'Does the programme have a human factors course?',
+    'Insanlar üçün hansı proqram var?',
+    'insan resursları idarəetməsi proqramı',
+    'Who is the operator of the dorm?',
+    'Which agent do universities use for visas?',
+    'Is there a manager track in the master?',
+    'Нужно 5 человек в группе?',
+    'Какая программа по менеджменту?',
+    'Менеджер проекта: какие требования?',
+    'Do I need a consultant for the visa?',
+  ])('[M-3] a topic is not a request for a person: %s', (text) => {
+    expect(asksForHuman(text)).toBe(false);
+  });
+
+  it.each([
+    'Operator',
+    'human please',
+    'Can I talk to a manager?',
+    'I need a real person',
+    'Please connect me with an operator',
+    'canlı operator',
+    'Mənə canlı insan lazımdır',
+    'Menecerlə danışmaq istəyirəm',
+    'соедините меня с оператором',
+    'Хочу поговорить с живым человеком',
+    'позовите менеджера',
+  ])('[M-3] CONTROL: a request is one: %s', (text) => {
+    expect(asksForHuman(text)).toBe(true);
+  });
+
+  it('[L-1] a repeated courtesy is not a re-ask; a repeated question is', () => {
+    expect(repeatsOf('ok', ['ok', 'ok', 'ok'])).toBe(0);
+    expect(repeatsOf('thanks', ['thanks', 'Thanks!', 'thanks'])).toBe(0);
+    expect(repeatsOf('yes please', ['yes please', 'yes please'])).toBe(0);
+    expect(repeatsOf('What documents do I need?', ['What documents do I need?', 'what documents do I need'])).toBe(2);
+  });
+
   it('the re-ask counter counts near-identical earlier messages (case, punctuation, word order of a repeat)', () => {
     const earlier = ['What documents do I need?', 'something else', 'what documents do i need'];
     expect(repeatsOf('What documents do I need???', earlier)).toBe(2);

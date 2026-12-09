@@ -168,7 +168,7 @@ const cases: Case[] = [
       ['currency-less fee semester', 'Fee: 7500 for the first semester.', /7500/],
       ['spelled-out fee', 'The fee is five thousand euros.', /five thousand/],
       ['spelled-out fee ru', 'Взнос пять тысяч евро.', /пять тысяч/],
-      ['unpadded dotted date', 'Applications close on 13.6.', /13.6/],
+      ['unpadded dotted date', 'Applications close on 13.6.', /13\.6/],
       ['two-digit day dotted date', 'Closes 28.2.', /28\.2/],
       ['padded-month dotted date', 'Closes 5.06.', /5\.06/],
       ['us order date', 'Closes 6/30/2027.', /6\/30/],
