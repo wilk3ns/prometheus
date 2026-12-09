@@ -527,7 +527,9 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
       expect(early.status).toBe(410);
       expect(early.headers.get('set-cookie')).toBeNull();
       // the parent pays (the payment itself is T4's; here only the order state matters)
-      SQL(`UPDATE commerce."order" SET status = 'PAID', paid_by_role = 'PARENT' WHERE id = '${p.orderId}'`);
+      SQL(
+        `UPDATE commerce."order" SET status = 'PAID', paid_by_role = 'PARENT', paid_at = now() WHERE id = '${p.orderId}'`,
+      );
       const start = await call(h, 'POST', '/api/v1/feedback/parent/start', { body: { token: p.token } });
       expect(start.status).toBe(204);
       const setCookie = start.headers.get('set-cookie') ?? '';
@@ -595,7 +597,9 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
 
     it('[reviewer M-6] a paid link buys at most 5 tokens (the 6th is 429); the purge deletes the tokens expired more than a day ago and keeps the live ones', async () => {
       const p = await parentOrder('fb-parent-cap');
-      SQL(`UPDATE commerce."order" SET status = 'PAID', paid_by_role = 'PARENT' WHERE id = '${p.orderId}'`);
+      SQL(
+        `UPDATE commerce."order" SET status = 'PAID', paid_by_role = 'PARENT', paid_at = now() WHERE id = '${p.orderId}'`,
+      );
       for (let i = 0; i < 5; i += 1)
         expect(
           (
@@ -635,7 +639,9 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
 
     it('a pay link the student paid himself gives the parent no cookie', async () => {
       const p = await parentOrder('fb-parent-student');
-      SQL(`UPDATE commerce."order" SET status = 'PAID', paid_by_role = 'STUDENT' WHERE id = '${p.orderId}'`);
+      SQL(
+        `UPDATE commerce."order" SET status = 'PAID', paid_by_role = 'STUDENT', paid_at = now() WHERE id = '${p.orderId}'`,
+      );
       expect(
         (await call(h, 'POST', '/api/v1/feedback/parent/start', { body: { token: p.token } })).status,
       ).toBe(410);
@@ -1005,7 +1011,9 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
           (await post({ session_id: silent, events: [event()] }, { headers: { 'x-ptn': bad } })).status,
         ).toBe(204);
       // PAID kills the nonce
-      SQL(`UPDATE commerce."order" SET status = 'PAID', paid_by_role = 'PARENT' WHERE id = '${orderId}'`);
+      SQL(
+        `UPDATE commerce."order" SET status = 'PAID', paid_by_role = 'PARENT', paid_at = now() WHERE id = '${orderId}'`,
+      );
       expect(
         (await post({ session_id: silent, events: [event()] }, { headers: { 'x-ptn': ptn } })).status,
       ).toBe(204);
