@@ -12,7 +12,7 @@ export {
   type ModelRouterDeps,
 } from './router.js';
 export { CATALOG, EMBEDDING_DIMENSIONS, costUsd, estimateTokens, type TierSpec } from './catalog.js';
-export { ROUTES, type RouteSpec } from './routes.js';
+export { ROUTES, assertHedgedRoutesServable, HedgedRouteNotServableError, type RouteSpec } from './routes.js';
 export {
   sanitizeUntrusted,
   wrapUntrusted,

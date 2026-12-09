@@ -6,7 +6,7 @@ import { realClock, type RaceClock } from './clock.js';
 import type { EconomicsPort, LegPrice } from './econ/economics.js';
 import { jsonSchemaOf, parseOutput } from './output.js';
 import { assertVariables, loadPrompt, renderTemplate } from './prompts/registry.js';
-import { ROUTES } from './routes.js';
+import { CONSUMER_GEMINI_PROVIDER, ROUTES } from './routes.js';
 import { cassetteMaterialFor } from './cassette-material.js';
 import type { AttemptRecord, FailureOutcome, GenerateCall, Served } from './call-types.js';
 import { cryptoNonce, renderUntrustedBlock, type NonceSource } from './untrusted.js';
@@ -82,9 +82,6 @@ export interface HedgeDeps {
   readonly nowMs: (() => number) | undefined;
   readonly attemptId: (() => string) | undefined;
 }
-
-/** The consumer Gemini API: never a valid endpoint for applicant data (ADR-010 rule 6), whatever an adapter claims. */
-const CONSUMER_GEMINI_PROVIDER = 'google-genai';
 
 type LegResult<T> =
   | { readonly kind: 'VALID'; readonly value: T; readonly spec: TierSpec; readonly adapter: ModelAdapterPort }
@@ -274,7 +271,8 @@ export class HedgedExecutor {
     parent: AbortSignal | undefined,
   ): Running<T> {
     const controller = new AbortController();
-    parent?.addEventListener('abort', () => controller.abort(), { once: true });
+    const stopListening = new AbortController();
+    parent?.addEventListener('abort', () => controller.abort(), { once: true, signal: stopListening.signal });
     if (parent?.aborted === true) controller.abort();
     return {
       role,
@@ -286,7 +284,10 @@ export class HedgedExecutor {
           outcome: 'ERROR',
           detail: `leg failed: ${error instanceof Error ? error.name + ' ' + error.message : 'unknown'}`,
         }),
-      ),
+      ).finally(() => {
+        // the leg is over: the parent signal no longer holds a reference to it
+        stopListening.abort();
+      }),
     };
   }
 
@@ -325,6 +326,13 @@ export class HedgedExecutor {
       const detail = `reservation ${reservation} USD does not fit the call budget ${budget.callKey}`;
       await this.record(call, spec, adapter, 'BUDGET', detail, ZERO, 'MEASURED', attempts);
       return { kind: 'FAILED', outcome: 'BUDGET', detail };
+    }
+
+    if (controller.signal.aborted) {
+      // aborted while reserving (the race was decided, or the caller gave up): nothing is sent, nothing is spent
+      await this.deps.economics.settle(budget.callKey, reservation, 0);
+      await this.record(call, spec, adapter, 'HEDGE_CANCELLED', 'aborted before the call', ZERO, 'MEASURED', attempts);
+      return { kind: 'CANCELLED' };
     }
 
     const started = this.nowMs();

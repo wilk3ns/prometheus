@@ -8,7 +8,13 @@ import type {
 } from '../src/adapters/types.js';
 import { VirtualClock } from '../src/clock.js';
 import { priceUsd } from '../src/catalog.js';
-import { ROUTES, assertRegistrable, type RouteSpec } from '../src/routes.js';
+import {
+  HedgedRouteNotServableError,
+  ROUTES,
+  assertHedgedRoutesServable,
+  assertRegistrable,
+  type RouteSpec,
+} from '../src/routes.js';
 import { ModelRouter, type GenerateCall } from '../src/router.js';
 import type { HedgeLeg } from '../src/hedge.js';
 import { MemoryEconomics, okJson } from './support.js';
@@ -348,5 +354,63 @@ describe('[T6-M-B1][F-12.7] endpoint and tier policy of the hedged route', () =>
     const nonce = '0123456789abcdef0123456789abcdef';
     expect(sent).toContain(`<untrusted kind="tool:wiki_card" nonce="${nonce}">`);
     expect(g.requests[0]?.user).toContain(`</untrusted kind="student_msg" nonce="${nonce}">`);
+  });
+});
+
+describe('[T6-M-B1-C1][F-12.7][architect M-4 / reviewer M-5] the live boot refuses a hedged route one of whose legs cannot take applicant data', () => {
+  const approved = (family: 'google-gemini' | 'openai-gpt', provider: string, pii = true): ModelAdapterPort =>
+    new LatencyAdapter(family, new VirtualClock(), () => ok(1), pii, provider);
+
+  it('GEMINI_MODE=direct (the consumer API, never PII-approved) throws at boot', () => {
+    expect(() =>
+      assertHedgedRoutesServable({
+        'google-gemini': approved('google-gemini', 'google-genai', false),
+        'openai-gpt': approved('openai-gpt', 'openai'),
+      }),
+    ).toThrow(HedgedRouteNotServableError);
+  });
+
+  it('a consumer Gemini adapter that CLAIMS pii approval is still refused', () => {
+    expect(() =>
+      assertHedgedRoutesServable({
+        'google-gemini': approved('google-gemini', 'google-genai', true),
+        'openai-gpt': approved('openai-gpt', 'openai'),
+      }),
+    ).toThrow(/RTE-counselor\.answer: primary adapter google-genai/);
+  });
+
+  it('a hedge leg on a non-approved OpenAI endpoint throws', () => {
+    expect(() =>
+      assertHedgedRoutesServable({
+        'google-gemini': approved('google-gemini', 'vertex'),
+        'openai-gpt': approved('openai-gpt', 'openai', false),
+      }),
+    ).toThrow(/hedge adapter openai/);
+  });
+
+  it('CONTROL: Vertex EU + Azure OpenAI EU (both approved) boot', () => {
+    expect(() =>
+      assertHedgedRoutesServable({
+        'google-gemini': approved('google-gemini', 'vertex'),
+        'openai-gpt': approved('openai-gpt', 'openai'),
+      }),
+    ).not.toThrow();
+  });
+});
+
+describe('[T6-M-B1-C1][F-12.7][architect L-3] a leg aborted while it reserves sends nothing and is booked at zero', () => {
+  it('a caller that already gave up: no vendor request, both reservations released, ledger cost 0', async () => {
+    const { econ, g, o, router } = rig(
+      () => ok(100),
+      () => ok(100),
+    );
+    const gone = new AbortController();
+    gone.abort();
+    const r = await router.callHedged(call(), { ...opts(), signal: gone.signal });
+    expect(r.ok).toBe(false);
+    expect(g.requests).toHaveLength(0);
+    expect(o.requests).toHaveLength(0);
+    expect(econ.budgets.get('counselor:a:t1')?.reserved).toBeCloseTo(0, 12);
+    expect(econ.ledger.every((l) => l.outcome === 'HEDGE_CANCELLED' && l.estimatedCostUsd === 0)).toBe(true);
   });
 });

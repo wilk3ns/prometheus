@@ -1,6 +1,12 @@
 import { assertCopyIntegrity } from '@prometheus/copy';
 import type { AiConfig, CoreConfig } from '@prometheus/config';
-import { buildAdapters, KyselyEconomics, ModelRouter, type ModelAdapterPort } from '@prometheus/ai';
+import {
+  assertHedgedRoutesServable,
+  buildAdapters,
+  KyselyEconomics,
+  ModelRouter,
+  type ModelAdapterPort,
+} from '@prometheus/ai';
 import type { ModelFamily } from '@prometheus/contracts';
 import { assertOpsAdminSealedIn, connectAs, type Database } from '@prometheus/db';
 import { createUuidV7Generator, systemClock, type ClockPort } from '@prometheus/kernel';
@@ -191,6 +197,8 @@ export async function openCoreRuntime(
   const ids = createUuidV7Generator(clock);
   const economics = new KyselyEconomics(db, ids);
   const modelAdapters = await buildAdapters(ai, secrets);
+  // live only (replay adapters are always approved): the counselor's hedged route must be servable by BOTH legs, or the process does not start
+  if (ai.mode === 'live') assertHedgedRoutesServable(modelAdapters);
   const router = new ModelRouter({
     adapters:
       options.wrapModelAdapters === undefined ? modelAdapters : options.wrapModelAdapters(modelAdapters),

@@ -1,4 +1,5 @@
-import type { AiSubsystem, DataClass, ModelTier, RouteId } from '@prometheus/contracts';
+import type { AiSubsystem, DataClass, ModelFamily, ModelTier, RouteId } from '@prometheus/contracts';
+import type { ModelAdapterPort } from './adapters/types.js';
 import { CATALOG } from './catalog.js';
 
 /**
@@ -189,3 +190,32 @@ export const ROUTES: Readonly<Record<RouteId, RouteSpec>> = {
 };
 
 for (const route of Object.values(ROUTES)) assertRegistrable(route);
+
+/** The consumer Gemini API: never a valid endpoint for applicant data (ADR-010 rule 6), whatever an adapter claims. */
+export const CONSUMER_GEMINI_PROVIDER = 'google-genai';
+
+/** A hedged applicant-data route has a leg whose adapter may not receive applicant data: the process must not boot. */
+export class HedgedRouteNotServableError extends Error {
+  override readonly name = 'HedgedRouteNotServableError';
+}
+
+/**
+ * Boot guard (live mode): every leg of every hedged route must be served by an adapter approved for APPLICANT_PII and not the consumer Gemini
+ * API. Without it a misconfiguration (`GEMINI_MODE=direct`, a non-EU Azure host) would still start and silently turn every counselor turn into a
+ * hedge-only call (about 4.4x the primary price, a `POLICY_DENIED` ledger row per turn, no failover).
+ */
+export function assertHedgedRoutesServable(adapters: Readonly<Record<ModelFamily, ModelAdapterPort>>): void {
+  for (const route of Object.values(ROUTES)) {
+    if (route.hedge === undefined) continue;
+    for (const [leg, tier] of [
+      ['primary', route.primary],
+      ['hedge', route.hedge],
+    ] as const) {
+      const adapter = adapters[CATALOG[tier].family];
+      if (!adapter.piiApproved || adapter.provider === CONSUMER_GEMINI_PROVIDER)
+        throw new HedgedRouteNotServableError(
+          `${route.id}: ${leg} adapter ${adapter.provider} is not approved for APPLICANT_PII`,
+        );
+    }
+  }
+}
