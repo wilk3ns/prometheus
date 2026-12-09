@@ -27,6 +27,12 @@ const OLD_CODE: Readonly<Record<string, string>> = {
   PASSPORT_BIO: 'PASSPORT_BIO',
 };
 
+/**
+ * The `doc.vlm` prompt hash the frozen T5 cassettes were recorded under. The prompt moved to 1.1.0 at T6 M-A4 (it now asks for
+ * `instruction_language`, HUMAN-4): the T6 corpus is re-keyed under the new hash, the T5 one stays under this one, and every model answer is unchanged.
+ */
+const T5_PROMPT_HASH = '6a8e028be97f9bf9407709acac9ac2c174dead99a508e0a8aab4b4cb0350a863';
+
 const H3_VERDICT = { status: 'REJECTED', reasons: ['CLASS_MISMATCH'] };
 const H3_T5_VERDICT = { status: 'NEEDS_HUMAN_GLANCE', reasons: ['CLASS_MISMATCH'] };
 
@@ -93,17 +99,21 @@ function lineageDiffs(t6Cassette: (id: string) => Cassette | undefined, t6Items 
       continue;
     }
     // the T5 material is what the T6 call would have hashed with the T5 code in the two requirement-code positions
-    const expectedT5 = cassetteMaterialFor(
-      {
-        route: 'RTE-doc.vlm',
-        vars: { declared_class: oldCode, slot: oldCode },
-        images: [previewImage(item.id)],
-      },
-      'gg.flash',
-    );
+    const expectedT5 = {
+      ...cassetteMaterialFor(
+        {
+          route: 'RTE-doc.vlm',
+          vars: { declared_class: oldCode, slot: oldCode },
+          images: [previewImage(item.id)],
+        },
+        'gg.flash',
+      ),
+      promptHash: T5_PROMPT_HASH,
+    };
     if (JSON.stringify(c5.material) !== JSON.stringify(expectedT5))
       diffs.push(`${item.id}: T5 material is not the T6 one under the T5 code`);
-    if (c5.material.promptHash !== c6.material.promptHash) diffs.push(`${item.id}: prompt changed`);
+    if (c6.material.promptHash === T5_PROMPT_HASH)
+      diffs.push(`${item.id}: the T6 corpus is not re-keyed to the current prompt`);
   }
   return diffs;
 }
