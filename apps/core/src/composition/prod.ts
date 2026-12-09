@@ -8,7 +8,7 @@ import { googleIdentityProvider } from '@prometheus/infra-adapters/google-oidc';
 import { ResendMailTransport } from '@prometheus/infra-adapters/mail';
 import { StripePayments } from '@prometheus/infra-adapters/stripe';
 import { TelegramBotApi } from '@prometheus/infra-adapters/telegram';
-import { ValkeyCounter, ValkeyRateLimiter } from '@prometheus/infra-adapters/valkey';
+import { ValkeyCounter, ValkeyRateLimiter, ValkeyStream } from '@prometheus/infra-adapters/valkey';
 import type { CoreAdapters } from './adapters.js';
 import { assertBotToken } from './msg-secrets.js';
 
@@ -30,6 +30,7 @@ export async function buildProdAdapters(
   );
   const rateLimit = new ValkeyRateLimiter(config.valkeyUrl);
   const counter = new ValkeyCounter(config.valkeyUrl);
+  const telemetryStream = new ValkeyStream(config.valkeyUrl);
   return {
     secrets,
     identityProviders: {
@@ -59,7 +60,9 @@ export async function buildProdAdapters(
     }),
     edge: new CloudflareEdgeContext(),
     vaultBlobs,
+    telemetryStream,
     async close() {
+      await telemetryStream.close();
       mail.close?.();
       await rateLimit.close();
       await counter.close();

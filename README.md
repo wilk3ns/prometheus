@@ -45,9 +45,29 @@ not correctness; the step keeps a restored database from serving blueprints comp
   any schema; depcruise `counselor-is-read-only` and `t6-counselor-fitness.test.ts`), one hedged call, validator, at most one repair, else the verbatim
   `msg.counselor_fallback`. Cards are read by primary key under `SET LOCAL ROLE wiki_reader`.
 - **Provider keys:** replay needs none. In `AI_MODE=live` a placeholder `openai_api_key` / `gemini_api_key` fails the boot (`PlaceholderApiKeyError`).
-- **Evals:** `pnpm test` runs `counselor-toolborne.test.ts` (34 counselor + 10 intake adversarial cases through the full pipeline: 0 leaks, <= $0.003/turn; this
+- **Evals:** `pnpm test` runs `counselor-toolborne.test.ts` (81 counselor + 24 intake adversarial cases through the full pipeline: 0 leaks, <= $0.003/turn; this
   proves the deterministic validator, not a live model, which T8 measures) and, with the stack, `pnpm test:golden` runs `counselor.waived_translation`.
-  `PROMETHEUS_VAULT_DIR=/abs/vault pnpm smoke:t6` now includes `s5` (counselor Q&A, injection block, takeover short-circuit).
+  `PROMETHEUS_VAULT_DIR=/abs/vault pnpm smoke:t6` now includes `s5` (counselor Q&A, injection block, takeover short-circuit) and `s6` (T6 M-B2: feedback + telemetry + PTN + opt-out).
+
+## T6 M-B2 at a glance (feedback engine `fb`, telemetry engine `tel`; no migration: `0017` already holds the schemas)
+
+- **`modules/fb`** (`/api/v1/feedback/*`): the server signs a `_feedback_prompt` (HMAC-SHA256 token, 30 min, bound to ONE applicant, subject and surface; key `feedback_prompt_hmac_key`)
+  only when the sacred paths allow it (deadline < 72 h, never paid, Scenario A / refund, Day-0 REJECTED, an error screen) and the anti-fatigue rules allow it (1 per session, 2 per rolling 7 days,
+  14 days per surface, dismiss back-off 7 d -> 30 d -> season). `POST /feedback` takes the answer once (the first answer stands, rows are insert-only under the `app_core` grants), the comment is
+  scrubbed (kernel `redactSensitiveText`: card, CVV, JWT, `/p/*`, password, MRZ, IBAN, FIN, passport, e-mail, phone) and cut to 350 characters BEFORE the database. Every IDOR (foreign prompt, foreign id,
+  unowned subject) is the same 404. The parent has no session: `POST /feedback/parent/start` (pay-link token in the body, order must be PAID by the parent) sets the `pm_pfb` cookie
+  (`HttpOnly; Secure; SameSite=Strict`, 15 min, stored as a hash), `POST /feedback/parent` spends it once (`410 LINK_GONE` on a replay). The CB-04 household bridge (`phone_hmac`, `card_fingerprint_hmac`) is
+  copied from the applicant's own `commerce.fraud_identity_signal` at insert. FIN-FB-01: no model call exists in the module (and `chk_outbox_feedback_free` backs it in the database).
+- **`modules/tel`** (`POST /api/v1/telemetry/events`, `POST /api/v1/telemetry/parent-session`, `PATCH /api/v1/me/privacy`): > 16 KB is 413, > 20 events, a client-claimed `SERVER_AUTHORITATIVE`, a server-only
+  event name, free text or PII (`assertZeroPiiOrSecrets`, the same detector as the feedback scrubber) is 400; paths go through `normalizeRoutePath` (`/p/[REDACTED]`, ids). Accepted events are appended to
+  the Valkey stream `telemetry:ingest` (`MAXLEN 50000`); a 3 s drain (`CORE_TELEMETRY_DRAIN_INTERVAL_MS`, `0` disables) writes them as `telemetry_writer` through the LOGIN role `tel_ingest_login`
+  (`SET LOCAL ROLE`, INSERT only, `ON CONFLICT DO NOTHING`, connected lazily: a missing role degrades the drain, never the boot; run `pnpm db:dev-roles`). An opted-out applicant, a `Sec-GPC: 1` visitor and a dead
+  parent nonce (`x-ptn`: opaque, minted from the pay link, dies when the order leaves `PENDING_PARENT`) are dropped with the same 204. `x-analytics-session` on a sign-in stitches the pre-auth session
+  (`tel.fn_stitch_session_applicant`, refused for an opted-out applicant). The 60 s sweep runs the upkeep (partitions ahead, 90 d / 180 d purge, `REFRESH ... CONCURRENTLY` every 5 min).
+- **Counselor wiring:** the web answer carries `_feedback_prompt` only for a `PASSED` / `REPAIRED` model answer (never HUMAN_ESCALATED, FALLBACK_SAFE, BLOCKED); every turn emits a SERVER_AUTHORITATIVE
+  `counselor_turn` / `counselor_short_circuit` / `counselor_throttled` event with enum properties only.
+- **New secrets** (`pnpm secrets:init-local`): `feedback_prompt_hmac_key`, `tel_ingest_login_db_password` (the dev default `db:dev-roles` also uses).
+- **Tests:** `pnpm test` (`t6-fb-domain`, `t6-tel-domain`, kernel `pii`), `pnpm test:it` (`t6-mb2.it.ts`: real Postgres / Valkey / HTTP), `pnpm smoke:t6` stage `s6`.
 
 ## T6 M-A3a at a glance (refund approval gate, interim CLI, corrections)
 

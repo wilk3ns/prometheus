@@ -3,7 +3,7 @@ import { ApiError, CounselorMessageRequest } from '@prometheus/contracts';
 import { readBody } from '../../../http/body.js';
 import { principal, type RouteSpec } from '../../../http/context.js';
 import type { CounselorService } from '../app/counselor-service.js';
-import type { CounselorFactsPort } from '../app/ports.js';
+import type { CounselorFactsPort, CounselorFeedbackPort } from '../app/ports.js';
 import { MAX_QUESTION_CHARS } from '../domain/turn-input.js';
 
 const THROTTLE_DETAIL = {
@@ -24,6 +24,8 @@ export function counselorRoutes(deps: {
   readonly facts: Pick<CounselorFactsPort, 'language'>;
   /** The PII scrubber (the msg module's), applied before the database and before anything that could reach a model. */
   readonly scrub: (text: string) => string;
+  /** The feedback engine's offer for the answer just given (`_feedback_prompt`); absent = never. */
+  readonly feedback?: CounselorFeedbackPort;
 }): RouteSpec[] {
   return [
     {
@@ -32,7 +34,7 @@ export function counselorRoutes(deps: {
       audience: 'app',
       bodyLimitBytes: 8 * 1024,
       handler: async (c) => {
-        const { applicantId } = principal(c);
+        const { applicantId, sessionId } = principal(c);
         const body = await readBody(c, CounselorMessageRequest);
         if ([...body.message].length > MAX_QUESTION_CHARS)
           throw new ApiError('VALIDATION_FAILED', 'the question is longer than 1,000 characters', {
@@ -49,14 +51,22 @@ export function counselorRoutes(deps: {
           scrubbedText: deps.scrub(body.message),
         });
         switch (result.kind) {
-          case 'REPLY':
+          case 'REPLY': {
+            const prompt = await deps.feedback?.promptFor({
+              applicantId,
+              sessionId,
+              messageId: result.messageId,
+              result: result.result,
+            });
             return c.json({
               reply: result.text,
               is_ai_generated: result.isAiGenerated,
               claim_validator_result: result.result,
               ai_disclosure: result.disclosure,
               human_takeover: false,
+              ...(prompt === null || prompt === undefined ? {} : { _feedback_prompt: prompt }),
             });
+          }
           case 'TAKEOVER':
             return c.json({
               reply: null,

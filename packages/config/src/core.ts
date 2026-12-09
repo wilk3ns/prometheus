@@ -104,6 +104,8 @@ const CoreEnv = z.object({
   CORE_SWEEP_INTERVAL_MS: z.coerce.number().int().min(0).default(60_000),
   /** The e-mail outbox dispatcher runs on its own short timer, never on the 60 s sweep (a receipt or a notice must not wait a minute). 0 disables. */
   CORE_OUTBOX_INTERVAL_MS: z.coerce.number().int().min(0).default(2_000),
+  /** The telemetry drain (`telemetry:ingest` -> `tel.*`, as `telemetry_writer`): every 3 s by default. 0 disables. */
+  CORE_TELEMETRY_DRAIN_INTERVAL_MS: z.coerce.number().int().min(0).default(3_000),
   ACTIVE_SEASON: z
     .string()
     .regex(/^\d{4}-(FALL|SPRING)$/)
@@ -229,6 +231,7 @@ export interface CoreConfig {
   };
   readonly sweepIntervalMs: number;
   readonly outboxIntervalMs: number;
+  readonly telemetryDrainIntervalMs: number;
   readonly commerce: CommerceSettings;
 }
 
@@ -298,6 +301,7 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
     },
     sweepIntervalMs: e.CORE_SWEEP_INTERVAL_MS,
     outboxIntervalMs: e.CORE_OUTBOX_INTERVAL_MS,
+    telemetryDrainIntervalMs: e.CORE_TELEMETRY_DRAIN_INTERVAL_MS,
     commerce: {
       catalog: e.PRICING_CATALOG,
       azVatRegime: e.AZ_VAT_REGIME,

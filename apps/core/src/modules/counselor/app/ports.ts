@@ -14,6 +14,8 @@ export interface StoredReply {
   readonly text: string;
   readonly result: ClaimResult;
   readonly isAiGenerated: boolean;
+  /** `msg.conversation_message.id` of the stored reply: the subject a student's feedback on this answer names. */
+  readonly messageId?: string;
 }
 
 export interface ThreadState {
@@ -155,12 +157,48 @@ export interface TurnRequest {
   readonly scrubbedText: string;
 }
 
+/**
+ * What the counselor tells the telemetry engine: a SERVER_AUTHORITATIVE event, enums only (a result code, a channel, a reason) and never a text or
+ * an id. Fire and forget: an analytics failure never changes an answer.
+ */
+export interface CounselorEventsPort {
+  emit(
+    applicantId: string,
+    name: 'counselor_turn' | 'counselor_short_circuit' | 'counselor_throttled',
+    props: Readonly<Record<string, string>>,
+  ): void;
+}
+
+/**
+ * The feedback engine's offer for a web answer (`_feedback_prompt`). `null` = no prompt (fatigue, a sacred path, or an answer that is not a model's:
+ * a handover, a static fallback, a block).
+ */
+export interface CounselorFeedbackPort {
+  promptFor(args: {
+    readonly applicantId: string;
+    readonly sessionId: string;
+    readonly messageId: string | null;
+    readonly result: ClaimResult;
+  }): Promise<FeedbackPrompt | null>;
+}
+
+/** The signed prompt as the feedback engine hands it out (structurally the contracts' `FeedbackPromptView`). */
+export interface FeedbackPrompt {
+  readonly token: string;
+  readonly subject_type: string;
+  readonly target_id: string;
+  readonly surface_code: string;
+  readonly expires_at: string;
+}
+
 export type TurnResult =
   | {
       readonly kind: 'REPLY';
       readonly text: string;
       readonly result: ClaimResult;
       readonly isAiGenerated: boolean;
+      /** The stored reply's message id (the feedback subject), when it is stored. */
+      readonly messageId: string | null;
       /** The AI disclosure text on the first reply of a web thread (EU AI Act Art. 50(1)); `null` when already shown. */
       readonly disclosure: string | null;
     }

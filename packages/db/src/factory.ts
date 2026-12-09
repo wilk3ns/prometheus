@@ -355,3 +355,65 @@ export async function connectAs(role: DbRole, options: DbConnectionOptions): Pro
     throw error;
   }
 }
+
+export interface TelemetryLoginFacts {
+  readonly superuser: boolean;
+  readonly canSetTelemetryWriter: boolean;
+  readonly inheritsTelemetryWriter: boolean;
+  readonly memberOfAppCore: boolean;
+  readonly memberOfWikiWriter: boolean;
+  readonly memberOfOpsAdmin: boolean;
+}
+
+/**
+ * Pure half of the telemetry login check (TC-19 F-20): the drain's LOGIN role is not a superuser, may `SET ROLE telemetry_writer` but does
+ * NOT inherit it (the transaction wrapper sets it per unit of work), and belongs to no application or ops role.
+ */
+export function assertTelemetryLoginFacts(user: string, f: TelemetryLoginFacts): void {
+  if (f.superuser) throw new OpsRoleError(`'${user}' is a superuser`);
+  if (!f.canSetTelemetryWriter) throw new OpsRoleError(`'${user}' must be able to SET ROLE telemetry_writer`);
+  if (f.inheritsTelemetryWriter)
+    throw new OpsRoleError(`'${user}' inherits telemetry_writer; grant it WITH INHERIT FALSE, SET TRUE`);
+  if (f.memberOfAppCore || f.memberOfWikiWriter || f.memberOfOpsAdmin)
+    throw new OpsRoleError(`'${user}' must not be a member of app_core, wiki_writer or ops_admin`);
+}
+
+/** The telemetry drain's connection: a LOGIN role (`tel_ingest_login`) that reaches `telemetry_writer` only through `SET ROLE`. Verified before returning. */
+export async function connectAsTelemetryWriter(options: OpsConnectionOptions): Promise<Database> {
+  if (options.user === 'app_core' || options.user === 'wiki_writer' || options.user === 'telemetry_writer') {
+    throw new OpsRoleError(`'${options.user}' is not a telemetry login role`);
+  }
+  const pool = createPool({ ...options, applicationName: options.applicationName ?? 'telemetry-drain' });
+  const db = new Kysely<DB>({ dialect: new PostgresDialect({ pool }) });
+  try {
+    const { rows } = await sql<{
+      super: boolean;
+      can_set: boolean;
+      inherits: boolean;
+      app_core: boolean;
+      wiki_writer: boolean;
+      ops_admin: boolean;
+    }>`
+      SELECT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) AS super,
+             pg_catalog.pg_has_role(current_user, 'telemetry_writer', 'SET') AS can_set,
+             pg_catalog.pg_has_role(current_user, 'telemetry_writer', 'USAGE') AS inherits,
+             pg_catalog.pg_has_role(current_user, 'app_core', 'MEMBER') AS app_core,
+             pg_catalog.pg_has_role(current_user, 'wiki_writer', 'MEMBER') AS wiki_writer,
+             pg_catalog.pg_has_role(current_user, 'ops_admin', 'MEMBER') AS ops_admin`.execute(db);
+    const r = rows[0];
+    assertTelemetryLoginFacts(options.user, {
+      superuser: r?.super !== false,
+      canSetTelemetryWriter: r?.can_set === true,
+      inheritsTelemetryWriter: r?.inherits !== false,
+      memberOfAppCore: r?.app_core !== false,
+      memberOfWikiWriter: r?.wiki_writer !== false,
+      memberOfOpsAdmin: r?.ops_admin !== false,
+    });
+    await assertPostgresVersion(db);
+    await assertNoSessionTransactionTimeout(db);
+    return db;
+  } catch (error) {
+    await db.destroy();
+    throw error;
+  }
+}

@@ -50,6 +50,9 @@ import {
 } from './modules/intake/index.js';
 import { OfficialHosts } from './composition/official-hosts.js';
 import { wireCounselor } from './composition/counselor.js';
+import { wireFeedback } from './composition/feedback.js';
+import { wireTelemetry, type TelemetryWiring } from './composition/telemetry.js';
+import { CommerceParentOrders } from './composition/parent-orders.js';
 import {
   KyselyMatchCatalog,
   KyselyPersistedMatches,
@@ -113,6 +116,10 @@ export interface CoreRuntime {
   readonly msgRoutes: readonly RouteSpec[];
   /** `POST /api/v1/counselor/messages` (T6 M-B1). */
   readonly counselorRoutes: readonly RouteSpec[];
+  /** `/api/v1/feedback/*` (T6 M-B2 `fb`). */
+  readonly feedbackRoutes: readonly RouteSpec[];
+  /** The telemetry engine (T6 M-B2 `tel`): `/api/v1/telemetry/*`, `PATCH /api/v1/me/privacy`, the stream drain and the upkeep. */
+  readonly telemetry: TelemetryWiring;
   readonly edge: CoreAdapters['edge'];
   /**
    * One sweep, as independent isolated jobs (A1): voice policy re-verification (LOW-1), voice reconciliation,
@@ -256,6 +263,27 @@ export async function openCoreRuntime(
     config.publicBaseDomain,
     () => clock.now().getTime(),
   );
+  // T6 M-B2: the two engines the counselor reports to; the parent's pay link is bound once commerce exists
+  const parentOrders = new CommerceParentOrders(() => clock.now());
+  const feedback = await wireFeedback({
+    db,
+    ids,
+    clock,
+    adapters,
+    parents: parentOrders,
+    seasonCode: config.commerce.seasonCode,
+  });
+  const telemetry = wireTelemetry({
+    db,
+    config,
+    ids,
+    clock,
+    adapters,
+    parents: parentOrders,
+    tokens,
+    identityStore,
+    log,
+  });
   const counselor = await wireCounselor({
     db,
     ids,
@@ -265,6 +293,8 @@ export async function openCoreRuntime(
     economics,
     incidents,
     hosts: officialHosts,
+    feedback: feedback.counselorPrompts,
+    events: telemetry.counselorEvents,
     log,
   });
   const msg = await wireMsg({
@@ -317,6 +347,7 @@ export async function openCoreRuntime(
         ...(options.blueprintWiki === undefined ? {} : { wrapWiki: options.blueprintWiki }),
       }),
   });
+  parentOrders.bind(commerce.orders);
   // ENG-T5 M-C: WF-04 is registered before DBOS launches too
   const vault = wireVault({
     db,
@@ -442,6 +473,8 @@ export async function openCoreRuntime(
     vaultRoutes: vault.routes(),
     msgRoutes: msg.routes(),
     counselorRoutes: counselor.routes(),
+    feedbackRoutes: feedback.routes(),
+    telemetry,
     msg,
     opsAlerts,
     edge: adapters.edge,
@@ -469,6 +502,8 @@ export async function openCoreRuntime(
         // TC-20 3.3: OPEN correction requests past their 30 days become EXPIRED
         correctionExpiry: () => commerce.apps.expireCorrections(),
         opsAlerts: () => opsAlerts.run(),
+        // T6 M-B2: monthly `tel` partitions ahead, the 90 d / 180 d purge, the Observatory views REFRESH CONCURRENTLY (each throttled cluster-wide)
+        telemetryUpkeep: () => telemetry.upkeep.run(),
         // U-T4-1: paused erasure requests whose D3a blocks have cleared are executed by the system
         accountAutoErase: () => profile.autoErasePending(),
         // ENG-T5 H5: the vault's transactional blob-erasure outbox (also kicked after every erasure)

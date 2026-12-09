@@ -16,7 +16,7 @@ import {
   mockOidcIdentityProvider,
 } from '@prometheus/infra-adapters/local';
 import { HttpSandboxClient } from '@prometheus/infra-adapters/sandbox';
-import { ValkeyCounter, ValkeyRateLimiter } from '@prometheus/infra-adapters/valkey';
+import { ValkeyCounter, ValkeyRateLimiter, ValkeyStream } from '@prometheus/infra-adapters/valkey';
 import { openCoreRuntime, type CoreRuntime, type CoreRuntimeOptions } from '../bootstrap.js';
 import type { CoreAdapters } from './adapters.js';
 
@@ -75,6 +75,8 @@ export async function buildDevAdapters(
   const opsAlertFake = new TelegramFake();
   const stripeFake = new StripeFake(await secrets.getSecret('stripe_webhook_secret'));
   const blueprintCache = new ValkeyCacheAdapter(config.valkeyUrl);
+  const nonceCache = new ValkeyCacheAdapter(config.valkeyUrl);
+  const telemetryStream = new ValkeyStream(config.valkeyUrl);
   const vault = config.vaultBlobs;
   if (vault === undefined)
     throw new ConfigError(['S3_ENDPOINT / S3_ACCESS_KEY_ID: required by the local composition (MinIO)']);
@@ -126,8 +128,12 @@ export async function buildDevAdapters(
     vaultStreams: vaultStore,
     ...(sandbox === undefined ? {} : { sandbox }),
     blueprintCache,
+    nonceCache,
+    telemetryStream,
     async close() {
       await blueprintCache.close();
+      await nonceCache.close();
+      await telemetryStream.close();
       await counter.close();
       quarantine.destroy();
       vaultStore.destroy();

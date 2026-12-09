@@ -22,6 +22,8 @@ export const PROFILE_GATE_EXEMPTIONS: readonly GateExemption[] = [
   { method: 'DELETE', path: '/api/v1/account' },
   // ENG-T5 U-T4-1: withdrawing a paused deletion needs no completed profile either
   { method: 'POST', path: '/api/v1/account/delete-cancel' },
+  // ENG-T6 5.2: the analytics switch belongs to the person, not to a completed profile
+  { method: 'PATCH', path: '/api/v1/me/privacy' },
 ];
 
 export function isProfileGateExempt(method: HttpMethod, path: string): boolean {

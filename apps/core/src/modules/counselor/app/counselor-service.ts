@@ -14,6 +14,7 @@ import type {
   ClaimResult,
   CounselorFactsPort,
   CounselorGlobalGate,
+  CounselorEventsPort,
   CounselorModelPort,
   CounselorStore,
   GroundedSource,
@@ -25,6 +26,8 @@ import type {
   TurnRequest,
   TurnResult,
 } from './ports.js';
+
+const channelProp = (req: TurnRequest): string => req.channel.toLowerCase();
 
 /** `Retry-After` of a web turn whose key is still being answered. */
 const IN_FLIGHT_RETRY_SECONDS = 2;
@@ -41,6 +44,8 @@ export interface CounselorServiceDeps {
   readonly hosts: AllowHostsSource;
   readonly rateLimit: RateLimitPort;
   readonly incidents: IncidentSinkPort;
+  /** Server-authoritative analytics events (enums only); absent = none are emitted. */
+  readonly events?: CounselorEventsPort;
   readonly log: (event: Record<string, unknown>) => void;
 }
 
@@ -69,6 +74,10 @@ export class CounselorService {
           scrubbedText: req.scrubbedText,
         });
       this.d.log({ event: 'COUNSELOR_TAKEOVER_SHORT_CIRCUIT', calls: 0 });
+      this.d.events?.emit(req.applicantId, 'counselor_short_circuit', {
+        reason: 'human_takeover',
+        channel: channelProp(req),
+      });
       return { kind: 'TAKEOVER' };
     }
 
@@ -77,8 +86,13 @@ export class CounselorService {
       COUNSELOR_LIMITS.burstPerMinute,
       60,
     );
-    if (!burst.allowed)
+    if (!burst.allowed) {
+      this.d.events?.emit(req.applicantId, 'counselor_throttled', {
+        reason: 'burst',
+        channel: channelProp(req),
+      });
       return { kind: 'THROTTLED', reason: 'BURST', retryAfterSeconds: burst.retryAfterSeconds };
+    }
 
     // a person is asked for, or the same question comes back a third time: a human looks, no model is spent
     const wantsHuman = asksForHuman(req.scrubbedText);
@@ -112,6 +126,10 @@ export class CounselorService {
         });
         return this.finish(req, state, [], { text: this.staticFallback(req), result: 'FALLBACK_SAFE' });
       }
+      this.d.events?.emit(req.applicantId, 'counselor_throttled', {
+        reason: admission.reason.toLowerCase(),
+        channel: channelProp(req),
+      });
       return { kind: 'THROTTLED', reason: admission.reason, retryAfterSeconds: secondsUntilNextUtcDay() };
     }
     return this.admitted(req, state, admission.ticket);
@@ -230,6 +248,10 @@ export class CounselorService {
       modelServed: served ?? null,
       grounded,
     });
+    this.d.events?.emit(req.applicantId, 'counselor_turn', {
+      result: stored.result.toLowerCase(),
+      channel: channelProp(req),
+    });
     return this.reply(req, state, stored, true);
   }
 
@@ -247,6 +269,7 @@ export class CounselorService {
       text: stored.text,
       result: stored.result,
       isAiGenerated: stored.isAiGenerated,
+      messageId: stored.messageId ?? null,
       disclosure: showDisclosure ? copyText(req.locale, 'msg.counselor_ai_disclosure') : null,
     };
   }

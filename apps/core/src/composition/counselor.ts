@@ -11,6 +11,7 @@ import {
   RouterCounselorModel,
   counselorRoutes,
 } from '../modules/counselor/index.js';
+import type { CounselorEventsPort, CounselorFeedbackPort } from '../modules/counselor/index.js';
 import { scrubText, type CounselorTurnPort } from '../modules/msg/index.js';
 import type { IncidentSinkPort } from '../modules/ops/index.js';
 import type { AllowHostsSource } from '../modules/intake/index.js';
@@ -45,6 +46,10 @@ export async function wireCounselor(deps: {
   readonly economics: KyselyEconomics;
   readonly incidents: IncidentSinkPort;
   readonly hosts: AllowHostsSource;
+  /** The feedback engine's offer for a web answer (`_feedback_prompt`). */
+  readonly feedback: CounselorFeedbackPort;
+  /** Server-authoritative telemetry of the turns (enums only). */
+  readonly events: CounselorEventsPort;
   readonly log: (event: Record<string, unknown>) => void;
 }): Promise<CounselorWiring> {
   const { db, ids, clock, adapters, log } = deps;
@@ -62,11 +67,13 @@ export async function wireCounselor(deps: {
     hosts: deps.hosts,
     rateLimit: adapters.rateLimit,
     incidents: deps.incidents,
+    events: deps.events,
     log,
   });
   return {
     service,
     telegramTurns: new TelegramCounselor(service, adapters.telegram, log),
-    routes: () => counselorRoutes({ service, facts, scrub: (text) => scrubText(text).text }),
+    routes: () =>
+      counselorRoutes({ service, facts, scrub: (text) => scrubText(text).text, feedback: deps.feedback }),
   };
 }

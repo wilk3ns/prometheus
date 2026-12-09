@@ -15,6 +15,7 @@ import {
 import {
   authenticate,
   identityRoutes,
+  type SignedInHook,
   idempotency,
   isProfileGateExempt,
   requireCompletedProfile,
@@ -84,6 +85,8 @@ export interface AppDeps {
   readonly vaultRoutes: readonly RouteSpec[];
   readonly msgRoutes: readonly RouteSpec[];
   readonly counselorRoutes: readonly RouteSpec[];
+  readonly feedbackRoutes: readonly RouteSpec[];
+  readonly telemetry: { routes(): readonly RouteSpec[]; onSignedIn: SignedInHook };
   /** Local-profile-only routes contributed by the dev composition (e.g. driving stripe-fake); ignored otherwise. */
   readonly devRoutes?: readonly RouteSpec[];
 }
@@ -136,13 +139,15 @@ export function buildApp(deps: AppDeps): BuiltApp {
     isProfileGateExempt,
   });
   for (const spec of [
-    ...identityRoutes(deps.auth, deps.profile),
+    ...identityRoutes(deps.auth, deps.profile, deps.telemetry.onSignedIn),
     ...intakeRoutes(deps.intake, deps.webhooks),
     ...matchingRoutes(deps.matches),
     ...applicationRoutes(deps.stage6, deps.corrections),
     ...deps.vaultRoutes,
     ...deps.msgRoutes,
     ...deps.counselorRoutes,
+    ...deps.feedbackRoutes,
+    ...deps.telemetry.routes(),
     ...commerceRoutes({
       checkout: deps.commerce.checkout,
       pay: deps.commerce.pay,

@@ -7,6 +7,7 @@ import type {
   IdentityProviderPort,
   PaymentPort,
   RateLimitPort,
+  StreamPort,
   SandboxClientPort,
   SecretsPort,
   VaultBlobStorePort,
@@ -37,6 +38,10 @@ export interface CoreAdapters {
   readonly counter: CounterPort;
   readonly payments: PaymentPort;
   readonly edge: EdgeContextPort;
+  /** The Valkey stream `telemetry:ingest` (ephemeral, never authoritative). Absent = the telemetry endpoint answers 503. */
+  readonly telemetryStream?: StreamPort;
+  /** A short-TTL Valkey cache for opaque nonces (the parent `PTN`). Absent = parent telemetry sessions answer 503. */
+  readonly nonceCache?: CachePort;
   /** Valkey cache of compiled blueprints (non-authoritative; absent = every WF-02 compile reads the database). */
   readonly blueprintCache?: CachePort;
   /** The vault's object buckets, deletion side only (the blob-erasure outbox drainer). */

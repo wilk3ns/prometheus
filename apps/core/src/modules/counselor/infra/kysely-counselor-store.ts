@@ -56,8 +56,13 @@ export class KyselyCounselorStore implements CounselorStore {
          WHERE applicant_id = ${applicantId}::uuid`.execute(this.db)
     ).rows[0];
     const answered = (
-      await sql<{ content_scrubbed: string; claim_validator_result: string; is_ai_generated: boolean }>`
-        SELECT content_scrubbed, claim_validator_result, is_ai_generated FROM msg.conversation_message
+      await sql<{
+        id: string;
+        content_scrubbed: string;
+        claim_validator_result: string;
+        is_ai_generated: boolean;
+      }>`
+        SELECT id, content_scrubbed, claim_validator_result, is_ai_generated FROM msg.conversation_message
          WHERE applicant_id = ${applicantId}::uuid AND idempotency_key = ${`out:${inboundKey}`}`.execute(
         this.db,
       )
@@ -91,6 +96,7 @@ export class KyselyCounselorStore implements CounselorStore {
               text: answered.content_scrubbed,
               result: claimResultOf(answered.claim_validator_result),
               isAiGenerated: answered.is_ai_generated,
+              messageId: answered.id,
             },
       takeoverActive: thread.human_takeover_active,
       disclosureShown: thread.ai_disclosure_shown_at !== null,
@@ -202,8 +208,13 @@ export class KyselyCounselorStore implements CounselorStore {
     inboundKey: string,
   ): Promise<AdmissionOutcome | undefined> {
     const answered = (
-      await sql<{ content_scrubbed: string; claim_validator_result: string; is_ai_generated: boolean }>`
-        SELECT content_scrubbed, claim_validator_result, is_ai_generated FROM msg.conversation_message
+      await sql<{
+        id: string;
+        content_scrubbed: string;
+        claim_validator_result: string;
+        is_ai_generated: boolean;
+      }>`
+        SELECT id, content_scrubbed, claim_validator_result, is_ai_generated FROM msg.conversation_message
          WHERE applicant_id = ${applicantId}::uuid AND idempotency_key = ${`out:${inboundKey}`}`.execute(trx)
     ).rows[0];
     if (answered !== undefined)
@@ -213,6 +224,7 @@ export class KyselyCounselorStore implements CounselorStore {
           text: answered.content_scrubbed,
           result: claimResultOf(answered.claim_validator_result),
           isAiGenerated: answered.is_ai_generated,
+          messageId: answered.id,
         },
       };
     const claimed = (
@@ -247,8 +259,13 @@ export class KyselyCounselorStore implements CounselorStore {
                 ${JSON.stringify(record.grounded)}::jsonb, ${record.result}, ${`out:${record.inboundKey}`})
         ON CONFLICT (idempotency_key) DO NOTHING`.execute(trx);
       const stored = (
-        await sql<{ content_scrubbed: string; claim_validator_result: string; is_ai_generated: boolean }>`
-          SELECT content_scrubbed, claim_validator_result, is_ai_generated FROM msg.conversation_message
+        await sql<{
+          id: string;
+          content_scrubbed: string;
+          claim_validator_result: string;
+          is_ai_generated: boolean;
+        }>`
+          SELECT id, content_scrubbed, claim_validator_result, is_ai_generated FROM msg.conversation_message
            WHERE applicant_id = ${record.applicantId}::uuid AND idempotency_key = ${`out:${record.inboundKey}`}`.execute(
           trx,
         )
@@ -258,6 +275,7 @@ export class KyselyCounselorStore implements CounselorStore {
         text: stored.content_scrubbed,
         result: claimResultOf(stored.claim_validator_result),
         isAiGenerated: stored.is_ai_generated,
+        messageId: stored.id,
       };
     });
   }

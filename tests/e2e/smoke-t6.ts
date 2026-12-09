@@ -14,6 +14,8 @@
  *   s4 (M-A4) the Stage 8 Clean Handover ZIP: archive -> <= 5 min link -> independent reader -> expiry / timer -> U-2 -> exports bucket empty
  *   s5 (M-B1) the counselor over the real surfaces: a grounded Telegram answer, an injected card whose leaking drafts are blocked (static fallback), human takeover
  *            short-circuiting the model (replay cassettes synthesized from the exact calls; the hedge and the quotas are proved by the IT)
+ *   s6 (M-B2) fb + tel over the real core process: signed prompt, scrubbed comment, single-use parent cookie (410), the 3 s drain as `telemetry_writer`,
+ *            413 / 400 gates, PTN (parent session, killed by PAID), analytics opt-out
  */
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -41,6 +43,7 @@ import {
   confirmAndDeliverIntent,
   expectStatus,
   mailsTo,
+  type Identity,
   run,
   secret,
   setSmokeTag,
@@ -1451,6 +1454,355 @@ async function stageS5(): Promise<void> {
   }
 }
 
+/**
+ * s6 (M-B2, TC-19 section 6 exit gate): feedback + telemetry + PTN + opt-out against the REAL core process (dist), the real Valkey stream, the real
+ * 3 s drain timer and the real `telemetry_writer` login.
+ *   1. a paid student is offered a signed prompt, answers with a comment full of PII (stored scrubbed), cannot answer twice; a handover / fallback
+ *      counselor answer carries none; the counselor's turn lands as a SERVER_AUTHORITATIVE event (enums only);
+ *   2. anonymous telemetry reaches `tel.*` through the drain; > 16 KB is 413, a client-claimed SERVER_AUTHORITATIVE and PII are 400;
+ *   3. opt-out: events are dropped; opting back in resumes;
+ *   4. a parent's pay link buys a PTN (events tagged as a parent session, no applicant); the paid order kills it; the parent's feedback cookie is single-use (410).
+ */
+async function stageS6(): Promise<void> {
+  const drainBudgetMs = 20_000;
+  const events = (session: string): number =>
+    Number(adminQuery(`SELECT count(*) FROM tel.user_behavior_event WHERE session_id = '${session}'`));
+  const event = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+    event_id: randomUUID(),
+    name: 'page_view',
+    path: '/wiki/programs/wut-cs',
+    props: { step: 'landing', n: 3 },
+    ...over,
+  });
+  const post = (body: unknown, headers: Record<string, string> = {}, token?: string) =>
+    api('POST', '/api/v1/telemetry/events', { body, headers, ...(token === undefined ? {} : { token }) });
+  await step('s6.0 seed + the telemetry drain login (db:dev-roles)', () => {
+    run(process.execPath, [CLI, 'seed', '--file', seedPath()]);
+    for (const file of GOLDEN_FILES)
+      run(process.execPath, [CLI, 'import-golden', '--file', goldenPath(file)]);
+    run(process.execPath, ['scripts/db.mjs', 'dev-roles']);
+  });
+  const core = await CoreProcess.start(CORE, '0');
+  try {
+    await step('s6.1 start apps/core (dist; the telemetry drain ticks every 3 s)', () =>
+      core.waitHealthy(30_000),
+    );
+    const intakeAndMatch = async (label: string, ip: string, who: Identity) => {
+      const s = await signIn(label, ip);
+      expectStatus(await completeProfile(s, who), 200, 'profile');
+      const matches = (await voiceIntake(s, 'BACHELOR_ATTESTAT')).map((m) => String(m['program_id']));
+      return { s, programs: [...new Set([WUT, matches.find((p) => p !== WUT) ?? WUT])] };
+    };
+    const quote = async (s: Awaited<ReturnType<typeof signIn>>, programs: string[]): Promise<string> =>
+      String(
+        expectStatus(
+          await api('POST', '/api/v1/cart/quote', {
+            token: s.token,
+            idem: true,
+            body: { items: programs.map((program_id) => ({ program_id, admission_season: SEASON })) },
+          }),
+          201,
+          'quote',
+        ).body['quote_id'],
+      );
+
+    const paid = await step(
+      's6.2 a student pays an order (stripe-fake, signed webhook) and has an application',
+      async () => {
+        const { s, programs } = await intakeAndMatch('s6pay', '203.0.113.81', {
+          fullNameLatin: 'Nigar Hasanova',
+          dob: '1999-03-04',
+        });
+        const order = expectStatus(
+          await api('POST', '/api/v1/orders', {
+            token: s.token,
+            idem: true,
+            body: { quote_id: await quote(s, programs), attestations: attestations() },
+            headers: { 'x-test-ip-country': 'AZ', 'cf-connecting-ip': s.ip },
+          }),
+          201,
+          'order',
+        ).body;
+        const orderId = String(order['order_id']);
+        const intent = adminQuery(
+          `SELECT provider_payment_intent_id FROM commerce.order WHERE id = '${orderId}'`,
+        );
+        await confirmAndDeliverIntent(s.email, intent, `fp_smoke6b_${randomUUID().slice(0, 8)}`);
+        await waitFor('the order to be PAID', 30_000, () =>
+          adminQuery(`SELECT status FROM commerce.order WHERE id = '${orderId}'`) === 'PAID'
+            ? true
+            : undefined,
+        );
+        const applicationId = await waitFor('an application', 20_000, () => {
+          const id = adminQuery(
+            `SELECT id FROM apps.application WHERE applicant_id = '${s.applicantId}' LIMIT 1`,
+          );
+          return id === '' ? undefined : id;
+        });
+        return { s, orderId, applicationId };
+      },
+    );
+
+    await step(
+      's6.3 fb: a signed prompt; the PII comment is stored scrubbed; the first answer stands; foreign ids are a uniform 404',
+      async () => {
+        const { s, applicationId } = paid;
+        const e = expectStatus(
+          await api('POST', '/api/v1/feedback/eligibility', {
+            token: s.token,
+            body: { subject_type: 'BLUEPRINT', target_id: applicationId, surface_code: 'blueprint.card' },
+          }),
+          200,
+          'eligibility',
+        ).body;
+        check(e['eligible'] === true, 'eligible', e);
+        const token = String((e['prompt'] as Record<string, unknown>)['token']);
+        const sent = expectStatus(
+          await api('POST', '/api/v1/feedback', {
+            token: s.token,
+            body: {
+              prompt: token,
+              sentiment: 'DOWN',
+              reason_codes: ['CONFUSING'],
+              comment: 'unclear, my card 4111 1111 1111 1111 cvv 123 and +994501234567 a@b.example',
+            },
+          }),
+          201,
+          'feedback',
+        ).body;
+        const stored = adminQuery(
+          `SELECT comment_redacted FROM fb.ai_feedback_event WHERE id = '${String(sent['id'])}'`,
+        );
+        check(
+          stored.startsWith('unclear') && !/4111|123|994501|a@b/.test(stored),
+          'the comment is scrubbed before the database',
+          stored,
+        );
+        const again = expectStatus(
+          await api('POST', '/api/v1/feedback', { token: s.token, body: { prompt: token, sentiment: 'UP' } }),
+          201,
+          'second answer',
+        ).body;
+        check(again['id'] === sent['id'], 'the first answer stands');
+        expectStatus(
+          await api('GET', `/api/v1/feedback/${randomUUID()}`, { token: s.token }),
+          404,
+          'unknown feedback id',
+        );
+        expectStatus(
+          await api('POST', '/api/v1/feedback', {
+            token: s.token,
+            body: { prompt: `${token}x`, sentiment: 'UP' },
+          }),
+          404,
+          'forged prompt',
+        );
+        check(
+          adminQuery(`SELECT count(*) FROM econ.ai_usage_ledger WHERE subsystem = 'FEEDBACK_CLUSTERING'`) ===
+            '0',
+          'FIN-FB-01: feedback spent nothing',
+        );
+      },
+    );
+
+    await step(
+      's6.4 the counselor: a fallback answer carries no prompt (sacred path) and lands as a SERVER_AUTHORITATIVE event, enums only',
+      async () => {
+        const { s } = paid;
+        const r = expectStatus(
+          await api('POST', '/api/v1/counselor/messages', {
+            token: s.token,
+            body: { message: 'I want to talk to a human' },
+          }),
+          200,
+          'counselor',
+        );
+        check(r.body['claim_validator_result'] === 'HUMAN_ESCALATED', 'HUMAN_ESCALATED', r.body);
+        check(!('_feedback_prompt' in r.body), 'no prompt on a handover');
+        await waitFor('the server event in tel', drainBudgetMs, () =>
+          adminQuery(
+            `SELECT props_json::text FROM tel.user_behavior_event WHERE applicant_id = '${s.applicantId}' AND authority = 'SERVER_AUTHORITATIVE' AND event_name = 'counselor_turn'`,
+          ).includes('human_escalated')
+            ? true
+            : undefined,
+        );
+      },
+    );
+
+    await step(
+      's6.5 tel: anonymous events reach tel.* through the real drain; 413 / 400 refuse the rest; opt-out drops and resumes',
+      async () => {
+        const session = randomUUID();
+        check(
+          (await post({ session_id: session, locale: 'az', events: [event(), event({ name: 'cta_click' })] }))
+            .status === 204,
+          'accepted (204)',
+        );
+        await waitFor('the drain to store 2 events', drainBudgetMs, () =>
+          events(session) === 2 ? true : undefined,
+        );
+        check(
+          adminQuery(
+            `SELECT count(*) FROM tel.analytics_session WHERE session_id = '${session}' AND applicant_id IS NULL`,
+          ) === '1',
+          'one anonymous session row',
+        );
+        const big = await api('POST', '/api/v1/telemetry/events', {
+          raw: JSON.stringify({ session_id: session, events: [event()], pad: 'x'.repeat(17 * 1024) }),
+          headers: { 'content-type': 'application/json' },
+        });
+        check(big.status === 413, '> 16 KB is 413', big.status);
+        check(
+          (await post({ session_id: session, events: [event({ authority: 'SERVER_AUTHORITATIVE' })] }))
+            .status === 400,
+          'client SERVER_AUTHORITATIVE is 400',
+        );
+        check(
+          (await post({ session_id: session, events: [event({ props: { ref: '994501234567' } })] }))
+            .status === 400,
+          'PII is 400',
+        );
+        check(
+          (await post({ session_id: session, events: Array.from({ length: 21 }, () => event()) })).status ===
+            400,
+          '21 events is 400',
+        );
+        await sleep(4_000);
+        check(events(session) === 2, 'nothing of the refused batches was stored', events(session));
+        const { s } = paid;
+        const mine = randomUUID();
+        expectStatus(
+          await api('PATCH', '/api/v1/me/privacy', { token: s.token, body: { analytics_opt_out: true } }),
+          200,
+          'opt out',
+        );
+        check(
+          (await post({ session_id: mine, events: [event()] }, {}, s.token)).status === 204,
+          'dropped batches are a 204 too',
+        );
+        await sleep(4_500);
+        check(events(mine) === 0, 'opted out: nothing stored', events(mine));
+        expectStatus(
+          await api('PATCH', '/api/v1/me/privacy', { token: s.token, body: { analytics_opt_out: false } }),
+          200,
+          'opt in',
+        );
+        check(
+          (await post({ session_id: mine, events: [event()] }, {}, s.token)).status === 204,
+          'accepted again',
+        );
+        await waitFor('the opted-in event', drainBudgetMs, () => (events(mine) === 1 ? true : undefined));
+      },
+    );
+
+    await step(
+      's6.6 PTN + the parent cookie: a pay link buys a nonce (parent session, no applicant), PAID kills it, the feedback cookie is single-use',
+      async () => {
+        const { s, programs } = await intakeAndMatch('s6par', '203.0.113.82', {
+          fullNameLatin: 'Rauf Aliyev',
+          dob: '1999-08-09',
+        });
+        const link = expectStatus(
+          await api('POST', '/api/v1/orders/parent-link', {
+            token: s.token,
+            idem: true,
+            body: { quote_id: await quote(s, programs) },
+          }),
+          201,
+          'parent link',
+        ).body;
+        const orderId = String(link['order_id']);
+        const payToken = String(link['share_url']).split('#')[1] ?? '';
+        const ptn = String(
+          expectStatus(
+            await api('POST', '/api/v1/telemetry/parent-session', { body: { token: payToken } }),
+            200,
+            'ptn',
+          ).body['ptn'],
+        );
+        const session = randomUUID();
+        check(
+          (
+            await post(
+              { session_id: session, events: [event({ name: 'parent_pay_view' })] },
+              { 'x-ptn': ptn },
+            )
+          ).status === 204,
+          'parent events accepted',
+        );
+        await waitFor('the parent event', drainBudgetMs, () => (events(session) === 1 ? true : undefined));
+        check(
+          adminQuery(
+            `SELECT is_parent_session::text || ',' || coalesce(applicant_id::text, 'none') FROM tel.analytics_session WHERE session_id = '${session}'`,
+          ) === 'true,none',
+          'a parent session without an applicant',
+        );
+        expectStatus(
+          await api('POST', '/api/v1/feedback/parent/start', { body: { token: payToken } }),
+          410,
+          'no cookie before the parent paid',
+        );
+        // the parent pays (the payment is T4's, proven by smoke:t4): only the order state matters here
+        adminQuery(
+          `UPDATE commerce."order" SET status = 'PAID', paid_by_role = 'PARENT' WHERE id = '${orderId}'`,
+        );
+        const dead = randomUUID();
+        check(
+          (await post({ session_id: dead, events: [event()] }, { 'x-ptn': ptn })).status === 204,
+          'a dead nonce is the same 204',
+        );
+        await sleep(4_500);
+        check(events(dead) === 0, 'PAID killed the nonce', events(dead));
+        const start = expectStatus(
+          await api('POST', '/api/v1/feedback/parent/start', { body: { token: payToken } }),
+          204,
+          'cookie',
+        );
+        const setCookie = start.headers.get('set-cookie') ?? '';
+        check(
+          /HttpOnly/i.test(setCookie) &&
+            /Secure/i.test(setCookie) &&
+            /SameSite=Strict/i.test(setCookie) &&
+            /Max-Age=900/i.test(setCookie),
+          'pm_pfb flags',
+          setCookie,
+        );
+        const cookie = /pm_pfb=([^;]+)/.exec(setCookie)?.[1] ?? '';
+        const sent = expectStatus(
+          await api('POST', '/api/v1/feedback/parent', {
+            headers: { cookie: `pm_pfb=${cookie}` },
+            body: { sentiment: 'UP', comment: 'easy, call +994501234567' },
+          }),
+          201,
+          'parent feedback',
+        );
+        check(
+          !/994501/.test(
+            adminQuery(
+              `SELECT comment_redacted FROM fb.ai_feedback_event WHERE id = '${String(sent.body['id'])}'`,
+            ),
+          ),
+          'the parent comment is scrubbed',
+        );
+        expectStatus(
+          await api('POST', '/api/v1/feedback/parent', {
+            headers: { cookie: `pm_pfb=${cookie}` },
+            body: { sentiment: 'DOWN' },
+          }),
+          410,
+          'replay is 410 GONE',
+        );
+      },
+    );
+  } catch (error) {
+    if (core.output !== '') log(`core output tail: ${core.output.slice(-1_500)}`);
+    throw error;
+  } finally {
+    core.stop();
+    await sleep(300);
+  }
+}
+
 /** The stage registry: a sub-milestone appends its stage here, in order. */
 const STAGES: ReadonlyArray<{ readonly id: string; readonly run: () => Promise<void> }> = [
   { id: 's0', run: stageS0 },
@@ -1460,6 +1812,7 @@ const STAGES: ReadonlyArray<{ readonly id: string; readonly run: () => Promise<v
   { id: 's3', run: stageS3 },
   { id: 's4', run: stageS4 },
   { id: 's5', run: stageS5 },
+  { id: 's6', run: stageS6 },
 ];
 
 async function main(): Promise<void> {

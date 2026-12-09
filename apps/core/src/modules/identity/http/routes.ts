@@ -62,7 +62,27 @@ async function presentedRefreshToken(c: AppContext): Promise<string | undefined>
 
 const CompletionQuery = z.strictObject({ locale: Locale.optional() });
 
-export function identityRoutes(auth: AuthService, profile: ProfileService): RouteSpec[] {
+/**
+ * Told after every SIGN-IN (not a refresh): which applicant signed in and which anonymous analytics session (header `x-analytics-session`) the
+ * browser had before. Best effort: it can never fail a sign-in.
+ */
+export type SignedInHook = (applicantId: string, analyticsSessionId: string | undefined) => Promise<void>;
+
+export function identityRoutes(
+  auth: AuthService,
+  profile: ProfileService,
+  onSignedIn?: SignedInHook,
+): RouteSpec[] {
+  const signedIn = async (c: AppContext, issued: IssuedSession): Promise<Response> => {
+    if (onSignedIn !== undefined) {
+      try {
+        await onSignedIn(issued.tokens.applicant_id, c.req.header('x-analytics-session'));
+      } catch {
+        // a lost analytics stitch is never a sign-in failure
+      }
+    }
+    return sessionResponse(c, issued);
+  };
   return [
     {
       method: 'POST',
@@ -79,7 +99,7 @@ export function identityRoutes(auth: AuthService, profile: ProfileService): Rout
       audience: 'public',
       handler: async (c) => {
         const body = await readBody(c, OidcSignInRequest);
-        return sessionResponse(
+        return signedIn(
           c,
           await auth.signInWithOidc('GOOGLE', body.id_token, body.turnstile_token, requestContext(c)),
         );
@@ -91,7 +111,7 @@ export function identityRoutes(auth: AuthService, profile: ProfileService): Rout
       audience: 'public',
       handler: async (c) => {
         const body = await readBody(c, OidcSignInRequest);
-        return sessionResponse(
+        return signedIn(
           c,
           await auth.signInWithOidc('APPLE', body.id_token, body.turnstile_token, requestContext(c)),
         );
@@ -119,7 +139,7 @@ export function identityRoutes(auth: AuthService, profile: ProfileService): Rout
           'magic_token' in body
             ? await auth.verifyMagicToken(body.magic_token, requestContext(c))
             : await auth.verifyEmailOtp(body.email, body.otp, requestContext(c));
-        return sessionResponse(c, issued);
+        return signedIn(c, issued);
       },
     },
     {

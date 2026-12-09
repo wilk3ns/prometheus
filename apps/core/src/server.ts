@@ -84,7 +84,33 @@ async function main(): Promise<void> {
             });
         }, config.outboxIntervalMs)
       : undefined;
+  // the telemetry drain (ENG-T6 5.2: every 3 s): `telemetry:ingest` -> `tel.*` as `telemetry_writer`
+  let draining = false;
+  const drain = runtime.telemetry.drain;
+  const telemetryTimer =
+    config.telemetryDrainIntervalMs > 0 && drain !== undefined
+      ? setInterval(() => {
+          if (draining) return;
+          draining = true;
+          drain
+            .drainOnce()
+            .catch((error: unknown) =>
+              console.error(
+                JSON.stringify({
+                  service: 'core',
+                  event: 'TELEMETRY_DRAIN_FAILED',
+                  severity: 'P3',
+                  error: error instanceof Error ? error.name : 'unknown',
+                }),
+              ),
+            )
+            .finally(() => {
+              draining = false;
+            });
+        }, config.telemetryDrainIntervalMs)
+      : undefined;
   const stop = (): void => {
+    if (telemetryTimer !== undefined) clearInterval(telemetryTimer);
     if (timer !== undefined) clearInterval(timer);
     if (outboxTimer !== undefined) clearInterval(outboxTimer);
     server.close();

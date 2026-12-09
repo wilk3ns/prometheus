@@ -56,6 +56,9 @@ const devSecrets = {
   telegram_callback_hmac_key: random,
   telegram_bot_token: () => botToken(),
   ops_alert_bot_token: () => botToken(),
+  // ENG-T6 M-B2: HMAC key of the signed `_feedback_prompt`; the telemetry drain's LOGIN role password (the dev default `db:dev-roles` also uses)
+  feedback_prompt_hmac_key: random,
+  tel_ingest_login_db_password: () => 'dev_tel_ingest_login',
   ops_alert_chat_id: () => `-100${randomInt(1_000_000_000, 9_999_999_999)}`,
 };
 

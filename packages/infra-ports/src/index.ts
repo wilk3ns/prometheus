@@ -62,3 +62,4 @@ export {
   type VaultObjectStreamPort,
   MAX_PRESIGN_TTL_SECONDS,
 } from './vault-blob-store.js';
+export { type StreamPort, type StreamEntry } from './stream.js';
