@@ -122,7 +122,11 @@ Spec: vault `engineering/02-active-tranche.md` section 5 (M-C) as amended by `TE
   (an abandoned application closed later) and re-arms its purge timers; an applicant with a `HANDED_OVER` application is never moved.
 - **PoliMi translation waiver** (HUMAN-4): a prior-degree translation item is `WAIVED` (system, `INSTRUCTION_LANGUAGE_ACCEPTED`) when the
   blueprint lists the language AND the frozen profile AND a `VALIDATED` diploma's `report_json.instruction_language` (`RTE-doc.vlm` prompt
-  `doc.vlm` 1.1.0) all name it (`apps/domain/translation-waiver.ts`; applied in WF-02 `applyEligible` and on every document link).
+  `doc.vlm` 1.1.0) all name it (`apps/domain/translation-waiver.ts`; applied in WF-02 `applyEligible` and on every document link). Only a
+  document of the prior-degree slot (`PRIOR_DEGREE_DIPLOMA_CODES`: `BACHELOR_DIPLOMA_OR_ENROLLMENT`) counts as that diploma, and a system
+  waiver (no admin, that reason) on a pre-submission application is reverted when the rule stops holding; an admin's waiver never is.
+  **`doc.vlm` 1.1.0 is replay-conformance only** (`cassettes/t6/doc-vlm`: re-keyed 1.0.0 answers, no cassette states an
+  `instruction_language`); its live evaluation is owed in T8 and as a RELEASE_AUDIT prerequisite.
 - **Stage 6** (`/applications`, `submission-pack`, `mark-submitted` with the `STAGE6_SUBMITTED` WORM row, `reminders`,
   `decision` with the 180 / 90 day retention clock): non-commerce transactions through `lockApplicationForPackIn` (L4 first).
 - New env: `SANDBOX_URL`, `S3_SANDBOX_ENDPOINT`, `FEATURE_ESSAY_REVIEW`; new local secrets `commerce_mrz_pepper`,

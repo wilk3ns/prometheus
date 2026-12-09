@@ -131,7 +131,14 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
 
   it('[TC-16 HIGH-1] a prior verdict that is NOT a statement about the bytes is not reused: the document is metered and read again', async () => {
     for (const reason of ['VLM_UNAVAILABLE', 'INPUT_SHA256_MISMATCH'] as const) {
-      const t = build({ prior: { status: 'NEEDS_HUMAN_GLANCE', reasons: [reason], expiresOn: null } });
+      const t = build({
+        prior: {
+          status: 'NEEDS_HUMAN_GLANCE',
+          reasons: [reason],
+          expiresOn: null,
+          instructionLanguage: null,
+        },
+      });
       expect(await t.run()).toBe('VALIDATED');
       expect(t.calls).toContain('meter');
       expect(t.calls).toContain('vlm');
@@ -176,7 +183,9 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
   });
 
   it('$0 dedupe: the same bytes judged before reuse that verdict with NO metering and NO vision call', async () => {
-    const t = build({ prior: { status: 'VALIDATED', reasons: [], expiresOn: '2030-01-01' } });
+    const t = build({
+      prior: { status: 'VALIDATED', reasons: [], expiresOn: '2030-01-01', instructionLanguage: null },
+    });
     expect(await t.run()).toBe('VALIDATED');
     expect(t.calls).toEqual(['sandbox', 'cdr', 'dedupe', 'finish', 'cleanup', 'link', 'effects-done']);
     expect(t.finished[0]).toMatchObject({
@@ -184,7 +193,12 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
       facts: { reused: true },
     });
     const rejected = build({
-      prior: { status: 'REJECTED', reasons: ['WRONG_DOCUMENT_TYPE'], expiresOn: null },
+      prior: {
+        status: 'REJECTED',
+        reasons: ['WRONG_DOCUMENT_TYPE'],
+        expiresOn: null,
+        instructionLanguage: null,
+      },
     });
     expect(await rejected.run()).toBe('REJECTED');
     expect(rejected.calls).not.toContain('vlm');
@@ -340,7 +354,7 @@ describe('[T6-G3][TC-18 3.1 / 3.3] requirement handling in WF-04', () => {
     expect(reasonsOf(t.finished[0])).toEqual(['CLASS_MISMATCH']);
     expect(t.notices.map((n) => n.kind)).toEqual(['DOC_ISSUE']);
     const again = build({
-      prior: { status: 'REJECTED', reasons: ['CLASS_MISMATCH'], expiresOn: null },
+      prior: { status: 'REJECTED', reasons: ['CLASS_MISMATCH'], expiresOn: null, instructionLanguage: null },
       vlm: { kind: 'RESULT', result: transcriptResult() },
     });
     expect(await again.run()).toBe('VALIDATED');
@@ -420,13 +434,34 @@ describe('[T5-M-C][TC-14 HIGH-1] durable step outputs carry no personal data', (
   });
 
   it('[TC-22 TQ4] a $0 dedupe reuse parks the prior expiry the same way; a refused or glance verdict parks null', async () => {
-    const reused = build({ prior: { status: 'VALIDATED', reasons: [], expiresOn: '2031-04-17' } });
+    const reused = build({
+      prior: { status: 'VALIDATED', reasons: [], expiresOn: '2031-04-17', instructionLanguage: null },
+    });
     expect(await reused.run()).toBe('VALIDATED');
     expect(reused.parkedExpiry).toEqual([{ documentId: reused.work.documentId, expiresOn: '2031-04-17' }]);
     expect(reused.rec.outputs.map((o) => o.json).join('\n')).not.toContain('2031');
     const glance = build({ vlm: { kind: 'UNAVAILABLE', reason: 'VLM_UNAVAILABLE' } });
     expect(await glance.run()).toBe('NEEDS_HUMAN_GLANCE');
     expect(glance.parkedExpiry).toEqual([{ documentId: glance.work.documentId, expiresOn: null }]);
+  });
+
+  it('[T6-M-A4][HUMAN-4][reviewer M-1] a $0 dedupe reuse carries the prior diploma language of instruction (so a re-uploaded identical diploma can still waive); a refused reuse parks none', async () => {
+    const reused = build({
+      prior: { status: 'VALIDATED', reasons: [], expiresOn: null, instructionLanguage: 'en' },
+    });
+    expect(await reused.run()).toBe('VALIDATED');
+    expect(reused.parkedLanguage).toEqual([{ documentId: reused.work.documentId, language: 'en' }]);
+    // CONTROL: a refused prior verdict is reused as refused and parks no language (the park nulls it for any non-VALIDATED verdict)
+    const refused = build({
+      prior: {
+        status: 'REJECTED',
+        reasons: ['WRONG_DOCUMENT_TYPE'],
+        expiresOn: null,
+        instructionLanguage: 'en',
+      },
+    });
+    expect(await refused.run()).toBe('REJECTED');
+    expect(refused.parkedLanguage).toEqual([{ documentId: refused.work.documentId, language: null }]);
   });
 
   it('CONTROL: the previous shape (a step returning the raw read) WOULD be caught by this sweep', async () => {

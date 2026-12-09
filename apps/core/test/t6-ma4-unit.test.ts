@@ -1,4 +1,5 @@
 import { Readable } from 'node:stream';
+import JSZip from 'jszip';
 import { crc32 } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import {
@@ -23,6 +24,7 @@ import {
   planArchive,
   type ArchiveSource,
 } from '../src/modules/vault/app/archive-plan.js';
+import { retentionPurgeAfter } from '../src/modules/apps/domain/retention.js';
 import { readStoreZip } from './support/zip-reader.js';
 
 const collect = async (g: AsyncGenerator<Uint8Array>): Promise<Buffer> => {
@@ -154,6 +156,44 @@ describe('[F-16] STORE zip layout and the streaming archive', () => {
     expect(read[2]?.data.length).toBe(0);
     for (const e of read) expect([e.method, e.mode]).toEqual([0, 0o100644]);
   });
+  it('[architect M-A4 C1 M-2] a THIRD-PARTY reader (JSZip, CRC-32 checked) opens the archive: 3 entries incl. a 0-byte and a >= 1 MiB one; paths, bytes and mode 0o100644 agree, and `checkCRC32` verifies every CRC-32 (the control below proves it bites)', async () => {
+    const big = Buffer.alloc(1_048_576 + 13);
+    for (let i = 0; i < big.length; i += 1) big[i] = (i * 31 + 7) & 0xff;
+    const blobs: Record<string, Buffer> = { 'doc/big/c': big, 'doc/e/c': Buffer.alloc(0) };
+    const srcs: ArchiveSource[] = [
+      { kind: 'BLOB', path: 'root/big-00000001.pdf', key: 'doc/big/c', size: big.length },
+      { kind: 'BYTES', path: 'root/blueprint-00000002.json', bytes: Buffer.from('{"k":1}\n') },
+      { kind: 'BLOB', path: 'root/empty-00000003.pdf', key: 'doc/e/c', size: 0 },
+    ];
+    const bytes = await collect((await planArchive(store(blobs, 65_536), srcs, HANDOVER_MAX_BYTES)).stream());
+    const zip = await JSZip.loadAsync(bytes, { checkCRC32: true });
+    expect(Object.keys(zip.files)).toEqual(srcs.map((s) => s.path));
+    const expected = [big, Buffer.from('{"k":1}\n'), Buffer.alloc(0)];
+    for (const [i, s] of srcs.entries()) {
+      const entry = zip.file(s.path);
+      expect(entry, s.path).not.toBeNull();
+      const data = Buffer.from(await (entry as JSZip.JSZipObject).async('uint8array'));
+      expect(data.equals(expected[i] as Buffer), s.path).toBe(true);
+      expect((entry as JSZip.JSZipObject).unixPermissions).toBe(0o100644);
+    }
+  });
+  it('CONTROL: one flipped CRC-32 byte in the central directory is rejected by the same third-party reader', async () => {
+    const blobs = { 'doc/a/c': Buffer.from('hello handover '.repeat(8)) };
+    const srcs: ArchiveSource[] = [
+      {
+        kind: 'BLOB',
+        path: 'root/a-00000001.pdf',
+        key: 'doc/a/c',
+        size: (blobs['doc/a/c'] as Buffer).length,
+      },
+    ];
+    const bytes = await collect((await planArchive(store(blobs), srcs, HANDOVER_MAX_BYTES)).stream());
+    await expect(JSZip.loadAsync(bytes, { checkCRC32: true })).resolves.toBeDefined(); // the untouched archive opens
+    const central = bytes.lastIndexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+    const bad = Buffer.from(bytes);
+    bad[central + 16] = (bad[central + 16] as number) ^ 0xff; // the CRC-32 field of the central header
+    await expect(JSZip.loadAsync(bad, { checkCRC32: true })).rejects.toThrow(/crc/i);
+  });
   it('deterministic: the same inputs give the same bytes', async () => {
     const a = await collect(
       (await planArchive(store(objects), sources(objects), HANDOVER_MAX_BYTES)).stream(),
@@ -248,5 +288,26 @@ describe('[F-16] STORE zip layout and the streaming archive', () => {
     expect(() => localHeader({ path: '../x', size: 1, crc32: crc32(Buffer.from('x')) })).toThrow(
       UnsafeArchivePath,
     );
+  });
+});
+
+describe('[architect M-A4 C1 M-1] retentionPurgeAfter counts a HANDED_OVER application with a final decision as decided', () => {
+  const decidedAt = new Date('2027-02-01T00:00:00Z');
+  it('only handed over applications, all decided: the decided clock; undecided ones are still closed (control); a pending sibling still blocks', () => {
+    expect(
+      retentionPurgeAfter([{ status: 'HANDED_OVER', decisionOutcome: 'ACCEPTED', decidedAt }])?.getTime(),
+    ).toBe(decidedAt.getTime() + 180 * DAY);
+    expect(
+      retentionPurgeAfter([{ status: 'HANDED_OVER', decisionOutcome: null, decidedAt: null }]),
+    ).toBeNull();
+    expect(
+      retentionPurgeAfter([
+        { status: 'HANDED_OVER', decisionOutcome: 'REJECTED', decidedAt },
+        { status: 'COLLECTING_DOCS', decisionOutcome: null, decidedAt: null },
+      ]),
+    ).toBeNull();
+    expect(
+      retentionPurgeAfter([{ status: 'HANDED_OVER', decisionOutcome: 'WAITLISTED', decidedAt }]),
+    ).toBeNull();
   });
 });

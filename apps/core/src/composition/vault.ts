@@ -104,7 +104,14 @@ export function wireVault(deps: {
     const clocksStarted = await documentStore.startRetentionClocks(PURGE_BATCH);
     const clocksUndecided = await documentStore.startUndecidedClocks(PURGE_BATCH, now());
     // a clock that an application change made wrong moves (an abandoned application closed later), its timers re-armed
-    const clocksRecomputed = await documentStore.recomputeClocks(PURGE_BATCH, now());
+    const recomputed = await documentStore.recomputeClocks(PURGE_BATCH, now());
+    const clocksRecomputed = recomputed.moved;
+    log({
+      event: 'VAULT_RECOMPUTE_TICK',
+      severity: 'P3',
+      batch: recomputed.batch,
+      wrapped: recomputed.wrapped,
+    });
     // backstop (ruling 6): a clock that expired an hour ago without its timer firing; the proof of a purge is a log line, not a surviving row
     const overdue = await documentStore.purgeOverdue(PURGE_BATCH);
     for (const documentId of overdue)

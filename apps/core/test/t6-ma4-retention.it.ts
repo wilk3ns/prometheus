@@ -168,6 +168,54 @@ describe('[T6-M-A4][F-17] retention clock recompute', () => {
     expect(clockOf(plain.docId)).not.toBe(before);
   });
 
+  it('[architect M-A4 C1 M-1] an applicant whose application was HANDED_OVER after a final answer gets the DECIDED clock when the document has none (FILL); an existing clock is never moved; a handed-over application WITHOUT a decision gets none (controls)', async () => {
+    const fresh = applicant('100 days');
+    const decidedAt = application(fresh.applicantId, {
+      status: 'HANDED_OVER',
+      decided: { outcome: 'ACCEPTED', ago: '10 days' },
+    });
+    expect(clockOf(fresh.docId)).toBe('NULL');
+    await sweep();
+    expect(clockOf(fresh.docId)).toBe(
+      epochAt(`(SELECT decided_at + interval '180 days' FROM apps.application WHERE id = '${decidedAt}')`),
+    );
+
+    // an existing clock stays: the fill never moves one and the recompute skips a handed-over applicant
+    const kept = applicant('100 days');
+    application(kept.applicantId, {
+      status: 'HANDED_OVER',
+      decided: { outcome: 'REJECTED', ago: '10 days' },
+    });
+    adminSql(
+      `UPDATE vault.document SET purge_after = date_trunc('second', now() + interval '5 days') WHERE id = '${kept.docId}'`,
+    );
+    const preserved = clockOf(kept.docId);
+    await sweep();
+    await sweep();
+    expect(clockOf(kept.docId)).toBe(preserved);
+
+    // CONTROL: handed over with no decision: still no clock (nothing says when the answer came)
+    const undecided = applicant('100 days');
+    application(undecided.applicantId, { status: 'HANDED_OVER', closedAgo: '20 days' });
+    await sweep();
+    expect(clockOf(undecided.docId)).toBe('NULL');
+  });
+
+  it('[architect M-A4 C1 L-3] recomputeClocks reports the tick (moved, batch, wrapped) that the composition logs as VAULT_RECOMPUTE_TICK: a full batch has NOT wrapped, a short one has', async () => {
+    for (let i = 0; i < 2; i += 1) {
+      const a = applicant('100 days');
+      application(a.applicantId, { status: 'COLLECTING_DOCS', deadlineAgo: '-30 days' });
+      adminSql(
+        `UPDATE vault.document SET purge_after = date_trunc('second', now() + interval '30 days') WHERE id = '${a.docId}'`,
+      );
+    }
+    const walker = store();
+    expect(await walker.recomputeClocks(1, new Date())).toMatchObject({ batch: 1, wrapped: false });
+    const all = await store().recomputeClocks(100_000, new Date());
+    expect(all.wrapped).toBe(true);
+    expect(all.batch).toBeGreaterThanOrEqual(2);
+  });
+
   it('[F-17] the purge DELETEs spare an applicant whose live application appears between the clear pass and the delete (liveApplicationExists in both)', async () => {
     const { applicantId, docId } = applicant('200 days');
     adminSql(

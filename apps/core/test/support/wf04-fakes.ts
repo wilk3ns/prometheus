@@ -113,6 +113,7 @@ export function build(
   const parked: string[] = [];
   const incidents: Array<Parameters<IncidentSinkPort['raise']>[0] & { inTx?: true }> = [];
   const parkedExpiry: Array<{ documentId: string; expiresOn: string | null }> = [];
+  const parkedLanguage: Array<{ documentId: string; language: string | null }> = [];
   let failures = options.failuresSoFar ?? 0;
   let linkFails = false;
   const work: DocumentWork = {
@@ -134,7 +135,10 @@ export function build(
     noteSandboxFailure: () => ((failures += 1), Promise.resolve(failures)),
     findPrior: () => (calls.push('dedupe'), Promise.resolve(options.prior)),
     judgeFacts: () => Promise.resolve(options.applicant ?? { dob: DOB, fullNameLatin: NAME }),
-    parkInstructionLanguage: () => Promise.resolve(),
+    parkInstructionLanguage: (documentId, language) => (
+      parkedLanguage.push({ documentId, language }),
+      Promise.resolve()
+    ),
     parkExpiry: (documentId, expiresOn) => (parkedExpiry.push({ documentId, expiresOn }), Promise.resolve()),
     recordMrzHmac: (_id, hmac) => (parked.push(hmac), Promise.resolve()),
     referralInput: () =>
@@ -235,6 +239,7 @@ export function build(
     parked,
     incidents,
     parkedExpiry,
+    parkedLanguage,
     work,
     failures: () => failures,
     failLink: () => {

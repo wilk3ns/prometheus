@@ -60,6 +60,8 @@ const VENDOR_OWNERS = [
   },
   // TECH_CONSULT-9 H8: the independent ICAO oracle exists for the test tree only; src/ must never import it
   { sdk: 'mrz', path: '(^|/)node_modules/mrz/', owner: '^apps/core/test/' },
+  // architect M-A4 C1 M-2: the third-party ZIP reader that proves the in-house STORE writer interoperates; the test tree only
+  { sdk: 'jszip', path: '(^|/)node_modules/jszip/', owner: '^apps/core/test/' },
   { sdk: 'openai', path: '(^|/)node_modules/openai/', owner: '^packages/ai/src/adapters/openai[.]ts$' },
   {
     sdk: '@google/genai',

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { S3BlobStoreAdapter } from '@prometheus/infra-adapters/local';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { BlobErasureDrainer } from '../src/modules/vault/infra/blob-erasure-drainer.js';
+import { KyselyHandoverStore } from '../src/modules/vault/infra/kysely-handover-store.js';
 import { KyselyDocumentStore } from '../src/modules/vault/infra/kysely-document-store.js';
 import { archiveRoot, documentPath, blueprintPath } from '../src/modules/vault/domain/handover-archive.js';
 import { call, openHarness, type Harness, type Session } from './support/core-it.js';
@@ -377,5 +378,50 @@ describe('[T6-M-A4][F-16] Stage 8 Clean Handover ZIP', () => {
     expect(
       adminSql(`SELECT count(*) FROM vault.handover_export WHERE applicant_id = '${s.applicantId}'`),
     ).toBe('0');
+  });
+
+  it('[architect L-1] exportStillValid: true while the row and every named document exist; false once a document is gone, the row is gone, or a named id never existed (the three controls)', async () => {
+    const s = await paid('ho-valid');
+    const a = await seedDoc(s.applicantId);
+    const b = await seedDoc(s.applicantId);
+    const made = await archive(s);
+    expect(made.status).toBe(201);
+    const id = String(made.body['export_id']);
+    const store = new KyselyHandoverStore(db(), testIds());
+    expect(await store.exportStillValid(id, [a.id, b.id])).toBe(true);
+    expect(await store.exportStillValid(randomUUID(), [a.id, b.id])).toBe(false); // no such row
+    expect(await store.exportStillValid(id, [a.id, randomUUID()])).toBe(false); // a document that is not there
+    adminSql(`DELETE FROM vault.document WHERE id = '${b.id}'`); // a purge that raced the build
+    expect(await store.exportStillValid(id, [a.id, b.id])).toBe(false);
+    expect(await store.exportStillValid(id, [a.id])).toBe(true); // control: the remaining document is still there
+  });
+
+  it('[reviewer L-A] a submission receipt is exported when VALIDATED or NEEDS_HUMAN_GLANCE only: a PENDING one (still in the pipeline; a VALIDATING row is not seeded, the WF-21 re-drive sweep of other files would pick it up) is left out; a non-receipt in the same status is left out too (controls)', async () => {
+    const s = await paid('ho-receipt');
+    const app = await db()
+      .selectFrom('apps.application')
+      .select('id')
+      .where('applicant_id', '=', s.applicantId)
+      .executeTakeFirstOrThrow();
+    await seedDoc(s.applicantId); // a VALIDATED document keeps the archive non-empty
+    const glance = await seedDoc(s.applicantId, { code: 'SUBMISSION_RECEIPT', status: 'NEEDS_HUMAN_GLANCE' });
+    const pending = await seedDoc(s.applicantId, { code: 'SUBMISSION_RECEIPT', status: 'PENDING' });
+    const glanceNonReceipt = await seedDoc(s.applicantId, {
+      code: 'SOME_LETTER',
+      status: 'NEEDS_HUMAN_GLANCE',
+    });
+    const planned = async (receiptId: string) => {
+      adminSql(
+        `SET session_replication_role = replica; UPDATE apps.application SET receipt_document_id = '${receiptId}' WHERE id = '${app.id}'`,
+      );
+      const plan = await new KyselyHandoverStore(db(), testIds()).plan(
+        s.applicantId,
+        new Date(Date.now() + 600_000),
+      );
+      return plan.documents.map((d) => d.id);
+    };
+    expect(await planned(glance.id)).toContain(glance.id);
+    expect(await planned(pending.id)).not.toContain(pending.id);
+    expect(await planned(glance.id)).not.toContain(glanceNonReceipt.id);
   });
 });

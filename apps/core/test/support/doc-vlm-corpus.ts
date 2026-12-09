@@ -12,6 +12,10 @@ import { cassetteFileSha, sha, type ManifestEntry } from './t5-corpus.js';
  * Lineage: it is the T5 corpus (`cassettes/t5/doc-vlm/`, frozen, read by no gate) re-keyed from the T5 shorthand codes to the registry's
  * (`TRANSCRIPT` -> `TRANSCRIPT_OF_RECORDS`, `DIPLOMA` -> `HIGH_SCHOOL_CERT_FINAL`). Every model answer is byte-identical;
  * `doc-vlm-corpus-lineage.golden.test.ts` proves it. The T5 directory is deleted with that test at T8.
+ *
+ * `doc.vlm` 1.1.0 (the optional `instruction_language`, HUMAN-4) is REPLAY CONFORMANCE ONLY: the cassettes were re-keyed to the 1.1.0 prompt
+ * hash with the 1.0.0 answers, and no cassette states an `instruction_language`. The prompt change has NOT been evaluated against a live
+ * model; that live eval is owed in T8 and as a RELEASE_AUDIT prerequisite (reviewer M-A4 C1 M-4).
  */
 export const DOC_GENERATOR = 'apps/core/test/support/doc-vlm-corpus.ts@3';
 export const DOC_REGISTRY_VERSION = 1;

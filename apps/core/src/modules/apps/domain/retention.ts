@@ -27,14 +27,28 @@ export interface DecisionFacts {
   readonly decidedAt: Date | null;
 }
 
-/** `null` while any active application still waits for a final answer (or there is none). */
+/** An application that was handed over AFTER a final answer: its decision still counts (architect M-A4 C1 M-1). */
+function isDecidedHandOver(a: DecisionFacts): boolean {
+  return (
+    a.status === 'HANDED_OVER' &&
+    a.decisionOutcome !== null &&
+    FINAL_OUTCOMES.includes(a.decisionOutcome) &&
+    a.decidedAt !== null
+  );
+}
+
+/**
+ * `null` while any active application still waits for a final answer (or there is none). A HANDED_OVER application with a final outcome and
+ * a decision date counts as decided, so an applicant whose applications were handed over before the fill pass ran still gets a clock; one
+ * without a decision stays closed. The recompute (MOVE) never moves such an applicant's clock: the document store guards that in its UPDATE.
+ */
 export function retentionPurgeAfter(applications: readonly DecisionFacts[]): Date | null {
-  const active = applications.filter((a) => !CLOSED_STATUSES.includes(a.status));
+  const active = applications.filter((a) => !CLOSED_STATUSES.includes(a.status) || isDecidedHandOver(a));
   if (active.length === 0) return null;
   let last = 0;
   for (const a of active) {
     if (
-      a.status !== 'DECISION_RECEIVED' ||
+      (a.status !== 'DECISION_RECEIVED' && !isDecidedHandOver(a)) ||
       a.decisionOutcome === null ||
       !FINAL_OUTCOMES.includes(a.decisionOutcome) ||
       a.decidedAt === null

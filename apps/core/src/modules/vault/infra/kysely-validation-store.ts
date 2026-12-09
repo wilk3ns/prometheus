@@ -19,6 +19,7 @@ import type {
   DocumentWork,
   FinishInput,
   FinishOutcome,
+  PriorDocument,
   PriorVerdict,
   ValidationStore,
 } from '../app/ports.js';
@@ -155,7 +156,7 @@ export class KyselyValidationStore implements ValidationStore {
     documentId: string,
     documentType: string,
     verifiedSha256: string,
-  ): Promise<PriorVerdict | undefined> {
+  ): Promise<PriorDocument | undefined> {
     const r = await sql<{ validation_status: string; report_json: unknown; expires_on: string | null }>`
       SELECT p.validation_status, p.report_json, p.expires_on::text AS expires_on
         FROM vault.document me
@@ -179,6 +180,7 @@ export class KyselyValidationStore implements ValidationStore {
       status: row.validation_status as PriorVerdict['status'],
       reasons,
       expiresOn: row.expires_on,
+      instructionLanguage: parkedLanguage(report),
     };
   }
 

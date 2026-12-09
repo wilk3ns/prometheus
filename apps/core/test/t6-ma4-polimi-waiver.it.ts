@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
+import { runTx } from '@prometheus/db';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { adminSql } from '@prometheus/db/testing';
 import { openHarness, type Harness } from './support/core-it.js';
@@ -11,6 +12,7 @@ import {
   type BlueprintCatalogOptions,
 } from './support/blueprint-it.js';
 import { fileClock, retireStateSince } from './support/it-isolation.js';
+import { applyTranslationWaiverIn } from '../src/modules/apps/index.js';
 import { KyselyValidationStore } from '../src/modules/vault/infra/kysely-validation-store.js';
 
 /**
@@ -20,7 +22,10 @@ import { KyselyValidationStore } from '../src/modules/vault/infra/kysely-validat
  * transaction. Every row has its failing control: profile language, report language, a missing / unvalidated diploma, a programme that lists none.
  */
 const TRANSLATION = 'OFFICIAL_TRANSLATION_DEGREE_TRANSCRIPT';
-const DIPLOMA = 'HIGH_SCHOOL_CERT_FINAL';
+/** The prior-degree slot: the only one whose DIPLOMA-class document is evidence of the degree's language (architect M-A4 C1 H-1). */
+const DIPLOMA = 'BACHELOR_DIPLOMA_OR_ENROLLMENT';
+/** Also reads as class DIPLOMA, but says nothing about the prior degree. */
+const SCHOOL_CERT = 'HIGH_SCHOOL_CERT_FINAL';
 const stages = (...codes: string[]) => ({
   stage_1: codes.map((code) => ({ code, mandatory: true })),
 });
@@ -59,11 +64,16 @@ describe('[T6-M-A4][HUMAN-4] PoliMi translation waiver', () => {
     readonly profileLanguage: string;
     readonly catalog: BlueprintCatalogOptions;
     /** Seeded BEFORE WF-02 resolves (the `applyEligible` path). */
-    readonly diploma?: {
-      readonly status: string;
-      readonly language: string | null;
-      readonly docClass?: string;
-    };
+    readonly diploma?: DiplomaSeed;
+    /** More documents seeded the same way (a school certificate beside the diploma). */
+    readonly others?: readonly DiplomaSeed[];
+  }
+  interface DiplomaSeed {
+    readonly status: string;
+    readonly language: string | null;
+    readonly docClass?: string;
+    /** The slot type of the document (default: the prior-degree slot). */
+    readonly type?: string;
   }
 
   /** Pays two orders' worth with WF-02 withheld, seeds the diploma, then lets WF-02 resolve; returns the application and its checklist. */
@@ -87,6 +97,7 @@ describe('[T6-M-A4][HUMAN-4] PoliMi translation waiver', () => {
       .where('program_id', '=', cat.item.program_id)
       .executeTakeFirstOrThrow();
     if (o.diploma !== undefined) await seedDiploma(s.applicantId, o.diploma);
+    for (const other of o.others ?? []) await seedDiploma(s.applicantId, other);
     await sql`UPDATE apps.application SET created_at = now() - interval '5 minutes' WHERE applicant_id = ${s.applicantId}::uuid`.execute(
       db(),
     );
@@ -107,11 +118,7 @@ describe('[T6-M-A4][HUMAN-4] PoliMi translation waiver', () => {
   };
 
   /** A document of the applicant with the report the vault would have stored (the status decides whether it counts). */
-  const seedDiploma = async (
-    applicantId: string,
-    d: { readonly status: string; readonly language: string | null; readonly docClass?: string },
-    slotGroupId?: string,
-  ): Promise<string> => {
+  const seedDiploma = async (applicantId: string, d: DiplomaSeed, slotGroupId?: string): Promise<string> => {
     const id = randomUUID();
     const slot = slotGroupId ?? randomUUID();
     if (slotGroupId === undefined)
@@ -126,7 +133,7 @@ describe('[T6-M-A4][HUMAN-4] PoliMi translation waiver', () => {
     });
     adminSql(
       `INSERT INTO vault.document (id, applicant_id, slot_group_id, document_type, clean_blob, size_bytes, mime, validation_status, report_json, effects_done_at)
-       VALUES ('${id}', '${applicantId}', '${slot}', '${DIPLOMA}', 'doc/${id}/c', 1000, 'application/pdf', '${d.status}', '${report}', now())`,
+       VALUES ('${id}', '${applicantId}', '${slot}', '${d.type ?? DIPLOMA}', 'doc/${id}/c', 1000, 'application/pdf', '${d.status}', '${report}', now())`,
     );
     return id;
   };
@@ -169,6 +176,17 @@ describe('[T6-M-A4][HUMAN-4] PoliMi translation waiver', () => {
     expect(await statusOf(r.appId)).toBe('READY_TO_SUBMIT');
   }, 120_000);
 
+  it('[H-1] an AZERBAIJANI school certificate beside an ENGLISH bachelor diploma does not block the waiver (only the prior-degree slot is read)', async () => {
+    const r = await resolved('pm-az', {
+      profileLanguage: 'en',
+      catalog: polimi,
+      diploma: { status: 'VALIDATED', language: 'en' },
+      others: [{ status: 'VALIDATED', language: 'az', type: SCHOOL_CERT }],
+    });
+    expect(await translation(r.appId)).toMatchObject({ status: 'WAIVED', waived_by_admin_id: null });
+    expect(await statusOf(r.appId)).toBe('READY_TO_SUBMIT');
+  }, 120_000);
+
   it.each<[string, Setup, string]>([
     [
       'the profile says ru (the report says en)',
@@ -200,6 +218,33 @@ describe('[T6-M-A4][HUMAN-4] PoliMi translation waiver', () => {
       'class',
     ],
     ['no diploma at all', { profileLanguage: 'en', catalog: polimi }, 'none'],
+    [
+      '[H-1] the only diploma-class document is an ENGLISH school certificate (not the prior degree) and the profile says en',
+      {
+        profileLanguage: 'en',
+        catalog: polimi,
+        diploma: { status: 'VALIDATED', language: 'en', type: SCHOOL_CERT },
+      },
+      'school',
+    ],
+    [
+      '[injection] a crafted school certificate claims en while the profile says ru (the profile mismatch stays unwaived)',
+      {
+        profileLanguage: 'ru',
+        catalog: polimi,
+        diploma: { status: 'VALIDATED', language: 'en', type: SCHOOL_CERT },
+      },
+      'inject',
+    ],
+    [
+      '[H-1] the diploma says en but is a document of another slot type than the prior-degree slot (a transcript), profile en',
+      {
+        profileLanguage: 'en',
+        catalog: polimi,
+        diploma: { status: 'VALIDATED', language: 'en', type: 'TRANSCRIPT_OF_RECORDS' },
+      },
+      'transcript',
+    ],
     [
       'the programme lists no language (WUT-style): profile en and a diploma en change nothing',
       {
@@ -289,4 +334,85 @@ describe('[T6-M-A4][HUMAN-4] PoliMi translation waiver', () => {
     await link(another); // its slot group has no checklist item: nothing moves
     expect(await translation(r.appId)).toEqual(first);
   }, 120_000);
+
+  describe('[architect M-A4 C1 M-4] a system waiver whose basis is gone is reverted; nothing else is', () => {
+    const reevaluate = (appId: string) =>
+      runTx(db(), 'DEFAULT', (trx) => applyTranslationWaiverIn(trx, [appId]));
+    const waived = (tag: string) =>
+      resolved(tag, {
+        profileLanguage: 'en',
+        catalog: polimi,
+        diploma: { status: 'VALIDATED', language: 'en' },
+      });
+
+    it('[linkDocumentIn] a second VALIDATED diploma that contradicts the first reverts the waiver to MISSING and the application falls back to COLLECTING_DOCS', async () => {
+      const r = await resolved('pm-rev', {
+        profileLanguage: 'en',
+        catalog: { ...polimi, documentStages: stages(DIPLOMA, TRANSLATION) },
+      });
+      const slot = await db()
+        .selectFrom('apps.checklist_item')
+        .select('slot_group_id')
+        .where('application_id', '=', r.appId)
+        .where('requirement_code', '=', DIPLOMA)
+        .executeTakeFirstOrThrow();
+      const link = (documentId: string) =>
+        new KyselyValidationStore(db(), 'S', () => new Date()).link(documentId);
+      await link(
+        await seedDiploma(r.s.applicantId, { status: 'VALIDATED', language: 'en' }, slot.slot_group_id),
+      );
+      expect((await translation(r.appId))?.status).toBe('WAIVED');
+      expect(await statusOf(r.appId)).toBe('READY_TO_SUBMIT');
+      await link(
+        await seedDiploma(r.s.applicantId, { status: 'VALIDATED', language: 'it' }, slot.slot_group_id),
+      );
+      expect(await translation(r.appId)).toMatchObject({
+        status: 'MISSING',
+        waiver_reason: null,
+        waived_at: null,
+        waived_by_admin_id: null,
+      });
+      expect(await statusOf(r.appId)).toBe('COLLECTING_DOCS');
+    }, 180_000);
+
+    it('a reverted waiver whose item has a linked document becomes NEEDS_REVISION (not MISSING)', async () => {
+      const r = await waived('pm-rev-l');
+      const doc = await seedDiploma(r.s.applicantId, { status: 'VALIDATED', language: 'en' });
+      adminSql(
+        `UPDATE apps.checklist_item SET linked_document_id = '${doc}' WHERE application_id = '${r.appId}' AND requirement_code = '${TRANSLATION}'`,
+      );
+      await seedDiploma(r.s.applicantId, { status: 'VALIDATED', language: 'it' });
+      expect(await reevaluate(r.appId)).toEqual([r.appId]);
+      expect(await translation(r.appId)).toMatchObject({ status: 'NEEDS_REVISION', waiver_reason: null });
+    }, 120_000);
+
+    it('CONTROL: the rule still holds -> nothing is reverted and nothing is reported', async () => {
+      const r = await waived('pm-rev-ok');
+      expect(await reevaluate(r.appId)).toEqual([]);
+      expect((await translation(r.appId))?.status).toBe('WAIVED');
+    }, 120_000);
+
+    it("CONTROL: an ADMIN's waiver (waived_by_admin_id set) is never reverted, whatever the diplomas say", async () => {
+      const r = await waived('pm-rev-a');
+      const admin = randomUUID();
+      adminSql(
+        `INSERT INTO ops.admin_user (id, email, display_name, role, status, refund_cap_eur_cents)
+         VALUES ('${admin}', 'waiver.${admin}@example.test', 'Test', 'OPS_MANAGER', 'ACTIVE', NULL);
+         UPDATE apps.checklist_item SET waived_by_admin_id = '${admin}' WHERE application_id = '${r.appId}' AND requirement_code = '${TRANSLATION}'`,
+      );
+      await seedDiploma(r.s.applicantId, { status: 'VALIDATED', language: 'it' });
+      expect(await reevaluate(r.appId)).toEqual([]);
+      expect(await translation(r.appId)).toMatchObject({ status: 'WAIVED', waived_by_admin_id: admin });
+    }, 120_000);
+
+    it('CONTROL: a SUBMITTED application is frozen: its waiver stays', async () => {
+      const r = await waived('pm-rev-s');
+      adminSql(
+        `SET session_replication_role = replica; UPDATE apps.application SET status = 'SUBMITTED' WHERE id = '${r.appId}'`,
+      );
+      await seedDiploma(r.s.applicantId, { status: 'VALIDATED', language: 'it' });
+      expect(await reevaluate(r.appId)).toEqual([]);
+      expect((await translation(r.appId))?.status).toBe('WAIVED');
+    }, 120_000);
+  });
 });

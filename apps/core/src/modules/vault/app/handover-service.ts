@@ -56,7 +56,11 @@ export interface HandoverStore {
   }>;
   /** Inserts the export row and arms its `HANDOVER_EXPORT_EXPIRE` timer in one transaction; `APPLICANT_GONE`: the applicant was erased meanwhile. */
   insertExport(row: HandoverExportRow): Promise<'INSERTED' | 'APPLICANT_GONE'>;
-  exportExists(id: string): Promise<boolean>;
+  /**
+   * True while the export row exists AND every document in it still exists. A row gone means an erasure (U-2) landed meanwhile; a document
+   * gone means a purge did: either way the object written next to it must not be served.
+   */
+  exportStillValid(id: string, documentIds: readonly string[]): Promise<boolean>;
   /** Deletes the row; the `AFTER DELETE` trigger enqueues its object for erasure in the same transaction. */
   deleteExport(id: string): Promise<void>;
 }
@@ -125,8 +129,14 @@ export class HandoverService {
     if ((await this.d.store.insertExport(row)) === 'APPLICANT_GONE') throw new ApiError('NOT_FOUND');
     try {
       await this.d.objects.putExport(key, plan.stream(), plan.length);
-      // an erasure (U-2) that landed while the object was being written deleted the row and enqueued the key BEFORE the object existed
-      if (!(await this.d.store.exportExists(exportId))) {
+      // an erasure (U-2) that landed while the object was being written deleted the row and enqueued the key BEFORE the object existed; a
+      // purge in the same window left the archive holding a document that no longer exists (the row is deleted below, so its object follows)
+      if (
+        !(await this.d.store.exportStillValid(
+          exportId,
+          documents.map((x) => x.id),
+        ))
+      ) {
         await this.d.exportsEraser.deleteObject(key);
         throw new ApiError('NOT_FOUND');
       }

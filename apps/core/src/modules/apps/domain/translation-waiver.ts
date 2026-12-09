@@ -6,13 +6,20 @@
  */
 
 /**
- * The Wiki requirement codes that are the official translation of the prior degree (the registry's `translationOfPriorDegree` rows). The
- * list lives here, not in the vault registry, because the apps module owns the checklist and the vault already imports the apps module (a
- * registry read from here would close a module cycle).
+ * The Wiki requirement codes that are the official translation of the prior degree. This list and `PRIOR_DEGREE_DIPLOMA_CODES` are
+ * duplicated here, not read from the vault requirement registry, because the apps module owns the checklist and the vault already imports the
+ * apps module (a registry read from here would close a module cycle). A fitness test anchors both lists to the registry keys; extracting the
+ * registry to a leaf module (architect carry C-2) removes the duplication.
  */
 export const TRANSLATION_OF_PRIOR_DEGREE_CODES: readonly string[] = [
   'OFFICIAL_TRANSLATION_DEGREE_TRANSCRIPT',
 ];
+
+/**
+ * The only requirement slot whose DIPLOMA-class document is evidence of the prior degree's language (architect M-A4 C1 H-1). A school
+ * certificate, a transcript or a translation may also read as class DIPLOMA, but they say nothing about the language of the prior degree.
+ */
+export const PRIOR_DEGREE_DIPLOMA_CODES: readonly string[] = ['BACHELOR_DIPLOMA_OR_ENROLLMENT'];
 
 /** Why the system waived the item (`apps.checklist_item.waiver_reason`; `waived_by_admin_id` stays NULL: no human did). */
 export const TRANSLATION_WAIVER_REASON = 'INSTRUCTION_LANGUAGE_ACCEPTED';
@@ -22,7 +29,7 @@ export interface TranslationWaiverFacts {
   readonly listedLanguages: readonly string[];
   /** The applicant's own statement: the language the prior degree was taught in (profile snapshot). */
   readonly profileLanguage: string | null;
-  /** `report_json.instruction_language` of every VALIDATED diploma-class document of the applicant (null: the page stated none). */
+  /** `report_json.instruction_language` of every VALIDATED diploma-class document of the applicant in a `PRIOR_DEGREE_DIPLOMA_CODES` slot (null: the page stated none). */
   readonly diplomaLanguages: readonly (string | null)[];
 }
 

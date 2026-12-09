@@ -53,6 +53,12 @@ export interface PriorVerdict {
   readonly expiresOn: string | null;
 }
 
+/** A prior verdict plus what the reusing document inherits of the prior reading besides the verdict. */
+export interface PriorDocument extends PriorVerdict {
+  /** The prior document's parked language of instruction (a two-letter code), so a re-uploaded identical diploma can still waive a translation. */
+  readonly instructionLanguage: string | null;
+}
+
 /**
  * The verdict to reuse, or `undefined` when the document must be judged (and metered) again. Pure.
  *

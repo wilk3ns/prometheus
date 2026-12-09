@@ -394,6 +394,7 @@ describe('[T5-M-C][gate 6] vault persistence', () => {
       sha,
     });
     await store().parkExpiry(first.documentId, '2030-05-05');
+    await store().parkInstructionLanguage(first.documentId, 'en');
     await store().finish({
       work: first,
       verdict: { status: 'VALIDATED', expiry: 'PARKED' },
@@ -406,6 +407,7 @@ describe('[T5-M-C][gate 6] vault persistence', () => {
       status: 'VALIDATED',
       reasons: [],
       expiresOn: '2030-05-05',
+      instructionLanguage: 'en', // [T6-M-A4][reviewer M-1] the reading parked on the prior document travels with the reused verdict
     });
     expect(await store().findPrior(second.documentId, 'HIGH_SCHOOL_CERT_FINAL', sha)).toBeUndefined();
     const stranger = await applicant('prior-other');

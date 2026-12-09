@@ -11,6 +11,13 @@ import type {
 
 const FK_VIOLATION = '23503';
 
+/**
+ * The validation statuses at which a submission receipt may be exported besides VALIDATED: NEEDS_HUMAN_GLANCE (a doubt about the page, whose
+ * sanitised `clean_blob` is the applicant's own proof of submission). PENDING and VALIDATING are still in the pipeline (not yet judged) and
+ * REJECTED has no `clean_blob`. A new status must be added here on purpose.
+ */
+const RECEIPT_EXTRA_STATUSES = ['NEEDS_HUMAN_GLANCE'];
+
 /** `vault.handover_export` over `app_core` (F-16). Reads are scoped to the caller's applicant id; the object keys it returns are bucket-relative. */
 export class KyselyHandoverStore implements HandoverStore {
   constructor(
@@ -39,8 +46,8 @@ export class KyselyHandoverStore implements HandoverStore {
         FROM vault.document d
        WHERE d.applicant_id = ${applicantId}::uuid AND d.clean_blob IS NOT NULL
          AND (d.validation_status = 'VALIDATED'
-              OR d.id IN (SELECT a.receipt_document_id FROM apps.application a
-                           WHERE a.applicant_id = ${applicantId}::uuid AND a.receipt_document_id IS NOT NULL))
+              OR (d.validation_status = ANY(${RECEIPT_EXTRA_STATUSES}::text[]) AND d.id IN (SELECT a.receipt_document_id FROM apps.application a
+                           WHERE a.applicant_id = ${applicantId}::uuid AND a.receipt_document_id IS NOT NULL)))
          AND (d.purge_after IS NULL OR d.purge_after > ${notBefore})
        ORDER BY d.id`.execute(this.db);
     const blueprints = await sql<{ id: string; payload_json: unknown }>`
@@ -91,13 +98,13 @@ export class KyselyHandoverStore implements HandoverStore {
     }
   }
 
-  async exportExists(id: string): Promise<boolean> {
-    const r = await this.db
-      .selectFrom('vault.handover_export')
-      .select('id')
-      .where('id', '=', id)
-      .executeTakeFirst();
-    return r !== undefined;
+  async exportStillValid(id: string, documentIds: readonly string[]): Promise<boolean> {
+    const r = await sql<{ valid: boolean }>`
+      SELECT EXISTS (SELECT 1 FROM vault.handover_export WHERE id = ${id}::uuid)
+         AND (SELECT count(*) FROM vault.document WHERE id = ANY(${documentIds}::uuid[])) = ${documentIds.length} AS valid`.execute(
+      this.db,
+    );
+    return r.rows[0]?.valid === true;
   }
 
   async deleteExport(id: string): Promise<void> {

@@ -74,6 +74,34 @@ describe('[T6-M-A4][L-4] CFO_GUARD_ORIGIN_MISSING', () => {
     expect(await tickets(t.itemId)).toHaveLength(1);
   });
 
+  it('[scenario-A branch] reviewer M-3: legs blanked BEFORE the choice leave nothing to refund, so the choice is refused (422 REFUND_NOT_ALLOWED) before the guard is reached: the guard cannot see a null origin from this branch and no ticket is raised (the branch is unreachable defensive code)', async () => {
+    const s = await c.buyer('g1-scen');
+    const placed = await c.placeOrder(s, [cat.t3, cat.t2]);
+    expect(await c.payStatus(placed.intentId)).toBe('PAID');
+    const app = await db()
+      .selectFrom('apps.application')
+      .select(['id', 'order_item_id'])
+      .where('applicant_id', '=', s.applicantId)
+      .where('program_id', '=', cat.t3.program_id)
+      .executeTakeFirstOrThrow();
+    await c.enterIneligible(app.id);
+    adminSql(
+      `SET session_replication_role = replica; UPDATE commerce.order_item SET source_payment_legs_json = '[]'::jsonb WHERE id = '${app.order_item_id}'`,
+    );
+    expect(
+      adminSql(`SELECT origin_order_id IS NULL FROM commerce.order_item WHERE id = '${app.order_item_id}'`),
+    ).toBe('t');
+    const r = await choose(s, placed.orderId, app.order_item_id);
+    expect(r.status, JSON.stringify(r.body)).toBe(422);
+    expect(await tickets(app.order_item_id)).toEqual([]);
+    // the item is untouched: the choice is still pending (the 14-day auto-resolve owns the escalation of an unrefundable item)
+    expect(
+      adminSql(
+        `SELECT item_status || ':' || scenario_a_choice_pending FROM commerce.order_item WHERE id = '${app.order_item_id}'`,
+      ),
+    ).toBe('CREDITED_INELIGIBLE:true');
+  });
+
   it('CONTROL: an item that has its origin completes its refund with no ticket', async () => {
     const t = await chosen('g1-normal');
     expect(

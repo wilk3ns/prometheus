@@ -245,7 +245,7 @@ export class DocumentValidator {
       const prior = await this.d.store.findPrior(work.documentId, work.documentType, r.inputSha256);
       if (prior === undefined) return null;
       const verdict = reusableVerdict(prior, facts.handling, work.constraints, this.d.now());
-      return verdict === undefined ? null : this.park(work.documentId, verdict, null);
+      return verdict === undefined ? null : this.park(work.documentId, verdict, prior.instructionLanguage);
     });
     if (reused !== null) return this.finish(io, work, reused, { ...baseFacts, reused: true });
     if (previewKey === null || r.previewSha256 === null)

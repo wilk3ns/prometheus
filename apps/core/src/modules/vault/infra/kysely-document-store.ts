@@ -236,7 +236,8 @@ export class KyselyDocumentStore implements DocumentStore {
        GROUP BY a.applicant_id
       HAVING bool_and(a.status = ANY(${closed}::text[])
                       OR (a.status = 'DECISION_RECEIVED' AND a.decision_outcome = ANY(${final}::text[]) AND a.decided_at IS NOT NULL))
-         AND bool_or(NOT (a.status = ANY(${closed}::text[])))
+         AND bool_or(NOT (a.status = ANY(${closed}::text[]))
+                     OR (a.status = 'HANDED_OVER' AND a.decision_outcome = ANY(${final}::text[]) AND a.decided_at IS NOT NULL))
        ORDER BY a.applicant_id
        LIMIT ${limit}`.execute(this.db);
     let started = 0;
@@ -263,9 +264,13 @@ export class KyselyDocumentStore implements DocumentStore {
    * clock and an application that changed in the last 25 h, in applicant order with a cursor that wraps (every applicant is reached in turn;
    * a no-op applicant costs one read, never a batch slot of the fill passes), recomputes the decided clock, else each document's undecided one,
    * and moves a clock that reads differently (its purge timers are cancelled and re-armed under the new epoch). An applicant with a
-   * handed-over application is never moved (Stage 8 preserves the clock). Returns how many documents moved.
+   * handed-over application is never moved (Stage 8 preserves the clock). Returns how many documents moved, the applicants walked, and whether
+   * the cursor wrapped to the start (the tick log of the composition: a cursor that never wraps is a sweep that never catches up).
    */
-  async recomputeClocks(limit: number, now: Date): Promise<number> {
+  async recomputeClocks(
+    limit: number,
+    now: Date,
+  ): Promise<{ readonly moved: number; readonly batch: number; readonly wrapped: boolean }> {
     const after = this.recomputeCursor;
     const batch = await sql<{ applicant_id: string }>`
       SELECT a.applicant_id
@@ -277,7 +282,8 @@ export class KyselyDocumentStore implements DocumentStore {
        ORDER BY a.applicant_id
        LIMIT ${limit}`.execute(this.db);
     const last = batch.rows[batch.rows.length - 1]?.applicant_id;
-    this.recomputeCursor = batch.rows.length < limit || last === undefined ? NIL_UUID : last;
+    const wrapped = batch.rows.length < limit || last === undefined;
+    this.recomputeCursor = wrapped ? NIL_UUID : last;
     let moved = 0;
     for (const { applicant_id: applicantId } of batch.rows) {
       const apps = await this.db
@@ -307,7 +313,7 @@ export class KyselyDocumentStore implements DocumentStore {
         );
       }
     }
-    return moved;
+    return { moved, batch: batch.rows.length, wrapped };
   }
 
   /**

@@ -48,8 +48,8 @@ export interface DocumentWork {
   readonly registryVersion: number;
 }
 
-import type { PriorVerdict } from '../domain/verdict-reuse.js';
-export type { PriorVerdict };
+import type { PriorDocument, PriorVerdict } from '../domain/verdict-reuse.js';
+export type { PriorDocument, PriorVerdict };
 
 export interface FinishInput {
   readonly work: DocumentWork;
@@ -129,7 +129,7 @@ export interface ValidationStore {
     documentId: string,
     documentType: string,
     verifiedSha256: string,
-  ): Promise<PriorVerdict | undefined>;
+  ): Promise<PriorDocument | undefined>;
   /** What the judge compares the zone and the printed name with (read inside the step that uses it, never returned from a step). */
   judgeFacts(documentId: string): Promise<ApplicantFacts>;
   /**
