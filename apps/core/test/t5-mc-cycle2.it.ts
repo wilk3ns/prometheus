@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { connectAs } from '@prometheus/db';
 import { cassetteKey, cassetteMaterialFor, writeCassette } from '@prometheus/ai';
-import { adminSql } from '@prometheus/db/testing';
+import { adminSql, itConnection } from '@prometheus/db/testing';
 import { call, openHarness, type Harness, type Session } from './support/core-it.js';
 import { commerceIt } from './support/commerce-it.js';
 import {
@@ -17,6 +18,7 @@ import {
 import { GOOD, td3Lines } from './support/passport-fixtures.js';
 import { PREVIEW_BYTES, PREVIEW_WUT, ScriptedSandbox, sha } from './support/scripted-sandbox.js';
 import { vaultIt } from './support/vault-it.js';
+import { linkDocumentIn } from '../src/modules/apps/index.js';
 import { KyselyEssayStore } from '../src/modules/vault/infra/kysely-essay-store.js';
 import { KyselyValidationStore } from '../src/modules/vault/infra/kysely-validation-store.js';
 import { REQUIREMENT_REGISTRY } from '../src/modules/vault/domain/requirement-registry.js';
@@ -744,6 +746,98 @@ describe('[T5-M-C cycle 2] WF-04 durability, essay spend and checklist integrity
       ]);
       expect(results.filter((r) => r.status === 'rejected')).toHaveLength(1);
       expect(deadlocks()).toBeGreaterThan(before);
+    }, 120_000);
+
+    it('[T6 M-B2 fix cycle 1, H-2] a link that starts before a sibling merged its checklist item cannot invert the lock order: all applications of the applicant are taken in ONE ascending statement, so holding the higher id and reaching for the lower one cannot happen (deterministic interleaving of the former flake)', async () => {
+      const a = await owner('carry1-grow', { keepSiblings: true });
+      const [lo, hi] = [a.app.id, a.sibling.id].sort();
+      const slot = adminSql(
+        `SELECT id FROM apps.slot_group WHERE applicant_id = '${a.s.applicantId}' AND requirement_code = 'PASSPORT'`,
+      );
+      expect(slot).toMatch(/^[0-9a-f-]{36}$/);
+      // the sibling WF-02 of the LOWER application has not merged its item yet: take it out (put back below), as it was a moment before
+      const item = adminSql(
+        `SELECT row_to_json(i) FROM apps.checklist_item i WHERE slot_group_id = '${slot}' AND application_id = '${lo}'`,
+      );
+      expect(item).toContain(lo);
+      adminSql(
+        `DELETE FROM apps.checklist_item WHERE slot_group_id = '${slot}' AND application_id = '${lo}'`,
+      );
+      const id = randomUUID();
+      await sql`INSERT INTO vault.document (id, applicant_id, slot_group_id, document_type, quarantine_blob, size_bytes, mime, sha256, validation_status, clean_blob, report_json)
+                VALUES (${id}::uuid, ${a.s.applicantId}::uuid, ${slot}::uuid, 'PASSPORT', ${`doc/${id}/q`}, 100, 'application/pdf', ${sha(id)}, 'VALIDATED', ${`doc/${id}/c`}, '{"pages":1}'::jsonb)`.execute(
+        db(),
+      );
+      const before = deadlocks();
+      // the interleaving needs four connections at once (Z, the link, W and the poll): a pool of its own, never the application's five
+      const lockDb = await connectAs('app_core', { ...itConnection('app_core'), maxConnections: 6 });
+      try {
+        // only the sessions of THIS test's pool count (background WF-02 / sweeps may wait on the same rows); polled in-process, a `docker exec` per poll is slower than the statements' own timeout
+        const waiting = (n: number) =>
+          waitFor(
+            `${n} transaction(s) waiting for a lock`,
+            async () =>
+              Number(
+                (
+                  await sql<{ n: string }>`SELECT count(*) AS n FROM pg_stat_activity
+                  WHERE datname = current_database() AND application_name = 'it-app_core' AND wait_event_type = 'Lock'`.execute(
+                    lockDb,
+                  )
+                ).rows[0]?.n ?? 0,
+              ) >= n
+                ? true
+                : undefined,
+            15_000,
+            10,
+          );
+        const link = () =>
+          lockDb.transaction().execute((trx) =>
+            linkDocumentIn(trx, {
+              applicantId: a.s.applicantId,
+              slotGroupId: slot,
+              document: { id, sizeBytes: 100, mime: 'application/pdf', pages: 1, expiresOn: undefined },
+              newerDocumentIds: new Set(),
+              asOf: new Date(),
+            }),
+          );
+        // Z holds the HIGHER application, so the first link has to queue behind it
+        let zHolds!: () => void;
+        const zReady = new Promise<void>((r) => (zHolds = r));
+        let zRelease!: () => void;
+        const zGo = new Promise<void>((r) => (zRelease = r));
+        const z = lockDb.transaction().execute(async (trx) => {
+          await sql`SELECT id FROM apps.application WHERE id = ${hi}::uuid FOR UPDATE`.execute(trx);
+          zHolds();
+          await zGo;
+        });
+        await zReady;
+        // LINK 1 starts while the slot group holds only the higher application: the old code seeded {hi}, locked it (queued behind Z) and, once
+        // the group had grown, reached for the LOWER one while holding the higher
+        const first = link();
+        await waiting(1);
+        // the sibling WF-02 of the lower application commits its item now (in the new code the lower application is already held by link 1, so this
+        // insert waits for it: it is not awaited here)
+        const merged =
+          sql`INSERT INTO apps.checklist_item SELECT * FROM json_populate_record(null::apps.checklist_item, ${item}::json)`.execute(
+            lockDb,
+          );
+        await new Promise((r) => setTimeout(r, 150));
+        // LINK 2 sees both applications: lower first, then the higher one (queued behind link 1): the cycle link 1 -> lower (held by link 2) -> higher (held by link 1)
+        const second = link();
+        await waiting(2);
+        zRelease();
+        const results = await Promise.allSettled([z, first, second, merged]);
+        expect(results.filter((r) => r.status === 'rejected').map((r) => String(r.reason))).toEqual([]);
+        expect(deadlocks()).toBe(before);
+        // both links did their work for BOTH applications of the slot group
+        expect(
+          adminSql(
+            `SELECT count(*) FROM apps.checklist_item WHERE slot_group_id = '${slot}' AND status = 'VALIDATED'`,
+          ),
+        ).toBe('2');
+      } finally {
+        await lockDb.destroy();
+      }
     }, 120_000);
   });
 
