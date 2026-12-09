@@ -25,6 +25,7 @@ import {
  */
 const SPEC_EXEMPTIONS = [
   'POST /api/v1/account/delete-cancel', // ENG-T5 U-T4-1
+  'PATCH /api/v1/me/privacy', // ENG-T6 M-B2: the analytics opt-out belongs to the person, not to a completed profile (architect to confirm)
   'POST /api/v1/auth/*',
   'GET /api/v1/auth/sessions',
   'DELETE /api/v1/auth/sessions/:id',
