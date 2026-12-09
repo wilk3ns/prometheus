@@ -3,7 +3,7 @@ import { runTx, type Database } from '@prometheus/db';
 import type { TimerHandler, TimerKind } from '../../apps/index.js';
 import { requestClose } from './close-requests.js';
 import type { ObligationWriter } from '../infra/obligation-store.js';
-import type { PostPaymentStore, ScenarioAStore } from '../app/ports.js';
+import { VEST_HOLD_MARKER, type PostPaymentStore, type ScenarioAStore } from '../app/ports.js';
 
 /**
  * WF-21 dispatch table of the commerce timers (ENG-T4 §5). `COMMERCE_DRIVE` is never listed here: the settlement
@@ -36,7 +36,7 @@ export function commerceTimerHandlers(deps: CommerceTimerDeps): Partial<Record<T
       if (link?.status === 'ACTIVE') await close(link.order_id, 'LINK_EXPIRED');
     },
     REWARD_VEST_72H: async (t) => {
-      const stalledSince = t.payload['stalled_since'];
+      const stalledSince = t.payload[VEST_HOLD_MARKER];
       await deps.post.vest(t.targetId, t.payload['target'] === 'CAC_PAYOUT' ? 'CAC_PAYOUT' : 'CREDIT', {
         rearm: typeof t.payload['rearm'] === 'number' ? t.payload['rearm'] : 0,
         stalledSinceS: typeof stalledSince === 'number' ? stalledSince : null,

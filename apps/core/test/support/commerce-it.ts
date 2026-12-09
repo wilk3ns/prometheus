@@ -10,6 +10,7 @@ import type { FakeConfirmation } from '@prometheus/infra-adapters/local';
 import { itConnection } from '@prometheus/db/testing';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import { FieldDigester } from '../../src/modules/compliance/index.js';
+import { TicketIncidentSink } from '../../src/modules/ops/index.js';
 import { ObligationWriter, SettlementStore, type Claimed } from '../../src/modules/commerce/index.js';
 import { approvePendingRefunds } from './refund-approval.js';
 import { call, completedAccount, type CallResult, type Harness, type Session } from './core-it.js';
@@ -401,7 +402,15 @@ export async function settlementStoreFor(h: Harness) {
     ids,
     digester,
     writer,
-    store: new SettlementStore({ db: h.runtime.db, ids, clock: systemClock, writer, digester, log }),
+    store: new SettlementStore({
+      db: h.runtime.db,
+      ids,
+      clock: systemClock,
+      writer,
+      digester,
+      incidents: new TicketIncidentSink(h.runtime.db, ids),
+      log,
+    }),
   };
 }
 

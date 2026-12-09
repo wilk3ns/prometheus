@@ -42,6 +42,20 @@ describe('[HUMAN-2][FO-T6-4][ruling 1] materialChangeOf: language and tuition ag
     ],
     ['no verified tuition -> FACTS_MISSING', base(), 'en', null, { kind: 'FACTS_MISSING' }],
     ['both missing: the baseline is answered first', null, 'en', null, { kind: 'BASELINE_MISSING' }],
+    [
+      '[L-1] language changed + tuition unreadable -> MATERIAL language (not hidden by FACTS_MISSING)',
+      base(),
+      'de',
+      null,
+      { kind: 'MATERIAL', reasons: ['INSTRUCTION_LANGUAGE_CHANGED'] },
+    ],
+    [
+      '[L-1] CONTROL: same language + tuition unreadable -> FACTS_MISSING',
+      base(),
+      'en',
+      null,
+      { kind: 'FACTS_MISSING' },
+    ],
     ['nothing moved -> NONE', base(), 'en', 4000, { kind: 'NONE' }],
     [
       'language changed -> MATERIAL',

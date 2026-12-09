@@ -499,8 +499,7 @@ export class BlueprintResolver {
       await this.linkIneligible(io, head, c.blueprintId, c.material.reasons, linkStep);
       return undefined;
     }
-    await this.reportMaterial(io, head, c.blueprintId, c.material);
-    return this.eligible(io, head, c.blueprintId, v);
+    return this.eligible(io, head, c.blueprintId, v, c.material);
   }
 
   /** The admitted path's side effects of a material finding: no baseline / no tuition fact -> ONE P2 (no automatic outcome); a minor tuition move -> the applicant is told. */
@@ -564,6 +563,7 @@ export class BlueprintResolver {
     head: BlueprintHead,
     blueprintId: Uuid,
     verdict: Exclude<BlueprintVerdict, { verdict: 'INELIGIBLE' }>,
+    material: MaterialChange,
   ): Promise<BlueprintOutcome> {
     const applied = await io.step('apply', () =>
       this.d.store.applyEligible({
@@ -578,10 +578,13 @@ export class BlueprintResolver {
       // workflow produces those states from PAID_RESOLVING_REQ, so finish what it started; any other status is not ours.
       if (applied.status !== 'COLLECTING_DOCS' && applied.status !== 'READY_TO_SUBMIT')
         return 'NOT_RESOLVING';
+      await this.reportMaterial(io, head, blueprintId, material);
       await this.settleOrder(io, head, true);
       await this.headResolved(io, head);
       return applied.status;
     }
+    // only an admission THIS run applied is reported (L-2): an application another run moved on is not ours to announce
+    await this.reportMaterial(io, head, blueprintId, material);
     await this.settleOrder(io, head, true);
     await this.headResolved(io, head);
     return applied.status;

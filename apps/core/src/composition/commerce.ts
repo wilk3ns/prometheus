@@ -141,7 +141,7 @@ export async function wireCommerce(deps: {
   const runner = new CommerceRunner(db, adapters.rateLimit, log, { driverPermits: settings.driverL0Permits });
   const writer = new ObligationWriter(ids, log);
   const queue = new ObligationQueue(db, log, writer);
-  const store = new SettlementStore({ db, ids, clock, writer, digester, log });
+  const store = new SettlementStore({ db, ids, clock, writer, digester, incidents: deps.incidents, log });
   const approvals = new RefundApprovalStore(ids, deps.incidents, log);
   const paid = new PaidCommitter({ ids, clock, writer, approvals, hashSignal, config, log });
   const receipts = new ReceiptHandler({

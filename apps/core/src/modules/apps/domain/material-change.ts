@@ -37,10 +37,12 @@ export function materialChangeOf(
   verified: { readonly instructionLanguage: string; readonly tuitionAnnualEur: number | null },
 ): MaterialChange {
   if (baseline === null) return { kind: 'BASELINE_MISSING' };
-  if (verified.tuitionAnnualEur === null) return { kind: 'FACTS_MISSING' };
   const reasons: MaterialReason[] = [];
+  // a changed language is material on its own: an unreadable tuition must not hide it (architect M-A3b C2 L-1)
   if (verified.instructionLanguage !== baseline.instructionLanguage)
     reasons.push('INSTRUCTION_LANGUAGE_CHANGED');
+  if (verified.tuitionAnnualEur === null)
+    return reasons.length > 0 ? { kind: 'MATERIAL', reasons } : { kind: 'FACTS_MISSING' };
   const now = verified.tuitionAnnualEur;
   const was = baseline.tuitionAnnualEur;
   const rise = now - was;

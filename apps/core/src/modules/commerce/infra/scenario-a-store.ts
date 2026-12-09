@@ -12,7 +12,7 @@ import { incidentKey, type IncidentSinkPort } from '../../ops/index.js';
 import { VEST_HOLD_MARKER, type ScenarioAOutcome, type ScenarioAStore } from '../app/ports.js';
 import { requestGroupKey } from '../domain/refund-approval.js';
 import { parseLegs } from '../domain/swap-legs.js';
-import { enforceCfoGuard1In } from './cfo-guards.js';
+import { enforceItemCfoGuard1In } from './cfo-guards.js';
 import type { CommerceRunner } from './commerce-runner.js';
 import { creditEarnIn, scheduleCreditExpiryIn } from './credit-ledger.js';
 import { lineageDisputedIn, lineageRefsOf } from './lineage.js';
@@ -267,8 +267,8 @@ export class KyselyScenarioAStore implements ScenarioAStore {
         VEST_HOLD_MARKER,
       );
     // ruling 3: Guard 1 evaluates the lineage's CART order, the item's stored `origin_order_id` (legs[0] = the frozen origin of a swap)
-    if (choice === 'CARD_REFUND' && item.origin_order_id !== null)
-      await enforceCfoGuard1In(trx, this.ids, item.origin_order_id, scope.lockedOwners);
+    if (choice === 'CARD_REFUND')
+      await enforceItemCfoGuard1In(trx, this.ids, this.incidents, item, scope.lockedOwners);
     return {
       kind: 'CHOSEN',
       choice,

@@ -3,7 +3,8 @@ import type { IdGen } from '@prometheus/kernel';
 import { sql, type Transaction } from 'kysely';
 import { computeVatCreditNoteReduction } from '../domain/vat-credit-note.js';
 import { parseLegs } from '../domain/swap-legs.js';
-import { enforceCfoGuard1In } from './cfo-guards.js';
+import type { IncidentSinkPort } from '../../ops/index.js';
+import { enforceItemCfoGuard1In } from './cfo-guards.js';
 import type { ObligationWriter } from './obligation-store.js';
 
 type Trx = Transaction<DB>;
@@ -24,6 +25,7 @@ export async function finalizeItemIn(
   trx: Trx,
   ids: IdGen,
   writer: ObligationWriter,
+  incidents: IncidentSinkPort,
   itemId: string,
   lockedOwners: ReadonlySet<string>,
 ): Promise<void> {
@@ -106,5 +108,5 @@ export async function finalizeItemIn(
       .execute();
   }
   // ruling 3: the lineage's CART order is the item's stored `origin_order_id` (generated from `legs[0]`, which a swap keeps as the frozen origin)
-  if (item.origin_order_id !== null) await enforceCfoGuard1In(trx, ids, item.origin_order_id, lockedOwners);
+  await enforceItemCfoGuard1In(trx, ids, incidents, item, lockedOwners);
 }

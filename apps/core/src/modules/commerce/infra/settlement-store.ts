@@ -5,6 +5,7 @@ import type { ClockPort, IdGen } from '@prometheus/kernel';
 import { sql } from 'kysely';
 import { cancelTimersIn, scheduleTimerIn } from '../../apps/index.js';
 import { appendVatEvidenceIn, type FieldDigester } from '../../compliance/index.js';
+import type { IncidentSinkPort } from '../../ops/index.js';
 import { DISPUTE_REVIEW_MS, OPEN_ORDER_STATUSES } from '../domain/rules.js';
 import { REFUND_FIRST_SEND_CUTOFF_MS, REFUND_RECHECK_DAYS } from '../domain/obligations.js';
 import { refundMailKey } from '../domain/receipt-source.js';
@@ -30,6 +31,7 @@ export interface SettlementStoreDeps {
   readonly clock: ClockPort;
   readonly writer: ObligationWriter;
   readonly digester: FieldDigester;
+  readonly incidents: IncidentSinkPort;
   readonly log: (event: Record<string, unknown>) => void;
 }
 
@@ -251,7 +253,7 @@ export class SettlementStore {
     )
       return 'FENCE_LOST';
     if (ob.kind === 'PARTIAL_REFUND' && ob.orderItemId !== null)
-      await finalizeItemIn(trx, ids, writer, ob.orderItemId, owners);
+      await finalizeItemIn(trx, ids, writer, this.d.incidents, ob.orderItemId, owners);
     if (ob.kind === 'FULL_REFUND' && ob.orderId !== null) {
       const order = await trx
         .selectFrom('commerce.order')
@@ -317,7 +319,7 @@ export class SettlementStore {
     if (!(await writer.settleIn(trx, claimed, 'MANUAL_PAYOUT_REQUIRED', why))) return 'FENCE_LOST';
     // a refund that had succeeded and now FAILED_AFTER_SUCCESS moves the item / order / VAT figures back DOWN
     if (ob.kind === 'PARTIAL_REFUND' && ob.orderItemId !== null)
-      await finalizeItemIn(trx, this.d.ids, writer, ob.orderItemId, owners);
+      await finalizeItemIn(trx, this.d.ids, writer, this.d.incidents, ob.orderItemId, owners);
     log({
       event:
         why.startsWith('VENDOR_') || why === 'FAILED_AFTER_SUCCESS'

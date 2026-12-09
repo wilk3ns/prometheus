@@ -26,7 +26,12 @@ export function incidentKey(kind: 'refund-erasure' | 'refund-erasure-d20', appli
 export function incidentKey(kind: 'deadline-breach' | 'wiki-cold-stall', subject: string): IncidentKey;
 export function incidentKey(kind: 'material-baseline-missing', applicationId: string): IncidentKey;
 export function incidentKey(
-  kind: 'scenario-a-auto-stuck' | 'scenario-a-promo-short' | 'vest-stalled-14d' | 'vest-stalled-30d',
+  kind:
+    | 'scenario-a-auto-stuck'
+    | 'scenario-a-promo-short'
+    | 'vest-stalled-14d'
+    | 'vest-stalled-30d'
+    | 'cfo-origin-missing',
   subject: string,
 ): IncidentKey;
 export function incidentKey(kind: 'tg-undeliverable', subject: 'spike'): IncidentKey;
@@ -241,6 +246,13 @@ export type Incident =
       readonly category: 'REWARD_VEST_STALLED_30D';
       readonly dedupeKey: IncidentKey;
       readonly summary: VestStalledSummary;
+    }
+  | {
+      /** CFO guard 1 could not run for a refunded item: it carries no `origin_order_id` (a legacy item), so the lineage was never evaluated. */
+      readonly priority: 'P1';
+      readonly category: 'CFO_GUARD_ORIGIN_MISSING';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly itemId: string };
     }
   | {
       /** Telegram permanently refused (400) at least `threshold` replies within 10 minutes: the bot or its payload is broken. */

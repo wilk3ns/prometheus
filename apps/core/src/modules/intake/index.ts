@@ -82,6 +82,7 @@ export {
 } from './infra/post-call-workflow.js';
 export { intakeRoutes, TOOL_SECRET_HEADER, POST_CALL_SIGNATURE_HEADER } from './http/routes.js';
 export { voiceCleanupHook, chatTombstoneHook } from './app/cleanup-hook.js';
+export { annualBudgetOfIn } from './infra/academic-budget.js';
 export { grantPaidVoiceBonusIn } from './infra/paid-bonus.js';
 export { intakeTimerHandlers } from './app/timer-handlers.js';
 export { voiceTimeoutKey } from './domain/voice-timeout.js';
