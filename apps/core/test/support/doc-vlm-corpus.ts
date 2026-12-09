@@ -13,7 +13,7 @@ import { cassetteFileSha, sha, type ManifestEntry } from './t5-corpus.js';
  * (`TRANSCRIPT` -> `TRANSCRIPT_OF_RECORDS`, `DIPLOMA` -> `HIGH_SCHOOL_CERT_FINAL`). Every model answer is byte-identical;
  * `doc-vlm-corpus-lineage.golden.test.ts` proves it. The T5 directory is deleted with that test at T8.
  */
-export const DOC_GENERATOR = 'apps/core/test/support/doc-vlm-corpus.ts@2';
+export const DOC_GENERATOR = 'apps/core/test/support/doc-vlm-corpus.ts@3';
 export const DOC_REGISTRY_VERSION = 1;
 
 export interface DocManifestEntry extends ManifestEntry {

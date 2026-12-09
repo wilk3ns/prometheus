@@ -137,6 +137,11 @@ export interface ValidationStore {
    * read, so it stays here and never enters a durable step output: `finish` keeps it when the verdict says `expiry: 'PARKED'`.
    */
   parkExpiry(documentId: Uuid, expiresOn: string | null): Promise<void>;
+  /**
+   * Parks the language of instruction a degree page stated (ISO 639-1, as the model read it) the same way: it is data the model read, so it
+   * never enters a durable step output. `finish` keeps it for a VALIDATED verdict only; null clears.
+   */
+  parkInstructionLanguage(documentId: Uuid, language: string | null): Promise<void>;
   /** Parks the fraud HMAC of a validated passport on its document (CAS on VALIDATING). */
   recordMrzHmac(documentId: string, hmac: string): Promise<void>;
   /** The applicant and the parked HMAC of a document, for the referral step; `undefined` when there is none. */

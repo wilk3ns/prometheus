@@ -170,6 +170,8 @@ export {
   type LinkOutcome,
   type LinkRequest,
 } from './infra/checklist-store.js';
+export { applyTranslationWaiverIn } from './infra/translation-waiver.js';
+export { TRANSLATION_OF_PRIOR_DEGREE_CODES, translationWaiverApplies } from './domain/translation-waiver.js';
 export { Stage6Service, DOWNLOAD_TTL_SECONDS, packFilename } from './app/stage6-service.js';
 export type {
   ApplicationRecord,

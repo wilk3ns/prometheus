@@ -229,6 +229,13 @@ export class KyselyValidationStore implements ValidationStore {
                WHERE id = ${documentId}::uuid AND validation_status = 'VALIDATING'`.execute(this.db);
   }
 
+  async parkInstructionLanguage(documentId: Uuid, language: string | null): Promise<void> {
+    await sql`UPDATE vault.document
+                 SET report_json = CASE WHEN ${language}::text IS NULL THEN report_json - 'instruction_language'
+                                        ELSE report_json || jsonb_build_object('instruction_language', ${language}::text) END
+               WHERE id = ${documentId}::uuid AND validation_status = 'VALIDATING'`.execute(this.db);
+  }
+
   async recordMrzHmac(documentId: string, hmac: string): Promise<void> {
     await this.db
       .updateTable('vault.document')
@@ -285,7 +292,7 @@ export class KyselyValidationStore implements ValidationStore {
       const { work, verdict, facts } = input;
       const doc = await trx
         .selectFrom('vault.document')
-        .select('validation_status')
+        .select(['validation_status', 'report_json'])
         .where('id', '=', work.documentId)
         .forUpdate()
         .executeTakeFirst();
@@ -304,6 +311,8 @@ export class KyselyValidationStore implements ValidationStore {
             preview_framing: facts.framing,
             doc_class: facts.docClass,
             class_confidence: facts.classConfidence,
+            // a PARKED reading (`parkInstructionLanguage`) stays for a VALIDATED verdict and for none else; a stored value is re-checked as a code
+            instruction_language: verdict.status === 'VALIDATED' ? parkedLanguage(doc.report_json) : null,
             reused_verdict: facts.reused,
           }),
           out_sha256: facts.outSha256,
@@ -462,4 +471,11 @@ export async function meterIn(
       .execute();
     return 'OK';
   });
+}
+
+/** The language of instruction `parkInstructionLanguage` left in a document's report: a two-letter code, or nothing. */
+function parkedLanguage(report: unknown): string | null {
+  if (typeof report !== 'object' || report === null) return null;
+  const language = (report as Record<string, unknown>)['instruction_language'];
+  return typeof language === 'string' && /^[a-z]{2}$/.test(language) ? language : null;
 }

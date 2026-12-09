@@ -134,6 +134,7 @@ export function build(
     noteSandboxFailure: () => ((failures += 1), Promise.resolve(failures)),
     findPrior: () => (calls.push('dedupe'), Promise.resolve(options.prior)),
     judgeFacts: () => Promise.resolve(options.applicant ?? { dob: DOB, fullNameLatin: NAME }),
+    parkInstructionLanguage: () => Promise.resolve(),
     parkExpiry: (documentId, expiresOn) => (parkedExpiry.push({ documentId, expiresOn }), Promise.resolve()),
     recordMrzHmac: (_id, hmac) => (parked.push(hmac), Promise.resolve()),
     referralInput: () =>
@@ -180,6 +181,11 @@ export function build(
       cleanVault: {
         bucket: 'clean-vault',
         deleteObject: (k) => (deletedClean.push(k), Promise.resolve('DELETED')),
+        listKeys: () => Promise.resolve([]),
+      },
+      exports: {
+        bucket: 'exports',
+        deleteObject: () => Promise.resolve('ABSENT'),
         listKeys: () => Promise.resolve([]),
       },
     } satisfies VaultBlobs,

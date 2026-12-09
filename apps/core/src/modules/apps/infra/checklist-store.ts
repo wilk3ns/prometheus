@@ -1,4 +1,5 @@
 import { uploadTarget, type UploadTarget } from '../domain/corrections.js';
+import { applyTranslationWaiverIn } from './translation-waiver.js';
 import { isLinkable } from '../domain/linkability.js';
 import type { DB, Database } from '@prometheus/db';
 import { sql, type Transaction } from 'kysely';
@@ -218,6 +219,8 @@ export async function linkDocumentIn(trx: Trx, req: LinkRequest): Promise<LinkOu
     if (fits) validated += 1;
     else needsRevision += 1;
   }
+  // a diploma that just passed may complete the PoliMi translation waiver (HUMAN-4); the readiness recompute below sees it
+  await applyTranslationWaiverIn(trx, locked);
   const ready: string[] = [];
   for (const applicationId of locked) {
     if ((await syncReadinessIn(trx, applicationId)) === 'READY') ready.push(applicationId);

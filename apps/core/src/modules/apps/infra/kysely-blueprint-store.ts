@@ -29,6 +29,7 @@ import {
   type StoredDocumentFacts,
 } from '../domain/constraints.js';
 import { countOpenMandatoryIn } from './checklist-store.js';
+import { applyTranslationWaiverIn } from './translation-waiver.js';
 import { scheduleTimerIn, scheduleTimersIn } from './kysely-apps-store.js';
 import type { MatchedProfileSnapshot } from '../domain/profile-snapshot.js';
 
@@ -381,6 +382,13 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
     // slot groups in ascending requirement_code: the same order in every sibling WF-02, so none can deadlock
     for (const item of draft) await this.mergeItem(trx, app.applicant_id, app.id, item, deadline);
     await this.relinkDocuments(trx, app.applicant_id, app.id, draft, asOf);
+    // the waiver reads the blueprint through the application row: bind it first (the update below states the rest)
+    await trx
+      .updateTable('apps.application')
+      .set({ compiled_blueprint_id: args.blueprintId })
+      .where('id', '=', app.id)
+      .execute();
+    await applyTranslationWaiverIn(trx, [app.id]);
 
     const open = await countOpenMandatoryIn(trx, app.id);
     const status = open === 0 ? 'READY_TO_SUBMIT' : 'COLLECTING_DOCS';
@@ -388,7 +396,6 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
       .updateTable('apps.application')
       .set({
         status,
-        compiled_blueprint_id: args.blueprintId,
         eligibility_verdict: args.verdict,
         eligibility_reasons_json: JSON.stringify(args.conditions),
         portal_url: payload.portal.portal_url,

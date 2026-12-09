@@ -214,6 +214,15 @@ export const DocVlmResult = z.strictObject({
   mrz_lines: z.array(z.string().max(44)).min(2).max(3).nullable(),
   printed_name_latin: z.string().max(120).nullable(),
   expiry_date: z.iso.date().nullable(),
+  /**
+   * ISO 639-1 language of instruction a degree or diploma page STATES (architect M-A3b C1 ruling 2); `null` or absent when none is printed.
+   * Untrusted model output: only the conjunctive PoliMi translation waiver ever reads it, never alone.
+   */
+  instruction_language: z
+    .string()
+    .regex(/^[a-z]{2}$/)
+    .nullable()
+    .optional(),
 });
 export type DocVlmResult = z.infer<typeof DocVlmResult>;
 

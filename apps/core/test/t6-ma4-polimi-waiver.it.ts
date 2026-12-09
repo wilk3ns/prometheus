@@ -1,0 +1,292 @@
+import { randomUUID } from 'node:crypto';
+import { sql } from 'kysely';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { adminSql } from '@prometheus/db/testing';
+import { openHarness, type Harness } from './support/core-it.js';
+import { commerceIt } from './support/commerce-it.js';
+import {
+  seedBlueprintCatalog,
+  seedBuyerProfile,
+  waitFor,
+  type BlueprintCatalogOptions,
+} from './support/blueprint-it.js';
+import { fileClock, retireStateSince } from './support/it-isolation.js';
+import { KyselyValidationStore } from '../src/modules/vault/infra/kysely-validation-store.js';
+
+/**
+ * [T6-M-A4][HUMAN-4][architect M-A3b C1 ruling 2] the PoliMi translation waiver on the real durable runtime. A prior-degree translation is
+ * auto-WAIVED only when the programme lists the language AND the applicant's profile prior degree language AND a VALIDATED diploma's report all
+ * name it; WF-02 (`applyEligible`) and a document link (`linkDocumentIn`) both apply it, and the readiness recompute follows in the same
+ * transaction. Every row has its failing control: profile language, report language, a missing / unvalidated diploma, a programme that lists none.
+ */
+const TRANSLATION = 'OFFICIAL_TRANSLATION_DEGREE_TRANSCRIPT';
+const DIPLOMA = 'HIGH_SCHOOL_CERT_FINAL';
+const stages = (...codes: string[]) => ({
+  stage_1: codes.map((code) => ({ code, mandatory: true })),
+});
+
+describe('[T6-M-A4][HUMAN-4] PoliMi translation waiver', () => {
+  let h: Harness;
+  let c: ReturnType<typeof commerceIt>;
+  let startedAt = '';
+  beforeAll(async () => {
+    startedAt = fileClock();
+    h = await openHarness(
+      { PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', FOUNDING_BETA_ENABLED: 'false' },
+      undefined,
+      {
+        blueprint: 'REAL',
+        blueprintTuning: {
+          pollMs: 200,
+          stallAfterMs: 25_000,
+          maxReRequests: 2,
+          consolidateAfterMs: 180_000,
+          cacheTtlSeconds: 60,
+          stepRetry: { maxAttempts: 2, intervalSeconds: 1, backoffRate: 1 },
+          noticeRetry: { maxAttempts: 2, intervalSeconds: 1, backoffRate: 1 },
+        },
+      },
+    );
+    c = commerceIt(() => h);
+  });
+  afterAll(async () => {
+    if (startedAt !== '') retireStateSince(startedAt);
+    await h?.close();
+  });
+  const db = () => h.runtime.db;
+
+  interface Setup {
+    readonly profileLanguage: string;
+    readonly catalog: BlueprintCatalogOptions;
+    /** Seeded BEFORE WF-02 resolves (the `applyEligible` path). */
+    readonly diploma?: {
+      readonly status: string;
+      readonly language: string | null;
+      readonly docClass?: string;
+    };
+  }
+
+  /** Pays two orders' worth with WF-02 withheld, seeds the diploma, then lets WF-02 resolve; returns the application and its checklist. */
+  const resolved = async (tag: string, o: Setup) => {
+    const cat = await seedBlueprintCatalog(`${tag}${randomUUID().slice(0, 4)}`, o.catalog);
+    const filler = await seedBlueprintCatalog(`fil${randomUUID().slice(0, 4)}`);
+    const s = await c.buyer(tag);
+    await seedBuyerProfile(h, s.applicantId, { priorLanguage: o.profileLanguage });
+    const start = vi.spyOn(h.runtime.commerce.blueprint, 'start').mockResolvedValue();
+    let placed;
+    try {
+      placed = await c.placeOrder(s, [cat.item, filler.item]);
+      expect(await c.payStatus(placed.intentId)).toBe('PAID');
+    } finally {
+      start.mockRestore();
+    }
+    const app = await db()
+      .selectFrom('apps.application')
+      .select('id')
+      .where('applicant_id', '=', s.applicantId)
+      .where('program_id', '=', cat.item.program_id)
+      .executeTakeFirstOrThrow();
+    if (o.diploma !== undefined) await seedDiploma(s.applicantId, o.diploma);
+    await sql`UPDATE apps.application SET created_at = now() - interval '5 minutes' WHERE applicant_id = ${s.applicantId}::uuid`.execute(
+      db(),
+    );
+    await h.runtime.commerce.apps.restartSweep();
+    await waitFor(
+      'the verdict of WF-02',
+      async () => {
+        const row = await db()
+          .selectFrom('apps.application')
+          .select('status')
+          .where('id', '=', app.id)
+          .executeTakeFirstOrThrow();
+        return row.status === 'PAID_RESOLVING_REQ' ? undefined : row;
+      },
+      30_000,
+    );
+    return { s, appId: app.id };
+  };
+
+  /** A document of the applicant with the report the vault would have stored (the status decides whether it counts). */
+  const seedDiploma = async (
+    applicantId: string,
+    d: { readonly status: string; readonly language: string | null; readonly docClass?: string },
+    slotGroupId?: string,
+  ): Promise<string> => {
+    const id = randomUUID();
+    const slot = slotGroupId ?? randomUUID();
+    if (slotGroupId === undefined)
+      await db()
+        .insertInto('apps.slot_group')
+        .values({ id: slot, applicant_id: applicantId, requirement_code: `D_${slot.slice(0, 8)}` })
+        .execute();
+    const report = JSON.stringify({
+      reason_codes: [],
+      doc_class: d.docClass ?? 'DIPLOMA',
+      ...(d.language === null ? {} : { instruction_language: d.language }),
+    });
+    adminSql(
+      `INSERT INTO vault.document (id, applicant_id, slot_group_id, document_type, clean_blob, size_bytes, mime, validation_status, report_json, effects_done_at)
+       VALUES ('${id}', '${applicantId}', '${slot}', '${DIPLOMA}', 'doc/${id}/c', 1000, 'application/pdf', '${d.status}', '${report}', now())`,
+    );
+    return id;
+  };
+
+  const checklist = (appId: string) =>
+    db()
+      .selectFrom('apps.checklist_item')
+      .select(['requirement_code', 'status', 'waiver_reason', 'waived_by_admin_id', 'waived_at'])
+      .where('application_id', '=', appId)
+      .orderBy('requirement_code')
+      .execute();
+  const statusOf = async (appId: string) =>
+    (
+      await db()
+        .selectFrom('apps.application')
+        .select('status')
+        .where('id', '=', appId)
+        .executeTakeFirstOrThrow()
+    ).status;
+  const translation = async (appId: string) =>
+    (await checklist(appId)).find((i) => i.requirement_code === TRANSLATION);
+
+  const polimi: BlueprintCatalogOptions = {
+    documentStages: stages(TRANSLATION),
+    acceptedLanguagesWithoutTranslation: ['it', 'en', 'fr', 'es'],
+  };
+
+  it('[applyEligible] profile en + a VALIDATED diploma that says en + en listed: the translation is WAIVED by the system and the application is READY_TO_SUBMIT at once', async () => {
+    const r = await resolved('pm-ok', {
+      profileLanguage: 'en',
+      catalog: polimi,
+      diploma: { status: 'VALIDATED', language: 'en' },
+    });
+    expect(await translation(r.appId)).toMatchObject({
+      status: 'WAIVED',
+      waiver_reason: 'INSTRUCTION_LANGUAGE_ACCEPTED',
+      waived_by_admin_id: null, // the system, not a person
+    });
+    expect((await translation(r.appId))?.waived_at).not.toBeNull();
+    expect(await statusOf(r.appId)).toBe('READY_TO_SUBMIT');
+  }, 120_000);
+
+  it.each<[string, Setup, string]>([
+    [
+      'the profile says ru (the report says en)',
+      { profileLanguage: 'ru', catalog: polimi, diploma: { status: 'VALIDATED', language: 'en' } },
+      'profile',
+    ],
+    [
+      'the diploma report says it while the profile says en (it is listed, but the two disagree)',
+      { profileLanguage: 'en', catalog: polimi, diploma: { status: 'VALIDATED', language: 'it' } },
+      'report',
+    ],
+    [
+      'the diploma report states no language',
+      { profileLanguage: 'en', catalog: polimi, diploma: { status: 'VALIDATED', language: null } },
+      'silent',
+    ],
+    [
+      'the only diploma is not VALIDATED (a doubt is no evidence)',
+      { profileLanguage: 'en', catalog: polimi, diploma: { status: 'NEEDS_HUMAN_GLANCE', language: 'en' } },
+      'unvalidated',
+    ],
+    [
+      'the document says en but is not a diploma (a letter)',
+      {
+        profileLanguage: 'en',
+        catalog: polimi,
+        diploma: { status: 'VALIDATED', language: 'en', docClass: 'LETTER' },
+      },
+      'class',
+    ],
+    ['no diploma at all', { profileLanguage: 'en', catalog: polimi }, 'none'],
+    [
+      'the programme lists no language (WUT-style): profile en and a diploma en change nothing',
+      {
+        profileLanguage: 'en',
+        catalog: { documentStages: stages(TRANSLATION) },
+        diploma: { status: 'VALIDATED', language: 'en' },
+      },
+      'unlisted',
+    ],
+    [
+      'the programme lists other languages only',
+      {
+        profileLanguage: 'en',
+        catalog: { documentStages: stages(TRANSLATION), acceptedLanguagesWithoutTranslation: ['it', 'fr'] },
+        diploma: { status: 'VALIDATED', language: 'en' },
+      },
+      'other',
+    ],
+  ])(
+    '[applyEligible] CONTROL: %s -> the translation stays MISSING and the application collects documents',
+    async (_name, setup, tag) => {
+      const r = await resolved(`pmc-${tag}`, setup);
+      expect(await translation(r.appId)).toMatchObject({ status: 'MISSING', waiver_reason: null });
+      expect(await statusOf(r.appId)).toBe('COLLECTING_DOCS');
+    },
+    120_000,
+  );
+
+  it('[linkDocumentIn] the diploma arrives AFTER the application resolved: its link waives the translation and moves the application to READY_TO_SUBMIT in the same transaction; a diploma that says it (control) does not', async () => {
+    const link = (documentId: string) =>
+      new KyselyValidationStore(db(), 'S', () => new Date()).link(documentId);
+    const setup = {
+      profileLanguage: 'en',
+      catalog: { ...polimi, documentStages: stages(DIPLOMA, TRANSLATION) },
+    };
+
+    const ok = await resolved('pm-link', setup);
+    expect(await statusOf(ok.appId)).toBe('COLLECTING_DOCS');
+    expect((await translation(ok.appId))?.status).toBe('MISSING');
+    const slot = await db()
+      .selectFrom('apps.checklist_item')
+      .select('slot_group_id')
+      .where('application_id', '=', ok.appId)
+      .where('requirement_code', '=', DIPLOMA)
+      .executeTakeFirstOrThrow();
+    const diploma = await seedDiploma(
+      ok.s.applicantId,
+      { status: 'VALIDATED', language: 'en' },
+      slot.slot_group_id,
+    );
+    const out = await link(diploma);
+    expect(out.readyApplicationIds).toContain(ok.appId);
+    expect(await checklist(ok.appId)).toMatchObject([
+      { requirement_code: DIPLOMA, status: 'VALIDATED' },
+      { requirement_code: TRANSLATION, status: 'WAIVED', waiver_reason: 'INSTRUCTION_LANGUAGE_ACCEPTED' },
+    ]);
+    expect(await statusOf(ok.appId)).toBe('READY_TO_SUBMIT');
+
+    const control = await resolved('pm-link-c', setup);
+    const slotC = await db()
+      .selectFrom('apps.checklist_item')
+      .select('slot_group_id')
+      .where('application_id', '=', control.appId)
+      .where('requirement_code', '=', DIPLOMA)
+      .executeTakeFirstOrThrow();
+    const wrong = await seedDiploma(
+      control.s.applicantId,
+      { status: 'VALIDATED', language: 'it' },
+      slotC.slot_group_id,
+    );
+    await link(wrong);
+    expect((await translation(control.appId))?.status).toBe('MISSING');
+    expect(await statusOf(control.appId)).toBe('COLLECTING_DOCS'); // the diploma validated, the translation is still due
+  }, 180_000);
+
+  it('a translation that was already VALIDATED or WAIVED is never touched again (the UPDATE excludes both), and the waiver is idempotent', async () => {
+    const r = await resolved('pm-idem', {
+      profileLanguage: 'en',
+      catalog: polimi,
+      diploma: { status: 'VALIDATED', language: 'en' },
+    });
+    const first = await translation(r.appId);
+    expect(first?.status).toBe('WAIVED');
+    const link = (documentId: string) =>
+      new KyselyValidationStore(db(), 'S', () => new Date()).link(documentId);
+    const another = await seedDiploma(r.s.applicantId, { status: 'VALIDATED', language: 'en' });
+    await link(another); // its slot group has no checklist item: nothing moves
+    expect(await translation(r.appId)).toEqual(first);
+  }, 120_000);
+});

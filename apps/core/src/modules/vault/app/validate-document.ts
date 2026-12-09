@@ -245,7 +245,7 @@ export class DocumentValidator {
       const prior = await this.d.store.findPrior(work.documentId, work.documentType, r.inputSha256);
       if (prior === undefined) return null;
       const verdict = reusableVerdict(prior, facts.handling, work.constraints, this.d.now());
-      return verdict === undefined ? null : this.park(work.documentId, verdict);
+      return verdict === undefined ? null : this.park(work.documentId, verdict, null);
     });
     if (reused !== null) return this.finish(io, work, reused, { ...baseFacts, reused: true });
     if (previewKey === null || r.previewSha256 === null)
@@ -453,7 +453,11 @@ export class DocumentValidator {
       );
     }
     return {
-      verdict: await this.park(work.documentId, judged.verdict),
+      verdict: await this.park(
+        work.documentId,
+        judged.verdict,
+        vlm.kind === 'RESULT' ? (vlm.result.instruction_language ?? null) : null,
+      ),
       docClass: vlm.kind === 'RESULT' ? vlm.result.doc_class : null,
       classConfidence: vlm.kind === 'RESULT' ? vlm.result.confidence : null,
     };
@@ -463,8 +467,9 @@ export class DocumentValidator {
    * Parks the validity date the judge (or an earlier verdict) produced in the application database and returns the verdict a durable
    * step may carry. A verdict that is not VALIDATED parks null, so a replayed step never leaves a stale date behind.
    */
-  private async park(documentId: Uuid, verdict: Verdict): Promise<DurableVerdict> {
+  private async park(documentId: Uuid, verdict: Verdict, language: string | null): Promise<DurableVerdict> {
     await this.d.store.parkExpiry(documentId, verdict.status === 'VALIDATED' ? verdict.expiresOn : null);
+    await this.d.store.parkInstructionLanguage(documentId, verdict.status === 'VALIDATED' ? language : null);
     return parkedVerdict(verdict);
   }
 

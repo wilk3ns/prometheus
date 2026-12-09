@@ -1,0 +1,17 @@
+{
+  "key": "deaf836b6eca116401f71f5cc9f413dac9385848489d0bed9cfc8ff3287538b1",
+  "material": {
+    "route": "RTE-doc.vlm",
+    "promptHash": "45d800dec40877354f6064fbd5431d767faceb2e73ecc8da40d1ba1ba871818e",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "352bac591f21fb25b064050fb033d8b8b604cc96130c1a98f6261b814fedc83e"
+  },
+  "note": "t6 doc-vlm dv-039",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"doc_class\":\"PASSPORT_BIO\",\"confidence\":0.96,\"tamper_flags\":[],\"mrz_lines\":null,\"printed_name_latin\":null,\"expiry_date\":null}",
+    "inputTokens": 1800,
+    "outputTokens": 260
+  }
+}
