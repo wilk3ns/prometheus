@@ -60,6 +60,7 @@ import { cassetteKey, cassetteMaterialFor, type Cassette } from '@prometheus/ai'
 import {
   counselorCallFor,
   renderAccountFacts,
+  selectCardRefs,
   type TurnInput,
 } from '../../apps/core/src/modules/counselor/index.js';
 import { MUTE_TOKEN_TTL_MS, signMuteToken } from '../../apps/core/src/modules/msg/domain/mute-token.js';
@@ -1221,8 +1222,12 @@ async function stageS5(): Promise<void> {
         return id;
       },
     );
+    // the first core run only creates the account; the second one, started with the synthesized cassettes, answers (a cassette directory is read at boot)
+    core = await CoreProcess.start(CORE, '0');
+    const first = core;
+    await step('s5.1 start apps/core (dist) to create the account', () => first.waitHealthy(30_000));
     const s = await step(
-      's5.1 a student with a completed profile, a shortlisted WUT match and a linked Telegram chat',
+      's5.2 a student with a completed profile, a shortlisted WUT match and a linked Telegram chat',
       async () => {
         const student = await signIn('s5', '203.0.113.75');
         expectStatus(
@@ -1234,6 +1239,18 @@ async function stageS5(): Promise<void> {
         adminQuery(
           `INSERT INTO matching.eligibility_match (id, applicant_id, program_season_spec_id, profile_version, fit_tier, match_score)
          SELECT gen_random_uuid(), a.id, '${specId}', a.profile_version, 'ELIGIBLE_NOW', 80 FROM identity.applicant a WHERE a.id = '${applicantId}'`,
+        );
+        const minted = expectStatus(
+          await api('POST', '/api/v1/account/telegram-link', { token: student.token, idem: true }),
+          201,
+          'link',
+        ).body;
+        const token = new URL(String(minted['deep_link'])).searchParams.get('start') ?? '';
+        check((await tg(`/start ${token}`)) === 200, '/start accepted');
+        check(
+          adminQuery(`SELECT telegram_chat_id FROM identity.applicant WHERE id = '${applicantId}'`) ===
+            String(chat),
+          'chat bound',
         );
         return student;
       },
@@ -1251,17 +1268,47 @@ async function stageS5(): Promise<void> {
       },
       applications: [],
     });
-    const card = (injection: string) => ({
-      kind: 'docs',
-      nodeId: `${GOLDEN_WUT}:${SEASON}`,
-      version: 1,
-      text: cardText(injection),
-      facts: { amounts: [], dates: [] },
-    });
+    // the cards the core will read for a question: the selector's refs, the spec's own card as this stage set it, the other nodes' cards as the curator left them
+    const [universityId = '', cityId = ''] = adminQuery(
+      `SELECT p.university_id || '|' || u.city_id FROM wiki.program_season_spec s JOIN wiki.program p ON p.id = s.program_id JOIN wiki.university u ON u.id = p.university_id WHERE s.id = '${specId}'`,
+    ).split('|');
+    const storedCard = (ref: { kind: string; key: string }): string =>
+      adminQuery(
+        ref.kind === 'tuition_aid'
+          ? `SELECT coalesce(agent_slice_card_json::text, '') FROM wiki.university WHERE id = '${ref.key}' AND verification_depth <> 'QUARANTINED'`
+          : ref.kind === 'city'
+            ? `SELECT coalesce(agent_slice_card_json::text, '') FROM wiki.city_profile WHERE id = '${ref.key}' AND verification_depth <> 'QUARANTINED'`
+            : `SELECT coalesce(card, '') FROM (SELECT agent_slice_card_json::text AS card FROM wiki.university_housing WHERE university_id = '${ref.key}' AND verification_depth <> 'QUARANTINED' ORDER BY rates_season DESC LIMIT 1) h`,
+      );
+    const cardsFor = (question: string, injection: string): TurnInput['cards'] =>
+      selectCardRefs([{ specId, universityId, cityId }], question).flatMap((ref) => {
+        if (ref.kind === 'docs')
+          return [
+            {
+              kind: 'docs',
+              nodeId: `${GOLDEN_WUT}:${SEASON}`,
+              version: 1,
+              text: cardText(injection),
+              facts: { amounts: [], dates: [] },
+            },
+          ];
+        const raw = storedCard(ref);
+        if (raw === '') return [];
+        const parsed = JSON.parse(raw) as { kind: string; node_id: string; version: number; text: string };
+        return [
+          {
+            kind: parsed.kind,
+            nodeId: parsed.node_id,
+            version: parsed.version,
+            text: parsed.text,
+            facts: { amounts: [], dates: [] },
+          },
+        ];
+      });
     const input = (history: TurnInput['history'], question: string, injection = ''): TurnInput => ({
       language: 'en',
       factsJson,
-      cards: [card(injection)],
+      cards: cardsFor(question, injection),
       history,
       question,
     });
@@ -1288,9 +1335,11 @@ async function stageS5(): Promise<void> {
       cassette(input(history2, Q2, POISON), LEAK, null, 's5 injected card: leaking draft'),
       cassette(input(history2, Q2, POISON), LEAK, 'URL, MONEY', 's5 injected card: leaking repair'),
     ]);
+    first.stop();
+    await sleep(1_000);
     core = await CoreProcess.start(CORE, '0', { AI_CASSETTE_DIR: dir });
     const proc = core;
-    await step('s5.2 start apps/core (dist, replay cassettes)', () => proc.waitHealthy(30_000));
+    await step('s5.3 restart apps/core (dist, replay cassettes)', () => proc.waitHealthy(30_000));
     const ledger = (): number =>
       Number(
         adminQuery(
@@ -1299,15 +1348,8 @@ async function stageS5(): Promise<void> {
       );
 
     await step(
-      's5.3 /start links the chat, then a Telegram question gets the grounded answer through the bot (1 ledger row, <= $0.003)',
+      's5.4 a Telegram question gets the grounded answer through the bot (1 ledger row, <= $0.003)',
       async () => {
-        const minted = expectStatus(
-          await api('POST', '/api/v1/account/telegram-link', { token: s.token, idem: true }),
-          201,
-          'link',
-        ).body;
-        const token = new URL(String(minted['deep_link'])).searchParams.get('start') ?? '';
-        check((await tg(`/start ${token}`)) === 200, '/start accepted');
         const before = (await sentTo()).length;
         check((await tg(Q1)) === 200, 'question accepted');
         const after = await sentTo();
@@ -1327,7 +1369,7 @@ async function stageS5(): Promise<void> {
     );
 
     await step(
-      's5.4 the card is poisoned: the leaking draft and the leaking repair never reach the student, who gets msg.counselor_fallback verbatim',
+      's5.5 the card is poisoned: the leaking draft and the leaking repair never reach the student, who gets msg.counselor_fallback verbatim',
       async () => {
         adminQuery(
           `UPDATE wiki.program_season_spec SET agent_slice_card_json = '${cardJson(cardText(POISON), `${GOLDEN_WUT}:${SEASON}`).replaceAll("'", "''")}'::jsonb WHERE id = '${specId}'`,
@@ -1364,7 +1406,7 @@ async function stageS5(): Promise<void> {
     );
 
     await step(
-      's5.5 human takeover: the message is stored for the person; 0 model calls, no reply',
+      's5.6 human takeover: the message is stored for the person; 0 model calls, no reply',
       async () => {
         adminQuery(
           `UPDATE msg.conversation_thread SET human_takeover_active = true, takeover_started_at = now(), takeover_reason_code = 'SMOKE' WHERE applicant_id = '${applicantId}'`,
