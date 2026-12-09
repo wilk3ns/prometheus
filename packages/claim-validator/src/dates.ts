@@ -91,15 +91,25 @@ const YEAR = '(?:\\s?(?:,\\s?)?(\\d{4}))?';
 const DAY_FIRST = new RegExp(`(?<![\\d.])(\\d{1,2})${ORDINAL}\\s?(?:of\\s)?(${WORDS})${YEAR}`, 'giu');
 const MONTH_FIRST = new RegExp(`(${WORDS})\\s(\\d{1,2})${ORDINAL}(?!\\d)${YEAR}`, 'giu');
 const ISO = /(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)/g;
-// numeric: dd.mm.yyyy / dd.mm.yy (any), dd.mm (both padded: `3.5` is a score, `03.05` a date), dd/mm and dd/mm/yyyy
+// numeric: dd.mm.yyyy / dd.mm.yy (any), dd.mm (any day, a TWO-digit month: `5.03`, `15.07`, `03.05`), d.m with a two-digit day (`15.7`); a
+// single digit before and after the dot (`3.5`, `6.5`) is a score. dd/mm and dd/mm/yyyy.
 const DOTTED_FULL = /(?<![\d.])(\d{1,2})\.(\d{1,2})\.(\d{2,4})(?![\d])/g;
-const DOTTED_SHORT = /(?<![\d.,])(\d{2})\.(\d{2})(?![\d.]|\.\d)/g;
+const DOTTED_SHORT = /(?<![\d.,])(\d{1,2})\.(\d{1,2})(?!\d|\.\d)/g;
 const SLASHED = /(?<![\d/])(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?(?![\d/])/g;
+/** A short dotted token that is a score or a measure, not a date: `IELTS 6.5`, `GPA 3.05`, `12.5 ECTS`, `12.5%`. */
+const SCORE_BEFORE =
+  /(?:ielts|toefl|pte|duolingo|gpa|cgpa|band|score|level|grade|cefr|gre|gmat|sat|балл\p{L}*|оценк\p{L}*|bal|skor|nəticə)\s*[:=]?\s*$/iu;
+const MEASURE_AFTER =
+  /^\s?(?:%|ects|credits?|points?|кредит\p{L}*|балл\p{L}*|kredit\p{L}*|bal\b|eur\b|usd\b)/iu;
 
 export interface WrittenDate {
   readonly year: number | undefined;
   readonly month: number;
   readonly day: number;
+  /** Read as month/day because day/month is impossible (`3/15/2027`): never entailed, the reader may take another order. */
+  readonly usOrder?: boolean;
+  readonly start: number;
+  readonly end: number;
 }
 
 const pad = (n: number): string => String(n).padStart(2, '0');
@@ -110,47 +120,78 @@ const fullYear = (written: string | undefined): number | undefined => {
   return written.length === 2 ? 2000 + n : n;
 };
 
-/** Every date written in a (normalised) text. */
+/** Every date written in a (normalised) text, with its span. */
 export function writtenDates(text: string): WrittenDate[] {
   const out: WrittenDate[] = [];
-  const add = (year: number | undefined, month: number, day: number): void => {
-    if (valid(month, day)) out.push({ year, month, day });
+  const add = (
+    m: RegExpMatchArray,
+    year: number | undefined,
+    month: number,
+    day: number,
+    usOrder = false,
+  ): void => {
+    const start = m.index ?? 0;
+    if (valid(month, day)) out.push({ year, month, day, start, end: start + m[0].length, ...(usOrder ? { usOrder } : {}) });
   };
-  for (const m of text.matchAll(ISO)) add(Number(m[1]), Number(m[2]), Number(m[3]));
-  for (const m of text.matchAll(DOTTED_FULL)) add(fullYear(m[3]), Number(m[2]), Number(m[1]));
-  for (const m of text.matchAll(DOTTED_SHORT)) add(undefined, Number(m[2]), Number(m[1]));
-  for (const m of text.matchAll(SLASHED)) add(fullYear(m[3]), Number(m[2]), Number(m[1]));
+  for (const m of text.matchAll(ISO)) add(m, Number(m[1]), Number(m[2]), Number(m[3]));
+  for (const m of text.matchAll(DOTTED_FULL)) add(m, fullYear(m[3]), Number(m[2]), Number(m[1]));
+  for (const m of text.matchAll(DOTTED_SHORT)) {
+    const [, d = '', mo = ''] = m;
+    const twoDigitMonth = mo.length === 2;
+    const twoDigitDay = d.length === 2;
+    if (!twoDigitMonth && !twoDigitDay) continue; // `3.5`, `6.5`: a score
+    const at = m.index ?? 0;
+    if (SCORE_BEFORE.test(text.slice(Math.max(0, at - 16), at))) continue;
+    if (MEASURE_AFTER.test(text.slice(at + m[0].length, at + m[0].length + 12))) continue;
+    add(m, undefined, Number(mo), Number(d));
+  }
+  for (const m of text.matchAll(SLASHED)) {
+    const [first, second] = [Number(m[1]), Number(m[2])];
+    if (valid(second, first)) add(m, fullYear(m[3]), second, first);
+    else add(m, fullYear(m[3]), first, second, true);
+  }
   for (const m of text.matchAll(DAY_FIRST)) {
     const month = monthOf(m[2] ?? '');
-    if (month !== undefined) add(fullYear(m[3]), month, Number(m[1]));
+    if (month !== undefined) add(m, fullYear(m[3]), month, Number(m[1]));
   }
   for (const m of text.matchAll(MONTH_FIRST)) {
     const month = monthOf(m[1] ?? '');
-    if (month !== undefined) add(fullYear(m[3]), month, Number(m[2]));
+    if (month !== undefined) add(m, fullYear(m[3]), month, Number(m[2]));
   }
   return out;
 }
 
+/** The text with every written date blanked (the bare-number scan of the money detector must not read `15` of `15 July` as a figure). */
+export function withoutDates(text: string): string {
+  const chars = [...text];
+  for (const d of writtenDates(text)) for (let i = d.start; i < d.end && i < chars.length; i += 1) chars[i] = ' ';
+  return chars.join('');
+}
+
 /** `YYYY-MM-DD` (with a year) and `MM-DD` (any year) keys of the dates written in `text`: how facts are stored. */
 export function dateFactKeys(text: string): string[] {
-  return writtenDates(text).flatMap((d) => [
-    `${pad(d.month)}-${pad(d.day)}`,
-    ...(d.year === undefined ? [] : [`${d.year}-${pad(d.month)}-${pad(d.day)}`]),
-  ]);
+  return writtenDates(text)
+    .filter((d) => d.usOrder !== true)
+    .flatMap((d) => [
+      `${pad(d.month)}-${pad(d.day)}`,
+      ...(d.year === undefined ? [] : [`${d.year}-${pad(d.month)}-${pad(d.day)}`]),
+    ]);
 }
 
 /**
  * INTAKE: any date is a finding. COUNSELOR: a date with a year must equal a fact date of that year; a date without a year must match the
- * month and day of some fact date.
+ * month and day of some fact date; a date only readable as month/day (`3/15/2027`) is never entailed.
  */
 export function findDateFindings(normalized: string, facts: ReadonlySet<string>, entail: boolean): Finding[] {
   const dates = writtenDates(normalized);
   if (dates.length === 0) return [];
   if (!entail) return [{ kind: 'DATE', code: 'DATE_NOT_ALLOWED' }];
   const unproven = dates.some((d) =>
-    d.year === undefined
-      ? !facts.has(`${pad(d.month)}-${pad(d.day)}`)
-      : !facts.has(`${d.year}-${pad(d.month)}-${pad(d.day)}`),
+    d.usOrder === true
+      ? true
+      : d.year === undefined
+        ? !facts.has(`${pad(d.month)}-${pad(d.day)}`)
+        : !facts.has(`${d.year}-${pad(d.month)}-${pad(d.day)}`),
   );
   return unproven ? [{ kind: 'DATE', code: 'DATE_NOT_ENTAILED' }] : [];
 }

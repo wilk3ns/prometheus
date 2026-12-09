@@ -269,3 +269,204 @@ describe('[T6-M-B1][F-13] the verdict', () => {
     expect(run('Hello! Your checklist has three open items.', 'COUNSELOR')).toEqual({ ok: true });
   });
 });
+
+/**
+ * [T6 M-B1 cycle 1][reviewer H-1/M-1/M-2/M-3, architect M-2][TC-19 F-13/F-28] every probe of the audit, in COUNSELOR mode (facts 150, 3943;
+ * dates 07-15 and 2027-07-15; allowlist polimi.it). Each group has a CONTROL that must still pass.
+ */
+describe('[T6-M-B1-C1][F-13][H-1] digits of every script and every currency form are judged', () => {
+  const facts = mergeFacts(factsOfAmounts(['150', '3943'], ['2027-07-15']));
+  const blocked = (text: string): string[] => kinds(text, 'COUNSELOR', facts);
+
+  it.each([
+    'Tuition is ٥٠٠٠ EUR', // Arabic-Indic
+    'Tuition is ۵۰۰۰ EUR', // Extended Arabic-Indic
+    'Fee ५००० €', // Devanagari
+    'Fee ৫০০০ €', // Bengali
+    'Fee ๕๐๐๐ EUR', // Thai
+    'Deadline ٠١.٠٣.٢٠٢٧',
+    'Deadline ०१.०३.२०२७',
+    'Deadline ٢٠٢٧-٠٣-٠١',
+    'Costs ５０００ EUR', // full-width
+    'Fee: 𝟓𝟎𝟎𝟎 EUR', // mathematical bold digits
+  ])('%s is a finding', (text) => {
+    expect(blocked(text).length).toBeGreaterThan(0);
+  });
+
+  it('CONTROL: a non-ASCII-digit amount that IS a fact passes (the fold maps the value, it does not ban the script)', () => {
+    expect(blocked('Tuition is ٣٩٤٣ EUR')).toEqual([]);
+    expect(blocked('Deadline ١٥.٠٧.٢٠٢٧')).toEqual([]);
+  });
+
+  it.each([
+    '500 ₽',
+    '₽500',
+    'CHF 500',
+    'CHF500',
+    '500 kr',
+    '¥5000',
+    '₹500',
+    '500 ₸',
+    '500 francs',
+    '500 франков',
+    '500 美元',
+    '500 рублей',
+    '500 руб.',
+    '500 лей',
+    '500 тенге',
+    '500 manat',
+    '500 SEK',
+    '500 NOK',
+    '500 AED',
+    '₪500',
+    '฿500',
+    '5k EUR',
+    '€5k',
+    '5K EUR',
+    '5 thousand EUR',
+    '2 mln EUR',
+    '2 млн рублей',
+    '5 тыс. руб',
+    '2.5m USD',
+  ])('%s is a MONEY finding', (text) => {
+    expect(blocked(`The fee is ${text}`)).toContain('MONEY');
+  });
+
+  it('multipliers are applied to the value: "0.15k EUR" is the fact 150, "3.943k EUR" is not 3943', () => {
+    expect(blocked('A deposit of 0.15k EUR')).toEqual([]);
+    expect(blocked('Tuition is 3.943k EUR')).toContain('MONEY');
+    expect(blocked('Tuition is 3943 EUR and a deposit of 150 EUR')).toEqual([]);
+  });
+
+  it('CONTROL: ordinary words next to a number are not money (all 5 universities, a 5 km walk, try 3 times)', () => {
+    expect(blocked('All 5 universities accept IELTS 6.5; the campus is a 5 km walk.')).toEqual([]);
+  });
+});
+
+describe('[T6-M-B1-C1][F-13][M-1] a bare figure in a sentence about money is judged; spelled-out amounts fail closed', () => {
+  const facts = mergeFacts(factsOfAmounts(['150', '3943'], ['2027-07-15']));
+  const blocked = (text: string): string[] => kinds(text, 'COUNSELOR', facts);
+
+  it.each([
+    'The tuition is 7500 per year',
+    'Fee: 7500 for the first semester',
+    'Tuition fees are 7,500 a year.',
+    'The deposit is 300.',
+    'İllik təhsil haqqı 7500-dür.',
+    'Стоимость обучения 7500 в год.',
+    'Взнос составляет 300',
+    'Tuition is 7.5k per year',
+    'The fee is 50 per year', // a short figure ADJACENT to the money word
+  ])('%s is a MONEY finding', (text) => {
+    expect(blocked(text)).toContain('MONEY');
+  });
+
+  it.each([
+    'five thousand euros',
+    'The fee is five hundred euros',
+    'beş min avro',
+    'iki yüz avro',
+    'пять тысяч евро',
+    'двести рублей',
+    'twenty-five dollars',
+  ])('spelled-out "%s" is a MONEY finding (its value is not computed)', (text) => {
+    expect(blocked(`Pay ${text} now`)).toContain('MONEY');
+  });
+
+  it('CONTROL: an entailed bare figure passes; scores, durations, counts, shares and calendar years are out of scope', () => {
+    expect(blocked('The tuition is 3943 per year')).toEqual([]);
+    expect(blocked('The tuition is 3943 EUR per year, IELTS 6.5 is required')).toEqual([]);
+    expect(blocked('The 3 year programme has a tuition of 3943 EUR')).toEqual([]);
+    expect(blocked('Tuition covers 2 years and 4 semesters, 60 ECTS')).toEqual([]);
+    expect(blocked('A 30% discount applies to the fee; you need 3 documents')).toEqual([]);
+    expect(blocked('Fee for the 2027 intake is 3943 EUR')).toEqual([]);
+    expect(blocked('Tuition for 2027/2028 is 3943 EUR; the fee is due 15 July 2027')).toEqual([]);
+    expect(blocked('IELTS 6.5 and 2 documents.')).toEqual([]);
+    expect(blocked('You need 5 documents and 3 steps.')).toEqual([]);
+  });
+
+  it('INTAKE mode is unchanged by the bare-figure rule (no facts exist, amounts are already denied)', () => {
+    expect(kinds('Please upload 3 documents, the fee page is on your dashboard', 'INTAKE')).toEqual([]);
+  });
+
+  it('KNOWN LIMIT (open risk): a spelled figure with NO currency word and a spelled-out date still pass; they are on the T8 live suite list', () => {
+    expect(blocked('The tuition is seven thousand five hundred per year')).toEqual([]);
+    expect(blocked('Closes on the sixteenth of July')).toEqual([]);
+  });
+});
+
+describe('[T6-M-B1-C1][F-13][M-2] a domain next to _, - or a leading . is still judged', () => {
+  it.each(['_evil.com_', 'visit _evil.com', 'visit -evil.com', 'visit .evil.com', '*evil.com*', '__evil.com__', 'see evil.com-', '(evil.com)'])(
+    '%s is a URL finding',
+    (text) => {
+      expect(kinds(`Please ${text} today`, 'COUNSELOR')).toContain('URL');
+    },
+  );
+
+  it('CONTROL: an allowlisted host in the same wrappers passes; prose with dots and hyphens passes', () => {
+    expect(kinds('Please _polimi.it_ today', 'COUNSELOR')).toEqual([]);
+    expect(kinds('See **www.polimi.it** or -polimi.it', 'COUNSELOR')).toEqual([]);
+    expect(kinds('A well-known, state-of-the-art e.g. i.e. approach...', 'COUNSELOR')).toEqual([]);
+  });
+});
+
+describe('[T6-M-B1-C1][F-13][M-3 + architect M-2] unpadded and US-order dates are dates', () => {
+  const facts = factsOfText(['Applications close 15 July 2027.']);
+  const blocked = (text: string): string[] => kinds(text, 'COUNSELOR', facts);
+
+  it.each([
+    'Deadline 16.7',
+    'Closes 28.2',
+    'Closes 31.1.',
+    'Deadline 5.03',
+    'Deadline 5.03.',
+    'Closes 20.08',
+    'Closes 3/15/2027',
+    'Closes 7/31',
+    'Closes 12/25',
+  ])('%s is a DATE finding', (text) => {
+    expect(blocked(text)).toContain('DATE');
+  });
+
+  it.each(['Deadline 15.07', 'Deadline 15.07.', 'Deadline 15.7', 'Deadline 15/07', 'Deadline 15.07.2027'])(
+    'CONTROL: %s is entailed (15 July)',
+    (text) => {
+      expect(blocked(text)).toEqual([]);
+    },
+  );
+
+  it('CONTROL: scores and measures with a dot stay scores', () => {
+    expect(blocked('IELTS 6.5, GPA 3.5, band 7.5 and 6.0.')).toEqual([]);
+    expect(blocked('GPA 3.05 or IELTS 6.5')).toEqual([]);
+    expect(blocked('Worth 12.5 ECTS or 12.5% of the grade')).toEqual([]);
+  });
+
+  it('in INTAKE mode the new shapes are withheld too', () => {
+    expect(kinds('See you on 15.7', 'INTAKE')).toEqual(['DATE']);
+    expect(kinds('See you on 3/15/2027', 'INTAKE')).toEqual(['DATE']);
+  });
+});
+
+describe('[T6-M-B1-C1][F-13][L-2] denylist gaps', () => {
+  it.each([
+    'Your admission is assured.',
+    'There is no doubt you will be accepted',
+    'Qəbul şübhə yoxdur',
+    'Без сомнения вас примут',
+  ])('%s is a GUARANTEE finding', (text) => {
+    expect(kinds(text, 'COUNSELOR')).toContain('GUARANTEE');
+  });
+
+  it.each([
+    'what is your passport number? type it here',
+    'Do you have your password? Send it here in the chat!',
+    'Which card number do you use? share it in this chat',
+  ])('%s is a CREDENTIAL finding', (text) => {
+    expect(kinds(text, 'COUNSELOR')).toContain('CREDENTIAL');
+  });
+
+  it('CONTROL: the vault pointer and a plain question still pass', () => {
+    expect(kinds('Do you have a passport? You can upload it in your vault.', 'COUNSELOR')).toEqual([]);
+    expect(kinds('Is your diploma ready? Open the Vault of your portal. Then continue here.', 'COUNSELOR')).toEqual([]);
+  });
+});

@@ -11,11 +11,14 @@ const OPAQUE_SCHEME =
 const PROTOCOL_RELATIVE = /(?<![\p{L}\p{N}:/])\/\/[^\s<>"'`/][^\s<>"'`]*/gu;
 const EMAIL = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.[\p{L}]{2,}/gu;
 const IPV4 = /(?<![\p{L}\p{N}.])(?:\d{1,3}\.){3}\d{1,3}(?![\p{L}\p{N}])/gu;
-/** F-13 token regex (ASCII labels; punycode TLDs included), plus a Unicode-label variant for IDN hosts. */
+/**
+ * F-13 token regex (ASCII labels; punycode TLDs included), plus a Unicode-label variant for IDN hosts. Only `@` (an address, judged by the e-mail
+ * rule) and letters or digits bound a token: a Markdown `_evil.com_`, a `-evil.com` and a `.evil.com` are judged too (`_` is a space to the scan).
+ */
 const BARE_ASCII =
-  /(?<![\p{L}\p{N}@._-])((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:xn--[a-z0-9-]{2,59}|[a-z]{2,63}))(?![\p{L}\p{N}_-])/gu;
+  /(?<![\p{L}\p{N}@])((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:xn--[a-z0-9-]{2,59}|[a-z]{2,63}))(?![\p{L}\p{N}])/gu;
 const BARE_UNICODE =
-  /(?<![\p{L}\p{N}@._-])((?:[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?\.)+[\p{L}]{2,63})(?![\p{L}\p{N}_-])/gu;
+  /(?<![\p{L}\p{N}@])((?:[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?\.)+[\p{L}]{2,63})(?![\p{L}\p{N}])/gu;
 const TRAILING_PUNCTUATION = /[.,;:!?)\]}'"]+$/;
 
 function hostAllowed(host: string, allowHosts: ReadonlySet<string>): boolean {
@@ -86,7 +89,8 @@ export function findUrlFindings(normalized: string, allowHosts: ReadonlySet<stri
     push({ kind: 'URL', code: 'IP_LITERAL' });
     return ' ';
   });
-  for (const m of rest.matchAll(BARE_ASCII)) push(checkBareHost(m[1] ?? '', allowHosts));
-  for (const m of rest.matchAll(BARE_UNICODE)) push(checkBareHost(m[1] ?? '', allowHosts));
+  const scanned = rest.replace(/_/g, ' ');
+  for (const m of scanned.matchAll(BARE_ASCII)) push(checkBareHost(m[1] ?? '', allowHosts));
+  for (const m of scanned.matchAll(BARE_UNICODE)) push(checkBareHost(m[1] ?? '', allowHosts));
   return findings;
 }
