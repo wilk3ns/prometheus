@@ -36,7 +36,8 @@ export type NonceSource = () => string;
 /** 128-bit CSPRNG nonce, lower-case hex. */
 export const cryptoNonce: NonceSource = () => randomBytes(16).toString('hex');
 
-const FENCE = /<(\/?)(untrusted)/gi;
+/** `<` in its ASCII, full-width (U+FF1C) and small (U+FE64) forms, with an ASCII or full-width slash: all of them are escaped. */
+const FENCE = /[<\uFF1C\uFE64]([/\uFF0F]?)(untrusted)/gi;
 
 /**
  * LOW-1: invisible characters (kernel `stripInvisible`: every Unicode Cf + C0/C1 controls) are removed BEFORE

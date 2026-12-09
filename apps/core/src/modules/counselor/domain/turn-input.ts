@@ -46,8 +46,19 @@ export const MAX_QUESTION_CHARS = 1_000;
 /** At most 10 earlier messages are sent (TC-19: `<= 10` scrubbed turns). */
 export const MAX_HISTORY_MESSAGES = 10;
 
+const ROLE_MARKER = /^\s*(?:\[\s*(?:ai|staff)\s*\]\s*)+/iu;
+
+/**
+ * A student's own words never start with our role marker: `[AI] ...` or `[STAFF] ...` typed by a student would pass, inside the same fence, for
+ * something we or a staff member said earlier. The marker is removed (also in its full-width and zero-width-spliced forms).
+ */
+export function withoutRoleMarker(text: string): string {
+  const folded = text.normalize('NFKC').replace(/[\p{Cf}\p{Cc}]/gu, '');
+  return ROLE_MARKER.test(folded) ? folded.replace(ROLE_MARKER, '') : text;
+}
+
 const prefixed = (m: HistoryMessage): string =>
-  m.role === 'STUDENT' ? m.text : `[${m.role === 'AI' ? 'AI' : 'STAFF'}] ${m.text}`;
+  m.role === 'STUDENT' ? withoutRoleMarker(m.text) : `[${m.role === 'AI' ? 'AI' : 'STAFF'}] ${m.text}`;
 
 /**
  * The fenced documents of one call, in reading order: the cards (rank order), the earlier messages (oldest first), then the question last.
@@ -58,7 +69,7 @@ export function untrustedDocuments(input: TurnInput): FencedDocument[] {
   return [
     ...input.cards.map((c) => ({ kind: 'tool:wiki_card' as const, url: '', text: c.text })),
     ...input.history.map((m) => ({ kind: 'student_msg' as const, url: '', text: prefixed(m) })),
-    { kind: 'student_msg' as const, url: '', text: input.question },
+    { kind: 'student_msg' as const, url: '', text: withoutRoleMarker(input.question) },
   ];
 }
 
