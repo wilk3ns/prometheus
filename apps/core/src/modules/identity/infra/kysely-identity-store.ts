@@ -433,6 +433,15 @@ export class KyselyIdentityStore implements IdentityStore {
     );
   }
 
+  async setAnalyticsOptOut(applicantId: string, optOut: boolean): Promise<boolean> {
+    const r = await this.db
+      .updateTable('identity.applicant')
+      .set({ analytics_opt_out: optOut })
+      .where('id', '=', applicantId)
+      .executeTakeFirst();
+    return Number(r.numUpdatedRows) > 0;
+  }
+
   async updateProfile(applicantId: string, patch: ProfilePatch): Promise<ApplicantRow | undefined> {
     const r = await this.db
       .updateTable('identity.applicant')

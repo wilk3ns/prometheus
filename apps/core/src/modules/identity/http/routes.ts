@@ -9,6 +9,7 @@ import {
   Locale,
   NonceRequest,
   OidcSignInRequest,
+  PrivacyPatchRequest,
   ProfileCompletionRequest,
   ProfileUpdateRequest,
   RefreshRequest,
@@ -244,6 +245,17 @@ export function identityRoutes(
       handler: async (c) => {
         const body = await readBody(c, AccountConsentsRequest);
         return c.json(await profile.updateConsents(principal(c).applicantId, body));
+      },
+    },
+    {
+      // ENG-T6 5.2: the analytics switch belongs to the person (and is exempt from the Profile Gate, like the consents)
+      method: 'PATCH',
+      path: '/api/v1/me/privacy',
+      audience: 'app',
+      bodyLimitBytes: 1024,
+      handler: async (c) => {
+        const body = await readBody(c, PrivacyPatchRequest);
+        return c.json(await profile.setAnalyticsOptOut(principal(c).applicantId, body.analytics_opt_out));
       },
     },
     {

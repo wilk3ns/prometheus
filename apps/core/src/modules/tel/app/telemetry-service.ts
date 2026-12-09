@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { z } from 'zod';
 import { ApiError, type TelemetryBatch } from '@prometheus/contracts';
 import type { CachePort, RateLimitPort, StreamPort } from '@prometheus/infra-ports';
 import { sha256Hex, type ClockPort, type IdGen } from '@prometheus/kernel';
@@ -46,7 +47,8 @@ const PARENT_SESSION_LIMIT_PER_MINUTE = 10;
 /** How long a parent's opaque nonce lives (it dies earlier when the order is paid or revoked). */
 export const PTN_TTL_SECONDS = 24 * 3_600;
 const ptnKey = (nonce: string): string => `ptn:${nonce}`;
-const ptnOrderKey = (orderId: string): string => `ptn:order:${orderId}`;
+/** What a nonce stands for: ONE link of ONE order. A regenerated link revokes the old one, and so it kills the nonces minted from it. */
+const PtnBinding = z.strictObject({ orderId: z.string().min(1), linkId: z.string().min(1) });
 const NONCE_SHAPE = /^[A-Za-z0-9_-]{32}$/u;
 
 /** A UUID-shaped identifier derived from text: the stable synthetic session of one applicant's server events on one UTC day. */
@@ -115,8 +117,11 @@ export class TelemetryService {
     applicantId: string,
     name: string,
     props: Readonly<Record<string, string | number | boolean>>,
+    signals: { readonly globalPrivacyControl: boolean } = { globalPrivacyControl: false },
   ): Promise<void> {
     if (this.d.stream === undefined || !SERVER_EVENT_NAMES.has(name)) return;
+    // the visitor's Global Privacy Control signal of the request that caused the event is honoured here too, not only on the client batches
+    if (signals.globalPrivacyControl) return;
     try {
       if (await this.d.optOut.isOptedOut(applicantId)) return;
       const now = this.d.clock.now();
@@ -151,10 +156,6 @@ export class TelemetryService {
     }
   }
 
-  async setOptOut(applicantId: string, optOut: boolean): Promise<void> {
-    await this.d.optOut.set(applicantId, optOut);
-  }
-
   /** The pre-auth session of a browser meets its applicant at sign-in (unless the applicant opted out: the database function refuses). */
   async stitchSession(applicantId: string, sessionId: string): Promise<void> {
     await this.d.maintenance.stitchSession(sessionId, applicantId);
@@ -169,31 +170,35 @@ export class TelemetryService {
       throw new ApiError('RATE_LIMITED', undefined, { retryAfterSeconds: rate.retryAfterSeconds });
     const order = await this.d.parents.resolve(token);
     if (order === undefined || !order.open) throw new ApiError('LINK_GONE');
+    // a nonce lives at most 24 h and never past its link
+    const ttl = Math.min(
+      PTN_TTL_SECONDS,
+      Math.floor((order.linkExpiresAt.getTime() - this.d.clock.now().getTime()) / 1000),
+    );
+    if (ttl <= 0) throw new ApiError('LINK_GONE');
     const nonce = randomBytes(24).toString('base64url');
-    await nonces.set(ptnKey(nonce), order.orderId, PTN_TTL_SECONDS);
-    await nonces.set(ptnOrderKey(order.orderId), nonce, PTN_TTL_SECONDS);
+    await nonces.set(ptnKey(nonce), JSON.stringify({ orderId: order.orderId, linkId: order.linkId }), ttl);
     return nonce;
   }
 
-  /** The order was paid or its link revoked: its nonce dies now. */
-  async revokeParentNonce(orderId: string): Promise<void> {
-    const nonces = this.d.nonces;
-    if (nonces === undefined) return;
-    const nonce = await nonces.get(ptnOrderKey(orderId));
-    if (nonce !== undefined) await nonces.delete(ptnKey(nonce));
-    await nonces.delete(ptnOrderKey(orderId));
-  }
-
+  /**
+   * Whether a parent's nonce is live NOW: its link is still the order's live link (order waiting for the parent, link ACTIVE, not expired). It is
+   * judged on every use, so a payment, a revocation, a regenerated link and an expiry all end it without commerce knowing the telemetry exists.
+   */
   private async parentNonceLive(nonce: string): Promise<boolean> {
     const nonces = this.d.nonces;
     if (nonces === undefined || !NONCE_SHAPE.test(nonce)) return false;
-    const orderId = await nonces.get(ptnKey(nonce));
-    if (orderId === undefined) return false;
-    // PAID or REVOKED since the nonce was minted: it dies on first sight
-    if (!(await this.d.parents.isOpen(orderId))) {
-      await this.revokeParentNonce(orderId);
+    const stored = await nonces.get(ptnKey(nonce));
+    if (stored === undefined) return false;
+    let binding: z.infer<typeof PtnBinding>;
+    try {
+      binding = PtnBinding.parse(JSON.parse(stored));
+    } catch {
+      await nonces.delete(ptnKey(nonce));
       return false;
     }
-    return true;
+    if (await this.d.parents.isLive(binding.orderId, binding.linkId)) return true;
+    await nonces.delete(ptnKey(nonce));
+    return false;
   }
 }

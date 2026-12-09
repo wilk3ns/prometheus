@@ -304,3 +304,25 @@ describe('[T6-M-A1c][TC-26 sections 1-2] msg imports no module; the mail transpo
     );
   });
 });
+
+describe('[T6-M-B2-C1][architect L-5][FIN-FB-01] the feedback engine spends nothing: a rule, not only an integration test', () => {
+  it('a fb file importing the AI package (router, economics port, ledger stores) fails fb-spends-nothing; the real fb files pass (control)', () => {
+    for (const [name, source] of [
+      ['router', "import { ModelRouter } from '@prometheus/ai';\nexport const x = ModelRouter;\n"],
+      [
+        'econ-store',
+        "import { KyselyEconomics } from '../../../../../../packages/ai/src/econ/kysely-economics.js';\nexport const x = KyselyEconomics;\n",
+      ],
+    ] as const) {
+      const bad = cruise(fixture('apps/core/src/modules/fb/app', `dc-fixture-fb-${name}.ts`, source));
+      expect(bad.status, bad.out).not.toBe(0);
+      expect(bad.out).toContain('fb-spends-nothing');
+    }
+    for (const real of [
+      'apps/core/src/modules/fb/index.ts',
+      'apps/core/src/modules/fb/app/feedback-service.ts',
+      'apps/core/src/modules/fb/infra/kysely-feedback-store.ts',
+    ])
+      expect(cruise(join(ROOT, real)).out).not.toContain('fb-spends-nothing');
+  });
+});

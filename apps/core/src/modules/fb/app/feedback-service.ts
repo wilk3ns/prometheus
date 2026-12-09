@@ -9,10 +9,10 @@ import {
   type ParentFeedbackRequest,
   type SubmitFeedbackRequest,
 } from '@prometheus/contracts';
-import { normalizeRoutePath, type ClockPort, type IdGen } from '@prometheus/kernel';
+import type { ClockPort, IdGen } from '@prometheus/kernel';
 import type { RateLimitPort } from '@prometheus/infra-ports';
-import { scrubFeedbackComment } from '../domain/comment.js';
-import { decideFatigue, recordAnswered, recordDismiss, recordPrompt } from '../domain/fatigue.js';
+import { scrubFeedbackComment, scrubFeedbackRoute } from '../domain/comment.js';
+import { decideFatigue, recordDismiss, recordPrompt, type FatigueSuppression } from '../domain/fatigue.js';
 import {
   PARENT_TOKEN_TTL_SECONDS,
   isParentTokenShape,
@@ -49,6 +49,8 @@ export interface FeedbackServiceDeps {
 export const COUNSELOR_REPLY_SURFACE = 'counselor.reply';
 
 const SUBMIT_LIMIT_PER_MINUTE = 20;
+/** Tokens one paid pay link may mint while earlier ones are still stored (the purge removes a token a day after it expires). */
+export const PARENT_TOKENS_PER_ORDER = 5;
 const PARENT_LIMIT_PER_MINUTE = 10;
 
 /**
@@ -122,13 +124,23 @@ export class FeedbackService {
     if (sacred !== null) return { prompt: null, reason: sacred };
     // the cheap, shared check first: a session that was already asked is not asked again, and nothing is written for it
     if (!(await this.d.sessionGate.claim(sessionId))) return { prompt: null, reason: 'SESSION_LIMIT' };
-    const reason = await this.d.store.withFatigue(applicantId, (state) => {
-      const suppressed = decideFatigue(state, s.surfaceCode, this.d.seasonCode, now);
-      return suppressed === null
-        ? { next: recordPrompt(state, s.surfaceCode, this.d.seasonCode, now), result: null }
-        : { next: undefined, result: suppressed };
-    });
-    if (reason !== null) return { prompt: null, reason };
+    let reason: FatigueSuppression | null;
+    try {
+      reason = await this.d.store.withFatigue(applicantId, (state) => {
+        const suppressed = decideFatigue(state, s.surfaceCode, this.d.seasonCode, now);
+        return suppressed === null
+          ? { next: recordPrompt(state, s.surfaceCode, this.d.seasonCode, now), result: null }
+          : { next: undefined, result: suppressed };
+      });
+    } catch (error) {
+      await this.d.sessionGate.release(sessionId);
+      throw error;
+    }
+    if (reason !== null) {
+      // nothing was offered: the session keeps its one slot for a later surface that may ask
+      await this.d.sessionGate.release(sessionId);
+      return { prompt: null, reason };
+    }
     const expiresAt = Math.floor(now.getTime() / 1000) + PROMPT_TTL_SECONDS;
     return {
       reason: null,
@@ -184,12 +196,8 @@ export class FeedbackService {
       sentiment: req.sentiment,
       reasonCodes: req.reason_codes ?? [],
       commentRedacted: scrubFeedbackComment(req.comment),
-      route: req.route === undefined ? null : normalizeRoutePath(req.route),
+      route: scrubFeedbackRoute(req.route),
     });
-    await this.d.store.withFatigue(applicantId, (state) => ({
-      next: recordAnswered(state),
-      result: undefined,
-    }));
     return { id: stored.id };
   }
 
@@ -234,12 +242,16 @@ export class FeedbackService {
     const order = await this.d.parents.resolve(token);
     if (order === undefined || !order.paid) throw new ApiError('LINK_GONE');
     const fresh = newParentToken();
-    await this.d.store.insertParentToken({
+    // a paid link buys a handful of tokens (one answer is all a parent has): the rest is the same 429 as a flood
+    const stored = await this.d.store.insertParentToken({
       sha256: fresh.sha256,
       applicantId: order.applicantId,
       orderId: order.orderId,
       ttlSeconds: PARENT_TOKEN_TTL_SECONDS,
+      maxPerOrder: PARENT_TOKENS_PER_ORDER,
     });
+    if (!stored)
+      throw new ApiError('RATE_LIMITED', undefined, { retryAfterSeconds: PARENT_TOKEN_TTL_SECONDS });
     return fresh.token;
   }
 

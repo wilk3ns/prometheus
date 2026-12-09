@@ -504,6 +504,8 @@ export async function openCoreRuntime(
         opsAlerts: () => opsAlerts.run(),
         // T6 M-B2: monthly `tel` partitions ahead, the 90 d / 180 d purge, the Observatory views REFRESH CONCURRENTLY (each throttled cluster-wide)
         telemetryUpkeep: () => telemetry.upkeep.run(),
+        // T6 M-B2: parent feedback tokens expired more than a day ago are deleted (hourly, once per cluster)
+        feedbackUpkeep: () => feedback.upkeep.run(),
         // U-T4-1: paused erasure requests whose D3a blocks have cleared are executed by the system
         accountAutoErase: () => profile.autoErasePending(),
         // ENG-T5 H5: the vault's transactional blob-erasure outbox (also kicked after every erasure)

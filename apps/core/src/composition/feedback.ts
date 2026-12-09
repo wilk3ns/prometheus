@@ -3,6 +3,7 @@ import type { ClockPort, IdGen } from '@prometheus/kernel';
 import type { SecretsPort } from '@prometheus/infra-ports';
 import {
   FeedbackService,
+  FeedbackUpkeep,
   KyselyFeedbackStore,
   KyselySacredFacts,
   KyselySubjectOwnership,
@@ -17,6 +18,8 @@ import { MIN_KEY_BYTES, assertStrongKey } from './msg-secrets.js';
 
 export interface FeedbackWiring {
   readonly service: FeedbackService;
+  /** The periodic care of `fb` (purge of expired parent tokens); the 60 s sweep runs it. */
+  readonly upkeep: FeedbackUpkeep;
   /** What the counselor asks of the feedback engine for the answer it just gave (`_feedback_prompt`). */
   readonly counselorPrompts: CounselorFeedbackPort;
   routes(): readonly RouteSpec[];
@@ -44,9 +47,11 @@ export async function wireFeedback(deps: {
   const { adapters } = deps;
   const sessionGate: SessionPromptGate = {
     claim: (sessionId) => adapters.rateLimit.startCooldown(`fb:session:${sessionId}`, SESSION_WINDOW_MS),
+    release: (sessionId) => adapters.rateLimit.endCooldown(`fb:session:${sessionId}`),
   };
+  const store = new KyselyFeedbackStore(deps.db);
   const service = new FeedbackService({
-    store: new KyselyFeedbackStore(deps.db),
+    store,
     sacred: new KyselySacredFacts(deps.db),
     subjects: new KyselySubjectOwnership(deps.db),
     parents: deps.parents,
@@ -59,6 +64,7 @@ export async function wireFeedback(deps: {
   });
   return {
     service,
+    upkeep: new FeedbackUpkeep({ store, rateLimit: adapters.rateLimit }),
     counselorPrompts: {
       promptFor: (args) => service.counselorReplyPrompt(args),
     },

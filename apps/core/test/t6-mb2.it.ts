@@ -6,7 +6,9 @@ import { connectAsTelemetryWriter, createPool } from '@prometheus/db';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { adminSql } from '@prometheus/db/testing';
+import { FeedbackUpkeep, KyselyFeedbackStore, signPrompt } from '../src/modules/fb/index.js';
 import {
+  KyselyApplicantDirectory,
   KyselyTelemetryMaintenance,
   KyselyTelemetrySink,
   TELEMETRY_STREAM,
@@ -28,6 +30,16 @@ import {
 import { commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
 import { Vendor, said } from './support/scripted-vendor.js';
 import { fileClock, retireStateSince } from './support/it-isolation.js';
+
+/** A limiter that never refuses and never holds a cooldown: the upkeep and the drain are driven by hand in these tests. */
+const allowAllLimiter = {
+  hit: () => Promise.resolve({ allowed: true, retryAfterSeconds: 0 }),
+  peek: () => Promise.resolve({ allowed: true, retryAfterSeconds: 0 }),
+  startCooldown: () => Promise.resolve(true),
+  cooldownActive: () => Promise.resolve(false),
+  endCooldown: () => Promise.resolve(),
+  close: () => Promise.resolve(),
+};
 
 /**
  * [T6-M-B2][ENG-T6 5.2 `fb` + `tel`][G6, G7] the feedback engine and the telemetry engine on real Postgres and real Valkey, through the real HTTP
@@ -194,6 +206,46 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
       expect(mine.body['sentiment']).toBe('UP');
     });
 
+    it('[reviewer H-1] the feedback ROUTE is scrubbed BEFORE the database like the comment: an e-mail, a card number and a bearer token in it are stored redacted', async () => {
+      const s = await c.buyer('fb-route');
+      const key = readFileSync(
+        join(process.env['SECRETS_DIR'] ?? '', 'feedback_prompt_hmac_key'),
+        'utf8',
+      ).trim();
+      const probes: ReadonlyArray<readonly [string, string]> = [
+        ['/x/john@example.com', '/x/[EMAIL]'],
+        ['/a/4111 1111 1111 1111', '/a/[CARD]'],
+        ['/pay/Bearer eyJhbGciOiJIUzI1NiJ9.abcdefghij.klmnopqrst', '/pay/[TOKEN]'],
+        ['/wiki/programs/polimi-cs?token=abc#frag', '/wiki/programs/polimi-cs'],
+      ];
+      for (const [route, stored] of probes) {
+        const prompt = signPrompt(
+          {
+            applicantId: s.applicantId,
+            subjectType: 'COUNSELOR_REPLY',
+            targetId: randomUUID(),
+            surfaceCode: 'counselor.reply',
+            expiresAt: Math.floor(Date.now() / 1000) + 600,
+          },
+          key,
+        );
+        const r = await call(h, 'POST', '/api/v1/feedback', {
+          token: s.accessToken,
+          body: { prompt, sentiment: 'UP', route },
+        });
+        expect(r.status, JSON.stringify(r.body)).toBe(201);
+        expect(
+          SQL(`SELECT route FROM fb.ai_feedback_event WHERE id = '${String(r.body['id'])}'`),
+          route,
+        ).toBe(stored);
+      }
+      expect(
+        SQL(
+          `SELECT count(*) FROM fb.ai_feedback_event WHERE applicant_id = '${s.applicantId}' AND route ~ '@|4111|eyJ|Bearer'`,
+        ),
+      ).toBe('0');
+    });
+
     it("[IDOR] another student's prompt, a forged prompt and a foreign / unknown feedback id are the SAME 404; ownership of a subject is checked", async () => {
       const a = await paidStudent('fb-idor-a');
       const b = await paidStudent('fb-idor-b');
@@ -356,13 +408,31 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
       expect((await eligibility(fourth, { target_id: app, surface_code: 'x.surface' })).body).toMatchObject({
         suppressed_reason: 'DISMISSED',
       });
-      await call(h, 'POST', '/api/v1/feedback/dismiss', { token: first.accessToken, body: { prompt } });
-      await call(h, 'POST', '/api/v1/feedback/dismiss', { token: first.accessToken, body: { prompt } });
-      expect(
+      const level = () =>
         SQL(
           `SELECT dismiss_level FROM fb.feedback_fatigue_state WHERE applicant_id = '${first.applicantId}'`,
-        ),
-      ).toBe('3');
+        );
+      const dismiss = () =>
+        call(h, 'POST', '/api/v1/feedback/dismiss', { token: first.accessToken, body: { prompt } });
+      const sevenDaysLater = () =>
+        SQL(
+          `UPDATE fb.feedback_fatigue_state SET dismiss_until = now() - interval '1 minute' WHERE applicant_id = '${first.applicantId}'`,
+        );
+      // [architect TQ1] idempotent: a replay of the SAME token while the student is backed off changes nothing
+      expect((await dismiss()).status).toBe(204);
+      expect((await dismiss()).status).toBe(204);
+      expect(level()).toBe('1');
+      // only a dismissal AFTER the back-off ended climbs: 7 d -> 30 d -> the season
+      sevenDaysLater();
+      await dismiss();
+      expect(level()).toBe('2');
+      await dismiss();
+      expect(level()).toBe('2');
+      sevenDaysLater();
+      await dismiss();
+      expect(level()).toBe('3');
+      await dismiss();
+      expect(level()).toBe('3');
       SQL(
         `UPDATE fb.feedback_fatigue_state SET dismiss_until = NULL WHERE applicant_id = '${first.applicantId}'`,
       );
@@ -523,6 +593,46 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
       ).toBe(410);
     });
 
+    it('[reviewer M-6] a paid link buys at most 5 tokens (the 6th is 429); the purge deletes the tokens expired more than a day ago and keeps the live ones', async () => {
+      const p = await parentOrder('fb-parent-cap');
+      SQL(`UPDATE commerce."order" SET status = 'PAID', paid_by_role = 'PARENT' WHERE id = '${p.orderId}'`);
+      for (let i = 0; i < 5; i += 1)
+        expect(
+          (
+            await call(h, 'POST', '/api/v1/feedback/parent/start', {
+              body: { token: p.token },
+              ip: randomIp(),
+            })
+          ).status,
+        ).toBe(204);
+      const capped = await call(h, 'POST', '/api/v1/feedback/parent/start', {
+        body: { token: p.token },
+        ip: randomIp(),
+      });
+      expect(capped.status).toBe(429);
+      expect(capped.headers.get('set-cookie')).toBeNull();
+      expect(SQL(`SELECT count(*) FROM fb.parent_feedback_token WHERE order_id = '${p.orderId}'`)).toBe('5');
+      // two of them expired long ago (one spent, one not), one expired an hour ago: only the first two go
+      const ids = SQL(
+        `SELECT string_agg(token_sha256, ',' ORDER BY created_at) FROM fb.parent_feedback_token WHERE order_id = '${p.orderId}'`,
+      ).split(',');
+      SQL(
+        `UPDATE fb.parent_feedback_token SET created_at = now() - interval '2 days 15 minutes', expires_at = now() - interval '2 days', consumed_at = now() - interval '2 days' WHERE token_sha256 = '${ids[0]}';
+         UPDATE fb.parent_feedback_token SET created_at = now() - interval '3 days 15 minutes', expires_at = now() - interval '3 days' WHERE token_sha256 = '${ids[1]}';
+         UPDATE fb.parent_feedback_token SET created_at = now() - interval '75 minutes', expires_at = now() - interval '1 hour' WHERE token_sha256 = '${ids[2]}'`,
+      );
+      const upkeep = new FeedbackUpkeep({
+        store: new KyselyFeedbackStore(db()),
+        rateLimit: { ...allowAllLimiter },
+      });
+      expect((await upkeep.run()).tokensPurged).toBeGreaterThanOrEqual(2);
+      expect(SQL(`SELECT count(*) FROM fb.parent_feedback_token WHERE order_id = '${p.orderId}'`)).toBe('3');
+      expect(
+        SQL(`SELECT count(*) FROM fb.parent_feedback_token WHERE token_sha256 IN ('${ids[0]}', '${ids[1]}')`),
+      ).toBe('0');
+      // the purge needs the application role's DELETE grant on exactly this table and nothing wider (it ran as app_core above)
+    });
+
     it('a pay link the student paid himself gives the parent no cookie', async () => {
       const p = await parentOrder('fb-parent-student');
       SQL(`UPDATE commerce."order" SET status = 'PAID', paid_by_role = 'STUDENT' WHERE id = '${p.orderId}'`);
@@ -576,6 +686,7 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
       peek: () => Promise.resolve({ allowed: true, retryAfterSeconds: 0 }),
       startCooldown: () => Promise.resolve(true),
       cooldownActive: () => Promise.resolve(false),
+      endCooldown: () => Promise.resolve(),
       close: () => Promise.resolve(),
     };
     let drain: TelemetryDrain;
@@ -588,7 +699,9 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
       drain = new TelemetryDrain({
         stream: stream(),
         sink: new KyselyTelemetrySink(connectTel),
+        applicants: new KyselyApplicantDirectory(db()),
         rateLimit: openLimiter,
+        now: () => new Date(),
         log: () => undefined,
       });
       await drain.drainOnce();
@@ -903,6 +1016,70 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
       ).toBe(410);
     });
 
+    it('[architect M-2] a nonce is bound to its LINK: regenerating the link (the order stays PENDING_PARENT) kills the old nonce at once and queues nothing; the new link buys a new nonce; an expired link kills that one', async () => {
+      const s = await c.buyer('tel-ptn-regen');
+      const q = await c.quoteOk(s, [cat.t1, cat.t3]);
+      const link = await call(h, 'POST', '/api/v1/orders/parent-link', {
+        token: s.accessToken,
+        idem: true,
+        body: { quote_id: q['quote_id'] },
+      });
+      expect(link.status).toBe(201);
+      const orderId = String(link.body['order_id']);
+      const oldToken = String(link.body['share_url']).split('#')[1] ?? '';
+      const mint = (token: string) =>
+        call(h, 'POST', '/api/v1/telemetry/parent-session', { body: { token } });
+      const minted = await mint(oldToken);
+      expect(minted.status).toBe(200);
+      const oldPtn = String(minted.body['ptn']);
+      const live = randomUUID();
+      expect(
+        (await post({ session_id: live, events: [event()] }, { headers: { 'x-ptn': oldPtn } })).status,
+      ).toBe(204);
+      await drain.drainOnce();
+      expect(eventsOf(live)).toBe('1');
+
+      // the student regenerates the link: the old link is REVOKED, the order is still waiting for the parent
+      const regen = await call(h, 'POST', `/api/v1/orders/${orderId}/share-link/regenerate`, {
+        token: s.accessToken,
+        idem: true,
+      });
+      expect(regen.status).toBe(201);
+      expect(SQL(`SELECT status FROM commerce."order" WHERE id = '${orderId}'`)).toBe('PENDING_PARENT');
+      const newToken = String(regen.body['share_url']).split('#')[1] ?? '';
+      const dead = randomUUID();
+      const before = await stream().length(TELEMETRY_STREAM);
+      expect(
+        (await post({ session_id: dead, events: [event()] }, { headers: { 'x-ptn': oldPtn } })).status,
+      ).toBe(204);
+      expect(await stream().length(TELEMETRY_STREAM)).toBe(before);
+      await drain.drainOnce();
+      expect(eventsOf(dead)).toBe('0');
+      expect((await mint(oldToken)).status).toBe(410);
+
+      // the NEW link buys a new nonce, and it works
+      const fresh = await mint(newToken);
+      expect(fresh.status).toBe(200);
+      const freshPtn = String(fresh.body['ptn']);
+      expect(freshPtn).not.toBe(oldPtn);
+      const alive = randomUUID();
+      expect(
+        (await post({ session_id: alive, events: [event()] }, { headers: { 'x-ptn': freshPtn } })).status,
+      ).toBe(204);
+      await drain.drainOnce();
+      expect(eventsOf(alive)).toBe('1');
+      // the link expires: the nonce of an expired link is dead too (no commerce hook, judged per use)
+      SQL(
+        `UPDATE commerce.parent_pay_link SET expires_at = now() - interval '1 second' WHERE order_id = '${orderId}' AND status = 'ACTIVE'`,
+      );
+      const expired = randomUUID();
+      expect(
+        (await post({ session_id: expired, events: [event()] }, { headers: { 'x-ptn': freshPtn } })).status,
+      ).toBe(204);
+      await drain.drainOnce();
+      expect(eventsOf(expired)).toBe('0');
+    });
+
     it('the counselor writes SERVER_AUTHORITATIVE events (enums only, no text); none for an opted-out applicant; the drain stores them with the closed names', async () => {
       const { s } = await paidStudent('tel-counselor');
       primary.queue = [said('Your documents go into the vault.')];
@@ -973,6 +1150,96 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
         '0',
       );
       expect(eventsOf(session)).toBe('0');
+    });
+
+    it('[reviewer M-2, U-2] an entry queued BEFORE the erasure and drained AFTER it writes nothing: no event, no session row, no applicant id anywhere (an entry of a live applicant and an anonymous one in the same batch are written)', async () => {
+      const gone = await signInOidc(h, 'GOOGLE', `sub-u2q-${randomUUID()}`, uniqueEmail('u2q'));
+      const stay = await signInOidc(h, 'GOOGLE', `sub-u2s-${randomUUID()}`, uniqueEmail('u2s'));
+      const [sGone, sStay, sAnon] = [randomUUID(), randomUUID(), randomUUID()];
+      // the drain is "behind": all three are queued and none is written yet
+      await drain.drainOnce();
+      for (const [session, token] of [
+        [sGone, gone.accessToken],
+        [sStay, stay.accessToken],
+        [sAnon, undefined],
+      ] as const)
+        expect(
+          (
+            await post(
+              { session_id: session, events: [event(), event({ name: 'signup_start' })] },
+              token === undefined ? {} : { token },
+            )
+          ).status,
+        ).toBe(204);
+      expect(await stream().length(TELEMETRY_STREAM)).toBe(6);
+      expect(
+        (await call(h, 'DELETE', '/api/v1/account', { token: gone.accessToken, body: { confirm: true } }))
+          .status,
+      ).toBe(204);
+      const out = await drain.drainOnce();
+      expect(out).toEqual({ written: 4, dropped: 2 });
+      expect(await stream().length(TELEMETRY_STREAM)).toBe(0);
+      expect(eventsOf(sGone)).toBe('0');
+      expect(SQL(`SELECT count(*) FROM tel.analytics_session WHERE session_id = '${sGone}'`)).toBe('0');
+      expect(
+        SQL(
+          `SELECT (SELECT count(*) FROM tel.user_behavior_event WHERE applicant_id = '${gone.applicantId}') + (SELECT count(*) FROM tel.analytics_session WHERE applicant_id = '${gone.applicantId}')`,
+        ),
+      ).toBe('0');
+      expect(eventsOf(sStay)).toBe('2');
+      expect(eventsOf(sAnon)).toBe('2');
+    });
+
+    it('[reviewer M-5] a counselor request that carries Sec-GPC: 1 records no server event (the answer is unchanged); the same request without it does', async () => {
+      const { s } = await paidStudent('tel-gpc');
+      const turn = (headers: Record<string, string>) =>
+        call(h, 'POST', '/api/v1/counselor/messages', {
+          token: s.accessToken,
+          body: { message: 'Where do documents go?' },
+          headers: { 'idempotency-key': randomUUID(), ...headers },
+        });
+      await drain.drainOnce();
+      primary.queue = [said('Your documents go into the vault.')];
+      const withGpc = await turn({ 'sec-gpc': '1' });
+      expect(withGpc.body['claim_validator_result']).toBe('PASSED');
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      await drain.drainOnce();
+      expect(
+        SQL(`SELECT count(*) FROM tel.user_behavior_event WHERE applicant_id = '${s.applicantId}'`),
+      ).toBe('0');
+      primary.queue = [said('Your documents go into the vault.')];
+      expect((await turn({})).body['claim_validator_result']).toBe('PASSED');
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      await drain.drainOnce();
+      expect(
+        SQL(`SELECT count(*) FROM tel.user_behavior_event WHERE applicant_id = '${s.applicantId}'`),
+      ).toBe('1');
+    });
+
+    it('[reviewer M-3] props past 16 keys or 1 KB are 400 at the door and nothing of them is queued; a full set of short enums is accepted and stored', async () => {
+      const session = randomUUID();
+      const before = await stream().length(TELEMETRY_STREAM);
+      const keys = (n: number, value: string) =>
+        Object.fromEntries(Array.from({ length: n }, (_, i) => [`k${String(i).padStart(2, '0')}`, value]));
+      expect((await post({ session_id: session, events: [event({ props: keys(17, 'v') })] })).status).toBe(
+        400,
+      );
+      expect((await post({ session_id: session, events: [event({ props: keys(300, 'v') })] })).status).toBe(
+        400,
+      );
+      const heavy = Object.fromEntries(
+        Array.from({ length: 16 }, (_, i) => [
+          `${'k'.repeat(29)}${String(i).padStart(2, '0')}`,
+          'v'.repeat(47),
+        ]),
+      );
+      expect((await post({ session_id: session, events: [event({ props: heavy })] })).status).toBe(400);
+      expect(await stream().length(TELEMETRY_STREAM)).toBe(before);
+      expect(
+        (await post({ session_id: session, events: [event({ props: keys(16, 'enum_value') })] })).status,
+      ).toBe(204);
+      await drain.drainOnce();
+      expect(eventsOf(session)).toBe('1');
     });
 
     it('[least privilege] the drain login can SET ROLE telemetry_writer and INSERT, can read nothing; the application role can run the upkeep functions; the monthly partitions exist', async () => {

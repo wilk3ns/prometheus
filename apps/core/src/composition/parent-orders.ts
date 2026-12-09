@@ -9,24 +9,26 @@ const PAID_STATES: ReadonlySet<string> = new Set(['PAID', 'PARTIALLY_REFUNDED', 
  * capability: it is hashed here (never stored or logged) and only the order's state and owner leave this adapter.
  */
 export class CommerceParentOrders implements ParentOrderPort, ParentOrderLookup {
-  private orders: Pick<OrderStore, 'findLink' | 'findOrder'> | undefined;
+  private orders: Pick<OrderStore, 'findLink' | 'findLinkById' | 'findOrder'> | undefined;
 
   constructor(private readonly now: () => Date) {}
 
   /** Commerce is composed after the engines that need it; no request is served before the boot has bound it. */
-  bind(orders: Pick<OrderStore, 'findLink' | 'findOrder'>): void {
+  bind(orders: Pick<OrderStore, 'findLink' | 'findLinkById' | 'findOrder'>): void {
     this.orders = orders;
   }
 
-  private store(): Pick<OrderStore, 'findLink' | 'findOrder'> {
+  private store(): Pick<OrderStore, 'findLink' | 'findLinkById' | 'findOrder'> {
     if (this.orders === undefined) throw new Error('parent orders used before commerce was composed');
     return this.orders;
   }
 
-  /** Feedback: the order the link belongs to, and whether THE PARENT paid it. */
+  /** Feedback and telemetry: the order the link belongs to, and what state the order and the link are in. */
   async resolve(token: string): Promise<
     | {
         readonly orderId: string;
+        readonly linkId: string;
+        readonly linkExpiresAt: Date;
         readonly applicantId: string;
         readonly paid: boolean;
         readonly open: boolean;
@@ -39,17 +41,30 @@ export class CommerceParentOrders implements ParentOrderPort, ParentOrderLookup 
     if (order === undefined || order.applicantId === null) return undefined;
     return {
       orderId: order.id,
+      linkId: link.linkId,
+      linkExpiresAt: link.expiresAt,
       applicantId: order.applicantId,
       paid: order.paidByRole === 'PARENT' && PAID_STATES.has(order.status),
-      open:
-        order.status === 'PENDING_PARENT' &&
-        link.status === 'ACTIVE' &&
-        link.expiresAt.getTime() > this.now().getTime(),
+      open: this.isLiveState(order.status, link),
     };
   }
 
-  async isOpen(orderId: string): Promise<boolean> {
+  private isLiveState(
+    orderStatus: string,
+    link: { readonly status: string; readonly expiresAt: Date },
+  ): boolean {
+    return (
+      orderStatus === 'PENDING_PARENT' &&
+      link.status === 'ACTIVE' &&
+      link.expiresAt.getTime() > this.now().getTime()
+    );
+  }
+
+  /** Telemetry: is THIS link still the live link of its order (a regenerated link revokes the old one while the order stays PENDING_PARENT)? */
+  async isLive(orderId: string, linkId: string): Promise<boolean> {
     const order = await this.store().findOrder(orderId);
-    return order?.status === 'PENDING_PARENT';
+    if (order === undefined) return false;
+    const link = await this.store().findLinkById(linkId);
+    return link !== undefined && link.orderId === orderId && this.isLiveState(order.status, link);
   }
 }

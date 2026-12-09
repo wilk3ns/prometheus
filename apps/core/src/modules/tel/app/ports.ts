@@ -6,18 +6,31 @@ export interface TelemetrySink {
   write(records: readonly TelemetryRecord[]): Promise<{ readonly rejected: number }>;
 }
 
-/** The applicant's analytics switch (`identity.applicant.analytics_opt_out`). */
+/** The applicant's analytics switch (`identity.applicant.analytics_opt_out`), READ here; identity owns the write (`PATCH /me/privacy`). */
 export interface AnalyticsOptOutPort {
   isOptedOut(applicantId: string): Promise<boolean>;
-  set(applicantId: string, optOut: boolean): Promise<void>;
+}
+
+/** Which of the given applicants still exist (an erased applicant is gone: nothing may be stored about it, U-2). */
+export interface ApplicantDirectory {
+  existing(applicantIds: readonly string[]): Promise<ReadonlySet<string>>;
 }
 
 /** The parent's pay link and the order behind it. */
 export interface ParentOrderLookup {
-  /** The order a pay-link token opens, and whether it is still waiting for the parent. */
-  resolve(token: string): Promise<{ readonly orderId: string; readonly open: boolean } | undefined>;
-  /** Whether an order is still waiting for the parent (not paid, not revoked or closed). */
-  isOpen(orderId: string): Promise<boolean>;
+  /** The order and the link a pay-link token opens, when the link is the live one of an order that waits for the parent. */
+  resolve(token: string): Promise<
+    | {
+        readonly orderId: string;
+        readonly linkId: string;
+        /** When the link stops being live: a nonce never outlives it. */
+        readonly linkExpiresAt: Date;
+        readonly open: boolean;
+      }
+    | undefined
+  >;
+  /** Whether THIS link of the order is still the live one: the order waits for the parent, the link is ACTIVE and has not expired. */
+  isLive(orderId: string, linkId: string): Promise<boolean>;
 }
 
 /** The maintenance functions the application role may run (`tel.*` SECURITY DEFINER functions of migration 0017). */

@@ -588,10 +588,18 @@ export class KyselyOrderStore implements OrderStore {
   }
 
   async findLink(tokenSha256: string): Promise<PayLinkView | undefined> {
+    return this.linkWhere('token_sha256', tokenSha256);
+  }
+
+  async findLinkById(linkId: string): Promise<PayLinkView | undefined> {
+    return this.linkWhere('id', linkId);
+  }
+
+  private async linkWhere(column: 'token_sha256' | 'id', value: string): Promise<PayLinkView | undefined> {
     const r = await this.db
       .selectFrom('commerce.parent_pay_link')
       .select(['id', 'order_id', 'status', 'expires_at'])
-      .where('token_sha256', '=', tokenSha256)
+      .where(column, '=', value)
       .executeTakeFirst();
     return r === undefined
       ? undefined

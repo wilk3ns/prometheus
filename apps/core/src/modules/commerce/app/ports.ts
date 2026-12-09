@@ -228,6 +228,8 @@ export interface OrderStore {
   findOrderByIntent(intentId: string): Promise<OrderView | undefined>;
   openOrderIds(applicantId: string, scope?: OpenOrderScope): Promise<string[]>;
   findLink(tokenSha256: string): Promise<PayLinkView | undefined>;
+  /** The same link by its id (a read; the telemetry engine asks whether a nonce's link is still the live one). */
+  findLinkById(linkId: string): Promise<PayLinkView | undefined>;
   /** T-REGEN: revokes the active link, inserts a fresh one and moves the order window (<= 3 revocations, <= 48 h). */
   regenerateLink(orderId: string, applicantId: string, tokenSha256: string): Promise<RegenOutcome>;
   /** T-PAYCHECKOUT (S-2b): honours the confirmed offer (no re-price) and writes the checkout logs. */

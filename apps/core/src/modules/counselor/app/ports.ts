@@ -155,6 +155,8 @@ export interface TurnRequest {
   readonly locale: Locale;
   /** Already PII-scrubbed. */
   readonly scrubbedText: string;
+  /** The web request carried `Sec-GPC: 1`: the browser says the visitor does not consent to analytics (never set for Telegram). */
+  readonly globalPrivacyControl?: boolean;
 }
 
 /**
@@ -166,6 +168,7 @@ export interface CounselorEventsPort {
     applicantId: string,
     name: 'counselor_turn' | 'counselor_short_circuit' | 'counselor_throttled',
     props: Readonly<Record<string, string>>,
+    signals: { readonly globalPrivacyControl: boolean },
   ): void;
 }
 

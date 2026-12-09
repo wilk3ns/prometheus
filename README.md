@@ -53,16 +53,19 @@ not correctness; the step keeps a restored database from serving blueprints comp
 
 - **`modules/fb`** (`/api/v1/feedback/*`): the server signs a `_feedback_prompt` (HMAC-SHA256 token, 30 min, bound to ONE applicant, subject and surface; key `feedback_prompt_hmac_key`)
   only when the sacred paths allow it (deadline < 72 h, never paid, Scenario A / refund, Day-0 REJECTED, an error screen) and the anti-fatigue rules allow it (1 per session, 2 per rolling 7 days,
-  14 days per surface, dismiss back-off 7 d -> 30 d -> season). `POST /feedback` takes the answer once (the first answer stands, rows are insert-only under the `app_core` grants), the comment is
-  scrubbed (kernel `redactSensitiveText`: card, CVV, JWT, `/p/*`, password, MRZ, IBAN, FIN, passport, e-mail, phone) and cut to 350 characters BEFORE the database. Every IDOR (foreign prompt, foreign id,
+  14 days per surface, dismiss back-off 7 d -> 30 d -> season). `POST /feedback` takes the answer once (the first answer stands, rows are insert-only under the `app_core` grants), the comment AND the route are
+  scrubbed (kernel `redactSensitiveText`: card, CVV, JWT, `/p/*`, password, MRZ, IBAN, FIN, passport, e-mail, phone; separators `/ _ , .` and middle dots, digits of any script and Cyrillic look-alike letters are read as their ASCII forms)
+  and the comment is cut to 350 characters BEFORE the database. Every IDOR (foreign prompt, foreign id,
   unowned subject) is the same 404. The parent has no session: `POST /feedback/parent/start` (pay-link token in the body, order must be PAID by the parent) sets the `pm_pfb` cookie
-  (`HttpOnly; Secure; SameSite=Strict`, 15 min, stored as a hash), `POST /feedback/parent` spends it once (`410 LINK_GONE` on a replay). The CB-04 household bridge (`phone_hmac`, `card_fingerprint_hmac`) is
+  (`HttpOnly; Secure; SameSite=Strict`, 15 min, stored as a hash; at most 5 tokens per paid link, 429 after that; the hourly `fb` upkeep deletes tokens expired more than a day ago), `POST /feedback/parent` spends it once (`410 LINK_GONE` on a replay).
+  The dismiss ladder (7 d, 30 d, the season) is idempotent (a replayed token never climbs it), an answer does not reset it, a new season does; a suppression gives the session's one slot back. The CB-04 household bridge (`phone_hmac`, `card_fingerprint_hmac`) is
   copied from the applicant's own `commerce.fraud_identity_signal` at insert. FIN-FB-01: no model call exists in the module (and `chk_outbox_feedback_free` backs it in the database).
-- **`modules/tel`** (`POST /api/v1/telemetry/events`, `POST /api/v1/telemetry/parent-session`, `PATCH /api/v1/me/privacy`): > 16 KB is 413, > 20 events, a client-claimed `SERVER_AUTHORITATIVE`, a server-only
-  event name, free text or PII (`assertZeroPiiOrSecrets`, the same detector as the feedback scrubber) is 400; paths go through `normalizeRoutePath` (`/p/[REDACTED]`, ids). Accepted events are appended to
+- **`modules/tel`** (`POST /api/v1/telemetry/events`, `POST /api/v1/telemetry/parent-session`; the `analytics_opt_out` switch `PATCH /api/v1/me/privacy` is identity's, `tel` only reads it): > 16 KB is 413, > 20 events, more than 16 props or 1 KB of them,
+  a client-claimed `SERVER_AUTHORITATIVE`, a server-only event name, free text or PII (`assertZeroPiiOrSecrets`, the same detector as the feedback scrubber) is 400; paths go through `normalizeRoutePath` (`/p/[REDACTED]`, ids). Accepted events are appended to
   the Valkey stream `telemetry:ingest` (`MAXLEN 50000`); a 3 s drain (`CORE_TELEMETRY_DRAIN_INTERVAL_MS`, `0` disables) writes them as `telemetry_writer` through the LOGIN role `tel_ingest_login`
   (`SET LOCAL ROLE`, INSERT only, `ON CONFLICT DO NOTHING`, connected lazily: a missing role degrades the drain, never the boot; run `pnpm db:dev-roles`). An opted-out applicant, a `Sec-GPC: 1` visitor and a dead
-  parent nonce (`x-ptn`: opaque, minted from the pay link, dies when the order leaves `PENDING_PARENT`) are dropped with the same 204. `x-analytics-session` on a sign-in stitches the pre-auth session
+  parent nonce (`x-ptn`: opaque, bound to ONE pay link, live while the order is `PENDING_PARENT` and that link is ACTIVE and unexpired, judged on every use; it never outlives min(24 h, the link)) are dropped with the same 204. A counselor request
+  that carries `Sec-GPC: 1` records no server event either. The drain validates every stream entry (an invalid one is dropped and counted), drops the entries of an applicant who was erased while they queued (U-2) and logs a P2 when the oldest entry is older than 60 s. `x-analytics-session` on a sign-in stitches the pre-auth session
   (`tel.fn_stitch_session_applicant`, refused for an opted-out applicant). The 60 s sweep runs the upkeep (partitions ahead, 90 d / 180 d purge, `REFRESH ... CONCURRENTLY` every 5 min).
 - **Counselor wiring:** the web answer carries `_feedback_prompt` only for a `PASSED` / `REPAIRED` model answer (never HUMAN_ESCALATED, FALLBACK_SAFE, BLOCKED); every turn emits a SERVER_AUTHORITATIVE
   `counselor_turn` / `counselor_short_circuit` / `counselor_throttled` event with enum properties only.

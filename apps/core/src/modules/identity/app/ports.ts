@@ -155,6 +155,8 @@ export interface IdentityStore {
   completeProfile(write: CompletionWrite): Promise<boolean>;
   updateProfile(applicantId: string, patch: ProfilePatch): Promise<ApplicantRow | undefined>;
   appendConsents(applicantId: string, records: readonly ConsentRecordWrite[]): Promise<void>;
+  /** The analytics switch (`analytics_opt_out`): the person's own flag, written only here; the telemetry engine reads it. False when the applicant is gone. */
+  setAnalyticsOptOut(applicantId: string, optOut: boolean): Promise<boolean>;
   /** Latest consent record of `kind` (append-only history; the newest decides). */
   latestConsent(applicantId: string, kind: ConsentKind): Promise<{ readonly granted: boolean } | undefined>;
   setTelegramLink(applicantId: string, tokenSha256: string, expiresAt: Date): Promise<void>;

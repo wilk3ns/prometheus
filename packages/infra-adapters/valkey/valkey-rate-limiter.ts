@@ -52,6 +52,10 @@ export class ValkeyRateLimiter implements RateLimitPort {
     return (await this.client.exists(`${this.prefix}cd:${key}`)) === 1;
   }
 
+  async endCooldown(key: string): Promise<void> {
+    await this.client.del(`${this.prefix}cd:${key}`);
+  }
+
   async close(): Promise<void> {
     await this.client.quit();
   }

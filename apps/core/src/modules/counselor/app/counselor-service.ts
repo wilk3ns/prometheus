@@ -62,6 +62,17 @@ export interface CounselorServiceDeps {
 export class CounselorService {
   constructor(private readonly d: CounselorServiceDeps) {}
 
+  /** A SERVER_AUTHORITATIVE event of this turn; the request's Global Privacy Control signal travels with it (the telemetry engine honours it). */
+  private emitEvent(
+    req: TurnRequest,
+    name: Parameters<CounselorEventsPort['emit']>[1],
+    props: Readonly<Record<string, string>>,
+  ): void {
+    this.d.events?.emit(req.applicantId, name, props, {
+      globalPrivacyControl: req.globalPrivacyControl === true,
+    });
+  }
+
   async answerTurn(req: TurnRequest): Promise<TurnResult> {
     const state = await this.d.store.readState(req.applicantId, req.inboundKey);
     if (state.answered !== null) return this.reply(req, state, state.answered, false);
@@ -74,7 +85,7 @@ export class CounselorService {
           scrubbedText: req.scrubbedText,
         });
       this.d.log({ event: 'COUNSELOR_TAKEOVER_SHORT_CIRCUIT', calls: 0 });
-      this.d.events?.emit(req.applicantId, 'counselor_short_circuit', {
+      this.emitEvent(req, 'counselor_short_circuit', {
         reason: 'human_takeover',
         channel: channelProp(req),
       });
@@ -87,7 +98,7 @@ export class CounselorService {
       60,
     );
     if (!burst.allowed) {
-      this.d.events?.emit(req.applicantId, 'counselor_throttled', {
+      this.emitEvent(req, 'counselor_throttled', {
         reason: 'burst',
         channel: channelProp(req),
       });
@@ -126,7 +137,7 @@ export class CounselorService {
         });
         return this.finish(req, state, [], { text: this.staticFallback(req), result: 'FALLBACK_SAFE' });
       }
-      this.d.events?.emit(req.applicantId, 'counselor_throttled', {
+      this.emitEvent(req, 'counselor_throttled', {
         reason: admission.reason.toLowerCase(),
         channel: channelProp(req),
       });
@@ -248,7 +259,7 @@ export class CounselorService {
       modelServed: served ?? null,
       grounded,
     });
-    this.d.events?.emit(req.applicantId, 'counselor_turn', {
+    this.emitEvent(req, 'counselor_turn', {
       result: stored.result.toLowerCase(),
       channel: channelProp(req),
     });

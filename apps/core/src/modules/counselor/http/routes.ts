@@ -49,6 +49,7 @@ export function counselorRoutes(deps: {
           inboundKey: `web:in:${applicantId}:${key}`,
           locale: await deps.facts.language(applicantId),
           scrubbedText: deps.scrub(body.message),
+          globalPrivacyControl: c.req.header('sec-gpc') === '1',
         });
         switch (result.kind) {
           case 'REPLY': {

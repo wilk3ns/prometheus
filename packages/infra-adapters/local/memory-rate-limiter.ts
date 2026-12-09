@@ -36,6 +36,11 @@ export class MemoryRateLimiter implements RateLimitPort {
     return Promise.resolve((this.cooldowns.get(key) ?? 0) > this.now());
   }
 
+  endCooldown(key: string): Promise<void> {
+    this.cooldowns.delete(key);
+    return Promise.resolve();
+  }
+
   close(): Promise<void> {
     return Promise.resolve();
   }

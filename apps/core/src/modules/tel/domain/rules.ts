@@ -84,7 +84,7 @@ export function utcDayStart(at: Date): Date {
   return new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate()));
 }
 
-/** What the drain stores for one event (one stream entry). */
+/** What the drain stores for one event (one stream entry; its zod twin is `TelemetryRecordSchema`). */
 export interface TelemetryRecord {
   readonly session: {
     readonly sessionId: string;

@@ -5,6 +5,7 @@ import type { CounselorEventsPort } from '../modules/counselor/index.js';
 import type { AccessTokenPort, IdentityStore, SignedInHook } from '../modules/identity/index.js';
 import {
   KyselyAnalyticsOptOut,
+  KyselyApplicantDirectory,
   KyselyTelemetryMaintenance,
   KyselyTelemetrySink,
   TelemetryDrain,
@@ -70,7 +71,14 @@ export function wireTelemetry(deps: {
   const drain =
     adapters.telemetryStream === undefined
       ? undefined
-      : new TelemetryDrain({ stream: adapters.telemetryStream, sink, rateLimit: adapters.rateLimit, log });
+      : new TelemetryDrain({
+          stream: adapters.telemetryStream,
+          sink,
+          applicants: new KyselyApplicantDirectory(db),
+          rateLimit: adapters.rateLimit,
+          now: () => deps.clock.now(),
+          log,
+        });
   const identify = async (authorization: string | undefined): Promise<string | undefined> => {
     const match =
       authorization === undefined ? null : /^Bearer ([A-Za-z0-9._-]{20,4096})$/.exec(authorization);
@@ -84,8 +92,8 @@ export function wireTelemetry(deps: {
     drain,
     upkeep: new TelemetryUpkeep({ maintenance, rateLimit: adapters.rateLimit }),
     counselorEvents: {
-      emit: (applicantId, name, props) => {
-        void service.emitServerEvent(applicantId, name, props);
+      emit: (applicantId, name, props, signals) => {
+        void service.emitServerEvent(applicantId, name, props, signals);
       },
     },
     onSignedIn: async (applicantId, analyticsSessionId) => {

@@ -16,6 +16,10 @@ export const TelemetryPropValue = z.union([
 ]);
 export type TelemetryPropValue = z.infer<typeof TelemetryPropValue>;
 
+/** At most 16 properties and 1 KB of them: far below the database's 2 KB `props_json` CHECK, so a record that passed the gate can always be stored. */
+export const TELEMETRY_MAX_PROPS = 16;
+export const TELEMETRY_MAX_PROPS_BYTES = 1024;
+
 export const TelemetryEventName = z.string().regex(/^[a-z][a-z0-9_]{2,63}$/);
 
 export const TelemetryEventIn = z.strictObject({
@@ -24,7 +28,15 @@ export const TelemetryEventIn = z.strictObject({
   /** When the event happened on the client; the server clamps it to a window around its own clock. */
   occurred_at: z.iso.datetime().optional(),
   path: z.string().max(512).optional(),
-  props: z.record(TelemetryPropKey, TelemetryPropValue).optional(),
+  props: z
+    .record(TelemetryPropKey, TelemetryPropValue)
+    .refine((props) => Object.keys(props).length <= TELEMETRY_MAX_PROPS, {
+      message: `at most ${TELEMETRY_MAX_PROPS} properties`,
+    })
+    .refine((props) => new TextEncoder().encode(JSON.stringify(props)).length <= TELEMETRY_MAX_PROPS_BYTES, {
+      message: `properties are at most ${TELEMETRY_MAX_PROPS_BYTES} bytes`,
+    })
+    .optional(),
   authority: z.enum(['CLIENT', 'SERVER_AUTHORITATIVE']).optional(),
 });
 export type TelemetryEventIn = z.infer<typeof TelemetryEventIn>;
@@ -53,10 +65,6 @@ export const TelemetryBatch = z.strictObject({
   events: z.array(TelemetryEventIn).min(1).max(TELEMETRY_MAX_EVENTS),
 });
 export type TelemetryBatch = z.infer<typeof TelemetryBatch>;
-
-/** `PATCH /api/v1/me/privacy`: the one analytics switch of the student. */
-export const PrivacyPatchRequest = z.strictObject({ analytics_opt_out: z.boolean() });
-export type PrivacyPatchRequest = z.infer<typeof PrivacyPatchRequest>;
 
 /** `POST /api/v1/telemetry/parent-session`: a parent's pay-link capability token buys an opaque nonce for their page's events. */
 export const ParentSessionRequest = z.strictObject({ token: z.string().min(16).max(256) });

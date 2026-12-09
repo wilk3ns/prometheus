@@ -1,6 +1,6 @@
 import type { Database } from '@prometheus/db';
 import { sql } from 'kysely';
-import type { AnalyticsOptOutPort, TelemetryMaintenance } from '../app/ports.js';
+import type { AnalyticsOptOutPort, ApplicantDirectory, TelemetryMaintenance } from '../app/ports.js';
 
 /** The `tel.*` SECURITY DEFINER functions of migration 0017 that `app_core` may execute (partition upkeep, view refresh, session stitch). */
 export class KyselyTelemetryMaintenance implements TelemetryMaintenance {
@@ -36,7 +36,7 @@ export class KyselyTelemetryMaintenance implements TelemetryMaintenance {
   }
 }
 
-/** The one analytics switch of an applicant. */
+/** The one analytics switch of an applicant (READ here: identity owns the write, `PATCH /me/privacy`). */
 export class KyselyAnalyticsOptOut implements AnalyticsOptOutPort {
   constructor(private readonly db: Database) {}
 
@@ -48,10 +48,20 @@ export class KyselyAnalyticsOptOut implements AnalyticsOptOutPort {
     // an unknown applicant is treated as opted out: nothing is recorded for it
     return r === undefined || r.analytics_opt_out;
   }
+}
 
-  async set(applicantId: string, optOut: boolean): Promise<void> {
-    await sql`UPDATE identity.applicant SET analytics_opt_out = ${optOut} WHERE id = ${applicantId}::uuid`.execute(
-      this.db,
-    );
+/** Which applicants still exist (read from `identity.applicant` by primary key, as `KyselyAnalyticsOptOut` does). */
+export class KyselyApplicantDirectory implements ApplicantDirectory {
+  constructor(private readonly db: Database) {}
+
+  async existing(applicantIds: readonly string[]): Promise<ReadonlySet<string>> {
+    if (applicantIds.length === 0) return new Set();
+    const rows = (
+      await sql<{ id: string }>`
+        SELECT id FROM identity.applicant WHERE id = ANY(${sql.val([...applicantIds])}::uuid[])`.execute(
+        this.db,
+      )
+    ).rows;
+    return new Set(rows.map((r) => r.id));
   }
 }

@@ -7,11 +7,13 @@ import {
   FeedbackService,
   decideFatigue,
   counselorReplyRatable,
-  recordAnswered,
   recordDismiss,
   recordPrompt,
   sacredSuppression,
   scrubFeedbackComment,
+  scrubFeedbackRoute,
+  FeedbackUpkeep,
+  PARENT_TOKENS_PER_ORDER,
   signPrompt,
   verifyPrompt,
   type FatigueState,
@@ -88,7 +90,7 @@ describe('[T6-M-B2] anti-fatigue rules (ENG-T6 5.2)', () => {
     expect(ask(s, 'docs.verdict', new Date(NOW.getTime() + DAY))).toBeNull();
   });
 
-  it('a dismissal backs off 7 days, then 30 days, then the season; an answer starts the ladder over', () => {
+  it('a dismissal backs off 7 days, then 30 days, then the season; only a new season starts the ladder over', () => {
     let s = recordDismiss(FRESH_FATIGUE, season, NOW);
     expect(s.dismissLevel).toBe(1);
     expect(ask(s, 'x.surface', new Date(NOW.getTime() + 6 * DAY))).toBe('DISMISSED');
@@ -102,7 +104,40 @@ describe('[T6-M-B2] anti-fatigue rules (ENG-T6 5.2)', () => {
     expect(ask(s, 'x.surface', new Date(NOW.getTime() + 300 * DAY))).toBe('DISMISSED');
     // a NEW season ends a season-long dismissal
     expect(decideFatigue(s, 'x.surface', '2028-FALL', new Date(NOW.getTime() + 300 * DAY))).toBeNull();
-    expect(recordAnswered(s)).toMatchObject({ dismissLevel: 0, dismissUntil: null });
+  });
+
+  it('[architect TQ1/L-1] a dismissal is idempotent: a replayed token while backed off changes nothing, so a token can never climb the ladder by itself', () => {
+    const once = recordDismiss(FRESH_FATIGUE, season, NOW);
+    const replay = recordDismiss(once, season, new Date(NOW.getTime() + 2 * DAY));
+    expect(replay).toEqual(once);
+    expect(replay.dismissLevel).toBe(1);
+    // the same at level 2 (30 days) and at level 3 (the season): nothing climbs while backed off
+    const later = new Date(NOW.getTime() + 8 * DAY);
+    const two = recordDismiss(once, season, later);
+    expect(two.dismissLevel).toBe(2);
+    expect(recordDismiss(two, season, new Date(later.getTime() + DAY))).toEqual(two);
+    const three = recordDismiss(two, season, new Date(later.getTime() + 31 * DAY));
+    expect(three.dismissLevel).toBe(3);
+    expect(recordDismiss(three, season, new Date(later.getTime() + 500 * DAY))).toEqual(three);
+  });
+
+  it("[architect TQ1/L-1] levels 1 and 2 do not carry into a new season either: the ladder is the active season's", () => {
+    const lvl2 = recordDismiss(
+      recordDismiss(FRESH_FATIGUE, season, NOW),
+      season,
+      new Date(NOW.getTime() + 8 * DAY),
+    );
+    expect(lvl2.dismissLevel).toBe(2);
+    const nextSeason = new Date(NOW.getTime() + 9 * DAY);
+    expect(decideFatigue(lvl2, 'x.surface', '2028-FALL', nextSeason)).toBeNull();
+    expect(decideFatigue(lvl2, 'x.surface', season, nextSeason)).toBe('DISMISSED');
+    // a prompt in the new season stores the reset; a dismissal there starts at level 1 again
+    expect(recordPrompt(lvl2, 'x.surface', '2028-FALL', nextSeason)).toMatchObject({
+      seasonCode: '2028-FALL',
+      dismissLevel: 0,
+      dismissUntil: null,
+    });
+    expect(recordDismiss(lvl2, '2028-FALL', nextSeason).dismissLevel).toBe(1);
   });
 
   it('the constants are the spec numbers', () => {
@@ -212,9 +247,16 @@ class MemoryStore implements FeedbackStore {
   insertImplicit() {
     return Promise.resolve();
   }
-  insertParentToken(row: { sha256: string; applicantId: string; orderId: string }) {
+  insertParentToken(row: { sha256: string; applicantId: string; orderId: string; maxPerOrder: number }) {
+    const held = [...this.tokens.values()].filter((t) => t.orderId === row.orderId).length;
+    if (held >= row.maxPerOrder) return Promise.resolve(false);
     this.tokens.set(row.sha256, { applicantId: row.applicantId, orderId: row.orderId, used: false });
-    return Promise.resolve();
+    return Promise.resolve(true);
+  }
+  purged = 0;
+  purgeParentTokens() {
+    this.purged += 1;
+    return Promise.resolve(3);
   }
   consumeParentToken(sha256: string) {
     const t = this.tokens.get(sha256);
@@ -232,6 +274,7 @@ const idGen = (): IdGen => {
 function service(
   over: { facts?: Partial<SacredFacts>; owns?: boolean; session?: () => boolean; paid?: boolean } = {},
 ) {
+  const released: string[] = [];
   const store = new MemoryStore();
   const facts = {
     deadlinePanic: false,
@@ -252,12 +295,16 @@ function service(
             : undefined,
         ),
     },
-    sessionGate: { claim: () => Promise.resolve(over.session?.() ?? true) },
+    sessionGate: {
+      claim: () => Promise.resolve(over.session?.() ?? true),
+      release: (sessionId) => (released.push(sessionId), Promise.resolve()),
+    },
     rateLimit: {
       hit: () => Promise.resolve({ allowed: true, retryAfterSeconds: 0 }),
       peek: () => Promise.resolve({ allowed: true, retryAfterSeconds: 0 }),
       startCooldown: () => Promise.resolve(true),
       cooldownActive: () => Promise.resolve(false),
+      endCooldown: () => Promise.resolve(),
       close: () => Promise.resolve(),
     },
     ids: idGen(),
@@ -265,7 +312,7 @@ function service(
     promptKey: KEY,
     seasonCode: '2027-FALL',
   });
-  return { svc, store };
+  return { svc, store, released };
 }
 
 describe('[T6-M-B2][FIN-FB-01] FeedbackService (in memory)', () => {
@@ -375,6 +422,50 @@ describe('[T6-M-B2][FIN-FB-01] FeedbackService (in memory)', () => {
     ).toBe('COUNSELOR_REPLY');
   });
 
+  it('[architect L-2] a suppression gives the session slot back; an offer gives nothing back', async () => {
+    const { svc, released } = service();
+    await svc.eligibility(APPLICANT, 'sess-A', req); // offered: the slot is spent
+    expect(released).toEqual([]);
+    // the same surface is now on cooldown: SURFACE_COOLDOWN, and the session of that request keeps its slot
+    expect((await svc.eligibility(APPLICANT, 'sess-B', req)).suppressed_reason).toBe('SURFACE_COOLDOWN');
+    expect(released).toEqual(['sess-B']);
+    // a sacred-path suppression never claimed a slot, so there is nothing to give back
+    const sacred = service({ facts: { prePaid: true } });
+    expect((await sacred.svc.eligibility(APPLICANT, 'sess-C', req)).suppressed_reason).toBe('PRE_PAID');
+    expect(sacred.released).toEqual([]);
+  });
+
+  it('[architect TQ1] an answer does not touch the dismiss ladder; a replayed dismiss token does not climb it', async () => {
+    const { svc, store } = service();
+    const token = (await svc.eligibility(APPLICANT, 's', req)).prompt?.token ?? '';
+    await svc.dismiss(APPLICANT, token);
+    const level1 = store.fatigue.get(APPLICANT);
+    expect(level1?.dismissLevel).toBe(1);
+    await svc.dismiss(APPLICANT, token);
+    await svc.dismiss(APPLICANT, token);
+    expect(store.fatigue.get(APPLICANT)).toEqual(level1);
+    await svc.submit(APPLICANT, { prompt: token, sentiment: 'UP' });
+    expect(store.fatigue.get(APPLICANT)).toEqual(level1);
+  });
+
+  it('[reviewer H-1] the route is read by the same detector as the comment: an e-mail, a card, a bearer token and an IBAN in it never reach the store', async () => {
+    const { svc, store } = service();
+    const token = (await svc.eligibility(APPLICANT, 's', req)).prompt?.token ?? '';
+    await svc.submit(APPLICANT, { prompt: token, sentiment: 'UP', route: '/x/john@example.com' });
+    expect(store.events[0]?.route).toBe('/x/[EMAIL]');
+  });
+
+  it('[reviewer M-6] a paid link buys at most 5 tokens; the sixth is a 429 and stores nothing', async () => {
+    const { svc, store } = service();
+    for (let i = 0; i < PARENT_TOKENS_PER_ORDER; i += 1)
+      await svc.startParent('1.1.1.1', 'good-link-token-123456');
+    expect(store.tokens.size).toBe(PARENT_TOKENS_PER_ORDER);
+    await expect(svc.startParent('1.1.1.1', 'good-link-token-123456')).rejects.toMatchObject({
+      code: 'RATE_LIMITED',
+    });
+    expect(store.tokens.size).toBe(PARENT_TOKENS_PER_ORDER);
+  });
+
   it('dismiss backs the student off: the next offer is DISMISSED', async () => {
     const { svc } = service();
     const token = (await svc.eligibility(APPLICANT, 's', req)).prompt?.token ?? '';
@@ -415,5 +506,48 @@ describe('[T6-M-B2][FIN-FB-01] FeedbackService (in memory)', () => {
     await expect(
       service({ paid: false }).svc.startParent('1.1.1.1', 'good-link-token-123456'),
     ).rejects.toMatchObject({ code: 'LINK_GONE' });
+  });
+});
+
+describe('[T6-M-B2-C1][reviewer H-1] scrubFeedbackRoute', () => {
+  it.each([
+    ['/x/john@example.com', '/x/[EMAIL]'],
+    ['/a/4111 1111 1111 1111', '/a/[CARD]'],
+    ['/pay/Bearer eyJhbGciOiJIUzI1NiJ9.abcdefghij.klmnopqrst', '/pay/[TOKEN]'],
+    ['/iban/AZ21NABZ00000000137010001944', '/iban/:token'],
+    ['/iban/AZ21 NABZ 0000 0000 1370 1000 1944', '/iban/[IBAN]'],
+    ['/me/050 123 45 67', '/me/[PHONE]'],
+    ['/p/Zm9vYmFyYmF6cXV4YWJj?x=1', '/p/[REDACTED]'],
+  ])('%s is stored as %s', (route, stored) => {
+    expect(scrubFeedbackRoute(route)).toBe(stored);
+  });
+
+  it('CONTROL: a plain route is stored as the normaliser leaves it; blank and absent are null', () => {
+    expect(scrubFeedbackRoute('/wiki/programs/polimi-cs?token=abc#frag')).toBe('/wiki/programs/polimi-cs');
+    expect(scrubFeedbackRoute('/orders/0190a4f2-7b3c-7cde-8f12-0123456789ab/receipt')).toBe(
+      '/orders/:id/receipt',
+    );
+    expect(scrubFeedbackRoute(undefined)).toBeNull();
+  });
+});
+
+describe('[T6-M-B2-C1][reviewer M-6] FeedbackUpkeep', () => {
+  it('purges expired parent tokens once per cluster-hour (the cooldown is claimed first)', async () => {
+    const store = new MemoryStore();
+    const claimed = new Set<string>();
+    const upkeep = new FeedbackUpkeep({
+      store,
+      rateLimit: {
+        hit: () => Promise.resolve({ allowed: true, retryAfterSeconds: 0 }),
+        peek: () => Promise.resolve({ allowed: true, retryAfterSeconds: 0 }),
+        startCooldown: (k) => Promise.resolve(!claimed.has(k) && (claimed.add(k), true)),
+        cooldownActive: () => Promise.resolve(false),
+        endCooldown: () => Promise.resolve(),
+        close: () => Promise.resolve(),
+      },
+    });
+    expect(await upkeep.run()).toEqual({ tokensPurged: 3 });
+    expect(await upkeep.run()).toEqual({ tokensPurged: 0 });
+    expect(store.purged).toBe(1);
   });
 });

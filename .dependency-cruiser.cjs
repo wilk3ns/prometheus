@@ -134,6 +134,14 @@ module.exports = {
       },
     },
     {
+      name: 'fb-spends-nothing',
+      comment:
+        'FIN-FB-01: the feedback engine makes no model call and writes no economics row; the router, the economics port and the ledger stores all live in packages/ai (the database CHECK chk_outbox_feedback_free is the second wall)',
+      severity: 'error',
+      from: { path: '^apps/core/src/modules/fb/' },
+      to: { path: '^packages/ai/' },
+    },
+    {
       name: 'claim-validator-is-pure',
       comment:
         'the shared claim validator is pure: it imports nothing from the workspace (no kernel, no contracts, no I/O ports)',

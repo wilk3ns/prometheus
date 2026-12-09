@@ -1,11 +1,6 @@
-import {
-  ParentSessionRequest,
-  PrivacyPatchRequest,
-  TELEMETRY_MAX_BODY_BYTES,
-  TelemetryBatch,
-} from '@prometheus/contracts';
+import { ParentSessionRequest, TELEMETRY_MAX_BODY_BYTES, TelemetryBatch } from '@prometheus/contracts';
 import { readBody } from '../../../http/body.js';
-import { principal, type RouteSpec } from '../../../http/context.js';
+import type { RouteSpec } from '../../../http/context.js';
 import type { TelemetryService } from '../app/telemetry-service.js';
 
 export interface TelemetryRouteDeps {
@@ -18,8 +13,8 @@ export interface TelemetryRouteDeps {
 
 /**
  * `POST /api/v1/telemetry/events` (public: a landing page has no session; > 16 KB is 413, > 20 events or a malformed one is 400),
- * `POST /api/v1/telemetry/parent-session` (a parent's pay-link token buys the opaque nonce their page sends as `x-ptn`),
- * `PATCH /api/v1/me/privacy` (the `analytics_opt_out` switch).
+ * `POST /api/v1/telemetry/parent-session` (a parent's pay-link token buys the opaque nonce their page sends as `x-ptn`).
+ * The `analytics_opt_out` switch (`PATCH /api/v1/me/privacy`) belongs to identity; this module only reads it.
  * The ingest answers 204 for an accepted batch and for a dropped one alike: a visitor cannot tell the two apart.
  */
 export function telemetryRoutes(deps: TelemetryRouteDeps): RouteSpec[] {
@@ -51,18 +46,6 @@ export function telemetryRoutes(deps: TelemetryRouteDeps): RouteSpec[] {
         return c.json({
           ptn: await deps.service.mintParentNonce(c.get('clientIp') ?? 'unknown', body.token),
         });
-      },
-    },
-    {
-      method: 'PATCH',
-      path: '/api/v1/me/privacy',
-      audience: 'app',
-      bodyLimitBytes: 1024,
-      handler: async (c) => {
-        const { applicantId } = principal(c);
-        const body = await readBody(c, PrivacyPatchRequest);
-        await deps.service.setOptOut(applicantId, body.analytics_opt_out);
-        return c.json({ analytics_opt_out: body.analytics_opt_out });
       },
     },
   ];

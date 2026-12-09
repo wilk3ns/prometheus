@@ -16,5 +16,7 @@ export interface RateLimitPort {
   startCooldown(key: string, ttlMs: number): Promise<boolean>;
   /** Whether cooldown `key` is running. */
   cooldownActive(key: string): Promise<boolean>;
+  /** Ends cooldown `key` now (a claim that turned out not to be needed is given back); a no-op when it is not running. */
+  endCooldown(key: string): Promise<void>;
   close(): Promise<void>;
 }

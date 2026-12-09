@@ -1,4 +1,11 @@
-import { redactSensitiveText, truncateCodePoints } from '@prometheus/kernel';
+import {
+  normalizeRoutePath,
+  redactSensitiveText,
+  truncateCodePoints,
+  MAX_ROUTE_CHARS,
+} from '@prometheus/kernel';
+
+const PAY_LINK_PLACEHOLDER = '/p/[REDACTED]';
 
 /** The longest comment the database keeps (`comment_redacted varchar(350)`). */
 export const MAX_COMMENT_CHARS = 350;
@@ -13,4 +20,21 @@ export function scrubFeedbackComment(raw: string | undefined): string | null {
   const redacted = redactSensitiveText(raw).text.replace(/\s+/g, ' ').trim();
   if (redacted === '') return null;
   return truncateCodePoints(redacted, MAX_COMMENT_CHARS);
+}
+
+/**
+ * The page a feedback answer was given on. The route is client text too: it is normalised (query, fragment, `/p/<capability>` and identifier
+ * segments) and then read by the SAME detector as the comment, so an e-mail, a card number or a bearer token a client puts into a path is
+ * redacted before the database sees it.
+ */
+export function scrubFeedbackRoute(raw: string | undefined): string | null {
+  if (raw === undefined) return null;
+  const normalized = normalizeRoutePath(raw);
+  // the normaliser's own placeholder for a pay-link capability is the redaction, not a link to redact again
+  const head = normalized.endsWith(PAY_LINK_PLACEHOLDER)
+    ? normalized.slice(0, -PAY_LINK_PLACEHOLDER.length)
+    : normalized;
+  const tail = head === normalized ? '' : PAY_LINK_PLACEHOLDER;
+  const redacted = `${redactSensitiveText(head).text.replace(/\s+/g, ' ').trim()}${tail}`;
+  return redacted === '' ? null : truncateCodePoints(redacted, MAX_ROUTE_CHARS);
 }

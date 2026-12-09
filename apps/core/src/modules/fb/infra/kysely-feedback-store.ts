@@ -122,12 +122,20 @@ export class KyselyFeedbackStore implements FeedbackStore {
     );
   }
 
-  async insertParentToken(row: Parameters<FeedbackStore['insertParentToken']>[0]): Promise<void> {
-    await sql`
+  async insertParentToken(row: Parameters<FeedbackStore['insertParentToken']>[0]): Promise<boolean> {
+    const inserted = await sql`
       INSERT INTO fb.parent_feedback_token (token_sha256, applicant_id, order_id, expires_at)
-      VALUES (${row.sha256}, ${row.applicantId}::uuid, ${row.orderId}::uuid, now() + make_interval(secs => ${row.ttlSeconds}))`.execute(
+      SELECT ${row.sha256}, ${row.applicantId}::uuid, ${row.orderId}::uuid, now() + make_interval(secs => ${row.ttlSeconds})
+       WHERE (SELECT count(*) FROM fb.parent_feedback_token WHERE order_id = ${row.orderId}::uuid) < ${row.maxPerOrder}`.execute(
       this.db,
     );
+    return Number(inserted.numAffectedRows ?? 0) > 0;
+  }
+
+  async purgeParentTokens(): Promise<number> {
+    const deleted = await sql`
+      DELETE FROM fb.parent_feedback_token WHERE expires_at < now() - interval '1 day'`.execute(this.db);
+    return Number(deleted.numAffectedRows ?? 0);
   }
 
   async consumeParentToken(

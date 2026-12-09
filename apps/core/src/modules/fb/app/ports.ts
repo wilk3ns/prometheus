@@ -49,12 +49,16 @@ export interface FeedbackStore {
     readonly targetId: string;
     readonly valueNum: number | null;
   }): Promise<void>;
+  /** Stores a token unless the order already holds `maxPerOrder` of them (stored, spent or not); `false` = refused. */
   insertParentToken(row: {
     readonly sha256: string;
     readonly applicantId: string;
     readonly orderId: string;
     readonly ttlSeconds: number;
-  }): Promise<void>;
+    readonly maxPerOrder: number;
+  }): Promise<boolean>;
+  /** Deletes the tokens that expired more than a day ago, spent or not (they carry only hashes, but a table must not grow without bound). Returns how many. */
+  purgeParentTokens(): Promise<number>;
   /** Marks the token used (once) and returns who and which order it is for; `undefined` when unknown, used or expired. */
   consumeParentToken(
     sha256: string,
@@ -81,4 +85,6 @@ export interface ParentOrderPort {
 /** One prompt per session: `true` only for the first claim of a session id. */
 export interface SessionPromptGate {
   claim(sessionId: string): Promise<boolean>;
+  /** Gives a claim back (nothing was offered): the session may be asked later. */
+  release(sessionId: string): Promise<void>;
 }

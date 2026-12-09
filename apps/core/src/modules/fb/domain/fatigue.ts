@@ -37,6 +37,19 @@ export const FATIGUE = {
 
 export type FatigueSuppression = 'WINDOW_LIMIT' | 'SURFACE_COOLDOWN' | 'DISMISSED';
 
+/**
+ * The back-off ladder of the ACTIVE season: a season rollover starts it over (levels 1 and 2 and the season-long dismissal do not carry into the
+ * next season). An answer does not touch it; only a dismissal climbs it and only a new season resets it.
+ */
+function ladderOf(
+  state: FatigueState,
+  seasonCode: string,
+): { readonly level: DismissLevel; readonly until: Date | null } {
+  return state.seasonCode === null || state.seasonCode === seasonCode
+    ? { level: state.dismissLevel, until: state.dismissUntil }
+    : { level: 0, until: null };
+}
+
 /** `null` when a prompt may be offered, else why not. The per-session rule is the caller's (it needs the session). */
 export function decideFatigue(
   state: FatigueState,
@@ -44,14 +57,9 @@ export function decideFatigue(
   seasonCode: string,
   now: Date,
 ): FatigueSuppression | null {
-  if (state.dismissLevel === 3 && state.seasonCode === seasonCode) return 'DISMISSED';
-  if (
-    state.dismissLevel > 0 &&
-    state.dismissLevel < 3 &&
-    state.dismissUntil !== null &&
-    state.dismissUntil > now
-  )
-    return 'DISMISSED';
+  const ladder = ladderOf(state, seasonCode);
+  if (ladder.level === 3) return 'DISMISSED';
+  if (ladder.level > 0 && ladder.until !== null && ladder.until > now) return 'DISMISSED';
   const last = state.surfaceCooldowns[surfaceCode];
   if (last !== undefined && now.getTime() - new Date(last).getTime() < FATIGUE.surfaceCooldownMs)
     return 'SURFACE_COOLDOWN';
@@ -76,9 +84,12 @@ export function recordPrompt(
       ([, at]) => now.getTime() - new Date(at).getTime() < FATIGUE.surfaceCooldownMs,
     ),
   );
+  const ladder = ladderOf(state, seasonCode);
   return {
     ...state,
     seasonCode,
+    dismissLevel: ladder.level,
+    dismissUntil: ladder.until,
     lastPromptAt: now,
     window7dStart: windowOpen ? state.window7dStart : now,
     promptsInWindow: windowOpen ? state.promptsInWindow + 1 : 1,
@@ -86,9 +97,15 @@ export function recordPrompt(
   };
 }
 
-/** The student dismissed the prompt: 7 days, then 30 days, then the season. */
+/**
+ * The student dismissed the prompt: 7 days, then 30 days, then the season. Idempotent: a dismissal that arrives while the student is already backed
+ * off (a replayed token, a double tap) changes nothing, so a token can never climb the ladder by itself; the ladder is reset by a season rollover only.
+ */
 export function recordDismiss(state: FatigueState, seasonCode: string, now: Date): FatigueState {
-  const level: DismissLevel = state.dismissLevel >= 2 ? 3 : state.dismissLevel === 1 ? 2 : 1;
+  const ladder = ladderOf(state, seasonCode);
+  const backedOff = ladder.level === 3 || (ladder.until !== null && ladder.until > now);
+  if (backedOff) return { ...state, seasonCode, dismissLevel: ladder.level, dismissUntil: ladder.until };
+  const level: DismissLevel = ladder.level >= 2 ? 3 : ladder.level === 1 ? 2 : 1;
   const backoff = level === 3 ? undefined : FATIGUE.dismissBackoffMs[level];
   return {
     ...state,
@@ -96,9 +113,4 @@ export function recordDismiss(state: FatigueState, seasonCode: string, now: Date
     dismissLevel: level,
     dismissUntil: backoff === undefined ? null : new Date(now.getTime() + backoff),
   };
-}
-
-/** The student answered: the back-off ladder starts over. */
-export function recordAnswered(state: FatigueState): FatigueState {
-  return { ...state, dismissLevel: 0, dismissUntil: null };
 }
