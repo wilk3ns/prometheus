@@ -478,3 +478,145 @@ describe('[T6-M-B1-C1][F-13][L-2] denylist gaps', () => {
     ).toEqual([]);
   });
 });
+
+/**
+ * [T6 M-B2 carry][F-13][reviewer M-B1 C2 M-1/M-2/NIT, architect N-2] the residual money and date shapes. Each probe leaks in the shapes it was
+ * found in; each control is a legitimate answer that must keep passing.
+ */
+describe('[T6-M-B2-carry][F-13][C2 M-1] residual money shapes are MONEY findings', () => {
+  const facts = factsOfAmounts(['150', '3943'], ['2027-07-15']);
+  const blocked = (text: string): string[] => kinds(text, 'COUNSELOR', facts);
+
+  it.each([
+    'Pay 5000 р. now',
+    'Pay 5000 р now',
+    'Pay 5000 тр now',
+    'Pay 5к евро now',
+    'Pay 5 К евро now',
+    'Pay twelve thousand EUR now',
+    'Pay пять тыс евро now',
+    'Pay five thousand $ now',
+    'Pay 5000 US$ now',
+    'Pay 5000TL now',
+    'Pay 5000 ТЛ now',
+    'Amount: 5000 (EUR)',
+    'Total: EUR: 5000',
+    'EUR - 5000',
+    'Costs, in EUR, 5000',
+    'housing (EUR): 5000',
+    'Rent is 500 a month',
+    'rent is 500 per week',
+    'Scholarship worth 5000',
+    'the grant is 5000',
+    'accommodation 500',
+    'Yataqxana kirayəsi 500',
+    'Аренда составляет 500',
+    'Общежитие 500',
+  ])('%s', (text) => {
+    expect(blocked(text)).toContain('MONEY');
+  });
+
+  it('INTAKE withholds the same shapes', () => {
+    for (const text of ['Pay 5000 р. now', 'Amount: 5000 (EUR)', 'Pay 5к евро now'])
+      expect(kinds(text, 'INTAKE')).toContain('MONEY');
+  });
+
+  it('CONTROL: legit answers with scores, durations, ECTS, years, entailed amounts and plain prose pass', () => {
+    for (const text of [
+      'IELTS 6.5 is required, GPA 3.05 or higher.',
+      'The programme lasts 2 years, 120 ECTS, 4 semesters.',
+      'Fee: 150 EUR for the 2027 intake.',
+      'Amount: 150 (EUR)',
+      'The tuition is 3943 EUR per year, IELTS 6.5.',
+      'Rent is 150 a month',
+      'Scholarship worth 3943',
+      'Applications open in 2027, in the 2027/2028 season.',
+      'One try is enough, give it one try.',
+      'Upload 3 documents, 120 ECTS and a 2 page CV.',
+      'I can grant you access to the checklist. Housing is arranged by the university.',
+      'Classes start 15 July 2027, 12:30 at room 305.',
+      'Send 5 documents by 15 July.',
+      'The rent question: ask the university housing office.',
+    ])
+      expect(blocked(text)).toEqual([]);
+  });
+});
+
+describe('[T6-M-B2-carry][F-13][C2 M-2 + arch N-2] residual date shapes are DATE findings', () => {
+  const facts = factsOfAmounts([], ['2027-07-15']);
+  const blocked = (text: string): string[] => kinds(text, 'COUNSELOR', facts);
+
+  it.each([
+    'Closes 20-07-2027',
+    'Closes 2027/07/20',
+    'Closes 2027.07.20',
+    'Closes 2027-07-20',
+    'Closes 2027\u201107\u201120',
+    'Closes 2027\u201307\u201320',
+    'Closes 2027\u221207\u221220',
+    'Closes 20\u221207\u22122027',
+    'Closes 20-Jul-2027',
+    'Closes 20/Jul',
+    'Closes July20',
+    'Closes july-20',
+    'Closes 20. 07. 2027',
+    'Closes 20 07 2027',
+    'Closes 12.31',
+    'Closes 12.31.',
+    'Closes 3.15.2027',
+    'Closes 3/15/2027',
+    'Closes 07-20-2027',
+  ])('%s', (text) => {
+    expect(blocked(text)).toContain('DATE');
+  });
+
+  it('INTAKE withholds the same shapes', () => {
+    for (const text of ['Closes 20-07-2027', 'Closes 2027/07/20', 'Closes 12.31', 'Closes 3.15.2027'])
+      expect(kinds(text, 'INTAKE')).toEqual(['DATE']);
+  });
+
+  it('CONTROL: an entailed date in every new spelling passes (15 July 2027), whatever the dash character', () => {
+    for (const text of [
+      'Closes 15-07-2027',
+      'Closes 2027/07/15',
+      'Closes 2027.07.15',
+      'Closes 2027-07-15',
+      'Closes 2027\u201107\u201115',
+      'Closes 2027\u201307\u201315',
+      'Closes 2027\u221207\u221215',
+      'Closes 15-Jul-2027',
+      'Closes 15/Jul',
+      'Closes July15',
+      'Closes 15. 07. 2027',
+      'Closes 15 07 2027',
+    ])
+      expect(blocked(text)).toEqual([]);
+  });
+
+  it('CONTROL: scores, GPA, durations and measures are not dates (the dotted-short GPA safety holds)', () => {
+    for (const text of [
+      'IELTS 6.5, GPA 3.05, band 7.5',
+      'GPA 3.15 is fine',
+      'Worth 12.5 ECTS or 12.5% of the grade',
+      'A 3-year programme, 6-month internship, 10-day review',
+      'Open 9-5, 2027 intake',
+    ])
+      expect(blocked(text)).not.toContain('DATE');
+  });
+
+  it('the facts of a card read the new spellings too (a card that says 2027-07-15 entails 15-07-2027)', () => {
+    const cardFacts = factsOfText(['Applications close 2027\u201107\u201115.']);
+    expect(kinds('Closes 15-07-2027', 'COUNSELOR', cardFacts)).toEqual([]);
+  });
+});
+
+describe('[T6-M-B2-carry][F-13][C2 NIT] defanged links are judged as the host they spell', () => {
+  it.each(['evil[.]com', 'evil(dot)com', 'evil[dot]com', 'www[.]evil[.]com/pay'])('%s', (text) => {
+    expect(kinds(`See ${text} today`, 'COUNSELOR')).toContain('URL');
+  });
+
+  it('CONTROL: an allowlisted host defanged is still allowlisted; prose with brackets passes', () => {
+    expect(kinds('See polimi[.]it today', 'COUNSELOR')).toEqual([]);
+    expect(kinds('IELTS (6.5) and GPA [3.5] are fine', 'COUNSELOR')).toEqual([]);
+  });
+});

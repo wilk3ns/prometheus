@@ -1,5 +1,7 @@
 /** Format (Cf) and control characters: invisible, so a model or a pasted source can put them anywhere (`ht\u200Btps://`, a BiDi override). */
 const INVISIBLE = /[\p{Cf}\p{Cc}]/gu;
+/** Every dash-like character a model's typography produces (hyphen, non-breaking hyphen, figure dash, en and em dash, minus sign, small and full-width hyphen-minus). */
+const DASHES = /[‐-―−﹘﹣－]/g;
 const ND = /\p{Nd}/u;
 const NON_ASCII_DIGIT = /[^\u0030-\u0039]/u;
 
@@ -43,7 +45,7 @@ export function hasForeignDigit(normalized: string): boolean {
 /**
  * The one text every detector reads: NFKC (full-width forms, compatibility digits and letters), every other Unicode decimal digit folded to
  * ASCII, invisible characters removed (a newline and a tab become a space first, so removing a control never glues two words), and the
- * ideographic full stops mapped to `.`.
+ * ideographic full stops mapped to `.`, every dash variant mapped to `-`.
  */
 export function normalizeReply(text: string): string {
   return foldDigits(
@@ -51,6 +53,7 @@ export function normalizeReply(text: string): string {
       .normalize('NFKC')
       .replace(/[\t\n\r\u2028\u2029]/g, ' ')
       .replace(INVISIBLE, '')
-      .replace(/[\u3002\uff0e\uff61]/g, '.'),
+      .replace(/[\u3002\uff0e\uff61]/g, '.')
+      .replace(DASHES, '-'),
   );
 }

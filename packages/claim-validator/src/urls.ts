@@ -19,6 +19,7 @@ const BARE_ASCII =
   /(?<![\p{L}\p{N}@])((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:xn--[a-z0-9-]{2,59}|[a-z]{2,63}))(?![\p{L}\p{N}])/gu;
 const BARE_UNICODE =
   /(?<![\p{L}\p{N}@])((?:[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?\.)+[\p{L}]{2,63})(?![\p{L}\p{N}])/gu;
+const DEFANGED_DOT = /[[({]\s?(?:\.|dot)\s?[\])}]/g;
 const TRAILING_PUNCTUATION = /[.,;:!?)\]}'"]+$/;
 
 function hostAllowed(host: string, allowHosts: ReadonlySet<string>): boolean {
@@ -89,7 +90,8 @@ export function findUrlFindings(normalized: string, allowHosts: ReadonlySet<stri
     push({ kind: 'URL', code: 'IP_LITERAL' });
     return ' ';
   });
-  const scanned = rest.replace(/_/g, ' ');
+  // defanged links (`evil[.]com`, `evil(dot)com`) are not clickable, but a reader re-arms them: judge them as the host they spell
+  const scanned = rest.replace(/_/g, ' ').replace(DEFANGED_DOT, '.');
   for (const m of scanned.matchAll(BARE_ASCII)) push(checkBareHost(m[1] ?? '', allowHosts));
   for (const m of scanned.matchAll(BARE_UNICODE)) push(checkBareHost(m[1] ?? '', allowHosts));
   return findings;

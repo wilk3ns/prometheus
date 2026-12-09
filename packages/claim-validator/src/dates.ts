@@ -86,16 +86,19 @@ function monthOf(word: string): number | undefined {
 
 const ORDINAL = '(?:st|nd|rd|th|-?(?:ci|cı|cu|cü|inci|ıncı|uncu|üncü)|-?(?:го|е|ое|ого))?';
 const WORDS = '[\\p{L}]{3,12}\\.?';
-const YEAR = '(?:\\s?(?:,\\s?)?(\\d{4}))?';
-// `15 July`, `15th of July 2027`, `15 июля`, `15-ci iyul`, and `July 15`, `July 15, 2027`
-const DAY_FIRST = new RegExp(`(?<![\\d.])(\\d{1,2})${ORDINAL}\\s?(?:of\\s)?(${WORDS})${YEAR}`, 'giu');
-const MONTH_FIRST = new RegExp(`(${WORDS})\\s(\\d{1,2})${ORDINAL}(?!\\d)${YEAR}`, 'giu');
-const ISO = /(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)/g;
+const YEAR = '(?:[\\s/-]?(?:,\\s?)?(\\d{4}))?';
+// `15 July`, `15th of July 2027`, `15 июля`, `15-ci iyul`, `20-Jul-2027`, `20/Jul`, and `July 15`, `July 15, 2027`, `July20`, `july-20`
+const DAY_FIRST = new RegExp(`(?<![\\d.])(\\d{1,2})${ORDINAL}[\\s/-]?(?:of\\s)?(${WORDS})${YEAR}`, 'giu');
+const MONTH_FIRST = new RegExp(`(${WORDS})[\\s-]?(\\d{1,2})${ORDINAL}(?!\\d)${YEAR}`, 'giu');
+// year first with one separator kept throughout: `2027-07-20`, `2027/07/20`, `2027.07.20`
+const ISO = /(?<![\d.])((?:19|20|21)\d{2})([-/.])(\d{1,2})\2(\d{1,2})(?![\d])/g;
 // numeric: dd.mm.yyyy / dd.mm.yy (any), dd.mm (any day, a TWO-digit month: `5.03`, `15.07`, `03.05`), d.m with a two-digit day (`15.7`); a
-// single digit before and after the dot (`3.5`, `6.5`) is a score. dd/mm and dd/mm/yyyy.
+// single digit before and after the dot (`3.5`, `6.5`) is a score. dd/mm and dd/mm/yyyy, dd-mm-yyyy, and the space-grouped `20. 07. 2027`.
 const DOTTED_FULL = /(?<![\d.])(\d{1,2})\.(\d{1,2})\.(\d{2,4})(?![\d])/g;
 const DOTTED_SHORT = /(?<![\d.,])(\d{1,2})\.(\d{1,2})(?!\d|\.\d)/g;
 const SLASHED = /(?<![\d/])(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?(?![\d/])/g;
+const DASHED = /(?<![\d-])(\d{1,2})-(\d{1,2})-(\d{4})(?![\d-])/g;
+const SPACED = /(?<![\d.,])(\d{1,2})\.?\s(\d{1,2})\.?\s(20\d{2})(?!\d)/g;
 /** A short dotted token that is a score or a measure, not a date: `IELTS 6.5`, `GPA 3.05`, `12.5 ECTS`, `12.5%`. */
 const SCORE_BEFORE =
   /(?:ielts|toefl|pte|duolingo|gpa|cgpa|band|score|level|grade|cefr|gre|gmat|sat|балл\p{L}*|оценк\p{L}*|bal|skor|nəticə)\s*[:=]?\s*$/iu;
@@ -134,8 +137,21 @@ export function writtenDates(text: string): WrittenDate[] {
     if (valid(month, day))
       out.push({ year, month, day, start, end: start + m[0].length, ...(usOrder ? { usOrder } : {}) });
   };
-  for (const m of text.matchAll(ISO)) add(m, Number(m[1]), Number(m[2]), Number(m[3]));
-  for (const m of text.matchAll(DOTTED_FULL)) add(m, fullYear(m[3]), Number(m[2]), Number(m[1]));
+  /** `first` and `second` as day and month; when that is impossible but month and day is possible (`3/15/2027`, `12.31`) the US order, never entailed. */
+  const addDayMonth = (
+    m: RegExpMatchArray,
+    first: number,
+    second: number,
+    year: number | undefined,
+    usOrderAllowed = true,
+  ): void => {
+    if (valid(second, first)) add(m, year, second, first);
+    else if (usOrderAllowed) add(m, year, first, second, true);
+  };
+  for (const m of text.matchAll(ISO)) add(m, Number(m[1]), Number(m[3]), Number(m[4]));
+  for (const m of text.matchAll(DOTTED_FULL)) addDayMonth(m, Number(m[1]), Number(m[2]), fullYear(m[3]));
+  for (const m of text.matchAll(DASHED)) addDayMonth(m, Number(m[1]), Number(m[2]), fullYear(m[3]));
+  for (const m of text.matchAll(SPACED)) addDayMonth(m, Number(m[1]), Number(m[2]), fullYear(m[3]));
   for (const m of text.matchAll(DOTTED_SHORT)) {
     const [, d = '', mo = ''] = m;
     const twoDigitMonth = mo.length === 2;
@@ -144,13 +160,9 @@ export function writtenDates(text: string): WrittenDate[] {
     const at = m.index ?? 0;
     if (SCORE_BEFORE.test(text.slice(Math.max(0, at - 16), at))) continue;
     if (MEASURE_AFTER.test(text.slice(at + m[0].length, at + m[0].length + 12))) continue;
-    add(m, undefined, Number(mo), Number(d));
+    addDayMonth(m, Number(d), Number(mo), undefined, twoDigitDay && twoDigitMonth);
   }
-  for (const m of text.matchAll(SLASHED)) {
-    const [first, second] = [Number(m[1]), Number(m[2])];
-    if (valid(second, first)) add(m, fullYear(m[3]), second, first);
-    else add(m, fullYear(m[3]), first, second, true);
-  }
+  for (const m of text.matchAll(SLASHED)) addDayMonth(m, Number(m[1]), Number(m[2]), fullYear(m[3]));
   for (const m of text.matchAll(DAY_FIRST)) {
     const month = monthOf(m[2] ?? '');
     if (month !== undefined) add(m, fullYear(m[3]), month, Number(m[1]));

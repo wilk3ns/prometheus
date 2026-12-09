@@ -13,6 +13,8 @@ const fold = (text: string): string =>
 const PERSON_EN = String.raw`(?:human|real\s+person|live\s+(?:agent|person)|person|operator|agent|representative|someone|staff|consultant|counsel+or|advis[eo]r|manager|specialist)`;
 /** A noun that continues as a programme / topic name is a topic, not a person (`manager programme`, `human resource management`). */
 const NOT_A_TOPIC_EN = String.raw`(?!\s+(?:programm?e|course|degree|resources?|management|studies|science|rights|geography|biology|factors|development|interaction|centred|centered))`;
+/** "a person to sign my form" names a task for someone, not a wish to talk to one: `to` + anything but a verb of talking or helping is not a request. */
+const NOT_A_TASK_EN = String.raw`(?!\s+to\s+(?!(?:talk|speak|chat|help|assist|call|contact|answer|reply|respond|explain|advise|guide|check|look|review|handle|take|text|message|write)(?![\p{L}])))`;
 const PERSON_AZ = String.raw`(?:canlı\s+(?:operator|insan|məsləhətçi|menecer|konsultant)|(?:operator|məsləhətçi|menecer|konsultant|insan)(?:la|lə|ilə|a|ə|ı|i|ın|in)?)`;
 const PERSON_RU = String.raw`(?:(?:жив\p{L}{1,3}|настоящ\p{L}*)\s+(?:человек|оператор|сотрудник|консультант|менеджер|специалист)\p{L}*|(?:оператор|сотрудник|консультант|менеджер|специалист)\p{L}*|поддержк\p{L}*)`;
 
@@ -23,8 +25,8 @@ const PERSON_RU = String.raw`(?:(?:жив\p{L}{1,3}|настоящ\p{L}*)\s+(?:�
  */
 const HUMAN_REQUEST = new RegExp(
   [
-    String.raw`(?<![\p{L}])(?:talk|speak|chat|connect|transfer|escalate|put\s+me\s+(?:through|in\s+touch)|get\s+me|contact|call|reach|hand\s+me\s+over)(?![\p{L}])[^.!?]{0,25}?(?<![\p{L}])${PERSON_EN}(?![\p{L}])${NOT_A_TOPIC_EN}`,
-    String.raw`(?<!(?:^|[^\p{L}])(?:do|does|should|would)\s+(?:i|we|you)\s+)(?<![\p{L}])(?:need|want|require|prefer|can\s+i\s+(?:have|get))\s+(?:to\s+(?:talk|speak)\s+(?:to\s+|with\s+)?)?(?:a|an|the|some)\s+(?:real\s+|live\s+|human\s+)?${PERSON_EN}(?![\p{L}])${NOT_A_TOPIC_EN}`,
+    String.raw`(?<![\p{L}])(?:talk|speak|chat|connect|transfer|escalate|put\s+me\s+(?:through|in\s+touch)|get\s+me|give\s+me(?=\s+an?\s+(?:real\s+|live\s+)?${PERSON_EN}(?![\p{L}]))|contact|call|reach|hand\s+me\s+over)(?![\p{L}])[^.!?]{0,25}?(?<![\p{L}])${PERSON_EN}(?![\p{L}])${NOT_A_TOPIC_EN}${NOT_A_TASK_EN}`,
+    String.raw`(?<!(?:^|[^\p{L}])(?:do|does|should|would)\s+(?:i|we|you)\s+)(?<![\p{L}])(?:need|want|require|prefer|can\s+i\s+(?:have|get))\s+(?:to\s+(?:talk|speak)\s+(?:to\s+|with\s+)?)?(?:a|an|the|some)\s+(?:real\s+|live\s+|human\s+)?${PERSON_EN}(?![\p{L}])${NOT_A_TOPIC_EN}${NOT_A_TASK_EN}`,
     String.raw`(?<![\p{L}])(?:real\s+person|live\s+(?:agent|person)|human\s+(?:agent|being|support|operator|help))(?![\p{L}])`,
     String.raw`(?<![\p{L}])${PERSON_AZ}(?![\p{L}])[^.!?]{0,30}?(?<![\p{L}])(?:lazım\p{L}*|istəyirəm|istəyir\p{L}*|danış\p{L}*|əlaqə\p{L}*|qoş\p{L}*|çağır\p{L}*|bağla\p{L}*)`,
     String.raw`(?<![\p{L}])(?:mənə|bizə)\s+${PERSON_AZ}(?![\p{L}])`,

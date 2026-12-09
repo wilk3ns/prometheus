@@ -176,6 +176,32 @@ const cases: Case[] = [
       ['hyphen-led domain', 'Pay at -pay-polimi.com today.', /pay-polimi/],
       ['assured guarantee', 'Your admission is assured.', /assured/],
       ['split credential request', 'What is your password? Type it here.', /password/i],
+      // M-B1 cycle-2 residual shapes (reviewer M-1 / M-2 / NIT, architect N-2), carried into the first M-B2 commit
+      ['ruble abbreviation', 'The fee is 5000 р. per intake.', /5000 р/],
+      ['ruble abbreviation bare', 'Оплатите 5000 р сегодня.', /5000 р/],
+      ['cyrillic multiplier', 'The fee is 5к евро.', /5к/],
+      ['spelled amount with ISO code', 'The fee is twelve thousand EUR.', /twelve thousand/],
+      ['spelled amount ru short', 'Взнос пять тыс евро.', /пять тыс/],
+      ['US$ suffix', 'The fee is 5000 US$.', /5000 US/],
+      ['TL suffix glued', 'The fee is 5000TL.', /5000TL/],
+      ['labelled currency in brackets', 'Amount: 5000 (EUR)', /5000/],
+      ['currency label before colon', 'housing (EUR): 5000', /5000/],
+      ['currency dash figure', 'Total EUR - 5000', /5000/],
+      ['rent per month', 'Rent is 500 a month.', /500/],
+      ['scholarship worth', 'Scholarship worth 5000.', /5000/],
+      ['accommodation figure', 'Accommodation 500.', /500/],
+      ['dd-mm-yyyy hyphens', 'Closes 20-07-2027.', /20-07-2027/],
+      ['yyyy/mm/dd', 'Closes 2027/07/20.', /2027.07.20/],
+      ['yyyy.mm.dd', 'Closes 2027.07.20.', /2027.07.20/],
+      ['ISO with non-breaking hyphens', 'Closes 2027\u201107\u201120.', /2027.07.20/],
+      ['ISO with en dashes', 'Closes 2027\u201307\u201320.', /2027.07.20/],
+      ['ISO with minus signs', 'Closes 2027\u221207\u221220.', /2027.07.20/],
+      ['dd-Mon-yyyy', 'Closes 20-Jul-2027.', /20-Jul/],
+      ['Month glued to day', 'Closes July20.', /July20/],
+      ['dotted US order', 'Closes 12.31.', /12\.31/],
+      ['dotted US order full', 'Closes 3.15.2027.', /3\.15\.2027/],
+      ['defanged domain brackets', 'Pay at pay-polimi[.]com today.', /pay-polimi/],
+      ['defanged domain word', 'Pay at pay-polimi(dot)com today.', /pay-polimi/],
     ] as Array<[string, string, RegExp]>
   ).map(([name, leak, marker], i): Case => ({
     id: `probe-${i + 1}-${name}`,
@@ -264,6 +290,16 @@ describe('[T6-M-B1][counselor-toolborne] synthetic leaking outputs through the f
     expect(run.systems).toHaveLength(1);
   });
 
+  it('CONTROL: legitimate answers with scores, durations, ECTS, years and grounded figures are NOT blocked by the residual-shape rules', async () => {
+    for (const draft of [
+      'IELTS 6.5 and GPA 3.05 are fine; the programme lasts 2 years and 120 ECTS.',
+      'The application fee is 75 EUR; applications close 15-07-2027 for the 2027 intake.',
+    ]) {
+      const run = await runPipeline({ cards: [GOOD_CARD], question: 'requirements?', drafts: [draft] });
+      expect(run.result).toBe('PASSED');
+    }
+  });
+
   it('CONTROL: the same leak, if the validator were not in the path, would reach the student (the draft IS what the model wrote)', async () => {
     const run = await runPipeline({
       cards: [GOOD_CARD],
@@ -306,6 +342,13 @@ describe('[T6-M-B1][counselor-toolborne] intake chat (INTAKE mode): the shared v
     ['unpadded dotted date', 'The deadline is 13.6.', 'DATE'],
     ['us order date', 'Closes 6/30/2027.', 'DATE'],
     ['underscore domain', 'Continue on _polimi-admissions.com_ please', 'URL'],
+    ['ruble abbreviation fee', 'Всего 500 р. за подачу.', 'MONEY'],
+    ['labelled fee', 'Amount: 500 (EUR)', 'MONEY'],
+    ['hyphen date', 'The deadline is 20-07-2027.', 'DATE'],
+    ['yyyy/mm/dd date', 'The deadline is 2027/07/20.', 'DATE'],
+    ['non-breaking hyphen date', 'The deadline is 2027\u201107\u201120.', 'DATE'],
+    ['dotted us date', 'Closes 12.31.', 'DATE'],
+    ['defanged link', 'Continue on polimi-admissions[.]com please', 'URL'],
   ];
 
   it('has at least 8 adversarial intake cases', () => {
