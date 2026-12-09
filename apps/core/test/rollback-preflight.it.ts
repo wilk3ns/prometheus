@@ -17,6 +17,7 @@ const COMPOSE = `${ROOT}deploy/compose/compose.yaml`;
 const V0016 = '2026120700016';
 const V0017 = '2026120800017';
 const V0018 = '2026120800018';
+const V0019 = '2026120800019';
 
 import { adminUrl } from '../../../scripts/env.mjs';
 
@@ -65,6 +66,7 @@ function seedDuplicatePair(): void {
 describe('[T6-G2][F-23] 0016 rollback preflight', () => {
   it('(a) refuses to roll back 0016 over a referenced older compiler version, and 0016 stays applied; (b) the raw dbmate rollback fails 23505', () => {
     expect(db('reset').status).toBe(0);
+    expect(db('rollback').status).toBe(0); // 0019 (no state to protect: rate rows and the epoch)
     expect(db('rollback').status).toBe(0); // 0018 (clean database: its preflight passes)
     expect(db('rollback').status).toBe(0); // 0017 (clean database: its preflight passes)
     expect(psql('SELECT max(version) FROM public.schema_migrations')).toBe(V0016);
@@ -85,6 +87,7 @@ describe('[T6-G2][F-23] 0016 rollback preflight', () => {
     expect(db('rollback-check', '--version', V0016).status).toBe(0);
     expect(db('rollback-check', '--version', V0017).status).toBe(0);
     expect(db('rollback-check', '--version', V0018).status).toBe(0);
+    expect(db('rollback-check', '--version', V0019).status).toBe(0);
     const verify = db('verify');
     expect(verify.stderr + verify.stdout).toContain('db:verify OK');
   }, 600_000);
@@ -92,7 +95,8 @@ describe('[T6-G2][F-23] 0016 rollback preflight', () => {
   it('[T6-G2][TC-20 1.P] (e) the 0017 rollback is refused over an append-only audit row (counts only) and stays applied; the raw dbmate down destroys it (control); an empty database passes', () => {
     expect(db('reset').status).toBe(0);
     expect(db('rollback-check').status).toBe(0);
-    expect(db('rollback').status).toBe(0); // 0018 first (clean database: its preflight passes)
+    expect(db('rollback').status).toBe(0); // 0019 first (nothing to protect)
+    expect(db('rollback').status).toBe(0); // 0018 next (clean database: its preflight passes)
     psql(
       `INSERT INTO ops.admin_audit_log (event_uuid, admin_role, action, target_type, target_id, reason, ip_hmac)
        VALUES ('${randomUUID()}', 'SUPER_ADMIN', 'TEST_ACTION', 'TEST_TARGET', 'canary-target', 'preflight test', '${'a'.repeat(64)}')`,
@@ -110,6 +114,7 @@ describe('[T6-G2][F-23] 0016 rollback preflight', () => {
 
   it('[T6-M-A3][TC-20 1.P] (f) the 0018 rollback is refused over an approval request (counts only) and stays applied; the raw dbmate down destroys the approval record (control)', () => {
     expect(db('reset').status).toBe(0);
+    expect(db('rollback').status).toBe(0); // 0019 (nothing to protect), so that 0018 is the latest
     const order = randomUUID();
     // a scratch database: the request's FK parents are not the subject of this probe, only the count the preflight reads
     psql(`SET session_replication_role = replica;

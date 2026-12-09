@@ -377,7 +377,7 @@ describe('[T6-M-A2] Telegram bot channel', () => {
     });
   });
 
-  describe('text turns: scrubbed before the database and before the counselor stub', () => {
+  describe('text turns: scrubbed before the database and before the counselor', () => {
     it('card, IBAN, FIN and passport never reach msg.*; the stored message is the scrubbed one, once per update', async () => {
       const { s, chat } = await linked('tg-scrub');
       const rawText =
@@ -404,11 +404,15 @@ describe('[T6-M-A2] Telegram bot channel', () => {
           ).toBe('0');
       expect(
         adminSql(
-          `SELECT channel || '|' || direction || '|' || pii_scrubbed || '|' || is_ai_generated FROM msg.conversation_message WHERE applicant_id = '${s.applicantId}'`,
+          `SELECT string_agg(channel || '|' || direction || '|' || pii_scrubbed || '|' || is_ai_generated, ',' ORDER BY created_at, direction DESC) FROM msg.conversation_message WHERE applicant_id = '${s.applicantId}'`,
         ),
-      ).toBe('TELEGRAM|INBOUND|true|false');
-      // the M-A2 counselor is a stub: nothing is answered
-      expect(student().log().messages).toHaveLength(0);
+      ).toBe('TELEGRAM|INBOUND|true|false,TELEGRAM|SYSTEM|true|false');
+      // M-B1: the counselor answers; with no cassette for this question (replay never improvises) it is the verbatim static fallback, once per update
+      expect(
+        student()
+          .log()
+          .messages.map((m) => m.text),
+      ).toEqual([copyText('en', 'msg.counselor_fallback')]);
     });
   });
 
@@ -735,7 +739,7 @@ describe('[T6-M-A2] Telegram bot channel', () => {
       const rows = (table: string, column = 'applicant_id'): string =>
         adminSql(`SELECT count(*) FROM ${table} WHERE ${column} = '${s.applicantId}'`);
       expect(rows('msg.conversation_thread')).toBe('1');
-      expect(rows('msg.conversation_message')).toBe('1');
+      expect(rows('msg.conversation_message')).toBe('2'); // the student's text and the counselor's static fallback (M-B1)
       expect(rows('msg.vault_upload_deeplink')).toBe('1');
       const del = await call(h, 'DELETE', '/api/v1/account', {
         token: s.accessToken,
