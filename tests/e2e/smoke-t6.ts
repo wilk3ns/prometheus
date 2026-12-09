@@ -896,6 +896,11 @@ async function stageS3(): Promise<void> {
           adminQuery(`SELECT count(*) FROM vault.document WHERE id = '${doc}'`) === '1',
           'the DUE timer is not due yet: the document is still held (CONTROL)',
         );
+        // the stage hand-writes a clock that the application facts would not give; the recompute pass only looks at applicants whose application changed
+        // lately, so the applications are aged first (a clock the retention sweep itself derived would never differ from them)
+        adminQuery(
+          `SET session_replication_role = replica; UPDATE apps.application SET updated_at = now() - interval '3 days' WHERE applicant_id = '${student.applicantId}'`,
+        );
         // a DUE timer whose clock has come removes its document through the same sweep (the clock and the timer are written the way the retention sweep writes them)
         const due = randomUUID();
         adminQuery(
