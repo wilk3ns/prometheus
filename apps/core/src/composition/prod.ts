@@ -8,7 +8,7 @@ import { googleIdentityProvider } from '@prometheus/infra-adapters/google-oidc';
 import { ResendMailTransport } from '@prometheus/infra-adapters/mail';
 import { StripePayments } from '@prometheus/infra-adapters/stripe';
 import { TelegramBotApi } from '@prometheus/infra-adapters/telegram';
-import { ValkeyRateLimiter } from '@prometheus/infra-adapters/valkey';
+import { ValkeyCounter, ValkeyRateLimiter } from '@prometheus/infra-adapters/valkey';
 import type { CoreAdapters } from './adapters.js';
 import { assertBotToken } from './msg-secrets.js';
 
@@ -29,6 +29,7 @@ export async function buildProdAdapters(
     config.mail.from,
   );
   const rateLimit = new ValkeyRateLimiter(config.valkeyUrl);
+  const counter = new ValkeyCounter(config.valkeyUrl);
   return {
     secrets,
     identityProviders: {
@@ -51,6 +52,7 @@ export async function buildProdAdapters(
       webhookSecret: await secrets.getSecret('voice_webhook_hmac_secret'),
     }),
     rateLimit,
+    counter,
     payments: new StripePayments({
       secretKey: await secrets.getSecret('stripe_secret_key'),
       webhookSecret: await secrets.getSecret('stripe_webhook_secret'),
@@ -60,6 +62,7 @@ export async function buildProdAdapters(
     async close() {
       mail.close?.();
       await rateLimit.close();
+      await counter.close();
     },
   };
 }

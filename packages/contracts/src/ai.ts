@@ -135,3 +135,10 @@ export const CounselorAnswer = z.strictObject({
   wiki_contradiction: z.boolean(),
 });
 export type CounselorAnswer = z.infer<typeof CounselorAnswer>;
+
+/**
+ * `POST /api/v1/counselor/messages`: the student's question. The 1,000-character limit of TC-19 F-12.3 is a 422 raised by the route (a closed
+ * 8,000-character bound here only stops a body that was never a question); the body names no applicant: the principal is the applicant.
+ */
+export const CounselorMessageRequest = z.strictObject({ message: z.string().trim().min(1).max(8_000) });
+export type CounselorMessageRequest = z.infer<typeof CounselorMessageRequest>;

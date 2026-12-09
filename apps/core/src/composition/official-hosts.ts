@@ -1,4 +1,4 @@
-import type { AllowHostsSource } from '../modules/intake/infra/claim-reply-guard.js';
+import type { AllowHostsSource } from '../modules/intake/index.js';
 
 /**
  * The hosts a student-facing reply may link to (TC-19 F-13): every row of `wiki.official_domain_allowlist` (and its `*.` wildcard when the row

@@ -66,6 +66,7 @@ export { KyselyEconomics } from './econ/kysely-economics.js';
 export { buildAdapters, type AdapterMode } from './factory.js';
 export {
   HedgedExecutor,
+  estimateCallInputTokens,
   type CallBudget,
   type HedgeLeg,
   type HedgeOptions,
@@ -78,3 +79,4 @@ export { realClock, VirtualClock, type RaceClock } from './clock.js';
 export { HEDGEABLE_TIERS, assertRegistrable } from './routes.js';
 export { estimateTokensUtf8, priceUsd } from './catalog.js';
 export { assertRealApiKey } from './secrets.js';
+export { jsonSchemaOf } from './output.js';

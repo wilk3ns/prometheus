@@ -51,7 +51,6 @@ export { emailRoutes } from './http/routes.js';
 export { telegramRoutes } from './http/telegram-routes.js';
 export { TelegramBot, type TelegramBotDeps, type UpdateOutcome } from './app/telegram-service.js';
 export { UploadLinks } from './app/upload-links.js';
-export { CounselorStub } from './app/counselor-stub.js';
 export type {
   AccountDirectory,
   CallbackAction,

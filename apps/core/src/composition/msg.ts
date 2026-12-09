@@ -11,7 +11,6 @@ import {
 } from '../modules/commerce/index.js';
 import {
   AesGcmSealing,
-  CounselorStub,
   EmailWebhooks,
   HmacRecipientHasher,
   KyselyOutboxStore,
@@ -33,6 +32,7 @@ import {
   type MsgIncident,
   type ReceiptAlarm,
   type ConsentLedgerHook,
+  type CounselorTurnPort,
 } from '../modules/msg/index.js';
 import { incidentKey, type Incident, type IncidentSinkPort } from '../modules/ops/index.js';
 import { toKysely } from '@prometheus/db';
@@ -103,6 +103,8 @@ export async function wireMsg(deps: {
   readonly config: CoreConfig;
   readonly adapters: CoreAdapters;
   readonly incidents: IncidentSinkPort;
+  /** The counselor behind the linked Telegram chat (M-B1): receives the scrubbed text of an eligible chat. */
+  readonly counselor: CounselorTurnPort;
   /** An opaque reference of a client address (the public mute route's rate-limit key). */
   readonly ipRef: (ip: string) => string;
   readonly log: (event: Record<string, unknown>) => void;
@@ -193,7 +195,7 @@ export async function wireMsg(deps: {
     accounts: telegramAccounts,
     now: () => clock.now(),
     store: telegramStore,
-    counselor: new CounselorStub(),
+    counselor: deps.counselor,
     callbackKey: keys.telegramCallbackKey,
     botUsername: deps.config.telegramBotUsername,
     rateLimit: adapters.rateLimit,

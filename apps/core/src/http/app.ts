@@ -83,6 +83,7 @@ export interface AppDeps {
   /** The vault routes (documents, essay review); built by the vault wiring (503 when the pipeline is not composed). */
   readonly vaultRoutes: readonly RouteSpec[];
   readonly msgRoutes: readonly RouteSpec[];
+  readonly counselorRoutes: readonly RouteSpec[];
   /** Local-profile-only routes contributed by the dev composition (e.g. driving stripe-fake); ignored otherwise. */
   readonly devRoutes?: readonly RouteSpec[];
 }
@@ -141,6 +142,7 @@ export function buildApp(deps: AppDeps): BuiltApp {
     ...applicationRoutes(deps.stage6, deps.corrections),
     ...deps.vaultRoutes,
     ...deps.msgRoutes,
+    ...deps.counselorRoutes,
     ...commerceRoutes({
       checkout: deps.commerce.checkout,
       pay: deps.commerce.pay,

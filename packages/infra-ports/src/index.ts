@@ -1,6 +1,7 @@
 export { type BlobStorePort, type PutOutcome, blobRef } from './blob-store.js';
 export { type SecretsPort, SecretNotFoundError } from './secrets.js';
 export { type CachePort } from './cache.js';
+export { type CounterPort } from './counter.js';
 export {
   type HopRefusal,
   type SniffedBodyKind,

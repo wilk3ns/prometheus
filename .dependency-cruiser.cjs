@@ -37,7 +37,8 @@ const VENDOR_OWNERS = [
   {
     sdk: 'iovalkey',
     path: '(^|/)node_modules/iovalkey/',
-    owner: '^packages/infra-adapters/(local/valkey-cache|valkey/valkey-rate-limiter)[.]ts$',
+    owner:
+      '^packages/infra-adapters/(local/valkey-cache|valkey/valkey-rate-limiter|valkey/valkey-counter)[.]ts$',
   },
   {
     sdk: '@azure',
@@ -123,8 +124,19 @@ module.exports = {
       to: { path: '^(packages|apps)/', pathNot: '^packages/kernel/' },
     },
     {
+      name: 'counselor-is-read-only',
+      comment:
+        'the counselor reads the student account and the Wiki and writes only its own conversation and quota rows: it imports no other module (the ops incident port aside) and never the Wiki curator (TC-19 F-29, ENG-T6 5.1)',
+      severity: 'error',
+      from: { path: '^apps/core/src/modules/counselor/' },
+      to: {
+        path: '^apps/(core/src/modules/(?!counselor/|ops/index[.]ts)|wiki-curator/|doc-sandbox/)',
+      },
+    },
+    {
       name: 'claim-validator-is-pure',
-      comment: 'the shared claim validator is pure: it imports nothing from the workspace (no kernel, no contracts, no I/O ports)',
+      comment:
+        'the shared claim validator is pure: it imports nothing from the workspace (no kernel, no contracts, no I/O ports)',
       severity: 'error',
       from: { path: '^packages/claim-validator/' },
       to: { path: '^(packages|apps)/', pathNot: '^packages/claim-validator/' },

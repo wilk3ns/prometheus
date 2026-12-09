@@ -13,6 +13,7 @@ import { openDevRuntime, type DevAdapters, type DevRuntime } from '../../src/com
 import { RecordingBlueprint } from './blueprint-recorder.js';
 import { buildApp, type BuiltApp } from '../../src/http/app.js';
 import type { AppEnv } from '../../src/http/context.js';
+import type { CoreRuntimeOptions } from '../../src/bootstrap.js';
 
 /**
  * Shared harness of the T3 core ITs: the LOCAL composition (mock-oidc, Mailpit, Turnstile test fake, voice fake)
@@ -85,6 +86,8 @@ export interface HarnessOptions {
   readonly incidentSink?: (real: IncidentSinkPort) => IncidentSinkPort;
   /** Replaces or removes adapters (a sandbox fake that tracks concurrency; no document pipeline at all). */
   readonly wrapAdapters?: (real: CoreAdapters) => CoreAdapters;
+  /** Replaces the model adapters before the router is built (scripts a vendor failure, a slow primary or a hostile answer). */
+  readonly wrapModelAdapters?: CoreRuntimeOptions['wrapModelAdapters'];
   /** `false` skips the once-per-file orphan quiesce: ONLY for the failing control of `quiesce-orphans.it.ts`. */
   readonly quiesceOrphans?: boolean;
 }
@@ -121,6 +124,7 @@ export async function openHarness(
     ...(options.wrapAdapters === undefined ? {} : { wrapAdapters: options.wrapAdapters }),
     ...(options.vaultWorkflow === undefined ? {} : { vaultWorkflow: options.vaultWorkflow }),
     ...(options.incidentSink === undefined ? {} : { incidentSink: options.incidentSink }),
+    ...(options.wrapModelAdapters === undefined ? {} : { wrapModelAdapters: options.wrapModelAdapters }),
   });
   if (!orphansQuiesced && options.quiesceOrphans !== false) {
     orphansQuiesced = true;

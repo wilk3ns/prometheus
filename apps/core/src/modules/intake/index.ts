@@ -30,6 +30,7 @@ export {
   type ReconcilerDeps,
   type SweepReport,
 } from './app/voice-reconciler.js';
+export { ClaimReplyGuard, type AllowHostsSource } from './infra/claim-reply-guard.js';
 export type {
   ReplyGuardPort,
   ReplyScreening,

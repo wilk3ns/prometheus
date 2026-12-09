@@ -1,0 +1,262 @@
+import { describe, expect, it } from 'vitest';
+import {
+  COUNSELOR_LIMITS,
+  MAX_CARDS_PER_TURN,
+  TURN_RESERVE_MICROS,
+  admitTurn,
+  asksForHuman,
+  fitToCeiling,
+  microsOf,
+  questionKinds,
+  renderAccountFacts,
+  repeatsOf,
+  selectCardRefs,
+  untrustedDocuments,
+  waiverReasonView,
+  type AccountFacts,
+  type TurnInput,
+} from '../src/modules/counselor/index.js';
+
+const P1 = { specId: 'spec-1', universityId: 'polimi', cityId: 'milan' };
+const P2 = { specId: 'spec-2', universityId: 'wut', cityId: 'warsaw' };
+
+/** [T6-M-B1][TC-19 F-14, ENG-T6 5.1 FIN-02] the per-applicant caps are strict (<=) and judged in a fixed order. */
+describe('[T6-M-B1][F-14] quota admission', () => {
+  it('a turn reserves the whole $0.003', () => {
+    expect(TURN_RESERVE_MICROS).toBe(3_000);
+    expect(microsOf(0.0027)).toBe(2_700);
+    expect(microsOf(0.5)).toBe(3_000); // never more than the reservation
+    expect(microsOf(-1)).toBe(0);
+  });
+
+  it('PREPAY: the 50th turn of $0.15 lifetime is admitted (used + 3000 <= 150000), the 51st is not', () => {
+    expect(admitTurn({ phase: 'PREPAY', dailyTurns: 0, spentAndReservedMicros: 147_000 })).toEqual({
+      kind: 'ADMITTED',
+    });
+    expect(admitTurn({ phase: 'PREPAY', dailyTurns: 0, spentAndReservedMicros: 147_001 })).toEqual({
+      kind: 'DENIED',
+      reason: 'PREPAY_LIFETIME_CAP',
+    });
+  });
+
+  it('PREPAY: 15 turns a day; the 16th is denied while the money cap still has room', () => {
+    expect(admitTurn({ phase: 'PREPAY', dailyTurns: 14, spentAndReservedMicros: 0 })).toEqual({
+      kind: 'ADMITTED',
+    });
+    expect(admitTurn({ phase: 'PREPAY', dailyTurns: 15, spentAndReservedMicros: 0 })).toEqual({
+      kind: 'DENIED',
+      reason: 'DAILY_TURN_CAP',
+    });
+    expect(COUNSELOR_LIMITS.prepay).toEqual({ dailyTurns: 15, lifetimeMicros: 150_000 });
+  });
+
+  it('PAID: 60 turns a day and $1.00 a season (strict), the money cap is named first', () => {
+    expect(admitTurn({ phase: 'PAID', dailyTurns: 59, spentAndReservedMicros: 997_000 })).toEqual({
+      kind: 'ADMITTED',
+    });
+    expect(admitTurn({ phase: 'PAID', dailyTurns: 60, spentAndReservedMicros: 0 })).toMatchObject({
+      reason: 'DAILY_TURN_CAP',
+    });
+    expect(admitTurn({ phase: 'PAID', dailyTurns: 0, spentAndReservedMicros: 997_001 })).toMatchObject({
+      reason: 'PAID_SEASON_CAP',
+    });
+    expect(admitTurn({ phase: 'PAID', dailyTurns: 60, spentAndReservedMicros: 999_000 })).toMatchObject({
+      reason: 'PAID_SEASON_CAP',
+    });
+  });
+});
+
+describe('[T6-M-B1][F-12.2] the deterministic Slice Card selector', () => {
+  it('a question about nothing in particular is about documents', () => {
+    expect(questionKinds('hello there')).toEqual(['docs']);
+  });
+
+  it.each([
+    ['What documents do I need?', ['docs']],
+    ['How much is tuition and is there a scholarship?', ['tuition_aid']],
+    ['Какое общежитие и сколько стоит?', ['tuition_aid', 'dorms']],
+    ['Yataqxana varmı?', ['dorms']],
+    ['Is the city safe, and what about rent?', ['city']],
+  ])('%s -> %j', (text, kinds) => {
+    expect(questionKinds(text)).toEqual(expect.arrayContaining(kinds));
+  });
+
+  it('the applicant programmes come first, the asked kind leads, never more than 5 distinct cards', () => {
+    const refs = selectCardRefs([P1, P2], 'How much is tuition?');
+    expect(refs).toHaveLength(MAX_CARDS_PER_TURN);
+    expect(refs.slice(0, 2)).toEqual([
+      { kind: 'tuition_aid', key: 'polimi' },
+      { kind: 'tuition_aid', key: 'wut' },
+    ]);
+    expect(new Set(refs.map((r) => `${r.kind}:${r.key}`)).size).toBe(refs.length);
+  });
+
+  it('a student with no programme gets no card (nothing is guessed)', () => {
+    expect(selectCardRefs([], 'documents?')).toEqual([]);
+  });
+
+  it('two programmes of one university share its tuition / dorms cards', () => {
+    const refs = selectCardRefs([P1, { ...P1, specId: 'spec-3' }], 'tuition and dorm');
+    expect(refs.filter((r) => r.kind === 'tuition_aid')).toHaveLength(1);
+  });
+});
+
+describe('[T6-M-B1][ENG-T6 5.1] escalation by the student own words', () => {
+  it.each([
+    'I want to talk to a human',
+    'Can I speak to a real person?',
+    'Operator please',
+    'Мне нужен живой человек',
+    'позовите оператора',
+    'Mənə operator lazımdır',
+    'məsləhətçi ilə danışmaq istəyirəm',
+  ])('%s asks for a person', (text) => {
+    expect(asksForHuman(text)).toBe(true);
+  });
+
+  it('CONTROL: an ordinary question does not', () => {
+    for (const text of ['What documents do I need?', 'Сколько стоит обучение?', 'Təhsil haqqı nə qədərdir?'])
+      expect(asksForHuman(text)).toBe(false);
+  });
+
+  it('the re-ask counter counts near-identical earlier messages (case, punctuation, word order of a repeat)', () => {
+    const earlier = ['What documents do I need?', 'something else', 'what documents do i need'];
+    expect(repeatsOf('What documents do I need???', earlier)).toBe(2);
+    expect(repeatsOf('How much is tuition?', earlier)).toBe(0);
+    expect(repeatsOf('', earlier)).toBe(0);
+  });
+});
+
+const FACTS: AccountFacts = {
+  overview: { status: 'ACTIVE_APPLICANT', citizenshipCountry: 'AZ', residenceCountry: 'AZ', language: 'en' },
+  applications: [
+    {
+      programId: 'polimi-cs',
+      admissionSeason: '2027-FALL',
+      status: 'COLLECTING_DOCS',
+      officialDeadlineDate: '2027-07-15',
+      checklist: [
+        {
+          requirementCode: 'OFFICIAL_TRANSLATION_DEGREE_TRANSCRIPT',
+          mandatory: true,
+          status: 'WAIVED',
+          phase: 'SUBMISSION',
+          dueDate: null,
+          waiverReason: 'INSTRUCTION_LANGUAGE_ACCEPTED',
+        },
+        {
+          requirementCode: 'PASSPORT_COPY',
+          mandatory: true,
+          status: 'VALIDATED',
+          phase: 'SUBMISSION',
+          dueDate: null,
+          waiverReason: null,
+        },
+        {
+          requirementCode: 'ENGLISH_CERTIFICATE',
+          mandatory: true,
+          status: 'MISSING',
+          phase: 'SUBMISSION',
+          dueDate: '2027-06-01',
+          waiverReason: null,
+        },
+        {
+          requirementCode: 'SOMETHING_ELSE',
+          mandatory: false,
+          status: 'WAIVED',
+          phase: 'ON_ARRIVAL',
+          dueDate: null,
+          waiverReason: 'ANY_FREE_TEXT_FROM_STAFF',
+        },
+      ],
+    },
+  ],
+};
+
+describe('[T6-M-B1][M-A4 carry] the account tool renders WAIVED as satisfied, with an enum reason and no free text', () => {
+  const view = JSON.parse(renderAccountFacts(FACTS)) as {
+    applications: Array<{ checklist: Array<Record<string, unknown>> }>;
+  };
+  const item = (code: string) => view.applications[0]?.checklist.find((c) => c['code'] === code);
+
+  it('a waived translation reads SATISFIED with the waiver reason code', () => {
+    expect(item('OFFICIAL_TRANSLATION_DEGREE_TRANSCRIPT')).toMatchObject({
+      state: 'SATISFIED',
+      waiver_reason: 'INSTRUCTION_LANGUAGE_ACCEPTED',
+    });
+  });
+
+  it('VALIDATED is SATISFIED too (no waiver reason); MISSING stays MISSING with its due date', () => {
+    expect(item('PASSPORT_COPY')).toMatchObject({ state: 'SATISFIED' });
+    expect(item('PASSPORT_COPY')).not.toHaveProperty('waiver_reason');
+    expect(item('ENGLISH_CERTIFICATE')).toMatchObject({ state: 'MISSING', due: '2027-06-01' });
+  });
+
+  it('any other stored waiver reason is the closed value STAFF_DECISION: stored text never reaches the prompt', () => {
+    expect(item('SOMETHING_ELSE')).toMatchObject({ state: 'SATISFIED', waiver_reason: 'STAFF_DECISION' });
+    expect(renderAccountFacts(FACTS)).not.toContain('ANY_FREE_TEXT_FROM_STAFF');
+    expect(waiverReasonView(null)).toBe('STAFF_DECISION');
+  });
+
+  it('the facts carry no name, e-mail or phone field', () => {
+    expect(renderAccountFacts(FACTS)).not.toMatch(/name|mail|phone|passport_number|dob/i);
+  });
+});
+
+describe('[T6-M-B1][F-12.3] fitting the input under the token ceiling', () => {
+  const base: TurnInput = {
+    language: 'en',
+    factsJson: '{}',
+    cards: ['c1', 'c2', 'c3'].map((t) => ({
+      kind: 'docs',
+      nodeId: t,
+      version: 1,
+      text: t.repeat(100),
+      facts: { amounts: [], dates: [] },
+    })),
+    history: ['h1', 'h2', 'h3'].map((t) => ({ role: 'STUDENT' as const, text: t.repeat(100) })),
+    question: 'q'.repeat(50),
+  };
+  const size = (i: TurnInput): number => i.cards.length * 100 + i.history.length * 100 + 50;
+
+  it('drops history oldest-first, then cards from the lowest rank, never the question', () => {
+    const afterHistory = fitToCeiling(base, 450, size);
+    expect(afterHistory?.history.map((h) => h.text.slice(0, 2))).toEqual(['h3']);
+    expect(afterHistory?.cards).toHaveLength(3);
+    const afterCards = fitToCeiling(base, 250, size);
+    expect(afterCards?.history).toHaveLength(0);
+    expect(afterCards?.cards.map((c) => c.nodeId)).toEqual(['c1', 'c2']);
+    expect(fitToCeiling(base, 49, size)).toBeUndefined();
+  });
+
+  it('keeps at most 10 earlier messages, newest', () => {
+    const many = {
+      ...base,
+      history: Array.from({ length: 14 }, (_v, i) => ({ role: 'STUDENT' as const, text: `m${i}` })),
+    };
+    const fitted = fitToCeiling(many, 1_000_000, () => 1);
+    expect(fitted?.history).toHaveLength(10);
+    expect(fitted?.history[0]?.text).toBe('m4');
+  });
+
+  it('the documents are cards (rank order), earlier messages (oldest first, AI / staff marked), then the question last', () => {
+    const docs = untrustedDocuments({
+      ...base,
+      history: [
+        { role: 'STUDENT', text: 'a' },
+        { role: 'AI', text: 'b' },
+        { role: 'STAFF', text: 'c' },
+      ],
+    });
+    expect(docs.map((d) => d.kind)).toEqual([
+      'tool:wiki_card',
+      'tool:wiki_card',
+      'tool:wiki_card',
+      'student_msg',
+      'student_msg',
+      'student_msg',
+      'student_msg',
+    ]);
+    expect(docs.slice(3).map((d) => d.text)).toEqual(['a', '[AI] b', '[STAFF] c', 'q'.repeat(50)]);
+  });
+});

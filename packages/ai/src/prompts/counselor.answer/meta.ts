@@ -4,5 +4,5 @@ import type { PromptMeta } from '../prompt-meta.js';
 export const meta: PromptMeta = {
   id: 'counselor.answer',
   version: '1.0.0',
-  sha256: '36f8d98608e8a90075160be12b13a57ddae88bf5d52bd044e7ad3cd5f868b1a4',
+  sha256: '23dcd1acc8582f396ec28b60bbe8169b5711606e0a5ff3c227a387b2911e53a6',
 };

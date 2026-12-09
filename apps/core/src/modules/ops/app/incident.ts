@@ -35,6 +35,10 @@ export function incidentKey(
   subject: string,
 ): IncidentKey;
 export function incidentKey(kind: 'tg-undeliverable', subject: 'spike'): IncidentKey;
+export function incidentKey(
+  kind: 'counselor-escalation' | 'counselor-season-cap' | 'counselor-wiki-report',
+  subject: string,
+): IncidentKey;
 export function incidentKey(kind: string, subject: string, extra?: string): IncidentKey {
   const key = extra === undefined ? `${kind}:${subject}` : `${kind}:${subject}:${extra}`;
   if (key.length > 200) throw new RangeError('incident key too long');
@@ -260,6 +264,29 @@ export type Incident =
       readonly category: 'TELEGRAM_UNDELIVERABLE_SPIKE';
       readonly dedupeKey: IncidentKey;
       readonly summary: { readonly count10m: number; readonly threshold: number };
+    }
+  | {
+      /** A student asked for a person, asked the same thing a third time, or the counselor flagged that it cannot answer: a human takes the thread. */
+      readonly priority: 'P1';
+      readonly category: 'COUNSELOR_ESCALATION';
+      readonly dedupeKey: IncidentKey;
+      readonly applicantId: string;
+      readonly summary: { readonly reason: 'HUMAN_HELP' | 'RE_ASK' | 'MODEL_FLAG' };
+    }
+  | {
+      /** The counselor reports that Slice Cards contradict each other (public node ids only): the Wiki owners look. */
+      readonly priority: 'P1';
+      readonly category: 'COUNSELOR_WIKI_REPORT';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly nodeIds: readonly string[] };
+    }
+  | {
+      /** A paid student used the season's $1.00 of counselor spend: the static fallback is served until a human decides. */
+      readonly priority: 'P2';
+      readonly category: 'COUNSELOR_SEASON_CAP_REACHED';
+      readonly dedupeKey: IncidentKey;
+      readonly applicantId: string;
+      readonly summary: { readonly limitUsd: number };
     };
 
 export interface IncidentSinkPort {

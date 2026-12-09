@@ -476,7 +476,6 @@ export async function meterIn(
   });
 }
 
-/** The language of instruction `parkInstructionLanguage` left in a document's report: a two-letter code, or nothing. */
 /** The class a document's report recorded, or null when absent or not a member of the enum (a stored value is re-checked, never trusted). */
 function recordedDocClass(report: unknown): DocClass | null {
   const parsed = DocClass.safeParse(
@@ -485,6 +484,7 @@ function recordedDocClass(report: unknown): DocClass | null {
   return parsed.success ? parsed.data : null;
 }
 
+/** The language of instruction `parkInstructionLanguage` left in a document's report: a two-letter code, or nothing. */
 function parkedLanguage(report: unknown): string | null {
   if (typeof report !== 'object' || report === null) return null;
   const language = (report as Record<string, unknown>)['instruction_language'];

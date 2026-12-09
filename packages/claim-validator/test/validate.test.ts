@@ -199,6 +199,8 @@ describe('[T6-M-B1][F-13] date entailment (az / ru / en)', () => {
     'Closes on March 3rd',
     'Closes on 3rd of March',
     'Dec 25',
+    'Son tarix 3 iyundur.',
+    'Qəbul 3 iyunda bağlanır.',
   ])('%s is a DATE finding', (text) => {
     expect(kinds(text, 'COUNSELOR', facts)).toContain('DATE');
   });

@@ -1,6 +1,7 @@
 import { assertCopyIntegrity } from '@prometheus/copy';
 import type { AiConfig, CoreConfig } from '@prometheus/config';
-import { buildAdapters, KyselyEconomics, ModelRouter } from '@prometheus/ai';
+import { buildAdapters, KyselyEconomics, ModelRouter, type ModelAdapterPort } from '@prometheus/ai';
+import type { ModelFamily } from '@prometheus/contracts';
 import { assertOpsAdminSealedIn, connectAs, type Database } from '@prometheus/db';
 import { createUuidV7Generator, systemClock, type ClockPort } from '@prometheus/kernel';
 import type { CoreAdapters } from './composition/adapters.js';
@@ -39,9 +40,10 @@ import {
   intakeTimerHandlers,
   chatTombstoneHook,
   type IntakeStore,
+  ClaimReplyGuard,
 } from './modules/intake/index.js';
-import { ClaimReplyGuard } from './modules/intake/infra/claim-reply-guard.js';
 import { OfficialHosts } from './composition/official-hosts.js';
+import { wireCounselor } from './composition/counselor.js';
 import {
   KyselyMatchCatalog,
   KyselyPersistedMatches,
@@ -103,6 +105,8 @@ export interface CoreRuntime {
   readonly corrections: CorrectionService;
   readonly vaultRoutes: readonly RouteSpec[];
   readonly msgRoutes: readonly RouteSpec[];
+  /** `POST /api/v1/counselor/messages` (T6 M-B1). */
+  readonly counselorRoutes: readonly RouteSpec[];
   readonly edge: CoreAdapters['edge'];
   /**
    * One sweep, as independent isolated jobs (A1): voice policy re-verification (LOW-1), voice reconciliation,
@@ -158,6 +162,10 @@ export interface CoreRuntimeOptions {
    * the document pipeline as production does until T8). Never set in production.
    */
   readonly wrapAdapters?: (real: CoreAdapters) => CoreAdapters;
+  /** Replaces the model adapters before the router is built (an IT that scripts a vendor failure, a slow primary or a hostile answer). Never set in production. */
+  readonly wrapModelAdapters?: (
+    real: Readonly<Record<ModelFamily, ModelAdapterPort>>,
+  ) => Readonly<Record<ModelFamily, ModelAdapterPort>>;
 }
 
 export async function openCoreRuntime(
@@ -182,7 +190,12 @@ export async function openCoreRuntime(
   const clock = systemClock;
   const ids = createUuidV7Generator(clock);
   const economics = new KyselyEconomics(db, ids);
-  const router = new ModelRouter({ adapters: await buildAdapters(ai, secrets), economics });
+  const modelAdapters = await buildAdapters(ai, secrets);
+  const router = new ModelRouter({
+    adapters:
+      options.wrapModelAdapters === undefined ? modelAdapters : options.wrapModelAdapters(modelAdapters),
+    economics,
+  });
   // V1 + LOW-1: voice starts only once the vendor enforces the per-variant duration caps server-side with client
   // overrides disabled; an unverifiable policy disables VOICE only (the core, auth and chat stay up)
   const voicePolicy = new VoicePolicyGate(adapters.voice, log);
@@ -230,6 +243,22 @@ export async function openCoreRuntime(
   const ticketSink = new TicketIncidentSink(db, ids);
   const incidents = options.incidentSink === undefined ? ticketSink : options.incidentSink(ticketSink);
   // T6 M-A1: the e-mail outbox is wired before commerce, whose notices and receipts enqueue into it
+  const officialHosts = new OfficialHosts(
+    () => intakeStore.allowlistedHosts(),
+    config.publicBaseDomain,
+    () => clock.now().getTime(),
+  );
+  const counselor = await wireCounselor({
+    db,
+    ids,
+    clock,
+    adapters,
+    router,
+    economics,
+    incidents,
+    hosts: officialHosts,
+    log,
+  });
   const msg = await wireMsg({
     db,
     ids,
@@ -237,6 +266,7 @@ export async function openCoreRuntime(
     config,
     adapters,
     incidents,
+    counselor: counselor.telegramTurns,
     ipRef: (ip) => crypto.opaqueRef('mute-ip', ip),
     log,
   });
@@ -322,11 +352,6 @@ export async function openCoreRuntime(
     afterErasure: [{ name: 'vault-blob-erasure', run: async () => void (await blobDrainer.drain()) }],
     log,
   });
-  const officialHosts = new OfficialHosts(
-    () => intakeStore.allowlistedHosts(),
-    config.publicBaseDomain,
-    () => clock.now().getTime(),
-  );
   const intake = new IntakeService({
     replyGuard: new ClaimReplyGuard(officialHosts),
     store: intakeStore,
@@ -408,6 +433,7 @@ export async function openCoreRuntime(
     corrections: commerce.apps.corrections,
     vaultRoutes: vault.routes(),
     msgRoutes: msg.routes(),
+    counselorRoutes: counselor.routes(),
     msg,
     opsAlerts,
     edge: adapters.edge,

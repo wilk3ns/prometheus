@@ -16,7 +16,7 @@ import {
   mockOidcIdentityProvider,
 } from '@prometheus/infra-adapters/local';
 import { HttpSandboxClient } from '@prometheus/infra-adapters/sandbox';
-import { ValkeyRateLimiter } from '@prometheus/infra-adapters/valkey';
+import { ValkeyCounter, ValkeyRateLimiter } from '@prometheus/infra-adapters/valkey';
 import { openCoreRuntime, type CoreRuntime, type CoreRuntimeOptions } from '../bootstrap.js';
 import type { CoreAdapters } from './adapters.js';
 
@@ -68,6 +68,7 @@ export async function buildDevAdapters(
     );
   }
   const rateLimit = new ValkeyRateLimiter(config.valkeyUrl);
+  const counter = new ValkeyCounter(config.valkeyUrl);
   const voiceFake = new VoiceAgentFake(await secrets.getSecret('voice_webhook_hmac_secret'));
   const turnstile = new TurnstileTestFake();
   const telegramFake = new TelegramFake();
@@ -114,6 +115,7 @@ export async function buildDevAdapters(
     bot: turnstile,
     voice: voiceFake,
     rateLimit,
+    counter,
     voiceFake,
     turnstile,
     payments: stripeFake,
@@ -126,6 +128,7 @@ export async function buildDevAdapters(
     blueprintCache,
     async close() {
       await blueprintCache.close();
+      await counter.close();
       quarantine.destroy();
       vaultStore.destroy();
       cleanVault.destroy();

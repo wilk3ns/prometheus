@@ -24,6 +24,30 @@ every PITR (and before core is started against the restored database):
 The cache is never authoritative (a hit is re-persisted against the database and dropped on a failed persist), so a missed flush costs a recompile,
 not correctness; the step keeps a restored database from serving blueprints compiled against wiki versions that no longer exist in it.
 
+## T6 M-B1 at a glance (counselor, shared claim validator, router hedging, quotas, EU rate card)
+
+- **Migration 0019** (`2026120800019_t6_counselor_rate_card.sql`): `econ.rate_card` rows (valid_from `2026-12-09`) for the SKUs the counselor is priced from
+  (`vertex-ai-eu` gemini-2.5-flash-lite / gemini-2.5-flash; `azure-openai-eu` gpt-4.1-mini / gpt-4o-mini, **Data Zone EU** prices), each with its source URL
+  and retrieval date in the migration comment, and `ops.instance_epoch` (one row; the Valkey blueprint cache prefix). **An existing dev database needs
+  `pnpm db:reset` once** (local profile only); CI databases are fresh. `pnpm db:verify` checks the 8 rate rows, the single epoch and each of the two newest downs.
+- **`packages/claim-validator`** (pure): `validateReply(text, { facts, allowHosts, mode })`. WHATWG-`URL` + Punycode allowlist (no userinfo, IP literal or
+  non-https; bare domains need a TLD of the pinned IANA snapshot `data/tlds-20261209.txt`, refreshed by hand), `az`/`ru`/`en` money and date entailment against
+  the turn's facts, guarantee and credential-solicitation denylist. `INTAKE` mode (facts = EMPTY, never repaired) replaces the T3 `reply-filter.ts` behind
+  `ReplyGuardPort`; `COUNSELOR` mode allows ONE repair. The counselor's facts are the TYPED columns of each card's source node, never numbers read out of card text.
+- **`ModelRouter.callHedged` / `callLeg`** (`packages/ai/src/hedge.ts`): primary (Vertex EU flash-lite) + a hedge of the OTHER family (Azure OpenAI EU gpt-4.1-mini)
+  after 1.5 s or at once on a failure; the first schema-valid answer wins, the loser is aborted and booked `HEDGE_CANCELLED` / `RESERVATION`. Every leg
+  reserves its worst case from the rate card inside ONE `econ.call_budget` ($0.003: primary 0.00046 + hedge 0.00202 + repair 0.00051); the repair is dropped first. The
+  consumer Gemini API and Pro / Frontier tiers are refused (at registration and at call time). `VirtualClock` + cassette `latency_ms` decide a replay race.
+- **`modules/counselor`** + `POST /api/v1/counselor/messages` + the linked Telegram text ingress. Order of the gates: retry replay, human takeover (0 calls),
+  6/min burst, asks-for-a-person / third re-ask (P1 `COUNSELOR_ESCALATION`, 0 calls), global COUNSELOR breaker (Red = fallback), per-applicant quota (pre-pay
+  15/day and $0.15 lifetime incl. the 180-day tombstone; paid 60/day and $1.00/season, P2 `COUNSELOR_SEASON_CAP_REACHED`), read-only tools (no `applicant_id` in
+  any schema; depcruise `counselor-is-read-only` and `t6-counselor-fitness.test.ts`), one hedged call, validator, at most one repair, else the verbatim
+  `msg.counselor_fallback`. Cards are read by primary key under `SET LOCAL ROLE wiki_reader`.
+- **Provider keys:** replay needs none. In `AI_MODE=live` a placeholder `openai_api_key` / `gemini_api_key` fails the boot (`PlaceholderApiKeyError`).
+- **Evals:** `pnpm test` runs `counselor-toolborne.test.ts` (34 counselor + 10 intake adversarial cases through the full pipeline: 0 leaks, <= $0.003/turn; this
+  proves the deterministic validator, not a live model, which T8 measures) and, with the stack, `pnpm test:golden` runs `counselor.waived_translation`.
+  `PROMETHEUS_VAULT_DIR=/abs/vault pnpm smoke:t6` now includes `s5` (counselor Q&A, injection block, takeover short-circuit).
+
 ## T6 M-A3a at a glance (refund approval gate, interim CLI, corrections)
 
 - **Existing dev databases:** 0018 requires a dev DB without pre-T6 refund rows: `pnpm db:reset` (local profile only; it drops the dev database, flushes the Valkey `wiki_blueprint:*` cache and migrates it again). CI scratch databases are fresh.
@@ -433,6 +457,7 @@ refuses to do so when `INFRA_PROFILE` is not `local`. Override any of them in yo
 | Variable                                                                           | Default (local)                                           | Notes                                                                                                                                 |
 | ---------------------------------------------------------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `INFRA_PROFILE`                                                                    | `local`                                                   | `azure` is validated but not composable before T8                                                                                     |
+| `TELEGRAM_BOT_USERNAME`                                                            | `PrometheusEduBot`                                        | bot username without `@`: the `/cmd@bot` suffix and the `t.me` deep link                                                              |
 | `PG_HOST` / `PG_PORT` / `PG_DATABASE`                                              | `localhost` / `5432` / `prometheus`                       |                                                                                                                                       |
 | `PG_ADMIN_USER` / `PG_ADMIN_PASSWORD`                                              | `postgres` / `postgres_dev`                               | tooling only (migrations, codegen, IT reset)                                                                                          |
 | `S3_ENDPOINT` / `S3_REGION` / `S3_ACCESS_KEY_ID`                                   | `http://localhost:9000` / `eu-central-1` / `minio-dev`    | the SCOPED MinIO user; its secret is `.secrets/s3_secret_access_key` (random per checkout, never the root credential)                 |

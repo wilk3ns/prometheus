@@ -2,6 +2,7 @@ import type { OidcProvider } from '@prometheus/contracts';
 import type {
   BotProtectionPort,
   CachePort,
+  CounterPort,
   EdgeContextPort,
   IdentityProviderPort,
   PaymentPort,
@@ -32,6 +33,8 @@ export interface CoreAdapters {
   readonly bot: BotProtectionPort;
   readonly voice: VoiceAgentPort;
   readonly rateLimit: RateLimitPort;
+  /** Valkey counters (the counselor's daily spend fast path; never authoritative). */
+  readonly counter: CounterPort;
   readonly payments: PaymentPort;
   readonly edge: EdgeContextPort;
   /** Valkey cache of compiled blueprints (non-authoritative; absent = every WF-02 compile reads the database). */

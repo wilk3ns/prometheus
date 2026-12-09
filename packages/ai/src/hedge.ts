@@ -302,8 +302,6 @@ export class HedgedExecutor {
     const route = ROUTES[call.route];
     const spec = CATALOG[leg.tier];
     const adapter = this.deps.adapters[spec.family];
-    const prompt = loadPrompt(route.promptId ?? '');
-    assertVariables(prompt, call.vars);
 
     if (
       call.dataClass === 'APPLICANT_PII' &&
@@ -315,15 +313,7 @@ export class HedgedExecutor {
     }
 
     const nonce = this.nonce();
-    const untrusted = renderUntrustedBlock(call.untrusted ?? [], nonce);
-    const system = renderTemplate(prompt.system, call.vars, { nonce, untrusted });
-    const baseUser = renderTemplate(prompt.userTemplate, call.vars, { nonce, untrusted });
-    const user =
-      repairNote === undefined
-        ? baseUser
-        : `${baseUser}\n\nYOUR PREVIOUS ANSWER WAS REFUSED BY THE SAFETY CHECKS (${repairNote}). Answer again, without that content. Return corrected JSON only.`;
-    const jsonSchema = jsonSchemaOf(call.schema);
-    const inputTokens = estimateTokensUtf8(system + user + JSON.stringify(jsonSchema));
+    const { system, user, jsonSchema, inputTokens } = renderCall(call, nonce, repairNote);
     if (inputTokens > leg.maxInputTokens) {
       const detail = `input ${inputTokens} tokens exceeds the leg ceiling ${leg.maxInputTokens}`;
       await this.record(call, spec, adapter, 'POLICY_DENIED', detail, ZERO, 'MEASURED', attempts);
@@ -428,6 +418,36 @@ export class HedgedExecutor {
       costBasis,
     });
   }
+}
+
+/** The prompt a leg would send for `call` with this nonce, and its pessimistic input size (`ceil(utf8Bytes / 3)`, schema included). */
+function renderCall<T>(call: GenerateCall<T>, nonce: string, repairNote: string | undefined) {
+  const route = ROUTES[call.route];
+  const prompt = loadPrompt(route.promptId ?? '');
+  assertVariables(prompt, call.vars);
+  const untrusted = renderUntrustedBlock(call.untrusted ?? [], nonce);
+  const system = renderTemplate(prompt.system, call.vars, { nonce, untrusted });
+  const baseUser = renderTemplate(prompt.userTemplate, call.vars, { nonce, untrusted });
+  const user =
+    repairNote === undefined
+      ? baseUser
+      : `${baseUser}
+
+YOUR PREVIOUS ANSWER WAS REFUSED BY THE SAFETY CHECKS (${repairNote}). Answer again, without that content. Return corrected JSON only.`;
+  const jsonSchema = jsonSchemaOf(call.schema);
+  return {
+    system,
+    user,
+    jsonSchema,
+    inputTokens: estimateTokensUtf8(system + user + JSON.stringify(jsonSchema)),
+  };
+}
+
+const SIZING_NONCE = '0'.repeat(32);
+
+/** What a leg of `call` would be sent, in tokens: the figure a caller trims its input against (a repair adds its closed-code note on top). */
+export function estimateCallInputTokens<T>(call: GenerateCall<T>): number {
+  return renderCall(call, SIZING_NONCE, undefined).inputTokens;
 }
 
 const ZERO = { input: 0, output: 0, cost: 0, latencyMs: 0 } as const;
