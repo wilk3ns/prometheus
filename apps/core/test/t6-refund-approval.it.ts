@@ -13,6 +13,7 @@ import { call, openHarness, type Harness, type Session } from './support/core-it
 import { commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
 import { approvePendingRefunds, seedRefundObligations } from './support/refund-approval.js';
 import { releaseOneSql } from './support/refund-release.js';
+import { asMigrator, restoreRolePermissions, setRolePermission } from './support/step-up-it.js';
 import { ORIGIN, openOpsApiIt, type OpsApiIt, type TestAdmin } from './support/ops-api-it.js';
 import { ObligationWriter, RefundApprovalStore, canApprove } from '../src/modules/commerce/index.js';
 import { TicketIncidentSink } from '../src/modules/ops/index.js';
@@ -667,6 +668,17 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
   // ---- who may approve, and how -----------------------------------------------------------------------------------------
 
   describe('approval functions and roles [B-4][B-5]', () => {
+    // FINANCE_ANALYST is read-only for refunds by default (DECISIONS 2026-12-10): the founder grants it REFUND_APPROVE here, through the real definer,
+    // exactly as the cap tests below need an approver of that role (the role holds the capability, the cap still bounds the amount)
+    beforeAll(async () => {
+      await setRolePermission(ops, superAdmin, 'REFUND_APPROVE', [
+        'FINANCE_ANALYST',
+        'OPS_MANAGER',
+        'SUPER_ADMIN',
+      ]);
+    });
+    afterAll(() => restoreRolePermissions(superAdmin.id));
+
     const integrity = async (tag: string, amount: number | null) => {
       const o = await paid(tag);
       const p = pi();
@@ -720,7 +732,7 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
           code: 'CAP_EXCEEDED',
           status: 403,
         });
-      // the role gate is the TABLE's (STEP_UP_ACTIONS.REFUND_APPROVE.roles): the options route does not even issue a challenge
+      // the role gate is the LIVE capability REFUND_APPROVE of the role: the options route does not even issue a challenge to a role without it
       const support = await adminWith('STUDENT_SUPPORT', 10_000_000);
       expect(await approveVia(seeded.requestId, support)).toEqual({ kind: 'FAILED', status: 403 });
       const suspended = await adminWith('SUPER_ADMIN', null);
@@ -765,7 +777,7 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
       // the function itself: a challenge consumed in an EARLIER transaction is STEP_UP_MISSING (the SQL authority)
       const r2 = await integrity('rb-admin2', 100);
       const early = randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', '');
-      adminSql(
+      asMigrator(
         `INSERT INTO ops.admin_webauthn_challenge (challenge_sha256, admin_user_id, purpose, action_type, payload_sha256, created_at, expires_at, consumed_at)
          VALUES ('${early}', '${superAdmin.id}', 'STEP_UP', 'REFUND_APPROVE', repeat('c', 64), now() - interval '30 seconds', now() + interval '60 seconds', now() - interval '5 seconds')`,
       );

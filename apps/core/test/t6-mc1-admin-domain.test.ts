@@ -15,6 +15,8 @@ import {
   auditState,
   cleanAudit,
   type AuditState,
+  defaultCapabilitiesOf,
+  capabilityOf,
   mayCall,
   tableViolations,
   type AdminRouteDef,
@@ -27,14 +29,22 @@ describe('[T6-M-C1] the canonical permission table', () => {
     expect(tableViolations(ADMIN_ROUTES)).toEqual([]);
   });
 
-  const bad = (over: Partial<AdminRouteDef> & { id: string }): AdminRouteDef => ({
-    method: 'POST',
-    path: '/api/v1/admin/x',
-    access: 'SESSION',
-    roles: ['SUPER_ADMIN', 'OPS_MANAGER', 'STUDENT_SUPPORT'],
-    kind: 'MUTATION',
-    ...over,
-  });
+  /** A valid-by-default session mutation that names the route capability INBOX_WORK; `capability: null` states a row that names none. */
+  const bad = (
+    over: Omit<Partial<AdminRouteDef>, 'capability'> & { id: string; capability?: string | null },
+  ): AdminRouteDef => {
+    const { capability, ...rest } = over;
+    return {
+      method: 'POST',
+      path: '/api/v1/admin/x',
+      access: 'SESSION',
+      kind: 'MUTATION',
+      ...(capability === null || (capability === undefined && over.stepUp !== undefined)
+        ? {}
+        : { capability: capability ?? 'INBOX_WORK' }),
+      ...rest,
+    };
+  };
   const takeoverStepUp = {
     action: 'HUMAN_TAKEOVER',
     targets: [{ field: 'applicant_id', param: 'applicantId' }],
@@ -43,11 +53,30 @@ describe('[T6-M-C1] the canonical permission table', () => {
     ['a duplicate id', [bad({ id: 'A' }), bad({ id: 'A', path: '/api/v1/admin/y' })], /duplicate id/],
     ['a duplicate route', [bad({ id: 'A' }), bad({ id: 'B' })], /duplicate route/],
     ['a path outside the admin prefix', [bad({ id: 'A', path: '/api/v1/other' })], /outside/],
-    ['a session route with no role', [bad({ id: 'A', roles: [] })], /names no role/],
     [
-      'a public route that names roles',
+      'a session route with no capability that is not an open ceremony row',
+      [bad({ id: 'A', capability: null })],
+      /names a capability or is one of the open ceremony rows/,
+    ],
+    [
+      'an open ceremony row that names a capability',
+      [bad({ id: 'ME', capability: 'INBOX_WORK', method: 'GET', kind: 'READ', readAudit: 'NEVER' })],
+      /open to every session and names no capability/,
+    ],
+    [
+      'a public route that names a capability',
       [bad({ id: 'A', access: 'PUBLIC', kind: 'READ', method: 'GET', readAudit: 'NEVER' })],
-      /PUBLIC route names roles/,
+      /PUBLIC route names a capability/,
+    ],
+    [
+      'an unknown capability',
+      [bad({ id: 'A', capability: 'NOT_A_CAPABILITY' })],
+      /unknown capability NOT_A_CAPABILITY/,
+    ],
+    [
+      'a step-up action named as a route capability',
+      [bad({ id: 'A', capability: 'HUMAN_TAKEOVER' })],
+      /HUMAN_TAKEOVER is a step-up action, not a route capability/,
     ],
     [
       'a step-up on a read',
@@ -64,7 +93,16 @@ describe('[T6-M-C1] the canonical permission table', () => {
     ],
     [
       'a DENY_ALL row without a denyCode',
-      [bad({ id: 'A', access: 'DENY_ALL', roles: [], method: 'GET', kind: 'READ', readAudit: 'NEVER' })],
+      [
+        bad({
+          id: 'A',
+          access: 'DENY_ALL',
+          capability: null,
+          method: 'GET',
+          kind: 'READ',
+          readAudit: 'NEVER',
+        }),
+      ],
       /denyCode is required exactly when/,
     ],
     [
@@ -73,16 +111,16 @@ describe('[T6-M-C1] the canonical permission table', () => {
       /denyCode is required exactly when/,
     ],
     [
-      'a step-up row whose roles differ from the catalogue',
+      'a step-up row that also names a capability (its capability IS its action)',
       [
         bad({
           id: 'A',
           path: '/api/v1/admin/a/:applicantId',
-          roles: ['SUPER_ADMIN'],
+          capability: 'INBOX_WORK',
           stepUp: takeoverStepUp,
         }),
       ],
-      /roles must be exactly the roles of HUMAN_TAKEOVER/,
+      /capability is its action/,
     ],
     [
       'a step-up row that does not bind its path parameter',
@@ -90,7 +128,7 @@ describe('[T6-M-C1] the canonical permission table', () => {
       /bind exactly the path parameters/,
     ],
     [
-      'a disclosure map that is not the role set',
+      'a disclosure map that is not the ceiling of the capability',
       [
         bad({
           id: 'A',
@@ -100,7 +138,7 @@ describe('[T6-M-C1] the canonical permission table', () => {
           disclosure: { SUPER_ADMIN: 'FULL' },
         }),
       ],
-      /disclosure keys must be exactly the roles/,
+      /disclosure keys must be exactly the ceiling of the capability/,
     ],
     [
       'a grant on a read that is not always audited',
@@ -119,23 +157,27 @@ describe('[T6-M-C1] the canonical permission table', () => {
       'STUDENT_SUPPORT',
       'FINANCE_ANALYST',
     ]);
-    for (const def of ADMIN_ROUTES) for (const r of def.roles) expect(ADMIN_ROLES).toContain(r);
   });
 
   it('human takeover is a step-up action for the three roles that sit with a student; the others are not offered it', () => {
-    const roles: readonly AdminRole[] = STEP_UP_ACTIONS.HUMAN_TAKEOVER.roles;
+    const roles: readonly AdminRole[] = STEP_UP_ACTIONS.HUMAN_TAKEOVER.defaultRoles;
     expect([...roles].sort()).toEqual(['OPS_MANAGER', 'STUDENT_SUPPORT', 'SUPER_ADMIN']);
     const takeover = ADMIN_ROUTES.find((r) => r.id === 'APPLICANT_HUMAN_TAKEOVER');
     if (takeover === undefined) throw new Error('no takeover row');
     expect(takeover.path).toBe('/api/v1/admin/applicants/:applicantId/human-takeover');
     expect(takeover.method).toBe('POST');
-    for (const role of ADMIN_ROLES) expect(mayCall(takeover, role)).toBe(roles.includes(role));
+    for (const role of ADMIN_ROLES)
+      expect(mayCall(takeover, { capabilities: defaultCapabilitiesOf(role) })).toBe(roles.includes(role));
+    // the gate asks the capability the principal HOLDS: a revoked capability closes the route, a granted one opens it
+    expect(mayCall(takeover, { capabilities: new Set() })).toBe(false);
+    expect(mayCall(takeover, { capabilities: new Set(['HUMAN_TAKEOVER']) })).toBe(true);
   });
 
-  it('[A-3] every step-up row has EXACTLY the catalogue roles; the catalogue is the only role set (G8)', () => {
-    for (const def of ADMIN_ROUTES)
-      if ('stepUp' in def)
-        expect([...def.roles].sort()).toEqual([...STEP_UP_ACTIONS[def.stepUp.action].roles].sort());
+  it('[A-3] every step-up row IS gated by its action, a capability of the catalogue; no row carries a role list of its own (G8)', () => {
+    for (const def of ADMIN_ROUTES) {
+      expect('roles' in def).toBe(false);
+      if ('stepUp' in def) expect(capabilityOf(def)).toBe(def.stepUp.action);
+    }
   });
 
   it('every mutation of the table is a POST|PUT|PATCH|DELETE and every read a GET; the DENY_ALL row refuses all five roles', () => {
@@ -145,7 +187,10 @@ describe('[T6-M-C1] the canonical permission table', () => {
     }
     const raw = ADMIN_ROUTES.find((r) => r.id === 'EXPORT_RAW');
     if (raw === undefined) throw new Error('no export-raw row');
-    for (const role of ADMIN_ROLES) expect(mayCall(raw, role)).toBe(false);
+    expect(raw.path).toBe('/api/v1/admin/observatory/export-raw');
+    for (const role of ADMIN_ROLES)
+      expect(mayCall(raw, { capabilities: defaultCapabilitiesOf(role) })).toBe(false);
+    expect(mayCall(raw, { capabilities: new Set(['SUPER_ADMIN']) })).toBe(false);
   });
 });
 
@@ -241,6 +286,12 @@ describe('[T6-M-C1][M-2] the audit state is typed by key', () => {
     expect(cleanAudit({ ...base, after }).after).toEqual(after);
   });
 
+  it('[C2a-8] accepts an amount up to EUR 100 000 exactly', () => {
+    expect(cleanAudit({ ...base, after: auditState({ refund_cents: 10_000_000 }) }).after).toEqual({
+      refund_cents: 10_000_000,
+    });
+  });
+
   it.each<[string, Record<string, string | number | boolean | null>]>([
     ['a 64-hex encoded e-mail in a non-digest key', { note: hexOfEmail }],
     ['the same hex in an enum key', { reason_code: hexOfEmail }],
@@ -258,6 +309,9 @@ describe('[T6-M-C1][M-2] the audit state is typed by key', () => {
     ['a timestamp with free text', { ended_at: '2026-12-10 john' }],
     ['an unknown key with a string', { who: 'STUDENT' }],
     ['an unknown key with a number', { amount: 5 }],
+    // [C2a-8] an amount is at most EUR 100 000 (10 000 000 cents): a 9-digit AZ mobile number or a card number cannot pass as one
+    ['a 9-digit mobile number in an amount key', { refund_cents: 501234567 }],
+    ['one cent over EUR 100 000', { refund_cents: 10_000_001 }],
   ])('refuses %s', (_name, raw) => {
     const after = unchecked(raw);
     expect(() => cleanAudit({ ...base, after })).toThrow(AuditPiiError);

@@ -3,6 +3,8 @@
  * function the ops-api uses, `commerce.approve_refund_request`, with a SUPER_ADMIN row and a step-up challenge consumed in the fixture's own
  * transaction (`consumed_at = now()`, the in-transaction proof the function demands). The trigger is never loosened and nothing here is a second
  * approval path of the product: it is the product's path with the staff row and the challenge written by the fixture instead of a hardware key.
+ * Since 0021 a pre-consumed challenge row can be inserted only as the `migrator` (the role of every definer): the fixture switches to it for that
+ * one INSERT and back, it never touches the trigger.
  */
 export const TESTKIT_APPROVER = '00000000-0000-4000-8000-0000000000a1';
 
@@ -14,12 +16,14 @@ export const ENSURE_TESTKIT_APPROVER_SQL = `INSERT INTO ops.admin_user (id, emai
  * the consumed challenge bound to the request, then releases it.
  */
 export const RELEASE_REQUEST_PLPGSQL = `v_sha := encode(sha256(convert_to(gen_random_uuid()::text, 'UTF8')), 'hex');
+      SET LOCAL ROLE migrator;
       INSERT INTO ops.admin_webauthn_challenge (challenge_sha256, admin_user_id, purpose, action_type, payload_sha256, expires_at, consumed_at)
         VALUES (v_sha, '${TESTKIT_APPROVER}', 'STEP_UP', 'REFUND_APPROVE',
                 encode(sha256(convert_to(format('{"amount_eur_cents":%s,"group_key":%s,"request_id":%s}',
                   coalesce(r.amount_eur_cents::text, 'null'), to_json(r.group_key)::text, to_json(r.id::text)::text), 'UTF8')), 'hex'),
                 now() + interval '60 seconds', now());
-      PERFORM commerce.approve_refund_request(r.id, '${TESTKIT_APPROVER}', v_sha);`;
+      PERFORM commerce.approve_refund_request(r.id, '${TESTKIT_APPROVER}', v_sha);
+      RESET ROLE;`;
 
 /** A DO block that releases every PENDING_APPROVAL request. */
 export const APPROVE_ALL_PENDING_SQL = `${ENSURE_TESTKIT_APPROVER_SQL};
@@ -34,9 +38,11 @@ export function releaseOneSql(requestId: string, groupKey: string, amountCents: 
   const challenge = `encode(sha256(convert_to(gen_random_uuid()::text, 'UTF8')), 'hex')`;
   return [
     ENSURE_TESTKIT_APPROVER_SQL,
+    'SET LOCAL ROLE migrator',
     `WITH c AS (INSERT INTO ops.admin_webauthn_challenge (challenge_sha256, admin_user_id, purpose, action_type, payload_sha256, expires_at, consumed_at)
        VALUES (${challenge}, '${TESTKIT_APPROVER}', 'STEP_UP', 'REFUND_APPROVE', encode(sha256(convert_to('${payload.replaceAll("'", "''")}', 'UTF8')), 'hex'), now() + interval '60 seconds', now())
        RETURNING challenge_sha256)
      SELECT commerce.approve_refund_request('${requestId}'::uuid, '${TESTKIT_APPROVER}'::uuid, challenge_sha256) FROM c`,
+    'RESET ROLE',
   ].join(';\n');
 }

@@ -2,21 +2,23 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { pgErrorCode } from '@prometheus/db';
-import { adminSql } from '@prometheus/db/testing';
+import { adminCleanupTx, adminSql } from '@prometheus/db/testing';
 import { SoftAuthenticator } from '@prometheus/infra-adapters/testing';
 import type { RateLimitPort, WebAuthnRequestOptions } from '@prometheus/infra-ports';
-import { ADMIN_ROLES, STEP_UP_ACTIONS, type AdminRole } from '@prometheus/contracts';
+import { ADMIN_ROLES, type AdminRole } from '@prometheus/contracts';
 import {
   ADMIN_ROUTES,
   KyselyProvisioningStore,
   PROVISIONING_IP_HMAC,
   PROVISIONING_ROLE,
+  defaultCapabilitiesOf,
   mayCall,
   routeKeyOf,
   type AdminRouteDef,
   type AdminRouteId,
 } from '../src/modules/admin/index.js';
 import { ORIGIN, openOpsApiIt, sha256, type OpsApiIt, type TestAdmin } from './support/ops-api-it.js';
+import { asMigrator } from './support/step-up-it.js';
 
 /**
  * [T6 M-C1][ENG-T6 section 6 item 1, G8][TC-19 F-15][guardrails: WebAuthn step-up, 5-tier RBAC (docs/08 via ENG-T6 G8), append-only zero-PII admin audit]
@@ -111,14 +113,14 @@ describe('[T6-M-C1] ops-api', () => {
           body: { action_type: 'HUMAN_TAKEOVER', payload: payload(true) },
         }),
       // the route is open to every role; the ACTION is not (nobody gets a signature for an action they could not run)
-      ok: (role) => (STEP_UP_ACTIONS.HUMAN_TAKEOVER.roles.includes(role) ? 200 : 403),
+      ok: (role) => (defaultCapabilitiesOf(role).has('HUMAN_TAKEOVER') ? 200 : 403),
     },
     APPLICANT_HUMAN_TAKEOVER: {
       call: async (a, token) =>
         it$.request('POST', takeoverPath(), {
           token,
           // a role the table refuses never gets a step-up challenge (the options route says 403): the call carries a body the gate must not even read
-          body: STEP_UP_ACTIONS.HUMAN_TAKEOVER.roles.includes(a.role)
+          body: defaultCapabilitiesOf(a.role).has('HUMAN_TAKEOVER')
             ? await envelope(token, a.auth, payload(true))
             : {},
         }),
@@ -134,7 +136,7 @@ describe('[T6-M-C1] ops-api', () => {
         const p = { request_id: ghost, group_key: `ops:${ghost}`, amount_eur_cents: 100 };
         return it$.request('POST', `/api/v1/admin/refund-requests/${ghost}/approve`, {
           token,
-          body: STEP_UP_ACTIONS.REFUND_APPROVE.roles.includes(a.role)
+          body: defaultCapabilitiesOf(a.role).has('REFUND_APPROVE')
             ? await envelope(token, a.auth, p, 'REFUND_APPROVE')
             : {},
         });
@@ -143,7 +145,7 @@ describe('[T6-M-C1] ops-api', () => {
       ok: () => 404,
     },
     EXPORT_RAW: {
-      call: (_a, token) => it$.request('GET', '/api/v1/admin/export-raw', { token }),
+      call: (_a, token) => it$.request('GET', '/api/v1/admin/observatory/export-raw', { token }),
       ok: () => 403,
     },
   };
@@ -186,7 +188,7 @@ describe('[T6-M-C1] ops-api', () => {
       }
 
       describe.each(ADMIN_ROLES)('as %s', (role) => {
-        const allowed = mayCall(def, role);
+        const allowed = mayCall(def, { capabilities: defaultCapabilitiesOf(role) });
         it(
           allowed ? `reaches the handler (${probe.ok(role)})` : 'is 403 FORBIDDEN with no effect',
           async () => {
@@ -234,7 +236,12 @@ describe('[T6-M-C1] ops-api', () => {
       const a = await it$.admin('OPS_MANAGER');
       const token = await it$.login(a);
       const me = await it$.request('GET', '/api/v1/admin/me', { token });
-      expect(me.body).toEqual({ admin_id: a.id, role: 'OPS_MANAGER', amr: ['webauthn'] });
+      expect(me.body).toEqual({
+        admin_id: a.id,
+        role: 'OPS_MANAGER',
+        amr: ['webauthn'],
+        capabilities: [...defaultCapabilitiesOf('OPS_MANAGER')].sort(),
+      });
       const row = q(
         `SELECT admin_role || '|' || action || '|' || ip_hmac FROM ops.admin_audit_log WHERE admin_user_id = '${a.id}' AND action = 'ADMIN_LOGIN'`,
       );
@@ -443,9 +450,10 @@ describe('[T6-M-C1] ops-api', () => {
 
     it('[expired] a challenge older than 120 s is refused (the database clock decides)', async () => {
       const env = await envelope(token, a.auth, payload(true));
-      adminSql(
+      // the write-once guard of 0021 refuses every UPDATE of a challenge but its consumption, for every role: the fixture ages the row with the replica role (cleanup transaction only)
+      adminCleanupTx([
         `UPDATE ops.admin_webauthn_challenge SET expires_at = now() - interval '1 second' WHERE challenge_sha256 = '${challengeShaOf(env.assertion as { response: { clientDataJSON: string } })}'`,
-      );
+      ]);
       const res = await put(env);
       expect(res.status).toBe(403);
       expect(res.body['code']).toBe('STEP_UP_REQUIRED');
@@ -712,7 +720,8 @@ describe('[T6-M-C1] ops-api', () => {
       const a = await it$.admin('OPS_MANAGER');
       const row = (tag: string, consumed: string, expires: string): string => {
         const sha = sha256(Buffer.from(`purge-${tag}-${randomUUID()}`));
-        adminSql(
+        // a pre-consumed row can only be inserted as the migrator since 0021 (the ops-api login cannot mint one)
+        asMigrator(
           `INSERT INTO ops.admin_webauthn_challenge (challenge_sha256, admin_user_id, purpose, action_type, payload_sha256, expires_at, consumed_at)
            VALUES ('${sha}', '${a.id}', 'STEP_UP', 'HUMAN_TAKEOVER', repeat('b', 64), ${expires}, ${consumed})`,
         );
