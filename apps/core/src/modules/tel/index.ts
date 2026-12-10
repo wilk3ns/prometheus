@@ -19,17 +19,12 @@ export {
 export { TelemetryUpkeep, PARTITIONS_AHEAD } from './app/telemetry-upkeep.js';
 export type {
   AnalyticsOptOutPort,
-  ApplicantDirectory,
   ParentOrderLookup,
   TelemetryMaintenance,
   TelemetrySink,
 } from './app/ports.js';
 export { KyselyTelemetrySink } from './infra/kysely-telemetry-sink.js';
-export {
-  KyselyTelemetryMaintenance,
-  KyselyAnalyticsOptOut,
-  KyselyApplicantDirectory,
-} from './infra/kysely-telemetry-maintenance.js';
+export { KyselyTelemetryMaintenance, KyselyAnalyticsOptOut } from './infra/kysely-telemetry-maintenance.js';
 export {
   TelemetryRecordSchema,
   parseTelemetryRecord,

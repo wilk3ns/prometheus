@@ -10,7 +10,6 @@ import {
 } from '../modules/identity/index.js';
 import {
   KyselyAnalyticsOptOut,
-  KyselyApplicantDirectory,
   KyselyTelemetryMaintenance,
   KyselyTelemetrySink,
   TelemetryDrain,
@@ -76,7 +75,6 @@ export function wireTelemetry(deps: {
   const drain = new TelemetryDrain({
     stream: adapters.telemetryStream,
     sink,
-    applicants: new KyselyApplicantDirectory(db),
     rateLimit: adapters.rateLimit,
     now: () => deps.clock.now(),
     log,

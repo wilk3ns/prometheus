@@ -15,8 +15,13 @@ const isRecordRefusal = (error: unknown): boolean => {
 
 /**
  * The drain's writer. It runs as `telemetry_writer` (INSERT on the two `tel` tables and nothing else: `SET LOCAL ROLE` per unit of work, the login
- * itself holds no privilege) through a LAZY connection, so a missing login role degrades the drain, never the boot. Sessions are inserted before
- * events in one transaction (the fixed `tel` lock order); both inserts are `ON CONFLICT DO NOTHING`, so a re-drained entry changes nothing.
+ * itself holds no privilege) through a LAZY connection, so a missing login role degrades the drain, never the boot.
+ *
+ * U-2 (architect M-B2 C2 section 4): the transaction starts with `tel.fn_lock_live_applicants`, a SECURITY DEFINER gate that takes `FOR KEY SHARE` on
+ * the applicant rows (ascending) and returns the ones that still exist. A record that names an applicant who is not returned is dropped (`erased`),
+ * so an erasure that commits first is seen, and one that comes after waits for this transaction to finish (its DELETE needs a stronger lock): the
+ * order is identity.applicant -> tel.analytics_session -> tel.user_behavior_event, the order of the erasure. Sessions are inserted before events in
+ * the one transaction; both inserts are `ON CONFLICT DO NOTHING`, so a re-drained entry changes nothing.
  * A record the database refuses (a check constraint or a data exception) is skipped and counted, never retried forever.
  */
 export class KyselyTelemetrySink implements TelemetrySink {
@@ -32,28 +37,57 @@ export class KyselyTelemetrySink implements TelemetrySink {
     return this.db;
   }
 
-  async write(records: readonly TelemetryRecord[]): Promise<{ readonly rejected: number }> {
+  async write(
+    records: readonly TelemetryRecord[],
+  ): Promise<{ readonly rejected: number; readonly erased: number }> {
     const db = await this.database();
     try {
-      await runTx(db, 'DEFAULT', (trx) => this.insert(trx, records), { localRole: 'telemetry_writer' });
-      return { rejected: 0 };
+      const erased = await runTx(db, 'DEFAULT', (trx) => this.insert(trx, records), {
+        localRole: 'telemetry_writer',
+      });
+      return { rejected: 0, erased };
     } catch (error) {
       if (!isRecordRefusal(error)) throw error;
     }
     // one record broke a constraint or held unstorable data: find it, keep the rest
     let rejected = 0;
+    let erased = 0;
     for (const record of records) {
       try {
-        await runTx(db, 'DEFAULT', (trx) => this.insert(trx, [record]), { localRole: 'telemetry_writer' });
+        erased += await runTx(db, 'DEFAULT', (trx) => this.insert(trx, [record]), {
+          localRole: 'telemetry_writer',
+        });
       } catch (error) {
         if (!isRecordRefusal(error)) throw error;
         rejected += 1;
       }
     }
-    return { rejected };
+    return { rejected, erased };
   }
 
-  private async insert(trx: Transaction<DB>, records: readonly TelemetryRecord[]): Promise<void> {
+  /** Locks the live applicants, drops the records of the erased ones, inserts the rest; returns how many records were dropped as erased. */
+  private async insert(trx: Transaction<DB>, all: readonly TelemetryRecord[]): Promise<number> {
+    const named = new Set<string>();
+    for (const r of all) {
+      if (r.event.applicantId !== null) named.add(r.event.applicantId);
+      if (r.session.applicantId !== null) named.add(r.session.applicantId);
+    }
+    let records = all;
+    if (named.size > 0) {
+      const live = new Set(
+        (
+          await sql<{
+            id: string;
+          }>`SELECT id FROM tel.fn_lock_live_applicants(${sql.val([...named])}::uuid[]) AS t(id)`.execute(trx)
+        ).rows.map((r) => r.id),
+      );
+      records = all.filter(
+        (r) =>
+          (r.event.applicantId === null || live.has(r.event.applicantId)) &&
+          (r.session.applicantId === null || live.has(r.session.applicantId)),
+      );
+    }
+    if (records.length === 0) return all.length;
     const sessions = new Map<string, TelemetryRecord['session']>();
     for (const r of records) {
       const key = `${r.session.sessionId}|${r.session.startedAt}`;
@@ -84,5 +118,6 @@ export class KyselyTelemetrySink implements TelemetrySink {
         ),
       )}
       ON CONFLICT DO NOTHING`.execute(trx);
+    return all.length - records.length;
   }
 }

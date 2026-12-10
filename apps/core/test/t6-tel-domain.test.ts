@@ -482,13 +482,10 @@ describe('[T6-M-B2] TelemetryService (in memory)', () => {
   });
 });
 
-const ALIVE = new Set([APPLICANT]);
-
 function drainOf(
   stream: StreamPort,
   sink: TelemetrySink,
   over: {
-    alive?: ReadonlySet<string>;
     rateLimit?: RateLimitPort;
     log?: (event: Record<string, unknown>) => void;
   } = {},
@@ -496,9 +493,6 @@ function drainOf(
   return new TelemetryDrain({
     stream,
     sink,
-    applicants: {
-      existing: (ids) => Promise.resolve(new Set(ids.filter((i) => (over.alive ?? ALIVE).has(i)))),
-    },
     rateLimit: over.rateLimit ?? allowAll,
     now: () => NOW,
     log: over.log ?? (() => undefined),
@@ -530,7 +524,7 @@ describe('[T6-M-B2] drain and upkeep', () => {
       write: (records) => {
         if (fail) return Promise.reject(new Error('db down'));
         written.push(...records);
-        return Promise.resolve({ rejected: 0 });
+        return Promise.resolve({ rejected: 0, erased: 0 });
       },
     };
     const drain = drainOf(stream, sink);
@@ -567,7 +561,7 @@ describe('[T6-M-B2] drain and upkeep', () => {
     const drain = drainOf(stream, {
       write: (records) => {
         seen.push(...records);
-        return Promise.resolve({ rejected: 0 });
+        return Promise.resolve({ rejected: 0, erased: 0 });
       },
     });
     expect(await drain.drainOnce()).toEqual({ written: 1, dropped: entries.length - 1 });
@@ -621,37 +615,19 @@ describe('[T6-M-B2] drain and upkeep', () => {
     expect(logged.filter((e) => e['event'] === 'TELEMETRY_DRAIN_LAG')).toHaveLength(1);
   });
 
-  it('[reviewer M-2, U-2] an entry of an ERASED applicant is dropped at the drain (the account was deleted while it waited); anonymous entries and live applicants are written', async () => {
-    const ghost = '0190a4f2-7b3c-7cde-8f12-00000000dead';
-    const named = (
-      eventId: string,
-      applicantId: string | null,
-      sessionApplicant: string | null,
-    ): TelemetryRecord => {
-      const base = rec(Number(eventId.slice(-3)));
-      return {
-        session: { ...base.session, applicantId: sessionApplicant },
-        event: { ...base.event, eventId, applicantId },
-      };
-    };
+  it('[reviewer M-2, U-2][M-C2a] the sink judges erased applicants INSIDE its transaction (the gate): the drain counts what the sink reports as erased as dropped, writes nothing of its own and removes every entry', async () => {
     const stream = new MemoryStream();
-    const all = [
-      named(EV(11), null, null),
-      named(EV(12), APPLICANT, APPLICANT),
-      named(EV(13), ghost, ghost),
-      named(EV(14), ghost, null),
-      named(EV(15), null, ghost),
-    ];
-    for (const r of all) await stream.append(TELEMETRY_STREAM, { p: JSON.stringify(r) }, 50_000);
-    const written: string[] = [];
+    for (const n of [11, 12, 13, 14, 15])
+      await stream.append(TELEMETRY_STREAM, { p: JSON.stringify(rec(n)) }, 50_000);
+    const seen: number[] = [];
     const drain = drainOf(stream, {
       write: (records) => {
-        written.push(...records.map((r) => r.event.eventId));
-        return Promise.resolve({ rejected: 0 });
+        seen.push(records.length);
+        return Promise.resolve({ rejected: 0, erased: 3 });
       },
     });
     expect(await drain.drainOnce()).toEqual({ written: 2, dropped: 3 });
-    expect(written).toEqual([EV(11), EV(12)]);
+    expect(seen).toEqual([5]);
     expect(stream.entries).toHaveLength(0);
   });
 
@@ -664,7 +640,7 @@ describe('[T6-M-B2] drain and upkeep', () => {
     });
     await drainOf(
       stale,
-      { write: () => Promise.resolve({ rejected: 0 }) },
+      { write: () => Promise.resolve({ rejected: 0, erased: 0 }) },
       { log: (e) => logged.push(e) },
     ).drainOnce();
     expect(logged.filter((e) => e['event'] === 'TELEMETRY_DRAIN_LAG')).toEqual([
@@ -675,7 +651,7 @@ describe('[T6-M-B2] drain and upkeep', () => {
     const quiet: Array<Record<string, unknown>> = [];
     await drainOf(
       fresh,
-      { write: () => Promise.resolve({ rejected: 0 }) },
+      { write: () => Promise.resolve({ rejected: 0, erased: 0 }) },
       { log: (e) => quiet.push(e) },
     ).drainOnce();
     expect(quiet.filter((e) => e['event'] === 'TELEMETRY_DRAIN_LAG')).toEqual([]);
@@ -687,7 +663,7 @@ describe('[T6-M-B2] drain and upkeep', () => {
     expect(stream.entries).toHaveLength(10);
     const busy = drainOf(
       stream,
-      { write: () => Promise.resolve({ rejected: 0 }) },
+      { write: () => Promise.resolve({ rejected: 0, erased: 0 }) },
       {
         rateLimit: { ...allowAll, startCooldown: () => Promise.resolve(false) },
       },

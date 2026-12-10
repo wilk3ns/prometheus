@@ -1,7 +1,7 @@
 import type { RateLimitPort, StreamPort } from '@prometheus/infra-ports';
 import { TELEMETRY_STREAM, type TelemetryRecord } from '../domain/rules.js';
 import { parseTelemetryRecord } from '../domain/record-schema.js';
-import type { ApplicantDirectory, TelemetrySink } from './ports.js';
+import type { TelemetrySink } from './ports.js';
 
 export const DRAIN_BATCH = 500;
 /** The drain runs every 3 seconds; the claim outlives one tick so two replicas rarely drain the same entries (the insert is idempotent anyway). */
@@ -14,8 +14,6 @@ export const DRAIN_LAG_ALERT_REPEAT_MS = 5 * 60_000;
 export interface TelemetryDrainDeps {
   readonly stream: StreamPort;
   readonly sink: TelemetrySink;
-  /** Applicants that still exist: an entry for an erased applicant is dropped (U-2). */
-  readonly applicants: ApplicantDirectory;
   readonly rateLimit: RateLimitPort;
   readonly now: () => Date;
   readonly log: (event: Record<string, unknown>) => void;
@@ -33,7 +31,8 @@ function entryAgeMs(id: string, now: Date): number | undefined {
  *
  * The stream is a queue, not a source of truth, so every entry is judged before it is stored: one that is not a valid record is removed and counted
  * as dropped (it can never be written and must not block the entries behind it), and one that names an applicant who no longer exists is dropped
- * too (the account was erased while the entry waited: storing it would resurrect the applicant's linkable behaviour, U-2).
+ * too (the account was erased while the entry waited: storing it would resurrect the applicant's linkable behaviour, U-2). That last judgement is
+ * the SINK's, made inside its write transaction under a key-share lock on the applicant rows (`tel.fn_lock_live_applicants`), never a read here.
  */
 export class TelemetryDrain {
   constructor(private readonly d: TelemetryDrainDeps) {}
@@ -54,35 +53,17 @@ export class TelemetryDrain {
         if (record === undefined) dropped += 1;
         else parsed.push(record);
       }
-      const records = await this.withoutErased(parsed);
-      dropped += parsed.length - records.length;
-      const outcome = records.length > 0 ? await this.d.sink.write(records) : { rejected: 0 };
-      dropped += outcome.rejected;
+      const outcome = parsed.length > 0 ? await this.d.sink.write(parsed) : { rejected: 0, erased: 0 };
+      dropped += outcome.rejected + outcome.erased;
       await this.d.stream.remove(
         TELEMETRY_STREAM,
         entries.map((e) => e.id),
       );
-      written += records.length - outcome.rejected;
+      written += parsed.length - outcome.rejected - outcome.erased;
       if (entries.length < DRAIN_BATCH) break;
     }
     if (dropped > 0) this.d.log({ event: 'TELEMETRY_DRAIN_DROPPED', severity: 'P3', dropped });
     return { written, dropped };
-  }
-
-  /** The records whose applicant (event or session) still exists; the anonymous ones always pass. */
-  private async withoutErased(records: readonly TelemetryRecord[]): Promise<TelemetryRecord[]> {
-    const named = new Set<string>();
-    for (const r of records) {
-      if (r.event.applicantId !== null) named.add(r.event.applicantId);
-      if (r.session.applicantId !== null) named.add(r.session.applicantId);
-    }
-    if (named.size === 0) return [...records];
-    const alive = await this.d.applicants.existing([...named]);
-    return records.filter(
-      (r) =>
-        (r.event.applicantId === null || alive.has(r.event.applicantId)) &&
-        (r.session.applicantId === null || alive.has(r.session.applicantId)),
-    );
   }
 
   private async alertOnLag(oldestId: string | undefined): Promise<void> {

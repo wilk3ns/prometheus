@@ -8,7 +8,6 @@ import { join } from 'node:path';
 import { adminSql } from '@prometheus/db/testing';
 import { FeedbackUpkeep, KyselyFeedbackStore, signPrompt } from '../src/modules/fb/index.js';
 import {
-  KyselyApplicantDirectory,
   KyselyTelemetryMaintenance,
   KyselyTelemetrySink,
   TELEMETRY_STREAM,
@@ -781,7 +780,6 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
       drain = new TelemetryDrain({
         stream: stream(),
         sink: new KyselyTelemetrySink(connectTel),
-        applicants: new KyselyApplicantDirectory(db()),
         rateLimit: openLimiter,
         now: () => new Date(),
         log: () => undefined,
@@ -939,7 +937,6 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
       const poisonDrain = new TelemetryDrain({
         stream: stream(),
         sink: poisoning,
-        applicants: new KyselyApplicantDirectory(db()),
         rateLimit: openLimiter,
         now: () => new Date(),
         log: () => undefined,

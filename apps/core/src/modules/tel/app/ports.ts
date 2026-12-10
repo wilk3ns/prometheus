@@ -2,18 +2,17 @@ import type { TelemetryRecord } from '../domain/rules.js';
 
 /** Writes drained records as `telemetry_writer` (INSERT only; idempotent on the ids). */
 export interface TelemetrySink {
-  /** `rejected`: records the database refused for good (a constraint), skipped so they cannot block the ones behind them. */
-  write(records: readonly TelemetryRecord[]): Promise<{ readonly rejected: number }>;
+  /**
+   * `rejected`: records the database refused for good (a constraint), skipped so they cannot block the ones behind them.
+   * `erased`: records that name an applicant who no longer exists (U-2): dropped, never stored. The sink decides this INSIDE its write transaction,
+   * under a key-share lock on the applicants it is about to write about, so an erasure cannot slip between the check and the insert.
+   */
+  write(records: readonly TelemetryRecord[]): Promise<{ readonly rejected: number; readonly erased: number }>;
 }
 
 /** The applicant's analytics switch (`identity.applicant.analytics_opt_out`), READ here; identity owns the write (`PATCH /me/privacy`). */
 export interface AnalyticsOptOutPort {
   isOptedOut(applicantId: string): Promise<boolean>;
-}
-
-/** Which of the given applicants still exist (an erased applicant is gone: nothing may be stored about it, U-2). */
-export interface ApplicantDirectory {
-  existing(applicantIds: readonly string[]): Promise<ReadonlySet<string>>;
 }
 
 /** The parent's pay link and the order behind it. */

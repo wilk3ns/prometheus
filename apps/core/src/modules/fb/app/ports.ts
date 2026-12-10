@@ -1,3 +1,4 @@
+import type { TxScope } from '@prometheus/db';
 import type { FeedbackSentiment, FeedbackSubjectType, ImplicitSignalKind } from '@prometheus/contracts';
 import type { FatigueState } from '../domain/fatigue.js';
 import type { SacredFacts } from '../domain/sacred-path.js';
@@ -94,4 +95,22 @@ export interface SessionPromptGate {
   claim(sessionId: string): Promise<boolean>;
   /** Gives a claim back (nothing was offered): the session may be asked later. */
   release(sessionId: string): Promise<void>;
+}
+
+/** Moderation of a stored comment (TQ6, ENG-T6 M7 Looking Glass): the ops-api's step-up action `FEEDBACK_COMMENT_REDACT`. */
+export interface CommentModerationPort {
+  /**
+   * Replaces the comment of one feedback event with the constant `[REMOVED]` INSIDE the admin's transaction, through `fb.fn_redact_comment`
+   * (SECURITY DEFINER; it asserts the step-up challenge was consumed in this very transaction). `false` when there is no such comment (nothing to
+   * remove, or already removed).
+   */
+  redactComment(
+    tx: TxScope,
+    input: {
+      readonly eventId: string;
+      readonly adminId: string;
+      readonly challengeSha256: string;
+      readonly reason: string;
+    },
+  ): Promise<boolean>;
 }
