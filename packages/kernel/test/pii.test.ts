@@ -83,7 +83,7 @@ describe('[T6-M-B2] normalizeRoutePath', () => {
   });
 
   it('is at most 256 characters', () => {
-    expect(normalizeRoutePath(`/${'a/'.repeat(400)}`).length).toBeLessThanOrEqual(256);
+    expect(normalizeRoutePath(`/${'a/'.repeat(400)}`)?.length).toBeLessThanOrEqual(256);
   });
 });
 

@@ -30,7 +30,7 @@ const bytea = (credentialIdB64u: string): Buffer => Buffer.from(credentialIdB64u
 export class KyselyAdminStore implements AdminStore {
   constructor(private readonly db: Database) {}
 
-  transaction<T>(work: (tx: AdminTx) => Promise<T>): Promise<T> {
+  atomically<T>(work: (tx: AdminTx) => Promise<T>): Promise<T> {
     return runTx(this.db, 'DEFAULT', (trx) => work(new KyselyAdminTx(trx)), { label: 'admin-action' });
   }
 

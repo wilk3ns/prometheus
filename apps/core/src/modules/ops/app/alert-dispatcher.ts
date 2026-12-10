@@ -41,6 +41,8 @@ export class TicketAlertDispatcher {
       readonly sink: AlertSink;
       /** True for exactly one caller per ticket per claim window. */
       readonly claim: (ticketId: string) => Promise<boolean>;
+      /** Gives back THIS caller's claim after a failed send, so the next sweep (on any replica) pages the ticket at once, not after the claim window. */
+      readonly release: (ticketId: string) => Promise<void>;
       readonly log: (event: Record<string, unknown>) => void;
     },
     private readonly batch = 20,
@@ -53,6 +55,7 @@ export class TicketAlertDispatcher {
       try {
         await this.d.sink.send(renderTicketAlert(ticket));
       } catch (error) {
+        await this.d.release(ticket.id);
         // the channel is down: stop the pass (the rest would fail the same way) and let the next sweep retry from the oldest
         this.d.log({
           event: 'OPS_ALERT_SEND_FAILED',

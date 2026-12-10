@@ -29,6 +29,7 @@ function replicas() {
       store,
       sink: { send: (text) => (sent.push(`${name}:${text}`), Promise.resolve()) },
       claim: (id) => Promise.resolve(!claimed.has(id) && (claimed.add(id), true)),
+      release: (id) => (claimed.delete(id), Promise.resolve()),
       log: () => undefined,
     });
   return { a: make('a'), b: make('b'), sent, stamped, claimed };
@@ -42,7 +43,7 @@ describe('[T6-M-C1][F6] TicketAlertDispatcher claims a ticket before it pages', 
     expect(sent).toHaveLength(3);
   });
 
-  it('a claimed ticket whose page failed is not lost: the claim lapses, the stamp was never set, the next sweep pages it', async () => {
+  it('a claimed ticket whose page failed is not lost: the failed send gives its claim back, the stamp was never set, the very next sweep pages it', async () => {
     const claimed = new Set<string>();
     let fail = true;
     const stamped = new Set<string>();
@@ -53,10 +54,10 @@ describe('[T6-M-C1][F6] TicketAlertDispatcher claims a ticket before it pages', 
       },
       sink: { send: () => (fail ? Promise.reject(new Error('down')) : Promise.resolve()) },
       claim: (id) => Promise.resolve(!claimed.has(id) && (claimed.add(id), true)),
+      release: (id) => (claimed.delete(id), Promise.resolve()),
       log: () => undefined,
     });
     expect(await d.run()).toEqual({ sent: 0, failed: 1 });
-    claimed.clear(); // the claim window passed
     fail = false;
     expect(await d.run()).toEqual({ sent: 1, failed: 0 });
   });

@@ -69,6 +69,7 @@ export async function wireOps(deps: {
       store: new KyselyTicketAlertStore(deps.db),
       sink: { send: async (text) => void (await opsAlertBot.sendMessage(chatId, text)) },
       claim: (ticketId) => rateLimit.startCooldown(`ops:alert:${ticketId}`, ALERT_CLAIM_MS),
+      release: (ticketId) => rateLimit.endCooldown(`ops:alert:${ticketId}`),
       log: deps.log,
     }),
   };

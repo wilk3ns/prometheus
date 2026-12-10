@@ -68,7 +68,8 @@ export interface AdminTx {
 }
 
 export interface AdminStore {
-  transaction<T>(work: (tx: AdminTx) => Promise<T>): Promise<T>;
+  /** Runs `work` in ONE transaction of `runTx` (the only opener): everything it does commits or rolls back together. */
+  atomically<T>(work: (tx: AdminTx) => Promise<T>): Promise<T>;
   insertChallenge(row: NewChallenge): Promise<void>;
   /** Deletes challenges that expired more than an hour ago (the `ops_api_server` login holds DELETE on exactly this table). */
   purgeStaleChallenges(): Promise<number>;

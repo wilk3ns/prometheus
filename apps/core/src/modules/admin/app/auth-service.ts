@@ -73,7 +73,7 @@ export class AdminAuthService {
     const sha = challengeSha256(presented);
     const jti = randomBytes(32).toString('base64url');
     const sessionId = this.d.ids.next();
-    const outcome = await this.d.store.transaction(async (tx) => {
+    const outcome = await this.d.store.atomically(async (tx) => {
       const challenge = await tx.lockChallenge(sha, 'LOGIN');
       const credential = await tx.findCredential(assertion.id);
       if (
@@ -137,7 +137,7 @@ export class AdminAuthService {
   }
 
   async logout(principal: AdminPrincipal, ip: string | undefined): Promise<void> {
-    await this.d.store.transaction(async (tx) => {
+    await this.d.store.atomically(async (tx) => {
       await tx.revokeSession(principal.sessionId);
       await tx.insertAudit({
         ...cleanAudit({

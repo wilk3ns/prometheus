@@ -54,7 +54,7 @@ export class AdminActionRunner {
       if (stepUp.payload[binding.targetField] !== ctx.pathParams[binding.targetParam])
         throw new ApiError('VALIDATION_FAILED', `payload.${binding.targetField} must equal the path`);
     }
-    return this.d.store.transaction(async (tx) => {
+    return this.d.store.atomically(async (tx) => {
       const stepUpSha =
         binding === undefined || stepUp === undefined
           ? null
