@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { RouteText } from './route-text.js';
 
 /**
  * The telemetry wire contracts (T6 M-B2, ENG-T6 5.2 `tel`): flat enum properties only, no keystrokes, no form values, no DOM replay.
@@ -27,7 +28,7 @@ export const TelemetryEventIn = z.strictObject({
   name: TelemetryEventName,
   /** When the event happened on the client; the server clamps it to a window around its own clock. */
   occurred_at: z.iso.datetime().optional(),
-  path: z.string().max(512).optional(),
+  path: RouteText(512).optional(),
   props: z
     .record(TelemetryPropKey, TelemetryPropValue)
     .refine((props) => Object.keys(props).length <= TELEMETRY_MAX_PROPS, {
@@ -57,7 +58,7 @@ export const TelemetryBatch = z.strictObject({
     .regex(/^[a-z0-9_.-]{1,64}$/)
     .optional(),
   device_class: z.enum(['MOBILE', 'DESKTOP', 'TABLET', 'BOT', 'UNKNOWN']).optional(),
-  landing_path: z.string().max(512).optional(),
+  landing_path: RouteText(512).optional(),
   referrer_host: z
     .string()
     .regex(/^[a-z0-9.-]{1,253}$/)

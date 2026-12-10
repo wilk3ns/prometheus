@@ -12,5 +12,6 @@ export * from './compliance.js';
 export * from './vault.js';
 export * from './apps.js';
 export * from './feedback.js';
+export * from './route-text.js';
 export * from './telemetry.js';
 export * from './admin.js';

@@ -199,6 +199,54 @@ describe('[T6-M-C1][N-1] normalizeRoutePath decodes percent-escapes before the d
     expect(normalizeRoutePath('/wiki/a%23frag')).toBe('/wiki/a');
   });
 
+  /**
+   * [T6 M-C1 cycle 2][reviewer H-1][guardrails: G8 zero-loss telemetry, analytics zero-PII] a control character, raw or produced by decoding, is
+   * never stored: PostgreSQL refuses a NUL (22021) and the drain would stall behind it. Every C0 and C1 character, the lone surrogate, `%00`,
+   * and the double-encoded `%2500` give `null`.
+   */
+  describe('[H-1] a control character is not a route', () => {
+    const controls = [
+      ...Array.from({ length: 0x20 }, (_, i) => i),
+      0x7f,
+      ...Array.from({ length: 0x20 }, (_, i) => 0x80 + i),
+    ];
+    const c0 = controls.filter((code) => code < 0x80);
+
+    it('/x/a%00b and /x/a%2500b are null', () => {
+      expect(normalizeRoutePath('/x/a%00b')).toBeNull();
+      expect(normalizeRoutePath('/x/a%2500b')).toBeNull();
+      expect(normalizeRoutePath('/x/a%252500b')).toBeNull();
+    });
+
+    it.each(controls)('raw code point %i in the path is null', (code) => {
+      const ch = String.fromCodePoint(code);
+      expect(normalizeRoutePath(`/x/a${ch}b`)).toBeNull();
+      expect(normalizeRoutePath(`${ch}/x`)).toBeNull();
+      expect(normalizeRoutePath(`/x/${ch}`)).toBeNull();
+    });
+
+    it.each(c0)('percent-encoded and double-encoded byte %i is null', (code) => {
+      const hex = code.toString(16).padStart(2, '0');
+      expect(normalizeRoutePath(`/x/a%${hex}b`)).toBeNull();
+      expect(normalizeRoutePath(`/x/a%25${hex}b`)).toBeNull();
+    });
+
+    it('a C1 control encoded as UTF-8 (%C2%85, double-encoded) and a lone surrogate are null', () => {
+      expect(normalizeRoutePath('/x/a%C2%85b')).toBeNull();
+      expect(normalizeRoutePath('/x/a%25C2%2585b')).toBeNull();
+      expect(normalizeRoutePath(`/x/a${String.fromCharCode(0xd800)}b`)).toBeNull();
+    });
+
+    it('a control character in the dropped query is null too (nothing ambiguous is stored)', () => {
+      expect(normalizeRoutePath('/x?a=\u0000')).toBeNull();
+    });
+
+    it('CONTROL: a printable non-ASCII route and an encoded space are unchanged', () => {
+      expect(normalizeRoutePath('/wiki/universitet-ə')).toBe('/wiki/universitet-ə');
+      expect(normalizeRoutePath('/x/a%20b')).toBe('/x/a b');
+    });
+  });
+
   it('CONTROL: a path without an escape is unchanged', () => {
     expect(normalizeRoutePath('/wiki/programs/polimi-cs')).toBe('/wiki/programs/polimi-cs');
   });

@@ -4,14 +4,20 @@ import type { DB } from '@prometheus/db';
 import type { TelemetrySink } from '../app/ports.js';
 import type { TelemetryRecord } from '../domain/rules.js';
 
-/** SQLSTATE class 23: a constraint refused the row (a retry can never succeed). */
-const isCheckViolation = (error: unknown): boolean => pgErrorCode(error)?.startsWith('23') === true;
+/**
+ * SQLSTATE class 23 (a constraint refused the row) or class 22 (a data exception: a NUL byte, an untranslatable character, a value out of range):
+ * a retry can never succeed, so the record is rejected and acknowledged, never rethrown (a rethrow stalls the whole stream behind it).
+ */
+const isRecordRefusal = (error: unknown): boolean => {
+  const code = pgErrorCode(error);
+  return code?.startsWith('23') === true || code?.startsWith('22') === true;
+};
 
 /**
  * The drain's writer. It runs as `telemetry_writer` (INSERT on the two `tel` tables and nothing else: `SET LOCAL ROLE` per unit of work, the login
  * itself holds no privilege) through a LAZY connection, so a missing login role degrades the drain, never the boot. Sessions are inserted before
  * events in one transaction (the fixed `tel` lock order); both inserts are `ON CONFLICT DO NOTHING`, so a re-drained entry changes nothing.
- * A record the database refuses (a check constraint) is skipped and counted, never retried forever.
+ * A record the database refuses (a check constraint or a data exception) is skipped and counted, never retried forever.
  */
 export class KyselyTelemetrySink implements TelemetrySink {
   private db: Promise<Database> | undefined;
@@ -32,15 +38,15 @@ export class KyselyTelemetrySink implements TelemetrySink {
       await runTx(db, 'DEFAULT', (trx) => this.insert(trx, records), { localRole: 'telemetry_writer' });
       return { rejected: 0 };
     } catch (error) {
-      if (!isCheckViolation(error)) throw error;
+      if (!isRecordRefusal(error)) throw error;
     }
-    // one record broke a constraint: find it, keep the rest
+    // one record broke a constraint or held unstorable data: find it, keep the rest
     let rejected = 0;
     for (const record of records) {
       try {
         await runTx(db, 'DEFAULT', (trx) => this.insert(trx, [record]), { localRole: 'telemetry_writer' });
       } catch (error) {
-        if (!isCheckViolation(error)) throw error;
+        if (!isRecordRefusal(error)) throw error;
         rejected += 1;
       }
     }

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  RouteText,
   TelemetryEventName,
   TelemetryPropKey,
   TelemetryPropValue,
@@ -25,12 +26,15 @@ export const TelemetryRecordSchema: z.ZodType<TelemetryRecord> = z.strictObject(
     applicantId: z.uuid().nullable(),
     isParentSession: z.boolean(),
     locale: z.enum(['az', 'ru', 'en']).nullable(),
-    countryIso2: z.string().length(2).nullable(),
+    countryIso2: z
+      .string()
+      .regex(/^[A-Za-z]{2}$/)
+      .nullable(),
     deviceClass: z.enum(['MOBILE', 'DESKTOP', 'TABLET', 'BOT', 'UNKNOWN']),
     utmSource: Token(/^[a-z0-9_.-]{1,64}$/),
     utmMedium: Token(/^[a-z0-9_.-]{1,64}$/),
     utmCampaign: Token(/^[a-z0-9_.-]{1,64}$/),
-    landingPathNorm: z.string().max(256).nullable(),
+    landingPathNorm: RouteText(256).nullable(),
     referrerHost: Token(/^[a-z0-9.-]{1,253}$/),
   }),
   event: z.strictObject({
@@ -39,7 +43,7 @@ export const TelemetryRecordSchema: z.ZodType<TelemetryRecord> = z.strictObject(
     applicantId: z.uuid().nullable(),
     name: TelemetryEventName,
     authority: z.enum(['CLIENT', 'SERVER_AUTHORITATIVE']),
-    pathNorm: z.string().max(256).nullable(),
+    pathNorm: RouteText(256).nullable(),
     props: z
       .record(TelemetryPropKey, TelemetryPropValue)
       .refine((props) => Object.keys(props).length <= TELEMETRY_MAX_PROPS)

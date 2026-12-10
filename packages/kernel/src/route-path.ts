@@ -5,6 +5,8 @@
  *
  * Percent-escapes are decoded (twice at most, so `%2540` is read as `@`) BEFORE the segments are read, because the detector that runs on the result
  * reads text, not escapes. A path that still holds an escape after two passes, or holds an invalid one, is not understood: `null`, never stored.
+ * A path that holds a control character (C0, DEL, C1), raw or produced by decoding (`%00`, `%2500`), or a lone surrogate, is `null` too: the
+ * database cannot hold a NUL, and no route has a control character in it.
  */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
@@ -16,6 +18,9 @@ function normaliseSegment(segment: string): string {
   if (/^eyJ/u.test(segment) || (segment.length >= 24 && /^[A-Za-z0-9_-]+$/u.test(segment))) return ':token';
   return segment;
 }
+
+/** C0, DEL and C1 controls and lone surrogates: nothing a route or the store can hold. */
+const UNSTORABLE = /[\p{Cc}\p{Cs}]/u;
 
 const ESCAPE = /%[0-9a-f]{2}/iu;
 const MAX_DECODE_PASSES = 2;
@@ -33,12 +38,13 @@ function decodeEscapes(path: string): string | null {
 }
 
 export function normalizeRoutePath(input: string): string | null {
+  if (UNSTORABLE.test(input)) return null;
   let path = input.trim();
   // an absolute URL keeps its path only
   path = path.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/iu, '');
   path = path.split(/[?#]/u)[0] ?? '';
   const decoded = decodeEscapes(path);
-  if (decoded === null) return null;
+  if (decoded === null || UNSTORABLE.test(decoded)) return null;
   // an encoded `?` or `#` is a delimiter once decoded: what follows is dropped like any query
   path = decoded.split(/[?#]/u)[0] ?? '';
   if (!path.startsWith('/')) path = `/${path}`;

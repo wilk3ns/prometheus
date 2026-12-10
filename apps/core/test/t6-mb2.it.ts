@@ -246,6 +246,52 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
       ).toBe('0');
     });
 
+    it('[cycle 2 H-1] a route that is, or decodes to, a control character is a 4xx or a NULL route, never a 500; a NUL in the comment is dropped', async () => {
+      const s = await c.buyer('fb-nul');
+      const key = readFileSync(
+        join(process.env['SECRETS_DIR'] ?? '', 'feedback_prompt_hmac_key'),
+        'utf8',
+      ).trim();
+      const submit = (extra: Record<string, unknown>) =>
+        call(h, 'POST', '/api/v1/feedback', {
+          token: s.accessToken,
+          body: {
+            prompt: signPrompt(
+              {
+                applicantId: s.applicantId,
+                subjectType: 'COUNSELOR_REPLY',
+                targetId: randomUUID(),
+                surfaceCode: 'counselor.reply',
+                expiresAt: Math.floor(Date.now() / 1000) + 600,
+              },
+              key,
+            ),
+            sentiment: 'UP',
+            ...extra,
+          },
+        });
+      // raw control characters are refused at the wire
+      for (const route of ['/x/a\u0000b', '/x/a\u0001b', '/x/a\u0085b', '/x/a\u007fb']) {
+        const r = await submit({ route });
+        expect(r.status, JSON.stringify(route)).toBe(400);
+      }
+      // encoded ones are not understood by the normaliser: stored as NULL, answered 201
+      for (const route of ['/x/a%00b', '/x/a%2500b', '/x/a%0Ab']) {
+        const r = await submit({ route });
+        expect(r.status, route).toBe(201);
+        expect(
+          SQL(
+            `SELECT coalesce(route, 'NULL') FROM fb.ai_feedback_event WHERE id = '${String(r.body['id'])}'`,
+          ),
+        ).toBe('NULL');
+      }
+      const withNul = await submit({ comment: 'good\u0000 answer' });
+      expect(withNul.status).toBe(201);
+      expect(
+        SQL(`SELECT comment_redacted FROM fb.ai_feedback_event WHERE id = '${String(withNul.body['id'])}'`),
+      ).toBe('good answer');
+    });
+
     it("[IDOR] another student's prompt, a forged prompt and a foreign / unknown feedback id are the SAME 404; ownership of a subject is checked", async () => {
       const a = await paidStudent('fb-idor-a');
       const b = await paidStudent('fb-idor-b');
@@ -839,6 +885,113 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
         await drain.drainOnce();
       }
       expect(SQL(`SELECT count(*) FROM tel.user_behavior_event WHERE event_id = '${EV(9)}'`)).toBe('1');
+    });
+
+    it('[cycle 2 H-1] a path that is, or decodes to, a NUL is 400 (raw) or stored as NULL (encoded); the drain is never poisoned', async () => {
+      const session = randomUUID();
+      const rawNul = await post({ session_id: session, events: [event({ path: '/x/a\u0000b' })] });
+      expect(rawNul.status).toBe(400);
+      const rawLanding = await post({
+        session_id: session,
+        landing_path: '/x/a\u0000b',
+        events: [event()],
+      });
+      expect(rawLanding.status).toBe(400);
+      await drain.drainOnce();
+      const ids = [randomUUID(), randomUUID(), randomUUID()];
+      const accepted = await post({
+        session_id: session,
+        landing_path: '/x/a%00b',
+        events: [
+          event({ event_id: ids[0], path: '/x/a%00b' }),
+          event({ event_id: ids[1], path: '/x/a%2500b' }),
+          event({ event_id: ids[2], path: '/wiki/ok' }),
+        ],
+      });
+      expect(accepted.status).toBe(204);
+      const out = await drain.drainOnce();
+      expect(out.written).toBeGreaterThanOrEqual(3);
+      expect(await stream().length(TELEMETRY_STREAM)).toBe(0);
+      expect(
+        SQL(
+          `SELECT string_agg(coalesce(path_norm, 'NULL'), ',' ORDER BY coalesce(path_norm, 'NULL') COLLATE "C") FROM tel.user_behavior_event WHERE session_id = '${session}'`,
+        ),
+      ).toBe('/wiki/ok,NULL,NULL');
+      expect(
+        SQL(
+          `SELECT coalesce(landing_path_norm, 'NULL') FROM tel.analytics_session WHERE session_id = '${session}'`,
+        ),
+      ).toBe('NULL');
+    });
+
+    it('[cycle 2 H-1] a record the database refuses with a data exception (class 22: a NUL that got past the schema) is rejected and acknowledged, and the records after it still drain', async () => {
+      await drain.drainOnce();
+      const real = new KyselyTelemetrySink(connectTel);
+      // the stand-in for an entry an older build or another replica queued: the NUL reaches the sink, which must isolate it
+      const poisoning = {
+        write: (records: Parameters<KyselyTelemetrySink['write']>[0]) =>
+          real.write(
+            records.map((r) =>
+              r.event.name === 'poison_probe' ? { ...r, event: { ...r.event, pathNorm: '/x/a\u0000b' } } : r,
+            ),
+          ),
+      };
+      const poisonDrain = new TelemetryDrain({
+        stream: stream(),
+        sink: poisoning,
+        applicants: new KyselyApplicantDirectory(db()),
+        rateLimit: openLimiter,
+        now: () => new Date(),
+        log: () => undefined,
+      });
+      const session = randomUUID();
+      const at = new Date().toISOString();
+      const entry = (eventId: string, name: string): string =>
+        JSON.stringify({
+          session: {
+            sessionId: session,
+            startedAt: at,
+            applicantId: null,
+            isParentSession: false,
+            locale: null,
+            countryIso2: null,
+            deviceClass: 'UNKNOWN',
+            utmSource: null,
+            utmMedium: null,
+            utmCampaign: null,
+            landingPathNorm: null,
+            referrerHost: null,
+          },
+          event: {
+            eventId,
+            occurredAt: at,
+            applicantId: null,
+            name,
+            authority: 'CLIENT',
+            pathNorm: null,
+            props: {},
+          },
+        });
+      const before = [randomUUID(), randomUUID()];
+      const poison = randomUUID();
+      const after = [randomUUID(), randomUUID()];
+      for (const [id, name] of [
+        [before[0], 'probe_before'],
+        [poison, 'poison_probe'],
+        [before[1], 'probe_before'],
+        [after[0], 'probe_after'],
+        [after[1], 'probe_after'],
+      ] as const)
+        await stream().append(TELEMETRY_STREAM, { p: entry(id ?? '', name) }, 50_000);
+      const out = await poisonDrain.drainOnce();
+      expect(out.dropped).toBe(1);
+      expect(out.written).toBe(4);
+      expect(await stream().length(TELEMETRY_STREAM)).toBe(0);
+      expect(eventsOf(session)).toBe('4');
+      expect(SQL(`SELECT count(*) FROM tel.user_behavior_event WHERE event_id = '${poison}'`)).toBe('0');
+      // and the next pass has nothing stuck behind the poison
+      await stream().append(TELEMETRY_STREAM, { p: entry(randomUUID(), 'probe_next') }, 50_000);
+      expect((await poisonDrain.drainOnce()).written).toBe(1);
     });
 
     it('[G7] > 16 KB is 413; > 20 events, a client SERVER_AUTHORITATIVE, a server-only event name and PII are 400; nothing of any of them is queued', async () => {

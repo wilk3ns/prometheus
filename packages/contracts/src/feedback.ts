@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { RouteText } from './route-text.js';
 
 /**
  * The feedback engine's wire contracts (T6 M-B2, ENG-T6 5.2 `fb`). No body names an applicant: the principal is the applicant, and a prompt
@@ -72,7 +73,7 @@ export const SubmitFeedbackRequest = z.strictObject({
   reason_codes: ReasonCodes.optional(),
   comment: RawComment.optional(),
   /** The page route pattern, already normalised by the client (`/p/[REDACTED]`); the server normalises it again. */
-  route: z.string().max(256).optional(),
+  route: RouteText(256).optional(),
 });
 export type SubmitFeedbackRequest = z.infer<typeof SubmitFeedbackRequest>;
 
