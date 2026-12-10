@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { SimpleWebAuthnVerifier } from '../webauthn/index.js';
-import { SoftAuthenticator } from '../local/index.js';
+import { SoftAuthenticator } from '../testing/index.js';
 
 const RP = 'ops.example.eu';
 const ORIGIN = 'https://ops.example.eu';

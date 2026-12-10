@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { ADMIN_ROLES, type AdminRole } from '@prometheus/contracts';
 import { connectAsMigratorCli, connectAsOpsApi, type Database } from '@prometheus/db';
 import { itConnection } from '@prometheus/db/testing';
-import { SoftAuthenticator } from '@prometheus/infra-adapters/local';
+import { SoftAuthenticator } from '@prometheus/infra-adapters/testing';
 import { SimpleWebAuthnVerifier } from '@prometheus/infra-adapters/webauthn';
 import type { RateLimitPort, WebAuthnRequestOptions } from '@prometheus/infra-ports';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';

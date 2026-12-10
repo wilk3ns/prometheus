@@ -9,6 +9,11 @@
       "types": "./dist/local/index.d.ts",
       "default": "./dist/local/index.js"
     },
+    "./testing": {
+      "@prometheus/source": "./testing/index.ts",
+      "types": "./dist/testing/index.d.ts",
+      "default": "./dist/testing/index.js"
+    },
     "./azure": {
       "@prometheus/source": "./azure/index.ts",
       "types": "./dist/azure/index.d.ts",

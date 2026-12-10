@@ -3,7 +3,7 @@ import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { pgErrorCode } from '@prometheus/db';
 import { adminSql } from '@prometheus/db/testing';
-import { SoftAuthenticator } from '@prometheus/infra-adapters/local';
+import { SoftAuthenticator } from '@prometheus/infra-adapters/testing';
 import type { RateLimitPort, WebAuthnRequestOptions } from '@prometheus/infra-ports';
 import { ADMIN_ROLES, type AdminRole } from '@prometheus/contracts';
 import {

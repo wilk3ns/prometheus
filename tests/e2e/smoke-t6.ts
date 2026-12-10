@@ -71,7 +71,7 @@ import {
 import { MUTE_TOKEN_TTL_MS, signMuteToken } from '../../apps/core/src/modules/msg/domain/mute-token.js';
 import { readStoreZip } from '../../apps/core/test/support/zip-reader.js';
 import { cassetteDirectory, exportKeys, putCleanObject } from './support/smoke-docs.js';
-import { SoftAuthenticator } from '@prometheus/infra-adapters/local';
+import { SoftAuthenticator } from '@prometheus/infra-adapters/testing';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

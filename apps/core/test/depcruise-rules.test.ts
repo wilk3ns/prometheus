@@ -326,3 +326,16 @@ describe('[T6-M-B2-C1][architect L-5][FIN-FB-01] the feedback engine spends noth
       expect(cruise(join(ROOT, real)).out).not.toContain('fb-spends-nothing');
   });
 });
+
+describe('[T6-M-C1][reviewer N-b] the test-only adapters are unreachable from shipped code', () => {
+  it('a composition file importing infra-adapters/testing fails; the same import from a test passes', () => {
+    const source =
+      "import { SoftAuthenticator } from '@prometheus/infra-adapters/testing';\nexport const x = SoftAuthenticator;\n";
+    const bad = cruise(fixture('apps/core/src/composition', 'dc-fixture-imports-testing.ts', source));
+    expect(bad.status).not.toBe(0);
+    expect(bad.out).toContain('shipped-code-never-testing');
+    expect(cruise(fixture('apps/core/test', 'dc-fixture-test-imports-testing.ts', source)).out).not.toContain(
+      'shipped-code-never-testing',
+    );
+  });
+});

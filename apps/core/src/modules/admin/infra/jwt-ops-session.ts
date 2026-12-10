@@ -68,6 +68,11 @@ export class Es256OpsSessionTokens implements AdminSessionTokens {
       });
       const amr = payload['amr'];
       if (
+        // exactly this audience: a token that also names another audience is not an ops-only session
+        !(
+          payload.aud === AUDIENCE ||
+          (Array.isArray(payload.aud) && payload.aud.length === 1 && payload.aud[0] === AUDIENCE)
+        ) ||
         typeof payload.sub !== 'string' ||
         !UUID.test(payload.sub) ||
         typeof payload.jti !== 'string' ||

@@ -189,6 +189,17 @@ module.exports = {
       to: { path: '^(packages/infra-adapters/local/|deploy/)|mock-oidc', reachable: true },
     },
     {
+      name: 'shipped-code-never-testing',
+      comment:
+        'reviewer M-C1 N-b: infra-adapters/testing holds test-only device stand-ins (the software WebAuthn authenticator); no shipped source and no composition root may reach it, directly or transitively',
+      severity: 'error',
+      from: {
+        path: '^(apps/[^/]+/src/|packages/)',
+        pathNot: '(^|/)tests?/|^packages/infra-adapters/testing/',
+      },
+      to: { path: '^packages/infra-adapters/testing/' },
+    },
+    {
       name: 'copy-only-kernel',
       comment: 'packages/copy holds verbatim COPY-U1 strings; it depends on kernel (hashing) only',
       severity: 'error',
