@@ -13,7 +13,7 @@ import { DEFAULT_STEP_RETRY } from '../../apps/index.js';
 import type { DocumentValidationPort } from '../app/document-service.js';
 import { WorkflowInterrupted, type SandboxJobPort, type SandboxStepResult } from '../app/ports.js';
 import type { DocumentValidator, ValidateOutcome } from '../app/validate-document.js';
-import type { RegistryHandling } from '../domain/requirement-registry.js';
+import type { RegistryHandling } from '../../requirements/index.js';
 
 /**
  * DBOS Transact binding of WF-04 `DocumentValidate` (ENG-T5 5.2, TC-14 HIGH-3). Register BEFORE `launchCoreDurable`, then `prepare()`

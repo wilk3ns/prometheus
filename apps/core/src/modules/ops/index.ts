@@ -16,3 +16,12 @@ export {
 export { renderTicketAlert, type TicketAlertFacts } from './domain/alert-text.js';
 export { readInstanceEpoch } from './infra/kysely-instance-epoch.js';
 export { KyselyTicketAlertStore } from './infra/kysely-ticket-alert-store.js';
+export {
+  SWEEP_KEYS,
+  SWEEP_STALE_REPEAT_MS,
+  SweepStaleGuard,
+  WATERMARK_SAFETY_MARGIN_MS,
+  type SweepKey,
+  type SweepWatermarkPort,
+} from './app/sweep-watermark.js';
+export { KyselySweepWatermark } from './infra/kysely-sweep-watermark.js';

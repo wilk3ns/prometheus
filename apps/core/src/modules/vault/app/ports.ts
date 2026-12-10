@@ -8,7 +8,7 @@ import type {
 import type { DurableKey, RequirementCode, Sha256Hex, Uuid } from '../../../durable/durable-types.js';
 import type { ApplicantFacts, JudgeConstraints, VlmOutcome } from '../domain/document-judge.js';
 import type { MeterVerdict } from '../domain/metering.js';
-import type { RegistryHandling } from '../domain/requirement-registry.js';
+import type { RegistryHandling } from '../../requirements/index.js';
 import type { DurableVerdict } from './durable-verdict.js';
 
 /**

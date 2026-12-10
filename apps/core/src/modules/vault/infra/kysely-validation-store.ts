@@ -12,7 +12,7 @@ import { documentObjectKey } from '../../../durable/keys.js';
 import { DocumentConstraints, linkDocumentIn, verifyCorrectionsIn } from '../../apps/index.js';
 import type { ApplicantFacts } from '../domain/document-judge.js';
 import { handlingOf } from '../domain/requirement-handling.js';
-import { REQUIREMENT_REGISTRY_VERSION } from '../domain/requirement-registry.js';
+import { REQUIREMENT_REGISTRY_VERSION } from '../../requirements/index.js';
 import { decideMeter, type MeterVerdict } from '../domain/metering.js';
 import { meterLockKey } from './meter-lock.js';
 import type {

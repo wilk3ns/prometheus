@@ -21,7 +21,7 @@ import { vaultIt } from './support/vault-it.js';
 import { linkDocumentIn } from '../src/modules/apps/index.js';
 import { KyselyEssayStore } from '../src/modules/vault/infra/kysely-essay-store.js';
 import { KyselyValidationStore } from '../src/modules/vault/infra/kysely-validation-store.js';
-import { REQUIREMENT_REGISTRY } from '../src/modules/vault/domain/requirement-registry.js';
+import { REQUIREMENT_REGISTRY } from '../src/modules/requirements/index.js';
 import type { IncidentSinkPort } from '../src/modules/ops/index.js';
 import {
   MAX_OPEN_UPLOADS,

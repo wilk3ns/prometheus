@@ -3,7 +3,7 @@ import {
   REQUIREMENT_REGISTRY,
   registryHandlingOf,
   type RegisteredRequirementCode,
-} from '../src/modules/vault/domain/requirement-registry.js';
+} from '../src/modules/requirements/index.js';
 
 /** [T6-G3][TC-22 TQ1] the registry is immutable data and fails closed: nothing can add, change or reserve a row at runtime. */
 describe('[T6-G3][TC-22 TQ1] requirement registry is frozen and closed', () => {

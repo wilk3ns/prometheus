@@ -1,4 +1,4 @@
-import { registryHandlingOf, type RegistryHandling } from './requirement-registry.js';
+import { registryHandlingOf, type RegistryHandling } from '../../requirements/index.js';
 
 /**
  * How the vault HANDLES a document, decided from the Wiki requirement code of its slot by the REGISTRY (`requirement-registry.ts`,

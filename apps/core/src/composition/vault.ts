@@ -5,7 +5,13 @@ import type { Database } from '@prometheus/db';
 import type { RateLimitPort } from '@prometheus/infra-ports';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
 import type { NoticePort, TimerHandler, TimerKind } from '../modules/apps/index.js';
-import { incidentKey, type IncidentSinkPort } from '../modules/ops/index.js';
+import {
+  KyselySweepWatermark,
+  SWEEP_KEYS,
+  SweepStaleGuard,
+  incidentKey,
+  type IncidentSinkPort,
+} from '../modules/ops/index.js';
 import type { RouteSpec } from '../http/context.js';
 import {
   DocumentService,
@@ -65,6 +71,8 @@ export interface VaultWiring {
     /** Stage 8 handover archives past their `expires_at` whose timer did not fire (the backstop). */
     readonly exportsExpired: number;
   }>;
+  /** The stale-success alarm of the watermark-gated sweeps (`P2 SWEEP_STALE:{key}`): an independent sweep job, so a recompute that keeps failing still alarms. */
+  watchSweeps(): Promise<{ readonly stale: boolean }>;
   /** WF-21 `VAULT_PURGE_WARNING_7D` / `VAULT_PURGE_DUE`. */
   readonly timerHandlers: Partial<Record<TimerKind, TimerHandler>>;
   readonly validation: DocumentWorkflowPort | undefined;
@@ -96,7 +104,12 @@ export function wireVault(deps: {
   const { db, ids, clock, config, adapters, log } = deps;
   const now = (): Date => clock.now();
   const season = config.commerce.seasonCode;
-  const documentStore = new KyselyDocumentStore(db, ids);
+  const watermarks = new KyselySweepWatermark(db);
+  const documentStore = new KyselyDocumentStore(db, ids, watermarks);
+  const staleGuard = new SweepStaleGuard(watermarks, adapters.rateLimit, log);
+  const watchSweeps = async (): Promise<{ readonly stale: boolean }> => ({
+    stale: await staleGuard.check(SWEEP_KEYS.VAULT_RETENTION_RECOMPUTE, config.sweepIntervalMs),
+  });
   const handoverStore = new KyselyHandoverStore(db, ids);
   const retention = async () => {
     // clear first: a clock that a new application made stale must not fire in this very tick
@@ -149,6 +162,7 @@ export function wireVault(deps: {
       prepare: () => Promise.resolve(),
       restartSweep: () => Promise.resolve({ restarted: 0, redriven: 0, abandoned: 0 }),
       retentionSweep: retention,
+      watchSweeps,
       timerHandlers,
     };
   }
@@ -238,6 +252,7 @@ export function wireVault(deps: {
       return { restarted, redriven, abandoned };
     },
     retentionSweep: retention,
+    watchSweeps,
     timerHandlers,
   };
 }

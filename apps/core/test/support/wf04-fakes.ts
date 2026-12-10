@@ -16,7 +16,7 @@ import type {
 import { DocumentValidator, type ValidateOutcome } from '../../src/modules/vault/app/validate-document.js';
 import type { ApplicantFacts, VlmOutcome } from '../../src/modules/vault/domain/document-judge.js';
 import { handlingOf } from '../../src/modules/vault/domain/requirement-handling.js';
-import { REQUIREMENT_REGISTRY_VERSION } from '../../src/modules/vault/domain/requirement-registry.js';
+import { REQUIREMENT_REGISTRY_VERSION } from '../../src/modules/requirements/index.js';
 
 /** In-memory ports of WF-04 shared by the orchestration tests (`t5-mc-wf04`, `t5-mc-admission`). */
 export const PREVIEW = Buffer.from('preview-jpeg-bytes');

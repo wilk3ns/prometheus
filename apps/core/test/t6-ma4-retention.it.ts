@@ -201,19 +201,26 @@ describe('[T6-M-A4][F-17] retention clock recompute', () => {
     expect(clockOf(undecided.docId)).toBe('NULL');
   });
 
-  it('[architect M-A4 C1 L-3] recomputeClocks reports the tick (moved, batch, wrapped) that the composition logs as VAULT_RECOMPUTE_TICK: a full batch has NOT wrapped, a short one has', async () => {
-    for (let i = 0; i < 2; i += 1) {
+  it('[architect M-A4 C1 L-3][C-1] recomputeClocks reports the tick (moved, batch, wrapped) that the composition logs as VAULT_RECOMPUTE_TICK: a run that stops at its batch bound has NOT wrapped and the next run continues from the PERSISTED watermark; a run that reaches the end has', async () => {
+    for (let i = 0; i < 12; i += 1) {
       const a = applicant('100 days');
       application(a.applicantId, { status: 'COLLECTING_DOCS', deadlineAgo: '-30 days' });
       adminSql(
         `UPDATE vault.document SET purge_after = date_trunc('second', now() + interval '30 days') WHERE id = '${a.docId}'`,
       );
     }
-    const walker = store();
-    expect(await walker.recomputeClocks(1, new Date())).toMatchObject({ batch: 1, wrapped: false });
-    const all = await store().recomputeClocks(100_000, new Date());
-    expect(all.wrapped).toBe(true);
-    expect(all.batch).toBeGreaterThanOrEqual(2);
+    adminSql(`UPDATE ops.sweep_watermark SET watermark_at = now() - interval '1 hour'`);
+    // limit 1 x 10 batches: the run walks 10 applicants and stops
+    expect(await store().recomputeClocks(1, new Date())).toMatchObject({ batch: 10, wrapped: false });
+    const watermark = adminSql(`SELECT extract(epoch FROM watermark_at)::bigint FROM ops.sweep_watermark`);
+    expect(Number(watermark)).toBeGreaterThan(Date.now() / 1000 - 3600 - 5);
+    // the next runs continue and one reaches the end
+    let last = await store().recomputeClocks(100_000, new Date());
+    expect(last.wrapped).toBe(true);
+    expect(last.batch).toBeGreaterThanOrEqual(1);
+    // CONTROL: caught up, the next run walks only what changed since the watermark (nothing changed more than 5 minutes ago is revisited)
+    last = await store().recomputeClocks(100_000, new Date());
+    expect(last.wrapped).toBe(true);
   });
 
   it('[F-17] the purge DELETEs spare an applicant whose live application appears between the clear pass and the delete (liveApplicationExists in both)', async () => {
@@ -235,31 +242,62 @@ describe('[T6-M-A4][F-17] retention clock recompute', () => {
     expect(await store().purgeOverdue(1000)).toContain(gone.docId);
   });
 
-  it('[recompute] the walk is a cursor that wraps: with a batch of ONE every candidate is reached in turn (a no-op applicant never starves the one behind it); the fill passes are untouched by it', async () => {
+  it('[C-1] the watermark is PERSISTED: an application changed 3 days ago is recomputed after a 5-day sweep outage (the 25 h window of the old sweep would never have seen it); the same application is NOT revisited once the watermark has passed it', async () => {
     const { applicantId, docId } = applicant('400 days');
     const appId = application(applicantId, { status: 'COLLECTING_DOCS', deadlineAgo: '300 days' });
     await store().startUndecidedClocks(100_000, new Date());
     const abandoned = clockOf(docId);
+    // the application is closed 3 days ago, while no recompute ran
     adminSql(
-      `UPDATE apps.application SET status = 'CANCELLED_INELIGIBLE', closed_at = date_trunc('second', now() - interval '1 day'), updated_at = now() WHERE id = '${appId}'`,
+      `SET session_replication_role = replica; UPDATE apps.application SET status = 'CANCELLED_INELIGIBLE', closed_at = date_trunc('second', now() - interval '3 days'), updated_at = now() - interval '3 days' WHERE id = '${appId}'`,
     );
-    const walker = store(); // a fresh cursor
-    let calls = 0;
-    while (clockOf(docId) === abandoned && calls < 5_000) {
-      await walker.recomputeClocks(1, new Date());
-      calls += 1;
-    }
+    adminSql(`UPDATE ops.sweep_watermark SET watermark_at = now() - interval '5 days'`);
+    await store().recomputeClocks(100_000, new Date());
     expect(clockOf(docId)).not.toBe(abandoned);
-    expect(calls).toBeLessThan(5_000);
-    // CONTROL: an applicant whose application did not change lately is never moved, however often the walk passes it
-    const quiet = applicant('400 days');
-    const quietApp = application(quiet.applicantId, { status: 'COLLECTING_DOCS', deadlineAgo: '300 days' });
-    await store().startUndecidedClocks(100_000, new Date());
-    const kept = clockOf(quiet.docId);
-    adminSql(
-      `SET session_replication_role = replica; UPDATE apps.application SET status = 'CANCELLED_INELIGIBLE', closed_at = date_trunc('second', now() - interval '1 day'), updated_at = now() - interval '3 days' WHERE id = '${quietApp}'`,
+    const moved = clockOf(docId);
+    // CONTROL: the watermark now stands at (about) the run start, so a clock set back by hand is not revisited: nothing changed since
+    adminSql(`UPDATE vault.document SET purge_after = to_timestamp(${abandoned}) WHERE id = '${docId}'`);
+    await store().recomputeClocks(100_000, new Date());
+    expect(clockOf(docId)).toBe(abandoned);
+    expect(moved).not.toBe(abandoned);
+  });
+
+  it('[C-1] the stale-success alarm: P2 SWEEP_STALE:{key} when the last success is older than two periods; deduped; silent while fresh and for a sweep that never ran', async () => {
+    const { KyselySweepWatermark, SweepStaleGuard, SWEEP_KEYS } = await import('../src/modules/ops/index.js');
+    const events: Array<Record<string, unknown>> = [];
+    const cooldowns = new Set<string>();
+    const guard = new SweepStaleGuard(
+      new KyselySweepWatermark(db()),
+      {
+        hit: () => Promise.resolve({ allowed: true, retryAfterSeconds: 0 }),
+        peek: () => Promise.resolve({ allowed: true, retryAfterSeconds: 0 }),
+        startCooldown: (name: string) => {
+          if (cooldowns.has(name)) return Promise.resolve(false);
+          cooldowns.add(name);
+          return Promise.resolve(true);
+        },
+        cooldownActive: () => Promise.resolve(false),
+        endCooldown: () => Promise.resolve(),
+        close: () => Promise.resolve(),
+      },
+      (e) => events.push(e),
     );
-    for (let i = 0; i < 3; i += 1) await store().recomputeClocks(100_000, new Date());
-    expect(clockOf(quiet.docId)).toBe(kept);
+    const period = 60_000;
+    await store().recomputeClocks(100_000, new Date()); // a fresh success
+    expect(await guard.check(SWEEP_KEYS.VAULT_RETENTION_RECOMPUTE, period)).toBe(false);
+    adminSql(`UPDATE ops.sweep_watermark SET last_success_at = now() - interval '3 minutes'`);
+    expect(await guard.check(SWEEP_KEYS.VAULT_RETENTION_RECOMPUTE, period)).toBe(true);
+    expect(await guard.check(SWEEP_KEYS.VAULT_RETENTION_RECOMPUTE, period)).toBe(true);
+    expect(events).toEqual([
+      {
+        event: 'SWEEP_STALE:vault-retention-recompute',
+        severity: 'P2',
+        key: 'vault-retention-recompute',
+        periodMs: period,
+      },
+    ]);
+    // CONTROL: 119 s is inside two periods
+    adminSql(`UPDATE ops.sweep_watermark SET last_success_at = now() - interval '119 seconds'`);
+    expect(await guard.check(SWEEP_KEYS.VAULT_RETENTION_RECOMPUTE, period)).toBe(false);
   });
 });

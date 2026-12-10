@@ -1,6 +1,6 @@
 import type { DocVlmResult } from '@prometheus/contracts';
 import { cassetteKey, cassetteMaterialFor, type Cassette } from '@prometheus/ai';
-import type { RegisteredRequirementCode } from '../../src/modules/vault/domain/requirement-registry.js';
+import type { RegisteredRequirementCode } from '../../src/modules/requirements/index.js';
 import { GOOD, td3Lines } from './passport-fixtures.js';
 import { cassetteFileSha, sha, type ManifestEntry } from './t5-corpus.js';
 

@@ -14,6 +14,8 @@ import {
 import { fileClock, retireStateSince } from './support/it-isolation.js';
 import { applyTranslationWaiverIn } from '../src/modules/apps/index.js';
 import { KyselyValidationStore } from '../src/modules/vault/infra/kysely-validation-store.js';
+import { KyselyDocumentStore } from '../src/modules/vault/infra/kysely-document-store.js';
+import { testIds } from './support/ids.js';
 
 /**
  * [T6-M-A4][HUMAN-4][architect M-A3b C1 ruling 2] the PoliMi translation waiver on the real durable runtime. A prior-degree translation is
@@ -174,6 +176,87 @@ describe('[T6-M-A4][HUMAN-4] PoliMi translation waiver', () => {
     });
     expect((await translation(r.appId))?.waived_at).not.toBeNull();
     expect(await statusOf(r.appId)).toBe('READY_TO_SUBMIT');
+  }, 120_000);
+
+  it('[C-3][reviewer LOW-4] a PURGED diploma takes its system waiver with it: the purge re-evaluates in the SAME transaction, the translation is MISSING again and the READY application regresses; CONTROL: a waiver a HUMAN made is never touched', async () => {
+    const r = await resolved('pm-c3', {
+      profileLanguage: 'en',
+      catalog: polimi,
+      diploma: { status: 'VALIDATED', language: 'en' },
+    });
+    expect(await translation(r.appId)).toMatchObject({ status: 'WAIVED', waived_by_admin_id: null });
+    expect(await statusOf(r.appId)).toBe('READY_TO_SUBMIT');
+    const doc = await db()
+      .selectFrom('vault.document')
+      .select('id')
+      .where('applicant_id', '=', r.s.applicantId)
+      .where('document_type', '=', DIPLOMA)
+      .executeTakeFirstOrThrow();
+    // the application is abandoned (window + 270 d passed) so the retention purge may take the document; its clock has run out
+    adminSql(
+      `UPDATE apps.application SET official_deadline_at = now() - interval '300 days', updated_at = now() WHERE id = '${r.appId}';
+       UPDATE vault.document SET purge_after = date_trunc('second', now() - interval '3 hours') WHERE id = '${doc.id}'`,
+    );
+    const epoch = Number(
+      adminSql(`SELECT extract(epoch FROM purge_after)::bigint FROM vault.document WHERE id = '${doc.id}'`),
+    );
+    expect(await new KyselyDocumentStore(db(), testIds()).purgeDue(doc.id, epoch)).toBe('PURGED');
+    expect(await translation(r.appId)).toMatchObject({
+      status: 'MISSING',
+      waiver_reason: null,
+      waived_at: null,
+      waived_by_admin_id: null,
+    });
+    expect(await statusOf(r.appId)).toBe('COLLECTING_DOCS');
+
+    // CONTROL: a human's waiver (an admin id, another reason) stays when its (unrelated) diploma is purged
+    const human = await resolved('pm-c3h', {
+      profileLanguage: 'en',
+      catalog: polimi,
+      diploma: { status: 'VALIDATED', language: 'en' },
+    });
+    const admin = randomUUID();
+    adminSql(
+      `INSERT INTO ops.admin_user (id, email, display_name, role) VALUES ('${admin}', 'c3.${admin.slice(0, 8)}@example.test', 'C3', 'OPS_MANAGER');
+       UPDATE apps.checklist_item SET waived_by_admin_id = '${admin}', waiver_reason = 'OPS_DECISION' WHERE application_id = '${human.appId}' AND requirement_code = '${TRANSLATION}'`,
+    );
+    const humanDoc = await db()
+      .selectFrom('vault.document')
+      .select('id')
+      .where('applicant_id', '=', human.s.applicantId)
+      .where('document_type', '=', DIPLOMA)
+      .executeTakeFirstOrThrow();
+    adminSql(
+      `UPDATE apps.application SET official_deadline_at = now() - interval '300 days', updated_at = now() WHERE id = '${human.appId}';
+       UPDATE vault.document SET purge_after = date_trunc('second', now() - interval '3 hours') WHERE id = '${humanDoc.id}'`,
+    );
+    const humanEpoch = Number(
+      adminSql(
+        `SELECT extract(epoch FROM purge_after)::bigint FROM vault.document WHERE id = '${humanDoc.id}'`,
+      ),
+    );
+    expect(await new KyselyDocumentStore(db(), testIds()).purgeDue(humanDoc.id, humanEpoch)).toBe('PURGED');
+    expect(await translation(human.appId)).toMatchObject({ status: 'WAIVED', waived_by_admin_id: admin });
+  }, 180_000);
+
+  it('[C-3][L-6] the apply path has the status filter of the revert: a SUBMITTED application never has an open translation item newly waived', async () => {
+    const r = await resolved('pm-l6', { profileLanguage: 'en', catalog: polimi });
+    expect(await translation(r.appId)).toMatchObject({ status: 'MISSING' });
+    await seedDiploma(r.s.applicantId, { status: 'VALIDATED', language: 'en' });
+    // submitted: the checklist is frozen, whatever the facts say
+    adminSql(`UPDATE apps.application SET status = 'SUBMITTED', updated_at = now() WHERE id = '${r.appId}'`);
+    const waivedWhileSubmitted = await runTx(db(), 'DEFAULT', (trx) =>
+      applyTranslationWaiverIn(trx, [r.appId]),
+    );
+    expect(waivedWhileSubmitted).toEqual([]);
+    expect(await translation(r.appId)).toMatchObject({ status: 'MISSING' });
+    // CONTROL: back in COLLECTING_DOCS the same facts waive it
+    adminSql(
+      `UPDATE apps.application SET status = 'COLLECTING_DOCS', updated_at = now() WHERE id = '${r.appId}'`,
+    );
+    const waived = await runTx(db(), 'DEFAULT', (trx) => applyTranslationWaiverIn(trx, [r.appId]));
+    expect(waived).toEqual([r.appId]);
+    expect(await translation(r.appId)).toMatchObject({ status: 'WAIVED' });
   }, 120_000);
 
   it('[H-1] an AZERBAIJANI school certificate beside an ENGLISH bachelor diploma does not block the waiver (only the prior-degree slot is read)', async () => {

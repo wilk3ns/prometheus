@@ -5,7 +5,7 @@ import {
   readsPreview,
   sandboxDeclaredType,
 } from '../src/modules/vault/domain/requirement-handling.js';
-import { REQUIREMENT_REGISTRY } from '../src/modules/vault/domain/requirement-registry.js';
+import { REQUIREMENT_REGISTRY } from '../src/modules/requirements/index.js';
 
 /**
  * [T6-G3][TC-18 3.1][TC-22 TQ1] the handling of a Wiki requirement code comes from the REGISTRY (an exhaustive table), never from a

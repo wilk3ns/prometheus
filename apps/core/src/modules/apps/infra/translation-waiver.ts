@@ -1,11 +1,11 @@
 import type { DB } from '@prometheus/db';
 import { sql, type Transaction } from 'kysely';
+import { PRIOR_DEGREE_DIPLOMA_CODES, TRANSLATION_OF_PRIOR_DEGREE_CODES } from '../../requirements/index.js';
 import {
   languageCodeOf,
-  PRIOR_DEGREE_DIPLOMA_CODES,
   listedWaiverLanguagesOf,
+  PRE_SUBMISSION_STATUSES,
   translationWaiverApplies,
-  TRANSLATION_OF_PRIOR_DEGREE_CODES,
   TRANSLATION_WAIVER_REASON,
 } from '../domain/translation-waiver.js';
 
@@ -14,8 +14,9 @@ type Trx = Transaction<DB>;
 /**
  * Waives the prior-degree translation items of `applicationIds` whose programme lists the applicant's language and whose applicant has a
  * VALIDATED diploma that says the same (HUMAN-4). The caller holds the applications' L4 locks and runs the readiness recompute after. The
- * pure rule decides; the UPDATE only applies it, and never touches an item that is already VALIDATED or WAIVED. Returns the applications
- * that had an item waived or reverted.
+ * pure rule decides; the UPDATE only applies it, and never touches an item that is already VALIDATED or WAIVED, nor an application past
+ * submission (carry C-3 / architect M-A4 C2 L-6: the same status filter as the revert). Returns the applications that had an item waived or
+ * reverted.
  */
 export async function applyTranslationWaiverIn(
   trx: Trx,
@@ -35,13 +36,12 @@ export async function applyTranslationWaiverIn(
       .executeTakeFirst();
     if (app === undefined) continue;
     const listedLanguages = listedWaiverLanguagesOf(app.listed);
+    // the vault says what its validated prior-degree diplomas say (`vault.prior_degree_facts_v`, carry C-2): apps never reads a report itself
     const diplomas = await trx
-      .selectFrom('vault.document')
-      .select(sql<unknown>`report_json -> 'instruction_language'`.as('language'))
+      .selectFrom('vault.prior_degree_facts_v')
+      .select('instruction_language as language')
       .where('applicant_id', '=', app.applicant_id)
-      .where('validation_status', '=', 'VALIDATED')
       .where('document_type', 'in', [...PRIOR_DEGREE_DIPLOMA_CODES])
-      .where(sql<boolean>`report_json ->> 'doc_class' = 'DIPLOMA'`)
       .execute();
     const applies =
       listedLanguages.length > 0 &&
@@ -65,20 +65,19 @@ export async function applyTranslationWaiverIn(
       .where('application_id', '=', applicationId)
       .where('requirement_code', 'in', [...TRANSLATION_OF_PRIOR_DEGREE_CODES])
       .where('status', 'not in', ['VALIDATED', 'WAIVED'])
+      .where('application_id', 'in', (qb) =>
+        qb
+          .selectFrom('apps.application')
+          .select('id')
+          .where('status', 'in', [...PRE_SUBMISSION_STATUSES])
+          .where('swap_locked_at', 'is', null),
+      )
       .returning('id')
       .execute();
     if (moved.length > 0) changed.push(applicationId);
   }
   return changed;
 }
-
-/** Application statuses before submission: the only ones whose checklist may still move (a submitted application is frozen). */
-const PRE_SUBMISSION_STATUSES = [
-  'PAID_RESOLVING_REQ',
-  'OPS_REVIEW_REQ',
-  'COLLECTING_DOCS',
-  'READY_TO_SUBMIT',
-] as const;
 
 /**
  * Reverts the translation waivers the system made when their basis is gone: back to MISSING, or NEEDS_REVISION when a document is linked.

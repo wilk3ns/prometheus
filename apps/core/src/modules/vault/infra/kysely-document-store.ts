@@ -7,21 +7,28 @@ import {
   FINAL_OUTCOMES,
   cancelTimersForTargetsIn,
   isSlotGroupFrozenIn,
+  reevaluateWaiversAfterDocumentLossIn,
   retentionPurgeAfter,
   scheduleTimersIn,
   undecidedPurgeAfter,
 } from '../../apps/index.js';
+import {
+  KyselySweepWatermark,
+  SWEEP_KEYS,
+  WATERMARK_SAFETY_MARGIN_MS,
+  type SweepWatermarkPort,
+} from '../../ops/index.js';
+import { PRIOR_DEGREE_DIPLOMA_CODES } from '../../requirements/index.js';
 import { PURGE_TIMER_KINDS, purgeTimersOf } from '../domain/purge-timers.js';
 import type { ConfirmResult, DocumentRow, DocumentStore } from '../app/document-service.js';
 
 /** Upload slots, confirms and reads of `vault.document` over `app_core`; every query is scoped to the caller's applicant id. */
 export class KyselyDocumentStore implements DocumentStore {
-  /** Where the next recompute batch starts (applicant id order, wrapping): process-local, so a restart only restarts the walk. */
-  private recomputeCursor = NIL_UUID;
-
   constructor(
     private readonly db: Database,
     private readonly ids: IdGen,
+    /** The persisted watermark of the recompute sweep (carry C-1); the composition passes the one its stale-success guard also reads. */
+    private readonly watermarks: SweepWatermarkPort = new KyselySweepWatermark(db),
   ) {}
 
   async createUpload(args: {
@@ -261,59 +268,78 @@ export class KyselyDocumentStore implements DocumentStore {
   /**
    * WF-21 RECOMPUTE of existing clocks (architect M-A3b C1 carry: the fill-only sweeps never moved a clock an application change made wrong,
    * e.g. an application abandoned at window + 270 d that is closed later: `closed_at + 90 d`). Walks the applicants that have a document with a
-   * clock and an application that changed in the last 25 h, in applicant order with a cursor that wraps (every applicant is reached in turn;
-   * a no-op applicant costs one read, never a batch slot of the fill passes), recomputes the decided clock, else each document's undecided one,
-   * and moves a clock that reads differently (its purge timers are cancelled and re-armed under the new epoch). An applicant with a
-   * handed-over application is never moved (Stage 8 preserves the clock). Returns how many documents moved, the applicants walked, and whether
-   * the cursor wrapped to the start (the tick log of the composition: a cursor that never wraps is a sweep that never catches up).
+   * clock and an application whose `updated_at` is at or after the PERSISTED watermark (`ops.sweep_watermark`, carry C-1), oldest change first
+   * with a keyset on (change time, applicant id), at most {@link RECOMPUTE_MAX_BATCHES} batches of `limit` per run. A run that reaches the end
+   * moves the watermark to its start minus a safety margin (a row of a transaction that commits later stays inside the next run); a run that does
+   * not moves it to the last change time it reached (the ties at that instant are walked again: the recompute is idempotent). Recomputes the decided
+   * clock, else each document's undecided one, and moves a clock that reads differently (its purge timers are cancelled and re-armed under the new
+   * epoch). An applicant with a handed-over application is never moved (Stage 8 preserves the clock). Returns how many documents moved, the
+   * applicants walked, and whether the run reached the end (the tick log: a sweep that never catches up is a backlog).
    */
   async recomputeClocks(
     limit: number,
     now: Date,
   ): Promise<{ readonly moved: number; readonly batch: number; readonly wrapped: boolean }> {
-    const after = this.recomputeCursor;
-    const batch = await sql<{ applicant_id: string }>`
-      SELECT a.applicant_id
-        FROM apps.application a
-       WHERE a.applicant_id > ${after}::uuid
-         AND EXISTS (SELECT 1 FROM vault.document d WHERE d.applicant_id = a.applicant_id AND d.purge_after IS NOT NULL)
-       GROUP BY a.applicant_id
-      HAVING bool_or(a.updated_at >= now() - ${RECOMPUTE_WINDOW_HOURS} * interval '1 hour')
-       ORDER BY a.applicant_id
-       LIMIT ${limit}`.execute(this.db);
-    const last = batch.rows[batch.rows.length - 1]?.applicant_id;
-    const wrapped = batch.rows.length < limit || last === undefined;
-    this.recomputeCursor = wrapped ? NIL_UUID : last;
+    const runId = this.ids.next();
+    const startedAt = (await sql<{ t: Date }>`SELECT now() AS t`.execute(this.db)).rows[0]?.t ?? now;
+    const since =
+      (await this.watermarks.read(SWEEP_KEYS.VAULT_RETENTION_RECOMPUTE))?.watermarkAt ?? new Date(0);
+    let cursor: { readonly at: Date; readonly applicantId: string } | undefined;
+    let walked = 0;
     let moved = 0;
-    for (const { applicant_id: applicantId } of batch.rows) {
-      const apps = await this.db
-        .selectFrom('apps.application')
-        .select(['status', 'decision_outcome', 'decided_at', 'closed_at', 'official_deadline_at'])
-        .where('applicant_id', '=', applicantId)
-        .execute();
-      const decided = retentionPurgeAfter(
-        apps.map((r) => ({ status: r.status, decisionOutcome: r.decision_outcome, decidedAt: r.decided_at })),
-      );
-      const undecidedFacts = apps.map((r) => ({
-        status: r.status,
-        closedAt: r.closed_at,
-        officialDeadlineAt: r.official_deadline_at,
-      }));
-      const docs = await this.db
-        .selectFrom('vault.document')
-        .select(['id', 'created_at'])
-        .where('applicant_id', '=', applicantId)
-        .where('purge_after', 'is not', null)
-        .execute();
-      for (const doc of docs) {
-        const target = decided ?? undecidedPurgeAfter(undecidedFacts, doc.created_at, now);
-        if (target === null) continue;
-        moved += await runTx(this.db, 'DEFAULT', (trx) =>
-          this.setClockIn(trx, sql`d.id = ${doc.id}::uuid`, target, 'MOVE'),
+    let reachedEnd = false;
+    for (let batchNo = 0; batchNo < RECOMPUTE_MAX_BATCHES && !reachedEnd; batchNo += 1) {
+      const batch = await sql<{ applicant_id: string; changed_at: Date }>`
+        SELECT a.applicant_id, max(a.updated_at) AS changed_at
+          FROM apps.application a
+         WHERE a.updated_at >= ${since}
+           AND EXISTS (SELECT 1 FROM vault.document d WHERE d.applicant_id = a.applicant_id AND d.purge_after IS NOT NULL)
+         GROUP BY a.applicant_id
+        HAVING ${cursor === undefined ? sql`TRUE` : sql`(max(a.updated_at), a.applicant_id) > (${cursor.at}, ${cursor.applicantId}::uuid)`}
+         ORDER BY max(a.updated_at), a.applicant_id
+         LIMIT ${limit}`.execute(this.db);
+      const last = batch.rows[batch.rows.length - 1];
+      reachedEnd = batch.rows.length < limit || last === undefined;
+      if (last !== undefined) cursor = { at: last.changed_at, applicantId: last.applicant_id };
+      walked += batch.rows.length;
+      for (const { applicant_id: applicantId } of batch.rows) {
+        const apps = await this.db
+          .selectFrom('apps.application')
+          .select(['status', 'decision_outcome', 'decided_at', 'closed_at', 'official_deadline_at'])
+          .where('applicant_id', '=', applicantId)
+          .execute();
+        const decided = retentionPurgeAfter(
+          apps.map((r) => ({
+            status: r.status,
+            decisionOutcome: r.decision_outcome,
+            decidedAt: r.decided_at,
+          })),
         );
+        const undecidedFacts = apps.map((r) => ({
+          status: r.status,
+          closedAt: r.closed_at,
+          officialDeadlineAt: r.official_deadline_at,
+        }));
+        const docs = await this.db
+          .selectFrom('vault.document')
+          .select(['id', 'created_at'])
+          .where('applicant_id', '=', applicantId)
+          .where('purge_after', 'is not', null)
+          .execute();
+        for (const doc of docs) {
+          const target = decided ?? undecidedPurgeAfter(undecidedFacts, doc.created_at, now);
+          if (target === null) continue;
+          moved += await runTx(this.db, 'DEFAULT', (trx) =>
+            this.setClockIn(trx, sql`d.id = ${doc.id}::uuid`, target, 'MOVE'),
+          );
+        }
       }
     }
-    return { moved, batch: batch.rows.length, wrapped };
+    const target = reachedEnd
+      ? new Date(startedAt.getTime() - WATERMARK_SAFETY_MARGIN_MS)
+      : (cursor?.at ?? since);
+    await this.watermarks.advance(SWEEP_KEYS.VAULT_RETENTION_RECOMPUTE, { watermarkAt: target, runId });
+    return { moved, batch: walked, wrapped: reachedEnd };
   }
 
   /**
@@ -422,16 +448,20 @@ export class KyselyDocumentStore implements DocumentStore {
    * cleared by a new application) makes the fire stale: 0 rows, never a deletion. The row delete enqueues its blobs for erasure (H5 trigger).
    */
   async purgeDue(documentId: string, purgeAfterEpoch: number): Promise<'PURGED' | 'STALE'> {
-    const r = await sql<{ id: string }>`
-      WITH gone AS (
-        DELETE FROM vault.document d
-         WHERE d.id = ${documentId}::uuid AND d.purge_after IS NOT NULL AND d.purge_after = to_timestamp(${purgeAfterEpoch})
-           AND d.purge_after <= now()
-           AND NOT ${liveApplicationExists()}
-     RETURNING d.id, d.applicant_id)
-      ${dropExports()}
-      SELECT id FROM gone`.execute(this.db);
-    return r.rows.length === 1 ? 'PURGED' : 'STALE';
+    const gone = await runTx(this.db, 'DEFAULT', async (trx) => {
+      const r = await sql<PurgedDocument>`
+        WITH gone AS (
+          DELETE FROM vault.document d
+           WHERE d.id = ${documentId}::uuid AND d.purge_after IS NOT NULL AND d.purge_after = to_timestamp(${purgeAfterEpoch})
+             AND d.purge_after <= now()
+             AND NOT ${liveApplicationExists()}
+       RETURNING d.id, d.applicant_id, d.document_type)
+        ${dropExports()}
+        SELECT id, applicant_id, document_type FROM gone`.execute(trx);
+      await revisitWaiversOfIn(trx, r.rows);
+      return r.rows;
+    });
+    return gone.length === 1 ? 'PURGED' : 'STALE';
   }
 
   /** `VAULT_PURGE_WARNING_7D`: the applicant of a document whose clock still reads the armed epoch (`undefined`: stale or gone). */
@@ -457,17 +487,21 @@ export class KyselyDocumentStore implements DocumentStore {
    * Returns the deleted ids so the caller can log them (`VAULT_PURGED`).
    */
   async purgeOverdue(limit: number): Promise<readonly string[]> {
-    const r = await sql<{ id: string }>`
-      WITH gone AS (
-        DELETE FROM vault.document
-         WHERE id IN (SELECT d.id FROM vault.document d
-                       WHERE d.purge_after IS NOT NULL AND d.purge_after <= now() - interval '1 hour'
-                         AND NOT ${liveApplicationExists()}
-                       ORDER BY d.purge_after, d.id LIMIT ${limit} FOR UPDATE OF d SKIP LOCKED)
-     RETURNING id, applicant_id)
-      ${dropExports()}
-      SELECT id FROM gone`.execute(this.db);
-    return r.rows.map((x) => x.id);
+    const rows = await runTx(this.db, 'DEFAULT', async (trx) => {
+      const r = await sql<PurgedDocument>`
+        WITH gone AS (
+          DELETE FROM vault.document
+           WHERE id IN (SELECT d.id FROM vault.document d
+                         WHERE d.purge_after IS NOT NULL AND d.purge_after <= now() - interval '1 hour'
+                           AND NOT ${liveApplicationExists()}
+                         ORDER BY d.purge_after, d.id LIMIT ${limit} FOR UPDATE OF d SKIP LOCKED)
+       RETURNING id, applicant_id, document_type)
+        ${dropExports()}
+        SELECT id, applicant_id, document_type FROM gone`.execute(trx);
+      await revisitWaiversOfIn(trx, r.rows);
+      return r.rows;
+    });
+    return rows.map((x) => x.id);
   }
 }
 
@@ -480,9 +514,30 @@ function dropExports() {
   return sql`, dropped AS (DELETE FROM vault.handover_export e WHERE e.applicant_id IN (SELECT applicant_id FROM gone) RETURNING e.id)`;
 }
 
-/** An application changed within this long ago makes the recompute sweep look at its applicant (a clock only moves because an application changed). */
-const RECOMPUTE_WINDOW_HOURS = 25;
-const NIL_UUID = '00000000-0000-0000-0000-000000000000';
+interface PurgedDocument {
+  readonly id: string;
+  readonly applicant_id: string;
+  readonly document_type: string;
+}
+
+/**
+ * Carry C-3: a purged prior-degree diploma may have been the basis of a system translation waiver. In the SAME transaction as the purge, the
+ * applicant's pre-submission applications have their waiver re-evaluated (and readiness recomputed); the vault only says WHICH applicants lost
+ * such a document, the apps module owns the rule and the locks.
+ */
+async function revisitWaiversOfIn(trx: Transaction<DB>, purged: readonly PurgedDocument[]): Promise<void> {
+  const applicants = [
+    ...new Set(
+      purged
+        .filter((d) => (PRIOR_DEGREE_DIPLOMA_CODES as readonly string[]).includes(d.document_type))
+        .map((d) => d.applicant_id),
+    ),
+  ].sort();
+  await reevaluateWaiversAfterDocumentLossIn(trx, applicants);
+}
+
+/** One recompute run walks at most this many batches (a backlog is worked off over several runs; the watermark remembers where it stopped). */
+const RECOMPUTE_MAX_BATCHES = 10;
 
 /**
  * The applicant of document `d` (the SQL alias in scope) has an active application without a final answer: a new purchase or swap since the

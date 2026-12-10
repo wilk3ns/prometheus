@@ -198,7 +198,7 @@ export async function openCoreRuntime(
     applicationName: 'core',
     maxConnections: 20,
   });
-  // production only: a local database holds the dev logins (ops_local, ops_api_login) as ops_admin members by design
+  // production only: a local database holds the dev logins (ops_local) as ops_admin members by design
   if (!config.devEndpoints) await assertOpsAdminSealedIn(db);
   const clock = systemClock;
   const ids = createUuidV7Generator(clock);
@@ -493,6 +493,8 @@ export async function openCoreRuntime(
         // ENG-T5 M-C: confirmed uploads whose WF-04 never started; blob retention past `purge_after`
         vaultRestart: () => vault.restartSweep(),
         vaultRetention: () => vault.retentionSweep(),
+        // C-1: `P2 SWEEP_STALE:{key}` when a watermark-gated sweep has not succeeded for two periods (an independent job, so a failing sweep still alarms)
+        sweepWatch: () => vault.watchSweeps(),
         settlementAudit: () => commerce.audit.run(clock.now()),
         // TC-26 F-1: the VÕS § 55 receipt-age alarm (settle-on-enqueue removed it from the settlement audit)
         receiptWatch: () => msg.receiptWatch.run(),

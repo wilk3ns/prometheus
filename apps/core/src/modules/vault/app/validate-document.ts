@@ -20,7 +20,7 @@ import { mrzHmac } from '../domain/mrz.js';
 import { incidentKey, type IncidentSinkPort } from '../../ops/index.js';
 import { reusableVerdict } from '../domain/verdict-reuse.js';
 import { readsPreview, sandboxDeclaredType } from '../domain/requirement-handling.js';
-import type { RegistryHandling } from '../domain/requirement-registry.js';
+import type { RegistryHandling } from '../../requirements/index.js';
 import type {
   DocVlmPort,
   DocumentWork,
