@@ -139,6 +139,10 @@ async function stageS0(): Promise<void> {
 }
 
 const CORE = `${ROOT}apps/core/dist/server.js`;
+/**
+ * One signed provider event. A reused keep-alive socket that the core closed in the same instant (Node's 5 s idle timeout, hit when the stage waited
+ * about that long since its last request) resets before a byte is read: the event was NOT delivered, so one retry with a fresh Svix id is exact.
+ */
 const postEvent = async (
   type: string,
   providerId: string,
@@ -147,17 +151,23 @@ const postEvent = async (
   signSecret = secret('resend_webhook_secret'),
 ) => {
   const body = JSON.stringify({ type, data: { email_id: providerId, to: [to], ...extra } });
-  const id = `msg_${randomUUID()}`;
-  const ts = Math.floor(Date.now() / 1000);
-  const res = await fetch(`${BASE}/api/v1/webhooks/email/events`, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      'svix-id': id,
-      'svix-timestamp': String(ts),
-      'svix-signature': signSvix(signSecret, id, ts, body),
-    },
-    body,
+  const send = async (): Promise<Response> => {
+    const id = `msg_${randomUUID()}`;
+    const ts = Math.floor(Date.now() / 1000);
+    return fetch(`${BASE}/api/v1/webhooks/email/events`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'svix-id': id,
+        'svix-timestamp': String(ts),
+        'svix-signature': signSvix(signSecret, id, ts, body),
+      },
+      body,
+    });
+  };
+  const res = await send().catch((error: unknown) => {
+    if ((error as { cause?: { code?: string } }).cause?.code !== 'ECONNRESET') throw error;
+    return send();
   });
   return { status: res.status, json: (await res.json().catch(() => ({}))) as Record<string, unknown> };
 };
@@ -1818,6 +1828,9 @@ async function stageS6(): Promise<void> {
  * (single use, bound to its exact payload), flips the thread flag and leaves ONE zero-PII audit row; replay, a tampered payload and a role the table
  * refuses are all refused; the public core mounts no admin route.
  */
+/** A 64-character lower-hex value unique per applicant (the HMAC columns are UNIQUE). */
+const unique64 = (id: string, pad: string): string => `${id.replaceAll('-', '')}${pad.repeat(32)}`;
+
 async function stageS7(): Promise<void> {
   const email = `smoke.${randomUUID().slice(0, 8)}@example.test`;
   const role = 'STUDENT_SUPPORT';
@@ -1830,7 +1843,7 @@ async function stageS7(): Promise<void> {
       run(process.execPath, ['scripts/db.mjs', 'dev-roles']);
       adminQuery(
         `INSERT INTO identity.applicant (id, personal_email, email_canonical_hmac, identity_anchor_hmac)
-           VALUES ('${applicant}', 'smoke.s7.${applicant.slice(0, 8)}@example.test', '${'e'.repeat(63)}1', '${'f'.repeat(63)}1')`,
+           VALUES ('${applicant}', 'smoke.s7.${applicant.slice(0, 8)}@example.test', '${unique64(applicant, 'e')}', '${unique64(applicant, 'f')}')`,
       );
     });
     await step('s7.1 ops:admin create + enroll-start + (soft authenticator) + enroll-finish', () => {
@@ -1956,6 +1969,9 @@ async function stageS7(): Promise<void> {
   } finally {
     ops.stop();
     rmSync(dir, { recursive: true, force: true });
+    adminQuery(
+      `DELETE FROM msg.conversation_thread WHERE applicant_id = '${applicant}'; DELETE FROM identity.applicant WHERE id = '${applicant}'`,
+    );
     await sleep(300);
   }
 }

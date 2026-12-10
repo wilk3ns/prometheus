@@ -32,7 +32,7 @@ describe('[T6-M-C1] ops-api', () => {
     for (const role of ADMIN_ROLES) admins.set(role, await it$.admin(role));
     adminSql(
       `INSERT INTO identity.applicant (id, personal_email, email_canonical_hmac, identity_anchor_hmac)
-         VALUES ('${applicant}', 'mc1.${tag}@example.test', '${'c'.repeat(63)}1', '${'d'.repeat(63)}1')`,
+         VALUES ('${applicant}', 'mc1.${tag}@example.test', '${applicant.replaceAll('-', '')}${'c'.repeat(32)}', '${applicant.replaceAll('-', '')}${'d'.repeat(32)}')`,
     );
   });
   afterAll(async () => {
