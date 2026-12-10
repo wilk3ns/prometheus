@@ -274,3 +274,24 @@ describe('[T6-M-C1][N-5] redactSensitiveText is linear on long adversarial runs'
     expect(kindsOf('see HTTPS://EVIL.example/x now')).toEqual(['LINK']);
   });
 });
+
+/**
+ * [T6 M-C2a first commit][reviewer M-C1 C2 R-1][guardrails: analytics zero-PII, SEC-05.3] `redactSensitiveText` runs every pattern on the same NFD shadow
+ * copy as `scrubText`: an object-replacement, replacement or private-use character, a reversed question mark or a Tibetan tsheg between the digits of a
+ * phone or card number does not hide it, and an accented letter inside a FIN or IBAN does not cut it; the words around keep their diacritics.
+ */
+describe('[T6-M-C2a][R-1] redactSensitiveText reads the shadow copy and writes into the original', () => {
+  const GAPS = ['\uFFFC', '\uFFFD', '\uE000', '\u2E2E', '\u0F0B'];
+  it.each(GAPS)('U+%s between the digits of a card number and of a phone number', (gap) => {
+    expect(redactSensitiveText(`card ${[...'4111111111111111'].join(gap)} ok`).text).toBe('card [CARD] ok');
+    expect(redactSensitiveText(`call ${[...'994501234567'].join(gap)} ok`).text).toBe('call [PHONE] ok');
+  });
+  it('an accented FIN letter and an accented IBAN are redacted whole; az / ru words around them are stored unchanged', () => {
+    expect(redactSensitiveText('Şəhər 5ÁRXXK7 üçün').text).toBe('Şəhər [FIN] üçün');
+    expect(redactSensitiveText('Ödəniş AZ21NÁBZ00000000137010001944 sonra').text).toBe('Ödəniş [IBAN] sonra');
+  });
+  it('CONTROL: prose with non-ASCII punctuation, symbols and diacritics is unchanged', () => {
+    for (const text of ['Salam, necəsən? Bakı · Gəncə — 3 təlim; €2027 plan', 'Ёлка и йод… всё хорошо'])
+      expect(redactSensitiveText(text).text).toBe(text.normalize('NFKC'));
+  });
+});
