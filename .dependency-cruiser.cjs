@@ -183,10 +183,18 @@ module.exports = {
     {
       name: 'prod-composition-never-local',
       comment:
-        'ENG-T3 / ENG-T4 Gate 1: the production composition can never reach local adapters (mock-oidc, mailpit, turnstile-test, voice-fake, stripe-fake, local-edge) or the compose mock services, directly or transitively',
+        'ENG-T3 / ENG-T4 Gate 1 (+ architect M-C1 C1 A-10): the production composition and the ops-api composition can never reach local adapters (mock-oidc, mailpit, turnstile-test, voice-fake, stripe-fake, local-edge) or the compose mock services, directly or transitively. The ops-api ENTRY (ops-server.ts) may read local secrets until the T8 Key Vault port; the composition it calls may not.',
       severity: 'error',
-      from: { path: '^apps/core/src/composition/prod[.]ts$' },
+      from: { path: '^apps/core/src/composition/(prod|ops-api)[.]ts$' },
       to: { path: '^(packages/infra-adapters/local/|deploy/)|mock-oidc', reachable: true },
+    },
+    {
+      name: 'admin-http-never-db',
+      comment:
+        'architect M-C1 C1 A-4: the admin HTTP layer registers rows and parses wire input; every transaction, query and database type lives behind the admin app ports (the runner owns the transaction), so a handler cannot open its own',
+      severity: 'error',
+      from: { path: '^apps/core/src/modules/admin/http/' },
+      to: { path: '^packages/db/', pathNot: '^packages/db/dist/index[.]d[.]ts$' },
     },
     {
       name: 'shipped-code-never-testing',
@@ -331,7 +339,19 @@ module.exports = {
       from: { path: '^apps/core/src/modules/[^/]+/domain/' },
       to: {
         path: '^(packages|apps)/|(^|/)node_modules/',
-        pathNot: '^(packages/(contracts|kernel)/|apps/core/src/modules/[^/]+/domain/)|(^|/)node_modules/zod/',
+        pathNot:
+          '^(packages/(contracts|kernel)/|apps/core/src/modules/[^/]+/domain/|apps/core/src/modules/requirements/)|(^|/)node_modules/zod/',
+      },
+    },
+    {
+      name: 'requirements-is-a-leaf',
+      comment:
+        'architect M-A4 C1 C-2: the requirement registry is pure data shared by vault and apps; it imports contracts and itself only, so neither of them can ever be closed into a cycle through it',
+      severity: 'error',
+      from: { path: '^apps/core/src/modules/requirements/' },
+      to: {
+        path: '^(packages|apps)/',
+        pathNot: '^(packages/contracts/|apps/core/src/modules/requirements/)',
       },
     },
     {
