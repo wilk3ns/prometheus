@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { ADMIN_ROLES, type AdminRole } from '@prometheus/contracts';
+import { ADMIN_ROLES } from '@prometheus/contracts';
 import { OPS_KEY_PREFIX, isStaffMessageKey, staffMessageKey } from '../src/modules/msg/index.js';
 import {
   ADMIN_ROUTES,
@@ -73,7 +73,7 @@ describe('[T6-M-C1] the canonical permission table', () => {
     expect([...(roles ?? [])].sort()).toEqual(['OPS_MANAGER', 'STUDENT_SUPPORT', 'SUPER_ADMIN']);
     const takeover = ADMIN_ROUTES.find((r) => r.id === 'APPLICANT_TAKEOVER');
     for (const role of ADMIN_ROLES)
-      expect(mayCall(takeover as AdminRouteDef, role as AdminRole)).toBe(roles?.has(role) === true);
+      expect(mayCall(takeover as AdminRouteDef, role)).toBe(roles?.has(role) === true);
   });
 
   it('every mutation of the table is audited (the structural rule the action runner relies on)', () => {

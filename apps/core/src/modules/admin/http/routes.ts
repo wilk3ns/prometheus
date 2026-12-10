@@ -6,7 +6,7 @@ import {
 } from '@prometheus/contracts';
 import { readBody } from '../../../http/body.js';
 import type { AppContext } from '../../../http/context.js';
-import { AdminActionRunner, type StepUpInput } from '../app/action-runner.js';
+import { type AdminActionRunner, type StepUpInput } from '../app/action-runner.js';
 import type { AdminAuthService } from '../app/auth-service.js';
 import type { AdminPrincipal } from '../app/ports.js';
 import type { TakeoverService } from '../app/takeover-service.js';

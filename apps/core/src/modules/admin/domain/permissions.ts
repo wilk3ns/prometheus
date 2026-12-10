@@ -1,5 +1,4 @@
 import { ADMIN_ROLES, type AdminRole } from '@prometheus/contracts';
-import type { HttpMethod } from '../../../http/context.js';
 
 /**
  * THE canonical permission table of the admin plane (ENG-T6 section 6 item 1, G8): one row per route. It drives (1) the route registration and the
@@ -13,6 +12,8 @@ import type { HttpMethod } from '../../../http/context.js';
  *   stepUp   the mutation additionally carries a WebAuthn assertion (<= 120 s, single use) over `sha256(canonical_json(payload))`; the payload
  *            field `targetField` must equal the path parameter `targetParam`, so a signature for one target never moves another
  */
+export type AdminHttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+
 export interface StepUpBinding {
   readonly actionType: string;
   readonly targetField: string;
@@ -21,7 +22,7 @@ export interface StepUpBinding {
 
 export interface AdminRouteDef {
   readonly id: string;
-  readonly method: HttpMethod;
+  readonly method: AdminHttpMethod;
   readonly path: string;
   readonly access: 'PUBLIC' | 'SESSION';
   readonly roles: readonly AdminRole[];

@@ -84,13 +84,13 @@ const VENDOR_OWNERS = [
     sdk: 'hono',
     path: '(^|/)node_modules/(hono|@hono)/',
     // apps/core HTTP adapters: the app shell, the route table and each module's http/ folder (ENG-T3 §1)
-    owner: '^apps/core/(src/(http/|server[.]ts|modules/[^/]+/http/)|test/)',
+    owner: '^apps/core/(src/(http/|server[.]ts|ops-server[.]ts|modules/[^/]+/http/)|test/)',
   },
   {
     sdk: 'jose',
     path: '(^|/)node_modules/jose/',
     owner:
-      '^(packages/infra-adapters/oidc/oidc-verifier|apps/core/src/modules/identity/infra/jwt-es256)[.]ts$',
+      '^(packages/infra-adapters/oidc/oidc-verifier|apps/core/src/modules/identity/infra/jwt-es256|apps/core/src/modules/admin/infra/jwt-ops-session)[.]ts$',
   },
   {
     // ENG-T4 Gate 1: the Stripe SDK lives ONLY in the prod Stripe adapter (stripe-fake never imports it)
