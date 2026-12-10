@@ -1,15 +1,18 @@
 import { foldDecimalDigits, foldLookalikes } from './fold.js';
+import { stripInvisible } from './text.js';
 
 /**
  * The pre-database text PII scrubber (TC-19 F-26, ENG-T6 section 4): runs on every inbound Telegram text BEFORE a `content_scrubbed` write
  * or any model call, so a student's FIN, passport number, IBAN or card number never reaches the database or a vendor. Pure. It errs on the
  * side of redacting: a string that merely looks like one of these identifiers is replaced too.
  *
+ * The input is read as a person reads it first (NFKC, invisible characters removed, every Unicode space a plain space; `readable`).
+ *
  * Order matters: the longest identifiers go first, so a 7-character FIN pattern never carves a piece out of an IBAN.
  *   IBAN      2 letters, 2 digits, then the national part; spaces, hyphens and dots allowed between characters. The match is cut at the
  *             registry length of its country, so the words that follow an IBAN stay; a country outside the table is redacted only up to
  *             the first separator
- *   PAN       13..19 digits (up to three spaces, hyphens, dots, slashes, underscores, middle dots or bars, or one comma, between them) that
+ *   PAN       13..19 digits (up to three spaces, hyphens, dots, slashes, underscores, colons, plus signs, semicolons, middle dots or bars, or one comma, between them) that
  *             pass the Luhn check
  *   PASSPORT  `AZE` (a space or hyphen allowed) + 8 digits; the 10-digit Russian domestic passport (series and number, spaces allowed:
  *             "45 06 123456"); 9 alphanumerics containing at least one digit, as a whole word
@@ -110,8 +113,8 @@ const IBAN_LENGTH: Readonly<Record<string, number>> = {
 const IBAN_SEPARATOR = /[ .-]/;
 const IBAN_SEPARATORS = /[ .-]/g;
 const IBAN = /\b[A-Z]{2}\d{2}(?:[ .-]?[A-Z0-9]){11,34}/gi;
-/** Between the digits of a card number: up to three spaces, hyphens, dots, slashes, underscores, middle dots, apostrophes or bars, or one comma. */
-const DIGIT_GAP = String.raw`(?:[\s.\-/_\u00b7\u2022'\u2019|\\]{0,3}|,)`;
+/** Between the digits of a card number: up to three spaces, hyphens, dots, slashes, underscores, colons, plus signs, semicolons, middle dots, apostrophes or bars, or one comma. */
+const DIGIT_GAP = String.raw`(?:[\s.\-/_:+;\u00b7\u2022'\u2019|\\]{0,3}|,)`;
 const PAN_CANDIDATE = new RegExp(String.raw`(?<![\d-])\d(?:${DIGIT_GAP}\d){12,18}(?![\d-])`, 'g');
 const AZE_PASSPORT = /\bAZE[ -]?\d{8}\b/gi;
 const RU_PASSPORT = /(?<![\d-])\d{2} ?\d{2} ?\d{6}(?![\d-])/g;
@@ -210,10 +213,18 @@ export function redactIbans(input: string, onRedact: () => void): string {
   });
 }
 
+/**
+ * The text as a person reads it, before any pattern runs: NFKC folds full-width and compatibility forms, the invisible characters a sender splices
+ * into an identifier are removed, every Unicode space (NBSP, U+202F, thin space, ...) is a plain space, a digit of another script is its ASCII digit.
+ */
+function readable(input: string): string {
+  return foldDecimalDigits(stripInvisible(input.normalize('NFKC')).replace(/\p{Zs}/gu, ' '));
+}
+
 export function scrubText(input: string): ScrubResult {
   const redactions = { iban: 0, pan: 0, passport: 0, fin: 0 };
-  // a digit of another script and a Cyrillic look-alike inside an identifier are read as the ASCII character they stand for
-  let text = redactIbans(foldLookalikes(foldDecimalDigits(input)), () => {
+  // a Cyrillic look-alike inside an identifier is read as the ASCII character it stands for
+  let text = redactIbans(foldLookalikes(readable(input)), () => {
     redactions.iban += 1;
   });
   text = text.replace(PAN_CANDIDATE, (match) => {
