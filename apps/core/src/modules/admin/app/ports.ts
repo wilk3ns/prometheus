@@ -1,4 +1,4 @@
-import type { AdminRole } from '@prometheus/contracts';
+import type { AdminRole, WebAuthnAssertion } from '@prometheus/contracts';
 import type { TxScope } from '@prometheus/db';
 import type { CleanAudit } from '../domain/audit.js';
 
@@ -38,6 +38,14 @@ export interface NewChallenge {
   readonly ttlSeconds: number;
 }
 
+/** The step-up an action was authorised by, handed to the action's `work` (the curator needs the challenge hash, the assertion and the advanced counter, TC-19 F-15 step 2). */
+export interface StepUpProof {
+  readonly challengeSha256: string;
+  readonly credentialIdB64u: string;
+  readonly assertedSignCount: number;
+  readonly assertion: WebAuthnAssertion;
+}
+
 export interface AuditRow extends CleanAudit {
   readonly eventUuid: string;
   readonly adminId: string;
@@ -67,11 +75,18 @@ export interface AdminTx {
   insertAudit(row: AuditRow): Promise<void>;
 }
 
+/** What a READ sees: the open transaction and the audit writer (a read that must be audited writes its row in the same transaction). */
+export type AdminReadTx = Pick<AdminTx, 'scope' | 'insertAudit'>;
+
 export interface AdminStore {
   /** Runs `work` in ONE transaction of `runTx` (the only opener): everything it does commits or rolls back together. */
-  atomically<T>(work: (tx: AdminTx) => Promise<T>): Promise<T>;
+  atomically<T>(work: (tx: AdminTx) => Promise<T>, isolation?: 'DEFAULT' | 'SERIALIZABLE'): Promise<T>;
   insertChallenge(row: NewChallenge): Promise<void>;
-  /** Deletes challenges that expired more than an hour ago (the `ops_api_server` login holds DELETE on exactly this table). */
+  /**
+   * Deletes the challenges nobody can need any more (the `ops_api_server` login holds DELETE on exactly this table): an UNCONSUMED one an hour
+   * after it expired, a CONSUMED one only after 30 days (the curator re-verifies a consumed step-up inside its 24 h inbox window, and the audit
+   * row joins to it for forensics). Run by the periodic ops-api job, never by an anonymous request.
+   */
   purgeStaleChallenges(): Promise<number>;
   activeCredentialIds(adminId: string): Promise<string[]>;
   findLiveSession(jtiSha256: string): Promise<AdminPrincipal | undefined>;
@@ -96,3 +111,40 @@ export interface ThreadTakeoverPort {
     },
   ): Promise<{ readonly wasActive: boolean } | undefined>;
 }
+
+/** The refund-approval gate as the admin plane sees it (the commerce module implements it structurally; admin never imports commerce). */
+export interface RefundApprovalPort {
+  /** The approval queue, oldest first: ids, category, amounts and ages only (no PII). */
+  listPending(tx: TxScope): Promise<readonly PendingRefund[]>;
+  /**
+   * Approves one request inside the admin's transaction: the step-up challenge is ALREADY consumed in it (the runner did), so the SQL function sees
+   * `consumed_at = now()`. `REFUSED` / `NOT_FOUND` are answers, never exceptions; a refusal aborts nothing the caller must undo (the caller throws).
+   */
+  approve(
+    tx: TxScope,
+    input: { readonly requestId: string; readonly adminId: string; readonly challengeSha256: string },
+  ): Promise<RefundApprovalOutcome>;
+}
+
+export interface PendingRefund {
+  readonly id: string;
+  readonly category: string;
+  readonly groupKey: string;
+  readonly amountCents: bigint | null;
+  readonly ageSeconds: number;
+  readonly legs: number;
+}
+
+export type RefundApprovalOutcome =
+  | {
+      readonly kind: 'APPROVED';
+      /** Legs released by THIS call (empty when the request was already approved). */
+      readonly newlyApproved: readonly string[];
+      /** `true` when THIS call's step-up approved the request; a replay or a concurrent loser made no approval and its audit row says so. */
+      readonly approvedHere: boolean;
+      readonly legs: number;
+      readonly amountCents: bigint | null;
+      readonly category: string;
+    }
+  | { readonly kind: 'NOT_FOUND' }
+  | { readonly kind: 'REFUSED'; readonly code: 'ROLE' | 'CAP_EXCEEDED' | 'STEP_UP_MISSING' };

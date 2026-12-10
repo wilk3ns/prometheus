@@ -67,6 +67,8 @@ const ENUM_TOKEN = /^[A-Z][A-Z0-9_]{1,63}$/;
 const KEY = /^[a-z][a-z0-9_]{0,47}$/;
 const MAX_KEYS = 16;
 const MAX_INT = 1_000_000;
+/** An amount in euro cents: up to EUR 10 million, so a card number (13+ digits) can never pass as one. */
+const MAX_CENTS = 1_000_000_000;
 const MAX_REASON_CHARS = 500;
 
 /**
@@ -75,14 +77,17 @@ const MAX_REASON_CHARS = 500;
  *   `*_id`      a UUID                         `*_sha256`   a SHA-256 digest (64 hex; the only place hex is accepted: a known digest field)
  *   `*_at`      an ISO-8601 UTC instant        `*_code`, `*_status`, `*_state`, `*_kind`, `*_type`, `*_role`, `*_decision`   an enum token
  *   `*_count`, `*_seconds`, `*_days`, `*_version`   an integer from 0 to 1 000 000 (so never a card number)
+ *   `*_cents`   an integer from 0 to 1 000 000 000 (an amount in euro cents: still never a card number)
  * and any key may hold a boolean or `null` (neither can carry text). An enum token is also read by the personal-data detector, because
  * `AZE12345678` is a well-formed token. Every other key is refused: add a suffix HERE, with its type, when a mutation needs a new kind of state.
  */
 type ValueCheck = (value: string | number) => boolean;
 const isEnumToken: ValueCheck = (v) =>
   typeof v === 'string' && ENUM_TOKEN.test(v) && !containsSensitiveText(v);
-const isBoundedInt: ValueCheck = (v) =>
-  typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && v <= MAX_INT;
+const boundedInt =
+  (max: number): ValueCheck =>
+  (v) =>
+    typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && v <= max;
 const isString =
   (test: RegExp): ValueCheck =>
   (v) =>
@@ -93,7 +98,8 @@ const KEY_TYPES: ReadonlyArray<readonly [suffixes: readonly string[], check: Val
   [['_sha256'], isString(SHA256_HEX)],
   [['_at'], isString(ISO_INSTANT)],
   [['_code', '_status', '_state', '_kind', '_type', '_role', '_decision'], isEnumToken],
-  [['_count', '_seconds', '_days', '_version'], isBoundedInt],
+  [['_count', '_seconds', '_days', '_version'], boundedInt(MAX_INT)],
+  [['_cents'], boundedInt(MAX_CENTS)],
 ];
 
 function checkFor(key: string): ValueCheck | undefined {

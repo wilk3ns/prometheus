@@ -49,6 +49,7 @@ const TITLES: Readonly<Record<ErrorCode, string>> = {
   IDEMPOTENCY_IN_PROGRESS: 'A request with this Idempotency-Key is still being answered',
   FORBIDDEN: 'This role may not perform this action',
   STEP_UP_REQUIRED: 'A fresh hardware-key confirmation of this exact action is required',
+  RAW_EXPORT_FORBIDDEN: 'A raw export of student data is not available to any role',
 };
 
 export function problemBody(error: ApiError, traceId: string): ProblemDetails {

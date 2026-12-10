@@ -43,7 +43,12 @@ async function main(): Promise<void> {
       case 'CREATE':
         console.log(
           JSON.stringify(
-            await service.create({ email: command.email, displayName: command.name, role: command.role }),
+            await service.create({
+              email: command.email,
+              displayName: command.name,
+              role: command.role,
+              reason: command.reason,
+            }),
           ),
         );
         return;
@@ -56,18 +61,18 @@ async function main(): Promise<void> {
       case 'ENROLL_FINISH': {
         const state = EnrollmentStateFile.parse(JSON.parse(readFileSync(command.state, 'utf8')));
         const response = WebAuthnRegistration.parse(JSON.parse(readFileSync(command.response, 'utf8')));
-        const out = await service.enrollFinish(state, response);
+        const out = await service.enrollFinish(state, response, command.reason);
         // single use: the challenge file is destroyed once a key is enrolled
         rmSync(command.state, { force: true });
         console.log(JSON.stringify(out));
         return;
       }
       case 'SUSPEND':
-        await service.suspend(command.email);
+        await service.suspend(command.email, command.reason);
         console.log(JSON.stringify({ suspended: true }));
         return;
       case 'REVOKE_CREDENTIAL':
-        await service.revokeCredential(command.credentialId);
+        await service.revokeCredential(command.credentialId, command.reason);
         console.log(JSON.stringify({ revoked: true }));
         return;
     }

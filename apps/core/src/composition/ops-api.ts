@@ -6,7 +6,14 @@ import { ValkeyRateLimiter } from '@prometheus/infra-adapters/valkey';
 import type { SecretsPort } from '@prometheus/infra-ports';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import { buildOpsApp, type BuiltOpsApp } from '../http/ops-app.js';
-import { Es256OpsSessionTokens, KyselyAdminStore } from '../modules/admin/index.js';
+import { KyselyRefundApprover, ObligationWriter } from '../modules/commerce/index.js';
+import {
+  ChallengePurgeJob,
+  Es256OpsSessionTokens,
+  KyselyAdminStore,
+  type SecurityEventSink,
+} from '../modules/admin/index.js';
+import { TicketIncidentSink } from '../modules/ops/index.js';
 import { KyselyThreadTakeover } from '../modules/msg/index.js';
 
 export interface OpsApiRuntime extends BuiltOpsApp {
@@ -21,6 +28,24 @@ export function auditIpHmac(key: string): (ip: string | undefined) => string {
       .update(ip ?? 'unknown')
       .digest('hex');
 }
+
+/** A security event is one structured log line: a closed reason enum, no address, no credential, no payload (reviewer M-C1 C1 M-3). */
+export function logSecurityEvents(log: (event: Record<string, unknown>) => void): SecurityEventSink {
+  return {
+    record(event) {
+      log({
+        event: `ADMIN_${event.kind}`,
+        severity: event.kind === 'MUTATION_THROTTLED' ? 'P3' : 'P2',
+        ...(event.kind === 'MUTATION_THROTTLED' ? {} : { reason: event.reason }),
+        ...(event.kind === 'STEP_UP_REFUSED' ? { action: event.action } : {}),
+      });
+    },
+  };
+}
+
+const logLine = (event: Record<string, unknown>): void => {
+  console.log(JSON.stringify(event));
+};
 
 /**
  * Composition of the ops-api process (TC-19 F-04, `ops-server.ts`): its OWN pool as `ops_api_server` (verified at connect: it inherits `app_core`
@@ -41,8 +66,11 @@ export async function openOpsApi(config: OpsApiConfig, secrets: SecretsPort): Pr
   const rateLimit = new ValkeyRateLimiter(config.valkeyUrl);
   const clock = systemClock;
   const ids = createUuidV7Generator(clock);
+  const store = new KyselyAdminStore(db);
+  const purge = new ChallengePurgeJob(store, logLine);
+  purge.start();
   const built = buildOpsApp({
-    store: new KyselyAdminStore(db),
+    store,
     verifier: new SimpleWebAuthnVerifier(),
     tokens: await Es256OpsSessionTokens.fromPrivateJwk(
       await secrets.getSecret('ops_session_es256_private_jwk'),
@@ -51,6 +79,8 @@ export async function openOpsApi(config: OpsApiConfig, secrets: SecretsPort): Pr
     rateLimit,
     ids,
     threads: new KyselyThreadTakeover(ids),
+    refunds: new KyselyRefundApprover(new ObligationWriter(ids, logLine), new TicketIncidentSink(db, ids)),
+    events: logSecurityEvents(logLine),
     rpId: config.rpId,
     origin: config.origin,
     ipHmac: auditIpHmac(await secrets.getSecret('ops_audit_ip_hmac_key')),
@@ -60,6 +90,7 @@ export async function openOpsApi(config: OpsApiConfig, secrets: SecretsPort): Pr
     ...built,
     db,
     async close() {
+      purge.stop();
       await rateLimit.close();
       await db.destroy();
     },

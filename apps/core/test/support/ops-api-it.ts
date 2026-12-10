@@ -17,8 +17,11 @@ import {
   Es256OpsSessionTokens,
   KyselyAdminStore,
   KyselyProvisioningStore,
+  type SecurityEvent,
 } from '../../src/modules/admin/index.js';
+import { KyselyRefundApprover, ObligationWriter } from '../../src/modules/commerce/index.js';
 import { KyselyThreadTakeover } from '../../src/modules/msg/index.js';
+import { TicketIncidentSink } from '../../src/modules/ops/index.js';
 
 const REPO = fileURLToPath(new URL('../../../../', import.meta.url));
 export const RP_ID = 'ops.it.example.eu';
@@ -53,6 +56,8 @@ export interface OpsApiIt {
   readonly store: KyselyAdminStore;
   /** The student-side key material of a token the ops-api must refuse. */
   readonly foreignTokens: Es256OpsSessionTokens;
+  /** Every security event the ops-api recorded (zero PII: a kind and a reason enum). */
+  readonly events: SecurityEvent[];
   admin(role: AdminRole, auth?: SoftAuthenticator): Promise<TestAdmin>;
   login(admin: TestAdmin): Promise<string>;
   request(
@@ -103,6 +108,7 @@ export async function openOpsApiIt(overrides: { rateLimit?: RateLimitPort } = {}
   const ids = createUuidV7Generator(systemClock);
   const verifier = new SimpleWebAuthnVerifier();
   const store = new KyselyAdminStore(db);
+  const events: SecurityEvent[] = [];
   const built = buildOpsApp({
     store,
     verifier,
@@ -110,6 +116,11 @@ export async function openOpsApiIt(overrides: { rateLimit?: RateLimitPort } = {}
     rateLimit: overrides.rateLimit ?? allowAllLimiter,
     ids,
     threads: new KyselyThreadTakeover(ids),
+    refunds: new KyselyRefundApprover(
+      new ObligationWriter(ids, () => undefined),
+      new TicketIncidentSink(db, ids),
+    ),
+    events: { record: (event) => void events.push(event) },
     rpId: RP_ID,
     origin: ORIGIN,
     ipHmac: auditIpHmac('it-ip-key'),
@@ -151,12 +162,18 @@ export async function openOpsApiIt(overrides: { rateLimit?: RateLimitPort } = {}
     enrollment,
     store,
     foreignTokens,
+    events,
     request,
     async admin(role, auth = new SoftAuthenticator()) {
       const email = `${role.toLowerCase()}-${randomUUID().slice(0, 8)}@it.example.eu`;
-      const { id } = await enrollment.create({ email, displayName: `IT ${role}`, role });
+      const { id } = await enrollment.create({
+        email,
+        displayName: `IT ${role}`,
+        role,
+        reason: 'it fixture',
+      });
       const state = await enrollment.enrollStart(email);
-      await enrollment.enrollFinish(state, auth.register(state.options, ORIGIN));
+      await enrollment.enrollFinish(state, auth.register(state.options, ORIGIN), 'it fixture');
       return { id, role, email, auth };
     },
     async login(admin) {

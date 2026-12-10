@@ -15,3 +15,4 @@ export * from './feedback.js';
 export * from './route-text.js';
 export * from './telemetry.js';
 export * from './admin.js';
+export * from './admin-actions.js';

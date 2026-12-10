@@ -1,14 +1,16 @@
-import { ApiError, type WebAuthnAssertion } from '@prometheus/contracts';
-import type { WebAuthnVerifierPort } from '@prometheus/infra-ports';
-import type { IdGen } from '@prometheus/kernel';
-import { cleanAudit, type AuditDraft } from '../domain/audit.js';
-import type { AdminRouteDef } from '../domain/permissions.js';
-import { challengeSha256, clientChallengeOf, payloadSha256 } from '../domain/step-up.js';
-import type { AdminPrincipal, AdminStore, AdminTx } from './ports.js';
+import { ApiError, STEP_UP_ACTIONS, type WebAuthnAssertion } from '@prometheus/contracts';
+import type { RateLimitPort, WebAuthnVerifierPort } from '@prometheus/infra-ports';
+import { challengeSha256, clientChallengeOf, payloadSha256, type IdGen } from '@prometheus/kernel';
+import { AuditPiiError, cleanAudit, type AuditDraft } from '../domain/audit.js';
+import type { AdminRouteDef, Disclosure } from '../domain/permissions.js';
+import type { SecurityEventSink, StepUpRefusal } from '../domain/security-event.js';
+import type { AdminPrincipal, AdminReadTx, AdminStore, AdminTx, StepUpProof } from './ports.js';
 
 export interface ActionRunnerDeps {
   readonly store: AdminStore;
   readonly verifier: WebAuthnVerifierPort;
+  readonly rateLimit: RateLimitPort;
+  readonly events: SecurityEventSink;
   readonly ids: IdGen;
   readonly rpId: string;
   readonly origin: string;
@@ -22,11 +24,20 @@ export interface ActionOutcome<T> {
 }
 
 export interface StepUpInput {
+  /** Already validated against the action's strict schema in `STEP_UP_ACTIONS` (the registration did, before this runs). */
   readonly payload: Readonly<Record<string, unknown>>;
   readonly assertion: WebAuthnAssertion;
 }
 
-const refused = (): ApiError => new ApiError('STEP_UP_REQUIRED', 'step-up assertion refused');
+/** A refused step-up: the same 403 whatever the reason; the reason goes to the security event, never to the caller. */
+class StepUpRefusedError extends ApiError {
+  constructor(readonly reason: StepUpRefusal) {
+    super('STEP_UP_REQUIRED', 'step-up assertion refused');
+  }
+}
+
+/** Mutations per admin per minute: a runaway script or a stolen session cannot drain a queue (reviewer M-C1 C1 M-3). */
+export const MUTATIONS_PER_MINUTE = 30;
 
 /**
  * The ONLY way an admin mutation runs (ENG-T6 section 6 item 1). One transaction on the `ops_api` login holds, in this order: the step-up
@@ -45,31 +56,85 @@ export class AdminActionRunner {
     route: Pick<AdminRouteDef, 'stepUp'>,
     ctx: { readonly ip: string | undefined; readonly pathParams: Readonly<Record<string, string>> },
     stepUp: StepUpInput | undefined,
-    work: (tx: AdminTx) => Promise<ActionOutcome<T>>,
+    work: (tx: AdminTx, proof: StepUpProof | undefined) => Promise<ActionOutcome<T>>,
   ): Promise<T> {
     const binding = route.stepUp;
     if (binding !== undefined) {
       if (stepUp === undefined) throw new ApiError('STEP_UP_REQUIRED');
       // the signature is for ONE target: a payload that names another is refused before anything is consumed
-      if (stepUp.payload[binding.targetField] !== ctx.pathParams[binding.targetParam])
-        throw new ApiError('VALIDATION_FAILED', `payload.${binding.targetField} must equal the path`);
+      for (const target of binding.targets)
+        if (stepUp.payload[target.field] !== ctx.pathParams[target.param])
+          throw new ApiError('VALIDATION_FAILED', `payload.${target.field} must equal the path`);
     }
+    await this.throttleMutation(principal);
+    const isolation =
+      binding === undefined ? 'DEFAULT' : (STEP_UP_ACTIONS[binding.action].isolation ?? 'DEFAULT');
+    try {
+      return await this.inTransaction(principal, route, ctx, stepUp, work, isolation);
+    } catch (error) {
+      if (error instanceof StepUpRefusedError && binding !== undefined)
+        this.d.events.record({ kind: 'STEP_UP_REFUSED', reason: error.reason, action: binding.action });
+      throw error;
+    }
+  }
+
+  /** The read-side twin of `run`: one transaction, the query, and the audit row when the route's `readAudit` calls for one. */
+  async read<T>(
+    principal: AdminPrincipal,
+    route: Pick<AdminRouteDef, 'readAudit'>,
+    ctx: { readonly ip: string | undefined; readonly disclosure: Disclosure },
+    query: (tx: AdminReadTx) => Promise<{ readonly result: T; readonly audit?: AuditDraft }>,
+  ): Promise<T> {
     return this.d.store.atomically(async (tx) => {
-      const stepUpSha =
+      const { result, audit } = await query(tx);
+      const audited =
+        route.readAudit === 'ALWAYS' || (route.readAudit === 'FULL_ONLY' && ctx.disclosure === 'FULL');
+      if (audited && audit === undefined) throw new AuditPiiError('an audited read produced no audit draft');
+      if (audited && audit !== undefined)
+        await tx.insertAudit({
+          ...cleanAudit(audit),
+          eventUuid: this.d.ids.next(),
+          adminId: principal.adminId,
+          adminRole: principal.role,
+          stepUpChallengeSha256: null,
+          ipHmac: this.d.ipHmac(ctx.ip),
+        });
+      return result;
+    });
+  }
+
+  private async throttleMutation(principal: AdminPrincipal): Promise<void> {
+    const rate = await this.d.rateLimit.hit(`ops:mutation:${principal.adminId}`, MUTATIONS_PER_MINUTE, 60);
+    if (rate.allowed) return;
+    this.d.events.record({ kind: 'MUTATION_THROTTLED' });
+    throw new ApiError('RATE_LIMITED', undefined, { retryAfterSeconds: rate.retryAfterSeconds });
+  }
+
+  private inTransaction<T>(
+    principal: AdminPrincipal,
+    route: Pick<AdminRouteDef, 'stepUp'>,
+    ctx: { readonly ip: string | undefined },
+    stepUp: StepUpInput | undefined,
+    work: (tx: AdminTx, proof: StepUpProof | undefined) => Promise<ActionOutcome<T>>,
+    isolation: 'DEFAULT' | 'SERIALIZABLE',
+  ): Promise<T> {
+    const binding = route.stepUp;
+    return this.d.store.atomically(async (tx) => {
+      const proof =
         binding === undefined || stepUp === undefined
-          ? null
-          : await this.verifyStepUp(tx, principal, binding.actionType, stepUp);
-      const { result, audit } = await work(tx);
+          ? undefined
+          : await this.verifyStepUp(tx, principal, binding.action, stepUp);
+      const { result, audit } = await work(tx, proof);
       await tx.insertAudit({
         ...cleanAudit(audit),
         eventUuid: this.d.ids.next(),
         adminId: principal.adminId,
         adminRole: principal.role,
-        stepUpChallengeSha256: stepUpSha,
+        stepUpChallengeSha256: proof?.challengeSha256 ?? null,
         ipHmac: this.d.ipHmac(ctx.ip),
       });
       return result;
-    });
+    }, isolation);
   }
 
   private async verifyStepUp(
@@ -77,18 +142,18 @@ export class AdminActionRunner {
     principal: AdminPrincipal,
     actionType: string,
     stepUp: StepUpInput,
-  ): Promise<string> {
+  ): Promise<StepUpProof> {
     const presented = clientChallengeOf(stepUp.assertion.response.clientDataJSON);
-    if (presented === undefined) throw refused();
+    if (presented === undefined) throw new StepUpRefusedError('MALFORMED_ASSERTION');
     const sha = challengeSha256(presented);
     const challenge = await tx.lockChallenge(sha, 'STEP_UP');
+    if (challenge === undefined) throw new StepUpRefusedError('CHALLENGE_UNKNOWN_OR_SPENT');
     if (
-      challenge === undefined ||
       challenge.adminId !== principal.adminId ||
       challenge.actionType !== actionType ||
       challenge.payloadSha256 !== payloadSha256(stepUp.payload)
     )
-      throw refused();
+      throw new StepUpRefusedError('CHALLENGE_NOT_BOUND_TO_ACTION');
     const credential = await tx.findCredential(stepUp.assertion.id);
     if (
       credential === undefined ||
@@ -96,7 +161,7 @@ export class AdminActionRunner {
       !credential.adminActive ||
       credential.adminId !== principal.adminId
     )
-      throw refused();
+      throw new StepUpRefusedError('CREDENTIAL_NOT_USABLE');
     const verdict = await this.d.verifier.verifyAuthentication({
       assertion: stepUp.assertion,
       isExpectedChallenge: (c) => challengeSha256(c) === sha,
@@ -109,9 +174,15 @@ export class AdminActionRunner {
         transports: credential.transports,
       },
     });
-    if (!verdict.verified || !(await tx.advanceCounter(credential.credentialId, verdict.newSignCount)))
-      throw refused();
+    if (!verdict.verified) throw new StepUpRefusedError('ASSERTION_INVALID');
+    if (!(await tx.advanceCounter(credential.credentialId, verdict.newSignCount)))
+      throw new StepUpRefusedError('COUNTER_REJECTED');
     await tx.consumeChallenge(sha);
-    return sha;
+    return {
+      challengeSha256: sha,
+      credentialIdB64u: credential.credentialId,
+      assertedSignCount: verdict.newSignCount,
+      assertion: stepUp.assertion,
+    };
   }
 }

@@ -1,7 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { sha256Hex } from '@prometheus/kernel';
+import { challengeSha256, payloadSha256, sha256Hex } from '@prometheus/kernel';
 import { describe, expect, it } from 'vitest';
-import { ADMIN_ROLES, StepUpEnvelope, StepUpOptionsRequest } from '@prometheus/contracts';
+import {
+  ADMIN_ROLES,
+  STEP_UP_ACTIONS,
+  StepUpEnvelope,
+  StepUpOptionsRequest,
+  type AdminRole,
+} from '@prometheus/contracts';
 import { OPS_KEY_PREFIX, isStaffMessageKey, staffMessageKey } from '../src/modules/msg/index.js';
 import {
   ADMIN_ROUTES,
@@ -9,10 +15,7 @@ import {
   auditState,
   cleanAudit,
   type AuditState,
-  challengeSha256,
   mayCall,
-  payloadSha256,
-  stepUpActions,
   tableViolations,
   type AdminRouteDef,
 } from '../src/modules/admin/index.js';
@@ -28,10 +31,14 @@ describe('[T6-M-C1] the canonical permission table', () => {
     method: 'POST',
     path: '/api/v1/admin/x',
     access: 'SESSION',
-    roles: ['SUPER_ADMIN'],
-    mutation: true,
+    roles: ['SUPER_ADMIN', 'OPS_MANAGER', 'STUDENT_SUPPORT'],
+    kind: 'MUTATION',
     ...over,
   });
+  const takeoverStepUp = {
+    action: 'HUMAN_TAKEOVER',
+    targets: [{ field: 'applicant_id', param: 'applicantId' }],
+  } as const;
   it.each<[string, readonly AdminRouteDef[], RegExp]>([
     ['a duplicate id', [bad({ id: 'A' }), bad({ id: 'A', path: '/api/v1/admin/y' })], /duplicate id/],
     ['a duplicate route', [bad({ id: 'A' }), bad({ id: 'B' })], /duplicate route/],
@@ -39,23 +46,67 @@ describe('[T6-M-C1] the canonical permission table', () => {
     ['a session route with no role', [bad({ id: 'A', roles: [] })], /names no role/],
     [
       'a public route that names roles',
-      [bad({ id: 'A', access: 'PUBLIC', mutation: false })],
-      /public route names roles/,
+      [bad({ id: 'A', access: 'PUBLIC', kind: 'READ', method: 'GET', readAudit: 'NEVER' })],
+      /PUBLIC route names roles/,
     ],
     [
       'a step-up on a read',
+      [bad({ id: 'A', method: 'GET', kind: 'READ', readAudit: 'NEVER', stepUp: takeoverStepUp })],
+      /step-up route is a mutation/,
+    ],
+    ['a mutating GET', [bad({ id: 'A', method: 'GET' })], /mutation is never a GET/],
+    ['a read that is not a GET', [bad({ id: 'A', kind: 'READ', readAudit: 'NEVER' })], /read is a GET/],
+    ['a read with no readAudit', [bad({ id: 'A', method: 'GET', kind: 'READ' })], /states its readAudit/],
+    [
+      'a ceremony that is not allow-listed',
+      [bad({ id: 'A', kind: 'CEREMONY' })],
+      /not an allow-listed ceremony/,
+    ],
+    [
+      'a DENY_ALL row without a denyCode',
+      [bad({ id: 'A', access: 'DENY_ALL', roles: [], method: 'GET', kind: 'READ', readAudit: 'NEVER' })],
+      /denyCode is required exactly when/,
+    ],
+    [
+      'a denyCode on an ordinary row',
+      [bad({ id: 'A', denyCode: 'RAW_EXPORT_FORBIDDEN' })],
+      /denyCode is required exactly when/,
+    ],
+    [
+      'a step-up row whose roles differ from the catalogue',
+      [
+        bad({
+          id: 'A',
+          path: '/api/v1/admin/a/:applicantId',
+          roles: ['SUPER_ADMIN'],
+          stepUp: takeoverStepUp,
+        }),
+      ],
+      /roles must be exactly the roles of HUMAN_TAKEOVER/,
+    ],
+    [
+      'a step-up row that does not bind its path parameter',
+      [bad({ id: 'A', path: '/api/v1/admin/a/:applicantId', stepUp: { ...takeoverStepUp, targets: [] } })],
+      /bind exactly the path parameters/,
+    ],
+    [
+      'a disclosure map that is not the role set',
       [
         bad({
           id: 'A',
           method: 'GET',
-          mutation: false,
-          stepUp: { actionType: 'ACT', targetField: 'a', targetParam: 'a' },
+          kind: 'READ',
+          readAudit: 'NEVER',
+          disclosure: { SUPER_ADMIN: 'FULL' },
         }),
       ],
-      /step-up route is a mutation/,
+      /disclosure keys must be exactly the roles/,
     ],
-    ['a mutating GET', [bad({ id: 'A', method: 'GET' })], /GET is never a mutation/],
-    ['an unaudited POST', [bad({ id: 'A', mutation: false })], /non-GET session route/],
+    [
+      'a grant on a read that is not always audited',
+      [bad({ id: 'A', method: 'GET', kind: 'READ', readAudit: 'FULL_ONLY', grant: 'DOCUMENT' })],
+      /grant needs a READ with readAudit ALWAYS/,
+    ],
   ])('refuses %s', (_name, table, pattern) => {
     expect(tableViolations(table).join(';')).toMatch(pattern);
   });
@@ -72,17 +123,29 @@ describe('[T6-M-C1] the canonical permission table', () => {
   });
 
   it('human takeover is a step-up action for the three roles that sit with a student; the others are not offered it', () => {
-    const roles = stepUpActions().get('HUMAN_TAKEOVER');
-    expect([...(roles ?? [])].sort()).toEqual(['OPS_MANAGER', 'STUDENT_SUPPORT', 'SUPER_ADMIN']);
-    const takeover = ADMIN_ROUTES.find((r) => r.id === 'APPLICANT_TAKEOVER');
-    for (const role of ADMIN_ROLES)
-      expect(mayCall(takeover as AdminRouteDef, role)).toBe(roles?.has(role) === true);
+    const roles: readonly AdminRole[] = STEP_UP_ACTIONS.HUMAN_TAKEOVER.roles;
+    expect([...roles].sort()).toEqual(['OPS_MANAGER', 'STUDENT_SUPPORT', 'SUPER_ADMIN']);
+    const takeover = ADMIN_ROUTES.find((r) => r.id === 'APPLICANT_HUMAN_TAKEOVER');
+    if (takeover === undefined) throw new Error('no takeover row');
+    expect(takeover.path).toBe('/api/v1/admin/applicants/:applicantId/human-takeover');
+    expect(takeover.method).toBe('POST');
+    for (const role of ADMIN_ROLES) expect(mayCall(takeover, role)).toBe(roles.includes(role));
   });
 
-  it('every mutation of the table is audited (the structural rule the action runner relies on)', () => {
+  it('[A-3] every step-up row has EXACTLY the catalogue roles; the catalogue is the only role set (G8)', () => {
     for (const def of ADMIN_ROUTES)
-      if (def.method !== 'GET' && def.access === 'SESSION')
-        expect(def.mutation || def.id.endsWith('_OPTIONS')).toBe(true);
+      if ('stepUp' in def)
+        expect([...def.roles].sort()).toEqual([...STEP_UP_ACTIONS[def.stepUp.action].roles].sort());
+  });
+
+  it('every mutation of the table is a POST|PUT|PATCH|DELETE and every read a GET; the DENY_ALL row refuses all five roles', () => {
+    for (const def of ADMIN_ROUTES) {
+      if (def.kind === 'MUTATION') expect(def.method).not.toBe('GET');
+      if (def.kind === 'READ') expect(def.method).toBe('GET');
+    }
+    const raw = ADMIN_ROUTES.find((r) => r.id === 'EXPORT_RAW');
+    if (raw === undefined) throw new Error('no export-raw row');
+    for (const role of ADMIN_ROLES) expect(mayCall(raw, role)).toBe(false);
   });
 });
 
@@ -231,24 +294,26 @@ describe('[T6-M-C1][architect M-B1 carry] the `ops:` staff message key namespace
   });
 });
 
-describe('[T6-M-C1] ops:admin command line', () => {
+describe('[T6-M-C1][M-C2a A-6] ops:admin command line', () => {
+  const why = ['--reason', 'onboarding the ops lead'];
   it('parses the five commands and refuses everything else with the usage text', () => {
     expect(
-      parseOpsAdminArgs(['create', '--email', 'a@b.eu', '--name', 'A B', '--role', 'OPS_MANAGER']),
+      parseOpsAdminArgs(['create', '--email', 'a@b.eu', '--name', 'A B', '--role', 'OPS_MANAGER', ...why]),
     ).toEqual({
       action: 'CREATE',
       email: 'a@b.eu',
       name: 'A B',
       role: 'OPS_MANAGER',
+      reason: 'onboarding the ops lead',
     });
     expect(parseOpsAdminArgs(['enroll-start', '--email', 'a@b.eu', '--out', 's.json']).action).toBe(
       'ENROLL_START',
     );
-    expect(parseOpsAdminArgs(['enroll-finish', '--state', 's.json', '--response', 'r.json']).action).toBe(
-      'ENROLL_FINISH',
-    );
-    expect(parseOpsAdminArgs(['suspend', '--email', 'a@b.eu']).action).toBe('SUSPEND');
-    expect(parseOpsAdminArgs(['revoke-credential', '--credential-id', 'A'.repeat(43)]).action).toBe(
+    expect(
+      parseOpsAdminArgs(['enroll-finish', '--state', 's.json', '--response', 'r.json', ...why]).action,
+    ).toBe('ENROLL_FINISH');
+    expect(parseOpsAdminArgs(['suspend', '--email', 'a@b.eu', ...why]).action).toBe('SUSPEND');
+    expect(parseOpsAdminArgs(['revoke-credential', '--credential-id', 'A'.repeat(43), ...why]).action).toBe(
       'REVOKE_CREDENTIAL',
     );
     for (const bad of [
@@ -257,10 +322,25 @@ describe('[T6-M-C1] ops:admin command line', () => {
       ['nope'],
       ['suspend'],
       ['suspend', '--email', 'a@b.eu', 'extra'],
-      ['revoke-credential', '--credential-id', 'x y'],
+      ['revoke-credential', '--credential-id', 'x y', ...why],
       ['--bogus'],
     ])
       expect(() => parseOpsAdminArgs(bad)).toThrow(OpsAdminUsageError);
+  });
+
+  it('[A-6] every changing verb REQUIRES --reason of 3 to 500 characters (failing controls: absent, too short, too long)', () => {
+    const verbs: string[][] = [
+      ['create', '--email', 'a@b.eu', '--name', 'A B', '--role', 'OPS_MANAGER'],
+      ['enroll-finish', '--state', 's.json', '--response', 'r.json'],
+      ['suspend', '--email', 'a@b.eu'],
+      ['revoke-credential', '--credential-id', 'A'.repeat(43)],
+    ];
+    for (const verb of verbs) {
+      expect(() => parseOpsAdminArgs(verb)).toThrow(OpsAdminUsageError);
+      expect(() => parseOpsAdminArgs([...verb, '--reason', 'ab'])).toThrow(OpsAdminUsageError);
+      expect(() => parseOpsAdminArgs([...verb, '--reason', 'x'.repeat(501)])).toThrow(OpsAdminUsageError);
+      expect(parseOpsAdminArgs([...verb, '--reason', 'abc']).action).toBeDefined();
+    }
   });
 });
 

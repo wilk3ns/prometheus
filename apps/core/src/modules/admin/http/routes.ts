@@ -1,81 +1,140 @@
+import type { z } from 'zod';
 import {
   AdminLoginVerifyRequest,
   ApiError,
-  StepUpEnvelope,
   StepUpOptionsRequest,
+  type STEP_UP_ACTIONS,
+  type StepUpActionName,
 } from '@prometheus/contracts';
 import { readBody } from '../../../http/body.js';
-import type { AppContext } from '../../../http/context.js';
-import { type AdminActionRunner, type StepUpInput } from '../app/action-runner.js';
 import type { AdminAuthService } from '../app/auth-service.js';
-import type { AdminPrincipal } from '../app/ports.js';
+import type { ActionOutcome } from '../app/action-runner.js';
+import type { AdminTx, RefundApprovalPort } from '../app/ports.js';
 import type { TakeoverService } from '../app/takeover-service.js';
-import { ADMIN_ROUTES, type AdminRouteDef, type AdminRouteId } from '../domain/permissions.js';
-import type { AdminHandler } from './admin-route-table.js';
+import { auditState } from '../domain/audit.js';
+import type { AdminRouteId } from '../domain/permissions.js';
+import type { ActionCtx, AdminRouteHandler } from './admin-route-table.js';
 
 export interface AdminHandlerDeps {
   readonly auth: AdminAuthService;
-  readonly actions: AdminActionRunner;
   readonly takeover: TakeoverService;
+  readonly refunds: RefundApprovalPort;
 }
 
-const defOf = (id: AdminRouteId): AdminRouteDef => {
-  const def = ADMIN_ROUTES.find((r) => r.id === id);
-  if (def === undefined) throw new Error(`no such admin route: ${id}`);
-  return def;
-};
+type DenyAllId = 'EXPORT_RAW';
 
-const principalOf = (admin: AdminPrincipal | undefined): AdminPrincipal => {
-  if (admin === undefined) throw new ApiError('UNAUTHENTICATED');
-  return admin;
-};
-
-const ipOf = (c: AppContext): string | undefined => c.get('clientIp');
-
-/** The step-up envelope of a mutation: the action's own input and the assertion that signed its hash. */
-async function stepUpOf(c: AppContext): Promise<StepUpInput> {
-  const body = await readBody(c, StepUpEnvelope);
-  return { payload: body.payload, assertion: body.assertion };
+/** A step-up mutation, typed by its action's catalogue schema (the registration parsed the payload against it before `work` runs). */
+function stepUpMutation<A extends StepUpActionName>(
+  _action: A,
+  work: (
+    tx: AdminTx,
+    input: z.output<(typeof STEP_UP_ACTIONS)[A]['payload']>,
+    ctx: ActionCtx,
+  ) => Promise<ActionOutcome<unknown>>,
+): AdminRouteHandler {
+  return {
+    kind: 'MUTATION',
+    work: (tx, input, ctx) => work(tx, input as z.output<(typeof STEP_UP_ACTIONS)[A]['payload']>, ctx),
+  };
 }
 
 /**
- * One handler per row of `ADMIN_ROUTES`, keyed by the row's id (the table registration refuses a missing or an extra one). A handler never checks
- * a role: the table did. A mutation never opens its own transaction: it runs through `AdminActionRunner` (step-up, action and audit in one).
+ * One handler per row of `ADMIN_ROUTES` (except the DENY_ALL rows), keyed by the row's id; the registration refuses a missing, an extra or a
+ * wrong-kind one. A handler never checks a role (the table did), never opens a transaction and never calls the step-up runner (the registration
+ * wraps a MUTATION in `AdminActionRunner.run`).
  */
-export function adminHandlers(d: AdminHandlerDeps): Record<AdminRouteId, AdminHandler> {
+export function adminHandlers(
+  d: AdminHandlerDeps,
+): Record<Exclude<AdminRouteId, DenyAllId>, AdminRouteHandler> {
   return {
-    AUTH_LOGIN_OPTIONS: async (c) => c.json(await d.auth.loginOptions(ipOf(c))),
-    AUTH_LOGIN_VERIFY: async (c) => {
-      const body = await readBody(c, AdminLoginVerifyRequest);
-      const session = await d.auth.loginVerify(body.assertion, ipOf(c));
-      return c.json({
-        access_token: session.token,
-        token_type: 'Bearer',
-        expires_at: session.expiresAt.toISOString(),
-        role: session.role,
+    AUTH_LOGIN_OPTIONS: {
+      kind: 'CEREMONY',
+      handle: async (c) => c.json(await d.auth.loginOptions(c.get('clientIp'))),
+    },
+    AUTH_LOGIN_VERIFY: {
+      kind: 'CEREMONY',
+      handle: async (c) => {
+        const body = await readBody(c, AdminLoginVerifyRequest);
+        const session = await d.auth.loginVerify(body.assertion, c.get('clientIp'));
+        return c.json({
+          access_token: session.token,
+          token_type: 'Bearer',
+          expires_at: session.expiresAt.toISOString(),
+          role: session.role,
+        });
+      },
+    },
+    AUTH_LOGOUT: {
+      kind: 'CEREMONY',
+      handle: async (c, admin) => {
+        if (admin === undefined) throw new ApiError('UNAUTHENTICATED');
+        await d.auth.logout(admin, c.get('clientIp'));
+        return c.body(null, 204);
+      },
+    },
+    STEP_UP_OPTIONS: {
+      kind: 'CEREMONY',
+      handle: async (c, admin) => {
+        if (admin === undefined) throw new ApiError('UNAUTHENTICATED');
+        return c.json(await d.auth.stepUpOptions(admin, await readBody(c, StepUpOptionsRequest)));
+      },
+    },
+    ME: {
+      kind: 'READ',
+      query: (_tx, ctx) =>
+        Promise.resolve({
+          result: { admin_id: ctx.principal.adminId, role: ctx.principal.role, amr: ['webauthn'] },
+        }),
+    },
+    APPLICANT_HUMAN_TAKEOVER: stepUpMutation('HUMAN_TAKEOVER', (tx, input, ctx) =>
+      d.takeover.apply(tx, ctx.principal, input),
+    ),
+    REFUND_REQUESTS_LIST: {
+      kind: 'READ',
+      query: async (tx) => {
+        const pending = await d.refunds.listPending(tx.scope);
+        return {
+          result: {
+            requests: pending.map((r) => ({
+              id: r.id,
+              category: r.category,
+              group_key: r.groupKey,
+              amount_eur_cents: r.amountCents === null ? null : Number(r.amountCents),
+              age_seconds: r.ageSeconds,
+              legs: r.legs,
+            })),
+          },
+        };
+      },
+    },
+    REFUND_REQUEST_APPROVE: stepUpMutation('REFUND_APPROVE', async (tx, input, ctx) => {
+      if (ctx.stepUp === undefined) throw new ApiError('STEP_UP_REQUIRED');
+      const out = await d.refunds.approve(tx.scope, {
+        requestId: input.request_id,
+        adminId: ctx.principal.adminId,
+        challengeSha256: ctx.stepUp.challengeSha256,
       });
-    },
-    AUTH_LOGOUT: async (c, admin) => {
-      await d.auth.logout(principalOf(admin), ipOf(c));
-      return c.body(null, 204);
-    },
-    ME: (c, admin) => {
-      const a = principalOf(admin);
-      return c.json({ admin_id: a.adminId, role: a.role, amr: ['webauthn'] });
-    },
-    STEP_UP_OPTIONS: async (c, admin) =>
-      c.json(await d.auth.stepUpOptions(principalOf(admin), await readBody(c, StepUpOptionsRequest))),
-    APPLICANT_TAKEOVER: async (c, admin) => {
-      const principal = principalOf(admin);
-      const stepUp = await stepUpOf(c);
-      const result = await d.actions.run(
-        principal,
-        defOf('APPLICANT_TAKEOVER'),
-        { ip: ipOf(c), pathParams: c.req.param() },
-        stepUp,
-        (tx) => d.takeover.apply(tx, principal, stepUp.payload),
-      );
-      return c.json(result);
-    },
+      if (out.kind === 'NOT_FOUND') throw new ApiError('NOT_FOUND');
+      // the SQL function is the authority on who may approve what: its refusal is a 403 and rolls the consumed challenge back with it
+      if (out.kind === 'REFUSED') throw new ApiError('FORBIDDEN', out.code);
+      return {
+        result: { request_id: input.request_id, newly_approved: out.newlyApproved.length, legs: out.legs },
+        audit: {
+          // a replay or a concurrent loser made no approval: its row says so, so the log never claims an approval twice
+          action: out.approvedHere ? 'REFUND_APPROVE' : 'REFUND_APPROVE_REPLAY',
+          targetType: 'REFUND_APPROVAL_REQUEST',
+          targetId: input.request_id,
+          before: auditState({ request_status: 'PENDING_APPROVAL', category_kind: out.category }),
+          after: auditState({
+            request_status: 'APPROVED',
+            category_kind: out.category,
+            leg_count: out.legs,
+            released_count: out.newlyApproved.length,
+            ...(out.amountCents === null ? {} : { amount_cents: Number(out.amountCents) }),
+          }),
+          reason: 'refund approved by step-up',
+        },
+      };
+    }),
   };
 }

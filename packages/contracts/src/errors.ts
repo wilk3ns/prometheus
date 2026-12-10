@@ -51,6 +51,8 @@ export const ErrorCode = z.enum([
   // ENG-T6 M-C1 ops-api: the admin's role may not call this route / a fresh WebAuthn step-up bound to this exact action is missing or refused
   'FORBIDDEN',
   'STEP_UP_REQUIRED',
+  // ENG-T6 M-C2a: a raw export of student data is refused for every role (security/01)
+  'RAW_EXPORT_FORBIDDEN',
 ]);
 export type ErrorCode = z.infer<typeof ErrorCode>;
 
@@ -123,6 +125,7 @@ export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   IDEMPOTENCY_IN_PROGRESS: 409,
   FORBIDDEN: 403,
   STEP_UP_REQUIRED: 403,
+  RAW_EXPORT_FORBIDDEN: 403,
 };
 
 /** Typed domain/application error carried to the HTTP boundary and rendered as problem+json. */

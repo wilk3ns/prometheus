@@ -6,9 +6,14 @@ import { ApiError } from '@prometheus/contracts';
 import type { AppContext, AppEnv } from './context.js';
 import { apiErrorOf, problemResponse } from './problem.js';
 
-function clientIp(c: AppContext, header: string | undefined): string | undefined {
+/**
+ * The client address. Behind a trusted proxy the header is `<whatever the client sent>, ..., <what the trusted hop appended>`: only the RIGHTMOST
+ * entry was written by infrastructure we trust, the leftmost is attacker-controlled (reviewer M-C1 C1 M-3). A single-valued header
+ * (`cf-connecting-ip`, `x-azure-clientip`) has one entry, so it reads the same.
+ */
+export function clientIp(c: AppContext, header: string | undefined): string | undefined {
   if (header !== undefined) {
-    const v = c.req.header(header)?.split(',')[0]?.trim();
+    const v = c.req.header(header)?.split(',').at(-1)?.trim();
     return v === undefined || v === '' ? undefined : v.slice(0, 64);
   }
   try {

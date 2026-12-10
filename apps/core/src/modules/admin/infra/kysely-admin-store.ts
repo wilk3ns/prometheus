@@ -30,8 +30,14 @@ const bytea = (credentialIdB64u: string): Buffer => Buffer.from(credentialIdB64u
 export class KyselyAdminStore implements AdminStore {
   constructor(private readonly db: Database) {}
 
-  atomically<T>(work: (tx: AdminTx) => Promise<T>): Promise<T> {
-    return runTx(this.db, 'DEFAULT', (trx) => work(new KyselyAdminTx(trx)), { label: 'admin-action' });
+  atomically<T>(
+    work: (tx: AdminTx) => Promise<T>,
+    isolation: 'DEFAULT' | 'SERIALIZABLE' = 'DEFAULT',
+  ): Promise<T> {
+    return runTx(this.db, 'DEFAULT', (trx) => work(new KyselyAdminTx(trx)), {
+      label: 'admin-action',
+      ...(isolation === 'SERIALIZABLE' ? { isolation: 'serializable' as const } : {}),
+    });
   }
 
   async insertChallenge(row: NewChallenge): Promise<void> {
@@ -43,7 +49,10 @@ export class KyselyAdminStore implements AdminStore {
 
   async purgeStaleChallenges(): Promise<number> {
     const deleted = await sql`
-      DELETE FROM ops.admin_webauthn_challenge WHERE expires_at < now() - interval '1 hour'`.execute(this.db);
+      DELETE FROM ops.admin_webauthn_challenge
+       WHERE (consumed_at IS NULL AND expires_at < now() - interval '1 hour') OR consumed_at < now() - interval '30 days'`.execute(
+      this.db,
+    );
     return Number(deleted.numAffectedRows ?? 0);
   }
 

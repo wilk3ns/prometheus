@@ -9,7 +9,9 @@ import {
   registerAdminRoutes,
   type AdminSessionTokens,
   type AdminStore,
+  type RefundApprovalPort,
   type RegisteredAdminRoute,
+  type SecurityEventSink,
   type ThreadTakeoverPort,
 } from '../modules/admin/index.js';
 import { installCommonHttp } from './common.js';
@@ -22,6 +24,8 @@ export interface OpsAppDeps {
   readonly rateLimit: RateLimitPort;
   readonly ids: IdGen;
   readonly threads: ThreadTakeoverPort;
+  readonly refunds: RefundApprovalPort;
+  readonly events: SecurityEventSink;
   readonly rpId: string;
   readonly origin: string;
   readonly ipHmac: (ip: string | undefined) => string;
@@ -47,6 +51,7 @@ export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
     verifier: deps.verifier,
     tokens: deps.tokens,
     rateLimit: deps.rateLimit,
+    events: deps.events,
     ids: deps.ids,
     rpId: deps.rpId,
     origin: deps.origin,
@@ -55,6 +60,8 @@ export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
   const actions = new AdminActionRunner({
     store: deps.store,
     verifier: deps.verifier,
+    rateLimit: deps.rateLimit,
+    events: deps.events,
     ids: deps.ids,
     rpId: deps.rpId,
     origin: deps.origin,
@@ -63,7 +70,8 @@ export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
   const routes = registerAdminRoutes({
     app,
     authenticate: (authorization) => auth.authenticate(authorization),
-    handlers: adminHandlers({ auth, actions, takeover: new TakeoverService(deps.threads) }),
+    runner: actions,
+    handlers: adminHandlers({ auth, takeover: new TakeoverService(deps.threads), refunds: deps.refunds }),
   });
   return { app, routes, fetch: app.fetch };
 }

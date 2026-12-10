@@ -1,8 +1,13 @@
 import type { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
-import { ApiError } from '@prometheus/contracts';
+import type { z } from 'zod';
+import { ApiError, STEP_UP_ACTIONS, StepUpEnvelope } from '@prometheus/contracts';
+import { readBody } from '../../../http/body.js';
 import type { AppContext, AppEnv, AppMiddleware } from '../../../http/context.js';
-import { problemResponse } from '../../../http/problem.js';
+import { problemResponse, validationError } from '../../../http/problem.js';
+import type { ActionOutcome, AdminActionRunner } from '../app/action-runner.js';
+import type { AdminPrincipal, AdminReadTx, AdminTx, StepUpProof } from '../app/ports.js';
+import type { AuditDraft } from '../domain/audit.js';
 import {
   ADMIN_ROUTES,
   mayCall,
@@ -10,20 +15,58 @@ import {
   tableViolations,
   type AdminRouteDef,
   type AdminRouteId,
+  type Disclosure,
 } from '../domain/permissions.js';
-import type { AdminPrincipal } from '../app/ports.js';
 
 /** The ops-api's request body limit: 64 KB (an assertion is ~1 KB, a payload a few hundred bytes). */
 export const ADMIN_BODY_LIMIT_BYTES = 64 * 1024;
 
-export type AdminHandler = (c: AppContext, admin: AdminPrincipal | undefined) => Response | Promise<Response>;
+export interface ActionCtx {
+  readonly principal: AdminPrincipal;
+  readonly pathParams: Readonly<Record<string, string>>;
+  readonly ip: string | undefined;
+  /** Present exactly on a step-up row: what authorised the action. */
+  readonly stepUp: StepUpProof | undefined;
+}
 
-/** Registration of `ADMIN_ROUTES` on a Hono app: the role check and the session requirement come FROM the table, never from the handler. */
+export interface ReadCtx {
+  readonly principal: AdminPrincipal;
+  readonly pathParams: Readonly<Record<string, string>>;
+  readonly disclosure: Disclosure;
+}
+
+/**
+ * What a row's handler IS, by the row's `kind` (registration refuses a mismatch). A handler never checks a role, never opens a transaction, never
+ * calls the step-up runner: the registration does all three around it (architect M-C1 C1 A-4), so a forgotten call cannot leave a mutation
+ * un-stepped-up or unaudited.
+ */
+export type AdminRouteHandler =
+  | {
+      readonly kind: 'CEREMONY';
+      handle(c: AppContext, admin: AdminPrincipal | undefined): Promise<Response> | Response;
+    }
+  | {
+      readonly kind: 'READ';
+      query(
+        tx: AdminReadTx,
+        ctx: ReadCtx,
+      ): Promise<{ readonly result: unknown; readonly audit?: AuditDraft }>;
+    }
+  | {
+      readonly kind: 'MUTATION';
+      /** The body schema of a mutation WITHOUT a step-up; a step-up row is validated by its action's schema in `STEP_UP_ACTIONS` instead. */
+      readonly input?: z.ZodType;
+      work(tx: AdminTx, input: unknown, ctx: ActionCtx): Promise<ActionOutcome<unknown>>;
+    };
+
+type DenyAllId = Extract<(typeof ADMIN_ROUTES)[number], { access: 'DENY_ALL' }>['id'];
+
 export interface AdminRouteTableDeps {
   readonly app: Hono<AppEnv>;
   readonly authenticate: (authorization: string | undefined) => Promise<AdminPrincipal | undefined>;
-  /** One handler per table id: a missing or an extra one fails the boot. */
-  readonly handlers: Readonly<Record<AdminRouteId, AdminHandler>>;
+  readonly runner: AdminActionRunner;
+  /** One handler per table id except the DENY_ALL rows (the registration answers those itself): a missing or an extra one fails the boot. */
+  readonly handlers: Readonly<Record<Exclude<AdminRouteId, DenyAllId>, AdminRouteHandler>>;
   readonly table?: readonly AdminRouteDef[];
 }
 
@@ -32,18 +75,50 @@ export interface RegisteredAdminRoute {
   readonly def: AdminRouteDef;
 }
 
+const KIND_OF_HANDLER: Readonly<Record<RouteKindOfDef, AdminRouteHandler['kind']>> = {
+  CEREMONY: 'CEREMONY',
+  READ: 'READ',
+  MUTATION: 'MUTATION',
+};
+type RouteKindOfDef = AdminRouteDef['kind'];
+
+function handlerProblems(
+  table: readonly AdminRouteDef[],
+  handlers: Readonly<Record<string, AdminRouteHandler>>,
+): string[] {
+  const problems: string[] = [];
+  for (const def of table) {
+    const handler = handlers[def.id];
+    if (def.access === 'DENY_ALL') {
+      if (handler !== undefined) problems.push(`${def.id}: a DENY_ALL route has no handler`);
+      continue;
+    }
+    if (handler === undefined) {
+      problems.push(`${def.id}: no handler`);
+      continue;
+    }
+    if (handler.kind !== KIND_OF_HANDLER[def.kind])
+      problems.push(`${def.id}: handler kind ${handler.kind} is not ${def.kind}`);
+    if (handler.kind === 'MUTATION' && (handler.input === undefined) !== (def.stepUp !== undefined))
+      problems.push(
+        `${def.id}: a step-up mutation takes its schema from STEP_UP_ACTIONS, any other mutation declares its own input`,
+      );
+    if (def.grant !== undefined || def.rowPolicy !== undefined)
+      problems.push(`${def.id}: grant / rowPolicy rows wait for the break-glass pipeline`);
+  }
+  for (const id of Object.keys(handlers))
+    if (!table.some((def) => def.id === id)) problems.push(`${id}: handler without a route`);
+  return problems;
+}
+
 export function registerAdminRoutes(deps: AdminRouteTableDeps): readonly RegisteredAdminRoute[] {
   const table = deps.table ?? ADMIN_ROUTES;
-  const problems = tableViolations(table);
-  const handlerIds = Object.keys(deps.handlers);
-  for (const def of table) if (!handlerIds.includes(def.id)) problems.push(`${def.id}: no handler`);
-  for (const id of handlerIds)
-    if (!table.some((def) => def.id === id)) problems.push(`${id}: handler without a route`);
+  const problems = [...tableViolations(table), ...handlerProblems(table, deps.handlers)];
   if (problems.length > 0) throw new Error(`admin route table is invalid: ${problems.join('; ')}`);
 
   const registered: RegisteredAdminRoute[] = [];
   for (const def of table) {
-    const handler = deps.handlers[def.id as AdminRouteId];
+    const handler = (deps.handlers as Readonly<Record<string, AdminRouteHandler | undefined>>)[def.id];
     const chain: AppMiddleware[] = [
       async (c, next) => {
         c.set('routeKey', routeKeyOf(def));
@@ -61,18 +136,74 @@ export function registerAdminRoutes(deps: AdminRouteTableDeps): readonly Registe
         c.header('cache-control', 'no-store');
       },
     ];
-    if (def.access === 'SESSION')
+    if (def.access !== 'PUBLIC')
       chain.push(async (c, next) => {
         const admin = await deps.authenticate(c.req.header('authorization'));
         if (admin === undefined) return problemResponse(c, new ApiError('UNAUTHENTICATED'));
-        // the role gate is the table's `roles`, checked BEFORE any body is read
+        // the role gate is the table's `roles`, checked BEFORE any body is read; a DENY_ALL row refuses every role with its own code
+        if (def.access === 'DENY_ALL' && def.denyCode !== undefined)
+          return problemResponse(c, new ApiError(def.denyCode));
         if (!mayCall(def, admin.role)) return problemResponse(c, new ApiError('FORBIDDEN'));
         c.set('admin', admin);
         await next();
         return undefined;
       });
-    deps.app.on([def.method], [def.path], ...chain, (c) => handler(c, c.get('admin')));
+    deps.app.on([def.method], [def.path], ...chain, (c) => respond(deps.runner, def, handler, c));
     registered.push({ key: routeKeyOf(def), def });
   }
   return registered;
+}
+
+const principalOf = (c: AppContext): AdminPrincipal => {
+  const admin = c.get('admin');
+  if (admin === undefined) throw new ApiError('UNAUTHENTICATED');
+  return admin;
+};
+
+async function respond(
+  runner: AdminActionRunner,
+  def: AdminRouteDef,
+  handler: AdminRouteHandler | undefined,
+  c: AppContext,
+): Promise<Response> {
+  if (handler === undefined) throw new ApiError('INTERNAL');
+  const ip = c.get('clientIp');
+  const pathParams = c.req.param();
+  switch (handler.kind) {
+    case 'CEREMONY':
+      return handler.handle(c, c.get('admin'));
+    case 'READ': {
+      const principal = principalOf(c);
+      const disclosure = def.disclosure?.[principal.role] ?? 'FULL';
+      return c.json(
+        await runner.read(principal, def, { ip, disclosure }, (tx) =>
+          handler.query(tx, { principal, pathParams, disclosure }),
+        ),
+      );
+    }
+    case 'MUTATION': {
+      const principal = principalOf(c);
+      if (def.stepUp === undefined) {
+        const input = await readBody(c, handler.input as z.ZodType);
+        return c.json(
+          await runner.run(principal, def, { ip, pathParams }, undefined, (tx) =>
+            handler.work(tx, input, { principal, pathParams, ip, stepUp: undefined }),
+          ),
+        );
+      }
+      const envelope = await readBody(c, StepUpEnvelope);
+      // the catalogue's strict schema: what the admin signed is exactly what the action accepts
+      const parsed = STEP_UP_ACTIONS[def.stepUp.action].payload.safeParse(envelope.payload);
+      if (!parsed.success) throw validationError(parsed.error, 'the payload is not valid for this action');
+      return c.json(
+        await runner.run(
+          principal,
+          def,
+          { ip, pathParams },
+          { payload: envelope.payload, assertion: envelope.assertion },
+          (tx, proof) => handler.work(tx, parsed.data, { principal, pathParams, ip, stepUp: proof }),
+        ),
+      );
+    }
+  }
 }

@@ -1,21 +1,20 @@
 import { randomBytes } from 'node:crypto';
 import {
   ApiError,
+  STEP_UP_ACTIONS,
+  isStepUpAction,
   type AdminRole,
   type StepUpOptionsRequest,
   type WebAuthnAssertion,
 } from '@prometheus/contracts';
 import type { RateLimitPort, WebAuthnRequestOptions, WebAuthnVerifierPort } from '@prometheus/infra-ports';
-import { sha256Hex, type IdGen } from '@prometheus/kernel';
+import { challengeSha256, clientChallengeOf, payloadSha256, sha256Hex, type IdGen } from '@prometheus/kernel';
 import { cleanAudit } from '../domain/audit.js';
-import { stepUpActions } from '../domain/permissions.js';
+import type { LoginRefusal, SecurityEventSink } from '../domain/security-event.js';
 import {
   ADMIN_SESSION_TTL_SECONDS,
   LOGIN_CHALLENGE_TTL_SECONDS,
   STEP_UP_TTL_SECONDS,
-  challengeSha256,
-  clientChallengeOf,
-  payloadSha256,
 } from '../domain/step-up.js';
 import type { AdminPrincipal, AdminSessionTokens, AdminStore } from './ports.js';
 
@@ -24,6 +23,7 @@ export interface AdminAuthDeps {
   readonly verifier: WebAuthnVerifierPort;
   readonly tokens: AdminSessionTokens;
   readonly rateLimit: RateLimitPort;
+  readonly events: SecurityEventSink;
   readonly ids: IdGen;
   /** `ops.<publicBaseDomain>`: the relying-party id of every admin credential. */
   readonly rpId: string;
@@ -49,7 +49,6 @@ export class AdminAuthService {
   /** `POST /admin/auth/login/options`: a 32-byte challenge, stored by its hash for 300 s; no admin is named (discoverable credential). */
   async loginOptions(ip: string | undefined): Promise<WebAuthnRequestOptions> {
     await this.throttle(`ops:login:${ip ?? 'unknown'}`, CEREMONY_LIMIT_PER_MINUTE);
-    await this.d.store.purgeStaleChallenges();
     const challenge = randomBytes(32);
     await this.d.store.insertChallenge({
       challengeSha256: sha256Hex(challenge),
@@ -69,20 +68,17 @@ export class AdminAuthService {
   ): Promise<{ readonly token: string; readonly expiresAt: Date; readonly role: AdminRole }> {
     await this.throttle(`ops:login:${ip ?? 'unknown'}`, CEREMONY_LIMIT_PER_MINUTE);
     const presented = clientChallengeOf(assertion.response.clientDataJSON);
-    if (presented === undefined) throw refused();
+    if (presented === undefined) return this.refuseLogin('MALFORMED_ASSERTION');
     const sha = challengeSha256(presented);
     const jti = randomBytes(32).toString('base64url');
     const sessionId = this.d.ids.next();
     const outcome = await this.d.store.atomically(async (tx) => {
       const challenge = await tx.lockChallenge(sha, 'LOGIN');
+      if (challenge === undefined) return { refused: 'CHALLENGE_UNKNOWN_OR_SPENT' as const };
       const credential = await tx.findCredential(assertion.id);
-      if (
-        challenge === undefined ||
-        credential === undefined ||
-        credential.revoked ||
-        !credential.adminActive
-      )
-        return undefined;
+      if (credential === undefined) return { refused: 'CREDENTIAL_UNKNOWN' as const };
+      if (credential.revoked) return { refused: 'CREDENTIAL_REVOKED' as const };
+      if (!credential.adminActive) return { refused: 'ADMIN_SUSPENDED' as const };
       const verdict = await this.d.verifier.verifyAuthentication({
         assertion,
         isExpectedChallenge: (c) => challengeSha256(c) === sha,
@@ -95,8 +91,9 @@ export class AdminAuthService {
           transports: credential.transports,
         },
       });
-      if (!verdict.verified || !(await tx.advanceCounter(credential.credentialId, verdict.newSignCount)))
-        return undefined;
+      if (!verdict.verified) return { refused: 'ASSERTION_INVALID' as const };
+      if (!(await tx.advanceCounter(credential.credentialId, verdict.newSignCount)))
+        return { refused: 'COUNTER_REJECTED' as const };
       await tx.consumeChallenge(sha);
       const expiresAt = await tx.insertSession({
         id: sessionId,
@@ -120,12 +117,18 @@ export class AdminAuthService {
       });
       return { adminId: credential.adminId, role: credential.adminRole, expiresAt };
     });
-    if (outcome === undefined) throw refused();
+    if ('refused' in outcome) return this.refuseLogin(outcome.refused);
     return {
       token: await this.d.tokens.issue(outcome.adminId, jti, ADMIN_SESSION_TTL_SECONDS),
       expiresAt: outcome.expiresAt,
       role: outcome.role,
     };
+  }
+
+  /** Every refusal of a login is the same 401 to the caller; the reason goes to the security event only. */
+  private refuseLogin(reason: LoginRefusal): never {
+    this.d.events.record({ kind: 'LOGIN_REFUSED', reason });
+    throw refused();
   }
 
   /** The principal behind a bearer token: signature, `aud = 'ops'`, `amr = ['webauthn']`, then the LIVE session and admin rows. */
@@ -161,9 +164,14 @@ export class AdminAuthService {
    */
   async stepUpOptions(principal: AdminPrincipal, req: StepUpOptionsRequest): Promise<WebAuthnRequestOptions> {
     await this.throttle(`ops:stepup:${principal.adminId}`, STEP_UP_OPTIONS_LIMIT_PER_MINUTE);
-    const roles = stepUpActions().get(req.action_type);
-    if (roles === undefined) throw new ApiError('VALIDATION_FAILED', 'unknown step-up action');
-    if (!roles.has(principal.role)) throw new ApiError('FORBIDDEN');
+    if (!isStepUpAction(req.action_type))
+      throw new ApiError('VALIDATION_FAILED', 'unknown step-up action', { status: 422 });
+    const action = STEP_UP_ACTIONS[req.action_type];
+    if (!action.roles.includes(principal.role)) throw new ApiError('FORBIDDEN');
+    // the payload is validated BEFORE a challenge is stored: a signature is never issued for something the action would refuse
+    const payload = action.payload.safeParse(req.payload);
+    if (!payload.success)
+      throw new ApiError('VALIDATION_FAILED', 'the payload is not valid for this action', { status: 422 });
     const credentialIds = await this.d.store.activeCredentialIds(principal.adminId);
     if (credentialIds.length === 0) throw new ApiError('STEP_UP_REQUIRED', 'no hardware key is enrolled');
     const challenge = randomBytes(32);
