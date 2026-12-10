@@ -1,46 +1,33 @@
-import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import {
-  assertOpsAdminSealedIn,
-  connectAsOpsApi,
-  connectAsRefundCli,
-  pgErrorCode,
-  runTx,
-  type Database,
-} from '@prometheus/db';
+import type { AdminRole, WebAuthnAssertion } from '@prometheus/contracts';
+import { assertOpsAdminSealedIn, connectAsOps, pgErrorCode, runTx, type Database } from '@prometheus/db';
 import { adminSql, itConnection } from '@prometheus/db/testing';
-import { withRawLogin } from '../../../packages/db/test/raw-login.js';
 import { captureEvents } from './support/voice-it.js';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import { call, openHarness, type Harness, type Session } from './support/core-it.js';
 import { commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
 import { approvePendingRefunds, seedRefundObligations } from './support/refund-approval.js';
-import {
-  CommerceRunner,
-  KyselyRefundApprover,
-  ObligationWriter,
-  RefundApprovalService,
-  RefundApprovalStore,
-  canApprove,
-  refundApprovePayloadSha256,
-} from '../src/modules/commerce/index.js';
+import { releaseOneSql } from './support/refund-release.js';
+import { ORIGIN, openOpsApiIt, type OpsApiIt, type TestAdmin } from './support/ops-api-it.js';
+import { ObligationWriter, RefundApprovalStore, canApprove } from '../src/modules/commerce/index.js';
 import { TicketIncidentSink } from '../src/modules/ops/index.js';
 
 const REPO = fileURLToPath(new URL('../../../', import.meta.url));
 
 /**
  * [T6-M-A3][FO-T6-1][TC-20 2][TC-21 B-1..B-11] The refund-approval gate on a real database: every cash or card refund is a request whose
- * obligations wait AWAITING_APPROVAL; only the SECURITY DEFINER approval functions release them; the approver is a real `ops_api_login`.
+ * obligations wait AWAITING_APPROVAL; only the SECURITY DEFINER approval function releases them, and it is reached through the ops-api's
+ * step-up runner on the `ops_api_server` login (architect M-C1 C1 section 3: no ops_admin on the approver's login, no CLI door).
  */
 const ids = createUuidV7Generator(systemClock);
-const LOGIN_PASSWORD = (): string => {
-  const file = join(process.env['SECRETS_DIR'] ?? `${REPO}.secrets`, 'ops_api_login_db_password');
-  return existsSync(file) ? readFileSync(file, 'utf8').trim() : 'dev_ops_api_login';
+const OPS_LOCAL_PASSWORD = (): string => {
+  const file = join(process.env['SECRETS_DIR'] ?? `${REPO}.secrets`, 'ops_local_db_password');
+  return existsSync(file) ? readFileSync(file, 'utf8').trim() : 'dev_ops_local';
 };
 
 interface Failure {
@@ -60,15 +47,12 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
   let h: Harness;
   let cat: Catalog;
   let c: ReturnType<typeof commerceIt>;
-  let approverDb: Database;
-  let service: RefundApprovalService;
-  let approver: KyselyRefundApprover;
+  let ops: OpsApiIt;
+  let superAdmin: TestAdmin;
+  /** The dev ops login (member of ops_admin, SET only): the controls that need `SET LOCAL ROLE ops_admin`. */
+  let opsLocal: Database;
 
   beforeAll(async () => {
-    execFileSync(process.execPath, [`${REPO}scripts/db.mjs`, 'dev-roles'], {
-      env: process.env,
-      stdio: 'pipe',
-    });
     h = await openHarness({
       PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE',
       AZ_VAT_REGIME: 'POST_STS_INCLUSIVE',
@@ -77,31 +61,98 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
     });
     cat = await seedCatalog(randomUUID().slice(0, 6));
     c = commerceIt(() => h);
+    ops = await openOpsApiIt();
+    superAdmin = await ops.admin('SUPER_ADMIN');
     const conn = itConnection('app_core');
-    approverDb = await connectAsRefundCli({
+    opsLocal = await connectAsOps({
       host: conn.host,
       port: conn.port,
       database: conn.database,
-      user: 'ops_api_login',
-      password: LOGIN_PASSWORD(),
-      applicationName: 'it-ops-api-login',
-      // the concurrency IT really runs ten approvals at once: a pool of 5 queued half of them behind the 5 s connection timeout under load
-      maxConnections: 12,
+      user: 'ops_local',
+      password: OPS_LOCAL_PASSWORD(),
+      applicationName: 'it-ops-local',
     });
-    const runner = new CommerceRunner(approverDb, undefined, () => undefined, { driverPermits: 1 });
-    approver = new KyselyRefundApprover(
-      (work) => runner.ops(work),
-      ids,
-      new ObligationWriter(ids, () => undefined),
-      new TicketIncidentSink(approverDb, ids),
-    );
-    service = new RefundApprovalService(approver, (obligationIds) => h.runtime.commerce.kick(obligationIds));
   });
   afterAll(async () => {
-    await approverDb?.destroy();
+    await opsLocal?.destroy();
+    await ops?.close();
     await h?.close();
   });
   const db = () => h.runtime.db;
+
+  /** An admin with a real hardware-key stand-in, a role and a refund cap (NULL = none). */
+  const adminWith = async (role: AdminRole, cap: number | null): Promise<TestAdmin> => {
+    const a = await ops.admin(role);
+    adminSql(
+      `UPDATE ops.admin_user SET refund_cap_eur_cents = ${cap === null ? 'NULL' : String(cap)} WHERE id = '${a.id}'`,
+    );
+    return a;
+  };
+
+  type Answer =
+    | { readonly kind: 'APPROVED'; readonly newlyApproved: string[]; readonly status: number }
+    | { readonly kind: 'REFUSED'; readonly code: string; readonly status: number }
+    | {
+        readonly kind: 'STEP_UP_INVALID' | 'NOT_FOUND' | 'UNAUTHENTICATED' | 'FAILED';
+        readonly status: number;
+      };
+
+  /**
+   * The approval, through the ops-api over HTTP: login, the step-up options for the exact payload, the assertion, the POST. `amountOverride` signs a
+   * payload that names another amount than the request's own (the hash the SQL function recomputes then differs).
+   */
+  const approveVia = async (
+    requestId: string,
+    as: TestAdmin = superAdmin,
+    amountOverride?: number | null,
+  ): Promise<Answer> => {
+    const req = await db()
+      .selectFrom('commerce.refund_approval_request')
+      .select(['group_key', 'amount_eur_cents'])
+      .where('id', '=', requestId)
+      .executeTakeFirst();
+    const before = await legs(requestId);
+    const amount =
+      amountOverride !== undefined
+        ? amountOverride
+        : req?.amount_eur_cents === null || req?.amount_eur_cents === undefined
+          ? null
+          : Number(req.amount_eur_cents);
+    const payload = {
+      request_id: requestId,
+      group_key: req?.group_key ?? `ops:${requestId}`,
+      amount_eur_cents: amount,
+    };
+    const token = await ops.login(as);
+    const sent = await ops.stepUpOptions(token, 'REFUND_APPROVE', payload);
+    if (sent.options === undefined) return { kind: 'FAILED', status: sent.status };
+    const assertion: WebAuthnAssertion = as.auth.assert(sent.options, ORIGIN);
+    const res = await ops.request('POST', `/api/v1/admin/refund-requests/${requestId}/approve`, {
+      token,
+      body: { payload, assertion },
+    });
+    if (res.status === 200) {
+      const after = await legs(requestId);
+      const was = new Map(before.map((l) => [l.id, l.status]));
+      return {
+        kind: 'APPROVED',
+        status: 200,
+        newlyApproved: after
+          .filter((l) => was.get(l.id) === 'AWAITING_APPROVAL' && l.status !== 'AWAITING_APPROVAL')
+          .map((l) => l.id),
+      };
+    }
+    if (res.status === 404) return { kind: 'NOT_FOUND', status: 404 };
+    if (res.status === 401) return { kind: 'UNAUTHENTICATED', status: 401 };
+    if (res.body['code'] === 'STEP_UP_REQUIRED') return { kind: 'STEP_UP_INVALID', status: res.status };
+    if (res.body['code'] === 'FORBIDDEN')
+      return {
+        kind: 'REFUSED',
+        code: (typeof res.body['detail'] === 'string' ? res.body['detail'] : '').replace(/^FORBIDDEN: /, ''),
+        status: 403,
+      };
+    return { kind: 'FAILED', status: res.status };
+  };
 
   /** A PAID two-item order (fresh buyer); returns what the seeds need. */
   const paid = async (tag: string) => {
@@ -139,12 +190,12 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
       .select(['priority', 'category', 'status', 'auto_resolvable', 'summary_struct'])
       .where('dedupe_key', '=', key)
       .execute();
-  const cli = (requestId: string) =>
-    service.approve(requestId, { kind: 'OPS_CLI', operator: 'finance.anna', ticketRef: 'OPS-7' });
+  /** The approval a fixture needs: the ops-api approval by the SUPER_ADMIN of this suite. */
+  const release = (requestId: string): Promise<Answer> => approveVia(requestId);
 
   // ---- R1: the buyer's CARD_REFUND, end to end, on the real approver login ---------------------------------------------------
 
-  it('[FO-T6-1][R1][M-6][B-1][B-5 ii] CARD_REFUND opens ONE request, legs AWAIT, no drive timer and no Stripe call before approval; the CLI approval on ops_api_login releases, arms and settles it; the ticket closes', async () => {
+  it('[FO-T6-1][R1][M-6][B-1][B-5 ii] CARD_REFUND opens ONE request, legs AWAIT, no drive timer and no Stripe call before approval; the ops-api approval (step-up through the runner, on ops_api_server) releases, arms and settles it; the ticket closes', async () => {
     const { s, orderId } = await paid('ra-r1');
     const app = await db()
       .selectFrom('apps.application')
@@ -191,13 +242,13 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
     await c.settle();
     expect(c.fake().refunds.slice(mark)).toEqual([]); // the failing control: nothing moves without approval
 
-    const out = await cli(req.id);
+    const out = await release(req.id);
     expect(out).toMatchObject({ kind: 'APPROVED' });
     const after = await request(req.id);
     expect(after).toMatchObject({
       status: 'APPROVED',
-      approved_by_operator: 'finance.anna',
-      ticket_ref: 'OPS-7',
+      approved_by_admin_id: superAdmin.id,
+      approver_role: 'SUPER_ADMIN',
     });
     expect(await driveTimers(before.map((l) => l.id))).toBe(1);
     await c.settle();
@@ -210,7 +261,7 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
     expect((await legs(req.id)).map((l) => l.status)).toEqual(['SUCCEEDED']);
     expect((await tickets(`refund-approval:${req.id}`))[0]?.status).toBe('RESOLVED');
     // idempotent: a second approval changes nothing and releases nothing
-    expect(await cli(req.id)).toMatchObject({ kind: 'APPROVED', newlyApproved: [] });
+    expect(await release(req.id)).toMatchObject({ kind: 'APPROVED', newlyApproved: [] });
   }, 60_000);
 
   // ---- t9: a lineage dispute, THEN the approval -------------------------------------------------------------------------------
@@ -246,7 +297,7 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
         .where('order_item_id', '=', app.order_item_id)
         .executeTakeFirstOrThrow();
       const mark = c.fake().refunds.length;
-      expect(await cli(req.id)).toMatchObject({ kind: 'APPROVED' });
+      expect(await release(req.id)).toMatchObject({ kind: 'APPROVED' });
       await c.settle();
       return { req, calls: c.fake().refunds.length - mark };
     };
@@ -281,7 +332,7 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
     const real = seedRefundObligations({ category: 'PAYMENT_INTEGRITY', orderId: a.orderId }, [
       { kind: 'FULL_REFUND', paymentIntentId: pi(), status: 'AWAITING_APPROVAL' },
     ]);
-    expect(await cli(real.requestId)).toMatchObject({ kind: 'APPROVED' });
+    expect(await release(real.requestId)).toMatchObject({ kind: 'APPROVED' });
     const b = await paid('ra-l5-kit');
     const kit = seedRefundObligations({ category: 'PAYMENT_INTEGRITY', orderId: b.orderId }, [
       { kind: 'FULL_REFUND', paymentIntentId: pi(), status: 'AWAITING_APPROVAL' },
@@ -373,9 +424,7 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
       const key = `replay:${randomUUID()}`;
       await insertLeg({ dedupe: key, orderId, pi: p, requestId: rid });
       await insertLeg({ dedupe: key, orderId, pi: p, requestId: rid }); // (a) before approval
-      adminSql(
-        `SET LOCAL ROLE ops_admin; SELECT commerce.approve_refund_request_cli('${rid}', 'testkit', 'OPS-1'); RESET ROLE`,
-      );
+      adminSql(releaseOneSql(rid, `pi:${p}`, 100n));
       await insertLeg({ dedupe: key, orderId, pi: p, requestId: rid }); // (b) after approval
       expect(await legs(rid)).toHaveLength(1);
       // a genuinely NEW leg on the approved request is refused (the control the early return must not weaken)
@@ -526,7 +575,7 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
           )
         ).code,
       ).toBe('42501');
-      expect(await cli(a.requestId)).toMatchObject({ kind: 'APPROVED', newlyApproved: [id] });
+      expect(await release(a.requestId)).toMatchObject({ kind: 'APPROVED', newlyApproved: [id] });
       expect((await legs(a.requestId))[0]?.status).toBe('PENDING');
     });
 
@@ -535,7 +584,7 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
       const id = a.obligationIds[0] ?? '';
       const f = await failure(
         runTx(
-          approverDb,
+          opsLocal,
           'DEFAULT',
           (trx) =>
             sql`UPDATE commerce.settlement_obligation SET status = 'MANUAL_PAYOUT_REQUIRED' WHERE id = ${id}::uuid`.execute(
@@ -550,7 +599,7 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
       expect(
         await failure(
           runTx(
-            approverDb,
+            opsLocal,
             'DEFAULT',
             async (trx) => {
               // the claim is properly audited in the SAME transaction (the ops guard is satisfied): only the awaiting freeze is left to refuse it
@@ -571,7 +620,7 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
       ]);
       const otherId = other.obligationIds[0] ?? '';
       await runTx(
-        approverDb,
+        opsLocal,
         'DEFAULT',
         async (trx) => {
           await sql`INSERT INTO commerce.settlement_resolution_audit (obligation_id, action, operator_id, note_code, created_at)
@@ -588,7 +637,7 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
 
     it("an APPROVED request is append-only: UPDATE / DELETE / TRUNCATE -> 42501; a refund row's amount is immutable while a DISPUTE row's amount still updates", async () => {
       const a = await awaiting('ra-append');
-      await cli(a.requestId);
+      await release(a.requestId);
       for (const stmt of [
         `UPDATE commerce.refund_approval_request SET amount_eur_cents = 1 WHERE id = '${a.requestId}'`,
         `DELETE FROM commerce.refund_approval_request WHERE id = '${a.requestId}'`,
@@ -618,39 +667,6 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
   // ---- who may approve, and how -----------------------------------------------------------------------------------------
 
   describe('approval functions and roles [B-4][B-5]', () => {
-    const adminUser = (role: string, cap: number | null, status = 'ACTIVE'): string => {
-      const id = randomUUID();
-      adminSql(
-        `INSERT INTO ops.admin_user (id, email, display_name, role, status, refund_cap_eur_cents)
-         VALUES ('${id}', '${role.toLowerCase()}.${id}@example.test', 'Test', '${role}', '${status}', ${cap === null ? 'NULL' : cap})`,
-      );
-      return id;
-    };
-    const challenge = (
-      adminId: string,
-      requestId: string,
-      groupKey: string,
-      amount: bigint | null,
-      forAmount = amount,
-    ): string => {
-      const sha = randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', '');
-      const payload = refundApprovePayloadSha256({ requestId, groupKey, amountCents: forAmount });
-      adminSql(
-        `INSERT INTO ops.admin_webauthn_challenge (challenge_sha256, admin_user_id, purpose, action_type, payload_sha256, expires_at)
-         VALUES ('${sha}', '${adminId}', 'STEP_UP', 'REFUND_APPROVE', '${payload}', now() + interval '60 seconds')`,
-      );
-      void amount;
-      return sha;
-    };
-    const admin = (id: string, role: string, sha: string) =>
-      ({
-        kind: 'ADMIN',
-        adminUserId: id,
-        adminRole: role,
-        stepUpChallengeSha256: sha,
-        reason: 'it approval',
-        ipHmac: 'a'.repeat(64),
-      }) as const;
     const integrity = async (tag: string, amount: number | null) => {
       const o = await paid(tag);
       const p = pi();
@@ -663,15 +679,11 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
 
     it('[B-4] FINANCE_ANALYST with cap 10^6 on a PAYMENT_INTEGRITY request of 100 -> CAP_EXCEEDED (a FULL_REFUND leg is SUPER_ADMIN only); SUPER_ADMIN succeeds, even with a NULL amount; the TS mirror agrees', async () => {
       const r = await integrity('rb-fa', 100);
-      const fa = adminUser('FINANCE_ANALYST', 1_000_000);
-      expect(
-        await service.approve(
-          r.requestId,
-          admin(fa, 'FINANCE_ANALYST', challenge(fa, r.requestId, r.groupKey, 100n)),
-        ),
-      ).toEqual({
+      const fa = await adminWith('FINANCE_ANALYST', 1_000_000);
+      expect(await approveVia(r.requestId, fa)).toEqual({
         kind: 'REFUSED',
         code: 'CAP_EXCEEDED',
+        status: 403,
       });
       expect((await request(r.requestId)).status).toBe('PENDING_APPROVAL'); // the challenge consumption rolled back with it
       expect(
@@ -682,19 +694,14 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
           hasFullRefundLeg: true,
         }),
       ).toBe(false);
-      const sa = adminUser('SUPER_ADMIN', null);
       const unknown = await integrity('rb-sa-null', null);
-      const out = await service.approve(
-        unknown.requestId,
-        admin(sa, 'SUPER_ADMIN', challenge(sa, unknown.requestId, unknown.groupKey, null)),
-      );
-      expect(out).toMatchObject({ kind: 'APPROVED' });
+      expect(await approveVia(unknown.requestId, superAdmin)).toMatchObject({ kind: 'APPROVED' });
       expect(
         canApprove({ role: 'SUPER_ADMIN', capCents: null, amountCents: null, hasFullRefundLeg: true }),
       ).toBe(true);
     });
 
-    it('[B-4] a capped FINANCE_ANALYST approves a PARTIAL OPS_MANUAL request within the cap; over the cap or with a NULL cap -> CAP_EXCEEDED; STUDENT_SUPPORT and a SUSPENDED admin -> ROLE', async () => {
+    it('[B-4] a capped FINANCE_ANALYST approves a PARTIAL OPS_MANUAL request within the cap; over the cap or with a NULL cap -> CAP_EXCEEDED; STUDENT_SUPPORT is refused by the route table (403), a SUSPENDED admin has no session (401)', async () => {
       const o = await paid('rb-ops');
       const seeded = seedRefundObligations({ category: 'OPS_MANUAL', orderId: o.orderId }, [
         {
@@ -704,63 +711,65 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
           status: 'AWAITING_APPROVAL',
         },
       ]);
-      const gk = `ops:${seeded.requestId}`;
-      const low = adminUser('FINANCE_ANALYST', 4_999);
-      const none = adminUser('FINANCE_ANALYST', null);
-      const ok = adminUser('FINANCE_ANALYST', 5_000);
-      const support = adminUser('STUDENT_SUPPORT', 10_000_000);
-      const suspended = adminUser('SUPER_ADMIN', null, 'SUSPENDED');
-      for (const [id, role, code] of [
-        [low, 'FINANCE_ANALYST', 'CAP_EXCEEDED'],
-        [none, 'FINANCE_ANALYST', 'CAP_EXCEEDED'],
-        [support, 'STUDENT_SUPPORT', 'ROLE'],
-        [suspended, 'SUPER_ADMIN', 'ROLE'],
-      ] as const)
-        expect(
-          await service.approve(
-            seeded.requestId,
-            admin(id, role, challenge(id, seeded.requestId, gk, 5_000n)),
-          ),
-        ).toEqual({ kind: 'REFUSED', code });
-      expect(
-        await service.approve(
-          seeded.requestId,
-          admin(ok, 'FINANCE_ANALYST', challenge(ok, seeded.requestId, gk, 5_000n)),
-        ),
-      ).toMatchObject({ kind: 'APPROVED' });
+      const low = await adminWith('FINANCE_ANALYST', 4_999);
+      const none = await adminWith('FINANCE_ANALYST', null);
+      const ok = await adminWith('FINANCE_ANALYST', 5_000);
+      for (const a of [low, none])
+        expect(await approveVia(seeded.requestId, a)).toEqual({
+          kind: 'REFUSED',
+          code: 'CAP_EXCEEDED',
+          status: 403,
+        });
+      // the role gate is the TABLE's (STEP_UP_ACTIONS.REFUND_APPROVE.roles): the options route does not even issue a challenge
+      const support = await adminWith('STUDENT_SUPPORT', 10_000_000);
+      expect(await approveVia(seeded.requestId, support)).toEqual({ kind: 'FAILED', status: 403 });
+      const suspended = await adminWith('SUPER_ADMIN', null);
+      const token = await ops.login(suspended);
+      await ops.enrollment.suspend(suspended.email, 'it suspend');
+      expect((await ops.request('GET', '/api/v1/admin/refund-requests', { token })).status).toBe(401);
+      expect(await approveVia(seeded.requestId, ok)).toMatchObject({ kind: 'APPROVED' });
       expect((await request(seeded.requestId)).approver_role).toBe('FINANCE_ANALYST');
     });
 
-    it('[B-5 i] ADMIN on ops_api_login: consumes the bound challenge, releases, arms one drive timer per leg, writes the audit row; a consumed or other-amount challenge is STEP_UP_INVALID / STEP_UP_MISSING', async () => {
+    it('[B-5 i] the runner consumes the bound challenge, the function releases, one drive timer per leg, ONE audit row carrying the challenge hash; a payload that names another amount is refused STEP_UP_MISSING (the SQL hash binds the real amount); the list shows the queue', async () => {
       const r = await integrity('rb-admin', 4_000);
-      const sa = adminUser('SUPER_ADMIN', null);
-      const wrongAmount = challenge(sa, r.requestId, r.groupKey, 4_000n, 4_001n);
-      expect(await service.approve(r.requestId, admin(sa, 'SUPER_ADMIN', wrongAmount))).toEqual({
+      const listed = await ops.request('GET', '/api/v1/admin/refund-requests', {
+        token: await ops.login(superAdmin),
+      });
+      expect(listed.status).toBe(200);
+      expect((listed.body['requests'] as Array<{ id: string }>).some((x) => x.id === r.requestId)).toBe(true);
+      expect(await approveVia(r.requestId, superAdmin, 4_001)).toEqual({
         kind: 'STEP_UP_INVALID',
-      }); // the hash binds the request's real amount
-      const good = challenge(sa, r.requestId, r.groupKey, 4_000n);
-      const out = await service.approve(r.requestId, admin(sa, 'SUPER_ADMIN', good));
+        status: 403,
+      });
+      expect((await request(r.requestId)).status).toBe('PENDING_APPROVAL');
+      const out = await approveVia(r.requestId, superAdmin);
       expect(out).toMatchObject({ kind: 'APPROVED', newlyApproved: r.obligationIds });
       expect(await driveTimers(r.obligationIds)).toBe(1);
       const audit = adminSql(
-        `SELECT action || ':' || target_id || ':' || step_up_challenge_sha256 FROM ops.admin_audit_log WHERE target_id = '${r.requestId}'`,
+        `SELECT action || ':' || target_id || ':' || (step_up_challenge_sha256 = (SELECT step_up_challenge_sha256 FROM commerce.refund_approval_request WHERE id = '${r.requestId}')) FROM ops.admin_audit_log WHERE target_id = '${r.requestId}' AND action = 'REFUND_APPROVE'`,
       );
-      expect(audit).toBe(`REFUND_APPROVE:${r.requestId}:${good}`);
-      expect((await request(r.requestId)).step_up_challenge_sha256).toBe(good);
-      // a replayed challenge on an already approved request answers APPROVED before any consumption
-      expect(await service.approve(r.requestId, admin(sa, 'SUPER_ADMIN', good))).toMatchObject({
+      expect(audit).toBe(`REFUND_APPROVE:${r.requestId}:true`);
+      // [replay] a second approval of an approved request answers APPROVED, releases nothing, and its audit row says REFUND_APPROVE_REPLAY
+      expect(await approveVia(r.requestId, superAdmin)).toMatchObject({
         kind: 'APPROVED',
         newlyApproved: [],
       });
+      expect(
+        adminSql(
+          `SELECT string_agg(action, ',' ORDER BY id) FROM ops.admin_audit_log WHERE target_id = '${r.requestId}'`,
+        ),
+      ).toBe('REFUND_APPROVE,REFUND_APPROVE_REPLAY');
       // the function itself: a challenge consumed in an EARLIER transaction is STEP_UP_MISSING (the SQL authority)
       const r2 = await integrity('rb-admin2', 100);
-      const early = challenge(sa, r2.requestId, r2.groupKey, 100n);
+      const early = randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', '');
       adminSql(
-        `UPDATE ops.admin_webauthn_challenge SET consumed_at = now() - interval '5 seconds' WHERE challenge_sha256 = '${early}'`,
+        `INSERT INTO ops.admin_webauthn_challenge (challenge_sha256, admin_user_id, purpose, action_type, payload_sha256, created_at, expires_at, consumed_at)
+         VALUES ('${early}', '${superAdmin.id}', 'STEP_UP', 'REFUND_APPROVE', repeat('c', 64), now() - interval '30 seconds', now() + interval '60 seconds', now() - interval '5 seconds')`,
       );
       const f = await failure(
-        runTx(approverDb, 'COMMERCE', (trx) =>
-          sql`SELECT * FROM commerce.approve_refund_request(${r2.requestId}::uuid, ${sa}::uuid, ${early}::bpchar)`.execute(
+        runTx(ops.db, 'DEFAULT', (trx) =>
+          sql`SELECT * FROM commerce.approve_refund_request(${r2.requestId}::uuid, ${superAdmin.id}::uuid, ${early}::bpchar)`.execute(
             trx,
           ),
         ),
@@ -768,18 +777,13 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
       expect(f).toMatchObject({ code: '42501', message: 'REFUND_APPROVAL_STEP_UP_MISSING' });
     });
 
-    it('[MA3B-C1 deviation 1] the ADMIN door and the CLI door leave IDENTICAL request, leg, timer and ticket states from the same seed (ADMIN is not in the t14 operation set); CONTROL: an unapproved request differs', async () => {
-      const viaCli = await integrity('diff-cli', 4_000);
-      const viaAdmin = await integrity('diff-admin', 4_000);
+    it('[MA3B-C1 deviation 1] two approvals by two admins leave IDENTICAL request, leg, timer and ticket states from the same seed; CONTROL: an unapproved request differs', async () => {
+      const first = await integrity('diff-a', 4_000);
+      const second = await integrity('diff-b', 4_000);
       const untouched = await integrity('diff-none', 4_000);
-      const sa = adminUser('SUPER_ADMIN', null);
-      expect(await cli(viaCli.requestId)).toMatchObject({ kind: 'APPROVED' });
-      expect(
-        await service.approve(
-          viaAdmin.requestId,
-          admin(sa, 'SUPER_ADMIN', challenge(sa, viaAdmin.requestId, viaAdmin.groupKey, 4_000n)),
-        ),
-      ).toMatchObject({ kind: 'APPROVED' });
+      const other = await adminWith('SUPER_ADMIN', null);
+      expect(await approveVia(first.requestId, superAdmin)).toMatchObject({ kind: 'APPROVED' });
+      expect(await approveVia(second.requestId, other)).toMatchObject({ kind: 'APPROVED' });
       const shape = async (x: { requestId: string; obligationIds: readonly string[] }) => {
         const req = await request(x.requestId);
         return {
@@ -799,73 +803,52 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
             .length,
         };
       };
-      const cliShape = await shape(viaCli);
-      expect(cliShape).toMatchObject({
+      const shaped = await shape(first);
+      expect(shaped).toMatchObject({
         request: { status: 'APPROVED', decided: true },
         driveTimers: 1,
         openTickets: 0,
       });
-      expect(await shape(viaAdmin)).toEqual(cliShape);
-      expect(await shape(untouched)).not.toEqual(cliShape); // the failing control: the comparison can see a difference
+      expect(await shape(second)).toEqual(shaped);
+      expect(await shape(untouched)).not.toEqual(shaped); // the failing control: the comparison can see a difference
     });
 
-    it('[B-5 iii-vi][M-5] controls on the real logins: the CLI function without SET ROLE, app_core, ops_admin and ops_local are all refused', async () => {
+    it('[B-5 iv-v][M-5] controls on the real logins: app_core and ops_admin cannot call the approval function; the ops-api login can (and holds no ops_admin)', async () => {
       const r = await integrity('rb-ctl', 100);
-      const sa = adminUser('SUPER_ADMIN', null);
-      const argsAdmin = sql`SELECT * FROM commerce.approve_refund_request(${r.requestId}::uuid, ${sa}::uuid, ${'0'.repeat(64)}::bpchar)`;
-      // (iii) the login holds ops_admin only through SET ROLE: the bare call is 42501
-      expect(
-        (
-          await failure(
-            runTx(approverDb, 'COMMERCE', (trx) =>
-              sql`SELECT * FROM commerce.approve_refund_request_cli(${r.requestId}::uuid, 'finance.anna', 'OPS-1')`.execute(
-                trx,
-              ),
-            ),
-          )
-        ).code,
-      ).toBe('42501');
+      const argsAdmin = sql`SELECT * FROM commerce.approve_refund_request(${r.requestId}::uuid, ${superAdmin.id}::uuid, ${'0'.repeat(64)}::bpchar)`;
       // (iv) app_core cannot call the admin function, (v) neither can ops_admin
       expect((await failure(argsAdmin.execute(db()))).code).toBe('42501');
       expect(
         (
           await failure(
-            runTx(approverDb, 'COMMERCE', (trx) => argsAdmin.execute(trx), { localRole: 'ops_admin' }),
+            runTx(opsLocal, 'DEFAULT', (trx) => argsAdmin.execute(trx), { localRole: 'ops_admin' }),
           )
         ).code,
       ).toBe('42501');
-      // (vi) ops_local reaches the CLI function (SET ROLE ops_admin) but cannot arm: it has no inherited privileges
+      // the ops-api login reaches the function and is refused by ITS check (no consumed challenge), not by a privilege
+      expect(await failure(runTx(ops.db, 'DEFAULT', (trx) => argsAdmin.execute(trx)))).toMatchObject({
+        code: '42501',
+        message: 'REFUND_APPROVAL_STEP_UP_MISSING',
+      });
       expect(await driveTimers(r.obligationIds)).toBe(0);
       expect(
         adminSql(
-          "SELECT pg_has_role('ops_local', 'ops_admin', 'USAGE') || ',' || has_table_privilege('ops_local', 'apps.due_timer', 'INSERT')",
-        ),
-      ).toBe('false,false');
-      // the login memberships are exactly the F-04 shape (SET FALSE, INHERIT TRUE) and ops_admin is SET-only
-      expect(
-        adminSql(
           `SELECT string_agg(r.rolname || ':' || m.inherit_option || ':' || m.set_option, ',' ORDER BY r.rolname) FROM pg_auth_members m
-             JOIN pg_roles r ON r.oid = m.roleid JOIN pg_roles u ON u.oid = m.member WHERE u.rolname = 'ops_api_login'`,
+             JOIN pg_roles r ON r.oid = m.roleid JOIN pg_roles u ON u.oid = m.member WHERE u.rolname = 'ops_api_server'`,
         ),
-      ).toBe('app_core:true:false,ops_admin:false:true,ops_api:true:false');
+      ).toBe('app_core:true:false,ops_api:true:false');
       expect(await request(r.requestId)).toMatchObject({ status: 'PENDING_APPROVAL' });
     });
 
-    it('[M-A3a-5] the CLI login connects through connectAsRefundCli only: connectAsOpsApi (ops_admin ABSENT) refuses it, and the sealed-ops_admin boot check names the dev logins', async () => {
-      const conn = itConnection('app_core');
-      await expect(
-        connectAsOpsApi({
-          host: conn.host,
-          port: conn.port,
-          database: conn.database,
-          user: 'ops_api_login',
-          password: LOGIN_PASSWORD(),
-        }),
-      ).rejects.toThrow(/must not be a member of ops_admin/);
-      await expect(assertOpsAdminSealedIn(db())).rejects.toThrow(/ops_api_login/);
+    it('[M-A3a-5][M-C2a] the interim refund login is RETIRED: no ops_api_login role exists, and the sealed-ops_admin boot check names the remaining dev login (ops_local)', async () => {
+      expect(adminSql("SELECT count(*) FROM pg_roles WHERE rolname = 'ops_api_login'")).toBe('0');
+      expect(
+        adminSql("SELECT to_regprocedure('commerce.approve_refund_request_cli(uuid,text,text)') IS NULL"),
+      ).toBe('t');
+      await expect(assertOpsAdminSealedIn(db())).rejects.toThrow(/ops_local/);
     });
 
-    it('[B-5][T-concurrent] ten simultaneous approvals (CLI and ADMIN mixed) release each leg exactly once: one newly_approved set, one drive timer per leg', async () => {
+    it('[B-5][T-concurrent] ten simultaneous approvals by five admins release each leg exactly once: one newly released set, one drive timer per leg, ONE REFUND_APPROVE audit row (the other nine are REFUND_APPROVE_REPLAY)', async () => {
       const o = await paid('rb-conc');
       const seeded = seedRefundObligations({ category: 'OPS_MANUAL', orderId: o.orderId }, [
         {
@@ -881,57 +864,42 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
           status: 'AWAITING_APPROVAL',
         },
       ]);
-      const sa = adminUser('SUPER_ADMIN', null);
-      const gk = `ops:${seeded.requestId}`;
-      // the five step-up challenges first (each is a synchronous `docker exec`), then the pool is warmed to its 12 connections: the burst
-      // must race on the REQUEST, not on how fast Docker accepts twelve new logins inside the pool's 5 s connect timeout
-      const challenges = Array.from({ length: 5 }, () => challenge(sa, seeded.requestId, gk, 300n));
-      await Promise.all(Array.from({ length: 12 }, () => sql`SELECT 1`.execute(approverDb)));
+      const admins = await Promise.all(Array.from({ length: 5 }, () => adminWith('SUPER_ADMIN', null)));
       const outs = await Promise.all(
-        Array.from({ length: 10 }, (_, i) =>
-          i % 2 === 0
-            ? cli(seeded.requestId)
-            : service.approve(seeded.requestId, admin(sa, 'SUPER_ADMIN', challenges[(i - 1) / 2] ?? '')),
-        ),
+        Array.from({ length: 10 }, (_, i) => approveVia(seeded.requestId, admins[i % 5])),
       );
-      const first = outs.filter((x) => x.kind === 'APPROVED' && x.newlyApproved.length > 0);
-      expect(first).toHaveLength(1);
-      expect(outs.filter((x) => x.kind === 'APPROVED')).toHaveLength(10);
+      expect(outs.every((x) => x.kind === 'APPROVED')).toBe(true);
+      // `newlyApproved` is read from a snapshot diff, so only the winner (and a racing reader) can see it: the DB facts below are the proof
       expect(await driveTimers(seeded.obligationIds)).toBe(2);
       const after = await legs(seeded.requestId);
       expect(after.every((l) => l.released_at !== null && l.status !== 'AWAITING_APPROVAL')).toBe(true);
-      // [L-3] the WORM audit row records the approval that happened: ONE row when an ADMIN won, none when the CLI won; never one per loser
-      const winner = await request(seeded.requestId);
       expect(
         adminSql(
           `SELECT count(*) FROM ops.admin_audit_log WHERE action = 'REFUND_APPROVE' AND target_id = '${seeded.requestId}'`,
         ),
-      ).toBe(winner.step_up_challenge_sha256 === null ? '0' : '1');
-    });
+      ).toBe('1');
+      expect(
+        adminSql(
+          `SELECT count(*) FROM ops.admin_audit_log WHERE action = 'REFUND_APPROVE_REPLAY' AND target_id = '${seeded.requestId}'`,
+        ),
+      ).toBe('9');
+    }, 90_000);
 
-    it('[L-3] an ADMIN approval of a request with NO legs still writes its audit row; CONTROL: the idempotent repeat writes none', async () => {
+    it('[L-3] an approval of a request with NO legs still writes its REFUND_APPROVE audit row; CONTROL: the idempotent repeat writes a REFUND_APPROVE_REPLAY row, never a second approval', async () => {
       const o = await paid('rb-zero');
       const seeded = seedRefundObligations(
         { category: 'OPS_MANUAL', orderId: o.orderId, amountCents: 300 },
         [],
       );
-      const sa = adminUser('SUPER_ADMIN', null);
-      const gk = `ops:${seeded.requestId}`;
-      const first = await service.approve(
-        seeded.requestId,
-        admin(sa, 'SUPER_ADMIN', challenge(sa, seeded.requestId, gk, 300n)),
-      );
-      expect(first).toMatchObject({ kind: 'APPROVED', newlyApproved: [] });
-      const rows = () =>
+      expect(await approveVia(seeded.requestId)).toMatchObject({ kind: 'APPROVED', newlyApproved: [] });
+      const rows = (action: string) =>
         adminSql(
-          `SELECT count(*) FROM ops.admin_audit_log WHERE action = 'REFUND_APPROVE' AND target_id = '${seeded.requestId}'`,
+          `SELECT count(*) FROM ops.admin_audit_log WHERE action = '${action}' AND target_id = '${seeded.requestId}'`,
         );
-      expect(rows()).toBe('1');
-      await service.approve(
-        seeded.requestId,
-        admin(sa, 'SUPER_ADMIN', challenge(sa, seeded.requestId, gk, 300n)),
-      );
-      expect(rows()).toBe('1');
+      expect(rows('REFUND_APPROVE')).toBe('1');
+      await approveVia(seeded.requestId);
+      expect(rows('REFUND_APPROVE')).toBe('1');
+      expect(rows('REFUND_APPROVE_REPLAY')).toBe('1');
     });
   });
 
@@ -976,43 +944,11 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
         .execute(),
     ).toHaveLength(1);
     expect(c.fake().refunds.slice(mark)).toEqual([]);
-    expect(await cli(req.id)).toMatchObject({ kind: 'APPROVED' });
+    expect(await release(req.id)).toMatchObject({ kind: 'APPROVED' });
     await c.settle();
     expect(c.fake().refunds.slice(mark)).toHaveLength(1);
     expect((await c.heads(s.applicantId)).map((x) => x.status)).toEqual(['AVAILABLE']); // released on refund success, as before
   }, 60_000);
-
-  it('[B-5 vi] the dev ops_local login (member of ops_admin, nothing inherited) can run the CLI function after SET ROLE but cannot arm the timer: 42501 on the insert', async () => {
-    const o = await paid('ra-opslocal');
-    const seeded = seedRefundObligations({ category: 'PAYMENT_INTEGRITY', orderId: o.orderId }, [
-      { kind: 'FULL_REFUND', paymentIntentId: pi(), status: 'AWAITING_APPROVAL' },
-    ]);
-    const password = (() => {
-      const file = join(process.env['SECRETS_DIR'] ?? `${REPO}.secrets`, 'ops_local_db_password');
-      return existsSync(file) ? readFileSync(file, 'utf8').trim() : 'dev_ops_local';
-    })();
-    const attempt = await withRawLogin({ user: 'ops_local', password }, async (session) => {
-      await session.query('BEGIN');
-      try {
-        await session.query('SET LOCAL ROLE ops_admin');
-        await session.query(
-          `SELECT * FROM commerce.approve_refund_request_cli('${seeded.requestId}', 'finance.anna', 'OPS-9')`,
-        );
-        await session.query('RESET ROLE');
-        await session.query(
-          `INSERT INTO apps.due_timer (id, kind, dedupe_key, target_id, payload_json, run_at)
-           VALUES (gen_random_uuid(), 'COMMERCE_DRIVE', 'drive:${seeded.obligationIds[0]}', '${seeded.obligationIds[0]}', '{}', now())`,
-        );
-        return 'ARMED';
-      } catch (e) {
-        return (e as { code?: string }).code ?? 'ERROR';
-      } finally {
-        await session.query('ROLLBACK');
-      }
-    });
-    expect(attempt).toBe('42501');
-    expect((await request(seeded.requestId)).status).toBe('PENDING_APPROVAL'); // rolled back with it
-  });
 
   // ---- R4/R5 tickets, rollback, erasure ------------------------------------------------------------------------------------
 
@@ -1205,7 +1141,7 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
       expect(s20).toMatchObject({ priority: 'P0', category: 'REFUND_APPROVAL_STALE_20D' });
       expect(s20?.summary_struct).toMatchObject({ escalation: 'FOUNDER', category: 'PAYMENT_INTEGRITY' });
       expect(JSON.stringify(s20?.summary_struct)).not.toMatch(/@/);
-      await cli(stale.requestId);
+      await release(stale.requestId);
       expect(await open(`refund-stale20:${stale.requestId}`)).toEqual([]);
       expect(await open(`refund-overdue:${stale.requestId}`)).toEqual([]);
     });
@@ -1239,7 +1175,7 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
       expect(await open(`refund-erasure-d20:${s.applicantId}`)).toMatchObject([
         { priority: 'P0', category: 'REFUND_BLOCKS_ERASURE_D20' },
       ]);
-      await cli(seeded.requestId); // approval closes both erasure tickets (no awaiting leg remains for the applicant)
+      await release(seeded.requestId); // approval closes both erasure tickets (no awaiting leg remains for the applicant)
       expect(await open(`refund-erasure:${s.applicantId}`)).toEqual([]);
       expect(await open(`refund-erasure-d20:${s.applicantId}`)).toEqual([]);
     });

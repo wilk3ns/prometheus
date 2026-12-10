@@ -7,6 +7,7 @@ import type { CoreAdapters } from '../../src/composition/adapters.js';
 import type { DocumentWorkflowOptions } from '../../src/modules/vault/index.js';
 import type { IncidentSinkPort } from '../../src/modules/ops/index.js';
 import type { Hono } from 'hono';
+import { APPROVE_ALL_PENDING_SQL } from './refund-release.js';
 import { adminSql } from '@prometheus/db/testing';
 import type { BlueprintTuning, BlueprintWikiPort } from '../../src/modules/apps/index.js';
 import { openDevRuntime, type DevAdapters, type DevRuntime } from '../../src/composition/dev.js';
@@ -44,14 +45,9 @@ async function quiesceOrphans(runtime: DevRuntime): Promise<void> {
     runtime.db,
   );
   // a refund leg left AWAITING_APPROVAL by an earlier file would be released by THIS file's `approvePendingRefunds()` and driven against this
-  // file's fake Stripe: approve those requests through the interim CLI function (as `ops_admin`, the one release path) so that the UPDATE
+  // file's fake Stripe: approve those requests through the definer function (`refund-release.ts`, the one release path) so that the UPDATE
   // below retires their released legs with the rest. The trigger is not bypassed
-  adminSql(`DO $$ DECLARE r record; BEGIN
-    FOR r IN SELECT id FROM commerce.refund_approval_request WHERE status = 'PENDING_APPROVAL' LOOP
-      SET LOCAL ROLE ops_admin;
-      PERFORM commerce.approve_refund_request_cli(r.id, 'it-quiesce', 'OPS-0');
-      RESET ROLE;
-    END LOOP; END $$`);
+  adminSql(APPROVE_ALL_PENDING_SQL);
   await sql`UPDATE commerce.settlement_obligation
                SET status = 'SUCCEEDED', reason_code = 'IT_ORPHAN_QUIESCED', updated_at = now()
              WHERE status IN ('PENDING', 'VENDOR_PENDING')`.execute(runtime.db);

@@ -6,7 +6,7 @@ import {
   REQUIREMENT_REGISTRY_VERSION,
   registryHandlingOf,
   type RegistryHandling,
-} from '../../../apps/core/src/modules/vault/domain/requirement-registry.js';
+} from '../../../apps/core/src/modules/requirements/index.js';
 import { readGoldenPlan } from '../../../apps/wiki-curator/src/curator/golden-importer.js';
 import { goldenPath } from './support/golden.js';
 

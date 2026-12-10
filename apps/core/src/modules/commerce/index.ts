@@ -118,7 +118,6 @@ export { KyselyMaterialBaselineReader } from './infra/material-baseline-reader.j
 export { KyselyResolutionEvents } from './infra/resolution-events.js';
 export { RefundApprovalStore, type OpenRefundRequest } from './infra/refund-approval-store.js';
 export { KyselyRefundApprover } from './infra/refund-approver.js';
-export { RefundApprovalService } from './app/refund-approval-service.js';
 export {
   canApprove,
   refundApprovePayload,
@@ -132,12 +131,7 @@ export {
   type RefundCategory,
   type ApproverRole,
 } from './domain/refund-approval.js';
-export type {
-  ApprovalResult,
-  PendingRefundRequest,
-  RefundApprovalPort,
-  RefundApprover,
-} from './app/ports.js';
+export type {} from './app/ports.js';
 export { KyselyScenarioAEntryStore, SCENARIO_A_REMINDER_MS } from './infra/scenario-a-entry.js';
 export { lineageDisputedIn, type LineageRefs } from './infra/lineage.js';
 export { LockSetChanged, CreditOwnerNotLockedError } from './infra/lock-set.js';

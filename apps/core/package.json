@@ -11,7 +11,6 @@
     "start:ops": "node ../../scripts/with-local-env.mjs node dist/ops-server.js",
     "ops:admin": "node ../../scripts/with-local-env.mjs node dist/cli/ops-admin.js",
     "chain-verify": "node ../../scripts/with-local-env.mjs node dist/cli/chain-verify.js",
-    "ops:refund": "node ../../scripts/with-local-env.mjs node dist/cli/refund.js",
     "ops:resolve-obligation": "node ../../scripts/with-local-env.mjs node dist/cli/resolve-obligation.js",
     "eval:intake-live": "node ../../scripts/with-local-env.mjs AI_MODE=live node dist/cli/eval-intake-live.js"
   },

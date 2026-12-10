@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { adminSql } from '@prometheus/db/testing';
 import { DRIVE_TIMER } from '../../src/modules/commerce/domain/obligations.js';
+import { APPROVE_ALL_PENDING_SQL, releaseOneSql } from './refund-release.js';
 
 /**
  * Refund-approval testkit (TC-21 B-3). Fixtures that need a refund obligation in some status go THROUGH the gate: the request row, the legs
- * born `AWAITING_APPROVAL`, the interim CLI function as `ops_admin` for the release, then the ordinary UPDATEs the code makes on the way.
+ * born `AWAITING_APPROVAL`, `commerce.approve_refund_request` (a fixture admin and a challenge consumed in the same transaction) for the release, then the ordinary UPDATEs the code makes on the way.
  * The trigger is never loosened: no `DISABLE TRIGGER`, no `session_replication_role`, no dropped constraint (a fitness test greps for it).
  * Deviation from the TC sketch: it takes no Kysely handle; every fixture of this suite already goes through `adminSql` (the `*_it`-guarded
  * superuser path), so the kit emits ONE statement string per call (one implicit transaction).
@@ -92,9 +93,7 @@ export function seedRefundStatements(
     );
   if (released) {
     out.push(
-      `SET LOCAL ROLE ops_admin`,
-      `SELECT commerce.approve_refund_request_cli(${lit(requestId)}, 'testkit', 'OPS-1')`,
-      `RESET ROLE`,
+      releaseOneSql(requestId, groupKeyOf(r, requestId, legs), amount === null ? null : BigInt(amount)),
     );
     legs.forEach((l, i) => {
       const sets = [
@@ -128,25 +127,17 @@ export function seedRefundObligations(r: SeedRefundRequest, legs: readonly SeedR
 }
 
 /**
- * Approves every PENDING_APPROVAL request through the interim CLI function as `ops_admin`, then arms one `drive:` timer per released leg
- * (what `RefundApprovalService` does). Returns the released obligation ids.
+ * Approves every PENDING_APPROVAL request through `commerce.approve_refund_request` (see `refund-release.ts`), then arms one `drive:` timer per
+ * released leg (what the ops-api approval does). Returns the released obligation ids.
  */
 export function approvePendingRefunds(): readonly string[] {
   const since = adminSql('SELECT clock_timestamp()');
-  adminSql(`DO $$
-    DECLARE r record;
-    BEGIN
-      FOR r IN SELECT id FROM commerce.refund_approval_request WHERE status = 'PENDING_APPROVAL' ORDER BY created_at, id LOOP
-        SET LOCAL ROLE ops_admin;
-        PERFORM commerce.approve_refund_request_cli(r.id, 'testkit', 'OPS-1');
-        RESET ROLE;
-      END LOOP;
-      INSERT INTO apps.due_timer (id, kind, dedupe_key, target_id, payload_json, run_at)
+  adminSql(APPROVE_ALL_PENDING_SQL);
+  adminSql(`INSERT INTO apps.due_timer (id, kind, dedupe_key, target_id, payload_json, run_at)
         SELECT gen_random_uuid(), '${DRIVE_TIMER.kind}', ${lit(DRIVE_TIMER.dedupeKey(''))} || s.id, s.id, ${lit(DRIVE_TIMER.payloadJson)}, now()
           FROM commerce.settlement_obligation s
          WHERE s.released_at >= '${since}'::timestamptz AND s.status IN ('PENDING','VENDOR_PENDING')
-        ON CONFLICT (dedupe_key) DO NOTHING;
-    END $$`);
+        ON CONFLICT (dedupe_key) DO NOTHING`);
   const ids = adminSql(
     `SELECT coalesce(string_agg(id::text, ',' ORDER BY id), '') FROM commerce.settlement_obligation WHERE released_at >= '${since}'::timestamptz`,
   );

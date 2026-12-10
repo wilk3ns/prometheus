@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { parseRefundArgs, RefundUsageError } from '../src/cli/refund-args.js';
 import {
   canApprove,
   paymentIntegrityAmount,
@@ -59,30 +58,5 @@ describe('[T6-M-A3] the step-up payload (JCS) and the PAYMENT_INTEGRITY amount',
     expect(requestGroupKey.item('i')).toBe('item:i');
     expect(requestGroupKey.paymentIntent('pi_1')).toBe('pi:pi_1');
     expect(requestGroupKey.ops('r')).toBe('ops:r');
-  });
-});
-
-describe('[T6-M-A3] ops:refund command line', () => {
-  const id = '0190a3f4-0000-7000-8000-000000000001';
-  it('list and approve parse; everything else is a usage error that never echoes input', () => {
-    expect(parseRefundArgs(['list'])).toEqual({ action: 'LIST' });
-    expect(parseRefundArgs(['approve', id, '--operator', 'finance.anna', '--ticket', 'OPS-12'])).toEqual({
-      action: 'APPROVE',
-      requestId: id,
-      operator: 'finance.anna',
-      ticketRef: 'OPS-12',
-    });
-  });
-  it.each([
-    [[]],
-    [['approve', id]],
-    [['approve', id, '--operator', 'finance.anna']],
-    [['approve', 'not-a-uuid', '--operator', 'finance.anna', '--ticket', 'OPS-1']],
-    [['approve', id, '--operator', 'Finance Anna', '--ticket', 'OPS-1']],
-    [['approve', id, '--operator', 'finance.anna', '--ticket', 'T-1']],
-    [['deny', id, '--operator', 'finance.anna', '--ticket', 'OPS-1']],
-    [['approve', id, 'extra', '--operator', 'finance.anna', '--ticket', 'OPS-1']],
-  ])('refuses %j (approve-only: there is no deny)', (argv) => {
-    expect(() => parseRefundArgs(argv)).toThrow(RefundUsageError);
   });
 });

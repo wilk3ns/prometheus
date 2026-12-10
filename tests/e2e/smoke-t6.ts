@@ -29,7 +29,7 @@ import {
   REQUIREMENT_REGISTRY,
   REQUIREMENT_REGISTRY_VERSION,
   registryHandlingOf,
-} from '../../apps/core/src/modules/vault/domain/requirement-registry.js';
+} from '../../apps/core/src/modules/requirements/index.js';
 import { GOLDEN_FILES, goldenPath, seedPath } from './test/support/golden.js';
 import {
   BASE,
@@ -1849,13 +1849,31 @@ async function stageS7(): Promise<void> {
     await step('s7.1 ops:admin create + enroll-start + (soft authenticator) + enroll-finish', () => {
       const env = opsAdminCliEnv();
       const cli = (...args: string[]): string => run(process.execPath, [OPS_ADMIN_CLI, ...args], env);
-      cli('create', '--email', email, '--name', 'Smoke Support', '--role', role);
+      cli(
+        'create',
+        '--email',
+        email,
+        '--name',
+        'Smoke Support',
+        '--role',
+        role,
+        '--reason',
+        'smoke stage s7 fixture',
+      );
       const stateFile = join(dir, 'state.json');
       cli('enroll-start', '--email', email, '--out', stateFile);
       const state = JSON.parse(readFileSync(stateFile, 'utf8')) as { options: CreationOptions };
       const responseFile = join(dir, 'response.json');
       writeFileSync(responseFile, JSON.stringify(auth.register(state.options, OPS_ORIGIN)));
-      cli('enroll-finish', '--state', stateFile, '--response', responseFile);
+      cli(
+        'enroll-finish',
+        '--state',
+        stateFile,
+        '--response',
+        responseFile,
+        '--reason',
+        'smoke stage s7 fixture',
+      );
       check(!existsSync(stateFile), 'the single-use enrollment state file is destroyed');
       check(
         adminQuery(
@@ -1917,10 +1935,10 @@ async function stageS7(): Promise<void> {
           );
           return auth.assert(options.body as unknown as RequestOptions, OPS_ORIGIN);
         };
-        const path = `/api/v1/admin/applicants/${applicant}/takeover`;
+        const path = `/api/v1/admin/applicants/${applicant}/human-takeover`;
         const assertion = await stepUp(payload);
         const done = expectStatus(
-          await opsApi('PUT', path, { token, body: { payload, assertion } }),
+          await opsApi('POST', path, { token, body: { payload, assertion } }),
           200,
           'takeover',
         );
@@ -1938,19 +1956,19 @@ async function stageS7(): Promise<void> {
           'one audit row bound to the step-up challenge',
         );
         expectStatus(
-          await opsApi('PUT', path, { token, body: { payload, assertion } }),
+          await opsApi('POST', path, { token, body: { payload, assertion } }),
           403,
           'replay of a spent step-up',
         );
         const forged = { ...payload, active: false };
         expectStatus(
-          await opsApi('PUT', path, { token, body: { payload: forged, assertion: await stepUp(payload) } }),
+          await opsApi('POST', path, { token, body: { payload: forged, assertion: await stepUp(payload) } }),
           403,
           'a payload other than the signed one',
         );
         const off = { ...payload, active: false };
         expectStatus(
-          await opsApi('PUT', path, { token, body: { payload: off, assertion: await stepUp(off) } }),
+          await opsApi('POST', path, { token, body: { payload: off, assertion: await stepUp(off) } }),
           200,
           'hand back',
         );

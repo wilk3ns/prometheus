@@ -12,6 +12,8 @@ import { fileURLToPath } from 'node:url';
 import { copySha256 } from '@prometheus/copy';
 import { signPostCall } from '@prometheus/infra-adapters/elevenlabs';
 import { conversationIdFor } from '@prometheus/infra-adapters/local';
+import { DRIVE_TIMER } from '../../../apps/core/src/modules/commerce/domain/obligations.js';
+import { APPROVE_ALL_PENDING_SQL } from '../../../apps/core/test/support/refund-release.js';
 
 export const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 export const PORT = process.env['CORE_HTTP_PORT'] ?? '8787';
@@ -387,33 +389,25 @@ export function adminQuery(statement: string): string {
 }
 
 /**
- * FO-T6-1: every refund waits for staff approval. Approves each pending request through the REAL interim CLI (`ops:refund approve`, the
- * `ops_api_login` pool and its `SET ROLE ops_admin`), exactly as an operator would until the Backoffice (M-C2). The running core's driver tick
- * claims the armed legs; the caller waits for the outcome. Returns the approved request ids.
+ * FO-T6-1: every refund waits for staff approval. The smoke stands in for the staff: it releases each pending request through the definer function
+ * `commerce.approve_refund_request` with a fixture SUPER_ADMIN and a step-up challenge consumed in the same transaction (`refund-release.ts`; the
+ * interim CLI function is dropped by migration 0020, and the ops-api's own approval route is exercised by smoke stage s7 and the ITs), then arms
+ * one drive timer per released leg exactly as the approval does. The running core's driver tick claims the armed legs; the caller waits for the
+ * outcome. Returns the approved request ids.
  */
-export function approvePendingRefundsViaCli(operator = 'smoke.operator', ticketRef = 'OPS-1'): string[] {
-  run(process.execPath, ['scripts/db.mjs', 'dev-roles']);
+export function approvePendingRefundsAsFixture(): string[] {
   const pending = adminQuery(
     "SELECT id FROM commerce.refund_approval_request WHERE status = 'PENDING_APPROVAL' ORDER BY created_at, id",
   );
-  const ids = pending === '' ? [] : pending.split('\n');
-  let password = 'dev_ops_api_login';
-  try {
-    password = readFileSync(join(ROOT, '.secrets', 'ops_api_login_db_password'), 'utf8').trim();
-  } catch {
-    /* the dev default of `db:dev-roles` */
-  }
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    INFRA_PROFILE: 'local',
-    OPS_API_DATABASE_URL: `postgres://ops_api_login:${password}@${process.env['PG_HOST'] ?? 'localhost'}:${process.env['PG_PORT'] ?? '5432'}/${process.env['PG_DATABASE'] ?? 'prometheus'}`,
-  };
-  for (const id of ids)
-    run(
-      process.execPath,
-      ['apps/core/dist/cli/refund.js', 'approve', id, '--operator', operator, '--ticket', ticketRef],
-      env,
-    );
+  const ids = pending === '' ? [] : pending.split(String.fromCharCode(10));
+  if (ids.length === 0) return ids;
+  const since = adminQuery('SELECT clock_timestamp()');
+  adminQuery(APPROVE_ALL_PENDING_SQL);
+  adminQuery(`INSERT INTO apps.due_timer (id, kind, dedupe_key, target_id, payload_json, run_at)
+        SELECT gen_random_uuid(), '${DRIVE_TIMER.kind}', '${DRIVE_TIMER.dedupeKey('')}' || s.id, s.id, '${DRIVE_TIMER.payloadJson}', now()
+          FROM commerce.settlement_obligation s
+         WHERE s.released_at >= '${since}'::timestamptz AND s.status IN ('PENDING','VENDOR_PENDING')
+        ON CONFLICT (dedupe_key) DO NOTHING`);
   return ids;
 }
 
