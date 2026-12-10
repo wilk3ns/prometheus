@@ -59,6 +59,9 @@ const devSecrets = {
   // ENG-T6 M-B2: HMAC key of the signed `_feedback_prompt`; the telemetry drain's LOGIN role password (the dev default `db:dev-roles` also uses)
   feedback_prompt_hmac_key: random,
   tel_ingest_login_db_password: () => 'dev_tel_ingest_login',
+  // ENG-T6 M-C1 ops-api: the `aud = 'ops'` session ES256 key (never the student key) and the HMAC key of the audit log's ip_hmac
+  ops_session_es256_private_jwk: es256Jwk,
+  ops_audit_ip_hmac_key: random,
   ops_alert_chat_id: () => `-100${randomInt(1_000_000_000, 9_999_999_999)}`,
 };
 

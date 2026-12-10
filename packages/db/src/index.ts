@@ -9,6 +9,7 @@ export {
   connectAsOps,
   connectAsOpsApi,
   connectAsRefundCli,
+  connectAsMigratorCli,
   connectAsTelemetryWriter,
   assertTelemetryLoginFacts,
   type TelemetryLoginFacts,

@@ -3,7 +3,7 @@ import { connectAsOps, type Database } from '@prometheus/db';
 import { FileSecretsAdapter } from '@prometheus/infra-adapters/local';
 import { StripePayments } from '@prometheus/infra-adapters/stripe';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
-import { KyselyTicketAlertStore, TicketAlertDispatcher } from '../modules/ops/index.js';
+import { ALERT_CLAIM_MS, KyselyTicketAlertStore, TicketAlertDispatcher } from '../modules/ops/index.js';
 import type { CoreAdapters } from './adapters.js';
 import { readOpsAlertChatId } from './ops-secrets.js';
 import {
@@ -59,15 +59,16 @@ export async function composeObligationResolver(
  */
 export async function wireOps(deps: {
   readonly db: Database;
-  readonly adapters: Pick<CoreAdapters, 'secrets' | 'opsAlertBot'>;
+  readonly adapters: Pick<CoreAdapters, 'secrets' | 'opsAlertBot' | 'rateLimit'>;
   readonly log: (event: Record<string, unknown>) => void;
 }): Promise<{ readonly opsAlerts: TicketAlertDispatcher }> {
   const chatId = await readOpsAlertChatId(deps.adapters.secrets);
-  const { opsAlertBot } = deps.adapters;
+  const { opsAlertBot, rateLimit } = deps.adapters;
   return {
     opsAlerts: new TicketAlertDispatcher({
       store: new KyselyTicketAlertStore(deps.db),
       sink: { send: async (text) => void (await opsAlertBot.sendMessage(chatId, text)) },
+      claim: (ticketId) => rateLimit.startCooldown(`ops:alert:${ticketId}`, ALERT_CLAIM_MS),
       log: deps.log,
     }),
   };

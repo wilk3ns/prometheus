@@ -288,6 +288,36 @@ export function connectAsRefundCli(options: OpsConnectionOptions): Promise<Datab
   return connectApprover(options, assertRefundCliLoginFacts);
 }
 
+/**
+ * The admin-provisioning CLI's pool (`pnpm ops:admin`, TC-19 F-15): repo tooling, never a runtime path. It logs in as the LOGIN that may
+ * `SET ROLE migrator` (`migrator_local` locally, the IaC break-glass login in production) and does so on its one connection, so the migrator-owned
+ * `ops.enroll_admin_credential` / `ops.revoke_admin_credential` and the `ops.admin_user` writes are reachable here and nowhere else. Verified before
+ * returning: `current_user` must be `migrator`.
+ */
+export async function connectAsMigratorCli(options: OpsConnectionOptions): Promise<Database> {
+  if (['app_core', 'wiki_writer', 'ops_admin', 'ops_api_login', 'ops_api_server'].includes(options.user))
+    throw new OpsRoleError(`'${options.user}' is not a provisioning login`);
+  const pool = createPool({
+    ...options,
+    maxConnections: 1,
+    applicationName: options.applicationName ?? 'ops-admin',
+  });
+  pool.on('connect', (client) => {
+    // queued ahead of every later query of this connection; a refusal shows up in the `current_user` check below
+    client.query('SET ROLE migrator').catch(() => undefined);
+  });
+  const db = new Kysely<DB>({ dialect: new PostgresDialect({ pool }) });
+  try {
+    const { rows } = await sql<{ current_user: string }>`SELECT current_user`.execute(db);
+    if (rows[0]?.current_user !== 'migrator')
+      throw new OpsRoleError(`'${options.user}' could not SET ROLE migrator`);
+    return db;
+  } catch (error) {
+    await db.destroy();
+    throw error;
+  }
+}
+
 /** Verified before returning, so a mis-granted credential can never approve with broader (or narrower) privileges than designed. */
 async function connectApprover(
   options: OpsConnectionOptions,

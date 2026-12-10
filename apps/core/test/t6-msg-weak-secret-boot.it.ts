@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { WeakSecretError } from '../src/composition/msg-secrets.js';
+import { WeakSecretError } from '../src/composition/weak-secret.js';
 import { openHarness } from './support/core-it.js';
 
 /**

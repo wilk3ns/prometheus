@@ -69,3 +69,18 @@ export const TakeoverPayload = z.strictObject({
   reason: z.string().min(3).max(500),
 });
 export type TakeoverPayload = z.infer<typeof TakeoverPayload>;
+
+/** The browser's `RegistrationResponseJSON` (what `navigator.credentials.create()` returns, serialised): the input of `ops:admin enroll-finish`. */
+export const WebAuthnRegistration = z.strictObject({
+  id: Base64Url.max(1400),
+  rawId: Base64Url.max(1400),
+  type: z.literal('public-key'),
+  response: z.strictObject({
+    clientDataJSON: Base64Url.max(4096),
+    attestationObject: Base64Url.max(8192),
+    transports: z.array(z.string().max(16)).max(8).optional(),
+  }),
+  authenticatorAttachment: z.enum(['platform', 'cross-platform']).optional(),
+  clientExtensionResults: z.record(z.string(), z.unknown()),
+});
+export type WebAuthnRegistration = z.infer<typeof WebAuthnRegistration>;

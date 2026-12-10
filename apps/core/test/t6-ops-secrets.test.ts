@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { WeakSecretError } from '../src/composition/msg-secrets.js';
+import { WeakSecretError } from '../src/composition/weak-secret.js';
 import { readOpsAlertChatId } from '../src/composition/ops-secrets.js';
 import { msgSecretsWith } from './support/msg-secrets.js';
 

@@ -78,3 +78,5 @@ export {
 } from './app/reminder-mute.js';
 export { muteRoutes } from './http/mute-routes.js';
 export { signMuteToken, verifyMuteToken, MUTE_TOKEN_TTL_MS } from './domain/mute-token.js';
+export { KyselyThreadTakeover } from './infra/kysely-thread-takeover.js';
+export { OPS_KEY_PREFIX, staffMessageKey, isStaffMessageKey } from './domain/message-keys.js';

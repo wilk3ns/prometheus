@@ -9,7 +9,8 @@ import { ResendMailTransport } from '@prometheus/infra-adapters/mail';
 import { TelegramBotApi } from '@prometheus/infra-adapters/telegram';
 import { ValkeyCacheAdapter, ValkeyStream } from '@prometheus/infra-adapters/valkey';
 import { buildProdAdapters } from '../src/composition/prod.js';
-import { WeakSecretError, readMsgSecrets } from '../src/composition/msg-secrets.js';
+import { readMsgSecrets } from '../src/composition/msg-secrets.js';
+import { WeakSecretError } from '../src/composition/weak-secret.js';
 import { msgSecretsWith } from './support/msg-secrets.js';
 
 /**

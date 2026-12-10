@@ -1,5 +1,5 @@
 import type { SecretsPort } from '@prometheus/infra-ports';
-import { WeakSecretError } from './msg-secrets.js';
+import { WeakSecretError } from './weak-secret.js';
 
 const CHAT_ID = /^-?[1-9]\d{4,15}$/;
 

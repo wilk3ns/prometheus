@@ -1,12 +1,5 @@
 import type { SecretsPort } from '@prometheus/infra-ports';
-
-/** A secret that is empty, too short, or a placeholder: the msg wiring (and so the boot) refuses it instead of signing with a guessable key. */
-export class WeakSecretError extends Error {
-  override readonly name = 'WeakSecretError';
-  constructor(secret: string, why: string) {
-    super(`${secret}: ${why}; regenerate the key`);
-  }
-}
+import { WeakSecretError } from './weak-secret.js';
 
 export const MIN_KEY_BYTES = 32;
 export const MIN_WEBHOOK_SECRET_BYTES = 24;

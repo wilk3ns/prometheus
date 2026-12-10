@@ -23,4 +23,10 @@ export {
   type ProdAdapterConfig,
 } from './core.js';
 export { loadOpsConfig, type OpsConfig } from './ops.js';
+export {
+  loadOpsApiConfig,
+  loadOpsAdminCliConfig,
+  type OpsApiConfig,
+  type OpsAdminCliConfig,
+} from './ops-api.js';
 export { tlsPolicyIssue, type PgSslMode } from './tls.js';

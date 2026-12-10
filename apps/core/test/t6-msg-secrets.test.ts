@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { SecretNotFoundError, type SecretsPort } from '@prometheus/infra-ports';
-import { WeakSecretError, readMsgSecrets } from '../src/composition/msg-secrets.js';
+import { readMsgSecrets } from '../src/composition/msg-secrets.js';
+import { WeakSecretError } from '../src/composition/weak-secret.js';
 import { msgSecretsWith, type MsgSecretName } from './support/msg-secrets.js';
 
 const b64u = (bytes: Buffer): string => bytes.toString('base64url');

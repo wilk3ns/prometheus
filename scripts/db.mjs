@@ -246,6 +246,7 @@ function devRoles() {
   const telPw = devSecret('tel_ingest_login_db_password', 'dev_tel_ingest_login');
   const fbPw = devSecret('fb_analyst_login_db_password', 'dev_fb_analyst_login');
   const opsApiPw = devSecret('ops_api_login_db_password', 'dev_ops_api_login');
+  const opsApiServerPw = devSecret('ops_api_server_db_password', 'dev_ops_api_server');
   psql(
     database,
     `${ROLES_LOCK}
@@ -271,10 +272,12 @@ function devRoles() {
        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tel_ingest_login') THEN CREATE ROLE tel_ingest_login LOGIN; END IF;
        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'fb_analyst_login') THEN CREATE ROLE fb_analyst_login LOGIN; END IF;
        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ops_api_login') THEN CREATE ROLE ops_api_login LOGIN; END IF;
+       IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ops_api_server') THEN CREATE ROLE ops_api_server LOGIN; END IF;
      END $t$;
      ALTER ROLE tel_ingest_login PASSWORD '${telPw}';
      ALTER ROLE fb_analyst_login PASSWORD '${fbPw}';
      ALTER ROLE ops_api_login PASSWORD '${opsApiPw}';
+     ALTER ROLE ops_api_server PASSWORD '${opsApiServerPw}';
      REVOKE telemetry_writer FROM tel_ingest_login;
      GRANT telemetry_writer TO tel_ingest_login WITH INHERIT FALSE, SET TRUE;
      REVOKE feedback_analyst_ro FROM fb_analyst_login;
@@ -284,10 +287,15 @@ function devRoles() {
      REVOKE ops_admin FROM ops_api_login;
      GRANT app_core TO ops_api_login WITH INHERIT TRUE, SET FALSE;
      GRANT ops_api TO ops_api_login WITH INHERIT TRUE, SET FALSE;
-     GRANT ops_admin TO ops_api_login WITH INHERIT FALSE, SET TRUE`,
+     GRANT ops_admin TO ops_api_login WITH INHERIT FALSE, SET TRUE;
+     REVOKE app_core FROM ops_api_server;
+     REVOKE ops_api FROM ops_api_server;
+     REVOKE ops_admin FROM ops_api_server;
+     GRANT app_core TO ops_api_server WITH INHERIT TRUE, SET FALSE;
+     GRANT ops_api TO ops_api_server WITH INHERIT TRUE, SET FALSE`,
   );
   console.log(
-    'db:dev-roles OK -> dbos_sys password set; ops_local, migrator_local, tel_ingest_login, fb_analyst_login and ops_api_login ready',
+    'db:dev-roles OK -> dbos_sys password set; ops_local, migrator_local, tel_ingest_login, fb_analyst_login, ops_api_login (interim refund CLI) and ops_api_server (the ops-api process) ready',
   );
 }
 
@@ -542,7 +550,7 @@ if (command === 'migrate' || command === 'reset-local') {
       );
     const migratorMembers = psql(
       scratch,
-      "SELECT count(*) FROM pg_roles rt WHERE rt.rolname IN ('app_core','wiki_writer','ops_local','ops_admin','dbos_sys','ops_api','ops_api_login','telemetry_writer','feedback_analyst_ro','tel_ingest_login','fb_analyst_login') AND pg_has_role(rt.oid, 'migrator', 'MEMBER')",
+      "SELECT count(*) FROM pg_roles rt WHERE rt.rolname IN ('app_core','wiki_writer','ops_local','ops_admin','dbos_sys','ops_api','ops_api_login','ops_api_server','telemetry_writer','feedback_analyst_ro','tel_ingest_login','fb_analyst_login') AND pg_has_role(rt.oid, 'migrator', 'MEMBER')",
     );
     if (migratorMembers !== '0')
       throw new Error(`${migratorMembers} runtime role(s) are members of migrator`);

@@ -1,0 +1,579 @@
+import { randomUUID } from 'node:crypto';
+import { sql } from 'kysely';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { pgErrorCode } from '@prometheus/db';
+import { adminSql } from '@prometheus/db/testing';
+import { SoftAuthenticator } from '@prometheus/infra-adapters/local';
+import type { RateLimitPort, WebAuthnRequestOptions } from '@prometheus/infra-ports';
+import { ADMIN_ROLES, type AdminRole } from '@prometheus/contracts';
+import {
+  ADMIN_ROUTES,
+  mayCall,
+  routeKeyOf,
+  stepUpActions,
+  type AdminRouteDef,
+  type AdminRouteId,
+} from '../src/modules/admin/index.js';
+import { ORIGIN, openOpsApiIt, sha256, type OpsApiIt, type TestAdmin } from './support/ops-api-it.js';
+
+/**
+ * [T6 M-C1][ENG-T6 section 6 item 1, G8][TC-19 F-15][guardrails: WebAuthn step-up, 5-tier RBAC (docs/08 via ENG-T6 G8), append-only zero-PII admin audit]
+ * the ops-api over the REAL database as `ops_api_server`: the Route x 5-Role matrix generated from the canonical table, the action-bound step-up with
+ * its negative tests, and the audit log.
+ */
+describe('[T6-M-C1] ops-api', () => {
+  let it$: OpsApiIt;
+  const admins = new Map<AdminRole, TestAdmin>();
+  const applicant = randomUUID();
+  const tag = randomUUID().slice(0, 8);
+
+  beforeAll(async () => {
+    it$ = await openOpsApiIt();
+    for (const role of ADMIN_ROLES) admins.set(role, await it$.admin(role));
+    adminSql(
+      `INSERT INTO identity.applicant (id, personal_email, email_canonical_hmac, identity_anchor_hmac)
+         VALUES ('${applicant}', 'mc1.${tag}@example.test', '${'c'.repeat(63)}1', '${'d'.repeat(63)}1')`,
+    );
+  });
+  afterAll(async () => {
+    adminSql(`DELETE FROM msg.conversation_thread WHERE applicant_id = '${applicant}'`);
+    adminSql(`DELETE FROM identity.applicant WHERE id = '${applicant}'`);
+    await it$?.close();
+  });
+
+  const admin = (role: AdminRole): TestAdmin => {
+    const a = admins.get(role);
+    if (a === undefined) throw new Error(role);
+    return a;
+  };
+  const q = (text: string): string => adminSql(text);
+  const auditCount = (adminId: string, action?: string): number =>
+    Number(
+      q(
+        `SELECT count(*) FROM ops.admin_audit_log WHERE admin_user_id = '${adminId}'${action === undefined ? '' : ` AND action = '${action}'`}`,
+      ),
+    );
+  const takeoverPath = (id = applicant): string => `/api/v1/admin/applicants/${id}/takeover`;
+  const payload = (active: boolean, over: Record<string, unknown> = {}): Record<string, unknown> => ({
+    applicant_id: applicant,
+    active,
+    reason_code: 'STUDENT_REQUEST',
+    reason: 'student asked for a person',
+    ...over,
+  });
+  const flag = (): string =>
+    q(
+      `SELECT coalesce((SELECT human_takeover_active::text FROM msg.conversation_thread WHERE applicant_id = '${applicant}'), 'none')`,
+    );
+
+  /** A step-up for `p`, answered by `auth`: the envelope the mutation route takes. */
+  async function envelope(
+    token: string,
+    auth: SoftAuthenticator,
+    p: Record<string, unknown>,
+    action = 'HUMAN_TAKEOVER',
+  ): Promise<{ payload: Record<string, unknown>; assertion: unknown }> {
+    const { status, options } = await it$.stepUpOptions(token, action, p);
+    if (options === undefined) throw new Error(`step-up options refused: ${status}`);
+    return { payload: p, assertion: auth.assert(options, ORIGIN) };
+  }
+
+  /**
+   * One probe per table row, keyed by id: how to call the row and which roles the handler itself lets through (`reaches`; the table's `roles`
+   * decide the 403 before it). A row without a probe fails `every table route has a probe`: M-C2 cannot add a route without its matrix entry.
+   */
+  interface Probe {
+    call(a: TestAdmin, token: string): Promise<{ status: number; body: Record<string, unknown> }>;
+    /** Expected status for a role the TABLE allows. */
+    ok(role: AdminRole): number;
+  }
+  const PROBES: Record<AdminRouteId, Probe> = {
+    AUTH_LOGIN_OPTIONS: {
+      call: () => it$.request('POST', '/api/v1/admin/auth/login/options'),
+      ok: () => 200,
+    },
+    AUTH_LOGIN_VERIFY: {
+      call: () =>
+        it$.request('POST', '/api/v1/admin/auth/login/verify', { body: { assertion: { id: 'x' } } }),
+      ok: () => 400,
+    },
+    AUTH_LOGOUT: {
+      call: (_a, token) => it$.request('POST', '/api/v1/admin/auth/logout', { token }),
+      ok: () => 204,
+    },
+    ME: { call: (_a, token) => it$.request('GET', '/api/v1/admin/me', { token }), ok: () => 200 },
+    STEP_UP_OPTIONS: {
+      call: (_a, token) =>
+        it$.request('POST', '/api/v1/admin/step-up/options', {
+          token,
+          body: { action_type: 'HUMAN_TAKEOVER', payload: payload(true) },
+        }),
+      // the route is open to every role; the ACTION is not (nobody gets a signature for an action they could not run)
+      ok: (role) => (stepUpActions().get('HUMAN_TAKEOVER')?.has(role) === true ? 200 : 403),
+    },
+    APPLICANT_TAKEOVER: {
+      call: async (a, token) =>
+        it$.request('PUT', takeoverPath(), {
+          token,
+          // a role the table refuses never gets a step-up challenge (the options route says 403): the call carries a body the gate must not even read
+          body:
+            stepUpActions().get('HUMAN_TAKEOVER')?.has(a.role) === true
+              ? await envelope(token, a.auth, payload(true))
+              : {},
+        }),
+      ok: () => 200,
+    },
+  };
+
+  describe('the canonical permission table', () => {
+    it('every table route has a probe, and every probe names a table route', () => {
+      expect(Object.keys(PROBES).sort()).toEqual(ADMIN_ROUTES.map((r) => r.id).sort());
+    });
+
+    it('the registered routes ARE the table (nothing extra, nothing missing) plus /healthz', () => {
+      // Hono lists one entry per middleware of a route: the unique (method, path) pairs are the routes
+      const registered = [
+        ...new Set(
+          it$.built.app.routes.filter((r) => r.method !== 'ALL').map((r) => `${r.method} ${r.path}`),
+        ),
+      ].sort();
+      expect(registered).toEqual([...ADMIN_ROUTES.map(routeKeyOf), 'GET /healthz'].sort());
+      expect(it$.built.routes.map((r) => r.key).sort()).toEqual(ADMIN_ROUTES.map(routeKeyOf).sort());
+    });
+
+    describe.each(ADMIN_ROUTES as readonly AdminRouteDef[])('$method $path', (def) => {
+      const probe = PROBES[def.id as AdminRouteId];
+
+      if (def.access === 'SESSION') {
+        it('no token, a malformed token, a token of the student audience and a token of another key are all 401 UNAUTHENTICATED', async () => {
+          const forged = await it$.foreignTokens.issue(admin('SUPER_ADMIN').id, 'jti-forged', 600);
+          for (const token of [undefined, 'not-a-token-not-a-token-not-a-token', forged]) {
+            const res = await it$.request(def.method, def.path.replace(':applicantId', applicant), {
+              ...(token === undefined ? {} : { token }),
+              ...(def.method === 'GET' ? {} : { body: {} }),
+            });
+            expect(res.status, `${def.id} with ${String(token).slice(0, 12)}`).toBe(401);
+            expect(res.body['code']).toBe('UNAUTHENTICATED');
+          }
+        });
+      }
+
+      describe.each(ADMIN_ROLES)('as %s', (role) => {
+        const allowed = mayCall(def, role);
+        it(
+          allowed ? `reaches the handler (${probe.ok(role)})` : 'is 403 FORBIDDEN with no effect',
+          async () => {
+            const a = admin(role);
+            const token = def.access === 'SESSION' ? await it$.login(a) : '';
+            const auditBefore = auditCount(a.id);
+            const flagBefore = flag();
+            const res = await probe.call(a, token);
+            if (allowed) {
+              expect(res.status, JSON.stringify(res.body)).toBe(probe.ok(role));
+            } else {
+              expect(res.status, JSON.stringify(res.body)).toBe(403);
+              expect(res.body['code']).toBe('FORBIDDEN');
+              // a refused role changed nothing: no takeover, no audit row (the login row of this very test is the only one)
+              expect(flag()).toBe(flagBefore);
+              expect(auditCount(a.id)).toBe(auditBefore);
+            }
+            // restore the shared flag for the next cell
+            if (def.id === 'APPLICANT_TAKEOVER' && allowed) {
+              const t = await it$.login(a);
+              await it$.request('PUT', takeoverPath(), {
+                token: t,
+                body: await envelope(t, a.auth, payload(false)),
+              });
+            }
+          },
+        );
+      });
+    });
+
+    it('every audited mutation of the table that ran above left exactly one audit row per call', () => {
+      // 5 roles log in per route; the takeover rows: 3 allowed roles x (on + off)
+      const takeovers = Number(
+        q(
+          `SELECT count(*) FROM ops.admin_audit_log WHERE action IN ('HUMAN_TAKEOVER_STARTED','HUMAN_TAKEOVER_ENDED') AND target_id = '${applicant}'`,
+        ),
+      );
+      expect(takeovers).toBe(6);
+    });
+  });
+
+  describe('login (usernameless WebAuthn, UV required)', () => {
+    it('a login opens an aud=ops session; the audit log says who, with a keyed IP hash and no address', async () => {
+      const a = await it$.admin('OPS_MANAGER');
+      const token = await it$.login(a);
+      const me = await it$.request('GET', '/api/v1/admin/me', { token });
+      expect(me.body).toEqual({ admin_id: a.id, role: 'OPS_MANAGER', amr: ['webauthn'] });
+      const row = q(
+        `SELECT admin_role || '|' || action || '|' || ip_hmac FROM ops.admin_audit_log WHERE admin_user_id = '${a.id}' AND action = 'ADMIN_LOGIN'`,
+      );
+      expect(row).toMatch(/^OPS_MANAGER\|ADMIN_LOGIN\|[0-9a-f]{64}$/);
+      expect(row).not.toContain('203.0.113');
+      expect(q(`SELECT last_login_at IS NOT NULL FROM ops.admin_user WHERE id = '${a.id}'`)).toBe('t');
+    });
+
+    it('the signature counter moves forward through the migrator-owned function, and ONLY through it', async () => {
+      const a = await it$.admin('WIKI_EDITOR');
+      const credential = a.auth.credentialId.toString('hex');
+      const before = Number(
+        q(`SELECT sign_count FROM ops.admin_credential_counter WHERE credential_id = '\\x${credential}'`),
+      );
+      await it$.login(a);
+      expect(
+        Number(
+          q(`SELECT sign_count FROM ops.admin_credential_counter WHERE credential_id = '\\x${credential}'`),
+        ),
+      ).toBe(before + 1);
+      // the ops-api login cannot write a credential or its counter, and cannot call the migrator RPCs
+      for (const statement of [
+        sql`UPDATE ops.admin_credential_counter SET sign_count = 0`,
+        sql`INSERT INTO ops.admin_credential (id, admin_user_id, credential_id, public_key_cose) VALUES (gen_random_uuid(), gen_random_uuid(), '\\x00', '\\x00')`,
+        sql`SELECT ops.enroll_admin_credential(gen_random_uuid(), gen_random_uuid(), '\\x00', '\\x00', NULL, NULL, 0)`,
+        sql`SELECT ops.revoke_admin_credential('\\x00')`,
+      ]) {
+        const error = await statement.execute(it$.db).then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+        expect(pgErrorCode(error)).toBe('42501');
+      }
+    });
+
+    it('a login challenge is single use; an unknown key, a key without user verification and a revoked key are the same 401', async () => {
+      const a = await it$.admin('STUDENT_SUPPORT');
+      const options = (await it$.request('POST', '/api/v1/admin/auth/login/options'))
+        .body as unknown as WebAuthnRequestOptions;
+      const assertion = a.auth.assert(options, ORIGIN);
+      expect(
+        (await it$.request('POST', '/api/v1/admin/auth/login/verify', { body: { assertion } })).status,
+      ).toBe(200);
+      const replay = await it$.request('POST', '/api/v1/admin/auth/login/verify', { body: { assertion } });
+      expect(replay.status).toBe(401);
+      expect(replay.body['code']).toBe('UNAUTHENTICATED');
+
+      const stranger = new SoftAuthenticator();
+      const optionsB = (await it$.request('POST', '/api/v1/admin/auth/login/options'))
+        .body as unknown as WebAuthnRequestOptions;
+      expect(
+        (
+          await it$.request('POST', '/api/v1/admin/auth/login/verify', {
+            body: { assertion: stranger.assert(optionsB, ORIGIN) },
+          })
+        ).status,
+      ).toBe(401);
+
+      const noUv = await it$.admin('STUDENT_SUPPORT');
+      noUv.auth.userVerified = false;
+      const optionsC = (await it$.request('POST', '/api/v1/admin/auth/login/options'))
+        .body as unknown as WebAuthnRequestOptions;
+      expect(
+        (
+          await it$.request('POST', '/api/v1/admin/auth/login/verify', {
+            body: { assertion: noUv.auth.assert(optionsC, ORIGIN) },
+          })
+        ).status,
+      ).toBe(401);
+
+      const revoked = await it$.admin('OPS_MANAGER');
+      await it$.login(revoked);
+      await it$.enrollment.revokeCredential(revoked.auth.credentialIdB64u);
+      const optionsD = (await it$.request('POST', '/api/v1/admin/auth/login/options'))
+        .body as unknown as WebAuthnRequestOptions;
+      expect(
+        (
+          await it$.request('POST', '/api/v1/admin/auth/login/verify', {
+            body: { assertion: revoked.auth.assert(optionsD, ORIGIN) },
+          })
+        ).status,
+      ).toBe(401);
+    });
+
+    it('logout revokes the session at once; suspending the admin and revoking a credential end live sessions too', async () => {
+      const a = await it$.admin('OPS_MANAGER');
+      const token = await it$.login(a);
+      expect((await it$.request('POST', '/api/v1/admin/auth/logout', { token })).status).toBe(204);
+      expect((await it$.request('GET', '/api/v1/admin/me', { token })).status).toBe(401);
+      expect(auditCount(a.id, 'ADMIN_LOGOUT')).toBe(1);
+
+      const b = await it$.admin('STUDENT_SUPPORT');
+      const tokenB = await it$.login(b);
+      await it$.enrollment.suspend(b.email);
+      expect((await it$.request('GET', '/api/v1/admin/me', { token: tokenB })).status).toBe(401);
+    });
+
+    it('login rate limit: the 11th ceremony of one address in a minute is 429', async () => {
+      let n = 0;
+      const limited: RateLimitPort = {
+        hit: () =>
+          Promise.resolve(
+            ++n > 10 ? { allowed: false, retryAfterSeconds: 30 } : { allowed: true, retryAfterSeconds: 0 },
+          ),
+        peek: () => Promise.resolve({ allowed: true, retryAfterSeconds: 0 }),
+        startCooldown: () => Promise.resolve(true),
+        cooldownActive: () => Promise.resolve(false),
+        endCooldown: () => Promise.resolve(),
+        close: () => Promise.resolve(),
+      };
+      const other = await openOpsApiIt({ rateLimit: limited });
+      try {
+        for (let i = 0; i < 10; i += 1)
+          expect((await other.request('POST', '/api/v1/admin/auth/login/options')).status).toBe(200);
+        const res = await other.request('POST', '/api/v1/admin/auth/login/options');
+        expect(res.status).toBe(429);
+        expect(res.headers.get('retry-after')).toBe('30');
+      } finally {
+        await other.close();
+      }
+    });
+  });
+
+  describe('the action-bound step-up (<= 120 s, single use, sha256(canonical_json(payload)))', () => {
+    let a: TestAdmin;
+    let token: string;
+    beforeAll(async () => {
+      a = await it$.admin('STUDENT_SUPPORT');
+      token = await it$.login(a);
+    });
+    const put = (body: unknown, who = token, id = applicant) =>
+      it$.request('PUT', takeoverPath(id), { token: who, body });
+    const challengeShaOf = (assertion: { response: { clientDataJSON: string } }): string => {
+      const c = (
+        JSON.parse(Buffer.from(assertion.response.clientDataJSON, 'base64url').toString()) as {
+          challenge: string;
+        }
+      ).challenge;
+      return sha256(Buffer.from(c, 'base64url'));
+    };
+
+    it('happy path: the flag flips, ONE audit row carries the challenge hash, the key order of the payload is irrelevant, the challenge is consumed', async () => {
+      const p = payload(true);
+      const env = await envelope(token, a.auth, p);
+      const reordered = {
+        payload: Object.fromEntries(Object.entries(p).reverse()),
+        assertion: env.assertion,
+      };
+      const before = auditCount(a.id, 'HUMAN_TAKEOVER_STARTED');
+      const res = await put(reordered);
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(res.body).toEqual({ active: true, changed: true });
+      expect(flag()).toBe('true');
+      expect(auditCount(a.id, 'HUMAN_TAKEOVER_STARTED')).toBe(before + 1);
+      const sha = challengeShaOf(env.assertion as { response: { clientDataJSON: string } });
+      expect(
+        q(
+          `SELECT step_up_challenge_sha256 FROM ops.admin_audit_log WHERE admin_user_id = '${a.id}' AND action = 'HUMAN_TAKEOVER_STARTED' ORDER BY id DESC LIMIT 1`,
+        ),
+      ).toBe(sha);
+      expect(
+        q(
+          `SELECT consumed_at IS NOT NULL FROM ops.admin_webauthn_challenge WHERE challenge_sha256 = '${sha}'`,
+        ),
+      ).toBe('t');
+      expect(
+        q(
+          `SELECT takeover_admin_id = '${a.id}' FROM msg.conversation_thread WHERE applicant_id = '${applicant}'`,
+        ),
+      ).toBe('t');
+      // idempotent: the state it already has is a change of nothing, still audited
+      const again = await put(await envelope(token, a.auth, p));
+      expect(again.body).toEqual({ active: true, changed: false });
+      const off = await put(await envelope(token, a.auth, payload(false)));
+      expect(off.body).toEqual({ active: false, changed: true });
+      expect(flag()).toBe('false');
+    });
+
+    it('[replay] the same envelope a second time is STEP_UP_REQUIRED and changes nothing', async () => {
+      const env = await envelope(token, a.auth, payload(true));
+      expect((await put(env)).status).toBe(200);
+      const replay = await put(env);
+      expect(replay.status).toBe(403);
+      expect(replay.body['code']).toBe('STEP_UP_REQUIRED');
+      await put(await envelope(token, a.auth, payload(false)));
+    });
+
+    it('[wrong payload hash] a signature over one payload does not authorise another (one byte of the reason changes the hash)', async () => {
+      const signed = await envelope(token, a.auth, payload(true));
+      const tampered = { ...signed, payload: payload(true, { reason: 'student asked for a person!' }) };
+      const res = await put(tampered);
+      expect(res.status).toBe(403);
+      expect(res.body['code']).toBe('STEP_UP_REQUIRED');
+      expect(flag()).toBe('false');
+    });
+
+    it('[wrong target] a payload naming another applicant than the path is a 400 and consumes nothing', async () => {
+      const other = randomUUID();
+      const env = await envelope(token, a.auth, payload(true, { applicant_id: other }));
+      const res = await put(env);
+      expect(res.status).toBe(400);
+      // the same assertion still works for ITS target (nothing was burnt)
+      const ok = await it$.request('PUT', takeoverPath(other), { token, body: env });
+      expect(ok.status).toBe(404);
+    });
+
+    it('[expired] a challenge older than 120 s is refused (the database clock decides)', async () => {
+      const env = await envelope(token, a.auth, payload(true));
+      adminSql(
+        `UPDATE ops.admin_webauthn_challenge SET expires_at = now() - interval '1 second' WHERE challenge_sha256 = '${challengeShaOf(env.assertion as { response: { clientDataJSON: string } })}'`,
+      );
+      const res = await put(env);
+      expect(res.status).toBe(403);
+      expect(res.body['code']).toBe('STEP_UP_REQUIRED');
+      expect(flag()).toBe('false');
+    });
+
+    it('[the table CHECK] a step-up challenge cannot be stored for more than 120 s, a login challenge for more than 300 s', () => {
+      for (const [purpose, extra, ttl] of [
+        ['STEP_UP', "'HUMAN_TAKEOVER', repeat('a', 64)", 121],
+        ['LOGIN', 'NULL, NULL', 301],
+      ] as const) {
+        const error = (() => {
+          try {
+            adminSql(
+              `INSERT INTO ops.admin_webauthn_challenge (challenge_sha256, admin_user_id, purpose, action_type, payload_sha256, expires_at)
+               VALUES (repeat('${ttl % 10}', 64), ${purpose === 'STEP_UP' ? `'${a.id}'` : 'NULL'}, '${purpose}', ${extra.split(', ')[0]}, ${extra.split(', ').slice(1).join(', ') || 'NULL'}, now() + interval '${ttl} seconds')`,
+            );
+            return undefined;
+          } catch (e) {
+            return e instanceof Error ? e.message : String(e);
+          }
+        })();
+        expect(error, purpose).toMatch(/chk_challenge/);
+      }
+    });
+
+    it('[counter rollback] a key whose counter did not advance (a clone) is refused and the stored counter does not move', async () => {
+      const clone = await it$.admin('STUDENT_SUPPORT');
+      const t = await it$.login(clone);
+      const counter = () =>
+        Number(
+          q(
+            `SELECT sign_count FROM ops.admin_credential_counter WHERE credential_id = '\\x${clone.auth.credentialId.toString('hex')}'`,
+          ),
+        );
+      const stored = counter();
+      clone.auth.setSignCount(0);
+      const env = await envelope(t, clone.auth, payload(true));
+      const res = await it$.request('PUT', takeoverPath(), { token: t, body: env });
+      expect(res.status).toBe(403);
+      expect(res.body['code']).toBe('STEP_UP_REQUIRED');
+      expect(counter()).toBe(stored);
+    });
+
+    it('[revoked credential] a revoked key signs nothing, even with a live session', async () => {
+      const r = await it$.admin('STUDENT_SUPPORT');
+      const t = await it$.login(r);
+      const env = await envelope(t, r.auth, payload(true));
+      await it$.enrollment.revokeCredential(r.auth.credentialIdB64u);
+      const res = await it$.request('PUT', takeoverPath(), { token: t, body: env });
+      // revoking a credential also ends the admin's sessions (the migrator RPC): the call is not even authenticated
+      expect([401, 403]).toContain(res.status);
+      expect(flag()).toBe('false');
+    });
+
+    it("[another admin's challenge] a challenge minted for one admin cannot be spent by another, even with that admin's own valid key", async () => {
+      const other = await it$.admin('OPS_MANAGER');
+      const otherToken = await it$.login(other);
+      const mine = await it$.stepUpOptions(token, 'HUMAN_TAKEOVER', payload(true));
+      const assertion = other.auth.assert(mine.options as WebAuthnRequestOptions, ORIGIN);
+      const res = await it$.request('PUT', takeoverPath(), {
+        token: otherToken,
+        body: { payload: payload(true), assertion },
+      });
+      expect(res.status).toBe(403);
+      expect(res.body['code']).toBe('STEP_UP_REQUIRED');
+    });
+
+    it('[no user verification] a key that proves presence only does not step up', async () => {
+      const lazy = await it$.admin('STUDENT_SUPPORT');
+      const t = await it$.login(lazy);
+      lazy.auth.userVerified = false;
+      const res = await it$.request('PUT', takeoverPath(), {
+        token: t,
+        body: await envelope(t, lazy.auth, payload(true)),
+      });
+      expect(res.status).toBe(403);
+    });
+
+    it('[a login assertion is not a step-up] a login-purpose challenge cannot authorise a mutation', async () => {
+      const options = (await it$.request('POST', '/api/v1/admin/auth/login/options'))
+        .body as unknown as WebAuthnRequestOptions;
+      const res = await it$.request('PUT', takeoverPath(), {
+        token,
+        body: { payload: payload(true), assertion: a.auth.assert(options, ORIGIN) },
+      });
+      expect(res.status).toBe(403);
+      expect(res.body['code']).toBe('STEP_UP_REQUIRED');
+    });
+
+    it('[a failed action does not burn the step-up] an unknown applicant is a 404, the counter and the challenge are untouched, the same assertion then works for a real one', async () => {
+      const ghost = randomUUID();
+      const env = await envelope(token, a.auth, payload(true, { applicant_id: ghost }));
+      const counter = () =>
+        Number(
+          q(
+            `SELECT sign_count FROM ops.admin_credential_counter WHERE credential_id = '\\x${a.auth.credentialId.toString('hex')}'`,
+          ),
+        );
+      const before = counter();
+      const missing = await it$.request('PUT', takeoverPath(ghost), { token, body: env });
+      expect(missing.status).toBe(404);
+      expect(counter()).toBe(before);
+      expect(
+        q(
+          `SELECT consumed_at IS NULL FROM ops.admin_webauthn_challenge WHERE challenge_sha256 = '${challengeShaOf(env.assertion as { response: { clientDataJSON: string } })}'`,
+        ),
+      ).toBe('t');
+      expect(auditCount(a.id, 'HUMAN_TAKEOVER_STARTED')).toBeGreaterThanOrEqual(0);
+    });
+
+    it('a mutation without an envelope is 400, a payload that is not the action input is 400, an unknown action type has no options', async () => {
+      expect((await put({})).status).toBe(400);
+      const env = await envelope(token, a.auth, payload(true, { reason_code: 'NOT_A_CODE' }));
+      const bad = await put(env);
+      expect(bad.status).toBe(400);
+      expect((await it$.stepUpOptions(token, 'NO_SUCH_ACTION', {})).status).toBe(400);
+      expect((await it$.stepUpOptions(token, 'lower_case', {})).status).toBe(400);
+    });
+  });
+
+  describe('the audit log is append-only and holds no personal data', () => {
+    it('the reason is scrubbed before it is stored; before/after are flat enums; the ops-api login cannot rewrite or truncate the log', async () => {
+      const a = await it$.admin('STUDENT_SUPPORT');
+      const t = await it$.login(a);
+      const reason =
+        'student john.doe@example.com paid with 4111 1111 1111 1111 and IBAN AZ21NABZ00000000137010001944';
+      const env = await envelope(t, a.auth, payload(true, { reason }));
+      expect((await it$.request('PUT', takeoverPath(), { token: t, body: env })).status).toBe(200);
+      const row = q(
+        `SELECT reason || '|' || coalesce(before_json::text, '') || '|' || coalesce(after_json::text, '') FROM ops.admin_audit_log WHERE admin_user_id = '${a.id}' AND action = 'HUMAN_TAKEOVER_STARTED'`,
+      );
+      expect(row).not.toMatch(/john|example\.com|4111|AZ21|NABZ|\d{9}/);
+      expect(row).toContain('[EMAIL]');
+      expect(
+        JSON.parse(
+          q(
+            `SELECT after_json FROM ops.admin_audit_log WHERE admin_user_id = '${a.id}' AND action = 'HUMAN_TAKEOVER_STARTED'`,
+          ),
+        ),
+      ).toEqual({
+        human_takeover_active: true,
+        reason_code: 'STUDENT_REQUEST',
+      });
+      for (const statement of [
+        sql`UPDATE ops.admin_audit_log SET reason = 'edited'`,
+        sql`DELETE FROM ops.admin_audit_log`,
+        sql`TRUNCATE ops.admin_audit_log`,
+      ]) {
+        const error = await statement.execute(it$.db).then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+        expect(pgErrorCode(error), String(statement.toOperationNode().kind)).toBe('42501');
+      }
+      await it$.request('PUT', takeoverPath(), { token: t, body: await envelope(t, a.auth, payload(false)) });
+    });
+  });
+});

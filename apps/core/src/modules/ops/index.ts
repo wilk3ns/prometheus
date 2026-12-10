@@ -6,6 +6,7 @@ export { incidentKey } from './app/incident.js';
 export type { Incident, IncidentKey, IncidentSinkPort, RefundRequestSummary } from './app/incident.js';
 export { TicketIncidentSink } from './infra/ticket-incident-sink.js';
 export {
+  ALERT_CLAIM_MS,
   TicketAlertDispatcher,
   type AlertReport,
   type AlertSink,

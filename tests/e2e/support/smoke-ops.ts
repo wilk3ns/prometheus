@@ -1,0 +1,119 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createConnection } from 'node:net';
+import { ROOT, StepFailed, waitFor, type Reply } from './smoke-kit.js';
+
+/** The ops-api of the smoke: its own port, never the public core's. */
+export const OPS_PORT = process.env['OPS_API_HTTP_PORT'] ?? '8788';
+export const OPS_BASE = `http://127.0.0.1:${OPS_PORT}`;
+export const OPS_ENTRY = `${ROOT}apps/core/dist/ops-server.js`;
+export const OPS_ADMIN_CLI = `${ROOT}apps/core/dist/cli/ops-admin.js`;
+/** The relying party and origin of the local profile (the defaults of `loadOpsApiConfig`): the soft authenticator signs for them. */
+export const OPS_ORIGIN = process.env['OPS_ORIGIN'] ?? 'https://ops.prometheusedu.eu';
+
+function password(name: string, fallback: string): string {
+  try {
+    return readFileSync(join(process.env['SECRETS_DIR'] ?? join(ROOT, '.secrets'), name), 'utf8').trim();
+  } catch {
+    return fallback;
+  }
+}
+
+const pg = (user: string, pw: string): string =>
+  `postgres://${user}:${encodeURIComponent(pw)}@${process.env['PG_HOST'] ?? 'localhost'}:${process.env['PG_PORT'] ?? '5432'}/${process.env['PG_DATABASE'] ?? 'prometheus'}`;
+
+/** The environment of the provisioning CLI (`migrator_local`, SET ROLE migrator by the tool) and of the ops-api (`ops_api_server`). */
+export const opsAdminCliEnv = (): NodeJS.ProcessEnv => ({
+  ...process.env,
+  INFRA_PROFILE: 'local',
+  OPS_ADMIN_DATABASE_URL: pg('migrator_local', password('migrator_local_db_password', 'dev_migrator_local')),
+});
+
+export const opsApiEnv = (): NodeJS.ProcessEnv => ({
+  ...process.env,
+  INFRA_PROFILE: 'local',
+  OPS_API_HTTP_PORT: OPS_PORT,
+  OPS_API_SERVER_DATABASE_URL: pg(
+    'ops_api_server',
+    password('ops_api_server_db_password', 'dev_ops_api_server'),
+  ),
+});
+
+const opsPortInUse = (): Promise<boolean> =>
+  new Promise((resolve) => {
+    const socket = createConnection({ host: '127.0.0.1', port: Number(OPS_PORT) });
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once('error', () => resolve(false));
+  });
+
+/** The built `ops-server.js` as a child process (a SECOND process next to the public core). */
+export class OpsApiProcess {
+  private tail = '';
+  private readonly proc: ChildProcess;
+
+  private constructor() {
+    this.proc = spawn(process.execPath, [OPS_ENTRY], {
+      cwd: ROOT,
+      env: opsApiEnv(),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const keep = (d: Buffer): void => {
+      this.tail = (this.tail + d.toString()).slice(-4_000);
+    };
+    this.proc.stdout?.on('data', keep);
+    this.proc.stderr?.on('data', keep);
+  }
+
+  static async start(): Promise<OpsApiProcess> {
+    if (await opsPortInUse())
+      throw new StepFailed(`port ${OPS_PORT} is already in use before the ops-api started`);
+    return new OpsApiProcess();
+  }
+
+  get output(): string {
+    return this.tail;
+  }
+
+  async waitHealthy(timeoutMs: number): Promise<void> {
+    await waitFor('ops-api /healthz', timeoutMs, async () => {
+      if (this.proc.exitCode !== null)
+        throw new StepFailed(
+          `ops-api exited (code ${this.proc.exitCode}); last output: ${this.tail.slice(-1_500)}`,
+        );
+      try {
+        return (await fetch(`${OPS_BASE}/healthz`)).ok ? true : undefined;
+      } catch {
+        return undefined;
+      }
+    });
+  }
+
+  stop(): void {
+    this.proc.kill();
+  }
+}
+
+export async function opsApi(
+  method: string,
+  path: string,
+  init: { token?: string; body?: unknown } = {},
+): Promise<Reply> {
+  const res = await fetch(`${OPS_BASE}${path}`, {
+    method,
+    headers: {
+      'content-type': 'application/json',
+      ...(init.token === undefined ? {} : { authorization: `Bearer ${init.token}` }),
+    },
+    ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+  });
+  const text = await res.text();
+  return {
+    status: res.status,
+    body: text === '' ? {} : (JSON.parse(text) as Record<string, unknown>),
+    headers: res.headers,
+  };
+}

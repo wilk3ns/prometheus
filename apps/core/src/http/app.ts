@@ -1,9 +1,6 @@
-import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
-import { getConnInfo } from '@hono/node-server/conninfo';
-import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
-import { AdmissionSeason, ApiError, ApplicantMatchInput, Iso2 } from '@prometheus/contracts';
+import { AdmissionSeason, ApplicantMatchInput, Iso2 } from '@prometheus/contracts';
 import type { EdgeContextPort } from '@prometheus/infra-ports';
 import {
   commerceRoutes,
@@ -34,8 +31,8 @@ import {
   type ProgramListingPort,
 } from '../modules/matching/index.js';
 import { readBody, readQuery } from './body.js';
-import type { AppContext, AppEnv, RouteSpec } from './context.js';
-import { apiErrorOf, problemResponse } from './problem.js';
+import { installCommonHttp } from './common.js';
+import type { AppEnv, RouteSpec } from './context.js';
 import { RouteTable } from './route-table.js';
 
 /**
@@ -97,38 +94,9 @@ export interface BuiltApp {
   readonly fetch: Hono<AppEnv>['fetch'];
 }
 
-function clientIp(c: AppContext, header: string | undefined): string | undefined {
-  if (header !== undefined) {
-    const v = c.req.header(header)?.split(',')[0]?.trim();
-    return v === undefined || v === '' ? undefined : v.slice(0, 64);
-  }
-  try {
-    return getConnInfo(c).remote.address;
-  } catch {
-    return undefined; // in-process requests (tests) have no socket
-  }
-}
-
 export function buildApp(deps: AppDeps): BuiltApp {
   const app = new Hono<AppEnv>();
-  app.use(async (c, next) => {
-    const traceId = randomUUID();
-    c.set('traceId', traceId);
-    c.set('clientIp', clientIp(c, deps.clientIpHeader));
-    c.set('auth', undefined);
-    await next();
-    c.header('x-trace-id', traceId);
-  });
-  app.onError((error, c) => {
-    const typed = apiErrorOf(error);
-    if (typed !== undefined) return problemResponse(c, typed);
-    if (error instanceof HTTPException && error.status === 413) {
-      return problemResponse(c, new ApiError('PAYLOAD_TOO_LARGE'));
-    }
-    console.error(JSON.stringify({ event: 'UNHANDLED_ERROR', error: error.name, traceId: c.get('traceId') }));
-    return problemResponse(c, new ApiError('INTERNAL'));
-  });
-  app.notFound((c) => problemResponse(c, new ApiError('NOT_FOUND')));
+  installCommonHttp(app, deps.clientIpHeader);
 
   app.get('/healthz', (c) => c.json({ status: 'ok' }));
 

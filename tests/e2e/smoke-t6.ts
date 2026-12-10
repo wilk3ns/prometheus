@@ -14,11 +14,12 @@
  *   s4 (M-A4) the Stage 8 Clean Handover ZIP: archive -> <= 5 min link -> independent reader -> expiry / timer -> U-2 -> exports bucket empty
  *   s5 (M-B1) the counselor over the real surfaces: a grounded Telegram answer, an injected card whose leaking drafts are blocked (static fallback), human takeover
  *            short-circuiting the model (replay cassettes synthesized from the exact calls; the hedge and the quotas are proved by the IT)
+ *   s7 (M-C1) the ops-api as a second process: enrollment CLI + soft authenticator -> WebAuthn login -> action-bound step-up (takeover) -> audit -> logout
  *   s6 (M-B2) fb + tel over the real core process: signed prompt, scrubbed comment, single-use parent cookie (410), the 3 s drain as `telemetry_writer`,
  *            413 / 400 gates, PTN (parent session, killed by PAID), analytics opt-out
  */
 import { createHash, createHmac, randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { copySha256, copyText, renderCopy } from '@prometheus/copy';
 import { ownCounselorCalls } from '../../apps/core/test/support/counselor-keys.js';
 import { signSvix } from '../../apps/core/src/modules/msg/domain/svix.js';
@@ -70,6 +71,14 @@ import {
 import { MUTE_TOKEN_TTL_MS, signMuteToken } from '../../apps/core/src/modules/msg/domain/mute-token.js';
 import { readStoreZip } from '../../apps/core/test/support/zip-reader.js';
 import { cassetteDirectory, exportKeys, putCleanObject } from './support/smoke-docs.js';
+import { SoftAuthenticator } from '@prometheus/infra-adapters/local';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { OPS_ADMIN_CLI, OPS_ORIGIN, OpsApiProcess, opsAdminCliEnv, opsApi } from './support/smoke-ops.js';
+
+type CreationOptions = Parameters<SoftAuthenticator['register']>[0];
+type RequestOptions = Parameters<SoftAuthenticator['assert']>[0];
 
 setSmokeTag('t6');
 const log = (line: string): void => console.log(`[smoke:t6] ${line}`);
@@ -1803,6 +1812,154 @@ async function stageS6(): Promise<void> {
   }
 }
 
+/**
+ * s7 (M-C1, TC-19 F-15): the ops-api as a SECOND process. The enrollment CLI creates an admin and enrolls a software authenticator's key (as the
+ * migrator); the admin logs in with a usernameless WebAuthn assertion (aud=ops session); a human takeover goes through the action-bound step-up
+ * (single use, bound to its exact payload), flips the thread flag and leaves ONE zero-PII audit row; replay, a tampered payload and a role the table
+ * refuses are all refused; the public core mounts no admin route.
+ */
+async function stageS7(): Promise<void> {
+  const email = `smoke.${randomUUID().slice(0, 8)}@example.test`;
+  const role = 'STUDENT_SUPPORT';
+  const auth = new SoftAuthenticator();
+  const dir = mkdtempSync(join(tmpdir(), 'ops-admin-'));
+  const applicant = randomUUID();
+  const ops = await OpsApiProcess.start();
+  try {
+    await step('s7.0 dev roles (ops_api_server) + an applicant the takeover can name', () => {
+      run(process.execPath, ['scripts/db.mjs', 'dev-roles']);
+      adminQuery(
+        `INSERT INTO identity.applicant (id, personal_email, email_canonical_hmac, identity_anchor_hmac)
+           VALUES ('${applicant}', 'smoke.s7.${applicant.slice(0, 8)}@example.test', '${'e'.repeat(63)}1', '${'f'.repeat(63)}1')`,
+      );
+    });
+    await step('s7.1 ops:admin create + enroll-start + (soft authenticator) + enroll-finish', () => {
+      const env = opsAdminCliEnv();
+      const cli = (...args: string[]): string => run(process.execPath, [OPS_ADMIN_CLI, ...args], env);
+      cli('create', '--email', email, '--name', 'Smoke Support', '--role', role);
+      const stateFile = join(dir, 'state.json');
+      cli('enroll-start', '--email', email, '--out', stateFile);
+      const state = JSON.parse(readFileSync(stateFile, 'utf8')) as { options: CreationOptions };
+      const responseFile = join(dir, 'response.json');
+      writeFileSync(responseFile, JSON.stringify(auth.register(state.options, OPS_ORIGIN)));
+      cli('enroll-finish', '--state', stateFile, '--response', responseFile);
+      check(!existsSync(stateFile), 'the single-use enrollment state file is destroyed');
+      check(
+        adminQuery(
+          `SELECT count(*) FROM ops.admin_credential c JOIN ops.admin_user u ON u.id = c.admin_user_id WHERE u.email = '${email}' AND u.mfa_enrolled_at IS NOT NULL`,
+        ) === '1',
+        'one credential, the admin marked enrolled',
+      );
+    });
+    await step('s7.2 start the ops-api (its own process, port 8788)', () => ops.waitHealthy(30_000));
+    let token = '';
+    await step(
+      's7.3 login: usernameless WebAuthn assertion -> aud=ops session; the public core mounts no admin route',
+      async () => {
+        const options = expectStatus(
+          await opsApi('POST', '/api/v1/admin/auth/login/options'),
+          200,
+          'login options',
+        );
+        const assertion = auth.assert(options.body as unknown as RequestOptions, OPS_ORIGIN);
+        const verify = expectStatus(
+          await opsApi('POST', '/api/v1/admin/auth/login/verify', { body: { assertion } }),
+          200,
+          'login verify',
+        );
+        token = String(verify.body['access_token']);
+        const me = expectStatus(await opsApi('GET', '/api/v1/admin/me', { token }), 200, 'me');
+        check(
+          me.body['role'] === role && JSON.stringify(me.body['amr']) === '["webauthn"]',
+          'role and amr',
+          me.body,
+        );
+        const publicCore = await fetch(`${BASE}/api/v1/admin/me`, {
+          headers: { authorization: `Bearer ${token}` },
+        }).catch(() => undefined);
+        check(
+          publicCore === undefined || publicCore.status === 404,
+          'a public core (if running) has no /api/v1/admin route',
+          publicCore?.status,
+        );
+      },
+    );
+    await step(
+      's7.4 step-up: HUMAN_TAKEOVER bound to its payload -> flag on, ONE audit row; replay and a tampered payload are 403',
+      async () => {
+        const payload = {
+          applicant_id: applicant,
+          active: true,
+          reason_code: 'STUDENT_REQUEST',
+          reason: 'student asked for a person',
+        };
+        const stepUp = async (p: Record<string, unknown>): Promise<unknown> => {
+          const options = expectStatus(
+            await opsApi('POST', '/api/v1/admin/step-up/options', {
+              token,
+              body: { action_type: 'HUMAN_TAKEOVER', payload: p },
+            }),
+            200,
+            'step-up options',
+          );
+          return auth.assert(options.body as unknown as RequestOptions, OPS_ORIGIN);
+        };
+        const path = `/api/v1/admin/applicants/${applicant}/takeover`;
+        const assertion = await stepUp(payload);
+        const done = expectStatus(
+          await opsApi('PUT', path, { token, body: { payload, assertion } }),
+          200,
+          'takeover',
+        );
+        check(done.body['active'] === true && done.body['changed'] === true, 'takeover applied', done.body);
+        check(
+          adminQuery(
+            `SELECT human_takeover_active FROM msg.conversation_thread WHERE applicant_id = '${applicant}'`,
+          ) === 't',
+          'the thread flag is on',
+        );
+        check(
+          adminQuery(
+            `SELECT count(*) FROM ops.admin_audit_log WHERE action = 'HUMAN_TAKEOVER_STARTED' AND target_id = '${applicant}' AND step_up_challenge_sha256 IS NOT NULL`,
+          ) === '1',
+          'one audit row bound to the step-up challenge',
+        );
+        expectStatus(
+          await opsApi('PUT', path, { token, body: { payload, assertion } }),
+          403,
+          'replay of a spent step-up',
+        );
+        const forged = { ...payload, active: false };
+        expectStatus(
+          await opsApi('PUT', path, { token, body: { payload: forged, assertion: await stepUp(payload) } }),
+          403,
+          'a payload other than the signed one',
+        );
+        const off = { ...payload, active: false };
+        expectStatus(
+          await opsApi('PUT', path, { token, body: { payload: off, assertion: await stepUp(off) } }),
+          200,
+          'hand back',
+        );
+        check(
+          adminQuery(
+            `SELECT human_takeover_active FROM msg.conversation_thread WHERE applicant_id = '${applicant}'`,
+          ) === 'f',
+          'the thread flag is off again',
+        );
+      },
+    );
+    await step('s7.5 logout ends the session at once', async () => {
+      expectStatus(await opsApi('POST', '/api/v1/admin/auth/logout', { token }), 204, 'logout');
+      expectStatus(await opsApi('GET', '/api/v1/admin/me', { token }), 401, 'a revoked session');
+    });
+  } finally {
+    ops.stop();
+    rmSync(dir, { recursive: true, force: true });
+    await sleep(300);
+  }
+}
+
 /** The stage registry: a sub-milestone appends its stage here, in order. */
 const STAGES: ReadonlyArray<{ readonly id: string; readonly run: () => Promise<void> }> = [
   { id: 's0', run: stageS0 },
@@ -1813,6 +1970,7 @@ const STAGES: ReadonlyArray<{ readonly id: string; readonly run: () => Promise<v
   { id: 's4', run: stageS4 },
   { id: 's5', run: stageS5 },
   { id: 's6', run: stageS6 },
+  { id: 's7', run: stageS7 },
 ];
 
 async function main(): Promise<void> {

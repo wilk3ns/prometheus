@@ -1,0 +1,100 @@
+import { z } from 'zod';
+import { ConfigError } from './env.js';
+import { loadOpsConfig, type OpsConfig } from './ops.js';
+
+/**
+ * Configuration of the ops-api process (`apps/core/src/ops-server.ts`, TC-19 F-04). Its own LOGIN (`ops_api_server`: inherits `app_core` and
+ * `ops_api`, holds NO membership of `ops_admin`) comes from `OPS_API_SERVER_DATABASE_URL` (the interim refund CLI's `OPS_API_DATABASE_URL` login holds `ops_admin`; this one must not); it shares NOTHING with the public core's
+ * `DATABASE_URL`. The WebAuthn relying party is `ops.<PUBLIC_BASE_DOMAIN>` and the one allowed origin is `https://ops.<PUBLIC_BASE_DOMAIN>`.
+ */
+const OpsApiEnv = z.object({
+  INFRA_PROFILE: z.enum(['local', 'azure']),
+  OPS_API_SERVER_DATABASE_URL: z.string().min(1),
+  OPS_API_HTTP_PORT: z.coerce.number().int().min(1024).max(65535).default(8788),
+  VALKEY_URL: z.url({ protocol: /^rediss?$/ }),
+  PUBLIC_BASE_DOMAIN: z
+    .string()
+    .regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/, {
+      message: 'must be a lower-case DNS name',
+    })
+    .default('prometheusedu.eu'),
+  /** Overrides the allowed origin (`https://ops.<domain>`); a local browser console on another port needs it. */
+  OPS_ORIGIN: z.url({ protocol: /^https?$/ }).optional(),
+  CLIENT_IP_HEADER: z
+    .string()
+    .regex(/^[a-z][a-z0-9-]*$/i)
+    .optional(),
+});
+
+export interface OpsApiConfig {
+  readonly infraProfile: 'local' | 'azure';
+  readonly postgres: OpsConfig['postgres'];
+  readonly secretsDir: string;
+  readonly httpPort: number;
+  readonly valkeyUrl: string;
+  readonly publicBaseDomain: string;
+  /** `ops.<publicBaseDomain>`. */
+  readonly rpId: string;
+  /** The only origin an admin assertion may come from. */
+  readonly origin: string;
+  readonly clientIpHeader: string | undefined;
+}
+
+export function loadOpsApiConfig(env: Readonly<Record<string, string | undefined>>): OpsApiConfig {
+  const parsed = OpsApiEnv.safeParse(env);
+  if (!parsed.success)
+    throw new ConfigError(parsed.error.issues.map((i) => `${i.path.join('.') || 'env'}: ${i.message}`));
+  const e = parsed.data;
+  if (e.INFRA_PROFILE === 'azure' && !e.VALKEY_URL.startsWith('rediss://'))
+    throw new ConfigError(['VALKEY_URL: production Valkey requires TLS (rediss://)']);
+  const ops = loadOpsConfig({ ...env, OPS_DATABASE_URL: e.OPS_API_SERVER_DATABASE_URL });
+  if (['ops_local', 'ops_admin', 'ops_api_login'].includes(ops.postgres.user))
+    throw new ConfigError([
+      'OPS_API_SERVER_DATABASE_URL: the ops-api connects as its own LOGIN (ops_api_server), never as an ops_admin member',
+    ]);
+  return {
+    infraProfile: e.INFRA_PROFILE,
+    postgres: ops.postgres,
+    secretsDir: ops.secretsDir,
+    httpPort: e.OPS_API_HTTP_PORT,
+    valkeyUrl: e.VALKEY_URL,
+    publicBaseDomain: e.PUBLIC_BASE_DOMAIN,
+    rpId: `ops.${e.PUBLIC_BASE_DOMAIN}`,
+    origin: (e.OPS_ORIGIN ?? `https://ops.${e.PUBLIC_BASE_DOMAIN}`).replace(/\/$/, ''),
+    clientIpHeader: e.CLIENT_IP_HEADER,
+  };
+}
+
+const OpsAdminCliEnv = z.object({
+  INFRA_PROFILE: z.enum(['local', 'azure']),
+  OPS_ADMIN_DATABASE_URL: z.string().min(1),
+  PUBLIC_BASE_DOMAIN: OpsApiEnv.shape.PUBLIC_BASE_DOMAIN,
+  OPS_ORIGIN: OpsApiEnv.shape.OPS_ORIGIN,
+});
+
+export interface OpsAdminCliConfig {
+  readonly postgres: OpsConfig['postgres'];
+  readonly rpId: string;
+  readonly origin: string;
+}
+
+/**
+ * Configuration of `pnpm ops:admin` (TC-19 F-15): the provisioning LOGIN (`OPS_ADMIN_DATABASE_URL`, `migrator_local` locally: it may SET ROLE
+ * migrator and holds nothing else) and the same relying party and origin as the ops-api, so an enrolled key verifies at login.
+ */
+export function loadOpsAdminCliConfig(env: Readonly<Record<string, string | undefined>>): OpsAdminCliConfig {
+  const parsed = OpsAdminCliEnv.safeParse(env);
+  if (!parsed.success)
+    throw new ConfigError(parsed.error.issues.map((i) => `${i.path.join('.') || 'env'}: ${i.message}`));
+  const e = parsed.data;
+  const ops = loadOpsConfig({
+    ...env,
+    OPS_DATABASE_URL: e.OPS_ADMIN_DATABASE_URL,
+    SECRETS_DIR: env['SECRETS_DIR'] ?? '/',
+  });
+  return {
+    postgres: ops.postgres,
+    rpId: `ops.${e.PUBLIC_BASE_DOMAIN}`,
+    origin: (e.OPS_ORIGIN ?? `https://ops.${e.PUBLIC_BASE_DOMAIN}`).replace(/\/$/, ''),
+  };
+}
