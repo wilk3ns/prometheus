@@ -169,3 +169,37 @@ describe('[T6-M-B2-C1][M-1] scrubber bypasses are closed', () => {
     expect(redactSensitiveText('pro_2027').kinds).toEqual(['FIN']);
   });
 });
+
+/**
+ * [T6 M-C1 first commit][reviewer M-B2 C2 N-1][guardrails: FIN-FB-01, analytics zero-PII] a percent-encoded route is decoded (twice at most) before
+ * anything reads it, so `%20` and `%2540` cannot carry an identifier past the detector; what still holds an escape after two passes, or is not a
+ * valid escape at all, is not stored (`null`).
+ */
+describe('[T6-M-C1][N-1] normalizeRoutePath decodes percent-escapes before the detector reads the path', () => {
+  it.each<[string, string, SensitiveKind]>([
+    ['/x/4111%201111%201111%201111', '/x/4111 1111 1111 1111', 'CARD'],
+    ['/search/passport%20A12345678', '/search/passport A12345678', 'PASSPORT'],
+    ['/x/john%2540example.com', '/x/john@example.com', 'EMAIL'],
+    ['/x/john%40example.com', '/x/john@example.com', 'EMAIL'],
+  ])('%s is read as %s', (input, decoded, kind) => {
+    const path = normalizeRoutePath(input);
+    expect(path).toBe(decoded);
+    expect(kindsOf(path ?? '')).toContain(kind);
+  });
+
+  it.each(['/x/john%252540example.com', '/x/%E0%A4%A', '/x/50%', '/x/%zz'])(
+    '%s is not stored (still escaped after two passes, or not a valid escape)',
+    (input) => {
+      expect(normalizeRoutePath(input)).toBeNull();
+    },
+  );
+
+  it('an encoded query delimiter does not smuggle a query past the drop', () => {
+    expect(normalizeRoutePath('/wiki/a%3Ftoken=abc')).toBe('/wiki/a');
+    expect(normalizeRoutePath('/wiki/a%23frag')).toBe('/wiki/a');
+  });
+
+  it('CONTROL: a path without an escape is unchanged', () => {
+    expect(normalizeRoutePath('/wiki/programs/polimi-cs')).toBe('/wiki/programs/polimi-cs');
+  });
+});

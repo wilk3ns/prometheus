@@ -120,6 +120,28 @@ describe('[T6-M-B2] telemetry wire contract', () => {
   });
 });
 
+describe('[T6-M-C1][reviewer N-1] a percent-encoded telemetry path', () => {
+  it.each(['/x/4111%201111%201111%201111', '/search/passport%20A12345678', '/x/john%2540example.com'])(
+    '%s is refused like its decoded form',
+    (path) => {
+      expect(() => assertZeroPiiOrSecrets(batch({}, { path }))).toThrow(TelemetryRejectedError);
+      expect(() => assertZeroPiiOrSecrets(batch({ landing_path: path }))).toThrow(TelemetryRejectedError);
+    },
+  );
+
+  it('a triple-encoded path is stored as NULL, never as text', () => {
+    const b = batch({ landing_path: '/x/a%252540b.co' }, { path: '/x/a%252540b.co' });
+    const r = recordOf(b, b.events[0]!, {
+      now: NOW,
+      applicantId: null,
+      isParentSession: false,
+      countryIso2: 'AZ',
+    });
+    expect(r.session.landingPathNorm).toBeNull();
+    expect(r.event.pathNorm).toBeNull();
+  });
+});
+
 describe('[T6-M-B2] assertZeroPiiOrSecrets / authority', () => {
   it('a clean batch passes', () => {
     expect(() => assertZeroPiiOrSecrets(batch())).not.toThrow();

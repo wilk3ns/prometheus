@@ -30,6 +30,7 @@ export function scrubFeedbackComment(raw: string | undefined): string | null {
 export function scrubFeedbackRoute(raw: string | undefined): string | null {
   if (raw === undefined) return null;
   const normalized = normalizeRoutePath(raw);
+  if (normalized === null) return null;
   // the normaliser's own placeholder for a pay-link capability is the redaction, not a link to redact again
   const head = normalized.endsWith(PAY_LINK_PLACEHOLDER)
     ? normalized.slice(0, -PAY_LINK_PLACEHOLDER.length)

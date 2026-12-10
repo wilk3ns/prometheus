@@ -57,10 +57,13 @@ export function assertZeroPiiOrSecrets(batch: TelemetryBatch): void {
     ...(batch.landing_path === undefined ? [] : [batch.landing_path]),
     ...batch.events.flatMap((e) => (e.path === undefined ? [] : [e.path])),
   ];
-  for (const path of paths)
+  for (const path of paths) {
+    // a path the normaliser cannot read (over-encoded, invalid escape) is stored as NULL: there is nothing to leak
+    const normalized = normalizeRoutePath(path);
     // `/p/[REDACTED]` is the normaliser's own placeholder for a pay-link capability: it is the redaction, not a leak
-    if (containsSensitiveText(normalizeRoutePath(path).replace('/p/[REDACTED]', '/p')))
+    if (normalized !== null && containsSensitiveText(normalized.replace('/p/[REDACTED]', '/p')))
       throw new TelemetryRejectedError('PII_OR_SECRET');
+  }
 }
 
 /** A client can never state server authority, and the server-only names are not the client's to send. */

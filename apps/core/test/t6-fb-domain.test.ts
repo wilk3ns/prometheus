@@ -531,6 +531,27 @@ describe('[T6-M-B2-C1][reviewer H-1] scrubFeedbackRoute', () => {
   });
 });
 
+describe('[T6-M-C1][reviewer N-1] scrubFeedbackRoute reads a percent-encoded route', () => {
+  it.each([
+    ['/x/4111%201111%201111%201111', '/x/[CARD]'],
+    ['/x/john%2540example.com', '/x/[EMAIL]'],
+    ['/x/john%40example.com', '/x/[EMAIL]'],
+  ])('%s is stored as %s', (route, stored) => {
+    expect(scrubFeedbackRoute(route)).toBe(stored);
+  });
+
+  it('a passport number in an encoded path does not reach the store', () => {
+    const stored = scrubFeedbackRoute('/search/passport%20A12345678');
+    expect(stored).not.toContain('A12345678');
+    expect(stored).not.toContain('%');
+  });
+
+  it('a triple-encoded or malformed escape is not stored at all', () => {
+    expect(scrubFeedbackRoute('/x/john%252540example.com')).toBeNull();
+    expect(scrubFeedbackRoute('/x/%zz')).toBeNull();
+  });
+});
+
 describe('[T6-M-B2-C1][reviewer M-6] FeedbackUpkeep', () => {
   it('purges expired parent tokens once per cluster-hour (the cooldown is claimed first)', async () => {
     const store = new MemoryStore();

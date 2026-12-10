@@ -2,6 +2,9 @@
  * The one normaliser of a page route before it is stored (feedback `route`, telemetry `path_norm`, session `landing_path_norm`): the query
  * string and the fragment are dropped (they carry magic-link and capability tokens), a parent-pay capability path `/p/<token>` becomes
  * `/p/[REDACTED]`, and every segment that is an identifier (UUID, a run of digits, a long token) becomes a placeholder. 256 characters at most.
+ *
+ * Percent-escapes are decoded (twice at most, so `%2540` is read as `@`) BEFORE the segments are read, because the detector that runs on the result
+ * reads text, not escapes. A path that still holds an escape after two passes, or holds an invalid one, is not understood: `null`, never stored.
  */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
@@ -14,11 +17,30 @@ function normaliseSegment(segment: string): string {
   return segment;
 }
 
-export function normalizeRoutePath(input: string): string {
+const ESCAPE = /%[0-9a-f]{2}/iu;
+const MAX_DECODE_PASSES = 2;
+
+/** `null` when the path is not valid percent-encoding or is encoded more than twice over. */
+function decodeEscapes(path: string): string | null {
+  let out = path;
+  try {
+    for (let pass = 0; pass < MAX_DECODE_PASSES && out.includes('%'); pass += 1)
+      out = decodeURIComponent(out);
+  } catch {
+    return null;
+  }
+  return out.includes('%') && ESCAPE.test(out) ? null : out;
+}
+
+export function normalizeRoutePath(input: string): string | null {
   let path = input.trim();
   // an absolute URL keeps its path only
   path = path.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/iu, '');
   path = path.split(/[?#]/u)[0] ?? '';
+  const decoded = decodeEscapes(path);
+  if (decoded === null) return null;
+  // an encoded `?` or `#` is a delimiter once decoded: what follows is dropped like any query
+  path = decoded.split(/[?#]/u)[0] ?? '';
   if (!path.startsWith('/')) path = `/${path}`;
   const segments = path.split('/').slice(1);
   const out: string[] = [];
