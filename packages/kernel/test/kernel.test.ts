@@ -21,6 +21,14 @@ describe('[T1-G1] kernel', () => {
     expect(isSha256Hex('XYZ')).toBe(false);
   });
 
+  it('[T6-M-C1][N-c] canonicalJson refuses a hostile nesting with a typed error, not a stack overflow', () => {
+    const nest = (depth: number): unknown =>
+      Array.from({ length: depth }).reduce<unknown>((inner) => [inner], 1);
+    expect(() => canonicalJson(nest(10_000))).toThrow(CanonicalJsonError);
+    expect(() => canonicalJson(nest(200_000))).toThrow(CanonicalJsonError);
+    expect(canonicalJson(nest(32))).toBe(`${'['.repeat(32)}1${']'.repeat(32)}`);
+  });
+
   it('canonicalJson sorts keys recursively and rejects unstable values', () => {
     expect(canonicalJson({ b: 1, a: [true, null, { d: 'x', c: 2 }] })).toBe(
       '{"a":[true,null,{"c":2,"d":"x"}],"b":1}',

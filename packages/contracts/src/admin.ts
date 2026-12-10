@@ -38,16 +38,36 @@ export type WebAuthnAssertion = z.infer<typeof WebAuthnAssertion>;
 export const AdminLoginVerifyRequest = z.strictObject({ assertion: WebAuthnAssertion });
 export type AdminLoginVerifyRequest = z.infer<typeof AdminLoginVerifyRequest>;
 
+/** A step-up payload is a small flat-ish object (an action's own input): at most 8 levels deep and 200 nodes. Walked iteratively, so a hostile nesting cannot overflow the stack. */
+export const STEP_UP_PAYLOAD_MAX_DEPTH = 8;
+export const STEP_UP_PAYLOAD_MAX_NODES = 200;
+
+function withinPayloadBounds(root: unknown): boolean {
+  const stack: Array<{ value: unknown; depth: number }> = [{ value: root, depth: 1 }];
+  let nodes = 0;
+  for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
+    nodes += 1;
+    if (nodes > STEP_UP_PAYLOAD_MAX_NODES || next.depth > STEP_UP_PAYLOAD_MAX_DEPTH) return false;
+    if (typeof next.value === 'object' && next.value !== null)
+      for (const child of Object.values(next.value)) stack.push({ value: child, depth: next.depth + 1 });
+  }
+  return true;
+}
+
+export const StepUpPayload = z.record(z.string(), z.unknown()).refine(withinPayloadBounds, {
+  message: `payload is at most ${STEP_UP_PAYLOAD_MAX_DEPTH} levels deep and ${STEP_UP_PAYLOAD_MAX_NODES} nodes`,
+});
+
 export const StepUpOptionsRequest = z.strictObject({
   action_type: StepUpActionType,
   /** The exact payload the admin is about to submit; its canonical-JSON hash is bound into the challenge. */
-  payload: z.record(z.string(), z.unknown()),
+  payload: StepUpPayload,
 });
 export type StepUpOptionsRequest = z.infer<typeof StepUpOptionsRequest>;
 
 /** The envelope of every step-up route: the payload (the action's own input) and the assertion that signed its hash. */
 export const StepUpEnvelope = z.strictObject({
-  payload: z.record(z.string(), z.unknown()),
+  payload: StepUpPayload,
   assertion: WebAuthnAssertion,
 });
 export type StepUpEnvelope = z.infer<typeof StepUpEnvelope>;

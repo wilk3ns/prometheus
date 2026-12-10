@@ -33,12 +33,45 @@ export class AuditPiiError extends Error {
 }
 
 const CODE = /^[A-Z][A-Z0-9_]{2,63}$/;
-/** A UUID or a SHA-256 hex digest is an opaque identifier, not text: the personal-data detector (which reads digit runs and identifier shapes) must not be asked about it. */
-const OPAQUE_ID = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{64})$/i;
-const holdsPersonalData = (value: string): boolean => !OPAQUE_ID.test(value) && containsSensitiveText(value);
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
+const ENUM_TOKEN = /^[A-Z][A-Z0-9_]{1,63}$/;
 const KEY = /^[a-z][a-z0-9_]{0,47}$/;
 const MAX_KEYS = 16;
-const MAX_VALUE_CHARS = 128;
+const MAX_INT = 1_000_000;
+const MAX_REASON_CHARS = 500;
+
+/**
+ * The audit state is an ALLOWLIST typed by key: the NAME of a key says what its value may be, and a value that is not that type is refused. There is
+ * no free string anywhere: a value cannot carry a name, an e-mail, a number or a hex-encoded anything past a type that is not meant for it.
+ *   `*_id`      a UUID                         `*_sha256`   a SHA-256 digest (64 hex; the only place hex is accepted: a known digest field)
+ *   `*_at`      an ISO-8601 UTC instant        `*_code`, `*_status`, `*_state`, `*_kind`, `*_type`, `*_role`, `*_decision`   an enum token
+ *   `*_count`, `*_seconds`, `*_days`, `*_version`   an integer from 0 to 1 000 000 (so never a card number)
+ * and any key may hold a boolean or `null` (neither can carry text). An enum token is also read by the personal-data detector, because
+ * `AZE12345678` is a well-formed token. Every other key is refused: add a suffix HERE, with its type, when a mutation needs a new kind of state.
+ */
+type ValueCheck = (value: string | number) => boolean;
+const isEnumToken: ValueCheck = (v) =>
+  typeof v === 'string' && ENUM_TOKEN.test(v) && !containsSensitiveText(v);
+const isBoundedInt: ValueCheck = (v) =>
+  typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && v <= MAX_INT;
+const isString =
+  (test: RegExp): ValueCheck =>
+  (v) =>
+    typeof v === 'string' && test.test(v);
+
+const KEY_TYPES: ReadonlyArray<readonly [suffixes: readonly string[], check: ValueCheck]> = [
+  [['_id'], isString(UUID)],
+  [['_sha256'], isString(SHA256_HEX)],
+  [['_at'], isString(ISO_INSTANT)],
+  [['_code', '_status', '_state', '_kind', '_type', '_role', '_decision'], isEnumToken],
+  [['_count', '_seconds', '_days', '_version'], isBoundedInt],
+];
+
+function checkFor(key: string): ValueCheck | undefined {
+  return KEY_TYPES.find(([suffixes]) => suffixes.some((suffix) => key.endsWith(suffix)))?.[1];
+}
 
 function cleanState(label: string, state: AuditState | undefined): AuditState | null {
   if (state === undefined) return null;
@@ -46,12 +79,11 @@ function cleanState(label: string, state: AuditState | undefined): AuditState | 
   if (entries.length > MAX_KEYS) throw new AuditPiiError(`${label}: more than ${MAX_KEYS} keys`);
   for (const [key, value] of entries) {
     if (!KEY.test(key)) throw new AuditPiiError(`${label}: key '${key.slice(0, 20)}' is not a flat enum key`);
-    if (typeof value === 'string') {
-      if (value.length > MAX_VALUE_CHARS) throw new AuditPiiError(`${label}.${key}: value too long`);
-      if (holdsPersonalData(value)) throw new AuditPiiError(`${label}.${key}: value holds personal data`);
-    } else if (typeof value === 'number' && !Number.isFinite(value)) {
-      throw new AuditPiiError(`${label}.${key}: not a finite number`);
-    }
+    if (value === null || typeof value === 'boolean') continue;
+    const check = checkFor(key);
+    if (check === undefined)
+      throw new AuditPiiError(`${label}.${key}: no value type is allowed for this key`);
+    if (!check(value)) throw new AuditPiiError(`${label}.${key}: value is not of the type its key allows`);
   }
   return state;
 }
@@ -59,15 +91,11 @@ function cleanState(label: string, state: AuditState | undefined): AuditState | 
 export function cleanAudit(draft: AuditDraft): CleanAudit {
   if (!CODE.test(draft.action)) throw new AuditPiiError('action is not a code');
   if (!CODE.test(draft.targetType)) throw new AuditPiiError('targetType is not a code');
-  if (
-    draft.targetId.length === 0 ||
-    draft.targetId.length > MAX_VALUE_CHARS ||
-    holdsPersonalData(draft.targetId)
-  )
-    throw new AuditPiiError('targetId is empty, too long or holds personal data');
+  if (!UUID.test(draft.targetId)) throw new AuditPiiError('targetId is not a UUID');
   // the staff's own note is free text: scrubbed (digit-free tokens), never trusted
   const reason = redactSensitiveText(draft.reason).text.replace(/\s+/g, ' ').trim();
-  if (reason.length < 3 || reason.length > 500) throw new AuditPiiError('reason must be 3 to 500 characters');
+  if (reason.length < 3 || reason.length > MAX_REASON_CHARS)
+    throw new AuditPiiError(`reason must be 3 to ${MAX_REASON_CHARS} characters`);
   return {
     action: draft.action,
     targetType: draft.targetType,

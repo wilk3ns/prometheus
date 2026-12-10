@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { ADMIN_ROLES } from '@prometheus/contracts';
+import { ADMIN_ROLES, StepUpEnvelope, StepUpOptionsRequest } from '@prometheus/contracts';
 import { OPS_KEY_PREFIX, isStaffMessageKey, staffMessageKey } from '../src/modules/msg/index.js';
 import {
   ADMIN_ROUTES,
@@ -115,10 +115,10 @@ describe('[T6-M-C1] the audit draft is clean or it is not written', () => {
     }
     const clean = cleanAudit({
       ...base,
-      before: { on: false },
-      after: { on: true, code: 'STUDENT_REQUEST', n: 3 },
+      before: { human_takeover_active: false },
+      after: { human_takeover_active: true, reason_code: 'STUDENT_REQUEST', retry_count: 3 },
     });
-    expect(clean.before).toEqual({ on: false });
+    expect(clean.before).toEqual({ human_takeover_active: false });
     expect(clean.reason).toBe('student asked for a person');
     const scrubbed = cleanAudit({ ...base, reason: 'mail john@example.com about 4111 1111 1111 1111' });
     expect(scrubbed.reason).toBe('mail [EMAIL] about [CARD]');
@@ -135,9 +135,60 @@ describe('[T6-M-C1] the audit draft is clean or it is not written', () => {
     ],
     ['a non-code action', { ...base, action: 'lower case' }],
     ['a reason that is nothing', { ...base, reason: '  ' }],
-    ['an over-long value', { ...base, after: { v: 'x'.repeat(129) } }],
+    ['an over-long value', { ...base, after: { v_code: 'X'.repeat(65) } }],
+    ['a non-UUID target id', { ...base, targetId: 'not-a-uuid' }],
+    ['a 64-hex target id', { ...base, targetId: 'a'.repeat(64) }],
   ])('refuses %s (AuditPiiError aborts the mutation)', (_name, draft) => {
     expect(() => cleanAudit(draft)).toThrow(AuditPiiError);
+  });
+});
+
+/**
+ * [T6 M-C1 cycle 2][reviewer M-2][guardrails: G8 append-only zero-PII admin_audit_log] the audit state is an allowlist typed by key: hex is accepted
+ * only in a `*_sha256` key, a number only in a bounded-integer key, a UUID only in `*_id`; everything else is refused.
+ */
+describe('[T6-M-C1][M-2] the audit state is typed by key', () => {
+  const base = {
+    action: 'HUMAN_TAKEOVER_STARTED',
+    targetType: 'APPLICANT_THREAD',
+    targetId: randomUUID(),
+    reason: 'student asked for a person',
+  };
+  const hexOfEmail = Buffer.from('kamran.qurbanli@gmail.com').toString('hex').padEnd(64, '0');
+
+  it('accepts one value of every allowed type', () => {
+    const after = {
+      thread_id: randomUUID(),
+      payload_sha256: 'a'.repeat(64),
+      ended_at: '2026-12-10T10:00:00.000Z',
+      reason_code: 'STUDENT_REQUEST',
+      item_count: 7,
+      human_takeover_active: true,
+      previous_status: null,
+    };
+    expect(cleanAudit({ ...base, after }).after).toEqual(after);
+  });
+
+  it.each<[string, Record<string, string | number | boolean | null>]>([
+    ['a 64-hex encoded e-mail in a non-digest key', { note: hexOfEmail }],
+    ['the same hex in an enum key', { reason_code: hexOfEmail }],
+    ['a numeric card number in a non-numeric key', { n: 4111111111111111 }],
+    ['a numeric card number in a count key', { item_count: 4111111111111111 }],
+    ['a negative count', { item_count: -1 }],
+    ['a fractional count', { item_count: 1.5 }],
+    ['a digest of the wrong length', { payload_sha256: 'a'.repeat(63) }],
+    ['a UUID in a non-id key', { note: randomUUID() }],
+    ['free text in an id key', { thread_id: 'john@example.com' }],
+    ['free text in an enum key', { reason_code: 'john@example.com' }],
+    ['a lower-case token in an enum key', { reason_code: 'student_request' }],
+    ['an AZE passport as an enum token', { reason_code: 'AZE12345678' }],
+    ['an IBAN as an enum token', { reason_code: 'AZ21NABZ00000000137010001944' }],
+    ['a timestamp with free text', { ended_at: '2026-12-10 john' }],
+    ['an unknown key with a string', { who: 'STUDENT' }],
+    ['an unknown key with a number', { amount: 5 }],
+  ])('refuses %s', (_name, after) => {
+    expect(() => cleanAudit({ ...base, after })).toThrow(AuditPiiError);
+    expect(() => cleanAudit({ ...base, before: after })).toThrow(AuditPiiError);
   });
 });
 
@@ -189,5 +240,29 @@ describe('[T6-M-C1] ops:admin command line', () => {
       ['--bogus'],
     ])
       expect(() => parseOpsAdminArgs(bad)).toThrow(OpsAdminUsageError);
+  });
+});
+
+/** [T6 M-C1 cycle 2][reviewer N-c] a nested payload is bounded at the wire, BEFORE canonical_json hashes it. */
+describe('[T6-M-C1][N-c] step-up payloads are bounded in depth and size', () => {
+  const nest = (depth: number): Record<string, unknown> =>
+    Array.from({ length: depth }).reduce<Record<string, unknown>>((inner) => ({ a: inner }), {});
+  const request = (payload: unknown) => ({ action_type: 'HUMAN_TAKEOVER', payload });
+
+  it('accepts a shallow payload and refuses a 5 000-level nesting and a 64 KB nested-array payload', () => {
+    expect(
+      StepUpOptionsRequest.safeParse(request({ applicant_id: randomUUID(), active: true })).success,
+    ).toBe(true);
+    expect(StepUpOptionsRequest.safeParse(request(nest(5_000))).success).toBe(false);
+    expect(StepUpOptionsRequest.safeParse(request(nest(9))).success).toBe(false);
+    expect(
+      StepUpOptionsRequest.safeParse(request({ list: Array.from({ length: 201 }, () => 1) })).success,
+    ).toBe(false);
+    const arrays = JSON.parse(`${'['.repeat(30_000)}${']'.repeat(30_000)}`) as unknown;
+    expect(StepUpEnvelope.safeParse({ payload: { x: arrays }, assertion: {} }).success).toBe(false);
+  });
+
+  it('payloadSha256 itself throws a typed error on a pathological nesting (never a RangeError)', () => {
+    expect(() => payloadSha256(nest(200_000))).toThrow(/nesting deeper/);
   });
 });
