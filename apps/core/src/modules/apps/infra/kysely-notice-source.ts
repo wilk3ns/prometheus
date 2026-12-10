@@ -115,32 +115,25 @@ export class KyselyNoticeSource implements NoticeSource {
   }
 
   async docIssue(documentId: string): Promise<DocIssueData | null> {
+    // the vault says why a document was refused (its string reason codes): this module never opens the report itself (architect M-C1 C1 F-E)
     const r = await this.db
-      .selectFrom('vault.document as d')
+      .selectFrom('vault.document_issue_facts_v as d')
       .innerJoin('identity.applicant as p', 'p.id', 'd.applicant_id')
       .select([
         'p.id as applicant_id',
         'd.document_type',
-        'd.report_json',
+        'd.reason_codes',
         'p.personal_email',
         'p.preferred_language',
       ])
-      .where('d.id', '=', documentId)
+      .where('d.document_id', '=', documentId)
       .executeTakeFirst();
-    if (r === undefined) return null;
-    const report: unknown = r.report_json;
-    const codes =
-      typeof report === 'object' &&
-      report !== null &&
-      'reason_codes' in report &&
-      Array.isArray(report.reason_codes)
-        ? report.reason_codes.filter((x): x is string => typeof x === 'string')
-        : [];
+    if (r === undefined || r.document_type === null) return null;
     return {
       applicantId: r.applicant_id,
       recipient: recipientOf(r.personal_email, r.preferred_language),
       documentType: r.document_type,
-      reasonCodes: codes,
+      reasonCodes: r.reason_codes ?? [],
     };
   }
 }

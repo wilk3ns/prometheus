@@ -506,17 +506,16 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
         .where('requirement_code', '=', item.requirement_code)
         .executeTakeFirstOrThrow();
       const strictest = parseConstraints(group.strictest_constraints_json);
+      // the vault says what its documents are: a validated document with a clean blob, its size, mime, expiry and page count (architect M-C1 C1 F-E)
       const docs = await trx
-        .selectFrom('vault.document')
-        .select(['id', 'size_bytes', 'mime', 'report_json', 'expires_on'])
+        .selectFrom('vault.document_checklist_facts_v')
+        .select(['document_id', 'size_bytes', 'mime', 'pages', 'expires_on'])
         .where('slot_group_id', '=', group.id)
-        .where('validation_status', '=', 'VALIDATED')
-        .where('clean_blob', 'is not', null)
         .orderBy('created_at', 'desc')
         .execute();
-      const facts = new Map(docs.map((d) => [d.id, documentFacts(d)]));
+      const facts = new Map(docs.map((d) => [d.document_id ?? '', documentFacts(d)]));
       const best = docs.find((d) =>
-        documentSatisfies(facts.get(d.id) as StoredDocumentFacts, strictest, asOf.getTime()),
+        documentSatisfies(facts.get(d.document_id ?? '') as StoredDocumentFacts, strictest, asOf.getTime()),
       );
       const items = await trx
         .selectFrom('apps.checklist_item')
@@ -539,8 +538,9 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
           (it.application_id !== applicationId && it.linked_document_id !== null)
         )
           continue;
-        if (best !== undefined) await this.setItem(trx, it.id, 'VALIDATED', best.id);
-        else if (docs[0] !== undefined) await this.setItem(trx, it.id, 'NEEDS_REVISION', docs[0].id);
+        if (best?.document_id != null) await this.setItem(trx, it.id, 'VALIDATED', best.document_id);
+        else if (docs[0]?.document_id != null)
+          await this.setItem(trx, it.id, 'NEEDS_REVISION', docs[0].document_id);
       }
     }
   }
@@ -563,20 +563,17 @@ function parseConstraints(raw: unknown): Constraints {
   return parsed.success ? parsed.data : {};
 }
 
+/** `pages` is the view's NUMERIC (a string over the wire): `Number()`, and only when the report really carried a number. */
 function documentFacts(d: {
-  size_bytes: string | number | bigint;
-  mime: string;
-  report_json: unknown;
+  size_bytes: string | number | bigint | null;
+  mime: string | null;
+  pages: string | number | null;
   expires_on: string | Date | null;
 }): StoredDocumentFacts {
-  const report =
-    typeof d.report_json === 'object' && d.report_json !== null
-      ? (d.report_json as Record<string, unknown>)
-      : {};
   return {
     sizeBytes: Number(d.size_bytes),
-    mime: d.mime,
-    pages: typeof report['pages'] === 'number' ? report['pages'] : undefined,
+    mime: d.mime ?? '',
+    pages: d.pages === null ? undefined : Number(d.pages),
     expiresOn:
       d.expires_on === null
         ? undefined
