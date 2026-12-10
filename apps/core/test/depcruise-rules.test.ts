@@ -339,3 +339,67 @@ describe('[T6-M-C1][reviewer N-b] the test-only adapters are unreachable from sh
     );
   });
 });
+
+describe('[T6-M-C2a][architect C2a-6] admin-http-never-db and prod-composition-never-local can FAIL', () => {
+  it('a modules/admin/http file importing { runTx } from @prometheus/db is refused (the rule is not vacuous); the real http files pass', () => {
+    const bad = cruise(
+      fixture(
+        'apps/core/src/modules/admin/http',
+        'dc-fixture-http-opens-tx.ts',
+        "import { runTx } from '@prometheus/db';\nexport const x = runTx;\n",
+      ),
+    );
+    expect(bad.status, bad.out).not.toBe(0);
+    expect(bad.out).toContain('admin-http-never-db');
+    for (const real of ['admin-route-table.ts', 'routes.ts'])
+      expect(cruise(join(ROOT, 'apps/core/src/modules/admin/http', real)).out).not.toContain(
+        'admin-http-never-db',
+      );
+  });
+
+  it("the production and ops-api compositions can reach no local adapter: a composition file importing infra-adapters/local is refused under the rule with the real `to` side, and the rule's `from` names exactly prod.ts and ops-api.ts", () => {
+    const rule = readRulesObject().find((r) => r.name === 'prod-composition-never-local');
+    expect(rule?.from.path).toBe('^apps/core/src/composition/(prod|ops-api)[.]ts$');
+    for (const f of ['apps/core/src/composition/prod.ts', 'apps/core/src/composition/ops-api.ts'])
+      expect(new RegExp(rule?.from.path ?? '^$').test(f), f).toBe(true);
+    // a stand-in for ops-api.ts (the file itself must not be edited by a test): the same rule, its `from` widened to the fixture, `to` untouched
+    const standIn = fixture(
+      'apps/core/src/composition',
+      'dc-fixture-ops-composition.ts',
+      "import { LocalEdgeContext } from '@prometheus/infra-adapters/local';\nexport const x = LocalEdgeContext;\n",
+    );
+    const config = join(ROOT, 'node_modules', '.cache', 'dc-fixture-config.cjs');
+    mkdirSync(dirname(config), { recursive: true });
+    writeFileSync(
+      config,
+      `const base = require(${JSON.stringify(join(ROOT, '.dependency-cruiser.cjs'))});
+module.exports = { ...base, forbidden: base.forbidden.map((r) => r.name === 'prod-composition-never-local'
+  ? { ...r, from: { path: '^apps/core/src/composition/dc-fixture-ops-composition[.]ts$' } } : r) };`,
+    );
+    made.push(config);
+    const r = spawnSync(
+      process.execPath,
+      [BIN, '--config', config, '--output-type', 'err', relative(ROOT, standIn).split(sep).join('/')],
+      { cwd: ROOT, encoding: 'utf8' },
+    );
+    expect(r.status, `${r.stdout}${r.stderr}`).not.toBe(0);
+    expect(`${r.stdout}${r.stderr}`).toContain('prod-composition-never-local');
+    // CONTROL: the real ops-api composition passes
+    expect(cruise(join(ROOT, 'apps/core/src/composition/ops-api.ts')).out).not.toContain(
+      'prod-composition-never-local',
+    );
+  });
+});
+
+interface DepcruiseRule {
+  readonly name: string;
+  readonly from: { readonly path: string };
+}
+function readRulesObject(): readonly DepcruiseRule[] {
+  const config = join(ROOT, '.dependency-cruiser.cjs');
+  const text = readFileSync(config, 'utf8');
+  const out: DepcruiseRule[] = [];
+  for (const m of text.matchAll(/name: '([^']+)'[\s\S]*?from: \{ path: '([^']+)'/g))
+    out.push({ name: m[1] ?? '', from: { path: m[2] ?? '' } });
+  return out;
+}
