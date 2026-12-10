@@ -1,13 +1,14 @@
-import { foldDecimalDigits, foldLookalikes } from './fold.js';
-import { stripSplicedMarks } from './splice.js';
-import { stripInvisible } from './text.js';
+import { foldLookalikes } from './fold.js';
+import { readableBasis, ShadowText, type PunctuationReading, type ShadowRange } from './shadow-text.js';
 
 /**
  * The pre-database text PII scrubber (TC-19 F-26, ENG-T6 section 4): runs on every inbound Telegram text BEFORE a `content_scrubbed` write
  * or any model call, so a student's FIN, passport number, IBAN or card number never reaches the database or a vendor. Pure. It errs on the
  * side of redacting: a string that merely looks like one of these identifiers is replaced too.
  *
- * The input is read as a person reads it first (`readable`: NFKC, invisible characters, fillers and decorative combining marks removed, every Unicode space a plain space).
+ * The input is read as a person reads it first: the patterns run on a SHADOW copy (`shadow-text.ts`: NFD with every combining mark, private-use and
+ * object-replacement character removed, non-ASCII punctuation read as a space, digits of other scripts as ASCII) and a redaction replaces the span of the
+ * ORIGINAL text behind the match, so the stored text keeps its az / ru diacritics.
  *
  * Order matters: the longest identifiers go first, so a 7-character FIN pattern never carves a piece out of an IBAN.
  *   IBAN      2 letters, 2 digits, then the national part; spaces, hyphens and dots allowed between characters. The match is cut at the
@@ -137,10 +138,10 @@ const SPELLED_SEVEN = new RegExp(
 );
 
 /**
- * Redacts every split-FIN window that holds a digit. Windows may overlap ("fin 5ARX XK7" holds "fin 5ARX" and "5ARX XK7"): the union is
- * redacted, so no half of the identifier survives (an over-redaction of the neighbouring word is the accepted price).
+ * The split-FIN windows that hold a digit. Windows may overlap ("fin 5ARX XK7" holds "fin 5ARX" and "5ARX XK7"): the union is redacted, so no half of
+ * the identifier survives (an over-redaction of the neighbouring word is the accepted price).
  */
-function redactSplitFins(text: string, onRedact: () => void): string {
+function splitFinRanges(text: string): ShadowRange[] {
   const spans: Array<{ start: number; end: number }> = [];
   for (const m of text.matchAll(SPLIT_SEVEN)) {
     const window = m[1] ?? '';
@@ -153,24 +154,13 @@ function redactSplitFins(text: string, onRedact: () => void): string {
       spans.push({ start: m.index, end: m.index + window.length });
   }
   spans.sort((a, b) => a.start - b.start);
-  let out = '';
-  let cursor = 0;
-  let open: { start: number; end: number } | undefined;
-  const flush = (): void => {
-    if (open === undefined) return;
-    out += `${text.slice(cursor, open.start)}[FIN]`;
-    cursor = open.end;
-    onRedact();
-  };
+  const merged: Array<{ start: number; end: number }> = [];
   for (const span of spans) {
-    if (open !== undefined && span.start < open.end) open.end = Math.max(open.end, span.end);
-    else {
-      flush();
-      open = { ...span };
-    }
+    const last = merged[merged.length - 1];
+    if (last !== undefined && span.start < last.end) last.end = Math.max(last.end, span.end);
+    else merged.push({ ...span });
   }
-  flush();
-  return out + text.slice(cursor);
+  return merged.map((m) => ({ ...m, token: '[FIN]' }));
 }
 
 export function luhnValid(digits: string): boolean {
@@ -203,57 +193,53 @@ function ibanEnd(match: string): number {
   return match.length;
 }
 
-/** Every IBAN (spaces, hyphens and dots allowed between its characters) replaced by `[IBAN]`; the words that follow it stay. */
-export function redactIbans(input: string, onRedact: () => void): string {
-  return input.replace(IBAN, (match) => {
-    const end = ibanEnd(match);
-    const length = match.slice(0, end).replace(IBAN_SEPARATORS, '').length;
-    if (length < 15 || length > 34) return match;
-    onRedact();
-    return `[IBAN]${match.slice(end)}`;
-  });
+/** The IBANs (spaces, hyphens and dots allowed between their characters) of a shadow text as `[IBAN]` ranges; the words that follow an IBAN stay. */
+export function ibanRanges(text: string): ShadowRange[] {
+  const ranges: ShadowRange[] = [];
+  for (const m of text.matchAll(IBAN)) {
+    const end = ibanEnd(m[0]);
+    const length = m[0].slice(0, end).replace(IBAN_SEPARATORS, '').length;
+    if (length >= 15 && length <= 34) ranges.push({ start: m.index, end: m.index + end, token: '[IBAN]' });
+  }
+  return ranges;
 }
 
-/**
- * The text as a person reads it, before any pattern runs: NFKC folds full-width and compatibility forms, the invisible characters a sender splices
- * into an identifier are removed, every Unicode space (NBSP, U+202F, thin space, ...) is a plain space, a digit of another script is its ASCII digit.
- */
-function readable(input: string): string {
-  return foldDecimalDigits(
-    stripSplicedMarks(stripInvisible(input.normalize('NFKC'))).replace(/\p{Zs}/gu, ' '),
-  );
+/** The shadow of `input` with its look-alikes read as ASCII; the first step of every identifier detector. */
+export function identifierShadow(input: string, punctuation: PunctuationReading = 'SPACE'): ShadowText {
+  return ShadowText.of(readableBasis(input), punctuation).mapSameLength(foldLookalikes);
+}
+
+/** Redacts the identifiers of a shadow text, counting what was found (never a value). */
+export function scrubShadow(
+  shadow: ShadowText,
+  redactions: { iban: number; pan: number; passport: number; fin: number },
+): ShadowText {
+  const count = (kind: keyof typeof redactions, token: string) => (): string => {
+    redactions[kind] += 1;
+    return token;
+  };
+  const ibans = ibanRanges(shadow.text);
+  redactions.iban += ibans.length;
+  let sh = shadow.replaceRanges(ibans);
+  sh = sh.replace(PAN_CANDIDATE, (m) => {
+    const digits = m[0].replace(/\D/g, '');
+    if (digits.length < 13 || digits.length > 19 || !luhnValid(digits)) return undefined;
+    return count('pan', '[CARD]')();
+  });
+  sh = sh.replace(AZE_PASSPORT, count('passport', '[PASSPORT]'));
+  sh = sh.replace(RU_PASSPORT, count('passport', '[PASSPORT]'));
+  sh = sh.replace(NINE, count('passport', '[PASSPORT]'));
+  sh = sh.replace(SEVEN, count('fin', '[FIN]'));
+  const fins = splitFinRanges(sh.text);
+  redactions.fin += fins.length;
+  return sh.replaceRanges(fins);
 }
 
 export function scrubText(input: string): ScrubResult {
   const redactions = { iban: 0, pan: 0, passport: 0, fin: 0 };
-  // a Cyrillic look-alike inside an identifier is read as the ASCII character it stands for
-  let text = redactIbans(foldLookalikes(readable(input)), () => {
-    redactions.iban += 1;
-  });
-  text = text.replace(PAN_CANDIDATE, (match) => {
-    const digits = match.replace(/\D/g, '');
-    if (digits.length < 13 || digits.length > 19 || !luhnValid(digits)) return match;
-    redactions.pan += 1;
-    return '[CARD]';
-  });
-  text = text.replace(AZE_PASSPORT, () => {
-    redactions.passport += 1;
-    return '[PASSPORT]';
-  });
-  text = text.replace(RU_PASSPORT, () => {
-    redactions.passport += 1;
-    return '[PASSPORT]';
-  });
-  text = text.replace(NINE, () => {
-    redactions.passport += 1;
-    return '[PASSPORT]';
-  });
-  text = text.replace(SEVEN, () => {
-    redactions.fin += 1;
-    return '[FIN]';
-  });
-  text = redactSplitFins(text, () => {
-    redactions.fin += 1;
-  });
+  // both readings of a non-ASCII punctuation mark: nothing, then a separator (the second pass reads what the first left)
+  let text = input;
+  for (const reading of ['JOIN', 'SPACE'] as const)
+    text = scrubShadow(identifierShadow(text, reading), redactions).render();
   return { text, redactions };
 }

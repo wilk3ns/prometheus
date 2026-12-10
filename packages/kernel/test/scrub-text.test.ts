@@ -48,8 +48,8 @@ describe('[T6-M-C1][N-2] scrubText reads normalised text', () => {
 /**
  * [T6 M-C1 cycle 2][reviewer M-1][guardrails: SEC-05.3 no PII/PCI before the database or a model, FIN-FB-01] an identifier with a character that
  * renders as nothing (a combining mark, the grapheme joiner, a variation selector, a Hangul filler, the blank Braille cell) between its characters is
- * redacted whole. A combining acute (U+0301) is placed after digits only: after a Latin letter NFKC composes it into another letter (a different
- * text, not an identifier).
+ * redacted whole. A combining acute (U+0301) is placed after digits only in `spliced`: after a Latin letter NFKC composes the pair into one accented letter,
+ * which the NFD shadow copy reads as its base letter again (R-1: the accented-letter probes below).
  */
 describe('[T6-M-C1][M-1] scrubText strips spliced marks and fillers', () => {
   const SPLICERS: ReadonlyArray<[string, string]> = [
@@ -105,5 +105,66 @@ describe('[T6-M-C1][M-1] scrubText strips spliced marks and fillers', () => {
     const started = performance.now();
     scrubText(text);
     expect(performance.now() - started).toBeLessThan(100);
+  });
+});
+
+/**
+ * [T6 M-C2a first commit][reviewer M-C1 C2 R-1][guardrails: SEC-05.3 no PII/PCI before the database or a model, FIN-FB-01] identifier detection runs on an NFD
+ * shadow copy (marks, private-use characters and U+FFF9..U+FFFD removed, non-ASCII punctuation read as a space) and a redaction replaces the span of the
+ * ORIGINAL text, so what is not an identifier keeps its diacritics.
+ */
+describe('[T6-M-C2a][R-1] scrubText detects on an NFD shadow copy and writes into the original', () => {
+  const GAPS: ReadonlyArray<[string, string]> = [
+    ['U+FFFC object replacement', '￼'],
+    ['U+FFFD replacement character', '�'],
+    ['U+E000 private use', ''],
+    ['U+F8FF private use', ''],
+    ['U+FFF9 interlinear annotation anchor', '￹'],
+    ['U+2E2E reversed question mark', '⸮'],
+    ['U+0F0B Tibetan tsheg', '་'],
+  ];
+  const between = (s: string, ch: string): string => [...s].join(ch);
+
+  describe.each(GAPS)('%s between the characters', (_name, ch) => {
+    it('a PAN is redacted whole', () => {
+      expect(scrubText(`card ${between('4111111111111111', ch)} ok`).text).toBe('card [CARD] ok');
+    });
+    it('a FIN is redacted whole', () => {
+      expect(scrubText(`fin ${between('5ARXXK7', ch)} ok`).text).toBe('fin [FIN] ok');
+    });
+    it('an AZE passport number is redacted whole', () => {
+      expect(scrubText(`pass ${between('AZE12345678', ch)} ok`).text).toBe('pass [PASSPORT] ok');
+    });
+    it('an IBAN is redacted whole', () => {
+      expect(scrubText(`pay ${between(IBAN, ch)} ok`).text).toBe('pay [IBAN] ok');
+    });
+  });
+
+  it.each<[string, string, string]>([
+    ['a FIN letter with an acute', '5ÁRXXK7', '[FIN]'],
+    ['an AZE passport with an accented E', 'AZÉ 12345678', '[PASSPORT]'],
+    [
+      'an accented IBAN is cut at its registry length, not at the accent',
+      `AZ21NÁBZ${IBAN.slice(8)}`,
+      '[IBAN]',
+    ],
+    ['a decomposed accent (NFD input)', '5ÁRXXK7', '[FIN]'],
+  ])('%s is redacted whole', (_name, input, token) => {
+    expect(scrubText(`x ${input} y`).text).toBe(`x ${token} y`);
+  });
+
+  it('the words around an accented IBAN keep their diacritics', () => {
+    expect(scrubText(`Ödəniş: AZ21NÁBZ${IBAN.slice(8)} üçün`).text).toBe('Ödəniş: [IBAN] üçün');
+  });
+
+  it('CONTROL: az and ru diacritics outside an identifier are stored unchanged, an identifier inside a sentence is cut out of it', () => {
+    expect(scrubText('Şəhər: Bakı, ünvan ğüçlü. Ёлка и йод. FIN 5ARXXK7 — təşəkkür').text).toBe(
+      'Şəhər: Bakı, ünvan ğüçlü. Ёлка и йод. FIN [FIN] — təşəkkür',
+    );
+  });
+
+  it('CONTROL: punctuation and symbols between words never form an identifier', () => {
+    for (const text of ['one;two', 'price €2027 plan', 'a⸮b⸮c', 'Bakı · Gəncə · Sumqayıt'])
+      expect(scrubText(text).text).toBe(text);
   });
 });

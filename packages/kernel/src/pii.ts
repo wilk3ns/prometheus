@@ -1,7 +1,5 @@
-import { foldDecimalDigits, foldLookalikes } from './fold.js';
-import { luhnValid, redactIbans, scrubText } from './pii-scrubber.js';
-import { stripSplicedMarks } from './splice.js';
-import { stripInvisible } from './text.js';
+import type { PunctuationReading } from './shadow-text.js';
+import { ibanRanges, identifierShadow, luhnValid, scrubShadow } from './pii-scrubber.js';
 
 /**
  * Pure redaction of everything that must never reach a feedback table or an analytics table (ENG-T6 5.2 `fb` scrubber and `tel`
@@ -41,27 +39,42 @@ const LONG_DIGITS = /\d{9,}/g;
 /** The text with every sensitive substring replaced by a digit-free token, and the kinds that were found. */
 export function redactSensitiveText(input: string): RedactedText {
   const kinds = new Set<SensitiveKind>();
-  const swap = (text: string, pattern: RegExp, kind: SensitiveKind, token: string): string =>
-    text.replace(pattern, () => {
+  // both readings of a non-ASCII punctuation mark (nothing, then a separator): the second pass reads what the first left
+  let text = input;
+  for (const reading of ['JOIN', 'SPACE'] as const) {
+    const pass = redactPass(text, reading);
+    text = pass.text;
+    for (const kind of pass.kinds) kinds.add(kind);
+  }
+  return { text, kinds: [...kinds] };
+}
+
+function redactPass(input: string, reading: PunctuationReading): RedactedText {
+  const kinds = new Set<SensitiveKind>();
+  // every pattern runs on a shadow copy (NFD without marks, private-use and object-replacement characters; non-ASCII punctuation is a space; digits of
+  // other scripts are ASCII) and a redaction replaces the span of the original behind the match (`shadow-text.ts`)
+  let sh = identifierShadow(input, reading);
+  const swap = (pattern: RegExp, kind: SensitiveKind, token: string): void => {
+    sh = sh.replace(pattern, () => {
       kinds.add(kind);
       return token;
     });
-  // NFKC folds full-width and compatibility forms; the invisible characters a sender splices into an identifier are removed
-  // (digits of other scripts, Arabic-Indic and Devanagari, are read as the ASCII digits they stand for)
-  let text = foldDecimalDigits(stripSplicedMarks(stripInvisible(input.normalize('NFKC'))));
-  text = swap(text, JWT, 'JWT', '[TOKEN]');
-  text = swap(text, URL_OR_PAY_PATH, 'LINK', '[LINK]');
-  text = swap(text, MRZ, 'MRZ', '[MRZ]');
-  text = swap(text, EMAIL, 'EMAIL', '[EMAIL]');
-  text = swap(text, PASSWORD, 'PASSWORD', '[SECRET]');
-  text = swap(text, CVV, 'CVV', '[CVV]');
+  };
+  swap(JWT, 'JWT', '[TOKEN]');
+  swap(URL_OR_PAY_PATH, 'LINK', '[LINK]');
+  swap(MRZ, 'MRZ', '[MRZ]');
+  swap(EMAIL, 'EMAIL', '[EMAIL]');
+  swap(PASSWORD, 'PASSWORD', '[SECRET]');
+  swap(CVV, 'CVV', '[CVV]');
   // an IBAN before the digit runs below: they would carve its digit tail out of "AZ21 NABZ 0000 ..." and leave the bank prefix
-  text = redactIbans(foldLookalikes(text), () => kinds.add('IBAN'));
+  const ibans = ibanRanges(sh.text);
+  if (ibans.length > 0) kinds.add('IBAN');
+  sh = sh.replaceRanges(ibans);
   // a run of nine or more digits is a phone number or a card number: read FIRST (the msg scrubber's FIN rule would otherwise carve a piece out
   // of a spaced phone number and leave the rest), and a Luhn-valid run of 13..19 digits is named a card
-  text = text.replace(PHONE, (match) => {
-    const digits = match.replace(/\D/g, '');
-    if (digits.length < 9) return match;
+  sh = sh.replace(PHONE, (m) => {
+    const digits = m[0].replace(/\D/g, '');
+    if (digits.length < 9) return undefined;
     if (digits.length >= 13 && digits.length <= 19 && luhnValid(digits)) {
       kinds.add('CARD');
       return '[CARD]';
@@ -69,14 +82,14 @@ export function redactSensitiveText(input: string): RedactedText {
     kinds.add('PHONE');
     return '[PHONE]';
   });
-  const scrubbed = scrubText(text);
-  text = scrubbed.text;
-  if (scrubbed.redactions.iban > 0) kinds.add('IBAN');
-  if (scrubbed.redactions.pan > 0) kinds.add('CARD');
-  if (scrubbed.redactions.passport > 0) kinds.add('PASSPORT');
-  if (scrubbed.redactions.fin > 0) kinds.add('FIN');
-  text = swap(text, LONG_DIGITS, 'PHONE', '[NUMBER]');
-  return { text, kinds: [...kinds] };
+  const redactions = { iban: 0, pan: 0, passport: 0, fin: 0 };
+  sh = scrubShadow(sh, redactions);
+  if (redactions.iban > 0) kinds.add('IBAN');
+  if (redactions.pan > 0) kinds.add('CARD');
+  if (redactions.passport > 0) kinds.add('PASSPORT');
+  if (redactions.fin > 0) kinds.add('FIN');
+  swap(LONG_DIGITS, 'PHONE', '[NUMBER]');
+  return { text: sh.render(), kinds: [...kinds] };
 }
 
 /** Whether `text` holds anything `redactSensitiveText` would remove. */

@@ -17,7 +17,14 @@ export {
   type AdminRouteDef,
   type AdminRouteId,
 } from './domain/permissions.js';
-export { AuditPiiError, cleanAudit, type AuditDraft } from './domain/audit.js';
+export {
+  AuditPiiError,
+  auditState,
+  cleanAudit,
+  type AuditCode,
+  type AuditDraft,
+  type AuditState,
+} from './domain/audit.js';
 export {
   ADMIN_SESSION_TTL_SECONDS,
   LOGIN_CHALLENGE_TTL_SECONDS,

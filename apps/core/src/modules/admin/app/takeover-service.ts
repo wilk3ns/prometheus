@@ -1,4 +1,5 @@
 import { ApiError, TakeoverPayload } from '@prometheus/contracts';
+import { auditState } from '../domain/audit.js';
 import type { ActionOutcome } from './action-runner.js';
 import type { AdminPrincipal, AdminTx, ThreadTakeoverPort } from './ports.js';
 
@@ -31,8 +32,8 @@ export class TakeoverService {
         action: p.active ? 'HUMAN_TAKEOVER_STARTED' : 'HUMAN_TAKEOVER_ENDED',
         targetType: 'APPLICANT_THREAD',
         targetId: p.applicant_id,
-        before: { human_takeover_active: previous.wasActive },
-        after: { human_takeover_active: p.active, reason_code: p.reason_code },
+        before: auditState({ human_takeover_active: previous.wasActive }),
+        after: auditState({ human_takeover_active: p.active, reason_code: p.reason_code }),
         reason: p.reason,
       },
     };

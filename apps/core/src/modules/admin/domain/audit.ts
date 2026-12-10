@@ -1,4 +1,5 @@
-import { containsSensitiveText, redactSensitiveText } from '@prometheus/kernel';
+import type { TakeoverPayload } from '@prometheus/contracts';
+import { containsSensitiveText, redactSensitiveText, type Sha256Hex } from '@prometheus/kernel';
 
 /**
  * What an admin mutation tells the append-only `ops.admin_audit_log` (ENG-T6 section 6 item 1, ZERO PII). The log holds WHO (admin id and role), WHAT
@@ -17,7 +18,33 @@ export interface AuditDraft {
   readonly reason: string;
 }
 
-export type AuditState = Readonly<Record<string, string | number | boolean | null>>;
+type AuditValue = string | number | boolean | null;
+declare const auditStateBrand: unique symbol;
+
+/** Every `*_code` value an audit row may carry: a literal union, so a code is chosen from a closed set at compile time. A mutation that needs a new code adds its union HERE. */
+export type AuditCode = TakeoverPayload['reason_code'];
+
+type CheckedValues<S> = {
+  readonly [K in keyof S]: K extends `${string}_sha256`
+    ? Sha256Hex | null
+    : K extends `${string}_code`
+      ? AuditCode | null
+      : S[K];
+};
+
+/** A before / after state that went through `auditState` (typed by key at compile time) and is read again by `cleanAudit` (checked at run time). */
+export type AuditState = Readonly<Record<string, AuditValue>> & { readonly [auditStateBrand]: true };
+
+/**
+ * The only constructor of an `AuditState`: a `*_sha256` value must be a `Sha256Hex` (only `sha256Hex(...)` makes one) and a `*_code` value must be an
+ * `AuditCode` member (reviewer M-C1 C2 R-2).
+ */
+export function auditState<const S extends Readonly<Record<string, AuditValue>>>(
+  state: S & CheckedValues<S>,
+): AuditState {
+  // the brand is a compile-time witness only: the object is unchanged
+  return state as unknown as AuditState;
+}
 
 export interface CleanAudit {
   readonly action: string;

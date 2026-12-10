@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto';
+import { sha256Hex } from '@prometheus/kernel';
 import { describe, expect, it } from 'vitest';
 import { ADMIN_ROLES, StepUpEnvelope, StepUpOptionsRequest } from '@prometheus/contracts';
 import { OPS_KEY_PREFIX, isStaffMessageKey, staffMessageKey } from '../src/modules/msg/index.js';
 import {
   ADMIN_ROUTES,
   AuditPiiError,
+  auditState,
   cleanAudit,
+  type AuditState,
   challengeSha256,
   mayCall,
   payloadSha256,
@@ -100,6 +103,10 @@ describe('[T6-M-C1] step-up hashes', () => {
   });
 });
 
+/** A state that bypasses `auditState` on purpose: the run-time check must refuse what the compile-time check would. */
+const unchecked = (state: Readonly<Record<string, string | number | boolean | null>>): AuditState =>
+  state as unknown as AuditState;
+
 describe('[T6-M-C1] the audit draft is clean or it is not written', () => {
   const base = {
     action: 'HUMAN_TAKEOVER_STARTED',
@@ -111,12 +118,14 @@ describe('[T6-M-C1] the audit draft is clean or it is not written', () => {
   it('keeps flat enum state, scrubs the free-text reason, and accepts every UUID as an id (an id is never read as a phone or a FIN)', () => {
     for (let i = 0; i < 200; i += 1) {
       const id = randomUUID();
-      expect(() => cleanAudit({ ...base, targetId: id, after: { thread_id: randomUUID() } })).not.toThrow();
+      expect(() =>
+        cleanAudit({ ...base, targetId: id, after: auditState({ thread_id: randomUUID() }) }),
+      ).not.toThrow();
     }
     const clean = cleanAudit({
       ...base,
-      before: { human_takeover_active: false },
-      after: { human_takeover_active: true, reason_code: 'STUDENT_REQUEST', retry_count: 3 },
+      before: auditState({ human_takeover_active: false }),
+      after: auditState({ human_takeover_active: true, reason_code: 'STUDENT_REQUEST', retry_count: 3 }),
     });
     expect(clean.before).toEqual({ human_takeover_active: false });
     expect(clean.reason).toBe('student asked for a person');
@@ -125,17 +134,17 @@ describe('[T6-M-C1] the audit draft is clean or it is not written', () => {
   });
 
   it.each<[string, Parameters<typeof cleanAudit>[0]]>([
-    ['an e-mail in an after value', { ...base, after: { who: 'john@example.com' } }],
-    ['an IBAN in a before value', { ...base, before: { iban: 'AZ21NABZ00000000137010001944' } }],
+    ['an e-mail in an after value', { ...base, after: unchecked({ who: 'john@example.com' }) }],
+    ['an IBAN in a before value', { ...base, before: unchecked({ iban: 'AZ21NABZ00000000137010001944' }) }],
     ['a card number in the target id', { ...base, targetId: '4111 1111 1111 1111' }],
-    ['a non-enum key', { ...base, after: { 'Full Name': 'x' } }],
+    ['a non-enum key', { ...base, after: unchecked({ 'Full Name': 'x' }) }],
     [
       'too many keys',
-      { ...base, after: Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`k${i}`, i])) },
+      { ...base, after: unchecked(Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`k${i}`, i]))) },
     ],
     ['a non-code action', { ...base, action: 'lower case' }],
     ['a reason that is nothing', { ...base, reason: '  ' }],
-    ['an over-long value', { ...base, after: { v_code: 'X'.repeat(65) } }],
+    ['an over-long value', { ...base, after: unchecked({ v_code: 'X'.repeat(65) }) }],
     ['a non-UUID target id', { ...base, targetId: 'not-a-uuid' }],
     ['a 64-hex target id', { ...base, targetId: 'a'.repeat(64) }],
   ])('refuses %s (AuditPiiError aborts the mutation)', (_name, draft) => {
@@ -157,15 +166,15 @@ describe('[T6-M-C1][M-2] the audit state is typed by key', () => {
   const hexOfEmail = Buffer.from('kamran.qurbanli@gmail.com').toString('hex').padEnd(64, '0');
 
   it('accepts one value of every allowed type', () => {
-    const after = {
+    const after = auditState({
       thread_id: randomUUID(),
-      payload_sha256: 'a'.repeat(64),
+      payload_sha256: sha256Hex('payload'),
       ended_at: '2026-12-10T10:00:00.000Z',
       reason_code: 'STUDENT_REQUEST',
       item_count: 7,
       human_takeover_active: true,
       previous_status: null,
-    };
+    });
     expect(cleanAudit({ ...base, after }).after).toEqual(after);
   });
 
@@ -186,9 +195,21 @@ describe('[T6-M-C1][M-2] the audit state is typed by key', () => {
     ['a timestamp with free text', { ended_at: '2026-12-10 john' }],
     ['an unknown key with a string', { who: 'STUDENT' }],
     ['an unknown key with a number', { amount: 5 }],
-  ])('refuses %s', (_name, after) => {
+  ])('refuses %s', (_name, raw) => {
+    const after = unchecked(raw);
     expect(() => cleanAudit({ ...base, after })).toThrow(AuditPiiError);
     expect(() => cleanAudit({ ...base, before: after })).toThrow(AuditPiiError);
+  });
+
+  /** [T6-M-C2a][R-2] the same two rules at compile time: `tsc` is the proof, `@ts-expect-error` fails the build if a line stops being an error. */
+  it('R-2: a *_sha256 value must come from sha256Hex(...) and a *_code value from the AuditCode union (compile time)', () => {
+    // @ts-expect-error a plain 64-hex string is not a Sha256Hex
+    auditState({ payload_sha256: 'a'.repeat(64) });
+    // @ts-expect-error a hex-encoded e-mail is a string, not a digest
+    auditState({ payload_sha256: hexOfEmail });
+    // @ts-expect-error a long upper-case token is not a member of the AuditCode union
+    auditState({ reason_code: 'AZE12345678' });
+    expect(auditState({ payload_sha256: sha256Hex('x'), reason_code: 'STUDENT_REQUEST' })).toBeDefined();
   });
 });
 
