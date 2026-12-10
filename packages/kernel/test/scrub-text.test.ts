@@ -168,3 +168,101 @@ describe('[T6-M-C2a][R-1] scrubText detects on an NFD shadow copy and writes int
       expect(scrubText(text).text).toBe(text);
   });
 });
+
+/**
+ * [T6 M-C2b first commit][reviewer C2-M-2 (cycle-1 M-3 / R-1)][architect MC2 C2 section 5][guardrails: SEC-05.3 no PII/PCI before the database or a model, FIN-FB-01]
+ * the shadow is an allow-list: a letter of Latin / Cyrillic / Greek stays a letter (Greek look-alikes and the dotless i fold to ASCII), a digit folds, and EVERYTHING
+ * else (modifier letters U+0640 / U+02BC / U+02D0, the letters of any other script) is a separator. These rows each failed on the
+ * deny-list shadow of M-C2a (the separator stayed a letter, `ΑZE12345678` stayed non-ASCII).
+ */
+describe('[T6-M-C2b][C2-M-2] the identifier shadow is an allow-list', () => {
+  // U+0640 tatweel, U+02BC modifier letter apostrophe, U+02D0 modifier letter triangular colon (all \p{Lm}); the rest are letters of other scripts and a number sign
+  const SEPARATORS: ReadonlyArray<[string, string]> = [
+    ['U+0640 tatweel (Lm)', 'ـ'],
+    ['U+02BC modifier letter apostrophe (Lm)', 'ʼ'],
+    ['U+02D0 modifier letter triangle colon (Lm)', 'ː'],
+    ['U+05D0 Hebrew alef (Lo)', 'א'],
+    ['U+0531 Armenian Ayb (Lu)', 'Ա'],
+    ['U+4E00 CJK ideograph (Lo)', '一'],
+    ['U+0E01 Thai ko kai (Lo)', 'ก'],
+  ];
+  const PAN = '4111111111111111';
+  const FIN = '5ARXXK7';
+  const PASSPORT = 'AZE12345678';
+  const join = (s: string, ch: string): string => [...s].join(ch);
+
+  it.each([
+    ['PAN groups joined by U+0640', '4111ـ1111ـ1111ـ1111', '[CARD]'],
+    ['FIN with U+0640 between every character', join(FIN, 'ـ'), '[FIN]'],
+    ['FIN with U+02BC between every character', join(FIN, 'ʼ'), '[FIN]'],
+    ['FIN with U+02D0 between every character', join(FIN, 'ː'), '[FIN]'],
+    ['Greek capital alpha in an AZE passport', 'ΑZE12345678', '[PASSPORT]'],
+    ['Greek small omicron closing a FIN', '5ARXXKο', '[FIN]'],
+    ['Greek letters for the whole FIN prefix (Ε Κ)', '5ΑRΧΧΚ7', '[FIN]'],
+    ['dotless i in an IBAN country-free passport run', 'AZE12345678', '[PASSPORT]'],
+  ])('%s is redacted whole', (_name, input, token) => {
+    expect(scrubText(`x ${input} y`).text).toBe(`x ${token} y`);
+  });
+
+  describe.each(SEPARATORS)('%s between the characters', (_name, ch) => {
+    it.each([
+      ['a PAN', join(PAN, ch), '[CARD]'],
+      ['a FIN', join(FIN, ch), '[FIN]'],
+      ['an AZE passport number', join(PASSPORT, ch), '[PASSPORT]'],
+      ['an IBAN', join(IBAN, ch), '[IBAN]'],
+    ])('%s is redacted whole', (_what, input, token) => {
+      expect(scrubText(`x ${input} y`).text).toBe(`x ${token} y`);
+    });
+  });
+
+  it('CONTROL: az / ru text with schwa, dotless i, yo and short i is returned byte for byte', () => {
+    for (const text of [
+      'Əhməd, ıldırım, Ёлка, йод, çörək; şəhər 2027 üçün 3.8',
+      'Mən BDU-da oxuyuram, FIN ayrıca',
+      'Ёж и йога: ə ı ё й',
+    ])
+      expect(scrubText(text)).toEqual({ text, redactions: { iban: 0, pan: 0, passport: 0, fin: 0 } });
+  });
+
+  it('CONTROL: a word of Greek or of another script next to numbers is not an identifier and is stored unchanged', () => {
+    for (const text of ['Ελλάδα 2027 και 12', 'שלום 123 עולם', 'ـــ 2027 ـــ'])
+      expect(scrubText(text).text).toBe(text);
+  });
+
+  it('the words around a redacted identifier keep their diacritics and scripts', () => {
+    expect(scrubText('Şəhər: Αθήνα, FIN 5ARXXKο — təşəkkür שלום').text).toBe(
+      'Şəhər: Αθήνα, FIN [FIN] — təşəkkür שלום',
+    );
+  });
+
+  it('matrix: every identifier x every separator x every Greek / Latin variant is redacted, and prose never is', () => {
+    const identifiers: ReadonlyArray<[string, string]> = [
+      [PAN, '[CARD]'],
+      [FIN, '[FIN]'],
+      [PASSPORT, '[PASSPORT]'],
+      [IBAN, '[IBAN]'],
+    ];
+    let cases = 0;
+    for (const [id, token] of identifiers)
+      for (const [, ch] of SEPARATORS) {
+        for (const wrap of ['', ' ', '(', '"'] as const) {
+          expect(scrubText(`${wrap}${join(id, ch)}${wrap === '(' ? ')' : wrap}`).text).toBe(
+            `${wrap}${token}${wrap === '(' ? ')' : wrap}`,
+          );
+          cases += 1;
+        }
+      }
+    expect(cases).toBe(4 * SEPARATORS.length * 4);
+  });
+
+  it.each([
+    ['U+0640 run', 'ـ'.repeat(30_000)],
+    ['Greek letters', 'Αβ'.repeat(16_000)],
+    ['Hebrew letters and digits', 'א1'.repeat(16_000)],
+  ])('timing bound: %s, 30k characters, in the low milliseconds', (_name, text) => {
+    scrubText(text);
+    const started = performance.now();
+    scrubText(text);
+    expect(performance.now() - started).toBeLessThan(150);
+  });
+});

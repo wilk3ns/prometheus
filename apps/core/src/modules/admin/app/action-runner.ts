@@ -1,4 +1,4 @@
-import { ApiError, STEP_UP_ACTIONS, type WebAuthnAssertion } from '@prometheus/contracts';
+import { ApiError, type WebAuthnAssertion } from '@prometheus/contracts';
 import type { RateLimitPort, WebAuthnVerifierPort } from '@prometheus/infra-ports';
 import { challengeSha256, clientChallengeOf, payloadSha256, type IdGen } from '@prometheus/kernel';
 import { AuditPiiError, cleanAudit, type AuditDraft } from '../domain/audit.js';
@@ -24,7 +24,10 @@ export interface ActionOutcome<T> {
 }
 
 export interface StepUpInput {
-  /** Already validated against the action's strict schema in `STEP_UP_ACTIONS` (the registration did, before this runs). */
+  /**
+   * `parsed.data` of the action's strict schema in `STEP_UP_ACTIONS` (the registration parsed it before this runs). The hash of what was signed and the
+   * hash of what is stored are both taken over THIS value (C2a-11), so a schema that ever normalises cannot make them diverge.
+   */
   readonly payload: Readonly<Record<string, unknown>>;
   readonly assertion: WebAuthnAssertion;
 }
@@ -72,10 +75,8 @@ export class AdminActionRunner {
           throw new ApiError('VALIDATION_FAILED', `payload.${target.field} must equal the path`);
     }
     await this.throttleMutation(principal);
-    const isolation =
-      binding === undefined ? 'DEFAULT' : (STEP_UP_ACTIONS[binding.action].isolation ?? 'DEFAULT');
     try {
-      return await this.inTransaction(principal, route, ctx, stepUp, work, isolation);
+      return await this.inTransaction(principal, route, ctx, stepUp, work);
     } catch (error) {
       if (error instanceof StepUpRefusedError && binding !== undefined) {
         this.d.events.record({ kind: 'STEP_UP_REFUSED', reason: error.reason, action: binding.action });
@@ -128,7 +129,6 @@ export class AdminActionRunner {
     ctx: { readonly ip: string | undefined },
     stepUp: StepUpInput | undefined,
     work: (tx: AdminTx, proof: StepUpProof | undefined) => Promise<ActionOutcome<T>>,
-    isolation: 'DEFAULT' | 'SERIALIZABLE',
   ): Promise<T> {
     const binding = route.stepUp;
     return this.d.store.atomically(async (tx) => {
@@ -146,7 +146,7 @@ export class AdminActionRunner {
         ipHmac: this.d.ipHmac(ctx.ip),
       });
       return result;
-    }, isolation);
+    });
   }
 
   private async verifyStepUp(

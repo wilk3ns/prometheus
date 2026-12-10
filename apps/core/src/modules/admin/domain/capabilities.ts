@@ -12,7 +12,7 @@ import {
  * Pure: no I/O. The database holds the live role sets; this module is the code's copy of the seed and the locks, and the boot check refuses to start a
  * service whose database disagrees with it (`catalogueDrift`).
  *
- * A capability is either a STEP-UP ACTION (27: one entry of `STEP_UP_ACTIONS`, or a name that M-C2b adds there) or a group of NON-step-up ROUTES (18).
+ * A capability is either a STEP-UP ACTION (27: one entry of `STEP_UP_ACTIONS`, or a name a later milestone adds there) or a group of NON-step-up ROUTES (18).
  * Ceremony routes (login, logout, `/me`, step-up options) are open to any session and are not capabilities.
  */
 export type CapabilityKind = 'STEP_UP_ACTION' | 'ROUTE';
@@ -75,6 +75,14 @@ const LOCKS_OF_ACTION: Readonly<Record<string, readonly LockId[]>> = {
   WIKI_SCHEMA_DECISION: ['L7'],
   WIKI_DISPLAY_NAMES_EDIT: ['L7'],
   WIKI_MANUAL_QUARANTINE: ['L7'],
+  WIKI_ALLOWLIST_UPSERT: ['L7', 'L9'],
+  WIKI_CRAWL_TARGET_UPSERT: ['L7'],
+  WIKI_CRAWL_TRIGGER: ['L7'],
+  WIKI_SEASONAL_BUILD: ['L7'],
+  BREAK_GLASS_APPLICANT_PII: ['L3'],
+  BREAK_GLASS_DOCUMENT: ['L3'],
+  ROLE_PERMISSION_SET: ['L6'],
+  ROLE_PERMISSIONS_RESET: ['L6'],
 };
 
 const DEFINED_ACTIONS: readonly CapabilityEntry[] = (Object.keys(STEP_UP_ACTIONS) as StepUpActionName[]).map(
@@ -89,25 +97,15 @@ const DEFINED_ACTIONS: readonly CapabilityEntry[] = (Object.keys(STEP_UP_ACTIONS
 );
 
 /**
- * The step-up actions that M-C2b adds to `STEP_UP_ACTIONS` (their payloads, handlers and routes). Their role sets are already live in the database
- * seed, so the catalogue carries them now; a name must move out of this list the moment `STEP_UP_ACTIONS` defines it (a unit test refuses an overlap).
+ * The step-up actions whose payloads, handlers and routes belong to a later milestone (the M2 / M3 economics and override endpoints, ENG-T6 section 6).
+ * Their role sets are already live in the database seed, so the catalogue carries them now; a name must move out of this list the moment `STEP_UP_ACTIONS`
+ * defines it (a unit test refuses an overlap).
  */
 export const PENDING_STEP_UP_CAPABILITIES: readonly CapabilityEntry[] = [
   entry('MANUAL_REFUND_REQUEST', 'STEP_UP_ACTION', ['OPS_MANAGER', 'STUDENT_SUPPORT', 'SUPER_ADMIN']),
   entry('DOC_OVERRIDE', 'STEP_UP_ACTION', ['OPS_MANAGER', 'STUDENT_SUPPORT', 'SUPER_ADMIN']),
   entry('SIBLING_CARD_OVERRIDE', 'STEP_UP_ACTION', SUPER_OPS),
   entry('PROMO_MINT', 'STEP_UP_ACTION', SUPER_OPS),
-  entry('CRAWLER_PAUSE_SET', 'STEP_UP_ACTION', SUPER_OPS),
-  entry('FLAG_SET', 'STEP_UP_ACTION', SUPER),
-  entry('BREAKER_CLEAR', 'STEP_UP_ACTION', SUPER),
-  entry('WIKI_CRAWL_TARGET_UPSERT', 'STEP_UP_ACTION', WIKI, WIKI, ['L7']),
-  entry('WIKI_CRAWL_TRIGGER', 'STEP_UP_ACTION', SUPER_OPS, WIKI, ['L7']),
-  entry('WIKI_SEASONAL_BUILD', 'STEP_UP_ACTION', SUPER_OPS, WIKI, ['L7']),
-  entry('WIKI_ALLOWLIST_UPSERT', 'STEP_UP_ACTION', SUPER, SUPER, ['L7', 'L9']),
-  entry('BREAK_GLASS_APPLICANT_PII', 'STEP_UP_ACTION', SUPER_OPS, SUPER_OPS, ['L3']),
-  entry('BREAK_GLASS_DOCUMENT', 'STEP_UP_ACTION', SUPER_OPS, SUPER_OPS, ['L3']),
-  entry('ROLE_PERMISSION_SET', 'STEP_UP_ACTION', SUPER, SUPER, ['L6']),
-  entry('ROLE_PERMISSIONS_RESET', 'STEP_UP_ACTION', SUPER, SUPER, ['L6']),
 ];
 
 /** The 18 groups of NON-step-up routes (ceremony rows excluded). The route ids that name them land with their routes (M-C2b). */

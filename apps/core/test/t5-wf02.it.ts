@@ -953,7 +953,12 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
     );
     expect(await restartedIds()).toContain(app.id);
     expect((await leaves(s.applicantId)).status).toBe('COLLECTING_DOCS');
-    expect(workflowStatus(`blueprint:${app.id}:1`)).toBe('SUCCESS');
+    // the DBOS status row lags the application row (reviewer C2-M-3a): wait for it, as the attempt-2 case below does
+    await waitFor(
+      `the swept workflow to be SUCCESS (${workflowDebug(`blueprint:${app.id}:1`)})`,
+      () => workflowStatus(`blueprint:${app.id}:1`) === 'SUCCESS',
+      15_000,
+    );
     // a second sweep re-starts nothing for it (the workflow row exists), and an Ops-raised attempt is a NEW workflow id
     await sql`UPDATE apps.application SET status = 'PAID_RESOLVING_REQ' WHERE id = ${app.id}::uuid`.execute(
       db(),

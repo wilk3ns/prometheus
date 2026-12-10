@@ -200,7 +200,7 @@ export class AdminAuthService {
       adminId: principal.adminId,
       purpose: 'STEP_UP',
       actionType: req.action_type,
-      payloadSha256: payloadSha256(req.payload),
+      payloadSha256: payloadSha256(payload.data),
       ttlSeconds: STEP_UP_TTL_SECONDS,
     });
     return this.d.verifier.authenticationOptions({

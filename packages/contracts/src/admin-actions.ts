@@ -1,5 +1,25 @@
 import { z } from 'zod';
 import { ADMIN_ROLES, TakeoverPayload, type AdminRole } from './admin.js';
+import {
+  BreakerClearPayload,
+  BreakGlassApplicantPiiPayload,
+  BreakGlassDocumentPayload,
+  CrawlerPauseSetPayload,
+  FlagSetPayload,
+  RolePermissionSetPayload,
+  RolePermissionsResetPayload,
+} from './admin-ops-actions.js';
+import {
+  WikiAllowlistUpsertPayload,
+  WikiCrawlTargetUpsertPayload,
+  WikiCrawlTriggerPayload,
+  WikiDisplayNamesPayload,
+  WikiHumanEditPayload,
+  WikiManualQuarantinePayload,
+  WikiSchemaDecisionPayload,
+  WikiSeasonalBuildPayload,
+  WikiUnquarantinePayload,
+} from './admin-wiki-actions.js';
 
 /**
  * THE catalogue of step-up actions (architect M-C1 C1 A-3, G8): one definition of each action's payload and of the roles it STARTS with. The roles of
@@ -15,7 +35,6 @@ export interface StepUpActionDef<P extends z.ZodType = z.ZodType> {
   /** The roles the action may EVER be granted to (the locks L3, L6-L9 narrow it; the shape of the table never lets it change). */
   readonly ceiling: readonly AdminRole[];
   readonly payload: P;
-  readonly isolation?: 'DEFAULT' | 'SERIALIZABLE';
 }
 
 const defineAction = <P extends z.ZodType>(def: StepUpActionDef<P>): StepUpActionDef<P> => def;
@@ -34,8 +53,6 @@ export const WIKI_WRITER_CEILING = [
 ] as const satisfies readonly AdminRole[];
 const WIKI_DEFAULT_ROLES = WIKI_WRITER_CEILING;
 const EVERY_ROLE = ADMIN_ROLES;
-/** The Wiki actions name one curator request and the staff's note; the curator inbox (M-C2b) is the only consumer. */
-const WikiRequestPayload = z.strictObject({ request_id: Uuid, reason: Reason });
 /** The default approvers of the refund gate and of every ops_admin capability that has no role named in ENG-T6 section 6 (docs/08, seed of `ops.role_permission`). */
 const SUPERVISOR_ROLES = ['OPS_MANAGER', 'SUPER_ADMIN'] as const satisfies readonly AdminRole[];
 
@@ -123,32 +140,80 @@ export const STEP_UP_ACTIONS = {
   WIKI_HUMAN_EDIT: defineAction({
     defaultRoles: WIKI_DEFAULT_ROLES,
     ceiling: WIKI_WRITER_CEILING,
-    payload: WikiRequestPayload,
-    isolation: 'SERIALIZABLE',
+    payload: WikiHumanEditPayload,
   }),
   WIKI_UNQUARANTINE: defineAction({
     defaultRoles: WIKI_DEFAULT_ROLES,
     ceiling: WIKI_WRITER_CEILING,
-    payload: WikiRequestPayload,
-    isolation: 'SERIALIZABLE',
+    payload: WikiUnquarantinePayload,
   }),
   WIKI_SCHEMA_DECISION: defineAction({
     defaultRoles: WIKI_DEFAULT_ROLES,
     ceiling: WIKI_WRITER_CEILING,
-    payload: WikiRequestPayload,
-    isolation: 'SERIALIZABLE',
+    payload: WikiSchemaDecisionPayload,
   }),
   WIKI_DISPLAY_NAMES_EDIT: defineAction({
     defaultRoles: WIKI_DEFAULT_ROLES,
     ceiling: WIKI_WRITER_CEILING,
-    payload: WikiRequestPayload,
-    isolation: 'SERIALIZABLE',
+    payload: WikiDisplayNamesPayload,
   }),
   WIKI_MANUAL_QUARANTINE: defineAction({
     defaultRoles: WIKI_DEFAULT_ROLES,
     ceiling: WIKI_WRITER_CEILING,
-    payload: WikiRequestPayload,
-    isolation: 'SERIALIZABLE',
+    payload: WikiManualQuarantinePayload,
+  }),
+  /** L9: the allow-list is the crawler's SSRF reach and the counselor's phishing boundary: SUPER_ADMIN only, and the table can never widen it. */
+  WIKI_ALLOWLIST_UPSERT: defineAction({
+    defaultRoles: ['SUPER_ADMIN'],
+    ceiling: ['SUPER_ADMIN'],
+    payload: WikiAllowlistUpsertPayload,
+  }),
+  WIKI_CRAWL_TARGET_UPSERT: defineAction({
+    defaultRoles: WIKI_DEFAULT_ROLES,
+    ceiling: WIKI_WRITER_CEILING,
+    payload: WikiCrawlTargetUpsertPayload,
+  }),
+  WIKI_CRAWL_TRIGGER: defineAction({
+    defaultRoles: SUPERVISOR_ROLES,
+    ceiling: WIKI_WRITER_CEILING,
+    payload: WikiCrawlTriggerPayload,
+  }),
+  WIKI_SEASONAL_BUILD: defineAction({
+    defaultRoles: SUPERVISOR_ROLES,
+    ceiling: WIKI_WRITER_CEILING,
+    payload: WikiSeasonalBuildPayload,
+  }),
+  ROLE_PERMISSION_SET: defineAction({
+    defaultRoles: ['SUPER_ADMIN'],
+    ceiling: ['SUPER_ADMIN'],
+    payload: RolePermissionSetPayload,
+  }),
+  ROLE_PERMISSIONS_RESET: defineAction({
+    defaultRoles: ['SUPER_ADMIN'],
+    ceiling: ['SUPER_ADMIN'],
+    payload: RolePermissionsResetPayload,
+  }),
+  /** Every flag but the ones in `FLAG_ACTION_BY_KEY`; the payload refuses those, so one action governs one flag. */
+  FLAG_SET: defineAction({ defaultRoles: ['SUPER_ADMIN'], ceiling: EVERY_ROLE, payload: FlagSetPayload }),
+  CRAWLER_PAUSE_SET: defineAction({
+    defaultRoles: SUPERVISOR_ROLES,
+    ceiling: EVERY_ROLE,
+    payload: CrawlerPauseSetPayload,
+  }),
+  BREAKER_CLEAR: defineAction({
+    defaultRoles: ['SUPER_ADMIN'],
+    ceiling: EVERY_ROLE,
+    payload: BreakerClearPayload,
+  }),
+  BREAK_GLASS_APPLICANT_PII: defineAction({
+    defaultRoles: SUPERVISOR_ROLES,
+    ceiling: SUPERVISOR_ROLES,
+    payload: BreakGlassApplicantPiiPayload,
+  }),
+  BREAK_GLASS_DOCUMENT: defineAction({
+    defaultRoles: SUPERVISOR_ROLES,
+    ceiling: SUPERVISOR_ROLES,
+    payload: BreakGlassDocumentPayload,
   }),
 } as const;
 

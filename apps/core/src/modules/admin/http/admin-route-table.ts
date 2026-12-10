@@ -206,7 +206,7 @@ async function respond(
           principal,
           def,
           { ip, pathParams },
-          { payload: envelope.payload, assertion: envelope.assertion },
+          { payload: parsed.data, assertion: envelope.assertion },
           (tx, proof) => handler.work(tx, parsed.data, { principal, pathParams, ip, stepUp: proof }),
         ),
       );

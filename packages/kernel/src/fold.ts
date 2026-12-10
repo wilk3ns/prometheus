@@ -81,3 +81,34 @@ export function foldLookalikes(text: string): string {
     return latin === token || /\P{ASCII}/u.test(latin) ? token : latin;
   });
 }
+
+/** Greek letters (and the dotless Latin i) that are drawn like a Latin letter: one code point to one ASCII letter, never a digit. */
+const CONFUSABLE_LETTERS: Readonly<Record<string, string>> = {
+  Α: 'A',
+  Β: 'B',
+  Ε: 'E',
+  Ζ: 'Z',
+  Η: 'H',
+  Ι: 'I',
+  Κ: 'K',
+  Μ: 'M',
+  Ν: 'N',
+  Ο: 'O',
+  Ρ: 'P',
+  Τ: 'T',
+  Υ: 'Y',
+  Χ: 'X',
+  ο: 'o',
+  ι: 'i',
+  κ: 'k',
+  ν: 'v',
+  ρ: 'p',
+  υ: 'u',
+  χ: 'x',
+  ı: 'i',
+};
+
+/** The ASCII letter a Greek look-alike or the dotless i stands for (a single code point), or `undefined`. */
+export function foldConfusableLetter(letter: string): string | undefined {
+  return CONFUSABLE_LETTERS[letter];
+}
