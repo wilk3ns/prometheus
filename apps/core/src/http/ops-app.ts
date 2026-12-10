@@ -71,6 +71,7 @@ export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
     app,
     authenticate: (authorization) => auth.authenticate(authorization),
     runner: actions,
+    events: deps.events,
     handlers: adminHandlers({ auth, takeover: new TakeoverService(deps.threads), refunds: deps.refunds }),
   });
   return { app, routes, fetch: app.fetch };

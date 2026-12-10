@@ -10,7 +10,7 @@ import {
 import type { RateLimitPort, WebAuthnRequestOptions, WebAuthnVerifierPort } from '@prometheus/infra-ports';
 import { challengeSha256, clientChallengeOf, payloadSha256, sha256Hex, type IdGen } from '@prometheus/kernel';
 import { cleanAudit } from '../domain/audit.js';
-import type { LoginRefusal, SecurityEventSink } from '../domain/security-event.js';
+import type { ConsumeRefusal, LoginRefusal, SecurityEventSink } from '../domain/security-event.js';
 import {
   ADMIN_SESSION_TTL_SECONDS,
   LOGIN_CHALLENGE_TTL_SECONDS,
@@ -37,6 +37,19 @@ const CEREMONY_LIMIT_PER_MINUTE = 10;
 const STEP_UP_OPTIONS_LIMIT_PER_MINUTE = 30;
 
 const refused = (): ApiError => new ApiError('UNAUTHENTICATED');
+
+/** A login can only meet the refusals of a consumption that concern a challenge, a credential or an assertion; the rest cannot happen (no action, no capability). */
+const loginRefusalOf = (refusal: ConsumeRefusal): LoginRefusal => {
+  switch (refusal) {
+    case 'CHALLENGE_UNKNOWN_OR_SPENT':
+    case 'COUNTER_REJECTED':
+      return refusal;
+    case 'CREDENTIAL_NOT_USABLE':
+      return 'CREDENTIAL_REVOKED';
+    default:
+      return 'ASSERTION_INVALID';
+  }
+};
 
 /**
  * The admin plane's authentication (TC-19 F-15): a usernameless WebAuthn login (user verification required) that opens an `aud = 'ops'`,
@@ -73,7 +86,7 @@ export class AdminAuthService {
     const jti = randomBytes(32).toString('base64url');
     const sessionId = this.d.ids.next();
     const outcome = await this.d.store.atomically(async (tx) => {
-      const challenge = await tx.lockChallenge(sha, 'LOGIN');
+      const challenge = await tx.readChallenge(sha, 'LOGIN');
       if (challenge === undefined) return { refused: 'CHALLENGE_UNKNOWN_OR_SPENT' as const };
       const credential = await tx.findCredential(assertion.id);
       if (credential === undefined) return { refused: 'CREDENTIAL_UNKNOWN' as const };
@@ -92,9 +105,15 @@ export class AdminAuthService {
         },
       });
       if (!verdict.verified) return { refused: 'ASSERTION_INVALID' as const };
-      if (!(await tx.advanceCounter(credential.credentialId, verdict.newSignCount)))
-        return { refused: 'COUNTER_REJECTED' as const };
-      await tx.consumeChallenge(sha);
+      const consumed = await tx.consumeChallenge({
+        challengeSha256: sha,
+        purpose: 'LOGIN',
+        adminId: credential.adminId,
+        credentialIdB64u: credential.credentialId,
+        newSignCount: verdict.newSignCount,
+        assertion,
+      });
+      if (!consumed.consumed) return { refused: loginRefusalOf(consumed.refusal) };
       const expiresAt = await tx.insertSession({
         id: sessionId,
         adminId: credential.adminId,
@@ -160,14 +179,15 @@ export class AdminAuthService {
 
   /**
    * `POST /admin/step-up/options`: a challenge for ONE action type and the hash of the exact payload, 120 s, single use. The action must exist in
-   * the permission table and the caller's role must be allowed to perform it (nobody gets a signature for an action they could not run).
+   * the capability catalogue and the caller's role must hold it NOW (`ops.role_permission`) (nobody gets a signature for an action they could not run).
    */
   async stepUpOptions(principal: AdminPrincipal, req: StepUpOptionsRequest): Promise<WebAuthnRequestOptions> {
     await this.throttle(`ops:stepup:${principal.adminId}`, STEP_UP_OPTIONS_LIMIT_PER_MINUTE);
     if (!isStepUpAction(req.action_type))
       throw new ApiError('VALIDATION_FAILED', 'unknown step-up action', { status: 422 });
     const action = STEP_UP_ACTIONS[req.action_type];
-    if (!action.roles.includes(principal.role)) throw new ApiError('FORBIDDEN');
+    // the LIVE capability of the caller's role (loaded with the session row): nobody gets a signature for an action they could not run
+    if (!principal.capabilities.has(req.action_type)) throw new ApiError('FORBIDDEN');
     // the payload is validated BEFORE a challenge is stored: a signature is never issued for something the action would refuse
     const payload = action.payload.safeParse(req.payload);
     if (!payload.success)

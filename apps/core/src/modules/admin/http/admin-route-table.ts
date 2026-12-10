@@ -8,6 +8,7 @@ import { problemResponse, validationError } from '../../../http/problem.js';
 import type { ActionOutcome, AdminActionRunner } from '../app/action-runner.js';
 import type { AdminPrincipal, AdminReadTx, AdminTx, StepUpProof } from '../app/ports.js';
 import type { AuditDraft } from '../domain/audit.js';
+import type { SecurityEventSink } from '../domain/security-event.js';
 import {
   ADMIN_ROUTES,
   mayCall,
@@ -65,6 +66,8 @@ export interface AdminRouteTableDeps {
   readonly app: Hono<AppEnv>;
   readonly authenticate: (authorization: string | undefined) => Promise<AdminPrincipal | undefined>;
   readonly runner: AdminActionRunner;
+  /** A refusal of a DENY_ALL row (the raw export) is a zero-PII security event. */
+  readonly events: SecurityEventSink;
   /** One handler per table id except the DENY_ALL rows (the registration answers those itself): a missing or an extra one fails the boot. */
   readonly handlers: Readonly<Record<Exclude<AdminRouteId, DenyAllId>, AdminRouteHandler>>;
   readonly table?: readonly AdminRouteDef[];
@@ -140,10 +143,13 @@ export function registerAdminRoutes(deps: AdminRouteTableDeps): readonly Registe
       chain.push(async (c, next) => {
         const admin = await deps.authenticate(c.req.header('authorization'));
         if (admin === undefined) return problemResponse(c, new ApiError('UNAUTHENTICATED'));
-        // the role gate is the table's `roles`, checked BEFORE any body is read; a DENY_ALL row refuses every role with its own code
-        if (def.access === 'DENY_ALL' && def.denyCode !== undefined)
+        // the role gate is the LIVE capability of the caller's role (the principal was loaded with this request), checked BEFORE any body is read;
+        // a DENY_ALL row refuses every role with its own code
+        if (def.access === 'DENY_ALL' && def.denyCode !== undefined) {
+          deps.events.record({ kind: 'RAW_EXPORT_REFUSED' });
           return problemResponse(c, new ApiError(def.denyCode));
-        if (!mayCall(def, admin.role)) return problemResponse(c, new ApiError('FORBIDDEN'));
+        }
+        if (!mayCall(def, admin)) return problemResponse(c, new ApiError('FORBIDDEN'));
         c.set('admin', admin);
         await next();
         return undefined;

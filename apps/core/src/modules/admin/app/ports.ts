@@ -1,12 +1,16 @@
 import type { AdminRole, WebAuthnAssertion } from '@prometheus/contracts';
 import type { TxScope } from '@prometheus/db';
 import type { CleanAudit } from '../domain/audit.js';
+import type { CapabilityRow } from '../domain/capabilities.js';
+import type { ConsumeRefusal, DbDisagreementCode } from '../domain/security-event.js';
 
 /** Who is calling, as resolved from the live session row on every request (a revoked session, a suspended admin or a changed role bites at once). */
 export interface AdminPrincipal {
   readonly adminId: string;
   readonly role: AdminRole;
   readonly sessionId: string;
+  /** The capabilities the admin's role holds RIGHT NOW (`ops.role_permission`, loaded with the session row on every request: there is no cache to invalidate). */
+  readonly capabilities: ReadonlySet<string>;
 }
 
 export interface CredentialRow {
@@ -21,7 +25,8 @@ export interface CredentialRow {
   readonly revoked: boolean;
 }
 
-export interface LockedChallenge {
+/** A challenge row as the plain read sees it (the row is immutable but for its single consumption, so an unlocked read is safe). */
+export interface StoredChallenge {
   readonly challengeSha256: string;
   readonly adminId: string | null;
   readonly purpose: 'LOGIN' | 'STEP_UP';
@@ -46,6 +51,27 @@ export interface StepUpProof {
   readonly assertion: WebAuthnAssertion;
 }
 
+/** What the database said about one consumption (`ops.consume_webauthn_challenge`): the admin's role, or the refusal and whether it contradicts the verifier. */
+export type ConsumeResult =
+  | { readonly consumed: true; readonly role: AdminRole }
+  | {
+      readonly consumed: false;
+      readonly refusal: ConsumeRefusal;
+      /** Set when the database refused a structural fact the application had accepted (the signature was verified): a P1 security event, never a caller-visible reason. */
+      readonly dbDisagreement?: DbDisagreementCode;
+    };
+
+export interface ConsumeInput {
+  readonly challengeSha256: string;
+  readonly purpose: 'LOGIN' | 'STEP_UP';
+  readonly adminId: string;
+  /** base64url, as stored in `ops.admin_credential` */
+  readonly credentialIdB64u: string;
+  readonly newSignCount: number;
+  /** The assertion the verifier accepted: its base64url fields are stored as received (write-once evidence for the independent re-verification). */
+  readonly assertion: WebAuthnAssertion;
+}
+
 export interface AuditRow extends CleanAudit {
   readonly eventUuid: string;
   readonly adminId: string;
@@ -58,12 +84,16 @@ export interface AuditRow extends CleanAudit {
 export interface AdminTx {
   /** The open transaction, for the module adapters that perform the action itself (the thread takeover, M-C2's mutations). */
   readonly scope: TxScope;
-  /** `SELECT ... FOR UPDATE` of an unconsumed, unexpired (database clock) challenge; `undefined` otherwise. */
-  lockChallenge(sha256: string, purpose: 'LOGIN' | 'STEP_UP'): Promise<LockedChallenge | undefined>;
+  /** A plain SELECT of an unconsumed, unexpired (database clock) challenge; `undefined` otherwise. It locks nothing: the consume definer serialises concurrent consumers. */
+  readChallenge(sha256: string, purpose: 'LOGIN' | 'STEP_UP'): Promise<StoredChallenge | undefined>;
   findCredential(credentialIdB64u: string): Promise<CredentialRow | undefined>;
-  /** `ops.fn_advance_credential_counter` (migrator-owned, the ONLY writer of the counter); `false` = rejected (a rollback, a revoked key). */
-  advanceCounter(credentialIdB64u: string, newCount: number): Promise<boolean>;
-  consumeChallenge(sha256: string): Promise<void>;
+  /**
+   * `ops.consume_webauthn_challenge` (migrator-owned): the ONLY way a challenge is consumed and a counter advanced. In one locked step it checks the
+   * challenge is live and bound to this admin, the credential is unrevoked, the admin ACTIVE and (STEP_UP) the live capability held, that the
+   * assertion's `clientDataJSON` carries this challenge and `webauthn.get`, that UP and UV are set and the counter matches; then it advances the
+   * counter, consumes the challenge and stores the assertion write-once. It runs in a SAVEPOINT: a refusal leaves the transaction usable.
+   */
+  consumeChallenge(input: ConsumeInput): Promise<ConsumeResult>;
   insertSession(row: {
     readonly id: string;
     readonly adminId: string;
@@ -90,6 +120,8 @@ export interface AdminStore {
   purgeStaleChallenges(): Promise<number>;
   activeCredentialIds(adminId: string): Promise<string[]>;
   findLiveSession(jtiSha256: string): Promise<AdminPrincipal | undefined>;
+  /** The boot read of `ops.role_permission` (capability, kind, default_roles, ceiling) that `assertCapabilityCatalogue` compares with the code's catalogue. */
+  readCapabilityRows(): Promise<readonly CapabilityRow[]>;
 }
 
 export interface AdminSessionTokens {

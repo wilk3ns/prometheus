@@ -3,7 +3,7 @@ import type { RateLimitPort, WebAuthnVerifierPort } from '@prometheus/infra-port
 import { challengeSha256, clientChallengeOf, payloadSha256, type IdGen } from '@prometheus/kernel';
 import { AuditPiiError, cleanAudit, type AuditDraft } from '../domain/audit.js';
 import type { AdminRouteDef, Disclosure } from '../domain/permissions.js';
-import type { SecurityEventSink, StepUpRefusal } from '../domain/security-event.js';
+import type { DbDisagreementCode, SecurityEventSink, StepUpRefusal } from '../domain/security-event.js';
 import type { AdminPrincipal, AdminReadTx, AdminStore, AdminTx, StepUpProof } from './ports.js';
 
 export interface ActionRunnerDeps {
@@ -31,7 +31,11 @@ export interface StepUpInput {
 
 /** A refused step-up: the same 403 whatever the reason; the reason goes to the security event, never to the caller. */
 class StepUpRefusedError extends ApiError {
-  constructor(readonly reason: StepUpRefusal) {
+  constructor(
+    readonly reason: StepUpRefusal,
+    /** Set when the database refused what the verifier had accepted: a second, P1 event. */
+    readonly dbDisagreement?: DbDisagreementCode,
+  ) {
     super('STEP_UP_REQUIRED', 'step-up assertion refused');
   }
 }
@@ -45,8 +49,9 @@ export const MUTATIONS_PER_MINUTE = 30;
  * cannot be written clean (`AuditPiiError`) rolls ALL of it back: the challenge stays unconsumed only because nothing committed, the counter does
  * not move, and no half-audited change exists.
  *
- * The step-up is verified solely from `ops.admin_credential` (SELECT) and the counter is advanced solely by the migrator-owned
- * `ops.fn_advance_credential_counter`; this module holds no other write path to a credential.
+ * The step-up is verified from `ops.admin_credential` (SELECT); the signature is checked here, and the challenge is consumed (and the counter advanced) solely by
+ * the migrator-owned `ops.consume_webauthn_challenge`, which re-checks the challenge, the credential, the live capability and the structure of the assertion
+ * and keeps it write-once. This module holds no other write path to a credential or a challenge.
  */
 export class AdminActionRunner {
   constructor(private readonly d: ActionRunnerDeps) {}
@@ -72,8 +77,15 @@ export class AdminActionRunner {
     try {
       return await this.inTransaction(principal, route, ctx, stepUp, work, isolation);
     } catch (error) {
-      if (error instanceof StepUpRefusedError && binding !== undefined)
+      if (error instanceof StepUpRefusedError && binding !== undefined) {
         this.d.events.record({ kind: 'STEP_UP_REFUSED', reason: error.reason, action: binding.action });
+        if (error.dbDisagreement !== undefined)
+          this.d.events.record({
+            kind: 'STEP_UP_DB_TS_DISAGREE',
+            action: binding.action,
+            code: error.dbDisagreement,
+          });
+      }
       throw error;
     }
   }
@@ -146,7 +158,7 @@ export class AdminActionRunner {
     const presented = clientChallengeOf(stepUp.assertion.response.clientDataJSON);
     if (presented === undefined) throw new StepUpRefusedError('MALFORMED_ASSERTION');
     const sha = challengeSha256(presented);
-    const challenge = await tx.lockChallenge(sha, 'STEP_UP');
+    const challenge = await tx.readChallenge(sha, 'STEP_UP');
     if (challenge === undefined) throw new StepUpRefusedError('CHALLENGE_UNKNOWN_OR_SPENT');
     if (
       challenge.adminId !== principal.adminId ||
@@ -175,9 +187,15 @@ export class AdminActionRunner {
       },
     });
     if (!verdict.verified) throw new StepUpRefusedError('ASSERTION_INVALID');
-    if (!(await tx.advanceCounter(credential.credentialId, verdict.newSignCount)))
-      throw new StepUpRefusedError('COUNTER_REJECTED');
-    await tx.consumeChallenge(sha);
+    const consumed = await tx.consumeChallenge({
+      challengeSha256: sha,
+      purpose: 'STEP_UP',
+      adminId: principal.adminId,
+      credentialIdB64u: credential.credentialId,
+      newSignCount: verdict.newSignCount,
+      assertion: stepUp.assertion,
+    });
+    if (!consumed.consumed) throw new StepUpRefusedError(consumed.refusal, consumed.dbDisagreement);
     return {
       challengeSha256: sha,
       credentialIdB64u: credential.credentialId,

@@ -19,10 +19,31 @@ export const STEP_UP_REFUSALS = [
   'CHALLENGE_UNKNOWN_OR_SPENT',
   'CHALLENGE_NOT_BOUND_TO_ACTION',
   'CREDENTIAL_NOT_USABLE',
+  'CAPABILITY_NOT_GRANTED',
   'ASSERTION_INVALID',
   'COUNTER_REJECTED',
 ] as const;
 export type StepUpRefusal = (typeof STEP_UP_REFUSALS)[number];
+
+/** The refusals the database's consume definer can give (a subset of the step-up refusals: the rest are the application's own checks). */
+export type ConsumeRefusal = Extract<
+  StepUpRefusal,
+  | 'CHALLENGE_UNKNOWN_OR_SPENT'
+  | 'CHALLENGE_NOT_BOUND_TO_ACTION'
+  | 'CREDENTIAL_NOT_USABLE'
+  | 'CAPABILITY_NOT_GRANTED'
+  | 'COUNTER_REJECTED'
+  | 'ASSERTION_INVALID'
+>;
+
+/** What the database refuses about an assertion the application had ACCEPTED (the DB-TS disagreement: an adapter bug or a forged request that got past the verifier). */
+export const DB_DISAGREEMENT_CODES = [
+  'WEBAUTHN_CLIENT_DATA_INVALID',
+  'WEBAUTHN_CHALLENGE_UNBOUND',
+  'WEBAUTHN_AUTHENTICATOR_DATA_INVALID',
+  'WEBAUTHN_CONSUME_ARGS_INVALID',
+] as const;
+export type DbDisagreementCode = (typeof DB_DISAGREEMENT_CODES)[number];
 
 export type SecurityEvent =
   | { readonly kind: 'LOGIN_REFUSED'; readonly reason: LoginRefusal }
@@ -32,7 +53,11 @@ export type SecurityEvent =
       /** The catalogue name of the action (a code, never a payload). */
       readonly action: string;
     }
-  | { readonly kind: 'MUTATION_THROTTLED' };
+  | { readonly kind: 'MUTATION_THROTTLED' }
+  /** The database refused an assertion the application's verifier accepted (P1: the code is a closed enum, never a value of the assertion). */
+  | { readonly kind: 'STEP_UP_DB_TS_DISAGREE'; readonly action: string; readonly code: DbDisagreementCode }
+  /** A request for the raw export, which no role may have (L1): zero PII, no admin id. */
+  | { readonly kind: 'RAW_EXPORT_REFUSED' };
 
 export interface SecurityEventSink {
   record(event: SecurityEvent): void;

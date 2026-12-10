@@ -2,6 +2,8 @@ import { sql, type Transaction } from 'kysely';
 import { ADMIN_ROLES, type AdminRole } from '@prometheus/contracts';
 import {
   PG_INSUFFICIENT_PRIVILEGE,
+  PG_INVALID_PARAMETER_VALUE,
+  PG_UNIQUE_VIOLATION,
   asTxScope,
   pgErrorCode,
   runTx,
@@ -13,10 +15,14 @@ import type {
   AdminStore,
   AdminTx,
   AuditRow,
+  ConsumeInput,
+  ConsumeResult,
   CredentialRow,
-  LockedChallenge,
   NewChallenge,
+  StoredChallenge,
 } from '../app/ports.js';
+import type { CapabilityRow } from '../domain/capabilities.js';
+import { DB_DISAGREEMENT_CODES, type DbDisagreementCode } from '../domain/security-event.js';
 
 const isRole = (value: string): value is AdminRole => (ADMIN_ROLES as readonly string[]).includes(value);
 
@@ -25,7 +31,8 @@ const bytea = (credentialIdB64u: string): Buffer => Buffer.from(credentialIdB64u
 
 /**
  * The admin plane's persistence on the `ops_api_server` pool (inherits `app_core` and `ops_api`, never `ops_admin`). It reads `ops.admin_credential`
- * and never writes it: the signature counter moves only through the migrator-owned `ops.fn_advance_credential_counter`.
+ * and never writes it, and it cannot write a challenge's `consumed_at` either: a challenge is consumed (and the signature counter advanced) only
+ * through the migrator-owned `ops.consume_webauthn_challenge`, which also keeps the assertion write-once (reviewer M-1).
  */
 export class KyselyAdminStore implements AdminStore {
   constructor(private readonly db: Database) {}
@@ -67,8 +74,9 @@ export class KyselyAdminStore implements AdminStore {
 
   async findLiveSession(jtiSha256: string): Promise<AdminPrincipal | undefined> {
     const row = (
-      await sql<{ id: string; admin_user_id: string; role: string }>`
-        SELECT s.id, s.admin_user_id, u.role
+      await sql<{ id: string; admin_user_id: string; role: string; capabilities: string[] }>`
+        SELECT s.id, s.admin_user_id, u.role,
+               ARRAY(SELECT p.capability FROM ops.role_permission p WHERE u.role = ANY (p.roles) ORDER BY 1) AS capabilities
           FROM ops.admin_session s JOIN ops.admin_user u ON u.id = s.admin_user_id
          WHERE s.session_jti_hash = ${jtiSha256} AND s.revoked_at IS NULL AND s.expires_at > now() AND u.status = 'ACTIVE'`.execute(
         this.db,
@@ -78,9 +86,35 @@ export class KyselyAdminStore implements AdminStore {
     await sql`
       UPDATE ops.admin_session SET last_seen_at = now()
        WHERE id = ${row.id}::uuid AND last_seen_at < now() - interval '60 seconds'`.execute(this.db);
-    return { adminId: row.admin_user_id, role: row.role, sessionId: row.id };
+    return {
+      adminId: row.admin_user_id,
+      role: row.role,
+      sessionId: row.id,
+      capabilities: new Set(row.capabilities),
+    };
+  }
+
+  async readCapabilityRows(): Promise<readonly CapabilityRow[]> {
+    const { rows } = await sql<{
+      capability: string;
+      kind: string;
+      default_roles: string[];
+      ceiling: string[];
+    }>`
+      SELECT capability, kind, default_roles, ceiling FROM ops.role_permission ORDER BY capability COLLATE "C"`.execute(
+      this.db,
+    );
+    return rows.map((r) => ({
+      capability: r.capability,
+      kind: r.kind,
+      defaultRoles: r.default_roles,
+      ceiling: r.ceiling,
+    }));
   }
 }
+
+const isDisagreement = (message: string): message is DbDisagreementCode =>
+  (DB_DISAGREEMENT_CODES as readonly string[]).includes(message);
 
 class KyselyAdminTx implements AdminTx {
   readonly scope;
@@ -88,7 +122,7 @@ class KyselyAdminTx implements AdminTx {
     this.scope = asTxScope(trx);
   }
 
-  async lockChallenge(sha256: string, purpose: 'LOGIN' | 'STEP_UP'): Promise<LockedChallenge | undefined> {
+  async readChallenge(sha256: string, purpose: 'LOGIN' | 'STEP_UP'): Promise<StoredChallenge | undefined> {
     const row = (
       await sql<{
         challenge_sha256: string;
@@ -99,8 +133,9 @@ class KyselyAdminTx implements AdminTx {
       }>`
         SELECT challenge_sha256, admin_user_id, purpose, action_type, payload_sha256
           FROM ops.admin_webauthn_challenge
-         WHERE challenge_sha256 = ${sha256} AND purpose = ${purpose} AND consumed_at IS NULL AND expires_at > now()
-           FOR UPDATE`.execute(this.trx)
+         WHERE challenge_sha256 = ${sha256} AND purpose = ${purpose} AND consumed_at IS NULL AND expires_at > now()`.execute(
+        this.trx,
+      )
     ).rows[0];
     return row === undefined
       ? undefined
@@ -144,26 +179,30 @@ class KyselyAdminTx implements AdminTx {
     };
   }
 
-  async advanceCounter(credentialIdB64u: string, newCount: number): Promise<boolean> {
-    // a rejected advance (the counter did not move forward, the key is revoked) raises 42501 inside a SAVEPOINT, so the refusal does not poison the transaction
-    await sql`SAVEPOINT advance_counter`.execute(this.trx);
+  async consumeChallenge(input: ConsumeInput): Promise<ConsumeResult> {
+    const { response } = input.assertion;
+    // a refusal raises 42501 (or 23505 for a replayed challenge) inside a SAVEPOINT, so it does not poison the transaction the caller still has to roll back
+    await sql`SAVEPOINT consume_challenge`.execute(this.trx);
     try {
-      await sql`SELECT ops.fn_advance_credential_counter(${bytea(credentialIdB64u)}, ${newCount}::bigint)`.execute(
-        this.trx,
-      );
-      await sql`RELEASE SAVEPOINT advance_counter`.execute(this.trx);
-      return true;
+      const out = await sql<{ role: string }>`
+        SELECT ops.consume_webauthn_challenge(${input.challengeSha256}::bpchar, ${input.purpose}, ${input.adminId}::uuid,
+               ${bytea(input.credentialIdB64u)}, ${input.newSignCount}::bigint, ${bytea(response.clientDataJSON)},
+               ${bytea(response.authenticatorData)}, ${bytea(response.signature)}) AS role`.execute(this.trx);
+      await sql`RELEASE SAVEPOINT consume_challenge`.execute(this.trx);
+      const role = out.rows[0]?.role;
+      if (role === undefined || !isRole(role)) throw new Error('the consume definer returned no known role');
+      return { consumed: true, role };
     } catch (error) {
-      if (pgErrorCode(error) !== PG_INSUFFICIENT_PRIVILEGE) throw error;
-      await sql`ROLLBACK TO SAVEPOINT advance_counter`.execute(this.trx);
-      return false;
+      const code = pgErrorCode(error);
+      if (
+        code !== PG_INSUFFICIENT_PRIVILEGE &&
+        code !== PG_UNIQUE_VIOLATION &&
+        code !== PG_INVALID_PARAMETER_VALUE
+      )
+        throw error;
+      await sql`ROLLBACK TO SAVEPOINT consume_challenge`.execute(this.trx);
+      return refusalOf(code, error instanceof Error ? error.message : '');
     }
-  }
-
-  async consumeChallenge(sha256: string): Promise<void> {
-    await sql`UPDATE ops.admin_webauthn_challenge SET consumed_at = now() WHERE challenge_sha256 = ${sha256}`.execute(
-      this.trx,
-    );
   }
 
   async insertSession(row: {
@@ -196,5 +235,26 @@ class KyselyAdminTx implements AdminTx {
       VALUES (${row.eventUuid}::uuid, ${row.adminId}::uuid, ${row.adminRole}, ${row.action}, ${row.targetType}, ${row.targetId},
               ${row.before === null ? null : JSON.stringify(row.before)}::jsonb, ${row.after === null ? null : JSON.stringify(row.after)}::jsonb,
               ${row.reason}, ${row.stepUpChallengeSha256}, ${row.ipHmac})`.execute(this.trx);
+  }
+}
+
+/** SQLSTATE 23505 on the assertion's primary key = the challenge was consumed before (a replay after the 30-day challenge purge). */
+function refusalOf(code: string | undefined, message: string): ConsumeResult {
+  if (code === PG_UNIQUE_VIOLATION) return { consumed: false, refusal: 'CHALLENGE_UNKNOWN_OR_SPENT' };
+  switch (message) {
+    case 'CHALLENGE_NOT_LIVE':
+      return { consumed: false, refusal: 'CHALLENGE_UNKNOWN_OR_SPENT' };
+    case 'CHALLENGE_ADMIN_MISMATCH':
+      return { consumed: false, refusal: 'CHALLENGE_NOT_BOUND_TO_ACTION' };
+    case 'CREDENTIAL_NOT_USABLE':
+      return { consumed: false, refusal: 'CREDENTIAL_NOT_USABLE' };
+    case 'STEP_UP_CAPABILITY_NOT_GRANTED':
+      return { consumed: false, refusal: 'CAPABILITY_NOT_GRANTED' };
+    case 'WEBAUTHN_COUNTER_REJECTED':
+      return { consumed: false, refusal: 'COUNTER_REJECTED' };
+    default:
+      return isDisagreement(message)
+        ? { consumed: false, refusal: 'ASSERTION_INVALID', dbDisagreement: message }
+        : { consumed: false, refusal: 'ASSERTION_INVALID' };
   }
 }

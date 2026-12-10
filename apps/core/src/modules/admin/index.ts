@@ -1,5 +1,6 @@
 export { AdminAuthService, type AdminAuthDeps } from './app/auth-service.js';
 export { AdminActionRunner, type ActionOutcome, type StepUpInput } from './app/action-runner.js';
+export { assertCapabilityCatalogue, CapabilityCatalogueDriftError } from './app/capability-boot-check.js';
 export { ChallengePurgeJob, CHALLENGE_PURGE_INTERVAL_MS } from './app/challenge-purge.js';
 export { TakeoverService } from './app/takeover-service.js';
 export type {
@@ -8,6 +9,8 @@ export type {
   AdminSessionTokens,
   AdminStore,
   AdminTx,
+  ConsumeInput,
+  ConsumeResult,
   PendingRefund,
   RefundApprovalOutcome,
   RefundApprovalPort,
@@ -21,12 +24,32 @@ export type {
   StepUpRefusal,
 } from './domain/security-event.js';
 export {
+  CAPABILITY_CATALOGUE,
+  LOCKS,
+  PENDING_STEP_UP_CAPABILITIES,
+  ROUTE_CAPABILITIES,
+  canonRoles,
+  capabilityByKey,
+  catalogueDrift,
+  defaultCapabilitiesOf,
+  permissionChangeViolations,
+  selfApproval,
+  type CapabilityEntry,
+  type CapabilityKind,
+  type CapabilityRow,
+  type LockId,
+  type SelfApproval,
+} from './domain/capabilities.js';
+export {
   ADMIN_ROUTES,
+  ANY_SESSION_IDS,
+  capabilityOf,
   mayCall,
   routeKeyOf,
   tableViolations,
   type AdminRouteDef,
   type AdminRouteId,
+  type CapabilityHolder,
   type Disclosure,
 } from './domain/permissions.js';
 export {

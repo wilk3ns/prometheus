@@ -9,8 +9,10 @@ import { buildOpsApp, type BuiltOpsApp } from '../http/ops-app.js';
 import { KyselyRefundApprover, ObligationWriter } from '../modules/commerce/index.js';
 import {
   ChallengePurgeJob,
+  assertCapabilityCatalogue,
   Es256OpsSessionTokens,
   KyselyAdminStore,
+  type SecurityEvent,
   type SecurityEventSink,
 } from '../modules/admin/index.js';
 import { TicketIncidentSink } from '../modules/ops/index.js';
@@ -29,15 +31,23 @@ export function auditIpHmac(key: string): (ip: string | undefined) => string {
       .digest('hex');
 }
 
+const severityOf = (event: SecurityEvent): 'P1' | 'P2' | 'P3' =>
+  event.kind === 'STEP_UP_DB_TS_DISAGREE' ? 'P1' : event.kind === 'MUTATION_THROTTLED' ? 'P3' : 'P2';
+
 /** A security event is one structured log line: a closed reason enum, no address, no credential, no payload (reviewer M-C1 C1 M-3). */
 export function logSecurityEvents(log: (event: Record<string, unknown>) => void): SecurityEventSink {
   return {
     record(event) {
       log({
         event: `ADMIN_${event.kind}`,
-        severity: event.kind === 'MUTATION_THROTTLED' ? 'P3' : 'P2',
-        ...(event.kind === 'MUTATION_THROTTLED' ? {} : { reason: event.reason }),
-        ...(event.kind === 'STEP_UP_REFUSED' ? { action: event.action } : {}),
+        severity: severityOf(event),
+        ...(event.kind === 'LOGIN_REFUSED' || event.kind === 'STEP_UP_REFUSED'
+          ? { reason: event.reason }
+          : {}),
+        ...(event.kind === 'STEP_UP_REFUSED' || event.kind === 'STEP_UP_DB_TS_DISAGREE'
+          ? { action: event.action }
+          : {}),
+        ...(event.kind === 'STEP_UP_DB_TS_DISAGREE' ? { code: event.code } : {}),
       });
     },
   };
@@ -67,6 +77,7 @@ export async function openOpsApi(config: OpsApiConfig, secrets: SecretsPort): Pr
   const clock = systemClock;
   const ids = createUuidV7Generator(clock);
   const store = new KyselyAdminStore(db);
+  await assertCapabilityCatalogue(store); // the database seed must be the code's catalogue, else the service does not start
   const purge = new ChallengePurgeJob(store, logLine);
   purge.start();
   const built = buildOpsApp({

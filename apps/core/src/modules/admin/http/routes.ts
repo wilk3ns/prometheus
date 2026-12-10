@@ -83,7 +83,12 @@ export function adminHandlers(
       kind: 'READ',
       query: (_tx, ctx) =>
         Promise.resolve({
-          result: { admin_id: ctx.principal.adminId, role: ctx.principal.role, amr: ['webauthn'] },
+          result: {
+            admin_id: ctx.principal.adminId,
+            role: ctx.principal.role,
+            amr: ['webauthn'],
+            capabilities: [...ctx.principal.capabilities].sort(),
+          },
         }),
     },
     APPLICANT_HUMAN_TAKEOVER: stepUpMutation('HUMAN_TAKEOVER', (tx, input, ctx) =>
