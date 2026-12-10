@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { ApiError } from '@prometheus/contracts';
 import type { AppMiddleware, ReplayHydrate, ReplayView } from '../../../http/context.js';
 import { problemResponse } from '../../../http/problem.js';
-import type { AccessTokenPort, IdempotencyStore, IdentityStore } from '../app/ports.js';
+import type { AccessTokenPort, AuthState, IdempotencyStore, IdentityStore } from '../app/ports.js';
 
 /**
  * Identity guards for the route table:
@@ -14,13 +14,30 @@ import type { AccessTokenPort, IdempotencyStore, IdentityStore } from '../app/po
  *    different method/path/body under the same key. MEDIUM-3: only the route's non-sensitive `replayView` and a
  *    SHA-256 of the full response are stored; a replay returns that view (header `idempotent-replayed: redacted`).
  */
+async function liveAuthState(
+  tokens: AccessTokenPort,
+  store: IdentityStore,
+  header: string | undefined,
+): Promise<AuthState | undefined> {
+  const match = header === undefined ? null : /^Bearer ([A-Za-z0-9._-]{20,4096})$/.exec(header);
+  const claims = match?.[1] === undefined ? undefined : await tokens.verify(match[1]);
+  return claims === undefined ? undefined : store.findAuthState(claims.applicantId, claims.sessionId);
+}
+
+/**
+ * The applicant behind an `Authorization` header, or `undefined` for a missing, malformed, expired or revoked token: the one reading of a bearer
+ * token for routes that serve signed-in AND anonymous callers (public telemetry). The same verification and live-session check as `authenticate`.
+ */
+export function optionalApplicant(
+  tokens: AccessTokenPort,
+  store: IdentityStore,
+): (authorization: string | undefined) => Promise<string | undefined> {
+  return async (authorization) => (await liveAuthState(tokens, store, authorization))?.applicantId;
+}
+
 export function authenticate(tokens: AccessTokenPort, store: IdentityStore): AppMiddleware {
   return async (c, next) => {
-    const header = c.req.header('authorization');
-    const match = header === undefined ? null : /^Bearer ([A-Za-z0-9._-]{20,4096})$/.exec(header);
-    const claims = match?.[1] === undefined ? undefined : await tokens.verify(match[1]);
-    const state =
-      claims === undefined ? undefined : await store.findAuthState(claims.applicantId, claims.sessionId);
+    const state = await liveAuthState(tokens, store, c.req.header('authorization'));
     if (state === undefined) return problemResponse(c, new ApiError('UNAUTHENTICATED'));
     c.set('auth', {
       applicantId: state.applicantId,

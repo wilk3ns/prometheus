@@ -247,11 +247,13 @@ class MemoryStore implements FeedbackStore {
   insertImplicit() {
     return Promise.resolve();
   }
+  windowRetryAfterSeconds = 4321;
   insertParentToken(row: { sha256: string; applicantId: string; orderId: string; maxPerOrder: number }) {
     const held = [...this.tokens.values()].filter((t) => t.orderId === row.orderId).length;
-    if (held >= row.maxPerOrder) return Promise.resolve(false);
+    if (held >= row.maxPerOrder)
+      return Promise.resolve({ stored: false as const, retryAfterSeconds: this.windowRetryAfterSeconds });
     this.tokens.set(row.sha256, { applicantId: row.applicantId, orderId: row.orderId, used: false });
-    return Promise.resolve(true);
+    return Promise.resolve({ stored: true as const });
   }
   purged = 0;
   purgeParentTokens() {
@@ -464,6 +466,17 @@ describe('[T6-M-B2][FIN-FB-01] FeedbackService (in memory)', () => {
       code: 'RATE_LIMITED',
     });
     expect(store.tokens.size).toBe(PARENT_TOKENS_PER_ORDER);
+  });
+
+  it('[N-3] the 429 of a capped link tells when the window reopens (the store says so), not the token lifetime', async () => {
+    const { svc, store } = service();
+    store.windowRetryAfterSeconds = 4321;
+    for (let i = 0; i < PARENT_TOKENS_PER_ORDER; i += 1)
+      await svc.startParent('1.1.1.1', 'good-link-token-123456');
+    await expect(svc.startParent('1.1.1.1', 'good-link-token-123456')).rejects.toMatchObject({
+      code: 'RATE_LIMITED',
+      extras: { retryAfterSeconds: 4321 },
+    });
   });
 
   it('dismiss backs the student off: the next offer is DISMISSED', async () => {

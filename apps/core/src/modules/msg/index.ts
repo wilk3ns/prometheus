@@ -61,7 +61,6 @@ export type {
   UploadLinkRedemption,
 } from './app/telegram-ports.js';
 export { classifyUpdate, parseTextCommand, type ClassifiedUpdate } from './domain/telegram-update.js';
-export { scrubText } from './domain/pii-scrubber.js';
 export { signCallbackData, verifyCallbackData } from './domain/callback-data.js';
 export { KyselyTelegramStore } from './infra/kysely-telegram-store.js';
 export {

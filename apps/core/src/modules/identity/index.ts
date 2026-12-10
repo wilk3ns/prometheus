@@ -32,5 +32,5 @@ export {
 export { markActiveApplicantIn } from './infra/applicant-status.js';
 export { Es256AccessTokens, ACCESS_TOKEN_TTL_SECONDS } from './infra/jwt-es256.js';
 export { identityRoutes, REFRESH_COOKIE, type SignedInHook } from './http/routes.js';
-export { authenticate, requireCompletedProfile, idempotency } from './http/middleware.js';
+export { authenticate, optionalApplicant, requireCompletedProfile, idempotency } from './http/middleware.js';
 export { PROFILE_GATE_EXEMPTIONS, isProfileGateExempt } from './http/profile-gate-exemptions.js';

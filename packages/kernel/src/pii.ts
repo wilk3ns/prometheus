@@ -23,10 +23,11 @@ export interface RedactedText {
 const JWT =
   /\b(?:eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}(?:\.[A-Za-z0-9_-]*)?|Bearer\s+[A-Za-z0-9._~+/-]{16,}=*)/gi;
 const URL_OR_PAY_PATH =
-  /(?:\b[a-z][a-z0-9+.-]*:\/\/[^\s<>"'`)\]]+|(?<![\p{L}\p{N}])\/p\/[^\s<>"'`)\]?#]+)/giu;
+  /(?:(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/[^\s<>"'`)\]]+|(?<![\p{L}\p{N}])\/p\/[^\s<>"'`)\]?#]+)/giu;
 /** An MRZ line: 24 or more of `A-Z 0-9 <` that holds a filler `<`. */
 const MRZ = /(?<![A-Z0-9<])(?=[A-Z0-9<]*<)[A-Z0-9<]{24,}(?![A-Z0-9<])/g;
-const EMAIL = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.[\p{L}]{2,}/gu;
+/** A match starts at the start of a local-part run (the lookbehind), so a long run without an `@` is read once, not once per start position. */
+const EMAIL = /(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.[\p{L}]{2,}/gu;
 const PASSWORD =
   /(?<![\p{L}])(?:passwords?|passwd|pwd|passcode|pin\s?code|парол\p{L}*|пин[- ]?код|parol\p{L}*|şifr\p{L}*|sifr\p{L}*)(?![\p{L}])\s*(?:is|are|was|:|=|-|—|идет|это|budur|dir)?\s*[^\s,;]{1,64}/giu;
 const CVV =

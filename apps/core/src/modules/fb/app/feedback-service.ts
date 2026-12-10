@@ -15,6 +15,7 @@ import { scrubFeedbackComment, scrubFeedbackRoute } from '../domain/comment.js';
 import { decideFatigue, recordDismiss, recordPrompt, type FatigueSuppression } from '../domain/fatigue.js';
 import {
   PARENT_TOKEN_TTL_SECONDS,
+  PARENT_TOKEN_WINDOW_SECONDS,
   isParentTokenShape,
   newParentToken,
   parentTokenSha256,
@@ -49,7 +50,7 @@ export interface FeedbackServiceDeps {
 export const COUNSELOR_REPLY_SURFACE = 'counselor.reply';
 
 const SUBMIT_LIMIT_PER_MINUTE = 20;
-/** Tokens one paid pay link may mint while earlier ones are still stored (the purge removes a token a day after it expires). */
+/** Tokens one paid pay link may mint per rolling `PARENT_TOKEN_WINDOW_SECONDS` (by creation time: the purge of old rows cannot reopen the cap). */
 export const PARENT_TOKENS_PER_ORDER = 5;
 const PARENT_LIMIT_PER_MINUTE = 10;
 
@@ -249,9 +250,10 @@ export class FeedbackService {
       orderId: order.orderId,
       ttlSeconds: PARENT_TOKEN_TTL_SECONDS,
       maxPerOrder: PARENT_TOKENS_PER_ORDER,
+      windowSeconds: PARENT_TOKEN_WINDOW_SECONDS,
     });
-    if (!stored)
-      throw new ApiError('RATE_LIMITED', undefined, { retryAfterSeconds: PARENT_TOKEN_TTL_SECONDS });
+    if (!stored.stored)
+      throw new ApiError('RATE_LIMITED', undefined, { retryAfterSeconds: stored.retryAfterSeconds });
     return fresh.token;
   }
 

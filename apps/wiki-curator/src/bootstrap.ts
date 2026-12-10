@@ -1,7 +1,8 @@
 import type { AiConfig, CacheConfig, WikiCuratorConfig } from '@prometheus/config';
 import { buildAdapters, KyselyEconomics, ModelRouter } from '@prometheus/ai';
 import { connectAs, type Database } from '@prometheus/db';
-import { FileSecretsAdapter, S3BlobStoreAdapter, ValkeyCacheAdapter } from '@prometheus/infra-adapters/local';
+import { FileSecretsAdapter, S3BlobStoreAdapter } from '@prometheus/infra-adapters/local';
+import { ValkeyCacheAdapter } from '@prometheus/infra-adapters/valkey';
 import type { BlobStorePort, SecretsPort } from '@prometheus/infra-ports';
 import { createUuidV7Generator, systemClock, type ClockPort, type IdGen } from '@prometheus/kernel';
 import { DomainAllowlist } from './crawler/allowlist.js';

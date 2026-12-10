@@ -14,7 +14,7 @@ import { CoreProcess } from './support/smoke-kit.js';
 import { fileURLToPath } from 'node:url';
 import { loadCacheConfig, loadWikiCuratorConfig } from '@prometheus/config';
 import { MatchResult, SliceCard } from '@prometheus/contracts';
-import { ValkeyCacheAdapter } from '@prometheus/infra-adapters/local';
+import { ValkeyCacheAdapter } from '@prometheus/infra-adapters/valkey';
 import { openRuntime, openWikiServices } from '../../apps/wiki-curator/src/bootstrap.js';
 import { SCENARIOS } from '../../apps/wiki-curator/test/support/curator-scenarios.js';
 import {

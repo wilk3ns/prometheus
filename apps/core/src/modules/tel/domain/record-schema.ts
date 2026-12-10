@@ -4,6 +4,7 @@ import {
   TelemetryPropKey,
   TelemetryPropValue,
   TELEMETRY_MAX_PROPS,
+  TELEMETRY_MAX_PROPS_BYTES,
 } from '@prometheus/contracts';
 import type { TelemetryRecord } from './rules.js';
 
@@ -41,7 +42,9 @@ export const TelemetryRecordSchema: z.ZodType<TelemetryRecord> = z.strictObject(
     pathNorm: z.string().max(256).nullable(),
     props: z
       .record(TelemetryPropKey, TelemetryPropValue)
-      .refine((props) => Object.keys(props).length <= TELEMETRY_MAX_PROPS),
+      .refine((props) => Object.keys(props).length <= TELEMETRY_MAX_PROPS)
+      // the same 1 KB cap as the wire contract: an entry another replica or an older build wrote is held to it too
+      .refine((props) => new TextEncoder().encode(JSON.stringify(props)).length <= TELEMETRY_MAX_PROPS_BYTES),
   }),
 });
 

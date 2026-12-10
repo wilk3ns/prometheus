@@ -16,7 +16,11 @@ export interface RateLimitPort {
   startCooldown(key: string, ttlMs: number): Promise<boolean>;
   /** Whether cooldown `key` is running. */
   cooldownActive(key: string): Promise<boolean>;
-  /** Ends cooldown `key` now (a claim that turned out not to be needed is given back); a no-op when it is not running. */
+  /**
+   * Gives back a claim: ends cooldown `key` now; a no-op when it is not running. The deletion is UNCONDITIONAL (no owner token), so call it only to
+   * return the claim THIS caller's own `startCooldown` just took and did not use. It is a rate-limit claim, never a lock: never use it to guard a
+   * critical section (another caller's claim on the same key would be deleted too).
+   */
   endCooldown(key: string): Promise<void>;
   close(): Promise<void>;
 }

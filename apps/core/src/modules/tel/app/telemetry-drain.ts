@@ -8,6 +8,8 @@ export const DRAIN_BATCH = 500;
 export const DRAIN_INTERVAL_MS = 3_000;
 /** A stream entry older than this means the drain is behind or stopped (P2): the entries are an applicant's behaviour waiting to be stored. */
 export const DRAIN_LAG_ALERT_MS = 60_000;
+/** The lag P2 is raised once per this long (the drain ticks every 3 s: a stuck drain would otherwise log 20 times a minute). */
+export const DRAIN_LAG_ALERT_REPEAT_MS = 5 * 60_000;
 
 export interface TelemetryDrainDeps {
   readonly stream: StreamPort;
@@ -45,7 +47,7 @@ export class TelemetryDrain {
     for (;;) {
       const entries = await this.d.stream.readOldest(TELEMETRY_STREAM, DRAIN_BATCH);
       if (entries.length === 0) break;
-      this.alertOnLag(entries[0]?.id);
+      await this.alertOnLag(entries[0]?.id);
       const parsed: TelemetryRecord[] = [];
       for (const entry of entries) {
         const record = parseTelemetryRecord(entry.fields['p']);
@@ -83,9 +85,13 @@ export class TelemetryDrain {
     );
   }
 
-  private alertOnLag(oldestId: string | undefined): void {
+  private async alertOnLag(oldestId: string | undefined): Promise<void> {
     const age = oldestId === undefined ? undefined : entryAgeMs(oldestId, this.d.now());
-    if (age !== undefined && age > DRAIN_LAG_ALERT_MS)
+    if (
+      age !== undefined &&
+      age > DRAIN_LAG_ALERT_MS &&
+      (await this.d.rateLimit.startCooldown('telemetry:drain-lag-alert', DRAIN_LAG_ALERT_REPEAT_MS))
+    )
       this.d.log({
         event: 'TELEMETRY_DRAIN_LAG',
         severity: 'P2',

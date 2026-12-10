@@ -17,10 +17,8 @@ import {
 import type { AnalyticsOptOutPort, ParentOrderLookup, TelemetryMaintenance } from './ports.js';
 
 export interface TelemetryServiceDeps {
-  /** Absent = the ingest answers 503 (the stream is not composed). */
-  readonly stream: StreamPort | undefined;
-  /** Absent = parent sessions answer 503. */
-  readonly nonces: CachePort | undefined;
+  readonly stream: StreamPort;
+  readonly nonces: CachePort;
   readonly optOut: AnalyticsOptOutPort;
   readonly parents: ParentOrderLookup;
   readonly maintenance: TelemetryMaintenance;
@@ -81,8 +79,6 @@ export class TelemetryService {
         });
       throw error;
     }
-    const stream = this.d.stream;
-    if (stream === undefined) throw new ApiError('SERVICE_UNAVAILABLE');
     if (ctx.globalPrivacyControl) return;
 
     let applicantId: string | null = null;
@@ -104,9 +100,7 @@ export class TelemetryService {
   }
 
   private async append(record: TelemetryRecord): Promise<void> {
-    const stream = this.d.stream;
-    if (stream === undefined) throw new ApiError('SERVICE_UNAVAILABLE');
-    await stream.append(TELEMETRY_STREAM, { p: JSON.stringify(record) }, TELEMETRY_STREAM_MAXLEN);
+    await this.d.stream.append(TELEMETRY_STREAM, { p: JSON.stringify(record) }, TELEMETRY_STREAM_MAXLEN);
   }
 
   /**
@@ -119,7 +113,7 @@ export class TelemetryService {
     props: Readonly<Record<string, string | number | boolean>>,
     signals: { readonly globalPrivacyControl: boolean } = { globalPrivacyControl: false },
   ): Promise<void> {
-    if (this.d.stream === undefined || !SERVER_EVENT_NAMES.has(name)) return;
+    if (!SERVER_EVENT_NAMES.has(name)) return;
     // the visitor's Global Privacy Control signal of the request that caused the event is honoured here too, not only on the client batches
     if (signals.globalPrivacyControl) return;
     try {
@@ -164,7 +158,6 @@ export class TelemetryService {
   /** `POST /telemetry/parent-session`: the parent's pay-link token buys an opaque nonce for their page's events. */
   async mintParentNonce(ip: string, token: string): Promise<string> {
     const nonces = this.d.nonces;
-    if (nonces === undefined) throw new ApiError('SERVICE_UNAVAILABLE');
     const rate = await this.d.rateLimit.hit(`tel:ptn:${ip}`, PARENT_SESSION_LIMIT_PER_MINUTE, 60);
     if (!rate.allowed)
       throw new ApiError('RATE_LIMITED', undefined, { retryAfterSeconds: rate.retryAfterSeconds });
@@ -187,7 +180,7 @@ export class TelemetryService {
    */
   private async parentNonceLive(nonce: string): Promise<boolean> {
     const nonces = this.d.nonces;
-    if (nonces === undefined || !NONCE_SHAPE.test(nonce)) return false;
+    if (!NONCE_SHAPE.test(nonce)) return false;
     const stored = await nonces.get(ptnKey(nonce));
     if (stored === undefined) return false;
     let binding: z.infer<typeof PtnBinding>;

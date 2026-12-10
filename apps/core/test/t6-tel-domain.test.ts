@@ -3,7 +3,6 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
-  ApiError,
   TelemetryBatch,
   TELEMETRY_MAX_EVENTS,
   TELEMETRY_MAX_PROPS,
@@ -373,11 +372,9 @@ describe('[T6-M-B2] TelemetryService (in memory)', () => {
     );
   });
 
-  it('answers 429 when the per-IP limit is hit, and 503 when no stream is composed', async () => {
+  it('answers 429 when the per-IP limit is hit', async () => {
     const limited = harness({ limited: true });
     await expect(limited.svc.ingest(batch(), limited.ctx)).rejects.toMatchObject({ code: 'RATE_LIMITED' });
-    const none = new TelemetryService({ ...harness().deps, stream: undefined });
-    await expect(none.ingest(batch(), harness().ctx)).rejects.toBeInstanceOf(ApiError);
   });
 
   it('PTN: a live nonce marks the session as a parent session; an unknown, malformed or expired nonce is the same silence; PAID kills it', async () => {
@@ -582,6 +579,46 @@ describe('[T6-M-B2] drain and upkeep', () => {
     expect(parseTelemetryRecord(JSON.stringify(rec(7)))?.event.eventId).toBe(EV(7));
     expect(parseTelemetryRecord(undefined)).toBeUndefined();
     expect(parseTelemetryRecord('')).toBeUndefined();
+  });
+
+  it('[reviewer N-6] the drain holds a stream entry to the 1 KB props cap of the wire contract (a record from another replica or an older build)', () => {
+    const base = rec(8);
+    const wide = Object.fromEntries(
+      Array.from({ length: 16 }, (_, i) => [`k${i}_${'a'.repeat(20)}`, 'x'.repeat(48)]),
+    );
+    expect(JSON.stringify(wide).length).toBeGreaterThan(TELEMETRY_MAX_PROPS_BYTES);
+    expect(
+      parseTelemetryRecord(JSON.stringify({ ...base, event: { ...base.event, props: wide } })),
+    ).toBeUndefined();
+    const ok = { k0: 'x'.repeat(48) };
+    expect(
+      parseTelemetryRecord(JSON.stringify({ ...base, event: { ...base.event, props: ok } }))?.event.props,
+    ).toEqual(ok);
+  });
+
+  it('[reviewer N-6] a stuck drain raises the lag P2 once per 5 minutes, not on every 3 s tick', async () => {
+    const claimed = new Set<string>();
+    const rateLimit: RateLimitPort = {
+      ...allowAll,
+      startCooldown: (k) =>
+        Promise.resolve(k === 'telemetry:drain' || (!claimed.has(k) && (claimed.add(k), true))),
+    };
+    const logged: Array<Record<string, unknown>> = [];
+    const stuck = new MemoryStream();
+    stuck.entries.push({
+      id: `${NOW.getTime() - DRAIN_LAG_ALERT_MS - 5_000}-0`,
+      fields: { p: '{not json' },
+    });
+    const sink: TelemetrySink = { write: () => Promise.reject(new Error('sink down')) };
+    const drain = drainOf(stuck, sink, { rateLimit, log: (e) => logged.push(e) });
+    for (let tick = 0; tick < 5; tick += 1) {
+      stuck.entries.push({
+        id: `${NOW.getTime() - DRAIN_LAG_ALERT_MS - 5_000 + tick}-${tick + 1}`,
+        fields: { p: '{not json' },
+      });
+      await drain.drainOnce();
+    }
+    expect(logged.filter((e) => e['event'] === 'TELEMETRY_DRAIN_LAG')).toHaveLength(1);
   });
 
   it('[reviewer M-2, U-2] an entry of an ERASED applicant is dropped at the drain (the account was deleted while it waited); anonymous entries and live applicants are written', async () => {

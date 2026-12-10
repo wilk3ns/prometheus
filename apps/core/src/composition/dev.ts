@@ -6,7 +6,6 @@ import {
   LocalEdgeContext,
   StripeFake,
   TelegramFake,
-  ValkeyCacheAdapter,
   TurnstileTestFake,
   VoiceAgentFake,
   mailpitTransport,
@@ -16,7 +15,12 @@ import {
   mockOidcIdentityProvider,
 } from '@prometheus/infra-adapters/local';
 import { HttpSandboxClient } from '@prometheus/infra-adapters/sandbox';
-import { ValkeyCounter, ValkeyRateLimiter, ValkeyStream } from '@prometheus/infra-adapters/valkey';
+import {
+  ValkeyCacheAdapter,
+  ValkeyCounter,
+  ValkeyRateLimiter,
+  ValkeyStream,
+} from '@prometheus/infra-adapters/valkey';
 import { openCoreRuntime, type CoreRuntime, type CoreRuntimeOptions } from '../bootstrap.js';
 import type { CoreAdapters } from './adapters.js';
 

@@ -118,7 +118,7 @@ export interface CoreRuntime {
   readonly counselorRoutes: readonly RouteSpec[];
   /** `/api/v1/feedback/*` (T6 M-B2 `fb`). */
   readonly feedbackRoutes: readonly RouteSpec[];
-  /** The telemetry engine (T6 M-B2 `tel`): `/api/v1/telemetry/*`, `PATCH /api/v1/me/privacy`, the stream drain and the upkeep. */
+  /** The telemetry engine (T6 M-B2 `tel`): `/api/v1/telemetry/*`, the stream drain and the upkeep. The opt-out write (`PATCH /api/v1/me/privacy`) is the identity module's. */
   readonly telemetry: TelemetryWiring;
   readonly edge: CoreAdapters['edge'];
   /**

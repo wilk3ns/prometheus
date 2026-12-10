@@ -203,3 +203,26 @@ describe('[T6-M-C1][N-1] normalizeRoutePath decodes percent-escapes before the d
     expect(normalizeRoutePath('/wiki/programs/polimi-cs')).toBe('/wiki/programs/polimi-cs');
   });
 });
+
+/**
+ * [T6 M-C1 first commit][reviewer M-B2 C2 N-5][guardrails: analytics zero-PII, availability] the detector reads a long run once: an adversarial
+ * 32 000-character run of `a.` took 0.4 s to 1.5 s with the old e-mail and URL patterns (a match attempt per start position); linear it is a few ms.
+ */
+describe('[T6-M-C1][N-5] redactSensitiveText is linear on long adversarial runs', () => {
+  it.each([
+    ['letters', 'a'.repeat(32_000)],
+    ['dotted letters', 'a.'.repeat(16_000)],
+    ['local part, @, dotted domain', `x@${'a.'.repeat(16_000)}`],
+  ])('%s: 32 000 characters in well under 150 ms', (_name, text) => {
+    redactSensitiveText(text);
+    const started = performance.now();
+    redactSensitiveText(text);
+    expect(performance.now() - started).toBeLessThan(150);
+  });
+
+  it('CONTROL: the lookbehinds change no match (an e-mail and a link after a word boundary are still found)', () => {
+    expect(kindsOf('mail me: john.doe+x@example.com now')).toEqual(['EMAIL']);
+    expect(kindsOf('see (https://evil.example/x) now')).toEqual(['LINK']);
+    expect(kindsOf('see HTTPS://EVIL.example/x now')).toEqual(['LINK']);
+  });
+});

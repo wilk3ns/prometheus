@@ -12,7 +12,8 @@ import {
   counselorRoutes,
 } from '../modules/counselor/index.js';
 import type { CounselorEventsPort, CounselorFeedbackPort } from '../modules/counselor/index.js';
-import { scrubText, type CounselorTurnPort } from '../modules/msg/index.js';
+import { scrubText } from '@prometheus/kernel';
+import type { CounselorTurnPort } from '../modules/msg/index.js';
 import type { IncidentSinkPort } from '../modules/ops/index.js';
 import type { AllowHostsSource } from '../modules/intake/index.js';
 import type { RouteSpec } from '../http/context.js';

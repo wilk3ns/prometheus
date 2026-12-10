@@ -2,7 +2,12 @@ import type { CoreConfig } from '@prometheus/config';
 import { connectAsTelemetryWriter, type Database } from '@prometheus/db';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
 import type { CounselorEventsPort } from '../modules/counselor/index.js';
-import type { AccessTokenPort, IdentityStore, SignedInHook } from '../modules/identity/index.js';
+import {
+  optionalApplicant,
+  type AccessTokenPort,
+  type IdentityStore,
+  type SignedInHook,
+} from '../modules/identity/index.js';
 import {
   KyselyAnalyticsOptOut,
   KyselyApplicantDirectory,
@@ -22,8 +27,8 @@ const SECOND_STITCH_MS = 6_000;
 
 export interface TelemetryWiring {
   readonly service: TelemetryService;
-  /** The drain (absent when no stream is composed). `server.ts` ticks it every 3 s. */
-  readonly drain: TelemetryDrain | undefined;
+  /** The stream drain. `server.ts` ticks it every 3 s. */
+  readonly drain: TelemetryDrain;
   readonly upkeep: TelemetryUpkeep;
   /** Server-authoritative events of the counselor (enums only). */
   readonly counselorEvents: CounselorEventsPort;
@@ -68,25 +73,15 @@ export function wireTelemetry(deps: {
       maxConnections: 2,
     }),
   );
-  const drain =
-    adapters.telemetryStream === undefined
-      ? undefined
-      : new TelemetryDrain({
-          stream: adapters.telemetryStream,
-          sink,
-          applicants: new KyselyApplicantDirectory(db),
-          rateLimit: adapters.rateLimit,
-          now: () => deps.clock.now(),
-          log,
-        });
-  const identify = async (authorization: string | undefined): Promise<string | undefined> => {
-    const match =
-      authorization === undefined ? null : /^Bearer ([A-Za-z0-9._-]{20,4096})$/.exec(authorization);
-    const claims = match?.[1] === undefined ? undefined : await deps.tokens.verify(match[1]);
-    if (claims === undefined) return undefined;
-    const state = await deps.identityStore.findAuthState(claims.applicantId, claims.sessionId);
-    return state?.applicantId;
-  };
+  const drain = new TelemetryDrain({
+    stream: adapters.telemetryStream,
+    sink,
+    applicants: new KyselyApplicantDirectory(db),
+    rateLimit: adapters.rateLimit,
+    now: () => deps.clock.now(),
+    log,
+  });
+  const identify = optionalApplicant(deps.tokens, deps.identityStore);
   return {
     service,
     drain,

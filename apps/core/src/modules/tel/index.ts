@@ -13,6 +13,7 @@ export {
   DRAIN_BATCH,
   DRAIN_INTERVAL_MS,
   DRAIN_LAG_ALERT_MS,
+  DRAIN_LAG_ALERT_REPEAT_MS,
   type TelemetryDrainDeps,
 } from './app/telemetry-drain.js';
 export { TelemetryUpkeep, PARTITIONS_AHEAD } from './app/telemetry-upkeep.js';

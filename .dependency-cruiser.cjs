@@ -38,7 +38,7 @@ const VENDOR_OWNERS = [
     sdk: 'iovalkey',
     path: '(^|/)node_modules/iovalkey/',
     owner:
-      '^packages/infra-adapters/(local/valkey-cache|valkey/valkey-rate-limiter|valkey/valkey-counter|valkey/valkey-stream)[.]ts$',
+      '^packages/infra-adapters/(valkey/valkey-cache|valkey/valkey-rate-limiter|valkey/valkey-counter|valkey/valkey-stream)[.]ts$',
   },
   {
     sdk: '@azure',

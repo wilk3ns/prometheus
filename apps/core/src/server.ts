@@ -88,7 +88,7 @@ async function main(): Promise<void> {
   let draining = false;
   const drain = runtime.telemetry.drain;
   const telemetryTimer =
-    config.telemetryDrainIntervalMs > 0 && drain !== undefined
+    config.telemetryDrainIntervalMs > 0
       ? setInterval(() => {
           if (draining) return;
           draining = true;

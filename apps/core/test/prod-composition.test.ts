@@ -7,6 +7,7 @@ import { StripePayments } from '@prometheus/infra-adapters/stripe';
 import { OidcIdTokenVerifier } from '@prometheus/infra-adapters/oidc';
 import { ResendMailTransport } from '@prometheus/infra-adapters/mail';
 import { TelegramBotApi } from '@prometheus/infra-adapters/telegram';
+import { ValkeyCacheAdapter, ValkeyStream } from '@prometheus/infra-adapters/valkey';
 import { buildProdAdapters } from '../src/composition/prod.js';
 import { WeakSecretError, readMsgSecrets } from '../src/composition/msg-secrets.js';
 import { msgSecretsWith } from './support/msg-secrets.js';
@@ -72,6 +73,9 @@ describe('[T3-G1][T4-G1] production composition', () => {
     };
     const adapters = await buildProdAdapters(loadProdAdapterConfig(env), secrets, vaultBlobs);
     expect(adapters.vaultBlobs).toBe(vaultBlobs);
+    // [T6-M-C1][architect M-B2 C1] the parent-session nonce cache and the telemetry stream are REQUIRED adapters of the production composition
+    expect(adapters.nonceCache).toBeInstanceOf(ValkeyCacheAdapter);
+    expect(adapters.telemetryStream).toBeInstanceOf(ValkeyStream);
     expect(adapters.identityProviders.GOOGLE).toBeInstanceOf(OidcIdTokenVerifier);
     expect(adapters.identityProviders.APPLE.provider).toBe('APPLE');
     expect(adapters.bot).toBeInstanceOf(CloudflareTurnstile);

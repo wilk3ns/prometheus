@@ -1,9 +1,8 @@
 import { copyText, isLocale, renderCopy } from '@prometheus/copy';
 import type { RateLimitPort } from '@prometheus/infra-ports';
-import { sha256Hex } from '@prometheus/kernel';
 import { TelegramApiError, undeliverableClassOf, type TelegramPort } from '@prometheus/infra-ports/telegram';
 import { verifyCallbackData } from '../domain/callback-data.js';
-import { scrubText } from '../domain/pii-scrubber.js';
+import { scrubText, sha256Hex } from '@prometheus/kernel';
 import {
   MAX_TEXT_CHARS,
   classifyUpdate,

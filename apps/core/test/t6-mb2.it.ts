@@ -637,6 +637,36 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
       // the purge needs the application role's DELETE grant on exactly this table and nothing wider (it ran as app_core above)
     });
 
+    it('[reviewer N-3] the cap is per rolling 24 h by creation time (a token older than that, still unpurged, does not count), exact under concurrent mints, and the 429 says when the oldest ages out', async () => {
+      const p = await parentOrder('fb-parent-window');
+      SQL(
+        `UPDATE commerce."order" SET status = 'PAID', paid_by_role = 'PARENT', paid_at = now() WHERE id = '${p.orderId}'`,
+      );
+      const start = () =>
+        call(h, 'POST', '/api/v1/feedback/parent/start', { body: { token: p.token }, ip: randomIp() });
+      // eight mints at once: exactly five are stored (the lock on the order serialises the count)
+      const burst = await Promise.all(Array.from({ length: 8 }, start));
+      expect(burst.filter((r) => r.status === 204)).toHaveLength(5);
+      expect(burst.filter((r) => r.status === 429)).toHaveLength(3);
+      expect(SQL(`SELECT count(*) FROM fb.parent_feedback_token WHERE order_id = '${p.orderId}'`)).toBe('5');
+      // the oldest token was minted 23 h ago: the retry hint is the hour left, not the 15 minutes of a token life
+      SQL(
+        `UPDATE fb.parent_feedback_token SET created_at = now() - interval '23 hours 15 minutes', expires_at = now() - interval '23 hours'
+          WHERE token_sha256 = (SELECT token_sha256 FROM fb.parent_feedback_token WHERE order_id = '${p.orderId}' ORDER BY token_sha256 LIMIT 1)`,
+      );
+      const capped = await start();
+      expect(capped.status).toBe(429);
+      const retry = Number(capped.headers.get('retry-after'));
+      expect(retry).toBeGreaterThan(1500);
+      expect(retry).toBeLessThanOrEqual(2700);
+      // a token created more than 24 h ago and not purged yet (expired 24 h 45 min ago) does not hold a slot
+      SQL(
+        `UPDATE fb.parent_feedback_token SET created_at = now() - interval '25 hours', expires_at = now() - interval '24 hours 45 minutes'
+          WHERE token_sha256 = (SELECT token_sha256 FROM fb.parent_feedback_token WHERE order_id = '${p.orderId}' ORDER BY created_at LIMIT 1)`,
+      );
+      expect((await start()).status).toBe(204);
+    });
+
     it('a pay link the student paid himself gives the parent no cookie', async () => {
       const p = await parentOrder('fb-parent-student');
       SQL(

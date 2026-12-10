@@ -1,7 +1,13 @@
 import { runTx, type Database } from '@prometheus/db';
 import type { FeedbackSentiment, FeedbackSubjectType } from '@prometheus/contracts';
 import { sql } from 'kysely';
-import type { FatigueDecision, FeedbackStore, NewFeedbackEvent, StoredFeedback } from '../app/ports.js';
+import type {
+  FatigueDecision,
+  FeedbackStore,
+  NewFeedbackEvent,
+  ParentTokenInsert,
+  StoredFeedback,
+} from '../app/ports.js';
 import { FRESH_FATIGUE, type DismissLevel, type FatigueState } from '../domain/fatigue.js';
 
 interface FatigueRow {
@@ -122,14 +128,31 @@ export class KyselyFeedbackStore implements FeedbackStore {
     );
   }
 
-  async insertParentToken(row: Parameters<FeedbackStore['insertParentToken']>[0]): Promise<boolean> {
-    const inserted = await sql`
-      INSERT INTO fb.parent_feedback_token (token_sha256, applicant_id, order_id, expires_at)
-      SELECT ${row.sha256}, ${row.applicantId}::uuid, ${row.orderId}::uuid, now() + make_interval(secs => ${row.ttlSeconds})
-       WHERE (SELECT count(*) FROM fb.parent_feedback_token WHERE order_id = ${row.orderId}::uuid) < ${row.maxPerOrder}`.execute(
-      this.db,
-    );
-    return Number(inserted.numAffectedRows ?? 0) > 0;
+  async insertParentToken(
+    row: Parameters<FeedbackStore['insertParentToken']>[0],
+  ): Promise<ParentTokenInsert> {
+    return runTx(this.db, 'DEFAULT', async (trx) => {
+      // READ COMMITTED: two concurrent mints would both count 4 and both insert. The transaction-scoped lock on the order serialises them, and the
+      // count below is a NEW statement (a fresh snapshot) taken after the lock is held.
+      await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`pfb:${row.orderId}`}, 0))`.execute(trx);
+      const window = (
+        await sql<{ held: string; retry_after: number | null }>`
+          SELECT count(*) AS held,
+                 ceil(extract(epoch FROM min(created_at) + make_interval(secs => ${row.windowSeconds}) - now()))::int AS retry_after
+            FROM fb.parent_feedback_token
+           WHERE order_id = ${row.orderId}::uuid AND created_at > now() - make_interval(secs => ${row.windowSeconds})`.execute(
+          trx,
+        )
+      ).rows[0];
+      if (Number(window?.held ?? 0) >= row.maxPerOrder)
+        return { stored: false, retryAfterSeconds: Math.max(1, window?.retry_after ?? row.windowSeconds) };
+      await sql`
+        INSERT INTO fb.parent_feedback_token (token_sha256, applicant_id, order_id, expires_at)
+        VALUES (${row.sha256}, ${row.applicantId}::uuid, ${row.orderId}::uuid, now() + make_interval(secs => ${row.ttlSeconds}))`.execute(
+        trx,
+      );
+      return { stored: true };
+    });
   }
 
   async purgeParentTokens(): Promise<number> {

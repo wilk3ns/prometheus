@@ -165,7 +165,6 @@ export class ProfileService {
     return profileView(updated);
   }
 
-  /** Marketing grants / withdrawals; each must bind the exact COPY-U1 string shown (append-only history). */
   /** `PATCH /me/privacy`: the analytics switch. It restricts or restores only the caller's own analytics; it needs no completed profile. */
   async setAnalyticsOptOut(
     applicantId: string,
@@ -176,6 +175,7 @@ export class ProfileService {
     return { analytics_opt_out: optOut };
   }
 
+  /** Marketing grants / withdrawals; each must bind the exact COPY-U1 string shown (append-only history). */
   async updateConsents(applicantId: string, request: AccountConsentsRequest) {
     await this.applicant(applicantId);
     const records = request.consents.map((c) => {

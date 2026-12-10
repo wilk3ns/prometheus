@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { signCallbackData, verifyCallbackData } from '../src/modules/msg/domain/callback-data.js';
-import { luhnValid, scrubText } from '../src/modules/msg/domain/pii-scrubber.js';
+import { luhnValid, scrubText } from '@prometheus/kernel';
 import { verifySecretToken } from '../src/modules/msg/domain/telegram-secret.js';
 import { classifyUpdate, inboundKeyOf, parseTextCommand } from '../src/modules/msg/domain/telegram-update.js';
 

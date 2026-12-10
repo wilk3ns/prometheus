@@ -49,14 +49,18 @@ export interface FeedbackStore {
     readonly targetId: string;
     readonly valueNum: number | null;
   }): Promise<void>;
-  /** Stores a token unless the order already holds `maxPerOrder` of them (stored, spent or not); `false` = refused. */
+  /**
+   * Stores a token unless the order was issued `maxPerOrder` tokens (spent or not) within the last `windowSeconds`. Concurrent calls for one order are
+   * serialised, so the cap is exact. A refusal says when the oldest token of the window ages out.
+   */
   insertParentToken(row: {
     readonly sha256: string;
     readonly applicantId: string;
     readonly orderId: string;
     readonly ttlSeconds: number;
     readonly maxPerOrder: number;
-  }): Promise<boolean>;
+    readonly windowSeconds: number;
+  }): Promise<ParentTokenInsert>;
   /** Deletes the tokens that expired more than a day ago, spent or not (they carry only hashes, but a table must not grow without bound). Returns how many. */
   purgeParentTokens(): Promise<number>;
   /** Marks the token used (once) and returns who and which order it is for; `undefined` when unknown, used or expired. */
@@ -74,6 +78,9 @@ export interface SacredFactsPort {
 export interface SubjectOwnershipPort {
   owns(applicantId: string, subjectType: FeedbackSubjectType, targetId: string): Promise<boolean>;
 }
+
+export type ParentTokenInsert =
+  { readonly stored: true } | { readonly stored: false; readonly retryAfterSeconds: number };
 
 /** The parent's pay link, opened with their capability token: which order it belongs to and whether it was paid. */
 export interface ParentOrderPort {
