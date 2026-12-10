@@ -1,14 +1,19 @@
 import { z } from 'zod';
-import { TakeoverPayload, type AdminRole } from './admin.js';
+import { ADMIN_ROLES, TakeoverPayload, type AdminRole } from './admin.js';
 
 /**
- * THE catalogue of step-up actions (architect M-C1 C1 A-3, G8): one definition of which roles may perform an action and what its payload is. The ops-api
- * route gate, `/step-up/options`, the table's own consistency check and the wiki-curator's re-verification (TC-19 F-15 step 3(a)) all read THIS object,
- * so a second copy cannot drift. The payload is validated at `/step-up/options` (before a challenge is stored) AND before the assertion is verified.
+ * THE catalogue of step-up actions (architect M-C1 C1 A-3, G8): one definition of each action's payload and of the roles it STARTS with. The roles of
+ * an action are not fixed here: the founder adjusts them in `ops.role_permission` (architect RBAC-CONFIGURABLE revision 2), inside the `ceiling`
+ * (the roles a lock allows at all) and never without SUPER_ADMIN. `defaultRoles` is the seed of that table (docs/08 matrix), the boot check compares
+ * it with the database, and the live set is read from the database on every request. The ops-api role gate, `/step-up/options`, the table's own
+ * consistency check and the wiki-curator's re-verification (TC-19 F-15 step 3(a)) all read THIS object for the payload, so a second copy cannot drift.
+ * The payload is validated at `/step-up/options` (before a challenge is stored) AND before the assertion is verified.
  */
 export interface StepUpActionDef<P extends z.ZodType = z.ZodType> {
-  /** The ONLY role set of the action. */
-  readonly roles: readonly AdminRole[];
+  /** The roles of the seed row in `ops.role_permission` (docs/08). */
+  readonly defaultRoles: readonly AdminRole[];
+  /** The roles the action may EVER be granted to (the locks L3, L6-L9 narrow it; the shape of the table never lets it change). */
+  readonly ceiling: readonly AdminRole[];
   readonly payload: P;
   readonly isolation?: 'DEFAULT' | 'SERIALIZABLE';
 }
@@ -18,29 +23,32 @@ const defineAction = <P extends z.ZodType>(def: StepUpActionDef<P>): StepUpActio
 const Reason = z.string().min(3).max(500);
 const Uuid = z.uuid();
 
-/** TC-19 F-15 3(a): who may drive the curator's Wiki actions. */
-const WIKI_EDIT_ROLES = ['WIKI_EDITOR', 'OPS_MANAGER', 'SUPER_ADMIN'] as const satisfies readonly AdminRole[];
-const WIKI_QUARANTINE_ROLES = ['OPS_MANAGER', 'SUPER_ADMIN'] as const satisfies readonly AdminRole[];
+/**
+ * L7: the Wiki actions are ceilinged at the three roles the receipt's `admin_role` CHECK (`wiki.human_edit_receipt`) admits. The curator also
+ * hard-codes this set (a table edit cannot widen it).
+ */
+export const WIKI_WRITER_CEILING = [
+  'OPS_MANAGER',
+  'SUPER_ADMIN',
+  'WIKI_EDITOR',
+] as const satisfies readonly AdminRole[];
+const WIKI_DEFAULT_ROLES = WIKI_WRITER_CEILING;
+const EVERY_ROLE = ADMIN_ROLES;
 /** The Wiki actions name one curator request and the staff's note; the curator inbox (M-C2b) is the only consumer. */
 const WikiRequestPayload = z.strictObject({ request_id: Uuid, reason: Reason });
-/** The approvers of the refund gate: `commerce.approve_refund_request` accepts exactly these three roles. */
-const REFUND_APPROVER_ROLES = [
-  'SUPER_ADMIN',
-  'OPS_MANAGER',
-  'FINANCE_ANALYST',
-] as const satisfies readonly AdminRole[];
-/** [ASSUMPTION] the two supervising roles for every ops_admin capability that has no role named in ENG-T6 section 6 (flagged upstream: docs/08 matrix). */
-const SUPERVISOR_ROLES = ['SUPER_ADMIN', 'OPS_MANAGER'] as const satisfies readonly AdminRole[];
+/** The default approvers of the refund gate and of every ops_admin capability that has no role named in ENG-T6 section 6 (docs/08, seed of `ops.role_permission`). */
+const SUPERVISOR_ROLES = ['OPS_MANAGER', 'SUPER_ADMIN'] as const satisfies readonly AdminRole[];
 
 export const STEP_UP_ACTIONS = {
-  /** [ASSUMPTION] the roles that sit with a student's conversation (docs/08 is not read by the studio). */
   HUMAN_TAKEOVER: defineAction({
-    roles: ['SUPER_ADMIN', 'OPS_MANAGER', 'STUDENT_SUPPORT'],
+    defaultRoles: ['OPS_MANAGER', 'STUDENT_SUPPORT', 'SUPER_ADMIN'],
+    ceiling: EVERY_ROLE,
     payload: TakeoverPayload,
   }),
   /** The payload equals the JCS the SQL function recomputes: `{amount_eur_cents, group_key, request_id}` (TC-21 section 6). */
   REFUND_APPROVE: defineAction({
-    roles: REFUND_APPROVER_ROLES,
+    defaultRoles: SUPERVISOR_ROLES,
+    ceiling: EVERY_ROLE,
     payload: z.strictObject({
       request_id: Uuid,
       group_key: z.string().min(3).max(120),
@@ -48,7 +56,8 @@ export const STEP_UP_ACTIONS = {
     }),
   }),
   PROFILE_CORRECTION: defineAction({
-    roles: SUPERVISOR_ROLES,
+    defaultRoles: SUPERVISOR_ROLES,
+    ceiling: EVERY_ROLE,
     payload: z.strictObject({
       applicant_id: Uuid,
       dob: z.iso.date(),
@@ -63,18 +72,21 @@ export const STEP_UP_ACTIONS = {
     }),
   }),
   ORDER_PII_REDACT: defineAction({
-    roles: SUPERVISOR_ROLES,
+    defaultRoles: SUPERVISOR_ROLES,
+    ceiling: EVERY_ROLE,
     payload: z.strictObject({ order_id: Uuid, reason: z.string().min(10).max(500) }),
   }),
   OPS_MAIL_RESEND: defineAction({
-    roles: SUPERVISOR_ROLES,
+    defaultRoles: SUPERVISOR_ROLES,
+    ceiling: EVERY_ROLE,
     payload: z.strictObject({
       source_obligation_id: Uuid,
       template: z.enum(['manual', 'failed-refund']),
     }),
   }),
   SETTLEMENT_RESOLVE: defineAction({
-    roles: ['SUPER_ADMIN', 'FINANCE_ANALYST'],
+    defaultRoles: SUPERVISOR_ROLES,
+    ceiling: EVERY_ROLE,
     payload: z.strictObject({
       obligation_id: Uuid,
       action: z.enum(['CLAIM', 'ABORT_CLAIM', 'SETTLE']),
@@ -104,31 +116,37 @@ export const STEP_UP_ACTIONS = {
     }),
   }),
   FEEDBACK_COMMENT_REDACT: defineAction({
-    roles: SUPERVISOR_ROLES,
+    defaultRoles: SUPERVISOR_ROLES,
+    ceiling: EVERY_ROLE,
     payload: z.strictObject({ event_id: Uuid, reason: Reason }),
   }),
   WIKI_HUMAN_EDIT: defineAction({
-    roles: WIKI_EDIT_ROLES,
+    defaultRoles: WIKI_DEFAULT_ROLES,
+    ceiling: WIKI_WRITER_CEILING,
     payload: WikiRequestPayload,
     isolation: 'SERIALIZABLE',
   }),
   WIKI_UNQUARANTINE: defineAction({
-    roles: WIKI_EDIT_ROLES,
+    defaultRoles: WIKI_DEFAULT_ROLES,
+    ceiling: WIKI_WRITER_CEILING,
     payload: WikiRequestPayload,
     isolation: 'SERIALIZABLE',
   }),
   WIKI_SCHEMA_DECISION: defineAction({
-    roles: WIKI_EDIT_ROLES,
+    defaultRoles: WIKI_DEFAULT_ROLES,
+    ceiling: WIKI_WRITER_CEILING,
     payload: WikiRequestPayload,
     isolation: 'SERIALIZABLE',
   }),
   WIKI_DISPLAY_NAMES_EDIT: defineAction({
-    roles: WIKI_EDIT_ROLES,
+    defaultRoles: WIKI_DEFAULT_ROLES,
+    ceiling: WIKI_WRITER_CEILING,
     payload: WikiRequestPayload,
     isolation: 'SERIALIZABLE',
   }),
   WIKI_MANUAL_QUARANTINE: defineAction({
-    roles: WIKI_QUARANTINE_ROLES,
+    defaultRoles: WIKI_DEFAULT_ROLES,
+    ceiling: WIKI_WRITER_CEILING,
     payload: WikiRequestPayload,
     isolation: 'SERIALIZABLE',
   }),

@@ -64,6 +64,8 @@ export {
   pgErrorConstraint,
   PG_FOREIGN_KEY_VIOLATION,
   PG_INSUFFICIENT_PRIVILEGE,
+  PG_INVALID_PARAMETER_VALUE,
+  PG_UNIQUE_VIOLATION,
 } from './pg-errors.js';
 export type {
   DB,
