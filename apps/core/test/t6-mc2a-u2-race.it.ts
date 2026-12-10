@@ -95,37 +95,51 @@ describe('[T6-M-C2a][U-2] the drain gate and the erasure never interleave into a
       sql`SELECT identity.delete_account_cascade(${id}::uuid)`.execute(trx),
     );
 
-  it('order A: the drain holds the gate, the erasure waits for it and then removes what the drain wrote', async () => {
+  it('order A (through KyselyTelemetrySink.write itself): the sink holds the gate, the erasure waits for its transaction and then removes what the sink wrote', async () => {
     const id = newApplicant();
     const r = record(id);
-    let erased = false;
-    let erasing: Promise<void> = Promise.resolve();
-    const drain = runTx(
+    // a SECOND, uncommitted transaction holds the session id the sink is about to insert: the sink's INSERT blocks on it AFTER the sink took its
+    // applicant lock (L-1: the interleaving is driven through the production sink, not through hand-written SQL)
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let holding: () => void = () => undefined;
+    const holdingStarted = new Promise<void>((resolve) => {
+      holding = resolve;
+    });
+    const blocker = runTx(
       tel,
       'DEFAULT',
       async (trx) => {
-        const live = await sql<{
-          id: string;
-        }>`SELECT id FROM tel.fn_lock_live_applicants(${sql.val([id])}::uuid[]) AS t(id)`.execute(trx);
-        expect(live.rows.map((x) => x.id)).toEqual([id]);
-        // the erasure starts now and must WAIT for this transaction (its row lock conflicts with the key share)
-        erasing = erase(id).then(() => {
-          erased = true;
-        });
-        await pause(400);
-        expect(erased, 'the erasure ran past the drain gate').toBe(false);
-        await sql`INSERT INTO tel.analytics_session (session_id, started_at, applicant_id) VALUES (${r.session.sessionId}::uuid, ${r.session.startedAt}::timestamptz, ${id}::uuid)`.execute(
+        await sql`INSERT INTO tel.analytics_session (session_id, started_at) VALUES (${r.session.sessionId}::uuid, ${r.session.startedAt}::timestamptz)`.execute(
           trx,
         );
-        await sql`INSERT INTO tel.user_behavior_event (event_id, occurred_at, session_id, applicant_id, event_name, authority, props_json)
-                  VALUES (${r.event.eventId}::uuid, ${r.event.occurredAt}::timestamptz, ${r.session.sessionId}::uuid, ${id}::uuid, 'page_view', 'CLIENT', '{}'::jsonb)`.execute(
-          trx,
-        );
+        holding();
+        await held;
+        throw new Error('release the held session id');
       },
       { localRole: 'telemetry_writer' },
-    );
-    await drain;
-    // the drain committed: only now can the erasure's row lock be granted
+    ).catch(() => undefined);
+    await holdingStarted;
+    const sink = new KyselyTelemetrySink(() => Promise.resolve(tel));
+    let written = false;
+    const writing = sink.write([r]).then((out) => {
+      written = true;
+      return out;
+    });
+    await pause(400); // the sink holds FOR KEY SHARE on the applicant and waits on the held session id
+    let erased = false;
+    const erasing = erase(id).then(() => {
+      erased = true;
+    });
+    await pause(400);
+    expect(written, 'the sink finished although its insert is blocked').toBe(false);
+    expect(erased, 'the erasure ran past the sink gate').toBe(false);
+    release();
+    await blocker;
+    expect(await writing).toEqual({ rejected: 0, erased: 0 });
+    // the sink committed: only now can the erasure's row lock be granted
     await erasing;
     expect(erased).toBe(true);
     expect(adminSql(`SELECT count(*) FROM identity.applicant WHERE id = '${id}'`)).toBe('0');

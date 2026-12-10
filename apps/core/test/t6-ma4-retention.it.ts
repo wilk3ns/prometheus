@@ -5,6 +5,7 @@ import { openHarness, type Harness } from './support/core-it.js';
 import { fileClock, retireStateSince } from './support/it-isolation.js';
 import { KyselyDocumentStore } from '../src/modules/vault/infra/kysely-document-store.js';
 import { testIds } from './support/ids.js';
+import { asMigrator } from './support/migrator-sql.js';
 
 /**
  * [T6-M-A4][F-17][architect M-A3b C1 carry] the retention clocks are RECOMPUTED, not only filled: an application that changes after the clock was
@@ -209,7 +210,7 @@ describe('[T6-M-A4][F-17] retention clock recompute', () => {
         `UPDATE vault.document SET purge_after = date_trunc('second', now() + interval '30 days') WHERE id = '${a.docId}'`,
       );
     }
-    adminSql(`UPDATE ops.sweep_watermark SET watermark_at = now() - interval '1 hour'`);
+    asMigrator(`UPDATE ops.sweep_watermark SET watermark_at = now() - interval '1 hour'`);
     // limit 1 x 10 batches: the run walks 10 applicants and stops
     expect(await store().recomputeClocks(1, new Date())).toMatchObject({ batch: 10, wrapped: false });
     const watermark = adminSql(`SELECT extract(epoch FROM watermark_at)::bigint FROM ops.sweep_watermark`);
@@ -251,7 +252,7 @@ describe('[T6-M-A4][F-17] retention clock recompute', () => {
     adminSql(
       `SET session_replication_role = replica; UPDATE apps.application SET status = 'CANCELLED_INELIGIBLE', closed_at = date_trunc('second', now() - interval '3 days'), updated_at = now() - interval '3 days' WHERE id = '${appId}'`,
     );
-    adminSql(`UPDATE ops.sweep_watermark SET watermark_at = now() - interval '5 days'`);
+    asMigrator(`UPDATE ops.sweep_watermark SET watermark_at = now() - interval '5 days'`);
     await store().recomputeClocks(100_000, new Date());
     expect(clockOf(docId)).not.toBe(abandoned);
     const moved = clockOf(docId);
@@ -262,7 +263,7 @@ describe('[T6-M-A4][F-17] retention clock recompute', () => {
     expect(moved).not.toBe(abandoned);
   });
 
-  it('[C-1] the stale-success alarm: P2 SWEEP_STALE:{key} when the last success is older than two periods; deduped; silent while fresh and for a sweep that never ran', async () => {
+  it('[C-1] the stale-success alarm: P2 SWEEP_STALE:{key} when the last success is older than two periods; deduped; silent while fresh (the row is seeded by the migration, so a sweep that never ran goes stale too)', async () => {
     const { KyselySweepWatermark, SweepStaleGuard, SWEEP_KEYS } = await import('../src/modules/ops/index.js');
     const events: Array<Record<string, unknown>> = [];
     const cooldowns = new Set<string>();
@@ -285,7 +286,9 @@ describe('[T6-M-A4][F-17] retention clock recompute', () => {
     const period = 60_000;
     await store().recomputeClocks(100_000, new Date()); // a fresh success
     expect(await guard.check(SWEEP_KEYS.VAULT_RETENTION_RECOMPUTE, period)).toBe(false);
-    adminSql(`UPDATE ops.sweep_watermark SET last_success_at = now() - interval '3 minutes'`);
+    asMigrator(
+      `UPDATE ops.sweep_watermark SET last_success_at = now() - interval '3 minutes', last_completed_at = now() - interval '3 minutes'`,
+    );
     expect(await guard.check(SWEEP_KEYS.VAULT_RETENTION_RECOMPUTE, period)).toBe(true);
     expect(await guard.check(SWEEP_KEYS.VAULT_RETENTION_RECOMPUTE, period)).toBe(true);
     expect(events).toEqual([
@@ -297,7 +300,9 @@ describe('[T6-M-A4][F-17] retention clock recompute', () => {
       },
     ]);
     // CONTROL: 119 s is inside two periods
-    adminSql(`UPDATE ops.sweep_watermark SET last_success_at = now() - interval '119 seconds'`);
+    asMigrator(
+      `UPDATE ops.sweep_watermark SET last_success_at = now() - interval '119 seconds', last_completed_at = now() - interval '119 seconds'`,
+    );
     expect(await guard.check(SWEEP_KEYS.VAULT_RETENTION_RECOMPUTE, period)).toBe(false);
   });
 });
