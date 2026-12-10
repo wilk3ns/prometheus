@@ -1,4 +1,5 @@
 import { foldDecimalDigits, foldLookalikes } from './fold.js';
+import { stripSplicedMarks } from './splice.js';
 import { stripInvisible } from './text.js';
 
 /**
@@ -6,7 +7,7 @@ import { stripInvisible } from './text.js';
  * or any model call, so a student's FIN, passport number, IBAN or card number never reaches the database or a vendor. Pure. It errs on the
  * side of redacting: a string that merely looks like one of these identifiers is replaced too.
  *
- * The input is read as a person reads it first (NFKC, invisible characters removed, every Unicode space a plain space; `readable`).
+ * The input is read as a person reads it first (`readable`: NFKC, invisible characters, fillers and decorative combining marks removed, every Unicode space a plain space).
  *
  * Order matters: the longest identifiers go first, so a 7-character FIN pattern never carves a piece out of an IBAN.
  *   IBAN      2 letters, 2 digits, then the national part; spaces, hyphens and dots allowed between characters. The match is cut at the
@@ -218,7 +219,9 @@ export function redactIbans(input: string, onRedact: () => void): string {
  * into an identifier are removed, every Unicode space (NBSP, U+202F, thin space, ...) is a plain space, a digit of another script is its ASCII digit.
  */
 function readable(input: string): string {
-  return foldDecimalDigits(stripInvisible(input.normalize('NFKC')).replace(/\p{Zs}/gu, ' '));
+  return foldDecimalDigits(
+    stripSplicedMarks(stripInvisible(input.normalize('NFKC'))).replace(/\p{Zs}/gu, ' '),
+  );
 }
 
 export function scrubText(input: string): ScrubResult {

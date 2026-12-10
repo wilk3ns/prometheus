@@ -1,5 +1,6 @@
 import { foldDecimalDigits, foldLookalikes } from './fold.js';
 import { luhnValid, redactIbans, scrubText } from './pii-scrubber.js';
+import { stripSplicedMarks } from './splice.js';
 import { stripInvisible } from './text.js';
 
 /**
@@ -47,7 +48,7 @@ export function redactSensitiveText(input: string): RedactedText {
     });
   // NFKC folds full-width and compatibility forms; the invisible characters a sender splices into an identifier are removed
   // (digits of other scripts, Arabic-Indic and Devanagari, are read as the ASCII digits they stand for)
-  let text = foldDecimalDigits(stripInvisible(input.normalize('NFKC')));
+  let text = foldDecimalDigits(stripSplicedMarks(stripInvisible(input.normalize('NFKC'))));
   text = swap(text, JWT, 'JWT', '[TOKEN]');
   text = swap(text, URL_OR_PAY_PATH, 'LINK', '[LINK]');
   text = swap(text, MRZ, 'MRZ', '[MRZ]');
