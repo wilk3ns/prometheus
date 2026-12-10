@@ -15,7 +15,8 @@ import {
 import {
   KyselySweepWatermark,
   SWEEP_KEYS,
-  WATERMARK_SAFETY_MARGIN_MS,
+  SweepNoProgressError,
+  type SweepCursor,
   type SweepWatermarkPort,
 } from '../../ops/index.js';
 import { PRIOR_DEGREE_DIPLOMA_CODES } from '../../requirements/index.js';
@@ -29,6 +30,7 @@ export class KyselyDocumentStore implements DocumentStore {
     private readonly ids: IdGen,
     /** The persisted watermark of the recompute sweep (carry C-1); the composition passes the one its stale-success guard also reads. */
     private readonly watermarks: SweepWatermarkPort = new KyselySweepWatermark(db),
+    private readonly options: { readonly recomputeMaxBatches?: number } = {},
   ) {}
 
   async createUpload(args: {
@@ -267,40 +269,45 @@ export class KyselyDocumentStore implements DocumentStore {
 
   /**
    * WF-21 RECOMPUTE of existing clocks (architect M-A3b C1 carry: the fill-only sweeps never moved a clock an application change made wrong,
-   * e.g. an application abandoned at window + 270 d that is closed later: `closed_at + 90 d`). Walks the applicants that have a document with a
-   * clock and an application whose `updated_at` is at or after the PERSISTED watermark (`ops.sweep_watermark`, carry C-1), oldest change first
-   * with a keyset on (change time, applicant id), at most {@link RECOMPUTE_MAX_BATCHES} batches of `limit` per run. A run that reaches the end
-   * moves the watermark to its start minus a safety margin (a row of a transaction that commits later stays inside the next run); a run that does
-   * not moves it to the last change time it reached (the ties at that instant are walked again: the recompute is idempotent). Recomputes the decided
-   * clock, else each document's undecided one, and moves a clock that reads differently (its purge timers are cancelled and re-armed under the new
-   * epoch). An applicant with a handed-over application is never moved (Stage 8 preserves the clock). Returns how many documents moved, the
-   * applicants walked, and whether the run reached the end (the tick log: a sweep that never catches up is a backlog).
+   * e.g. an application abandoned at window + 270 d that is closed later: `closed_at + 90 d`). A PASS walks the applicants that have a document with a
+   * clock and an application whose `updated_at` is at or after the PERSISTED watermark (`ops.sweep_watermark`, carry C-1), oldest change first with a
+   * keyset on (change time, applicant id). One run walks at most `recomputeMaxBatches` batches of `limit` (default {@link RECOMPUTE_MAX_BATCHES}); a run
+   * that does not reach the end stores the keyset CURSOR and the pass start (the watermark stays), and the next run resumes from that cursor. A run that
+   * reaches the end completes the pass: the watermark moves to the PASS start minus a safety margin (a row of a transaction that commits later stays
+   * inside the next pass). Every instant is the database's TEXT form (reviewer M-4: a JS `Date` truncates the microseconds of `updated_at`, and a cursor
+   * truncated that way re-admitted the same tie group of rows on every batch). Recomputes the decided clock, else each document's undecided one, and moves
+   * a clock that reads differently (its purge timers are cancelled and re-armed under the new epoch). An applicant with a handed-over application is
+   * never moved (Stage 8 preserves the clock). Returns how many documents moved, the applicants walked, and whether the run completed a pass (the tick
+   * log: a sweep that never catches up is a backlog).
    */
   async recomputeClocks(
     limit: number,
     now: Date,
   ): Promise<{ readonly moved: number; readonly batch: number; readonly wrapped: boolean }> {
     const runId = this.ids.next();
-    const startedAt = (await sql<{ t: Date }>`SELECT now() AS t`.execute(this.db)).rows[0]?.t ?? now;
-    const since =
-      (await this.watermarks.read(SWEEP_KEYS.VAULT_RETENTION_RECOMPUTE))?.watermarkAt ?? new Date(0);
-    let cursor: { readonly at: Date; readonly applicantId: string } | undefined;
+    const startedAtText =
+      (await sql<{ t: string }>`SELECT now()::text AS t`.execute(this.db)).rows[0]?.t ?? now.toISOString();
+    const state = await this.watermarks.read(SWEEP_KEYS.VAULT_RETENTION_RECOMPUTE);
+    const passStartedAtText = state.passStartedAtText ?? startedAtText;
+    const since = state.watermarkAtText;
+    let cursor: SweepCursor | undefined = state.cursor;
     let walked = 0;
     let moved = 0;
     let reachedEnd = false;
-    for (let batchNo = 0; batchNo < RECOMPUTE_MAX_BATCHES && !reachedEnd; batchNo += 1) {
-      const batch = await sql<{ applicant_id: string; changed_at: Date }>`
-        SELECT a.applicant_id, max(a.updated_at) AS changed_at
+    const maxBatches = this.options.recomputeMaxBatches ?? RECOMPUTE_MAX_BATCHES;
+    for (let batchNo = 0; batchNo < maxBatches && !reachedEnd; batchNo += 1) {
+      const batch = await sql<{ applicant_id: string; changed_at: string }>`
+        SELECT a.applicant_id, max(a.updated_at)::text AS changed_at
           FROM apps.application a
-         WHERE a.updated_at >= ${since}
+         WHERE a.updated_at >= ${since}::timestamptz
            AND EXISTS (SELECT 1 FROM vault.document d WHERE d.applicant_id = a.applicant_id AND d.purge_after IS NOT NULL)
          GROUP BY a.applicant_id
-        HAVING ${cursor === undefined ? sql`TRUE` : sql`(max(a.updated_at), a.applicant_id) > (${cursor.at}, ${cursor.applicantId}::uuid)`}
+        HAVING ${cursor === undefined ? sql`TRUE` : sql`(max(a.updated_at), a.applicant_id) > (${cursor.atText}::timestamptz, ${cursor.applicantId}::uuid)`}
          ORDER BY max(a.updated_at), a.applicant_id
          LIMIT ${limit}`.execute(this.db);
       const last = batch.rows[batch.rows.length - 1];
       reachedEnd = batch.rows.length < limit || last === undefined;
-      if (last !== undefined) cursor = { at: last.changed_at, applicantId: last.applicant_id };
+      if (last !== undefined) cursor = { atText: last.changed_at, applicantId: last.applicant_id };
       walked += batch.rows.length;
       for (const { applicant_id: applicantId } of batch.rows) {
         const apps = await this.db
@@ -335,10 +342,20 @@ export class KyselyDocumentStore implements DocumentStore {
         }
       }
     }
-    const target = reachedEnd
-      ? new Date(startedAt.getTime() - WATERMARK_SAFETY_MARGIN_MS)
-      : (cursor?.at ?? since);
-    await this.watermarks.advance(SWEEP_KEYS.VAULT_RETENTION_RECOMPUTE, { watermarkAt: target, runId });
+    if (reachedEnd) {
+      await this.watermarks.completePass(SWEEP_KEYS.VAULT_RETENTION_RECOMPUTE, { passStartedAtText, runId });
+    } else if (
+      cursor !== undefined &&
+      (cursor.atText !== state.cursor?.atText || cursor.applicantId !== state.cursor.applicantId)
+    ) {
+      await this.watermarks.savePartial(SWEEP_KEYS.VAULT_RETENTION_RECOMPUTE, {
+        cursor,
+        passStartedAtText,
+        runId,
+      });
+    } else {
+      throw new SweepNoProgressError(SWEEP_KEYS.VAULT_RETENTION_RECOMPUTE); // the batch cap was hit without a row: nothing to resume from
+    }
     return { moved, batch: walked, wrapped: reachedEnd };
   }
 
@@ -536,7 +553,7 @@ async function revisitWaiversOfIn(trx: Transaction<DB>, purged: readonly PurgedD
   await reevaluateWaiversAfterDocumentLossIn(trx, applicants);
 }
 
-/** One recompute run walks at most this many batches (a backlog is worked off over several runs; the watermark remembers where it stopped). */
+/** One recompute run walks at most this many batches by default (a backlog is worked off over several runs; the row remembers the cursor where it stopped). */
 const RECOMPUTE_MAX_BATCHES = 10;
 
 /**

@@ -8,6 +8,8 @@ import type { NoticePort, TimerHandler, TimerKind } from '../modules/apps/index.
 import {
   KyselySweepWatermark,
   SWEEP_KEYS,
+  SweepNoProgressError,
+  SweepNotSeededError,
   SweepStaleGuard,
   incidentKey,
   type IncidentSinkPort,
@@ -117,7 +119,14 @@ export function wireVault(deps: {
     const clocksStarted = await documentStore.startRetentionClocks(PURGE_BATCH);
     const clocksUndecided = await documentStore.startUndecidedClocks(PURGE_BATCH, now());
     // a clock that an application change made wrong moves (an abandoned application closed later), its timers re-armed
-    const recomputed = await documentStore.recomputeClocks(PURGE_BATCH, now());
+    const recomputed = await documentStore.recomputeClocks(PURGE_BATCH, now()).catch((error: unknown) => {
+      // a deployment fault (the migration seeds the row) or a run that stood still: a page, not a silent retry (the database refuses to stamp success either way)
+      if (error instanceof SweepNotSeededError)
+        log({ event: `SWEEP_NOT_SEEDED:${error.key}`, severity: 'P2', key: error.key });
+      if (error instanceof SweepNoProgressError)
+        log({ event: `SWEEP_NO_PROGRESS:${error.key}`, severity: 'P2', key: error.key });
+      throw error;
+    });
     const clocksRecomputed = recomputed.moved;
     log({
       event: 'VAULT_RECOMPUTE_TICK',
