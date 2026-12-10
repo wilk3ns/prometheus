@@ -194,7 +194,7 @@ describe('[T6-M-A4][HUMAN-4] PoliMi translation waiver', () => {
       .executeTakeFirstOrThrow();
     // the application is abandoned (window + 270 d passed) so the retention purge may take the document; its clock has run out
     adminSql(
-      `UPDATE apps.application SET official_deadline_at = now() - interval '300 days', updated_at = now() WHERE id = '${r.appId}';
+      `UPDATE apps.application SET official_deadline_at = now() - interval '300 days', updated_at = now() WHERE applicant_id = '${r.s.applicantId}';
        UPDATE vault.document SET purge_after = date_trunc('second', now() - interval '3 hours') WHERE id = '${doc.id}'`,
     );
     const epoch = Number(
@@ -227,7 +227,7 @@ describe('[T6-M-A4][HUMAN-4] PoliMi translation waiver', () => {
       .where('document_type', '=', DIPLOMA)
       .executeTakeFirstOrThrow();
     adminSql(
-      `UPDATE apps.application SET official_deadline_at = now() - interval '300 days', updated_at = now() WHERE id = '${human.appId}';
+      `UPDATE apps.application SET official_deadline_at = now() - interval '300 days', updated_at = now() WHERE applicant_id = '${human.s.applicantId}';
        UPDATE vault.document SET purge_after = date_trunc('second', now() - interval '3 hours') WHERE id = '${humanDoc.id}'`,
     );
     const humanEpoch = Number(

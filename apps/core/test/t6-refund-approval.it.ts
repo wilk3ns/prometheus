@@ -738,8 +738,10 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
       });
       expect(listed.status).toBe(200);
       expect((listed.body['requests'] as Array<{ id: string }>).some((x) => x.id === r.requestId)).toBe(true);
+      // the runner passes (the signed payload is what the challenge was issued for); the SQL function recomputes the hash of the REAL request and refuses
       expect(await approveVia(r.requestId, superAdmin, 4_001)).toEqual({
-        kind: 'STEP_UP_INVALID',
+        kind: 'REFUSED',
+        code: 'STEP_UP_MISSING',
         status: 403,
       });
       expect((await request(r.requestId)).status).toBe('PENDING_APPROVAL');

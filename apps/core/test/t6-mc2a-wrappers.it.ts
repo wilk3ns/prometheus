@@ -81,10 +81,8 @@ describe('[T6-M-C2a] api_* wrappers assert the step-up in the transaction', () =
       `INSERT INTO commerce.settlement_obligation (id, dedupe_key, kind, reason_code, status)
          VALUES ('${id}', 'wr:${id}', 'DISPUTE', 'TEST', 'MANUAL_PAYOUT_REQUIRED')`,
     );
-    cleanup.push(`DELETE FROM commerce.settlement_resolution_audit WHERE obligation_id = '${id}'`);
-    cleanup.push(
-      `DELETE FROM commerce.settlement_obligation WHERE dedupe_key IN ('wr:${id}', 'mail:manual:${id}')`,
-    );
+    // the resolution audit is append-only: the obligations that have audit rows stay in the (per-run) integration database; the mail row is not one of them
+    cleanup.push(`DELETE FROM commerce.settlement_obligation WHERE dedupe_key = 'mail:manual:${id}'`);
     return id;
   };
 

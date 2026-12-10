@@ -98,9 +98,8 @@ describe('[T6-M-C2a][U-2] the drain gate and the erasure never interleave into a
   it('order A: the drain holds the gate, the erasure waits for it and then removes what the drain wrote', async () => {
     const id = newApplicant();
     const r = record(id);
-    let release!: () => void;
-    const held = new Promise<void>((resolve) => (release = resolve));
     let erased = false;
+    let erasing: Promise<void> = Promise.resolve();
     const drain = runTx(
       tel,
       'DEFAULT',
@@ -110,7 +109,7 @@ describe('[T6-M-C2a][U-2] the drain gate and the erasure never interleave into a
         }>`SELECT id FROM tel.fn_lock_live_applicants(${sql.val([id])}::uuid[]) AS t(id)`.execute(trx);
         expect(live.rows.map((x) => x.id)).toEqual([id]);
         // the erasure starts now and must WAIT for this transaction (its row lock conflicts with the key share)
-        const erasing = erase(id).then(() => {
+        erasing = erase(id).then(() => {
           erased = true;
         });
         await pause(400);
@@ -122,13 +121,12 @@ describe('[T6-M-C2a][U-2] the drain gate and the erasure never interleave into a
                   VALUES (${r.event.eventId}::uuid, ${r.event.occurredAt}::timestamptz, ${r.session.sessionId}::uuid, ${id}::uuid, 'page_view', 'CLIENT', '{}'::jsonb)`.execute(
           trx,
         );
-        release();
-        return erasing;
       },
       { localRole: 'telemetry_writer' },
     );
-    await held;
     await drain;
+    // the drain committed: only now can the erasure's row lock be granted
+    await erasing;
     expect(erased).toBe(true);
     expect(adminSql(`SELECT count(*) FROM identity.applicant WHERE id = '${id}'`)).toBe('0');
     expect(rowsOf(id)).toBe(0);
