@@ -41,6 +41,11 @@ const VENDOR_OWNERS = [
       '^packages/infra-adapters/(valkey/valkey-cache|valkey/valkey-rate-limiter|valkey/valkey-counter|valkey/valkey-stream)[.]ts$',
   },
   {
+    sdk: '@simplewebauthn/server',
+    path: '(^|/)node_modules/@simplewebauthn/',
+    owner: '^packages/infra-adapters/webauthn/',
+  },
+  {
     sdk: '@azure',
     path: '(^|/)node_modules/@azure/',
     owner: '^packages/infra-adapters/(azure/|test/azure-)',

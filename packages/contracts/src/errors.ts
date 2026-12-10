@@ -48,6 +48,9 @@ export const ErrorCode = z.enum([
   'CORRECTION_ALREADY_OPEN',
   // ENG-T6 M-B1: the same counselor Idempotency-Key is already being answered (retry in a moment)
   'IDEMPOTENCY_IN_PROGRESS',
+  // ENG-T6 M-C1 ops-api: the admin's role may not call this route / a fresh WebAuthn step-up bound to this exact action is missing or refused
+  'FORBIDDEN',
+  'STEP_UP_REQUIRED',
 ]);
 export type ErrorCode = z.infer<typeof ErrorCode>;
 
@@ -118,6 +121,8 @@ export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   SANDBOX_BUSY: 503,
   CORRECTION_ALREADY_OPEN: 409,
   IDEMPOTENCY_IN_PROGRESS: 409,
+  FORBIDDEN: 403,
+  STEP_UP_REQUIRED: 403,
 };
 
 /** Typed domain/application error carried to the HTTP boundary and rendered as problem+json. */

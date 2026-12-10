@@ -47,6 +47,8 @@ const TITLES: Readonly<Record<ErrorCode, string>> = {
   SANDBOX_BUSY: 'The document sandbox is busy; retry shortly',
   CORRECTION_ALREADY_OPEN: 'A correction request is already open for this document',
   IDEMPOTENCY_IN_PROGRESS: 'A request with this Idempotency-Key is still being answered',
+  FORBIDDEN: 'This role may not perform this action',
+  STEP_UP_REQUIRED: 'A fresh hardware-key confirmation of this exact action is required',
 };
 
 export function problemBody(error: ApiError, traceId: string): ProblemDetails {

@@ -18,3 +18,4 @@ export { StripeFake, type FakeConfirmation, type SignedStripeEvent } from './str
 export { LocalEdgeContext } from './local-edge.js';
 export { TelegramFake, type FakeSentMessage, type FakeTelegramLog } from './telegram-fake.js';
 export { MemoryRateLimiter } from './memory-rate-limiter.js';
+export { SoftAuthenticator, type SoftAuthenticatorOptions } from './webauthn-soft.js';

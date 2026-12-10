@@ -63,3 +63,14 @@ export {
   MAX_PRESIGN_TTL_SECONDS,
 } from './vault-blob-store.js';
 export { type StreamPort, type StreamEntry } from './stream.js';
+export type {
+  WebAuthnVerifierPort,
+  WebAuthnAssertionJson,
+  WebAuthnRegistrationJson,
+  WebAuthnCredentialRecord,
+  WebAuthnRequestOptions,
+  WebAuthnCreationOptions,
+  AssertionVerdict,
+  RegistrationVerdict,
+  VerifiedRegistration,
+} from './webauthn.js';

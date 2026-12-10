@@ -13,6 +13,7 @@
     "stripe",
     "sandbox",
     "telegram",
+    "webauthn",
     "test"
   ]
 }

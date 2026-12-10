@@ -27,6 +27,7 @@ const workspaceSources = {
       '@prometheus/infra-adapters/valkey': src('./packages/infra-adapters/valkey/index.ts'),
       '@prometheus/infra-adapters/stripe': src('./packages/infra-adapters/stripe/index.ts'),
       '@prometheus/infra-adapters/telegram': src('./packages/infra-adapters/telegram/index.ts'),
+      '@prometheus/infra-adapters/webauthn': src('./packages/infra-adapters/webauthn/index.ts'),
       '@prometheus/infra-adapters/sandbox': src('./packages/infra-adapters/sandbox/index.ts'),
       '@prometheus/copy': src('./packages/copy/src/index.ts'),
       '@prometheus/db/testing': src('./packages/db/test/testing.ts'),

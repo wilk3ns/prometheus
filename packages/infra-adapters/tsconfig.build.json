@@ -17,6 +17,7 @@
     "valkey",
     "stripe",
     "sandbox",
-    "telegram"
+    "telegram",
+    "webauthn"
   ]
 }
