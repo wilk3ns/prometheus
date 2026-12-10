@@ -617,6 +617,17 @@ export interface FbParentFeedbackToken {
   token_sha256: string;
 }
 
+export interface FbVFeedbackDailyK5 {
+  day_utc: string | null;
+  down_count: number | null;
+  neutral_count: number | null;
+  respondents: number | null;
+  subject_type: string | null;
+  suppressed: boolean | null;
+  surface_code: string | null;
+  up_count: number | null;
+}
+
 export interface IdentityApplicant {
   analytics_opt_out: Generated<boolean>;
   apple_sub: string | null;
@@ -1063,6 +1074,13 @@ export interface OpsSystemFeatureFlag {
   updated_by_admin_id: string | null;
 }
 
+export interface OpsSweepWatermark {
+  last_run_id: string;
+  last_success_at: Timestamp;
+  sweep_key: string;
+  watermark_at: Timestamp;
+}
+
 export interface TelAnalyticsSession {
   applicant_id: string | null;
   country_iso2: string | null;
@@ -1147,6 +1165,39 @@ export interface TelUserBehaviorEvent {
   session_id: string;
 }
 
+export interface TelVDualBuyerLiveK5 {
+  day: string | null;
+  gross_eur_cents: Int8 | null;
+  paid_by_role: string | null;
+  paid_orders: number | null;
+  suppressed: boolean | null;
+}
+
+export interface TelVFunnelStepDailyK5 {
+  day: string | null;
+  distinct_actors: number | null;
+  events: Int8 | null;
+  step_key: string | null;
+  suppressed: boolean | null;
+}
+
+export interface TelVHookToRevenueK5 {
+  buyers: number | null;
+  gross_eur_cents: Int8 | null;
+  paid_orders: number | null;
+  suppressed: boolean | null;
+  utm_campaign: string | null;
+  utm_source: string | null;
+  week: string | null;
+}
+
+export interface TelVWeeklyCohortsK5 {
+  active_applicants: number | null;
+  cohort_week: string | null;
+  suppressed: boolean | null;
+  week_offset: number | null;
+}
+
 export interface VaultBlobErasureQueue {
   attempts: Generated<number>;
   bucket: string;
@@ -1224,6 +1275,13 @@ export interface VaultMeteredCall {
   season_code: string;
   slot_group_id: string | null;
   subsystem: string;
+}
+
+export interface VaultPriorDegreeFactsV {
+  applicant_id: string | null;
+  document_id: string | null;
+  document_type: string | null;
+  instruction_language: string | null;
 }
 
 export interface WikiCityProfile {
@@ -1537,6 +1595,7 @@ export interface DB {
   "fb.feedback_clustering_source_v": FbFeedbackClusteringSourceV;
   "fb.feedback_fatigue_state": FbFeedbackFatigueState;
   "fb.parent_feedback_token": FbParentFeedbackToken;
+  "fb.v_feedback_daily_k5": FbVFeedbackDailyK5;
   "identity.applicant": IdentityApplicant;
   "identity.auth_session": IdentityAuthSession;
   "identity.consent_record": IdentityConsentRecord;
@@ -1571,6 +1630,7 @@ export interface DB {
   "ops.instance_epoch": OpsInstanceEpoch;
   "ops.sibling_card_override": OpsSiblingCardOverride;
   "ops.system_feature_flag": OpsSystemFeatureFlag;
+  "ops.sweep_watermark": OpsSweepWatermark;
   "tel.analytics_session": TelAnalyticsSession;
   "tel.experiment_assignment": TelExperimentAssignment;
   "tel.funnel_step_snapshot": TelFunnelStepSnapshot;
@@ -1580,6 +1640,10 @@ export interface DB {
   "tel.mv_weekly_cohorts": TelMvWeeklyCohorts;
   "tel.product_experiment": TelProductExperiment;
   "tel.user_behavior_event": TelUserBehaviorEvent;
+  "tel.v_dual_buyer_live_k5": TelVDualBuyerLiveK5;
+  "tel.v_funnel_step_daily_k5": TelVFunnelStepDailyK5;
+  "tel.v_hook_to_revenue_k5": TelVHookToRevenueK5;
+  "tel.v_weekly_cohorts_k5": TelVWeeklyCohortsK5;
   "vault.blob_erasure_queue": VaultBlobErasureQueue;
   "vault.cdr_output": VaultCdrOutput;
   "vault.cdr_preview": VaultCdrPreview;
@@ -1587,6 +1651,7 @@ export interface DB {
   "vault.essay_review": VaultEssayReview;
   "vault.handover_export": VaultHandoverExport;
   "vault.metered_call": VaultMeteredCall;
+  "vault.prior_degree_facts_v": VaultPriorDegreeFactsV;
   "wiki.city_profile": WikiCityProfile;
   "wiki.crawl_target": WikiCrawlTarget;
   "wiki.curator_request_outcome": WikiCuratorRequestOutcome;

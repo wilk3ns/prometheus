@@ -1,7 +1,13 @@
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { ConfigError, loadAiConfig, loadOpsConfig, loadWikiCuratorConfig } from '../src/index.js';
+import {
+  ConfigError,
+  loadAiConfig,
+  loadOpsApiConfig,
+  loadOpsConfig,
+  loadWikiCuratorConfig,
+} from '../src/index.js';
 
 const abs = resolve(tmpdir(), 'prometheus-secrets');
 
@@ -172,5 +178,27 @@ describe('[docs/06][R-2] Postgres TLS: PG_SSLMODE=disable is local-only', () => 
     expect(() => loadOpsConfig({ ...ops, INFRA_PROFILE: 'azure', PG_SSLMODE: 'disable' })).toThrow(
       /PG_SSLMODE: 'disable' is refused/,
     );
+  });
+});
+
+/** [T6-M-C2a][reviewer M-C1 C1 M-3] the client address comes from a header the trusted edge writes; without it on azure the boot fails closed. */
+describe('[M-3] CLIENT_IP_HEADER is required on the azure deploy target', () => {
+  const opsApi = {
+    INFRA_PROFILE: 'azure',
+    OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server:pw@pg.internal:5432/prometheus',
+    VALKEY_URL: 'rediss://valkey.internal:6380',
+    SECRETS_DIR: abs,
+  };
+  it('the ops-api refuses an azure boot without it and accepts it with it', () => {
+    expect(() => loadOpsApiConfig(opsApi)).toThrow(/CLIENT_IP_HEADER/);
+    expect(loadOpsApiConfig({ ...opsApi, CLIENT_IP_HEADER: 'x-azure-clientip' }).clientIpHeader).toBe(
+      'x-azure-clientip',
+    );
+  });
+  it('the local profile needs no header (control)', () => {
+    expect(
+      loadOpsApiConfig({ ...opsApi, INFRA_PROFILE: 'local', VALKEY_URL: 'redis://localhost:6379' })
+        .clientIpHeader,
+    ).toBeUndefined();
   });
 });

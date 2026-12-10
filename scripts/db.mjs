@@ -237,7 +237,7 @@ function devSecret(name, fallback) {
  */
 const ROLES_LOCK = 'SELECT pg_advisory_xact_lock(7240001);';
 
-function devRoles() {
+function devRoles(db = database) {
   if ((process.env.INFRA_PROFILE ?? 'local') !== 'local')
     throw new Error('db:dev-roles is local-profile only');
   const dbosPw = devSecret('dbos_sys_db_password', 'dev_dbos_sys');
@@ -245,10 +245,9 @@ function devRoles() {
   const migratorPw = devSecret('migrator_local_db_password', 'dev_migrator_local');
   const telPw = devSecret('tel_ingest_login_db_password', 'dev_tel_ingest_login');
   const fbPw = devSecret('fb_analyst_login_db_password', 'dev_fb_analyst_login');
-  const opsApiPw = devSecret('ops_api_login_db_password', 'dev_ops_api_login');
   const opsApiServerPw = devSecret('ops_api_server_db_password', 'dev_ops_api_server');
   psql(
-    database,
+    db,
     `${ROLES_LOCK}
      DO $d$ BEGIN
        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ops_local') THEN CREATE ROLE ops_local LOGIN; END IF;
@@ -266,36 +265,42 @@ function devRoles() {
   );
   // TC-19 F-20 / F-04: the T6 service logins. They exist only when migration 0017 has created the group roles.
   psql(
-    database,
+    db,
     `${ROLES_LOCK}
      DO $t$ BEGIN
        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tel_ingest_login') THEN CREATE ROLE tel_ingest_login LOGIN; END IF;
        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'fb_analyst_login') THEN CREATE ROLE fb_analyst_login LOGIN; END IF;
-       IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ops_api_login') THEN CREATE ROLE ops_api_login LOGIN; END IF;
        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ops_api_server') THEN CREATE ROLE ops_api_server LOGIN; END IF;
      END $t$;
      ALTER ROLE tel_ingest_login PASSWORD '${telPw}';
      ALTER ROLE fb_analyst_login PASSWORD '${fbPw}';
-     ALTER ROLE ops_api_login PASSWORD '${opsApiPw}';
      ALTER ROLE ops_api_server PASSWORD '${opsApiServerPw}';
      REVOKE telemetry_writer FROM tel_ingest_login;
      GRANT telemetry_writer TO tel_ingest_login WITH INHERIT FALSE, SET TRUE;
      REVOKE feedback_analyst_ro FROM fb_analyst_login;
      GRANT feedback_analyst_ro TO fb_analyst_login WITH INHERIT FALSE, SET TRUE;
-     REVOKE app_core FROM ops_api_login;
-     REVOKE ops_api FROM ops_api_login;
-     REVOKE ops_admin FROM ops_api_login;
-     GRANT app_core TO ops_api_login WITH INHERIT TRUE, SET FALSE;
-     GRANT ops_api TO ops_api_login WITH INHERIT TRUE, SET FALSE;
-     GRANT ops_admin TO ops_api_login WITH INHERIT FALSE, SET TRUE;
      REVOKE app_core FROM ops_api_server;
      REVOKE ops_api FROM ops_api_server;
      REVOKE ops_admin FROM ops_api_server;
      GRANT app_core TO ops_api_server WITH INHERIT TRUE, SET FALSE;
      GRANT ops_api TO ops_api_server WITH INHERIT TRUE, SET FALSE`,
   );
+  // M-C2a (architect M-C1 C1 section 3): the interim refund-approval login is retired. ops_api_server is the only ops-api login and never holds
+  // ops_admin; every ops_admin capability the ops-api needs is a migrator-owned api_* wrapper that asserts the step-up in the transaction.
+  psql(
+    db,
+    `${ROLES_LOCK}
+     DO $r$ BEGIN
+       IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ops_api_login') THEN
+         REVOKE app_core FROM ops_api_login;
+         REVOKE ops_api FROM ops_api_login;
+         REVOKE ops_admin FROM ops_api_login;
+         DROP ROLE ops_api_login;
+       END IF;
+     END $r$`,
+  );
   console.log(
-    'db:dev-roles OK -> dbos_sys password set; ops_local, migrator_local, tel_ingest_login, fb_analyst_login, ops_api_login (interim refund CLI) and ops_api_server (the ops-api process) ready',
+    'db:dev-roles OK -> dbos_sys password set; ops_local, migrator_local, tel_ingest_login, fb_analyst_login and ops_api_server (the ops-api process) ready',
   );
 }
 
@@ -408,6 +413,61 @@ function assertT6Roles(db) {
   if (external !== '0') fail(`(k) ${external} public/dbos object(s) depend on ops|msg|tel|fb`);
 }
 
+/** The four underlying ops_admin functions the api_* wrappers delegate to (and which ops_api must never reach directly). */
+const WRAPPED = [
+  [
+    'identity.api_correct_applicant_profile(uuid,char,uuid,date,char,char,timestamptz,char)',
+    'identity.ops_correct_applicant_profile(uuid,date,char,char,timestamptz,char)',
+  ],
+  ['compliance.api_redact_order_pii(uuid,char,uuid,text)', 'compliance.redact_order_pii(uuid,text)'],
+  ['commerce.api_enqueue_mail(uuid,char,uuid,text)', 'commerce.ops_enqueue_mail(uuid,text)'],
+  [
+    'commerce.api_resolve_obligation(uuid,char,uuid,text,text,text,text,text,boolean)',
+    'commerce.ops_lock_applicant_for_obligation(uuid)',
+  ],
+];
+
+/** Assertions of migration 0020 (architect M-C1 C1 section 3 (j), (k)); each failure fails db:verify. */
+function assertStepUpWrappers(db) {
+  const fail = (msg) => {
+    throw new Error(`0020 assertion failed: ${msg}`);
+  };
+  const can = (role, fn) =>
+    psql(db, `SELECT has_function_privilege('${role}', to_regprocedure('${fn}'), 'EXECUTE')`);
+  // (j) ops_api EXECUTE on each api_*; false on the underlying functions; only the migrator EXECUTE on assert_step_up_in_tx
+  for (const [wrapper, underlying] of WRAPPED) {
+    if (can('ops_api', wrapper) !== 't') fail(`(j) ops_api cannot EXECUTE ${wrapper}`);
+    if (can('ops_api', underlying) !== 'f') fail(`(j) ops_api can EXECUTE ${underlying}`);
+    if (can('ops_api_server', underlying) !== 'f') fail(`(j) ops_api_server can EXECUTE ${underlying}`);
+  }
+  for (const f of [
+    'identity.ops_correct_applicant_profile(uuid,date,char,char,timestamptz,char)',
+    'compliance.redact_order_pii(uuid,text)',
+    'commerce.ops_enqueue_mail(uuid,text)',
+  ])
+    if (can('ops_api', f) !== 'f') fail(`(j) ops_api can EXECUTE ${f}`);
+  const assertFn = 'ops.assert_step_up_in_tx(uuid,char,text)';
+  const holders = psql(
+    db,
+    `SELECT string_agg(r.rolname, ',') FROM pg_roles r WHERE r.rolname !~ '^pg_' AND NOT r.rolsuper AND r.rolname <> 'migrator'
+        AND has_function_privilege(r.oid, to_regprocedure('${assertFn}'), 'EXECUTE')`,
+  );
+  if (holders !== '' && holders !== null) fail(`(j) ${holders} can EXECUTE ${assertFn}`);
+  if (can('migrator', assertFn) !== 't') fail(`(j) the migrator cannot EXECUTE ${assertFn}`);
+  if (
+    psql(db, "SELECT to_regprocedure('commerce.approve_refund_request_cli(uuid,text,text)') IS NULL") !== 't'
+  )
+    fail('commerce.approve_refund_request_cli still exists');
+  // (k) no LOGIN role except ops_local is a member of ops_admin (a superuser reaches everything anyway; `ops_it_login` is the settlement IT's own
+  // throwaway login, created and dropped by that test and never part of a deployment)
+  const logins = psql(
+    db,
+    `SELECT string_agg(m.rolname, ',') FROM pg_auth_members am JOIN pg_roles g ON g.oid = am.roleid JOIN pg_roles m ON m.oid = am.member
+      WHERE g.rolname = 'ops_admin' AND m.rolcanlogin AND NOT m.rolsuper AND m.rolname NOT IN ('ops_local', 'ops_it_login')`,
+  );
+  if (logins !== '' && logins !== null) fail(`(k) LOGIN role(s) ${logins} are members of ops_admin`);
+}
+
 /**
  * Deletes the Valkey WF-02 blueprint cache of the local stack. The cache outlives a dropped database (key = composite key + node-version hash, TTL
  * 1 h) and its payload is a pure function of the wiki versions, so a stale entry is harmless to correctness (WF-02 never trusts row ids from it);
@@ -477,10 +537,13 @@ if (command === 'migrate' || command === 'reset-local') {
     }
     const fnHashes = psql(scratch, FUNCTION_HASH_SQL);
     dbmate(scratch, 'up');
+    devRoles(scratch);
     assertT6Roles(scratch);
+    assertStepUpWrappers(scratch);
     const first = dumpSchema(scratch);
     // each of the newest migrations in turn: its down alone must leave EXACTLY the schema of the migrations before it (compared with a database migrated only that far)
     for (const [label, before, previous] of [
+      ['0020', '2026121000020', '0019'],
       ['0019', '2026120800019', '0018'],
       ['0018', '2026120800018', '0017'],
     ]) {
@@ -510,7 +573,7 @@ if (command === 'migrate' || command === 'reset-local') {
       throw new Error(
         'the 0017 down did not restore commerce.credit_before_insert_guard / identity.snapshot_quota_tombstone_before_delete byte-for-byte',
       );
-    for (let i = 3; i < migrationCount(); i += 1) rollbackOne(scratch); // 0019, 0018 and 0017 are already down
+    for (let i = 4; i < migrationCount(); i += 1) rollbackOne(scratch); // 0020, 0019, 0018 and 0017 are already down
     const leftover = psql(
       scratch,
       `SELECT count(*) FROM pg_namespace WHERE nspname IN (${APP_SCHEMAS_SQL}, 'dbos_core') AND nspname <> 'public'`,

@@ -4,7 +4,6 @@ import {
   assertOpsAdminSealed,
   assertOpsApiLoginFacts,
   assertOpsLoginFacts,
-  assertRefundCliLoginFacts,
   sslOptionFor,
   type OpsApiLoginFacts,
   type OpsLoginFacts,
@@ -54,30 +53,24 @@ const approver: OpsApiLoginFacts = {
   canSetOpsApi: false,
   opsAdmin: undefined,
 };
-const cli: OpsApiLoginFacts = { ...approver, opsAdmin: { inherit: false, set: true } };
+const withOpsAdmin: OpsApiLoginFacts = { ...approver, opsAdmin: { inherit: false, set: true } };
 
-/** [T6-M-A3][M-A3a-5] the ADMIN API login holds NO ops_admin; only the interim refund CLI login holds it (SET only). */
-describe('approver login facts: admin API vs refund CLI', () => {
-  it('the admin API accepts a login without ops_admin and refuses ANY membership of it (failing control: the CLI shape)', () => {
+/** [T6-M-A3][M-A3a-5][M-C2a][architect M-C1 C1 section 3] the ops-api login holds NO ops_admin in any shape: its privileged calls are api_* wrappers. */
+describe('the ops-api login facts', () => {
+  it('accepts a login without ops_admin and refuses ANY membership of it (failing controls: SET-only, INHERIT)', () => {
     expect(() => assertOpsApiLoginFacts('ops_api_x', approver)).not.toThrow();
-    expect(() => assertOpsApiLoginFacts('ops_api_x', cli)).toThrow(OpsRoleError);
+    expect(() => assertOpsApiLoginFacts('ops_api_x', withOpsAdmin)).toThrow(OpsRoleError);
     expect(() =>
       assertOpsApiLoginFacts('ops_api_x', { ...approver, opsAdmin: { inherit: true, set: true } }),
     ).toThrow(OpsRoleError);
-  });
-  it('the refund CLI requires ops_admin INHERIT FALSE, SET TRUE (failing controls: absent, inheriting, no SET)', () => {
-    expect(() => assertRefundCliLoginFacts('ops_cli_x', cli)).not.toThrow();
-    for (const opsAdmin of [undefined, { inherit: true, set: true }, { inherit: false, set: false }] as const)
-      expect(() => assertRefundCliLoginFacts('ops_cli_x', { ...cli, opsAdmin })).toThrow(OpsRoleError);
   });
   it.each<[string, Partial<OpsApiLoginFacts>]>([
     ['superuser', { superuser: true }],
     ['wiki_writer member', { memberOfWikiWriter: true }],
     ['not inheriting app_core', { inheritsAppCore: false }],
     ['able to SET ROLE ops_api', { canSetOpsApi: true }],
-  ])('both refuse %s', (_n, over) => {
+  ])('refuses %s', (_n, over) => {
     expect(() => assertOpsApiLoginFacts('x', { ...approver, ...over })).toThrow(OpsRoleError);
-    expect(() => assertRefundCliLoginFacts('x', { ...cli, ...over })).toThrow(OpsRoleError);
   });
 });
 
@@ -93,8 +86,8 @@ describe('assertOpsAdminSealed', () => {
     expect(() => assertOpsAdminSealed([])).not.toThrow();
   });
   it('refuses any other member and names it (failing control: a SET-only dev login)', () => {
-    expect(() => assertOpsAdminSealed([{ name: 'ops_api_login', superuser: false }])).toThrow(
-      /ops_api_login/,
+    expect(() => assertOpsAdminSealed([{ name: 'ops_api_server', superuser: false }])).toThrow(
+      /ops_api_server/,
     );
     expect(() =>
       assertOpsAdminSealed([

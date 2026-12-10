@@ -4,7 +4,7 @@ import { loadOpsConfig, type OpsConfig } from './ops.js';
 
 /**
  * Configuration of the ops-api process (`apps/core/src/ops-server.ts`, TC-19 F-04). Its own LOGIN (`ops_api_server`: inherits `app_core` and
- * `ops_api`, holds NO membership of `ops_admin`) comes from `OPS_API_SERVER_DATABASE_URL` (the interim refund CLI's `OPS_API_DATABASE_URL` login holds `ops_admin`; this one must not); it shares NOTHING with the public core's
+ * `ops_api`, holds NO membership of `ops_admin`) comes from `OPS_API_SERVER_DATABASE_URL`; it shares NOTHING with the public core's
  * `DATABASE_URL`. The WebAuthn relying party is `ops.<PUBLIC_BASE_DOMAIN>` and the one allowed origin is `https://ops.<PUBLIC_BASE_DOMAIN>`.
  */
 const OpsApiEnv = z.object({
@@ -47,6 +47,11 @@ export function loadOpsApiConfig(env: Readonly<Record<string, string | undefined
   const e = parsed.data;
   if (e.INFRA_PROFILE === 'azure' && !e.VALKEY_URL.startsWith('rediss://'))
     throw new ConfigError(['VALKEY_URL: production Valkey requires TLS (rediss://)']);
+  // without the header the address is the proxy's socket: every admin would share one rate-limit bucket and one audit ip_hmac (fail closed)
+  if (e.INFRA_PROFILE === 'azure' && e.CLIENT_IP_HEADER === undefined)
+    throw new ConfigError([
+      'CLIENT_IP_HEADER: required when INFRA_PROFILE=azure (the header the trusted edge writes)',
+    ]);
   const ops = loadOpsConfig({ ...env, OPS_DATABASE_URL: e.OPS_API_SERVER_DATABASE_URL });
   if (['ops_local', 'ops_admin', 'ops_api_login'].includes(ops.postgres.user))
     throw new ConfigError([

@@ -200,6 +200,54 @@ END $$;
 
 
 --
+-- Name: api_enqueue_mail(uuid, character, uuid, text); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.api_enqueue_mail(p_admin_id uuid, p_challenge_sha character, p_source_obligation_id uuid, p_template text) RETURNS TABLE(obligation_id uuid, inserted boolean)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM ops.assert_step_up_in_tx(p_admin_id, p_challenge_sha, 'OPS_MAIL_RESEND');
+  RETURN QUERY SELECT m.obligation_id, m.inserted FROM commerce.ops_enqueue_mail(p_source_obligation_id, p_template) m;
+END $$;
+
+
+--
+-- Name: api_resolve_obligation(uuid, character, uuid, text, text, text, text, text, boolean); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.api_resolve_obligation(p_admin_id uuid, p_challenge_sha character, p_obligation_id uuid, p_action text, p_resolution text, p_external_ref text, p_note_code text, p_ticket_ref text, p_payee_verified boolean) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_status text;
+BEGIN
+  PERFORM ops.assert_step_up_in_tx(p_admin_id, p_challenge_sha, 'SETTLEMENT_RESOLVE');
+  IF p_action IS NULL OR p_action NOT IN ('CLAIM', 'ABORT_CLAIM', 'SETTLE') THEN
+    RAISE EXCEPTION 'RESOLUTION_ACTION_INVALID' USING ERRCODE = '22023'; END IF;
+  SELECT s.status INTO v_status FROM commerce.settlement_obligation s WHERE s.id = p_obligation_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'OBLIGATION_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
+  IF v_status = 'AWAITING_APPROVAL' THEN RAISE EXCEPTION 'OBLIGATION_AWAITING_APPROVAL' USING ERRCODE = '42501'; END IF;
+  INSERT INTO commerce.settlement_resolution_audit
+    (obligation_id, action, operator_id, resolution, external_ref, note_code, ticket_ref, payee_verified_same_as_payer)
+  VALUES (p_obligation_id, p_action, p_admin_id::text,
+          CASE WHEN p_action = 'SETTLE' THEN p_resolution END, CASE WHEN p_action = 'SETTLE' THEN p_external_ref END,
+          p_note_code, CASE WHEN p_action = 'SETTLE' THEN p_ticket_ref END,
+          CASE WHEN p_action = 'SETTLE' THEN coalesce(p_payee_verified, false) ELSE false END);
+  IF p_action = 'CLAIM' THEN
+    UPDATE commerce.settlement_obligation SET ops_resolution = 'CLAIM_IN_PROGRESS', updated_at = pg_catalog.now() WHERE id = p_obligation_id;
+  ELSIF p_action = 'ABORT_CLAIM' THEN
+    UPDATE commerce.settlement_obligation SET ops_resolution = NULL, updated_at = pg_catalog.now() WHERE id = p_obligation_id;
+  ELSE
+    UPDATE commerce.settlement_obligation
+       SET status = 'SUCCEEDED', ops_resolution = p_resolution, consecutive_failures = 0, last_error = NULL, updated_at = pg_catalog.now()
+     WHERE id = p_obligation_id;
+  END IF;
+END $$;
+
+
+--
 -- Name: approve_refund_request(uuid, uuid, character); Type: FUNCTION; Schema: commerce; Owner: -
 --
 
@@ -242,34 +290,6 @@ BEGIN
      WHERE s.refund_approval_request_id = p_request_id AND s.status = 'AWAITING_APPROVAL' RETURNING s.id)
     SELECT u.id, true FROM u ORDER BY u.id;
 END $$;
-
-
---
--- Name: approve_refund_request_cli(uuid, text, text); Type: FUNCTION; Schema: commerce; Owner: -
---
-
-CREATE FUNCTION commerce.approve_refund_request_cli(p_request_id uuid, p_operator text, p_ticket_ref text) RETURNS TABLE(obligation_id uuid, newly_approved boolean)
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'pg_catalog', 'commerce', 'pg_temp'
-    AS $_$
-DECLARE v_req commerce.refund_approval_request%ROWTYPE;
-BEGIN
-  IF p_operator IS NULL OR p_operator !~ '^[a-z0-9][a-z0-9._-]{2,63}$' OR p_ticket_ref IS NULL OR p_ticket_ref !~ '^OPS-[0-9]{1,8}$' THEN
-    RAISE EXCEPTION 'REFUND_CLI_ARGS_INVALID' USING ERRCODE = '22023'; END IF;
-  SELECT * INTO v_req FROM commerce.refund_approval_request WHERE id = p_request_id FOR UPDATE;
-  IF NOT FOUND THEN RAISE EXCEPTION 'REFUND_REQUEST_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
-  IF v_req.status = 'APPROVED' THEN
-    RETURN QUERY SELECT s.id, false FROM commerce.settlement_obligation s
-                  WHERE s.refund_approval_request_id = p_request_id ORDER BY s.id;
-    RETURN;
-  END IF;
-  UPDATE commerce.refund_approval_request SET status = 'APPROVED', approved_at = now(),
-         approved_by_operator = p_operator, ticket_ref = p_ticket_ref WHERE id = p_request_id;
-  RETURN QUERY WITH u AS (
-    UPDATE commerce.settlement_obligation s SET status = 'PENDING', released_at = now(), updated_at = now()
-     WHERE s.refund_approval_request_id = p_request_id AND s.status = 'AWAITING_APPROVAL' RETURNING s.id)
-    SELECT u.id, true FROM u ORDER BY u.id;
-END $_$;
 
 
 --
@@ -1003,6 +1023,20 @@ END $$;
 
 
 --
+-- Name: api_redact_order_pii(uuid, character, uuid, text); Type: FUNCTION; Schema: compliance; Owner: -
+--
+
+CREATE FUNCTION compliance.api_redact_order_pii(p_admin_id uuid, p_challenge_sha character, p_order_id uuid, p_reason text) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM ops.assert_step_up_in_tx(p_admin_id, p_challenge_sha, 'ORDER_PII_REDACT');
+  RETURN compliance.redact_order_pii(p_order_id, p_reason);
+END $$;
+
+
+--
 -- Name: chain_before_insert(); Type: FUNCTION; Schema: compliance; Owner: -
 --
 
@@ -1187,6 +1221,38 @@ BEGIN
   UPDATE ops.system_feature_flag SET enabled = true, source = 'BREAKER', updated_at = now()
    WHERE flag_key = ANY (coalesce(p_trip_flags, '{}')) AND NOT enabled;
   RETURN v_new;
+END $$;
+
+
+--
+-- Name: fn_redact_comment(uuid, uuid, character, text); Type: FUNCTION; Schema: fb; Owner: -
+--
+
+CREATE FUNCTION fb.fn_redact_comment(p_event_id uuid, p_admin_id uuid, p_challenge_sha character, p_reason text) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM ops.assert_step_up_in_tx(p_admin_id, p_challenge_sha, 'FEEDBACK_COMMENT_REDACT');
+  IF p_reason IS NULL OR pg_catalog.char_length(pg_catalog.btrim(p_reason)) < 3 THEN
+    RAISE EXCEPTION 'REDACTION_REASON_TOO_SHORT' USING ERRCODE = '22023'; END IF;
+  UPDATE fb.ai_feedback_event SET comment_redacted = '[REMOVED]'
+   WHERE id = p_event_id AND comment_redacted IS NOT NULL AND comment_redacted <> '[REMOVED]';
+  RETURN FOUND;
+END $$;
+
+
+--
+-- Name: api_correct_applicant_profile(uuid, character, uuid, date, character, character, timestamp with time zone, character); Type: FUNCTION; Schema: identity; Owner: -
+--
+
+CREATE FUNCTION identity.api_correct_applicant_profile(p_admin_id uuid, p_challenge_sha character, p_applicant_id uuid, p_dob date, p_citizenship character, p_residence character, p_minor_ack_at timestamp with time zone, p_minor_copy_sha256 character) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM ops.assert_step_up_in_tx(p_admin_id, p_challenge_sha, 'PROFILE_CORRECTION');
+  PERFORM identity.ops_correct_applicant_profile(p_applicant_id, p_dob, p_citizenship, p_residence, p_minor_ack_at, p_minor_copy_sha256);
 END $$;
 
 
@@ -1451,6 +1517,25 @@ END $$;
 
 
 --
+-- Name: assert_step_up_in_tx(uuid, character, text); Type: FUNCTION; Schema: ops; Owner: -
+--
+
+CREATE FUNCTION ops.assert_step_up_in_tx(p_admin_id uuid, p_challenge_sha character, p_action text) RETURNS text
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_role text;
+BEGIN
+  SELECT u.role INTO v_role
+    FROM ops.admin_webauthn_challenge c JOIN ops.admin_user u ON u.id = c.admin_user_id
+   WHERE c.challenge_sha256 = p_challenge_sha AND c.admin_user_id = p_admin_id AND c.purpose = 'STEP_UP'
+     AND c.action_type = p_action AND c.consumed_at = pg_catalog.now() AND u.status = 'ACTIVE';
+  IF NOT FOUND THEN RAISE EXCEPTION 'STEP_UP_NOT_CONSUMED_IN_TX' USING ERRCODE = '42501'; END IF;
+  RETURN v_role;
+END $$;
+
+
+--
 -- Name: enroll_admin_credential(uuid, uuid, bytea, bytea, bytea, text[], bigint); Type: FUNCTION; Schema: ops; Owner: -
 --
 
@@ -1654,6 +1739,17 @@ END $$;
 
 
 --
+-- Name: fn_lock_live_applicants(uuid[]); Type: FUNCTION; Schema: tel; Owner: -
+--
+
+CREATE FUNCTION tel.fn_lock_live_applicants(p_ids uuid[]) RETURNS SETOF uuid
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT a.id FROM identity.applicant a WHERE a.id = ANY (p_ids) ORDER BY a.id FOR KEY SHARE OF a $$;
+
+
+--
 -- Name: fn_stitch_session_applicant(uuid, uuid); Type: FUNCTION; Schema: tel; Owner: -
 --
 
@@ -1663,7 +1759,8 @@ CREATE FUNCTION tel.fn_stitch_session_applicant(p_session_id uuid, p_applicant_i
     AS $$
 DECLARE v_n integer;
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM identity.applicant WHERE id = p_applicant_id AND NOT analytics_opt_out) THEN RETURN 0; END IF;
+  PERFORM 1 FROM identity.applicant WHERE id = p_applicant_id AND NOT analytics_opt_out FOR KEY SHARE;
+  IF NOT FOUND THEN RETURN 0; END IF;
   UPDATE tel.analytics_session SET applicant_id = p_applicant_id
    WHERE session_id = p_session_id AND applicant_id IS NULL AND started_at >= now() - INTERVAL '30 days';
   GET DIAGNOSTICS v_n = ROW_COUNT;
@@ -2816,6 +2913,42 @@ CREATE TABLE fb.parent_feedback_token (
 
 
 --
+-- Name: v_feedback_daily_k5; Type: VIEW; Schema: fb; Owner: -
+--
+
+CREATE VIEW fb.v_feedback_daily_k5 WITH (security_barrier='true') AS
+ SELECT day_utc,
+    subject_type,
+    surface_code,
+    (respondents < 5) AS suppressed,
+        CASE
+            WHEN (respondents < 5) THEN NULL::integer
+            ELSE respondents
+        END AS respondents,
+        CASE
+            WHEN (respondents < 5) THEN NULL::integer
+            ELSE up_count
+        END AS up_count,
+        CASE
+            WHEN (respondents < 5) THEN NULL::integer
+            ELSE down_count
+        END AS down_count,
+        CASE
+            WHEN (respondents < 5) THEN NULL::integer
+            ELSE neutral_count
+        END AS neutral_count
+   FROM ( SELECT ((e.created_at AT TIME ZONE 'UTC'::text))::date AS day_utc,
+            e.subject_type,
+            e.surface_code,
+            (count(DISTINCT e.applicant_id))::integer AS respondents,
+            (count(*) FILTER (WHERE (e.sentiment = 'UP'::text)))::integer AS up_count,
+            (count(*) FILTER (WHERE (e.sentiment = 'DOWN'::text)))::integer AS down_count,
+            (count(*) FILTER (WHERE (e.sentiment = 'NEUTRAL'::text)))::integer AS neutral_count
+           FROM fb.ai_feedback_event e
+          GROUP BY (((e.created_at AT TIME ZONE 'UTC'::text))::date), e.subject_type, e.surface_code) g;
+
+
+--
 -- Name: applicant; Type: TABLE; Schema: identity; Owner: -
 --
 
@@ -3573,6 +3706,19 @@ CREATE TABLE ops.sibling_card_override (
 
 
 --
+-- Name: sweep_watermark; Type: TABLE; Schema: ops; Owner: -
+--
+
+CREATE TABLE ops.sweep_watermark (
+    sweep_key text NOT NULL,
+    watermark_at timestamp with time zone NOT NULL,
+    last_success_at timestamp with time zone NOT NULL,
+    last_run_id uuid NOT NULL,
+    CONSTRAINT sweep_watermark_sweep_key_check CHECK ((sweep_key ~ '^[a-z][a-z0-9_:-]{2,63}$'::text))
+);
+
+
+--
 -- Name: system_feature_flag; Type: TABLE; Schema: ops; Owner: -
 --
 
@@ -3823,6 +3969,83 @@ CREATE TABLE tel.user_behavior_event_default (
 
 
 --
+-- Name: v_dual_buyer_live_k5; Type: VIEW; Schema: tel; Owner: -
+--
+
+CREATE VIEW tel.v_dual_buyer_live_k5 WITH (security_barrier='true') AS
+ SELECT day,
+    paid_by_role,
+    (paid_orders < 5) AS suppressed,
+        CASE
+            WHEN (paid_orders < 5) THEN NULL::integer
+            ELSE paid_orders
+        END AS paid_orders,
+        CASE
+            WHEN (paid_orders < 5) THEN NULL::bigint
+            ELSE gross_eur_cents
+        END AS gross_eur_cents
+   FROM tel.mv_dual_buyer_live;
+
+
+--
+-- Name: v_funnel_step_daily_k5; Type: VIEW; Schema: tel; Owner: -
+--
+
+CREATE VIEW tel.v_funnel_step_daily_k5 WITH (security_barrier='true') AS
+ SELECT day,
+    step_key,
+    (distinct_actors < 5) AS suppressed,
+        CASE
+            WHEN (distinct_actors < 5) THEN NULL::integer
+            ELSE distinct_actors
+        END AS distinct_actors,
+        CASE
+            WHEN (distinct_actors < 5) THEN NULL::bigint
+            ELSE events
+        END AS events
+   FROM tel.mv_funnel_step_daily;
+
+
+--
+-- Name: v_hook_to_revenue_k5; Type: VIEW; Schema: tel; Owner: -
+--
+
+CREATE VIEW tel.v_hook_to_revenue_k5 WITH (security_barrier='true') AS
+ SELECT week,
+    utm_source,
+    utm_campaign,
+    (buyers < 5) AS suppressed,
+        CASE
+            WHEN (buyers < 5) THEN NULL::integer
+            ELSE buyers
+        END AS buyers,
+        CASE
+            WHEN (buyers < 5) THEN NULL::integer
+            ELSE paid_orders
+        END AS paid_orders,
+        CASE
+            WHEN (buyers < 5) THEN NULL::bigint
+            ELSE gross_eur_cents
+        END AS gross_eur_cents
+   FROM tel.mv_hook_to_revenue;
+
+
+--
+-- Name: v_weekly_cohorts_k5; Type: VIEW; Schema: tel; Owner: -
+--
+
+CREATE VIEW tel.v_weekly_cohorts_k5 WITH (security_barrier='true') AS
+ SELECT cohort_week,
+    week_offset,
+    (active_applicants < 5) AS suppressed,
+        CASE
+            WHEN (active_applicants < 5) THEN NULL::integer
+            ELSE active_applicants
+        END AS active_applicants
+   FROM tel.mv_weekly_cohorts;
+
+
+--
 -- Name: blob_erasure_queue; Type: TABLE; Schema: vault; Owner: -
 --
 
@@ -3950,6 +4173,19 @@ CREATE TABLE vault.metered_call (
     CONSTRAINT metered_call_check CHECK ((((subsystem = 'DOC_VLM'::text) AND (slot_group_id IS NOT NULL)) OR ((subsystem = 'ESSAY_REVIEW'::text) AND (application_id IS NOT NULL)))),
     CONSTRAINT metered_call_subsystem_check CHECK ((subsystem = ANY (ARRAY['DOC_VLM'::text, 'ESSAY_REVIEW'::text])))
 );
+
+
+--
+-- Name: prior_degree_facts_v; Type: VIEW; Schema: vault; Owner: -
+--
+
+CREATE VIEW vault.prior_degree_facts_v WITH (security_barrier='true') AS
+ SELECT id AS document_id,
+    applicant_id,
+    document_type,
+    (report_json ->> 'instruction_language'::text) AS instruction_language
+   FROM vault.document d
+  WHERE ((validation_status = 'VALIDATED'::text) AND ((report_json ->> 'doc_class'::text) = 'DIPLOMA'::text));
 
 
 --
@@ -5331,6 +5567,14 @@ ALTER TABLE ONLY ops.sibling_card_override
 
 ALTER TABLE ONLY ops.sibling_card_override
     ADD CONSTRAINT sibling_card_override_step_up_challenge_sha256_key UNIQUE (step_up_challenge_sha256);
+
+
+--
+-- Name: sweep_watermark sweep_watermark_pkey; Type: CONSTRAINT; Schema: ops; Owner: -
+--
+
+ALTER TABLE ONLY ops.sweep_watermark
+    ADD CONSTRAINT sweep_watermark_pkey PRIMARY KEY (sweep_key);
 
 
 --
@@ -7816,19 +8060,27 @@ REVOKE ALL ON FUNCTION apps.stamp_application_closed_at() FROM PUBLIC;
 
 
 --
+-- Name: FUNCTION api_enqueue_mail(p_admin_id uuid, p_challenge_sha character, p_source_obligation_id uuid, p_template text); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.api_enqueue_mail(p_admin_id uuid, p_challenge_sha character, p_source_obligation_id uuid, p_template text) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.api_enqueue_mail(p_admin_id uuid, p_challenge_sha character, p_source_obligation_id uuid, p_template text) TO ops_api;
+
+
+--
+-- Name: FUNCTION api_resolve_obligation(p_admin_id uuid, p_challenge_sha character, p_obligation_id uuid, p_action text, p_resolution text, p_external_ref text, p_note_code text, p_ticket_ref text, p_payee_verified boolean); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.api_resolve_obligation(p_admin_id uuid, p_challenge_sha character, p_obligation_id uuid, p_action text, p_resolution text, p_external_ref text, p_note_code text, p_ticket_ref text, p_payee_verified boolean) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.api_resolve_obligation(p_admin_id uuid, p_challenge_sha character, p_obligation_id uuid, p_action text, p_resolution text, p_external_ref text, p_note_code text, p_ticket_ref text, p_payee_verified boolean) TO ops_api;
+
+
+--
 -- Name: FUNCTION approve_refund_request(p_request_id uuid, p_admin_user_id uuid, p_step_up_challenge_sha256 character); Type: ACL; Schema: commerce; Owner: -
 --
 
 REVOKE ALL ON FUNCTION commerce.approve_refund_request(p_request_id uuid, p_admin_user_id uuid, p_step_up_challenge_sha256 character) FROM PUBLIC;
 GRANT ALL ON FUNCTION commerce.approve_refund_request(p_request_id uuid, p_admin_user_id uuid, p_step_up_challenge_sha256 character) TO ops_api;
-
-
---
--- Name: FUNCTION approve_refund_request_cli(p_request_id uuid, p_operator text, p_ticket_ref text); Type: ACL; Schema: commerce; Owner: -
---
-
-REVOKE ALL ON FUNCTION commerce.approve_refund_request_cli(p_request_id uuid, p_operator text, p_ticket_ref text) FROM PUBLIC;
-GRANT ALL ON FUNCTION commerce.approve_refund_request_cli(p_request_id uuid, p_operator text, p_ticket_ref text) TO ops_admin;
 
 
 --
@@ -7949,6 +8201,14 @@ GRANT ALL ON FUNCTION commerce.ops_lock_applicant_for_obligation(p_obligation_id
 
 
 --
+-- Name: FUNCTION api_redact_order_pii(p_admin_id uuid, p_challenge_sha character, p_order_id uuid, p_reason text); Type: ACL; Schema: compliance; Owner: -
+--
+
+REVOKE ALL ON FUNCTION compliance.api_redact_order_pii(p_admin_id uuid, p_challenge_sha character, p_order_id uuid, p_reason text) FROM PUBLIC;
+GRANT ALL ON FUNCTION compliance.api_redact_order_pii(p_admin_id uuid, p_challenge_sha character, p_order_id uuid, p_reason text) TO ops_api;
+
+
+--
 -- Name: FUNCTION redact_for_account_delete(p_applicant_id uuid); Type: ACL; Schema: compliance; Owner: -
 --
 
@@ -7985,6 +8245,22 @@ GRANT ALL ON FUNCTION econ.clear_breaker(p_breaker text, p_admin_user_id uuid) T
 
 REVOKE ALL ON FUNCTION econ.record_breaker_evaluation(p_breaker text, p_state text, p_metrics jsonb, p_trip_flags text[]) FROM PUBLIC;
 GRANT ALL ON FUNCTION econ.record_breaker_evaluation(p_breaker text, p_state text, p_metrics jsonb, p_trip_flags text[]) TO app_core;
+
+
+--
+-- Name: FUNCTION fn_redact_comment(p_event_id uuid, p_admin_id uuid, p_challenge_sha character, p_reason text); Type: ACL; Schema: fb; Owner: -
+--
+
+REVOKE ALL ON FUNCTION fb.fn_redact_comment(p_event_id uuid, p_admin_id uuid, p_challenge_sha character, p_reason text) FROM PUBLIC;
+GRANT ALL ON FUNCTION fb.fn_redact_comment(p_event_id uuid, p_admin_id uuid, p_challenge_sha character, p_reason text) TO ops_api;
+
+
+--
+-- Name: FUNCTION api_correct_applicant_profile(p_admin_id uuid, p_challenge_sha character, p_applicant_id uuid, p_dob date, p_citizenship character, p_residence character, p_minor_ack_at timestamp with time zone, p_minor_copy_sha256 character); Type: ACL; Schema: identity; Owner: -
+--
+
+REVOKE ALL ON FUNCTION identity.api_correct_applicant_profile(p_admin_id uuid, p_challenge_sha character, p_applicant_id uuid, p_dob date, p_citizenship character, p_residence character, p_minor_ack_at timestamp with time zone, p_minor_copy_sha256 character) FROM PUBLIC;
+GRANT ALL ON FUNCTION identity.api_correct_applicant_profile(p_admin_id uuid, p_challenge_sha character, p_applicant_id uuid, p_dob date, p_citizenship character, p_residence character, p_minor_ack_at timestamp with time zone, p_minor_copy_sha256 character) TO ops_api;
 
 
 --
@@ -8031,6 +8307,13 @@ GRANT ALL ON FUNCTION intake.purge_expired_quota_tombstones() TO app_core;
 
 REVOKE ALL ON FUNCTION intake.record_chat_tombstone_spend(p_anchor_hmac character, p_email_hmac character, p_day_utc date, p_sessions smallint, p_spend_usd numeric) FROM PUBLIC;
 GRANT ALL ON FUNCTION intake.record_chat_tombstone_spend(p_anchor_hmac character, p_email_hmac character, p_day_utc date, p_sessions smallint, p_spend_usd numeric) TO app_core;
+
+
+--
+-- Name: FUNCTION assert_step_up_in_tx(p_admin_id uuid, p_challenge_sha character, p_action text); Type: ACL; Schema: ops; Owner: -
+--
+
+REVOKE ALL ON FUNCTION ops.assert_step_up_in_tx(p_admin_id uuid, p_challenge_sha character, p_action text) FROM PUBLIC;
 
 
 --
@@ -8107,6 +8390,14 @@ GRANT ALL ON FUNCTION tel.drop_expired_partitions() TO app_core;
 
 REVOKE ALL ON FUNCTION tel.ensure_monthly_partitions(p_months_ahead integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION tel.ensure_monthly_partitions(p_months_ahead integer) TO app_core;
+
+
+--
+-- Name: FUNCTION fn_lock_live_applicants(p_ids uuid[]); Type: ACL; Schema: tel; Owner: -
+--
+
+REVOKE ALL ON FUNCTION tel.fn_lock_live_applicants(p_ids uuid[]) FROM PUBLIC;
+GRANT ALL ON FUNCTION tel.fn_lock_live_applicants(p_ids uuid[]) TO telemetry_writer;
 
 
 --
@@ -8669,6 +8960,13 @@ GRANT UPDATE(consumed_at) ON TABLE fb.parent_feedback_token TO app_core;
 
 
 --
+-- Name: TABLE v_feedback_daily_k5; Type: ACL; Schema: fb; Owner: -
+--
+
+GRANT SELECT ON TABLE fb.v_feedback_daily_k5 TO ops_api;
+
+
+--
 -- Name: TABLE applicant; Type: ACL; Schema: identity; Owner: -
 --
 
@@ -9111,6 +9409,13 @@ GRANT SELECT,INSERT ON TABLE ops.sibling_card_override TO ops_api;
 
 
 --
+-- Name: TABLE sweep_watermark; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT SELECT,INSERT,UPDATE ON TABLE ops.sweep_watermark TO app_core;
+
+
+--
 -- Name: TABLE system_feature_flag; Type: ACL; Schema: ops; Owner: -
 --
 
@@ -9247,6 +9552,34 @@ GRANT UPDATE(stopped_at) ON TABLE tel.product_experiment TO ops_api;
 
 
 --
+-- Name: TABLE v_dual_buyer_live_k5; Type: ACL; Schema: tel; Owner: -
+--
+
+GRANT SELECT ON TABLE tel.v_dual_buyer_live_k5 TO ops_api;
+
+
+--
+-- Name: TABLE v_funnel_step_daily_k5; Type: ACL; Schema: tel; Owner: -
+--
+
+GRANT SELECT ON TABLE tel.v_funnel_step_daily_k5 TO ops_api;
+
+
+--
+-- Name: TABLE v_hook_to_revenue_k5; Type: ACL; Schema: tel; Owner: -
+--
+
+GRANT SELECT ON TABLE tel.v_hook_to_revenue_k5 TO ops_api;
+
+
+--
+-- Name: TABLE v_weekly_cohorts_k5; Type: ACL; Schema: tel; Owner: -
+--
+
+GRANT SELECT ON TABLE tel.v_weekly_cohorts_k5 TO ops_api;
+
+
+--
 -- Name: TABLE blob_erasure_queue; Type: ACL; Schema: vault; Owner: -
 --
 
@@ -9314,6 +9647,13 @@ GRANT SELECT,INSERT ON TABLE vault.metered_call TO app_core;
 --
 
 GRANT UPDATE(released_at) ON TABLE vault.metered_call TO app_core;
+
+
+--
+-- Name: TABLE prior_degree_facts_v; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT ON TABLE vault.prior_degree_facts_v TO app_core;
 
 
 --
@@ -9470,3 +9810,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026120800017
 -- 2026120800018
 -- 2026120800019
+-- 2026121000020

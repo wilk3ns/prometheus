@@ -10,9 +10,9 @@ export interface OpsAdminMember {
 }
 
 /**
- * Production boot check (TC-21 B-5, reviewer M-A3a-5): `ops_admin` can run the interim CLI approval function, so nothing that serves
+ * Production boot check (TC-21 B-5, reviewer M-A3a-5): `ops_admin` can run the settlement-resolution and PII-redaction functions directly, so nothing that serves
  * traffic may be able to reach it, by INHERIT or by SET ROLE. Any member other than a superuser or `migrator` refuses the boot. Dev logins
- * (`ops_local`, `ops_api_login`) are members only on a local database, where this check is not run.
+ * (`ops_local`) are members only on a local database, where this check is not run.
  */
 export function assertOpsAdminSealed(members: readonly OpsAdminMember[]): void {
   const stray = members.filter((m) => !m.superuser && m.name !== OPS_ADMIN_ALLOWED_MEMBER).map((m) => m.name);

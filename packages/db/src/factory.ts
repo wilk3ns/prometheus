@@ -241,9 +241,9 @@ export async function connectAsOps(options: OpsConnectionOptions): Promise<Datab
 }
 
 /**
- * What the approver-login connectors read about the login (TC-21 B-5): both approver pools hold `app_core` and `ops_api` WITH INHERIT TRUE,
- * SET FALSE (their reads and the approval function EXECUTE come by inheritance, they can never SET ROLE to either). They differ ONLY in
- * `ops_admin`: the admin API holds no membership of it, the interim refund CLI holds it WITH INHERIT FALSE, SET TRUE.
+ * What the ops-api login connector reads about the login (TC-21 B-5, architect M-C1 C1 section 3): the login holds `app_core` and `ops_api` WITH
+ * INHERIT TRUE, SET FALSE (its reads and the api_* wrapper EXECUTE come by inheritance, it can never SET ROLE to either) and NO membership of
+ * `ops_admin`: every ops_admin capability it needs is a migrator-owned SECURITY DEFINER wrapper that asserts the step-up in the transaction.
  */
 export interface OpsApiLoginFacts {
   readonly superuser: boolean;
@@ -252,7 +252,7 @@ export interface OpsApiLoginFacts {
   readonly inheritsOpsApi: boolean;
   readonly canSetAppCore: boolean;
   readonly canSetOpsApi: boolean;
-  /** The DIRECT (login, ops_admin) grant: `undefined` = none. */
+  /** The DIRECT (login, ops_admin) grant: `undefined` = none (the only accepted value). */
   readonly opsAdmin: { readonly inherit: boolean; readonly set: boolean } | undefined;
 }
 
@@ -271,21 +271,9 @@ export function assertOpsApiLoginFacts(user: string, f: OpsApiLoginFacts): void 
   if (f.opsAdmin !== undefined) throw new OpsRoleError(`'${user}' must not be a member of ops_admin`);
 }
 
-/** The interim refund CLI's login: `ops_admin` WITH INHERIT FALSE, SET TRUE (the CLI function only, after an explicit SET LOCAL ROLE). */
-export function assertRefundCliLoginFacts(user: string, f: OpsApiLoginFacts): void {
-  assertApproverBase(user, f);
-  if (f.opsAdmin === undefined || f.opsAdmin.inherit || !f.opsAdmin.set)
-    throw new OpsRoleError(`'${user}' must hold ops_admin WITH INHERIT FALSE, SET TRUE`);
-}
-
 /** The ADMIN API's pool: a login with the memberships of `assertOpsApiLoginFacts`, verified before returning. */
 export function connectAsOpsApi(options: OpsConnectionOptions): Promise<Database> {
   return connectApprover(options, assertOpsApiLoginFacts);
-}
-
-/** The interim refund CLI's pool (dropped with migration 0020): a login with the memberships of `assertRefundCliLoginFacts`. */
-export function connectAsRefundCli(options: OpsConnectionOptions): Promise<Database> {
-  return connectApprover(options, assertRefundCliLoginFacts);
 }
 
 /**
@@ -295,7 +283,7 @@ export function connectAsRefundCli(options: OpsConnectionOptions): Promise<Datab
  * returning: `current_user` must be `migrator`.
  */
 export async function connectAsMigratorCli(options: OpsConnectionOptions): Promise<Database> {
-  if (['app_core', 'wiki_writer', 'ops_admin', 'ops_api_login', 'ops_api_server'].includes(options.user))
+  if (['app_core', 'wiki_writer', 'ops_admin', 'ops_api_server'].includes(options.user))
     throw new OpsRoleError(`'${options.user}' is not a provisioning login`);
   const pool = createPool({
     ...options,
