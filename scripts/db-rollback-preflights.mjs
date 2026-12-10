@@ -92,8 +92,38 @@ function check0018(psql, database) {
   };
 }
 
+/**
+ * 0021 (`2026121000021`, T6 M-C2a cycle 2): its `down` drops the founder's permission history and the retained WebAuthn assertions (evidence for the
+ * independent re-verification) and restores the 3-role approver CHECK. It is refused while any of that state exists (the `down` itself raises the same
+ * three conditions, so a `dbmate rollback` run outside `scripts/db.mjs` cannot lose them either). Counts only.
+ */
+export const CHECK_0021_QUERIES = [
+  ['ROLE_PERMISSION_CHANGES', 'SELECT count(*) FROM ops.role_permission_change'],
+  ['WEBAUTHN_ASSERTIONS', 'SELECT count(*) FROM ops.admin_webauthn_assertion'],
+  [
+    'APPROVER_ROLES_OUTSIDE_THE_0018_SET',
+    "SELECT count(*) FROM commerce.refund_approval_request WHERE approver_role IN ('STUDENT_SUPPORT', 'WIKI_EDITOR')",
+  ],
+];
+
+function check0021(psql, database) {
+  const hits = CHECK_0021_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0021_RBAC_OR_STEP_UP_EVIDENCE_EXISTS',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
 /** Migration version (the filename prefix) -> check. */
-export const PREFLIGHTS = { 2026120700016: check0016, 2026120800017: check0017, 2026120800018: check0018 };
+export const PREFLIGHTS = {
+  2026120700016: check0016,
+  2026120800017: check0017,
+  2026120800018: check0018,
+  2026121000021: check0021,
+};
 
 /** `undefined` when the rollback of `version` may proceed (no check registered, or the check passed). */
 export function runPreflight(psql, database, version) {

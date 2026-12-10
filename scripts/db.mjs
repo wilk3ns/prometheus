@@ -422,7 +422,7 @@ const WRAPPED = [
   ['compliance.api_redact_order_pii(uuid,char,uuid,text)', 'compliance.redact_order_pii(uuid,text)'],
   ['commerce.api_enqueue_mail(uuid,char,uuid,text)', 'commerce.ops_enqueue_mail(uuid,text)'],
   [
-    'commerce.api_resolve_obligation(uuid,char,uuid,text,text,text,text,text,boolean)',
+    'commerce.api_resolve_obligation(uuid,char,uuid,text,timestamptz,integer,text,text,text,text,boolean)',
     'commerce.ops_lock_applicant_for_obligation(uuid)',
   ],
 ];
@@ -466,6 +466,68 @@ function assertStepUpWrappers(db) {
       WHERE g.rolname = 'ops_admin' AND m.rolcanlogin AND NOT m.rolsuper AND m.rolname NOT IN ('ops_local', 'ops_it_login')`,
   );
   if (logins !== '' && logins !== null) fail(`(k) LOGIN role(s) ${logins} are members of ops_admin`);
+}
+
+/** Assertions of migration 0021 (architect M-C2 C2 section 7 (l)-(o) and the probe failing controls); each failure fails db:verify. */
+function assertMc2aHardening(db) {
+  const fail = (msg) => {
+    throw new Error(`0021 assertion failed: ${msg}`);
+  };
+  // (l) ops_api holds no INSERT/UPDATE/DELETE on any wiki.* relation (the wiki read grants of F-D are SELECT only)
+  const wikiWriters = psql(
+    db,
+    `SELECT string_agg(r.rolname || ':' || c.relname, ',') FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+       CROSS JOIN (SELECT oid, rolname FROM pg_roles WHERE rolname IN ('ops_api', 'ops_api_server')) r
+      WHERE n.nspname = 'wiki' AND c.relkind IN ('r', 'p', 'v', 'm')
+        AND (has_any_column_privilege(r.oid, c.oid, 'INSERT,UPDATE') OR has_table_privilege(r.oid, c.oid, 'DELETE'))`,
+  );
+  if (wikiWriters !== '' && wikiWriters !== null)
+    fail(`(l) ops_api can write wiki relation(s) ${wikiWriters}`);
+  // (m) nobody but the migrator can UPDATE the challenge table; the only ops function ops_api may EXECUTE that sets consumed_at is the consume definer
+  const challengeWriters = psql(
+    db,
+    `SELECT string_agg(r.rolname, ',') FROM pg_roles r WHERE r.rolname !~ '^pg_' AND NOT r.rolsuper AND r.rolname <> 'migrator'
+        AND has_any_column_privilege(r.oid, 'ops.admin_webauthn_challenge', 'UPDATE')`,
+  );
+  if (challengeWriters !== '' && challengeWriters !== null)
+    fail(`(m) ${challengeWriters} can UPDATE ops.admin_webauthn_challenge`);
+  const consumers = psql(
+    db,
+    `SELECT string_agg(p.oid::regprocedure::text, ',' ORDER BY p.oid::regprocedure::text) FROM pg_proc p
+       JOIN pg_namespace n ON n.oid = p.pronamespace
+      WHERE n.nspname = 'ops' AND has_function_privilege('ops_api', p.oid, 'EXECUTE') AND p.prosrc ~* 'SET[[:space:]]+consumed_at'`,
+  );
+  if (consumers !== 'ops.consume_webauthn_challenge(character,text,uuid,bytea,bigint,bytea,bytea,bytea)')
+    fail(`(m) ops_api can EXECUTE a challenge consumer other than the definer: ${consumers}`);
+  // (n) nobody but the owner writes the retained assertions
+  const assertionWriters = psql(
+    db,
+    `SELECT string_agg(r.rolname, ',') FROM pg_roles r WHERE r.rolname !~ '^pg_' AND NOT r.rolsuper AND r.rolname <> 'migrator'
+        AND (has_any_column_privilege(r.oid, 'ops.admin_webauthn_assertion', 'INSERT,UPDATE')
+             OR has_table_privilege(r.oid, 'ops.admin_webauthn_assertion', 'DELETE,TRUNCATE'))`,
+  );
+  if (assertionWriters !== '' && assertionWriters !== null)
+    fail(`(n) ${assertionWriters} can write ops.admin_webauthn_assertion`);
+  // (o) every sweep row is seeded by its migration
+  if (psql(db, "SELECT has_table_privilege('app_core', 'ops.sweep_watermark', 'INSERT')") !== 'f')
+    fail('(o) app_core can INSERT into ops.sweep_watermark');
+  // probe failing controls: each must be false
+  if (
+    psql(
+      db,
+      "SELECT has_column_privilege('ops_api_server', 'ops.admin_webauthn_challenge', 'consumed_at', 'UPDATE')",
+    ) !== 'f'
+  )
+    fail('ops_api_server can UPDATE ops.admin_webauthn_challenge.consumed_at');
+  if (
+    psql(
+      db,
+      "SELECT has_function_privilege('ops_api_server', 'ops.fn_advance_credential_counter(bytea,bigint)', 'EXECUTE')",
+    ) !== 'f'
+  )
+    fail('ops_api_server can EXECUTE ops.fn_advance_credential_counter');
+  if (psql(db, 'SELECT count(*) FROM ops.role_permission') !== '45')
+    fail('ops.role_permission is not the 45-row seed');
 }
 
 /**
@@ -540,9 +602,11 @@ if (command === 'migrate' || command === 'reset-local') {
     devRoles(scratch);
     assertT6Roles(scratch);
     assertStepUpWrappers(scratch);
+    assertMc2aHardening(scratch);
     const first = dumpSchema(scratch);
     // each of the newest migrations in turn: its down alone must leave EXACTLY the schema of the migrations before it (compared with a database migrated only that far)
     for (const [label, before, previous] of [
+      ['0021', '2026121000021', '0020'],
       ['0020', '2026121000020', '0019'],
       ['0019', '2026120800019', '0018'],
       ['0018', '2026120800018', '0017'],
@@ -573,7 +637,7 @@ if (command === 'migrate' || command === 'reset-local') {
       throw new Error(
         'the 0017 down did not restore commerce.credit_before_insert_guard / identity.snapshot_quota_tombstone_before_delete byte-for-byte',
       );
-    for (let i = 4; i < migrationCount(); i += 1) rollbackOne(scratch); // 0020, 0019, 0018 and 0017 are already down
+    for (let i = 5; i < migrationCount(); i += 1) rollbackOne(scratch); // 0021, 0020, 0019, 0018 and 0017 are already down
     const leftover = psql(
       scratch,
       `SELECT count(*) FROM pg_namespace WHERE nspname IN (${APP_SCHEMAS_SQL}, 'dbos_core') AND nspname <> 'public'`,

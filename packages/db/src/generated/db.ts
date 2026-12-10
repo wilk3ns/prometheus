@@ -992,6 +992,20 @@ export interface OpsAdminUser {
   status: Generated<string>;
 }
 
+export interface OpsAdminWebauthnAssertion {
+  action_type: string | null;
+  admin_user_id: string;
+  asserted_sign_count: Int8;
+  authenticator_data: Buffer;
+  challenge_sha256: string;
+  client_data_json: Buffer;
+  consumed_at: Generated<Timestamp>;
+  credential_id: Buffer;
+  payload_sha256: string | null;
+  purpose: string;
+  signature: Buffer;
+}
+
 export interface OpsAdminWebauthnChallenge {
   action_type: string | null;
   admin_user_id: string | null;
@@ -1053,6 +1067,30 @@ export interface OpsInstanceEpoch {
   id: string;
 }
 
+export interface OpsRolePermission {
+  capability: string;
+  ceiling: string[];
+  default_roles: string[];
+  kind: string;
+  roles: string[];
+  updated_at: Generated<Timestamp>;
+  updated_by_admin_id: string | null;
+  version: Generated<Int8>;
+}
+
+export interface OpsRolePermissionChange {
+  admin_user_id: string;
+  after_roles: string[];
+  before_roles: string[];
+  capability: string;
+  change_kind: string;
+  changed_at: Generated<Timestamp>;
+  id: Generated<Int8>;
+  reason: string;
+  step_up_challenge_sha256: string;
+  version_after: Int8;
+}
+
 export interface OpsSiblingCardOverride {
   admin_user_id: string;
   admission_season: string;
@@ -1075,8 +1113,12 @@ export interface OpsSystemFeatureFlag {
 }
 
 export interface OpsSweepWatermark {
+  cursor_applicant_id: string | null;
+  cursor_at: Timestamp | null;
+  last_completed_at: Timestamp;
   last_run_id: string;
   last_success_at: Timestamp;
+  pass_started_at: Timestamp | null;
   sweep_key: string;
   watermark_at: Timestamp;
 }
@@ -1242,6 +1284,24 @@ export interface VaultDocument {
   slot_group_id: string;
   updated_at: Generated<Timestamp>;
   validation_status: Generated<string>;
+}
+
+export interface VaultDocumentChecklistFactsV {
+  applicant_id: string | null;
+  created_at: Timestamp | null;
+  document_id: string | null;
+  expires_on: string | null;
+  mime: string | null;
+  pages: Numeric | null;
+  size_bytes: Int8 | null;
+  slot_group_id: string | null;
+}
+
+export interface VaultDocumentIssueFactsV {
+  applicant_id: string | null;
+  document_id: string | null;
+  document_type: string | null;
+  reason_codes: string[] | null;
 }
 
 export interface VaultEssayReview {
@@ -1623,11 +1683,14 @@ export interface DB {
   "ops.admin_credential_counter": OpsAdminCredentialCounter;
   "ops.admin_session": OpsAdminSession;
   "ops.admin_user": OpsAdminUser;
+  "ops.admin_webauthn_assertion": OpsAdminWebauthnAssertion;
   "ops.admin_webauthn_challenge": OpsAdminWebauthnChallenge;
   "ops.alert_throttle_bucket": OpsAlertThrottleBucket;
   "ops.break_glass_grant": OpsBreakGlassGrant;
   "ops.discrepancy_ticket": OpsDiscrepancyTicket;
   "ops.instance_epoch": OpsInstanceEpoch;
+  "ops.role_permission": OpsRolePermission;
+  "ops.role_permission_change": OpsRolePermissionChange;
   "ops.sibling_card_override": OpsSiblingCardOverride;
   "ops.system_feature_flag": OpsSystemFeatureFlag;
   "ops.sweep_watermark": OpsSweepWatermark;
@@ -1648,6 +1711,8 @@ export interface DB {
   "vault.cdr_output": VaultCdrOutput;
   "vault.cdr_preview": VaultCdrPreview;
   "vault.document": VaultDocument;
+  "vault.document_checklist_facts_v": VaultDocumentChecklistFactsV;
+  "vault.document_issue_facts_v": VaultDocumentIssueFactsV;
   "vault.essay_review": VaultEssayReview;
   "vault.handover_export": VaultHandoverExport;
   "vault.metered_call": VaultMeteredCall;
