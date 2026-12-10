@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sql } from 'kysely';
+import { SoftAuthenticator } from '@prometheus/infra-adapters/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { AdminRole, WebAuthnAssertion } from '@prometheus/contracts';
 import { assertOpsAdminSealedIn, connectAsOps, pgErrorCode, runTx, type Database } from '@prometheus/db';
@@ -82,8 +83,12 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
   const db = () => h.runtime.db;
 
   /** An admin with a real hardware-key stand-in, a role and a refund cap (NULL = none). */
-  const adminWith = async (role: AdminRole, cap: number | null): Promise<TestAdmin> => {
-    const a = await ops.admin(role);
+  const adminWith = async (
+    role: AdminRole,
+    cap: number | null,
+    auth?: SoftAuthenticator,
+  ): Promise<TestAdmin> => {
+    const a = await ops.admin(role, auth);
     adminSql(
       `UPDATE ops.admin_user SET refund_cap_eur_cents = ${cap === null ? 'NULL' : String(cap)} WHERE id = '${a.id}'`,
     );
@@ -878,7 +883,12 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
           status: 'AWAITING_APPROVAL',
         },
       ]);
-      const admins = await Promise.all(Array.from({ length: 5 }, () => adminWith('SUPER_ADMIN', null)));
+      // passkeys report a counter of 0 for ever (0 -> 0 is allowed): ten CONCURRENT requests of one admin would otherwise race on the monotonic counter, which is
+      // the counter's own subject (`t6-mc2a-stepup`), not this one's
+      // the provisioning pool is small: the five admins are enrolled one after the other, the TEN APPROVALS are what runs concurrently
+      const admins: TestAdmin[] = [];
+      for (let i = 0; i < 5; i += 1)
+        admins.push(await adminWith('SUPER_ADMIN', null, new SoftAuthenticator({ counterMode: 'fixed' })));
       const outs = await Promise.all(
         Array.from({ length: 10 }, (_, i) => approveVia(seeded.requestId, admins[i % 5])),
       );

@@ -67,6 +67,7 @@ function seedDuplicatePair(): void {
 describe('[T6-G2][F-23] 0016 rollback preflight', () => {
   it('(a) refuses to roll back 0016 over a referenced older compiler version, and 0016 stays applied; (b) the raw dbmate rollback fails 23505', () => {
     expect(db('reset').status).toBe(0);
+    expect(db('rollback').status).toBe(0); // 0021 (an empty database: its preflight counts no history, no assertion and no approval by another role)
     expect(db('rollback').status).toBe(0); // 0020 (no state to protect: the watermark is recomputable, the wrappers hold none)
     expect(db('rollback').status).toBe(0); // 0019 (no state to protect: rate rows and the epoch)
     expect(db('rollback').status).toBe(0); // 0018 (clean database: its preflight passes)
@@ -98,7 +99,8 @@ describe('[T6-G2][F-23] 0016 rollback preflight', () => {
   it('[T6-G2][TC-20 1.P] (e) the 0017 rollback is refused over an append-only audit row (counts only) and stays applied; the raw dbmate down destroys it (control); an empty database passes', () => {
     expect(db('reset').status).toBe(0);
     expect(db('rollback-check').status).toBe(0);
-    expect(db('rollback').status).toBe(0); // 0020 first (nothing to protect)
+    expect(db('rollback').status).toBe(0); // 0021 first (an empty database)
+    expect(db('rollback').status).toBe(0); // 0020 (nothing to protect)
     expect(db('rollback').status).toBe(0); // 0019 next (nothing to protect)
     expect(db('rollback').status).toBe(0); // 0018 next (clean database: its preflight passes)
     psql(
@@ -118,6 +120,7 @@ describe('[T6-G2][F-23] 0016 rollback preflight', () => {
 
   it('[T6-M-A3][TC-20 1.P] (f) the 0018 rollback is refused over an approval request (counts only) and stays applied; the raw dbmate down destroys the approval record (control)', () => {
     expect(db('reset').status).toBe(0);
+    expect(db('rollback').status).toBe(0); // 0021 (an empty database)
     expect(db('rollback').status).toBe(0); // 0020 (nothing to protect)
     expect(db('rollback').status).toBe(0); // 0019 (nothing to protect), so that 0018 is the latest
     const order = randomUUID();

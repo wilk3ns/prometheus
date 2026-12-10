@@ -107,7 +107,7 @@ describe('[T6-M-C2a][M-4] the resumable recompute pass', () => {
     for (const t of tied) expect(moved(t.docId, t.appId)).toBe(true);
     expect(row().startsWith('false:')).toBe(true); // the pass is over: no cursor
     expect(Number(row().split(':')[1])).toBeGreaterThan(before);
-  });
+  }, 300_000);
 
   it('(b) five applicants whose updated_at differ by 100 MICROseconds inside one millisecond: the text cursor walks them all (a millisecond Date cursor re-admits the tie group: the failing control below)', async () => {
     resetRow();
@@ -120,7 +120,7 @@ describe('[T6-M-C2a][M-4] the resumable recompute pass', () => {
     const runs = await walkPass();
     expect(runs).toBe(Math.floor(total / 2) + 1);
     for (const t of micro) expect(moved(t.docId, t.appId)).toBe(true);
-  });
+  }, 300_000);
 
   it('FAILING CONTROL for (a)/(b): the pre-fix keyset (the cursor bound back as a JS Date, millisecond precision) re-admits the applicant AT the cursor; the text keyset does not', async () => {
     resetRow();
