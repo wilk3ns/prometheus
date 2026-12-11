@@ -4,11 +4,13 @@ export { assertCapabilityCatalogue, CapabilityCatalogueDriftError } from './app/
 export { ChallengePurgeJob, CHALLENGE_PURGE_INTERVAL_MS } from './app/challenge-purge.js';
 export { TakeoverService } from './app/takeover-service.js';
 export { RolePermissionService } from './app/role-permission-service.js';
+export { BreakerClearService } from './app/breaker-clear-service.js';
 export { FlagService } from './app/flag-service.js';
 export { StepUpPreflight } from './app/step-up-preflight.js';
 export { WikiRequestService } from './app/wiki-request-service.js';
 export type { CrawlerPolicyEnv } from './domain/crawler-admin-policy.js';
 export type {
+  BreakerClearPort,
   CrawlerAdminReadPort,
   CuratorInboxPort,
   FeatureFlagPort,

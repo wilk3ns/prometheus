@@ -200,6 +200,73 @@ describe('[T6-M-C2b] flags, permission table and crawler controls over HTTP', ()
     });
   });
 
+  describe('POST /breakers/:breakerId/clear (R4, C2-M-1)', () => {
+    const breakerState = (id: string): string =>
+      q(`SELECT state FROM econ.breaker_state WHERE breaker_id = '${id}'`);
+    const trip = (id: string): void => {
+      q(`UPDATE econ.breaker_state SET state = 'RED', tripped_at = now() WHERE breaker_id = '${id}'`);
+    };
+    const clearPath = (id: string): string => `/api/v1/admin/breakers/${id}/clear`;
+    const payloadOf = (id: string): Record<string, unknown> => ({ breaker_id: id, reason });
+
+    it('SUPER_ADMIN clears a RED breaker with a step-up: 200, GREEN, an ADMIN breaker event and a BREAKER_CLEAR audit row; a replay is audited as BREAKER_CLEAR_REPLAY and moves nothing', async () => {
+      trip('CB-02');
+      const events = Number(
+        q("SELECT count(*) FROM econ.breaker_event WHERE breaker_id = 'CB-02' AND actor = 'ADMIN'"),
+      );
+      const ok = await stepUp('SUPER_ADMIN', 'POST', clearPath('CB-02'), 'BREAKER_CLEAR', payloadOf('CB-02'));
+      expect([ok.status, ok.body['cleared']], JSON.stringify(ok.body)).toEqual([200, true]);
+      expect(breakerState('CB-02')).toBe('GREEN');
+      expect(
+        Number(q("SELECT count(*) FROM econ.breaker_event WHERE breaker_id = 'CB-02' AND actor = 'ADMIN'")),
+      ).toBe(events + 1);
+      expect(
+        q(
+          "SELECT action || ' ' || target_id || ' ' || (before_json->>'breaker_status') || '>' || (after_json->>'breaker_status') FROM ops.admin_audit_log WHERE action = 'BREAKER_CLEAR' ORDER BY id DESC LIMIT 1",
+        ),
+      ).toBe('BREAKER_CLEAR BREAKER:CB-02 RED>GREEN');
+      const replay = await stepUp(
+        'SUPER_ADMIN',
+        'POST',
+        clearPath('CB-02'),
+        'BREAKER_CLEAR',
+        payloadOf('CB-02'),
+      );
+      expect([replay.status, replay.body['cleared']]).toEqual([200, false]);
+      expect(auditCount('BREAKER_CLEAR_REPLAY')).toBe(1);
+    });
+
+    it('CONTROL: a role without the capability is 403 and the breaker stays RED; a payload for CB-03 at the path of CB-04 is refused and neither moves', async () => {
+      trip('CB-03');
+      trip('CB-04');
+      const res = await it$.request('POST', clearPath('CB-03'), { token: tokenOf('OPS_MANAGER'), body: {} });
+      expect(res.status).toBe(403);
+      const crossed = await stepUp(
+        'SUPER_ADMIN',
+        'POST',
+        clearPath('CB-04'),
+        'BREAKER_CLEAR',
+        payloadOf('CB-03'),
+      );
+      expect(crossed.status).not.toBe(200);
+      expect([breakerState('CB-03'), breakerState('CB-04')]).toEqual(['RED', 'RED']);
+    });
+
+    it('the definer refuses a direct call without a challenge consumed in its own transaction, with a wrong challenge, and with a challenge consumed by an earlier clear', () => {
+      trip('CB-05');
+      const adminId = admin('SUPER_ADMIN').id;
+      const direct = (challenge: string): string =>
+        q(`SET ROLE ops_api; SELECT econ.clear_breaker('CB-05', '${adminId}', '${challenge}')`);
+      expect(() => direct('a'.repeat(64))).toThrow(/STEP_UP_NOT_CONSUMED_IN_TX/);
+      const spent = q(
+        "SELECT step_up_challenge_sha256 FROM ops.admin_audit_log WHERE action = 'BREAKER_CLEAR' ORDER BY id DESC LIMIT 1",
+      );
+      expect(spent).toMatch(/^[0-9a-f]{64}$/);
+      expect(() => direct(spent)).toThrow(/STEP_UP_NOT_CONSUMED_IN_TX/);
+      expect(breakerState('CB-05')).toBe('RED');
+    });
+  });
+
   describe('the permission table routes (IT 5, 9)', () => {
     const row = (cap: string): { version: number; roles: string[] } => {
       const [version = '1', roles = ''] = q(

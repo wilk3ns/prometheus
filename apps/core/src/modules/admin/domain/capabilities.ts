@@ -145,8 +145,6 @@ export const CAPABILITIES_WITHOUT_ROUTE_YET: Readonly<Record<string, string>> = 
   DOC_OVERRIDE: 'M3 manual resolution (POST /admin/documents/:docId/override)',
   SIBLING_CARD_OVERRIDE: 'M2/M6 economics endpoints (POST /admin/orders/:orderId/resolve-sibling-hold)',
   PROMO_MINT: 'M2/M6 economics endpoints (POST /admin/promos)',
-  BREAKER_CLEAR:
-    'M2/M6 economics endpoints (the WF-15 breaker clear); the database half (clear_breaker with its step-up proof) is migration 0022',
   APPLICANT_360_READ: 'M3 break-glass pipeline (GET /admin/applicants/:id/360)',
   DOCUMENT_BREAK_GLASS_READ: 'M3 break-glass pipeline (GET /admin/documents/:docId/break-glass)',
   BREAK_GLASS_APPLICANT_PII: 'M3 break-glass pipeline (POST /admin/applicants/:id/pii-reveal)',

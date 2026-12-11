@@ -1,7 +1,6 @@
-import type { Database } from '@prometheus/db';
+import { runTx, type Database } from '@prometheus/db';
 import { sql } from 'kysely';
-import type { UnalertedTicket } from '../app/alert-dispatcher.js';
-import type { AlertThrottle } from '../app/alert-throttle.js';
+import type { AlertThrottle, ThrottleSubject } from '../app/alert-throttle.js';
 import {
   APPLICANT_WINDOW_HOURS,
   GLOBAL_WINDOW_MINUTES,
@@ -17,9 +16,9 @@ import {
 export class KyselyAlertThrottle implements AlertThrottle {
   constructor(private readonly db: Database) {}
 
-  async decide(ticket: UnalertedTicket): Promise<ThrottleVerdict> {
+  async decide(ticket: ThrottleSubject): Promise<ThrottleVerdict> {
     if (ticket.priority === 'P0') return 'SEND';
-    return this.db.transaction().execute(async (trx) => {
+    return runTx(this.db, 'DEFAULT', async (trx) => {
       await sql`INSERT INTO ops.alert_throttle_bucket (scope, scope_key, window_start)
         VALUES ('GLOBAL_NON_P0', '*', date_bin(${`${GLOBAL_WINDOW_MINUTES} minutes`}::interval, now(), '2000-01-01'::timestamptz))
         ON CONFLICT DO NOTHING`.execute(trx);
@@ -68,9 +67,9 @@ export class KyselyAlertThrottle implements AlertThrottle {
     });
   }
 
-  async giveBack(ticket: UnalertedTicket): Promise<void> {
+  async giveBack(ticket: ThrottleSubject): Promise<void> {
     if (ticket.priority === 'P0') return;
-    await this.db.transaction().execute(async (trx) => {
+    await runTx(this.db, 'DEFAULT', async (trx) => {
       await sql`UPDATE ops.alert_throttle_bucket SET sent_count = greatest(sent_count - 1, 0)
         WHERE scope = 'GLOBAL_NON_P0' AND scope_key = '*'
           AND window_start = date_bin(${`${GLOBAL_WINDOW_MINUTES} minutes`}::interval, now(), '2000-01-01'::timestamptz)`.execute(
@@ -85,7 +84,7 @@ export class KyselyAlertThrottle implements AlertThrottle {
   }
 
   async sendDueDigests(send: (text: string) => Promise<void>): Promise<number> {
-    return this.db.transaction().execute(async (trx) => {
+    return runTx(this.db, 'DEFAULT', async (trx) => {
       const due = await sql<{
         window_start: Date;
         suppressed_count: number;

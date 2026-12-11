@@ -327,6 +327,10 @@ describe('[T6-M-C1][M-2] the audit state is typed by key', () => {
     // @ts-expect-error a long upper-case token is not a member of the AuditCode union
     auditState({ reason_code: 'AZE12345678' });
     expect(auditState({ payload_sha256: sha256Hex('x'), reason_code: 'STUDENT_REQUEST' })).toBeDefined();
+    // [M-7] the code the redact handler will label a second redaction with is a member; its near miss is not
+    expect(auditState({ reason_code: 'FEEDBACK_COMMENT_REDACT_REPLAY' })).toBeDefined();
+    // @ts-expect-error the same token without its suffix is not a member
+    auditState({ reason_code: 'FEEDBACK_COMMENT_REDACT' });
   });
 });
 

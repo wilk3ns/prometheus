@@ -4,6 +4,7 @@ import type { IdGen } from '@prometheus/kernel';
 import {
   AdminActionRunner,
   AdminAuthService,
+  BreakerClearService,
   FlagService,
   RolePermissionService,
   StepUpPreflight,
@@ -13,6 +14,7 @@ import {
   registerAdminRoutes,
   type AdminSessionTokens,
   type AdminStore,
+  type BreakerClearPort,
   type CrawlerAdminReadPort,
   type CrawlerPolicyEnv,
   type CuratorInboxPort,
@@ -39,6 +41,7 @@ export interface OpsAppDeps {
   /** Where a founder's permission change is paged (P1 `ROLE_PERMISSION_CHANGED`). */
   readonly incidents: IncidentSinkPort;
   readonly flags: FeatureFlagPort;
+  readonly breakers: BreakerClearPort;
   readonly curatorInbox: CuratorInboxPort;
   readonly crawler: CrawlerAdminReadPort;
   /** `publicBaseDomain` and the local fixture hosts: the Option B host policy reads both. */
@@ -99,6 +102,7 @@ export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
       refunds: deps.refunds,
       rolePermissions,
       flags: new FlagService(deps.flags),
+      breakers: new BreakerClearService(deps.breakers),
       wiki,
       crawler: deps.crawler,
     }),

@@ -194,6 +194,15 @@ export const ADMIN_ROUTES = [
       targets: [{ field: 'flag_key', param: 'flagKey' }],
     },
   },
+  {
+    // the breaker is named by the path AND by the signed payload (`breaker_id`): one signature clears one breaker
+    id: 'BREAKER_CLEAR',
+    method: 'POST',
+    path: '/api/v1/admin/breakers/:breakerId/clear',
+    access: 'SESSION',
+    kind: 'MUTATION',
+    stepUp: { action: 'BREAKER_CLEAR', targets: [{ field: 'breaker_id', param: 'breakerId' }] },
+  },
   // ---- Wiki Studio (ENG-T6 section 6 M4, C1 5.2): a request to the curator, which re-verifies the signed payload itself ---------------------------------
   {
     id: 'WIKI_NODE_EDIT',

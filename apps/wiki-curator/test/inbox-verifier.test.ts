@@ -105,6 +105,15 @@ function build(over: { payload?: Record<string, unknown>; role?: string; action?
         payloadSha256: hash,
         consumedAt: createdAt,
       },
+      storedAssertion: {
+        purpose: 'STEP_UP',
+        adminId: ADMIN,
+        credentialId: Buffer.from(assertion.rawId, 'base64url'),
+        assertedSignCount: 0,
+        clientDataJson: Buffer.from(assertion.response.clientDataJSON, 'base64url'),
+        authenticatorData: Buffer.from(assertion.response.authenticatorData, 'base64url'),
+        signature: Buffer.from(assertion.response.signature, 'base64url'),
+      },
       credential: {
         adminId: ADMIN,
         credentialIdB64u: world.auth.credentialIdB64u,
@@ -168,6 +177,86 @@ describe('[T6-M-C2b][G8] the curator re-verifies a backoffice request', () => {
         raiseTicket: false,
       });
     });
+  });
+
+  describe('the stored assertion row (d0, item 23)', () => {
+    const flip = (b: Uint8Array): Uint8Array => Buffer.from(b.map((x, i) => (i === 3 ? x ^ 0xff : x)));
+    it.each([
+      ['no row at all', (c: Case) => ({ ...c.evidence, storedAssertion: undefined })],
+      [
+        'a row of another admin',
+        (c: Case) => ({
+          ...c.evidence,
+          storedAssertion: { ...c.evidence.storedAssertion!, adminId: randomUUID() },
+        }),
+      ],
+      [
+        'a LOGIN row',
+        (c: Case) => ({
+          ...c.evidence,
+          storedAssertion: { ...c.evidence.storedAssertion!, purpose: 'LOGIN' },
+        }),
+      ],
+      [
+        'another counter',
+        (c: Case) => ({
+          ...c.evidence,
+          storedAssertion: { ...c.evidence.storedAssertion!, assertedSignCount: 7 },
+        }),
+      ],
+      [
+        'other clientDataJSON bytes',
+        (c: Case) => ({
+          ...c.evidence,
+          storedAssertion: {
+            ...c.evidence.storedAssertion!,
+            clientDataJson: flip(c.evidence.storedAssertion!.clientDataJson),
+          },
+        }),
+      ],
+      [
+        'other authenticatorData bytes',
+        (c: Case) => ({
+          ...c.evidence,
+          storedAssertion: {
+            ...c.evidence.storedAssertion!,
+            authenticatorData: flip(c.evidence.storedAssertion!.authenticatorData),
+          },
+        }),
+      ],
+      [
+        'another signature',
+        (c: Case) => ({
+          ...c.evidence,
+          storedAssertion: {
+            ...c.evidence.storedAssertion!,
+            signature: flip(c.evidence.storedAssertion!.signature),
+          },
+        }),
+      ],
+      [
+        'another credential id',
+        (c: Case) => ({
+          ...c.evidence,
+          storedAssertion: {
+            ...c.evidence.storedAssertion!,
+            credentialId: flip(c.evidence.storedAssertion!.credentialId),
+          },
+        }),
+      ],
+    ] as const)(
+      '%s is REJECTED_STEP_UP ASSERTION_ROW_MISMATCH with a P1 (the CONTROL above accepts the untouched row)',
+      async (_name, mutate) => {
+        const c = build();
+        const v = await verify({ ...c, evidence: mutate(c) });
+        expect(v).toMatchObject({
+          ok: false,
+          outcome: 'REJECTED_STEP_UP',
+          detail: 'ASSERTION_ROW_MISMATCH',
+          raiseTicket: true,
+        });
+      },
+    );
   });
 
   describe('the admin and the live role table (a)', () => {
@@ -249,9 +338,19 @@ describe('[T6-M-C2b][G8] the curator re-verifies a backoffice request', () => {
         id: world.auth.credentialIdB64u,
         rawId: world.auth.credentialIdB64u,
       } as unknown as WebAuthnAssertion;
-      expect(await refused({ ...c, request: { ...c.request, assertion: forged } })).toBe(
-        'REJECTED_STEP_UP:ASSERTION_INVALID',
-      );
+      // the rogue proof WAS recorded by the database (the ops-api login can call the consume definer): the stored row agrees, the signature does not verify
+      const stored = {
+        ...c.evidence.storedAssertion!,
+        clientDataJson: Buffer.from(forged.response.clientDataJSON, 'base64url'),
+        authenticatorData: Buffer.from(forged.response.authenticatorData, 'base64url'),
+        signature: Buffer.from(forged.response.signature, 'base64url'),
+      };
+      expect(
+        await refused({
+          request: { ...c.request, assertion: forged },
+          evidence: { ...c.evidence, storedAssertion: stored },
+        }),
+      ).toBe('REJECTED_STEP_UP:ASSERTION_INVALID');
     });
     it('an assertion for ANOTHER origin is REJECTED_STEP_UP', async () => {
       const c = build();
@@ -303,7 +402,12 @@ describe('[T6-M-C2b][G8] the curator re-verifies a backoffice request', () => {
     });
     it('a counter above the stored one is REJECTED_STEP_UP (the curator never advances it)', async () => {
       const c = build();
-      expect(await refused({ ...c, request: { ...c.request, assertedSignCount: 5 } })).toBe(
+      // the database recorded the same counter it was shown, so the stored row agrees and the check that fires is the counter one
+      const evidence = {
+        ...c.evidence,
+        storedAssertion: { ...c.evidence.storedAssertion!, assertedSignCount: 5 },
+      };
+      expect(await refused({ request: { ...c.request, assertedSignCount: 5 }, evidence })).toBe(
         'REJECTED_STEP_UP:COUNTER_AHEAD_OF_STORE',
       );
     });

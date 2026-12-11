@@ -135,6 +135,23 @@ export interface CuratorInboxPort {
   ): Promise<{ readonly status: CuratorRequestStatus; readonly detailCode: string | null } | undefined>;
 }
 
+/**
+ * `BREAKER_CLEAR` (architect MC2B-PART2 R4): the economics module clears a RED / AMBER breaker inside the admin's transaction through `econ.clear_breaker`, which
+ * proves the step-up in the database. Implemented in `econ/infra`; the composition wires it, admin never imports econ. A refusal of the definer is a thrown
+ * database error (the transaction is aborted and rolls back); `BreakerClearService` maps it.
+ */
+export interface BreakerClearPort {
+  clear(
+    tx: TxScope,
+    input: {
+      readonly breakerId: string;
+      readonly adminId: string;
+      readonly challengeSha256: string;
+      readonly reason: string;
+    },
+  ): Promise<{ readonly fromState: string }>;
+}
+
 /** The curator outcomes that call for a P1 and have none yet (the curator writes the outcome; the ops-api, which holds the ticket grants, raises the ticket). */
 export interface RejectedRequestSource {
   unticketed(limit: number): Promise<ReadonlyArray<{ readonly requestId: string; readonly detail: string }>>;

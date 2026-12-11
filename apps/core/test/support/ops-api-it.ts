@@ -25,6 +25,7 @@ import {
 } from '../../src/modules/admin/index.js';
 import { KyselyRefundApprover, ObligationWriter } from '../../src/modules/commerce/index.js';
 import { KyselyThreadTakeover } from '../../src/modules/msg/index.js';
+import { KyselyBreakerClear } from '../../src/modules/econ/index.js';
 import { TicketIncidentSink } from '../../src/modules/ops/index.js';
 
 const REPO = fileURLToPath(new URL('../../../../', import.meta.url));
@@ -125,6 +126,7 @@ export async function openOpsApiIt(overrides: { rateLimit?: RateLimitPort } = {}
     incidents,
     rolePermissions: new KyselyRolePermissionStore(db),
     flags: new KyselyFlagStore(),
+    breakers: new KyselyBreakerClear(),
     curatorInbox: new KyselyCuratorInbox(),
     crawler: new KyselyCrawlerAdminReader(db),
     crawlerPolicy: { publicBaseDomain: 'it.example.eu', fixtureHosts: [] },

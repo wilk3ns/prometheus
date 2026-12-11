@@ -1,6 +1,7 @@
 import { ApiError, type STEP_UP_ACTIONS, type StepUpActionName } from '@prometheus/contracts';
 import type { z } from 'zod';
 import type { ActionOutcome } from '../app/action-runner.js';
+import type { BreakerClearService } from '../app/breaker-clear-service.js';
 import type { FlagService } from '../app/flag-service.js';
 import type { CrawlerAdminReadPort } from '../app/ops-ports.js';
 import type { AdminTx } from '../app/ports.js';
@@ -12,6 +13,7 @@ import type { ActionCtx, AdminRouteHandler } from './admin-route-table.js';
 export interface ControlHandlerDeps {
   readonly rolePermissions: RolePermissionService;
   readonly flags: FlagService;
+  readonly breakers: BreakerClearService;
   readonly wiki: WikiRequestService;
   readonly crawler: CrawlerAdminReadPort;
 }
@@ -32,6 +34,7 @@ type ControlId =
   | 'ROLE_PERMISSION_PUT'
   | 'ROLE_PERMISSIONS_RESET'
   | 'FLAG_SET'
+  | 'BREAKER_CLEAR'
   | 'WIKI_NODE_EDIT'
   | 'WIKI_QUARANTINE_RELEASE'
   | 'WIKI_QUARANTINE_SET'
@@ -83,6 +86,9 @@ export function controlHandlers(d: ControlHandlerDeps): Record<ControlId, AdminR
           ctx.pathParams['flagKey'] ?? '',
         ),
     },
+    BREAKER_CLEAR: mutation('BREAKER_CLEAR', (tx, input, ctx) =>
+      d.breakers.clear(tx, ctx.principal, needProof(ctx), input, ctx.pathParams['breakerId'] ?? ''),
+    ),
     WIKI_NODE_EDIT: mutation('WIKI_HUMAN_EDIT', enqueue('WIKI_HUMAN_EDIT'), 202),
     WIKI_QUARANTINE_RELEASE: mutation('WIKI_UNQUARANTINE', enqueue('WIKI_UNQUARANTINE'), 202),
     WIKI_QUARANTINE_SET: mutation('WIKI_MANUAL_QUARANTINE', enqueue('WIKI_MANUAL_QUARANTINE'), 202),

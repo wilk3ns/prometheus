@@ -44,6 +44,18 @@ export interface RequestEvidence {
         readonly consumedAt: Date | null;
       }
     | undefined;
+  /** The retained `ops.admin_webauthn_assertion` row of the request's challenge: what the database itself recorded when it consumed the proof (item 23 (d)). */
+  readonly storedAssertion:
+    | {
+        readonly purpose: string;
+        readonly adminId: string;
+        readonly credentialId: Uint8Array;
+        readonly assertedSignCount: number;
+        readonly clientDataJson: Uint8Array;
+        readonly authenticatorData: Uint8Array;
+        readonly signature: Uint8Array;
+      }
+    | undefined;
   readonly credential:
     | {
         readonly adminId: string;
@@ -73,6 +85,8 @@ const ACTION_OF_KIND = new Map<WikiRequestKind, WikiActionName>(
 );
 export const actionOfKind = (kind: string): WikiActionName | undefined =>
   ACTION_OF_KIND.get(kind as WikiRequestKind);
+
+const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => Buffer.compare(a, b) === 0;
 
 const reject = (
   outcome: 'REJECTED_ROLE' | 'REJECTED_STEP_UP' | 'REJECTED_INVALID',
@@ -133,6 +147,23 @@ export async function verifyRequest(
   const parsed = STEP_UP_ACTIONS[action].payload.safeParse(request.payload);
   if (!parsed.success) return reject('REJECTED_INVALID', 'PAYLOAD_SCHEMA', false);
   if (payloadSha256(parsed.data) !== hash) return reject('REJECTED_INVALID', 'PAYLOAD_NOT_CANONICAL', false);
+
+  // (d0) the stored assertion row byte-matches the assertion JSON the request carries: the ops-api cannot present a proof the database never recorded
+  const stored = evidence.storedAssertion;
+  if (
+    stored === undefined ||
+    stored.purpose !== 'STEP_UP' ||
+    stored.adminId !== request.requestedByAdminId ||
+    stored.assertedSignCount !== request.assertedSignCount ||
+    !sameBytes(stored.credentialId, Buffer.from(request.assertion.rawId, 'base64url')) ||
+    !sameBytes(stored.clientDataJson, Buffer.from(request.assertion.response.clientDataJSON, 'base64url')) ||
+    !sameBytes(
+      stored.authenticatorData,
+      Buffer.from(request.assertion.response.authenticatorData, 'base64url'),
+    ) ||
+    !sameBytes(stored.signature, Buffer.from(request.assertion.response.signature, 'base64url'))
+  )
+    return reject('REJECTED_STEP_UP', 'ASSERTION_ROW_MISMATCH');
 
   // (d) the signature, checked again against the stored public key: the credential is the admin's own, not revoked, and the assertion is for this challenge,
   // this relying party and this origin (the verifier port requires UP and UV). The curator never advances the counter: it only refuses an assertion that

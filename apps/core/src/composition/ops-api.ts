@@ -21,6 +21,7 @@ import {
   type SecurityEvent,
   type SecurityEventSink,
 } from '../modules/admin/index.js';
+import { KyselyBreakerClear } from '../modules/econ/index.js';
 import { TicketIncidentSink } from '../modules/ops/index.js';
 import { KyselyThreadTakeover } from '../modules/msg/index.js';
 
@@ -103,6 +104,7 @@ export async function openOpsApi(config: OpsApiConfig, secrets: SecretsPort): Pr
     incidents,
     rolePermissions: new KyselyRolePermissionStore(db),
     flags: new KyselyFlagStore(),
+    breakers: new KyselyBreakerClear(),
     curatorInbox: new KyselyCuratorInbox(),
     crawler: new KyselyCrawlerAdminReader(db),
     crawlerPolicy: { publicBaseDomain: config.publicBaseDomain, fixtureHosts: config.fixtureHosts },

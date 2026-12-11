@@ -22,7 +22,10 @@ type AuditValue = string | number | boolean | null;
 declare const auditStateBrand: unique symbol;
 
 /** Every `*_code` value an audit row may carry: a literal union, so a code is chosen from a closed set at compile time. A mutation that needs a new code adds its union HERE. */
-export type AuditCode = TakeoverPayload['reason_code'];
+export type AuditCode =
+  | TakeoverPayload['reason_code']
+  /** M-7 (review log 2758-2760): the redact handler labels the audit row of a second redaction, when `fb.fn_redact_comment` returned false. The route lands in M-C3. */
+  | 'FEEDBACK_COMMENT_REDACT_REPLAY';
 
 type CheckedValues<S> = {
   readonly [K in keyof S]: K extends `${string}_sha256`

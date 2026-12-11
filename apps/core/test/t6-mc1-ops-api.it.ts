@@ -112,6 +112,7 @@ describe('[T6-M-C1] ops-api', () => {
       if (name === 'layer') return 'UNIVERSITY';
       if (name === 'capability') return 'INBOX_WORK';
       if (name === 'nodeKey') return 'pw-edu-pl';
+      if (name === 'breakerId') return 'CB-01';
       return randomUUID();
     });
   /** The cases of the table: a `byParam` row once per mapped key and once for a key that is not mapped (the default action), every other row once. */
@@ -191,6 +192,7 @@ describe('[T6-M-C1] ops-api', () => {
     ROLE_PERMISSION_PUT: stepUpProbe('PUT'),
     ROLE_PERMISSIONS_RESET: stepUpProbe('POST'),
     FLAG_SET: stepUpProbe('PATCH'),
+    BREAKER_CLEAR: stepUpProbe('POST'),
     WIKI_NODE_EDIT: stepUpProbe('POST'),
     WIKI_QUARANTINE_RELEASE: stepUpProbe('POST'),
     WIKI_QUARANTINE_SET: stepUpProbe('POST'),
