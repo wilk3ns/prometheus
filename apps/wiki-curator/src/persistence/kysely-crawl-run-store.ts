@@ -7,8 +7,8 @@ import type {
   RunFinish,
   RunKind,
   RunMode,
-  SpendGate,
 } from '../ops/crawl-run-executor.js';
+import type { SpendGate } from '../ops/crawl-run-gate.js';
 import type { CrawlTargetRow, WikiRepository } from './wiki-repository.js';
 
 /** `wiki.crawl_run` over the `wiki_writer` connection (SELECT, INSERT, UPDATE; no DELETE). */
@@ -73,6 +73,12 @@ export class KyselyCrawlRunStore implements CrawlRunStore {
        WHERE id = ${runId}::uuid AND status = 'RUNNING'`.execute(this.db);
   }
 
+  async heartbeat(runId: string): Promise<void> {
+    await sql`UPDATE wiki.crawl_run SET updated_at = now() WHERE id = ${runId}::uuid AND status = 'RUNNING'`.execute(
+      this.db,
+    );
+  }
+
   async finish(runId: string, from: 'QUEUED' | 'RUNNING', d: RunFinish): Promise<void> {
     await sql`
       UPDATE wiki.crawl_run
@@ -100,19 +106,20 @@ export class KyselyCrawlRunStore implements CrawlRunStore {
     return this.repo.findTargetByKey(targetKey);
   }
 
+  /**
+   * `econ.wiki_spend_gate()` (SECURITY DEFINER, EXECUTE for `wiki_writer`): the breaker, its flag and the rolling Wiki spend are read inside the database, which is
+   * the only place `econ.breaker_state` and `econ.call_budget` are readable. Anything but a clear `OPEN` is closed.
+   */
   spendGate(): SpendGate {
     return {
-      scalePaused: () => this.flag('scale_pause', true),
-      exhausted: async (prefixes) => {
-        const out: string[] = [];
-        for (const prefix of prefixes) {
-          const r = await sql`
-            SELECT 1 FROM econ.call_budget WHERE starts_with(call_key, ${prefix}) AND reserved_usd >= cap_usd LIMIT 1`.execute(
-            this.db,
-          );
-          if (r.rows.length > 0) out.push(prefix);
-        }
-        return out;
+      check: async () => {
+        const r = await sql<{
+          open: boolean;
+          reason: string;
+        }>`SELECT open, reason FROM econ.wiki_spend_gate()`.execute(this.db);
+        const row = r.rows[0];
+        if (row?.open === true) return { open: true };
+        return { open: false, reason: row?.reason === 'WIKI_SPEND_CAP' ? 'WIKI_SPEND_CAP' : 'SCALE_PAUSED' };
       },
     };
   }

@@ -63,10 +63,23 @@ export interface BaselineTargetResult {
   readonly abortReason: string | null;
 }
 
+/** Why a baseline build stopped before its last target: the kill switch, the spend breaker, or the Wiki's rolling LLM spend cap. */
+export type BaselineHalt = 'CRAWLER_PAUSED' | 'SCALE_PAUSED' | 'WIKI_SPEND_CAP';
+
+/**
+ * Asked before the extraction of every target of a baseline build (the LLM phase is the costly one: a kill switch or a spend breaker that is only read before
+ * the crawl would let a 100-target build run to its last target). `null` = go on. A build without a gate (the operator CLI) is not gated.
+ */
+export interface BaselineGate {
+  halted(): Promise<BaselineHalt | null>;
+}
+
 export interface BaselineResult {
   readonly workflowId: string;
   readonly season: string;
   readonly targets: readonly BaselineTargetResult[];
+  /** Set when the gate stopped the build: `targets` holds the targets finished before it. */
+  readonly halted: BaselineHalt | null;
 }
 
 export interface BaselineTargetSpec {
@@ -115,7 +128,11 @@ export type VerifyStartResult =
   | { readonly workflowId: string; readonly outcome: 'EXISTS'; readonly status: string };
 
 /** Registers WF-03 and WF-19 against the given curator. Call once per process, before `launchDurable`. */
-export function registerCuratorWorkflows(curator: DualPassCurator, cards: SliceCardCache): CuratorWorkflows {
+export function registerCuratorWorkflows(
+  curator: DualPassCurator,
+  cards: SliceCardCache,
+  baselineGate?: BaselineGate,
+): CuratorWorkflows {
   const step = <T>(name: string, fn: () => Promise<T>): Promise<T> => DBOS.runStep(fn, { name });
 
   const wf03 = DBOS.registerWorkflow(
@@ -271,6 +288,7 @@ export function registerCuratorWorkflows(curator: DualPassCurator, cards: SliceC
     ): Promise<BaselineResult> => {
       const workflowId = baselineWorkflowId(season, batchId);
       const results: BaselineTargetResult[] = [];
+      let halted: BaselineHalt | null = null;
       const skip = (
         spec: BaselineTargetSpec,
         status: VerifyStatus,
@@ -305,6 +323,11 @@ export function registerCuratorWorkflows(curator: DualPassCurator, cards: SliceC
         if (context.existing?.depth === 'QUARANTINED') {
           results.push(skip(spec, 'KEPT_QUARANTINED', null)); // P2
           continue;
+        }
+        if (baselineGate !== undefined) {
+          // the decision is a step: a recovered workflow replays the answer it already acted on
+          halted = await step(`gate-${i}`, () => baselineGate.halted());
+          if (halted !== null) break;
         }
         const gathered = await step(`gather-${i}`, () =>
           curator.gather(spec.targetKey, `${workflowId}:${i}`),
@@ -353,7 +376,7 @@ export function registerCuratorWorkflows(curator: DualPassCurator, cards: SliceC
           abortReason: null,
         });
       }
-      return { workflowId, season, targets: results };
+      return { workflowId, season, targets: results, halted };
     },
     { name: 'WF-19.SeasonalBaselineBuild' },
   );

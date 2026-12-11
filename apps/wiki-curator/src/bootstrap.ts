@@ -25,10 +25,11 @@ import { DualPassCurator } from './curator/pipeline.js';
 import { logEvent } from './curator/log.js';
 import { InboxProcessor } from './inbox/request-processor.js';
 import { CrawlRunExecutor, type CrawlRunWork } from './ops/crawl-run-executor.js';
+import { CrawlRunGate } from './ops/crawl-run-gate.js';
 import { KyselyCrawlRunStore } from './persistence/kysely-crawl-run-store.js';
 import { KyselyInboxStore } from './persistence/kysely-inbox-store.js';
 import { launchDurable, shutdownDurable } from './curator/durable.js';
-import { registerCuratorWorkflows, type CuratorWorkflows } from './curator/workflows.js';
+import { registerCuratorWorkflows, type BaselineGate, type CuratorWorkflows } from './curator/workflows.js';
 import {
   KyselyWikiLayerRepository,
   KyselySnapshotReader,
@@ -142,14 +143,25 @@ export async function openCurator(
   });
 }
 
+/** The kill switch and spend gate of the crawler (`crawler.paused`, `econ.wiki_spend_gate()`), as the baseline workflow and the executor ask it. */
+export function openCrawlRunGate(runtime: CuratorRuntime): CrawlRunGate {
+  return new CrawlRunGate(new KyselyCrawlRunStore(runtime.db, runtime.repo));
+}
+
+export interface DurableCuratorOptions {
+  /** Asked before every target of a baseline build. Only the backoffice server passes one: the operator CLI is not gated. */
+  readonly baselineGate?: BaselineGate;
+}
+
 /** Registers WF-03 / WF-19 and launches DBOS (system schema `dbos`, connecting as wiki_writer). */
 export async function openDurableCurator(
   runtime: CuratorRuntime,
   services: WikiServices,
   router: ModelRouter,
+  options: DurableCuratorOptions = {},
 ): Promise<DurableCurator> {
   const curator = await openCurator(runtime, services, router);
-  const workflows = registerCuratorWorkflows(curator, services.cards);
+  const workflows = registerCuratorWorkflows(curator, services.cards, options.baselineGate);
   const pg = runtime.config.postgres;
   const password = encodeURIComponent(await runtime.secrets.getSecret('wiki_writer_db_password'));
   await launchDurable({

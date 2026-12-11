@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { connectAs, type Database } from '@prometheus/db';
 import { adminSql, itConnection } from '@prometheus/db/testing';
 import type { CrawlResult } from '../src/crawler/crawl-runner.js';
+import type { BaselineResult, VerifyResult } from '../src/curator/workflows.js';
 import { CrawlRunExecutor, type CrawlRunLimits, type CrawlRunWork } from '../src/ops/crawl-run-executor.js';
 import { KyselyCrawlRunStore } from '../src/persistence/kysely-crawl-run-store.js';
 import { KyselyWikiRepository } from '../src/persistence/kysely-wiki-repository.js';
@@ -51,12 +52,17 @@ describe('[T6-M-C2b] crawl-run executor', () => {
       this.crawled.push(target.targetKey);
       return this.crawlImpl(target.targetKey, shouldContinue);
     }
+    baselineImpl: (season: string, batch: string, specs: readonly unknown[]) => Promise<BaselineResult> = (
+      season,
+      batch,
+    ) => Promise.resolve({ workflowId: batch, season, targets: [], halted: null });
+    verifyImpl: () => Promise<VerifyResult> = () => Promise.reject(new Error('not used by this test'));
     baseline(season: string, batch: string, specs: readonly unknown[]) {
       this.baselines.push({ season, batch, targets: specs.length });
-      return Promise.resolve({ workflowId: batch, season, targets: [] });
+      return this.baselineImpl(season, batch, specs);
     }
-    verify(): never {
-      throw new Error('not used by these tests');
+    verify() {
+      return this.verifyImpl();
     }
   }
 
@@ -343,7 +349,26 @@ describe('[T6-M-C2b] crawl-run executor', () => {
     });
   });
 
-  describe('the spend gate before any LLM mode', () => {
+  describe('the spend gate before any LLM mode (econ.wiki_spend_gate)', () => {
+    const gateOf = () => store.spendGate().check();
+    const breaker = (state: 'GREEN' | 'RED'): void => {
+      adminSql(
+        state === 'RED'
+          ? `UPDATE econ.breaker_state SET state = 'RED', tripped_at = now() WHERE breaker_id = 'CB-06'`
+          : `UPDATE econ.breaker_state SET state = 'GREEN', tripped_at = NULL WHERE breaker_id = 'CB-06'`,
+      );
+    };
+    const reserve = (usd: number, ageHours = 0): void => {
+      adminSql(
+        `INSERT INTO econ.call_budget (call_key, route, cap_usd, reserved_usd, created_at)
+         VALUES ('baseline:it-cap:${randomUUID()}', 'RTE-wiki.baseline_extract', ${Math.max(usd, 0.01)}, ${usd}, now() - interval '${ageHours} hours')`,
+      );
+    };
+    const spent = (): number => Number(adminSql(`SELECT spent_usd FROM econ.wiki_spend_gate()`));
+    const cap = (): number => Number(adminSql(`SELECT cap_usd FROM econ.wiki_spend_gate()`));
+    const clean = (): void =>
+      void adminSql(`DELETE FROM econ.call_budget WHERE call_key LIKE 'baseline:it-cap:%'`);
+
     it('BASELINE_EXTRACT is FAILED / SCALE_PAUSED while the spend breaker holds scale_pause, and nothing is fetched or extracted; CONTROL: crawl-only ignores it and the extract runs once it is lifted', async () => {
       const key = target();
       const season = '2027-FALL';
@@ -366,22 +391,85 @@ describe('[T6-M-C2b] crawl-run executor', () => {
       expect(work.baselines).toEqual([{ season, batch: ok, targets: 1 }]);
     });
 
-    it('BASELINE_EXTRACT is FAILED / BUDGET_EXHAUSTED when the call budget of that target is already spent; CONTROL: a budget with room left does not block it', async () => {
+    it('the gate fails closed: a missing scale_pause flag row closes it (run FAILED / SCALE_PAUSED); CONTROL: the flag row present and false opens it', async () => {
       const key = target();
-      const season = '2027-FALL';
-      const fill = (reserved: string): string =>
-        adminSql(`DELETE FROM econ.call_budget WHERE starts_with(call_key, 'baseline:${key}:');
-          INSERT INTO econ.call_budget (call_key, route, cap_usd, reserved_usd) VALUES ('baseline:${key}:wiki-baseline:x', 'RTE-wiki.baseline_extract', 0.5, ${reserved})`);
-      fill('0.5');
-      const spent = queue({ key, mode: 'BASELINE_EXTRACT', season });
       const work = new ScriptedWork();
+      asMigrator(`DELETE FROM ops.system_feature_flag WHERE flag_key = 'scale_pause'`);
+      try {
+        const closed = queue({ key, mode: 'BASELINE_EXTRACT', season: '2027-FALL' });
+        await executor(work).tick();
+        expect(row(closed)).toBe('FAILED:SCALE_PAUSED:true:true');
+        expect(work.baselines).toEqual([]);
+      } finally {
+        asMigrator(
+          `INSERT INTO ops.system_feature_flag (flag_key) VALUES ('scale_pause') ON CONFLICT DO NOTHING`,
+        );
+        setFlag('scale_pause', false);
+      }
+      const open = queue({ key, mode: 'BASELINE_EXTRACT', season: '2027-FALL' });
       await executor(work).tick();
-      expect(row(spent)).toBe('FAILED:BUDGET_EXHAUSTED:true:true');
-      expect(work.baselines).toEqual([]);
-      fill('0.1');
-      const room = queue({ key, mode: 'BASELINE_EXTRACT', season });
-      await executor(work).tick();
-      expect(row(room)).toBe('SUCCEEDED:-:true:true');
+      expect(row(open)).toBe('SUCCEEDED:-:true:true');
+    });
+
+    it('CB-06 and its flag are BOTH read: RED with the flag off, GREEN with the flag on and a missing CB-06 row are each closed (SCALE_PAUSED); only GREEN with the flag off is open', async () => {
+      try {
+        expect(await gateOf()).toEqual({ open: true });
+        breaker('RED'); // a hand-cleared flag does not open a RED breaker
+        expect(await gateOf()).toEqual({ open: false, reason: 'SCALE_PAUSED' });
+        breaker('GREEN');
+        setFlag('scale_pause', true);
+        expect(await gateOf()).toEqual({ open: false, reason: 'SCALE_PAUSED' });
+        setFlag('scale_pause', false);
+        adminSql(`DELETE FROM econ.breaker_state WHERE breaker_id = 'CB-06'`);
+        expect(await gateOf()).toEqual({ open: false, reason: 'SCALE_PAUSED' });
+      } finally {
+        adminSql(`INSERT INTO econ.breaker_state (breaker_id) VALUES ('CB-06') ON CONFLICT DO NOTHING`);
+        breaker('GREEN');
+        setFlag('scale_pause', false);
+      }
+      expect(await gateOf()).toEqual({ open: true });
+    });
+
+    it('the rolling Wiki spend cap: reservations 0.01 below the cap pass, AT the cap the gate is closed (WIKI_SPEND_CAP) and a run is FAILED / BUDGET_EXHAUSTED; a reservation older than 24 hours is ignored', async () => {
+      clean();
+      try {
+        reserve(900, 25); // older than the window: counts for nothing
+        expect(await gateOf()).toEqual({ open: true });
+        const room = Math.round((cap() - spent() - 0.01) * 1e6) / 1e6;
+        reserve(room);
+        expect(await gateOf()).toEqual({ open: true }); // CONTROL: cap - 0.01
+        const key = target();
+        const work = new ScriptedWork();
+        const okRun = queue({ key, mode: 'BASELINE_EXTRACT', season: '2027-FALL' });
+        await executor(work).tick();
+        expect(row(okRun)).toBe('SUCCEEDED:-:true:true');
+        reserve(0.01);
+        expect(await gateOf()).toEqual({ open: false, reason: 'WIKI_SPEND_CAP' });
+        const refused = queue({ key, mode: 'BASELINE_EXTRACT', season: '2027-FALL' });
+        const baselinesBefore = work.baselines.length;
+        await executor(work).tick();
+        expect(row(refused)).toBe('FAILED:BUDGET_EXHAUSTED:true:true');
+        expect(work.baselines).toHaveLength(baselinesBefore);
+      } finally {
+        clean();
+      }
+    });
+
+    it('a target whose budget an EARLIER run fully reserved is not blocked (the old per-key prefix check refused it forever); the window sum decides', async () => {
+      clean();
+      const key = target();
+      adminSql(
+        `INSERT INTO econ.call_budget (call_key, route, cap_usd, reserved_usd) VALUES ('baseline:${key}:wiki-baseline:earlier', 'RTE-wiki.baseline_extract', 0.5, 0.5)`,
+      );
+      try {
+        const id = queue({ key, mode: 'BASELINE_EXTRACT', season: '2027-FALL' });
+        const work = new ScriptedWork();
+        await executor(work).tick();
+        expect(row(id)).toBe('SUCCEEDED:-:true:true');
+        expect(work.baselines).toHaveLength(1);
+      } finally {
+        adminSql(`DELETE FROM econ.call_budget WHERE call_key = 'baseline:${key}:wiki-baseline:earlier'`);
+      }
     });
 
     it('an LLM mode on an unbound target is FAILED / TARGET_UNBOUND: the node is never chosen by a model', async () => {
@@ -391,6 +479,177 @@ describe('[T6-M-C2b] crawl-run executor', () => {
       await executor(work).tick();
       expect(row(id)).toBe('FAILED:TARGET_UNBOUND:true:true');
       expect(work.crawled).not.toContain(key);
+    });
+  });
+
+  describe('[H-2] the kill switch and the spend gate on the LLM phase', () => {
+    const verified = (status: VerifyResult['status']): VerifyResult => ({
+      workflowId: 'wf',
+      status,
+      version: 1,
+      rounds: 1,
+      lockConflicts: [],
+      validatorErrors: [],
+      gate: null,
+      agentA: null,
+      agentB: null,
+      agentBCalls: 0,
+      costUsd: 0.1,
+      abortReason: null,
+      cards: [],
+    });
+    const baselined = (
+      batch: string,
+      season: string,
+      statuses: ReadonlyArray<'BASELINE' | 'ABORTED'>,
+      halted: BaselineResult['halted'],
+    ): BaselineResult => ({
+      workflowId: batch,
+      season,
+      halted,
+      targets: statuses.map((st, i) => ({
+        targetKey: `t${i}`,
+        nodeKey: `n${i}`,
+        status: st,
+        validatorErrors: [],
+        gate: null,
+        abortReason: null,
+      })),
+    });
+    const baselineCount = (id: string): number =>
+      Number(
+        adminSql(
+          `SELECT jsonb_array_length(summary_json -> 'baseline') FROM wiki.crawl_run WHERE id = '${id}'`,
+        ),
+      );
+    const summaryStatus = (id: string): string =>
+      adminSql(`SELECT summary_json ->> 'status' FROM wiki.crawl_run WHERE id = '${id}'`);
+
+    it.each([
+      ['CRAWLER_PAUSED', 'PAUSED:CRAWLER_PAUSED:true:true'],
+      ['SCALE_PAUSED', 'FAILED:SCALE_PAUSED:true:true'],
+      ['WIKI_SPEND_CAP', 'FAILED:BUDGET_EXHAUSTED:true:true'],
+    ] as const)(
+      'a baseline that the gate stopped (%s) ends the run as %s and keeps the targets it finished; CONTROL: not stopped it SUCCEEDS',
+      async (halt, expected) => {
+        const s = `20${20 + Math.floor(Math.random() * 79)}-FALL`;
+        seasons.push(s);
+        adminSql(
+          `INSERT INTO wiki.crawl_target (id, target_key, country_iso2, layer_hint, seed_urls_json, max_depth, max_pages, bound_layer, bound_node_key, season)
+           SELECT gen_random_uuid(), 'it:gate-${halt.toLowerCase()}-' || '${s}' || '-' || i || ':2027-fall', 'PL', 'UNIVERSITY', '["https://example.edu.pl/"]', 1, 5, 'UNIVERSITY', 'gate-node-' || i, '${s}'
+             FROM generate_series(1, 3) i`,
+        );
+        const stopped = queue({ kind: 'SEASONAL_BUILD', season: s });
+        const work = new ScriptedWork();
+        work.baselineImpl = (season, batch) => Promise.resolve(baselined(batch, season, ['BASELINE'], halt));
+        await executor(work).tick();
+        expect(row(stopped)).toBe(expected);
+        expect(baselineCount(stopped)).toBe(1);
+        const control = queue({ kind: 'SEASONAL_BUILD', season: s });
+        const calm = new ScriptedWork();
+        calm.baselineImpl = (season, batch) =>
+          Promise.resolve(baselined(batch, season, ['BASELINE', 'BASELINE', 'BASELINE'], null));
+        await executor(calm).tick();
+        expect(row(control)).toBe('SUCCEEDED:-:true:true');
+        expect(baselineCount(control)).toBe(3);
+      },
+    );
+
+    it('scale_pause raised while the targets are crawled stops a SEASONAL_BUILD before its baseline starts (FAILED / SCALE_PAUSED, the crawled targets counted); CONTROL: without it the baseline starts', async () => {
+      const s = `20${20 + Math.floor(Math.random() * 79)}-SPRING`;
+      seasons.push(s);
+      adminSql(
+        `INSERT INTO wiki.crawl_target (id, target_key, country_iso2, layer_hint, seed_urls_json, max_depth, max_pages, bound_layer, bound_node_key, season)
+         SELECT gen_random_uuid(), 'it:gate-s-' || '${s}' || '-' || i || ':2027-fall', 'PL', 'UNIVERSITY', '["https://example.edu.pl/"]', 1, 5, 'UNIVERSITY', 'gs-node-' || i, '${s}'
+           FROM generate_series(1, 3) i`,
+      );
+      const id = queue({ kind: 'SEASONAL_BUILD', season: s });
+      const work = new ScriptedWork();
+      work.crawlImpl = (k) => {
+        if (work.crawled.length === 3) setFlag('scale_pause', true);
+        return Promise.resolve(report(k));
+      };
+      try {
+        await executor(work).tick();
+      } finally {
+        setFlag('scale_pause', false);
+      }
+      expect(row(id)).toBe('FAILED:SCALE_PAUSED:true:true');
+      expect(adminSql(`SELECT targets_processed FROM wiki.crawl_run WHERE id = '${id}'`)).toBe('3');
+      expect(work.baselines).toEqual([]);
+      const control = queue({ kind: 'SEASONAL_BUILD', season: s });
+      const calm = new ScriptedWork();
+      await executor(calm).tick();
+      expect(row(control)).toBe('SUCCEEDED:-:true:true');
+      expect(calm.baselines).toHaveLength(1);
+    });
+
+    it('DEEP_VERIFY: scale_pause raised during the crawl means the verification never starts (FAILED / SCALE_PAUSED); CONTROL: otherwise it runs once', async () => {
+      const key = target();
+      const work = new ScriptedWork();
+      let verifications = 0;
+      work.verifyImpl = () => ((verifications += 1), Promise.resolve(verified('DEEP_VERIFIED')));
+      work.crawlImpl = (k) => {
+        setFlag('scale_pause', true);
+        return Promise.resolve(report(k));
+      };
+      const stopped = queue({ key, mode: 'DEEP_VERIFY', season: '2027-FALL' });
+      try {
+        await executor(work).tick();
+      } finally {
+        setFlag('scale_pause', false);
+      }
+      expect(row(stopped)).toBe('FAILED:SCALE_PAUSED:true:true');
+      expect(verifications).toBe(0);
+      work.crawlImpl = (k) => Promise.resolve(report(k));
+      const control = queue({ key, mode: 'DEEP_VERIFY', season: '2027-FALL' });
+      await executor(work).tick();
+      expect(row(control)).toBe('SUCCEEDED:-:true:true');
+      expect(verifications).toBe(1);
+    });
+
+    it('a model router that ends without an answer FAILS the run with MODEL_CALL_ABORTED (it neither stays RUNNING for the 30-minute sweep nor passes as a success); CONTROL: a verified answer succeeds', async () => {
+      const key = target();
+      const work = new ScriptedWork();
+      work.verifyImpl = () => Promise.resolve(verified('ABORTED'));
+      const aborted = queue({ key, mode: 'DEEP_VERIFY', season: '2027-FALL' });
+      await executor(work).tick();
+      expect(row(aborted)).toBe('FAILED:MODEL_CALL_ABORTED:true:true');
+      expect(summaryStatus(aborted)).toBe('ABORTED');
+      const baseline = queue({ key, mode: 'BASELINE_EXTRACT', season: '2027-FALL' });
+      work.baselineImpl = (season, batch) => Promise.resolve(baselined(batch, season, ['ABORTED'], null));
+      await executor(work).tick();
+      expect(row(baseline)).toBe('FAILED:MODEL_CALL_ABORTED:true:true');
+      work.verifyImpl = () => Promise.resolve(verified('DEEP_VERIFIED'));
+      const control = queue({ key, mode: 'DEEP_VERIFY', season: '2027-FALL' });
+      await executor(work).tick();
+      expect(row(control)).toBe('SUCCEEDED:-:true:true');
+    });
+  });
+
+  describe('[M-4] the heartbeat of a run in its LLM phase', () => {
+    /** A run whose baseline takes `holdMs`; another executor (a second replica) sweeps for abandoned runs while it is held. */
+    async function heldBaseline(heartbeatMs: number): Promise<string> {
+      const key = target();
+      const id = queue({ key, mode: 'BASELINE_EXTRACT', season: '2027-FALL' });
+      const work = new ScriptedWork();
+      work.baselineImpl = async (season, batch) => {
+        await new Promise((r) => setTimeout(r, 1_500));
+        return { workflowId: batch, season, targets: [], halted: null };
+      };
+      const limits = { abandonedAfterMs: 600, heartbeatMs };
+      const owner = executor(work, limits).tick();
+      await new Promise((r) => setTimeout(r, 1_000));
+      await executor(new ScriptedWork(), limits).tick(); // the other replica's sweep
+      const midway = status(id);
+      await owner;
+      return `${midway}>${status(id)}`;
+    }
+
+    it('a RUNNING run in its baseline keeps moving, so a second replica does not abandon it; CONTROL: with no heartbeat the same sweep fails it as RUN_ABANDONED', async () => {
+      expect(await heldBaseline(100)).toBe('RUNNING>SUCCEEDED');
+      const silent = await heldBaseline(3_600_000);
+      expect(silent.startsWith('FAILED>')).toBe(true);
     });
   });
 });

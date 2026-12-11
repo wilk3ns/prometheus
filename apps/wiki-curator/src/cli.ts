@@ -9,6 +9,7 @@ import {
   openCurator,
   openDurableCurator,
   openModelRouter,
+  openCrawlRunGate,
   openRequestServices,
   openRuntime,
   openWikiServices,
@@ -24,6 +25,7 @@ import { logEvent } from './curator/log.js';
 import { unquarantine, validateUnquarantineRequest } from './curator/unquarantine.js';
 import type { BaselineTargetSpec } from './curator/workflows.js';
 import { runCrawlBatch } from './ops/crawl-batch.js';
+import { serveRequestLoops } from './ops/serve-loops.js';
 import { revalidateQuarantined, validateRevalidateRequest } from './ops/revalidate-quarantined.js';
 import { VerifyRequestServer } from './ops/verify-requests.js';
 import { KyselyVerifyRequestSource } from './persistence/kysely-verify-request-source.js';
@@ -281,29 +283,27 @@ async function main(argv: readonly string[]): Promise<void> {
   if (command === 'serve-requests') {
     await withWiki(async (runtime, services) => {
       const router = await openModelRouter(runtime, loadAiConfig(process.env));
-      const durable = await openDurableCurator(runtime, services, router);
+      const durable = await openDurableCurator(runtime, services, router, {
+        baselineGate: openCrawlRunGate(runtime),
+      });
       try {
         const { processor, executor } = openRequestServices(runtime, services, durable);
-        const tick = async () => ({ inbox: await processor.tick(), runs: await executor.tick() });
         if (values.once) {
-          console.log(JSON.stringify({ command: 'serve-requests', ...(await tick()) }));
+          const inbox = await processor.tick();
+          const runs = await executor.tick();
+          console.log(JSON.stringify({ command: 'serve-requests', inbox, runs }));
           return;
         }
         const stop = new AbortController();
         process.once('SIGINT', () => stop.abort());
         process.once('SIGTERM', () => stop.abort());
-        while (!stop.signal.aborted) {
-          try {
-            await tick();
-          } catch (error) {
-            logEvent({
-              event: 'WIKI_REQUEST_TICK_FAILED',
-              severity: 'P1',
-              error: error instanceof Error ? error.name : 'unknown',
-            });
-          }
-          await new Promise((resolve) => setTimeout(resolve, 2_000));
-        }
+        await serveRequestLoops({
+          inbox: processor,
+          runs: executor,
+          signal: stop.signal,
+          intervalMs: 2_000,
+          log: logEvent,
+        });
       } finally {
         await durable.close();
       }
