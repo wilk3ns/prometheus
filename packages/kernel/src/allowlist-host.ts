@@ -104,7 +104,7 @@ const under = (host: string, suffix: string): boolean => host === suffix || host
 
 export function validateAllowlistHost(raw: string, options: AllowlistHostOptions): AllowlistHostVerdict {
   const trimmed = raw.trim();
-  if (trimmed === '' || /[\s/\@:?#[\]]/.test(trimmed)) return { ok: false, code: 'HOST_SYNTAX' };
+  if (trimmed === '' || /[\s/\\@:?#[\]]/.test(trimmed)) return { ok: false, code: 'HOST_SYNTAX' };
   const given = trimmed.replace(/\.$/, '');
   const ascii = domainToASCII(given);
   // domainToASCII returns '' for a name UTS #46 refuses; it also reads `0x7f.1` as the address 127.0.0.1, which is refused as what it is

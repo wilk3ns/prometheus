@@ -121,6 +121,11 @@ export const WikiAllowlistUpsertPayload = z.strictObject({
   reason: Reason,
 });
 
+/** The key shape of `wiki.crawl_target` (the seed files' `org:program:season`): lower-case segments separated by `:`, at most 120 characters. */
+const TargetKey = z
+  .string()
+  .max(120)
+  .regex(/^[a-z0-9-]+(:[A-Za-z0-9.-]+)+$/);
 export const CRAWL_MODES = ['CRAWL_ONLY', 'BASELINE_EXTRACT', 'DEEP_VERIFY'] as const;
 const SeedUrl = z
   .string()
@@ -131,7 +136,7 @@ export const WikiCrawlTargetUpsertPayload = z
   .strictObject({
     request_id: Uuid,
     kind: z.literal('CRAWL_TARGET_UPSERT'),
-    target_key: z.string().regex(/^[a-z0-9][a-z0-9_.-]{1,98}[a-z0-9]$/),
+    target_key: TargetKey,
     country_iso2: DestinationCountry,
     layer_hint: LayerHint,
     seed_urls: z.array(SeedUrl).min(1).max(20),
@@ -151,7 +156,7 @@ export const WikiCrawlTargetUpsertPayload = z
 export const WikiCrawlTriggerPayload = z.strictObject({
   request_id: Uuid,
   kind: z.literal('CRAWL_RUN_TRIGGER'),
-  target_key: z.string().regex(/^[a-z0-9][a-z0-9_.-]{1,98}[a-z0-9]$/),
+  target_key: TargetKey,
   mode: z.enum(CRAWL_MODES),
   season: Season.optional(),
   reason: Reason,

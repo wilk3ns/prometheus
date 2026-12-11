@@ -176,18 +176,27 @@ describe('[T6-M-C2b] flags, permission table and crawler controls over HTTP', ()
         reason,
       });
       expect(missing.status).toBe(404);
+      const bad = { flag_key: 'crawler..paused', enabled: true, reason };
+      // the options refuse the payload (422) and store nothing; at the ROUTE the strict schema refuses it too (400), whatever assertion comes with it
       const malformed = await stepUp(
         'SUPER_ADMIN',
         'PATCH',
         '/api/v1/admin/flags/crawler..paused',
         'FLAG_SET',
-        {
-          flag_key: 'crawler..paused',
-          enabled: true,
-          reason,
-        },
+        bad,
       );
-      expect(malformed.status).toBe(400);
+      expect([malformed.stage, malformed.status]).toEqual(['options', 422]);
+      const good = { flag_key: 'cold_utm_chat_first', enabled: true, reason };
+      const options = await it$.request('POST', '/api/v1/admin/step-up/options', {
+        token: tokenOf('SUPER_ADMIN'),
+        body: { action_type: 'FLAG_SET', payload: good },
+      });
+      const assertion = admin('SUPER_ADMIN').auth.assert(options.body as never, ORIGIN);
+      const atRoute = await it$.request('PATCH', '/api/v1/admin/flags/crawler..paused', {
+        token: tokenOf('SUPER_ADMIN'),
+        body: { payload: bad, assertion },
+      });
+      expect(atRoute.status).toBe(400);
     });
   });
 
@@ -297,7 +306,7 @@ describe('[T6-M-C2b] flags, permission table and crawler controls over HTTP', ()
       ).toContain('OBS_FINANCE_READ');
       expect(
         q(
-          "SELECT target_id || ' ' || coalesce(after_json->>'version', '') FROM ops.admin_audit_log WHERE action = 'ROLE_PERMISSION_SET' ORDER BY id DESC LIMIT 1",
+          "SELECT target_id || ' ' || coalesce(after_json->>'permission_version', '') FROM ops.admin_audit_log WHERE action = 'ROLE_PERMISSION_SET' ORDER BY id DESC LIMIT 1",
         ),
       ).toBe(`ROLE_PERMISSION:OBS_FINANCE_READ ${obs.version + 1}`);
       const stale = await stepUp(

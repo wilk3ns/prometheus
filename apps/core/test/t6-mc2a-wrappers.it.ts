@@ -125,7 +125,7 @@ describe('[T6-M-C2a] api_* wrappers assert the step-up in the transaction', () =
 
   interface ResolveArgs {
     readonly action: 'CLAIM' | 'ABORT_CLAIM' | 'SETTLE';
-    readonly note: string;
+    readonly note: string | null;
     readonly resolution?: string | null;
     readonly ref?: string | null;
     readonly ticket?: string | null;
@@ -354,6 +354,64 @@ describe('[T6-M-C2a] api_* wrappers assert the step-up in the transaction', () =
       ['VENDOR_PENDING', 'VENDOR_PENDING'],
     ])('CLAIM on a %s obligation is NOT_MANUAL_PAYOUT_REQUIRED', async (_label, status) => {
       await refused(obligation({ status }), CLAIM, 'NOT_MANUAL_PAYOUT_REQUIRED');
+    });
+
+    // C2-L-4: the two NULL / shape guards of the definer that the matrix did not yet exercise
+    it('CLAIM with a NULL note_code is RESOLUTION_ARGS_INVALID', async () => {
+      await refused(obligation({}), { ...CLAIM, note: null }, 'RESOLUTION_ARGS_INVALID');
+    });
+
+    it.each(['OPS-', 'OPS-ABC', 'ops-12', 'OPS-123456789', ' OPS-1', 'OPS-1 ', 'TICKET-1'])(
+      'SETTLE with a malformed ticket_ref %j is RESOLUTION_ARGS_INVALID (the shape is checked even though the ref is optional)',
+      async (ticket) => {
+        const id = obligation({ withOrder: true });
+        await resolve(id, CLAIM);
+        await refused(id, { ...SETTLE_PAID, ticket }, 'RESOLUTION_ARGS_INVALID');
+      },
+    );
+
+    it('CONTROL: a well-formed ticket_ref (OPS-1, OPS-12345678) is accepted on a SETTLE', async () => {
+      for (const ticket of ['OPS-1', 'OPS-12345678']) {
+        const id = refundNeedingPayout('FULL_REFUND');
+        await resolve(id, CLAIM);
+        await resolve(id, { ...SETTLE_PAID, ticket });
+        expect(
+          adminSql(
+            `SELECT ticket_ref FROM commerce.settlement_resolution_audit WHERE obligation_id = '${id}' AND action = 'SETTLE'`,
+          ),
+        ).toBe(ticket);
+      }
+    });
+
+    // L-2: the wrapper checks WHO consumed the challenge and FOR WHICH action, not only that some challenge was consumed in this transaction
+    it('L-2: a challenge consumed by ANOTHER admin, or for ANOTHER action, does not authorise the wrapper (42501 STEP_UP_NOT_CONSUMED_IN_TX), and the row is unchanged', async () => {
+      const id = obligation({ withOrder: true });
+      const before = rowOf(id);
+      const audits = auditCount(id);
+      const other = await it$.admin('OPS_MANAGER');
+      const cas = casOf(id);
+      const call = (sha: string, asAdmin: TestAdmin) =>
+        sql`SELECT commerce.api_resolve_obligation(${asAdmin.id}::uuid, ${sha}::bpchar, ${id}::uuid, 'CLAIM'::text, ${cas.updatedAt}::timestamptz, ${cas.attempts}::integer,
+            NULL::text, NULL::text, 'CLAIM_FOR_WIRE_EXECUTION'::text, NULL::text, NULL::boolean)`;
+      // the challenge of `other` consumed in this transaction, presented for `admin`
+      const wrongAdmin = await refusal(
+        inStepUpTx(it$, other, 'SETTLEMENT_RESOLVE', async (tx, stored) => {
+          await call(stored.sha, admin).execute(toKysely(tx.scope));
+        }),
+      );
+      expect([wrongAdmin.code, wrongAdmin.message]).toEqual(['42501', 'STEP_UP_NOT_CONSUMED_IN_TX']);
+      // a challenge for REFUND_APPROVE (consumed by `admin` himself) presented for SETTLEMENT_RESOLVE
+      const wrongAction = await refusal(
+        inStepUpTx(it$, admin, 'REFUND_APPROVE', async (tx, stored) => {
+          await call(stored.sha, admin).execute(toKysely(tx.scope));
+        }),
+      );
+      expect([wrongAction.code, wrongAction.message]).toEqual(['42501', 'STEP_UP_NOT_CONSUMED_IN_TX']);
+      expect(rowOf(id)).toBe(before);
+      expect(auditCount(id)).toBe(audits);
+      // CONTROL: the right admin and the right action succeed on the same obligation
+      await resolve(id, CLAIM);
+      expect(auditCount(id)).toBe(audits + 1);
     });
 
     it('CLAIM when already claimed; ABORT when not claimed; SETTLE when not claimed', async () => {

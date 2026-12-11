@@ -118,8 +118,8 @@ export class RolePermissionService {
         action: 'ROLE_PERMISSION_SET',
         targetType: 'ROLE_PERMISSION',
         targetId: `ROLE_PERMISSION:${p.capability}`,
-        before: auditState({ role_count: change.before.length, version: change.version - 1 }),
-        after: auditState({ role_count: change.after.length, version: change.version }),
+        before: auditState({ role_count: change.before.length, permission_version: change.version - 1 }),
+        after: auditState({ role_count: change.after.length, permission_version: change.version }),
         reason: p.reason,
       },
     };
@@ -158,8 +158,8 @@ export class RolePermissionService {
         action: 'ROLE_PERMISSIONS_RESET',
         targetType: 'ROLE_PERMISSION',
         targetId: 'ROLE_PERMISSION:*',
-        before: auditState({ version: p.expected_epoch }),
-        after: auditState({ version: out.epoch, changed_count: out.changed.length }),
+        before: auditState({ permission_version: p.expected_epoch }),
+        after: auditState({ permission_version: out.epoch, changed_count: out.changed.length }),
         reason: p.reason,
       },
     };

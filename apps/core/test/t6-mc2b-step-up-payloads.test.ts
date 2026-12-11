@@ -87,7 +87,7 @@ const FIXTURES: Readonly<Record<StepUpActionName, Record<string, unknown>>> = {
   WIKI_CRAWL_TARGET_UPSERT: {
     request_id: UUID,
     kind: 'CRAWL_TARGET_UPSERT',
-    target_key: 'pl.pw.admissions',
+    target_key: 'pw-edu-pl:admissions:2027-fall',
     country_iso2: 'PL',
     layer_hint: 'UNIVERSITY',
     seed_urls: ['https://pw.edu.pl/admissions'],
@@ -102,7 +102,7 @@ const FIXTURES: Readonly<Record<StepUpActionName, Record<string, unknown>>> = {
   WIKI_CRAWL_TRIGGER: {
     request_id: UUID,
     kind: 'CRAWL_RUN_TRIGGER',
-    target_key: 'pl.pw.admissions',
+    target_key: 'pw-edu-pl:admissions:2027-fall',
     mode: 'CRAWL_ONLY',
     reason: REASON,
   },
