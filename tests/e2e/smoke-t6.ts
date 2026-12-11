@@ -15,6 +15,8 @@
  *   s5 (M-B1) the counselor over the real surfaces: a grounded Telegram answer, an injected card whose leaking drafts are blocked (static fallback), human takeover
  *            short-circuiting the model (replay cassettes synthesized from the exact calls; the hedge and the quotas are proved by the IT)
  *   s7 (M-C1) the ops-api as a second process: enrollment CLI + soft authenticator -> WebAuthn login -> action-bound step-up (takeover) -> audit -> logout
+ *   s8 (M-C2b) the permission table (8a-8e) and the crawler chain of G9 over the ops-api and the wiki-curator `serve-requests`: allow-list host -> bound crawl target -> CRAWL_ONLY (stored
+ *            snapshots) -> `crawler.paused` -> DB-driven SEASONAL_BUILD; tampered requests are one REJECTED_STEP_UP and one P1 each (support/smoke-t6-s8.ts)
  *   s6 (M-B2) fb + tel over the real core process: signed prompt, scrubbed comment, single-use parent cookie (410), the 3 s drain as `telemetry_writer`,
  *            413 / 400 gates, PTN (parent session, killed by PAID), analytics opt-out
  */
@@ -76,6 +78,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { OPS_ADMIN_CLI, OPS_ORIGIN, OpsApiProcess, opsAdminCliEnv, opsApi } from './support/smoke-ops.js';
+import { stageS8 } from './support/smoke-t6-s8.js';
 
 type CreationOptions = Parameters<SoftAuthenticator['register']>[0];
 type RequestOptions = Parameters<SoftAuthenticator['assert']>[0];
@@ -2005,6 +2008,7 @@ const STAGES: ReadonlyArray<{ readonly id: string; readonly run: () => Promise<v
   { id: 's5', run: stageS5 },
   { id: 's6', run: stageS6 },
   { id: 's7', run: stageS7 },
+  { id: 's8', run: stageS8 },
 ];
 
 async function main(): Promise<void> {

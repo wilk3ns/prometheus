@@ -55,10 +55,10 @@ export class OpsApiProcess {
   private tail = '';
   private readonly proc: ChildProcess;
 
-  private constructor() {
+  private constructor(extraEnv: NodeJS.ProcessEnv) {
     this.proc = spawn(process.execPath, [OPS_ENTRY], {
       cwd: ROOT,
-      env: opsApiEnv(),
+      env: { ...opsApiEnv(), ...extraEnv },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     const keep = (d: Buffer): void => {
@@ -74,10 +74,11 @@ export class OpsApiProcess {
   }
   private stopped = false;
 
-  static async start(): Promise<OpsApiProcess> {
+  /** `extraEnv` overrides the smoke's defaults (s8 turns the local fixture exemption on, as the curator's `smoke:t1` does). */
+  static async start(extraEnv: NodeJS.ProcessEnv = {}): Promise<OpsApiProcess> {
     if (await opsPortInUse())
       throw new StepFailed(`port ${OPS_PORT} is already in use before the ops-api started`);
-    return new OpsApiProcess();
+    return new OpsApiProcess(extraEnv);
   }
 
   get output(): string {
@@ -109,14 +110,27 @@ export async function opsApi(
   path: string,
   init: { token?: string; body?: unknown } = {},
 ): Promise<Reply> {
-  const res = await fetch(`${OPS_BASE}${path}`, {
-    method,
-    headers: {
-      'content-type': 'application/json',
-      ...(init.token === undefined ? {} : { authorization: `Bearer ${init.token}` }),
-    },
-    ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${OPS_BASE}${path}`, {
+      method,
+      headers: {
+        'content-type': 'application/json',
+        // DIAGNOSED (s7.4 / s8 `fetch failed`, cause ECONNRESET): the ops-api's keep-alive socket idles out after 5 s, and this process blocks its event loop in
+        // `spawnSync` (docker psql) between requests, so undici cannot see the close and reuses the dead socket. One connection per request avoids the race.
+        connection: 'close',
+        ...(init.token === undefined ? {} : { authorization: `Bearer ${init.token}` }),
+      },
+      ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+    });
+  } catch (error) {
+    // undici's bare `fetch failed` hides the socket error that explains it (a keep-alive connection the server closed, a refused connect, a reset)
+    const cause = error instanceof Error && error.cause instanceof Error ? error.cause : undefined;
+    const code = (cause as { code?: string } | undefined)?.code ?? 'no code';
+    throw new StepFailed(
+      `ops-api ${method} ${path}: ${error instanceof Error ? error.message : String(error)} (cause: ${cause?.name ?? 'none'} ${code} ${cause?.message ?? ''})`,
+    );
+  }
   const text = await res.text();
   return {
     status: res.status,
