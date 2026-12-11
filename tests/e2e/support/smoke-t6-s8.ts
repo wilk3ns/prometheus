@@ -156,15 +156,23 @@ export async function stageS8(): Promise<void> {
     );
     await step('s8.1 start the ops-api (fixture exemption on) and log all five roles in', async () => {
       await ops.waitHealthy(30_000);
+      // the ops-api allows 10 ceremonies per minute per address and s7 has just used some: wait out a 429 instead of failing on the rate limit
+      const throttled = async (call: () => Promise<Reply>): Promise<Reply> => {
+        for (let attempt = 0; ; attempt += 1) {
+          const reply = await call();
+          if (reply.status !== 429 || attempt >= 8) return reply;
+          await sleep(10_000);
+        }
+      };
       for (const admin of admins.values()) {
         const options = expectStatus(
-          await opsApi('POST', '/api/v1/admin/auth/login/options'),
+          await throttled(() => opsApi('POST', '/api/v1/admin/auth/login/options')),
           200,
           'login options',
         );
         const assertion = admin.auth.assert(options.body as unknown as RequestOptions, OPS_ORIGIN);
         const verify = expectStatus(
-          await opsApi('POST', '/api/v1/admin/auth/login/verify', { body: { assertion } }),
+          await throttled(() => opsApi('POST', '/api/v1/admin/auth/login/verify', { body: { assertion } })),
           200,
           'login',
         );
