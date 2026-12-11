@@ -149,11 +149,24 @@ describe('[T6-M-C2b][G8] the curator re-verifies a backoffice request', () => {
       const c = build({ payload });
       expect(await refused({ ...c, request: { ...c.request, id } })).toBe('REJECTED_INVALID:PAYLOAD_SCHEMA');
     });
-    it('a request_id that is not the row id is REJECTED_INVALID', async () => {
+    it('a request_id that is not the row id is REJECTED_STEP_UP with a P1 (R1: the ops-api re-homed a valid proof on another row)', async () => {
       const c = build();
-      expect(await refused({ ...c, request: { ...c.request, id: randomUUID() } })).toBe(
-        'REJECTED_INVALID:REQUEST_ID_MISMATCH',
-      );
+      const v = await verify({ ...c, request: { ...c.request, id: randomUUID() } });
+      expect(v).toMatchObject({
+        ok: false,
+        outcome: 'REJECTED_STEP_UP',
+        detail: 'REQUEST_ID_MISMATCH',
+        raiseTicket: true,
+      });
+    });
+    it('a smuggled key is REJECTED_INVALID and raises no ticket (b2: the signature covers these bytes, they are just not a payload the action accepts)', async () => {
+      const id = randomUUID();
+      const c = build({ payload: { ...payloadOf(id), smuggled: true } });
+      expect(await verify({ ...c, request: { ...c.request, id } })).toMatchObject({
+        ok: false,
+        outcome: 'REJECTED_INVALID',
+        raiseTicket: false,
+      });
     });
   });
 

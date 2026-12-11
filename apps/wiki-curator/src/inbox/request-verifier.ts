@@ -108,14 +108,11 @@ export async function verifyRequest(
     return reject('REJECTED_ROLE', 'ALLOWLIST_IS_SUPER_ADMIN_ONLY', false);
   if (!evidence.roleMayRunAction) return reject('REJECTED_ROLE', 'CAPABILITY_NOT_GRANTED', false);
 
-  // (b) the bytes: what is stored hashes to what the row, and what the challenge, claim. A mismatch means the payload was changed after it was signed.
+  // (b1) integrity, REJECTED_STEP_UP + P1 (COMM-ARCH-T6-OPTION-B section 4 G8, architect MC2B-PART2 R1): the stored bytes hash to what the row claims, the row is the
+  // request the payload names, and the challenge the admin signed covers this very hash. A mismatch means the payload or the row was changed after it was signed.
   const hash = payloadSha256(request.payload);
   if (hash !== request.payloadSha256) return reject('REJECTED_STEP_UP', 'PAYLOAD_HASH_MISMATCH');
-  const parsed = STEP_UP_ACTIONS[action].payload.safeParse(request.payload);
-  if (!parsed.success) return reject('REJECTED_INVALID', 'PAYLOAD_SCHEMA', false);
-  if (payloadSha256(parsed.data) !== hash) return reject('REJECTED_INVALID', 'PAYLOAD_NOT_CANONICAL', false);
-  if ((parsed.data as { request_id?: string }).request_id !== request.id)
-    return reject('REJECTED_INVALID', 'REQUEST_ID_MISMATCH', false);
+  if (request.payload['request_id'] !== request.id) return reject('REJECTED_STEP_UP', 'REQUEST_ID_MISMATCH');
 
   // (c) the challenge: it exists, was made for THIS admin, action and payload, and was consumed in the very transaction that queued the request
   const challenge = evidence.challenge;
@@ -129,6 +126,11 @@ export async function verifyRequest(
     challenge.consumedAt.getTime() !== request.createdAt.getTime()
   )
     return reject('REJECTED_STEP_UP', 'CHALLENGE_MISMATCH');
+
+  // (b2) validity, REJECTED_INVALID and no ticket: the hashes agree and the signature covers these bytes, but they are not a payload the action accepts
+  const parsed = STEP_UP_ACTIONS[action].payload.safeParse(request.payload);
+  if (!parsed.success) return reject('REJECTED_INVALID', 'PAYLOAD_SCHEMA', false);
+  if (payloadSha256(parsed.data) !== hash) return reject('REJECTED_INVALID', 'PAYLOAD_NOT_CANONICAL', false);
 
   // (d) the signature, checked again against the stored public key: the credential is the admin's own, not revoked, and the assertion is for this challenge,
   // this relying party and this origin (the verifier port requires UP and UV). The curator never advances the counter: it only refuses an assertion that
