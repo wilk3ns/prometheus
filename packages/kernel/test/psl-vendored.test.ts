@@ -3,16 +3,14 @@ import { validateAllowlistHost } from '../src/index.js';
 import { PSL_ICANN_RULES, PSL_PRIVATE_RULES, PSL_SOURCE } from '../src/psl/psl-data.js';
 
 /**
- * [T6 M-C2b][R3] the vendored list itself. Skipped while public_suffix_list.dat is not vendored (psl-data.ts is the placeholder); the day it is generated
- * these rows measure the real list against the false negatives of the embedded approximation.
+ * [T6 M-C2b][R3] the vendored list itself. These rows measure the real list against the false negatives of the retired embedded approximation.
  */
-const vendored = PSL_ICANN_RULES.length > 0;
 const refusal = (host: string): string | undefined => {
   const v = validateAllowlistHost(host, { publicBaseDomain: 'prometheus.example.org' });
   return v.ok ? undefined : v.code;
 };
 
-describe.skipIf(!vendored)('[T6-M-C2b][G8] the vendored Public Suffix List', () => {
+describe('[T6-M-C2b][G8] the vendored Public Suffix List', () => {
   it('has both sections and a header', () => {
     expect(PSL_ICANN_RULES.length).toBeGreaterThan(5000);
     expect(PSL_PRIVATE_RULES.length).toBeGreaterThan(1000);
@@ -29,6 +27,7 @@ describe.skipIf(!vendored)('[T6-M-C2b][G8] the vendored Public Suffix List', () 
   it.each(['herokuapp.com', 'web.app', 'firebaseapp.com', 'blogspot.com', 'r2.dev', 'onrender.com'])(
     'a tenant under %s is shared hosting',
     (suffix) => {
+      expect(refusal(suffix)).toBe('HOST_PUBLIC_SUFFIX');
       expect(refusal(`tenant.${suffix}`)).toBe('HOST_SHARED_HOSTING');
     },
   );
