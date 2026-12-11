@@ -360,6 +360,49 @@ describe('[HIGH-2] per-URL and per-target failure isolation', () => {
     expect(repo.crawled).toHaveLength(1); // markTargetCrawled still runs
   });
 
+  it('[G8] the kill switch is asked before EVERY fetch: a crawl told to stop after one page returns what it has, marked halted and NOT marked crawled; CONTROL: never told to stop, it fetches both and marks the target', async () => {
+    const pages = {
+      'https://pw.edu.pl/one': (u: string) => html(u, `<p>${longText(40)}</p>`),
+      'https://pw.edu.pl/two': (u: string) => html(u, `<p>${longText(40)}</p>`),
+    };
+    const seeds = ['https://pw.edu.pl/one', 'https://pw.edu.pl/two'];
+    const build = () => {
+      const repo = new MemoryRepo();
+      const runner = new CrawlRunner({
+        capture: {
+          allowlist,
+          http: new ScriptedHttp(pages),
+          renderer: new ScriptedRenderer(() => {
+            throw new Error('no JS render in this test');
+          }),
+          pdf: twoPagePdf,
+          html: inProcessHtml(allowlist),
+        },
+        snapshots: new SnapshotStore(new MemoryBlobStore(), repo, ids(), clock),
+        selector: new KeywordLinkSelector(),
+        repo,
+        clock,
+      });
+      return { repo, runner };
+    };
+    const stopping = build();
+    let asked = 0;
+    const halted = await stopping.runner.crawl(target({ seedUrls: seeds }), {
+      shouldContinue: () => Promise.resolve(++asked <= 1),
+    });
+    expect(halted.halted).toBe(true);
+    expect(halted.outcomes.map((o) => o.url)).toEqual(['https://pw.edu.pl/one']);
+    expect(asked).toBe(2);
+    expect(stopping.repo.crawled).toHaveLength(0);
+    const calm = build();
+    const done = await calm.runner.crawl(target({ seedUrls: seeds }), {
+      shouldContinue: () => Promise.resolve(true),
+    });
+    expect(done.halted).toBe(false);
+    expect(done.outcomes).toHaveLength(2);
+    expect(calm.repo.crawled).toHaveLength(1);
+  });
+
   it('a PDF extractor that throws a non-PdfExtractionError is isolated too', async () => {
     const http = new ScriptedHttp({
       'https://pw.edu.pl/a.pdf': pdf,

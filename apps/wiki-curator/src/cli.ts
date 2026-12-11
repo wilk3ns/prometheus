@@ -9,6 +9,7 @@ import {
   openCurator,
   openDurableCurator,
   openModelRouter,
+  openRequestServices,
   openRuntime,
   openWikiServices,
   type CuratorRuntime,
@@ -40,6 +41,8 @@ const USAGE = `usage:
                               [--activate] --actor <admin_handle> --reason "<>= 20 chars>"
   wiki-curator serve-verify-requests [--once]
                               (long-running: starts WF-03 for the BASELINE nodes the core's Blueprint compiler waits on)
+  wiki-curator serve-requests [--once]
+                              (long-running: re-verifies and applies the backoffice requests, then drives the queued crawl runs)
   wiki-curator revalidate-quarantined --actor <admin_handle> --reason "<>= 10 chars>" [--layer <LAYER>]
                               [--node-id <KEY>] [--season <YYYY-FALL>] [--dry-run]
   wiki-curator eval-wiki-live [--target <program target_key>]   (AI_MODE=live only; dry run, writes nothing)`;
@@ -268,6 +271,39 @@ async function main(argv: readonly string[]): Promise<void> {
         process.once('SIGINT', () => stop.abort());
         process.once('SIGTERM', () => stop.abort());
         await server.serve(stop.signal);
+      } finally {
+        await durable.close();
+      }
+    });
+    return;
+  }
+
+  if (command === 'serve-requests') {
+    await withWiki(async (runtime, services) => {
+      const router = await openModelRouter(runtime, loadAiConfig(process.env));
+      const durable = await openDurableCurator(runtime, services, router);
+      try {
+        const { processor, executor } = openRequestServices(runtime, services, durable);
+        const tick = async () => ({ inbox: await processor.tick(), runs: await executor.tick() });
+        if (values.once) {
+          console.log(JSON.stringify({ command: 'serve-requests', ...(await tick()) }));
+          return;
+        }
+        const stop = new AbortController();
+        process.once('SIGINT', () => stop.abort());
+        process.once('SIGTERM', () => stop.abort());
+        while (!stop.signal.aborted) {
+          try {
+            await tick();
+          } catch (error) {
+            logEvent({
+              event: 'WIKI_REQUEST_TICK_FAILED',
+              severity: 'P1',
+              error: error instanceof Error ? error.name : 'unknown',
+            });
+          }
+          await new Promise((resolve) => setTimeout(resolve, 2_000));
+        }
       } finally {
         await durable.close();
       }

@@ -1,0 +1,396 @@
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { connectAs, type Database } from '@prometheus/db';
+import { adminSql, itConnection } from '@prometheus/db/testing';
+import type { CrawlResult } from '../src/crawler/crawl-runner.js';
+import { CrawlRunExecutor, type CrawlRunLimits, type CrawlRunWork } from '../src/ops/crawl-run-executor.js';
+import { KyselyCrawlRunStore } from '../src/persistence/kysely-crawl-run-store.js';
+import { KyselyWikiRepository } from '../src/persistence/kysely-wiki-repository.js';
+import { asMigrator } from './support/ops-staging.js';
+
+/**
+ * [T6-M-C2b][option-B memo section 3.2 (throttles, kill switch, budget guards) and section 4 G8][guardrails: G8 `crawler.paused` halts a crawl run to PAUSED]
+ * the crawl-run executor over the REAL `wiki.crawl_run` as `wiki_writer`, with a scripted crawl and baseline (no network, no model). Every limit has the failing
+ * control that shows the assertion is not vacuous.
+ */
+vi.setConfig({ testTimeout: 300_000 });
+
+describe('[T6-M-C2b] crawl-run executor', () => {
+  let db: Database;
+  let store: KyselyCrawlRunStore;
+  const created: string[] = [];
+  const seasons: string[] = [];
+  const keys: string[] = [];
+  const logs: Record<string, unknown>[] = [];
+  const setFlag = (key: string, on: boolean): void => {
+    asMigrator(`UPDATE ops.system_feature_flag SET enabled = ${on} WHERE flag_key = '${key}'`);
+  };
+
+  const report = (key: string, fetched = 1, halted = false): CrawlResult => ({
+    halted,
+    targetKey: key,
+    startedAt: new Date().toISOString(),
+    finishedAt: new Date().toISOString(),
+    fetchedCount: fetched,
+    blockedProxyRequestsCount: 0,
+    outcomes: Array.from({ length: fetched }, (_, i) => ({
+      status: 'NOT_FETCHED' as const,
+      url: `https://example.edu.pl/${i}`,
+      depth: 0,
+      reason: 'DISALLOWED_HOST' as const,
+      detail: 'scripted',
+    })),
+  });
+
+  class ScriptedWork implements CrawlRunWork {
+    readonly crawled: string[] = [];
+    readonly baselines: Array<{ season: string; batch: string; targets: number }> = [];
+    crawlImpl: (key: string, shouldContinue: () => Promise<boolean>) => Promise<CrawlResult> = (key) =>
+      Promise.resolve(report(key));
+    crawl(target: { targetKey: string }, shouldContinue: () => Promise<boolean>): Promise<CrawlResult> {
+      this.crawled.push(target.targetKey);
+      return this.crawlImpl(target.targetKey, shouldContinue);
+    }
+    baseline(season: string, batch: string, specs: readonly unknown[]) {
+      this.baselines.push({ season, batch, targets: specs.length });
+      return Promise.resolve({ workflowId: batch, season, targets: [] });
+    }
+    verify(): never {
+      throw new Error('not used by these tests');
+    }
+  }
+
+  const executor = (work: CrawlRunWork, limits?: Partial<CrawlRunLimits>) =>
+    new CrawlRunExecutor({
+      store,
+      work,
+      now: () => new Date(),
+      log: (e) => void logs.push(e),
+      ...(limits === undefined ? {} : { limits }),
+    });
+
+  const target = (opts: { bound?: boolean; season?: string; country?: string } = {}): string => {
+    const key = `it:${randomUUID().slice(0, 8)}:2027-fall`;
+    keys.push(key);
+    const bound = opts.bound ?? true;
+    adminSql(
+      `INSERT INTO wiki.crawl_target (id, target_key, country_iso2, layer_hint, seed_urls_json, max_depth, max_pages, bound_layer, bound_node_key, season)
+       VALUES ('${randomUUID()}', '${key}', '${opts.country ?? 'PL'}', 'UNIVERSITY', '["https://example.edu.pl/"]', 1, 5,
+               ${bound ? "'UNIVERSITY'" : 'NULL'}, ${bound ? `'node-${key}'` : 'NULL'}, ${opts.season === undefined ? 'NULL' : `'${opts.season}'`})`,
+    );
+    return key;
+  };
+  const queue = (
+    over: {
+      kind?: 'CRAWL_TARGET' | 'SEASONAL_BUILD';
+      mode?: string;
+      key?: string | null;
+      season?: string | null;
+      country?: string | null;
+    } = {},
+  ): string => {
+    const id = randomUUID();
+    created.push(id);
+    const kind = over.kind ?? 'CRAWL_TARGET';
+    adminSql(
+      `INSERT INTO wiki.crawl_run (id, run_kind, mode, target_key, season, country_iso2, status)
+       VALUES ('${id}', '${kind}', '${over.mode ?? (kind === 'SEASONAL_BUILD' ? 'SEASONAL_BASELINE' : 'CRAWL_ONLY')}',
+               ${over.key === null || over.key === undefined ? 'NULL' : `'${over.key}'`}, ${over.season === undefined || over.season === null ? 'NULL' : `'${over.season}'`},
+               ${over.country === undefined || over.country === null ? 'NULL' : `'${over.country}'`}, 'QUEUED')`,
+    );
+    return id;
+  };
+  const row = (id: string): string =>
+    adminSql(
+      `SELECT status || ':' || coalesce(error_code, '-') || ':' || (started_at IS NOT NULL) || ':' || (finished_at IS NOT NULL) FROM wiki.crawl_run WHERE id = '${id}'`,
+    );
+  const status = (id: string): string => adminSql(`SELECT status FROM wiki.crawl_run WHERE id = '${id}'`);
+  let pausedBefore = 'f';
+
+  beforeAll(async () => {
+    pausedBefore = adminSql(`SELECT enabled FROM ops.system_feature_flag WHERE flag_key = 'crawler.paused'`);
+    db = await connectAs('wiki_writer', itConnection('wiki_writer'));
+    store = new KyselyCrawlRunStore(db, new KyselyWikiRepository(db));
+    // drain what earlier files left queued: this file reasons about its own runs only
+    adminSql(
+      `UPDATE wiki.crawl_run SET status = 'FAILED', error_code = 'IT_DRAINED' WHERE status IN ('QUEUED', 'RUNNING')`,
+    );
+    setFlag('crawler.paused', false);
+    setFlag('scale_pause', false);
+  });
+  afterAll(async () => {
+    setFlag('crawler.paused', pausedBefore === 't');
+    setFlag('scale_pause', false);
+    // one round trip: the runs, the targets (named by key or by season) and the budgets this file made
+    const list = (xs: readonly string[]): string =>
+      xs.length === 0 ? "''" : xs.map((x) => `'${x}'`).join(', ');
+    adminSql(
+      `DELETE FROM wiki.crawl_run WHERE id IN (${list(created)}) OR target_key IN (${list(keys)}) OR season IN (${list(seasons)});
+       DELETE FROM wiki.crawl_target WHERE target_key IN (${list(keys)}) OR season IN (${list(seasons)});
+       DELETE FROM econ.call_budget WHERE call_key LIKE 'baseline:it:%'`,
+    );
+    await db?.destroy();
+  }, 300_000);
+
+  describe('states and the kill switch (G8)', () => {
+    it('QUEUED -> RUNNING -> SUCCEEDED: the run is RUNNING while it crawls, then carries its counts and both timestamps', async () => {
+      const key = target();
+      const id = queue({ key });
+      const work = new ScriptedWork();
+      let during = '';
+      work.crawlImpl = (k) => {
+        during = status(id);
+        return Promise.resolve(report(k, 3));
+      };
+      const out = await executor(work).tick();
+      expect(out.started).toBe(1);
+      expect(during).toBe('RUNNING');
+      expect(row(id)).toBe('SUCCEEDED:-:true:true');
+      expect(
+        adminSql(
+          `SELECT fetched_count || ',' || not_fetched_count || ',' || targets_processed FROM wiki.crawl_run WHERE id = '${id}'`,
+        ),
+      ).toBe('3,3,1');
+    });
+
+    it('[G8] crawler.paused set before the run starts ends it PAUSED / CRAWLER_PAUSED without a single fetch; CONTROL: the same run with the switch off succeeds', async () => {
+      const key = target();
+      const id = queue({ key });
+      const work = new ScriptedWork();
+      setFlag('crawler.paused', true);
+      try {
+        const out = await executor(work).tick();
+        expect(out.paused).toBeGreaterThanOrEqual(1);
+        expect(row(id)).toBe('PAUSED:CRAWLER_PAUSED:false:true');
+        expect(work.crawled).not.toContain(key);
+      } finally {
+        setFlag('crawler.paused', false);
+      }
+      const control = queue({ key });
+      await executor(work).tick();
+      expect(row(control)).toBe('SUCCEEDED:-:true:true');
+      expect(work.crawled).toContain(key);
+    });
+
+    it('[G8] crawler.paused flipped WHILE a run is crawling halts it to PAUSED between URLs, keeping what it had fetched; CONTROL: nobody flips it and the run succeeds', async () => {
+      const key = target();
+      const id = queue({ key });
+      const work = new ScriptedWork();
+      work.crawlImpl = async (k, shouldContinue) => {
+        expect(await shouldContinue()).toBe(true); // URL 1: the switch is off
+        setFlag('crawler.paused', true); // the founder pulls the switch
+        const second = await shouldContinue(); // URL 2: the executor must see it
+        return report(k, 1, !second);
+      };
+      try {
+        await executor(work).tick();
+        expect(row(id)).toBe('PAUSED:CRAWLER_PAUSED:true:true');
+        expect(adminSql(`SELECT fetched_count FROM wiki.crawl_run WHERE id = '${id}'`)).toBe('1');
+      } finally {
+        setFlag('crawler.paused', false);
+      }
+      const control = queue({ key });
+      const calm = new ScriptedWork();
+      calm.crawlImpl = async (k, shouldContinue) => {
+        expect(await shouldContinue()).toBe(true);
+        expect(await shouldContinue()).toBe(true);
+        return report(k, 2);
+      };
+      await executor(calm).tick();
+      expect(row(control)).toBe('SUCCEEDED:-:true:true');
+    });
+
+    it('a run that crawls a target that is gone (or unknown) FAILS with TARGET_UNKNOWN and an error that throws FAILS with RUN_ERROR; neither leaves it RUNNING', async () => {
+      const missing = queue({ key: 'it:no-such-target:2027-fall' });
+      const key = target();
+      const broken = queue({ key });
+      const work = new ScriptedWork();
+      work.crawlImpl = () => Promise.reject(new Error('boom'));
+      await executor(work).tick();
+      expect(row(missing)).toBe('FAILED:TARGET_UNKNOWN:true:true');
+      expect(row(broken)).toBe('FAILED:RUN_ERROR:true:true');
+    });
+
+    it('a RUNNING run that has not moved for 30 minutes belongs to a dead process: FAILED / RUN_ABANDONED; CONTROL: a fresh RUNNING run is untouched', async () => {
+      const stale = queue({ key: target() });
+      const fresh = queue({ key: target() });
+      adminSql(
+        `UPDATE wiki.crawl_run SET status = 'RUNNING', started_at = now() - interval '31 minutes', updated_at = now() - interval '31 minutes' WHERE id = '${stale}'`,
+      );
+      adminSql(
+        `UPDATE wiki.crawl_run SET status = 'RUNNING', started_at = now(), updated_at = now() WHERE id = '${fresh}'`,
+      );
+      const out = await executor(new ScriptedWork()).tick();
+      expect(out.abandoned).toBe(1);
+      expect(row(stale)).toBe('FAILED:RUN_ABANDONED:true:true');
+      expect(status(fresh)).toBe('RUNNING');
+      adminSql(`UPDATE wiki.crawl_run SET status = 'SUCCEEDED' WHERE id = '${fresh}'`);
+    });
+  });
+
+  describe('concurrency limits (admitted in the database under an advisory lock)', () => {
+    /** Queues `n` runs whose crawls block until released; returns what a tick sees while they are held. */
+    async function held(
+      n: number,
+      kind: 'CRAWL_TARGET' | 'SEASONAL_BUILD',
+      limits?: Partial<CrawlRunLimits>,
+    ) {
+      const ids: string[] = [];
+      for (let i = 0; i < n; i += 1) {
+        if (kind === 'CRAWL_TARGET') ids.push(queue({ key: target() }));
+        else {
+          const season = `20${40 + Math.floor(Math.random() * 59)}-FALL`;
+          seasons.push(season);
+          target({ season });
+          ids.push(queue({ kind, season }));
+        }
+      }
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const work = new ScriptedWork();
+      work.crawlImpl = async (k) => {
+        await gate;
+        return report(k);
+      };
+      const ticking = executor(work, limits).tick();
+      const deadline = Date.now() + 15_000;
+      while (ids.filter((id) => status(id) === 'RUNNING').length < Math.min(n, 3) && Date.now() < deadline)
+        await new Promise((r) => setTimeout(r, 100));
+      await new Promise((r) => setTimeout(r, 300));
+      const running = ids.filter((id) => status(id) === 'RUNNING').length;
+      const queued = ids.filter((id) => status(id) === 'QUEUED').length;
+      release();
+      await ticking;
+      return { ids, running, queued };
+    }
+
+    it('at most 2 CRAWL_TARGET runs at once: of 3 queued, 2 run and 1 waits (and runs on the next tick); CONTROL: with the limit lifted to 3 all three run', async () => {
+      const limited = await held(3, 'CRAWL_TARGET');
+      expect([limited.running, limited.queued]).toEqual([2, 1]);
+      await executor(new ScriptedWork()).tick();
+      expect(limited.ids.map(status)).toEqual(['SUCCEEDED', 'SUCCEEDED', 'SUCCEEDED']);
+      const lifted = await held(3, 'CRAWL_TARGET', { maxConcurrentCrawlTarget: 3 });
+      expect([lifted.running, lifted.queued]).toEqual([3, 0]);
+    });
+
+    it('at most 1 SEASONAL_BUILD at once: of 2 queued, 1 runs and 1 waits; CONTROL: with the limit lifted to 2 both run', async () => {
+      const limited = await held(2, 'SEASONAL_BUILD');
+      expect([limited.running, limited.queued]).toEqual([1, 1]);
+      await executor(new ScriptedWork()).tick();
+      const lifted = await held(2, 'SEASONAL_BUILD', { maxConcurrentSeasonalBuild: 2 });
+      expect([lifted.running, lifted.queued]).toEqual([2, 0]);
+    });
+  });
+
+  describe('SEASONAL_BUILD from the database (zero CLI flags)', () => {
+    const season = `20${60 + Math.floor(Math.random() * 39)}-SPRING`;
+    const bulk = (n: number, s: string): void => {
+      seasons.push(s);
+      adminSql(
+        `INSERT INTO wiki.crawl_target (id, target_key, country_iso2, layer_hint, seed_urls_json, max_depth, max_pages, bound_layer, bound_node_key, season)
+         SELECT gen_random_uuid(), 'it:bulk-' || '${s}' || '-' || lpad(i::text, 3, '0') || ':2027-fall', 'PL', 'UNIVERSITY', '["https://example.edu.pl/"]', 1, 5, 'UNIVERSITY', 'bulk-node-' || i, '${s}'
+           FROM generate_series(1, ${n}) i`,
+      );
+    };
+
+    it('at most 100 targets per batch: 101 bound targets crawl 100, defer 1 and hand WF-19 exactly 100 specs; CONTROL: the same season with the batch lifted to 101 crawls all of them', async () => {
+      bulk(101, season);
+      const id = queue({ kind: 'SEASONAL_BUILD', season });
+      const work = new ScriptedWork();
+      await executor(work).tick();
+      expect(status(id)).toBe('SUCCEEDED');
+      expect(work.crawled).toHaveLength(100);
+      expect(work.baselines).toEqual([{ season, batch: id, targets: 100 }]);
+      expect(
+        adminSql(
+          `SELECT summary_json ->> 'targets_deferred' || ',' || targets_processed FROM wiki.crawl_run WHERE id = '${id}'`,
+        ),
+      ).toBe('1,100');
+      const control = queue({ kind: 'SEASONAL_BUILD', season });
+      const all = new ScriptedWork();
+      await executor(all, { maxTargetsPerSeasonalBatch: 101 }).tick();
+      expect(all.crawled).toHaveLength(101);
+      expect(
+        adminSql(`SELECT summary_json ->> 'targets_deferred' FROM wiki.crawl_run WHERE id = '${control}'`),
+      ).toBe('0');
+    });
+
+    it('[G8] crawler.paused between targets halts the season build to PAUSED with the targets it finished; no baseline is started', async () => {
+      const s = `20${20 + Math.floor(Math.random() * 39)}-FALL`;
+      bulk(5, s);
+      const id = queue({ kind: 'SEASONAL_BUILD', season: s });
+      const work = new ScriptedWork();
+      work.crawlImpl = (k) => {
+        if (work.crawled.length === 2) setFlag('crawler.paused', true);
+        return Promise.resolve(report(k));
+      };
+      try {
+        await executor(work).tick();
+      } finally {
+        setFlag('crawler.paused', false);
+      }
+      expect(row(id)).toBe('PAUSED:CRAWLER_PAUSED:true:true');
+      expect(adminSql(`SELECT targets_processed FROM wiki.crawl_run WHERE id = '${id}'`)).toBe('2');
+      expect(work.crawled).toHaveLength(2);
+      expect(work.baselines).toEqual([]);
+    });
+
+    it('a season with no bound target FAILS with NO_BOUND_TARGETS (a model never picks a node)', async () => {
+      const s = `20${20 + Math.floor(Math.random() * 39)}-SPRING`;
+      const id = queue({ kind: 'SEASONAL_BUILD', season: s });
+      await executor(new ScriptedWork()).tick();
+      expect(row(id)).toBe('FAILED:NO_BOUND_TARGETS:true:true');
+    });
+  });
+
+  describe('the spend gate before any LLM mode', () => {
+    it('BASELINE_EXTRACT is FAILED / SCALE_PAUSED while the spend breaker holds scale_pause, and nothing is fetched or extracted; CONTROL: crawl-only ignores it and the extract runs once it is lifted', async () => {
+      const key = target();
+      const season = '2027-FALL';
+      const blocked = queue({ key, mode: 'BASELINE_EXTRACT', season });
+      const crawlOnly = queue({ key: target() });
+      const work = new ScriptedWork();
+      setFlag('scale_pause', true);
+      try {
+        await executor(work).tick();
+        expect(row(blocked)).toBe('FAILED:SCALE_PAUSED:true:true');
+        expect(work.baselines).toEqual([]);
+        expect(row(crawlOnly)).toBe('SUCCEEDED:-:true:true');
+        expect(work.crawled).not.toContain(key);
+      } finally {
+        setFlag('scale_pause', false);
+      }
+      const ok = queue({ key, mode: 'BASELINE_EXTRACT', season });
+      await executor(work).tick();
+      expect(row(ok)).toBe('SUCCEEDED:-:true:true');
+      expect(work.baselines).toEqual([{ season, batch: ok, targets: 1 }]);
+    });
+
+    it('BASELINE_EXTRACT is FAILED / BUDGET_EXHAUSTED when the call budget of that target is already spent; CONTROL: a budget with room left does not block it', async () => {
+      const key = target();
+      const season = '2027-FALL';
+      const fill = (reserved: string): string =>
+        adminSql(`DELETE FROM econ.call_budget WHERE starts_with(call_key, 'baseline:${key}:');
+          INSERT INTO econ.call_budget (call_key, route, cap_usd, reserved_usd) VALUES ('baseline:${key}:wiki-baseline:x', 'RTE-wiki.baseline_extract', 0.5, ${reserved})`);
+      fill('0.5');
+      const spent = queue({ key, mode: 'BASELINE_EXTRACT', season });
+      const work = new ScriptedWork();
+      await executor(work).tick();
+      expect(row(spent)).toBe('FAILED:BUDGET_EXHAUSTED:true:true');
+      expect(work.baselines).toEqual([]);
+      fill('0.1');
+      const room = queue({ key, mode: 'BASELINE_EXTRACT', season });
+      await executor(work).tick();
+      expect(row(room)).toBe('SUCCEEDED:-:true:true');
+    });
+
+    it('an LLM mode on an unbound target is FAILED / TARGET_UNBOUND: the node is never chosen by a model', async () => {
+      const key = target({ bound: false });
+      const id = queue({ key, mode: 'BASELINE_EXTRACT', season: '2027-FALL' });
+      const work = new ScriptedWork();
+      await executor(work).tick();
+      expect(row(id)).toBe('FAILED:TARGET_UNBOUND:true:true');
+      expect(work.crawled).not.toContain(key);
+    });
+  });
+});
