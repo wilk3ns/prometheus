@@ -256,7 +256,9 @@ describe('[T6-M-C2b] flags, permission table and crawler controls over HTTP', ()
       trip('CB-05');
       const adminId = admin('SUPER_ADMIN').id;
       const direct = (challenge: string): string =>
-        q(`SET ROLE ops_api; SELECT econ.clear_breaker('CB-05', '${adminId}', '${challenge}')`);
+        q(
+          `SET ROLE ops_api; SELECT econ.clear_breaker('CB-05', 'a reason that was signed', '${adminId}', '${challenge}')`,
+        );
       expect(() => direct('a'.repeat(64))).toThrow(/STEP_UP_NOT_CONSUMED_IN_TX/);
       const spent = q(
         "SELECT step_up_challenge_sha256 FROM ops.admin_audit_log WHERE action = 'BREAKER_CLEAR' ORDER BY id DESC LIMIT 1",
@@ -450,6 +452,50 @@ describe('[T6-M-C2b] flags, permission table and crawler controls over HTTP', ()
       );
       expect(noop.status).toBe(200);
       expect(auditCount('ROLE_PERMISSIONS_RESET')).toBe(audits + 1);
+    });
+  });
+
+  describe('[RBAC IT 9] a reset racing a PUT', () => {
+    it('a PUT whose version went stale is 409 and a reset whose epoch was read BEFORE a concurrent PUT is 409 and changes nothing; CONTROL: with the fresh epoch the reset applies', async () => {
+      const row = (): { version: number; roles: string[] } => {
+        const [version = '1', roles = ''] = q(
+          "SELECT version || '|' || array_to_string(roles, ',') FROM ops.role_permission WHERE capability = 'OBS_FINANCE_READ'",
+        ).split('|');
+        return { version: Number(version), roles: roles.split(',') };
+      };
+      const epochOf = async (): Promise<number> =>
+        Number(
+          (await it$.request('GET', '/api/v1/admin/role-permissions', { token: tokenOf('SUPER_ADMIN') }))
+            .body['epoch'],
+        );
+      const reset = (epoch: number) =>
+        stepUp('SUPER_ADMIN', 'POST', '/api/v1/admin/role-permissions/reset', 'ROLE_PERMISSIONS_RESET', {
+          expected_epoch: epoch,
+          reason,
+        });
+      const start = row();
+      const epochRead = await epochOf(); // the reset was prepared against this view
+      const grant = (version: number) =>
+        stepUp(
+          'SUPER_ADMIN',
+          'PUT',
+          '/api/v1/admin/role-permissions/OBS_FINANCE_READ',
+          'ROLE_PERMISSION_SET',
+          {
+            capability: 'OBS_FINANCE_READ',
+            roles: [...new Set([...start.roles, 'WIKI_EDITOR'])].sort(),
+            expected_version: version,
+            reason,
+          },
+        );
+      expect((await grant(start.version)).status).toBe(200); // the concurrent PUT lands first
+      expect((await grant(start.version)).status).toBe(409); // a second PUT on the version it read
+      const raced = await reset(epochRead);
+      expect(raced.status).toBe(409);
+      expect(row().roles).toContain('WIKI_EDITOR'); // the stale reset changed nothing
+      const applied = await reset(await epochOf());
+      expect(applied.status, JSON.stringify(applied.body)).toBe(200);
+      expect(row().roles).not.toContain('WIKI_EDITOR');
     });
   });
 

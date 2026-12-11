@@ -136,7 +136,7 @@ export interface CuratorInboxPort {
 }
 
 /**
- * `BREAKER_CLEAR` (architect MC2B-PART2 R4): the economics module clears a RED / AMBER breaker inside the admin's transaction through `econ.clear_breaker`, which
+ * `BREAKER_CLEAR` (COMM-ARCH-T6-OPTION-B): the economics module clears a RED / AMBER breaker inside the admin's transaction through `econ.clear_breaker`, which
  * proves the step-up in the database. Implemented in `econ/infra`; the composition wires it, admin never imports econ. A refusal of the definer is a thrown
  * database error (the transaction is aborted and rolls back); `BreakerClearService` maps it.
  */

@@ -492,10 +492,26 @@ function assertMc2bCrawlerAdmin(db) {
   if (
     psql(
       db,
-      "SELECT has_function_privilege('ops_api_server', 'econ.clear_breaker(text,uuid,bpchar)', 'EXECUTE') AND NOT has_function_privilege('wiki_writer', 'econ.clear_breaker(text,uuid,bpchar)', 'EXECUTE')",
+      "SELECT has_function_privilege('ops_api_server', 'econ.clear_breaker(text,text,uuid,bpchar)', 'EXECUTE') AND NOT has_function_privilege('wiki_writer', 'econ.clear_breaker(text,text,uuid,bpchar)', 'EXECUTE') AND NOT has_function_privilege('public', 'econ.clear_breaker(text,text,uuid,bpchar)', 'EXECUTE')",
     ) !== 't'
   )
-    fail('econ.clear_breaker(text,uuid,char) must be EXECUTE for ops_api only');
+    fail('econ.clear_breaker(text,text,uuid,char) must be EXECUTE for ops_api only');
+  if (
+    psql(
+      db,
+      "SELECT has_function_privilege('wiki_writer', 'econ.wiki_spend_gate()', 'EXECUTE') AND NOT has_function_privilege('public', 'econ.wiki_spend_gate()', 'EXECUTE') AND NOT has_function_privilege('ops_api_server', 'econ.wiki_spend_gate()', 'EXECUTE')",
+    ) !== 't'
+  )
+    fail('econ.wiki_spend_gate() must be EXECUTE for wiki_writer only');
+  if (psql(db, "SELECT to_regclass('econ.ix_call_budget_created_at') IS NOT NULL") !== 't')
+    fail('econ.ix_call_budget_created_at is missing');
+  if (
+    psql(
+      db,
+      "SELECT count(*) FROM pg_trigger WHERE tgrelid = 'wiki.crawl_run'::regclass AND tgname = 'trg_crawl_run_guard' AND NOT tgisinternal",
+    ) !== '1'
+  )
+    fail('wiki.crawl_run has no state-machine guard trigger');
 }
 
 function assertMc2aHardening(db) {

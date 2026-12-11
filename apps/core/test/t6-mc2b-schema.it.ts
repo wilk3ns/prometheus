@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { connectAs, pgErrorCode, toKysely, type Database } from '@prometheus/db';
 import { adminSql, itConnection } from '@prometheus/db/testing';
+import { payloadSha256 } from '@prometheus/kernel';
 import { CHECK_0022_QUERIES } from '../../../scripts/db-rollback-preflights.mjs';
 import { openOpsApiIt, type OpsApiIt, type TestAdmin } from './support/ops-api-it.js';
 import { asMigrator, asMigratorRolledBack } from './support/migrator-sql.js';
@@ -14,6 +15,9 @@ import { inStepUpTx } from './support/step-up-it.js';
  * the relaxed flag-key CHECK, the seeded `crawler.paused` row, the widened Option B kinds, the crawl-target bounds, the crawl-run single-flight and its
  * grants, and the step-up form of `econ.clear_breaker`.
  */
+// each probe below is a `docker compose exec psql` round trip of ~2.5 s: under a loaded host the 60 s default timed three of them out (review C1 M-7)
+vi.setConfig({ testTimeout: 300_000 });
+
 const refusal = async (work: Promise<unknown>): Promise<{ code: string | undefined; message: string }> => {
   try {
     await work;
@@ -124,8 +128,40 @@ describe('[T6-M-C2b][0022] Option B tables: bounds, single flight, widened kinds
     expect((await refusal(insertRun({ status: 'RUNNING' }))).code).toBe('23505');
     // CONTROL: a different target is independent, and PAUSED / FAILED runs hold no slot
     await insertRun({ target_key: `${targetKey}:b`, status: 'RUNNING' });
-    adminSql(`UPDATE wiki.crawl_run SET status = 'PAUSED' WHERE target_key = '${targetKey}'`);
+    adminSql(
+      `UPDATE wiki.crawl_run SET status = 'PAUSED' WHERE target_key = '${targetKey}' AND status IN ('QUEUED', 'RUNNING')`,
+    );
     await insertRun({ status: 'QUEUED' });
+  });
+
+  it('[review C1 L-6] the run state machine: status only moves forward, a finished run is frozen, and the facts of the request never change (55000); CONTROL: the forward moves are accepted', async () => {
+    const key = `it:mc2b:sm-${randomUUID().slice(0, 8)}`;
+    const id = randomUUID();
+    await insertRun({ id, target_key: key, status: 'QUEUED' });
+    const update = (set: Record<string, unknown>) =>
+      writer.updateTable('wiki.crawl_run').set(set).where('id', '=', id).execute();
+    // the facts of the request are immutable, whatever the status
+    for (const set of [
+      { target_key: `${key}:x` },
+      { mode: 'DEEP_VERIFY' },
+      { requested_by_admin_id: randomUUID() },
+      { created_at: new Date(0) },
+      { run_kind: 'SEASONAL_BUILD' },
+    ]) {
+      const refused = await refusal(update(set));
+      expect(refused.code, JSON.stringify(set)).toBe('55000');
+      expect(refused.message).toMatch(/CRAWL_RUN_IMMUTABLE_FIELD/);
+    }
+    await update({ status: 'RUNNING' }); // QUEUED -> RUNNING
+    await update({ fetched_count: 3 }); // RUNNING -> RUNNING (progress)
+    expect((await refusal(update({ status: 'QUEUED' }))).message).toMatch(/CRAWL_RUN_STATUS_BACKWARDS/);
+    await update({ status: 'SUCCEEDED' }); // RUNNING -> terminal
+    for (const status of ['RUNNING', 'QUEUED', 'FAILED', 'PAUSED'])
+      expect((await refusal(update({ status }))).code, status).toBe('55000');
+    expect((await refusal(update({ fetched_count: 99 }))).code).toBe('55000'); // frozen: not even a counter
+    expect(adminSql(`SELECT status || ':' || fetched_count FROM wiki.crawl_run WHERE id = '${id}'`)).toBe(
+      'SUCCEEDED:3',
+    );
   });
 
   it('single flight of a seasonal build per (season, country), and ALL is its own slot', async () => {
@@ -264,22 +300,23 @@ describe('[T6-M-C2b][0022] Option B tables: bounds, single flight, widened kinds
 describe('[T6-M-C2b][C2-M-1] econ.clear_breaker proves the step-up in the transaction', () => {
   let it$: OpsApiIt;
   let founder: TestAdmin;
-  const FN = 'econ.clear_breaker(text,uuid,bpchar)';
+  const FN = 'econ.clear_breaker(text,text,uuid,bpchar)';
+  const REASON = 'the spend breaker was tripped by a test';
   beforeAll(async () => {
     it$ = await openOpsApiIt();
     founder = await it$.admin('SUPER_ADMIN');
   });
   afterAll(async () => {
     asMigrator(
-      `UPDATE econ.breaker_state SET state = 'GREEN', tripped_at = NULL WHERE breaker_id = 'CB-06'; UPDATE ops.system_feature_flag SET enabled = false, source = 'SEED', updated_by_admin_id = NULL, reason = NULL WHERE flag_key = 'scale_pause'`,
+      `UPDATE econ.breaker_state SET state = 'GREEN', tripped_at = NULL WHERE breaker_id IN ('CB-01', 'CB-06'); UPDATE ops.system_feature_flag SET enabled = false, source = 'SEED', updated_by_admin_id = NULL, reason = NULL WHERE flag_key = 'scale_pause'`,
     );
     await it$?.close();
   });
 
-  const trip = (): void => {
+  const trip = (breaker = 'CB-06'): void => {
     asMigrator(
-      `UPDATE econ.breaker_state SET state = 'RED', tripped_at = now() WHERE breaker_id = 'CB-06';
-       UPDATE ops.system_feature_flag SET enabled = true, source = 'BREAKER' WHERE flag_key = 'scale_pause'`,
+      `UPDATE econ.breaker_state SET state = 'RED', tripped_at = now() WHERE breaker_id = '${breaker}';
+       ${breaker === 'CB-06' ? `UPDATE ops.system_feature_flag SET enabled = true, source = 'BREAKER' WHERE flag_key = 'scale_pause'` : ''}`,
     );
   };
   const state = (): string =>
@@ -290,11 +327,32 @@ describe('[T6-M-C2b][C2-M-1] econ.clear_breaker proves the step-up in the transa
     Number(
       adminSql("SELECT count(*) FROM econ.breaker_event WHERE breaker_id = 'CB-06' AND actor = 'ADMIN'"),
     );
+  const payloadOf = (breaker: string, reason = REASON) => ({ breaker_id: breaker, reason });
   const callWith = (sha: string, admin = founder.id) =>
-    sql`SELECT econ.clear_breaker('CB-06', ${admin}::uuid, ${sha}::bpchar)`.execute(it$.db);
+    sql`SELECT econ.clear_breaker('CB-06', ${REASON}, ${admin}::uuid, ${sha}::bpchar)`.execute(it$.db);
+  /** One BREAKER_CLEAR step-up (signed for `signed`) consumed in the transaction that calls the definer for `breaker` with `reason`. */
+  const clear = (
+    breaker: string,
+    reason: string,
+    signed: Record<string, unknown> = payloadOf(breaker, reason),
+  ): Promise<string> =>
+    inStepUpTx(
+      it$,
+      founder,
+      'BREAKER_CLEAR',
+      async (tx, stored) => {
+        const out = await sql<{ from_state: string }>`
+          SELECT econ.clear_breaker(${breaker}, ${reason}, ${founder.id}::uuid, ${stored.sha}::bpchar) AS from_state`.execute(
+          toKysely(tx.scope),
+        );
+        return out.rows[0]?.from_state ?? '';
+      },
+      signed,
+    );
 
-  it('the 0017 two-argument form no longer exists, and the new one is EXECUTE for ops_api only', () => {
+  it('the 0017 two-argument and the 0022 three-argument forms no longer exist, and the new one is EXECUTE for ops_api only', () => {
     expect(adminSql("SELECT to_regprocedure('econ.clear_breaker(text,uuid)') IS NULL")).toBe('t');
+    expect(adminSql("SELECT to_regprocedure('econ.clear_breaker(text,uuid,bpchar)') IS NULL")).toBe('t');
     expect(adminSql(`SELECT has_function_privilege('ops_api_server', '${FN}', 'EXECUTE')`)).toBe('t');
     for (const role of ['wiki_writer', 'wiki_reader', 'telemetry_writer', 'feedback_analyst_ro'])
       expect(adminSql(`SELECT has_function_privilege('${role}', '${FN}', 'EXECUTE')`), role).toBe('f');
@@ -309,7 +367,7 @@ describe('[T6-M-C2b][C2-M-1] econ.clear_breaker proves the step-up in the transa
     // a challenge for ANOTHER action, consumed in this very transaction: the proof is per action
     const other = await refusal(
       inStepUpTx(it$, founder, 'FLAG_SET', async (tx, stored) => {
-        await sql`SELECT econ.clear_breaker('CB-06', ${founder.id}::uuid, ${stored.sha}::bpchar)`.execute(
+        await sql`SELECT econ.clear_breaker('CB-06', ${REASON}, ${founder.id}::uuid, ${stored.sha}::bpchar)`.execute(
           toKysely(tx.scope),
         );
       }),
@@ -319,7 +377,7 @@ describe('[T6-M-C2b][C2-M-1] econ.clear_breaker proves the step-up in the transa
     // the right action for ANOTHER admin id: the challenge belongs to somebody else
     const stranger = await refusal(
       inStepUpTx(it$, founder, 'BREAKER_CLEAR', async (tx, stored) => {
-        await sql`SELECT econ.clear_breaker('CB-06', ${randomUUID()}::uuid, ${stored.sha}::bpchar)`.execute(
+        await sql`SELECT econ.clear_breaker('CB-06', ${REASON}, ${randomUUID()}::uuid, ${stored.sha}::bpchar)`.execute(
           toKysely(tx.scope),
         );
       }),
@@ -329,16 +387,25 @@ describe('[T6-M-C2b][C2-M-1] econ.clear_breaker proves the step-up in the transa
     expect(clearEvents()).toBe(events);
   });
 
-  it('the matching consumed BREAKER_CLEAR challenge clears the breaker, re-opens only the flags the breaker tripped and records the admin; a replay in a later transaction is refused', async () => {
+  it('the matching consumed BREAKER_CLEAR challenge clears the breaker, re-opens only the flags the breaker tripped, records the admin and returns the state it had; a replay in a later transaction is refused', async () => {
     trip();
     const events = clearEvents();
     let usedSha = '';
-    await inStepUpTx(it$, founder, 'BREAKER_CLEAR', async (tx, stored) => {
-      usedSha = stored.sha;
-      await sql`SELECT econ.clear_breaker('CB-06', ${founder.id}::uuid, ${stored.sha}::bpchar)`.execute(
-        toKysely(tx.scope),
-      );
-    });
+    const from = await inStepUpTx(
+      it$,
+      founder,
+      'BREAKER_CLEAR',
+      async (tx, stored) => {
+        usedSha = stored.sha;
+        const out = await sql<{ from_state: string }>`
+          SELECT econ.clear_breaker('CB-06', ${REASON}, ${founder.id}::uuid, ${stored.sha}::bpchar) AS from_state`.execute(
+          toKysely(tx.scope),
+        );
+        return out.rows[0]?.from_state;
+      },
+      payloadOf('CB-06'),
+    );
+    expect(from).toBe('RED');
     expect(state()).toBe('GREEN,false,ADMIN');
     expect(clearEvents()).toBe(events + 1);
     expect(adminSql("SELECT cleared_by_admin_id FROM econ.breaker_state WHERE breaker_id = 'CB-06'")).toBe(
@@ -350,15 +417,72 @@ describe('[T6-M-C2b][C2-M-1] econ.clear_breaker proves the step-up in the transa
     expect(state()).toBe('RED,true,BREAKER');
   });
 
-  it('CONTROL (non-vacuous): with the C2M1-GATE block stripped from the body, the same call with no proof SUCCEEDS, so the gate is what refuses', () => {
+  it('[M-5] the challenge is bound to the breaker and the reason that were signed: a proof for CB-01 cannot clear CB-06 (42501, BREAKER_CLEAR_PAYLOAD_UNBOUND, CB-06 stays RED); nor can another reason; CONTROL: the proof for CB-06 clears it', async () => {
     trip();
+    trip('CB-01');
+    const events = clearEvents();
+    const crossed = await refusal(clear('CB-06', REASON, payloadOf('CB-01')));
+    expect(crossed.code).toBe('42501');
+    expect(crossed.message).toMatch(/BREAKER_CLEAR_PAYLOAD_UNBOUND/);
+    const reworded = await refusal(clear('CB-06', REASON, payloadOf('CB-06', 'another reason entirely')));
+    expect(reworded.message).toMatch(/BREAKER_CLEAR_PAYLOAD_UNBOUND/);
+    expect(state()).toBe('RED,true,BREAKER');
+    expect(clearEvents()).toBe(events);
+    expect(await clear('CB-06', REASON)).toBe('RED');
+    expect(state()).toBe('GREEN,false,ADMIN');
+    expect(adminSql("SELECT state FROM econ.breaker_state WHERE breaker_id = 'CB-01'")).toBe('RED');
+    asMigrator(`UPDATE econ.breaker_state SET state = 'GREEN', tripped_at = NULL WHERE breaker_id = 'CB-01'`);
+  });
+
+  it('[M-5] a non-ASCII (Cyrillic) reason hashes the same in the database as in the signed payload (to_json = the canonical form for strings): it clears', async () => {
+    trip();
+    const reason = 'Прерыватель сработал по ошибке: проверено вручную';
+    expect(payloadSha256(payloadOf('CB-06', reason))).toMatch(/^[0-9a-f]{64}$/);
+    expect(await clear('CB-06', reason)).toBe('RED');
+    expect(state()).toBe('GREEN,false,ADMIN');
+  });
+
+  it('[M-6] clearing a GREEN breaker is a no-op in the database: from_state GREEN, and cleared_by_admin_id, cleared_at, updated_at and the event count are all unchanged; CONTROL: the earlier RED clear did write them', async () => {
+    trip();
+    expect(await clear('CB-06', REASON)).toBe('RED');
+    const snapshot = (): string =>
+      adminSql(
+        "SELECT cleared_by_admin_id || '|' || cleared_at || '|' || updated_at FROM econ.breaker_state WHERE breaker_id = 'CB-06'",
+      );
+    const written = snapshot();
+    expect(written).toContain(founder.id);
+    const events = clearEvents();
+    const other = await it$.admin('SUPER_ADMIN');
+    const replay = await inStepUpTx(
+      it$,
+      other,
+      'BREAKER_CLEAR',
+      async (tx, stored) => {
+        const out = await sql<{ from_state: string }>`
+          SELECT econ.clear_breaker('CB-06', ${REASON}, ${other.id}::uuid, ${stored.sha}::bpchar) AS from_state`.execute(
+          toKysely(tx.scope),
+        );
+        return out.rows[0]?.from_state;
+      },
+      payloadOf('CB-06'),
+    );
+    expect(replay).toBe('GREEN');
+    expect(snapshot()).toBe(written);
+    expect(clearEvents()).toBe(events);
+  });
+
+  it('CONTROL (non-vacuous): with the C2M1-GATE block stripped from the body, a call whose challenge row exists for this payload but was never consumed SUCCEEDS, so the gate is what refuses', () => {
+    trip();
+    const hash = payloadSha256(payloadOf('CB-06'));
     const out = asMigratorRolledBack(`
       DO $do$ DECLARE d text; BEGIN
         SELECT regexp_replace(pg_get_functiondef('${FN}'::regprocedure), '-- C2M1-GATE.*-- /C2M1-GATE', '') INTO d;
         IF d LIKE '%assert_step_up_in_tx%' THEN RAISE EXCEPTION 'the gate was not stripped'; END IF;
         EXECUTE d;
       END $do$;
-      SELECT econ.clear_breaker('CB-06', '${founder.id}'::uuid, repeat('e', 64)::bpchar);
+      INSERT INTO ops.admin_webauthn_challenge (challenge_sha256, admin_user_id, purpose, action_type, payload_sha256, expires_at)
+        VALUES (repeat('e', 64), '${founder.id}'::uuid, 'STEP_UP', 'BREAKER_CLEAR', '${hash}', now() + interval '1 minute');
+      SELECT econ.clear_breaker('CB-06', '${REASON}', '${founder.id}'::uuid, repeat('e', 64)::bpchar);
       SELECT b.state FROM econ.breaker_state b WHERE b.breaker_id = 'CB-06'`);
     expect(out).toContain('GREEN');
     expect(state()).toBe('RED,true,BREAKER');

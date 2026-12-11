@@ -2,9 +2,10 @@ import { toKysely, type TxScope } from '@prometheus/db';
 import { sql } from 'kysely';
 
 /**
- * The economics side of `BREAKER_CLEAR` (architect MC2B-PART2 R4): `econ.clear_breaker(breaker, admin, challenge)` in the admin's transaction. The definer proves the
- * step-up inside the database (`ops.assert_step_up_in_tx(..., 'BREAKER_CLEAR')`), locks the breaker row, sets it GREEN and writes the breaker event and the flags
- * that breaker tripped; this adapter only calls it and reports the state the breaker had. The admin module declares the port (`BreakerClearPort`); it never imports
+ * The economics side of `BREAKER_CLEAR` (COMM-ARCH-T6-OPTION-B): `econ.clear_breaker(breaker, reason, admin, challenge)` in the admin's transaction. The definer proves the
+ * step-up inside the database (`ops.assert_step_up_in_tx(..., 'BREAKER_CLEAR')`), checks that the challenge was signed for exactly this breaker and reason, locks the
+ * breaker row and, unless it is already GREEN (then nothing changes), sets it GREEN and writes the breaker event and the flags that breaker tripped. It returns the
+ * state the breaker had; this adapter only calls it and passes that on. The admin module declares the port (`BreakerClearPort`); it never imports
  * this module, the composition wires the two.
  */
 export class KyselyBreakerClear {
@@ -18,15 +19,14 @@ export class KyselyBreakerClear {
     },
   ): Promise<{ readonly fromState: string }> {
     const db = toKysely(tx);
-    await sql`SELECT econ.clear_breaker(${input.breakerId}, ${input.adminId}::uuid, ${input.challengeSha256})`.execute(
-      db,
-    );
-    // the definer holds the breaker row until this transaction ends, so the newest event of the breaker is the one it just wrote
-    const event = (
-      await sql<{ from_state: string }>`SELECT from_state FROM econ.breaker_event
-        WHERE breaker_id = ${input.breakerId} ORDER BY id DESC LIMIT 1`.execute(db)
+    const row = (
+      await sql<{
+        from_state: string;
+      }>`SELECT econ.clear_breaker(${input.breakerId}, ${input.reason}, ${input.adminId}::uuid, ${input.challengeSha256}) AS from_state`.execute(
+        db,
+      )
     ).rows[0];
-    if (event === undefined) throw new Error('clear_breaker wrote no breaker event');
-    return { fromState: event.from_state };
+    if (row === undefined) throw new Error('clear_breaker returned no state');
+    return { fromState: row.from_state };
   }
 }

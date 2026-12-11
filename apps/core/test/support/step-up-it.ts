@@ -82,14 +82,18 @@ export async function consumeIn(
   });
 }
 
-/** Stores a challenge for `action`, consumes it through the definer and runs `work` in the same transaction (what the runner does around an action). */
+/**
+ * Stores a challenge for `action` (bound to `payload` when given), consumes it through the definer and runs `work` in the same transaction (what the runner
+ * does around an action).
+ */
 export async function inStepUpTx<T>(
   it$: OpsApiIt,
   who: TestAdmin,
   action: string,
   work: (tx: AdminTx, stored: StoredStepUp) => Promise<T>,
+  payload?: Record<string, unknown>,
 ): Promise<T> {
-  const stored = await storeStepUp(it$, who, action);
+  const stored = await storeStepUp(it$, who, action, payload);
   return it$.store.atomically(async (tx) => {
     const consumed = await consumeIn(tx, who, stored);
     if (!consumed.consumed) throw new Error(`the fixture's consumption was refused: ${consumed.refusal}`);

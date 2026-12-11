@@ -38,7 +38,10 @@ export class BreakerClearService {
       const message = error instanceof Error ? error.message : '';
       if (code === '22023' && /BREAKER_UNKNOWN/.test(message)) throw new ApiError('NOT_FOUND');
       // refused INSIDE the database after the verifier accepted: the runner records the security event
-      if (code === '42501' && /STEP_UP_NOT_CONSUMED_IN_TX|CAPABILITY_NOT_GRANTED/.test(message))
+      if (
+        code === '42501' &&
+        /STEP_UP_NOT_CONSUMED_IN_TX|CAPABILITY_NOT_GRANTED|BREAKER_CLEAR_PAYLOAD_UNBOUND/.test(message)
+      )
         throw new StepUpRefusedError('CAPABILITY_NOT_GRANTED');
       throw error;
     }

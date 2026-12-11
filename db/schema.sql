@@ -1273,20 +1273,25 @@ CREATE FUNCTION econ.breaker_flags(p_breaker text) RETURNS text[]
 
 
 --
--- Name: clear_breaker(text, uuid, character); Type: FUNCTION; Schema: econ; Owner: -
+-- Name: clear_breaker(text, text, uuid, character); Type: FUNCTION; Schema: econ; Owner: -
 --
 
-CREATE FUNCTION econ.clear_breaker(p_breaker text, p_admin_user_id uuid, p_challenge_sha character) RETURNS void
+CREATE FUNCTION econ.clear_breaker(p_breaker text, p_reason text, p_admin_user_id uuid, p_challenge_sha character) RETURNS text
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'econ', 'ops', 'pg_temp'
     AS $$
-DECLARE v_from text;
+DECLARE v_from text; v_sha text;
 BEGIN
   -- C2M1-GATE
   PERFORM ops.assert_step_up_in_tx(p_admin_user_id, p_challenge_sha, 'BREAKER_CLEAR');
   -- /C2M1-GATE
+  v_sha := pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.format(
+             '{"breaker_id":%s,"reason":%s}', pg_catalog.to_json(p_breaker)::text, pg_catalog.to_json(p_reason)::text), 'UTF8')), 'hex');
+  IF NOT EXISTS (SELECT 1 FROM ops.admin_webauthn_challenge c WHERE c.challenge_sha256 = p_challenge_sha AND c.payload_sha256 = v_sha) THEN
+    RAISE EXCEPTION 'BREAKER_CLEAR_PAYLOAD_UNBOUND' USING ERRCODE = '42501'; END IF;
   SELECT state INTO v_from FROM econ.breaker_state WHERE breaker_id = p_breaker FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'BREAKER_UNKNOWN' USING ERRCODE = '22023'; END IF;
+  IF v_from = 'GREEN' THEN RETURN v_from; END IF;
   UPDATE econ.breaker_state SET state = 'GREEN', tripped_at = NULL, cleared_by_admin_id = p_admin_user_id,
          cleared_at = now(), updated_at = now() WHERE breaker_id = p_breaker;
   INSERT INTO econ.breaker_event (breaker_id, from_state, to_state, metrics_json, actor, admin_user_id)
@@ -1295,6 +1300,7 @@ BEGIN
   UPDATE ops.system_feature_flag SET enabled = false, source = 'ADMIN', updated_by_admin_id = p_admin_user_id,
          reason = 'breaker cleared ' || p_breaker, updated_at = now()
    WHERE flag_key = ANY (econ.breaker_flags(p_breaker)) AND source = 'BREAKER';
+  RETURN v_from;
 END $$;
 
 
@@ -1326,6 +1332,28 @@ BEGIN
   UPDATE ops.system_feature_flag SET enabled = true, source = 'BREAKER', updated_at = now()
    WHERE flag_key = ANY (coalesce(p_trip_flags, '{}')) AND NOT enabled;
   RETURN v_new;
+END $$;
+
+
+--
+-- Name: wiki_spend_gate(); Type: FUNCTION; Schema: econ; Owner: -
+--
+
+CREATE FUNCTION econ.wiki_spend_gate() RETURNS TABLE(open boolean, reason text, spent_usd numeric, cap_usd numeric)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'econ', 'ops', 'pg_temp'
+    AS $$
+DECLARE c_cap CONSTANT numeric(12,6) := 100.000000; v_state text; v_flag boolean; v_spent numeric(12,6);
+BEGIN
+  SELECT b.state INTO v_state FROM econ.breaker_state b WHERE b.breaker_id = 'CB-06';
+  SELECT f.enabled INTO v_flag FROM ops.system_feature_flag f WHERE f.flag_key = 'scale_pause';
+  SELECT coalesce(sum(cb.reserved_usd), 0) INTO v_spent FROM econ.call_budget cb
+   WHERE cb.created_at > pg_catalog.now() - interval '24 hours'
+     AND (pg_catalog.starts_with(cb.call_key, 'baseline:') OR pg_catalog.starts_with(cb.call_key, 'verify:'));
+  IF v_state IS NULL OR v_state = 'RED' OR v_flag IS NULL OR v_flag THEN
+    RETURN QUERY SELECT false, 'SCALE_PAUSED'::text, v_spent, c_cap; RETURN; END IF;
+  IF v_spent >= c_cap THEN RETURN QUERY SELECT false, 'WIKI_SPEND_CAP'::text, v_spent, c_cap; RETURN; END IF;
+  RETURN QUERY SELECT true, 'OPEN'::text, v_spent, c_cap;
 END $$;
 
 
@@ -2301,6 +2329,28 @@ CREATE FUNCTION wiki.forbid_revision_mutation() RETURNS trigger
     AS $$
 BEGIN
   RAISE EXCEPTION 'NODE_REVISION_APPEND_ONLY' USING ERRCODE = '42501';
+END $$;
+
+
+--
+-- Name: guard_crawl_run_update(); Type: FUNCTION; Schema: wiki; Owner: -
+--
+
+CREATE FUNCTION wiki.guard_crawl_run_update() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_old integer; v_new integer;
+BEGIN
+  IF NEW.id IS DISTINCT FROM OLD.id OR NEW.request_id IS DISTINCT FROM OLD.request_id OR NEW.run_kind IS DISTINCT FROM OLD.run_kind
+     OR NEW.mode IS DISTINCT FROM OLD.mode OR NEW.target_key IS DISTINCT FROM OLD.target_key OR NEW.country_iso2 IS DISTINCT FROM OLD.country_iso2
+     OR NEW.season IS DISTINCT FROM OLD.season OR NEW.requested_by_admin_id IS DISTINCT FROM OLD.requested_by_admin_id
+     OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'CRAWL_RUN_IMMUTABLE_FIELD' USING ERRCODE = '55000'; END IF;
+  v_old := CASE OLD.status WHEN 'QUEUED' THEN 0 WHEN 'RUNNING' THEN 1 ELSE 2 END;
+  v_new := CASE NEW.status WHEN 'QUEUED' THEN 0 WHEN 'RUNNING' THEN 1 ELSE 2 END;
+  IF v_old = 2 OR v_new < v_old THEN RAISE EXCEPTION 'CRAWL_RUN_STATUS_BACKWARDS' USING ERRCODE = '55000'; END IF;
+  RETURN NEW;
 END $$;
 
 
@@ -6905,6 +6955,13 @@ CREATE UNIQUE INDEX uq_vat_evidence_post_payment_order ON compliance.non_eu_vat_
 
 
 --
+-- Name: ix_call_budget_created_at; Type: INDEX; Schema: econ; Owner: -
+--
+
+CREATE INDEX ix_call_budget_created_at ON econ.call_budget USING btree (created_at);
+
+
+--
 -- Name: ix_fb_event_created; Type: INDEX; Schema: fb; Owner: -
 --
 
@@ -7798,6 +7855,13 @@ CREATE TRIGGER trg_cit_spec BEFORE INSERT OR UPDATE ON wiki.program_season_spec 
 --
 
 CREATE TRIGGER trg_cit_uni BEFORE INSERT OR UPDATE ON wiki.university FOR EACH ROW EXECUTE FUNCTION wiki.assert_deep_verified_citations();
+
+
+--
+-- Name: crawl_run trg_crawl_run_guard; Type: TRIGGER; Schema: wiki; Owner: -
+--
+
+CREATE TRIGGER trg_crawl_run_guard BEFORE UPDATE ON wiki.crawl_run FOR EACH ROW EXECUTE FUNCTION wiki.guard_crawl_run_update();
 
 
 --
@@ -9053,11 +9117,11 @@ REVOKE ALL ON FUNCTION econ.breaker_flags(p_breaker text) FROM PUBLIC;
 
 
 --
--- Name: FUNCTION clear_breaker(p_breaker text, p_admin_user_id uuid, p_challenge_sha character); Type: ACL; Schema: econ; Owner: -
+-- Name: FUNCTION clear_breaker(p_breaker text, p_reason text, p_admin_user_id uuid, p_challenge_sha character); Type: ACL; Schema: econ; Owner: -
 --
 
-REVOKE ALL ON FUNCTION econ.clear_breaker(p_breaker text, p_admin_user_id uuid, p_challenge_sha character) FROM PUBLIC;
-GRANT ALL ON FUNCTION econ.clear_breaker(p_breaker text, p_admin_user_id uuid, p_challenge_sha character) TO ops_api;
+REVOKE ALL ON FUNCTION econ.clear_breaker(p_breaker text, p_reason text, p_admin_user_id uuid, p_challenge_sha character) FROM PUBLIC;
+GRANT ALL ON FUNCTION econ.clear_breaker(p_breaker text, p_reason text, p_admin_user_id uuid, p_challenge_sha character) TO ops_api;
 
 
 --
@@ -9066,6 +9130,14 @@ GRANT ALL ON FUNCTION econ.clear_breaker(p_breaker text, p_admin_user_id uuid, p
 
 REVOKE ALL ON FUNCTION econ.record_breaker_evaluation(p_breaker text, p_state text, p_metrics jsonb, p_trip_flags text[]) FROM PUBLIC;
 GRANT ALL ON FUNCTION econ.record_breaker_evaluation(p_breaker text, p_state text, p_metrics jsonb, p_trip_flags text[]) TO app_core;
+
+
+--
+-- Name: FUNCTION wiki_spend_gate(); Type: ACL; Schema: econ; Owner: -
+--
+
+REVOKE ALL ON FUNCTION econ.wiki_spend_gate() FROM PUBLIC;
+GRANT ALL ON FUNCTION econ.wiki_spend_gate() TO wiki_writer;
 
 
 --

@@ -74,11 +74,11 @@ describe('[T6-M-C2b][G2][item 7] the 0022 down: guarded, exact, and re-appliable
   /** Everything 0022 replaces, widens or grants, in one deterministic text. */
   const snapshot = (): string =>
     [
-      "SELECT 'fn ' || p.oid::regprocedure::text || ' ' || coalesce(p.proacl::text, 'NULL') || E'\\n' || pg_get_functiondef(p.oid) FROM pg_proc p WHERE p.pronamespace = 'econ'::regnamespace AND p.proname = 'clear_breaker' ORDER BY 1",
+      "SELECT 'fn ' || p.oid::regprocedure::text || ' ' || coalesce(p.proacl::text, 'NULL') || E'\\n' || pg_get_functiondef(p.oid) FROM pg_proc p WHERE p.pronamespace = 'econ'::regnamespace AND p.proname IN ('clear_breaker', 'wiki_spend_gate') ORDER BY 1",
       "SELECT 'con ' || conrelid::regclass::text || ' ' || conname || ' ' || pg_get_constraintdef(oid) FROM pg_constraint WHERE conname IN ('wiki_curator_request_kind_check', 'chk_wcr_node', 'human_edit_receipt_action_check', 'system_feature_flag_flag_key_check', 'chk_crawl_target_binding', 'chk_crawl_target_seed_count') ORDER BY 1",
       "SELECT 'cols ' || attrelid::regclass::text || ' ' || string_agg(attname, ',' ORDER BY attnum) FROM pg_attribute WHERE attrelid IN ('wiki.official_domain_allowlist'::regclass, 'wiki.crawl_target'::regclass) AND attnum > 0 AND NOT attisdropped GROUP BY attrelid ORDER BY 1",
       "SELECT 'relacl ' || c.oid::regclass::text || ' ' || coalesce(c.relacl::text, 'NULL') FROM pg_class c WHERE c.oid IN ('ops.system_feature_flag'::regclass, 'wiki.crawl_target'::regclass, 'wiki.official_domain_allowlist'::regclass) ORDER BY 1",
-      "SELECT 'crawl_run ' || coalesce(to_regclass('wiki.crawl_run')::text, 'NULL')",
+      "SELECT 'crawl_run ' || coalesce(to_regclass('wiki.crawl_run')::text, 'NULL') || ' ' || coalesce(to_regprocedure('wiki.guard_crawl_run_update()')::text, 'NULL') || ' ' || coalesce(to_regclass('econ.ix_call_budget_created_at')::text, 'NULL')",
       "SELECT 'flag ' || count(*) FROM ops.system_feature_flag WHERE flag_key = 'crawler.paused'",
     ]
       .map(psql)

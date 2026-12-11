@@ -7,7 +7,9 @@
 --   4  wiki.crawl_run (single-flight partial unique indexes; the curator is the only writer; nobody holds DELETE)
 --   5  the `crawler.paused` flag: the flag-key CHECK is relaxed ADDITIVELY (architect ruling CRAWLER-PAUSED-KEY, option a), the row is seeded, wiki_writer reads it
 --   6  GRANT SELECT ON wiki.crawl_run TO ops_api (rev-2 UPSTREAM flag 1: the run list and the run summary of the target list)
---   7  econ.clear_breaker takes the step-up challenge and proves it in the transaction (reviewer C2-M-1)
+--   7  econ.clear_breaker takes the step-up challenge, proves it in the transaction (reviewer C2-M-1), binds it to the signed breaker and reason and is a
+--      no-op on a GREEN breaker (reviewer MC2B-C1 M-5, M-6)
+--   8  econ.wiki_spend_gate(): the crawl executor's CB-06 and rolling Wiki-spend gate (reviewer MC2B-C1 M-1, architect MC2B-C1-DDL-RULING)
 SET LOCAL ROLE migrator;
 
 -- 1. ------------------------------------------------------------------------------------------------------------------------------
@@ -70,6 +72,22 @@ CREATE UNIQUE INDEX uq_crawl_run_active_target ON wiki.crawl_run (target_key)
   WHERE run_kind = 'CRAWL_TARGET' AND status IN ('QUEUED', 'RUNNING');
 CREATE UNIQUE INDEX uq_crawl_run_active_seasonal ON wiki.crawl_run (season, coalesce(country_iso2::text, '__ALL__'))
   WHERE run_kind = 'SEASONAL_BUILD' AND status IN ('QUEUED', 'RUNNING');
+-- MC2B-C1 L-6: the status only moves forward (QUEUED -> RUNNING -> terminal), a terminal run is frozen and the facts of a request never change; the daily
+-- cap and the cooldown read these rows
+CREATE FUNCTION wiki.guard_crawl_run_update() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE v_old integer; v_new integer;
+BEGIN
+  IF NEW.id IS DISTINCT FROM OLD.id OR NEW.request_id IS DISTINCT FROM OLD.request_id OR NEW.run_kind IS DISTINCT FROM OLD.run_kind
+     OR NEW.mode IS DISTINCT FROM OLD.mode OR NEW.target_key IS DISTINCT FROM OLD.target_key OR NEW.country_iso2 IS DISTINCT FROM OLD.country_iso2
+     OR NEW.season IS DISTINCT FROM OLD.season OR NEW.requested_by_admin_id IS DISTINCT FROM OLD.requested_by_admin_id
+     OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'CRAWL_RUN_IMMUTABLE_FIELD' USING ERRCODE = '55000'; END IF;
+  v_old := CASE OLD.status WHEN 'QUEUED' THEN 0 WHEN 'RUNNING' THEN 1 ELSE 2 END;
+  v_new := CASE NEW.status WHEN 'QUEUED' THEN 0 WHEN 'RUNNING' THEN 1 ELSE 2 END;
+  IF v_old = 2 OR v_new < v_old THEN RAISE EXCEPTION 'CRAWL_RUN_STATUS_BACKWARDS' USING ERRCODE = '55000'; END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER trg_crawl_run_guard BEFORE UPDATE ON wiki.crawl_run FOR EACH ROW EXECUTE FUNCTION wiki.guard_crawl_run_update();
 GRANT SELECT ON wiki.crawl_run TO wiki_reader;
 GRANT SELECT, INSERT, UPDATE ON wiki.crawl_run TO wiki_writer;
 GRANT SELECT ON wiki.crawl_run TO ops_api;                       -- 6
@@ -84,17 +102,25 @@ GRANT SELECT ON ops.system_feature_flag TO wiki_writer;          -- not granted 
 
 -- 7. ------------------------------------------------------------------------------------------------------------------------------
 -- C2-M-1: the 0017 definer cleared RED breakers and wrote ops.system_feature_flag for any caller that held EXECUTE (ops_api), outside trigger K (it runs as
--- the migrator) and without an in-database proof. The new signature carries the challenge hash and PERFORMs the in-tx assertion first.
+-- the migrator) and without an in-database proof. The new signature carries the challenge hash and PERFORMs the in-tx assertion first (C2M1-GATE).
+-- MC2B-C1 M-5: the consumed challenge is also bound to THIS breaker and reason: the payload hash is recomputed (the canonical JSON the ceremony signed, keys in
+-- code-point order, `to_json` = JCS for strings) and must be the one stored with the challenge, so a CB-01 proof cannot clear CB-06.
+-- MC2B-C1 M-6: clearing a GREEN breaker changes nothing (no event, no cleared_by/cleared_at rewrite); the caller reads the returned from_state.
 DROP FUNCTION econ.clear_breaker(text, uuid);
-CREATE FUNCTION econ.clear_breaker(p_breaker text, p_admin_user_id uuid, p_challenge_sha char(64)) RETURNS void
+CREATE FUNCTION econ.clear_breaker(p_breaker text, p_reason text, p_admin_user_id uuid, p_challenge_sha char(64)) RETURNS text
   LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, econ, ops, pg_temp AS $$
-DECLARE v_from text;
+DECLARE v_from text; v_sha text;
 BEGIN
   -- C2M1-GATE
   PERFORM ops.assert_step_up_in_tx(p_admin_user_id, p_challenge_sha, 'BREAKER_CLEAR');
   -- /C2M1-GATE
+  v_sha := pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.format(
+             '{"breaker_id":%s,"reason":%s}', pg_catalog.to_json(p_breaker)::text, pg_catalog.to_json(p_reason)::text), 'UTF8')), 'hex');
+  IF NOT EXISTS (SELECT 1 FROM ops.admin_webauthn_challenge c WHERE c.challenge_sha256 = p_challenge_sha AND c.payload_sha256 = v_sha) THEN
+    RAISE EXCEPTION 'BREAKER_CLEAR_PAYLOAD_UNBOUND' USING ERRCODE = '42501'; END IF;
   SELECT state INTO v_from FROM econ.breaker_state WHERE breaker_id = p_breaker FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'BREAKER_UNKNOWN' USING ERRCODE = '22023'; END IF;
+  IF v_from = 'GREEN' THEN RETURN v_from; END IF;
   UPDATE econ.breaker_state SET state = 'GREEN', tripped_at = NULL, cleared_by_admin_id = p_admin_user_id,
          cleared_at = now(), updated_at = now() WHERE breaker_id = p_breaker;
   INSERT INTO econ.breaker_event (breaker_id, from_state, to_state, metrics_json, actor, admin_user_id)
@@ -103,9 +129,34 @@ BEGIN
   UPDATE ops.system_feature_flag SET enabled = false, source = 'ADMIN', updated_by_admin_id = p_admin_user_id,
          reason = 'breaker cleared ' || p_breaker, updated_at = now()
    WHERE flag_key = ANY (econ.breaker_flags(p_breaker)) AND source = 'BREAKER';
+  RETURN v_from;
 END $$;
-REVOKE ALL ON FUNCTION econ.clear_breaker(text, uuid, char) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION econ.clear_breaker(text, uuid, char) TO ops_api;
+REVOKE ALL ON FUNCTION econ.clear_breaker(text, text, uuid, char) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION econ.clear_breaker(text, text, uuid, char) TO ops_api;
+
+-- 8. ------------------------------------------------------------------------------------------------------------------------------
+-- MC2B-C1 M-1: the spend gate of the crawl executor's LLM modes (WF-19 baseline and WF-03 deep verify run by a crawl). `wiki_writer` cannot read
+-- econ.breaker_state or the budget table, so the gate is a definer that answers only open / closed. Closed when CB-06 is RED or missing, when `scale_pause` is set
+-- or missing (the flag and the breaker are BOTH read: a hand-cleared flag does not open a RED breaker, only the step-up clear does), or when the Wiki's LLM
+-- reservations of the last 24 hours reach the cap. Reservations are at least the real cost, so the sum fails closed. The cap is a constant: change it by a
+-- reviewed migration (finance confirmation pending, architect assumption).
+CREATE INDEX ix_call_budget_created_at ON econ.call_budget (created_at);
+CREATE FUNCTION econ.wiki_spend_gate() RETURNS TABLE (open boolean, reason text, spent_usd numeric(12,6), cap_usd numeric(12,6))
+  LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, econ, ops, pg_temp AS $$
+DECLARE c_cap CONSTANT numeric(12,6) := 100.000000; v_state text; v_flag boolean; v_spent numeric(12,6);
+BEGIN
+  SELECT b.state INTO v_state FROM econ.breaker_state b WHERE b.breaker_id = 'CB-06';
+  SELECT f.enabled INTO v_flag FROM ops.system_feature_flag f WHERE f.flag_key = 'scale_pause';
+  SELECT coalesce(sum(cb.reserved_usd), 0) INTO v_spent FROM econ.call_budget cb
+   WHERE cb.created_at > pg_catalog.now() - interval '24 hours'
+     AND (pg_catalog.starts_with(cb.call_key, 'baseline:') OR pg_catalog.starts_with(cb.call_key, 'verify:'));
+  IF v_state IS NULL OR v_state = 'RED' OR v_flag IS NULL OR v_flag THEN
+    RETURN QUERY SELECT false, 'SCALE_PAUSED'::text, v_spent, c_cap; RETURN; END IF;
+  IF v_spent >= c_cap THEN RETURN QUERY SELECT false, 'WIKI_SPEND_CAP'::text, v_spent, c_cap; RETURN; END IF;
+  RETURN QUERY SELECT true, 'OPEN'::text, v_spent, c_cap;
+END $$;
+REVOKE ALL ON FUNCTION econ.wiki_spend_gate() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION econ.wiki_spend_gate() TO wiki_writer;
 RESET ROLE;
 
 -- migrate:down
@@ -123,8 +174,11 @@ DO $$ BEGIN   -- down guards (G2): never lose a run, an append-only receipt, a d
   IF EXISTS (SELECT 1 FROM wiki.crawl_target WHERE bound_layer IS NOT NULL OR season IS NOT NULL) THEN
     RAISE EXCEPTION '0022_DOWN_BLOCKED_BOUND_CRAWL_TARGETS'; END IF;
 END $$;
+-- 8
+DROP FUNCTION econ.wiki_spend_gate();
+DROP INDEX econ.ix_call_budget_created_at;
 -- 7
-DROP FUNCTION econ.clear_breaker(text, uuid, char);
+DROP FUNCTION econ.clear_breaker(text, text, uuid, char);
 CREATE FUNCTION econ.clear_breaker(p_breaker text, p_admin_user_id uuid) RETURNS void
   LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, econ, ops, pg_temp AS $$
 DECLARE v_from text;
@@ -147,8 +201,9 @@ REVOKE SELECT ON ops.system_feature_flag FROM wiki_writer;
 DELETE FROM ops.system_feature_flag WHERE flag_key = 'crawler.paused';
 ALTER TABLE ops.system_feature_flag DROP CONSTRAINT system_feature_flag_flag_key_check;
 ALTER TABLE ops.system_feature_flag ADD CONSTRAINT system_feature_flag_flag_key_check CHECK (flag_key ~ '^[a-z][a-z0-9_]{2,63}$');
--- 4 and 6 (the table goes with its grants and indexes)
+-- 4 and 6 (the table goes with its grants, indexes and trigger)
 DROP TABLE wiki.crawl_run;
+DROP FUNCTION wiki.guard_crawl_run_update();
 -- 3
 ALTER TABLE wiki.human_edit_receipt DROP CONSTRAINT human_edit_receipt_action_check;
 ALTER TABLE wiki.human_edit_receipt ADD CONSTRAINT human_edit_receipt_action_check CHECK (action IN
