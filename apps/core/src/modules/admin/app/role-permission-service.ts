@@ -3,10 +3,12 @@ import type { TxScope } from '@prometheus/db';
 import type { z } from 'zod';
 import { auditState } from '../domain/audit.js';
 import { capabilityByKey, permissionChangeViolations, type LockId } from '../domain/capabilities.js';
+import { incidentKey, type IncidentSinkPort } from '../../ops/index.js';
 import { ADMIN_ROUTES, type AdminRouteDef } from '../domain/permissions.js';
 import { StepUpRefusedError, type ActionOutcome } from './action-runner.js';
 import {
   RolePermissionRefusedError,
+  type RoleChange,
   type RolePermissionPort,
   type RolePermissionSnapshot,
 } from './ops-ports.js';
@@ -32,6 +34,7 @@ const routesNaming = (capability: string, table: readonly AdminRouteDef[]): Admi
 export class RolePermissionService {
   constructor(
     private readonly port: RolePermissionPort,
+    private readonly incidents: IncidentSinkPort,
     private readonly table: readonly AdminRouteDef[] = ADMIN_ROUTES,
   ) {}
 
@@ -107,6 +110,7 @@ export class RolePermissionService {
         reason: p.reason,
       }),
     );
+    await this.page(tx.scope, change);
     return {
       result: {
         capability: change.capability,
@@ -144,6 +148,7 @@ export class RolePermissionService {
         reason: p.reason,
       }),
     );
+    for (const change of out.changed) await this.page(tx.scope, change);
     return {
       result: {
         epoch: out.epoch,
@@ -163,6 +168,21 @@ export class RolePermissionService {
         reason: p.reason,
       },
     };
+  }
+
+  /** Every change of who may run what is a P1 ticket (architect RBAC-CONFIGURABLE section 6), raised in the SAME transaction: a rolled-back change leaves no ticket. */
+  private async page(tx: TxScope, change: RoleChange): Promise<void> {
+    await this.incidents.raiseIn(tx, {
+      priority: 'P1',
+      category: 'ROLE_PERMISSION_CHANGED',
+      dedupeKey: incidentKey('role-permission-changed', String(change.changeId)),
+      summary: {
+        capability: change.capability,
+        added: change.after.filter((r) => !change.before.includes(r)),
+        removed: change.before.filter((r) => !change.after.includes(r)),
+        changeId: change.changeId,
+      },
+    });
   }
 
   private async refusalsToApi<T>(call: () => Promise<T>): Promise<T> {

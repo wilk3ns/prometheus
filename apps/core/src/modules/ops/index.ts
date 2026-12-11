@@ -13,6 +13,16 @@ export {
   type TicketAlertStore,
   type UnalertedTicket,
 } from './app/alert-dispatcher.js';
+export { KyselyAlertThrottle } from './infra/kysely-alert-throttle.js';
+export type { AlertThrottle } from './app/alert-throttle.js';
+export {
+  APPLICANT_WINDOW_HOURS,
+  GLOBAL_PAGE_LIMIT,
+  GLOBAL_WINDOW_MINUTES,
+  renderThrottleDigest,
+  throttleVerdict,
+  type ThrottleVerdict,
+} from './domain/alert-throttle.js';
 export { renderTicketAlert, type TicketAlertFacts } from './domain/alert-text.js';
 export { readInstanceEpoch } from './infra/kysely-instance-epoch.js';
 export { KyselyTicketAlertStore } from './infra/kysely-ticket-alert-store.js';

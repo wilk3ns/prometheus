@@ -9,6 +9,8 @@ import { buildOpsApp, type BuiltOpsApp } from '../http/ops-app.js';
 import { KyselyRefundApprover, ObligationWriter } from '../modules/commerce/index.js';
 import {
   ChallengePurgeJob,
+  CuratorRejectionWatch,
+  KyselyRejectedRequestSource,
   assertCapabilityCatalogue,
   Es256OpsSessionTokens,
   KyselyAdminStore,
@@ -82,8 +84,11 @@ export async function openOpsApi(config: OpsApiConfig, secrets: SecretsPort): Pr
   const ids = createUuidV7Generator(clock);
   const store = new KyselyAdminStore(db);
   await assertCapabilityCatalogue(store); // the database seed must be the code's catalogue, else the service does not start
+  const incidents = new TicketIncidentSink(db, ids);
   const purge = new ChallengePurgeJob(store, logLine);
   purge.start();
+  const rejectionWatch = new CuratorRejectionWatch(new KyselyRejectedRequestSource(db), incidents, logLine);
+  rejectionWatch.start();
   const built = buildOpsApp({
     store,
     verifier: new SimpleWebAuthnVerifier(),
@@ -94,7 +99,8 @@ export async function openOpsApi(config: OpsApiConfig, secrets: SecretsPort): Pr
     rateLimit,
     ids,
     threads: new KyselyThreadTakeover(ids),
-    refunds: new KyselyRefundApprover(new ObligationWriter(ids, logLine), new TicketIncidentSink(db, ids)),
+    refunds: new KyselyRefundApprover(new ObligationWriter(ids, logLine), incidents),
+    incidents,
     rolePermissions: new KyselyRolePermissionStore(db),
     flags: new KyselyFlagStore(),
     curatorInbox: new KyselyCuratorInbox(),
@@ -111,6 +117,7 @@ export async function openOpsApi(config: OpsApiConfig, secrets: SecretsPort): Pr
     db,
     async close() {
       purge.stop();
+      rejectionWatch.stop();
       await rateLimit.close();
       await db.destroy();
     },

@@ -47,6 +47,12 @@ const JsonValue = z.json().refine((v) => JSON.stringify(v).length <= MAX_VALUE_B
   message: 'value is at most 16 KB',
 });
 
+/**
+ * Curator outcomes that are `REJECTED_STEP_UP` yet raise no ticket: the request merely waited in the inbox past its 24 hours (nothing was tampered with).
+ * Every other step-up rejection means the proof does not hold and is a P1 (architect C1 section 5.2, MC2B-PART2 R1).
+ */
+export const WIKI_REJECTIONS_WITHOUT_TICKET = ['INBOX_EXPIRED'] as const;
+
 /** The curator-request `kind` of each Wiki action; the curator derives the action from the kind, never the other way. */
 export const WIKI_ACTION_KIND = {
   WIKI_HUMAN_EDIT: 'HUMAN_EDIT',

@@ -284,6 +284,13 @@ describe('[T6-M-C2b] flags, permission table and crawler controls over HTTP', ()
     it('a founder grant takes effect on the next request and is audited; a stale version is 409; a reset with a stale epoch is 409 and a fresh one restores the seed; a no-op reset is still audited', async () => {
       const obs = row('OBS_FINANCE_READ');
       const writer = tokenOf('WIKI_EDITOR');
+      const pages = (): number =>
+        Number(
+          q(
+            "SELECT count(*) FROM ops.discrepancy_ticket WHERE category = 'ROLE_PERMISSION_CHANGED' AND priority = 'P1' AND summary_struct->>'capability' = 'OBS_FINANCE_READ'",
+          ),
+        );
+      const pagesBefore = pages();
       expect(
         (await it$.request('GET', '/api/v1/admin/me', { token: writer })).body['capabilities'],
       ).not.toContain('OBS_FINANCE_READ');
@@ -301,6 +308,13 @@ describe('[T6-M-C2b] flags, permission table and crawler controls over HTTP', ()
       );
       expect(put.status, JSON.stringify(put.body)).toBe(200);
       expect(put.body['version']).toBe(obs.version + 1);
+      // [RBAC-CONFIGURABLE section 6] the change is paged as a P1 with the added role, in the transaction of the change
+      expect(pages()).toBe(pagesBefore + 1);
+      expect(
+        q(
+          "SELECT summary_struct->'added'::text FROM ops.discrepancy_ticket WHERE category = 'ROLE_PERMISSION_CHANGED' AND summary_struct->>'capability' = 'OBS_FINANCE_READ' ORDER BY created_at DESC LIMIT 1",
+        ),
+      ).toBe('["WIKI_EDITOR"]');
       expect(
         (await it$.request('GET', '/api/v1/admin/me', { token: writer })).body['capabilities'],
       ).toContain('OBS_FINANCE_READ');
@@ -322,6 +336,7 @@ describe('[T6-M-C2b] flags, permission table and crawler controls over HTTP', ()
         },
       );
       expect([stale.status, stale.body['code']]).toEqual([409, 'ROLE_PERMISSION_STALE']);
+      expect(pages()).toBe(pagesBefore + 1); // CONTROL: a refused change pages nothing
       const view = await it$.request('GET', '/api/v1/admin/role-permissions', {
         token: tokenOf('SUPER_ADMIN'),
       });

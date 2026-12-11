@@ -135,6 +135,11 @@ export interface CuratorInboxPort {
   ): Promise<{ readonly status: CuratorRequestStatus; readonly detailCode: string | null } | undefined>;
 }
 
+/** The curator outcomes that call for a P1 and have none yet (the curator writes the outcome; the ops-api, which holds the ticket grants, raises the ticket). */
+export interface RejectedRequestSource {
+  unticketed(limit: number): Promise<ReadonlyArray<{ readonly requestId: string; readonly detail: string }>>;
+}
+
 export interface AllowlistRow {
   readonly host: string;
   readonly countryIso2: string;

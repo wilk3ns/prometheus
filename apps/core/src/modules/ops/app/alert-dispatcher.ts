@@ -1,10 +1,13 @@
 import { renderTicketAlert } from '../domain/alert-text.js';
+import type { AlertThrottle } from './alert-throttle.js';
 
 export interface UnalertedTicket {
   readonly id: string;
   readonly priority: string;
   readonly category: string;
   readonly rollCount: number;
+  /** The applicant the ticket is about (the per-applicant page rule); absent or `null` for a ticket about nothing personal. */
+  readonly applicantId?: string | null;
 }
 
 /** The open P0 / P1 tickets nobody was told about yet, and the stamp that says they were. */
@@ -44,6 +47,8 @@ export class TicketAlertDispatcher {
       /** Gives back THIS caller's claim after a failed send, so the next sweep (on any replica) pages the ticket at once, not after the claim window. */
       readonly release: (ticketId: string) => Promise<void>;
       readonly log: (event: Record<string, unknown>) => void;
+      /** The page-rate policy (P0 always pages; five non-P0 pages per ten minutes; one per applicant per two hours). Absent = every ticket pages. */
+      readonly throttle?: AlertThrottle;
     },
     private readonly batch = 20,
   ) {}
@@ -52,10 +57,12 @@ export class TicketAlertDispatcher {
     let sent = 0;
     for (const ticket of await this.d.store.unalerted(this.batch)) {
       if (!(await this.d.claim(ticket.id))) continue;
+      if (this.d.throttle !== undefined && (await this.d.throttle.decide(ticket)) === 'SUPPRESS') continue;
       try {
         await this.d.sink.send(renderTicketAlert(ticket));
       } catch (error) {
         await this.d.release(ticket.id);
+        await this.d.throttle?.giveBack(ticket);
         // the channel is down: stop the pass (the rest would fail the same way) and let the next sweep retry from the oldest
         this.d.log({
           event: 'OPS_ALERT_SEND_FAILED',
@@ -67,6 +74,23 @@ export class TicketAlertDispatcher {
       await this.d.store.markAlerted([ticket.id]);
       sent += 1;
     }
+    await this.sendDigests();
     return { sent, failed: 0 };
+  }
+
+  /** One digest line per closed window that held pages back; a channel failure leaves the digest due for the next sweep. */
+  private async sendDigests(): Promise<void> {
+    const throttle = this.d.throttle;
+    if (throttle === undefined) return;
+    try {
+      await throttle.sendDueDigests((text) => this.d.sink.send(text));
+      await throttle.purge();
+    } catch (error) {
+      this.d.log({
+        event: 'OPS_ALERT_DIGEST_FAILED',
+        severity: 'P2',
+        error: error instanceof Error ? error.name : 'unknown',
+      });
+    }
   }
 }

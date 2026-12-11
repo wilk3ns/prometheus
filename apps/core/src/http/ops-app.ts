@@ -23,6 +23,7 @@ import {
   type SecurityEventSink,
   type ThreadTakeoverPort,
 } from '../modules/admin/index.js';
+import type { IncidentSinkPort } from '../modules/ops/index.js';
 import { installCommonHttp } from './common.js';
 import type { AppEnv } from './context.js';
 
@@ -35,6 +36,8 @@ export interface OpsAppDeps {
   readonly threads: ThreadTakeoverPort;
   readonly refunds: RefundApprovalPort;
   readonly rolePermissions: RolePermissionPort;
+  /** Where a founder's permission change is paged (P1 `ROLE_PERMISSION_CHANGED`). */
+  readonly incidents: IncidentSinkPort;
   readonly flags: FeatureFlagPort;
   readonly curatorInbox: CuratorInboxPort;
   readonly crawler: CrawlerAdminReadPort;
@@ -61,7 +64,7 @@ export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
   const app = new Hono<AppEnv>();
   installCommonHttp(app, deps.clientIpHeader);
   app.get('/healthz', (c) => c.json({ status: 'ok', service: 'ops-api' }));
-  const rolePermissions = new RolePermissionService(deps.rolePermissions);
+  const rolePermissions = new RolePermissionService(deps.rolePermissions, deps.incidents);
   const wiki = new WikiRequestService(deps.curatorInbox, deps.crawler, deps.crawlerPolicy);
   const auth = new AdminAuthService({
     store: deps.store,

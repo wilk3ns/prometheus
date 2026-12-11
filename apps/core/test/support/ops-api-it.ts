@@ -113,6 +113,7 @@ export async function openOpsApiIt(overrides: { rateLimit?: RateLimitPort } = {}
   const verifier = new SimpleWebAuthnVerifier();
   const store = new KyselyAdminStore(db);
   const events: SecurityEvent[] = [];
+  const incidents = new TicketIncidentSink(db, ids);
   const built = buildOpsApp({
     store,
     verifier,
@@ -120,10 +121,8 @@ export async function openOpsApiIt(overrides: { rateLimit?: RateLimitPort } = {}
     rateLimit: overrides.rateLimit ?? allowAllLimiter,
     ids,
     threads: new KyselyThreadTakeover(ids),
-    refunds: new KyselyRefundApprover(
-      new ObligationWriter(ids, () => undefined),
-      new TicketIncidentSink(db, ids),
-    ),
+    refunds: new KyselyRefundApprover(new ObligationWriter(ids, () => undefined), incidents),
+    incidents,
     rolePermissions: new KyselyRolePermissionStore(db),
     flags: new KyselyFlagStore(),
     curatorInbox: new KyselyCuratorInbox(),

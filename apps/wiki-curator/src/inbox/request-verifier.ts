@@ -1,6 +1,7 @@
 import {
   STEP_UP_ACTIONS,
   WIKI_ACTION_KIND,
+  WIKI_REJECTIONS_WITHOUT_TICKET,
   WIKI_WRITER_CEILING,
   type WebAuthnAssertion,
   type WikiActionName,
@@ -76,7 +77,8 @@ export const actionOfKind = (kind: string): WikiActionName | undefined =>
 const reject = (
   outcome: 'REJECTED_ROLE' | 'REJECTED_STEP_UP' | 'REJECTED_INVALID',
   detail: string,
-  raiseTicket = outcome === 'REJECTED_STEP_UP',
+  raiseTicket = outcome === 'REJECTED_STEP_UP' &&
+    !(WIKI_REJECTIONS_WITHOUT_TICKET as readonly string[]).includes(detail),
 ): RequestVerdict => ({ ok: false, outcome, detail, raiseTicket });
 
 export interface VerifyOptions {
@@ -95,7 +97,7 @@ export async function verifyRequest(
   const action = actionOfKind(request.kind);
   if (action === undefined) return reject('REJECTED_INVALID', 'UNKNOWN_KIND', false);
   if (options.now.getTime() - request.createdAt.getTime() > INBOX_MAX_AGE_MS)
-    return reject('REJECTED_STEP_UP', 'INBOX_EXPIRED', false);
+    return reject('REJECTED_STEP_UP', 'INBOX_EXPIRED');
 
   // (a) the admin is ACTIVE and may run the action: the writers' ceiling and the allow-list's SUPER_ADMIN lock are hard-coded here (a table edit cannot widen
   // them), and the LIVE permission table must still grant the role

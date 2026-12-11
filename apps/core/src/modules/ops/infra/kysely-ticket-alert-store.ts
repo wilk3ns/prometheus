@@ -7,8 +7,14 @@ export class KyselyTicketAlertStore implements TicketAlertStore {
   constructor(private readonly db: Database) {}
 
   async unalerted(limit: number): Promise<readonly UnalertedTicket[]> {
-    const r = await sql<{ id: string; priority: string; category: string; tg_digest_roll_count: number }>`
-      SELECT id, priority, category, tg_digest_roll_count FROM ops.discrepancy_ticket
+    const r = await sql<{
+      id: string;
+      priority: string;
+      category: string;
+      tg_digest_roll_count: number;
+      applicant_id: string | null;
+    }>`
+      SELECT id, priority, category, tg_digest_roll_count, applicant_id FROM ops.discrepancy_ticket
        WHERE tg_alert_sent_at IS NULL AND status = 'OPEN' AND priority IN ('P0', 'P1')
        ORDER BY created_at, id LIMIT ${limit}`.execute(this.db);
     return r.rows.map((t) => ({
@@ -16,6 +22,7 @@ export class KyselyTicketAlertStore implements TicketAlertStore {
       priority: t.priority,
       category: t.category,
       rollCount: t.tg_digest_roll_count,
+      applicantId: t.applicant_id,
     }));
   }
 

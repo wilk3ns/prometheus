@@ -39,6 +39,8 @@ export function incidentKey(
   kind: 'counselor-escalation' | 'counselor-season-cap' | 'counselor-wiki-report',
   subject: string,
 ): IncidentKey;
+export function incidentKey(kind: 'wiki-step-up-rejected', requestId: string): IncidentKey;
+export function incidentKey(kind: 'role-permission-changed', changeId: string): IncidentKey;
 export function incidentKey(kind: string, subject: string, extra?: string): IncidentKey {
   const key = extra === undefined ? `${kind}:${subject}` : `${kind}:${subject}:${extra}`;
   if (key.length > 200) throw new RangeError('incident key too long');
@@ -287,6 +289,28 @@ export type Incident =
       readonly dedupeKey: IncidentKey;
       readonly applicantId: string;
       readonly summary: { readonly limitUsd: number };
+    }
+  | {
+      /**
+       * The wiki-curator refused a backoffice request because the proof does not hold (a payload, a row or a challenge changed after the founder signed,
+       * or a signature that does not verify): a compromised ops-api or a database writer is the one explanation. `detail` is the closed outcome code.
+       */
+      readonly priority: 'P1';
+      readonly category: 'WIKI_STEP_UP_REJECTED';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly requestId: string; readonly detail: string };
+    }
+  | {
+      /** A founder changed which roles may run a capability (architect RBAC-CONFIGURABLE section 6): every change is paged. */
+      readonly priority: 'P1';
+      readonly category: 'ROLE_PERMISSION_CHANGED';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: {
+        readonly capability: string;
+        readonly added: readonly string[];
+        readonly removed: readonly string[];
+        readonly changeId: number;
+      };
     };
 
 export interface IncidentSinkPort {

@@ -12,10 +12,13 @@ export type {
   CrawlerAdminReadPort,
   CuratorInboxPort,
   FeatureFlagPort,
+  RejectedRequestSource,
   RolePermissionPort,
 } from './app/ops-ports.js';
 export { KyselyRolePermissionStore } from './infra/kysely-role-permission-store.js';
 export { KyselyFlagStore } from './infra/kysely-flag-store.js';
+export { CuratorRejectionWatch, REJECTION_WATCH_INTERVAL_MS } from './app/curator-rejection-watch.js';
+export { KyselyRejectedRequestSource } from './infra/kysely-rejected-request-source.js';
 export { KyselyCuratorInbox } from './infra/kysely-curator-inbox.js';
 export { KyselyCrawlerAdminReader } from './infra/kysely-crawler-admin-reader.js';
 export type {

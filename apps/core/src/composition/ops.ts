@@ -3,7 +3,12 @@ import { connectAsOps, type Database } from '@prometheus/db';
 import { FileSecretsAdapter } from '@prometheus/infra-adapters/local';
 import { StripePayments } from '@prometheus/infra-adapters/stripe';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
-import { ALERT_CLAIM_MS, KyselyTicketAlertStore, TicketAlertDispatcher } from '../modules/ops/index.js';
+import {
+  ALERT_CLAIM_MS,
+  KyselyAlertThrottle,
+  KyselyTicketAlertStore,
+  TicketAlertDispatcher,
+} from '../modules/ops/index.js';
 import type { CoreAdapters } from './adapters.js';
 import { readOpsAlertChatId } from './ops-secrets.js';
 import {
@@ -71,6 +76,7 @@ export async function wireOps(deps: {
       claim: (ticketId) => rateLimit.startCooldown(`ops:alert:${ticketId}`, ALERT_CLAIM_MS),
       release: (ticketId) => rateLimit.endCooldown(`ops:alert:${ticketId}`),
       log: deps.log,
+      throttle: new KyselyAlertThrottle(deps.db),
     }),
   };
 }
