@@ -1,17 +1,11 @@
 import { domainToASCII } from 'node:url';
-import type { STEP_UP_ACTIONS } from '@prometheus/contracts';
-import {
-  matchAllowlistEntry,
-  validateAllowlistHost,
-  type AllowlistHostRefusal,
-  type AllowlistMatchEntry,
-} from '@prometheus/kernel';
-import type { z } from 'zod';
+import { matchAllowlistEntry, type AllowlistMatchEntry } from './allowlist-match.js';
+import { validateAllowlistHost, type AllowlistHostRefusal } from './allowlist-host.js';
 
 /**
- * The ops-api's FAST reject of the crawler controls (COMM-ARCH-T6-OPTION-B section 3.2, 422 before a challenge is stored or consumed). The wiki-curator
- * runs the SAME checks again before it writes anything (a compromised ops-api cannot skip them), so this module is pure and shared by both through the kernel's
- * `validateAllowlistHost` and `matchAllowlistEntry`.
+ * The policy of the crawler controls (COMM-ARCH-T6-OPTION-B section 3.2): which hosts may be allow-listed and which seed URLs a crawl target may carry. Pure and
+ * shared: the ops-api runs it as a FAST 422 before a challenge is stored or consumed, and the wiki-curator runs the SAME code again before it writes anything (a
+ * compromised ops-api cannot skip or widen it).
  */
 export interface CrawlerPolicyEnv {
   /** Our own public domain: it, and anything under it, can never be allow-listed. */
@@ -19,9 +13,6 @@ export interface CrawlerPolicyEnv {
   /** Exact fixture hostnames (`LOCAL_FIXTURE_HOSTS`): non-empty only in the local profile with `ALLOW_LOCAL_FIXTURE_HOSTS=true`. */
   readonly fixtureHosts: readonly string[];
 }
-
-export type AllowlistUpsert = z.output<(typeof STEP_UP_ACTIONS)['WIKI_ALLOWLIST_UPSERT']['payload']>;
-export type CrawlTargetUpsert = z.output<(typeof STEP_UP_ACTIONS)['WIKI_CRAWL_TARGET_UPSERT']['payload']>;
 
 export type CrawlerRefusal =
   | AllowlistHostRefusal
@@ -35,15 +26,12 @@ export type CrawlerRefusal =
 
 export type CrawlerVerdict = { readonly ok: true } | { readonly ok: false; readonly code: CrawlerRefusal };
 
-/** An allow-list entry as the policy reads it (the ops-api loads it from `wiki.official_domain_allowlist`). */
+/** An allow-list entry as the policy reads it. */
 export interface PolicyAllowlistEntry extends AllowlistMatchEntry {
   readonly default_fetch_mode: 'HTTP_FIRST' | 'JS_CATALOG';
 }
 
-export function checkAllowlistUpsert(
-  p: Pick<AllowlistUpsert, 'host'>,
-  env: CrawlerPolicyEnv,
-): CrawlerVerdict {
+export function checkAllowlistUpsert(p: { readonly host: string }, env: CrawlerPolicyEnv): CrawlerVerdict {
   const verdict = validateAllowlistHost(p.host, {
     publicBaseDomain: env.publicBaseDomain,
     fixtureHosts: env.fixtureHosts,
@@ -56,7 +44,11 @@ export const JS_CATALOG_MAX_DEPTH = 2;
 export const JS_CATALOG_MAX_PAGES = 25;
 
 export function checkCrawlTargetSeeds(
-  p: Pick<CrawlTargetUpsert, 'seed_urls' | 'max_depth' | 'max_pages'>,
+  p: {
+    readonly seed_urls: readonly string[];
+    readonly max_depth: number;
+    readonly max_pages: number;
+  },
   entries: readonly PolicyAllowlistEntry[],
   env: CrawlerPolicyEnv,
 ): CrawlerVerdict {

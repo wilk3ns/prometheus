@@ -1,23 +1,26 @@
 import {
   ApiError,
+  type STEP_UP_ACTIONS,
   WIKI_ACTION_KIND,
   type StepUpActionName,
   type WikiActionName,
 } from '@prometheus/contracts';
-import { payloadSha256 } from '@prometheus/kernel';
-import { auditState } from '../domain/audit.js';
 import {
   checkAllowlistUpsert,
   checkCrawlTargetSeeds,
-  type AllowlistUpsert,
-  type CrawlTargetUpsert,
+  payloadSha256,
   type CrawlerPolicyEnv,
   type CrawlerVerdict,
-} from '../domain/crawler-admin-policy.js';
+} from '@prometheus/kernel';
+import type { z } from 'zod';
+import { auditState } from '../domain/audit.js';
 import type { ActionOutcome } from './action-runner.js';
 import type { CrawlerAdminReadPort, CuratorInboxPort } from './ops-ports.js';
 import type { AdminPrincipal, AdminTx, StepUpProof } from './ports.js';
 import type { TxScope } from '@prometheus/db';
+
+type AllowlistUpsert = z.output<(typeof STEP_UP_ACTIONS)['WIKI_ALLOWLIST_UPSERT']['payload']>;
+type CrawlTargetUpsert = z.output<(typeof STEP_UP_ACTIONS)['WIKI_CRAWL_TARGET_UPSERT']['payload']>;
 
 const isWikiAction = (name: string): name is WikiActionName => Object.hasOwn(WIKI_ACTION_KIND, name);
 

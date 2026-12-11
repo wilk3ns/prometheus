@@ -39,3 +39,13 @@ export {
   type PslAgeVerdict,
   type PublicSuffixLookup,
 } from './psl/index.js';
+export {
+  checkAllowlistUpsert,
+  checkCrawlTargetSeeds,
+  JS_CATALOG_MAX_DEPTH,
+  JS_CATALOG_MAX_PAGES,
+  type CrawlerPolicyEnv,
+  type CrawlerRefusal,
+  type CrawlerVerdict,
+  type PolicyAllowlistEntry,
+} from './crawler-policy.js';

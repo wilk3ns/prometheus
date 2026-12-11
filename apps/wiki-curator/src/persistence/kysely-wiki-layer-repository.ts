@@ -613,7 +613,7 @@ const TABLES: { [L in WikiLayer]: LayerTable<L> } = {
   PROGRAM_SPEC: programSpec,
 };
 
-class KyselyLayerStore implements WikiLayerStore {
+export class KyselyLayerStore implements WikiLayerStore {
   constructor(
     protected readonly db: Executor,
     protected readonly ids: IdGen,
