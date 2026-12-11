@@ -63,14 +63,17 @@ describe('[T6-M-C2a][IT 13][N1] the 0021 down: guarded, and exact', () => {
       ],
       { encoding: 'utf8' },
     ).trim();
-  const before0021 = (): string => {
+  /** The migrations strictly before `bound` (a version prefix), as a directory dbmate can run: 0021 is the newest migration of THIS scenario, 0022 comes after it. */
+  const migrationsBefore = (bound: string): string => {
     const dir = mkdtempSync(join(tmpdir(), 'mc2a-down-'));
     mkdirSync(dir, { recursive: true });
-    for (const f of readdirSync(MIGRATIONS).filter((n) => n.endsWith('.sql') && n < '2026121000021'))
+    for (const f of readdirSync(MIGRATIONS).filter((n) => n.endsWith('.sql') && n < bound))
       copyFileSync(join(MIGRATIONS, f), join(dir, f));
     dirs.push(dir);
     return dir;
   };
+  const before0021 = (): string => migrationsBefore('2026121000021');
+  const through0021 = (): string => migrationsBefore('2026121000022');
 
   /** Everything 0021 replaces or re-grants, in one deterministic text. */
   const snapshot = (): string =>
@@ -101,7 +104,7 @@ describe('[T6-M-C2a][IT 13][N1] the 0021 down: guarded, and exact', () => {
     expect(up0020.status, up0020.out).toBe(0);
     const s1 = snapshot();
     expect(s1).toContain('objects 0');
-    const up0021 = dbmate(MIGRATIONS, 'up');
+    const up0021 = dbmate(through0021(), 'up');
     expect(up0021.status, up0021.out).toBe(0);
     expect(snapshot()).not.toBe(s1);
     expect(psql('SELECT count(*) FROM ops.role_permission')).toBe('45');
@@ -162,7 +165,7 @@ describe('[T6-M-C2a][IT 13][N1] the 0021 down: guarded, and exact', () => {
     expect(psql("SELECT count(*) FROM schema_migrations WHERE version = '2026121000021'")).toBe('0');
 
     // the third guard through the REAL path (no trigger is loosened on a refund table): the founder grants REFUND_APPROVE to STUDENT_SUPPORT, who approves
-    const again = dbmate(MIGRATIONS, 'up');
+    const again = dbmate(through0021(), 'up');
     expect(again.status, again.out).toBe(0);
     psql(`INSERT INTO ops.admin_user (id, email, display_name, role, refund_cap_eur_cents) VALUES ('${adminId}', 'down.it@example.test', 'Down IT', 'SUPER_ADMIN', NULL) ON CONFLICT DO NOTHING;
           INSERT INTO ops.admin_user (id, email, display_name, role, refund_cap_eur_cents) VALUES ('00000000-0000-4000-8000-0000000000e2', 'down.ss@example.test', 'Down SS', 'STUDENT_SUPPORT', 100000)`);
