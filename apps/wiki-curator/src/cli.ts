@@ -26,7 +26,7 @@ import { runCrawlBatch } from './ops/crawl-batch.js';
 import { revalidateQuarantined, validateRevalidateRequest } from './ops/revalidate-quarantined.js';
 import { VerifyRequestServer } from './ops/verify-requests.js';
 import { KyselyVerifyRequestSource } from './persistence/kysely-verify-request-source.js';
-import { applySeed, readSeedFile } from './seed/seed.js';
+import { applySeed, readSeedFile, seedPolicyFor } from './seed/seed.js';
 
 const USAGE = `usage:
   wiki-curator seed           --file <absolute path to seed-targets-v1.0 JSON>
@@ -78,9 +78,7 @@ async function main(argv: readonly string[]): Promise<void> {
     if (!values.file) throw new UsageError('seed requires --file');
     const config = loadWikiCuratorConfig(process.env);
     // validate (same port policy as the crawler) before touching the database
-    const seed = await readSeedFile(values.file, {
-      nonDefaultPortHosts: new Set(config.crawler.localFixtureHosts),
-    });
+    const seed = await readSeedFile(values.file, seedPolicyFor(config));
     const runtime = await openRuntime(config);
     try {
       const result = await applySeed(runtime.repo, seed, runtime.ids);
@@ -126,7 +124,9 @@ async function main(argv: readonly string[]): Promise<void> {
     const plans = await Promise.all(files.map((f) => readGoldenPlan(f)));
     const seedPath = values.seed ?? defaultVaultFile('seed-5country-targets.json');
     if (!isAbsolute(seedPath)) throw new UsageError(`--seed must be absolute: ${seedPath}`);
-    const allowlist = new DomainAllowlist((await readSeedFile(seedPath)).allowlisted_domains);
+    const allowlist = new DomainAllowlist(
+      (await readSeedFile(seedPath, seedPolicyFor(loadWikiCuratorConfig(process.env)))).allowlisted_domains,
+    );
     const report = goldenProvenanceReport(plans);
     const citations = citationAllowlistReport(plans, (url) => allowlist.allows(url));
     console.log(JSON.stringify({ ...report, citationAllowlist: citations }, null, 2));

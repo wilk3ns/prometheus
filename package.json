@@ -34,6 +34,8 @@
     "smoke:t5": "pnpm run build && node scripts/init-local-secrets.mjs && node scripts/with-local-env.mjs node --conditions=@prometheus/source --import tsx tests/e2e/smoke-t5.ts",
     "smoke:t6": "pnpm run build && node scripts/init-local-secrets.mjs && node scripts/with-local-env.mjs node --conditions=@prometheus/source --import tsx tests/e2e/smoke-t6.ts",
     "smoke:t5:rekey": "node scripts/init-local-secrets.mjs && node scripts/with-local-env.mjs node --conditions=@prometheus/source --import tsx tests/e2e/smoke-t5.ts --rekey",
+    "psl:update": "node --import tsx scripts/update-psl.ts",
+    "psl:verify": "node --import tsx scripts/psl-verify.ts",
     "lint:fitness": "node scripts/fitness/telegram-no-getfile.mjs"
   },
   "devDependencies": {

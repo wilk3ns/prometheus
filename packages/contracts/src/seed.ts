@@ -36,10 +36,16 @@ export const AllowlistEntry = z.strictObject({
 });
 export type AllowlistEntry = z.infer<typeof AllowlistEntry>;
 
+/**
+ * The key of `wiki.crawl_target`, in the shape of the seed files (`org:program:season`): a lower-case slug, then one or more `:`-separated segments.
+ * Defined once: the seed schema and the admin payloads share it (the admin side adds `.max(120)`). The season is NEVER parsed out of the key; the payload's `season` is authoritative.
+ */
+export const CrawlTargetKey = z
+  .string()
+  .regex(/^[a-z0-9-]+(:[A-Za-z0-9.-]+)+$/, { message: "must look like 'org:program:season'" });
+
 export const SeedCrawlTarget = z.strictObject({
-  target_key: z
-    .string()
-    .regex(/^[a-z0-9-]+(:[A-Za-z0-9.-]+)+$/, { message: "must look like 'org:program:season'" }),
+  target_key: CrawlTargetKey,
   country_iso2: DestinationCountry,
   layer_hint: LayerHint,
   max_depth: z.int().min(0).max(3),

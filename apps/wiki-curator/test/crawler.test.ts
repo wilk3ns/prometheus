@@ -10,7 +10,7 @@ import {
 import { runCrawlBatch, type BatchLine } from '../src/ops/crawl-batch.js';
 import { capturePage, type CaptureDeps } from '../src/crawler/page-capture.js';
 import { SnapshotStore } from '../src/crawler/snapshot-store.js';
-import { parseSeed, SeedValidationError } from '../src/seed/seed.js';
+import { parseSeed, SeedValidationError, type SeedPolicy } from '../src/seed/seed.js';
 import { fixtureAllowlistEntry } from './support/fixtures.js';
 import {
   clock,
@@ -419,6 +419,7 @@ describe('[HIGH-2] per-URL and per-target failure isolation', () => {
 });
 
 describe('[T1-G8] seed validation (§5)', () => {
+  const POLICY: SeedPolicy = { host: { publicBaseDomain: 'prometheusedu.eu' } };
   const valid = {
     schema_version: 'seed-targets-v1.0',
     allowlisted_domains: [fixtureAllowlistEntry('pw.edu.pl')],
@@ -435,11 +436,11 @@ describe('[T1-G8] seed validation (§5)', () => {
   };
 
   it('accepts a valid document', () => {
-    expect(parseSeed(valid).crawl_targets).toHaveLength(1);
+    expect(parseSeed(valid, POLICY).crawl_targets).toHaveLength(1);
   });
 
   it('rejects seed URLs outside the allowlist, bad bounds, wrong schema and duplicates', () => {
-    const bad = (patch: object) => () => parseSeed({ ...valid, ...patch });
+    const bad = (patch: object) => () => parseSeed({ ...valid, ...patch }, POLICY);
     expect(
       bad({ crawl_targets: [{ ...valid.crawl_targets[0], seed_urls: ['https://evil.example.com/'] }] }),
     ).toThrow(SeedValidationError);
@@ -453,5 +454,30 @@ describe('[T1-G8] seed validation (§5)', () => {
     expect(bad({ allowlisted_domains: [fixtureAllowlistEntry('https://pw.edu.pl')] })).toThrow(
       SeedValidationError,
     );
+  });
+
+  it('[T6-M-C2b][G8] runs every allowlisted host through the allow-list host policy (a shared hosting tenant and a public suffix are refused; a fixture host is the only exemption)', () => {
+    const withHost = (host: string, seedUrl: string, policy = POLICY) =>
+      parseSeed(
+        {
+          ...valid,
+          allowlisted_domains: [fixtureAllowlistEntry(host)],
+          crawl_targets: [{ ...valid.crawl_targets[0], seed_urls: [seedUrl] }],
+        },
+        policy,
+      );
+    expect(() => withHost('uni.github.io', 'https://uni.github.io/')).toThrow(/HOST_SHARED_HOSTING/);
+    expect(() => withHost('edu.pl', 'https://edu.pl/')).toThrow(/HOST_PUBLIC_SUFFIX/);
+    expect(() => withHost('www.prometheusedu.eu', 'https://www.prometheusedu.eu/')).toThrow(
+      /HOST_OWN_DOMAIN/,
+    );
+    // control: the same shape on a registrable host passes, and a fixture host passes only when it is named
+    expect(withHost('pw.edu.pl', 'https://pw.edu.pl/').allowlisted_domains).toHaveLength(1);
+    expect(() => withHost('fixture-sites', 'https://fixture-sites/')).toThrow(/HOST_SINGLE_LABEL/);
+    expect(
+      withHost('fixture-sites', 'https://fixture-sites/', {
+        host: { publicBaseDomain: 'prometheusedu.eu', fixtureHosts: ['fixture-sites'] },
+      }).allowlisted_domains,
+    ).toHaveLength(1);
   });
 });

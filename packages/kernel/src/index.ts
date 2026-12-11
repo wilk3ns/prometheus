@@ -25,3 +25,17 @@ export {
   type RedactedText,
 } from './pii.js';
 export { normalizeRoutePath, MAX_ROUTE_CHARS } from './route-path.js';
+export {
+  publicSuffixOf,
+  createPslMatcher,
+  parsePublicSuffixList,
+  renderPslData,
+  pslAgeVerdict,
+  PslRuleError,
+  type PslMatch,
+  type PslRuleSet,
+  type PslSection,
+  type PslSourceInfo,
+  type PslAgeVerdict,
+  type PublicSuffixLookup,
+} from './psl/index.js';

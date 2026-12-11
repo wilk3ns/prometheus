@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CrawlTargetKey } from './seed.js';
 import { DestinationCountry, FetchMode, LayerHint, OrgKind } from './wiki-enums.js';
 
 /**
@@ -122,10 +123,7 @@ export const WikiAllowlistUpsertPayload = z.strictObject({
 });
 
 /** The key shape of `wiki.crawl_target` (the seed files' `org:program:season`): lower-case segments separated by `:`, at most 120 characters. */
-const TargetKey = z
-  .string()
-  .max(120)
-  .regex(/^[a-z0-9-]+(:[A-Za-z0-9.-]+)+$/);
+const TargetKey = CrawlTargetKey.max(120);
 export const CRAWL_MODES = ['CRAWL_ONLY', 'BASELINE_EXTRACT', 'DEEP_VERIFY'] as const;
 const SeedUrl = z
   .string()

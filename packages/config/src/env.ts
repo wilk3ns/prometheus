@@ -13,6 +13,13 @@ const Common = {
   PG_DATABASE: z.string().min(1),
   CRAWLER_USER_AGENT: z.string().min(1).default('PrometheusWikiCurator/0.1 (official-source snapshotter)'),
   PROMETHEUS_VAULT_DIR: AbsolutePath.optional(),
+  /** Our own public domain: the allow-list host policy refuses it and everything under it (COMM-ARCH-T6-OPTION-B section 3.2 item 1). */
+  PUBLIC_BASE_DOMAIN: z
+    .string()
+    .regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/, {
+      message: 'must be a lower-case DNS name',
+    })
+    .default('prometheusedu.eu'),
   LIVE_CRAWL: z.enum(['0', '1']).default('0'),
   /** LOW-6: Postgres TLS mode for runtime connections built from a URL (DBOS). Default by profile below. */
   PG_SSLMODE: z.enum(['disable', 'require', 'verify-full']).optional(),
@@ -71,6 +78,7 @@ interface CommonConfig {
     /** Exempted fixture hostnames; always empty unless ALLOW_LOCAL_FIXTURE_HOSTS=true in the local profile. */
     readonly localFixtureHosts: readonly string[];
   };
+  readonly publicBaseDomain: string;
   readonly snapshotBucket: string;
   readonly vaultDir: string | undefined;
   readonly liveCrawl: boolean;
@@ -121,6 +129,7 @@ export function loadWikiCuratorConfig(env: Readonly<Record<string, string | unde
       localFixtureHosts:
         e.INFRA_PROFILE === 'local' && e.ALLOW_LOCAL_FIXTURE_HOSTS ? e.LOCAL_FIXTURE_HOSTS : [],
     },
+    publicBaseDomain: e.PUBLIC_BASE_DOMAIN,
     snapshotBucket: e.WIKI_SNAPSHOT_BUCKET,
     vaultDir: e.PROMETHEUS_VAULT_DIR,
     liveCrawl: e.LIVE_CRAWL === '1',

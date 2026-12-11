@@ -1,5 +1,6 @@
 import { domainToASCII } from 'node:url';
 import { isIP } from 'node:net';
+import { publicSuffixOf, type PublicSuffixLookup } from './psl/index.js';
 
 /**
  * The policy of a host that the founder puts on the official-domain allow-list (COMM-ARCH-T6-OPTION-B section 3.2 item 1). The allow-list is a security boundary:
@@ -27,6 +28,8 @@ export interface AllowlistHostOptions {
   readonly publicBaseDomain: string;
   /** The local fixture hosts (`LOCAL_FIXTURE_HOSTS`, empty outside `INFRA_PROFILE=local` + `ALLOW_LOCAL_FIXTURE_HOSTS=true`): exact names that skip the registrable-name rules. */
   readonly fixtureHosts?: readonly string[];
+  /** The public suffix lookup; the vendored Public Suffix List unless a test supplies its own. */
+  readonly suffixLookup?: PublicSuffixLookup;
 }
 
 /** Names that never resolve to a third party's public site. */
@@ -44,7 +47,7 @@ const RESERVED_TLDS: ReadonlySet<string> = new Set([
   'corp',
 ]);
 
-/** Shared hosting and CDN suffixes: any tenant can register a sibling, so neither the suffix nor a name under it can be an official domain. */
+/** The floor of shared hosting and CDN suffixes (the ten of COMM-ARCH-T6-OPTION-B section 3.2), kept even if the list drops one: any tenant can register a sibling, so neither the suffix nor a name under it can be an official domain. */
 export const SHARED_HOSTING_SUFFIXES: readonly string[] = [
   'azurewebsites.net',
   'azurecontainerapps.io',
@@ -58,47 +61,7 @@ export const SHARED_HOSTING_SUFFIXES: readonly string[] = [
   'netlify.app',
 ];
 
-/** Second-level labels that are public suffixes under almost every country code (`edu.pl`, `com.tr`, `gov.it`). */
-const GENERIC_SECOND_LEVEL: ReadonlySet<string> = new Set([
-  'com',
-  'net',
-  'org',
-  'edu',
-  'gov',
-  'mil',
-  'co',
-  'ac',
-  'info',
-  'biz',
-  'gen',
-  'k12',
-  'web',
-  'name',
-  'tv',
-  'av',
-  'bel',
-  'bbs',
-  'dr',
-  'kep',
-  'pol',
-  'tel',
-  'priv',
-  'tm',
-  'sport',
-  'city',
-]);
-
 const LABEL = /^(?:xn--)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-
-/** A registrable name has a label of its own above the public suffix; `isPublicSuffix` is the embedded approximation of the PSL for the covered countries. */
-function isPublicSuffix(labels: readonly string[]): boolean {
-  if (labels.length === 1) return true;
-  if (labels.length > 2) return false;
-  const [first = '', tld = ''] = labels;
-  if (tld.length !== 2) return false;
-  // `edu.pl`, `com.tr`, `co.hu`; and the Italian province / region codes (`mi.it`, `roma` is longer and registrable)
-  return GENERIC_SECOND_LEVEL.has(first) || (tld === 'it' && first.length === 2);
-}
 
 const under = (host: string, suffix: string): boolean => host === suffix || host.endsWith(`.${suffix}`);
 
@@ -122,6 +85,9 @@ export function validateAllowlistHost(raw: string, options: AllowlistHostOptions
   const own = options.publicBaseDomain.toLowerCase().replace(/\.$/, '');
   if (own !== '' && under(ascii, own)) return { ok: false, code: 'HOST_OWN_DOMAIN' };
   if (SHARED_HOSTING_SUFFIXES.some((s) => under(ascii, s))) return { ok: false, code: 'HOST_SHARED_HOSTING' };
-  if (isPublicSuffix(labels)) return { ok: false, code: 'HOST_PUBLIC_SUFFIX' };
+  // the Public Suffix List (ICANN + PRIVATE): the host is a suffix itself, or sits under one that a private party runs (any tenant can mint a sibling)
+  const match = (options.suffixLookup ?? publicSuffixOf)(ascii);
+  if (match.registrable === null) return { ok: false, code: 'HOST_PUBLIC_SUFFIX' };
+  if (match.section === 'PRIVATE') return { ok: false, code: 'HOST_SHARED_HOSTING' };
   return { ok: true, host: ascii };
 }

@@ -44,7 +44,9 @@ export function seedPath(): string {
 }
 
 export async function seedAllowlist(): Promise<(url: URL) => boolean> {
-  const allowlist = new DomainAllowlist((await readSeedFile(seedPath())).allowlisted_domains);
+  const allowlist = new DomainAllowlist(
+    (await readSeedFile(seedPath(), { host: { publicBaseDomain: 'prometheusedu.eu' } })).allowlisted_domains,
+  );
   return (url) => allowlist.allows(url);
 }
 
