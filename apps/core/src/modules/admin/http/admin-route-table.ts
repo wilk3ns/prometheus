@@ -12,6 +12,7 @@ import type { SecurityEventSink } from '../domain/security-event.js';
 import {
   ADMIN_ROUTES,
   mayCall,
+  resolveAction,
   routeKeyOf,
   tableViolations,
   type AdminRouteDef,
@@ -57,6 +58,8 @@ export type AdminRouteHandler =
       readonly kind: 'MUTATION';
       /** The body schema of a mutation WITHOUT a step-up; a step-up row is validated by its action's schema in `STEP_UP_ACTIONS` instead. */
       readonly input?: z.ZodType;
+      /** The HTTP status of the accepted answer: 202 for a request the curator will act on, 200 otherwise. */
+      readonly successStatus?: 200 | 202;
       work(tx: AdminTx, input: unknown, ctx: ActionCtx): Promise<ActionOutcome<unknown>>;
     };
 
@@ -149,7 +152,7 @@ export function registerAdminRoutes(deps: AdminRouteTableDeps): readonly Registe
           deps.events.record({ kind: 'RAW_EXPORT_REFUSED' });
           return problemResponse(c, new ApiError(def.denyCode));
         }
-        if (!mayCall(def, admin)) return problemResponse(c, new ApiError('FORBIDDEN'));
+        if (!mayCall(def, admin, c.req.param())) return problemResponse(c, new ApiError('FORBIDDEN'));
         c.set('admin', admin);
         await next();
         return undefined;
@@ -195,11 +198,15 @@ async function respond(
           await runner.run(principal, def, { ip, pathParams }, undefined, (tx) =>
             handler.work(tx, input, { principal, pathParams, ip, stepUp: undefined }),
           ),
+          handler.successStatus ?? 200,
         );
       }
       const envelope = await readBody(c, StepUpEnvelope);
       // the catalogue's strict schema: what the admin signed is exactly what the action accepts
-      const parsed = STEP_UP_ACTIONS[def.stepUp.action].payload.safeParse(envelope.payload);
+      // the action is the one the path selects (`byParam`): a flag with an action of its own is signed under THAT action's schema
+      const parsed = STEP_UP_ACTIONS[resolveAction(def.stepUp, pathParams)].payload.safeParse(
+        envelope.payload,
+      );
       if (!parsed.success) throw validationError(parsed.error, 'the payload is not valid for this action');
       return c.json(
         await runner.run(
@@ -209,6 +216,7 @@ async function respond(
           { payload: parsed.data, assertion: envelope.assertion },
           (tx, proof) => handler.work(tx, parsed.data, { principal, pathParams, ip, stepUp: proof }),
         ),
+        handler.successStatus ?? 200,
       );
     }
   }

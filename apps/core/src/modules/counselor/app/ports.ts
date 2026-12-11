@@ -145,6 +145,8 @@ export interface CounselorGlobalGate {
 
 export interface AllowHostsSource {
   allowHosts(): Promise<ReadonlySet<string>>;
+  /** The deactivated hosts, read with NO cache (Option B: zero stale window after an admin switches a host off). */
+  denyHosts(): Promise<ReadonlySet<string>>;
 }
 
 export interface TurnRequest {

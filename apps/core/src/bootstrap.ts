@@ -259,7 +259,7 @@ export async function openCoreRuntime(
   const incidents = options.incidentSink === undefined ? ticketSink : options.incidentSink(ticketSink);
   // T6 M-A1: the e-mail outbox is wired before commerce, whose notices and receipts enqueue into it
   const officialHosts = new OfficialHosts(
-    () => intakeStore.allowlistedHosts(),
+    { active: () => intakeStore.allowlistedHosts(), deactivated: () => intakeStore.deactivatedHosts() },
     config.publicBaseDomain,
     () => clock.now().getTime(),
   );

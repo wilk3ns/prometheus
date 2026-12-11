@@ -31,6 +31,8 @@ export const AllowlistEntry = z.strictObject({
   allow_subdomains: z.boolean(),
   default_fetch_mode: FetchMode,
   notes: z.string().min(1).optional(),
+  /** `false` = switched off by an admin (Option B): kept in the list so the matcher denies the host and everything under it. Omitted = active. */
+  active: z.boolean().optional(),
 });
 export type AllowlistEntry = z.infer<typeof AllowlistEntry>;
 

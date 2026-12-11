@@ -679,3 +679,31 @@ describe('[T6-M-B2-C1][F-13][M-7] residual validator shapes', () => {
     expect(kinds(text, 'COUNSELOR')).toEqual([]);
   });
 });
+
+/** [T6 M-C2b][COMM-ARCH-T6-OPTION-B section 2.1][guardrails: G8 deactivated host denied, also under an active wildcard parent] the most specific entry decides. */
+describe('[T6-M-C2b][G8] denyHosts: a deactivated host and what is under it are refused, the most specific entry decides', () => {
+  const allow = new Set(['pw.edu.pl', '*.pw.edu.pl']);
+  const verdict = (text: string, denyHosts: ReadonlySet<string>) =>
+    validateReply(text, { facts: EMPTY_FACTS, allowHosts: allow, denyHosts, mode: 'INTAKE' }).ok;
+
+  it('CONTROL: with nothing denied the apex, the child and the grandchild pass', () => {
+    expect(verdict('https://pw.edu.pl/a https://irk.pw.edu.pl/b https://x.irk.pw.edu.pl/c', new Set())).toBe(
+      true,
+    );
+  });
+  it('a denied child is refused although *.pw.edu.pl allows it; its siblings and the parent stay allowed', () => {
+    const deny = new Set(['irk.pw.edu.pl']);
+    expect(verdict('https://irk.pw.edu.pl/b', deny)).toBe(false);
+    expect(verdict('https://x.irk.pw.edu.pl/c', deny)).toBe(false);
+    expect(verdict('irk.pw.edu.pl', deny)).toBe(false);
+    expect(verdict('https://y.pw.edu.pl/c https://pw.edu.pl/a', deny)).toBe(true);
+  });
+  it('a denied parent refuses the apex, www and every subdomain', () => {
+    const deny = new Set(['pw.edu.pl']);
+    for (const url of ['https://pw.edu.pl/a', 'https://www.pw.edu.pl/a', 'https://irk.pw.edu.pl/b'])
+      expect(verdict(url, deny), url).toBe(false);
+  });
+  it('a host that merely ends in the same letters is not under the denied one (label boundary)', () => {
+    expect(verdict('https://notirk.pw.edu.pl/b', new Set(['irk.pw.edu.pl']))).toBe(true);
+  });
+});

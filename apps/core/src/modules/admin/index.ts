@@ -3,6 +3,21 @@ export { AdminActionRunner, type ActionOutcome, type StepUpInput } from './app/a
 export { assertCapabilityCatalogue, CapabilityCatalogueDriftError } from './app/capability-boot-check.js';
 export { ChallengePurgeJob, CHALLENGE_PURGE_INTERVAL_MS } from './app/challenge-purge.js';
 export { TakeoverService } from './app/takeover-service.js';
+export { RolePermissionService } from './app/role-permission-service.js';
+export { FlagService } from './app/flag-service.js';
+export { StepUpPreflight } from './app/step-up-preflight.js';
+export { WikiRequestService } from './app/wiki-request-service.js';
+export type { CrawlerPolicyEnv } from './domain/crawler-admin-policy.js';
+export type {
+  CrawlerAdminReadPort,
+  CuratorInboxPort,
+  FeatureFlagPort,
+  RolePermissionPort,
+} from './app/ops-ports.js';
+export { KyselyRolePermissionStore } from './infra/kysely-role-permission-store.js';
+export { KyselyFlagStore } from './infra/kysely-flag-store.js';
+export { KyselyCuratorInbox } from './infra/kysely-curator-inbox.js';
+export { KyselyCrawlerAdminReader } from './infra/kysely-crawler-admin-reader.js';
 export type {
   AdminPrincipal,
   AdminReadTx,
@@ -24,6 +39,7 @@ export type {
   StepUpRefusal,
 } from './domain/security-event.js';
 export {
+  CAPABILITIES_WITHOUT_ROUTE_YET,
   CAPABILITY_CATALOGUE,
   LOCKS,
   PENDING_STEP_UP_CAPABILITIES,
@@ -45,6 +61,8 @@ export {
   ANY_SESSION_IDS,
   capabilityOf,
   mayCall,
+  namedCapabilities,
+  resolveAction,
   routeKeyOf,
   tableViolations,
   type AdminRouteDef,

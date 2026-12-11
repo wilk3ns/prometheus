@@ -14,8 +14,9 @@ import type { TakeoverService } from '../app/takeover-service.js';
 import { auditState } from '../domain/audit.js';
 import type { AdminRouteId } from '../domain/permissions.js';
 import type { ActionCtx, AdminRouteHandler } from './admin-route-table.js';
+import { controlHandlers, type ControlHandlerDeps } from './routes-control.js';
 
-export interface AdminHandlerDeps {
+export interface AdminHandlerDeps extends ControlHandlerDeps {
   readonly auth: AdminAuthService;
   readonly takeover: TakeoverService;
   readonly refunds: RefundApprovalPort;
@@ -47,6 +48,7 @@ export function adminHandlers(
   d: AdminHandlerDeps,
 ): Record<Exclude<AdminRouteId, DenyAllId>, AdminRouteHandler> {
   return {
+    ...controlHandlers(d),
     AUTH_LOGIN_OPTIONS: {
       kind: 'CEREMONY',
       handle: async (c) => c.json(await d.auth.loginOptions(c.get('clientIp'))),

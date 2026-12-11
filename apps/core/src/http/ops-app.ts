@@ -4,13 +4,22 @@ import type { IdGen } from '@prometheus/kernel';
 import {
   AdminActionRunner,
   AdminAuthService,
+  FlagService,
+  RolePermissionService,
+  StepUpPreflight,
   TakeoverService,
+  WikiRequestService,
   adminHandlers,
   registerAdminRoutes,
   type AdminSessionTokens,
   type AdminStore,
+  type CrawlerAdminReadPort,
+  type CrawlerPolicyEnv,
+  type CuratorInboxPort,
+  type FeatureFlagPort,
   type RefundApprovalPort,
   type RegisteredAdminRoute,
+  type RolePermissionPort,
   type SecurityEventSink,
   type ThreadTakeoverPort,
 } from '../modules/admin/index.js';
@@ -25,6 +34,12 @@ export interface OpsAppDeps {
   readonly ids: IdGen;
   readonly threads: ThreadTakeoverPort;
   readonly refunds: RefundApprovalPort;
+  readonly rolePermissions: RolePermissionPort;
+  readonly flags: FeatureFlagPort;
+  readonly curatorInbox: CuratorInboxPort;
+  readonly crawler: CrawlerAdminReadPort;
+  /** `publicBaseDomain` and the local fixture hosts: the Option B host policy reads both. */
+  readonly crawlerPolicy: CrawlerPolicyEnv;
   readonly events: SecurityEventSink;
   readonly rpId: string;
   readonly origin: string;
@@ -46,8 +61,11 @@ export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
   const app = new Hono<AppEnv>();
   installCommonHttp(app, deps.clientIpHeader);
   app.get('/healthz', (c) => c.json({ status: 'ok', service: 'ops-api' }));
+  const rolePermissions = new RolePermissionService(deps.rolePermissions);
+  const wiki = new WikiRequestService(deps.curatorInbox, deps.crawler, deps.crawlerPolicy);
   const auth = new AdminAuthService({
     store: deps.store,
+    preflight: new StepUpPreflight(rolePermissions, wiki),
     verifier: deps.verifier,
     tokens: deps.tokens,
     rateLimit: deps.rateLimit,
@@ -72,7 +90,15 @@ export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
     authenticate: (authorization) => auth.authenticate(authorization),
     runner: actions,
     events: deps.events,
-    handlers: adminHandlers({ auth, takeover: new TakeoverService(deps.threads), refunds: deps.refunds }),
+    handlers: adminHandlers({
+      auth,
+      takeover: new TakeoverService(deps.threads),
+      refunds: deps.refunds,
+      rolePermissions,
+      flags: new FlagService(deps.flags),
+      wiki,
+      crawler: deps.crawler,
+    }),
   });
   return { app, routes, fetch: app.fetch };
 }

@@ -22,17 +22,40 @@ const BARE_UNICODE =
 const DEFANGED_DOT = /\s?[[({]\s?(?:\.|dot)\s?[\])}]\s?/g;
 const TRAILING_PUNCTUATION = /[.,;:!?)\]}'"]+$/;
 
-function hostAllowed(host: string, allowHosts: ReadonlySet<string>): boolean {
-  const bare = host.startsWith('www.') ? host.slice(4) : host;
-  if (allowHosts.has(host) || allowHosts.has(bare)) return true;
-  for (const entry of allowHosts) {
-    if (entry.startsWith('*.') && host.endsWith(entry.slice(1)) && host.length > entry.length - 1)
-      return true;
+const NO_HOSTS: ReadonlySet<string> = new Set();
+
+/**
+ * The verdict of the MOST SPECIFIC entry for `host`, walking from the host itself up its parents: a deactivated host (`denyHosts`) denies itself and everything under
+ * it; an exact allow entry admits itself; a `*.suffix` entry admits every subdomain below it. The first entry met decides, so disabling `irk.pw.edu.pl`
+ * blocks it while `*.pw.edu.pl` stays allowed (Option B: most-specific-host denial). `undefined` = no entry names the host.
+ */
+function mostSpecificVerdict(
+  host: string,
+  allowHosts: ReadonlySet<string>,
+  denyHosts: ReadonlySet<string>,
+): boolean | undefined {
+  const labels = host.split('.');
+  for (let i = 0; i < labels.length; i += 1) {
+    const candidate = labels.slice(i).join('.');
+    if (denyHosts.has(candidate)) return false;
+    if (i === 0 ? allowHosts.has(candidate) : allowHosts.has(`*.${candidate}`)) return true;
   }
+  return undefined;
+}
+
+function hostAllowed(host: string, allowHosts: ReadonlySet<string>, denyHosts: ReadonlySet<string>): boolean {
+  if (mostSpecificVerdict(host, allowHosts, denyHosts) === true) return true;
+  // an exact entry `polimi.it` also admits `www.polimi.it`; a deactivated `polimi.it` already denied it above
+  if (host.startsWith('www.') && mostSpecificVerdict(host.slice(4), allowHosts, denyHosts) === true)
+    return true;
   return false;
 }
 
-function checkUrl(raw: string, allowHosts: ReadonlySet<string>): Finding | undefined {
+function checkUrl(
+  raw: string,
+  allowHosts: ReadonlySet<string>,
+  denyHosts: ReadonlySet<string>,
+): Finding | undefined {
   const candidate = raw.replace(TRAILING_PUNCTUATION, '');
   let url: URL;
   try {
@@ -46,16 +69,20 @@ function checkUrl(raw: string, allowHosts: ReadonlySet<string>): Finding | undef
   if (isIP(hostname) !== 0) return { kind: 'URL', code: 'IP_LITERAL' };
   const host = domainToASCII(hostname.replace(/\.$/, ''));
   if (host === '') return { kind: 'URL', code: 'UNPARSEABLE' };
-  return hostAllowed(host, allowHosts) ? undefined : { kind: 'URL', code: 'HOST_NOT_ALLOWED' };
+  return hostAllowed(host, allowHosts, denyHosts) ? undefined : { kind: 'URL', code: 'HOST_NOT_ALLOWED' };
 }
 
-function checkBareHost(label: string, allowHosts: ReadonlySet<string>): Finding | undefined {
+function checkBareHost(
+  label: string,
+  allowHosts: ReadonlySet<string>,
+  denyHosts: ReadonlySet<string>,
+): Finding | undefined {
   const host = domainToASCII(label.replace(/\.$/, ''));
   if (host === '') return undefined;
   const tld = host.slice(host.lastIndexOf('.') + 1);
   // not a domain unless its TLD is a real one (this is what keeps "3.5", "e.g." and "node.js-style" prose out; "file.zip" fails closed by design)
   if (!PINNED_TLDS.has(tld)) return undefined;
-  return hostAllowed(host, allowHosts) ? undefined : { kind: 'URL', code: 'HOST_NOT_ALLOWED' };
+  return hostAllowed(host, allowHosts, denyHosts) ? undefined : { kind: 'URL', code: 'HOST_NOT_ALLOWED' };
 }
 
 /**
@@ -63,7 +90,11 @@ function checkBareHost(label: string, allowHosts: ReadonlySet<string>): Finding 
  * userinfo, no IP literal, host through Punycode `domainToASCII` in the allowlist), protocol-relative links, opaque schemes, e-mail addresses,
  * dotted IPs and bare domains (`example.com`, with a pinned TLD list). The first finding of each kind of thing is enough to withhold.
  */
-export function findUrlFindings(normalized: string, allowHosts: ReadonlySet<string>): Finding[] {
+export function findUrlFindings(
+  normalized: string,
+  allowHosts: ReadonlySet<string>,
+  denyHosts: ReadonlySet<string> = NO_HOSTS,
+): Finding[] {
   const lower = normalized.toLowerCase();
   const findings: Finding[] = [];
   const push = (f: Finding | undefined): void => {
@@ -71,7 +102,7 @@ export function findUrlFindings(normalized: string, allowHosts: ReadonlySet<stri
   };
   // the host of an absolute URL is judged once, by the URL parser; its text is then blanked so the bare-domain pass does not judge it twice
   let rest = lower.replace(SCHEME_URL, (match) => {
-    push(checkUrl(match, allowHosts));
+    push(checkUrl(match, allowHosts, denyHosts));
     return ' ';
   });
   rest = rest.replace(OPAQUE_SCHEME, () => {
@@ -92,7 +123,7 @@ export function findUrlFindings(normalized: string, allowHosts: ReadonlySet<stri
   });
   // defanged links (`evil[.]com`, `evil(dot)com`) are not clickable, but a reader re-arms them: judge them as the host they spell
   const scanned = rest.replace(/_/g, ' ').replace(DEFANGED_DOT, '.');
-  for (const m of scanned.matchAll(BARE_ASCII)) push(checkBareHost(m[1] ?? '', allowHosts));
-  for (const m of scanned.matchAll(BARE_UNICODE)) push(checkBareHost(m[1] ?? '', allowHosts));
+  for (const m of scanned.matchAll(BARE_ASCII)) push(checkBareHost(m[1] ?? '', allowHosts, denyHosts));
+  for (const m of scanned.matchAll(BARE_UNICODE)) push(checkBareHost(m[1] ?? '', allowHosts, denyHosts));
   return findings;
 }

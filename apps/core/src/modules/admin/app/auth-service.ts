@@ -16,10 +16,13 @@ import {
   LOGIN_CHALLENGE_TTL_SECONDS,
   STEP_UP_TTL_SECONDS,
 } from '../domain/step-up.js';
+import type { StepUpPreflight } from './step-up-preflight.js';
 import type { AdminPrincipal, AdminSessionTokens, AdminStore } from './ports.js';
 
 export interface AdminAuthDeps {
   readonly store: AdminStore;
+  /** Answers a step-up request that the database would refuse (a locked role edit, a flag with another action) before a challenge exists. */
+  readonly preflight: StepUpPreflight;
   readonly verifier: WebAuthnVerifierPort;
   readonly tokens: AdminSessionTokens;
   readonly rateLimit: RateLimitPort;
@@ -192,6 +195,7 @@ export class AdminAuthService {
     const payload = action.payload.safeParse(req.payload);
     if (!payload.success)
       throw new ApiError('VALIDATION_FAILED', 'the payload is not valid for this action', { status: 422 });
+    await this.d.preflight.check(req.action_type, payload.data);
     const credentialIds = await this.d.store.activeCredentialIds(principal.adminId);
     if (credentialIds.length === 0) throw new ApiError('STEP_UP_REQUIRED', 'no hardware key is enrolled');
     const challenge = randomBytes(32);

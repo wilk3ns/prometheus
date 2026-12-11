@@ -13,7 +13,7 @@ export function validateReply(text: string, ctx: ValidateContext): ReplyVerdict 
   const entail = ctx.mode === 'COUNSELOR';
   const normalized = normalizeReply(text);
   const findings: Finding[] = [
-    ...findUrlFindings(normalized, ctx.allowHosts),
+    ...findUrlFindings(normalized, ctx.allowHosts, ctx.denyHosts),
     ...findMoneyFindings(normalized, ctx.facts.amounts, entail),
     ...findDateFindings(withoutAmounts(normalized), ctx.facts.dates, entail),
     ...findDenylistFindings(normalized),

@@ -1,4 +1,9 @@
-import { isStepUpAction, type AdminRole, type StepUpActionName } from '@prometheus/contracts';
+import {
+  FLAG_ACTION_BY_KEY,
+  isStepUpAction,
+  type AdminRole,
+  type StepUpActionName,
+} from '@prometheus/contracts';
 import { capabilityByKey } from './capabilities.js';
 
 /**
@@ -32,7 +37,13 @@ export interface StepUpTarget {
 }
 
 export interface StepUpBinding {
+  /** The action of a route with one action; the DEFAULT action of a route that has `byParam`. */
   readonly action: StepUpActionName;
+  /**
+   * A path parameter that selects the action: `PATCH /flags/:flagKey` is `CRAWLER_PAUSE_SET` for `crawler.paused` and `FLAG_SET` for any other key, so one
+   * signature can never move a flag another action governs. The map is a table (`FLAG_ACTION_BY_KEY`), the lookup never reaches the prototype.
+   */
+  readonly byParam?: { readonly param: string; readonly map: Readonly<Record<string, StepUpActionName>> };
   readonly targets: readonly StepUpTarget[];
 }
 
@@ -144,6 +155,173 @@ export const ADMIN_ROUTES = [
     kind: 'READ',
     readAudit: 'NEVER',
   },
+  // ---- RBAC (architect RBAC-CONFIGURABLE section 5): the founder reads and edits the permission table inside the locks ---------------------------------
+  {
+    id: 'ROLE_PERMISSIONS_GET',
+    method: 'GET',
+    path: '/api/v1/admin/role-permissions',
+    access: 'SESSION',
+    capability: 'ROLE_PERMISSIONS_READ',
+    kind: 'READ',
+    readAudit: 'NEVER',
+  },
+  {
+    id: 'ROLE_PERMISSION_PUT',
+    method: 'PUT',
+    path: '/api/v1/admin/role-permissions/:capability',
+    access: 'SESSION',
+    kind: 'MUTATION',
+    stepUp: { action: 'ROLE_PERMISSION_SET', targets: [{ field: 'capability', param: 'capability' }] },
+  },
+  {
+    id: 'ROLE_PERMISSIONS_RESET',
+    method: 'POST',
+    path: '/api/v1/admin/role-permissions/reset',
+    access: 'SESSION',
+    kind: 'MUTATION',
+    stepUp: { action: 'ROLE_PERMISSIONS_RESET', targets: [] },
+  },
+  {
+    // exactly one action per flag: `crawler.paused` is CRAWLER_PAUSE_SET (S/O by default), every other flag FLAG_SET (S only)
+    id: 'FLAG_SET',
+    method: 'PATCH',
+    path: '/api/v1/admin/flags/:flagKey',
+    access: 'SESSION',
+    kind: 'MUTATION',
+    stepUp: {
+      action: 'FLAG_SET',
+      byParam: { param: 'flagKey', map: FLAG_ACTION_BY_KEY },
+      targets: [{ field: 'flag_key', param: 'flagKey' }],
+    },
+  },
+  // ---- Wiki Studio (ENG-T6 section 6 M4, C1 5.2): a request to the curator, which re-verifies the signed payload itself ---------------------------------
+  {
+    id: 'WIKI_NODE_EDIT',
+    method: 'POST',
+    path: '/api/v1/admin/wiki/nodes/:layer/:nodeKey/edits',
+    access: 'SESSION',
+    kind: 'MUTATION',
+    stepUp: {
+      action: 'WIKI_HUMAN_EDIT',
+      targets: [
+        { field: 'layer', param: 'layer' },
+        { field: 'node_key', param: 'nodeKey' },
+      ],
+    },
+  },
+  {
+    id: 'WIKI_QUARANTINE_RELEASE',
+    method: 'POST',
+    path: '/api/v1/admin/wiki/quarantines/:layer/:nodeKey/release',
+    access: 'SESSION',
+    kind: 'MUTATION',
+    stepUp: {
+      action: 'WIKI_UNQUARANTINE',
+      targets: [
+        { field: 'layer', param: 'layer' },
+        { field: 'node_key', param: 'nodeKey' },
+      ],
+    },
+  },
+  {
+    id: 'WIKI_QUARANTINE_SET',
+    method: 'POST',
+    path: '/api/v1/admin/wiki/quarantines/:layer/:nodeKey',
+    access: 'SESSION',
+    kind: 'MUTATION',
+    stepUp: {
+      action: 'WIKI_MANUAL_QUARANTINE',
+      targets: [
+        { field: 'layer', param: 'layer' },
+        { field: 'node_key', param: 'nodeKey' },
+      ],
+    },
+  },
+  {
+    id: 'WIKI_SCHEMA_DECISION',
+    method: 'POST',
+    path: '/api/v1/admin/wiki/schema-proposals/:candidateId/decision',
+    access: 'SESSION',
+    kind: 'MUTATION',
+    stepUp: { action: 'WIKI_SCHEMA_DECISION', targets: [{ field: 'candidate_id', param: 'candidateId' }] },
+  },
+  {
+    id: 'UNIVERSITY_DISPLAY_NAMES_EDIT',
+    method: 'PATCH',
+    path: '/api/v1/admin/universities/:universityId/display-names',
+    access: 'SESSION',
+    kind: 'MUTATION',
+    stepUp: { action: 'WIKI_DISPLAY_NAMES_EDIT', targets: [{ field: 'node_key', param: 'universityId' }] },
+  },
+  {
+    id: 'WIKI_REQUEST_STATUS',
+    method: 'GET',
+    path: '/api/v1/admin/wiki/requests/:requestId',
+    access: 'SESSION',
+    capability: 'WIKI_STUDIO_READ',
+    kind: 'READ',
+    readAudit: 'NEVER',
+  },
+  // ---- Crawler, seed and allow-list controls (COMM-ARCH-T6-OPTION-B section 3.1) -----------------------------------------------------------------------
+  {
+    id: 'WIKI_ALLOWLIST_LIST',
+    method: 'GET',
+    path: '/api/v1/admin/wiki/allowlist',
+    access: 'SESSION',
+    capability: 'WIKI_CRAWLER_READ',
+    kind: 'READ',
+    readAudit: 'NEVER',
+  },
+  {
+    id: 'WIKI_ALLOWLIST_UPSERT',
+    method: 'POST',
+    path: '/api/v1/admin/wiki/allowlist',
+    access: 'SESSION',
+    kind: 'MUTATION',
+    stepUp: { action: 'WIKI_ALLOWLIST_UPSERT', targets: [] },
+  },
+  {
+    id: 'WIKI_CRAWL_TARGETS_LIST',
+    method: 'GET',
+    path: '/api/v1/admin/wiki/crawl-targets',
+    access: 'SESSION',
+    capability: 'WIKI_CRAWLER_READ',
+    kind: 'READ',
+    readAudit: 'NEVER',
+  },
+  {
+    id: 'WIKI_CRAWL_TARGET_UPSERT',
+    method: 'POST',
+    path: '/api/v1/admin/wiki/crawl-targets',
+    access: 'SESSION',
+    kind: 'MUTATION',
+    stepUp: { action: 'WIKI_CRAWL_TARGET_UPSERT', targets: [] },
+  },
+  {
+    id: 'WIKI_CRAWL_RUNS_LIST',
+    method: 'GET',
+    path: '/api/v1/admin/wiki/crawl-runs',
+    access: 'SESSION',
+    capability: 'WIKI_CRAWLER_READ',
+    kind: 'READ',
+    readAudit: 'NEVER',
+  },
+  {
+    id: 'WIKI_CRAWL_TRIGGER',
+    method: 'POST',
+    path: '/api/v1/admin/wiki/crawl-runs',
+    access: 'SESSION',
+    kind: 'MUTATION',
+    stepUp: { action: 'WIKI_CRAWL_TRIGGER', targets: [] },
+  },
+  {
+    id: 'WIKI_SEASONAL_BUILD',
+    method: 'POST',
+    path: '/api/v1/admin/wiki/seasonal-build',
+    access: 'SESSION',
+    kind: 'MUTATION',
+    stepUp: { action: 'WIKI_SEASONAL_BUILD', targets: [] },
+  },
 ] as const satisfies readonly AdminRouteDef[];
 
 export type AdminRouteId = (typeof ADMIN_ROUTES)[number]['id'];
@@ -151,9 +329,23 @@ export type AdminRouteId = (typeof ADMIN_ROUTES)[number]['id'];
 export const routeKeyOf = (def: Pick<AdminRouteDef, 'method' | 'path'>): string =>
   `${def.method} ${def.path}`;
 
-/** The capability a row is gated by: its step-up action, else its route capability; `null` for the rows every session may call and the PUBLIC / DENY_ALL ones. */
-export const capabilityOf = (def: Pick<AdminRouteDef, 'stepUp' | 'capability'>): string | null =>
-  def.stepUp?.action ?? def.capability ?? null;
+type PathParams = Readonly<Record<string, string>>;
+
+/** The action a step-up request of this row is for: `byParam` maps the path parameter to its dedicated action, any other value (and a row without `byParam`) is the default. */
+export function resolveAction(binding: StepUpBinding, pathParams: PathParams = {}): StepUpActionName {
+  if (binding.byParam === undefined) return binding.action;
+  const value = pathParams[binding.byParam.param];
+  return value !== undefined && Object.hasOwn(binding.byParam.map, value)
+    ? (binding.byParam.map[value] ?? binding.action)
+    : binding.action;
+}
+
+/** The capability a row is gated by: its (resolved) step-up action, else its route capability; `null` for the rows every session may call and the PUBLIC / DENY_ALL ones. */
+export const capabilityOf = (
+  def: Pick<AdminRouteDef, 'stepUp' | 'capability'>,
+  pathParams: PathParams = {},
+): string | null =>
+  def.stepUp === undefined ? (def.capability ?? null) : resolveAction(def.stepUp, pathParams);
 
 /** What the role gate needs of the caller: the capabilities its role holds RIGHT NOW (loaded with the session row on every request). */
 export interface CapabilityHolder {
@@ -163,10 +355,11 @@ export interface CapabilityHolder {
 export function mayCall(
   def: Pick<AdminRouteDef, 'access' | 'stepUp' | 'capability'>,
   principal: CapabilityHolder,
+  pathParams: PathParams = {},
 ): boolean {
   if (def.access === 'DENY_ALL') return false;
   if (def.access === 'PUBLIC') return true;
-  const capability = capabilityOf(def);
+  const capability = capabilityOf(def, pathParams);
   return capability === null || principal.capabilities.has(capability);
 }
 
@@ -235,7 +428,35 @@ export function tableViolations(table: readonly AdminRouteDef[]): string[] {
       const bound = def.stepUp.targets.map((t) => t.param);
       if (!sameSet(params, bound))
         problems.push(`${key}: step-up targets must bind exactly the path parameters`);
+      const byParam = def.stepUp.byParam;
+      if (byParam !== undefined) {
+        if (!params.includes(byParam.param))
+          problems.push(`${key}: byParam names ${byParam.param}, not a path parameter`);
+        const mapped = Object.values(byParam.map);
+        if (mapped.length === 0) problems.push(`${key}: byParam maps nothing`);
+        if (new Set(mapped).size !== mapped.length) problems.push(`${key}: byParam values are not distinct`);
+        for (const value of mapped) {
+          if (value === action) problems.push(`${key}: byParam value ${value} is the default action`);
+          if (capabilityByKey(value)?.kind !== 'STEP_UP_ACTION')
+            problems.push(`${key}: byParam value ${value} is not a step-up capability of the catalogue`);
+          for (const other of table)
+            if (other !== def && actionsOf(other).includes(value))
+              problems.push(
+                `${key}: ${value} is also used by ${routeKeyOf(other)}: one action governs one route`,
+              );
+        }
+      }
     }
   }
   return problems;
 }
+
+/** Every step-up action a row can run: its default and every `byParam` value. */
+const actionsOf = (def: AdminRouteDef): readonly string[] =>
+  def.stepUp === undefined ? [] : [def.stepUp.action, ...Object.values(def.stepUp.byParam?.map ?? {})];
+
+/** The capabilities (step-up actions and route groups) that at least one row of the table names. */
+export const namedCapabilities = (table: readonly AdminRouteDef[]): ReadonlySet<string> =>
+  new Set(
+    table.flatMap((def) => [...actionsOf(def), ...(def.capability === undefined ? [] : [def.capability])]),
+  );

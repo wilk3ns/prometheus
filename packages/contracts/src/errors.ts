@@ -53,6 +53,14 @@ export const ErrorCode = z.enum([
   'STEP_UP_REQUIRED',
   // ENG-T6 M-C2a: a raw export of student data is refused for every role (security/01)
   'RAW_EXPORT_FORBIDDEN',
+  // ENG-T6 M-C2b: the founder-adjustable permission table (locks L1-L9), a repeated backoffice request, a stale settlement snapshot, a refund still awaiting approval, a read that needs a break-glass grant
+  'ROLE_PERMISSION_LOCKED',
+  'ROLE_PERMISSION_NO_CHANGE',
+  'ROLE_PERMISSION_STALE',
+  'DUPLICATE_REQUEST',
+  'STALE_SNAPSHOT',
+  'REFUND_AWAITING_APPROVAL',
+  'BREAK_GLASS_REQUIRED',
 ]);
 export type ErrorCode = z.infer<typeof ErrorCode>;
 
@@ -126,6 +134,13 @@ export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   FORBIDDEN: 403,
   STEP_UP_REQUIRED: 403,
   RAW_EXPORT_FORBIDDEN: 403,
+  ROLE_PERMISSION_LOCKED: 422,
+  ROLE_PERMISSION_NO_CHANGE: 422,
+  ROLE_PERMISSION_STALE: 409,
+  DUPLICATE_REQUEST: 409,
+  STALE_SNAPSHOT: 409,
+  REFUND_AWAITING_APPROVAL: 409,
+  BREAK_GLASS_REQUIRED: 403,
 };
 
 /** Typed domain/application error carried to the HTTP boundary and rendered as problem+json. */

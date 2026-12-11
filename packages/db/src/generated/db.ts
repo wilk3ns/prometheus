@@ -1362,8 +1362,37 @@ export interface WikiCityProfile {
   version: Generated<number>;
 }
 
+export interface WikiCrawlRun {
+  blocked_proxy_count: Generated<number>;
+  cost_usd_micros: Generated<Int8>;
+  country_iso2: string | null;
+  created_at: Generated<Timestamp>;
+  dbos_workflow_id: string | null;
+  error_code: string | null;
+  fetched_count: Generated<number>;
+  finished_at: Timestamp | null;
+  id: string;
+  mode: string;
+  not_fetched_count: Generated<number>;
+  request_id: string | null;
+  requested_by_admin_id: string | null;
+  run_kind: string;
+  season: string | null;
+  snapshot_error_count: Generated<number>;
+  snapshot_stored_count: Generated<number>;
+  started_at: Timestamp | null;
+  status: string;
+  summary_json: Generated<Json>;
+  target_key: string | null;
+  targets_failed: Generated<number>;
+  targets_processed: Generated<number>;
+  updated_at: Generated<Timestamp>;
+}
+
 export interface WikiCrawlTarget {
   active: Generated<boolean>;
+  bound_layer: string | null;
+  bound_node_key: string | null;
   country_iso2: string;
   created_at: Generated<Timestamp>;
   id: string;
@@ -1371,8 +1400,10 @@ export interface WikiCrawlTarget {
   layer_hint: string;
   max_depth: Generated<number>;
   max_pages: Generated<number>;
+  season: string | null;
   seed_urls_json: Json;
   target_key: string;
+  updated_at: Generated<Timestamp>;
 }
 
 export interface WikiCuratorRequestOutcome {
@@ -1436,6 +1467,7 @@ export interface WikiNodeRevision {
 }
 
 export interface WikiOfficialDomainAllowlist {
+  active: Generated<boolean>;
   allow_subdomains: Generated<boolean>;
   country_iso2: string;
   created_at: Generated<Timestamp>;
@@ -1443,6 +1475,7 @@ export interface WikiOfficialDomainAllowlist {
   host: string;
   notes: string | null;
   org_kind: string;
+  updated_at: Generated<Timestamp>;
 }
 
 export interface WikiOriginEquivalencyRule {
@@ -1718,6 +1751,7 @@ export interface DB {
   "vault.metered_call": VaultMeteredCall;
   "vault.prior_degree_facts_v": VaultPriorDegreeFactsV;
   "wiki.city_profile": WikiCityProfile;
+  "wiki.crawl_run": WikiCrawlRun;
   "wiki.crawl_target": WikiCrawlTarget;
   "wiki.curator_request_outcome": WikiCuratorRequestOutcome;
   "wiki.destination_country_rule": WikiDestinationCountryRule;

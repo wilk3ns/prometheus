@@ -98,6 +98,7 @@ export async function runPipeline(args: {
   /** What the primary endpoint writes: the first answer, then (if asked) the repair. */
   readonly drafts: readonly string[];
   readonly allow?: readonly string[];
+  readonly deny?: readonly string[];
   readonly history?: ReadonlyArray<{ role: 'STUDENT' | 'AI' | 'STAFF'; text: string }>;
   /** The student's account as the read-only tools return it (default: no application). */
   readonly account?: AccountFacts;
@@ -131,6 +132,7 @@ export async function runPipeline(args: {
     model: new RouterCounselorModel(router, EU_PRICES),
     gate: { isOpen: () => Promise.resolve(true), recordSpend: () => Promise.resolve() },
     hosts: {
+      denyHosts: () => Promise.resolve(new Set(args.deny ?? [])),
       allowHosts: () =>
         Promise.resolve(
           new Set(args.allow ?? ['polimi.it', '*.polimi.it', 'prometheus.test', '*.prometheus.test']),

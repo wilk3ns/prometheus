@@ -117,12 +117,45 @@ function check0021(psql, database) {
   };
 }
 
+/**
+ * 0022 (`2026121000022`, T6 M-C2b): its `down` drops `wiki.crawl_run`, narrows the curator-request and receipt CHECKs and drops `allowlist.active` (which
+ * would silently re-allow a host an admin denied). It is refused while any of that state exists (the `down` raises the same conditions). Counts only.
+ */
+export const CHECK_0022_QUERIES = [
+  ['CRAWL_RUNS', 'SELECT count(*) FROM wiki.crawl_run'],
+  [
+    'OPTION_B_REQUESTS',
+    "SELECT count(*) FROM apps.wiki_curator_request WHERE kind IN ('ALLOWLIST_UPSERT', 'CRAWL_TARGET_UPSERT', 'CRAWL_RUN_TRIGGER', 'SEASONAL_BUILD_TRIGGER')",
+  ],
+  [
+    'OPTION_B_RECEIPTS',
+    "SELECT count(*) FROM wiki.human_edit_receipt WHERE action IN ('ALLOWLIST_UPSERT', 'CRAWL_TARGET_UPSERT', 'CRAWL_RUN_TRIGGER', 'SEASONAL_BUILD_TRIGGER')",
+  ],
+  ['DEACTIVATED_ALLOWLIST_HOSTS', 'SELECT count(*) FROM wiki.official_domain_allowlist WHERE NOT active'],
+  [
+    'BOUND_CRAWL_TARGETS',
+    'SELECT count(*) FROM wiki.crawl_target WHERE bound_layer IS NOT NULL OR season IS NOT NULL',
+  ],
+];
+
+function check0022(psql, database) {
+  const hits = CHECK_0022_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0022_CRAWLER_ADMIN_STATE_EXISTS',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
 /** Migration version (the filename prefix) -> check. */
 export const PREFLIGHTS = {
   2026120700016: check0016,
   2026120800017: check0017,
   2026120800018: check0018,
   2026121000021: check0021,
+  2026121000022: check0022,
 };
 
 /** `undefined` when the rollback of `version` may proceed (no check registered, or the check passed). */

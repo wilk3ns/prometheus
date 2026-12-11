@@ -319,7 +319,10 @@ describe('[T6-M-B1][counselor-toolborne] synthetic leaking outputs through the f
 describe('[T6-M-B1][counselor-toolborne] intake chat (INTAKE mode): the shared validator withholds every leaking reply', () => {
   const guard = new ClaimReplyGuard(
     new OfficialHosts(
-      () => Promise.resolve([{ host: 'polimi.it', allowSubdomains: true }]),
+      {
+        active: () => Promise.resolve([{ host: 'polimi.it', allowSubdomains: true }]),
+        deactivated: () => Promise.resolve([]),
+      },
       'prometheus.test',
       () => 0,
     ),

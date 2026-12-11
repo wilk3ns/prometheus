@@ -435,13 +435,10 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
     });
 
     it('crawler.paused maps to CRAWLER_PAUSE_SET (SUPER_ADMIN and OPS_MANAGER), never to FLAG_SET: a FLAG_SET challenge cannot toggle it, a CRAWLER_PAUSE_SET one by OPS_MANAGER can; a role that lost CRAWLER_PAUSE_SET cannot consume it', async () => {
-      // UPSTREAM (architect, M-C2b): the 0017 CHECK system_feature_flag_flag_key_check ('^[a-z][a-z0-9_]{2,63}$') refuses the dot of 'crawler.paused', which
-      // 0022 must seed. The row is created here with the CHECK dropped and the CHECK is restored exactly in the finally block.
-      const CHECK =
-        "ALTER TABLE ops.system_feature_flag ADD CONSTRAINT system_feature_flag_flag_key_check CHECK (flag_key ~ '^[a-z][a-z0-9_]{2,63}$'::text)";
-      asMigrator(
-        "ALTER TABLE ops.system_feature_flag DROP CONSTRAINT system_feature_flag_flag_key_check; INSERT INTO ops.system_feature_flag (flag_key, enabled, source) VALUES ('crawler.paused', false, 'SEED') ON CONFLICT DO NOTHING",
-      );
+      // migration 0022 seeds the row (the flag-key CHECK is relaxed, architect CRAWLER-PAUSED-KEY ruling): the test only puts it back to the seed state
+      const RESET =
+        "UPDATE ops.system_feature_flag SET enabled = false, source = 'SEED', updated_by_admin_id = NULL, reason = NULL WHERE flag_key = 'crawler.paused'";
+      asMigrator(RESET);
       try {
         const ops = await it$.admin('OPS_MANAGER');
         const toggle = (by: TestAdmin) =>
@@ -472,7 +469,7 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
           restoreRolePermissions(founder.id);
         }
       } finally {
-        asMigrator(`DELETE FROM ops.system_feature_flag WHERE flag_key = 'crawler.paused'; ${CHECK}`);
+        asMigrator(RESET);
       }
     });
   });

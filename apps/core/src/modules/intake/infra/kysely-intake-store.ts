@@ -246,8 +246,18 @@ export class KyselyIntakeStore implements IntakeStore {
     const rows = await this.db
       .selectFrom('wiki.official_domain_allowlist')
       .select(['host', 'allow_subdomains'])
+      .where('active', '=', true)
       .execute();
     return rows.map((r) => ({ host: r.host, allowSubdomains: r.allow_subdomains }));
+  }
+
+  async deactivatedHosts(): Promise<string[]> {
+    const rows = await this.db
+      .selectFrom('wiki.official_domain_allowlist')
+      .select('host')
+      .where('active', '=', false)
+      .execute();
+    return rows.map((r) => r.host);
   }
 
   async acquireVoiceSlot(

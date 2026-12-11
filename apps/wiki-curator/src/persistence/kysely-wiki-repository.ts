@@ -42,6 +42,7 @@ export class KyselyWikiRepository implements WikiRepository {
         org_kind: r.org_kind,
         allow_subdomains: r.allow_subdomains,
         default_fetch_mode: r.default_fetch_mode,
+        active: r.active,
         ...(r.notes === null ? {} : { notes: r.notes }),
       }),
     );

@@ -167,6 +167,8 @@ export interface IntakeStore {
   nextChatTurn(sessionId: string, maxTurns: number): Promise<number | undefined>;
   /** Hosts of `wiki.official_domain_allowlist` (read via wiki_reader) for the reply guard's allowlist (M7). */
   allowlistedHosts(): Promise<ReadonlyArray<{ readonly host: string; readonly allowSubdomains: boolean }>>;
+  /** Hosts of the deactivated rows (`active = false`) of the same table: never cached by the caller (Option B, zero stale window). */
+  deactivatedHosts(): Promise<readonly string[]>;
   /**
    * ENG-T3 §4.2 `acquireVoiceSlot`, SERIALIZABLE with bounded retries on 40001/40P01: gate re-assertion, lazy
    * expiry, quota lock + decision, global concurrency count, session + slot insert (slot id = session id).

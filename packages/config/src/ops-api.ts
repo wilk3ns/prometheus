@@ -24,6 +24,9 @@ const OpsApiEnv = z.object({
     .string()
     .regex(/^[a-z][a-z0-9-]*$/i)
     .optional(),
+  /** The same strict switch and name list as the wiki-curator: the crawler allow-list admin accepts a fixture host only with both, in the local profile. */
+  ALLOW_LOCAL_FIXTURE_HOSTS: z.enum(['true', 'false']).default('false'),
+  LOCAL_FIXTURE_HOSTS: z.string().default('localhost'),
 });
 
 export interface OpsApiConfig {
@@ -38,6 +41,8 @@ export interface OpsApiConfig {
   /** The only origin an admin assertion may come from. */
   readonly origin: string;
   readonly clientIpHeader: string | undefined;
+  /** Exact fixture hostnames the Option B host policy exempts; empty unless `INFRA_PROFILE=local` and `ALLOW_LOCAL_FIXTURE_HOSTS=true`. */
+  readonly fixtureHosts: readonly string[];
 }
 
 export function loadOpsApiConfig(env: Readonly<Record<string, string | undefined>>): OpsApiConfig {
@@ -67,6 +72,12 @@ export function loadOpsApiConfig(env: Readonly<Record<string, string | undefined
     rpId: `ops.${e.PUBLIC_BASE_DOMAIN}`,
     origin: (e.OPS_ORIGIN ?? `https://ops.${e.PUBLIC_BASE_DOMAIN}`).replace(/\/$/, ''),
     clientIpHeader: e.CLIENT_IP_HEADER,
+    fixtureHosts:
+      e.INFRA_PROFILE === 'local' && e.ALLOW_LOCAL_FIXTURE_HOSTS === 'true'
+        ? e.LOCAL_FIXTURE_HOSTS.split(',')
+            .map((h) => h.trim().toLowerCase())
+            .filter((h) => h !== '')
+        : [],
   };
 }
 

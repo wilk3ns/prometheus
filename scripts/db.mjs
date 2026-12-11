@@ -469,6 +469,35 @@ function assertStepUpWrappers(db) {
 }
 
 /** Assertions of migration 0021 (architect M-C2 C2 section 7 (l)-(o) and the probe failing controls); each failure fails db:verify. */
+/** T6 M-C2b / 0022: the crawler tables hold no DELETE for anyone, the breaker clear exists only in its step-up form and is callable by ops_api alone. */
+function assertMc2bCrawlerAdmin(db) {
+  const fail = (msg) => {
+    throw new Error(`0022 assertion failed: ${msg}`);
+  };
+  const deleters = psql(
+    db,
+    `SELECT string_agg(r.rolname || ':' || c.relname, ',') FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+       CROSS JOIN (SELECT oid, rolname FROM pg_roles WHERE rolname IN ('wiki_writer', 'wiki_reader', 'app_core', 'ops_api', 'ops_api_server')) r
+      WHERE n.nspname = 'wiki' AND c.relname = 'crawl_run'
+        AND (has_table_privilege(r.oid, c.oid, 'DELETE') OR has_table_privilege(r.oid, c.oid, 'TRUNCATE'))`,
+  );
+  if (deleters !== '' && deleters !== null) fail(`wiki.crawl_run grants DELETE/TRUNCATE to ${deleters}`);
+  const wikiWriteOnRun = psql(
+    db,
+    "SELECT has_table_privilege('ops_api_server', 'wiki.crawl_run', 'SELECT') AND NOT has_any_column_privilege('ops_api_server', 'wiki.crawl_run', 'INSERT,UPDATE')",
+  );
+  if (wikiWriteOnRun !== 't') fail('ops_api_server must read wiki.crawl_run and never write it');
+  if (psql(db, "SELECT to_regprocedure('econ.clear_breaker(text,uuid)') IS NULL") !== 't')
+    fail('the 0017 clear_breaker (no step-up) still exists');
+  if (
+    psql(
+      db,
+      "SELECT has_function_privilege('ops_api_server', 'econ.clear_breaker(text,uuid,bpchar)', 'EXECUTE') AND NOT has_function_privilege('wiki_writer', 'econ.clear_breaker(text,uuid,bpchar)', 'EXECUTE')",
+    ) !== 't'
+  )
+    fail('econ.clear_breaker(text,uuid,char) must be EXECUTE for ops_api only');
+}
+
 function assertMc2aHardening(db) {
   const fail = (msg) => {
     throw new Error(`0021 assertion failed: ${msg}`);
@@ -603,9 +632,11 @@ if (command === 'migrate' || command === 'reset-local') {
     assertT6Roles(scratch);
     assertStepUpWrappers(scratch);
     assertMc2aHardening(scratch);
+    assertMc2bCrawlerAdmin(scratch);
     const first = dumpSchema(scratch);
     // each of the newest migrations in turn: its down alone must leave EXACTLY the schema of the migrations before it (compared with a database migrated only that far)
     for (const [label, before, previous] of [
+      ['0022', '2026121000022', '0021'],
       ['0021', '2026121000021', '0020'],
       ['0020', '2026121000020', '0019'],
       ['0019', '2026120800019', '0018'],
@@ -637,7 +668,7 @@ if (command === 'migrate' || command === 'reset-local') {
       throw new Error(
         'the 0017 down did not restore commerce.credit_before_insert_guard / identity.snapshot_quota_tombstone_before_delete byte-for-byte',
       );
-    for (let i = 5; i < migrationCount(); i += 1) rollbackOne(scratch); // 0021, 0020, 0019, 0018 and 0017 are already down
+    for (let i = 6; i < migrationCount(); i += 1) rollbackOne(scratch); // 0022, 0021, 0020, 0019, 0018 and 0017 are already down
     const leftover = psql(
       scratch,
       `SELECT count(*) FROM pg_namespace WHERE nspname IN (${APP_SCHEMAS_SQL}, 'dbos_core') AND nspname <> 'public'`,

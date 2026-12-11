@@ -4,6 +4,8 @@ import type { ReplyGuardPort, ReplyScreening } from '../app/ports.js';
 /** Where the allowed link hosts come from (the composition owns the source and its cache). */
 export interface AllowHostsSource {
   allowHosts(): Promise<ReadonlySet<string>>;
+  /** The deactivated hosts, read with NO cache: a host an admin switched off is refused on the very next reply (Option B). */
+  denyHosts(): Promise<ReadonlySet<string>>;
 }
 
 /**
@@ -18,6 +20,7 @@ export class ClaimReplyGuard implements ReplyGuardPort {
     const verdict = validateReply(reply, {
       facts: EMPTY_FACTS,
       allowHosts: await this.hosts.allowHosts(),
+      denyHosts: await this.hosts.denyHosts(),
       mode: 'INTAKE',
     });
     if (verdict.ok) return { ok: true };

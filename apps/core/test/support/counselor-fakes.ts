@@ -173,6 +173,7 @@ export function rig(
   options: {
     cards?: readonly CardView[];
     allow?: string[];
+    deny?: string[];
     sizeOf?: (input: TurnInput) => number;
   } = {},
 ): Rig {
@@ -224,6 +225,7 @@ export function rig(
     model,
     gate: g,
     hosts: {
+      denyHosts: () => Promise.resolve(new Set(options.deny ?? [])),
       allowHosts: () =>
         Promise.resolve(
           new Set(options.allow ?? ['polimi.it', '*.polimi.it', 'prometheus.test', '*.prometheus.test']),

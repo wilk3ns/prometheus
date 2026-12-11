@@ -87,10 +87,47 @@ describe('[T6-M-C1] ops-api', () => {
    * decide the 403 before it). A row without a probe fails `every table route has a probe`: M-C2 cannot add a route without its matrix entry.
    */
   interface Probe {
-    call(a: TestAdmin, token: string): Promise<{ status: number; body: Record<string, unknown> }>;
+    call(
+      a: TestAdmin,
+      token: string,
+      path: string,
+    ): Promise<{ status: number; body: Record<string, unknown> }>;
     /** Expected status for a role the TABLE allows. */
     ok(role: AdminRole): number;
   }
+  const stepUpProbe = (method: AdminRouteDef['method']): Probe => ({
+    call: (_a, token, path) => it$.request(method, path, { token, body: {} }),
+    ok: () => 400,
+  });
+  const readProbe = (status: number): Probe => ({
+    call: (_a, token, path) => it$.request('GET', path, { token }),
+    ok: () => status,
+  });
+  /** A path with every parameter filled by a value of the right shape (an id, a layer, a capability, a flag key). */
+  const fill = (path: string, params: Readonly<Record<string, string>> = {}): string =>
+    path.replace(/:([A-Za-z]+)/g, (_m, name: string) => {
+      const fixed = params[name];
+      if (fixed !== undefined) return fixed;
+      if (name === 'applicantId') return applicant;
+      if (name === 'layer') return 'UNIVERSITY';
+      if (name === 'capability') return 'INBOX_WORK';
+      if (name === 'nodeKey') return 'pw-edu-pl';
+      return randomUUID();
+    });
+  /** The cases of the table: a `byParam` row once per mapped key and once for a key that is not mapped (the default action), every other row once. */
+  const CASES: ReadonlyArray<{
+    def: AdminRouteDef;
+    label: string;
+    params: Readonly<Record<string, string>>;
+  }> = ADMIN_ROUTES.flatMap((def) => {
+    const by = (def as AdminRouteDef).stepUp?.byParam;
+    if (by === undefined) return [{ def, label: `${def.method} ${def.path}`, params: {} }];
+    return [...Object.keys(by.map), 'cold_utm_chat_first'].map((key) => ({
+      def,
+      label: `${def.method} ${def.path} [${by.param}=${key}]`,
+      params: { [by.param]: key },
+    }));
+  });
   const PROBES: Record<AdminRouteId, Probe> = {
     AUTH_LOGIN_OPTIONS: {
       call: () => it$.request('POST', '/api/v1/admin/auth/login/options'),
@@ -148,6 +185,25 @@ describe('[T6-M-C1] ops-api', () => {
       call: (_a, token) => it$.request('GET', '/api/v1/admin/observatory/export-raw', { token }),
       ok: () => 403,
     },
+    // M-C2b: a step-up row is probed up to the body (a role the gate lets through reaches the strict envelope check and gets 400; the others 403 before the body is read);
+    // the effect of each action has its own IT. A read answers 200 (a status of a ghost request answers 404: the gate let the call through).
+    ROLE_PERMISSIONS_GET: readProbe(200),
+    ROLE_PERMISSION_PUT: stepUpProbe('PUT'),
+    ROLE_PERMISSIONS_RESET: stepUpProbe('POST'),
+    FLAG_SET: stepUpProbe('PATCH'),
+    WIKI_NODE_EDIT: stepUpProbe('POST'),
+    WIKI_QUARANTINE_RELEASE: stepUpProbe('POST'),
+    WIKI_QUARANTINE_SET: stepUpProbe('POST'),
+    WIKI_SCHEMA_DECISION: stepUpProbe('POST'),
+    UNIVERSITY_DISPLAY_NAMES_EDIT: stepUpProbe('PATCH'),
+    WIKI_REQUEST_STATUS: readProbe(404),
+    WIKI_ALLOWLIST_LIST: readProbe(200),
+    WIKI_ALLOWLIST_UPSERT: stepUpProbe('POST'),
+    WIKI_CRAWL_TARGETS_LIST: readProbe(200),
+    WIKI_CRAWL_TARGET_UPSERT: stepUpProbe('POST'),
+    WIKI_CRAWL_RUNS_LIST: readProbe(200),
+    WIKI_CRAWL_TRIGGER: stepUpProbe('POST'),
+    WIKI_SEASONAL_BUILD: stepUpProbe('POST'),
   };
 
   describe('the canonical permission table', () => {
@@ -166,21 +222,17 @@ describe('[T6-M-C1] ops-api', () => {
       expect(it$.built.routes.map((r) => r.key).sort()).toEqual(ADMIN_ROUTES.map(routeKeyOf).sort());
     });
 
-    describe.each(ADMIN_ROUTES as readonly AdminRouteDef[])('$method $path', (def) => {
+    describe.each(CASES)('$label', ({ def, params }) => {
       const probe = PROBES[def.id as AdminRouteId];
 
       if (def.access !== 'PUBLIC') {
         it('no token, a malformed token, a token of the student audience and a token of another key are all 401 UNAUTHENTICATED', async () => {
           const forged = await it$.foreignTokens.issue(admin('SUPER_ADMIN').id, 'jti-forged', 600);
           for (const token of [undefined, 'not-a-token-not-a-token-not-a-token', forged]) {
-            const res = await it$.request(
-              def.method,
-              def.path.replace(':applicantId', applicant).replace(':requestId', randomUUID()),
-              {
-                ...(token === undefined ? {} : { token }),
-                ...(def.method === 'GET' ? {} : { body: {} }),
-              },
-            );
+            const res = await it$.request(def.method, fill(def.path, params), {
+              ...(token === undefined ? {} : { token }),
+              ...(def.method === 'GET' ? {} : { body: {} }),
+            });
             expect(res.status, `${def.id} with ${String(token).slice(0, 12)}`).toBe(401);
             expect(res.body['code']).toBe('UNAUTHENTICATED');
           }
@@ -188,7 +240,7 @@ describe('[T6-M-C1] ops-api', () => {
       }
 
       describe.each(ADMIN_ROLES)('as %s', (role) => {
-        const allowed = mayCall(def, { capabilities: defaultCapabilitiesOf(role) });
+        const allowed = mayCall(def, { capabilities: defaultCapabilitiesOf(role) }, params);
         it(
           allowed ? `reaches the handler (${probe.ok(role)})` : 'is 403 FORBIDDEN with no effect',
           async () => {
@@ -196,7 +248,7 @@ describe('[T6-M-C1] ops-api', () => {
             const token = def.access !== 'PUBLIC' ? await it$.login(a) : '';
             const auditBefore = auditCount(a.id);
             const flagBefore = flag();
-            const res = await probe.call(a, token);
+            const res = await probe.call(a, token, fill(def.path, params));
             if (allowed) {
               expect(res.status, JSON.stringify(res.body)).toBe(probe.ok(role));
             } else {

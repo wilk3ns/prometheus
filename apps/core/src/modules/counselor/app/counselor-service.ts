@@ -188,12 +188,13 @@ export class CounselorService {
       let outcome = await this.d.model.answer({ callKey, input: fitted });
       measuredUsd += outcome.costUsd;
       let result: ClaimResult = 'PASSED';
-      let verdict = judge(outcome, facts, allowHosts);
+      // the deactivated hosts are read right before EACH judgement, never cached: a host switched off between the model call and the repair is refused
+      let verdict = judge(outcome, facts, { allowHosts, denyHosts: await this.d.hosts.denyHosts() });
       if (!verdict.ok && verdict.repairable) {
         // ONE repair, on the primary model, only if the call budget still holds it (the router refuses it otherwise)
         outcome = await this.d.model.repair({ callKey, input: fitted, codes: verdict.codes });
         measuredUsd += outcome.costUsd;
-        verdict = judge(outcome, facts, allowHosts);
+        verdict = judge(outcome, facts, { allowHosts, denyHosts: await this.d.hosts.denyHosts() });
         result = 'REPAIRED';
       }
       if (!verdict.ok || !outcome.ok) {
@@ -314,9 +315,13 @@ type Judged =
   { readonly ok: true } | { readonly ok: false; readonly repairable: boolean; readonly codes: string[] };
 
 /** The shared validator over a model draft; a missing draft (every leg failed) is not repairable by asking again. */
-function judge(outcome: ModelOutcome, facts: FactSet, allowHosts: ReadonlySet<string>): Judged {
+function judge(
+  outcome: ModelOutcome,
+  facts: FactSet,
+  hosts: { readonly allowHosts: ReadonlySet<string>; readonly denyHosts: ReadonlySet<string> },
+): Judged {
   if (!outcome.ok) return { ok: false, repairable: false, codes: ['NO_ANSWER'] };
-  const verdict = validateReply(outcome.answer.reply, { facts, allowHosts, mode: 'COUNSELOR' });
+  const verdict = validateReply(outcome.answer.reply, { facts, ...hosts, mode: 'COUNSELOR' });
   if (verdict.ok) return { ok: true };
   return {
     ok: false,

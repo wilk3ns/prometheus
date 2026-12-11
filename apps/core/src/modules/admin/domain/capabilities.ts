@@ -130,6 +130,42 @@ export const ROUTE_CAPABILITIES: readonly CapabilityEntry[] = [
   entry('ROLE_PERMISSIONS_READ', 'ROUTE', SUPER),
 ];
 
+/**
+ * The capabilities no route of the table names YET, each with the milestone that adds its route (deviation #7: a catalogue entry without a route is a decision, not a
+ * leftover). A unit test requires this list to be EXACTLY the catalogue minus the capabilities the table names: a route that lands removes its entry here, and a route
+ * that disappears cannot leave its capability silently ungated.
+ */
+export const CAPABILITIES_WITHOUT_ROUTE_YET: Readonly<Record<string, string>> = {
+  MANUAL_REFUND_REQUEST: 'M2/M6 economics endpoints (POST /admin/orders/:id/refund)',
+  PROFILE_CORRECTION:
+    'M3 manual resolution (the API wrapper api_correct_applicant_profile exists, 0020; the route is M3)',
+  ORDER_PII_REDACT: 'M2/M6 economics endpoints (the API wrapper exists, 0020; the route is M2/M6)',
+  OPS_MAIL_RESEND: 'M2/M6 economics endpoints (the API wrapper exists, 0020; the route is M2/M6)',
+  FEEDBACK_COMMENT_REDACT: 'M7 Looking Glass readers (the API wrapper exists, 0020; the route is M7)',
+  DOC_OVERRIDE: 'M3 manual resolution (POST /admin/documents/:docId/override)',
+  SIBLING_CARD_OVERRIDE: 'M2/M6 economics endpoints (POST /admin/orders/:orderId/resolve-sibling-hold)',
+  PROMO_MINT: 'M2/M6 economics endpoints (POST /admin/promos)',
+  BREAKER_CLEAR:
+    'M2/M6 economics endpoints (the WF-15 breaker clear); the database half (clear_breaker with its step-up proof) is migration 0022',
+  APPLICANT_360_READ: 'M3 break-glass pipeline (GET /admin/applicants/:id/360)',
+  DOCUMENT_BREAK_GLASS_READ: 'M3 break-glass pipeline (GET /admin/documents/:docId/break-glass)',
+  BREAK_GLASS_APPLICANT_PII: 'M3 break-glass pipeline (POST /admin/applicants/:id/pii-reveal)',
+  BREAK_GLASS_DOCUMENT: 'M3 break-glass pipeline (POST /admin/documents/:docId/break-glass)',
+  SETTLEMENT_RESOLVE: 'M-C2b resolver adapter (POST /admin/settlement-obligations/:obligationId/resolve)',
+  INBOX_READ: 'M1 read port (GET /admin/overview, /admin/discrepancies)',
+  INBOX_WORK: 'M1 read port (POST /admin/discrepancies/:ticketId/{claim,resolve,dismiss})',
+  LG_AGGREGATE_READ: 'M7 Looking Glass readers',
+  LG_FULL_READ: 'M7 Looking Glass readers',
+  LG_LOOP_WORK: 'M7 Looking Glass readers',
+  OBS_CORE_READ: 'M8 Attention Observatory readers',
+  OBS_FINANCE_READ: 'M8 Attention Observatory readers',
+  APPLICANT_MESSAGE_SEND: 'M3 manual resolution (POST /admin/applicants/:id/messages)',
+  APPLICATION_OPS_WORK: 'M3 manual resolution (POST /admin/applications/:id/...)',
+  TELEMETRY_READ: 'M2/M6 economics endpoints (GET /admin/telemetry/ai)',
+  AUDIT_LOG_READ: 'M2/M6 economics endpoints (GET /admin/audit-log)',
+  PORTALS_HEALTH_READ: 'M4/M5 portal health (GET /admin/portals/health)',
+};
+
 /** The 45 capabilities, sorted by key (the order the database boot read uses). */
 export const CAPABILITY_CATALOGUE: readonly CapabilityEntry[] = [
   ...DEFINED_ACTIONS,

@@ -1273,15 +1273,18 @@ CREATE FUNCTION econ.breaker_flags(p_breaker text) RETURNS text[]
 
 
 --
--- Name: clear_breaker(text, uuid); Type: FUNCTION; Schema: econ; Owner: -
+-- Name: clear_breaker(text, uuid, character); Type: FUNCTION; Schema: econ; Owner: -
 --
 
-CREATE FUNCTION econ.clear_breaker(p_breaker text, p_admin_user_id uuid) RETURNS void
+CREATE FUNCTION econ.clear_breaker(p_breaker text, p_admin_user_id uuid, p_challenge_sha character) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'econ', 'ops', 'pg_temp'
     AS $$
 DECLARE v_from text;
 BEGIN
+  -- C2M1-GATE
+  PERFORM ops.assert_step_up_in_tx(p_admin_user_id, p_challenge_sha, 'BREAKER_CLEAR');
+  -- /C2M1-GATE
   SELECT state INTO v_from FROM econ.breaker_state WHERE breaker_id = p_breaker FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'BREAKER_UNKNOWN' USING ERRCODE = '22023'; END IF;
   UPDATE econ.breaker_state SET state = 'GREEN', tripped_at = NULL, cleared_by_admin_id = p_admin_user_id,
@@ -2477,14 +2480,14 @@ CREATE TABLE apps.wiki_curator_request (
     asserted_sign_count bigint,
     dedupe_key text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT chk_wcr_node CHECK (((kind = 'SCHEMA_DECISION'::text) OR ((layer IS NOT NULL) AND (node_key IS NOT NULL)))),
+    CONSTRAINT chk_wcr_node CHECK (((kind = ANY (ARRAY['SCHEMA_DECISION'::text, 'ALLOWLIST_UPSERT'::text, 'CRAWL_TARGET_UPSERT'::text, 'CRAWL_RUN_TRIGGER'::text, 'SEASONAL_BUILD_TRIGGER'::text])) OR ((layer IS NOT NULL) AND (node_key IS NOT NULL)))),
     CONSTRAINT chk_wcr_payload_binds_columns CHECK ((((payload_json -> 'kind'::text) = to_jsonb(kind)) AND (NOT ((payload_json -> 'layer'::text) IS DISTINCT FROM to_jsonb(layer))) AND (NOT ((payload_json -> 'node_key'::text) IS DISTINCT FROM to_jsonb(node_key))) AND (NOT ((payload_json -> 'season'::text) IS DISTINCT FROM to_jsonb(season))) AND (NOT ((payload_json -> 'expected_version'::text) IS DISTINCT FROM to_jsonb(expected_version))))),
     CONSTRAINT chk_wcr_source CHECK ((((source = 'CB04_BREAKER'::text) = (requested_by_admin_id IS NULL)) AND ((source <> 'CB04_BREAKER'::text) OR (kind = 'QUARANTINE_URGENT'::text)))),
     CONSTRAINT chk_wcr_step_up CHECK (((source = 'CB04_BREAKER'::text) OR ((step_up_challenge_sha256 IS NOT NULL) AND (step_up_assertion_json IS NOT NULL) AND (credential_id IS NOT NULL) AND (asserted_sign_count IS NOT NULL)))),
     CONSTRAINT wiki_curator_request_asserted_sign_count_check CHECK (((asserted_sign_count IS NULL) OR (asserted_sign_count >= 0))),
     CONSTRAINT wiki_curator_request_dedupe_key_check CHECK ((char_length(dedupe_key) <= 200)),
     CONSTRAINT wiki_curator_request_expected_version_check CHECK (((expected_version IS NULL) OR (expected_version >= 1))),
-    CONSTRAINT wiki_curator_request_kind_check CHECK ((kind = ANY (ARRAY['QUARANTINE_URGENT'::text, 'HUMAN_EDIT'::text, 'UNQUARANTINE'::text, 'SCHEMA_DECISION'::text, 'DISPLAY_NAMES_EDIT'::text]))),
+    CONSTRAINT wiki_curator_request_kind_check CHECK ((kind = ANY (ARRAY['QUARANTINE_URGENT'::text, 'HUMAN_EDIT'::text, 'UNQUARANTINE'::text, 'SCHEMA_DECISION'::text, 'DISPLAY_NAMES_EDIT'::text, 'ALLOWLIST_UPSERT'::text, 'CRAWL_TARGET_UPSERT'::text, 'CRAWL_RUN_TRIGGER'::text, 'SEASONAL_BUILD_TRIGGER'::text]))),
     CONSTRAINT wiki_curator_request_layer_check CHECK (((layer IS NULL) OR (layer = ANY (ARRAY['COUNTRY'::text, 'CITY'::text, 'ORIGIN_EQUIVALENCY'::text, 'UNIVERSITY'::text, 'HOUSING'::text, 'PROGRAM_SPEC'::text])))),
     CONSTRAINT wiki_curator_request_node_key_check CHECK (((node_key IS NULL) OR (char_length(node_key) <= 200))),
     CONSTRAINT wiki_curator_request_payload_json_check CHECK ((jsonb_typeof(payload_json) = 'object'::text)),
@@ -4228,7 +4231,7 @@ CREATE TABLE ops.system_feature_flag (
     reason text,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT chk_flag_admin_attrib CHECK (((source <> 'ADMIN'::text) OR ((updated_by_admin_id IS NOT NULL) AND (reason IS NOT NULL)))),
-    CONSTRAINT system_feature_flag_flag_key_check CHECK ((flag_key ~ '^[a-z][a-z0-9_]{2,63}$'::text)),
+    CONSTRAINT system_feature_flag_flag_key_check CHECK (((flag_key ~ '^[a-z][a-z0-9_]*([.][a-z][a-z0-9_]*)?$'::text) AND ((char_length(flag_key) >= 3) AND (char_length(flag_key) <= 64)))),
     CONSTRAINT system_feature_flag_reason_check CHECK (((reason IS NULL) OR ((char_length(btrim(reason)) >= 3) AND (char_length(btrim(reason)) <= 500)))),
     CONSTRAINT system_feature_flag_source_check CHECK ((source = ANY (ARRAY['SEED'::text, 'ADMIN'::text, 'BREAKER'::text])))
 );
@@ -4793,6 +4796,44 @@ CREATE TABLE wiki.city_profile (
 
 
 --
+-- Name: crawl_run; Type: TABLE; Schema: wiki; Owner: -
+--
+
+CREATE TABLE wiki.crawl_run (
+    id uuid NOT NULL,
+    request_id uuid,
+    run_kind text NOT NULL,
+    mode text NOT NULL,
+    target_key text,
+    country_iso2 character(2),
+    season text,
+    dbos_workflow_id text,
+    status text NOT NULL,
+    requested_by_admin_id uuid,
+    fetched_count integer DEFAULT 0 NOT NULL,
+    snapshot_stored_count integer DEFAULT 0 NOT NULL,
+    snapshot_error_count integer DEFAULT 0 NOT NULL,
+    not_fetched_count integer DEFAULT 0 NOT NULL,
+    blocked_proxy_count integer DEFAULT 0 NOT NULL,
+    targets_processed integer DEFAULT 0 NOT NULL,
+    targets_failed integer DEFAULT 0 NOT NULL,
+    cost_usd_micros bigint DEFAULT 0 NOT NULL,
+    error_code text,
+    summary_json jsonb DEFAULT '{}'::jsonb NOT NULL,
+    started_at timestamp with time zone,
+    finished_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT crawl_run_country_iso2_check CHECK (((country_iso2 IS NULL) OR (country_iso2 = ANY (ARRAY['IT'::bpchar, 'DE'::bpchar, 'PL'::bpchar, 'HU'::bpchar, 'TR'::bpchar])))),
+    CONSTRAINT crawl_run_error_code_check CHECK (((error_code IS NULL) OR (error_code ~ '^[A-Z0-9_]{2,64}$'::text))),
+    CONSTRAINT crawl_run_mode_check CHECK ((mode = ANY (ARRAY['CRAWL_ONLY'::text, 'BASELINE_EXTRACT'::text, 'DEEP_VERIFY'::text, 'SEASONAL_BASELINE'::text]))),
+    CONSTRAINT crawl_run_run_kind_check CHECK ((run_kind = ANY (ARRAY['CRAWL_TARGET'::text, 'SEASONAL_BUILD'::text]))),
+    CONSTRAINT crawl_run_season_check CHECK (((season IS NULL) OR (season ~ '^[0-9]{4}-(FALL|SPRING)$'::text))),
+    CONSTRAINT crawl_run_status_check CHECK ((status = ANY (ARRAY['QUEUED'::text, 'RUNNING'::text, 'SUCCEEDED'::text, 'FAILED'::text, 'PAUSED'::text])))
+);
+
+
+--
 -- Name: crawl_target; Type: TABLE; Schema: wiki; Owner: -
 --
 
@@ -4807,10 +4848,19 @@ CREATE TABLE wiki.crawl_target (
     active boolean DEFAULT true NOT NULL,
     last_crawled_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    bound_layer text,
+    bound_node_key text,
+    season text,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chk_crawl_target_binding CHECK (((bound_layer IS NULL) = (bound_node_key IS NULL))),
+    CONSTRAINT chk_crawl_target_seed_count CHECK (((jsonb_array_length(seed_urls_json) >= 1) AND (jsonb_array_length(seed_urls_json) <= 20))),
+    CONSTRAINT crawl_target_bound_layer_check CHECK (((bound_layer IS NULL) OR (bound_layer = ANY (ARRAY['COUNTRY'::text, 'CITY'::text, 'ORIGIN_EQUIVALENCY'::text, 'UNIVERSITY'::text, 'HOUSING'::text, 'PROGRAM_SPEC'::text])))),
+    CONSTRAINT crawl_target_bound_node_key_check CHECK (((bound_node_key IS NULL) OR ((char_length(btrim(bound_node_key)) >= 1) AND (char_length(btrim(bound_node_key)) <= 200)))),
     CONSTRAINT crawl_target_country_iso2_check CHECK ((country_iso2 = ANY (ARRAY['IT'::bpchar, 'DE'::bpchar, 'PL'::bpchar, 'HU'::bpchar, 'TR'::bpchar]))),
     CONSTRAINT crawl_target_layer_hint_check CHECK ((layer_hint = ANY (ARRAY['COUNTRY'::text, 'CITY'::text, 'ORIGIN_EQUIVALENCY'::text, 'UNIVERSITY'::text, 'HOUSING'::text, 'PROGRAM'::text]))),
     CONSTRAINT crawl_target_max_depth_check CHECK (((max_depth >= 0) AND (max_depth <= 3))),
     CONSTRAINT crawl_target_max_pages_check CHECK (((max_pages >= 1) AND (max_pages <= 100))),
+    CONSTRAINT crawl_target_season_check CHECK (((season IS NULL) OR (season ~ '^[0-9]{4}-(FALL|SPRING)$'::text))),
     CONSTRAINT crawl_target_seed_urls_json_check CHECK ((jsonb_typeof(seed_urls_json) = 'array'::text))
 );
 
@@ -4881,7 +4931,7 @@ CREATE TABLE wiki.human_edit_receipt (
     node_revision_id uuid,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT chk_receipt_edit_cited CHECK (((action <> 'FIELD_EDIT'::text) OR ((field_path IS NOT NULL) AND (source_url IS NOT NULL) AND (verbatim_quote IS NOT NULL) AND (node_revision_id IS NOT NULL)))),
-    CONSTRAINT human_edit_receipt_action_check CHECK ((action = ANY (ARRAY['FIELD_EDIT'::text, 'UNQUARANTINE'::text, 'MANUAL_QUARANTINE'::text, 'DISPLAY_NAMES'::text, 'SCHEMA_DECISION'::text]))),
+    CONSTRAINT human_edit_receipt_action_check CHECK ((action = ANY (ARRAY['FIELD_EDIT'::text, 'UNQUARANTINE'::text, 'MANUAL_QUARANTINE'::text, 'DISPLAY_NAMES'::text, 'SCHEMA_DECISION'::text, 'ALLOWLIST_UPSERT'::text, 'CRAWL_TARGET_UPSERT'::text, 'CRAWL_RUN_TRIGGER'::text, 'SEASONAL_BUILD_TRIGGER'::text]))),
     CONSTRAINT human_edit_receipt_admin_role_check CHECK ((admin_role = ANY (ARRAY['SUPER_ADMIN'::text, 'OPS_MANAGER'::text, 'WIKI_EDITOR'::text]))),
     CONSTRAINT human_edit_receipt_field_path_check CHECK (((field_path IS NULL) OR (field_path ~ '^[a-z][a-z0-9_]*(\.[a-z0-9_]+)*$'::text))),
     CONSTRAINT human_edit_receipt_reason_check CHECK (((char_length(btrim(reason)) >= 3) AND (char_length(btrim(reason)) <= 500))),
@@ -4923,6 +4973,8 @@ CREATE TABLE wiki.official_domain_allowlist (
     default_fetch_mode text DEFAULT 'HTTP_FIRST'::text NOT NULL,
     notes text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    active boolean DEFAULT true NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT official_domain_allowlist_country_iso2_check CHECK ((country_iso2 = ANY (ARRAY['IT'::bpchar, 'DE'::bpchar, 'PL'::bpchar, 'HU'::bpchar, 'TR'::bpchar]))),
     CONSTRAINT official_domain_allowlist_default_fetch_mode_check CHECK ((default_fetch_mode = ANY (ARRAY['HTTP_FIRST'::text, 'JS_CATALOG'::text]))),
     CONSTRAINT official_domain_allowlist_host_check CHECK (((host = lower(host)) AND (host !~~ 'http%'::text))),
@@ -6339,6 +6391,30 @@ ALTER TABLE ONLY wiki.city_profile
 
 
 --
+-- Name: crawl_run crawl_run_dbos_workflow_id_key; Type: CONSTRAINT; Schema: wiki; Owner: -
+--
+
+ALTER TABLE ONLY wiki.crawl_run
+    ADD CONSTRAINT crawl_run_dbos_workflow_id_key UNIQUE (dbos_workflow_id);
+
+
+--
+-- Name: crawl_run crawl_run_pkey; Type: CONSTRAINT; Schema: wiki; Owner: -
+--
+
+ALTER TABLE ONLY wiki.crawl_run
+    ADD CONSTRAINT crawl_run_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: crawl_run crawl_run_request_id_key; Type: CONSTRAINT; Schema: wiki; Owner: -
+--
+
+ALTER TABLE ONLY wiki.crawl_run
+    ADD CONSTRAINT crawl_run_request_id_key UNIQUE (request_id);
+
+
+--
 -- Name: crawl_target crawl_target_pkey; Type: CONSTRAINT; Schema: wiki; Owner: -
 --
 
@@ -7281,6 +7357,20 @@ CREATE INDEX idx_source_snapshot_raw_sha256 ON wiki.source_snapshot USING btree 
 --
 
 CREATE INDEX idx_source_snapshot_target ON wiki.source_snapshot USING btree (target_id, fetched_at DESC);
+
+
+--
+-- Name: uq_crawl_run_active_seasonal; Type: INDEX; Schema: wiki; Owner: -
+--
+
+CREATE UNIQUE INDEX uq_crawl_run_active_seasonal ON wiki.crawl_run USING btree (season, COALESCE((country_iso2)::text, '__ALL__'::text)) WHERE ((run_kind = 'SEASONAL_BUILD'::text) AND (status = ANY (ARRAY['QUEUED'::text, 'RUNNING'::text])));
+
+
+--
+-- Name: uq_crawl_run_active_target; Type: INDEX; Schema: wiki; Owner: -
+--
+
+CREATE UNIQUE INDEX uq_crawl_run_active_target ON wiki.crawl_run USING btree (target_key) WHERE ((run_kind = 'CRAWL_TARGET'::text) AND (status = ANY (ARRAY['QUEUED'::text, 'RUNNING'::text])));
 
 
 --
@@ -8963,11 +9053,11 @@ REVOKE ALL ON FUNCTION econ.breaker_flags(p_breaker text) FROM PUBLIC;
 
 
 --
--- Name: FUNCTION clear_breaker(p_breaker text, p_admin_user_id uuid); Type: ACL; Schema: econ; Owner: -
+-- Name: FUNCTION clear_breaker(p_breaker text, p_admin_user_id uuid, p_challenge_sha character); Type: ACL; Schema: econ; Owner: -
 --
 
-REVOKE ALL ON FUNCTION econ.clear_breaker(p_breaker text, p_admin_user_id uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION econ.clear_breaker(p_breaker text, p_admin_user_id uuid) TO ops_api;
+REVOKE ALL ON FUNCTION econ.clear_breaker(p_breaker text, p_admin_user_id uuid, p_challenge_sha character) FROM PUBLIC;
+GRANT ALL ON FUNCTION econ.clear_breaker(p_breaker text, p_admin_user_id uuid, p_challenge_sha character) TO ops_api;
 
 
 --
@@ -10252,6 +10342,7 @@ GRANT SELECT,UPDATE ON TABLE ops.sweep_watermark TO app_core;
 --
 
 GRANT SELECT ON TABLE ops.system_feature_flag TO app_core;
+GRANT SELECT ON TABLE ops.system_feature_flag TO wiki_writer;
 
 
 --
@@ -10512,6 +10603,15 @@ GRANT SELECT ON TABLE wiki.city_profile TO ops_api;
 
 
 --
+-- Name: TABLE crawl_run; Type: ACL; Schema: wiki; Owner: -
+--
+
+GRANT SELECT ON TABLE wiki.crawl_run TO wiki_reader;
+GRANT SELECT,INSERT,UPDATE ON TABLE wiki.crawl_run TO wiki_writer;
+GRANT SELECT ON TABLE wiki.crawl_run TO ops_api;
+
+
+--
 -- Name: TABLE crawl_target; Type: ACL; Schema: wiki; Owner: -
 --
 
@@ -10671,3 +10771,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026120800019
 -- 2026121000020
 -- 2026121000021
+-- 2026121000022

@@ -2,7 +2,7 @@ import { ApiError, type WebAuthnAssertion } from '@prometheus/contracts';
 import type { RateLimitPort, WebAuthnVerifierPort } from '@prometheus/infra-ports';
 import { challengeSha256, clientChallengeOf, payloadSha256, type IdGen } from '@prometheus/kernel';
 import { AuditPiiError, cleanAudit, type AuditDraft } from '../domain/audit.js';
-import type { AdminRouteDef, Disclosure } from '../domain/permissions.js';
+import { resolveAction, type AdminRouteDef, type Disclosure } from '../domain/permissions.js';
 import type { DbDisagreementCode, SecurityEventSink, StepUpRefusal } from '../domain/security-event.js';
 import type { AdminPrincipal, AdminReadTx, AdminStore, AdminTx, StepUpProof } from './ports.js';
 
@@ -33,7 +33,7 @@ export interface StepUpInput {
 }
 
 /** A refused step-up: the same 403 whatever the reason; the reason goes to the security event, never to the caller. */
-class StepUpRefusedError extends ApiError {
+export class StepUpRefusedError extends ApiError {
   constructor(
     readonly reason: StepUpRefusal,
     /** Set when the database refused what the verifier had accepted: a second, P1 event. */
@@ -79,11 +79,12 @@ export class AdminActionRunner {
       return await this.inTransaction(principal, route, ctx, stepUp, work);
     } catch (error) {
       if (error instanceof StepUpRefusedError && binding !== undefined) {
-        this.d.events.record({ kind: 'STEP_UP_REFUSED', reason: error.reason, action: binding.action });
+        const action = resolveAction(binding, ctx.pathParams);
+        this.d.events.record({ kind: 'STEP_UP_REFUSED', reason: error.reason, action });
         if (error.dbDisagreement !== undefined)
           this.d.events.record({
             kind: 'STEP_UP_DB_TS_DISAGREE',
-            action: binding.action,
+            action,
             code: error.dbDisagreement,
           });
       }
@@ -126,7 +127,7 @@ export class AdminActionRunner {
   private inTransaction<T>(
     principal: AdminPrincipal,
     route: Pick<AdminRouteDef, 'stepUp'>,
-    ctx: { readonly ip: string | undefined },
+    ctx: { readonly ip: string | undefined; readonly pathParams: Readonly<Record<string, string>> },
     stepUp: StepUpInput | undefined,
     work: (tx: AdminTx, proof: StepUpProof | undefined) => Promise<ActionOutcome<T>>,
   ): Promise<T> {
@@ -135,7 +136,7 @@ export class AdminActionRunner {
       const proof =
         binding === undefined || stepUp === undefined
           ? undefined
-          : await this.verifyStepUp(tx, principal, binding.action, stepUp);
+          : await this.verifyStepUp(tx, principal, resolveAction(binding, ctx.pathParams), stepUp);
       const { result, audit } = await work(tx, proof);
       await tx.insertAudit({
         ...cleanAudit(audit),

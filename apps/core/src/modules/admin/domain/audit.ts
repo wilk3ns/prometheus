@@ -61,6 +61,11 @@ export class AuditPiiError extends Error {
 
 const CODE = /^[A-Z][A-Z0-9_]{2,63}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/**
+ * A target that is not a row of a UUID-keyed table but a NAMED setting: a capability of the permission table, a feature flag, a breaker. A closed prefix and a
+ * name made of the characters of those names, so it can carry no free text.
+ */
+const NAMED_TARGET = /^(?:ROLE_PERMISSION|FLAG|BREAKER):[A-Za-z0-9_.*-]{1,64}$/;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 const ENUM_TOKEN = /^[A-Z][A-Z0-9_]{1,63}$/;
@@ -124,7 +129,10 @@ function cleanState(label: string, state: AuditState | undefined): AuditState | 
 export function cleanAudit(draft: AuditDraft): CleanAudit {
   if (!CODE.test(draft.action)) throw new AuditPiiError('action is not a code');
   if (!CODE.test(draft.targetType)) throw new AuditPiiError('targetType is not a code');
-  if (!UUID.test(draft.targetId)) throw new AuditPiiError('targetId is not a UUID');
+  if (!UUID.test(draft.targetId) && !NAMED_TARGET.test(draft.targetId))
+    throw new AuditPiiError(
+      'targetId is neither a UUID nor a named setting (ROLE_PERMISSION:, FLAG:, BREAKER:)',
+    );
   // the staff's own note is free text: scrubbed (digit-free tokens), never trusted
   const reason = redactSensitiveText(draft.reason).text.replace(/\s+/g, ' ').trim();
   if (reason.length < 3 || reason.length > MAX_REASON_CHARS)

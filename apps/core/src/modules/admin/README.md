@@ -38,3 +38,20 @@ consumption, inside every definer and on every flag write.
 The ops-api login keeps SELECT on the raw telemetry views and `fb.ai_feedback_event` (FULL disclosure and the `loop_resolved_*` UPDATE need them), so the k>=5
 rule is a naming discipline enforced by `test/fitness/t6-read-boundaries.test.ts`: under `modules/admin/**` only a file named `*-full-reader.ts` may name
 `tel.mv_*` or `fb.ai_feedback_event`; a `*-k5-reader.ts` names only `_k5` views.
+
+## Founder controls and the crawler controls (T6 M-C2b, migration 0022)
+
+| Path                             | Role                                                                                                                                                                                                    |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `app/role-permission-service.ts` | `GET/PUT/POST role-permissions`: the view (locks, ceiling, routes, disclosure), the preflight (the SAME locks as the definers, so a refused edit stores no challenge) and the error map.                |
+| `app/flag-service.ts`            | `PATCH /flags/:flagKey`. The step-up action comes from the PATH (`byParam`, `FLAG_ACTION_BY_KEY`): `crawler.paused` is `CRAWLER_PAUSE_SET`, every other flag `FLAG_SET`. Writes exactly the signed key. |
+| `app/wiki-request-service.ts`    | Every `WIKI_*` mutation is a REQUEST in `apps.wiki_curator_request` carrying the signed payload verbatim and its proof (202). The wiki-curator re-verifies it (`apps/wiki-curator/src/inbox`).          |
+| `domain/crawler-admin-policy.ts` | The fast 422 of the allow-list host (`validateAllowlistHost`, kernel) and of the seed URLs (https, default port, no userinfo / fragment, ACTIVE allow-listed host, JS_CATALOG ceilings). Pure.          |
+| `app/step-up-preflight.ts`       | What `/step-up/options` checks before a challenge exists: flag action vs flag, the permission table, the crawler policy.                                                                                |
+
+`econ.clear_breaker` takes the step-up challenge since 0022 (`C2-M-1`): the in-transaction assertion for `BREAKER_CLEAR` is proved inside the definer, so the runner-only
+residual of M-C2a is closed at the database. Its route belongs to the M2/M6 economics endpoints (`CAPABILITIES_WITHOUT_ROUTE_YET`).
+
+**Not yet in this module (M-C2b scope that is still open):** the settlement-obligation resolver adapter, the break-glass pipeline (`grant` / `rowPolicy` rows), the
+ticket read port and alert throttle, and the wiki-curator's application of the Wiki-node kinds and the crawl runs. Each is listed in `CAPABILITIES_WITHOUT_ROUTE_YET`
+or in the milestone hand-back; none is stubbed.

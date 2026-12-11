@@ -1,0 +1,13 @@
+
+⎯⎯⎯⎯⎯⎯⎯ Startup Error ⎯⎯⎯⎯⎯⎯⎯⎯
+Error: No projects matched the filter "it".
+    at Vitest._attachProjectServers (file:///C:/Users/devil/Documents/Venture%20Studio/projects/prometheus/src/node_modules/.pnpm/vitest@5.1.2_@types+node@26_31170ad46699d4ce5699ebb10262900b/node_modules/vitest/dist/chunks/cli-api.9v9AxcPO.js:13219:22)
+    at async Vitest._start (file:///C:/Users/devil/Documents/Venture%20Studio/projects/prometheus/src/node_modules/.pnpm/vitest@5.1.2_@types+node@26_31170ad46699d4ce5699ebb10262900b/node_modules/vitest/dist/chunks/cli-api.9v9AxcPO.js:13070:3)
+    at async createVitest (file:///C:/Users/devil/Documents/Venture%20Studio/projects/prometheus/src/node_modules/.pnpm/vitest@5.1.2_@types+node@26_31170ad46699d4ce5699ebb10262900b/node_modules/vitest/dist/chunks/cli-api.9v9AxcPO.js:14224:3)
+    at async prepareVitest (file:///C:/Users/devil/Documents/Venture%20Studio/projects/prometheus/src/node_modules/.pnpm/vitest@5.1.2_@types+node@26_31170ad46699d4ce5699ebb10262900b/node_modules/vitest/dist/chunks/cli-api.9v9AxcPO.js:14908:14)
+    at async startVitest (file:///C:/Users/devil/Documents/Venture%20Studio/projects/prometheus/src/node_modules/.pnpm/vitest@5.1.2_@types+node@26_31170ad46699d4ce5699ebb10262900b/node_modules/vitest/dist/chunks/cli-api.9v9AxcPO.js:14826:14)
+    at async start (file:///C:/Users/devil/Documents/Venture%20Studio/projects/prometheus/src/node_modules/.pnpm/vitest@5.1.2_@types+node@26_31170ad46699d4ce5699ebb10262900b/node_modules/vitest/dist/chunks/cac.DnNTZKhD.js:2387:15)
+    at async CAC.run (file:///C:/Users/devil/Documents/Venture%20Studio/projects/prometheus/src/node_modules/.pnpm/vitest@5.1.2_@types+node@26_31170ad46699d4ce5699ebb10262900b/node_modules/vitest/dist/chunks/cac.DnNTZKhD.js:2363:2)
+
+
+

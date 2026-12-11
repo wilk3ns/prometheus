@@ -16,7 +16,11 @@ import {
   EnrollmentService,
   Es256OpsSessionTokens,
   KyselyAdminStore,
+  KyselyCrawlerAdminReader,
+  KyselyCuratorInbox,
+  KyselyFlagStore,
   KyselyProvisioningStore,
+  KyselyRolePermissionStore,
   type SecurityEvent,
 } from '../../src/modules/admin/index.js';
 import { KyselyRefundApprover, ObligationWriter } from '../../src/modules/commerce/index.js';
@@ -120,6 +124,11 @@ export async function openOpsApiIt(overrides: { rateLimit?: RateLimitPort } = {}
       new ObligationWriter(ids, () => undefined),
       new TicketIncidentSink(db, ids),
     ),
+    rolePermissions: new KyselyRolePermissionStore(db),
+    flags: new KyselyFlagStore(),
+    curatorInbox: new KyselyCuratorInbox(),
+    crawler: new KyselyCrawlerAdminReader(db),
+    crawlerPolicy: { publicBaseDomain: 'it.example.eu', fixtureHosts: [] },
     events: { record: (event) => void events.push(event) },
     rpId: RP_ID,
     origin: ORIGIN,

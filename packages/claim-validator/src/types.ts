@@ -27,6 +27,11 @@ export interface ValidateContext {
    * not the apex). Entries are lower-case ASCII (punycode for IDNs).
    */
   readonly allowHosts: ReadonlySet<string>;
+  /**
+   * Deactivated allow-list hosts (exact, lower-case ASCII): a host listed here, and every host under it, is refused even when a less specific entry allows it
+   * (the most specific entry decides, Option B). Empty when nothing is deactivated.
+   */
+  readonly denyHosts?: ReadonlySet<string>;
   readonly mode: ReplyMode;
 }
 
