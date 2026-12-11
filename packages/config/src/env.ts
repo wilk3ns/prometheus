@@ -7,19 +7,17 @@ const Port = z.coerce.number().int().min(1).max(65535);
 const AbsolutePath = z.string().refine((p) => isAbsolute(p), { message: 'must be an absolute path' });
 const Url = z.url({ protocol: /^https?$/ });
 
+/** Our own public domain: the allow-list host policy refuses it and everything under it (COMM-ARCH-T6-OPTION-B section 3.2 item 1), and the ops WebAuthn rpId is `ops.<it>`. */
+const PublicBaseDomain = z.string().regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/, {
+  message: 'must be a lower-case DNS name',
+});
+
 const Common = {
   PG_HOST: z.string().min(1),
   PG_PORT: Port,
   PG_DATABASE: z.string().min(1),
   CRAWLER_USER_AGENT: z.string().min(1).default('PrometheusWikiCurator/0.1 (official-source snapshotter)'),
   PROMETHEUS_VAULT_DIR: AbsolutePath.optional(),
-  /** Our own public domain: the allow-list host policy refuses it and everything under it (COMM-ARCH-T6-OPTION-B section 3.2 item 1). */
-  PUBLIC_BASE_DOMAIN: z
-    .string()
-    .regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/, {
-      message: 'must be a lower-case DNS name',
-    })
-    .default('prometheusedu.eu'),
   LIVE_CRAWL: z.enum(['0', '1']).default('0'),
   /** LOW-6: Postgres TLS mode for runtime connections built from a URL (DBOS). Default by profile below. */
   PG_SSLMODE: z.enum(['disable', 'require', 'verify-full']).optional(),
@@ -28,6 +26,8 @@ const Common = {
 const LocalEnv = z.object({
   INFRA_PROFILE: z.literal('local'),
   ...Common,
+  // a default only for the local profile: a deployed process with the wrong domain would guard the wrong name and fail every ops proof
+  PUBLIC_BASE_DOMAIN: PublicBaseDomain.default('prometheusedu.eu'),
   SECRETS_DIR: AbsolutePath,
   S3_ENDPOINT: Url,
   S3_REGION: z.string().min(1).default('eu-central-1'),
@@ -53,6 +53,7 @@ const LocalEnv = z.object({
 const AzureEnv = z.object({
   INFRA_PROFILE: z.literal('azure'),
   ...Common,
+  PUBLIC_BASE_DOMAIN: PublicBaseDomain,
   AZURE_BLOB_ACCOUNT_URL: z.url({ protocol: /^https$/ }),
   AZURE_KEY_VAULT_URL: z.url({ protocol: /^https$/ }),
   WIKI_SNAPSHOT_BUCKET: z.string().min(3).default('wiki-snapshots'),

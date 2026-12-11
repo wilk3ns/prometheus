@@ -62,6 +62,7 @@ interface CommonRow {
   citations_json: unknown;
   slot_completeness_json: unknown;
   locked_fields_json: unknown;
+  verified_at: Date;
   version: number;
 }
 
@@ -84,6 +85,7 @@ function common<L extends WikiLayer>(
     lockedPaths: Paths.parse(row.locked_fields_json),
     citations: Citations.parse(row.citations_json),
     slotCompleteness: SlotCompleteness.parse(row.slot_completeness_json),
+    verifiedAt: row.verified_at,
   };
 }
 

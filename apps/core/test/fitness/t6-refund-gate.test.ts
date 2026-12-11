@@ -41,7 +41,8 @@ describe('[T6-M-A3][B-3] the trigger is never loosened by a test', () => {
       .filter(({ f, hits }) => hits > (LOOSENING_ALLOWLIST[basename(f)]?.max ?? 0))
       .map(({ f }) => relative(REPO, f));
     expect(offenders).toEqual([]);
-  });
+    // reads every test and package source file: 2 s alone, over 5 s while the other 137 unit files run beside it
+  }, 60_000);
   it('the allowlist is exact: every entry still holds the statement it excuses (a stale entry must be removed)', () => {
     for (const [name, entry] of Object.entries(LOOSENING_ALLOWLIST)) {
       const file = files(join(CORE, 'test')).find((f) => f.endsWith(name));

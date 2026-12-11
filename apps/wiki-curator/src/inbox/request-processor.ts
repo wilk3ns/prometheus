@@ -75,8 +75,15 @@ interface Decision {
 /** A request that threw is left alone for this long (its transaction rolled back; it is not marked handled) so one poison row cannot flood the log. */
 export const FAILED_REQUEST_COOLDOWN_MS = 60_000;
 
+/**
+ * A request that has thrown this many times in a row is CLOSED: `REJECTED_INVALID` / `APPLY_ERROR`, in a fresh transaction, so every request ends with exactly one
+ * outcome and a poison row cannot sit in the first page of the inbox forever. (The count lives in this process: a restart starts it again.)
+ */
+export const APPLY_FAILURES_BEFORE_CLOSE = 5;
+export const APPLY_ERROR_DETAIL = 'APPLY_ERROR';
+
 export class InboxProcessor {
-  private readonly failedAt = new Map<string, number>();
+  private readonly failures = new Map<string, { count: number; at: number }>();
 
   constructor(private readonly d: InboxProcessorDeps) {}
 
@@ -86,21 +93,24 @@ export class InboxProcessor {
     let failed = 0;
     const ids = await this.d.store.pendingIds(limit);
     for (const id of ids) {
-      const last = this.failedAt.get(id);
-      if (last !== undefined && this.d.now().getTime() - last < FAILED_REQUEST_COOLDOWN_MS) continue;
+      const last = this.failures.get(id);
+      if (last !== undefined && this.d.now().getTime() - last.at < FAILED_REQUEST_COOLDOWN_MS) continue;
       try {
         const result = await this.processOne(id);
-        this.failedAt.delete(id);
+        this.failures.delete(id);
         outcomes[result] = (outcomes[result] ?? 0) + 1;
       } catch (error) {
         failed += 1;
-        this.failedAt.set(id, this.d.now().getTime());
+        const count = (last?.count ?? 0) + 1;
+        this.failures.set(id, { count, at: this.d.now().getTime() });
         this.d.log({
           event: 'WIKI_REQUEST_PROCESS_FAILED',
           severity: 'P1',
           request_id: id,
+          attempt: count,
           error: error instanceof Error ? error.name : 'unknown',
         });
+        if (count >= APPLY_FAILURES_BEFORE_CLOSE) await this.closeAsFailed(id);
       }
     }
     return { seen: ids.length, outcomes, failed };
@@ -146,6 +156,31 @@ export class InboxProcessor {
       }
     }
     return result;
+  }
+
+  /** Writes the closing outcome of a request that cannot be applied; a failure here leaves it pending for the next pass. */
+  private async closeAsFailed(requestId: string): Promise<void> {
+    try {
+      const closed = await this.d.store.transaction(async (tx) => {
+        if (!(await tx.tryLock(requestId)) || (await tx.hasOutcome(requestId))) return false;
+        await tx.writeOutcome({
+          requestId,
+          outcome: 'REJECTED_INVALID',
+          detailCode: APPLY_ERROR_DETAIL,
+          nodeRevisionId: null,
+          receiptId: null,
+        });
+        return true;
+      });
+      if (closed) this.failures.delete(requestId);
+    } catch (error) {
+      this.d.log({
+        event: 'WIKI_REQUEST_CLOSE_FAILED',
+        severity: 'P1',
+        request_id: requestId,
+        error: error instanceof Error ? error.name : 'unknown',
+      });
+    }
   }
 
   private async decide(tx: InboxTx, row: InboxRequestRow): Promise<Decision> {

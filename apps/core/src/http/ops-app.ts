@@ -44,7 +44,7 @@ export interface OpsAppDeps {
   readonly breakers: BreakerClearPort;
   readonly curatorInbox: CuratorInboxPort;
   readonly crawler: CrawlerAdminReadPort;
-  /** `publicBaseDomain` and the local fixture hosts: the Option B host policy reads both. */
+  /** `publicBaseDomain` and the local fixture hosts: the COMM-ARCH-T6-OPTION-B host policy reads both. */
   readonly crawlerPolicy: CrawlerPolicyEnv;
   readonly events: SecurityEventSink;
   readonly rpId: string;

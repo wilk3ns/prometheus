@@ -23,7 +23,7 @@ export interface AllowlistSnapshot {
  * match, the most specific (longest) host wins, so `irk.pw.edu.pl` (JS_CATALOG, no subdomains) overrides
  * `pw.edu.pl` for that exact host. IP-literal hosts never match.
  *
- * Deactivated entries (`active = false`, Option B) are LOADED: the most specific entry on the way up from the host decides, and a deactivated one denies
+ * Deactivated entries (`active = false`, COMM-ARCH-T6-OPTION-B) are LOADED: the most specific entry on the way up from the host decides, and a deactivated one denies
  * the host AND everything under it, whatever `allow_subdomains` says and whatever an active parent would allow. Disabling `irk.pw.edu.pl` blocks it
  * while `pw.edu.pl` stays active.
  *

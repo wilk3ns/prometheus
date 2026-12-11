@@ -5,7 +5,7 @@ import type { WikiRequestService } from './wiki-request-service.js';
 /**
  * What `/step-up/options` checks AFTER the payload parsed and BEFORE a challenge is stored (architect RBAC-CONFIGURABLE section 4): a signature is never issued for
  * something the action would refuse. The flag actions must match the flag (`crawler.paused` is `CRAWLER_PAUSE_SET`, everything else `FLAG_SET`), and the
- * permission-table actions are checked against the committed table (404 / 409 / 422), and the crawler controls against the Option B policy (host, seeds, target), so
+ * permission-table actions are checked against the committed table (404 / 409 / 422), and the crawler controls against the COMM-ARCH-T6-OPTION-B policy (host, seeds, target), so
  * a refused edit stores nothing and consumes nothing.
  */
 export class StepUpPreflight {

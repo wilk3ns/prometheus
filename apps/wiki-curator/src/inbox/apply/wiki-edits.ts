@@ -74,7 +74,8 @@ export async function applyHumanEdit(c: ApplyContext): Promise<ApplyResult> {
     expectedVersion: node.version,
     actor: 'HUMAN',
     reason: byline(c),
-    verifiedAt: c.now,
+    // an edit of one field does not re-verify the node: the field's own time is its citation's `retrieved_at` and the revision's `created_at`
+    verifiedAt: node.verifiedAt,
     evidenceBasis: 'HUMAN_EDIT',
   });
   const revisionId = await c.tx.revisionId(p.layer, p.node_key, written.version);

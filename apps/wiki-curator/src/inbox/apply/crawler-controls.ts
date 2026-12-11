@@ -22,7 +22,9 @@ export async function applyAllowlistUpsert(c: ApplyContext): Promise<ApplyResult
   const parsed = WikiAllowlistUpsertPayload.safeParse(c.row.payload);
   if (!parsed.success) return invalid('PAYLOAD_SCHEMA');
   const p = parsed.data;
-  const verdict = checkAllowlistUpsert(p, c.policy);
+  // switching a listed host OFF is checked for syntax only (a later Public Suffix List must not make a listed host impossible to deactivate)
+  const listed = (await c.tx.loadAllowlist()).some((e) => e.host === p.host);
+  const verdict = checkAllowlistUpsert(p, c.policy, listed);
   if (!verdict.ok) return invalid(verdict.code);
   const result = await c.tx.upsertAllowlist({
     host: p.host,
@@ -75,8 +77,9 @@ export async function applyCrawlRunTrigger(c: ApplyContext): Promise<ApplyResult
   const p = parsed.data;
   const target = await c.tx.findActiveCrawlTarget(p.target_key);
   if (target === undefined) return invalid('TARGET_UNKNOWN');
-  // single flight: a run of this target is already queued or running, and it is the run this request asked for
-  if (await c.tx.hasActiveRun({ runKind: 'CRAWL_TARGET', targetKey: p.target_key })) return noop;
+  // single flight: a run of this target is already queued or running. Only a run of the SAME mode is what this request asked for; another mode is refused, not swallowed
+  const active = await c.tx.activeRun({ runKind: 'CRAWL_TARGET', targetKey: p.target_key });
+  if (active !== undefined) return active.mode === p.mode ? noop : invalid('RUN_ACTIVE');
   const last = await c.tx.lastStartedRun(p.target_key);
   if (last !== undefined && c.now.getTime() - last.getTime() < MANUAL_CRAWL_COOLDOWN_MS)
     return invalid('COOLDOWN_ACTIVE');

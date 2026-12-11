@@ -31,6 +31,8 @@ export interface StoredNode<L extends WikiLayer = WikiLayer> {
   readonly lockedPaths: readonly string[];
   readonly citations: readonly Citation[];
   readonly slotCompleteness: SlotCompleteness;
+  /** When the node's evidence was last verified (the revision's own time is `node_revision.created_at`). */
+  readonly verifiedAt: Date;
 }
 
 export interface NodeWrite<L extends WikiLayer = WikiLayer> {

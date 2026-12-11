@@ -33,14 +33,17 @@ export class WikiRequestService {
   ) {}
 
   /**
-   * The fast 422 of the Option B payloads (before a challenge is stored, and again inside the action's transaction). Every refusal is `VALIDATION_FAILED`
+   * The fast 422 of the COMM-ARCH-T6-OPTION-B payloads (before a challenge is stored, and again inside the action's transaction). Every refusal is `VALIDATION_FAILED`
    * with the policy code in `detail`; nothing is consumed. The wiki-curator re-runs the same policy.
    */
   async check(action: StepUpActionName, payload: unknown, tx?: TxScope): Promise<void> {
     let verdict: CrawlerVerdict = { ok: true };
-    if (action === 'WIKI_ALLOWLIST_UPSERT')
-      verdict = checkAllowlistUpsert(payload as AllowlistUpsert, this.env);
-    else if (action === 'WIKI_CRAWL_TARGET_UPSERT') {
+    if (action === 'WIKI_ALLOWLIST_UPSERT') {
+      const p = payload as AllowlistUpsert;
+      // deactivating a host that is already listed is checked for syntax only (the curator applies the same rule)
+      const listed = (await this.crawler.allowlist(tx)).some((r) => r.host === p.host);
+      verdict = checkAllowlistUpsert(p, this.env, listed);
+    } else if (action === 'WIKI_CRAWL_TARGET_UPSERT') {
       const p = payload as CrawlTargetUpsert;
       const rows = await this.crawler.allowlist(tx);
       verdict = checkCrawlTargetSeeds(

@@ -37,6 +37,8 @@ describe('[T6-M-C2b][G8] validateAllowlistHost', () => {
     ['pw..edu.pl', 'HOST_SYNTAX'],
     ['pw.edu.p1', 'HOST_SYNTAX'],
     ['Pw.Edu.Pl', 'HOST_NOT_NORMALISED'],
+    ['pw.edu.pl.', 'HOST_NOT_NORMALISED'], // [review C1 L-2] a trailing dot is a second spelling of the same name
+    ['evil.com.', 'HOST_NOT_NORMALISED'],
     ['bücher.de', 'HOST_NOT_NORMALISED'],
     ['localhost', 'HOST_SINGLE_LABEL'],
     ['pl', 'HOST_SINGLE_LABEL'],

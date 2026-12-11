@@ -57,7 +57,8 @@ export class TicketAlertDispatcher {
     let sent = 0;
     for (const ticket of await this.d.store.unalerted(this.batch)) {
       if (!(await this.d.claim(ticket.id))) continue;
-      if (this.d.throttle !== undefined && (await this.d.throttle.decide(ticket)) === 'SUPPRESS') continue;
+      if (this.d.throttle !== undefined && (await this.decide(this.d.throttle, ticket)) === 'SUPPRESS')
+        continue;
       try {
         await this.d.sink.send(renderTicketAlert(ticket));
       } catch (error) {
@@ -76,6 +77,19 @@ export class TicketAlertDispatcher {
     }
     await this.sendDigests();
     return { sent, failed: 0 };
+  }
+
+  /** The throttle's verdict; a throttle that fails gives the claim back, so the page is delayed by the next sweep, not by the claim window. */
+  private async decide(
+    throttle: AlertThrottle,
+    ticket: UnalertedTicket,
+  ): ReturnType<AlertThrottle['decide']> {
+    try {
+      return await throttle.decide(ticket);
+    } catch (error) {
+      await this.d.release(ticket.id);
+      throw error;
+    }
   }
 
   /** One digest line per closed window that held pages back; a channel failure leaves the digest due for the next sweep. */

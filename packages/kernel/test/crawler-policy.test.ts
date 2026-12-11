@@ -34,6 +34,26 @@ describe('[T6-M-C2b] checkAllowlistUpsert', () => {
     expect(checkAllowlistUpsert({ host }, env)).toEqual({ ok: false, code });
   });
 
+  it('[review C1 M-3] a LISTED host can be deactivated even when the host policy now refuses it; CONTROL: activating it, deactivating an UNLISTED one, and a malformed or non-normalised name are still refused', () => {
+    for (const host of ['tenant.github.io', 'edu.pl', 'www.prometheusedu.eu']) {
+      expect(checkAllowlistUpsert({ host, active: false }, env, true), host).toEqual({ ok: true });
+      expect(checkAllowlistUpsert({ host, active: true }, env, true), host).toMatchObject({ ok: false });
+      expect(checkAllowlistUpsert({ host, active: false }, env, false), host).toMatchObject({ ok: false });
+    }
+    expect(checkAllowlistUpsert({ host: 'Pw.Edu.Pl', active: false }, env, true)).toEqual({
+      ok: false,
+      code: 'HOST_NOT_NORMALISED',
+    });
+    expect(checkAllowlistUpsert({ host: '203.0.113.9', active: false }, env, true)).toEqual({
+      ok: false,
+      code: 'HOST_IP_LITERAL',
+    });
+    expect(checkAllowlistUpsert({ host: 'pw.edu.pl.', active: false }, env, true)).toEqual({
+      ok: false,
+      code: 'HOST_NOT_NORMALISED',
+    });
+  });
+
   it('CONTROL: a registrable official host is accepted, and localhost only as the configured fixture', () => {
     expect(checkAllowlistUpsert({ host: 'pw.edu.pl' }, env)).toEqual({ ok: true });
     expect(checkAllowlistUpsert({ host: 'localhost' }, fixtureEnv)).toEqual({ ok: true });

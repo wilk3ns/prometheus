@@ -47,6 +47,7 @@ describe('[T1-G1] config loader', () => {
       PG_HOST: 'pg.internal',
       PG_PORT: '5432',
       PG_DATABASE: 'prometheus',
+      PUBLIC_BASE_DOMAIN: 'prometheus.example',
       AZURE_BLOB_ACCOUNT_URL: 'https://acct.blob.core.windows.net',
       AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
     };
@@ -54,6 +55,21 @@ describe('[T1-G1] config loader', () => {
     expect(() => loadWikiCuratorConfig({ ...azure, ALLOW_LOCAL_FIXTURE_HOSTS: 'true' })).toThrow(
       /ALLOW_LOCAL_FIXTURE_HOSTS/,
     );
+  });
+
+  it('[review C1 L-5] PUBLIC_BASE_DOMAIN defaults only in the local profile: a deployed (azure) curator without it refuses to boot; CONTROL: with it set it boots', () => {
+    const azure = {
+      INFRA_PROFILE: 'azure',
+      PG_HOST: 'pg.internal',
+      PG_PORT: '5432',
+      PG_DATABASE: 'prometheus',
+      AZURE_BLOB_ACCOUNT_URL: 'https://acct.blob.core.windows.net',
+      AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
+    };
+    expect(() => loadWikiCuratorConfig(azure)).toThrow(/PUBLIC_BASE_DOMAIN/);
+    expect(
+      loadWikiCuratorConfig({ ...azure, PUBLIC_BASE_DOMAIN: 'prometheus.example' }).publicBaseDomain,
+    ).toBe('prometheus.example');
   });
 
   it('reports missing / invalid variables by name without echoing values', () => {
@@ -158,6 +174,7 @@ describe('[docs/06][R-2] Postgres TLS: PG_SSLMODE=disable is local-only', () => 
     PG_HOST: 'pg.internal',
     PG_PORT: '5432',
     PG_DATABASE: 'prometheus',
+    PUBLIC_BASE_DOMAIN: 'prometheus.example',
     AZURE_BLOB_ACCOUNT_URL: 'https://acct.blob.core.windows.net',
     AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
   };

@@ -42,12 +42,14 @@ describe('[T6-M-C2b][M1] the dispatcher asks the throttle before it pages', () =
     rollCount: 1,
     applicantId: null,
   });
-  function world(verdicts: Record<string, 'SEND' | 'SUPPRESS'>, failSend = false) {
+  function world(verdicts: Record<string, 'SEND' | 'SUPPRESS'>, failSend = false, failDecide = false) {
     const sent: string[] = [];
     const given: string[] = [];
     const stamped: string[] = [];
+    const released: string[] = [];
     const throttle: AlertThrottle = {
-      decide: (t) => Promise.resolve(verdicts[t.id] ?? 'SEND'),
+      decide: (t) =>
+        failDecide ? Promise.reject(new Error('db down')) : Promise.resolve(verdicts[t.id] ?? 'SEND'),
       giveBack: (t) => (given.push(t.id), Promise.resolve()),
       sendDueDigests: (send) => send('[DIGEST] 1 alerts held back | window x').then(() => 1),
       purge: () => Promise.resolve(0),
@@ -61,11 +63,11 @@ describe('[T6-M-C2b][M1] the dispatcher asks the throttle before it pages', () =
         send: (text) => (failSend ? Promise.reject(new Error('down')) : (sent.push(text), Promise.resolve())),
       },
       claim: () => Promise.resolve(true),
-      release: () => Promise.resolve(),
+      release: (id) => (released.push(id), Promise.resolve()),
       log: () => undefined,
       throttle,
     });
-    return { d, sent, given, stamped };
+    return { d, sent, given, stamped, released };
   }
 
   it('a held-back ticket is not paged and not stamped by the dispatcher (the throttle stamped it); the other pages; the digest goes out', async () => {
@@ -82,5 +84,14 @@ describe('[T6-M-C2b][M1] the dispatcher asks the throttle before it pages', () =
     const w = world({}, true);
     expect(await w.d.run()).toEqual({ sent: 0, failed: 1 });
     expect(w.given).toEqual(['t-1']);
+  });
+  it('[review C1 L-7] a throttle that throws after the claim gives the claim back (the page is delayed by one sweep, not by the claim window); CONTROL: a healthy throttle releases nothing', async () => {
+    const w = world({}, false, true);
+    await expect(w.d.run()).rejects.toThrow('db down');
+    expect(w.released).toEqual(['t-1']);
+    expect(w.sent).toEqual([]);
+    const healthy = world({});
+    await healthy.d.run();
+    expect(healthy.released).toEqual([]);
   });
 });

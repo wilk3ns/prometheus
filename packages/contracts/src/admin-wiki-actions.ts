@@ -34,12 +34,15 @@ const FieldPath = z
   .string()
   .max(200)
   .regex(/^[a-z][a-z0-9_]*(\.[a-z0-9_]+)*$/);
-/** `https://` and no userinfo / whitespace: the receipt's `source_url` CHECK. */
+/** A string the WHATWG URL parser accepts (`https://a:b/x`, a port above 65535 or a bad percent-escape in the host pass the shape check and do not parse). */
+const parsesAsUrl = (value: string): boolean => URL.canParse(value);
+/** `https://` and no userinfo / whitespace: the receipt's `source_url` CHECK; and a URL the parser accepts. */
 const HttpsUrl = z
   .string()
   .max(2048)
   .regex(/^https:\/\/[^/@\s]+(\/\S*)?$/)
-  .refine(NoNul, 'must not contain U+0000');
+  .refine(NoNul, 'must not contain U+0000')
+  .refine(parsesAsUrl, 'must be a URL');
 
 /** A JSON value the Wiki field may hold: at most 16 KB serialised (the canonical form is never longer than the plain one by more than escapes). */
 const MAX_VALUE_BYTES = 16 * 1024;
@@ -49,7 +52,7 @@ const JsonValue = z.json().refine((v) => JSON.stringify(v).length <= MAX_VALUE_B
 
 /**
  * Curator outcomes that are `REJECTED_STEP_UP` yet raise no ticket: the request merely waited in the inbox past its 24 hours (nothing was tampered with).
- * Every other step-up rejection means the proof does not hold and is a P1 (architect C1 section 5.2, MC2B-PART2 R1).
+ * Every other step-up rejection means the proof does not hold and is a P1 (architect C1 section 5.2, COMM-ARCH-T6-OPTION-B section 4 G8).
  */
 export const WIKI_REJECTIONS_WITHOUT_TICKET = ['INBOX_EXPIRED'] as const;
 

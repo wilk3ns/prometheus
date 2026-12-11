@@ -30,6 +30,12 @@ export interface AllowlistHostOptions {
   readonly fixtureHosts?: readonly string[];
   /** The public suffix lookup; the vendored Public Suffix List unless a test supplies its own. */
   readonly suffixLookup?: PublicSuffixLookup;
+  /**
+   * Only the syntax and the normalisation of the name are checked, not whether it may be ALLOW-LISTED. For the DEACTIVATION of a host that is already on the list:
+   * the Public Suffix List is refreshed by reviewed diffs, so a host that was fine when it was added can later become a suffix or a shared-hosting name, and the
+   * way to switch it off must not close with it.
+   */
+  readonly syntaxOnly?: boolean;
 }
 
 /** Names that never resolve to a third party's public site. */
@@ -68,17 +74,19 @@ const under = (host: string, suffix: string): boolean => host === suffix || host
 export function validateAllowlistHost(raw: string, options: AllowlistHostOptions): AllowlistHostVerdict {
   const trimmed = raw.trim();
   if (trimmed === '' || /[\s/\\@:?#[\]]/.test(trimmed)) return { ok: false, code: 'HOST_SYNTAX' };
-  const given = trimmed.replace(/\.$/, '');
-  const ascii = domainToASCII(given);
+  // a trailing dot is the same DNS name as without it, but a second spelling of it: the allow-list stores one form, so it is not the normalised one
+  if (trimmed.endsWith('.')) return { ok: false, code: 'HOST_NOT_NORMALISED' };
+  const ascii = domainToASCII(trimmed);
   // domainToASCII returns '' for a name UTS #46 refuses; it also reads `0x7f.1` as the address 127.0.0.1, which is refused as what it is
   if (ascii === '') return { ok: false, code: 'HOST_SYNTAX' };
   if (isIP(ascii) !== 0 || /^[0-9.]+$/.test(ascii)) return { ok: false, code: 'HOST_IP_LITERAL' };
   // the caller sends the normalised form (the form the step-up hash is taken over): upper case or a Unicode label is not it
-  if (ascii !== given) return { ok: false, code: 'HOST_NOT_NORMALISED' };
+  if (ascii !== trimmed) return { ok: false, code: 'HOST_NOT_NORMALISED' };
   if (options.fixtureHosts?.includes(ascii) === true) return { ok: true, host: ascii };
   const labels = ascii.split('.');
-  if (labels.length < 2) return { ok: false, code: 'HOST_SINGLE_LABEL' };
   if (!labels.every((l) => LABEL.test(l))) return { ok: false, code: 'HOST_SYNTAX' };
+  if (options.syntaxOnly === true) return { ok: true, host: ascii };
+  if (labels.length < 2) return { ok: false, code: 'HOST_SINGLE_LABEL' };
   const tld = labels[labels.length - 1] ?? '';
   if (RESERVED_TLDS.has(tld)) return { ok: false, code: 'HOST_RESERVED_NAME' };
   if (!/^(?:[a-z]{2,}|xn--[a-z0-9-]+)$/.test(tld)) return { ok: false, code: 'HOST_SYNTAX' };

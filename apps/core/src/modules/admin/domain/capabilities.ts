@@ -149,7 +149,8 @@ export const CAPABILITIES_WITHOUT_ROUTE_YET: Readonly<Record<string, string>> = 
   DOCUMENT_BREAK_GLASS_READ: 'M3 break-glass pipeline (GET /admin/documents/:docId/break-glass)',
   BREAK_GLASS_APPLICANT_PII: 'M3 break-glass pipeline (POST /admin/applicants/:id/pii-reveal)',
   BREAK_GLASS_DOCUMENT: 'M3 break-glass pipeline (POST /admin/documents/:docId/break-glass)',
-  SETTLEMENT_RESOLVE: 'M-C2b resolver adapter (POST /admin/settlement-obligations/:obligationId/resolve)',
+  SETTLEMENT_RESOLVE:
+    'M-C3 ObligationResolver adapter (POST /admin/settlement-obligations/:obligationId/resolve)',
   INBOX_READ: 'M1 read port (GET /admin/overview, /admin/discrepancies)',
   INBOX_WORK: 'M1 read port (POST /admin/discrepancies/:ticketId/{claim,resolve,dismiss})',
   LG_AGGREGATE_READ: 'M7 Looking Glass readers',

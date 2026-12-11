@@ -387,16 +387,16 @@ class KyselyInboxTx implements InboxTx {
     return row === undefined ? undefined : { countryIso2: row.country_iso2.trim() };
   }
 
-  async hasActiveRun(args: {
+  async activeRun(args: {
     readonly runKind: 'CRAWL_TARGET' | 'SEASONAL_BUILD';
     readonly targetKey: string | null;
-  }): Promise<boolean> {
-    const r = await sql`
-      SELECT 1 FROM wiki.crawl_run
-       WHERE run_kind = ${args.runKind} AND target_key IS NOT DISTINCT FROM ${args.targetKey} AND status IN ('QUEUED', 'RUNNING')`.execute(
+  }): Promise<{ readonly mode: string } | undefined> {
+    const r = await sql<{ mode: string }>`
+      SELECT mode FROM wiki.crawl_run
+       WHERE run_kind = ${args.runKind} AND target_key IS NOT DISTINCT FROM ${args.targetKey} AND status IN ('QUEUED', 'RUNNING') LIMIT 1`.execute(
       this.db,
     );
-    return r.rows.length > 0;
+    return r.rows[0];
   }
 
   async lastStartedRun(targetKey: string): Promise<Date | undefined> {

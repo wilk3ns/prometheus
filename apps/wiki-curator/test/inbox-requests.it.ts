@@ -131,6 +131,24 @@ describe('[T6-M-C2b] curator inbox over real rows', () => {
       expect(receiptCount(requestId)).toBe(1);
     });
 
+    it('[architect flags ruling] a HUMAN_EDIT keeps the verified_at of the node (the time of the field is its citation and its revision, not a re-verification of the node); CONTROL: the version and the citation did move', async () => {
+      const uni = await newUniversity();
+      adminSql(`UPDATE wiki.university SET verified_at = '2026-01-02T03:04:05Z' WHERE id = '${uni}'`);
+      const { requestId } = stage(editor, editPayload(uni));
+      expect(await it$.processor.processOne(requestId)).toBe('APPLIED');
+      expect(
+        adminSql(
+          `SELECT to_char(verified_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS') FROM wiki.university WHERE id = '${uni}'`,
+        ),
+      ).toBe('2026-01-02T03:04:05');
+      expect(fieldOf(uni)).toBe('true:2:["credit_card_accepted"]');
+      expect(
+        adminSql(
+          `SELECT citations_json -> -1 ->> 'retrieved_at' > '2026-06' FROM wiki.university WHERE id = '${uni}'`,
+        ),
+      ).toBe('t');
+    });
+
     it('(i) payload_json changed after signing: PAYLOAD_HASH_MISMATCH, REJECTED_STEP_UP (a P1), one outcome row, zero writes; the untampered control above is accepted', async () => {
       const uni = await newUniversity();
       const { requestId } = stage(editor, editPayload(uni));
@@ -187,7 +205,7 @@ describe('[T6-M-C2b] curator inbox over real rows', () => {
       noWrites(uni, staged.requestId, before);
     });
 
-    it('JSONB round trip (RBAC IT 10 / hash agreement on real rows): az/ru text with quotes and backslashes and nested numbers survive storage and re-hash to the signed hash', async () => {
+    it('RBAC IT 11b / IT 12 control: JSONB real-row hash round trip (hash agreement on real rows): az/ru text with quotes and backslashes and nested numbers survive storage and re-hash to the signed hash', async () => {
       const uni = await newUniversity();
       const value = {
         az: 'Müraciət "haqqı" \\ kartla',
@@ -211,6 +229,38 @@ describe('[T6-M-C2b] curator inbox over real rows', () => {
   });
 
   describe('who may act (REJECTED_ROLE) and the challenge binding (L-2)', () => {
+    it.each(['https://a:b/x', 'https://host:99999/x', 'https://exa%mple.pl/x'])(
+      '[review C1 M-2] a citation URL the URL parser refuses (%s) ends the request as REJECTED_INVALID / PAYLOAD_SCHEMA with ONE outcome row and no writes (it never throws, so it cannot poison the inbox); CONTROL: a parseable URL is applied',
+      async (badUrl) => {
+        const uni = await newUniversity();
+        const bad = stage(editor, editPayload(uni, { source_url: badUrl }));
+        const before = { field: fieldOf(uni), revs: revisions(uni) };
+        expect(await it$.processor.processOne(bad.requestId)).toBe('REJECTED_INVALID');
+        expect(outcomeOf(bad.requestId)).toBe('REJECTED_INVALID:PAYLOAD_SCHEMA');
+        expect(raisesP1(bad.requestId)).toBe(false);
+        noWrites(uni, bad.requestId, before);
+        const control = stage(editor, editPayload(uni));
+        expect(await it$.processor.processOne(control.requestId)).toBe('APPLIED');
+      },
+    );
+
+    it('[review C1 L-4] a row that was both tampered with and re-pointed to a suspended admin raises its P1 (PAYLOAD_HASH_MISMATCH), it is not hidden behind REJECTED_ROLE; CONTROL: the same suspended admin on an untampered row is REJECTED_ROLE without a ticket', async () => {
+      const quiet = await enrollAdmin('WIKI_EDITOR');
+      const uni = await newUniversity();
+      const plain = stage(quiet, editPayload(uni));
+      const tampered = stage(quiet, editPayload(uni));
+      asMigrator(`UPDATE ops.admin_user SET status = 'SUSPENDED' WHERE id = '${quiet.id}'`);
+      asMigrator(
+        `UPDATE apps.wiki_curator_request SET payload_json = jsonb_set(payload_json, '{value}', 'false') WHERE id = '${tampered.requestId}'`,
+      );
+      expect(await it$.processor.processOne(plain.requestId)).toBe('REJECTED_ROLE');
+      expect(outcomeOf(plain.requestId)).toBe('REJECTED_ROLE:ADMIN_NOT_ACTIVE');
+      expect(raisesP1(plain.requestId)).toBe(false);
+      expect(await it$.processor.processOne(tampered.requestId)).toBe('REJECTED_STEP_UP');
+      expect(outcomeOf(tampered.requestId)).toBe('REJECTED_STEP_UP:PAYLOAD_HASH_MISMATCH');
+      expect(raisesP1(tampered.requestId)).toBe(true);
+    });
+
     it('a role the founder removed after the request was queued is REJECTED_ROLE (RBAC IT 12): the LIVE table decides, no ticket, zero writes; CONTROL: the restored table applies it', async () => {
       const uni = await newUniversity();
       const { requestId } = stage(editor, editPayload(uni));

@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { InboxStore, InboxTx } from '../src/inbox/ports.js';
-import { FAILED_REQUEST_COOLDOWN_MS, InboxProcessor } from '../src/inbox/request-processor.js';
+import {
+  APPLY_FAILURES_BEFORE_CLOSE,
+  FAILED_REQUEST_COOLDOWN_MS,
+  InboxProcessor,
+} from '../src/inbox/request-processor.js';
 
 /**
  * [T6-M-C2b][ADR-020] the processor's own contract against a scripted store (the real-row proofs are `inbox-requests.it.ts` and `inbox-kinds.it.ts`): a request that
@@ -9,11 +13,13 @@ import { FAILED_REQUEST_COOLDOWN_MS, InboxProcessor } from '../src/inbox/request
  */
 function harness(over: { lock?: boolean; hasOutcome?: boolean; throwOnLoad?: boolean } = {}) {
   const calls: string[] = [];
+  const outcomes: unknown[] = [];
   const logs: Record<string, unknown>[] = [];
   let clock = 1_000_000;
   const tx = {
     tryLock: () => (calls.push('lock'), Promise.resolve(over.lock ?? true)),
     hasOutcome: () => (calls.push('hasOutcome'), Promise.resolve(over.hasOutcome ?? false)),
+    writeOutcome: (o: unknown) => (outcomes.push(o), Promise.resolve()),
     load: () => {
       calls.push('load');
       return over.throwOnLoad === true
@@ -35,7 +41,7 @@ function harness(over: { lock?: boolean; hasOutcome?: boolean; throwOnLoad?: boo
     now: () => new Date(clock),
     log: (e) => void logs.push(e),
   });
-  return { processor, calls, logs, advance: (ms: number) => (clock += ms) };
+  return { processor, calls, logs, outcomes, advance: (ms: number) => (clock += ms) };
 }
 
 describe('[T6-M-C2b] inbox processor', () => {
@@ -67,5 +73,24 @@ describe('[T6-M-C2b] inbox processor', () => {
     h.advance(FAILED_REQUEST_COOLDOWN_MS + 1);
     expect(await h.processor.tick()).toMatchObject({ failed: 1 });
     expect(h.logs).toHaveLength(2);
+  });
+
+  it('[review C1 M-2] a request that keeps throwing is CLOSED after the limit: one REJECTED_INVALID / APPLY_ERROR outcome (so it ends and frees the inbox page); CONTROL: one attempt short of the limit writes none', async () => {
+    const h = harness({ throwOnLoad: true });
+    for (let attempt = 1; attempt < APPLY_FAILURES_BEFORE_CLOSE; attempt += 1) {
+      await h.processor.tick();
+      h.advance(FAILED_REQUEST_COOLDOWN_MS + 1);
+    }
+    expect(h.outcomes).toEqual([]);
+    await h.processor.tick();
+    expect(h.outcomes).toEqual([
+      {
+        requestId: 'r1',
+        outcome: 'REJECTED_INVALID',
+        detailCode: 'APPLY_ERROR',
+        nodeRevisionId: null,
+        receiptId: null,
+      },
+    ]);
   });
 });

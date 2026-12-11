@@ -233,8 +233,15 @@ describe('[T6-M-C2b] curator inbox: every request kind', () => {
         display_names: { az: 'Varşava Texniki', ru: 'Варшавский технический', en },
         reason: 'brand names',
       });
+      // a display-names edit never touches what the university IS: id, names, country, city, domain and type are byte-identical after it
+      const identity = (): string =>
+        adminSql(
+          `SELECT md5(concat_ws('|', id, name_en, name_local, country_iso2, city_id, official_domain, institution_type, official_email_domains_json::text)) FROM wiki.university WHERE id = '${id}'`,
+        );
+      const identityBefore = identity();
       const ok = stage(editor, payload(1, 'Warsaw Tech'));
       expect(await run(ok.requestId)).toBe('APPLIED');
+      expect(identity()).toBe(identityBefore);
       expect(
         adminSql(
           `SELECT display_names_json ->> 'ru' || ':' || version FROM wiki.university WHERE id = '${id}'`,
@@ -274,6 +281,7 @@ describe('[T6-M-C2b] curator inbox: every request kind', () => {
         ['www.it.example.eu', 'HOST_OWN_DOMAIN'],
         ['10.0.0.8', 'HOST_IP_LITERAL'],
         ['campus.internal', 'HOST_RESERVED_NAME'],
+        ['someone.edu.pl.', 'HOST_NOT_NORMALISED'], // [review C1 L-2] a trailing dot is a second spelling of the same name
       ] as const) {
         const bad = stage(founder, allowPayload(host));
         expect(await run(bad.requestId)).toBe('REJECTED_INVALID');
@@ -290,6 +298,26 @@ describe('[T6-M-C2b] curator inbox: every request kind', () => {
       const off = stage(founder, allowPayload(host, { active: false }));
       expect(await run(off.requestId)).toBe('APPLIED');
       expect(allowRow(host)).toBe('1:false');
+    });
+
+    it('[review C1 M-3] a host that is already listed can always be switched OFF, even when the host policy has since come to refuse it; CONTROL: switching it ON again, or listing a new host of that kind, is still refused', async () => {
+      const listed = `${uniqueId('it-psl')}.github.io`; // on the list from before the Public Suffix List marked it shared hosting
+      hosts.push(listed);
+      adminSql(
+        `INSERT INTO wiki.official_domain_allowlist (host, country_iso2, org_kind, allow_subdomains, default_fetch_mode)
+           VALUES ('${listed}', 'PL', 'UNIVERSITY', true, 'HTTP_FIRST')`,
+      );
+      const on = stage(founder, allowPayload(listed));
+      expect(await run(on.requestId)).toBe('REJECTED_INVALID');
+      expect(outcomeOf(on.requestId)).toBe('REJECTED_INVALID:HOST_SHARED_HOSTING');
+      const fresh = `${uniqueId('it-psl')}.github.io`;
+      hosts.push(fresh);
+      const addInactive = stage(founder, allowPayload(fresh, { active: false }));
+      expect(await run(addInactive.requestId)).toBe('REJECTED_INVALID');
+      expect(allowRow(fresh)).toBe('0:-');
+      const off = stage(founder, allowPayload(listed, { active: false }));
+      expect(await run(off.requestId)).toBe('APPLIED');
+      expect(allowRow(listed)).toBe('1:false');
     });
 
     const targetPayload = (key: string, seeds: string[], over: Record<string, unknown> = {}) => ({
@@ -396,6 +424,11 @@ describe('[T6-M-C2b] curator inbox: every request kind', () => {
       const second = stage(manager, trigger(key));
       expect(await run(second.requestId)).toBe('NOOP_ALREADY');
       expect(runs(key)).toBe('1:QUEUED');
+      // [review C1 L-3] only a run of the SAME mode is "the run this request asked for": another mode is refused, not reported as already done
+      const otherMode = stage(manager, trigger(key, 'BASELINE_EXTRACT'));
+      expect(await run(otherMode.requestId)).toBe('REJECTED_INVALID');
+      expect(outcomeOf(otherMode.requestId)).toBe('REJECTED_INVALID:RUN_ACTIVE');
+      expect(runs(key)).toBe('1:QUEUED');
       const unknown = stage(manager, trigger('it:does-not-exist:2027-fall'));
       expect(await run(unknown.requestId)).toBe('REJECTED_INVALID');
       expect(outcomeOf(unknown.requestId)).toBe('REJECTED_INVALID:TARGET_UNKNOWN');
@@ -439,7 +472,9 @@ describe('[T6-M-C2b] curator inbox: every request kind', () => {
       );
       day(MANUAL_CRAWL_TRIGGERS_PER_UTC_DAY - 1 - todayBefore);
       expect(await run(stage(manager, trigger(key)).requestId)).toBe('APPLIED');
-      adminSql(`UPDATE wiki.crawl_run SET status = 'SUCCEEDED' WHERE target_key = '${key}'`);
+      adminSql(
+        `UPDATE wiki.crawl_run SET status = 'SUCCEEDED' WHERE target_key = '${key}' AND status IN ('QUEUED', 'RUNNING')`,
+      );
       const key2 = (await withTarget()).key;
       const capped = stage(manager, trigger(key2));
       expect(await run(capped.requestId)).toBe('REJECTED_INVALID');
@@ -474,7 +509,7 @@ describe('[T6-M-C2b] curator inbox: every request kind', () => {
   });
 
   describe('concurrency: one outcome per request, however many curators race', () => {
-    it('[RBAC IT 8: concurrency] two replicas racing one request: the advisory lock lets exactly ONE apply it (the other SKIPS); one receipt, one revision, one outcome', async () => {
+    it('[RBAC IT 12b: curator replica race] two replicas racing one request: the advisory lock lets exactly ONE apply it (the other SKIPS); one receipt, one revision, one outcome', async () => {
       const id = uniqueId('it-race');
       await seedUniversity(it$.layers, id);
       const staged = stage(editor, {
@@ -500,7 +535,7 @@ describe('[T6-M-C2b] curator inbox: every request kind', () => {
       expect(depthOf(id)).toBe('BASELINE:2');
     });
 
-    it('[RBAC IT 8: concurrency] CONTROL (the lock removed): racing replicas that all believe they hold the lock still end with ONE outcome and ONE write, because the outcome primary key rolls every loser back, writes included', async () => {
+    it('[RBAC IT 12b: curator replica race] CONTROL (the lock removed): racing replicas that all believe they hold the lock still end with ONE outcome and ONE write, because the outcome primary key rolls every loser back, writes included', async () => {
       const id = uniqueId('it-race');
       await seedUniversity(it$.layers, id);
       const staged = stage(editor, {

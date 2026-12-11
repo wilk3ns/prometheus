@@ -31,10 +31,19 @@ export interface PolicyAllowlistEntry extends AllowlistMatchEntry {
   readonly default_fetch_mode: 'HTTP_FIRST' | 'JS_CATALOG';
 }
 
-export function checkAllowlistUpsert(p: { readonly host: string }, env: CrawlerPolicyEnv): CrawlerVerdict {
+/**
+ * `hostIsListed`: the host is already a row of the allow-list. DEACTIVATING such a row (`active: false`) is the kill path for a bad host, so it is checked for
+ * syntax only: a later refresh of the Public Suffix List must never make a listed host impossible to switch off. Anything else gets the full host policy.
+ */
+export function checkAllowlistUpsert(
+  p: { readonly host: string; readonly active?: boolean },
+  env: CrawlerPolicyEnv,
+  hostIsListed = false,
+): CrawlerVerdict {
   const verdict = validateAllowlistHost(p.host, {
     publicBaseDomain: env.publicBaseDomain,
     fixtureHosts: env.fixtureHosts,
+    syntaxOnly: p.active === false && hostIsListed,
   });
   return verdict.ok ? { ok: true } : { ok: false, code: verdict.code };
 }

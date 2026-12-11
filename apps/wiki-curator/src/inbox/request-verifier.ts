@@ -113,6 +113,13 @@ export async function verifyRequest(
   if (options.now.getTime() - request.createdAt.getTime() > INBOX_MAX_AGE_MS)
     return reject('REJECTED_STEP_UP', 'INBOX_EXPIRED');
 
+  // (b1) integrity, REJECTED_STEP_UP + P1 (COMM-ARCH-T6-OPTION-B section 4 G8): the stored bytes hash to what the row claims and the row is the
+  // request the payload names. It runs BEFORE the role checks, so a row that was re-pointed to a suspended admin still raises its P1. A mismatch means the payload
+  // or the row was changed after it was signed (the challenge half of the proof is (c)).
+  const hash = payloadSha256(request.payload);
+  if (hash !== request.payloadSha256) return reject('REJECTED_STEP_UP', 'PAYLOAD_HASH_MISMATCH');
+  if (request.payload['request_id'] !== request.id) return reject('REJECTED_STEP_UP', 'REQUEST_ID_MISMATCH');
+
   // (a) the admin is ACTIVE and may run the action: the writers' ceiling and the allow-list's SUPER_ADMIN lock are hard-coded here (a table edit cannot widen
   // them), and the LIVE permission table must still grant the role
   const admin = evidence.admin;
@@ -123,12 +130,6 @@ export async function verifyRequest(
   if (action === 'WIKI_ALLOWLIST_UPSERT' && admin.role !== 'SUPER_ADMIN')
     return reject('REJECTED_ROLE', 'ALLOWLIST_IS_SUPER_ADMIN_ONLY', false);
   if (!evidence.roleMayRunAction) return reject('REJECTED_ROLE', 'CAPABILITY_NOT_GRANTED', false);
-
-  // (b1) integrity, REJECTED_STEP_UP + P1 (COMM-ARCH-T6-OPTION-B section 4 G8, architect MC2B-PART2 R1): the stored bytes hash to what the row claims, the row is the
-  // request the payload names, and the challenge the admin signed covers this very hash. A mismatch means the payload or the row was changed after it was signed.
-  const hash = payloadSha256(request.payload);
-  if (hash !== request.payloadSha256) return reject('REJECTED_STEP_UP', 'PAYLOAD_HASH_MISMATCH');
-  if (request.payload['request_id'] !== request.id) return reject('REJECTED_STEP_UP', 'REQUEST_ID_MISMATCH');
 
   // (c) the challenge: it exists, was made for THIS admin, action and payload, and was consumed in the very transaction that queued the request
   const challenge = evidence.challenge;

@@ -129,16 +129,17 @@ export interface WikiEditWrites {
   }): Promise<{ readonly version: number; readonly revisionId: string } | 'STALE' | 'UNKNOWN' | 'SAME'>;
 }
 
-/** The crawler controls side of the apply steps (option B). */
+/** The crawler controls side of the apply steps (COMM-ARCH-T6-OPTION-B). */
 export interface ControlWrites {
   loadAllowlist(): Promise<AllowlistEntry[]>;
   upsertAllowlist(entry: AllowlistEntry): Promise<UpsertResult>;
   upsertCrawlTarget(target: CrawlTargetWrite): Promise<UpsertResult>;
   findActiveCrawlTarget(targetKey: string): Promise<{ readonly countryIso2: string } | undefined>;
-  hasActiveRun(args: {
+  /** The mode of the queued or running run of that kind and target, if any (single flight: there is at most one). */
+  activeRun(args: {
     readonly runKind: 'CRAWL_TARGET' | 'SEASONAL_BUILD';
     readonly targetKey: string | null;
-  }): Promise<boolean>;
+  }): Promise<{ readonly mode: string } | undefined>;
   /** Start time of the target's most recent run that actually started. */
   lastStartedRun(targetKey: string): Promise<Date | undefined>;
   manualTriggersSince(since: Date): Promise<number>;
