@@ -66,7 +66,13 @@ export class OpsApiProcess {
     };
     this.proc.stdout?.on('data', keep);
     this.proc.stderr?.on('data', keep);
+    // an ops-api that dies mid-run must say why (a bare `fetch failed` in a later step hides the cause)
+    this.proc.once('exit', (code) => {
+      if (!this.stopped)
+        console.error(`[smoke] ops-api exited (code ${code}); last output: ${this.tail.slice(-1_500)}`);
+    });
   }
+  private stopped = false;
 
   static async start(): Promise<OpsApiProcess> {
     if (await opsPortInUse())
@@ -93,6 +99,7 @@ export class OpsApiProcess {
   }
 
   stop(): void {
+    this.stopped = true;
     this.proc.kill();
   }
 }
