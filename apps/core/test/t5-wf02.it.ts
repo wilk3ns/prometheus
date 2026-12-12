@@ -495,11 +495,14 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
     const a2 = await oneApp(two.s.applicantId);
     expect([a1.status, a2.status]).toEqual(['PAID_RESOLVING_REQ', 'PAID_RESOLVING_REQ']);
     for (const o of [one.orderId, two.orderId]) {
-      const t = await db()
-        .selectFrom('apps.due_timer')
-        .select(['kind', 'run_at'])
-        .where('dedupe_key', '=', `blueprint-consolidate:${o}`)
-        .executeTakeFirstOrThrow();
+      // the workflow arms its timer a moment AFTER the payment commits (the application row exists first): a read right after `pay` loses that race on a loaded host
+      const t = await waitFor(`the consolidation timer of order ${o}`, () =>
+        db()
+          .selectFrom('apps.due_timer')
+          .select(['kind', 'run_at'])
+          .where('dedupe_key', '=', `blueprint-consolidate:${o}`)
+          .executeTakeFirst(),
+      );
       expect(t.kind).toBe('BLUEPRINT_CONSOLIDATE_3M');
       expect(t.run_at.getTime() - Date.now()).toBeGreaterThan(150_000);
       expect(t.run_at.getTime() - Date.now()).toBeLessThanOrEqual(185_000);
