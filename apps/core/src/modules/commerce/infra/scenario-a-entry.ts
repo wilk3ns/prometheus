@@ -1,23 +1,30 @@
 import type { DB } from '@prometheus/db';
 import type { IdGen } from '@prometheus/kernel';
 import { sql, type Transaction } from 'kysely';
+import { toUuid } from '../../../durable/durable-types.js';
 import {
   scheduleTimerIn,
   lockApplicationIn,
+  markApplicationIneligibleIn,
   type EnterScenarioAInput,
   type EnterScenarioAResult,
   type IneligibilityPort,
 } from '../../apps/index.js';
+import { asTxScope } from '@prometheus/db';
+import { incidentKey, type IncidentSinkPort } from '../../ops/index.js';
 import { isZeroCash, scenarioAAlreadyEntered, scenarioAStaleReason } from '../domain/scenario-a.js';
 import { parseLegs } from '../domain/swap-legs.js';
 import type { CommerceRunner } from './commerce-runner.js';
 import { LockSetChanged } from './lock-set.js';
 import { lockScope } from './lock-scope.js';
 import { lockItem } from './locks.js';
+import { restorePromoIn } from './promo-restore.js';
 
 type Trx = Transaction<DB>;
 
 export const SCENARIO_A_REMINDER_MS = 48 * 3_600_000;
+/** The buyer's window to choose; after it `SCENARIO_A_AUTO_RESOLVE_14D` chooses for them (a refund request, never a payout). */
+export const SCENARIO_A_AUTO_RESOLVE_MS = 14 * 86_400_000;
 /** A lock set that changed between the unlocked seed read and the locks is re-read at most this many times. */
 const LOCK_SET_RETRIES = 2;
 
@@ -36,6 +43,7 @@ export class KyselyScenarioAEntryStore implements IneligibilityPort {
   constructor(
     private readonly runner: CommerceRunner,
     private readonly ids: IdGen,
+    private readonly incidents: IncidentSinkPort,
     private readonly now: () => Date,
     private readonly log: (event: Record<string, unknown>) => void,
   ) {}
@@ -85,7 +93,11 @@ export class KyselyScenarioAEntryStore implements IneligibilityPort {
         lockedItemId: item.id,
       })
     )
-      return { kind: 'ALREADY_ENTERED', itemId: item.id, zeroCash: isZeroCash(entitled, promoBacked) };
+      return {
+        kind: 'ALREADY_ENTERED',
+        itemId: toUuid(item.id),
+        zeroCash: isZeroCash(entitled, promoBacked),
+      };
     const frozen = await trx
       .selectFrom('apps.application')
       .select(sql<number | null>`(matched_profile_snapshot_json ->> 'profile_version')::int`.as('v'))
@@ -101,24 +113,49 @@ export class KyselyScenarioAEntryStore implements IneligibilityPort {
     });
     if (stale !== undefined) return { kind: 'STALE', reason: stale };
 
-    await trx
-      .updateTable('apps.application')
-      .set({ status: 'CANCELLED_INELIGIBLE', eligibility_verdict: 'INELIGIBLE', updated_at: sql`now()` })
-      .where('id', '=', app.id)
-      .execute();
+    await markApplicationIneligibleIn(trx, app.id);
     if (isZeroCash(entitled, promoBacked)) {
       await trx
         .updateTable('commerce.order_item')
         .set({ item_status: 'CREDITED_INELIGIBLE', scenario_a_choice_pending: false })
         .where('id', '=', item.id)
         .execute();
+      // ZERO_CASH auto-resolves at once: the whole entitlement was promo credit, and it comes back as a SCENARIO_A root. A restoration
+      // that cannot be made in full (no consumed promo on the lineage: inconsistent data) leaves the item CREDITED_INELIGIBLE for a human.
+      const restored = await restorePromoIn(
+        trx,
+        this.ids,
+        { id: item.id, promoCreditBackedCents: promoBacked },
+        seed.applicant_id,
+        orderIds,
+      );
+      if (restored === promoBacked) {
+        await trx
+          .updateTable('commerce.order_item')
+          .set({ item_status: 'REFUNDED' })
+          .where('id', '=', item.id)
+          .execute();
+      } else {
+        // in this transaction: a rolled-back entry leaves no ticket
+        await this.incidents.raiseIn(asTxScope(trx), {
+          priority: 'P1',
+          category: 'SCENARIO_A_PROMO_RESTORATION_SHORT',
+          dedupeKey: incidentKey('scenario-a-promo-short', item.id),
+          applicantId: seed.applicant_id,
+          summary: {
+            orderItemId: item.id,
+            promoBackedCents: Number(promoBacked),
+            restoredCents: Number(restored),
+          },
+        });
+      }
       this.log({
         event: 'SCENARIO_A_ZERO_CASH',
         severity: 'P2',
         applicationId: app.id,
         itemId: item.id,
       });
-      return { kind: 'ZERO_CASH', itemId: item.id };
+      return { kind: 'ZERO_CASH', itemId: toUuid(item.id) };
     }
     await trx
       .updateTable('commerce.order_item')
@@ -131,6 +168,13 @@ export class KyselyScenarioAEntryStore implements IneligibilityPort {
       targetId: item.id,
       runAt: new Date(this.now().getTime() + SCENARIO_A_REMINDER_MS),
     });
-    return { kind: 'CHOICE_PENDING', itemId: item.id };
+    await scheduleTimerIn(trx, this.ids, {
+      kind: 'SCENARIO_A_AUTO_RESOLVE_14D',
+      dedupeKey: `scenario-a-auto:${item.id}:r0`,
+      targetId: item.id,
+      payload: { rearm: 0 },
+      runAt: new Date(this.now().getTime() + SCENARIO_A_AUTO_RESOLVE_MS),
+    });
+    return { kind: 'CHOICE_PENDING', itemId: toUuid(item.id) };
   }
 }

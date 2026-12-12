@@ -30,6 +30,23 @@ const ENTRIES: Readonly<
   >
 > = COPY_U1.entries;
 
+/**
+ * Boot assertion (MA1-C2 ruling 3): every string of every locale still hashes to its import-time SHA-256. `copyText` checks one string
+ * lazily; this checks all of them once, so a drifted generated file fails the process at boot instead of mid-request. Returns the number
+ * of strings verified. `entries` is injectable only so a test can prove the failing control.
+ */
+export function assertCopyIntegrity(entries: typeof ENTRIES = ENTRIES): number {
+  let checked = 0;
+  for (const [key, e] of Object.entries(entries)) {
+    for (const locale of LOCALES) {
+      if (sha256Hex(e.text[locale]) !== e.sha256[locale])
+        throw new CopyIntegrityError(`${key}.${locale} does not match its import-time SHA-256`);
+      checked += 1;
+    }
+  }
+  return checked;
+}
+
 export function isCopyKey(key: string): key is CopyKey {
   return Object.hasOwn(ENTRIES, key);
 }

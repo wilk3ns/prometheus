@@ -1,4 +1,5 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -54,4 +55,17 @@ describe('[T4-G2][Q6] dbos_sys / ops_local provisioning', () => {
     expect(adminSql("SELECT rolpassword IS NOT NULL FROM pg_authid WHERE rolname = 'dbos_sys'")).toBe('t');
     expect(() => run({ INFRA_PROFILE: 'azure' })).toThrow();
   });
+
+  it('[T6-M-A1c] roles are cluster-wide: eight CONCURRENT db:dev-roles runs all succeed (they queue on an advisory lock instead of `tuple concurrently updated`)', async () => {
+    // measured without the lock (same eight runs, three rounds): 5, 4 and 2 of 8 died with `ERROR: tuple concurrently updated`
+    const runs = await Promise.allSettled(
+      Array.from({ length: 8 }, () =>
+        promisify(execFile)(process.execPath, [`${REPO}scripts/db.mjs`, 'dev-roles'], {
+          env: process.env,
+          encoding: 'utf8',
+        }),
+      ),
+    );
+    expect(runs.filter((r) => r.status === 'rejected')).toEqual([]);
+  }, 120_000);
 });

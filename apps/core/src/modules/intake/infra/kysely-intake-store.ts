@@ -10,7 +10,9 @@ import { EconLedger } from '@prometheus/ai';
 import { sha256Hex, type IdGen } from '@prometheus/kernel';
 import { sql, type Transaction } from 'kysely';
 import type { DB } from '@prometheus/db';
+import { scheduleTimerIn } from '../../apps/index.js';
 import { insertEligibilityMatches } from '../../matching/index.js';
+import { voiceTimeoutKey } from '../domain/voice-timeout.js';
 import type { AcademicProfileValues } from '../domain/slots.js';
 import {
   decideVoiceCall,
@@ -31,6 +33,7 @@ import type {
   ChatInheritance,
   ChatSessionOutcome,
   CompletionResult,
+  EndedReason,
   ExpiredSlot,
   ReconcileMode,
   VendorPurgeTarget,
@@ -243,8 +246,18 @@ export class KyselyIntakeStore implements IntakeStore {
     const rows = await this.db
       .selectFrom('wiki.official_domain_allowlist')
       .select(['host', 'allow_subdomains'])
+      .where('active', '=', true)
       .execute();
     return rows.map((r) => ({ host: r.host, allowSubdomains: r.allow_subdomains }));
+  }
+
+  async deactivatedHosts(): Promise<string[]> {
+    const rows = await this.db
+      .selectFrom('wiki.official_domain_allowlist')
+      .select('host')
+      .where('active', '=', false)
+      .execute();
+    return rows.map((r) => r.host);
   }
 
   async acquireVoiceSlot(
@@ -312,6 +325,14 @@ export class KyselyIntakeStore implements IntakeStore {
             })
             .returning('expires_at')
             .executeTakeFirstOrThrow();
+          // F-25: the expiry is a durable timer in the SAME transaction (fresh dedupe key: nothing on due_timer is read, so the
+          // 50-way slot race stays 1 x 201 / 49 x 429 with exactly one timer row). The reconciler stays the backstop for pre-0017 slots.
+          await scheduleTimerIn(trx, this.ids, {
+            kind: 'VOICE_SESSION_TIMEOUT',
+            dedupeKey: voiceTimeoutKey(record.id),
+            targetId: record.id,
+            runAt: slot.expires_at,
+          });
           // V1: reserve the call NOW (calls + worst-case seconds on the quota, worst-case USD on the call budget)
           const next = reserveCall(quota, decision.kind, decision.maxDurationSeconds);
           await trx
@@ -601,7 +622,7 @@ export class KyselyIntakeStore implements IntakeStore {
   async applyPostCall(
     slotId: string,
     durationSeconds: number,
-    endedReason: string,
+    endedReason: EndedReason,
     mode: ReconcileMode,
   ): Promise<PostCallApplied> {
     return runTx(this.db, 'DEFAULT', async (trx) => {
@@ -665,12 +686,29 @@ export class KyselyIntakeStore implements IntakeStore {
       .execute();
   }
 
-  async expireStaleSlots(): Promise<number> {
+  /** The idempotent CAS of one slot's expiry (the `VOICE_SESSION_TIMEOUT` handler): `true` when this call released it. */
+  async expireSlot(slotId: string): Promise<boolean> {
+    const rows = await this.db
+      .updateTable('intake.voice_slot')
+      .set({ released_at: sql`now()`, release_reason: 'EXPIRED' })
+      .where('id', '=', slotId)
+      .where('released_at', 'is', null)
+      .where('expires_at', '<=', sql<Date>`now()`)
+      .returning('id')
+      .execute();
+    return rows.length > 0;
+  }
+
+  /**
+   * The reconciler's backstop for slots the `VOICE_SESSION_TIMEOUT` timer did not release (pre-0017 slots, a lost timer): only slots overdue by
+   * more than `graceSeconds`, so the timer (which fires on the same 60 s sweep) wins the race and the release reason stays attributable.
+   */
+  async expireOverdueSlots(graceSeconds = 120): Promise<number> {
     const rows = await this.db
       .updateTable('intake.voice_slot')
       .set({ released_at: sql`now()`, release_reason: 'EXPIRED' })
       .where('released_at', 'is', null)
-      .where('expires_at', '<=', sql<Date>`now()`)
+      .where('expires_at', '<=', sql<Date>`now() - make_interval(secs => ${graceSeconds})`)
       .returning('id')
       .execute();
     return rows.length;

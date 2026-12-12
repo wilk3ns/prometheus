@@ -152,6 +152,14 @@ export type SandboxJobRequest = z.infer<typeof SandboxJobRequest>;
 export const PreviewFraming = z.enum(['NOT_APPLICABLE', 'TD3_MRZ_BAND', 'ID1', 'OTHER']);
 export type PreviewFraming = z.infer<typeof PreviewFraming>;
 
+/**
+ * The sandbox's deterministic pre-screen of a preview it was asked to build for a GENERAL document (TC-18 2): `CLEAR` the preview was
+ * built; `ID1_GEOMETRY` / `MRZ_TEXT_LAYER` it was WITHHELD (the page looks like an ID-1 card, or its text layer carries a machine
+ * readable zone); `NOT_APPLICABLE` no preview was requested, or the type has its own mask (the passport).
+ */
+export const PreviewScreen = z.enum(['NOT_APPLICABLE', 'CLEAR', 'ID1_GEOMETRY', 'MRZ_TEXT_LAYER']);
+export type PreviewScreen = z.infer<typeof PreviewScreen>;
+
 export const SandboxJobResponse = z.discriminatedUnion('outcome', [
   z.strictObject({
     job_id: z.uuid(),
@@ -163,7 +171,8 @@ export const SandboxJobResponse = z.discriminatedUnion('outcome', [
     /** The preview was produced and uploaded (JPEG); `null` when withheld (ID-1, off-aspect passport page). */
     preview_sha256: Sha256Hex.nullable(),
     preview_framing: PreviewFraming,
-    /** `ByteRange 0..EOF`, a CMS digest that matches, a clean AST. NOT proof of authenticity (no trust anchor). */
+    preview_screen: PreviewScreen,
+    /** B-B, or B-LT passing the TC-23 gates (`ByteRange 0..EOF`, a CMS digest that matches, a clean AST). NOT proof of authenticity (no trust anchor). */
     pades_present: z.boolean(),
     pages: z.int().min(1),
     preview_pages: z.int().min(0),
@@ -205,6 +214,15 @@ export const DocVlmResult = z.strictObject({
   mrz_lines: z.array(z.string().max(44)).min(2).max(3).nullable(),
   printed_name_latin: z.string().max(120).nullable(),
   expiry_date: z.iso.date().nullable(),
+  /**
+   * ISO 639-1 language of instruction a degree or diploma page STATES (architect M-A3b C1 ruling 2); `null` or absent when none is printed.
+   * Untrusted model output: only the conjunctive PoliMi translation waiver ever reads it, never alone.
+   */
+  instruction_language: z
+    .string()
+    .regex(/^[a-z]{2}$/)
+    .nullable()
+    .optional(),
 });
 export type DocVlmResult = z.infer<typeof DocVlmResult>;
 

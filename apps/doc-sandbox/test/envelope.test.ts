@@ -96,6 +96,7 @@ describe('[T5-M-C] the hand-written envelope validator equals the contract', () 
       out_mime: 'application/pdf',
       preview_sha256: null,
       preview_framing: 'NOT_APPLICABLE',
+      preview_screen: 'NOT_APPLICABLE',
       pades_present: false,
       pages: 1,
       preview_pages: 0,

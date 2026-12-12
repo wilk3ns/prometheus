@@ -14,6 +14,7 @@ import { announceOnce, forgetAnnouncement } from './announce-once.js';
 import type {
   AccountCleanupHook,
   AccountEraser,
+  ErasureParticipant,
   AfterErasureListener,
   ApplicantRow,
   IdentityStore,
@@ -28,9 +29,13 @@ export interface ProfileServiceDeps {
   readonly crypto: IdentityCrypto;
   readonly rateLimit: RateLimitPort;
   readonly clock: ClockPort;
+  /** `https://t.me/<bot username>`: the deep link's prefix, built from config. */
+  readonly telegramBotUrl: string;
   readonly cleanupHooks: readonly AccountCleanupHook[];
   /** The payment side of U-2 (see {@link AccountEraser}). */
   readonly eraser: AccountEraser;
+  /** Run inside the erasure transaction, in order, before identity's own cascade. */
+  readonly erasureParticipants: readonly ErasureParticipant[];
   /** Run after a successful erasure (the vault drains its blob-erasure outbox here: ENG-T5 H5). */
   readonly afterErasure: readonly AfterErasureListener[];
   readonly log: (event: Record<string, unknown>) => void;
@@ -48,8 +53,7 @@ export interface AutoEraseReport {
 /** Rows scanned per WF-21 pass, and per page: permanently blocked requests must not starve the cleared ones behind them. */
 const AUTO_ERASE_SCAN_CAP = 500;
 
-export const TELEGRAM_LINK_TTL_MS = 15 * 60_000;
-export const TELEGRAM_BOT_URL = 'https://t.me/PrometheusEduBot';
+export const TELEGRAM_LINK_TTL_MS = 10 * 60_000;
 
 export function profileView(a: ApplicantRow) {
   return {
@@ -161,6 +165,16 @@ export class ProfileService {
     return profileView(updated);
   }
 
+  /** `PATCH /me/privacy`: the analytics switch. It restricts or restores only the caller's own analytics; it needs no completed profile. */
+  async setAnalyticsOptOut(
+    applicantId: string,
+    optOut: boolean,
+  ): Promise<{ readonly analytics_opt_out: boolean }> {
+    if (!(await this.deps.store.setAnalyticsOptOut(applicantId, optOut)))
+      throw new ApiError('UNAUTHENTICATED');
+    return { analytics_opt_out: optOut };
+  }
+
   /** Marketing grants / withdrawals; each must bind the exact COPY-U1 string shown (append-only history). */
   async updateConsents(applicantId: string, request: AccountConsentsRequest) {
     await this.applicant(applicantId);
@@ -191,7 +205,7 @@ export class ProfileService {
     const token = this.deps.crypto.newToken();
     const expiresAt = new Date(this.deps.clock.now().getTime() + TELEGRAM_LINK_TTL_MS);
     await this.deps.store.setTelegramLink(applicantId, sha256Hex(token), expiresAt);
-    return { deep_link: `${TELEGRAM_BOT_URL}?start=${token}`, expires_at: expiresAt.toISOString() };
+    return { deep_link: `${this.deps.telegramBotUrl}?start=${token}`, expires_at: expiresAt.toISOString() };
   }
 
   /**
@@ -209,9 +223,10 @@ export class ProfileService {
   private async erase(applicantId: string, requirePending = false): Promise<void> {
     await this.deps.eraser.prepare(applicantId, { requirePending });
     for (const hook of this.deps.cleanupHooks) await hook.run(applicantId);
-    const deleted = await this.deps.eraser.finalize(applicantId, (trx) =>
-      this.deps.store.eraseIn(trx, applicantId),
-    );
+    const deleted = await this.deps.eraser.finalize(applicantId, async (trx) => {
+      for (const participant of this.deps.erasureParticipants) await participant.runIn(trx, applicantId);
+      return this.deps.store.eraseIn(trx, applicantId);
+    });
     if (!deleted) throw new ApiError('UNAUTHENTICATED');
     await this.afterErasure(applicantId);
   }

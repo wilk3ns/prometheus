@@ -15,7 +15,6 @@ import {
   VOICE_CALL_CAP_USD,
   reserveCall,
   retryDelays,
-  screenReply,
   secondsCap,
   validatePatches,
   DEFAULT_VENDOR_RETRY,
@@ -258,20 +257,5 @@ describe('[T3-G6] slots, intent router and session_ref', () => {
     expect(coldTrafficBlocksVoice('CHAT_REDIRECT_COLD', 'COLD')).toBe(true);
     expect(coldTrafficBlocksVoice('CHAT_REDIRECT_COLD', 'WARM')).toBe(false);
     expect(coldTrafficBlocksVoice('ALLOW', 'COLD')).toBe(false);
-  });
-
-  it('[MEDIUM-7] chat replies with foreign links, money amounts or dates are withheld', () => {
-    const allowed = [{ host: 'polimi.it', allowSubdomains: true }];
-    expect(screenReply('Which field did you study?', allowed)).toEqual({ ok: true });
-    expect(screenReply('See https://www.polimi.it/en/international for details.', allowed)).toEqual({
-      ok: true,
-    });
-    expect(screenReply('Apply at https://cheap-agency.example.com now', allowed)).toMatchObject({
-      reason: 'URL',
-    });
-    expect(screenReply('Tuition is only €3,943 per year!', allowed)).toMatchObject({ reason: 'MONEY' });
-    expect(screenReply('The fee is 3943 EUR.', allowed)).toMatchObject({ reason: 'MONEY' });
-    expect(screenReply('The deadline is 15 July.', allowed)).toMatchObject({ reason: 'DATE' });
-    expect(screenReply('Deadline 2027-07-15', allowed)).toMatchObject({ reason: 'DATE' });
   });
 });

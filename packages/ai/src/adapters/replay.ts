@@ -2,6 +2,7 @@ import { readFileSync, readdirSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { canonicalJson, sha256Hex } from '@prometheus/kernel';
 import { z } from 'zod';
+import type { RaceClock } from '../clock.js';
 import type {
   EmbedRequest,
   EmbedResponse,
@@ -57,8 +58,12 @@ export const Cassette = z.strictObject({
       text: z.string(),
       inputTokens: z.int().min(0),
       outputTokens: z.int().min(0),
+      /** How long the recorded call took (hedged routes: the replay clock sleeps this long, so a race is decided by the cassettes). */
+      latency_ms: z.int().min(0).optional(),
     }),
     z.strictObject({ kind: z.literal('REFUSED'), detail: z.string() }),
+    /** A recorded vendor failure (the primary of a hedged route erroring). */
+    z.strictObject({ kind: z.literal('ERROR'), detail: z.string(), latency_ms: z.int().min(0).optional() }),
     z.strictObject({
       kind: z.literal('EMBED'),
       embedding: z.array(z.number()),
@@ -109,24 +114,32 @@ export class ReplayAdapter implements ModelAdapterPort {
   /** Replay sends nothing anywhere, so it may stand in for any approved endpoint. */
   readonly piiApproved = true;
 
-  constructor(private readonly store: CassetteStore) {}
+  /** `clock`: when set, a cassette that records a latency makes the call take that long on the clock (hedged races). */
+  constructor(
+    private readonly store: CassetteStore,
+    private readonly clock?: RaceClock,
+  ) {}
 
-  generate(request: GenerateRequest): Promise<GenerateResponse> {
+  async generate(request: GenerateRequest): Promise<GenerateResponse> {
     const key = cassetteKey(request.cassette);
     const hit = this.store.get(key);
-    if (!hit)
-      return Promise.resolve({ kind: 'ERROR', detail: `CASSETTE_MISS ${key} (${request.cassette.route})` });
-    if (hit.response.kind === 'GENERATE') {
-      return Promise.resolve({
-        kind: 'OK',
-        text: hit.response.text,
-        inputTokens: hit.response.inputTokens,
-        outputTokens: hit.response.outputTokens,
-      });
+    if (!hit) return { kind: 'ERROR', detail: `CASSETTE_MISS ${key} (${request.cassette.route})` };
+    const response = hit.response;
+    if (response.kind === 'EMBED')
+      return { kind: 'ERROR', detail: `cassette ${key} is an embedding, not a generation` };
+    if (response.kind === 'REFUSED') return { kind: 'REFUSED', detail: response.detail };
+    const latency = response.latency_ms;
+    if (this.clock !== undefined && latency !== undefined) {
+      if ((await this.clock.sleep(latency, request.signal)) === 'ABORTED')
+        return { kind: 'TIMEOUT', detail: 'aborted' };
     }
-    if (hit.response.kind === 'REFUSED')
-      return Promise.resolve({ kind: 'REFUSED', detail: hit.response.detail });
-    return Promise.resolve({ kind: 'ERROR', detail: `cassette ${key} is an embedding, not a generation` });
+    if (response.kind === 'ERROR') return { kind: 'ERROR', detail: response.detail };
+    return {
+      kind: 'OK',
+      text: response.text,
+      inputTokens: response.inputTokens,
+      outputTokens: response.outputTokens,
+    };
   }
 
   embed(request: EmbedRequest): Promise<EmbedResponse> {

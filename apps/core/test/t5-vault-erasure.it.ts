@@ -1,3 +1,4 @@
+import { seedRefundObligations } from './support/refund-approval.js';
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { S3BlobStoreAdapter } from '@prometheus/infra-adapters/local';
@@ -143,10 +144,13 @@ describe('[T5-G3][H5][H11] blob-erasure outbox and vault residue', () => {
   it('(a) a refused D3b leaves EVERY object in place and the queue empty; control: a pre-D3b hook that deleted the blobs would have destroyed them', async () => {
     const { s, orderId } = await paid('v-refused');
     const d = await seedDoc(s.applicantId, sha('a'), sha('b'));
-    adminSql(
-      `INSERT INTO commerce.settlement_obligation (id, dedupe_key, kind, order_id, reason_code, status)
-       VALUES ('${randomUUID()}', 'FULL_REFUND:${randomUUID()}', 'FULL_REFUND', '${orderId}', 'TEST', 'MANUAL_PAYOUT_REQUIRED')`,
-    );
+    seedRefundObligations({ category: 'PAYMENT_INTEGRITY', orderId }, [
+      {
+        kind: 'FULL_REFUND',
+        paymentIntentId: `pi_testkit_${randomUUID().replaceAll('-', '')}`,
+        status: 'MANUAL_PAYOUT_REQUIRED',
+      },
+    ]);
     const r = await del(s);
     expect(r.status).toBe(409);
     expect(await present(d)).toEqual([true, true, true, true]);
@@ -199,8 +203,8 @@ describe('[T5-G3][H5][H11] blob-erasure outbox and vault residue', () => {
     adminSql(
       `UPDATE vault.blob_erasure_queue SET not_before = now() - interval '1 minute' WHERE object_key LIKE 'doc/${d.id}/%'`,
     ); // the clock moves +11 min
-    const drained = await h.runtime.sweep();
-    expect(drained['vaultBlobErasure']).toMatchObject({ deleted: 1, failed: 0 });
+    // the sweep drains a bounded batch of the WHOLE queue: sweep until THIS document's own keys are gone (never depend on the totals)
+    for (let i = 0; i < 20 && queueFor(d.id) > 0; i += 1) await h.runtime.sweep();
     expect(await present(d)).toEqual([false, false, false, false]);
     expect(queueFor(d.id)).toBe(0);
     const residue = (table: string, where: string): number =>
@@ -331,7 +335,11 @@ describe('[T5-G3][H5][H11] blob-erasure outbox and vault residue', () => {
     };
     const drainer = new BlobErasureDrainer(
       db(),
-      { quarantine: h.runtime.adapters.vaultBlobs.quarantine, cleanVault: slowClean },
+      {
+        quarantine: h.runtime.adapters.vaultBlobs.quarantine,
+        cleanVault: slowClean,
+        exports: h.runtime.adapters.vaultBlobs.exports,
+      },
       () => undefined,
     );
 

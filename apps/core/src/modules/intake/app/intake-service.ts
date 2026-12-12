@@ -14,7 +14,6 @@ import {
   type VoiceAgentPort,
 } from '@prometheus/infra-ports';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
-import { screenReply } from '../domain/reply-filter.js';
 import {
   completeness,
   toAcademicProfile,
@@ -37,6 +36,7 @@ import type {
   IntakeChatPort,
   IntakeStore,
   NewSessionRecord,
+  ReplyGuardPort,
   SessionRow,
   SlotAcquisition,
   StoredSlot,
@@ -85,6 +85,8 @@ export interface IntakeServiceDeps {
   readonly config: IntakeConfig;
   readonly rateLimit: RateLimitPort;
   readonly chatBudget: ChatBudgetPort;
+  /** The shared claim validator in INTAKE mode (TC-19 F-13). */
+  readonly replyGuard: ReplyGuardPort;
   /**
    * Opaque, non-reversible reference of an identity anchor for budget / rate-limit keys (HIGH-4: no ids at rest;
    * carry-in D1: the chat caps are keyed on the identity anchor, aligned with the 180-day tombstone).
@@ -316,7 +318,7 @@ export class IntakeService {
     if (valid.length > 0) await this.deps.store.upsertSlots(applicantId, sessionId, valid, 'CHAT');
     const slots = await this.deps.store.listSlots(applicantId);
     // MEDIUM-7: an unsafe reply (foreign link, money, deadline) is withheld; the extracted slots still count
-    const verdict = screenReply(out.reply, await this.deps.store.allowlistedHosts());
+    const verdict = await this.deps.replyGuard.screen(out.reply);
     return {
       reply: verdict.ok ? out.reply : null,
       reply_withheld: verdict.ok ? null : verdict.reason,

@@ -9,6 +9,7 @@ import { meta as intakeChat } from './intake.chat/meta.js';
 import { meta as extractSlots } from './intake.extract_slots/meta.js';
 import { meta as docVlm } from './doc.vlm/meta.js';
 import { meta as essayReview } from './essay.review/meta.js';
+import { meta as counselorAnswer } from './counselor.answer/meta.js';
 import type { PromptMeta } from './prompt-meta.js';
 
 export type { PromptMeta } from './prompt-meta.js';
@@ -47,6 +48,7 @@ const METAS: readonly PromptMeta[] = [
   extractSlots,
   docVlm,
   essayReview,
+  counselorAnswer,
 ];
 
 /** Hash over both files, NUL-separated (the value stored in each `meta.ts`). */

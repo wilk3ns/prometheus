@@ -5,14 +5,22 @@ import {
   S3VaultBlobStore,
   LocalEdgeContext,
   StripeFake,
-  ValkeyCacheAdapter,
+  TelegramFake,
   TurnstileTestFake,
   VoiceAgentFake,
   mailpitTransport,
+  SigningMailFake,
+  type MailEventTiming,
+  type SignedMailEvent,
   mockOidcIdentityProvider,
 } from '@prometheus/infra-adapters/local';
 import { HttpSandboxClient } from '@prometheus/infra-adapters/sandbox';
-import { ValkeyRateLimiter } from '@prometheus/infra-adapters/valkey';
+import {
+  ValkeyCacheAdapter,
+  ValkeyCounter,
+  ValkeyRateLimiter,
+  ValkeyStream,
+} from '@prometheus/infra-adapters/valkey';
 import { openCoreRuntime, type CoreRuntime, type CoreRuntimeOptions } from '../bootstrap.js';
 import type { CoreAdapters } from './adapters.js';
 
@@ -26,16 +34,53 @@ export interface DevAdapters extends CoreAdapters {
   readonly voiceFake: VoiceAgentFake;
   readonly turnstile: TurnstileTestFake;
   readonly stripeFake: StripeFake;
+  /** The student bot and the ops alert bot, as two recording fakes (T6 M-A2). */
+  readonly telegramFake: TelegramFake;
+  readonly opsAlertFake: TelegramFake;
 }
 
-export async function buildDevAdapters(config: CoreConfig): Promise<DevAdapters> {
+/** Where the local provider fake delivers its signed events (TC-26 section 3). */
+export interface MailEventWiring {
+  /** In-process delivery (the IT harness calls its own app: no socket, nothing leaks to a dev core on the default port). Wins over any URL. */
+  readonly post?: (event: SignedMailEvent) => unknown;
+  /** The target when neither `MAIL_FAKE_WEBHOOK_URL` nor `post` is given (the server: its own listening port). */
+  readonly defaultWebhookUrl?: string;
+  /** Test mode: `eventDelayMs: 0` makes the event outrun the send's own bookkeeping (the H-1 race). Production-like defaults otherwise. */
+  readonly timing?: MailEventTiming;
+}
+
+export async function buildDevAdapters(
+  config: CoreConfig,
+  events: MailEventWiring = {},
+): Promise<DevAdapters> {
   const secrets = new FileSecretsAdapter(config.secretsDir);
-  const mail = mailpitTransport(config.mailpit.host, config.mailpit.port);
+  const mailpit = mailpitTransport(config.mailpit.host, config.mailpit.port);
+  // MAIL_FAKE_EVENTS=auto (default): the local provider answers every accepted message with a signed delivery event (or a bounce for bounce+...)
+  let mail: CoreAdapters['mail'] = mailpit;
+  if (config.mailFake.events === 'auto') {
+    const webhookUrl = config.mailFake.webhookUrl ?? events.defaultWebhookUrl;
+    if (events.post === undefined && webhookUrl === undefined)
+      throw new ConfigError([
+        'MAIL_FAKE_WEBHOOK_URL: MAIL_FAKE_EVENTS=auto needs a webhook target (set it, or set MAIL_FAKE_EVENTS=off)',
+      ]);
+    const post = events.post;
+    mail = new SigningMailFake(
+      mailpit,
+      { webhookUrl: webhookUrl ?? 'in-process', secret: await secrets.getSecret('resend_webhook_secret') },
+      post === undefined ? undefined : (_url, event) => Promise.resolve(post(event)),
+      events.timing,
+    );
+  }
   const rateLimit = new ValkeyRateLimiter(config.valkeyUrl);
+  const counter = new ValkeyCounter(config.valkeyUrl);
   const voiceFake = new VoiceAgentFake(await secrets.getSecret('voice_webhook_hmac_secret'));
   const turnstile = new TurnstileTestFake();
+  const telegramFake = new TelegramFake();
+  const opsAlertFake = new TelegramFake();
   const stripeFake = new StripeFake(await secrets.getSecret('stripe_webhook_secret'));
   const blueprintCache = new ValkeyCacheAdapter(config.valkeyUrl);
+  const nonceCache = new ValkeyCacheAdapter(config.valkeyUrl);
+  const telemetryStream = new ValkeyStream(config.valkeyUrl);
   const vault = config.vaultBlobs;
   if (vault === undefined)
     throw new ConfigError(['S3_ENDPOINT / S3_ACCESS_KEY_ID: required by the local composition (MinIO)']);
@@ -47,11 +92,13 @@ export async function buildDevAdapters(config: CoreConfig): Promise<DevAdapters>
   };
   const quarantine = new S3BlobEraserAdapter({ ...s3, bucket: vault.quarantineBucket });
   const cleanVault = new S3BlobEraserAdapter({ ...s3, bucket: vault.cleanVaultBucket });
+  const exportsEraser = new S3BlobEraserAdapter({ ...s3, bucket: vault.exportsBucket });
   const vaultStore = new S3VaultBlobStore({
     ...s3,
     sandboxEndpoint: vault.sandboxEndpoint,
     quarantineBucket: vault.quarantineBucket,
     cleanVaultBucket: vault.cleanVaultBucket,
+    exportsBucket: vault.exportsBucket,
   });
   const sandbox =
     config.sandboxUrl === undefined
@@ -67,24 +114,36 @@ export async function buildDevAdapters(config: CoreConfig): Promise<DevAdapters>
       APPLE: mockOidcIdentityProvider(config.mockOidcUrl, 'APPLE', config.oidcClientIds.APPLE),
     },
     mail,
+    telegram: telegramFake,
+    opsAlertBot: opsAlertFake,
+    telegramFake,
+    opsAlertFake,
     bot: turnstile,
     voice: voiceFake,
     rateLimit,
+    counter,
     voiceFake,
     turnstile,
     payments: stripeFake,
     stripeFake,
     edge: new LocalEdgeContext(config.clientIpHeader ?? 'cf-connecting-ip'),
-    vaultBlobs: { quarantine, cleanVault },
+    vaultBlobs: { quarantine, cleanVault, exports: exportsEraser },
     vaultStore,
+    vaultStreams: vaultStore,
     ...(sandbox === undefined ? {} : { sandbox }),
     blueprintCache,
+    nonceCache,
+    telemetryStream,
     async close() {
       await blueprintCache.close();
+      await nonceCache.close();
+      await telemetryStream.close();
+      await counter.close();
       quarantine.destroy();
       vaultStore.destroy();
       cleanVault.destroy();
-      mail.close();
+      exportsEraser.destroy();
+      mailpit.close();
       await rateLimit.close();
     },
   };
@@ -99,10 +158,11 @@ export async function openDevRuntime(
   config: CoreConfig,
   ai: AiConfig,
   prepare: (adapters: DevAdapters) => void = () => undefined,
-  options: CoreRuntimeOptions = {},
+  options: CoreRuntimeOptions & { readonly mailEvents?: MailEventWiring } = {},
 ): Promise<DevRuntime> {
-  const adapters = await buildDevAdapters(config);
+  const { mailEvents, ...runtimeOptions } = options;
+  const adapters = await buildDevAdapters(config, mailEvents);
   prepare(adapters);
-  const runtime = await openCoreRuntime(config, ai, adapters, options);
+  const runtime = await openCoreRuntime(config, ai, adapters, runtimeOptions);
   return { ...runtime, adapters };
 }

@@ -29,6 +29,7 @@ export const RouteId = z.enum([
   'RTE-intake.extract_slots',
   'RTE-doc.vlm',
   'RTE-essay.review',
+  'RTE-counselor.answer',
 ]);
 export type RouteId = z.infer<typeof RouteId>;
 
@@ -41,6 +42,8 @@ export const CallOutcome = z.enum([
   'DEADLINE',
   'POLICY_DENIED',
   'ERROR',
+  /** A hedged leg that lost the race and was aborted (booked as a reservation: the vendor may have billed its input). */
+  'HEDGE_CANCELLED',
 ]);
 export type CallOutcome = z.infer<typeof CallOutcome>;
 
@@ -118,3 +121,24 @@ export const TriageResult = z.strictObject({
   ),
 });
 export type TriageResult = z.infer<typeof TriageResult>;
+
+/**
+ * RTE-counselor.answer output (TC-19 F-12): the reply text and two flags. The flags only OPEN tickets for humans; nothing a model says here
+ * triggers a payment, a Wiki write or a message by itself. The reply is shown only after the shared claim validator passes it.
+ */
+export const COUNSELOR_REPLY_MAX_CHARS = 900;
+export const CounselorAnswer = z.strictObject({
+  reply: z.string().min(1).max(COUNSELOR_REPLY_MAX_CHARS),
+  /** The student asked for a person, or the question needs one. */
+  needs_human: z.boolean(),
+  /** A Slice Card contradicts what the student was told or what another card says. */
+  wiki_contradiction: z.boolean(),
+});
+export type CounselorAnswer = z.infer<typeof CounselorAnswer>;
+
+/**
+ * `POST /api/v1/counselor/messages`: the student's question. The 1,000-character limit of TC-19 F-12.3 is a 422 raised by the route (a closed
+ * 8,000-character bound here only stops a body that was never a question); the body names no applicant: the principal is the applicant.
+ */
+export const CounselorMessageRequest = z.strictObject({ message: z.string().trim().min(1).max(8_000) });
+export type CounselorMessageRequest = z.infer<typeof CounselorMessageRequest>;

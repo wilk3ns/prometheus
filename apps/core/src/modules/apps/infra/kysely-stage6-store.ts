@@ -235,83 +235,98 @@ export class KyselyStage6Store implements Stage6Store, PortalCheckPort {
     return runTx(
       this.db,
       'DEFAULT',
-      async (trx): Promise<SubmitResult> => {
-        const lock = await lockApplicationForPackIn(trx, applicationId);
-        if (lock === undefined || lock.applicantId !== applicantId) return { kind: 'NOT_FOUND' };
-        if (lock.status !== 'READY_TO_SUBMIT' && lock.status !== 'COLLECTING_DOCS')
-          return { kind: 'WRONG_STATUS', status: lock.status };
-        if (lock.openSwapDelta && lock.swapLockedAt === null) return { kind: 'OPEN_SWAP_DELTA' };
-        const open = await countOpenMandatoryIn(trx, applicationId);
-        if (open > 0) return { kind: 'CHECKLIST_OPEN', open };
-        if (input.receiptDocumentId !== undefined) {
-          const receipt = await trx
-            .selectFrom('vault.document')
-            .select('id')
-            .where('id', '=', input.receiptDocumentId)
-            .where('applicant_id', '=', applicantId)
-            .executeTakeFirst();
-          if (receipt === undefined) return { kind: 'RECEIPT_NOT_FOUND' };
-        }
-        const at = this.now();
-        const person = await trx
-          .selectFrom('identity.applicant')
-          .select('preferred_language')
-          .where('id', '=', applicantId)
-          .executeTakeFirst();
-        const locale: Locale =
-          person !== undefined && isLocale(person.preferred_language) ? person.preferred_language : 'en';
-        const app = await trx
-          .updateTable('apps.application')
-          .set({
-            status: 'SUBMITTED',
-            submitted_at: at,
-            swap_locked_at: sql<Date>`coalesce(swap_locked_at, ${at})`,
-            external_application_ref: input.externalApplicationRef ?? null,
-            receipt_document_id: input.receiptDocumentId ?? null,
-            updated_at: sql`now()`,
-          })
-          .where('id', '=', applicationId)
-          .returning([
-            'order_id',
-            'matched_profile_snapshot_json',
-            'sends_email_notifications',
-            'portal_reminders_enabled',
-          ])
-          .executeTakeFirstOrThrow();
-        await cancelTimersIn(trx, applicationId, ['DEADLINE_14D', 'DEADLINE_72H', 'APP_DEADLINE']);
-        const remind = !app.sends_email_notifications && app.portal_reminders_enabled;
-        if (remind) await this.armPortalCheckIn(trx, applicationId, 1, at);
-        // the WORM append is the LAST write: nothing after it can fail the transaction for a reason the chain would remember
-        await appendAttestationIn(trx, this.digester, {
-          id: this.ids.next(),
-          orderId: app.order_id,
-          kind: 'STAGE6_SUBMITTED',
-          items: [
-            {
-              application_id: applicationId,
-              snapshot_digest: this.digester.digest(
-                'matched_profile_snapshot',
-                app.matched_profile_snapshot_json ?? null,
-              ),
-              external_application_ref_digest:
-                input.externalApplicationRef === undefined
-                  ? null
-                  : this.digester.digest('external_application_ref', input.externalApplicationRef),
-            },
-          ],
-          locale,
-          signedAtUtc: at,
-          clientIp: evidence.clientIp,
-          userAgent: evidence.userAgent,
-          cardholderEmail: null,
-          guardianName: null,
-          guardianEmail: null,
-          vos55EmailDeliveredAt: null,
-        });
-        return { kind: 'SUBMITTED', submittedAt: at, remindersScheduled: remind };
-      },
+      (trx) => this.markSubmittedIn(trx, applicantId, applicationId, input, evidence),
       { lockTimeoutMs: 5000, retry: { maxAttempts: 3, backoffMs: 20 }, label: 'stage6-submit' },
     );
+  }
+
+  /**
+   * The submission itself, inside the CALLER's transaction: the student's own route runs it in `markSubmitted`'s, the admin plane's `mark-submitted` runs it in the admin's
+   * (so its audit row and the WORM attestation commit together). The gates, the writes and the append-last order are one definition.
+   */
+  async markSubmittedIn(
+    trx: Trx,
+    applicantId: string,
+    applicationId: string,
+    input: {
+      readonly externalApplicationRef: string | undefined;
+      readonly receiptDocumentId: string | undefined;
+    },
+    evidence: SubmitEvidence,
+  ): Promise<SubmitResult> {
+    const lock = await lockApplicationForPackIn(trx, applicationId);
+    if (lock === undefined || lock.applicantId !== applicantId) return { kind: 'NOT_FOUND' };
+    if (lock.status !== 'READY_TO_SUBMIT' && lock.status !== 'COLLECTING_DOCS')
+      return { kind: 'WRONG_STATUS', status: lock.status };
+    if (lock.openSwapDelta && lock.swapLockedAt === null) return { kind: 'OPEN_SWAP_DELTA' };
+    const open = await countOpenMandatoryIn(trx, applicationId);
+    if (open > 0) return { kind: 'CHECKLIST_OPEN', open };
+    if (input.receiptDocumentId !== undefined) {
+      const receipt = await trx
+        .selectFrom('vault.document')
+        .select('id')
+        .where('id', '=', input.receiptDocumentId)
+        .where('applicant_id', '=', applicantId)
+        .executeTakeFirst();
+      if (receipt === undefined) return { kind: 'RECEIPT_NOT_FOUND' };
+    }
+    const at = this.now();
+    const person = await trx
+      .selectFrom('identity.applicant')
+      .select('preferred_language')
+      .where('id', '=', applicantId)
+      .executeTakeFirst();
+    const locale: Locale =
+      person !== undefined && isLocale(person.preferred_language) ? person.preferred_language : 'en';
+    const app = await trx
+      .updateTable('apps.application')
+      .set({
+        status: 'SUBMITTED',
+        submitted_at: at,
+        swap_locked_at: sql<Date>`coalesce(swap_locked_at, ${at})`,
+        external_application_ref: input.externalApplicationRef ?? null,
+        receipt_document_id: input.receiptDocumentId ?? null,
+        updated_at: sql`now()`,
+      })
+      .where('id', '=', applicationId)
+      .returning([
+        'order_id',
+        'matched_profile_snapshot_json',
+        'sends_email_notifications',
+        'portal_reminders_enabled',
+      ])
+      .executeTakeFirstOrThrow();
+    await cancelTimersIn(trx, applicationId, ['DEADLINE_14D', 'DEADLINE_72H', 'APP_DEADLINE']);
+    const remind = !app.sends_email_notifications && app.portal_reminders_enabled;
+    if (remind) await this.armPortalCheckIn(trx, applicationId, 1, at);
+    // the WORM append is the LAST write: nothing after it can fail the transaction for a reason the chain would remember
+    await appendAttestationIn(trx, this.digester, {
+      id: this.ids.next(),
+      orderId: app.order_id,
+      kind: 'STAGE6_SUBMITTED',
+      items: [
+        {
+          application_id: applicationId,
+          snapshot_digest: this.digester.digest(
+            'matched_profile_snapshot',
+            app.matched_profile_snapshot_json ?? null,
+          ),
+          external_application_ref_digest:
+            input.externalApplicationRef === undefined
+              ? null
+              : this.digester.digest('external_application_ref', input.externalApplicationRef),
+        },
+      ],
+      locale,
+      signedAtUtc: at,
+      clientIp: evidence.clientIp,
+      userAgent: evidence.userAgent,
+      cardholderEmail: null,
+      guardianName: null,
+      guardianEmail: null,
+      vos55EmailDeliveredAt: null,
+    });
+    return { kind: 'SUBMITTED', submittedAt: at, remindersScheduled: remind };
   }
 
   async portalCheckState(applicationId: string): Promise<{ readonly wanted: boolean } | undefined> {
@@ -324,15 +339,14 @@ export class KyselyStage6Store implements Stage6Store, PortalCheckPort {
     return { wanted: a.status === 'SUBMITTED' && a.portal_reminders_enabled && !a.sends_email_notifications };
   }
 
-  async rearmPortalCheck(applicationId: string, n: number, from: Date): Promise<void> {
-    await runTx(this.db, 'DEFAULT', async (trx) => {
-      await this.armPortalCheckIn(trx, applicationId, n, from);
-    });
+  async rearmPortalCheck(applicationId: string, n: number, from: Date): Promise<boolean> {
+    return runTx(this.db, 'DEFAULT', (trx) => this.armPortalCheckIn(trx, applicationId, n, from));
   }
 
-  private async armPortalCheckIn(trx: Trx, applicationId: string, n: number, from: Date): Promise<void> {
+  /** `true` when this call created reminder `n` (a repeat of the same arm creates nothing). */
+  private async armPortalCheckIn(trx: Trx, applicationId: string, n: number, from: Date): Promise<boolean> {
     const runAt = new Date(from.getTime() + PORTAL_CHECK_MS);
-    await scheduleTimerIn(trx, this.ids, {
+    const created = await scheduleTimerIn(trx, this.ids, {
       kind: 'PORTAL_CHECK_7D',
       dedupeKey: `portal-check:${applicationId}:${n}`,
       targetId: applicationId,
@@ -344,6 +358,7 @@ export class KyselyStage6Store implements Stage6Store, PortalCheckPort {
       .set({ next_portal_reminder_at: runAt })
       .where('id', '=', applicationId)
       .execute();
+    return created;
   }
 
   setReminders(applicantId: string, applicationId: string, enabled: boolean): Promise<RemindersResult> {
@@ -391,7 +406,43 @@ export class KyselyStage6Store implements Stage6Store, PortalCheckPort {
     );
   }
 
-  decide(applicantId: string, applicationId: string, outcome: string): Promise<DecisionResult> {
+  /**
+   * F-32: the 1-tap mute, authorised by a signed token or a signed button (the caller proved the application, not a session). It mutes at once
+   * and for good whatever the status (idempotent), cancelling the pending `PORTAL_CHECK_7D` timers; an `outcome` is then applied through
+   * `decide` with `requireUndecided`: a token (a 30-day bearer in a mailbox) records an answer only on an application that has none, so it can
+   * neither replace a recorded answer nor re-decide a WAITLISTED one (that stays the signed-in applicant's call). The mute itself still applies.
+   */
+  async muteReminders(
+    applicationId: string,
+    outcome: 'ACCEPTED' | 'REJECTED' | undefined,
+  ): Promise<'MUTED' | 'NOT_FOUND'> {
+    const applicantId = await runTx(
+      this.db,
+      'DEFAULT',
+      async (trx): Promise<string | undefined> => {
+        const lock = await lockApplicationForPackIn(trx, applicationId);
+        if (lock === undefined) return undefined;
+        await trx
+          .updateTable('apps.application')
+          .set({ portal_reminders_enabled: false, next_portal_reminder_at: null, updated_at: sql`now()` })
+          .where('id', '=', applicationId)
+          .execute();
+        await cancelTimersIn(trx, applicationId, ['PORTAL_CHECK_7D']);
+        return lock.applicantId;
+      },
+      { lockTimeoutMs: 5000, retry: { maxAttempts: 3, backoffMs: 20 }, label: 'stage6-mute' },
+    );
+    if (applicantId === undefined) return 'NOT_FOUND';
+    if (outcome !== undefined) await this.decide(applicantId, applicationId, outcome, true);
+    return 'MUTED';
+  }
+
+  decide(
+    applicantId: string,
+    applicationId: string,
+    outcome: string,
+    requireUndecided = false,
+  ): Promise<DecisionResult> {
     return runTx(
       this.db,
       'DEFAULT',
@@ -409,6 +460,8 @@ export class KyselyStage6Store implements Stage6Store, PortalCheckPort {
         // a WAITLISTED answer is not final: the applicant may still be admitted or refused, so it can be decided again (TC-14 MEDIUM-3)
         const waitlisted = target.status === 'DECISION_RECEIVED' && target.decision_outcome === 'WAITLISTED';
         if (target.status !== 'SUBMITTED' && !waitlisted)
+          return { kind: 'WRONG_STATUS', status: target.status };
+        if (requireUndecided && target.decision_outcome !== null)
           return { kind: 'WRONG_STATUS', status: target.status };
         const at = this.now();
         await trx

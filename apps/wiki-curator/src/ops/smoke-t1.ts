@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { loadWikiCuratorConfig } from '@prometheus/config';
 import type { CrawlReport, UrlCrawlOutcome } from '@prometheus/contracts';
 import { openCrawlSession, openRuntime, type CuratorRuntime } from '../bootstrap.js';
-import { applySeed, parseSeed, readSeedFile } from '../seed/seed.js';
+import { applySeed, parseSeed, readSeedFile, seedPolicyFor } from '../seed/seed.js';
 
 /**
  * T1 Exit Gate 8 (`pnpm smoke:t1`): seeds the vault's 5-country seed file plus a local fixture target,
@@ -79,7 +79,7 @@ async function main(): Promise<void> {
   const runtime = await openRuntime(config);
   try {
     console.log(`[1/5] seed ${seedPath}`);
-    const vaultSeed = await readSeedFile(seedPath);
+    const vaultSeed = await readSeedFile(seedPath, seedPolicyFor(config));
     const vaultResult = await applySeed(runtime.repo, vaultSeed, runtime.ids);
     console.log(
       `      upserted allowlist=${vaultResult.allowlistUpserted} targets=${vaultResult.targetsUpserted}`,
@@ -124,7 +124,7 @@ async function main(): Promise<void> {
             },
           ],
         },
-        { nonDefaultPortHosts: new Set(config.crawler.localFixtureHosts) },
+        seedPolicyFor(config),
       ),
       runtime.ids,
     );

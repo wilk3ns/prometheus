@@ -16,8 +16,9 @@ export interface BlobEraserPort {
   listKeys(prefix: string): Promise<string[]>;
 }
 
-/** The two buckets of the vault (ADR-003): untrusted uploads, and the sanitised documents. */
+/** The three buckets of the vault (ADR-003): untrusted uploads, the sanitised documents, and the Stage 8 handover archives (F-16). */
 export interface VaultBlobs {
   readonly quarantine: BlobEraserPort;
   readonly cleanVault: BlobEraserPort;
+  readonly exports: BlobEraserPort;
 }

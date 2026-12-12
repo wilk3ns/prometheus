@@ -8,10 +8,15 @@ export class CanonicalJsonError extends Error {
  * non-finite numbers) are rejected rather than silently dropped, so hashes over the output are stable.
  */
 export function canonicalJson(value: unknown): string {
-  return serialize(value, '$');
+  return serialize(value, '$', 0);
 }
 
-function serialize(value: unknown, path: string): string {
+/** Deeper than any document this product hashes; a hostile nesting is refused with a typed error instead of overflowing the stack. */
+export const CANONICAL_JSON_MAX_DEPTH = 64;
+
+function serialize(value: unknown, path: string, depth: number): string {
+  if (depth > CANONICAL_JSON_MAX_DEPTH)
+    throw new CanonicalJsonError(`nesting deeper than ${CANONICAL_JSON_MAX_DEPTH} at ${path.slice(0, 40)}`);
   if (value === null) return 'null';
   switch (typeof value) {
     case 'boolean':
@@ -23,7 +28,7 @@ function serialize(value: unknown, path: string): string {
       return JSON.stringify(value);
     case 'object': {
       if (Array.isArray(value)) {
-        return `[${value.map((item, i) => serialize(item, `${path}[${i}]`)).join(',')}]`;
+        return `[${value.map((item, i) => serialize(item, `${path}[${i}]`, depth + 1)).join(',')}]`;
       }
       if (value instanceof Date) return JSON.stringify(value.toISOString());
       const proto: unknown = Object.getPrototypeOf(value);
@@ -33,7 +38,7 @@ function serialize(value: unknown, path: string): string {
       const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) =>
         a < b ? -1 : a > b ? 1 : 0,
       );
-      return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${serialize(v, `${path}.${k}`)}`).join(',')}}`;
+      return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${serialize(v, `${path}.${k}`, depth + 1)}`).join(',')}}`;
     }
     default:
       throw new CanonicalJsonError(`unsupported ${typeof value} at ${path}`);

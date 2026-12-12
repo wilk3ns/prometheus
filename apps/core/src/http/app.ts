@@ -1,9 +1,6 @@
-import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
-import { getConnInfo } from '@hono/node-server/conninfo';
-import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
-import { AdmissionSeason, ApiError, ApplicantMatchInput, Iso2 } from '@prometheus/contracts';
+import { AdmissionSeason, ApplicantMatchInput, Iso2 } from '@prometheus/contracts';
 import type { EdgeContextPort } from '@prometheus/infra-ports';
 import {
   commerceRoutes,
@@ -15,6 +12,7 @@ import {
 import {
   authenticate,
   identityRoutes,
+  type SignedInHook,
   idempotency,
   isProfileGateExempt,
   requireCompletedProfile,
@@ -24,7 +22,7 @@ import {
   type IdentityStore,
   type ProfileService,
 } from '../modules/identity/index.js';
-import { applicationRoutes, type Stage6Service } from '../modules/apps/index.js';
+import { applicationRoutes, type CorrectionService, type Stage6Service } from '../modules/apps/index.js';
 import { intakeRoutes, type IntakeService, type VoiceWebhooks } from '../modules/intake/index.js';
 import {
   matchingRoutes,
@@ -33,8 +31,8 @@ import {
   type ProgramListingPort,
 } from '../modules/matching/index.js';
 import { readBody, readQuery } from './body.js';
-import type { AppContext, AppEnv, RouteSpec } from './context.js';
-import { apiErrorOf, problemResponse } from './problem.js';
+import { installCommonHttp } from './common.js';
+import type { AppEnv, RouteSpec } from './context.js';
 import { RouteTable } from './route-table.js';
 
 /**
@@ -79,8 +77,13 @@ export interface AppDeps {
   readonly edge: EdgeContextPort;
   /** Stage 6 guided self-submission (`/applications`, ENG-T5 5.4). */
   readonly stage6: Stage6Service;
+  readonly corrections: CorrectionService;
   /** The vault routes (documents, essay review); built by the vault wiring (503 when the pipeline is not composed). */
   readonly vaultRoutes: readonly RouteSpec[];
+  readonly msgRoutes: readonly RouteSpec[];
+  readonly counselorRoutes: readonly RouteSpec[];
+  readonly feedbackRoutes: readonly RouteSpec[];
+  readonly telemetry: { routes(): readonly RouteSpec[]; onSignedIn: SignedInHook };
   /** Local-profile-only routes contributed by the dev composition (e.g. driving stripe-fake); ignored otherwise. */
   readonly devRoutes?: readonly RouteSpec[];
 }
@@ -91,38 +94,9 @@ export interface BuiltApp {
   readonly fetch: Hono<AppEnv>['fetch'];
 }
 
-function clientIp(c: AppContext, header: string | undefined): string | undefined {
-  if (header !== undefined) {
-    const v = c.req.header(header)?.split(',')[0]?.trim();
-    return v === undefined || v === '' ? undefined : v.slice(0, 64);
-  }
-  try {
-    return getConnInfo(c).remote.address;
-  } catch {
-    return undefined; // in-process requests (tests) have no socket
-  }
-}
-
 export function buildApp(deps: AppDeps): BuiltApp {
   const app = new Hono<AppEnv>();
-  app.use(async (c, next) => {
-    const traceId = randomUUID();
-    c.set('traceId', traceId);
-    c.set('clientIp', clientIp(c, deps.clientIpHeader));
-    c.set('auth', undefined);
-    await next();
-    c.header('x-trace-id', traceId);
-  });
-  app.onError((error, c) => {
-    const typed = apiErrorOf(error);
-    if (typed !== undefined) return problemResponse(c, typed);
-    if (error instanceof HTTPException && error.status === 413) {
-      return problemResponse(c, new ApiError('PAYLOAD_TOO_LARGE'));
-    }
-    console.error(JSON.stringify({ event: 'UNHANDLED_ERROR', error: error.name, traceId: c.get('traceId') }));
-    return problemResponse(c, new ApiError('INTERNAL'));
-  });
-  app.notFound((c) => problemResponse(c, new ApiError('NOT_FOUND')));
+  installCommonHttp(app, deps.clientIpHeader);
 
   app.get('/healthz', (c) => c.json({ status: 'ok' }));
 
@@ -133,11 +107,15 @@ export function buildApp(deps: AppDeps): BuiltApp {
     isProfileGateExempt,
   });
   for (const spec of [
-    ...identityRoutes(deps.auth, deps.profile),
+    ...identityRoutes(deps.auth, deps.profile, deps.telemetry.onSignedIn),
     ...intakeRoutes(deps.intake, deps.webhooks),
     ...matchingRoutes(deps.matches),
-    ...applicationRoutes(deps.stage6),
+    ...applicationRoutes(deps.stage6, deps.corrections),
     ...deps.vaultRoutes,
+    ...deps.msgRoutes,
+    ...deps.counselorRoutes,
+    ...deps.feedbackRoutes,
+    ...deps.telemetry.routes(),
     ...commerceRoutes({
       checkout: deps.commerce.checkout,
       pay: deps.commerce.pay,

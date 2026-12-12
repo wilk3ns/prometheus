@@ -1,6 +1,5 @@
 import type { ConsentKind, Locale, OidcProvider } from '@prometheus/contracts';
-import type { DB } from '@prometheus/db';
-import type { Transaction } from 'kysely';
+import type { TxScope } from '@prometheus/db';
 import type { ConsentToRecord } from '../domain/profile-completion.js';
 
 /** Persistence ports of the identity module (implemented in ../infra over the app_core connection). */
@@ -156,6 +155,8 @@ export interface IdentityStore {
   completeProfile(write: CompletionWrite): Promise<boolean>;
   updateProfile(applicantId: string, patch: ProfilePatch): Promise<ApplicantRow | undefined>;
   appendConsents(applicantId: string, records: readonly ConsentRecordWrite[]): Promise<void>;
+  /** The analytics switch (`analytics_opt_out`): the person's own flag, written only here; the telemetry engine reads it. False when the applicant is gone. */
+  setAnalyticsOptOut(applicantId: string, optOut: boolean): Promise<boolean>;
   /** Latest consent record of `kind` (append-only history; the newest decides). */
   latestConsent(applicantId: string, kind: ConsentKind): Promise<{ readonly granted: boolean } | undefined>;
   setTelegramLink(applicantId: string, tokenSha256: string, expiresAt: Date): Promise<void>;
@@ -166,11 +167,11 @@ export interface IdentityStore {
    * purge the applicant's OTP challenges (no FK: matched by email HMAC, HIGH-4), then
    * `SELECT identity.delete_account_cascade($id)` (SECURITY DEFINER, S1); true when a row was deleted.
    */
-  eraseIn(trx: Transaction<DB>, applicantId: string): Promise<boolean>;
+  eraseIn(tx: TxScope, applicantId: string): Promise<boolean>;
   /**
    * U-T4-1: applicants whose erasure request is PAUSED (`first_deletion_requested_at` set: the GDPR Art. 12(3) clock is
-   * running), oldest first (keyset order: request time, then id), the page after `after`. Served by
-   * `idx_applicant_pending_deletion`.
+   * running), oldest first (keyset order: request time truncated to the millisecond a `Date` cursor can carry, then id), the
+   * page after `after`; every request is returned exactly once per walk. Scans `idx_applicant_pending_deletion` (the paused set is small).
    */
   listPendingDeletion(limit: number, after?: PendingDeletion): Promise<PendingDeletion[]>;
   /** U-T4-1 escape hatch: withdraws the request (`deletion_requested_at` and `first_deletion_requested_at` -> NULL); false when none was pending. */
@@ -193,6 +194,15 @@ export interface IdempotencyStore {
 export interface AccountCleanupHook {
   readonly name: string;
   run(applicantId: string): Promise<void>;
+}
+
+/**
+ * A module that owns personal data identity must not know about (e.g. the e-mail outbox's sealed addresses) and that has to act INSIDE the
+ * erasure transaction, BEFORE the account cascade (TC-26 section 1). Runs under the eraser's locks; a failure rolls the erasure back.
+ */
+export interface ErasureParticipant {
+  readonly name: string;
+  runIn(tx: TxScope, applicantId: string): Promise<void>;
 }
 
 /** An erasure request paused by a D3a block: the GDPR Art. 12(3) clock started at `firstRequestedAt`. */
@@ -227,7 +237,7 @@ export interface AccountEraser {
    * request the user withdrew meanwhile answers a typed 409 `STATE_CONFLICT` and nothing is marked or erased.
    */
   prepare(applicantId: string, options?: { readonly requirePending: boolean }): Promise<void>;
-  finalize(applicantId: string, erase: (trx: Transaction<DB>) => Promise<boolean>): Promise<boolean>;
+  finalize(applicantId: string, erase: (tx: TxScope) => Promise<boolean>): Promise<boolean>;
 }
 
 /** Access-token issuer (ES256 JWT, aud=app, 15 min). */

@@ -25,6 +25,7 @@ import {
  */
 const SPEC_EXEMPTIONS = [
   'POST /api/v1/account/delete-cancel', // ENG-T5 U-T4-1
+  'PATCH /api/v1/me/privacy', // ENG-T6 M-B2: the analytics opt-out belongs to the person, not to a completed profile (architect to confirm)
   'POST /api/v1/auth/*',
   'GET /api/v1/auth/sessions',
   'DELETE /api/v1/auth/sessions/:id',
@@ -57,6 +58,11 @@ describe('[T3-G4] profile gate, EU-27 block, <18 minor ack, route-table fitness'
     );
     return Object.fromEntries(Object.entries(rows[0] ?? {}).map(([k, v]) => [k, Number(v)]));
   }
+
+  it('[T6-M-C1][TC-19 F-04] fitness: the public core registers no /api/v1/admin route (the ops-api process owns them all)', () => {
+    expect(h.built.routes.list().filter((r) => r.path.startsWith('/api/v1/admin'))).toEqual([]);
+    expect(h.app.routes.filter((r) => r.path.startsWith('/api/v1/admin'))).toEqual([]);
+  });
 
   it('fitness: the exemption list is exactly the spec list, and every other aud=app route is gated', () => {
     expect(PROFILE_GATE_EXEMPTIONS.map((e) => `${e.method} ${e.path}`).sort()).toEqual(

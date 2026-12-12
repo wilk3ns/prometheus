@@ -22,6 +22,9 @@ export type NodeDepth = 'BASELINE' | 'DEEP_VERIFIED' | 'QUARANTINED';
 
 export interface NodeRef {
   readonly layer: BlueprintLayer;
+  /** Wiki row id; never a node key; becomes durable only via `toWikiNodeRef` (the app layer mints it: the domain imports nothing durable). */
+  readonly nodeId: string;
+  /** The composite node key (it encodes citizenship and diploma for some layers): used inside step closures only, never persisted. */
   readonly nodeKey: string;
   readonly version: number;
   readonly depth: NodeDepth;
@@ -73,6 +76,8 @@ export interface BlueprintSources {
   readonly spec: {
     readonly degreeLevel: string;
     readonly instructionLanguage: string;
+    /** `program_season_spec.tuition_annual_eur`: the Wiki's non-EU / CIS annual tuition (int EUR per year). */
+    readonly tuitionAnnualEur: number;
     readonly closeAt: string;
     readonly qualifiedDocsDeadlineAt: string | null;
     readonly minGpa100: number | null;
@@ -159,6 +164,10 @@ export interface BlueprintPayload {
     readonly program: {
       readonly degree_level: string;
       readonly instruction_language: string;
+      /** Absent (`null`) in a blueprint compiled before compiler version 7: WF-02 then reports `FACTS_MISSING`, never guesses. */
+      readonly tuition_annual_eur: number | null;
+      /** ISO 639-1 languages in which a prior degree needs no translation (`program_requirements_json.accepted_languages_without_translation`). */
+      readonly translation_waiver_languages: readonly string[];
       readonly app_window_close_at: string;
       readonly qualified_docs_deadline_at: string | null;
       readonly min_gpa_100: number | null;
@@ -175,7 +184,11 @@ export interface BlueprintPayload {
   readonly portal: { readonly portal_url: string | null; readonly sends_email_notifications: boolean };
   readonly documents: readonly BlueprintDocument[];
   readonly minor_consents: ReadonlyArray<
-    MinorConsentFact & { readonly source: 'ORIGIN' | 'UNIVERSITY' | 'CITY' }
+    MinorConsentFact & {
+      readonly source: 'ORIGIN' | 'UNIVERSITY' | 'CITY';
+      /** When the consent form is due (TC-18 7): NFZ / NAWA guardian forms are presented on arrival, every other one gates submission. */
+      readonly phase: DocumentPhase;
+    }
   >;
 }
 
@@ -184,7 +197,18 @@ export interface BlueprintPayload {
  * compiler version): a change to what the compiler emits from the SAME Wiki nodes must bump this constant, or stale artifacts are
  * served. The golden fingerprint test pins the compile output next to this value and fails until both move together.
  */
-export const BLUEPRINT_COMPILER_VERSION = 5 as const;
+export const BLUEPRINT_COMPILER_VERSION = 7 as const;
+
+/**
+ * Minor-consent forms that are presented IN PERSON on arrival, so they never gate READY_TO_SUBMIT (TC-18 7, product ruling H-3).
+ * A consent code not listed here stays a SUBMISSION-phase document: it fails closed (the document gates).
+ */
+export const MINOR_CONSENT_PHASE: Readonly<Record<string, DocumentPhase>> = {
+  NFZ_PARENT_CONSENT: 'ON_ARRIVAL',
+  NAWA_SYRENA_GUARDIAN_DECLARATION: 'ON_ARRIVAL',
+};
+
+const consentPhaseOf = (code: string): DocumentPhase => MINOR_CONSENT_PHASE[code] ?? 'SUBMISSION';
 
 export interface BlueprintArtifact {
   /** `{season}:{program_id}:{citizenship}:{diploma_origin}:{diploma_type}` */
@@ -214,6 +238,19 @@ export function versionsOf(refs: readonly NodeRef[]): Readonly<Record<string, nu
 
 export function versionsHashOf(versions: Readonly<Record<string, number>>): string {
   return sha256Hex(canonicalJson(versions));
+}
+
+/**
+ * `program_requirements_json.accepted_languages_without_translation` (architect ruling 2): the languages a prior degree may be written in
+ * without a translation. Untrusted shape: anything but an array of at most 10 two-letter codes is no waiver at all (fails closed).
+ */
+export function translationWaiverLanguagesOf(
+  programRequirements: Readonly<Record<string, unknown>>,
+): string[] {
+  const raw = programRequirements['accepted_languages_without_translation'];
+  if (!Array.isArray(raw) || raw.length > 10) return [];
+  const codes = raw.filter((x): x is string => typeof x === 'string' && /^[a-z]{2}$/.test(x));
+  return codes.length === raw.length ? [...new Set(codes)].sort() : [];
 }
 
 /** The caps every document of a program inherits (`program_requirements_json.upload_caps`), when it states any. */
@@ -314,15 +351,17 @@ export function extractDocuments(requirements: Readonly<Record<string, unknown>>
 export function compileBlueprint(sources: BlueprintSources): BlueprintArtifact {
   const notVerified = sources.refs.filter((r) => r.depth !== 'DEEP_VERIFIED');
   if (notVerified.length > 0)
-    throw new BlueprintCompileError(
-      `refusing to compile from ${notVerified.map((r) => `${r.layer}:${r.nodeKey}=${r.depth}`).join(', ')}`,
-    );
+    throw new BlueprintCompileError('refusing to compile from a node that is not DEEP_VERIFIED');
   const { spec, university, origin, city, housing } = sources;
   const versionsJson = versionsOf(sources.refs);
   const consents: BlueprintPayload['minor_consents'] = [
-    ...origin.minorConsents.map((c) => ({ ...c, source: 'ORIGIN' as const })),
-    ...university.minorConsents.map((c) => ({ ...c, source: 'UNIVERSITY' as const })),
-    ...city.minorConsents.map((c) => ({ ...c, source: 'CITY' as const })),
+    ...origin.minorConsents.map((c) => ({ ...c, source: 'ORIGIN' as const, phase: consentPhaseOf(c.code) })),
+    ...university.minorConsents.map((c) => ({
+      ...c,
+      source: 'UNIVERSITY' as const,
+      phase: consentPhaseOf(c.code),
+    })),
+    ...city.minorConsents.map((c) => ({ ...c, source: 'CITY' as const, phase: consentPhaseOf(c.code) })),
   ];
   const payload: BlueprintPayload = {
     payload_version: 1,
@@ -360,6 +399,8 @@ export function compileBlueprint(sources: BlueprintSources): BlueprintArtifact {
       program: {
         degree_level: spec.degreeLevel,
         instruction_language: spec.instructionLanguage,
+        tuition_annual_eur: spec.tuitionAnnualEur,
+        translation_waiver_languages: translationWaiverLanguagesOf(spec.programRequirements),
         app_window_close_at: spec.closeAt,
         qualified_docs_deadline_at: spec.qualifiedDocsDeadlineAt,
         min_gpa_100: spec.minGpa100,
@@ -411,7 +452,7 @@ export function checklistFor(payload: BlueprintPayload, isMinor: boolean): Check
       items.set(c.code, {
         requirement_code: c.code,
         is_mandatory: true,
-        phase: 'SUBMISSION',
+        phase: c.phase,
         constraints: {},
       });
     }

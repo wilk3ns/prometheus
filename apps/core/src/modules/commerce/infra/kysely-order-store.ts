@@ -10,6 +10,7 @@ import {
 import type { ClockPort, IdGen } from '@prometheus/kernel';
 import { sql, type Transaction } from 'kysely';
 import { cancelTimersIn, scheduleTimerIn } from '../../apps/index.js';
+import { baselineColumnsIn } from './material-baseline.js';
 import { appendAttestationIn, appendVatEvidenceIn, type FieldDigester } from '../../compliance/index.js';
 import {
   catalogKey,
@@ -259,7 +260,7 @@ export class KyselyOrderStore implements OrderStore {
     });
   }
 
-  private async insertItemsIn(trx: Trx, orderId: string, cart: PricedCart): Promise<void> {
+  private async insertItemsIn(trx: Trx, orderId: string, buyerId: string, cart: PricedCart): Promise<void> {
     for (const [i, line] of cart.priced.lines.entries()) {
       const facts = cart.lines[i];
       if (facts === undefined) throw new Error('priced line without catalog facts');
@@ -277,6 +278,8 @@ export class KyselyOrderStore implements OrderStore {
           effective_cash_eur_cents: line.effectiveCash.toString(),
           // L-2: the entitled value is what the item is worth to the customer, whatever backs it (cash or credit)
           entitled_value_eur_cents: line.effectiveCash.toString(),
+          // ruling 1: what the buyer was shown, frozen with the item (all four columns or none)
+          ...(await baselineColumnsIn(trx, facts, buyerId)),
         })
         .execute();
     }
@@ -421,7 +424,7 @@ export class KyselyOrderStore implements OrderStore {
         })
         .execute();
       // a SWAP_DELTA order has no items: the new item and application are created when it is PAID (T-PAID rule 10)
-      if (swap === undefined) await this.insertItemsIn(trx, orderId, priced.cart);
+      if (swap === undefined) await this.insertItemsIn(trx, orderId, request.buyer.applicantId, priced.cart);
       await reserveAllocationsIn(trx, this.ids, orderId, priced.cart.priced.allocations);
       if (parent) {
         if (request.linkTokenSha256 === null) throw new Error('a parent order needs a link token hash');
@@ -585,10 +588,18 @@ export class KyselyOrderStore implements OrderStore {
   }
 
   async findLink(tokenSha256: string): Promise<PayLinkView | undefined> {
+    return this.linkWhere('token_sha256', tokenSha256);
+  }
+
+  async findLinkById(linkId: string): Promise<PayLinkView | undefined> {
+    return this.linkWhere('id', linkId);
+  }
+
+  private async linkWhere(column: 'token_sha256' | 'id', value: string): Promise<PayLinkView | undefined> {
     const r = await this.db
       .selectFrom('commerce.parent_pay_link')
       .select(['id', 'order_id', 'status', 'expires_at'])
-      .where('token_sha256', '=', tokenSha256)
+      .where(column, '=', value)
       .executeTakeFirst();
     return r === undefined
       ? undefined

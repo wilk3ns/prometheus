@@ -101,6 +101,6 @@ export interface Stage6Store {
 export interface PortalCheckPort {
   /** `undefined` when the application is gone (erased). */
   portalCheckState(applicationId: string): Promise<{ readonly wanted: boolean } | undefined>;
-  /** Arms reminder `n`; its dedupe key makes a second call a no-op. */
-  rearmPortalCheck(applicationId: string, n: number, from: Date): Promise<void>;
+  /** Arms reminder `n`; its dedupe key makes a second call a no-op. `true` when THIS call armed it (the handler's once-only marker). */
+  rearmPortalCheck(applicationId: string, n: number, from: Date): Promise<boolean>;
 }

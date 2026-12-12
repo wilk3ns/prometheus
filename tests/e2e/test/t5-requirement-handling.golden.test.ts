@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   checklistFor,
   extractDocuments,
+  MINOR_CONSENT_PHASE,
   mandatoryFor,
   phaseOf,
   type BlueprintPayload,
@@ -15,10 +16,10 @@ import { readGoldenPlan } from '../../../apps/wiki-curator/src/curator/golden-im
 import { goldenPath } from './support/golden.js';
 
 /**
- * [T5-M-C][TC-15 Q3.2, H-2, H-3] the REAL golden records, read the way the curator imports them: the requirement code -> handling kind of
+ * [T5-M-C][TC-15 Q3.2, H-2, H-3][T6 TC-18 3.2] the REAL golden records, read the way the curator imports them: the requirement code -> handling kind of
  * every document of both programmes (a new code fails the snapshot until a human classifies it), the PoliMi documents of
  * `application_documents[]` with their entry-level limits, and the phase / mandatory_if rules on the real WUT checklist.
- * Control (stated, run in this file): a handlingOf that answered GENERAL for everything fails the snapshot.
+ * Control (stated, run in this file): a handlingOf that answered GENERAL_VLM for everything fails the snapshot.
  */
 const spec = (
   file: 'golden-polimi-msc-cse-2027.json' | 'golden-wut-bsc-cs-2027.json',
@@ -34,46 +35,46 @@ const POLIMI = extractDocuments(spec('golden-polimi-msc-cse-2027.json'));
 const wutPlan = await readGoldenPlan(goldenPath('golden-wut-bsc-cs-2027.json'));
 
 describe('[TC-15 Q3.2] the golden requirement codes and how the vault handles them', () => {
-  it('WUT snapshot: exactly one PASSPORT, the photo is PORTRAIT_PHOTO, visa / medical are SENSITIVE_WITHHELD', () => {
+  it('WUT snapshot: exactly one PASSPORT, the photo is PORTRAIT_PHOTO, visa and consents are HUMAN_ONLY, medical is HEALTH_ART9', () => {
     expect(kinds(WUT)).toEqual({
-      ALL_ORIGINAL_DOCS_AND_VISA: 'SENSITIVE_WITHHELD',
-      APP_FEE_PROOF_85_PLN: 'GENERAL',
-      ELIGIBILITY_STATEMENT: 'GENERAL',
-      ENGLISH_B2_CERTIFICATE: 'GENERAL',
-      HAGUE_APOSTILLE_ON_ATTESTAT: 'GENERAL',
-      HIGH_SCHOOL_CERT_FINAL: 'GENERAL',
-      MINOR_PARENTAL_CONSENT_WUT: 'GENERAL',
-      NAWA_RECOGNITION_STATEMENT: 'GENERAL',
-      OCCUPATIONAL_MEDICAL_EXAM: 'SENSITIVE_WITHHELD',
-      ONLINE_ENTRANCE_INTERVIEW_PASS: 'GENERAL',
+      ALL_ORIGINAL_DOCS_AND_VISA: 'HUMAN_ONLY',
+      APP_FEE_PROOF_85_PLN: 'GENERAL_VLM',
+      ELIGIBILITY_STATEMENT: 'GENERAL_VLM',
+      ENGLISH_B2_CERTIFICATE: 'HUMAN_ONLY',
+      HAGUE_APOSTILLE_ON_ATTESTAT: 'GENERAL_VLM',
+      HIGH_SCHOOL_CERT_FINAL: 'GENERAL_VLM',
+      MINOR_PARENTAL_CONSENT_WUT: 'HUMAN_ONLY',
+      NAWA_RECOGNITION_STATEMENT: 'GENERAL_VLM',
+      OCCUPATIONAL_MEDICAL_EXAM: 'HEALTH_ART9',
+      ONLINE_ENTRANCE_INTERVIEW_PASS: 'GENERAL_VLM',
       PASSPORT: 'PASSPORT',
       PASSPORT_PHOTO: 'PORTRAIT_PHOTO',
-      TRANSCRIPT_OF_RECORDS: 'GENERAL',
-      TUITION_WIRE_RECEIPT: 'GENERAL',
+      TRANSCRIPT_OF_RECORDS: 'GENERAL_VLM',
+      TUITION_WIRE_RECEIPT: 'GENERAL_VLM',
     });
     expect(Object.values(kinds(WUT)).filter((k) => k === 'PASSPORT')).toHaveLength(1);
-    expect(sandboxDeclaredType('PASSPORT')).toBe('PASSPORT_BIO');
+    expect(sandboxDeclaredType('PASSPORT', handlingOf('PASSPORT'))).toBe('PASSPORT_BIO');
   });
 
   it('PoliMi snapshot (H-2: the 10 documents of application_documents[]): CV and the letter are TEXT, no passport slot', () => {
     expect(kinds(POLIMI)).toEqual({
-      BACHELOR_DIPLOMA_OR_ENROLLMENT: 'GENERAL',
-      BACHELOR_TRANSCRIPT: 'GENERAL',
-      CGPA_STATEMENT: 'GENERAL',
-      COURSE_DESCRIPTIONS_SYLLABUS: 'GENERAL',
+      BACHELOR_DIPLOMA_OR_ENROLLMENT: 'GENERAL_VLM',
+      BACHELOR_TRANSCRIPT: 'GENERAL_VLM',
+      CGPA_STATEMENT: 'GENERAL_VLM',
+      COURSE_DESCRIPTIONS_SYLLABUS: 'GENERAL_VLM',
       CV_RESUME: 'TEXT',
-      ENGLISH_CERT_OR_EMI_LETTER: 'GENERAL',
-      GRE_GENERAL: 'GENERAL',
+      ENGLISH_CERT_OR_EMI_LETTER: 'HUMAN_ONLY',
+      GRE_GENERAL: 'GENERAL_VLM',
       MOTIVATION_LETTER: 'TEXT',
-      OFFICIAL_TRANSLATION_DEGREE_TRANSCRIPT: 'GENERAL',
-      RECOMMENDATION_LETTER: 'GENERAL',
+      OFFICIAL_TRANSLATION_DEGREE_TRANSCRIPT: 'GENERAL_VLM',
+      RECOMMENDATION_LETTER: 'GENERAL_VLM',
     });
     expect(POLIMI).toHaveLength(10);
   });
 
-  it('CONTROL: a handlingOf that answered GENERAL for everything fails both snapshots (the passport would be judged as a transcript)', () => {
-    const lazy = (): ReturnType<typeof handlingOf> => ({ kind: 'GENERAL', allowed: undefined });
-    expect(kinds(WUT, lazy)['PASSPORT']).toBe('GENERAL');
+  it('CONTROL: a handlingOf that answered GENERAL_VLM for everything fails both snapshots (the passport would be judged as a transcript)', () => {
+    const lazy = (): ReturnType<typeof handlingOf> => ({ kind: 'GENERAL_VLM', expected: [] });
+    expect(kinds(WUT, lazy)['PASSPORT']).toBe('GENERAL_VLM');
     expect(kinds(WUT, lazy)['PASSPORT']).not.toBe(kinds(WUT)['PASSPORT']);
     expect(kinds(POLIMI, lazy)['CV_RESUME']).not.toBe(kinds(POLIMI)['CV_RESUME']);
   });
@@ -122,10 +123,18 @@ describe('[H-3] phases and conditional mandatory documents on the real WUT check
         ),
     );
     expect(consents.map((c) => c['code'])).toContain('MINOR_PARENTAL_CONSENT_WUT');
-    const payloadOf = (list: Array<Record<string, unknown>>) =>
+    // the compile writes each consent's phase from MINOR_CONSENT_PHASE; `phases` lets a control compile with an empty table
+    const payloadOf = (
+      list: Array<Record<string, unknown>>,
+      phases: Readonly<Record<string, string>> = MINOR_CONSENT_PHASE,
+    ) =>
       ({
         documents: WUT,
-        minor_consents: list.map((c) => ({ ...c, source: 'UNIVERSITY' })),
+        minor_consents: list.map((c) => ({
+          ...c,
+          source: 'UNIVERSITY',
+          phase: phases[String(c['code'])] ?? 'SUBMISSION',
+        })),
       }) as unknown as BlueprintPayload;
     const items = (isMinor: boolean, list = consents) => checklistFor(payloadOf(list), isMinor);
     const gates = (isMinor: boolean, list = consents): string[] =>
@@ -144,8 +153,19 @@ describe('[H-3] phases and conditional mandatory documents on the real WUT check
       }),
     ]);
     expect(gates(true)).not.toContain('MINOR_PARENTAL_CONSENT_WUT');
-    // the consents the ruling did not touch keep gating: city (NFZ) and origin (SYRENA) are not program document entries
-    expect(gates(true)).toContain('NFZ_PARENT_CONSENT');
+    // [H7: superseded by TC-18 7 / H-3] NFZ (city) and NAWA SYRENA (origin) are presented on arrival too: neither gates, both are mandatory for a minor
+    expect(gates(true)).not.toContain('NFZ_PARENT_CONSENT');
+    expect(gates(true)).not.toContain('NAWA_SYRENA_GUARDIAN_DECLARATION');
+    for (const code of ['NFZ_PARENT_CONSENT', 'NAWA_SYRENA_GUARDIAN_DECLARATION'])
+      expect(items(true)).toContainEqual(
+        expect.objectContaining({ requirement_code: code, is_mandatory: true, phase: 'ON_ARRIVAL' }),
+      );
+    // CONTROL: with an empty phase table both gate the submission (the previous behaviour)
+    const noTable = checklistFor(payloadOf(consents, {}), true)
+      .filter((i) => i.is_mandatory && i.phase === 'SUBMISSION')
+      .map((i) => i.requirement_code);
+    expect(noTable).toContain('NFZ_PARENT_CONSENT');
+    expect(noTable).toContain('NAWA_SYRENA_GUARDIAN_DECLARATION');
     // an adult: the single item exists (it is a program document) and is not mandatory; no other consent item
     expect(consentItems(false)).toEqual([
       expect.objectContaining({ requirement_code: 'MINOR_PARENTAL_CONSENT_WUT', is_mandatory: false }),

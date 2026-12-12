@@ -38,7 +38,10 @@ describe('[T2-G6][T2-G7] golden import -> 8 Slice Cards -> $0 matching (Profiles
       const plan = await readGoldenPlan(goldenPath(file));
       cards.push(...(await importGolden({ ...services, clock: curator.clock, isAllowlisted }, plan)).cards);
     }
-    core = await openDevRuntime(loadCoreConfig(process.env), loadAiConfig(process.env));
+    core = await openDevRuntime(
+      loadCoreConfig({ ...process.env, MAIL_FAKE_EVENTS: 'off' }),
+      loadAiConfig(process.env),
+    );
   });
 
   afterAll(async () => {

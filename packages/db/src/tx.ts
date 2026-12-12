@@ -37,10 +37,10 @@ export interface TxOptions {
   /** Retries serialization failures and deadlocks (40001 / 40P01) of the whole unit of work. */
   readonly retry?: TxRetry;
   /**
-   * Ops CLI only: `SET LOCAL ROLE ops_admin` right after the timeouts and BEFORE L0 (consult item 3 order). The login
+   * Ops CLI (`ops_admin`) and the telemetry drain (`telemetry_writer`, whose login holds no privilege of its own): `SET LOCAL ROLE <role>` right after the timeouts and BEFORE L0 (consult item 3 order). The login
    * role's own settings still apply (SET ROLE does not load role settings); the role name is a closed literal.
    */
-  readonly localRole?: 'ops_admin';
+  readonly localRole?: 'ops_admin' | 'telemetry_writer';
   /** A stable, PII-free name of the unit of work, carried by the `TX_RETRIES_EXHAUSTED` P1 log (consult-2 Q5). */
   readonly label?: string;
 }

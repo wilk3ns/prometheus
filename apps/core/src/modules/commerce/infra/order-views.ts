@@ -2,6 +2,8 @@ import type { AzVatRegime, CloseReason, OrderStatus, PricingCatalog } from '@pro
 import type { DB } from '@prometheus/db';
 import type { Selectable } from 'kysely';
 import type { OrderItemView, OrderView, QuoteInputs } from '../app/ports.js';
+import { REFUND_KINDS } from '../domain/obligations.js';
+import { refundStateOf, type RefundLegFacts } from '../domain/refund-state.js';
 import type { Executor } from './commerce-reads.js';
 
 /** Row <-> view mapping of `commerce."order"` / `order_item` and the frozen quote inputs (shared by the stores). */
@@ -71,7 +73,7 @@ export function inputsFromJson(v: unknown): QuoteInputs {
   };
 }
 
-export function toItemView(r: ItemDb): OrderItemView {
+export function toItemView(r: ItemDb, legs: readonly RefundLegFacts[] = []): OrderItemView {
   return {
     id: r.id,
     programId: r.program_id,
@@ -84,10 +86,15 @@ export function toItemView(r: ItemDb): OrderItemView {
     refunded: BigInt(r.refunded_eur_cents),
     itemStatus: r.item_status,
     scenarioAChoicePending: r.scenario_a_choice_pending,
+    refundState: refundStateOf(legs),
   };
 }
 
-export function toOrderView(o: OrderDb, items: readonly ItemDb[]): OrderView {
+export function toOrderView(
+  o: OrderDb,
+  items: readonly ItemDb[],
+  legsByItem: ReadonlyMap<string, readonly RefundLegFacts[]> = new Map(),
+): OrderView {
   return {
     id: o.id,
     orderRef: o.order_ref,
@@ -124,7 +131,7 @@ export function toOrderView(o: OrderDb, items: readonly ItemDb[]): OrderView {
     createdAt: o.created_at,
     paidAt: o.paid_at,
     vos55DeliveredAt: o.vos_55_email_delivered_at,
-    items: items.map(toItemView),
+    items: items.map((i) => toItemView(i, legsByItem.get(i.id))),
   };
 }
 
@@ -150,5 +157,27 @@ export async function loadOrder(ex: Executor, id: string): Promise<OrderView | u
     .orderBy('created_at')
     .orderBy('id')
     .execute();
-  return toOrderView(o, items);
+  // an order with no item yet (a SWAP_DELTA order is built in steps) has no refund leg to read; `IN ()` would not be valid SQL anyway
+  const legs =
+    items.length === 0
+      ? []
+      : await ex
+          .selectFrom('commerce.settlement_obligation')
+          .select(['order_item_id', 'kind', 'status', 'ops_resolution'])
+          .where(
+            'order_item_id',
+            'in',
+            items.map((i) => i.id),
+          )
+          .where('kind', 'in', [...REFUND_KINDS])
+          .execute();
+  const byItem = new Map<string, RefundLegFacts[]>();
+  for (const l of legs) {
+    if (l.order_item_id === null) continue;
+    byItem.set(l.order_item_id, [
+      ...(byItem.get(l.order_item_id) ?? []),
+      { kind: l.kind, status: l.status, opsResolution: l.ops_resolution },
+    ]);
+  }
+  return toOrderView(o, items, byItem);
 }

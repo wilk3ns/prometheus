@@ -2,6 +2,7 @@
   "extends": "../../tsconfig.base.json",
   "include": [
     "local",
+    "testing",
     "azure",
     "oidc",
     "google-oidc",
@@ -12,6 +13,8 @@
     "valkey",
     "stripe",
     "sandbox",
+    "telegram",
+    "webauthn",
     "test"
   ]
 }

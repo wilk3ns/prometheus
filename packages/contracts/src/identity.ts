@@ -133,4 +133,8 @@ export const AccountConsentsRequest = z.strictObject({
 });
 export type AccountConsentsRequest = z.infer<typeof AccountConsentsRequest>;
 
+/** `PATCH /api/v1/me/privacy`: the one analytics switch of the student (the telemetry engine only reads it). */
+export const PrivacyPatchRequest = z.strictObject({ analytics_opt_out: z.boolean() });
+export type PrivacyPatchRequest = z.infer<typeof PrivacyPatchRequest>;
+
 export const DeleteAccountRequest = z.strictObject({ confirm: z.literal(true) });

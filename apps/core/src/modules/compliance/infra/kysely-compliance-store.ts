@@ -1,7 +1,7 @@
 import type { ComplianceTable } from '@prometheus/contracts';
 import type { Database, DB } from '@prometheus/db';
 import { runTx } from '@prometheus/db';
-import { sql, type Transaction } from 'kysely';
+import { sql, type Kysely, type Transaction } from 'kysely';
 import { lockLiveApplicant } from './applicant-lock.js';
 import type { ChainRow } from '../app/chain-verify.js';
 import type { FieldDigester } from '../app/digests.js';
@@ -147,14 +147,37 @@ export class KyselyComplianceStore {
     return rows[0]?.n ?? 0;
   }
 
-  async loadChain(table: ComplianceTable): Promise<{ readonly rows: ChainRow[]; readonly head: string }> {
-    const head = await this.db
+  /**
+   * The head and every row of one chain from ONE snapshot (review MC2A M-9): a REPEATABLE READ, READ ONLY transaction. Two separate reads let an insert land between them,
+   * so a verifier that ran while commerce was writing saw rows the head did not yet cover (or the reverse) and reported a break that was never there.
+   */
+  loadChain(table: ComplianceTable): Promise<{ readonly rows: ChainRow[]; readonly head: string }> {
+    return runTx(
+      this.db,
+      'DEFAULT',
+      async (trx) => {
+        await sql`SET TRANSACTION READ ONLY`.execute(trx);
+        return this.readChain(trx, table);
+      },
+      { isolation: 'repeatable read', label: 'compliance-chain-verify' },
+    );
+  }
+
+  /**
+   * The head read and the row read on `q`, as TWO statements: consistent only when `q` is one snapshot. `loadChain` is the verifier path; this is public so the integration
+   * test can run it on a plain handle (the pre-M-9 shape) as the failing control of the single-snapshot rule.
+   */
+  async readChain(
+    q: Kysely<DB>,
+    table: ComplianceTable,
+  ): Promise<{ readonly rows: ChainRow[]; readonly head: string }> {
+    const head = await q
       .selectFrom('compliance.chain_head')
       .select('record_sha256')
       .where('table_name', '=', table)
       .executeTakeFirstOrThrow();
     if (table === 'checkout_attestation_log') {
-      const rows = await this.db
+      const rows = await q
         .selectFrom('compliance.checkout_attestation_log')
         .selectAll()
         .select(sql<string>`field_digests_json::text`.as('digests_text'))
@@ -184,7 +207,7 @@ export class KyselyComplianceStore {
         })),
       };
     }
-    const rows = await this.db
+    const rows = await q
       .selectFrom('compliance.non_eu_vat_evidence')
       .selectAll()
       .select(sql<string>`field_digests_json::text`.as('digests_text'))

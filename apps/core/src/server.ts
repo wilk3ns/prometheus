@@ -2,7 +2,13 @@
 import { serve } from '@hono/node-server';
 import { loadAiConfig, loadCoreConfig } from '@prometheus/config';
 import { openDevRuntime } from './composition/dev.js';
-import { clockDevRoutes, stripeFakeDevRoutes } from './composition/dev-routes.js';
+import { FileSecretsAdapter } from '@prometheus/infra-adapters/local';
+import {
+  clockDevRoutes,
+  mailDevRoutes,
+  stripeFakeDevRoutes,
+  telegramDevRoutes,
+} from './composition/dev-routes.js';
 import { buildApp } from './http/app.js';
 
 /**
@@ -11,10 +17,21 @@ import { buildApp } from './http/app.js';
  */
 async function main(): Promise<void> {
   const config = loadCoreConfig(process.env);
-  const runtime = await openDevRuntime(config, loadAiConfig(process.env));
+  // the provider fake's events come back to this very process unless MAIL_FAKE_WEBHOOK_URL says otherwise (TC-26 section 3)
+  const runtime = await openDevRuntime(config, loadAiConfig(process.env), undefined, {
+    mailEvents: { defaultWebhookUrl: `http://127.0.0.1:${config.httpPort}/api/v1/webhooks/email/events` },
+  });
   const { fetch } = buildApp({
     ...runtime,
-    devRoutes: [...stripeFakeDevRoutes(runtime.adapters.stripeFake), ...clockDevRoutes(runtime)],
+    devRoutes: [
+      ...stripeFakeDevRoutes(runtime.adapters.stripeFake),
+      ...clockDevRoutes(runtime),
+      ...telegramDevRoutes(runtime.adapters.telegramFake, runtime.adapters.opsAlertFake),
+      ...mailDevRoutes(
+        runtime.msg.webhooks,
+        await new FileSecretsAdapter(config.secretsDir).getSecret('resend_webhook_secret'),
+      ),
+    ],
   });
   const server = serve({ fetch, port: config.httpPort, hostname: '127.0.0.1' }, (info) =>
     console.log(JSON.stringify({ service: 'core', listening: `http://127.0.0.1:${info.port}` })),
@@ -45,8 +62,57 @@ async function main(): Promise<void> {
             });
         }, config.sweepIntervalMs)
       : undefined;
+  let dispatching = false;
+  const outboxTimer =
+    config.outboxIntervalMs > 0
+      ? setInterval(() => {
+          if (dispatching) return;
+          dispatching = true;
+          runtime.msg.dispatcher
+            .runOnce()
+            .catch((error: unknown) =>
+              console.error(
+                JSON.stringify({
+                  service: 'core',
+                  event: 'OUTBOX_DISPATCH_FAILED',
+                  error: error instanceof Error ? error.name : 'unknown',
+                }),
+              ),
+            )
+            .finally(() => {
+              dispatching = false;
+            });
+        }, config.outboxIntervalMs)
+      : undefined;
+  // the telemetry drain (ENG-T6 5.2: every 3 s): `telemetry:ingest` -> `tel.*` as `telemetry_writer`
+  let draining = false;
+  const drain = runtime.telemetry.drain;
+  const telemetryTimer =
+    config.telemetryDrainIntervalMs > 0
+      ? setInterval(() => {
+          if (draining) return;
+          draining = true;
+          drain
+            .drainOnce()
+            .catch((error: unknown) =>
+              console.error(
+                JSON.stringify({
+                  service: 'core',
+                  event: 'TELEMETRY_DRAIN_FAILED',
+                  severity: 'P3',
+                  error: error instanceof Error ? error.name : 'unknown',
+                }),
+              ),
+            )
+            .finally(() => {
+              draining = false;
+            });
+        }, config.telemetryDrainIntervalMs)
+      : undefined;
   const stop = (): void => {
+    if (telemetryTimer !== undefined) clearInterval(telemetryTimer);
     if (timer !== undefined) clearInterval(timer);
+    if (outboxTimer !== undefined) clearInterval(outboxTimer);
     server.close();
     void runtime.close();
   };

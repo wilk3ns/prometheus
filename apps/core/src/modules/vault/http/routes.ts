@@ -1,8 +1,9 @@
-import { ConfirmRequest, EssayReviewRequest, UploadUrlRequest } from '@prometheus/contracts';
+import { ApiError, ConfirmRequest, EssayReviewRequest, UploadUrlRequest } from '@prometheus/contracts';
 import { pathId, readBody } from '../../../http/body.js';
 import { principal, replayPick, type RouteSpec } from '../../../http/context.js';
 import type { DocumentService } from '../app/document-service.js';
 import type { EssayService } from '../app/essay-service.js';
+import type { HandoverService } from '../app/handover-service.js';
 
 /**
  * Vault HTTP surface (ENG-T5 5.2, 5.3), all `aud=app`, profile-gated, scoped to the caller (a foreign id is 404):
@@ -11,9 +12,14 @@ import type { EssayService } from '../app/essay-service.js';
  *   GET  /api/v1/documents/:id                status + a <= 5 min `clean-vault` link
  *   POST /api/v1/documents/:id/essay-review   `feature.essay_review` (503 when off), 429 ESSAY_REVIEW_CAP_REACHED
  *   GET  /api/v1/essay-reviews/:id
+ *   POST /api/v1/handover/archive             Stage 8 clean handover ZIP: 201 with a <= 5 min `exports` link, 3 per hour (503 without the object store)
  * Upload and download links are bearer secrets: a replayed response never stores them (an upload slot is created again).
  */
-export function vaultRoutes(documents: DocumentService, essays: EssayService): RouteSpec[] {
+export function vaultRoutes(
+  documents: DocumentService,
+  essays: EssayService,
+  handover: HandoverService | undefined,
+): RouteSpec[] {
   return [
     {
       method: 'POST',
@@ -66,6 +72,19 @@ export function vaultRoutes(documents: DocumentService, essays: EssayService): R
       path: '/api/v1/essay-reviews/:id',
       audience: 'app',
       handler: async (c) => c.json(await essays.get(principal(c).applicantId, pathId(c, 'id'))),
+    },
+    {
+      method: 'POST',
+      path: '/api/v1/handover/archive',
+      audience: 'app',
+      // the download link is a bearer secret: a replayed response must not store one, so the route is not idempotency-keyed; the 3/h limit bounds retries
+      handler: async (c) => {
+        if (handover === undefined)
+          throw new ApiError('SERVICE_UNAVAILABLE', 'the handover archive is not composed');
+        const r = await handover.archive(principal(c).applicantId);
+        c.header('Cache-Control', 'no-store');
+        return c.json(r, 201);
+      },
     },
   ];
 }

@@ -1,0 +1,65 @@
+# TEST ONLY. A synthetic CA for the PAdES fixtures: it signs nothing real, no key here is ever used outside the generator, and the
+# private keys are NOT committed (generate.py makes them in a tmpfs at run time). Names say TEST on purpose.
+keysets:
+  prometheus-test:
+    path-prefix: pades-keys
+    keys:
+      root: { path: root.pem }
+      signer: { path: signer.pem }
+      signer2: { path: signer2.pem }
+      tsa: { path: tsa.pem }
+pki-architectures:
+  prometheus-test:
+    keyset: prometheus-test
+    entity-defaults:
+      country-name: AZ
+      organization-name: Prometheus PAdES fixtures (TEST ONLY)
+    entities:
+      root: { common-name: Prometheus TEST Root CA }
+      signer: { common-name: Prometheus TEST Signer 1 }
+      signer2: { common-name: Prometheus TEST Signer 2 }
+      tsa: { common-name: Prometheus TEST TSA }
+    certs:
+      root:
+        subject: root
+        issuer: root
+        validity: { valid-from: '2020-01-01T00:00:00+0000', valid-to: '2100-01-01T00:00:00+0000' }
+        extensions:
+          - id: basic_constraints
+            critical: true
+            value: { ca: true }
+          - id: key_usage
+            critical: true
+            value: !!set { key_cert_sign, crl_sign }
+      signer:
+        subject: signer
+        issuer: root
+        validity: { valid-from: '2020-01-02T00:00:00+0000', valid-to: '2100-01-01T00:00:00+0000' }
+        extensions:
+          - id: key_usage
+            critical: true
+            value: !!set { digital_signature, non_repudiation }
+      signer2:
+        subject: signer2
+        issuer: root
+        validity: { valid-from: '2020-01-02T00:00:00+0000', valid-to: '2100-01-01T00:00:00+0000' }
+        extensions:
+          - id: key_usage
+            critical: true
+            value: !!set { digital_signature, non_repudiation }
+      tsa:
+        subject: tsa
+        issuer: root
+        validity: { valid-from: '2020-01-02T00:00:00+0000', valid-to: '2100-01-01T00:00:00+0000' }
+        extensions:
+          - id: key_usage
+            critical: true
+            value: !!set { digital_signature }
+          - id: extended_key_usage
+            critical: true
+            value: [time_stamping]
+    services:
+      crl-repo:
+        root-crl:
+          for-issuer: root
+          simulated-update-schedule: 'P1D'

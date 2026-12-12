@@ -14,7 +14,8 @@
  *  13. chain-verify exit 0
  * Exits 0 only when every step passes. Runs the built `dist/` entry points exactly as production would.
  */
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
+import { CoreProcess } from './support/smoke-kit.js';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -104,19 +105,6 @@ function expectStatus(r: Reply, want: number, what: string): Reply {
   if (r.status !== want)
     throw new StepFailed(`${what}: HTTP ${r.status} ${JSON.stringify(r.body).slice(0, 400)}`);
   return r;
-}
-
-async function waitForHealth(child: ChildProcess): Promise<void> {
-  for (let i = 0; i < 150; i += 1) {
-    if (child.exitCode !== null) throw new StepFailed(`core exited early (code ${child.exitCode})`);
-    try {
-      if ((await fetch(`${BASE}/healthz`)).ok) return;
-    } catch {
-      // not listening yet
-    }
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  throw new StepFailed('core did not become healthy within 15 s');
 }
 
 async function mailTo(
@@ -211,16 +199,8 @@ async function main(): Promise<void> {
       run(process.execPath, [CLI, 'import-golden', '--file', goldenPath(file)]);
   });
 
-  const core = spawn(process.execPath, [CORE], {
-    cwd: ROOT,
-    env: { ...process.env, CORE_HTTP_PORT: PORT, CORE_SWEEP_INTERVAL_MS: '0' },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let coreErr = '';
+  const core = await CoreProcess.start(CORE, '0');
   let matchedPrograms: string[] = [];
-  core.stderr?.on('data', (d: Buffer) => {
-    coreErr = (coreErr + d.toString()).slice(-4_000);
-  });
   const db = await connectAs('app_core', {
     host: process.env['PG_HOST'] ?? 'localhost',
     port: Number(process.env['PG_PORT'] ?? '5432'),
@@ -230,7 +210,7 @@ async function main(): Promise<void> {
   });
   try {
     await step(4, 'start apps/core (dist, local composition: stripe-fake, DBOS dbos_core)', () =>
-      waitForHealth(core),
+      core.waitHealthy(15_000),
     );
 
     const email = `smoke4.${randomUUID().slice(0, 10)}@example.test`;
@@ -487,12 +467,16 @@ async function main(): Promise<void> {
           rows.every((a) =>
             a.depth === 'DEEP_VERIFIED' ? WF02_SETTLED.has(a.status) : a.status === 'PAID_RESOLVING_REQ',
           );
+        const wf02Started = Date.now();
         let apps = await read();
         for (let i = 0; i < 150 && !expectedOk(apps); i += 1) {
           await new Promise((r) => setTimeout(r, 200));
           apps = await read();
         }
-        if (!expectedOk(apps)) throw new StepFailed(`WF-02 outcome unexpected: ${JSON.stringify(apps)}`);
+        if (!expectedOk(apps))
+          throw new StepFailed(
+            `WF-02 outcome unexpected after ${Date.now() - wf02Started} ms: ${JSON.stringify(apps)}`,
+          );
         for (const a of apps.filter((x) => x.depth !== 'DEEP_VERIFIED')) {
           const req = await sql<{ n: string }>`
             SELECT count(*) AS n FROM apps.wiki_verify_request WHERE node_key = ${`${a.program_id}:2027-FALL`}`.execute(
@@ -501,11 +485,12 @@ async function main(): Promise<void> {
           if (Number(req.rows[0]?.n ?? 0) < 1)
             throw new StepFailed(`no curator inbox request for ${a.program_id}`);
         }
+        log(`  WF-02 settled in ${Date.now() - wf02Started} ms (budget 30000 ms)`);
         log(`  WF-02: ${apps.map((a) => `${a.program_id}=${a.status} (${a.depth})`).join(', ')}`);
         const receipt = await mailTo(email, `order #${String(order['order_ref'])}`, 60_000);
         const delivered = Date.now() - paidAt;
         await mailTo(`guardian.${email}`, `order #${String(order['order_ref'])}`, 10_000);
-        // the receipt is its own durable workflow: the proof commits right after the mail was accepted
+        // T6 TC-26: the receipt is an outbox row; the dispatcher sends it and the provider fake's signed DELIVERED webhook (posted to this core's own port) stamps VÕS § 55 and chains the proof
         let proofs = 0;
         for (let i = 0; i < 100 && proofs === 0; i += 1) {
           const proof = await sql<{ n: string }>`
@@ -529,10 +514,10 @@ async function main(): Promise<void> {
       for (const line of out.trim().split(/\r?\n/)) log(`  ${line}`);
     });
   } catch (error) {
-    if (coreErr !== '') log(`core stderr tail: ${coreErr.slice(-1_500)}`);
+    if (core.output !== '') log(`core output tail: ${core.output.slice(-1_500)}`);
     throw error;
   } finally {
-    core.kill('SIGTERM');
+    core.stop();
     await db.destroy();
   }
 

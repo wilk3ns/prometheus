@@ -5,13 +5,16 @@ import { copySha256, type Locale } from '@prometheus/copy';
 import { TURNSTILE_TEST_PASS_TOKEN } from '@prometheus/infra-adapters/local';
 import type { CoreAdapters } from '../../src/composition/adapters.js';
 import type { DocumentWorkflowOptions } from '../../src/modules/vault/index.js';
+import type { IncidentSinkPort } from '../../src/modules/ops/index.js';
 import type { Hono } from 'hono';
+import { APPROVE_ALL_PENDING_SQL } from './refund-release.js';
 import { adminSql } from '@prometheus/db/testing';
 import type { BlueprintTuning, BlueprintWikiPort } from '../../src/modules/apps/index.js';
 import { openDevRuntime, type DevAdapters, type DevRuntime } from '../../src/composition/dev.js';
 import { RecordingBlueprint } from './blueprint-recorder.js';
 import { buildApp, type BuiltApp } from '../../src/http/app.js';
 import type { AppEnv } from '../../src/http/context.js';
+import type { CoreRuntimeOptions } from '../../src/bootstrap.js';
 
 /**
  * Shared harness of the T3 core ITs: the LOCAL composition (mock-oidc, Mailpit, Turnstile test fake, voice fake)
@@ -34,15 +37,33 @@ let orphansQuiesced = false;
  * Integration files share one database. Timers and obligations that an EARLIER file left behind belong to a harness
  * (and a fake Stripe) that no longer exists: running them in this file's `timeTravel` / drain only produces vendor
  * errors and makes the file's own work wait behind a backlog that depends on file order (the root cause of the
- * flaky `/pay/resolve` and `[M-6]` ITs in a full run). They are closed here, before the file's first harness runs.
+ * flaky `/pay/resolve` and `[M-6]` ITs in a full run). They are closed here, before the file's first harness runs. Open tickets
+ * and queued blob erasures are retired the same way (a file's own `afterAll` retires what it created: `it-isolation.ts`).
  */
 async function quiesceOrphans(runtime: DevRuntime): Promise<void> {
   await sql`UPDATE apps.due_timer SET cancelled_at = now() WHERE fired_at IS NULL AND cancelled_at IS NULL`.execute(
     runtime.db,
   );
+  // a refund leg left AWAITING_APPROVAL by an earlier file would be released by THIS file's `approvePendingRefunds()` and driven against this
+  // file's fake Stripe: approve those requests through the definer function (`refund-release.ts`, the one release path) so that the UPDATE
+  // below retires their released legs with the rest. The trigger is not bypassed
+  adminSql(APPROVE_ALL_PENDING_SQL);
   await sql`UPDATE commerce.settlement_obligation
                SET status = 'SUCCEEDED', reason_code = 'IT_ORPHAN_QUIESCED', updated_at = now()
              WHERE status IN ('PENDING', 'VENDOR_PENDING')`.execute(runtime.db);
+  // the same for the e-mail outbox: every commerce IT leaves receipt rows QUEUED, sealed under ITS harness's key, and a later file's dispatcher
+  // would claim them first (a dispatcher batch is the 25 oldest due rows), send other tests' mail and starve its own rows
+  // open tickets and queued blob erasures of earlier files: the ops-alert dispatcher would page them and the erasure drainer (a bounded
+  // batch of the oldest rows) would work through them before this file's own rows
+  adminSql(
+    `UPDATE ops.discrepancy_ticket
+        SET status = 'RESOLVED', resolved_at = now(), updated_at = now(), tg_alert_sent_at = coalesce(tg_alert_sent_at, now())
+      WHERE status IN ('OPEN', 'IN_PROGRESS')`,
+  );
+  adminSql('DELETE FROM vault.blob_erasure_queue');
+  await sql`UPDATE msg.outbox
+               SET status = 'FAILED', last_error_code = 'IT_ORPHAN_QUIESCED', next_attempt_at = NULL, recipient_override_ciphertext = NULL
+             WHERE status IN ('QUEUED', 'SENDING', 'BOUNCED_SOFT')`.execute(runtime.db);
 }
 
 export interface HarnessOptions {
@@ -57,8 +78,12 @@ export interface HarnessOptions {
   readonly blueprintWiki?: (real: BlueprintWikiPort) => BlueprintWikiPort;
   /** Shortens the WF-04 step retry schedules. */
   readonly vaultWorkflow?: DocumentWorkflowOptions;
+  /** Wraps the ops incident sink (observe what the modules raise). */
+  readonly incidentSink?: (real: IncidentSinkPort) => IncidentSinkPort;
   /** Replaces or removes adapters (a sandbox fake that tracks concurrency; no document pipeline at all). */
   readonly wrapAdapters?: (real: CoreAdapters) => CoreAdapters;
+  /** Replaces the model adapters before the router is built (scripts a vendor failure, a slow primary or a hostile answer). */
+  readonly wrapModelAdapters?: CoreRuntimeOptions['wrapModelAdapters'];
   /** `false` skips the once-per-file orphan quiesce: ONLY for the failing control of `quiesce-orphans.it.ts`. */
   readonly quiesceOrphans?: boolean;
 }
@@ -76,18 +101,33 @@ export async function openHarness(
     adminSql(
       `UPDATE dbos_core.workflow_status SET status = 'CANCELLED' WHERE status IN ('PENDING','ENQUEUED') AND name LIKE 'WF-0%'`,
     );
+  // the provider fake answers INTO this harness's own app, in process: no socket, so nothing reaches a dev core listening on 8787 (TC-26 section 3)
+  const inProcess: { app: Hono<AppEnv> | undefined } = { app: undefined };
   const runtime = await openDevRuntime(loadCoreConfig(merged), loadAiConfig(merged), prepare, {
+    mailEvents: {
+      post: (event) =>
+        inProcess.app === undefined
+          ? Promise.resolve()
+          : inProcess.app.request('/api/v1/webhooks/email/events', {
+              method: 'POST',
+              headers: event.headers,
+              body: event.body,
+            }),
+    },
     ...(recorder === undefined ? {} : { blueprintStarter: () => recorder }),
     ...(options.blueprintTuning === undefined ? {} : { blueprintTuning: options.blueprintTuning }),
     ...(options.blueprintWiki === undefined ? {} : { blueprintWiki: options.blueprintWiki }),
     ...(options.wrapAdapters === undefined ? {} : { wrapAdapters: options.wrapAdapters }),
     ...(options.vaultWorkflow === undefined ? {} : { vaultWorkflow: options.vaultWorkflow }),
+    ...(options.incidentSink === undefined ? {} : { incidentSink: options.incidentSink }),
+    ...(options.wrapModelAdapters === undefined ? {} : { wrapModelAdapters: options.wrapModelAdapters }),
   });
   if (!orphansQuiesced && options.quiesceOrphans !== false) {
     orphansQuiesced = true;
     await quiesceOrphans(runtime);
   }
   const built = buildApp(runtime);
+  inProcess.app = built.app;
   return { runtime, blueprintRecorder: recorder, built, app: built.app, close: () => runtime.close() };
 }
 

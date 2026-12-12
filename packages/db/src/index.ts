@@ -1,6 +1,19 @@
 export {
+  assertOpsAdminSealed,
+  assertOpsAdminSealedIn,
+  OPS_ADMIN_ALLOWED_MEMBER,
+  type OpsAdminMember,
+} from './ops-admin-seal.js';
+export {
   connectAs,
   connectAsOps,
+  connectAsOpsApi,
+  connectAsMigratorCli,
+  connectAsTelemetryWriter,
+  assertTelemetryLoginFacts,
+  type TelemetryLoginFacts,
+  assertOpsApiLoginFacts,
+  type OpsApiLoginFacts,
   assertPostgresVersion,
   assertServerVersionNum,
   MIN_SERVER_VERSION_NUM,
@@ -51,6 +64,8 @@ export {
   pgErrorConstraint,
   PG_FOREIGN_KEY_VIOLATION,
   PG_INSUFFICIENT_PRIVILEGE,
+  PG_INVALID_PARAMETER_VALUE,
+  PG_UNIQUE_VIOLATION,
 } from './pg-errors.js';
 export type {
   DB,
@@ -70,3 +85,4 @@ export type {
   EconAiUsageLedger,
   Json,
 } from './generated/db.js';
+export { asTxScope, toKysely, type TxScope } from './tx-scope.js';

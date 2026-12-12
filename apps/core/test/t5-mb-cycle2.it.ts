@@ -1,10 +1,10 @@
+import { toUuid } from '../src/durable/durable-types.js';
 import { randomUUID } from 'node:crypto';
 import { sql, type KyselyPlugin } from 'kysely';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { renderCopy } from '@prometheus/copy';
 import { connectAs, runTx, type Database } from '@prometheus/db';
-import { itConnection } from '@prometheus/db/testing';
-import { MailDeliveryError } from '@prometheus/infra-ports';
+import { adminSql, itConnection } from '@prometheus/db/testing';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import {
   BlueprintResolver,
@@ -17,6 +17,9 @@ import {
   type EnterScenarioAResult,
   type NoticeRequest,
 } from '../src/modules/apps/index.js';
+import { KyselyMaterialBaselineReader, KyselyResolutionEvents } from '../src/modules/commerce/index.js';
+import { TicketIncidentSink } from '../src/modules/ops/index.js';
+import { testIds } from './support/ids.js';
 import { call, openHarness, type Harness, type Session } from './support/core-it.js';
 import { commerceIt } from './support/commerce-it.js';
 import { captureEvents } from './support/voice-it.js';
@@ -63,7 +66,7 @@ describe('[T5-M-B][cycle 2] WF-02 / WF-07 hardening', () => {
         // a compile that fails permanently for the programmes in POISONED (a deterministic bug in the wiki read)
         blueprintWiki: (real): BlueprintWikiPort => ({
           resolveRefs: (facts) => real.resolveRefs(facts),
-          requestVerify: (refs, season) => real.requestVerify(refs, season),
+          requestVerify: (facts, refs) => real.requestVerify(facts, refs),
           loadSources: (facts, refs) =>
             POISONED.has(facts.programId)
               ? Promise.reject(new Error('deterministic compile failure'))
@@ -105,6 +108,8 @@ describe('[T5-M-B][cycle 2] WF-02 / WF-07 hardening', () => {
       .where('target_id', '=', targetId)
       .execute();
   const mailCount = async (to: string, subject?: string): Promise<number> => {
+    // notices go through msg.outbox now: run the dispatcher like the 60 s sweep does before reading the inbox
+    for (let i = 0; i < 5 && (await h.runtime.msg.dispatcher.runOnce()).length > 0; i += 1);
     const url = process.env['MAILPIT_HTTP_URL'] ?? 'http://localhost:8025';
     const res = await fetch(`${url}/api/v1/search?query=${encodeURIComponent(`to:"${to}"`)}&limit=200`);
     const { messages } = (await res.json()) as { messages: Array<{ Subject: string }> };
@@ -161,12 +166,15 @@ describe('[T5-M-B][cycle 2] WF-02 / WF-07 hardening', () => {
       store,
       ineligibility: h.runtime.commerce.ineligibility,
       notices: { send: (r) => (notices.push(r), Promise.resolve()) },
+      baselines: new KyselyMaterialBaselineReader(db()),
+      events: new KyselyResolutionEvents(db()),
+      incidents: new TicketIncidentSink(db(), testIds()),
       now: () => new Date(),
       log: (e) => events.push(e),
     });
   /** The inline runner of an engine that retries a step that threw (DBOS): a crash after the commit replays the step. */
   const replayIo: DurableIo = {
-    step: async (_name, fn) => {
+    step: async (_name, fn, ..._durable) => {
       for (let attempt = 1; ; attempt += 1) {
         try {
           return await fn();
@@ -248,35 +256,33 @@ describe('[T5-M-B][cycle 2] WF-02 / WF-07 hardening', () => {
   }, 90_000);
 
   // ---- M-3: WF-07 exhaustion ----------------------------------------------------------------------------------
-  it('[M-3] mail down past the notice retry budget: ONE P1 NOTICE_SEND_EXHAUSTED naming the dedupe key and the run ends in ERROR; control: healthy mail -> SUCCESS and no P1', async () => {
-    const events = captureEvents();
-    try {
-      const down = vi
-        .spyOn(h.runtime.adapters.mail, 'send')
-        .mockRejectedValue(new MailDeliveryError('smtp down'));
-      const bad = await pay('nx', [await seed('nx')]);
-      await waitFor(
-        `the notice to exhaust (${workflowDebug(`notice:blueprint:${bad.orderId}`)})`,
-        () => workflowStatus(`notice:blueprint:${bad.orderId}`) === 'ERROR',
-        40_000,
+  it('[M-3][A-4] the outbox enqueue failing past the notice retry budget: ONE open P1 NOTICE_SEND_EXHAUSTED ticket naming the dedupe key and the run ends in ERROR; control: a healthy enqueue -> SUCCESS and no ticket', async () => {
+    const down = vi
+      .spyOn(h.runtime.msg.enqueuer, 'enqueueIn')
+      .mockRejectedValue(new Error('outbox unavailable'));
+    const bad = await pay('nx', [await seed('nx')]);
+    const key = `notice:blueprint:${bad.orderId}`;
+    await waitFor(
+      `the notice to exhaust (${workflowDebug(key)})`,
+      () => workflowStatus(key) === 'ERROR',
+      40_000,
+    );
+    const tickets = (dedupe: string): number =>
+      Number(
+        adminSql(
+          `SELECT count(*) FROM ops.discrepancy_ticket WHERE category = 'NOTICE_SEND_EXHAUSTED' AND priority = 'P1' AND status = 'OPEN' AND dedupe_key = '${dedupe}'`,
+        ),
       );
-      const exhausted = events.named('NOTICE_SEND_EXHAUSTED');
-      expect(exhausted.filter((e) => e['dedupeKey'] === `notice:blueprint:${bad.orderId}`)).toHaveLength(1);
-      expect(exhausted[0]).toMatchObject({ severity: 'P1', kind: 'CHECKLIST_READY' });
-      expect(down.mock.calls.length).toBeGreaterThanOrEqual(2); // it did retry before giving up
-
-      down.mockRestore();
-      events.events.length = 0;
-      const ok = await pay('nx-ok', [await seed('nxo')]);
-      await waitFor(
-        'the notice to be sent',
-        () => workflowStatus(`notice:blueprint:${ok.orderId}`) === 'SUCCESS',
-        20_000,
-      );
-      expect(events.named('NOTICE_SEND_EXHAUSTED')).toHaveLength(0);
-    } finally {
-      events.restore();
-    }
+    expect(tickets(`NOTICE_EXHAUSTED:${key}`)).toBe(1);
+    expect(down.mock.calls.length).toBeGreaterThanOrEqual(2); // it did retry before giving up
+    down.mockRestore();
+    const ok = await pay('nx-ok', [await seed('nxo')]);
+    await waitFor(
+      'the notice to be enqueued',
+      () => workflowStatus(`notice:blueprint:${ok.orderId}`) === 'SUCCESS',
+      20_000,
+    );
+    expect(tickets(`NOTICE_EXHAUSTED:notice:blueprint:${ok.orderId}`)).toBe(0);
   }, 90_000);
 
   // ---- MEDIUM-2: immediate Scenario A choice notice -----------------------------------------------------------
@@ -465,17 +471,17 @@ describe('[T5-M-B][cycle 2] WF-02 / WF-07 hardening', () => {
     it('CANCELLED for a pending timer, NO_TIMER for an order that never armed one, LOST once a handler claimed or fired it (the claimed timer is NOT cancelled)', async () => {
       const st = store();
       const order = randomUUID();
-      expect(await st.cancelConsolidatedNotice(order)).toBe('NO_TIMER');
-      await st.scheduleConsolidatedNotice(order, new Date(Date.now() + 180_000));
-      expect(await st.cancelConsolidatedNotice(order)).toBe('CANCELLED');
-      expect(await st.cancelConsolidatedNotice(order)).toBe('CANCELLED'); // a replay / racing sibling: still ours to notify
+      expect(await st.cancelConsolidatedNotice(toUuid(order))).toBe('NO_TIMER');
+      await st.scheduleConsolidatedNotice(toUuid(order), new Date(Date.now() + 180_000));
+      expect(await st.cancelConsolidatedNotice(toUuid(order))).toBe('CANCELLED');
+      expect(await st.cancelConsolidatedNotice(toUuid(order))).toBe('CANCELLED'); // a replay / racing sibling: still ours to notify
       const claimed = randomUUID();
-      await st.scheduleConsolidatedNotice(claimed, new Date(Date.now() + 180_000));
+      await st.scheduleConsolidatedNotice(toUuid(claimed), new Date(Date.now() + 180_000));
       await sql`UPDATE apps.due_timer SET claimed_at = now() WHERE dedupe_key = ${`blueprint-consolidate:${claimed}`}`.execute(
         db(),
       );
-      expect((await st.siblings(claimed)).consolidatedTimerFired).toBe(true); // claimed counts as fired
-      expect(await st.cancelConsolidatedNotice(claimed)).toBe('LOST');
+      expect((await st.siblings(toUuid(claimed))).consolidatedTimerFired).toBe(true); // claimed counts as fired
+      expect(await st.cancelConsolidatedNotice(toUuid(claimed))).toBe('LOST');
       const row = await db()
         .selectFrom('apps.due_timer')
         .select('cancelled_at')
@@ -483,11 +489,11 @@ describe('[T5-M-B][cycle 2] WF-02 / WF-07 hardening', () => {
         .executeTakeFirstOrThrow();
       expect(row.cancelled_at).toBeNull();
       const fired = randomUUID();
-      await st.scheduleConsolidatedNotice(fired, new Date(Date.now() - 1_000));
+      await st.scheduleConsolidatedNotice(toUuid(fired), new Date(Date.now() - 1_000));
       await sql`UPDATE apps.due_timer SET fired_at = now() WHERE dedupe_key = ${`blueprint-consolidate:${fired}`}`.execute(
         db(),
       );
-      expect(await st.cancelConsolidatedNotice(fired)).toBe('LOST');
+      expect(await st.cancelConsolidatedNotice(toUuid(fired))).toBe('LOST');
     });
 
     it('barrier: the handler CLAIMED the timer and has not sent yet; the late application settles -> an individual notice, the timer is not cancelled, no second consolidated send', async () => {
@@ -553,9 +559,11 @@ describe('[T5-M-B][cycle 2] WF-02 / WF-07 hardening', () => {
         }
         return r;
       };
-      expect(await resolverOver(real, notices, events).resolve(replayIo, filler.id)).toBe('COLLECTING_DOCS');
+      expect(await resolverOver(real, notices, events).resolve(replayIo, toUuid(filler.id))).toBe(
+        'COLLECTING_DOCS',
+      );
       expect(notices).toEqual([]); // the target is still resolving
-      expect(await resolverOver(crashing, notices, events).resolve(replayIo, target.id)).toBe(
+      expect(await resolverOver(crashing, notices, events).resolve(replayIo, toUuid(target.id))).toBe(
         'COLLECTING_DOCS',
       );
       expect(crashed).toBe(true);
@@ -591,8 +599,10 @@ describe('[T5-M-B][cycle 2] WF-02 / WF-07 hardening', () => {
         }
         return r;
       };
-      expect(await resolverOver(real, notices, events).resolve(replayIo, filler.id)).toBe('COLLECTING_DOCS');
-      expect(await resolverOver(crashing, notices, events).resolve(replayIo, target.id)).toBe(
+      expect(await resolverOver(real, notices, events).resolve(replayIo, toUuid(filler.id))).toBe(
+        'COLLECTING_DOCS',
+      );
+      expect(await resolverOver(crashing, notices, events).resolve(replayIo, toUuid(target.id))).toBe(
         'OPS_QUARANTINED',
       );
       expect(crashed).toBe(true);
@@ -617,7 +627,7 @@ describe('[T5-M-B][cycle 2] WF-02 / WF-07 hardening', () => {
       () => new Date(),
       () => undefined,
     );
-    const facts = await store.loadFacts(app.id);
+    const facts = await store.loadFacts(toUuid(app.id));
     if (facts === null) throw new Error('facts expected');
     const plain = new KyselyBlueprintWiki(db());
     const refs = (await plain.resolveRefs(facts)).refs;

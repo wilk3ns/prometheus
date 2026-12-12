@@ -4,7 +4,16 @@ import { ApiError } from '@prometheus/contracts';
 import type { Database } from '@prometheus/db';
 import type { RateLimitPort } from '@prometheus/infra-ports';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
-import type { NoticePort } from '../modules/apps/index.js';
+import type { NoticePort, TimerHandler, TimerKind } from '../modules/apps/index.js';
+import {
+  KyselySweepWatermark,
+  SWEEP_KEYS,
+  SweepNoProgressError,
+  SweepNotSeededError,
+  SweepStaleGuard,
+  incidentKey,
+  type IncidentSinkPort,
+} from '../modules/ops/index.js';
 import type { RouteSpec } from '../http/context.js';
 import {
   DocumentService,
@@ -16,11 +25,17 @@ import {
   RouterDocVlm,
   RouterEssayModel,
   UNCONFIRMED_UPLOAD_TTL_MS,
+  MAX_REDRIVES,
+  planRedrive,
   registerDocumentWorkflow,
   vaultRoutes,
   type DocumentWorkflowOptions,
   type DocumentWorkflowPort,
   type MrzReferralPort,
+  vaultPurgeHandlers,
+  handoverExpiryHandlers,
+  HandoverService,
+  KyselyHandoverStore,
 } from '../modules/vault/index.js';
 import type { CoreAdapters } from './adapters.js';
 
@@ -28,7 +43,6 @@ import type { CoreAdapters } from './adapters.js';
 const RESTART_AFTER_MS = 120_000;
 /** A document that has sat in VALIDATING this long without a live run is re-driven under a fresh run id. */
 const STUCK_AFTER_MS = 10 * 60_000;
-const RESTART_BUCKET_MS = 10 * 60_000;
 const RESTART_BATCH = 100;
 const PURGE_BATCH = 500;
 
@@ -52,7 +66,17 @@ export interface VaultWiring {
     readonly purged: number;
     readonly clocksStarted: number;
     readonly clocksCleared: number;
+    /** Clocks of applicants with no decision (closed unanswered / abandoned). */
+    readonly clocksUndecided: number;
+    /** Clocks of documents moved because an application change made them wrong (recompute). */
+    readonly clocksRecomputed: number;
+    /** Stage 8 handover archives past their `expires_at` whose timer did not fire (the backstop). */
+    readonly exportsExpired: number;
   }>;
+  /** The stale-success alarm of the watermark-gated sweeps (`P2 SWEEP_STALE:{key}`): an independent sweep job, so a recompute that keeps failing still alarms. */
+  watchSweeps(): Promise<{ readonly stale: boolean }>;
+  /** WF-21 `VAULT_PURGE_WARNING_7D` / `VAULT_PURGE_DUE`. */
+  readonly timerHandlers: Partial<Record<TimerKind, TimerHandler>>;
   readonly validation: DocumentWorkflowPort | undefined;
   /** Registers the sandbox queue; call once after `launchCoreDurable`. */
   prepare(): Promise<void>;
@@ -75,17 +99,60 @@ export function wireVault(deps: {
   readonly mrzPepper: string;
   /** Test seam: shortens the step retry schedules of WF-04 (an IT that must exhaust them). Never set in production. */
   readonly workflow?: DocumentWorkflowOptions;
+  /** The ops-owned incident port (the ticket adapter in production). */
+  readonly incidents: IncidentSinkPort;
   readonly log: (event: Record<string, unknown>) => void;
 }): VaultWiring {
   const { db, ids, clock, config, adapters, log } = deps;
   const now = (): Date => clock.now();
   const season = config.commerce.seasonCode;
-  const documentStore = new KyselyDocumentStore(db);
+  const watermarks = new KyselySweepWatermark(db);
+  const documentStore = new KyselyDocumentStore(db, ids, watermarks);
+  const staleGuard = new SweepStaleGuard(watermarks, adapters.rateLimit, log);
+  const watchSweeps = async (): Promise<{ readonly stale: boolean }> => ({
+    stale: await staleGuard.check(SWEEP_KEYS.VAULT_RETENTION_RECOMPUTE, config.sweepIntervalMs),
+  });
+  const handoverStore = new KyselyHandoverStore(db, ids);
   const retention = async () => {
     // clear first: a clock that a new application made stale must not fire in this very tick
     const clocksCleared = await documentStore.clearStaleRetentionClocks(PURGE_BATCH);
     const clocksStarted = await documentStore.startRetentionClocks(PURGE_BATCH);
-    return { clocksStarted, clocksCleared, purged: await documentStore.purgeExpired(now(), PURGE_BATCH) };
+    const clocksUndecided = await documentStore.startUndecidedClocks(PURGE_BATCH, now());
+    // a clock that an application change made wrong moves (an abandoned application closed later), its timers re-armed
+    const recomputed = await documentStore.recomputeClocks(PURGE_BATCH, now()).catch((error: unknown) => {
+      // a deployment fault (the migration seeds the row) or a run that stood still: a page, not a silent retry (the database refuses to stamp success either way)
+      if (error instanceof SweepNotSeededError)
+        log({ event: `SWEEP_NOT_SEEDED:${error.key}`, severity: 'P2', key: error.key });
+      if (error instanceof SweepNoProgressError)
+        log({ event: `SWEEP_NO_PROGRESS:${error.key}`, severity: 'P2', key: error.key });
+      throw error;
+    });
+    const clocksRecomputed = recomputed.moved;
+    log({
+      event: 'VAULT_RECOMPUTE_TICK',
+      severity: 'P3',
+      batch: recomputed.batch,
+      wrapped: recomputed.wrapped,
+    });
+    // backstop (ruling 6): a clock that expired an hour ago without its timer firing; the proof of a purge is a log line, not a surviving row
+    const overdue = await documentStore.purgeOverdue(PURGE_BATCH);
+    for (const documentId of overdue)
+      log({ event: 'VAULT_PURGED', severity: 'P3', documentId, via: 'BACKSTOP' });
+    // F-16 backstop: an archive past its expiry whose timer was lost (the row's deletion enqueues the object for erasure)
+    const exportsExpired = await handoverStore.expireOverdue(PURGE_BATCH);
+    return {
+      clocksStarted,
+      clocksCleared,
+      clocksUndecided,
+      clocksRecomputed,
+      purged: overdue.length,
+      exportsExpired,
+    };
+  };
+  const { incidents } = deps;
+  const timerHandlers = {
+    ...vaultPurgeHandlers({ store: documentStore, notices: deps.notices, log }),
+    ...handoverExpiryHandlers({ store: handoverStore, log }),
   };
   const essays = new EssayService({
     store: new KyselyEssayStore(db, season),
@@ -104,6 +171,8 @@ export function wireVault(deps: {
       prepare: () => Promise.resolve(),
       restartSweep: () => Promise.resolve({ restarted: 0, redriven: 0, abandoned: 0 }),
       retentionSweep: retention,
+      watchSweeps,
+      timerHandlers,
     };
   }
   const validator = new DocumentValidator({
@@ -113,6 +182,7 @@ export function wireVault(deps: {
     erasers: adapters.vaultBlobs,
     vlm: new RouterDocVlm(deps.router),
     referrals: deps.referrals,
+    incidents,
     notices: deps.notices,
     mrzPepper: deps.mrzPepper,
     now,
@@ -130,10 +200,24 @@ export function wireVault(deps: {
     ids,
     now,
   });
+  const handover =
+    adapters.vaultStreams === undefined
+      ? undefined
+      : new HandoverService({
+          store: handoverStore,
+          links: adapters.vaultStore,
+          objects: adapters.vaultStreams,
+          exportsEraser: adapters.vaultBlobs.exports,
+          rateLimit: deps.rateLimit,
+          ids,
+          now,
+          season,
+          log,
+        });
   return {
     validation,
     prepare: () => validation.prepare(),
-    routes: () => vaultRoutes(documents, essays),
+    routes: () => vaultRoutes(documents, essays, handover),
     async restartSweep() {
       const due = await documentStore.unstarted(new Date(now().getTime() - RESTART_AFTER_MS), RESTART_BATCH);
       let restarted = 0;
@@ -152,15 +236,21 @@ export function wireVault(deps: {
         ...(await documentStore.stuckValidating(stuckBefore, RESTART_BATCH)),
         ...(await documentStore.stuckEffects(stuckBefore, RESTART_BATCH)),
       ];
-      const run = Math.floor(now().getTime() / RESTART_BUCKET_MS) + 1;
       let redriven = 0;
       for (const id of stuck) {
-        const states = await Promise.all(
-          [0, run, run - 1, run - 2].map((r) => validation.workflowState(id, r)),
-        );
-        if (states.includes('ACTIVE')) continue;
-        if (states[1] !== 'NONE') continue; // this window's restart already ran and ended: the next window retries
-        await validation.restart(id, run);
+        // the engine's own table decides: any queued or running run (of ANY replica) means leave it; otherwise the next run id
+        const plan = planRedrive(await validation.runsOf(id), MAX_REDRIVES);
+        if (plan.kind === 'SKIP_ACTIVE') continue;
+        if (plan.kind === 'EXHAUSTED') {
+          await incidents.raise({
+            priority: 'P1',
+            category: 'DOCUMENT_REDRIVE_EXHAUSTED',
+            dedupeKey: incidentKey('DOC_REDRIVE', id),
+            summary: { documentId: id, runs: plan.runs },
+          });
+          continue;
+        }
+        await validation.restart(id, plan.run);
         redriven += 1;
         log({ event: 'DOCUMENT_VALIDATION_REDRIVEN_BY_SWEEP', severity: 'P1', documentId: id });
       }
@@ -171,6 +261,8 @@ export function wireVault(deps: {
       return { restarted, redriven, abandoned };
     },
     retentionSweep: retention,
+    watchSweeps,
+    timerHandlers,
   };
 }
 
@@ -180,6 +272,7 @@ const PIPELINE_PATHS: ReadonlyArray<readonly [RouteSpec['method'], string]> = [
   ['GET', '/api/v1/documents/:id'],
   ['POST', '/api/v1/documents/:id/essay-review'],
   ['GET', '/api/v1/essay-reviews/:id'],
+  ['POST', '/api/v1/handover/archive'],
 ];
 
 function unavailableRoutes(): RouteSpec[] {

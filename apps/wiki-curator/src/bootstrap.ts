@@ -1,8 +1,10 @@
 import type { AiConfig, CacheConfig, WikiCuratorConfig } from '@prometheus/config';
 import { buildAdapters, KyselyEconomics, ModelRouter } from '@prometheus/ai';
 import { connectAs, type Database } from '@prometheus/db';
-import { FileSecretsAdapter, S3BlobStoreAdapter, ValkeyCacheAdapter } from '@prometheus/infra-adapters/local';
+import { FileSecretsAdapter, S3BlobStoreAdapter } from '@prometheus/infra-adapters/local';
+import { ValkeyCacheAdapter } from '@prometheus/infra-adapters/valkey';
 import type { BlobStorePort, SecretsPort } from '@prometheus/infra-ports';
+import { SimpleWebAuthnVerifier } from '@prometheus/infra-adapters/webauthn';
 import { createUuidV7Generator, systemClock, type ClockPort, type IdGen } from '@prometheus/kernel';
 import { DomainAllowlist } from './crawler/allowlist.js';
 import { GuardedHttpClient } from './crawler/guarded-http.js';
@@ -20,8 +22,14 @@ import { UndiciHttpFetcher } from './crawler/tier1-http.js';
 import { PlaywrightJsRenderer } from './crawler/tier2-playwright.js';
 import { Materializer, SliceCardCache } from './curator/materializer.js';
 import { DualPassCurator } from './curator/pipeline.js';
+import { logEvent } from './curator/log.js';
+import { InboxProcessor } from './inbox/request-processor.js';
+import { CrawlRunExecutor, type CrawlRunWork } from './ops/crawl-run-executor.js';
+import { CrawlRunGate } from './ops/crawl-run-gate.js';
+import { KyselyCrawlRunStore } from './persistence/kysely-crawl-run-store.js';
+import { KyselyInboxStore } from './persistence/kysely-inbox-store.js';
 import { launchDurable, shutdownDurable } from './curator/durable.js';
-import { registerCuratorWorkflows, type CuratorWorkflows } from './curator/workflows.js';
+import { registerCuratorWorkflows, type BaselineGate, type CuratorWorkflows } from './curator/workflows.js';
 import {
   KyselyWikiLayerRepository,
   KyselySnapshotReader,
@@ -135,14 +143,25 @@ export async function openCurator(
   });
 }
 
+/** The kill switch and spend gate of the crawler (`crawler.paused`, `econ.wiki_spend_gate()`), as the baseline workflow and the executor ask it. */
+export function openCrawlRunGate(runtime: CuratorRuntime): CrawlRunGate {
+  return new CrawlRunGate(new KyselyCrawlRunStore(runtime.db, runtime.repo));
+}
+
+export interface DurableCuratorOptions {
+  /** Asked before every target of a baseline build. Only the backoffice server passes one: the operator CLI is not gated. */
+  readonly baselineGate?: BaselineGate;
+}
+
 /** Registers WF-03 / WF-19 and launches DBOS (system schema `dbos`, connecting as wiki_writer). */
 export async function openDurableCurator(
   runtime: CuratorRuntime,
   services: WikiServices,
   router: ModelRouter,
+  options: DurableCuratorOptions = {},
 ): Promise<DurableCurator> {
   const curator = await openCurator(runtime, services, router);
-  const workflows = registerCuratorWorkflows(curator, services.cards);
+  const workflows = registerCuratorWorkflows(curator, services.cards, options.baselineGate);
   const pg = runtime.config.postgres;
   const password = encodeURIComponent(await runtime.secrets.getSecret('wiki_writer_db_password'));
   await launchDurable({
@@ -194,5 +213,59 @@ export async function openCrawlSession(runtime: CuratorRuntime): Promise<CrawlSe
       await renderer.close();
       await client.close();
     },
+  };
+}
+
+export interface RequestServices {
+  readonly processor: InboxProcessor;
+  readonly executor: CrawlRunExecutor;
+}
+
+/**
+ * The backoffice request server: the inbox processor (re-verifies and applies what the ops-api queued) and the crawl-run executor (drives the runs it queued).
+ * The WebAuthn relying party is the ops one, `ops.<publicBaseDomain>` (ADR-020); a crawl gets a fresh session per target, so an allow-list change made
+ * through the backoffice is in force on the very next fetch (no stale cache).
+ */
+export function openRequestServices(
+  runtime: CuratorRuntime,
+  services: WikiServices,
+  durable: DurableCurator,
+): RequestServices {
+  const host = `ops.${runtime.config.publicBaseDomain}`;
+  const work: CrawlRunWork = {
+    async crawl(target, shouldContinue) {
+      const session = await openCrawlSession(runtime);
+      try {
+        return await session.runner.crawl(target, { shouldContinue });
+      } finally {
+        await session.close();
+      }
+    },
+    baseline: (season, batchId, specs) => durable.workflows.baseline(season, batchId, specs),
+    async verify(target) {
+      const existing = await services.layers.findNode(target.layer, target.nodeKey);
+      return durable.workflows.verify(target, existing?.version ?? 0);
+    },
+  };
+  return {
+    processor: new InboxProcessor({
+      store: new KyselyInboxStore(runtime.db, runtime.ids, services.materializer),
+      verifier: new SimpleWebAuthnVerifier(),
+      rpId: host,
+      origin: `https://${host}`,
+      policy: {
+        publicBaseDomain: runtime.config.publicBaseDomain,
+        fixtureHosts: runtime.config.crawler.localFixtureHosts,
+      },
+      cards: services.cards,
+      now: () => runtime.clock.now(),
+      log: logEvent,
+    }),
+    executor: new CrawlRunExecutor({
+      store: new KyselyCrawlRunStore(runtime.db, runtime.repo),
+      work,
+      now: () => runtime.clock.now(),
+      log: logEvent,
+    }),
   };
 }

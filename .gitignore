@@ -8,3 +8,5 @@ coverage/
 test-results/
 packages/db/src/generated/.verify-db.ts
 packages/db/test/support/*.generated.ts
+
+apps/core/test/settlement-sql-trace.snap.actual

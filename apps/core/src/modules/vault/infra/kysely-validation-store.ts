@@ -1,14 +1,26 @@
-import type { DocumentMime, DocumentReasonCode } from '@prometheus/contracts';
+import { DocClass, type DocumentMime, type DocumentReasonCode } from '@prometheus/contracts';
 import { runTx, type Database } from '@prometheus/db';
 import { sql } from 'kysely';
-import { DocumentConstraints, linkDocumentIn } from '../../apps/index.js';
+import {
+  toRequirementCode,
+  toSha256Hex,
+  toUuid,
+  type DurableKey,
+  type Uuid,
+} from '../../../durable/durable-types.js';
+import { documentObjectKey } from '../../../durable/keys.js';
+import { DocumentConstraints } from '../../apps/index.js';
 import type { ApplicantFacts } from '../domain/document-judge.js';
+import { handlingOf } from '../domain/requirement-handling.js';
+import { REQUIREMENT_REGISTRY_VERSION } from '../../requirements/index.js';
 import { decideMeter, type MeterVerdict } from '../domain/metering.js';
+import { linkValidatedDocumentIn } from './document-link.js';
 import { meterLockKey } from './meter-lock.js';
 import type {
   DocumentWork,
   FinishInput,
   FinishOutcome,
+  PriorDocument,
   PriorVerdict,
   ValidationStore,
 } from '../app/ports.js';
@@ -16,6 +28,13 @@ import type {
 const FINAL = ['VALIDATED', 'REJECTED', 'NEEDS_HUMAN_GLANCE'] as const;
 
 /** WF-04 persistence over `app_core` (ENG-T5 5.2). Non-commerce transactions: never L0 / L1 / L2. */
+/** The quarantine object key is `doc/{id}/q` by construction (`createUpload`); anything else is refused, never persisted into a durable step. */
+function quarantineKeyOf(id: Uuid, stored: string): DurableKey {
+  const key = documentObjectKey('q', id);
+  if (stored !== key) throw new RangeError('unexpected quarantine object key');
+  return key;
+}
+
 export class KyselyValidationStore implements ValidationStore {
   constructor(
     private readonly db: Database,
@@ -54,13 +73,15 @@ export class KyselyValidationStore implements ValidationStore {
       const parsed = DocumentConstraints.safeParse(d.strictest_constraints_json);
       const c = parsed.success ? parsed.data : {};
       return {
-        documentId: d.id,
-        slotGroupId: d.slot_group_id,
-        documentType: d.document_type,
+        documentId: toUuid(d.id),
+        slotGroupId: toUuid(d.slot_group_id),
+        documentType: toRequirementCode(d.document_type),
+        handling: handlingOf(d.document_type),
+        registryVersion: REQUIREMENT_REGISTRY_VERSION,
         mime: d.mime as DocumentMime,
         sizeBytes: Number(d.size_bytes),
-        declaredSha256: d.sha256,
-        quarantineKey: d.quarantine_blob,
+        declaredSha256: toSha256Hex(d.sha256),
+        quarantineKey: quarantineKeyOf(toUuid(d.id), d.quarantine_blob),
         constraints: {
           max_mb: c.max_mb,
           max_pages: c.max_pages,
@@ -68,7 +89,6 @@ export class KyselyValidationStore implements ValidationStore {
           min_validity_months: c.min_validity_months,
           preserve_pades: c.preserve_pades,
         },
-        seasonCode: this.seasonCode,
       };
     });
   }
@@ -137,7 +157,7 @@ export class KyselyValidationStore implements ValidationStore {
     documentId: string,
     documentType: string,
     verifiedSha256: string,
-  ): Promise<PriorVerdict | undefined> {
+  ): Promise<PriorDocument | undefined> {
     const r = await sql<{ validation_status: string; report_json: unknown; expires_on: string | null }>`
       SELECT p.validation_status, p.report_json, p.expires_on::text AS expires_on
         FROM vault.document me
@@ -161,6 +181,8 @@ export class KyselyValidationStore implements ValidationStore {
       status: row.validation_status as PriorVerdict['status'],
       reasons,
       expiresOn: row.expires_on,
+      instructionLanguage: parkedLanguage(report),
+      docClass: recordedDocClass(report),
     };
   }
 
@@ -175,7 +197,7 @@ export class KyselyValidationStore implements ValidationStore {
     return r !== undefined;
   }
 
-  async readyApplications(documentId: string): Promise<readonly string[]> {
+  async readyApplications(documentId: string): Promise<readonly Uuid[]> {
     const r = await sql<{ id: string }>`
       SELECT DISTINCT a.id
         FROM vault.document d
@@ -183,7 +205,7 @@ export class KyselyValidationStore implements ValidationStore {
         JOIN apps.application a ON a.id = c.application_id
        WHERE d.id = ${documentId}::uuid AND a.status = 'READY_TO_SUBMIT'
        ORDER BY a.id`.execute(this.db);
-    return r.rows.map((row) => row.id);
+    return r.rows.map((row) => toUuid(row.id));
   }
 
   async markEffectsDone(documentId: string): Promise<void> {
@@ -204,6 +226,18 @@ export class KyselyValidationStore implements ValidationStore {
       .where('d.id', '=', documentId)
       .executeTakeFirst();
     return { dob: a?.dob ?? null, fullNameLatin: a?.full_name_latin ?? null };
+  }
+
+  async parkExpiry(documentId: Uuid, expiresOn: string | null): Promise<void> {
+    await sql`UPDATE vault.document SET expires_on = ${expiresOn}::date
+               WHERE id = ${documentId}::uuid AND validation_status = 'VALIDATING'`.execute(this.db);
+  }
+
+  async parkInstructionLanguage(documentId: Uuid, language: string | null): Promise<void> {
+    await sql`UPDATE vault.document
+                 SET report_json = CASE WHEN ${language}::text IS NULL THEN report_json - 'instruction_language'
+                                        ELSE report_json || jsonb_build_object('instruction_language', ${language}::text) END
+               WHERE id = ${documentId}::uuid AND validation_status = 'VALIDATING'`.execute(this.db);
   }
 
   async recordMrzHmac(documentId: string, hmac: string): Promise<void> {
@@ -262,7 +296,7 @@ export class KyselyValidationStore implements ValidationStore {
       const { work, verdict, facts } = input;
       const doc = await trx
         .selectFrom('vault.document')
-        .select('validation_status')
+        .select(['validation_status', 'report_json'])
         .where('id', '=', work.documentId)
         .forUpdate()
         .executeTakeFirst();
@@ -274,13 +308,15 @@ export class KyselyValidationStore implements ValidationStore {
         .set({
           validation_status: verdict.status,
           report_json: JSON.stringify({
-            reason_codes: verdict.reasons,
+            reason_codes: verdict.status === 'VALIDATED' ? [] : verdict.reasons,
             // the hash the sandbox MEASURED: the key of the $0 verdict reuse (never the client's declaration)
             input_sha256: facts.inputSha256,
             pages: facts.pages,
             preview_framing: facts.framing,
             doc_class: facts.docClass,
             class_confidence: facts.classConfidence,
+            // a PARKED reading (`parkInstructionLanguage`) stays for a VALIDATED verdict and for none else; a stored value is re-checked as a code
+            instruction_language: verdict.status === 'VALIDATED' ? parkedLanguage(doc.report_json) : null,
             reused_verdict: facts.reused,
           }),
           out_sha256: facts.outSha256,
@@ -289,7 +325,8 @@ export class KyselyValidationStore implements ValidationStore {
           // the text was persisted by the sandbox step (CAS on VALIDATING); a refused document keeps none, nor the parked zone HMAC
           ...(keep ? {} : { extracted_text: null }),
           ...(verdict.status === 'VALIDATED' ? {} : { icao_mrz_hmac: null }),
-          expires_on: verdict.status === 'VALIDATED' ? verdict.expiresOn : null,
+          // a PARKED validity date was written by the judging step (`parkExpiry`) and stays; every other verdict has none
+          ...(verdict.status === 'VALIDATED' && verdict.expiry === 'PARKED' ? {} : { expires_on: null }),
           // the sandbox wrote these objects: the row owns them (and so the erasure trigger does) even for a refused document
           clean_blob: facts.cleanKey,
           preview_blob: facts.previewKey,
@@ -312,55 +349,13 @@ export class KyselyValidationStore implements ValidationStore {
     });
   }
 
-  link(documentId: string): Promise<{ readonly readyApplicationIds: readonly string[] }> {
+  link(documentId: string): Promise<{ readonly readyApplicationIds: readonly Uuid[] }> {
     return runTx(
       this.db,
       'DEFAULT',
-      async (trx) => {
-        const d = await trx
-          .selectFrom('vault.document')
-          .select([
-            'applicant_id',
-            'slot_group_id',
-            'size_bytes',
-            'mime',
-            'report_json',
-            'expires_on',
-            'validation_status',
-          ])
-          .where('id', '=', documentId)
-          .executeTakeFirst();
-        if (d === undefined || d.validation_status !== 'VALIDATED') return { readyApplicationIds: [] };
-        const report: unknown = d.report_json;
-        const pages =
-          typeof report === 'object' &&
-          report !== null &&
-          'pages' in report &&
-          typeof report.pages === 'number'
-            ? report.pages
-            : undefined;
-        const newer = await sql<{ id: string }>`
-          SELECT n.id FROM vault.document n
-           WHERE n.slot_group_id = ${d.slot_group_id}::uuid AND n.id <> ${documentId}::uuid
-             AND n.validation_status = 'VALIDATED' AND n.clean_blob IS NOT NULL
-             AND n.created_at > (SELECT created_at FROM vault.document WHERE id = ${documentId}::uuid)`.execute(
-          trx,
-        );
-        const out = await linkDocumentIn(trx, {
-          applicantId: d.applicant_id,
-          slotGroupId: d.slot_group_id,
-          document: {
-            id: documentId,
-            sizeBytes: Number(d.size_bytes),
-            mime: d.mime,
-            pages,
-            expiresOn: d.expires_on ?? undefined,
-          },
-          newerDocumentIds: new Set(newer.rows.map((r) => r.id)),
-          asOf: this.now(),
-        });
-        return { readyApplicationIds: out.ready };
-      },
+      async (trx) => ({
+        readyApplicationIds: (await linkValidatedDocumentIn(trx, documentId, this.now())).ready.map(toUuid),
+      }),
       { lockTimeoutMs: 5000, retry: { maxAttempts: 3, backoffMs: 20 }, label: 'wf04-link' },
     );
   }
@@ -436,4 +431,19 @@ export async function meterIn(
       .execute();
     return 'OK';
   });
+}
+
+/** The class a document's report recorded, or null when absent or not a member of the enum (a stored value is re-checked, never trusted). */
+function recordedDocClass(report: unknown): DocClass | null {
+  const parsed = DocClass.safeParse(
+    typeof report === 'object' && report !== null && 'doc_class' in report ? report.doc_class : undefined,
+  );
+  return parsed.success ? parsed.data : null;
+}
+
+/** The language of instruction `parkInstructionLanguage` left in a document's report: a two-letter code, or nothing. */
+function parkedLanguage(report: unknown): string | null {
+  if (typeof report !== 'object' || report === null) return null;
+  const language = (report as Record<string, unknown>)['instruction_language'];
+  return typeof language === 'string' && /^[a-z]{2}$/.test(language) ? language : null;
 }

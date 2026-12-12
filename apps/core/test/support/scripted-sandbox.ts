@@ -5,7 +5,7 @@ import {
   type SandboxClientPort,
   type VaultBlobStorePort,
 } from '@prometheus/infra-ports';
-import type { SandboxJobRequest, SandboxJobResponse } from '@prometheus/contracts';
+import type { PreviewScreen, SandboxJobRequest, SandboxJobResponse } from '@prometheus/contracts';
 
 /** Shared by the WF-04 durability ITs: a sandbox that obeys a script per document id and records how many jobs ran at once. */
 export const sha = (b: Uint8Array | string): string => createHash('sha256').update(b).digest('hex');
@@ -26,6 +26,8 @@ export interface Script {
   readonly rasterBytes?: Buffer;
   /** The input hash the sandbox MEASURES (default: the declared one); a different one is a lying declaration. */
   readonly measured?: string;
+  /** The pre-screen verdict of a GENERAL preview: anything but CLEAR makes the fake write NO preview (the real sandbox's rule). */
+  readonly screen?: Exclude<PreviewScreen, 'NOT_APPLICABLE' | 'CLEAR'>;
 }
 
 /** A sandbox that obeys a script per document id and records how many jobs ran at once. */
@@ -60,7 +62,8 @@ export class ScriptedSandbox implements SandboxClientPort {
               ? PREVIEW_WUT
               : Buffer.from(`preview-${id}`);
       let previewSha: string | null = null;
-      if (req.preview_put_url !== undefined && this.store !== undefined) {
+      const screened = !passport && script.screen !== undefined;
+      if (req.preview_put_url !== undefined && this.store !== undefined && !screened) {
         const put = await this.store.presign({
           op: 'PUT',
           bucket: 'clean-vault',
@@ -86,6 +89,11 @@ export class ScriptedSandbox implements SandboxClientPort {
         out_mime: req.declared_mime,
         preview_sha256: previewSha,
         preview_framing: passport ? 'TD3_MRZ_BAND' : 'NOT_APPLICABLE',
+        preview_screen: screened
+          ? (script.screen ?? 'NOT_APPLICABLE')
+          : passport || previewSha === null
+            ? 'NOT_APPLICABLE'
+            : 'CLEAR',
         pades_present: false,
         pages: 1,
         preview_pages: previewSha === null ? 0 : 1,

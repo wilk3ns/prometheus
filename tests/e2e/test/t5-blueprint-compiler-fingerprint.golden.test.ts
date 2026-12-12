@@ -16,10 +16,11 @@ import { goldenPath } from './support/golden.js';
  * the constant is bumped and the fingerprints re-pinned together. Control (run below): a one-field change of the compile output
  * moves the fingerprint.
  */
-const PINNED_COMPILER_VERSION = 5;
+// 5 -> 6 (TC-18 7): NFZ / NAWA minor consents carry phase ON_ARRIVAL; 6 -> 7 (MA3B-C1 rulings 1+2): program.tuition_annual_eur and program.translation_waiver_languages
+const PINNED_COMPILER_VERSION = 7;
 const PINNED = {
-  'golden-wut-bsc-cs-2027.json': 'c7dc34c22f5dea5379a713d6b597604f65375a3dda7a23865c4d1628a7c0bff0',
-  'golden-polimi-msc-cse-2027.json': 'ad4c536631242528219d6a22f462274c4ed15b0c59fb23574709dcc1e59a7876',
+  'golden-wut-bsc-cs-2027.json': 'fe4295951dd0a50d0d35af95d6449cf85ea6ecab95ea802969b0b819911455d3',
+  'golden-polimi-msc-cse-2027.json': '495da9dd735a211a3b38b73d183b56c517ef79772797abc3ebdf735ea24041de',
 } as const;
 type GoldenFile = keyof typeof PINNED;
 
@@ -49,7 +50,15 @@ const sourcesOf = (file: GoldenFile): BlueprintSources => ({
   citizenship: 'AZ',
   diplomaOrigin: 'AZ',
   diplomaType: 'CIS_11YR_ATTESTAT',
-  refs: [{ layer: 'PROGRAM_SPEC', nodeKey: 'golden:program:2027-FALL', version: 1, depth: 'DEEP_VERIFIED' }],
+  refs: [
+    {
+      layer: 'PROGRAM_SPEC',
+      nodeId: 'golden-spec',
+      nodeKey: 'golden:program:2027-FALL',
+      version: 1,
+      depth: 'DEEP_VERIFIED',
+    },
+  ],
   country: { rulesPayload: { country_iso2: 'PL' } },
   city: { id: 'city', monthlyLivingMinEur: 300, minorConsents: consentsOf(file, 'CITY') },
   origin: {
@@ -73,6 +82,7 @@ const sourcesOf = (file: GoldenFile): BlueprintSources => ({
   spec: {
     degreeLevel: 'BACHELOR',
     instructionLanguage: 'en',
+    tuitionAnnualEur: 4000,
     closeAt: '2027-07-15T21:59:00.000Z',
     qualifiedDocsDeadlineAt: null,
     minGpa100: null,

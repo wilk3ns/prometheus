@@ -1,12 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { SandboxJobResponse } from '@prometheus/contracts';
+import type { DocClass, SandboxJobResponse } from '@prometheus/contracts';
 import {
   SandboxJobFailedError,
   type SandboxClientPort,
   type VaultBlobStorePort,
   type VaultBlobs,
 } from '@prometheus/infra-ports';
-import type { DurableIo, NoticePort } from '../../apps/index.js';
+import { toSha256Hex, type DurableIo, type Sha256Hex, type Uuid } from '../../../durable/durable-types.js';
+import { documentObjectKey, durableKey } from '../../../durable/keys.js';
+import type { NoticePort } from '../../apps/index.js';
 import {
   judgeBeforeModel,
   judgeWithModel,
@@ -15,8 +17,10 @@ import {
   type VlmOutcome,
 } from '../domain/document-judge.js';
 import { mrzHmac } from '../domain/mrz.js';
+import { incidentKey, type IncidentSinkPort } from '../../ops/index.js';
 import { reusableVerdict } from '../domain/verdict-reuse.js';
-import { handlingOf, readsPreview, sandboxDeclaredType } from '../domain/requirement-handling.js';
+import { readsPreview, sandboxDeclaredType } from '../domain/requirement-handling.js';
+import type { RegistryHandling } from '../../requirements/index.js';
 import type {
   DocVlmPort,
   DocumentWork,
@@ -24,11 +28,12 @@ import type {
   MrzReferralPort,
   PageImage,
   SandboxJobPort,
-  SandboxOk,
+  SandboxFacts,
   SandboxStepResult,
   ValidationStore,
 } from './ports.js';
 import { WorkflowInterrupted } from './ports.js';
+import { parkedVerdict, toSettle, type DurableVerdict } from './durable-verdict.js';
 
 /**
  * WF-04 `DocumentValidate` (ENG-T5 5.2). Every external effect is a durable step keyed by the document, so a crash replays the
@@ -57,6 +62,7 @@ export interface ValidateDeps {
   readonly erasers: VaultBlobs;
   readonly vlm: DocVlmPort;
   readonly referrals: MrzReferralPort;
+  readonly incidents: IncidentSinkPort;
   readonly notices: NoticePort;
   /** `commerce_mrz_pepper` (a secret): the fraud HMAC key. */
   readonly mrzPepper: string;
@@ -79,13 +85,13 @@ async function defaultFetch(url: string): Promise<Uint8Array> {
 
 /** What the `vlm-judge` step hands back: codes and booleans, nothing the model read. */
 interface JudgeStepResult {
-  readonly verdict: Verdict;
-  readonly docClass: string | null;
+  readonly verdict: DurableVerdict;
+  readonly docClass: DocClass | null;
   readonly classConfidence: number | null;
 }
 
 interface Settled {
-  readonly verdict: Verdict;
+  readonly verdict: DurableVerdict;
   /** The document row vanished during the run: the sandbox's objects are orphans the cleanup deletes. */
   readonly missing: boolean;
   /** THIS run persisted the verdict (false: another run did, or the row is gone): only then does the applicant hear of it. */
@@ -95,7 +101,7 @@ interface Settled {
 export class DocumentValidator {
   constructor(private readonly d: ValidateDeps) {}
 
-  async run(io: DurableIo, documentId: string, sandbox: SandboxJobPort): Promise<ValidateOutcome> {
+  async run(io: DurableIo, documentId: Uuid, sandbox: SandboxJobPort): Promise<ValidateOutcome> {
     const begun = await io.step('claim', () => this.d.store.begin(documentId));
     if (begun === 'MISSING') return 'NOT_FOUND';
     if (begun === 'DONE') {
@@ -150,12 +156,23 @@ export class DocumentValidator {
   }
 
   /** The body of the child workflow `WF-04a`: ONE durable step with the long retry budget. Never returns the extracted text. */
-  async sandboxJob(io: DurableIo, documentId: string): Promise<SandboxStepResult> {
-    return io.step('sandbox-job', () => this.runSandboxJob(documentId));
+  async sandboxJob(io: DurableIo, documentId: Uuid, handling: RegistryHandling): Promise<SandboxStepResult> {
+    return io.step('sandbox-job', () => this.runSandboxJob(documentId, handling));
   }
 
   private async validate(io: DurableIo, work: DocumentWork, sandbox: SandboxJobPort): Promise<Settled> {
-    const sbx = await sandbox.run(work.documentId);
+    // a code the registry does not know is a gap only engineering can close: one open P1 per code (TC-18 3.3); the document itself is
+    // withheld from every model below (UNCLASSIFIED never reads a preview) and parked for a human glance
+    if (work.handling.kind === 'UNCLASSIFIED')
+      await io.step('incident-unclassified', () =>
+        this.d.incidents.raise({
+          priority: 'P1',
+          category: 'REQUIREMENT_CODE_UNCLASSIFIED',
+          dedupeKey: incidentKey('REQ_UNCLASSIFIED', work.documentType),
+          summary: { requirementCode: work.documentType, registryVersion: work.registryVersion },
+        }),
+      );
+    const sbx = await sandbox.run(work.documentId, work.handling);
     if (sbx.kind === 'GONE')
       return this.finish(io, work, { status: 'REJECTED', reasons: ['PROCESSING_FAILED'] });
     if (sbx.kind === 'FAILED')
@@ -174,29 +191,29 @@ export class DocumentValidator {
           inputSha256: sbx.inputSha256,
         },
       );
-    const r = sbx.response;
+    const r = sbx.facts;
     const cleanKey = cleanKeyOf(work);
-    const previewKey = r.preview_sha256 === null ? null : previewKeyOf(work);
+    const previewKey = r.previewSha256 === null ? null : previewKeyOf(work);
     const baseFacts: Partial<FinishInput['facts']> = {
-      inputSha256: r.input_sha256,
-      outSha256: r.out_sha256,
-      previewSha256: r.preview_sha256,
+      inputSha256: r.inputSha256,
+      outSha256: r.outSha256,
+      previewSha256: r.previewSha256,
       cleanKey,
       previewKey,
-      outMime: r.out_mime,
-      outSizeBytes: r.out_size_bytes,
-      padesPresent: r.pades_present,
+      outMime: r.outMime,
+      outSizeBytes: r.outSizeBytes,
+      padesPresent: r.padesPresent,
       pages: r.pages,
-      framing: r.preview_framing,
+      framing: r.framing,
     };
-    if (r.input_sha256 !== work.declaredSha256)
+    if (r.inputSha256 !== work.declaredSha256)
       // the sandbox wrote its objects before it reported this hash: they are named so the refused row owns (and erases) them
       return this.finish(io, work, { status: 'REJECTED', reasons: ['INPUT_SHA256_MISMATCH'] }, baseFacts);
     const cdr = await io.step('cdr', () =>
       this.d.store.recordCdr({
-        inputSha256: r.input_sha256,
-        outSha256: r.out_sha256,
-        previewSha256: r.preview_sha256,
+        inputSha256: r.inputSha256,
+        outSha256: r.outSha256,
+        previewSha256: r.previewSha256,
       }),
     );
     if (cdr === 'COLLISION') {
@@ -210,26 +227,33 @@ export class DocumentValidator {
     }
 
     const facts: DocumentFacts = {
-      handling: handlingOf(work.documentType),
-      mime: r.out_mime,
-      sizeBytes: r.out_size_bytes,
+      handling: work.handling,
+      mime: r.outMime,
+      sizeBytes: r.outSizeBytes,
       pages: r.pages,
-      framing: r.preview_framing,
+      framing: r.framing,
+      previewScreen: r.previewScreen,
       textPresent: sbx.textPresent,
     };
     const before = judgeBeforeModel(facts, work.constraints);
-    if (before !== undefined) return this.finish(io, work, before, baseFacts);
+    if (before !== undefined) return this.finish(io, work, toSettle(before), baseFacts);
     if (!readsPreview(facts.handling))
-      return this.finish(io, work, { status: 'VALIDATED', reasons: [], expiresOn: null }, baseFacts);
+      return this.finish(io, work, { status: 'VALIDATED', expiry: 'NONE' }, baseFacts);
 
     // the very same verified bytes judged before for this applicant and slot type: the verdict is reused at $0
     const reused = await io.step('dedupe', async () => {
-      const prior = await this.d.store.findPrior(work.documentId, work.documentType, r.input_sha256);
+      const prior = await this.d.store.findPrior(work.documentId, work.documentType, r.inputSha256);
       if (prior === undefined) return null;
-      return reusableVerdict(prior, facts.handling, work.constraints, this.d.now()) ?? null;
+      const verdict = reusableVerdict(prior, facts.handling, work.constraints, this.d.now());
+      if (verdict === undefined) return null;
+      return {
+        verdict: await this.park(work.documentId, verdict, prior.instructionLanguage),
+        docClass: prior.docClass,
+      };
     });
-    if (reused !== null) return this.finish(io, work, reused, { ...baseFacts, reused: true });
-    if (previewKey === null || r.preview_sha256 === null)
+    if (reused !== null)
+      return this.finish(io, work, reused.verdict, { ...baseFacts, reused: true, docClass: reused.docClass });
+    if (previewKey === null || r.previewSha256 === null)
       return this.finish(
         io,
         work,
@@ -246,8 +270,9 @@ export class DocumentValidator {
         : meter === 'APPLICANT_CAP'
           ? 'VLM_APPLICANT_CAP_REACHED'
           : undefined;
+    const previewSha256 = r.previewSha256;
     const judged = await io.step('vlm-judge', () =>
-      this.vlmJudge(work, facts, previewKey, r.preview_sha256 ?? '', capped),
+      this.vlmJudge(work, facts, previewKey, previewSha256, capped),
     );
     return this.finish(io, work, judged.verdict, {
       ...baseFacts,
@@ -260,7 +285,7 @@ export class DocumentValidator {
   private async finish(
     io: DurableIo,
     work: DocumentWork,
-    verdict: Verdict,
+    verdict: DurableVerdict,
     facts: Partial<FinishInput['facts']> = {},
   ): Promise<Settled> {
     const done = await io.step('finish', () =>
@@ -293,7 +318,7 @@ export class DocumentValidator {
    * (which can make applications READY_TO_SUBMIT). Both are idempotent. A failure here leaves the document VALIDATED and its
    * effects pending: it is logged P1 and the run ends in ERROR, and WF-21 re-drives the document (`effectsPending`).
    */
-  private async effects(io: DurableIo, documentId: string): Promise<readonly string[]> {
+  private async effects(io: DurableIo, documentId: Uuid): Promise<readonly Uuid[]> {
     try {
       await io.step('mrz-referral', async () => {
         const input = await this.d.store.referralInput(documentId);
@@ -319,11 +344,11 @@ export class DocumentValidator {
     }
   }
 
-  private async notifyReady(ready: readonly string[]): Promise<void> {
+  private async notifyReady(ready: readonly Uuid[]): Promise<void> {
     for (const applicationId of ready)
       await this.d.notices.send({
         kind: 'READY_TO_SUBMIT',
-        dedupeKey: `notice:ready:${applicationId}`,
+        dedupeKey: durableKey('notice:ready', applicationId),
         applicationId,
       });
   }
@@ -333,12 +358,12 @@ export class DocumentValidator {
    * DIED or timed out while holding this document is counted: the second time the document is refused (`FAILED`) instead of being
    * fed to the sandbox for the rest of the retry budget. The extracted text is persisted HERE and never returned.
    */
-  private async runSandboxJob(documentId: string): Promise<SandboxStepResult> {
+  private async runSandboxJob(documentId: Uuid, handling: RegistryHandling): Promise<SandboxStepResult> {
     const begun = await this.d.store.begin(documentId);
     if (typeof begun === 'string') return { kind: 'GONE' };
     let response: SandboxJobResponse;
     try {
-      response = await this.sendJob(begun);
+      response = await this.sendJob(begun, handling);
     } catch (error) {
       if (error instanceof SandboxJobFailedError) {
         const failures = await this.d.store.noteSandboxFailure(documentId);
@@ -352,16 +377,31 @@ export class DocumentValidator {
         await this.d.store.noteSandboxFailure(documentId);
         return { kind: 'FAILED' };
       }
-      return { kind: 'REJECTED', rejectCode: response.reject_code, inputSha256: response.input_sha256 };
+      return {
+        kind: 'REJECTED',
+        rejectCode: response.reject_code,
+        inputSha256: response.input_sha256 === null ? null : toSha256Hex(response.input_sha256),
+      };
     }
-    const { extracted_text: text, ...ok } = response;
+    const text = response.extracted_text;
     const persisted = await this.d.store.recordSandboxText(documentId, text);
     if (!persisted) return { kind: 'GONE' };
-    return { kind: 'OK', response: ok satisfies SandboxOk, textPresent: text !== null && text.trim() !== '' };
+    const facts: SandboxFacts = {
+      inputSha256: toSha256Hex(response.input_sha256),
+      outSha256: toSha256Hex(response.out_sha256),
+      previewSha256: response.preview_sha256 === null ? null : toSha256Hex(response.preview_sha256),
+      outMime: response.out_mime,
+      outSizeBytes: response.out_size_bytes,
+      padesPresent: response.pades_present,
+      pages: response.pages,
+      framing: response.preview_framing,
+      previewScreen: response.preview_screen,
+    };
+    return { kind: 'OK', facts, textPresent: text !== null && text.trim() !== '' };
   }
 
   /** Builds the job (presigned URLs for the sandbox endpoint) and sends it. */
-  private async sendJob(work: DocumentWork): Promise<SandboxJobResponse> {
+  private async sendJob(work: DocumentWork, handling: RegistryHandling): Promise<SandboxJobResponse> {
     const sign = (
       op: 'GET' | 'PUT',
       bucket: 'quarantine' | 'clean-vault',
@@ -369,14 +409,13 @@ export class DocumentValidator {
       extra: { contentType?: string } = {},
     ) =>
       this.d.blobs.presign({ op, bucket, key, ttlSeconds: URL_TTL_SECONDS, audience: 'SANDBOX', ...extra });
-    const handling = handlingOf(work.documentType);
     const wantsPreview = readsPreview(handling);
     return this.d.sandbox.runJob({
       job_id: randomUUID(),
       input_url: await sign('GET', 'quarantine', work.quarantineKey),
       declared_sha256: work.declaredSha256,
       declared_mime: work.mime,
-      declared_type: sandboxDeclaredType(work.documentType),
+      declared_type: sandboxDeclaredType(work.documentType, handling),
       clean_put_url: await sign('PUT', 'clean-vault', cleanKeyOf(work)),
       ...(wantsPreview
         ? {
@@ -398,7 +437,7 @@ export class DocumentValidator {
     work: DocumentWork,
     facts: DocumentFacts,
     previewKey: string,
-    previewSha256: string,
+    previewSha256: Sha256Hex,
     capped: 'VLM_SLOT_CAP_REACHED' | 'VLM_APPLICANT_CAP_REACHED' | undefined,
   ): Promise<JudgeStepResult> {
     const vlm: VlmOutcome =
@@ -406,7 +445,7 @@ export class DocumentValidator {
         ? { kind: 'UNAVAILABLE', reason: capped }
         : await this.d.vlm.read({
             idempotencyKey: `wf04:${work.documentId}:vlm`,
-            declaredClass: sandboxDeclaredType(work.documentType),
+            declaredClass: sandboxDeclaredType(work.documentType, facts.handling),
             slot: work.documentType,
             images: [await this.fetchPreview(previewKey, previewSha256)],
           });
@@ -419,10 +458,24 @@ export class DocumentValidator {
       );
     }
     return {
-      verdict: judged.verdict,
+      verdict: await this.park(
+        work.documentId,
+        judged.verdict,
+        vlm.kind === 'RESULT' ? (vlm.result.instruction_language ?? null) : null,
+      ),
       docClass: vlm.kind === 'RESULT' ? vlm.result.doc_class : null,
       classConfidence: vlm.kind === 'RESULT' ? vlm.result.confidence : null,
     };
+  }
+
+  /**
+   * Parks the validity date the judge (or an earlier verdict) produced in the application database and returns the verdict a durable
+   * step may carry. A verdict that is not VALIDATED parks null, so a replayed step never leaves a stale date behind.
+   */
+  private async park(documentId: Uuid, verdict: Verdict, language: string | null): Promise<DurableVerdict> {
+    await this.d.store.parkExpiry(documentId, verdict.status === 'VALIDATED' ? verdict.expiresOn : null);
+    await this.d.store.parkInstructionLanguage(documentId, verdict.status === 'VALIDATED' ? language : null);
+    return parkedVerdict(verdict);
   }
 
   private async fetchPreview(key: string, expectedSha256: string): Promise<PageImage> {
@@ -438,17 +491,17 @@ export class DocumentValidator {
     return { mime: 'image/jpeg', base64: Buffer.from(bytes).toString('base64'), sha256: expectedSha256 };
   }
 
-  private async notify(work: DocumentWork, settled: Settled, ready: readonly string[]): Promise<void> {
+  private async notify(work: DocumentWork, settled: Settled, ready: readonly Uuid[]): Promise<void> {
     if (!settled.applied) return;
     if (settled.verdict.status !== 'VALIDATED')
       await this.d.notices.send({
         kind: 'DOC_ISSUE',
-        dedupeKey: `notice:doc-issue:${work.documentId}`,
+        dedupeKey: durableKey('notice:doc-issue', work.documentId),
         documentId: work.documentId,
       });
     await this.notifyReady(ready);
   }
 }
 
-const cleanKeyOf = (work: DocumentWork): string => `doc/${work.documentId}/c`;
-const previewKeyOf = (work: DocumentWork): string => `doc/${work.documentId}/p`;
+const cleanKeyOf = (work: DocumentWork): string => documentObjectKey('c', work.documentId);
+const previewKeyOf = (work: DocumentWork): string => documentObjectKey('p', work.documentId);

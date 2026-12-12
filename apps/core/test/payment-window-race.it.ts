@@ -164,6 +164,7 @@ describe('[T4-G5] closeUnpaidOrder vs OrderPaid race safety', () => {
     let r;
     try {
       r = await c.pay(intentId);
+      await c.approveRefunds();
     } finally {
       events.restore();
     }

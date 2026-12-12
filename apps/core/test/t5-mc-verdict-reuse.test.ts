@@ -3,9 +3,12 @@ import { DocumentReasonCode } from '@prometheus/contracts';
 import { isReusableReason, reusableVerdict } from '../src/modules/vault/domain/verdict-reuse.js';
 import type { Handling } from '../src/modules/vault/domain/requirement-handling.js';
 
-/** [T5-M-C][TC-16 HIGH-1] which prior verdict on the same bytes may be reused at $0. */
+/**
+ * [T5-M-C][TC-16 HIGH-1] which prior verdict on the same bytes may be reused at $0. A VALIDATED reuse is NOT tied to
+ * REQUIREMENT_REGISTRY_VERSION (documented in verdict-reuse.ts): a registry change is a governance PR that bumps the version.
+ */
 const PASSPORT: Handling = { kind: 'PASSPORT' };
-const GENERAL: Handling = { kind: 'GENERAL', allowed: undefined };
+const GENERAL: Handling = { kind: 'GENERAL_VLM', expected: ['TRANSCRIPT'] };
 const AS_OF = new Date('2026-12-07T00:00:00Z');
 const CONTENT = [
   'WRONG_DOCUMENT_TYPE',
@@ -13,7 +16,6 @@ const CONTENT = [
   'MRZ_UNREADABLE',
   'MRZ_CHECK_DIGIT_FAILED',
   'LOW_CONFIDENCE',
-  'CLASS_MISMATCH',
   'TAMPER_FLAGGED',
 ];
 
@@ -55,6 +57,18 @@ describe('[T5-M-C][TC-16 HIGH-1] verdict reuse', () => {
         ),
       ).toBeUndefined();
     }
+  });
+  // [H7: superseded by TC-22 TQ1 / H-3] CLASS_MISMATCH used to be a content statement; it now depends on the slot's registry row
+  it('[H-3] a prior CLASS_MISMATCH rejection is NOT reused: a registry change must be able to clear it', () => {
+    expect(isReusableReason('CLASS_MISMATCH')).toBe(false);
+    expect(
+      reusableVerdict(
+        { status: 'REJECTED', reasons: ['CLASS_MISMATCH'], expiresOn: null },
+        GENERAL,
+        {},
+        AS_OF,
+      ),
+    ).toBeUndefined();
   });
   it('a verdict without reasons is never reused', () => {
     expect(

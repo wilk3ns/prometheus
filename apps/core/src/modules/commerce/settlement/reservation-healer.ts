@@ -1,10 +1,4 @@
-import type { Database } from '@prometheus/db';
-import type { IdGen } from '@prometheus/kernel';
-import { sql } from 'kysely';
-import type { CommerceRunner } from '../infra/commerce-runner.js';
-import { releaseForOrderIn } from '../infra/credit-ledger.js';
-import { lockScope } from '../infra/lock-scope.js';
-import { releaseCreditsAfterRefundIn } from '../infra/settlement-store.js';
+import type { ReservationHealStore } from './ports.js';
 
 export interface HealReport {
   readonly healed: number;
@@ -20,58 +14,28 @@ export interface HealReport {
  *       `CREDIT_EXPIRY` timers of the heads that became available again.
  * Anything else stays RESERVED and pages P1 `CREDIT_RESERVATION_UNEXPLAINED` (once per head per process): a human decides.
  */
-const PRIORITY = 9;
-
 export class ReservationHealer {
   private readonly paged = new Set<string>();
+  private readonly store: ReservationHealStore;
+  private readonly log: (event: Record<string, unknown>) => void;
 
-  constructor(
-    private readonly d: {
-      readonly db: Database;
-      readonly runner: Pick<CommerceRunner, 'driver'>;
-      readonly ids: IdGen;
-      readonly log: (event: Record<string, unknown>) => void;
-    },
-  ) {}
+  constructor(d: {
+    readonly log: (event: Record<string, unknown>) => void;
+    /** Persistence, built by the composition root. */
+    readonly store: ReservationHealStore;
+  }) {
+    this.store = d.store;
+    this.log = d.log;
+  }
 
   async run(): Promise<HealReport> {
-    const { db, runner, ids, log } = this.d;
-    const candidates = await sql<{ order_id: string }>`
-      SELECT DISTINCT h.order_id FROM commerce.credit_head h JOIN commerce."order" o ON o.id = h.order_id
-       WHERE h.status = 'RESERVED' AND o.status IN ('CANCELLED', 'FAILED') LIMIT 100`.execute(db);
+    const { store, log } = this;
     let healed = 0;
     let unexplained = 0;
-    for (const { order_id: orderId } of candidates.rows) {
-      const outcome = await runner.driver(PRIORITY, async (trx) => {
-        await lockScope(trx, [orderId], [], (owners) =>
-          log({ event: 'CREDIT_OWNER_MISSING', severity: 'P1', orderId, owners: owners.length }),
-        );
-        const o = await trx
-          .selectFrom('commerce.order')
-          .select(['status', 'provider_payment_intent_id'])
-          .where('id', '=', orderId)
-          .executeTakeFirst();
-        if (o === undefined) return 'GONE' as const;
-        if (o.status === 'CANCELLED') {
-          await releaseForOrderIn(trx, orderId);
-          return 'HEALED' as const;
-        }
-        if (o.status === 'FAILED' && o.provider_payment_intent_id !== null) {
-          const refunded = await trx
-            .selectFrom('commerce.settlement_obligation')
-            .select('id')
-            .where('kind', '=', 'FULL_REFUND')
-            .where('status', '=', 'SUCCEEDED')
-            .where('payment_intent_id', '=', o.provider_payment_intent_id)
-            .limit(1)
-            .executeTakeFirst();
-          if (refunded !== undefined) {
-            await releaseCreditsAfterRefundIn(trx, ids, orderId);
-            return 'HEALED' as const;
-          }
-        }
-        return 'UNEXPLAINED' as const;
-      });
+    for (const orderId of await store.orphanedOrders()) {
+      const outcome = await store.healOrder(orderId, (owners) =>
+        log({ event: 'CREDIT_OWNER_MISSING', severity: 'P1', orderId, owners }),
+      );
       if (outcome === 'HEALED') {
         healed += 1;
         log({ event: 'CREDIT_RESERVATION_HEALED', severity: 'P2', orderId });

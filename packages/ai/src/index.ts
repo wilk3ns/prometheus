@@ -12,7 +12,7 @@ export {
   type ModelRouterDeps,
 } from './router.js';
 export { CATALOG, EMBEDDING_DIMENSIONS, costUsd, estimateTokens, type TierSpec } from './catalog.js';
-export { ROUTES, type RouteSpec } from './routes.js';
+export { ROUTES, assertHedgedRoutesServable, HedgedRouteNotServableError, type RouteSpec } from './routes.js';
 export {
   sanitizeUntrusted,
   wrapUntrusted,
@@ -20,6 +20,7 @@ export {
   cryptoNonce,
   type UntrustedDocument,
   type NonceSource,
+  type CounselorFenceKind,
 } from './untrusted.js';
 export {
   loadPrompt,
@@ -63,3 +64,19 @@ export {
 } from './econ/kysely-econ-ledger.js';
 export { KyselyEconomics } from './econ/kysely-economics.js';
 export { buildAdapters, type AdapterMode } from './factory.js';
+export {
+  HedgedExecutor,
+  estimateCallInputTokens,
+  type CallBudget,
+  type HedgeLeg,
+  type HedgeOptions,
+  type HedgedResult,
+  type LegOptions,
+  type LegPrice,
+  type LegRole,
+} from './hedge.js';
+export { realClock, VirtualClock, type RaceClock } from './clock.js';
+export { HEDGEABLE_TIERS, assertRegistrable } from './routes.js';
+export { estimateTokensUtf8, priceUsd } from './catalog.js';
+export { assertRealApiKey } from './secrets.js';
+export { jsonSchemaOf } from './output.js';

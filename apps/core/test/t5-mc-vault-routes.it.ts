@@ -75,7 +75,7 @@ describe('[T5-M-C][gate 6] vault routes', () => {
     expect(
       (
         await api(b.s, 'POST', '/documents/upload-url', {
-          slot_group_id: a.slot('TRANSCRIPT'),
+          slot_group_id: a.slot('TRANSCRIPT_OF_RECORDS'),
           size_bytes: 1000,
           mime: 'application/pdf',
         })
@@ -91,7 +91,7 @@ describe('[T5-M-C][gate 6] vault routes', () => {
       ).status,
     ).toBe(404);
     const ok = await api(a.s, 'POST', '/documents/upload-url', {
-      slot_group_id: a.slot('TRANSCRIPT'),
+      slot_group_id: a.slot('TRANSCRIPT_OF_RECORDS'),
       size_bytes: 123_456,
       mime: 'application/pdf',
     });
@@ -110,7 +110,7 @@ describe('[T5-M-C][gate 6] vault routes', () => {
       .executeTakeFirstOrThrow();
     expect(row).toMatchObject({
       applicant_id: a.s.applicantId,
-      document_type: 'TRANSCRIPT',
+      document_type: 'TRANSCRIPT_OF_RECORDS',
       validation_status: 'PENDING',
       quarantine_blob: `doc/${id}/q`,
       mime: 'application/pdf',
@@ -121,11 +121,11 @@ describe('[T5-M-C][gate 6] vault routes', () => {
   it('upload-url refuses what the pipeline never accepts: above 15 MiB, a non-document mime, unknown members (400)', async () => {
     const a = await owner('bad');
     for (const body of [
-      { slot_group_id: a.slot('TRANSCRIPT'), size_bytes: 15_728_641, mime: 'application/pdf' },
-      { slot_group_id: a.slot('TRANSCRIPT'), size_bytes: 0, mime: 'application/pdf' },
-      { slot_group_id: a.slot('TRANSCRIPT'), size_bytes: 10, mime: 'text/html' },
+      { slot_group_id: a.slot('TRANSCRIPT_OF_RECORDS'), size_bytes: 15_728_641, mime: 'application/pdf' },
+      { slot_group_id: a.slot('TRANSCRIPT_OF_RECORDS'), size_bytes: 0, mime: 'application/pdf' },
+      { slot_group_id: a.slot('TRANSCRIPT_OF_RECORDS'), size_bytes: 10, mime: 'text/html' },
       {
-        slot_group_id: a.slot('TRANSCRIPT'),
+        slot_group_id: a.slot('TRANSCRIPT_OF_RECORDS'),
         size_bytes: 10,
         mime: 'application/pdf',
         document_type: 'PASSPORT_BIO',
@@ -138,7 +138,7 @@ describe('[T5-M-C][gate 6] vault routes', () => {
     const a = await owner('get');
     const b = await owner('get2');
     const made = await api(a.s, 'POST', '/documents/upload-url', {
-      slot_group_id: a.slot('TRANSCRIPT'),
+      slot_group_id: a.slot('TRANSCRIPT_OF_RECORDS'),
       size_bytes: 50,
       mime: 'application/pdf',
     });
@@ -149,7 +149,7 @@ describe('[T5-M-C][gate 6] vault routes', () => {
       id,
       validation_status: 'PENDING',
       download_url: null,
-      document_type: 'TRANSCRIPT',
+      document_type: 'TRANSCRIPT_OF_RECORDS',
     });
     await sql`UPDATE vault.document SET validation_status = 'VALIDATED', clean_blob = ${`doc/${id}/c`}, out_sha256 = ${'e'.repeat(64)} WHERE id = ${id}::uuid`.execute(
       db(),
@@ -169,7 +169,7 @@ describe('[T5-M-C][gate 6] vault routes', () => {
     const id = String(
       (
         await api(a.s, 'POST', '/documents/upload-url', {
-          slot_group_id: a.slot('TRANSCRIPT'),
+          slot_group_id: a.slot('TRANSCRIPT_OF_RECORDS'),
           size_bytes: 50,
           mime: 'application/pdf',
         })
@@ -190,7 +190,7 @@ describe('[T5-M-C][gate 6] vault routes', () => {
     const id = String(
       (
         await api(a.s, 'POST', '/documents/upload-url', {
-          slot_group_id: a.slot('TRANSCRIPT'),
+          slot_group_id: a.slot('TRANSCRIPT_OF_RECORDS'),
           size_bytes: 50,
           mime: 'application/pdf',
         })

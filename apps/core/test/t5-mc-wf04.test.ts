@@ -1,3 +1,4 @@
+import { uuidOf } from './support/ids.js';
 import { describe, expect, it } from 'vitest';
 import { SandboxBusyError, SandboxJobFailedError } from '@prometheus/infra-ports';
 import type { SandboxJobRequest } from '@prometheus/contracts';
@@ -8,6 +9,7 @@ import {
 } from '../src/modules/vault/app/ports.js';
 import type { DurableIo } from '../src/modules/apps/index.js';
 import { DocumentValidator, MAX_SANDBOX_JOB_FAILURES } from '../src/modules/vault/app/validate-document.js';
+import { ExpiryNotParked, toSettle } from '../src/modules/vault/app/durable-verdict.js';
 import { mrzHmac } from '../src/modules/vault/domain/mrz.js';
 import { GOOD, td3Lines } from './support/passport-fixtures.js';
 import {
@@ -18,6 +20,7 @@ import {
   NAME,
   PREVIEW,
   build,
+  reasonsOf,
   recordingIo,
   sandboxOk,
   sha,
@@ -68,7 +71,11 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
     expect(job.clean_put_url).toContain('/SANDBOX/PUT/clean-vault/');
     expect(job.preview_put_url).toContain('/SANDBOX/PUT/clean-vault/');
     expect(JSON.stringify(job)).not.toMatch(/Mammadov|1999-05-04|22222222-2222/);
-    expect(job).toMatchObject({ declared_sha256: INPUT_SHA, declared_type: 'TRANSCRIPT', want_text: false });
+    expect(job).toMatchObject({
+      declared_sha256: INPUT_SHA,
+      declared_type: 'TRANSCRIPT_OF_RECORDS',
+      want_text: false,
+    });
   });
 
   it('BLIND: the vision call carries the declared class, the slot and ONE raster; no name, no date of birth, no applicant id', async () => {
@@ -102,7 +109,7 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
   it('[MEDIUM-6] an input hash that differs from the declared one is REJECTED INPUT_SHA256_MISMATCH and names the sandbox objects so the row erases them', async () => {
     const t = build({ sandbox: () => sandboxOk({ input_sha256: 'c'.repeat(64) }) });
     expect(await t.run()).toBe('REJECTED');
-    expect(t.finished[0]?.verdict.reasons).toEqual(['INPUT_SHA256_MISMATCH']);
+    expect(reasonsOf(t.finished[0])).toEqual(['INPUT_SHA256_MISMATCH']);
     expect(t.finished[0]?.facts).toMatchObject({
       cleanKey: `doc/${t.work.documentId}/c`,
       previewKey: `doc/${t.work.documentId}/p`,
@@ -114,7 +121,7 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
     expect(await t.run()).toBe('NEEDS_HUMAN_GLANCE');
     expect(t.calls).not.toContain('vlm');
     expect(t.calls).not.toContain('meter');
-    expect(t.finished[0]?.verdict.reasons).toEqual(['SANDBOX_OUTPUT_COLLISION']);
+    expect(reasonsOf(t.finished[0])).toEqual(['SANDBOX_OUTPUT_COLLISION']);
     expect(t.events).toContainEqual({
       event: 'SANDBOX_OUTPUT_COLLISION',
       severity: 'P1',
@@ -124,7 +131,15 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
 
   it('[TC-16 HIGH-1] a prior verdict that is NOT a statement about the bytes is not reused: the document is metered and read again', async () => {
     for (const reason of ['VLM_UNAVAILABLE', 'INPUT_SHA256_MISMATCH'] as const) {
-      const t = build({ prior: { status: 'NEEDS_HUMAN_GLANCE', reasons: [reason], expiresOn: null } });
+      const t = build({
+        prior: {
+          status: 'NEEDS_HUMAN_GLANCE',
+          reasons: [reason],
+          expiresOn: null,
+          instructionLanguage: null,
+          docClass: null,
+        },
+      });
       expect(await t.run()).toBe('VALIDATED');
       expect(t.calls).toContain('meter');
       expect(t.calls).toContain('vlm');
@@ -169,15 +184,29 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
   });
 
   it('$0 dedupe: the same bytes judged before reuse that verdict with NO metering and NO vision call', async () => {
-    const t = build({ prior: { status: 'VALIDATED', reasons: [], expiresOn: '2030-01-01' } });
+    const t = build({
+      prior: {
+        status: 'VALIDATED',
+        reasons: [],
+        expiresOn: '2030-01-01',
+        instructionLanguage: null,
+        docClass: null,
+      },
+    });
     expect(await t.run()).toBe('VALIDATED');
     expect(t.calls).toEqual(['sandbox', 'cdr', 'dedupe', 'finish', 'cleanup', 'link', 'effects-done']);
     expect(t.finished[0]).toMatchObject({
-      verdict: { status: 'VALIDATED', expiresOn: '2030-01-01' },
+      verdict: { status: 'VALIDATED', expiry: 'PARKED' },
       facts: { reused: true },
     });
     const rejected = build({
-      prior: { status: 'REJECTED', reasons: ['WRONG_DOCUMENT_TYPE'], expiresOn: null },
+      prior: {
+        status: 'REJECTED',
+        reasons: ['WRONG_DOCUMENT_TYPE'],
+        expiresOn: null,
+        instructionLanguage: null,
+        docClass: null,
+      },
     });
     expect(await rejected.run()).toBe('REJECTED');
     expect(rejected.calls).not.toContain('vlm');
@@ -190,13 +219,13 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
     const t = build({ meter });
     expect(await t.run()).toBe('NEEDS_HUMAN_GLANCE');
     expect(t.calls).not.toContain('vlm');
-    expect(t.finished[0]?.verdict.reasons).toEqual([code]);
+    expect(reasonsOf(t.finished[0])).toEqual([code]);
   });
 
   it('a model that cannot answer parks the document, it does not reject it', async () => {
     const t = build({ vlm: { kind: 'UNAVAILABLE', reason: 'VLM_UNAVAILABLE' } });
     expect(await t.run()).toBe('NEEDS_HUMAN_GLANCE');
-    expect(t.finished[0]?.verdict.reasons).toEqual(['VLM_UNAVAILABLE']);
+    expect(reasonsOf(t.finished[0])).toEqual(['VLM_UNAVAILABLE']);
   });
 
   it('an essay type is read as TEXT (want_text), skips the vision model and metering, validates, and its text is persisted by the sandbox step (never returned)', async () => {
@@ -219,7 +248,7 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
       sandbox: () => sandboxOk({ preview_framing: 'ID1', preview_sha256: null }),
     });
     expect(await id1.run()).toBe('REJECTED');
-    expect(id1.finished[0]?.verdict.reasons).toEqual(['UNSUPPORTED_DOCUMENT_TYPE_DOMESTIC_ID']);
+    expect(reasonsOf(id1.finished[0])).toEqual(['UNSUPPORTED_DOCUMENT_TYPE_DOMESTIC_ID']);
     expect(id1.calls).not.toContain('vlm');
     expect(id1.calls).not.toContain('mrz-referral');
 
@@ -254,8 +283,102 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
   });
 });
 
+describe('[T6-G3][TC-18 3.1 / 3.3] requirement handling in WF-04', () => {
+  const noPreview = () => sandboxOk({ preview_sha256: null, preview_framing: 'NOT_APPLICABLE' });
+
+  it('an UNCLASSIFIED code: ONE P1 incident (dedupe REQ_UNCLASSIFIED:<code>), no preview asked, no metering, no model; NEEDS_HUMAN_GLANCE PREVIEW_WITHHELD_SENSITIVE; the incident step output is empty', async () => {
+    const t = build({ type: 'ZZ_UNREGISTERED_SAMPLE', sandbox: noPreview });
+    expect(await t.run()).toBe('NEEDS_HUMAN_GLANCE');
+    expect(t.incidents).toEqual([
+      {
+        priority: 'P1',
+        category: 'REQUIREMENT_CODE_UNCLASSIFIED',
+        dedupeKey: 'REQ_UNCLASSIFIED:ZZ_UNREGISTERED_SAMPLE',
+        summary: { requirementCode: 'ZZ_UNREGISTERED_SAMPLE', registryVersion: 1 },
+      },
+    ]);
+    expect(reasonsOf(t.finished[0])).toEqual(['PREVIEW_WITHHELD_SENSITIVE']);
+    expect(t.jobs[0]?.preview_put_url).toBeUndefined();
+    expect(t.jobs[0]?.declared_type).toBe('ZZ_UNREGISTERED_SAMPLE');
+    expect(t.calls).not.toContain('vlm');
+    expect(t.calls).not.toContain('meter');
+    expect(t.rec.outputs.find((o) => o.name === 'incident-unclassified')?.json).toBe('null');
+  });
+
+  it('CONTROL: registered codes raise no incident (general, text, photo, consent, health); consents and health are withheld from the model without one', async () => {
+    for (const type of [
+      'TRANSCRIPT_OF_RECORDS',
+      'MOTIVATION_LETTER',
+      'PASSPORT_PHOTO',
+      'MINOR_PARENTAL_CONSENT_WUT',
+      'OCCUPATIONAL_MEDICAL_EXAM',
+    ]) {
+      const t = build({ type, sandbox: type === 'TRANSCRIPT_OF_RECORDS' ? sandboxOk : noPreview });
+      await t.run();
+      expect(t.incidents, type).toEqual([]);
+      if (type === 'MINOR_PARENTAL_CONSENT_WUT' || type === 'OCCUPATIONAL_MEDICAL_EXAM') {
+        expect(reasonsOf(t.finished[0]), type).toEqual(['PREVIEW_WITHHELD_SENSITIVE']);
+        expect(t.calls, type).not.toContain('vlm');
+        expect(t.jobs[0]?.preview_put_url, type).toBeUndefined();
+      }
+    }
+  });
+
+  it.each(['ID1_GEOMETRY', 'MRZ_TEXT_LAYER'] as const)(
+    '[TC-18 2] a general page the sandbox withheld the preview of (%s): NEEDS_HUMAN_GLANCE PREVIEW_WITHHELD_SENSITIVE before the dedupe, no metering, no model',
+    async (screen) => {
+      const t = build({ sandbox: () => sandboxOk({ preview_sha256: null, preview_screen: screen }) });
+      expect(await t.run()).toBe('NEEDS_HUMAN_GLANCE');
+      expect(reasonsOf(t.finished[0])).toEqual(['PREVIEW_WITHHELD_SENSITIVE']);
+      expect(t.calls).not.toContain('vlm');
+      expect(t.calls).not.toContain('meter');
+      expect(t.calls).not.toContain('dedupe');
+    },
+  );
+
+  it('[KNOWN_RESIDUAL H-1, TC-22 TQ1] a raster passport on an A4 page in a diploma slot (screen CLEAR, 1 preview) costs exactly ONE metered vision call and ends REJECTED WRONG_DOCUMENT_TYPE', async () => {
+    const t = build({
+      type: 'HIGH_SCHOOL_CERT_FINAL',
+      sandbox: () => sandboxOk({ preview_screen: 'CLEAR', preview_pages: 1 }),
+      vlm: { kind: 'RESULT', result: transcriptResult({ doc_class: 'PASSPORT_BIO', confidence: 0.95 }) },
+    });
+    expect(await t.run()).toBe('REJECTED');
+    expect(t.calls.filter((c) => c === 'meter')).toHaveLength(1);
+    expect(t.calls.filter((c) => c === 'vlm')).toHaveLength(1);
+    expect(reasonsOf(t.finished[0])).toEqual(['WRONG_DOCUMENT_TYPE']);
+    // control: the same slot with a class it accepts is validated by that same single call (the rejection is the judge, not the harness)
+    const ok = build({
+      type: 'HIGH_SCHOOL_CERT_FINAL',
+      vlm: { kind: 'RESULT', result: transcriptResult({ doc_class: 'DIPLOMA' }) },
+    });
+    expect(await ok.run()).toBe('VALIDATED');
+  });
+
+  it('[H-3] a confident wrong class in a general slot ends REJECTED CLASS_MISMATCH and the applicant is told; the prior CLASS_MISMATCH is not reused for the next upload', async () => {
+    const t = build({
+      vlm: { kind: 'RESULT', result: transcriptResult({ doc_class: 'PHOTO', confidence: 0.95 }) },
+    });
+    expect(await t.run()).toBe('REJECTED');
+    expect(reasonsOf(t.finished[0])).toEqual(['CLASS_MISMATCH']);
+    expect(t.notices.map((n) => n.kind)).toEqual(['DOC_ISSUE']);
+    const again = build({
+      prior: {
+        status: 'REJECTED',
+        reasons: ['CLASS_MISMATCH'],
+        expiresOn: null,
+        instructionLanguage: null,
+        docClass: null,
+      },
+      vlm: { kind: 'RESULT', result: transcriptResult() },
+    });
+    expect(await again.run()).toBe('VALIDATED');
+    expect(again.calls).toContain('vlm'); // decided again, not reused
+  });
+});
+
 describe('[T5-M-C][TC-14 HIGH-1] durable step outputs carry no personal data', () => {
   const personal = [CANARY, DOB, NAME, 'Elchin', 'C12345678', APPLICANT_ID, 'P<AZE'];
+  const EXPIRY_CANARIES = ['2031-04-17', '310417', String(Date.parse('2031-04-17T00:00:00Z'))];
 
   it('passport and essay runs: no step output holds the canary text, the zone, the name, the date of birth or the applicant id', async () => {
     const passport = build({
@@ -288,12 +411,96 @@ describe('[T5-M-C][TC-14 HIGH-1] durable step outputs carry no personal data', (
     expect(passport.parked).toHaveLength(1);
   });
 
+  it('[TC-22 TQ4] the passport validity date (identity-document data the model read) never enters a durable step output: it is parked in the application database', async () => {
+    const canary = { ...GOOD, expiry: '310417' } as const;
+    const t = build({
+      type: 'PASSPORT_BIO',
+      sandbox: () => sandboxOk({ preview_framing: 'TD3_MRZ_BAND', pages: 1 }),
+      vlm: {
+        kind: 'RESULT',
+        result: transcriptResult({ doc_class: 'PASSPORT_BIO', mrz_lines: td3Lines(canary) }),
+      },
+    });
+    expect(await t.run()).toBe('VALIDATED');
+    const all = t.rec.outputs.map((o) => o.json).join('\n');
+    for (const needle of EXPIRY_CANARIES) expect(all, needle).not.toContain(needle);
+    expect(t.parkedExpiry).toEqual([{ documentId: t.work.documentId, expiresOn: '2031-04-17' }]);
+    expect(t.finished[0]?.verdict).toEqual({ status: 'VALIDATED', expiry: 'PARKED' });
+  });
+
+  it('[TC-22 TQ4] a non-model VALIDATED verdict that carries a date is refused (ExpiryNotParked, constant message); one without a date settles with expiry NONE', () => {
+    expect(toSettle({ status: 'VALIDATED', reasons: [], expiresOn: null })).toEqual({
+      status: 'VALIDATED',
+      expiry: 'NONE',
+    });
+    expect(() => toSettle({ status: 'VALIDATED', reasons: [], expiresOn: '2031-04-17' })).toThrow(
+      ExpiryNotParked,
+    );
+    try {
+      toSettle({ status: 'VALIDATED', reasons: [], expiresOn: '2031-04-17' });
+    } catch (e) {
+      expect((e as Error).message).not.toContain('2031');
+    }
+    expect(toSettle({ status: 'REJECTED', reasons: ['WRONG_DOCUMENT_TYPE'] })).toEqual({
+      status: 'REJECTED',
+      reasons: ['WRONG_DOCUMENT_TYPE'],
+    });
+  });
+
+  it('[TC-22 TQ4] a $0 dedupe reuse parks the prior expiry the same way; a refused or glance verdict parks null', async () => {
+    const reused = build({
+      prior: {
+        status: 'VALIDATED',
+        reasons: [],
+        expiresOn: '2031-04-17',
+        instructionLanguage: null,
+        docClass: null,
+      },
+    });
+    expect(await reused.run()).toBe('VALIDATED');
+    expect(reused.parkedExpiry).toEqual([{ documentId: reused.work.documentId, expiresOn: '2031-04-17' }]);
+    expect(reused.rec.outputs.map((o) => o.json).join('\n')).not.toContain('2031');
+    const glance = build({ vlm: { kind: 'UNAVAILABLE', reason: 'VLM_UNAVAILABLE' } });
+    expect(await glance.run()).toBe('NEEDS_HUMAN_GLANCE');
+    expect(glance.parkedExpiry).toEqual([{ documentId: glance.work.documentId, expiresOn: null }]);
+  });
+
+  it('[T6-M-A4][HUMAN-4][reviewer M-1] a $0 dedupe reuse carries the prior diploma language of instruction (so a re-uploaded identical diploma can still waive); a refused reuse parks none', async () => {
+    const reused = build({
+      prior: {
+        status: 'VALIDATED',
+        reasons: [],
+        expiresOn: null,
+        instructionLanguage: 'en',
+        docClass: 'DIPLOMA',
+      },
+    });
+    expect(await reused.run()).toBe('VALIDATED');
+    expect(reused.parkedLanguage).toEqual([{ documentId: reused.work.documentId, language: 'en' }]);
+    expect(reused.finished[0]?.facts).toMatchObject({ reused: true, docClass: 'DIPLOMA' }); // arch M-5: the waiver reads the class
+    // CONTROL: a refused prior verdict is reused as refused and parks no language (the park nulls it for any non-VALIDATED verdict)
+    const refused = build({
+      prior: {
+        status: 'REJECTED',
+        reasons: ['WRONG_DOCUMENT_TYPE'],
+        expiresOn: null,
+        instructionLanguage: 'en',
+        docClass: 'DIPLOMA',
+      },
+    });
+    expect(await refused.run()).toBe('REJECTED');
+    expect(refused.parkedLanguage).toEqual([{ documentId: refused.work.documentId, language: null }]);
+  });
+
   it('CONTROL: the previous shape (a step returning the raw read) WOULD be caught by this sweep', async () => {
     const leaky = recordingIo();
+    // @ts-expect-error not Durable: the compile-time gate (TC-18a) rejects the raw read before this runtime sweep ever has to
     await leaky.io.step('vlm', () =>
       Promise.resolve({ mrz_lines: td3Lines(GOOD), printed_name_latin: NAME }),
     );
+    // @ts-expect-error not Durable (see above)
     await leaky.io.step('applicant', () => Promise.resolve({ dob: DOB, fullNameLatin: NAME }));
+    // @ts-expect-error not Durable (see above)
     await leaky.io.step('sandbox', () => Promise.resolve({ extracted_text: CANARY }));
     const all = leaky.outputs.map((o) => o.json).join('\n');
     const hits = personal.filter((needle) => all.includes(needle));
@@ -334,7 +541,9 @@ describe('[T5-M-C][TC-14 HIGH-3] terminal path, sandbox failures, erasure race',
     });
     const rec = recordingIo();
     await expect(
-      broken.run(rec.io, t.work.documentId, { run: (id) => broken.sandboxJob(rec.io, id) }),
+      broken.run(rec.io, t.work.documentId, {
+        run: (id, handling) => broken.sandboxJob(rec.io, id, handling),
+      }),
     ).rejects.toThrow('database down');
     expect(t.deleted).toEqual([]);
   });
@@ -344,14 +553,14 @@ describe('[T5-M-C][TC-14 HIGH-3] terminal path, sandbox failures, erasure race',
     // the first failure propagates to the durable step (it retries); the validator itself then ends terminal, having counted it
     expect(await first.run()).toBe('REJECTED');
     expect(first.failures()).toBe(1);
-    expect(first.finished[0]?.verdict.reasons).toEqual(['PROCESSING_FAILED']);
+    expect(reasonsOf(first.finished[0])).toEqual(['PROCESSING_FAILED']);
     const second = build({
       sandbox: () => new SandboxJobFailedError('died again'),
       failuresSoFar: MAX_SANDBOX_JOB_FAILURES - 1,
     });
     expect(await second.run()).toBe('REJECTED');
     expect(second.failures()).toBe(MAX_SANDBOX_JOB_FAILURES);
-    expect(second.finished[0]?.verdict.reasons).toEqual(['PROCESSING_FAILED']);
+    expect(reasonsOf(second.finished[0])).toEqual(['PROCESSING_FAILED']);
     // the second failure is returned as a RESULT (no throw): the sandbox step output is a plain FAILED marker
     const out = second.rec.outputs.find((o) => o.name === 'sandbox-job');
     expect(out?.json).toBe(JSON.stringify({ kind: 'FAILED' }));
@@ -368,7 +577,7 @@ describe('[T5-M-C][TC-14 HIGH-3] terminal path, sandbox failures, erasure race',
       }),
     });
     expect(await t.run()).toBe('REJECTED');
-    expect(t.finished[0]?.verdict.reasons).toEqual(['PROCESSING_FAILED']);
+    expect(reasonsOf(t.finished[0])).toEqual(['PROCESSING_FAILED']);
     expect(t.failures()).toBe(1);
   });
 
@@ -395,15 +604,15 @@ describe('[T5-M-C][TC-14 HIGH-3] an interruption of the engine is not a verdict'
   it('a WorkflowInterrupted (shutdown, cancel, a checkpoint that could not be written) propagates: no verdict, no cleanup, no notice; a plain failure of a step IS terminal (control)', async () => {
     const t = build();
     const interrupting: DurableIo = {
-      step: async (name, fn) => {
-        if (name === 'vlm-judge') throw new WorkflowInterrupted('engine is shutting down');
+      step: async (name, fn, ..._durable) => {
+        if (name === 'vlm-judge') throw new WorkflowInterrupted();
         return fn();
       },
       sleep: () => Promise.resolve(),
     };
     await expect(
       t.validator.run(interrupting, t.work.documentId, {
-        run: (id) => t.validator.sandboxJob(interrupting, id),
+        run: (id, handling) => t.validator.sandboxJob(interrupting, id, handling),
       }),
     ).rejects.toBeInstanceOf(WorkflowInterrupted);
     expect(t.finished).toEqual([]);
@@ -411,7 +620,7 @@ describe('[T5-M-C][TC-14 HIGH-3] an interruption of the engine is not a verdict'
     expect(t.notices).toEqual([]);
     const failing = build();
     const plain: DurableIo = {
-      step: async (name, fn) => {
+      step: async (name, fn, ..._durable) => {
         if (name === 'vlm-judge') throw new Error('the model step exhausted its retries');
         return fn();
       },
@@ -419,10 +628,10 @@ describe('[T5-M-C][TC-14 HIGH-3] an interruption of the engine is not a verdict'
     };
     expect(
       await failing.validator.run(plain, failing.work.documentId, {
-        run: (id) => failing.validator.sandboxJob(plain, id),
+        run: (id, handling) => failing.validator.sandboxJob(plain, id, handling),
       }),
     ).toBe('REJECTED');
-    expect(failing.finished[0]?.verdict.reasons).toEqual(['PROCESSING_FAILED']);
+    expect(reasonsOf(failing.finished[0])).toEqual(['PROCESSING_FAILED']);
   });
 });
 
@@ -435,11 +644,11 @@ describe('[T5-M-C] claim', () => {
       ...deps,
       store: { ...deps.store, begin: () => Promise.resolve('DONE' as const) },
     });
-    expect(await done.run(recordingIo().io, 'x', never)).toBe('ALREADY_DONE');
+    expect(await done.run(recordingIo().io, uuidOf('x'), never)).toBe('ALREADY_DONE');
     const gone = new DocumentValidator({
       ...deps,
       store: { ...deps.store, begin: () => Promise.resolve('MISSING' as const) },
     });
-    expect(await gone.run(recordingIo().io, 'x', never)).toBe('NOT_FOUND');
+    expect(await gone.run(recordingIo().io, uuidOf('x'), never)).toBe('NOT_FOUND');
   });
 });

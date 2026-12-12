@@ -2,7 +2,7 @@ import type { RouteId } from '@prometheus/contracts';
 import type { Database } from '@prometheus/db';
 import type { IdGen } from '@prometheus/kernel';
 import { CATALOG } from '../catalog.js';
-import type { EconomicsPort, UsageRecord } from './economics.js';
+import type { EconomicsPort, LegPrice, UsageRecord } from './economics.js';
 import { EconLedger } from './kysely-econ-ledger.js';
 
 /**
@@ -30,6 +30,18 @@ export class KyselyEconomics implements EconomicsPort {
 
   record(u: UsageRecord): Promise<void> {
     return this.ledger.meterIn(this.db, [u]);
+  }
+
+  /**
+   * The price of one SKU of one endpoint from `econ.rate_card` (the latest row not after today), e.g. `('azure-openai-eu', 'gpt-4.1-mini')`.
+   * Fails closed: a missing rate throws, so a hedged leg is never reserved or metered at 0.
+   */
+  async legPrice(provider: string, modelOrSku: string): Promise<LegPrice> {
+    const [inputUsdPer1M, outputUsdPer1M] = await Promise.all([
+      this.ledger.rateIn(this.db, { provider, modelOrSku, unit: 'INPUT_1M_TOKENS' }),
+      this.ledger.rateIn(this.db, { provider, modelOrSku, unit: 'OUTPUT_1M_TOKENS' }),
+    ]);
+    return { inputUsdPer1M, outputUsdPer1M };
   }
 
   /**

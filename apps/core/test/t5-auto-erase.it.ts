@@ -1,3 +1,4 @@
+import { seedRefundObligations } from './support/refund-approval.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
@@ -37,10 +38,13 @@ describe('[T5-G3][U-T4-1] autoErasePending CAS and keyset listing', () => {
     const { orderId, intentId } = await c.placeOrder(s, [cat.t2, cat.t3]);
     await c.pay(intentId);
     await c.settle();
-    adminSql(
-      `INSERT INTO commerce.settlement_obligation (id, dedupe_key, kind, order_id, reason_code, status)
-       VALUES ('${randomUUID()}', 'FULL_REFUND:${randomUUID()}', 'FULL_REFUND', '${orderId}', 'TEST', 'MANUAL_PAYOUT_REQUIRED')`,
-    );
+    seedRefundObligations({ category: 'PAYMENT_INTEGRITY', orderId }, [
+      {
+        kind: 'FULL_REFUND',
+        paymentIntentId: `pi_testkit_${randomUUID().replaceAll('-', '')}`,
+        status: 'MANUAL_PAYOUT_REQUIRED',
+      },
+    ]);
     const del = await call(h, 'DELETE', '/api/v1/account', { token: s.accessToken, body: { confirm: true } });
     expect(del.status).toBe(409);
     expect((await flags(s.applicantId))?.first_deletion_requested_at).not.toBeNull();

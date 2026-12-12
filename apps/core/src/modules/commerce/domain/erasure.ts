@@ -8,16 +8,33 @@ export type ErasureBlockReason = 'SETTLEMENT_IN_FLIGHT' | 'MANUAL_REFUND_PENDING
 export interface ErasureFacts {
   /** An order is still `PENDING_PAYMENT` / `PENDING_PARENT`: a payment can still arrive. */
   readonly openOrder: boolean;
-  /** Any obligation of the applicant's orders is `PENDING` / `VENDOR_PENDING`, `RECORD_VAT_EVIDENCE` and receipts included. */
+  /** Any obligation of the applicant's orders is `AWAITING_APPROVAL` / `PENDING` / `VENDOR_PENDING`, `RECORD_VAT_EVIDENCE` and receipts included. */
   readonly openObligation: boolean;
   /** A refund the machine could not make (`MANUAL_PAYOUT_REQUIRED`) is still owed to the payer. */
   readonly manualRefundPending: boolean;
+  /** A refund waits for staff approval (FO-T6-1): someone is owed money, so the DSR clock runs, and deletion stays blocked as in flight. */
+  readonly refundAwaitingApproval: boolean;
   /**
    * A card dispute is unresolved: `coalesce(dispute_status, 'needs_response') NOT IN ('won','lost','warning_closed')`
    * and the dispute is younger than 120 days (GDPR Art. 17(3)(e) / 12(4)).
    */
   readonly openDispute: boolean;
 }
+
+/** What the authoritative D3b step returned (the store reports it, the service maps it to the wire). */
+export type ErasureOutcome =
+  | { readonly kind: 'ERASED' }
+  | { readonly kind: 'APPLICANT_GONE' }
+  /** D1 never ran, or D-CLEAR withdrew it: nothing may be erased without the flag that stops new commerce. */
+  | { readonly kind: 'NOT_REQUESTED' }
+  /** Refused before any erasure statement ran. `facts` is the snapshot decided on; `orphanReservedHeadId` is set when
+   *  the refusal is a credit still RESERVED while no open order or obligation explains it. */
+  | {
+      readonly kind: 'BLOCKED';
+      readonly reason: ErasureBlockReason;
+      readonly facts: ErasureFacts;
+      readonly orphanReservedHeadId?: string;
+    };
 
 export const DISPUTE_HOLD_DAYS = 120;
 /** Retry-After of a retryable block (seconds). */

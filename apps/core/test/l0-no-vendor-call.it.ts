@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { VendorCallUnderL0Error, isL0Held, runTx } from '@prometheus/db';
 import type { PaymentPort } from '@prometheus/infra-ports';
-import { guardMailAgainstL0, guardPaymentsAgainstL0 } from '../src/modules/commerce/index.js';
+import { guardInviteMailAgainstL0, guardPaymentsAgainstL0 } from '../src/modules/commerce/index.js';
 import { openHarness, type Harness } from './support/core-it.js';
 import { commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
 
@@ -57,7 +57,11 @@ describe('[T4-G2][9.5] L0 no-vendor-call', () => {
       ).rejects.toBeInstanceOf(VendorCallUnderL0Error);
     }
     const sendSpy = vi.spyOn(h.runtime.adapters.mail, 'send');
-    const mail = guardMailAgainstL0(h.runtime.adapters.mail);
+    const mail = guardInviteMailAgainstL0({
+      send: async (m) => {
+        await h.runtime.adapters.mail.send(m);
+      },
+    });
     await expect(
       runTx(h.runtime.db, 'COMMERCE', async () => {
         await mail.send({
@@ -89,13 +93,15 @@ describe('[T4-G2][9.5] L0 no-vendor-call', () => {
       const src = read(file).replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
       const raw = [...src.matchAll(/\badapters\.(payments|mail|stripeFake)\b/g)].map((m) => m.index ?? 0);
       for (const at of raw) {
-        const before = src.slice(Math.max(0, at - 32), at);
-        expect(before, `${file}: raw adapter reference at ${at}`).toMatch(/guard(Payments|Mail)AgainstL0\($/);
+        const before = src.slice(Math.max(0, at - 48), at);
+        expect(before, `${file}: raw adapter reference at ${at}`).toMatch(
+          /guard(Payments|InviteMail)AgainstL0\((inviteMailOver\()?$/,
+        );
       }
     }
     const commerce = read('../src/composition/commerce.ts');
     expect(commerce).toContain('guardPaymentsAgainstL0(adapters.payments)');
-    expect(commerce).toContain('guardMailAgainstL0(adapters.mail)');
+    expect(commerce).toContain('guardInviteMailAgainstL0(inviteMailOver(adapters.mail))');
   });
 
   it('a full flow (pay, tampered pay -> refund -> failed-refund mail, receipt mail) reaches the vendor only with L0 released', async () => {
@@ -125,7 +131,9 @@ describe('[T4-G2][9.5] L0 no-vendor-call', () => {
       const o2 = await c.placeOrder(bad, [cat.t2, cat.t3]);
       c.fake().tamper(o2.intentId, { amountCents: 100n, pricedSha256: '0'.repeat(64) });
       await c.pay(o2.intentId);
+      await c.approveRefunds(); // FO-T6-1: the refund reaches the vendor only after staff approval
       await c.settle();
+      await c.flushMail();
     } finally {
       for (const s of spies) s.mockRestore();
     }

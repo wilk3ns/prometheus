@@ -1,4 +1,10 @@
-import { AllowlistEntry, LayerHint, type SeedCrawlTarget, type SnapshotRecord } from '@prometheus/contracts';
+import {
+  AllowlistEntry,
+  LayerHint,
+  WikiLayer,
+  type SeedCrawlTarget,
+  type SnapshotRecord,
+} from '@prometheus/contracts';
 import { withSerializable, type Database, type WikiCrawlTarget } from '@prometheus/db';
 import { isUuid, type Uuid } from '@prometheus/kernel';
 import type { Selectable } from 'kysely';
@@ -22,6 +28,9 @@ function toTarget(row: Selectable<WikiCrawlTarget>): CrawlTargetRow {
     maxDepth: row.max_depth,
     maxPages: row.max_pages,
     active: row.active,
+    boundLayer: row.bound_layer === null ? null : WikiLayer.parse(row.bound_layer),
+    boundNodeKey: row.bound_node_key,
+    season: row.season,
   };
 }
 
@@ -42,6 +51,7 @@ export class KyselyWikiRepository implements WikiRepository {
         org_kind: r.org_kind,
         allow_subdomains: r.allow_subdomains,
         default_fetch_mode: r.default_fetch_mode,
+        active: r.active,
         ...(r.notes === null ? {} : { notes: r.notes }),
       }),
     );
@@ -63,6 +73,22 @@ export class KyselyWikiRepository implements WikiRepository {
       .where('active', '=', true)
       .orderBy('target_key')
       .execute();
+    return rows.map(toTarget);
+  }
+
+  async listBoundTargets(
+    season: string,
+    countryIso2: string | null,
+    limit: number,
+  ): Promise<CrawlTargetRow[]> {
+    let query = this.db
+      .selectFrom('wiki.crawl_target')
+      .selectAll()
+      .where('active', '=', true)
+      .where('season', '=', season)
+      .where('bound_node_key', 'is not', null);
+    if (countryIso2 !== null) query = query.where('country_iso2', '=', countryIso2);
+    const rows = await query.orderBy('target_key').limit(limit).execute();
     return rows.map(toTarget);
   }
 

@@ -17,7 +17,17 @@ export const OBLIGATION_KINDS = [
 ] as const;
 export type ObligationKind = (typeof OBLIGATION_KINDS)[number];
 
-export type ObligationStatus = 'PENDING' | 'VENDOR_PENDING' | 'SUCCEEDED' | 'MANUAL_PAYOUT_REQUIRED';
+/**
+ * `AWAITING_APPROVAL` (FO-T6-1): a refund obligation written atomically with the business state that owes it, but never claimed, never
+ * timed and never counted as open until a staff approval releases it to `PENDING`. There is no path back and no other way out.
+ */
+export type ObligationStatus =
+  'AWAITING_APPROVAL' | 'PENDING' | 'VENDOR_PENDING' | 'SUCCEEDED' | 'MANUAL_PAYOUT_REQUIRED';
+
+export const REFUND_KINDS = ['FULL_REFUND', 'PARTIAL_REFUND'] as const;
+export type RefundKind = (typeof REFUND_KINDS)[number];
+export const isRefundKind = (k: ObligationKind): k is RefundKind =>
+  k === 'FULL_REFUND' || k === 'PARTIAL_REFUND';
 
 /** Claim order (lower first): money in and disputes before everything else. */
 export const KIND_PRIORITY: Readonly<Record<ObligationKind, number>> = {
@@ -59,3 +69,13 @@ export const REFUND_RECHECK_DAYS = 35;
 
 export const PAID_LIKE_STATUSES = ['PAID', 'PARTIALLY_REFUNDED', 'REFUNDED', 'DISPUTED'] as const;
 export const BETA_SEAT_CAP = 50;
+
+/**
+ * The `apps.due_timer` row that wakes the settlement driver for one obligation. ONE definition: `ObligationWriter.armIn` writes it and the
+ * refund-approval testkit (`approvePendingRefunds`) builds its SQL from it, so the two can never drift (TC-21 L-5).
+ */
+export const DRIVE_TIMER = {
+  kind: 'COMMERCE_DRIVE',
+  payloadJson: '{}',
+  dedupeKey: (obligationId: string): string => `drive:${obligationId}`,
+} as const;

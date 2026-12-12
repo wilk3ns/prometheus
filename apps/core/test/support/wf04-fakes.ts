@@ -1,7 +1,10 @@
+import { toRequirementCode, toSha256Hex, toUuid } from '../../src/durable/durable-types.js';
+import { documentObjectKey } from '../../src/durable/keys.js';
 import { createHash } from 'node:crypto';
 import type { DocVlmResult, SandboxJobRequest, SandboxJobResponse } from '@prometheus/contracts';
 import type { VaultBlobs } from '@prometheus/infra-ports';
 import type { DurableIo, NoticeRequest } from '../../src/modules/apps/index.js';
+import type { IncidentSinkPort } from '../../src/modules/ops/index.js';
 import type {
   DocVlmPort,
   DocumentWork,
@@ -12,6 +15,8 @@ import type {
 } from '../../src/modules/vault/app/ports.js';
 import { DocumentValidator, type ValidateOutcome } from '../../src/modules/vault/app/validate-document.js';
 import type { ApplicantFacts, VlmOutcome } from '../../src/modules/vault/domain/document-judge.js';
+import { handlingOf } from '../../src/modules/vault/domain/requirement-handling.js';
+import { REQUIREMENT_REGISTRY_VERSION } from '../../src/modules/requirements/index.js';
 
 /** In-memory ports of WF-04 shared by the orchestration tests (`t5-mc-wf04`, `t5-mc-admission`). */
 export const PREVIEW = Buffer.from('preview-jpeg-bytes');
@@ -34,7 +39,7 @@ export function recordingIo(): {
     outputs,
     steps,
     io: {
-      step: async (name, fn) => {
+      step: async (name, fn, ..._durable) => {
         steps.push(name);
         const out = await fn();
         outputs.push({ name, json: JSON.stringify(out) ?? 'null' });
@@ -44,6 +49,10 @@ export function recordingIo(): {
     },
   };
 }
+
+/** The reason codes of a persisted verdict (VALIDATED carries none). */
+export const reasonsOf = (i: FinishInput | undefined): readonly string[] | undefined =>
+  i === undefined ? undefined : i.verdict.status === 'VALIDATED' ? [] : i.verdict.reasons;
 
 export function sandboxOk(
   over: Partial<Extract<SandboxJobResponse, { outcome: 'OK' }>> = {},
@@ -57,6 +66,7 @@ export function sandboxOk(
     out_mime: 'application/pdf',
     preview_sha256: sha(PREVIEW),
     preview_framing: 'NOT_APPLICABLE',
+    preview_screen: 'CLEAR',
     pades_present: false,
     pages: 2,
     preview_pages: 1,
@@ -78,6 +88,8 @@ export function build(
     meter?: Awaited<ReturnType<ValidationStore['meterDocument']>>;
     applicant?: ApplicantFacts;
     constraints?: DocumentWork['constraints'];
+    /** The registry snapshot the claim returns (default: today's registry row of `type`). */
+    handling?: DocumentWork['handling'];
     finish?: { applied: boolean; missing: boolean };
     failuresSoFar?: number;
     textRecorded?: boolean;
@@ -99,18 +111,22 @@ export function build(
   const jobs: SandboxJobRequest[] = [];
   const texts: Array<string | null> = [];
   const parked: string[] = [];
+  const incidents: Array<Parameters<IncidentSinkPort['raise']>[0] & { inTx?: true }> = [];
+  const parkedExpiry: Array<{ documentId: string; expiresOn: string | null }> = [];
+  const parkedLanguage: Array<{ documentId: string; language: string | null }> = [];
   let failures = options.failuresSoFar ?? 0;
   let linkFails = false;
   const work: DocumentWork = {
-    documentId: '11111111-1111-4111-8111-111111111111',
-    slotGroupId: '33333333-3333-4333-8333-333333333333',
-    documentType: options.type ?? 'TRANSCRIPT',
+    documentId: toUuid('11111111-1111-4111-8111-111111111111'),
+    slotGroupId: toUuid('33333333-3333-4333-8333-333333333333'),
+    documentType: toRequirementCode(options.type ?? 'TRANSCRIPT_OF_RECORDS'),
     mime: 'application/pdf',
     sizeBytes: 600,
-    declaredSha256: INPUT_SHA,
-    quarantineKey: 'doc/11111111-1111-4111-8111-111111111111/q',
+    declaredSha256: toSha256Hex(INPUT_SHA),
+    quarantineKey: documentObjectKey('q', toUuid('11111111-1111-4111-8111-111111111111')),
     constraints: options.constraints ?? {},
-    seasonCode: '2027-FALL',
+    handling: options.handling ?? handlingOf(options.type ?? 'TRANSCRIPT_OF_RECORDS'),
+    registryVersion: REQUIREMENT_REGISTRY_VERSION,
   };
   const store: ValidationStore = {
     begin: () => Promise.resolve(options.done ?? work),
@@ -119,6 +135,11 @@ export function build(
     noteSandboxFailure: () => ((failures += 1), Promise.resolve(failures)),
     findPrior: () => (calls.push('dedupe'), Promise.resolve(options.prior)),
     judgeFacts: () => Promise.resolve(options.applicant ?? { dob: DOB, fullNameLatin: NAME }),
+    parkInstructionLanguage: (documentId, language) => (
+      parkedLanguage.push({ documentId, language }),
+      Promise.resolve()
+    ),
+    parkExpiry: (documentId, expiresOn) => (parkedExpiry.push({ documentId, expiresOn }), Promise.resolve()),
     recordMrzHmac: (_id, hmac) => (parked.push(hmac), Promise.resolve()),
     referralInput: () =>
       Promise.resolve(
@@ -134,10 +155,10 @@ export function build(
       calls.push('link');
       return linkFails
         ? Promise.reject(new Error('link failed'))
-        : Promise.resolve({ readyApplicationIds: ['44444444-4444-4444-8444-444444444444'] });
+        : Promise.resolve({ readyApplicationIds: [toUuid('44444444-4444-4444-8444-444444444444')] });
     },
     effectsPending: () => Promise.resolve(options.effectsPending ?? false),
-    readyApplications: () => Promise.resolve(options.standingReady ?? []),
+    readyApplications: () => Promise.resolve((options.standingReady ?? []).map(toUuid)),
     markEffectsDone: () => (calls.push('effects-done'), Promise.resolve()),
   };
   const validator = new DocumentValidator({
@@ -166,6 +187,11 @@ export function build(
         deleteObject: (k) => (deletedClean.push(k), Promise.resolve('DELETED')),
         listKeys: () => Promise.resolve([]),
       },
+      exports: {
+        bucket: 'exports',
+        deleteObject: () => Promise.resolve('ABSENT'),
+        listKeys: () => Promise.resolve([]),
+      },
     } satisfies VaultBlobs,
     vlm: {
       read: (a) => (
@@ -173,6 +199,12 @@ export function build(
         vlmArgs.push(a),
         Promise.resolve(options.vlm ?? { kind: 'RESULT', result: transcriptResult() })
       ),
+    },
+    incidents: {
+      raise: (i) => (incidents.push(i), Promise.resolve()),
+      raiseIn: (_tx, i) => (incidents.push({ ...i, inTx: true }), Promise.resolve()),
+      resolveIn: () => Promise.resolve(0),
+      resolve: () => Promise.resolve(0),
     },
     referrals: {
       reconcile: (i) => (
@@ -188,7 +220,7 @@ export function build(
     fetchBytes: () => Promise.resolve(PREVIEW),
   });
   const rec = recordingIo();
-  const sandboxPort: SandboxJobPort = { run: (id) => validator.sandboxJob(rec.io, id) };
+  const sandboxPort: SandboxJobPort = { run: (id, handling) => validator.sandboxJob(rec.io, id, handling) };
   const run = (): Promise<ValidateOutcome> => validator.run(rec.io, work.documentId, sandboxPort);
   return {
     validator,
@@ -205,6 +237,9 @@ export function build(
     jobs,
     texts,
     parked,
+    incidents,
+    parkedExpiry,
+    parkedLanguage,
     work,
     failures: () => failures,
     failLink: () => {

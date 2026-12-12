@@ -8,6 +8,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint src test",
     "start": "node ../../scripts/with-local-env.mjs node dist/server.js",
+    "start:ops": "node ../../scripts/with-local-env.mjs node dist/ops-server.js",
+    "ops:admin": "node ../../scripts/with-local-env.mjs node dist/cli/ops-admin.js",
     "chain-verify": "node ../../scripts/with-local-env.mjs node dist/cli/chain-verify.js",
     "ops:resolve-obligation": "node ../../scripts/with-local-env.mjs node dist/cli/resolve-obligation.js",
     "eval:intake-live": "node ../../scripts/with-local-env.mjs AI_MODE=live node dist/cli/eval-intake-live.js"
@@ -16,6 +18,7 @@
     "@dbos-inc/dbos-sdk": "^5.7.0",
     "@hono/node-server": "^2.1.11",
     "@prometheus/ai": "workspace:*",
+    "@prometheus/claim-validator": "workspace:*",
     "@prometheus/config": "workspace:*",
     "@prometheus/contracts": "workspace:*",
     "@prometheus/copy": "workspace:*",
@@ -29,6 +32,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "jszip": "^3.10.2",
     "mrz": "^5.0.2"
   }
 }

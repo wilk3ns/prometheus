@@ -1,5 +1,6 @@
 import { isAbsolute } from 'node:path';
 import { z } from 'zod';
+import { LOCAL_PUBLIC_BASE_DOMAIN, PublicBaseDomain } from './public-base-domain.js';
 import { tlsPolicyIssue } from './tls.js';
 
 const BoolFlag = z.enum(['true', 'false']).transform((v) => v === 'true');
@@ -21,6 +22,8 @@ const Common = {
 const LocalEnv = z.object({
   INFRA_PROFILE: z.literal('local'),
   ...Common,
+  // a default only for the local profile: a deployed process with the wrong domain would guard the wrong name and fail every ops proof
+  PUBLIC_BASE_DOMAIN: PublicBaseDomain.default(LOCAL_PUBLIC_BASE_DOMAIN),
   SECRETS_DIR: AbsolutePath,
   S3_ENDPOINT: Url,
   S3_REGION: z.string().min(1).default('eu-central-1'),
@@ -46,6 +49,7 @@ const LocalEnv = z.object({
 const AzureEnv = z.object({
   INFRA_PROFILE: z.literal('azure'),
   ...Common,
+  PUBLIC_BASE_DOMAIN: PublicBaseDomain,
   AZURE_BLOB_ACCOUNT_URL: z.url({ protocol: /^https$/ }),
   AZURE_KEY_VAULT_URL: z.url({ protocol: /^https$/ }),
   WIKI_SNAPSHOT_BUCKET: z.string().min(3).default('wiki-snapshots'),
@@ -71,6 +75,7 @@ interface CommonConfig {
     /** Exempted fixture hostnames; always empty unless ALLOW_LOCAL_FIXTURE_HOSTS=true in the local profile. */
     readonly localFixtureHosts: readonly string[];
   };
+  readonly publicBaseDomain: string;
   readonly snapshotBucket: string;
   readonly vaultDir: string | undefined;
   readonly liveCrawl: boolean;
@@ -121,6 +126,7 @@ export function loadWikiCuratorConfig(env: Readonly<Record<string, string | unde
       localFixtureHosts:
         e.INFRA_PROFILE === 'local' && e.ALLOW_LOCAL_FIXTURE_HOSTS ? e.LOCAL_FIXTURE_HOSTS : [],
     },
+    publicBaseDomain: e.PUBLIC_BASE_DOMAIN,
     snapshotBucket: e.WIKI_SNAPSHOT_BUCKET,
     vaultDir: e.PROMETHEUS_VAULT_DIR,
     liveCrawl: e.LIVE_CRAWL === '1',

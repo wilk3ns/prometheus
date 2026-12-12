@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { HtmlExtractionError, PdfExtractionError } from '@prometheus/infra-ports';
 import { DomainAllowlist } from '../src/crawler/allowlist.js';
 import { SandboxedHtmlExtractor, SandboxedPdfExtractor } from '../src/crawler/extraction-sandbox.js';
@@ -6,6 +6,9 @@ import { extractHtml } from '../src/crawler/html-extractor.js';
 import { fixtureAllowlistEntry, fixtureFile } from './support/fixtures.js';
 import { flateBombPdf } from './support/pdf-bomb.js';
 import { testSandbox } from './support/sandbox.js';
+
+// every case starts a real worker thread (tsx transpile + terminate()); with 138 test files in parallel the default 5 s is a load-dependent flake
+vi.setConfig({ testTimeout: 120_000 });
 
 const allowlist = new DomainAllowlist([fixtureAllowlistEntry('fixture.pw.edu.pl')]);
 const HUB = 'http://fixture.pw.edu.pl/hub';

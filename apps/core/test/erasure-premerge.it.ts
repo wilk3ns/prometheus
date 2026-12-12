@@ -1,3 +1,4 @@
+import { seedRefundObligations } from './support/refund-approval.js';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -73,11 +74,20 @@ describe('[T4-G6][U-2] erasure pre-merge rulings', () => {
     status: string,
     over: { readonly dispute?: string; readonly age?: string } = {},
   ) =>
-    adminSql(
-      `INSERT INTO commerce.settlement_obligation (id, dedupe_key, kind, order_id, reason_code, status, dispute_status, created_at)
+    kind === 'FULL_REFUND'
+      ? seedRefundObligations({ category: 'PAYMENT_INTEGRITY', orderId }, [
+          {
+            kind: 'FULL_REFUND',
+            paymentIntentId: `pi_testkit_${randomUUID().replaceAll('-', '')}`,
+            status: status as 'MANUAL_PAYOUT_REQUIRED',
+            after: { created_at: `now() - interval '${over.age ?? '0 days'}'` },
+          },
+        ])
+      : adminSql(
+          `INSERT INTO commerce.settlement_obligation (id, dedupe_key, kind, order_id, reason_code, status, dispute_status, created_at)
        VALUES ('${randomUUID()}', '${kind}:${randomUUID()}', '${kind}', '${orderId}', 'TEST', '${status}',
                ${over.dispute === undefined ? 'NULL' : `'${over.dispute}'`}, now() - interval '${over.age ?? '0 days'}')`,
-    );
+        );
   const setObligations = (orderId: string, kind: string, status: string) =>
     adminSql(
       `UPDATE commerce.settlement_obligation SET status = '${status}' WHERE order_id = '${orderId}' AND kind = '${kind}'`,

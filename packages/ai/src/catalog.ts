@@ -83,3 +83,22 @@ export function costUsd(spec: TierSpec, inputTokens: number, outputTokens: numbe
 export function estimateTokens(text: string): number {
   return Math.ceil(text.length / 3);
 }
+
+/**
+ * Pessimistic token estimate of the hedged counselor path (TC-19 F-12.3): `ceil(utf8Bytes / 3)`. It over-counts Latin text and is safe for
+ * Cyrillic and Azerbaijani, whose characters take two bytes and fewer characters per token.
+ */
+export function estimateTokensUtf8(text: string): number {
+  return Math.ceil(Buffer.byteLength(text, 'utf8') / 3);
+}
+
+/** USD for a token count at an explicit price (a rate-card price, not a catalog tier price), rounded up to 6 decimals. */
+export function priceUsd(
+  price: { readonly inputUsdPer1M: number; readonly outputUsdPer1M: number },
+  inputTokens: number,
+  outputTokens: number,
+): number {
+  // micro-dollars of the exact product; the epsilon keeps binary floating-point noise from rounding an exact value up by one micro-dollar
+  const micros = inputTokens * price.inputUsdPer1M + outputTokens * price.outputUsdPer1M;
+  return Math.ceil(micros - 1e-6) / 1_000_000;
+}

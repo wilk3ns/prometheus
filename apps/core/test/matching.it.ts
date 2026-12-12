@@ -149,7 +149,10 @@ describe('[T2-G7] $0 matching as app_core (SQL catalog + L2 pg_trgm + HTTP dev e
       national_recognition_lead_days: 60,
       ru_sector_translation_exempt: true,
     });
-    core = await openDevRuntime(loadCoreConfig(process.env), loadAiConfig(process.env));
+    core = await openDevRuntime(
+      loadCoreConfig({ ...process.env, MAIL_FAKE_EVENTS: 'off' }),
+      loadAiConfig(process.env),
+    );
   });
 
   afterAll(async () => {

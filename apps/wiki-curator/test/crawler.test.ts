@@ -10,7 +10,7 @@ import {
 import { runCrawlBatch, type BatchLine } from '../src/ops/crawl-batch.js';
 import { capturePage, type CaptureDeps } from '../src/crawler/page-capture.js';
 import { SnapshotStore } from '../src/crawler/snapshot-store.js';
-import { parseSeed, SeedValidationError } from '../src/seed/seed.js';
+import { parseSeed, SeedValidationError, type SeedPolicy } from '../src/seed/seed.js';
 import { fixtureAllowlistEntry } from './support/fixtures.js';
 import {
   clock,
@@ -360,6 +360,49 @@ describe('[HIGH-2] per-URL and per-target failure isolation', () => {
     expect(repo.crawled).toHaveLength(1); // markTargetCrawled still runs
   });
 
+  it('[G8] the kill switch is asked before EVERY fetch: a crawl told to stop after one page returns what it has, marked halted and NOT marked crawled; CONTROL: never told to stop, it fetches both and marks the target', async () => {
+    const pages = {
+      'https://pw.edu.pl/one': (u: string) => html(u, `<p>${longText(40)}</p>`),
+      'https://pw.edu.pl/two': (u: string) => html(u, `<p>${longText(40)}</p>`),
+    };
+    const seeds = ['https://pw.edu.pl/one', 'https://pw.edu.pl/two'];
+    const build = () => {
+      const repo = new MemoryRepo();
+      const runner = new CrawlRunner({
+        capture: {
+          allowlist,
+          http: new ScriptedHttp(pages),
+          renderer: new ScriptedRenderer(() => {
+            throw new Error('no JS render in this test');
+          }),
+          pdf: twoPagePdf,
+          html: inProcessHtml(allowlist),
+        },
+        snapshots: new SnapshotStore(new MemoryBlobStore(), repo, ids(), clock),
+        selector: new KeywordLinkSelector(),
+        repo,
+        clock,
+      });
+      return { repo, runner };
+    };
+    const stopping = build();
+    let asked = 0;
+    const halted = await stopping.runner.crawl(target({ seedUrls: seeds }), {
+      shouldContinue: () => Promise.resolve(++asked <= 1),
+    });
+    expect(halted.halted).toBe(true);
+    expect(halted.outcomes.map((o) => o.url)).toEqual(['https://pw.edu.pl/one']);
+    expect(asked).toBe(2);
+    expect(stopping.repo.crawled).toHaveLength(0);
+    const calm = build();
+    const done = await calm.runner.crawl(target({ seedUrls: seeds }), {
+      shouldContinue: () => Promise.resolve(true),
+    });
+    expect(done.halted).toBe(false);
+    expect(done.outcomes).toHaveLength(2);
+    expect(calm.repo.crawled).toHaveLength(1);
+  });
+
   it('a PDF extractor that throws a non-PdfExtractionError is isolated too', async () => {
     const http = new ScriptedHttp({
       'https://pw.edu.pl/a.pdf': pdf,
@@ -419,6 +462,7 @@ describe('[HIGH-2] per-URL and per-target failure isolation', () => {
 });
 
 describe('[T1-G8] seed validation (§5)', () => {
+  const POLICY: SeedPolicy = { host: { publicBaseDomain: 'prometheusedu.eu' } };
   const valid = {
     schema_version: 'seed-targets-v1.0',
     allowlisted_domains: [fixtureAllowlistEntry('pw.edu.pl')],
@@ -435,11 +479,11 @@ describe('[T1-G8] seed validation (§5)', () => {
   };
 
   it('accepts a valid document', () => {
-    expect(parseSeed(valid).crawl_targets).toHaveLength(1);
+    expect(parseSeed(valid, POLICY).crawl_targets).toHaveLength(1);
   });
 
   it('rejects seed URLs outside the allowlist, bad bounds, wrong schema and duplicates', () => {
-    const bad = (patch: object) => () => parseSeed({ ...valid, ...patch });
+    const bad = (patch: object) => () => parseSeed({ ...valid, ...patch }, POLICY);
     expect(
       bad({ crawl_targets: [{ ...valid.crawl_targets[0], seed_urls: ['https://evil.example.com/'] }] }),
     ).toThrow(SeedValidationError);
@@ -453,5 +497,30 @@ describe('[T1-G8] seed validation (§5)', () => {
     expect(bad({ allowlisted_domains: [fixtureAllowlistEntry('https://pw.edu.pl')] })).toThrow(
       SeedValidationError,
     );
+  });
+
+  it('[T6-M-C2b][G8] runs every allowlisted host through the allow-list host policy (a shared hosting tenant and a public suffix are refused; a fixture host is the only exemption)', () => {
+    const withHost = (host: string, seedUrl: string, policy = POLICY) =>
+      parseSeed(
+        {
+          ...valid,
+          allowlisted_domains: [fixtureAllowlistEntry(host)],
+          crawl_targets: [{ ...valid.crawl_targets[0], seed_urls: [seedUrl] }],
+        },
+        policy,
+      );
+    expect(() => withHost('uni.github.io', 'https://uni.github.io/')).toThrow(/HOST_SHARED_HOSTING/);
+    expect(() => withHost('edu.pl', 'https://edu.pl/')).toThrow(/HOST_PUBLIC_SUFFIX/);
+    expect(() => withHost('www.prometheusedu.eu', 'https://www.prometheusedu.eu/')).toThrow(
+      /HOST_OWN_DOMAIN/,
+    );
+    // control: the same shape on a registrable host passes, and a fixture host passes only when it is named
+    expect(withHost('pw.edu.pl', 'https://pw.edu.pl/').allowlisted_domains).toHaveLength(1);
+    expect(() => withHost('fixture-sites', 'https://fixture-sites/')).toThrow(/HOST_SINGLE_LABEL/);
+    expect(
+      withHost('fixture-sites', 'https://fixture-sites/', {
+        host: { publicBaseDomain: 'prometheusedu.eu', fixtureHosts: ['fixture-sites'] },
+      }).allowlisted_domains,
+    ).toHaveLength(1);
   });
 });

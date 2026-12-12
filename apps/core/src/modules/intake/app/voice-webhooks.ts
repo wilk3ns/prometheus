@@ -3,9 +3,17 @@ import { ApiError, ElevenLabsPostCall, type VoiceToolCall } from '@prometheus/co
 import type { VoiceAgentPort } from '@prometheus/infra-ports';
 import { completeness, toAcademicProfile, toMatchInput, validatePatches } from '../domain/slots.js';
 import { slotMap, type Matcher } from './intake-service.js';
-import type { IntakeStore, PostCallSummary, PostCallWorkflowPort, SlotExtractorPort } from './ports.js';
+import {
+  endedReasonOf,
+  type EndedReason,
+  type IntakeStore,
+  type PostCallSummary,
+  type PostCallWorkflowPort,
+  type SlotExtractorPort,
+} from './ports.js';
 import type { UnattributedCalls } from './unattributed-call.js';
 import type { ConversationAttribution } from './voice-attribution.js';
+import type { StructuredLog } from './voice-meter.js';
 
 /**
  * ElevenLabs webhooks (ENG-T3 §4.4; T3 review V1). Binding is SERVER-SIDE: the vendor reports, for a conversation
@@ -31,6 +39,7 @@ export interface VoiceWebhookDeps {
   readonly nowMs: () => number;
   /** How long the webhook waits for WF-11 before acknowledging (the run continues durably). */
   readonly awaitWorkflowMs: number;
+  readonly log: StructuredLog;
 }
 
 function secretEquals(given: string | undefined, expected: string): boolean {
@@ -41,6 +50,21 @@ function secretEquals(given: string | undefined, expected: string): boolean {
 }
 
 const unauthorized = () => new ApiError('WEBHOOK_SIGNATURE_INVALID');
+
+/** A vendor status we may log verbatim: short, lower-case words; anything else is free text of a third party. */
+const LOGGABLE_STATUS = /^[a-z][a-z_-]{0,31}$/;
+
+/** The vendor status as the closed set at the webhook boundary (TC-22 TQ5); an unmapped value is logged P3, never as raw free text. */
+export function mapVendorStatus(raw: string, log: StructuredLog): EndedReason {
+  const mapped = endedReasonOf(raw);
+  if (mapped === 'OTHER')
+    log({
+      event: 'VOICE_ENDED_REASON_UNMAPPED',
+      severity: 'P3',
+      raw: LOGGABLE_STATUS.test(raw) ? raw : 'NONCONFORMING',
+    });
+  return mapped;
+}
 
 export class VoiceWebhooks {
   constructor(private readonly deps: VoiceWebhookDeps) {}
@@ -151,7 +175,7 @@ export class VoiceWebhooks {
       conversationId,
       slotId: session.id,
       durationSeconds,
-      endedReason: (event.data.status ?? 'done').slice(0, 64),
+      endedReason: mapVendorStatus(event.data.status ?? 'done', this.deps.log),
       mode: 'VERIFIED',
     });
     const summary = await Promise.race<PostCallSummary | null>([

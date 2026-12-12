@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, describe, expect, it } from 'vitest';
-import { FileSecretsAdapter, S3BlobStoreAdapter, ValkeyCacheAdapter } from '../local/index.js';
+import { FileSecretsAdapter, S3BlobStoreAdapter } from '../local/index.js';
+import { ValkeyCacheAdapter } from '../valkey/index.js';
 
 function need(name: string): string {
   const v = process.env[name];

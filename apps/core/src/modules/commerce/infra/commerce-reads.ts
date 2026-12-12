@@ -29,6 +29,9 @@ export async function loadCatalogEntries(
       's.verification_depth',
       's.app_window_close_at',
       's.official_portal_fee_eur_cents',
+      's.tuition_annual_eur',
+      's.version as spec_version',
+      'p.instruction_language',
       'p.degree_level',
       'p.name_en as program_name',
       'u.name_en as university_name',
@@ -58,6 +61,11 @@ export async function loadCatalogEntries(
       pricingTier: r.pricing_tier_code,
       officialPortalFeeEurCents:
         r.official_portal_fee_eur_cents === null ? null : BigInt(r.official_portal_fee_eur_cents),
+      baselineFacts: {
+        tuitionAnnualEur: r.tuition_annual_eur,
+        instructionLanguage: r.instruction_language,
+        specVersion: r.spec_version,
+      },
     });
   }
   return entries;

@@ -30,6 +30,7 @@ describe('[T4-G6] AZ inclusive receipt: vat_tin_used and footer', () => {
       const { orderId, intentId } = await c.placeOrder(s, [cat.t2, cat.t3]);
       expect(await c.payStatus(intentId)).toBe('PAID');
       await c.settle();
+      await c.flushMail();
       const snap = await sql<{ tin: string | null; footer: string | null }>`
         SELECT receipt_snapshot_json->>'vat_tin_used' AS tin, receipt_snapshot_json->>'tax_footer' AS footer
           FROM commerce."order" WHERE id = ${orderId}::uuid`.execute(h.runtime.db);

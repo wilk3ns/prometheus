@@ -3,12 +3,14 @@ import {
   canonicalJson,
   CanonicalJsonError,
   createUuidV7Generator,
+  epochSeconds,
   EU27_ISO2,
   fixedClock,
   isEu27,
   isSha256Hex,
   isUuid,
   sha256Hex,
+  toWholeSecond,
 } from '../src/index.js';
 
 describe('[T1-G1] kernel', () => {
@@ -17,6 +19,14 @@ describe('[T1-G1] kernel', () => {
     expect(sha256Hex(new TextEncoder().encode('abc'))).toBe(sha256Hex('abc'));
     expect(isSha256Hex(sha256Hex(''))).toBe(true);
     expect(isSha256Hex('XYZ')).toBe(false);
+  });
+
+  it('[T6-M-C1][N-c] canonicalJson refuses a hostile nesting with a typed error, not a stack overflow', () => {
+    const nest = (depth: number): unknown =>
+      Array.from({ length: depth }).reduce<unknown>((inner) => [inner], 1);
+    expect(() => canonicalJson(nest(10_000))).toThrow(CanonicalJsonError);
+    expect(() => canonicalJson(nest(200_000))).toThrow(CanonicalJsonError);
+    expect(canonicalJson(nest(32))).toBe(`${'['.repeat(32)}1${']'.repeat(32)}`);
   });
 
   it('canonicalJson sorts keys recursively and rejects unstable values', () => {
@@ -48,5 +58,16 @@ describe('[T1-G1] kernel', () => {
     expect(isEu27('DE')).toBe(true);
     expect(isEu27('AZ')).toBe(false);
     expect(isEu27('TR')).toBe(false);
+  });
+});
+
+describe('[T6-M-A1][A-2/H-01] whole-second clocks', () => {
+  const at = (ms: number): Date => new Date(Date.UTC(2027, 0, 1, 10, 0, 0, ms));
+  it.each([0, 400, 500, 999])('floors .%i ms to the whole second (never rounds up)', (ms) => {
+    expect(toWholeSecond(at(ms)).getTime()).toBe(at(0).getTime());
+    expect(epochSeconds(at(ms))).toBe(Math.floor(at(0).getTime() / 1000));
+  });
+  it('is idempotent and equals Postgres date_trunc(second) for a post-1970 instant', () => {
+    expect(toWholeSecond(toWholeSecond(at(999))).getTime()).toBe(at(0).getTime());
   });
 });

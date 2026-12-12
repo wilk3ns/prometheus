@@ -45,6 +45,10 @@ export interface PlainOptions {
   readonly hidden?: string;
   readonly javascript?: boolean;
   readonly pages?: number;
+  /** Visible text, one line per entry (a text layer of several lines); replaces `visible`. */
+  readonly lines?: readonly string[];
+  /** `[width, height]` in points (default US Letter portrait 612 x 792). */
+  readonly mediaBox?: readonly [number, number];
 }
 
 export function plainPdf(o: PlainOptions = {}): Buffer {
@@ -57,13 +61,18 @@ export function plainPdf(o: PlainOptions = {}): Buffer {
   );
   const kids = Array.from({ length: pages }, (_, i) => `${3 + i * 2} 0 R`).join(' ');
   d.object(2, `<< /Type /Pages /Kids [${kids}] /Count ${pages} >>`);
+  const top = (o.mediaBox?.[1] ?? 792) - 92;
   for (let i = 0; i < pages; i += 1) {
-    const content = `BT /F1 24 Tf 72 700 Td (${o.visible ?? 'Transcript of records'}) Tj ET${
+    const shown =
+      o.lines === undefined
+        ? `BT /F1 24 Tf 72 ${top} Td (${o.visible ?? 'Transcript of records'}) Tj ET`
+        : `BT /F1 12 Tf 72 ${top} Td 16 TL ${o.lines.map((l) => `(${l}) '`).join(' ')} ET`;
+    const content = `${shown}${
       o.hidden === undefined ? '' : ` BT 1 g /F1 1 Tf 72 10 Td (${o.hidden}) Tj ET`
     }`;
     d.object(
       3 + i * 2,
-      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents ${4 + i * 2} 0 R ${FONT} >>`,
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${o.mediaBox?.[0] ?? 612} ${o.mediaBox?.[1] ?? 792}] /Contents ${4 + i * 2} 0 R ${FONT} >>`,
     );
     d.object(4 + i * 2, stream('', content));
   }

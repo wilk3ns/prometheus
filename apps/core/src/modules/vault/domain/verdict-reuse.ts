@@ -1,4 +1,4 @@
-import type { DocumentReasonCode } from '@prometheus/contracts';
+import type { DocClass, DocumentReasonCode } from '@prometheus/contracts';
 import type { JudgeConstraints, Verdict } from './document-judge.js';
 import { validForMonths } from './mrz.js';
 import type { Handling } from './requirement-handling.js';
@@ -16,9 +16,10 @@ const REUSE = {
   MRZ_UNREADABLE: true,
   MRZ_CHECK_DIGIT_FAILED: true,
   LOW_CONFIDENCE: true,
-  CLASS_MISMATCH: true,
   TAMPER_FLAGGED: true,
-  // everything else is transient, or depends on the applicant / the slot / the sandbox run
+  // everything else is transient, or depends on the applicant / the slot / the sandbox run. CLASS_MISMATCH depends on the slot's
+  // `expected` classes (a registry row, versioned): a registry change must be able to clear it, so it is decided again
+  CLASS_MISMATCH: false,
   MAGIC_BYTES_MISMATCH: false,
   INFECTED: false,
   SIGNED_PDF_ACTIVE_CONTENT: false,
@@ -52,7 +53,22 @@ export interface PriorVerdict {
   readonly expiresOn: string | null;
 }
 
-/** The verdict to reuse, or `undefined` when the document must be judged (and metered) again. Pure. */
+/** A prior verdict plus what the reusing document inherits of the prior reading besides the verdict. */
+export interface PriorDocument extends PriorVerdict {
+  /** The prior document's parked language of instruction (a two-letter code), so a re-uploaded identical diploma can still waive a translation. */
+  readonly instructionLanguage: string | null;
+  /** The prior document's recorded class: the waiver reads `doc_class = DIPLOMA`, so a reused diploma must keep it. Null when none or unrecognised. */
+  readonly docClass: DocClass | null;
+}
+
+/**
+ * The verdict to reuse, or `undefined` when the document must be judged (and metered) again. Pure.
+ *
+ * A VALIDATED reuse is deliberately NOT tied to REQUIREMENT_REGISTRY_VERSION (reviewer cycle 2, decided: document, do not re-judge):
+ * the verdict records no registry version, and recording one needs a column and a backfill for a path that cannot occur unreviewed.
+ * A registry row change is a governance PR that must bump the version, and any slot whose handling it tightens is re-judged by that
+ * release procedure, not silently by this function. (CLASS_MISMATCH is the one rejection that depends on a row; it is never reused.)
+ */
 export function reusableVerdict(
   prior: PriorVerdict,
   handling: Handling,

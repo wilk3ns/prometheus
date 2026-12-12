@@ -3,7 +3,8 @@
  * reads, shell runs and the student journey primitives (OTP sign-in, Profile Gate, signed voice intake). Nothing here knows a
  * business rule; assertions live in the smoke.
  */
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { createConnection } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -11,6 +12,8 @@ import { fileURLToPath } from 'node:url';
 import { copySha256 } from '@prometheus/copy';
 import { signPostCall } from '@prometheus/infra-adapters/elevenlabs';
 import { conversationIdFor } from '@prometheus/infra-adapters/local';
+import { DRIVE_TIMER } from '../../../apps/core/src/modules/commerce/domain/obligations.js';
+import { APPROVE_ALL_PENDING_SQL } from '../../../apps/core/test/support/refund-release.js';
 
 export const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 export const PORT = process.env['CORE_HTTP_PORT'] ?? '8787';
@@ -23,7 +26,12 @@ export class StepFailed extends Error {
   override readonly name = 'StepFailed';
 }
 
-export const log = (line: string): void => console.log(`[smoke:t5] ${line}`);
+let smokeTag = 't5';
+/** Names the running smoke in every log line and step label (default `t5`). */
+export const setSmokeTag = (tag: string): void => {
+  smokeTag = tag;
+};
+export const log = (line: string): void => console.log(`[smoke:${smokeTag}] ${line}`);
 export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 export const secret = (name: string): string =>
   readFileSync(join(process.env['SECRETS_DIR'] ?? `${ROOT}.secrets`, name), 'utf8').replace(/\r?\n$/, '');
@@ -219,8 +227,11 @@ export interface Student {
 }
 
 /** Email OTP sign-in through the Mailpit HTTP API. */
-export async function signIn(label: string, ip: string): Promise<Student> {
-  const email = `smoke5.${label}.${randomUUID().slice(0, 10)}@example.test`;
+export async function signIn(
+  label: string,
+  ip: string,
+  email: string = `smoke5.${label}.${randomUUID().slice(0, 10)}@example.test`,
+): Promise<Student> {
   expectStatus(
     await api('POST', '/api/v1/auth/email/start', {
       body: { email, turnstile_token: TURNSTILE, preferred_language: 'en' },
@@ -311,6 +322,44 @@ export async function voiceIntake(s: Student, persona: Persona): Promise<Array<R
   return list.body['matches'] as Array<Record<string, unknown>>;
 }
 
+/**
+ * The payer confirms in the stripe-fake and the signed `payment_intent.succeeded` event reaches the Stripe webhook (the order turns PAID
+ * through the settlement obligations). Resolves with the wall-clock time the webhook was acknowledged.
+ */
+export async function confirmAndDeliverIntent(
+  payerEmail: string,
+  intent: string,
+  fingerprint: string,
+): Promise<number> {
+  const path = `/api/v1/dev/stripe/payment-intents/${intent}`;
+  expectStatus(
+    await api('POST', `${path}/confirm`, {
+      body: {
+        outcome: 'succeeded',
+        card_country: 'AZ',
+        card_fingerprint: fingerprint,
+        payer_email: payerEmail,
+      },
+    }),
+    200,
+    'stripe-fake confirm',
+  );
+  const event = expectStatus(
+    await api('POST', `${path}/event`, { body: { type: 'payment_intent.succeeded' } }),
+    200,
+    'stripe-fake event',
+  ).body;
+  expectStatus(
+    await api('POST', '/api/v1/webhooks/stripe', {
+      raw: String(event['raw_body']),
+      headers: { 'content-type': 'application/json', 'stripe-signature': String(event['signature']) },
+    }),
+    200,
+    'signed Stripe webhook',
+  );
+  return Date.now();
+}
+
 /** Read-only superuser SELECT through the compose postgres container (the `dbos_core` tables are not readable by the application role). */
 export function adminQuery(statement: string): string {
   const res = spawnSync(
@@ -337,4 +386,124 @@ export function adminQuery(statement: string): string {
   );
   if (res.status !== 0) throw new StepFailed(`psql failed: ${(res.stderr || res.stdout).slice(-500)}`);
   return res.stdout.trim();
+}
+
+/**
+ * FO-T6-1: every refund waits for staff approval. The smoke stands in for the staff: it releases each pending request through the definer function
+ * `commerce.approve_refund_request` with a fixture SUPER_ADMIN and a step-up challenge consumed in the same transaction (`refund-release.ts`; the
+ * interim CLI function is dropped by migration 0020, and the ops-api's own approval route is exercised by smoke stage s7 and the ITs), then arms
+ * one drive timer per released leg exactly as the approval does. The running core's driver tick claims the armed legs; the caller waits for the
+ * outcome. Returns the approved request ids.
+ */
+export function approvePendingRefundsAsFixture(): string[] {
+  const pending = adminQuery(
+    "SELECT id FROM commerce.refund_approval_request WHERE status = 'PENDING_APPROVAL' ORDER BY created_at, id",
+  );
+  const ids = pending === '' ? [] : pending.split(String.fromCharCode(10));
+  if (ids.length === 0) return ids;
+  const since = adminQuery('SELECT clock_timestamp()');
+  adminQuery(APPROVE_ALL_PENDING_SQL);
+  adminQuery(`INSERT INTO apps.due_timer (id, kind, dedupe_key, target_id, payload_json, run_at)
+        SELECT gen_random_uuid(), '${DRIVE_TIMER.kind}', '${DRIVE_TIMER.dedupeKey('')}' || s.id, s.id, '${DRIVE_TIMER.payloadJson}', now()
+          FROM commerce.settlement_obligation s
+         WHERE s.released_at >= '${since}'::timestamptz AND s.status IN ('PENDING','VENDOR_PENDING')
+        ON CONFLICT (dedupe_key) DO NOTHING`);
+  return ids;
+}
+
+/** True when something already accepts TCP connections on `PORT` (a stale core, another smoke, a reviewer's IT server). */
+const portInUse = (): Promise<boolean> =>
+  new Promise((resolve) => {
+    const socket = createConnection({ host: '127.0.0.1', port: Number(PORT) });
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once('error', () => resolve(false));
+  });
+
+/**
+ * The built `apps/core` as a child process the smoke owns. Fails closed on the two environment faults that otherwise surface as a bare
+ * "fetch failed" steps later: a foreign listener already on `PORT` (its /healthz would pass while our core dies on EADDRINUSE) and a core
+ * that exits mid-stage. Both pipes are drained (an undrained pipe blocks the child once the OS buffer fills) and the tail is kept for reports.
+ */
+export class CoreProcess {
+  private tail = '';
+  private readonly proc: ChildProcess;
+
+  private constructor(entry: string, sweepIntervalMs: string | undefined, extraEnv: NodeJS.ProcessEnv) {
+    this.proc = spawn(process.execPath, [entry], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        CORE_HTTP_PORT: PORT,
+        ...(sweepIntervalMs === undefined ? {} : { CORE_SWEEP_INTERVAL_MS: sweepIntervalMs }),
+        ...extraEnv,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const keep = (d: Buffer): void => {
+      this.tail = (this.tail + d.toString()).slice(-4_000);
+    };
+    this.proc.stdout?.on('data', keep);
+    this.proc.stderr?.on('data', keep);
+  }
+
+  /** `sweepIntervalMs` unset keeps the core's own default; `extraEnv` is for the stage that needs a catalogue or a cassette directory. */
+  static async start(
+    entry: string,
+    sweepIntervalMs?: string,
+    extraEnv: NodeJS.ProcessEnv = {},
+  ): Promise<CoreProcess> {
+    if (await portInUse())
+      throw new StepFailed(
+        `port ${PORT} is already in use before the core started (a stale core or another process owns it)`,
+      );
+    return new CoreProcess(entry, sweepIntervalMs, extraEnv);
+  }
+
+  /** The last 4 kB the core wrote to stdout/stderr. */
+  get output(): string {
+    return this.tail;
+  }
+
+  /** Throws with the exit code and the last output when the process is gone. */
+  assertAlive(): void {
+    if (this.proc.exitCode !== null || this.proc.signalCode !== null)
+      throw new StepFailed(
+        `core exited (code ${this.proc.exitCode}, signal ${this.proc.signalCode}); last output: ${this.tail.slice(-1_500)}`,
+      );
+  }
+
+  async waitHealthy(timeoutMs: number): Promise<void> {
+    await waitFor('core /healthz', timeoutMs, async () => {
+      this.assertAlive();
+      try {
+        return (await fetch(`${BASE}/healthz`)).ok ? true : undefined;
+      } catch {
+        return undefined;
+      }
+    });
+    this.assertAlive();
+  }
+
+  /** Runs one step body; a failure is re-thrown with the core's liveness and last output attached. */
+  async guard<T>(work: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } catch (error) {
+      const base = error instanceof Error ? error.message : String(error);
+      const state =
+        this.proc.exitCode === null && this.proc.signalCode === null
+          ? 'core still running'
+          : `core exited (code ${this.proc.exitCode}, signal ${this.proc.signalCode})`;
+      throw new StepFailed(`${base} [${state}; core output tail: ${this.tail.slice(-1_500)}]`, {
+        cause: error,
+      });
+    }
+  }
+
+  stop(): void {
+    this.proc.kill();
+  }
 }

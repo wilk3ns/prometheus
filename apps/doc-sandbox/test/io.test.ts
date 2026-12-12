@@ -34,6 +34,13 @@ describe('[T5-M-C] blob client: host allowlist and byte cap', () => {
         res.writeHead(200, { 'content-length': 2_000 }).end(Buffer.alloc(2_000, 1));
         return;
       }
+      if (req.url === '/chunked-big') {
+        // the second chunk follows the first within a millisecond: the file write of the first is still in flight when the client goes over its cap and destroys the file
+        res.writeHead(200);
+        res.write(Buffer.alloc(900, 1));
+        setTimeout(() => res.end(Buffer.alloc(900, 1)), 1);
+        return;
+      }
       if (req.url === '/streamed-big') {
         res.writeHead(200);
         res.write(Buffer.alloc(900, 1));
@@ -65,6 +72,24 @@ describe('[T5-M-C] blob client: host allowlist and byte cap', () => {
     await expect(
       download(`http://localhost:${port}/missing`, join(dir, 'd'), 1_000, [`localhost:${port}`]),
     ).rejects.toBeInstanceOf(BlobFailure);
+  });
+
+  it('[review C1 M-8] going over the cap while a chunk is being written is TooLarge and raises no unhandled ERR_STREAM_DESTROYED (the file stream has its own error listener); repeated 40 times, each one TooLarge', async () => {
+    const unhandled: unknown[] = [];
+    const record = (e: unknown): number => unhandled.push(e);
+    process.on('uncaughtException', record);
+    try {
+      for (let i = 0; i < 40; i += 1)
+        await expect(
+          download(`http://localhost:${port}/chunked-big`, join(dir, `chunked-${i}`), 1_000, [
+            `localhost:${port}`,
+          ]),
+        ).rejects.toBeInstanceOf(TooLarge);
+      await new Promise((r) => setTimeout(r, 100)); // an error from a destroyed stream arrives on a later tick
+    } finally {
+      process.off('uncaughtException', record);
+    }
+    expect(unhandled).toEqual([]);
   });
 
   it('a host outside the allowlist never resolves, so no socket is opened; the allowed host does (control)', async () => {

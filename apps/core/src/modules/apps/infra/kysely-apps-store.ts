@@ -154,6 +154,15 @@ export async function setApplicationStatusIn(trx: Trx, applicationId: string, st
     .execute();
 }
 
+/** Scenario A: the application is closed `CANCELLED_INELIGIBLE` with the `INELIGIBLE` verdict (the apps module owns both columns). */
+export async function markApplicationIneligibleIn(trx: Trx, applicationId: string): Promise<void> {
+  await trx
+    .updateTable('apps.application')
+    .set({ status: 'CANCELLED_INELIGIBLE', eligibility_verdict: 'INELIGIBLE', updated_at: sql`now()` })
+    .where('id', '=', applicationId)
+    .execute();
+}
+
 /**
  * CAS close of a swapped application: only a still-swappable, unlocked application moves, and in the SAME transaction every
  * pending timer targeting it (its `DEADLINE_*` timers) is cancelled (TECH_CONSULT-12 MEDIUM-5), so a closed application never
@@ -172,9 +181,9 @@ export async function closeApplicationForSwapIn(trx: Trx, applicationId: string)
   return true;
 }
 
-/** Schedules a timer; a second schedule with the same `dedupeKey` is a no-op. */
-export async function scheduleTimerIn(trx: Trx | Database, ids: IdGen, t: NewTimer): Promise<void> {
-  await trx
+/** Schedules a timer; a second schedule with the same `dedupeKey` is a no-op. `true` when THIS call created the row. */
+export async function scheduleTimerIn(trx: Trx | Database, ids: IdGen, t: NewTimer): Promise<boolean> {
+  const inserted = await trx
     .insertInto('apps.due_timer')
     .values({
       id: ids.next(),
@@ -185,14 +194,21 @@ export async function scheduleTimerIn(trx: Trx | Database, ids: IdGen, t: NewTim
       run_at: t.runAt,
     })
     .onConflict((oc) => oc.column('dedupe_key').doNothing())
-    .execute();
+    .returning('id')
+    .executeTakeFirst();
+  return inserted !== undefined;
 }
 
-/** Several timers in ONE statement (each `dedupeKey` is still a no-op the second time). */
+/**
+ * Several timers in ONE statement (each `dedupeKey` is still a no-op the second time). With `resurrect`, a CANCELLED or FIRED row of the same key
+ * comes back to life (`cancelled_at`, `fired_at` and the claim cleared, `run_at` and payload replaced): a business key that stands for a recomputed
+ * clock (the vault's purge epoch) must re-arm after a clear instead of silently hitting the dead row. A live row is never touched.
+ */
 export async function scheduleTimersIn(
   trx: Trx | Database,
   ids: IdGen,
   timers: readonly NewTimer[],
+  opts: { readonly resurrect?: boolean } = {},
 ): Promise<void> {
   if (timers.length === 0) return;
   await trx
@@ -207,7 +223,25 @@ export async function scheduleTimersIn(
         run_at: t.runAt,
       })),
     )
-    .onConflict((oc) => oc.column('dedupe_key').doNothing())
+    .onConflict((oc) =>
+      opts.resurrect === true
+        ? oc
+            .column('dedupe_key')
+            .doUpdateSet((eb) => ({
+              cancelled_at: null,
+              fired_at: null,
+              claimed_at: null,
+              run_at: eb.ref('excluded.run_at'),
+              payload_json: eb.ref('excluded.payload_json'),
+            }))
+            .where((eb) =>
+              eb.or([
+                eb('apps.due_timer.cancelled_at', 'is not', null),
+                eb('apps.due_timer.fired_at', 'is not', null),
+              ]),
+            )
+        : oc.column('dedupe_key').doNothing(),
+    )
     .execute();
 }
 
@@ -225,6 +259,49 @@ export async function cancelTimersIn(
     .where('cancelled_at', 'is', null);
   if (kinds !== undefined && kinds.length > 0) q = q.where('kind', 'in', [...kinds]);
   await q.execute();
+}
+
+/**
+ * An event that a waiting timer is about to be answered by (a head of the lineage resolved): moves the pending timers of `kind` whose payload
+ * carries `payloadKey = value` AND the `heldMarkerKey` key to run now (the marker keeps a first, never-held timer out of it). Only live timers
+ * still in the future move; nothing is created, fired or cancelled here.
+ */
+export async function pullTimersForwardIn(
+  trx: Trx | Database,
+  kind: TimerKind,
+  payloadKey: string,
+  value: string,
+  heldMarkerKey: string,
+): Promise<number> {
+  const r = await trx
+    .updateTable('apps.due_timer')
+    .set({ run_at: sql`now()` })
+    .where('kind', '=', kind)
+    .where(sql<boolean>`payload_json ->> ${payloadKey} = ${value}`)
+    .where(sql<boolean>`payload_json ->> ${heldMarkerKey} is not null`)
+    .where('fired_at', 'is', null)
+    .where('cancelled_at', 'is', null)
+    .where('run_at', '>', sql<Date>`now()`)
+    .returning('id')
+    .execute();
+  return r.length;
+}
+
+/** Cancels the pending timers of every target in `targetIds` (of some kinds only): the bulk form of `cancelTimersIn`. */
+export async function cancelTimersForTargetsIn(
+  trx: Trx | Database,
+  targetIds: readonly string[],
+  kinds: readonly TimerKind[],
+): Promise<void> {
+  if (targetIds.length === 0 || kinds.length === 0) return;
+  await trx
+    .updateTable('apps.due_timer')
+    .set({ cancelled_at: sql`now()` })
+    .where('target_id', 'in', [...targetIds])
+    .where('kind', 'in', [...kinds])
+    .where('fired_at', 'is', null)
+    .where('cancelled_at', 'is', null)
+    .execute();
 }
 
 function toTimer(r: Selectable<DB['apps.due_timer']>): DueTimer {
@@ -262,6 +339,16 @@ export class KyselyDueTimerStore implements DueTimerStore {
        WHERE t.id = due.id
    RETURNING t.*`.execute(this.db);
     return rows.map(toTimer).sort((a, b) => a.runAt.getTime() - b.runAt.getTime());
+  }
+
+  async suppressIfStale(timerId: string, liveStatuses: readonly string[]): Promise<boolean> {
+    const { rows } = await sql<{ id: string }>`
+      UPDATE apps.due_timer t
+         SET cancelled_at = now(), payload_json = payload_json || '{"_suppressed":"STALE_STATUS"}'::jsonb
+       WHERE t.id = ${timerId}::uuid AND t.fired_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM apps.application a WHERE a.id = t.target_id AND a.status = ANY(${[...liveStatuses]}::text[]))
+   RETURNING t.id`.execute(this.db);
+    return rows.length > 0;
   }
 
   async markFired(id: string): Promise<void> {

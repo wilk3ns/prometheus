@@ -37,6 +37,7 @@ const state = (): PricingState => ({
         programName: 'P',
         universityName: 'U',
         officialPortalFeeEurCents: null,
+        baselineFacts: { tuitionAnnualEur: 4000, instructionLanguage: 'en', specVersion: 1 },
         wikiStatus: 'ACTIVE',
         verificationDepth: 'BASELINE',
         countryIso2: 'PL',

@@ -17,7 +17,7 @@
         {
           "slot": "PASSPORT",
           "answer": "PASSPORT",
-          "cassette_sha256": "39d39caeee3ef13a5608eb034cb3bd303ee50f0d281053d19474d0d70670e895"
+          "cassette_sha256": "3c24e142da652e438c06054457e94ffb6bf46f972486bb5fb0d3d9f8221b18a0"
         }
       ]
     },
@@ -65,7 +65,7 @@
         {
           "slot": "HAGUE_APOSTILLE_ON_ATTESTAT",
           "answer": "CERTIFICATE",
-          "cassette_sha256": "2eac5479136534dc9163e0894d3dd674295f8e56cdaa13a83d8485a6d11d8af6"
+          "cassette_sha256": "9f01039cf75b0cd5610bff9dacd86062d971d740261106da7470ae1da5faf369"
         }
       ]
     },
@@ -99,17 +99,17 @@
         {
           "slot": "HIGH_SCHOOL_CERT_FINAL",
           "answer": "CERTIFICATE",
-          "cassette_sha256": "0601df967b31690872fcd5200e63b4b780d6f428cd7c0c142852ba601d41caa1"
+          "cassette_sha256": "946a6e1787537ceeb0a60c253538be1b389e9c83d3d45557c4427dc3a62d73cc"
         },
         {
           "slot": "TRANSCRIPT_OF_RECORDS",
           "answer": "TRANSCRIPT",
-          "cassette_sha256": "08268f13a5b9ab80ba086ae42ec24355295718ef88038b47adfbec5980793bad"
+          "cassette_sha256": "082b320685d4bfa5eca6bd93eeff621d5a6b49c18c905293a23c453eafc528cb"
         },
         {
           "slot": "APP_FEE_PROOF_85_PLN",
           "answer": "OTHER",
-          "cassette_sha256": "1dcac053c5dc7481eb8a793d7b6b8f8c07f512b807d03e0ecf57cae661fef299"
+          "cassette_sha256": "348b689036e9b3c30ce7a5e9bd4fed47dc053759f1ad416bc734d5f60e365825"
         }
       ]
     }

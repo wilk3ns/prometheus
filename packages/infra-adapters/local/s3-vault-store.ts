@@ -6,11 +6,13 @@ import {
   S3ServiceException,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { Readable } from 'node:stream';
 import {
   MAX_PRESIGN_TTL_SECONDS,
   type PresignRequest,
   type VaultBlobStorePort,
   type VaultBucket,
+  type VaultObjectStreamPort,
 } from '@prometheus/infra-ports';
 
 export interface S3VaultStoreOptions {
@@ -23,13 +25,14 @@ export interface S3VaultStoreOptions {
   readonly secretAccessKey: string;
   readonly quarantineBucket: string;
   readonly cleanVaultBucket: string;
+  readonly exportsBucket: string;
 }
 
 /**
  * MinIO / S3 {@link VaultBlobStorePort}. Presigning is local computation (SigV4 query signing): no request is made, and a URL
  * is only valid for the host it was signed for, so there is one client per audience.
  */
-export class S3VaultBlobStore implements VaultBlobStorePort {
+export class S3VaultBlobStore implements VaultBlobStorePort, VaultObjectStreamPort {
   private readonly clients: Record<'CLIENT' | 'SANDBOX', S3Client>;
   private readonly buckets: Record<VaultBucket, string>;
 
@@ -45,7 +48,11 @@ export class S3VaultBlobStore implements VaultBlobStorePort {
         credentials: { accessKeyId: options.accessKeyId, secretAccessKey: options.secretAccessKey },
       });
     this.clients = { CLIENT: make(options.endpoint), SANDBOX: make(options.sandboxEndpoint) };
-    this.buckets = { quarantine: options.quarantineBucket, 'clean-vault': options.cleanVaultBucket };
+    this.buckets = {
+      quarantine: options.quarantineBucket,
+      'clean-vault': options.cleanVaultBucket,
+      exports: options.exportsBucket,
+    };
   }
 
   async presign(request: PresignRequest): Promise<string> {
@@ -62,6 +69,11 @@ export class S3VaultBlobStore implements VaultBlobStorePort {
           ...(request.downloadName === undefined
             ? {}
             : { ResponseContentDisposition: `attachment; filename="${request.downloadName}"` }),
+          ...(request.responseContentType === undefined
+            ? {}
+            : { ResponseContentType: request.responseContentType }),
+          // a signed link to an applicant's document is never cached by a browser, a proxy or the edge
+          ResponseCacheControl: 'no-store',
         }),
         { expiresIn: request.ttlSeconds },
       );
@@ -82,6 +94,27 @@ export class S3VaultBlobStore implements VaultBlobStorePort {
           ...(request.contentLength === undefined ? [] : ['content-length']),
         ]),
       },
+    );
+  }
+
+  async readCleanVault(key: string): Promise<AsyncIterable<Uint8Array>> {
+    const r = await this.clients.CLIENT.send(
+      new GetObjectCommand({ Bucket: this.buckets['clean-vault'], Key: key }),
+    );
+    if (!(r.Body instanceof Readable))
+      throw new Error('the object store answered a body that is not a Node stream');
+    return r.Body;
+  }
+
+  async putExport(key: string, body: AsyncIterable<Uint8Array>, contentLength: number): Promise<void> {
+    await this.clients.CLIENT.send(
+      new PutObjectCommand({
+        Bucket: this.buckets.exports,
+        Key: key,
+        Body: Readable.from(body),
+        ContentLength: contentLength,
+        ContentType: 'application/zip',
+      }),
     );
   }
 

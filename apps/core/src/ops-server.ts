@@ -1,0 +1,31 @@
+#!/usr/bin/env node
+import { serve } from '@hono/node-server';
+import { loadOpsApiConfig } from '@prometheus/config';
+import { FileSecretsAdapter } from '@prometheus/infra-adapters/local';
+import { openOpsApi } from './composition/ops-api.js';
+
+/**
+ * The ops-api entry (TC-19 F-04): a SECOND process, never the public core. Loopback only; the container `core-ops` is the one the `ops.<domain>`
+ * ingress reaches. Like `server.ts`, only the local profile is runnable before T8 (secrets come from `.secrets/`); the Azure composition arrives
+ * with the Key Vault secrets port.
+ */
+async function main(): Promise<void> {
+  const config = loadOpsApiConfig(process.env);
+  if (config.infraProfile !== 'local')
+    throw new Error('the ops-api runs on the local profile only until the T8 Key Vault composition');
+  const runtime = await openOpsApi(config, new FileSecretsAdapter(config.secretsDir));
+  const server = serve({ fetch: runtime.fetch, port: config.httpPort, hostname: '127.0.0.1' }, (info) =>
+    console.log(JSON.stringify({ service: 'ops-api', listening: `http://127.0.0.1:${info.port}` })),
+  );
+  const stop = (): void => {
+    server.close();
+    void runtime.close();
+  };
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+}
+
+main().catch((error: unknown) => {
+  console.error(error instanceof Error ? `${error.name}: ${error.message}` : error);
+  process.exitCode = 1;
+});

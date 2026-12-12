@@ -9,6 +9,8 @@ import type * as Locks from '../src/modules/commerce/infra/locks.js';
 import type * as SwapGuards from '../src/modules/commerce/infra/swap-guards.js';
 import { KyselyPostPaymentStore, ObligationQueue, SettlementStore } from '../src/modules/commerce/index.js';
 import { scheduleTimerIn } from '../src/modules/apps/index.js';
+import { TicketIncidentSink } from '../src/modules/ops/index.js';
+import { asMigrator } from './support/migrator-sql.js';
 import { call, openHarness, type Harness, type Session } from './support/core-it.js';
 import {
   adminSql,
@@ -523,7 +525,14 @@ describe('[T4-G5][consult-4 TQ1][M-B] L0+L2 pairwise and L3..L9 single removals 
 
   // ---- L9 (payout / referral reward): vest vs dispute -------------------------------------------------------------------
 
-  const post = () => new KyselyPostPaymentStore(h.runtime.commerce.runner, ids, systemClock, () => undefined);
+  const post = () =>
+    new KyselyPostPaymentStore(
+      h.runtime.commerce.runner,
+      ids,
+      systemClock,
+      new TicketIncidentSink(h.runtime.db, ids),
+      () => undefined,
+    );
 
   /** One referrer + referee with a peer code (reward root) and one student with a partner code (CAC payout), all paid. */
   const referralOrders = async (tag: string) => {
@@ -534,15 +543,10 @@ describe('[T4-G5][consult-4 TQ1][M-B] L0+L2 pairwise and L3..L9 single removals 
       .values({ code, kind: 'PEER_REFERRAL', owner_applicant_id: referrer.applicantId })
       .execute();
     const partnerCode = `IELTS${randomUUID().slice(0, 6).toUpperCase()}`;
-    await h.runtime.db
-      .insertInto('commerce.promo_code')
-      .values({
-        code: partnerCode,
-        kind: 'IELTS_PARTNER',
-        beneficiary_ref: 'VOEN-1234567',
-        partner_bounty_cents: '3500',
-      })
-      .execute();
+    // 0024: a partner code is minted by the step-up definer only; the fixture writes it as the migrator (the definer's owner)
+    asMigrator(
+      `INSERT INTO commerce.promo_code (code, kind, beneficiary_ref, partner_bounty_cents) VALUES ('${partnerCode}', 'IELTS_PARTNER', 'VOEN-1234567', 3500)`,
+    );
     const pay = async (s: Session, promo: string) => {
       const q = await c.quoteOk(s, [cat.t3, cat.t1], promo);
       const o = await c.order(s, q['quote_id']);

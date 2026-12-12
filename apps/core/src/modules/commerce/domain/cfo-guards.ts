@@ -10,6 +10,10 @@
 export const CFO_MIN_APPLICATIONS = 2;
 export const CFO_MIN_LIST_CENTS = 11_500n;
 export const VEST_REARM_MS = 24 * 3_600_000;
+/** A guard-2 hold that outlives 14 days pages ops once (P1); at 30 days the poll becomes event-driven with a weekly backstop. */
+export const VEST_STALL_P1_MS = 14 * 86_400_000;
+export const VEST_STALL_EVENT_MS = 30 * 86_400_000;
+export const VEST_BACKSTOP_MS = 7 * 86_400_000;
 
 /** One lineage HEAD of an origin order: the item that currently represents one of its applications. */
 export interface LineageHead {
@@ -26,8 +30,38 @@ export interface LineageHead {
 export const isCardRefunding = (h: LineageHead): boolean =>
   h.itemStatus === 'REFUND_PENDING' || h.refundedCents > 0n;
 
-/** Re-arms after which a still-unresolved head pages once at P1 (`REWARD_VEST_STUCK_UNRESOLVED`, TECH_CONSULT-10 Q3). */
-export const VEST_STUCK_AT_REARM = 7;
+export type VestStallRaise = 'REWARD_VEST_STALLED_OPS_14D' | 'REWARD_VEST_STALLED_30D';
+
+/** What the vest does next while guard 2 holds it: when to look again, whether to page now, and how it waits. */
+export interface VestStall {
+  readonly nextRunInMs: number;
+  readonly raise: VestStallRaise | null;
+  /** `POLL`: look again every 24 h. `EVENT`: wait for a head-resolution event, with a 7-day backstop poll. */
+  readonly mode: 'POLL' | 'EVENT';
+}
+
+/**
+ * The bounded alerting of the unbounded guard-2 hold (architect ruling 4). ELAPSED TIME NEVER VESTS OR CLAWS BACK: the money decision stays
+ * with WF-02 / Ops; time only decides who is told and how often the hold is re-read. `alerted` says which pages already went out, so each is
+ * raised once; a 30-day hold that never paged at 14 days raises only the 30-day page.
+ */
+export function vestStallStep(
+  stalledSinceMs: number,
+  nowMs: number,
+  alerted: { readonly d14: boolean; readonly d30: boolean },
+): VestStall {
+  const elapsed = nowMs - stalledSinceMs;
+  const eventMode = elapsed >= VEST_STALL_EVENT_MS;
+  let raise: VestStallRaise | null = null;
+  if (eventMode) {
+    if (!alerted.d30) raise = 'REWARD_VEST_STALLED_30D';
+  } else if (elapsed >= VEST_STALL_P1_MS && !alerted.d14) raise = 'REWARD_VEST_STALLED_OPS_14D';
+  return {
+    nextRunInMs: eventMode ? VEST_BACKSTOP_MS : VEST_REARM_MS,
+    raise,
+    mode: eventMode ? 'EVENT' : 'POLL',
+  };
+}
 
 /** Unresolved: WF-02 not finished, parked for Ops review (`OPS_REVIEW_REQ`, M-4), or a Scenario A choice still pending. */
 export const isUnresolved = (h: LineageHead): boolean =>

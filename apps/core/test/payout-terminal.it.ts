@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import { pgErrorCode } from '@prometheus/db';
+import { TicketIncidentSink } from '../src/modules/ops/index.js';
 import { KyselyPostPaymentStore } from '../src/modules/commerce/index.js';
 import { openHarness, type Harness } from './support/core-it.js';
 import { adminSql, commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
@@ -27,6 +28,7 @@ describe('[T4-G5][L9] CAC payout terminal states', () => {
       h.runtime.commerce.runner,
       createUuidV7Generator(systemClock),
       systemClock,
+      new TicketIncidentSink(h.runtime.db, createUuidV7Generator(systemClock)),
       () => undefined,
     );
 

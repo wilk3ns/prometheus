@@ -4,6 +4,7 @@ import { sql } from 'kysely';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import { runTx } from '@prometheus/db';
 import { FieldDigester, appendVatEvidenceIn } from '../src/modules/compliance/index.js';
+import { TicketIncidentSink } from '../src/modules/ops/index.js';
 import { ObligationWriter, SettlementStore } from '../src/modules/commerce/index.js';
 import { openHarness, type Harness } from './support/core-it.js';
 import { adminSql, commerceIt, openRveObligation, seedCatalog, type Catalog } from './support/commerce-it.js';
@@ -30,6 +31,7 @@ describe('[T4-G5][P-RVE] RECORD_VAT_EVIDENCE outside L0', () => {
       clock: systemClock,
       writer: new ObligationWriter(ids, (e) => log.push(e)),
       digester,
+      incidents: new TicketIncidentSink(h.runtime.db, ids),
       log: (e) => log.push(e),
     });
   });

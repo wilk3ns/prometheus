@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { openHarness, type Harness } from './support/core-it.js';
-import { commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
+import { adminSql, commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
 import { captureEvents } from './support/voice-it.js';
 
 /**
@@ -24,11 +24,16 @@ describe('[T4-G6] refund machine: typed vendor outcomes', () => {
   const refunding = async (tag: string, script: () => void) => {
     const s = await c.buyer(tag);
     const { orderId, intentId } = await c.placeOrder(s, [cat.t2, cat.t3]);
+    // earlier tests leave open refunds behind: the approval drain below must spend the script on THIS order's refund only
+    adminSql(
+      `UPDATE apps.due_timer SET run_at = now() + interval '1 day' WHERE kind = 'COMMERCE_DRIVE' AND fired_at IS NULL`,
+    );
     c.fake().tamper(intentId, { amountCents: 100n, pricedSha256: '0'.repeat(64) });
     script();
     const events = captureEvents();
     try {
       await c.pay(intentId);
+      await c.approveRefunds();
     } finally {
       events.restore();
     }

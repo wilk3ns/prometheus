@@ -1,6 +1,5 @@
-import type { Database } from '@prometheus/db';
-import { sql } from 'kysely';
 import { DSR_ESCALATION_DAYS } from '../domain/erasure.js';
+import type { DeletionAuditStore } from './ports.js';
 
 /** `D-CLEAR`: an erasure request that never completed stops blocking the account after this long (ENG-T4 §5). */
 export const DELETION_FLAG_TTL_MS = 10 * 60_000;
@@ -24,25 +23,18 @@ export class DeletionAudit {
   private readonly escalatedOn = new Map<string, string>();
 
   constructor(
-    private readonly db: Database,
+    private readonly store: DeletionAuditStore,
     private readonly log: (event: Record<string, unknown>) => void,
   ) {}
 
   async run(now: Date): Promise<DeletionAuditOutcome> {
-    const cleared = await sql`
-      UPDATE identity.applicant SET deletion_requested_at = NULL
-       WHERE deletion_requested_at < ${new Date(now.getTime() - DELETION_FLAG_TTL_MS)}`.execute(this.db);
+    const cleared = await this.store.clearStaleDeletionFlags(new Date(now.getTime() - DELETION_FLAG_TTL_MS));
     const day = now.toISOString().slice(0, 10);
-    const due = await sql<{ id: string; days: number }>`
-      SELECT id, floor(extract(epoch FROM (${now}::timestamptz - first_deletion_requested_at)) / 86400)::int AS days
-        FROM identity.applicant
-       WHERE first_deletion_requested_at <= ${new Date(now.getTime() - DSR_ESCALATION_DAYS * 86_400_000)}
-       ORDER BY first_deletion_requested_at
-       LIMIT 100`.execute(this.db);
-    const live = new Set(due.rows.map((r) => r.id));
+    const due = await this.store.dsrOverdue(now, new Date(now.getTime() - DSR_ESCALATION_DAYS * 86_400_000));
+    const live = new Set(due.map((r) => r.id));
     for (const id of this.escalatedOn.keys()) if (!live.has(id)) this.escalatedOn.delete(id);
     let escalations = 0;
-    for (const r of due.rows) {
+    for (const r of due) {
       if (this.escalatedOn.get(r.id) === day) continue;
       this.escalatedOn.set(r.id, day);
       escalations += 1;
@@ -55,7 +47,7 @@ export class DeletionAudit {
       });
     }
     return {
-      flagsCleared: Number(cleared.numAffectedRows ?? 0n),
+      flagsCleared: cleared,
       dsrEscalations: escalations,
     };
   }

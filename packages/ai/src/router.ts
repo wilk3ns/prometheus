@@ -1,19 +1,35 @@
-import type { CallOutcome, DataClass, ModelFamily, ModelTier, RouteId } from '@prometheus/contracts';
+import type { CallOutcome, ModelFamily, ModelTier } from '@prometheus/contracts';
 import { randomUUID } from 'node:crypto';
-import { canonicalJson, sha256Hex } from '@prometheus/kernel';
-import { z } from 'zod';
-import type { CassetteKeyMaterial, ImageInput, ModelAdapterPort } from './adapters/types.js';
+import { sha256Hex } from '@prometheus/kernel';
+import type { ModelAdapterPort } from './adapters/types.js';
+import { cassetteMaterialFor, IMAGE_TOKENS_ESTIMATE } from './cassette-material.js';
+import type {
+  AttemptRecord,
+  EmbedCall,
+  EmbedResult,
+  FailureOutcome,
+  GenerateCall,
+  ModelResult,
+} from './call-types.js';
 import { CATALOG, EMBEDDING_DIMENSIONS, costUsd, estimateTokens, type TierSpec } from './catalog.js';
+import type { RaceClock } from './clock.js';
 import type { EconomicsPort } from './econ/economics.js';
+import { HedgedExecutor, type HedgedResult, type HedgeOptions, type LegOptions } from './hedge.js';
+import { jsonSchemaOf, parseOutput } from './output.js';
 import { assertVariables, loadPrompt, renderTemplate, type LoadedPrompt } from './prompts/registry.js';
 import { ROUTES, type RouteSpec } from './routes.js';
-import {
-  cryptoNonce,
-  renderUntrustedBlock,
-  sanitizeUntrusted,
-  type NonceSource,
-  type UntrustedDocument,
-} from './untrusted.js';
+import { cryptoNonce, renderUntrustedBlock, type NonceSource } from './untrusted.js';
+
+export type {
+  AttemptRecord,
+  EmbedCall,
+  EmbedResult,
+  FailureOutcome,
+  GenerateCall,
+  ModelResult,
+  Served,
+} from './call-types.js';
+export { cassetteMaterialFor, inputHashOf, IMAGE_TOKENS_ESTIMATE } from './cassette-material.js';
 
 /**
  * Cross-family ModelRouter (ENG-T2 §3). The ONLY way any module talks to a model. Per call:
@@ -29,79 +45,13 @@ import {
  * The parsed value is still untrusted: callers run deterministic validators before anything is persisted.
  */
 
-export interface GenerateCall<T> {
-  readonly route: RouteId;
-  readonly dataClass: DataClass;
-  /** Stable per logical call (workflow id + step); ledger rows are idempotent on it. */
-  readonly idempotencyKey: string;
-  /** Budget key shared by calls that must fit one cap (e.g. deep_extract + deep_verify). Defaults to idempotencyKey. */
-  readonly callKey?: string;
-  readonly excludeFamily?: ModelFamily;
-  /** Caller template variables (must match the prompt's placeholders exactly). */
-  readonly vars: Readonly<Record<string, unknown>>;
-  readonly untrusted?: readonly UntrustedDocument[];
-  /** Rasters of the user turn (RTE-doc.vlm). Their bytes are budgeted and sent, their SHA-256 keys the cassette. */
-  readonly images?: readonly ImageInput[];
-  readonly schema: z.ZodType<T>;
-  readonly schemaName: string;
-}
-
-export interface EmbedCall {
-  readonly dataClass: DataClass;
-  readonly idempotencyKey: string;
-  readonly text: string;
-}
-
-export interface Served {
-  readonly family: ModelFamily;
-  readonly tier: ModelTier;
-  readonly model: string;
-  readonly provider: string;
-}
-
-export interface AttemptRecord {
-  readonly tier: ModelTier;
-  readonly family: ModelFamily;
-  readonly outcome: CallOutcome;
-  readonly detail: string;
-  readonly costUsd: number;
-}
-
-export type FailureOutcome = Exclude<CallOutcome, 'OK'>;
-
-export type ModelResult<T> =
-  | {
-      readonly ok: true;
-      readonly value: T;
-      readonly served: Served;
-      readonly costUsd: number;
-      /** MEDIUM-1: spend beyond the call key's cap caused by this call (0 normally; > 0 is a breaker signal). */
-      readonly overCapUsd: number;
-      readonly attempts: readonly AttemptRecord[];
-    }
-  | {
-      readonly ok: false;
-      readonly outcome: FailureOutcome;
-      readonly detail: string;
-      readonly costUsd: number;
-      readonly overCapUsd: number;
-      readonly attempts: readonly AttemptRecord[];
-    };
-
-export type EmbedResult =
-  | {
-      readonly ok: true;
-      readonly embedding: readonly number[];
-      readonly served: Served;
-      readonly costUsd: number;
-    }
-  | { readonly ok: false; readonly outcome: FailureOutcome; readonly detail: string };
-
 export interface ModelRouterDeps {
   /** Adapter per LOGICAL family (both point at the replay adapter in AI_MODE=replay). */
   readonly adapters: Readonly<Record<ModelFamily, ModelAdapterPort>>;
   readonly economics: EconomicsPort;
   readonly nonce?: NonceSource;
+  /** The clock a hedged call races on (default real time; replay tests pass a `VirtualClock`). */
+  readonly clock?: RaceClock;
   readonly nowMs?: () => number;
   /** Unique id per PHYSICAL attempt (ledger key suffix; MEDIUM-2). Defaults to a random UUID. */
   readonly attemptId?: () => string;
@@ -110,82 +60,37 @@ export interface ModelRouterDeps {
 /** Repair retries per candidate after a schema-invalid output (ENG-T2 §3 "repair retry"). */
 const MAX_REPAIRS = 1;
 
-/** Hash of the caller-visible input: template variables + sanitised untrusted documents (nonce excluded). */
-export function inputHashOf(
-  vars: Readonly<Record<string, unknown>>,
-  untrusted: readonly UntrustedDocument[],
-  repair: string | null,
-  images: readonly ImageInput[] = [],
-): string {
-  return sha256Hex(
-    canonicalJson({
-      vars,
-      untrusted: untrusted.map((d) => ({ kind: d.kind, url: d.url, text: sanitizeUntrusted(d.text) })),
-      repair,
-      // only present when there are rasters, so every pre-vision cassette key is unchanged
-      ...(images.length === 0 ? {} : { images: images.map((i) => i.sha256) }),
-    }),
-  );
-}
-
-/** Conservative input tokens of one page raster (a 200-DPI A4 JPEG tiles to well below this on both vendors). */
-export const IMAGE_TOKENS_ESTIMATE = 2_000;
-
-/** The cassette key material a call will use on `tier` (shared with cassette synthesis tooling). */
-export function cassetteMaterialFor(
-  call: Pick<GenerateCall<unknown>, 'route' | 'excludeFamily' | 'vars' | 'untrusted' | 'images'>,
-  tier: ModelTier,
-  repair: string | null = null,
-): CassetteKeyMaterial {
-  const route = ROUTES[call.route];
-  if (route.promptId === undefined) throw new Error(`${call.route} has no prompt`);
-  return {
-    route: call.route,
-    promptHash: loadPrompt(route.promptId).sha256,
-    tier,
-    excludeFamily: call.excludeFamily ?? null,
-    inputHash: inputHashOf(call.vars, call.untrusted ?? [], repair, call.images ?? []),
-  };
-}
-
-const jsonSchemas = new WeakMap<z.ZodType, Record<string, unknown>>();
-function jsonSchemaOf(schema: z.ZodType): Record<string, unknown> {
-  let js = jsonSchemas.get(schema);
-  if (!js) {
-    js = z.toJSONSchema(schema, { io: 'output', unrepresentable: 'any' });
-    jsonSchemas.set(schema, js);
-  }
-  return js;
-}
-
-function parseOutput<T>(
-  schema: z.ZodType<T>,
-  text: string,
-): { ok: true; value: T } | { ok: false; error: string } {
-  let json: unknown;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    return { ok: false, error: 'output is not valid JSON' };
-  }
-  const parsed = schema.safeParse(json);
-  if (parsed.success) return { ok: true, value: parsed.data };
-  const issues = parsed.error.issues
-    .slice(0, 10)
-    .map((i) => `${i.path.join('.') || '<root>'}: ${i.message}`)
-    .join('; ');
-  return { ok: false, error: issues };
-}
-
 export class ModelRouter {
   private readonly nonce: NonceSource;
   private readonly nowMs: () => number;
   private readonly attemptId: () => string;
+  private readonly hedged: HedgedExecutor;
 
   constructor(private readonly deps: ModelRouterDeps) {
     this.nonce = deps.nonce ?? cryptoNonce;
     this.nowMs = deps.nowMs ?? Date.now;
     this.attemptId = deps.attemptId ?? randomUUID;
+    this.hedged = new HedgedExecutor({
+      adapters: deps.adapters,
+      economics: deps.economics,
+      nonce: deps.nonce,
+      clock: deps.clock,
+      nowMs: deps.nowMs,
+      attemptId: deps.attemptId,
+    });
+  }
+
+  /**
+   * A hedged route (RTE-counselor.answer): the primary leg, plus the other family's leg after `hedgeAfterMs` or at once on a failure; the
+   * first schema-valid answer wins and the other leg is aborted. One call budget covers every leg (see `hedge.ts`).
+   */
+  callHedged<T>(call: GenerateCall<T>, opts: HedgeOptions): Promise<HedgedResult<T>> {
+    return this.hedged.callHedged({ ...call, callKey: opts.budget.callKey }, opts);
+  }
+
+  /** One leg of a hedged route on its own: the repair attempt, on the primary model, against the same call budget. */
+  callLeg<T>(call: GenerateCall<T>, opts: LegOptions): Promise<HedgedResult<T>> {
+    return this.hedged.callLeg({ ...call, callKey: opts.budget.callKey }, opts);
   }
 
   /**
@@ -273,6 +178,7 @@ export class ModelRouter {
     };
 
     if (prompt === undefined) return deny(`${route.id} is not a generation route`);
+    if (route.hedge !== undefined) return deny(`${route.id} is hedged: use callHedged`);
     if (!route.allowedDataClasses.includes(call.dataClass)) {
       return deny(`${call.dataClass} is not allowed on ${route.id}`);
     }

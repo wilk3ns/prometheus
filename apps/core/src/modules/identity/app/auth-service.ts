@@ -2,12 +2,11 @@ import { ApiError, type Locale, type OidcProvider, type SessionTokens } from '@p
 import { renderCopy } from '@prometheus/copy';
 import {
   IdTokenInvalidError,
-  MailDeliveryError,
   type BotProtectionPort,
   type IdentityProviderPort,
-  type MailTransportPort,
   type RateLimitPort,
 } from '@prometheus/infra-ports';
+import { MailDeliveryError, type MailTransportPort } from '@prometheus/infra-ports/mail';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
 import { canonicalEmail } from '../domain/email.js';
 import { sha256Hex, type IdentityCrypto } from './crypto.js';

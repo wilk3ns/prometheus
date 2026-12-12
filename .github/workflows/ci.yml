@@ -1,0 +1,97 @@
+# Prometheus CI. The default (push / pull request) gate needs no infrastructure, no secrets and no vendor: typecheck, build, lint, dependency boundaries, unit tests, the copy
+# import check and the Public Suffix List check. The integration suite needs the whole compose stack and takes hours: it is a MANUAL job (workflow_dispatch), never part of the
+# default gate. Models are replayed from committed cassettes (AI_MODE=replay): no live vendor is reachable from either job.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      integration:
+        description: 'Run the integration suite (pnpm test:it) after the fast gate'
+        type: boolean
+        default: false
+      perf_gate:
+        description: 'Also assert the wall-clock bounds (PERF_GATE=1; refuses to measure on a noisy host)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  INFRA_PROFILE: local
+  AI_MODE: replay
+
+jobs:
+  fast:
+    name: typecheck, build, lint, unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4 # the version comes from `packageManager` in package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        run: pnpm typecheck
+      - name: Build
+        run: pnpm build
+      - name: Lint (ESLint, type-aware)
+        run: pnpm exec turbo run lint
+      - name: Dependency boundaries (dependency-cruiser)
+        run: pnpm lint:deps
+      - name: Fitness scans
+        run: pnpm lint:fitness
+      - name: Format
+        run: pnpm format:check
+      - name: Public Suffix List (sha and age)
+        run: pnpm psl:verify
+      - name: Unit tests
+        run: pnpm test
+      # The copy pack lives in the vault, which is not part of this repository: the check runs where PROMETHEUS_VAULT_DIR names a checkout of it (a self-hosted runner),
+      # and is reported as skipped, never as passed, elsewhere.
+      - name: Copy import drift (copy:check)
+        if: ${{ vars.PROMETHEUS_VAULT_DIR != '' }}
+        env:
+          PROMETHEUS_VAULT_DIR: ${{ vars.PROMETHEUS_VAULT_DIR }}
+        run: pnpm copy:check
+
+  integration:
+    name: integration suite (manual)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.integration }}
+    needs: fast
+    runs-on: ubuntu-latest
+    timeout-minutes: 480
+    env:
+      PERF_GATE: ${{ inputs.perf_gate && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Local secrets (generated on the runner; nothing is read from the repository settings)
+        run: pnpm secrets:init-local
+      - name: Compose stack (postgres, valkey, minio, mock-oidc, mailpit, fixture sites, clamd, doc-sandbox)
+        run: pnpm stack:up
+      - name: Integration tests (fresh <PG_DATABASE>_it database)
+        run: pnpm test:it
+      - name: Stack logs on failure
+        if: failure()
+        run: docker compose -f deploy/compose/compose.yaml logs --tail=200
+      - name: Stack down
+        if: always()
+        run: pnpm stack:down

@@ -8,6 +8,16 @@
       "@prometheus/source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./mail": {
+      "@prometheus/source": "./src/mail-transport.ts",
+      "types": "./dist/mail-transport.d.ts",
+      "default": "./dist/mail-transport.js"
+    },
+    "./telegram": {
+      "@prometheus/source": "./src/telegram.ts",
+      "types": "./dist/telegram.d.ts",
+      "default": "./dist/telegram.js"
     }
   },
   "scripts": {

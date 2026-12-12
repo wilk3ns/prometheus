@@ -4,6 +4,7 @@ import type {
   ApplicationNoticeData,
   ChecklistReadyData,
   DocIssueData,
+  VaultPurgeNoticeData,
   NoticeSource,
   ScenarioAData,
 } from '../app/notices.js';
@@ -29,6 +30,7 @@ export class KyselyNoticeSource implements NoticeSource {
     const first = rows[0];
     if (first === undefined) return null;
     return {
+      applicantId: first.applicant_id,
       recipient: recipientOf(first.personal_email, first.preferred_language),
       universityNames: [...new Set(rows.map((r) => r.name_en))],
     };
@@ -42,6 +44,7 @@ export class KyselyNoticeSource implements NoticeSource {
       .innerJoin('wiki.program as g', 'g.id', 'a.program_id')
       .innerJoin('wiki.university as u', 'u.id', 'g.university_id')
       .select([
+        'p.id as applicant_id',
         'i.scenario_a_choice_pending',
         'a.eligibility_reasons_json',
         'p.personal_email',
@@ -53,6 +56,7 @@ export class KyselyNoticeSource implements NoticeSource {
     if (r === undefined) return null;
     const reasons: unknown = r.eligibility_reasons_json;
     return {
+      applicantId: r.applicant_id,
       recipient: recipientOf(r.personal_email, r.preferred_language),
       universityName: r.name_en,
       reasons: Array.isArray(reasons) ? reasons.filter((x): x is string => typeof x === 'string') : [],
@@ -67,8 +71,10 @@ export class KyselyNoticeSource implements NoticeSource {
       .innerJoin('wiki.program as g', 'g.id', 'a.program_id')
       .innerJoin('wiki.university as u', 'u.id', 'g.university_id')
       .select([
+        'p.id as applicant_id',
         'a.status',
         'a.portal_url',
+        'a.official_deadline_at',
         'a.portal_reminders_enabled',
         'a.sends_email_notifications',
         'p.personal_email',
@@ -78,35 +84,56 @@ export class KyselyNoticeSource implements NoticeSource {
       .where('a.id', '=', applicationId)
       .executeTakeFirst();
     if (r === undefined) return null;
+    const missing = await this.db
+      .selectFrom('apps.checklist_item')
+      .select(({ fn }) => fn.countAll<string>().as('n'))
+      .where('application_id', '=', applicationId)
+      .where('phase', '=', 'SUBMISSION')
+      .where('is_mandatory', '=', true)
+      .where('status', 'not in', ['VALIDATED', 'WAIVED'])
+      .executeTakeFirstOrThrow();
     return {
+      applicantId: r.applicant_id,
       recipient: recipientOf(r.personal_email, r.preferred_language),
       universityName: r.name_en,
       portalUrl: r.portal_url,
+      status: r.status,
+      officialDeadlineAt: r.official_deadline_at,
+      missingMandatory: Number(missing.n),
       portalCheckWanted:
         r.status === 'SUBMITTED' && r.portal_reminders_enabled && !r.sends_email_notifications,
     };
   }
 
-  async docIssue(documentId: string): Promise<DocIssueData | null> {
+  async vaultPurge(applicantId: string): Promise<VaultPurgeNoticeData | null> {
     const r = await this.db
-      .selectFrom('vault.document as d')
-      .innerJoin('identity.applicant as p', 'p.id', 'd.applicant_id')
-      .select(['d.document_type', 'd.report_json', 'p.personal_email', 'p.preferred_language'])
-      .where('d.id', '=', documentId)
+      .selectFrom('identity.applicant')
+      .select(['personal_email', 'preferred_language'])
+      .where('id', '=', applicantId)
       .executeTakeFirst();
-    if (r === undefined) return null;
-    const report: unknown = r.report_json;
-    const codes =
-      typeof report === 'object' &&
-      report !== null &&
-      'reason_codes' in report &&
-      Array.isArray(report.reason_codes)
-        ? report.reason_codes.filter((x): x is string => typeof x === 'string')
-        : [];
+    return r === undefined ? null : { recipient: recipientOf(r.personal_email, r.preferred_language) };
+  }
+
+  async docIssue(documentId: string): Promise<DocIssueData | null> {
+    // the vault says why a document was refused (its string reason codes): this module never opens the report itself (architect M-C1 C1 F-E)
+    const r = await this.db
+      .selectFrom('vault.document_issue_facts_v as d')
+      .innerJoin('identity.applicant as p', 'p.id', 'd.applicant_id')
+      .select([
+        'p.id as applicant_id',
+        'd.document_type',
+        'd.reason_codes',
+        'p.personal_email',
+        'p.preferred_language',
+      ])
+      .where('d.document_id', '=', documentId)
+      .executeTakeFirst();
+    if (r === undefined || r.document_type === null) return null;
     return {
+      applicantId: r.applicant_id,
       recipient: recipientOf(r.personal_email, r.preferred_language),
       documentType: r.document_type,
-      reasonCodes: codes,
+      reasonCodes: r.reason_codes ?? [],
     };
   }
 }
