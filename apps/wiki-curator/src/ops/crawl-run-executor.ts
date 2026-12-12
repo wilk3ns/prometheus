@@ -153,6 +153,10 @@ const endOfHalt = (halt: BaselineHalt, done: Readonly<Record<string, unknown>> =
     ? new RunEnd('PAUSED', 'CRAWLER_PAUSED', done)
     : new RunEnd('FAILED', halt === 'SCALE_PAUSED' ? 'SCALE_PAUSED' : 'BUDGET_EXHAUSTED', done);
 
+/** The spend of a baseline build in micro-dollars: the sum of its targets' extraction calls (a run row states what the build cost, `ops` reads it per run). */
+const baselineCostMicros = (result: BaselineResult): number =>
+  Math.round(result.targets.reduce((sum, t) => sum + t.costUsd, 0) * 1_000_000);
+
 const baselineSummary = (result: BaselineResult): Record<string, unknown> => ({
   baseline: result.targets.map((t) => ({ target_key: t.targetKey, status: t.status })),
 });
@@ -311,6 +315,7 @@ export class CrawlRunExecutor {
     await this.guard();
     if (run.mode === 'BASELINE_EXTRACT') {
       const result = await this.d.work.baseline(season, run.id, [this.spec(target, bound)]);
+      await track({ costUsdMicros: baselineCostMicros(result) });
       const done = { mode: run.mode, ...baselineSummary(result) };
       if (result.halted !== null) throw endOfHalt(result.halted, done);
       this.refuseAborted(result, done);
@@ -372,6 +377,7 @@ export class CrawlRunExecutor {
       return bound === undefined ? [] : [this.spec(t, bound)];
     });
     const result = await this.d.work.baseline(run.season, run.id, specs);
+    await track({ costUsdMicros: baselineCostMicros(result) });
     const done = {
       season: run.season,
       targets_in_batch: batch.length,

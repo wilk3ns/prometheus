@@ -4,6 +4,7 @@ import { SecretNotFoundError, type SecretsPort } from '@prometheus/infra-ports';
 import { readMsgSecrets } from '../src/composition/msg-secrets.js';
 import { WeakSecretError } from '../src/composition/weak-secret.js';
 import { msgSecretsWith, type MsgSecretName } from './support/msg-secrets.js';
+import { PERF_GATE } from './support/perf-gate.js';
 
 const b64u = (bytes: Buffer): string => bytes.toString('base64url');
 
@@ -177,5 +178,30 @@ describe('[T6-M-A1][M-3] readMsgSecrets', () => {
           : ports.getSecret(name),
     };
     await expect(readMsgSecrets(without)).rejects.toBeInstanceOf(SecretNotFoundError);
+  });
+});
+
+/**
+ * [T6-M-C3][P2 item 5][carry: the unexplained `CONTROL` timeout of review MC2B-C2] the two CONTROL tests are synchronous arithmetic over a fake `SecretsPort`; the only intrinsic way
+ * they could fail is a freshly generated STRONG secret tripping a strength filter, and the only other way is host load. This probe measures both over 500 reads: every read of fresh
+ * CSPRNG material must pass (a refusal prints the secret NAME, never a value), and the slowest read is named in the failure text. The latency bound is asserted only under `PERF_GATE=1`
+ * (a default run on a loaded host asserts behaviour only, like every other wall-clock check of the suite).
+ */
+describe('[T6-M-C3][carry] probe: readMsgSecrets over fresh strong material', () => {
+  it('500 reads accept every CSPRNG secret set; the slowest read is captured', async () => {
+    const timings: number[] = [];
+    const refused: string[] = [];
+    for (let i = 0; i < 500; i += 1) {
+      const t0 = performance.now();
+      try {
+        await readMsgSecrets(msgSecretsWith());
+      } catch (error) {
+        refused.push(error instanceof WeakSecretError ? error.message : String(error));
+      }
+      timings.push(performance.now() - t0);
+    }
+    const slowest = Math.max(...timings);
+    expect(refused, `a strong secret was refused (slowest read ${slowest.toFixed(1)} ms)`).toEqual([]);
+    if (PERF_GATE) expect(slowest, 'the slowest of 500 reads (PERF_GATE=1)').toBeLessThan(250);
   });
 });

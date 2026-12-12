@@ -61,6 +61,8 @@ export interface BaselineTargetResult {
   readonly validatorErrors: readonly ValidationError[];
   readonly gate: GateDecision | null;
   readonly abortReason: string | null;
+  /** The model spend of this target's extraction (`0` for a target that was skipped without a call); the crawl run's `cost_usd_micros` is their sum (WF-19, M-C3 P2). */
+  readonly costUsd: number;
 }
 
 /** Why a baseline build stopped before its last target: the kill switch, the spend breaker, or the Wiki's rolling LLM spend cap. */
@@ -300,6 +302,7 @@ export function registerCuratorWorkflows(
         validatorErrors: [],
         gate: null,
         abortReason,
+        costUsd: 0,
       });
       for (const [i, spec] of targets.entries()) {
         if (spec.nodeKey === null) {
@@ -339,7 +342,7 @@ export function registerCuratorWorkflows(
           }),
         );
         if (!a.ok) {
-          results.push(skip(spec, 'ABORTED', `${a.outcome}: ${a.detail}`));
+          results.push({ ...skip(spec, 'ABORTED', `${a.outcome}: ${a.detail}`), costUsd: a.costUsd });
           continue;
         }
         const validated = await step(`validate-${i}`, () =>
@@ -374,6 +377,7 @@ export function registerCuratorWorkflows(
           validatorErrors: validated.errors,
           gate,
           abortReason: null,
+          costUsd: a.costUsd,
         });
       }
       return { workflowId, season, targets: results, halted };

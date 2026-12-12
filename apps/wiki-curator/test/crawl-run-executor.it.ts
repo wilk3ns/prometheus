@@ -514,6 +514,7 @@ describe('[T6-M-C2b] crawl-run executor', () => {
         validatorErrors: [],
         gate: null,
         abortReason: null,
+        costUsd: 0.02,
       })),
     });
     const baselineCount = (id: string): number =>
@@ -554,6 +555,36 @@ describe('[T6-M-C2b] crawl-run executor', () => {
         expect(baselineCount(control)).toBe(3);
       },
     );
+
+    it('[M-C3 P2] a baseline build writes what its extractions cost into crawl_run.cost_usd_micros (a seasonal build: the sum of its targets; a single BASELINE_EXTRACT: its one target; a halted build: what it spent before the halt)', async () => {
+      const s = `31${10 + Math.floor(Math.random() * 89)}-FALL`; // a range no other test draws from
+      seasons.push(s);
+      adminSql(
+        `INSERT INTO wiki.crawl_target (id, target_key, country_iso2, layer_hint, seed_urls_json, max_depth, max_pages, bound_layer, bound_node_key, season)
+         SELECT gen_random_uuid(), 'it:cost-' || '${s}' || '-' || i || ':2027-fall', 'PL', 'UNIVERSITY', '["https://example.edu.pl/"]', 1, 5, 'UNIVERSITY', 'cost-node-' || i, '${s}'
+           FROM generate_series(1, 3) i`,
+      );
+      const cost = (id: string): string =>
+        adminSql(`SELECT cost_usd_micros FROM wiki.crawl_run WHERE id = '${id}'`);
+      const seasonal = queue({ kind: 'SEASONAL_BUILD', season: s });
+      const work = new ScriptedWork();
+      work.baselineImpl = (season, batch) =>
+        Promise.resolve(baselined(batch, season, ['BASELINE', 'BASELINE', 'ABORTED'], null));
+      await executor(work).tick();
+      expect(cost(seasonal)).toBe('60000');
+      const halted = queue({ kind: 'SEASONAL_BUILD', season: s });
+      const stopped = new ScriptedWork();
+      stopped.baselineImpl = (season, batch) =>
+        Promise.resolve(baselined(batch, season, ['BASELINE'], 'WIKI_SPEND_CAP'));
+      await executor(stopped).tick();
+      expect(cost(halted)).toBe('20000');
+      const key = target();
+      const single = queue({ key, mode: 'BASELINE_EXTRACT', season: '2027-FALL' });
+      const one = new ScriptedWork();
+      one.baselineImpl = (season, batch) => Promise.resolve(baselined(batch, season, ['BASELINE'], null));
+      await executor(one).tick();
+      expect(cost(single)).toBe('20000');
+    });
 
     it('scale_pause raised while the targets are crawled stops a SEASONAL_BUILD before its baseline starts (FAILED / SCALE_PAUSED, the crawled targets counted); CONTROL: without it the baseline starts', async () => {
       const s = `20${20 + Math.floor(Math.random() * 79)}-SPRING`;
