@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { ConfigError } from './env.js';
+import { PublicBaseDomain, resolvePublicBaseDomain } from './public-base-domain.js';
 import { loadOpsConfig, type OpsConfig } from './ops.js';
 
 /**
@@ -12,12 +13,7 @@ const OpsApiEnv = z.object({
   OPS_API_SERVER_DATABASE_URL: z.string().min(1),
   OPS_API_HTTP_PORT: z.coerce.number().int().min(1024).max(65535).default(8788),
   VALKEY_URL: z.url({ protocol: /^rediss?$/ }),
-  PUBLIC_BASE_DOMAIN: z
-    .string()
-    .regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/, {
-      message: 'must be a lower-case DNS name',
-    })
-    .default('prometheusedu.eu'),
+  PUBLIC_BASE_DOMAIN: PublicBaseDomain.optional(),
   /** Overrides the allowed origin (`https://ops.<domain>`); a local browser console on another port needs it. */
   OPS_ORIGIN: z.url({ protocol: /^https?$/ }).optional(),
   CLIENT_IP_HEADER: z
@@ -45,11 +41,18 @@ export interface OpsApiConfig {
   readonly fixtureHosts: readonly string[];
 }
 
+function resolvedDomain(profile: string, value: string | undefined): string {
+  const resolved = resolvePublicBaseDomain(profile, value);
+  if (!resolved.ok) throw new ConfigError([resolved.issue]);
+  return resolved.domain;
+}
+
 export function loadOpsApiConfig(env: Readonly<Record<string, string | undefined>>): OpsApiConfig {
   const parsed = OpsApiEnv.safeParse(env);
   if (!parsed.success)
     throw new ConfigError(parsed.error.issues.map((i) => `${i.path.join('.') || 'env'}: ${i.message}`));
   const e = parsed.data;
+  const domain = resolvedDomain(e.INFRA_PROFILE, e.PUBLIC_BASE_DOMAIN);
   if (e.INFRA_PROFILE === 'azure' && !e.VALKEY_URL.startsWith('rediss://'))
     throw new ConfigError(['VALKEY_URL: production Valkey requires TLS (rediss://)']);
   // without the header the address is the proxy's socket: every admin would share one rate-limit bucket and one audit ip_hmac (fail closed)
@@ -68,9 +71,9 @@ export function loadOpsApiConfig(env: Readonly<Record<string, string | undefined
     secretsDir: ops.secretsDir,
     httpPort: e.OPS_API_HTTP_PORT,
     valkeyUrl: e.VALKEY_URL,
-    publicBaseDomain: e.PUBLIC_BASE_DOMAIN,
-    rpId: `ops.${e.PUBLIC_BASE_DOMAIN}`,
-    origin: (e.OPS_ORIGIN ?? `https://ops.${e.PUBLIC_BASE_DOMAIN}`).replace(/\/$/, ''),
+    publicBaseDomain: domain,
+    rpId: `ops.${domain}`,
+    origin: (e.OPS_ORIGIN ?? `https://ops.${domain}`).replace(/\/$/, ''),
     clientIpHeader: e.CLIENT_IP_HEADER,
     fixtureHosts:
       e.INFRA_PROFILE === 'local' && e.ALLOW_LOCAL_FIXTURE_HOSTS === 'true'
@@ -103,6 +106,7 @@ export function loadOpsAdminCliConfig(env: Readonly<Record<string, string | unde
   if (!parsed.success)
     throw new ConfigError(parsed.error.issues.map((i) => `${i.path.join('.') || 'env'}: ${i.message}`));
   const e = parsed.data;
+  const domain = resolvedDomain(e.INFRA_PROFILE, e.PUBLIC_BASE_DOMAIN);
   const ops = loadOpsConfig({
     ...env,
     OPS_DATABASE_URL: e.OPS_ADMIN_DATABASE_URL,
@@ -110,7 +114,7 @@ export function loadOpsAdminCliConfig(env: Readonly<Record<string, string | unde
   });
   return {
     postgres: ops.postgres,
-    rpId: `ops.${e.PUBLIC_BASE_DOMAIN}`,
-    origin: (e.OPS_ORIGIN ?? `https://ops.${e.PUBLIC_BASE_DOMAIN}`).replace(/\/$/, ''),
+    rpId: `ops.${domain}`,
+    origin: (e.OPS_ORIGIN ?? `https://ops.${domain}`).replace(/\/$/, ''),
   };
 }

@@ -1,6 +1,7 @@
 import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { ConfigError } from './env.js';
+import { PublicBaseDomain, resolvePublicBaseDomain } from './public-base-domain.js';
 
 /**
  * apps/core configuration. The core connects to Postgres ONLY as `app_core` (password from SecretsPort).
@@ -123,12 +124,7 @@ const CoreEnv = z.object({
    */
   VAT_REGISTRATIONS_JSON: z.string().default('{}'),
   /** ENG-T5 section 2.1: the one public domain; `pay.`, `app.`, `ops.` and `hooks.` hang off it. */
-  PUBLIC_BASE_DOMAIN: z
-    .string()
-    .regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/, {
-      message: 'must be a lower-case DNS name',
-    })
-    .default('prometheusedu.eu'),
+  PUBLIC_BASE_DOMAIN: PublicBaseDomain.optional(),
   /** Origin of parent pay links; defaults to `https://pay.${PUBLIC_BASE_DOMAIN}`. */
   PAY_PUBLIC_ORIGIN: z.url({ protocol: /^https?$/ }).optional(),
   /** How long the Stripe webhook waits for the obligation driver before acknowledging (it continues durably). */
@@ -243,6 +239,8 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
   const parsed = CoreEnv.safeParse(env);
   if (!parsed.success) throw issues(parsed.error, 'INFRA_PROFILE');
   const e = parsed.data;
+  const domain = resolvePublicBaseDomain(e.INFRA_PROFILE, e.PUBLIC_BASE_DOMAIN);
+  if (!domain.ok) throw new ConfigError([domain.issue]);
   if ((e.S3_ENDPOINT === undefined) !== (e.S3_ACCESS_KEY_ID === undefined))
     throw new ConfigError(['S3_ENDPOINT / S3_ACCESS_KEY_ID: set both (local MinIO) or neither']);
   return {
@@ -273,7 +271,7 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
     sandboxUrl: e.SANDBOX_URL,
     sandboxConcurrency: e.SANDBOX_CONCURRENCY,
     features: { essayReview: e.FEATURE_ESSAY_REVIEW === 'on' },
-    publicBaseDomain: e.PUBLIC_BASE_DOMAIN,
+    publicBaseDomain: domain.domain,
     appPublicOrigin: e.APP_PUBLIC_ORIGIN.replace(/\/$/, ''),
     telegramBotUsername: e.TELEGRAM_BOT_USERNAME,
     clientIpHeader: e.CLIENT_IP_HEADER,
@@ -308,7 +306,7 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
       foundingBetaEnabled: e.FOUNDING_BETA_ENABLED === 'true',
       vatTin: parseVatTin(e.VAT_REGISTRATIONS_JSON, e.AZ_VAT_REGIME),
       seasonCode: e.ACTIVE_SEASON,
-      payPublicOrigin: (e.PAY_PUBLIC_ORIGIN ?? `https://pay.${e.PUBLIC_BASE_DOMAIN}`).replace(/\/$/, ''),
+      payPublicOrigin: (e.PAY_PUBLIC_ORIGIN ?? `https://pay.${domain.domain}`).replace(/\/$/, ''),
       webhookAwaitMs: e.STRIPE_WEBHOOK_AWAIT_MS,
       driverL0Permits: e.COMMERCE_DRIVER_L0_PERMITS,
       driveWorkers: e.COMMERCE_DRIVE_WORKERS,

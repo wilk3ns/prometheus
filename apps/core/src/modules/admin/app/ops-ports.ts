@@ -157,7 +157,7 @@ export interface RejectedRequestSource {
   unticketed(limit: number): Promise<ReadonlyArray<{ readonly requestId: string; readonly detail: string }>>;
   /** Requests the curator closed as `APPLY_ERROR` that never had a ticket. */
   applyErrors(limit: number): Promise<ReadonlyArray<{ readonly requestId: string; readonly kind: string }>>;
-  /** Urgent quarantines with no outcome after `olderThanMinutes` that never had a ticket. */
+  /** Urgent quarantines with no outcome after `olderThanMinutes` and no OPEN ticket, none raised in the last 24 hours (N-8: a resolved ticket is re-raised once per 24 h while the request is still unapplied). */
   stuckUrgent(
     limit: number,
     olderThanMinutes: number,

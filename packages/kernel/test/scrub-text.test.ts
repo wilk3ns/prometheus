@@ -94,21 +94,6 @@ describe('[T6-M-C1][M-1] scrubText strips spliced marks and fillers', () => {
     for (const text of ['नमस्ते दुनिया', 'مَرْحَبًا', 'Salam, vizaya necə müraciət edim?', 'Ёлка и йод'])
       expect(scrubText(text).text).toBe(text);
   });
-
-  it.each([
-    ['letter + combining marks', `a${'́'.repeat(16_000)}`],
-    ['digit + grapheme joiner', '1͏'.repeat(16_000)],
-    ['space + marks', ' ́'.repeat(16_000)],
-    ['fillers', 'ㅤ'.repeat(32_000)],
-  ])(
-    'N-5 timing bound: %s, 16 to 32k characters, in well under a second (a quadratic scan takes tens of seconds)',
-    (_name, text) => {
-      scrubText(text);
-      const started = performance.now();
-      scrubText(text);
-      expect(performance.now() - started).toBeLessThan(1_000); // a wall-clock bound is a regression guard, not a benchmark: 10x headroom for a loaded host
-    },
-  );
 });
 
 /**
@@ -257,15 +242,63 @@ describe('[T6-M-C2b][C2-M-2] the identifier shadow is an allow-list', () => {
       }
     expect(cases).toBe(4 * SEPARATORS.length * 4);
   });
+});
 
-  it.each([
-    ['U+0640 run', 'ـ'.repeat(30_000)],
-    ['Greek letters', 'Αβ'.repeat(16_000)],
-    ['Hebrew letters and digits', 'א1'.repeat(16_000)],
-  ])('timing bound: %s, 30k characters, in the low milliseconds', (_name, text) => {
-    scrubText(text);
-    const started = performance.now();
-    scrubText(text);
-    expect(performance.now() - started).toBeLessThan(150);
+/**
+ * [T6-M-C3][reviewer MC2B-C3 N-7 (N-5, C2-M-1)][guardrails: SEC-05.3 no PII/PCI before the database or a model] the linear-time guarantee is a SCALING test, not a wall-clock bound: a
+ * millisecond bound is either flaky on a loaded host or so loose that a light-constant quadratic scan passes it (a bare `/a+b/` costs ~190 ms at 16 k). Quadrupling the input must
+ * cost about 4x for a linear scan and 16x for a quadratic one; the bound is 8x on the best of several runs, with a floor under the base time so timer resolution never decides.
+ */
+describe('[T6-M-C3][N-7] scrubText scales linearly', () => {
+  const BASE = 8_000;
+  const GROWTH = 4;
+  const MAX_RATIO = 8;
+  const FLOOR_MS = 1;
+  const RUNS = 5;
+
+  const best = (work: () => unknown): number => {
+    work(); // warm-up
+    let fastest = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < RUNS; i += 1) {
+      const started = performance.now();
+      work();
+      fastest = Math.min(fastest, performance.now() - started);
+    }
+    return fastest;
+  };
+
+  /** How many times slower the `GROWTH`x larger input is (the base time floored, so a sub-millisecond base cannot inflate the ratio). */
+  const growth = (work: (size: number) => unknown): number =>
+    best(() => work(BASE * GROWTH)) /
+    Math.max(
+      best(() => work(BASE)),
+      FLOOR_MS,
+    );
+
+  const SHAPES: ReadonlyArray<[string, (size: number) => string]> = [
+    ['letter + combining marks', (n) => `a${'́'.repeat(n)}`],
+    ['digit + grapheme joiner', (n) => '1͏'.repeat(n)],
+    ['space + marks', (n) => ' ́'.repeat(n)],
+    ['fillers', (n) => 'ㅤ'.repeat(n)],
+    ['U+0640 run', (n) => 'ـ'.repeat(n)],
+    ['Greek letters', (n) => 'Αβ'.repeat(n / 2)],
+    ['Hebrew letters and digits', (n) => 'א1'.repeat(n / 2)],
+    ['digit groups', (n) => '4111 '.repeat(n / 5)],
+  ];
+
+  it.each(SHAPES)('%s: 4x the input costs at most 8x the time', (_name, make) => {
+    const ratio = growth((n) => scrubText(make(n)));
+    expect(ratio).toBeLessThan(MAX_RATIO);
+  });
+
+  it('CONTROL: a quadratic scan with a light constant (the shape the old 1000 ms bound let through) is flagged by the same measure', () => {
+    const quadratic = (text: string): number => {
+      let hits = 0;
+      for (let i = 0; i < text.length; i += 1)
+        for (let j = i; j < text.length && j < i + text.length; j += 64)
+          hits += text.charCodeAt(j) === 97 ? 1 : 0;
+      return hits;
+    };
+    expect(growth((n) => quadratic('a'.repeat(n)))).toBeGreaterThan(MAX_RATIO);
   });
 });

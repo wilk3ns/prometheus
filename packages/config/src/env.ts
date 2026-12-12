@@ -1,16 +1,12 @@
 import { isAbsolute } from 'node:path';
 import { z } from 'zod';
+import { LOCAL_PUBLIC_BASE_DOMAIN, PublicBaseDomain } from './public-base-domain.js';
 import { tlsPolicyIssue } from './tls.js';
 
 const BoolFlag = z.enum(['true', 'false']).transform((v) => v === 'true');
 const Port = z.coerce.number().int().min(1).max(65535);
 const AbsolutePath = z.string().refine((p) => isAbsolute(p), { message: 'must be an absolute path' });
 const Url = z.url({ protocol: /^https?$/ });
-
-/** Our own public domain: the allow-list host policy refuses it and everything under it (COMM-ARCH-T6-OPTION-B section 3.2 item 1), and the ops WebAuthn rpId is `ops.<it>`. */
-const PublicBaseDomain = z.string().regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/, {
-  message: 'must be a lower-case DNS name',
-});
 
 const Common = {
   PG_HOST: z.string().min(1),
@@ -27,7 +23,7 @@ const LocalEnv = z.object({
   INFRA_PROFILE: z.literal('local'),
   ...Common,
   // a default only for the local profile: a deployed process with the wrong domain would guard the wrong name and fail every ops proof
-  PUBLIC_BASE_DOMAIN: PublicBaseDomain.default('prometheusedu.eu'),
+  PUBLIC_BASE_DOMAIN: PublicBaseDomain.default(LOCAL_PUBLIC_BASE_DOMAIN),
   SECRETS_DIR: AbsolutePath,
   S3_ENDPOINT: Url,
   S3_REGION: z.string().min(1).default('eu-central-1'),

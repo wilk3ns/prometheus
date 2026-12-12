@@ -152,5 +152,66 @@ describe('[T6-M-C2b][R1] the curator rejection watch', () => {
         expect(await w.tick()).toBe(0);
       },
     );
+
+    it('[C3 N-8] a stuck urgent quarantine whose P0 was resolved without the request being applied is re-raised once per 24 h; CONTROL: an OPEN ticket, a ticket younger than 24 h and an applied request are never re-raised', async () => {
+      const w = watch();
+      await w.tick();
+      const stuck = request('QUARANTINE_URGENT', 'CB04_BREAKER', 6);
+      const key = `wiki-urgent-quarantine-stuck:${stuck}`;
+      const tickets = (): number =>
+        Number(adminSql(`SELECT count(*) FROM ops.discrepancy_ticket WHERE dedupe_key = '${key}'`));
+      const open = (): number =>
+        Number(
+          adminSql(
+            `SELECT count(*) FROM ops.discrepancy_ticket WHERE dedupe_key = '${key}' AND status IN ('OPEN', 'IN_PROGRESS')`,
+          ),
+        );
+      const age = (hours: number): void => {
+        adminSql(
+          `UPDATE ops.discrepancy_ticket SET created_at = now() - interval '${hours} hours' WHERE dedupe_key = '${key}'`,
+        );
+      };
+      const resolve = (): void => {
+        adminSql(
+          `UPDATE ops.discrepancy_ticket SET status = 'RESOLVED', resolved_at = now() WHERE dedupe_key = '${key}' AND status = 'OPEN'`,
+        );
+      };
+
+      expect(await w.tick()).toBe(1);
+      expect(tickets()).toBe(1);
+      // CONTROL: an OPEN ticket, however old, is never doubled (one open ticket per key)
+      age(48);
+      expect(await w.tick()).toBe(0);
+      expect(tickets()).toBe(1);
+      // resolved, but only just: silent inside the window
+      age(1);
+      resolve();
+      expect(await w.tick()).toBe(0);
+      expect(tickets()).toBe(1);
+      // T+24h: exactly one new P0
+      age(25);
+      expect(await w.tick()).toBe(1);
+      expect(tickets()).toBe(2);
+      expect(open()).toBe(1);
+      expect(await w.tick()).toBe(0);
+      expect(tickets()).toBe(2);
+      // the second ticket resolved and aged: a third, never two
+      resolve();
+      adminSql(
+        `UPDATE ops.discrepancy_ticket SET created_at = now() - interval '26 hours' WHERE dedupe_key = '${key}'`,
+      );
+      expect(await w.tick()).toBe(1);
+      expect(tickets()).toBe(3);
+      // CONTROL: the curator finally applies it; an aged, resolved ticket is then never re-raised
+      resolve();
+      adminSql(
+        `UPDATE ops.discrepancy_ticket SET created_at = now() - interval '30 hours' WHERE dedupe_key = '${key}'`,
+      );
+      adminSql(
+        `INSERT INTO wiki.curator_request_outcome (request_id, outcome) VALUES ('${stuck}', 'APPLIED')`,
+      );
+      expect(await w.tick()).toBe(0);
+      expect(tickets()).toBe(3);
+    });
   });
 });
