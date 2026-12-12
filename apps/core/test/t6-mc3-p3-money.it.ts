@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { adminSql } from '@prometheus/db/testing';
 import { auditCountOf, auditText, openRouteHarness, type RouteHarness } from './support/admin-route-it.js';
 import { Fixtures } from './support/money-fixtures.js';
+import { fileClock, retireStateSince } from './support/it-isolation.js';
 import { restoreRolePermissions } from './support/step-up-it.js';
 
 /**
@@ -13,6 +14,7 @@ import { restoreRolePermissions } from './support/step-up-it.js';
  */
 describe('[T6-M-C3][M2/M6] POST /orders/:id/refund, /promos, /orders/:id/pii-redact, /settlement-obligations/:id/mail-resend', () => {
   let h: RouteHarness;
+  let clock: string;
   const fx = new Fixtures();
   const base = '/api/v1/admin';
   const q = (text: string): string => adminSql(text);
@@ -49,14 +51,15 @@ describe('[T6-M-C3][M2/M6] POST /orders/:id/refund, /promos, /orders/:id/pii-red
     );
 
   beforeAll(async () => {
+    clock = fileClock();
     h = await openRouteHarness();
     restoreRolePermissions(h.admin('SUPER_ADMIN').id);
   });
   afterAll(async () => {
     restoreRolePermissions(h.admin('SUPER_ADMIN').id);
-    // plain statements, triggers ON: a test never loosens the guard of a refund table (fitness t6-refund-gate)
-    for (const statement of [...fx.cleanup(), `DELETE FROM commerce.promo_code WHERE code LIKE 'IT3P-%'`])
-      q(statement);
+    // the refund tables are append-only (a test never loosens them: fitness t6-refund-gate): retire what a LATER file would pick up (timers, open tickets, the orphan-intent sweep)
+    retireStateSince(clock);
+    q(`DELETE FROM commerce.promo_code WHERE code LIKE 'IT3P-%'`);
     await h?.close();
   });
 

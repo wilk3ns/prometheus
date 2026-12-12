@@ -452,7 +452,7 @@ describe('[T6-M-C3][WF-15] breakers over the real database', () => {
       const pages = (): number =>
         Number(
           q(
-            `SELECT count(*) FROM ops.discrepancy_ticket WHERE dedupe_key = '${incidentKey('breaker', 'CB-06', 'RED')}'`,
+            `SELECT count(*) FROM ops.discrepancy_ticket WHERE dedupe_key = '${incidentKey('breaker', 'CB-06', 'RED')}' AND created_at >= '${clock}'::timestamptz`,
           ),
         );
       expect(pages()).toBe(1);

@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { adminSql } from '@prometheus/db/testing';
 import { auditCountOf, auditText, openRouteHarness, type RouteHarness } from './support/admin-route-it.js';
 import { Fixtures, hex64 } from './support/money-fixtures.js';
+import { fileClock, retireStateSince } from './support/it-isolation.js';
 import { restoreRolePermissions } from './support/step-up-it.js';
 
 /**
@@ -13,12 +14,14 @@ import { restoreRolePermissions } from './support/step-up-it.js';
 describe('[T6-M-C3][M2/M6] POST /orders/:id/resolve-sibling-hold and POST /settlement-obligations/:id/resolve', () => {
   const vendor = { disputes: [] as { status: string }[], refunds: [] as { status: string }[] };
   let h: RouteHarness;
+  let clock: string;
   const fx = new Fixtures();
   const base = '/api/v1/admin';
   const q = (text: string): string => adminSql(text);
   const REASON = 'checked with the family by phone: they are siblings on one card';
 
   beforeAll(async () => {
+    clock = fileClock();
     h = await openRouteHarness({
       payments: {
         listDisputes: () => Promise.resolve(vendor.disputes as never),
@@ -29,14 +32,9 @@ describe('[T6-M-C3][M2/M6] POST /orders/:id/resolve-sibling-hold and POST /settl
   });
   afterAll(async () => {
     restoreRolePermissions(h.admin('SUPER_ADMIN').id);
-    // plain statements, triggers ON: a test never loosens the guard of a refund table (fitness t6-refund-gate)
-    const orders = `ANY ('{${fx.orders.join(',')}}'::uuid[])`;
-    for (const statement of [
-      `DELETE FROM apps.due_timer WHERE target_id IN (SELECT id FROM commerce.credit_ledger WHERE order_id = ${orders})`,
-      `DELETE FROM ops.sibling_card_override WHERE order_id = ${orders}`,
-      ...fx.cleanup(),
-    ])
-      q(statement);
+    // the refund tables and the credit ledger are append-only (a test never loosens them: fitness t6-refund-gate): retire what a LATER file would pick up
+    retireStateSince(clock);
+    q(`DELETE FROM ops.sibling_card_override WHERE order_id = ANY ('{${fx.orders.join(',')}}'::uuid[])`);
     await h?.close();
   });
 

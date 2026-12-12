@@ -90,18 +90,4 @@ export class Fixtures {
     this.obligations.push(obligationId);
     return { obligationId, orderId, pi };
   }
-
-  /**
-   * What a file may retire when it is done. The refund tables are append-only (a request, a leg, a resolution-audit row and the order they hang off cannot be deleted,
-   * and a test never loosens that guard: fitness `t6-refund-gate`), so those rows stay in the scratch database; what must NOT stay is anything a LATER test could pick
-   * up: the armed drive timers of the legs (a settlement driver would claim them) and the open approval tickets (an alert dispatcher would page them).
-   */
-  cleanup(): string[] {
-    if (this.orders.length === 0) return [];
-    const orders = `ANY ('{${this.orders.join(',')}}'::uuid[])`;
-    return [
-      `DELETE FROM apps.due_timer WHERE target_id IN (SELECT id FROM commerce.settlement_obligation WHERE order_id = ${orders})`,
-      `DELETE FROM ops.discrepancy_ticket WHERE dedupe_key IN (SELECT 'refund-approval:' || id FROM commerce.refund_approval_request WHERE order_id = ${orders})`,
-    ];
-  }
 }
