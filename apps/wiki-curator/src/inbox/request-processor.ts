@@ -1,4 +1,4 @@
-import { WebAuthnAssertion, type WikiRequestKind } from '@prometheus/contracts';
+import { WIKI_APPLY_ERROR_DETAIL, WebAuthnAssertion, type WikiRequestKind } from '@prometheus/contracts';
 import type { WebAuthnVerifierPort } from '@prometheus/infra-ports';
 import type { CrawlerPolicyEnv } from '@prometheus/kernel';
 import type { SliceCardCache } from '../curator/materializer.js';
@@ -78,9 +78,14 @@ export const FAILED_REQUEST_COOLDOWN_MS = 60_000;
 /**
  * A request that has thrown this many times in a row is CLOSED: `REJECTED_INVALID` / `APPLY_ERROR`, in a fresh transaction, so every request ends with exactly one
  * outcome and a poison row cannot sit in the first page of the inbox forever. (The count lives in this process: a restart starts it again.)
+ *
+ * A closure is never silent: the outcome row is the signal, and the ops-api's rejection watch raises a P1 from it (the curator holds no ticket grant). A
+ * `QUARANTINE_URGENT` (the CB-04 refund-signal quarantine is a safety action) is NEVER closed: it keeps retrying every cooldown, logs a P0 each time, and the
+ * watch pages a P0 for any urgent quarantine still pending after `URGENT_QUARANTINE_STUCK_AFTER_MINUTES`, a signal that does not depend on this process's counter.
  */
 export const APPLY_FAILURES_BEFORE_CLOSE = 5;
-export const APPLY_ERROR_DETAIL = 'APPLY_ERROR';
+export const APPLY_ERROR_DETAIL = WIKI_APPLY_ERROR_DETAIL;
+const NEVER_CLOSED_KIND: WikiRequestKind = 'QUARANTINE_URGENT';
 
 export class InboxProcessor {
   private readonly failures = new Map<string, { count: number; at: number }>();
@@ -163,6 +168,10 @@ export class InboxProcessor {
     try {
       const closed = await this.d.store.transaction(async (tx) => {
         if (!(await tx.tryLock(requestId)) || (await tx.hasOutcome(requestId))) return false;
+        if ((await tx.load(requestId))?.kind === NEVER_CLOSED_KIND) {
+          this.d.log({ event: 'WIKI_URGENT_QUARANTINE_UNAPPLIED', severity: 'P0', request_id: requestId });
+          return false;
+        }
         await tx.writeOutcome({
           requestId,
           outcome: 'REJECTED_INVALID',

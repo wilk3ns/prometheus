@@ -17,7 +17,7 @@ export interface InboxIt {
   readonly db: Database;
   readonly processor: InboxProcessor;
   /** The same processor over another store (a control that removes a guard). */
-  processorOver(store: InboxStore): InboxProcessor;
+  processorOver(store: InboxStore, now?: () => Date): InboxProcessor;
   readonly store: KyselyInboxStore;
   readonly layers: KyselyWikiLayerRepository;
   readonly repo: KyselyWikiRepository;
@@ -32,7 +32,7 @@ export async function openInboxIt(): Promise<InboxIt> {
   const logs: Record<string, unknown>[] = [];
   const published: number[] = [];
   const store = new KyselyInboxStore(db, ids, new Materializer());
-  const processorOver = (over: InboxStore): InboxProcessor =>
+  const processorOver = (over: InboxStore, now: () => Date = () => new Date()): InboxProcessor =>
     new InboxProcessor({
       store: over,
       verifier: new SimpleWebAuthnVerifier(),
@@ -40,7 +40,7 @@ export async function openInboxIt(): Promise<InboxIt> {
       origin: ORIGIN,
       policy: { publicBaseDomain: 'it.example.eu', fixtureHosts: [] },
       cards: { publish: (r) => (published.push(r.cards.length), Promise.resolve()) },
-      now: () => new Date(),
+      now,
       log: (e) => void logs.push(e),
     });
   return {

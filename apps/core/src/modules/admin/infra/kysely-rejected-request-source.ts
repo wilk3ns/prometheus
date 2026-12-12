@@ -1,5 +1,5 @@
 import type { Database } from '@prometheus/db';
-import { WIKI_REJECTIONS_WITHOUT_TICKET } from '@prometheus/contracts';
+import { WIKI_APPLY_ERROR_DETAIL, WIKI_REJECTIONS_WITHOUT_TICKET } from '@prometheus/contracts';
 import { sql } from 'kysely';
 import type { RejectedRequestSource } from '../app/ops-ports.js';
 
@@ -19,5 +19,26 @@ export class KyselyRejectedRequestSource implements RejectedRequestSource {
          AND NOT EXISTS (SELECT 1 FROM ops.discrepancy_ticket t WHERE t.dedupe_key = 'wiki-step-up-rejected:' || o.request_id::text)
        ORDER BY o.decided_at, o.request_id LIMIT ${limit}`.execute(this.db);
     return rows.rows.map((r) => ({ requestId: r.request_id, detail: r.detail_code ?? 'UNSPECIFIED' }));
+  }
+
+  async applyErrors(limit: number) {
+    const rows = await sql<{ request_id: string; kind: string }>`
+      SELECT o.request_id, r.kind FROM wiki.curator_request_outcome o JOIN apps.wiki_curator_request r ON r.id = o.request_id
+       WHERE o.outcome = 'REJECTED_INVALID' AND o.detail_code = ${WIKI_APPLY_ERROR_DETAIL}
+         AND o.decided_at > now() - ${LOOKBACK}::interval
+         AND NOT EXISTS (SELECT 1 FROM ops.discrepancy_ticket t WHERE t.dedupe_key = 'wiki-apply-error:' || o.request_id::text)
+       ORDER BY o.decided_at, o.request_id LIMIT ${limit}`.execute(this.db);
+    return rows.rows.map((r) => ({ requestId: r.request_id, kind: r.kind }));
+  }
+
+  async stuckUrgent(limit: number, olderThanMinutes: number) {
+    const rows = await sql<{ id: string; source: string }>`
+      SELECT r.id, r.source FROM apps.wiki_curator_request r
+       WHERE r.kind = 'QUARANTINE_URGENT'
+         AND r.created_at < now() - make_interval(mins => ${olderThanMinutes}::int)
+         AND NOT EXISTS (SELECT 1 FROM wiki.curator_request_outcome o WHERE o.request_id = r.id)
+         AND NOT EXISTS (SELECT 1 FROM ops.discrepancy_ticket t WHERE t.dedupe_key = 'wiki-urgent-quarantine-stuck:' || r.id::text)
+       ORDER BY r.created_at, r.id LIMIT ${limit}`.execute(this.db);
+    return rows.rows.map((r) => ({ requestId: r.id, source: r.source }));
   }
 }

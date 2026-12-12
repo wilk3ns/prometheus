@@ -11,20 +11,24 @@ import {
  * another replica holds is skipped, a request that already has its outcome is never applied again, and a request that throws is rolled back and left alone for a
  * minute (it is not marked handled, and it does not flood the log).
  */
-function harness(over: { lock?: boolean; hasOutcome?: boolean; throwOnLoad?: boolean } = {}) {
+function harness(over: { lock?: boolean; hasOutcome?: boolean; throwOnLoad?: boolean; kind?: string } = {}) {
   const calls: string[] = [];
   const outcomes: unknown[] = [];
   const logs: Record<string, unknown>[] = [];
   let clock = 1_000_000;
+  let loads = 0;
   const tx = {
     tryLock: () => (calls.push('lock'), Promise.resolve(over.lock ?? true)),
     hasOutcome: () => (calls.push('hasOutcome'), Promise.resolve(over.hasOutcome ?? false)),
     writeOutcome: (o: unknown) => (outcomes.push(o), Promise.resolve()),
+    // with `throwOnLoad` every apply attempt fails; from the limit on, each attempt is followed by the closing transaction's own load, which answers with the request's kind
     load: () => {
       calls.push('load');
-      return over.throwOnLoad === true
+      loads += 1;
+      return over.throwOnLoad === true &&
+        (loads <= APPLY_FAILURES_BEFORE_CLOSE || (loads - APPLY_FAILURES_BEFORE_CLOSE) % 2 === 0)
         ? Promise.reject(new Error('connection reset'))
-        : Promise.resolve(undefined);
+        : Promise.resolve(over.kind === undefined ? undefined : { kind: over.kind });
     },
   } as unknown as InboxTx;
   const store: InboxStore = {
@@ -76,7 +80,7 @@ describe('[T6-M-C2b] inbox processor', () => {
   });
 
   it('[review C1 M-2] a request that keeps throwing is CLOSED after the limit: one REJECTED_INVALID / APPLY_ERROR outcome (so it ends and frees the inbox page); CONTROL: one attempt short of the limit writes none', async () => {
-    const h = harness({ throwOnLoad: true });
+    const h = harness({ throwOnLoad: true, kind: 'HUMAN_EDIT' });
     for (let attempt = 1; attempt < APPLY_FAILURES_BEFORE_CLOSE; attempt += 1) {
       await h.processor.tick();
       h.advance(FAILED_REQUEST_COOLDOWN_MS + 1);
@@ -92,5 +96,23 @@ describe('[T6-M-C2b] inbox processor', () => {
         receiptId: null,
       },
     ]);
+  });
+
+  it('[review C2 N-2] an urgent quarantine is NEVER closed: past the limit it keeps retrying each cooldown and logs a P0 each time; CONTROL: the same failures on a HUMAN_EDIT close it', async () => {
+    const urgent = harness({ throwOnLoad: true, kind: 'QUARANTINE_URGENT' });
+    for (let attempt = 1; attempt <= APPLY_FAILURES_BEFORE_CLOSE + 2; attempt += 1) {
+      await urgent.processor.tick();
+      urgent.advance(FAILED_REQUEST_COOLDOWN_MS + 1);
+    }
+    expect(urgent.outcomes).toEqual([]);
+    const p0 = urgent.logs.filter((l) => l['severity'] === 'P0');
+    expect(p0.length).toBeGreaterThanOrEqual(1);
+    expect(p0[0]).toMatchObject({ event: 'WIKI_URGENT_QUARANTINE_UNAPPLIED', request_id: 'r1' });
+    const ordinary = harness({ throwOnLoad: true, kind: 'HUMAN_EDIT' });
+    for (let attempt = 1; attempt <= APPLY_FAILURES_BEFORE_CLOSE; attempt += 1) {
+      await ordinary.processor.tick();
+      ordinary.advance(FAILED_REQUEST_COOLDOWN_MS + 1);
+    }
+    expect(ordinary.outcomes).toHaveLength(1);
   });
 });

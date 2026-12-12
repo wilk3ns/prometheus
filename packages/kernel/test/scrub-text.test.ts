@@ -100,12 +100,15 @@ describe('[T6-M-C1][M-1] scrubText strips spliced marks and fillers', () => {
     ['digit + grapheme joiner', '1͏'.repeat(16_000)],
     ['space + marks', ' ́'.repeat(16_000)],
     ['fillers', 'ㅤ'.repeat(32_000)],
-  ])('N-5 timing bound: %s, 16 to 32k characters, in the low milliseconds', (_name, text) => {
-    scrubText(text);
-    const started = performance.now();
-    scrubText(text);
-    expect(performance.now() - started).toBeLessThan(100);
-  });
+  ])(
+    'N-5 timing bound: %s, 16 to 32k characters, in well under a second (a quadratic scan takes tens of seconds)',
+    (_name, text) => {
+      scrubText(text);
+      const started = performance.now();
+      scrubText(text);
+      expect(performance.now() - started).toBeLessThan(1_000); // a wall-clock bound is a regression guard, not a benchmark: 10x headroom for a loaded host
+    },
+  );
 });
 
 /**

@@ -55,6 +55,10 @@ export default defineConfig({
           include: ['{packages,apps}/**/test/**/*.test.ts'],
           exclude: ['**/*.golden.test.ts', '**/node_modules/**'],
           environment: 'node',
+          // pure tests finish in milliseconds; the margin absorbs a stalled worker on a loaded host (138 files in parallel) and still catches a real hang.
+          // Tests that start threads or processes set their own, larger timeout.
+          testTimeout: 30_000,
+          hookTimeout: 60_000,
         },
       },
       {

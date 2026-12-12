@@ -32,8 +32,11 @@ describe('[T6-M-C2b][R1] the curator rejection watch', () => {
     it$ = await openOpsApiIt();
   });
   afterAll(async () => {
-    for (const id of ids)
-      adminSql(`DELETE FROM ops.discrepancy_ticket WHERE dedupe_key = 'wiki-step-up-rejected:${id}'`);
+    const list = ids.map((id) => `'${id}'`).join(', ');
+    if (ids.length > 0)
+      adminSql(
+        `DELETE FROM ops.discrepancy_ticket WHERE split_part(dedupe_key, ':', 2) IN (${list}) AND split_part(dedupe_key, ':', 1) IN ('wiki-step-up-rejected', 'wiki-apply-error', 'wiki-urgent-quarantine-stuck')`,
+      );
     await it$?.close();
   });
 
@@ -62,5 +65,92 @@ describe('[T6-M-C2b][R1] the curator rejection watch', () => {
     );
     expect(await watch.tick()).toBe(0);
     expect(tickets(tampered)).toBe(1);
+  });
+
+  describe('[review C2 N-2] a request the curator could not apply is paged, never dropped silently', () => {
+    const requester = randomUUID();
+    const request = (kind: string, source: 'BACKOFFICE' | 'CB04_BREAKER', ageMinutes: number): string => {
+      const id = randomUUID();
+      ids.push(id);
+      const payload = JSON.stringify({
+        kind,
+        request_id: id,
+        layer: 'UNIVERSITY',
+        node_key: 'it-ae',
+        season: '2027-FALL',
+      });
+      const proof =
+        source === 'CB04_BREAKER'
+          ? `NULL, NULL, NULL, NULL, NULL`
+          : `'${requester}', '${id.replaceAll('-', '').repeat(2)}', '{}'::jsonb, decode('01', 'hex'), 1`;
+      adminSql(
+        `INSERT INTO apps.wiki_curator_request (id, kind, source, layer, node_key, season, payload_json, payload_sha256, reason, dedupe_key, created_at,
+           requested_by_admin_id, step_up_challenge_sha256, step_up_assertion_json, credential_id, asserted_sign_count)
+         VALUES ('${id}', '${kind}', '${source}', 'UNIVERSITY', 'it-ae', '2027-FALL', '${payload}'::jsonb, repeat('a', 64), 'refund signal on the node', 'it:${id}',
+                 now() - interval '${ageMinutes} minutes', ${proof})`,
+      );
+      return id;
+    };
+    const ticketOf = (prefix: string, id: string): string =>
+      adminSql(
+        `SELECT priority || ' ' || category FROM ops.discrepancy_ticket WHERE dedupe_key = '${prefix}:${id}'`,
+      );
+    const watch = (): CuratorRejectionWatch =>
+      new CuratorRejectionWatch(
+        new KyselyRejectedRequestSource(it$.db),
+        new TicketIncidentSink(it$.db, createUuidV7Generator(systemClock)),
+        () => undefined,
+      );
+
+    beforeAll(() => {
+      adminSql(
+        `INSERT INTO ops.admin_user (id, email, display_name, role) VALUES ('${requester}', 'n2.${requester.slice(0, 8)}@example.test', 'N2', 'WIKI_EDITOR')`,
+      );
+    });
+
+    it('a request closed as APPLY_ERROR raises one P1 (once, even after it is resolved); CONTROL: an ordinary invalid rejection raises none', async () => {
+      const w = watch();
+      await w.tick();
+      const closed = request('HUMAN_EDIT', 'BACKOFFICE', 1);
+      adminSql(
+        `INSERT INTO wiki.curator_request_outcome (request_id, outcome, detail_code) VALUES ('${closed}', 'REJECTED_INVALID', 'APPLY_ERROR')`,
+      );
+      const invalid = request('HUMAN_EDIT', 'BACKOFFICE', 1);
+      adminSql(
+        `INSERT INTO wiki.curator_request_outcome (request_id, outcome, detail_code) VALUES ('${invalid}', 'REJECTED_INVALID', 'SOURCE_NOT_ALLOWLISTED')`,
+      );
+      expect(await w.tick()).toBe(1);
+      expect(ticketOf('wiki-apply-error', closed)).toBe('P1 WIKI_REQUEST_APPLY_ERROR');
+      expect(ticketOf('wiki-apply-error', invalid)).toBe('');
+      adminSql(
+        `UPDATE ops.discrepancy_ticket SET status = 'RESOLVED', resolved_at = now() WHERE dedupe_key = 'wiki-apply-error:${closed}'`,
+      );
+      expect(await w.tick()).toBe(0);
+    });
+
+    it.each(['CB04_BREAKER', 'BACKOFFICE'] as const)(
+      'an urgent quarantine (%s) still without an outcome after 5 minutes raises one P0; CONTROL: a younger one, an applied one and a non-urgent old one raise none',
+      async (source) => {
+        const w = watch();
+        await w.tick();
+        const stuck = request('QUARANTINE_URGENT', source, 6);
+        const young = request('QUARANTINE_URGENT', source, 2);
+        const applied = request('QUARANTINE_URGENT', source, 30);
+        adminSql(
+          `INSERT INTO wiki.curator_request_outcome (request_id, outcome) VALUES ('${applied}', 'APPLIED')`,
+        );
+        const ordinary = request('UNQUARANTINE', 'BACKOFFICE', 30);
+        expect(await w.tick()).toBe(1);
+        expect(ticketOf('wiki-urgent-quarantine-stuck', stuck)).toBe('P0 WIKI_URGENT_QUARANTINE_STUCK');
+        for (const id of [young, applied, ordinary])
+          expect(ticketOf('wiki-urgent-quarantine-stuck', id)).toBe('');
+        expect(await w.tick()).toBe(0);
+        // the curator finally applies it: no second ticket
+        adminSql(
+          `INSERT INTO wiki.curator_request_outcome (request_id, outcome) VALUES ('${stuck}', 'APPLIED')`,
+        );
+        expect(await w.tick()).toBe(0);
+      },
+    );
   });
 });

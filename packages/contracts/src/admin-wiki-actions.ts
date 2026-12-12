@@ -56,6 +56,12 @@ const JsonValue = z.json().refine((v) => JSON.stringify(v).length <= MAX_VALUE_B
  */
 export const WIKI_REJECTIONS_WITHOUT_TICKET = ['INBOX_EXPIRED'] as const;
 
+/** The detail code of a request the curator closed after it kept failing to apply (`REJECTED_INVALID`): the ops-api raises a P1 for each. */
+export const WIKI_APPLY_ERROR_DETAIL = 'APPLY_ERROR';
+
+/** An urgent quarantine (the CB-04 refund signal) still without an outcome this long after it was filed is a P0: the node keeps feeding answers meanwhile. */
+export const URGENT_QUARANTINE_STUCK_AFTER_MINUTES = 5;
+
 /** The curator-request `kind` of each Wiki action; the curator derives the action from the kind, never the other way. */
 export const WIKI_ACTION_KIND = {
   WIKI_HUMAN_EDIT: 'HUMAN_EDIT',

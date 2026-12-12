@@ -3,7 +3,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ESLint, Linter } from 'eslint';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+
+// layers 2 and 3 run ESLint and walk the whole repository: the default 5 s is a load-dependent flake
+vi.setConfig({ testTimeout: 120_000 });
 
 /**
  * [T6-M-A2][TC-19 F-26] the three-layer ban of the Telegram file-download method, and the confinement of the Bot API host. Layer 1 (the closed

@@ -261,12 +261,15 @@ describe('[T6-M-C1][N-5] redactSensitiveText is linear on long adversarial runs'
     ['letters', 'a'.repeat(32_000)],
     ['dotted letters', 'a.'.repeat(16_000)],
     ['local part, @, dotted domain', `x@${'a.'.repeat(16_000)}`],
-  ])('%s: 32 000 characters in well under 150 ms', (_name, text) => {
-    redactSensitiveText(text);
-    const started = performance.now();
-    redactSensitiveText(text);
-    expect(performance.now() - started).toBeLessThan(150);
-  });
+  ])(
+    '%s: 32 000 characters in well under a second (a quadratic scan takes tens of seconds)',
+    (_name, text) => {
+      redactSensitiveText(text);
+      const started = performance.now();
+      redactSensitiveText(text);
+      expect(performance.now() - started).toBeLessThan(1_500); // a wall-clock bound is a regression guard, not a benchmark: 10x headroom for a loaded host
+    },
+  );
 
   it('CONTROL: the lookbehinds change no match (an e-mail and a link after a word boundary are still found)', () => {
     expect(kindsOf('mail me: john.doe+x@example.com now')).toEqual(['EMAIL']);

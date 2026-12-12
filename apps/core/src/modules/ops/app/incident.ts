@@ -40,6 +40,10 @@ export function incidentKey(
   subject: string,
 ): IncidentKey;
 export function incidentKey(kind: 'wiki-step-up-rejected', requestId: string): IncidentKey;
+export function incidentKey(
+  kind: 'wiki-apply-error' | 'wiki-urgent-quarantine-stuck',
+  requestId: string,
+): IncidentKey;
 export function incidentKey(kind: 'role-permission-changed', changeId: string): IncidentKey;
 export function incidentKey(kind: string, subject: string, extra?: string): IncidentKey {
   const key = extra === undefined ? `${kind}:${subject}` : `${kind}:${subject}:${extra}`;
@@ -299,6 +303,20 @@ export type Incident =
       readonly category: 'WIKI_STEP_UP_REJECTED';
       readonly dedupeKey: IncidentKey;
       readonly summary: { readonly requestId: string; readonly detail: string };
+    }
+  | {
+      /** The wiki-curator gave up applying a backoffice request after repeated failures and closed it unapplied (`REJECTED_INVALID` / `APPLY_ERROR`): a human must redo or drop it. */
+      readonly priority: 'P1';
+      readonly category: 'WIKI_REQUEST_APPLY_ERROR';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly requestId: string; readonly kind: string };
+    }
+  | {
+      /** An urgent quarantine (CB-04 refund signal) is still unapplied: the node keeps feeding Counselor answers until a human acts. The curator keeps retrying. */
+      readonly priority: 'P0';
+      readonly category: 'WIKI_URGENT_QUARANTINE_STUCK';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly requestId: string; readonly source: string };
     }
   | {
       /** A founder changed which roles may run a capability (architect RBAC-CONFIGURABLE section 6): every change is paged. */
