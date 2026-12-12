@@ -95,11 +95,11 @@ const STRAY_RECHECK_MS = 150;
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 /** A pid seen in two samples 150 ms apart (a healthcheck `wget` that lives a few ms is not an anomaly). */
-async function persistentStrays(): Promise<number[]> {
-  const first = strayProcesses();
+async function persistentStrays(strays: () => number[]): Promise<number[]> {
+  const first = strays();
   if (first.length === 0) return [];
   await sleep(STRAY_RECHECK_MS);
-  const second = new Set(strayProcesses());
+  const second = new Set(strays());
   return first.filter((p) => second.has(p));
 }
 
@@ -118,6 +118,8 @@ export function createSandboxServer(
   exit: () => void = () => process.exit(0),
   runner: (config: SandboxConfig, job: JobRequest) => Promise<JobResult> = runJob,
   now: () => number = Date.now,
+  /** The processes besides the sandbox's own: the container's /proc in production; a test on a shared host (a CI runner has hundreds) supplies its own view. */
+  strays: () => number[] = strayProcesses,
 ): Server {
   let busy = false;
   let busySince = 0;
@@ -177,7 +179,7 @@ export function createSandboxServer(
       if (answered) return;
       jobs += 1;
       anomaly =
-        (await persistentStrays()).length > 0 ||
+        (await persistentStrays(strays)).length > 0 ||
         survivors().length > 0 ||
         (await jobsDirResidue(config.jobsDir)).length > 0;
       const recycled = anomaly || jobs >= config.recycleAfterJobs;
