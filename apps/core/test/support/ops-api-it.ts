@@ -10,7 +10,7 @@ import { SoftAuthenticator } from '@prometheus/infra-adapters/testing';
 import { SimpleWebAuthnVerifier } from '@prometheus/infra-adapters/webauthn';
 import type { RateLimitPort, WebAuthnRequestOptions } from '@prometheus/infra-ports';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
-import { auditIpHmac } from '../../src/composition/ops-api.js';
+import { auditIpHmac, composeMoneyOps } from '../../src/composition/ops-api.js';
 import { buildOpsApp, type BuiltOpsApp } from '../../src/http/ops-app.js';
 import {
   EnrollmentService,
@@ -18,6 +18,8 @@ import {
   KyselyAdminStore,
   KyselyCrawlerAdminReader,
   KyselyEconomicsReader,
+  KyselyStudioReader,
+  KyselyTicketStore,
   KyselyCuratorInbox,
   KyselyFlagStore,
   KyselyProvisioningStore,
@@ -25,6 +27,7 @@ import {
   type SecurityEvent,
 } from '../../src/modules/admin/index.js';
 import { KyselyRefundApprover, ObligationWriter } from '../../src/modules/commerce/index.js';
+import type { PaymentPort } from '@prometheus/infra-ports';
 import { KyselyThreadTakeover } from '../../src/modules/msg/index.js';
 import { KyselyBreakerClear } from '../../src/modules/econ/index.js';
 import { TicketIncidentSink } from '../../src/modules/ops/index.js';
@@ -88,7 +91,16 @@ const es256Jwk = (): string => {
 };
 
 /** The ops-api over the REAL database as `ops_api_server`, with provisioning through the real migrator CLI path and a software authenticator. */
-export async function openOpsApiIt(overrides: { rateLimit?: RateLimitPort } = {}): Promise<OpsApiIt> {
+/** The vendor facts of the settlement rules: a test that resolves an obligation hands in the dispute and refund lists it wants the vendor to report (none by default). */
+export type VendorFactsFake = Pick<PaymentPort, 'listDisputes' | 'listRefunds'>;
+const noVendorFacts: VendorFactsFake = {
+  listDisputes: () => Promise.resolve([]),
+  listRefunds: () => Promise.resolve([]),
+};
+
+export async function openOpsApiIt(
+  overrides: { rateLimit?: RateLimitPort; payments?: VendorFactsFake } = {},
+): Promise<OpsApiIt> {
   execFileSync(process.execPath, [`${REPO}scripts/db.mjs`, 'dev-roles'], { env: process.env, stdio: 'pipe' });
   const conn = itConnection('app_core');
   const db = await connectAsOpsApi({
@@ -131,6 +143,14 @@ export async function openOpsApiIt(overrides: { rateLimit?: RateLimitPort } = {}
     curatorInbox: new KyselyCuratorInbox(),
     crawler: new KyselyCrawlerAdminReader(db),
     economics: new KyselyEconomicsReader(),
+    tickets: new KyselyTicketStore(),
+    studio: new KyselyStudioReader(),
+    money: composeMoneyOps({
+      ids,
+      incidents,
+      log: () => undefined,
+      payments: overrides.payments ?? noVendorFacts,
+    }),
     crawlerPolicy: { publicBaseDomain: 'it.example.eu', fixtureHosts: [] },
     events: { record: (event) => void events.push(event) },
     rpId: RP_ID,

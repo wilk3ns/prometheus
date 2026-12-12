@@ -1,5 +1,6 @@
-import type { TakeoverPayload } from '@prometheus/contracts';
+import type { ManualRefundReasonCode, STEP_UP_ACTIONS, TakeoverPayload } from '@prometheus/contracts';
 import { containsSensitiveText, redactSensitiveText, type Sha256Hex } from '@prometheus/kernel';
+import type { z } from 'zod';
 
 /**
  * What an admin mutation tells the append-only `ops.admin_audit_log` (ENG-T6 section 6 item 1, ZERO PII). The log holds WHO (admin id and role), WHAT
@@ -22,10 +23,19 @@ type AuditValue = string | number | boolean | null;
 declare const auditStateBrand: unique symbol;
 
 /** Every `*_code` value an audit row may carry: a literal union, so a code is chosen from a closed set at compile time. A mutation that needs a new code adds its union HERE. */
+type SettlementPayload = z.output<(typeof STEP_UP_ACTIONS)['SETTLEMENT_RESOLVE']['payload']>;
+
 export type AuditCode =
   | TakeoverPayload['reason_code']
   /** M-7 (review log 2758-2760): the redact handler labels the audit row of a second redaction, when `fb.fn_redact_comment` returned false. The route lands in M-C3. */
-  | 'FEEDBACK_COMMENT_REDACT_REPLAY';
+  | 'FEEDBACK_COMMENT_REDACT_REPLAY'
+  /** The closed reason set of a staff-created refund (`MANUAL_REFUND_REASON_CODES`). */
+  | ManualRefundReasonCode
+  | 'TEMPLATE_MANUAL'
+  | 'TEMPLATE_FAILED_REFUND'
+  /** The settlement resolution: the note and the resolution are closed enums of the payload, never an operator's sentence. */
+  | SettlementPayload['note_code']
+  | NonNullable<SettlementPayload['resolution']>;
 
 type CheckedValues<S> = {
   readonly [K in keyof S]: K extends `${string}_sha256`
@@ -65,10 +75,10 @@ export class AuditPiiError extends Error {
 const CODE = /^[A-Z][A-Z0-9_]{2,63}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /**
- * A target that is not a row of a UUID-keyed table but a NAMED setting: a capability of the permission table, a feature flag, a breaker. A closed prefix and a
+ * A target that is not a row of a UUID-keyed table but a NAMED setting: a capability of the permission table, a feature flag, a breaker, a promo code (an upper-case code, never a person). A closed prefix and a
  * name made of the characters of those names, so it can carry no free text.
  */
-const NAMED_TARGET = /^(?:ROLE_PERMISSION|FLAG|BREAKER):[A-Za-z0-9_.*-]{1,64}$/;
+const NAMED_TARGET = /^(?:ROLE_PERMISSION|FLAG|BREAKER|PROMO):[A-Za-z0-9_.*-]{1,64}$/;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 const ENUM_TOKEN = /^[A-Z][A-Z0-9_]{1,63}$/;
@@ -134,7 +144,7 @@ export function cleanAudit(draft: AuditDraft): CleanAudit {
   if (!CODE.test(draft.targetType)) throw new AuditPiiError('targetType is not a code');
   if (!UUID.test(draft.targetId) && !NAMED_TARGET.test(draft.targetId))
     throw new AuditPiiError(
-      'targetId is neither a UUID nor a named setting (ROLE_PERMISSION:, FLAG:, BREAKER:)',
+      'targetId is neither a UUID nor a named setting (ROLE_PERMISSION:, FLAG:, BREAKER:, PROMO:)',
     );
   // the staff's own note is free text: scrubbed (digit-free tokens), never trusted
   const reason = redactSensitiveText(draft.reason).text.replace(/\s+/g, ' ').trim();

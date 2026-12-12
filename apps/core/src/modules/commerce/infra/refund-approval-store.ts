@@ -29,7 +29,20 @@ export class RefundApprovalStore {
 
   /** `INSERT ... ON CONFLICT (group_key) DO NOTHING`, then the winner's id; the ticket is raised once, by the transaction that created the row. */
   async openIn(trx: Trx, r: OpenRefundRequest): Promise<{ readonly id: string; readonly created: boolean }> {
-    const id = this.ids.next();
+    const opened = await this.insertIn(trx, this.ids.next(), r);
+    if (opened.created) await this.raisePendingIn(trx, opened.id, r);
+    return opened;
+  }
+
+  /**
+   * The request row alone, under a caller-chosen id (the staff manual refund names its request before the passkey signs it). The ticket is a separate step
+   * (`raisePendingIn`): a staff request that is approved by its own creator in the same transaction never waits, so it never raises one.
+   */
+  async insertIn(
+    trx: Trx,
+    id: string,
+    r: OpenRefundRequest,
+  ): Promise<{ readonly id: string; readonly created: boolean }> {
     const inserted = await trx
       .insertInto('commerce.refund_approval_request')
       .values({
@@ -64,6 +77,15 @@ export class RefundApprovalStore {
       }
       return { id: existing.id, created: false };
     }
+    return { id, created: true };
+  }
+
+  /** The P1 (P0 for a payment-integrity request) `REFUND_APPROVAL_PENDING` ticket of a request that waits for an approver. */
+  async raisePendingIn(
+    trx: Trx,
+    id: string,
+    r: Pick<OpenRefundRequest, 'category' | 'amountCents'>,
+  ): Promise<void> {
     await this.incidents.raiseIn(asTxScope(trx), {
       priority: r.category === 'PAYMENT_INTEGRITY' ? 'P0' : 'P1',
       category: 'REFUND_APPROVAL_PENDING',
@@ -74,6 +96,5 @@ export class RefundApprovalStore {
         amountCents: r.amountCents === null ? null : Number(r.amountCents),
       },
     });
-    return { id, created: true };
   }
 }

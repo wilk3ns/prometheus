@@ -52,6 +52,16 @@ rule is a naming discipline enforced by `test/fitness/t6-read-boundaries.test.ts
 `econ.clear_breaker` takes the step-up challenge since 0022 (`C2-M-1`): the in-transaction assertion for `BREAKER_CLEAR` is proved inside the definer, so the runner-only
 residual of M-C2a is closed at the database. Its route belongs to the M2/M6 economics endpoints (`CAPABILITIES_WITHOUT_ROUTE_YET`).
 
-**Not yet in this module (M-C2b scope that is still open):** the settlement-obligation resolver adapter, the break-glass pipeline (`grant` / `rowPolicy` rows), the
-ticket read port and alert throttle, and the wiki-curator's application of the Wiki-node kinds and the crawl runs. Each is listed in `CAPABILITIES_WITHOUT_ROUTE_YET`
-or in the milestone hand-back; none is stubbed.
+## M1, the economics mutations, the Wiki Studio lists and portal health (T6 M-C3 part 3)
+
+| Path                                                         | Role                                                                                                                                                                                                              |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `app/inbox-scope.ts`                                         | `INBOX_FAMILY_BY_CATEGORY` (a `Record` over every incident category: a new one does not compile without a family) and `INBOX_FAMILY_BY_ROLE`; `inboxScopeOf(role)` is what every ticket query filters by.         |
+| `app/inbox-service.ts`, `infra/kysely-ticket-store.ts`       | `GET /overview`, `GET /discrepancies`, `POST /discrepancies/:ticketId/{claim,resolve,dismiss}`: scope on every statement, one compare-and-swap per transition, a note CODE to close.                              |
+| `app/money-ports.ts`                                         | The ports of the economics mutations; the commerce module implements them (`commerce/infra/admin`), admin never imports commerce. `MoneyOpsPorts` is what the composition hands over.                             |
+| `app/manual-refund-service.ts`, `app/order-ops-services.ts`  | One service per mutation: manual refund (`selfApproval`), sibling hold, promo mint, order PII redaction, mail resend, settlement resolution. Each maps a refusal to a status and writes ONE zero-PII audit draft. |
+| `app/db-refusal.ts`                                          | A database step-up refusal (SQLSTATE 42501 from a definer or a trigger) becomes the runner's `StepUpRefusedError`: the same 403 as every refused step-up, with its security event.                                |
+| `http/handler-kit.ts`, `http/routes-{inbox,money,studio}.ts` | `stepUpHandler` (one typed helper for every step-up mutation) and the handlers of the new rows; `successStatus` may be a function of the result (201 for a created refund, 200 for its retry).                    |
+| `infra/kysely-studio-reader.ts`                              | The two Wiki Studio lists and the portal health board: reads only, counts and codes.                                                                                                                              |
+
+**Not yet in this module (open after part 3):** the break-glass pipeline (`grant` / `rowPolicy` rows), the M3 manual-resolution routes, the Looking Glass and Observatory readers, and the wiki-curator's application of the Wiki-node kinds is not this module's. Each is listed in `CAPABILITIES_WITHOUT_ROUTE_YET` or in the milestone hand-back; none is stubbed.

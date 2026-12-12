@@ -211,6 +211,25 @@ describe('[T6-M-C1] ops-api', () => {
     TELEMETRY_AI: readProbe(200),
     PAYOUTS_LIST: readProbe(200),
     AUDIT_LOG_LIST: readProbe(200),
+    // M-C3 P3: M1 (a claim of a ghost ticket is a 404 for every role the gate lets through; a resolve or a dismissal without its note code is a 400), the economics
+    // mutations (a step-up row without its envelope) and the M4/M5 reads. The effect of each has its own IT (t6-mc3-p3-*).
+    OVERVIEW: readProbe(200),
+    DISCREPANCIES_LIST: readProbe(200),
+    DISCREPANCY_CLAIM: {
+      call: (_a, token, path) => it$.request('POST', path, { token, body: {} }),
+      ok: () => 404,
+    },
+    DISCREPANCY_RESOLVE: stepUpProbe('POST'),
+    DISCREPANCY_DISMISS: stepUpProbe('POST'),
+    ORDER_REFUND: stepUpProbe('POST'),
+    SIBLING_HOLD_RESOLVE: stepUpProbe('POST'),
+    ORDER_PII_REDACT: stepUpProbe('POST'),
+    PROMO_MINT: stepUpProbe('POST'),
+    OPS_MAIL_RESEND: stepUpProbe('POST'),
+    SETTLEMENT_RESOLVE: stepUpProbe('POST'),
+    WIKI_QUARANTINES_LIST: readProbe(200),
+    WIKI_SCHEMA_PROPOSALS_LIST: readProbe(200),
+    PORTALS_HEALTH: readProbe(200),
   };
 
   describe('the canonical permission table', () => {

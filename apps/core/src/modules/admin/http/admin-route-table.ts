@@ -23,6 +23,8 @@ import {
 /** The ops-api's request body limit: 64 KB (an assertion is ~1 KB, a payload a few hundred bytes). */
 export const ADMIN_BODY_LIMIT_BYTES = 64 * 1024;
 
+export type SuccessStatus = 200 | 201 | 202;
+
 export interface ActionCtx {
   readonly principal: AdminPrincipal;
   readonly pathParams: Readonly<Record<string, string>>;
@@ -60,8 +62,8 @@ export type AdminRouteHandler =
       readonly kind: 'MUTATION';
       /** The body schema of a mutation WITHOUT a step-up; a step-up row is validated by its action's schema in `STEP_UP_ACTIONS` instead. */
       readonly input?: z.ZodType;
-      /** The HTTP status of the accepted answer: 202 for a request the curator will act on, 200 otherwise. */
-      readonly successStatus?: 200 | 202;
+      /** The HTTP status of the accepted answer: 202 for a request the curator will act on, 201 for a created request, 200 otherwise; a function picks it from the result (a replay is not a creation). */
+      readonly successStatus?: SuccessStatus | ((result: unknown) => SuccessStatus);
       work(tx: AdminTx, input: unknown, ctx: ActionCtx): Promise<ActionOutcome<unknown>>;
     };
 
@@ -165,6 +167,11 @@ export function registerAdminRoutes(deps: AdminRouteTableDeps): readonly Registe
   return registered;
 }
 
+const statusOf = (
+  status: SuccessStatus | ((result: unknown) => SuccessStatus) | undefined,
+  result: unknown,
+): SuccessStatus => (typeof status === 'function' ? status(result) : (status ?? 200));
+
 const principalOf = (c: AppContext): AdminPrincipal => {
   const admin = c.get('admin');
   if (admin === undefined) throw new ApiError('UNAUTHENTICATED');
@@ -196,12 +203,10 @@ async function respond(
       const principal = principalOf(c);
       if (def.stepUp === undefined) {
         const input = await readBody(c, handler.input as z.ZodType);
-        return c.json(
-          await runner.run(principal, def, { ip, pathParams }, undefined, (tx) =>
-            handler.work(tx, input, { principal, pathParams, ip, stepUp: undefined }),
-          ),
-          handler.successStatus ?? 200,
+        const result = await runner.run(principal, def, { ip, pathParams }, undefined, (tx) =>
+          handler.work(tx, input, { principal, pathParams, ip, stepUp: undefined }),
         );
+        return c.json(result, statusOf(handler.successStatus, result));
       }
       const envelope = await readBody(c, StepUpEnvelope);
       // the catalogue's strict schema: what the admin signed is exactly what the action accepts
@@ -210,16 +215,14 @@ async function respond(
         envelope.payload,
       );
       if (!parsed.success) throw validationError(parsed.error, 'the payload is not valid for this action');
-      return c.json(
-        await runner.run(
-          principal,
-          def,
-          { ip, pathParams },
-          { payload: parsed.data, assertion: envelope.assertion },
-          (tx, proof) => handler.work(tx, parsed.data, { principal, pathParams, ip, stepUp: proof }),
-        ),
-        handler.successStatus ?? 200,
+      const result = await runner.run(
+        principal,
+        def,
+        { ip, pathParams },
+        { payload: parsed.data, assertion: envelope.assertion },
+        (tx, proof) => handler.work(tx, parsed.data, { principal, pathParams, ip, stepUp: proof }),
       );
+      return c.json(result, statusOf(handler.successStatus, result));
     }
   }
 }

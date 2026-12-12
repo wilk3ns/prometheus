@@ -387,6 +387,9 @@ export interface BreakerTrippedSummary {
   readonly markets: readonly string[];
 }
 
+/** Every category the incident port can raise: the key set of the admin inbox's family map. */
+export type IncidentCategory = Incident['category'];
+
 export interface IncidentSinkPort {
   /** Own transaction (a standalone statement). */
   raise(incident: Incident): Promise<void>;

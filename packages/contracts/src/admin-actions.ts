@@ -9,6 +9,7 @@ import {
   RolePermissionSetPayload,
   RolePermissionsResetPayload,
 } from './admin-ops-actions.js';
+import { ManualRefundPayload, PromoMintPayload, SiblingOverridePayload } from './admin-money-actions.js';
 import {
   WikiAllowlistUpsertPayload,
   WikiCrawlTargetUpsertPayload,
@@ -71,6 +72,26 @@ export const STEP_UP_ACTIONS = {
       group_key: z.string().min(3).max(120),
       amount_eur_cents: z.number().int().positive().nullable(),
     }),
+  }),
+  /**
+   * A staff-created refund (docs/08 L57): the same passkey is its own approval when the creator's role may approve and the amount is within its cap
+   * (`selfApproval`), otherwise the request queues for `REFUND_APPROVE`. Roles are the docs/08 seed; STUDENT_SUPPORT is request-only.
+   */
+  MANUAL_REFUND_REQUEST: defineAction({
+    defaultRoles: ['OPS_MANAGER', 'STUDENT_SUPPORT', 'SUPER_ADMIN'],
+    ceiling: EVERY_ROLE,
+    payload: ManualRefundPayload,
+  }),
+  /** The third distinct passport on one card in a season is refused by the database (`SIBLING_OVERRIDE_CAP_REACHED`). */
+  SIBLING_CARD_OVERRIDE: defineAction({
+    defaultRoles: SUPERVISOR_ROLES,
+    ceiling: EVERY_ROLE,
+    payload: SiblingOverridePayload,
+  }),
+  PROMO_MINT: defineAction({
+    defaultRoles: SUPERVISOR_ROLES,
+    ceiling: EVERY_ROLE,
+    payload: PromoMintPayload,
   }),
   PROFILE_CORRECTION: defineAction({
     defaultRoles: SUPERVISOR_ROLES,

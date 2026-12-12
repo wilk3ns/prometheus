@@ -1,44 +1,26 @@
-import type { z } from 'zod';
-import {
-  AdminLoginVerifyRequest,
-  ApiError,
-  StepUpOptionsRequest,
-  type STEP_UP_ACTIONS,
-  type StepUpActionName,
-} from '@prometheus/contracts';
+import { AdminLoginVerifyRequest, ApiError, StepUpOptionsRequest } from '@prometheus/contracts';
 import { readBody } from '../../../http/body.js';
 import type { AdminAuthService } from '../app/auth-service.js';
-import type { ActionOutcome } from '../app/action-runner.js';
-import type { AdminTx, RefundApprovalPort } from '../app/ports.js';
+import type { RefundApprovalPort } from '../app/ports.js';
 import type { TakeoverService } from '../app/takeover-service.js';
 import { auditState } from '../domain/audit.js';
 import type { AdminRouteId } from '../domain/permissions.js';
-import type { ActionCtx, AdminRouteHandler } from './admin-route-table.js';
+import type { AdminRouteHandler } from './admin-route-table.js';
+import { stepUpHandler } from './handler-kit.js';
 import { controlHandlers, type ControlHandlerDeps } from './routes-control.js';
 import { economicsHandlers, type EconomicsHandlerDeps } from './routes-economics.js';
+import { inboxHandlers, type InboxHandlerDeps } from './routes-inbox.js';
+import { moneyHandlers, type MoneyHandlerDeps } from './routes-money.js';
+import { studioHandlers, type StudioHandlerDeps } from './routes-studio.js';
 
-export interface AdminHandlerDeps extends ControlHandlerDeps, EconomicsHandlerDeps {
+export interface AdminHandlerDeps
+  extends ControlHandlerDeps, EconomicsHandlerDeps, InboxHandlerDeps, MoneyHandlerDeps, StudioHandlerDeps {
   readonly auth: AdminAuthService;
   readonly takeover: TakeoverService;
   readonly refunds: RefundApprovalPort;
 }
 
 type DenyAllId = 'EXPORT_RAW';
-
-/** A step-up mutation, typed by its action's catalogue schema (the registration parsed the payload against it before `work` runs). */
-function stepUpMutation<A extends StepUpActionName>(
-  _action: A,
-  work: (
-    tx: AdminTx,
-    input: z.output<(typeof STEP_UP_ACTIONS)[A]['payload']>,
-    ctx: ActionCtx,
-  ) => Promise<ActionOutcome<unknown>>,
-): AdminRouteHandler {
-  return {
-    kind: 'MUTATION',
-    work: (tx, input, ctx) => work(tx, input as z.output<(typeof STEP_UP_ACTIONS)[A]['payload']>, ctx),
-  };
-}
 
 /**
  * One handler per row of `ADMIN_ROUTES` (except the DENY_ALL rows), keyed by the row's id; the registration refuses a missing, an extra or a
@@ -51,6 +33,9 @@ export function adminHandlers(
   return {
     ...controlHandlers(d),
     ...economicsHandlers(d),
+    ...inboxHandlers(d),
+    ...moneyHandlers(d),
+    ...studioHandlers(d),
     AUTH_LOGIN_OPTIONS: {
       kind: 'CEREMONY',
       handle: async (c) => c.json(await d.auth.loginOptions(c.get('clientIp'))),
@@ -95,7 +80,7 @@ export function adminHandlers(
           },
         }),
     },
-    APPLICANT_HUMAN_TAKEOVER: stepUpMutation('HUMAN_TAKEOVER', (tx, input, ctx) =>
+    APPLICANT_HUMAN_TAKEOVER: stepUpHandler('HUMAN_TAKEOVER', (tx, input, ctx) =>
       d.takeover.apply(tx, ctx.principal, input),
     ),
     REFUND_REQUESTS_LIST: {
@@ -116,7 +101,7 @@ export function adminHandlers(
         };
       },
     },
-    REFUND_REQUEST_APPROVE: stepUpMutation('REFUND_APPROVE', async (tx, input, ctx) => {
+    REFUND_REQUEST_APPROVE: stepUpHandler('REFUND_APPROVE', async (tx, input, ctx) => {
       if (ctx.stepUp === undefined) throw new ApiError('STEP_UP_REQUIRED');
       const out = await d.refunds.approve(tx.scope, {
         requestId: input.request_id,

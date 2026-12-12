@@ -42,6 +42,20 @@ const FIXTURES: Readonly<Record<StepUpActionName, Record<string, unknown>>> = {
     payee_verified_same_as_payer: false,
   },
   FEEDBACK_COMMENT_REDACT: { event_id: UUID, reason: REASON },
+  MANUAL_REFUND_REQUEST: {
+    request_id: UUID,
+    order_id: UUID2,
+    amount_eur_cents: 5000,
+    reason_code: 'SERVICE_FAILURE',
+  },
+  SIBLING_CARD_OVERRIDE: { order_id: UUID, reason: 'checked with both families by phone, siblings' },
+  PROMO_MINT: {
+    code: 'IELTS-BAKU-2027',
+    kind: 'IELTS_PARTNER',
+    beneficiary_ref: 'partner-baku-01',
+    partner_bounty_cents: 1500,
+    reason: REASON,
+  },
   WIKI_HUMAN_EDIT: {
     request_id: UUID,
     kind: 'HUMAN_EDIT',
@@ -157,8 +171,17 @@ describe('[T6-M-C2b][C2a-10][C2a-11] every step-up payload is strict and hash-st
     for (const key of Object.keys(fixture)) {
       const { [key]: _removed, ...rest } = fixture;
       const accepted = STEP_UP_ACTIONS[name].payload.safeParse(rest).success;
-      // a key that is optional in the schema (season, notes, bound_*, country_iso2 of the seasonal build) may be omitted; the others may not
-      if (!['season', 'notes', 'bound_layer', 'bound_node_key', 'country_iso2'].includes(key))
+      // a key that is optional in the schema (season, notes, bound_*, country_iso2 of the seasonal build, the bounty of a promo) may be omitted; the others may not
+      if (
+        ![
+          'season',
+          'notes',
+          'bound_layer',
+          'bound_node_key',
+          'country_iso2',
+          'partner_bounty_cents',
+        ].includes(key)
+      )
         expect(accepted, `${name} without ${key}`).toBe(false);
     }
   });
@@ -171,7 +194,11 @@ describe('[T6-M-C2b][C2a-10][C2a-11] every step-up payload is strict and hash-st
       ).toBe(false);
   });
 
-  it('an optional key is omitted, never null (JCS would hash the null)', () => {
+  it('an optional key is omitted, never null (JCS would hash the null): the promo bounty too', () => {
+    expect(
+      STEP_UP_ACTIONS.PROMO_MINT.payload.safeParse({ ...FIXTURES.PROMO_MINT, partner_bounty_cents: null })
+        .success,
+    ).toBe(false);
     expect(
       STEP_UP_ACTIONS.WIKI_UNQUARANTINE.payload.safeParse({ ...FIXTURES.WIKI_UNQUARANTINE, season: null })
         .success,

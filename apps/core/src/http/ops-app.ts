@@ -6,7 +6,13 @@ import {
   AdminAuthService,
   BreakerClearService,
   FlagService,
+  InboxService,
+  ManualRefundService,
+  OrderOpsService,
+  PromoMintService,
   RolePermissionService,
+  SettlementResolveService,
+  SiblingHoldService,
   StepUpPreflight,
   TakeoverService,
   WikiRequestService,
@@ -20,11 +26,16 @@ import {
   type CrawlerPolicyEnv,
   type CuratorInboxPort,
   type FeatureFlagPort,
+  type MoneyOpsPorts,
+  type PortalHealthReadPort,
   type RefundApprovalPort,
   type RegisteredAdminRoute,
   type RolePermissionPort,
   type SecurityEventSink,
+  type TicketReadPort,
+  type TicketWorkPort,
   type ThreadTakeoverPort,
+  type WikiStudioReadPort,
 } from '../modules/admin/index.js';
 import type { IncidentSinkPort } from '../modules/ops/index.js';
 import { installCommonHttp } from './common.js';
@@ -46,6 +57,12 @@ export interface OpsAppDeps {
   readonly curatorInbox: CuratorInboxPort;
   readonly crawler: CrawlerAdminReadPort;
   readonly economics: EconomicsReadPort;
+  /** M1: the inbox's read and work sides over `ops.discrepancy_ticket`. */
+  readonly tickets: TicketReadPort & TicketWorkPort;
+  /** M4/M5: the Wiki Studio lists and the portal health board. */
+  readonly studio: WikiStudioReadPort & PortalHealthReadPort;
+  /** M2/M6: the economics mutations, implemented by the commerce module. */
+  readonly money: MoneyOpsPorts;
   /** `publicBaseDomain` and the local fixture hosts: the COMM-ARCH-T6-OPTION-B host policy reads both. */
   readonly crawlerPolicy: CrawlerPolicyEnv;
   readonly events: SecurityEventSink;
@@ -108,6 +125,14 @@ export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
       wiki,
       crawler: deps.crawler,
       economics: deps.economics,
+      inbox: new InboxService(deps.tickets, deps.tickets),
+      studio: deps.studio,
+      portals: deps.studio,
+      manualRefunds: new ManualRefundService(deps.money.manualRefunds),
+      siblingHolds: new SiblingHoldService(deps.money.siblingHolds),
+      promos: new PromoMintService(deps.money.promos),
+      orderOps: new OrderOpsService(deps.money.orders, deps.money.mail),
+      settlements: new SettlementResolveService(deps.money.settlements),
     }),
   });
   return { app, routes, fetch: app.fetch };

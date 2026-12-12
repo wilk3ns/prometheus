@@ -102,10 +102,7 @@ const DEFINED_ACTIONS: readonly CapabilityEntry[] = (Object.keys(STEP_UP_ACTIONS
  * defines it (a unit test refuses an overlap).
  */
 export const PENDING_STEP_UP_CAPABILITIES: readonly CapabilityEntry[] = [
-  entry('MANUAL_REFUND_REQUEST', 'STEP_UP_ACTION', ['OPS_MANAGER', 'STUDENT_SUPPORT', 'SUPER_ADMIN']),
   entry('DOC_OVERRIDE', 'STEP_UP_ACTION', ['OPS_MANAGER', 'STUDENT_SUPPORT', 'SUPER_ADMIN']),
-  entry('SIBLING_CARD_OVERRIDE', 'STEP_UP_ACTION', SUPER_OPS),
-  entry('PROMO_MINT', 'STEP_UP_ACTION', SUPER_OPS),
 ];
 
 /** The 18 groups of NON-step-up routes (ceremony rows excluded). The route ids that name them land with their routes (M-C2b). */
@@ -136,23 +133,14 @@ export const ROUTE_CAPABILITIES: readonly CapabilityEntry[] = [
  * that disappears cannot leave its capability silently ungated.
  */
 export const CAPABILITIES_WITHOUT_ROUTE_YET: Readonly<Record<string, string>> = {
-  MANUAL_REFUND_REQUEST: 'M2/M6 economics endpoints (POST /admin/orders/:id/refund)',
   PROFILE_CORRECTION:
     'M3 manual resolution (the API wrapper api_correct_applicant_profile exists, 0020; the route is M3)',
-  ORDER_PII_REDACT: 'M2/M6 economics endpoints (the API wrapper exists, 0020; the route is M2/M6)',
-  OPS_MAIL_RESEND: 'M2/M6 economics endpoints (the API wrapper exists, 0020; the route is M2/M6)',
   FEEDBACK_COMMENT_REDACT: 'M7 Looking Glass readers (the API wrapper exists, 0020; the route is M7)',
   DOC_OVERRIDE: 'M3 manual resolution (POST /admin/documents/:docId/override)',
-  SIBLING_CARD_OVERRIDE: 'M2/M6 economics endpoints (POST /admin/orders/:orderId/resolve-sibling-hold)',
-  PROMO_MINT: 'M2/M6 economics endpoints (POST /admin/promos)',
   APPLICANT_360_READ: 'M3 break-glass pipeline (GET /admin/applicants/:id/360)',
   DOCUMENT_BREAK_GLASS_READ: 'M3 break-glass pipeline (GET /admin/documents/:docId/break-glass)',
   BREAK_GLASS_APPLICANT_PII: 'M3 break-glass pipeline (POST /admin/applicants/:id/pii-reveal)',
   BREAK_GLASS_DOCUMENT: 'M3 break-glass pipeline (POST /admin/documents/:docId/break-glass)',
-  SETTLEMENT_RESOLVE:
-    'M-C3 ObligationResolver adapter (POST /admin/settlement-obligations/:obligationId/resolve)',
-  INBOX_READ: 'M1 read port (GET /admin/overview, /admin/discrepancies)',
-  INBOX_WORK: 'M1 read port (POST /admin/discrepancies/:ticketId/{claim,resolve,dismiss})',
   LG_AGGREGATE_READ: 'M7 Looking Glass readers',
   LG_FULL_READ: 'M7 Looking Glass readers',
   LG_LOOP_WORK: 'M7 Looking Glass readers',
@@ -160,7 +148,6 @@ export const CAPABILITIES_WITHOUT_ROUTE_YET: Readonly<Record<string, string>> = 
   OBS_FINANCE_READ: 'M8 Attention Observatory readers',
   APPLICANT_MESSAGE_SEND: 'M3 manual resolution (POST /admin/applicants/:id/messages)',
   APPLICATION_OPS_WORK: 'M3 manual resolution (POST /admin/applications/:id/...)',
-  PORTALS_HEALTH_READ: 'M4/M5 portal health (GET /admin/portals/health)',
 };
 
 /** The 45 capabilities, sorted by key (the order the database boot read uses). */

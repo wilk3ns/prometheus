@@ -37,6 +37,9 @@ export interface ResolverDeps {
   readonly store: ResolutionStore;
 }
 
+/** What the rules read when there is no vendor object to ask about (no PaymentIntent, or an abort that reads none). */
+export const NO_VENDOR_FACTS: VendorFacts = { disputes: [], refunds: [] };
+
 const REFUSED = (refusal: RefusalCode | 'NOT_FOUND' | 'STALE_SNAPSHOT'): ResolutionOutcome => ({
   ok: false,
   refusal,
@@ -73,7 +76,7 @@ export class ObligationResolver {
     const snap = await this.store.snapshot(obligationId);
     if (snap === undefined) return REFUSED('NOT_FOUND');
     // Stripe BEFORE the transaction: a vendor round trip under L0 would stall all commerce (and the guard forbids it)
-    const facts = action === 'ABORT_CLAIM' ? EMPTY_FACTS : await this.vendorFacts(snap.paymentIntentId);
+    const facts = action === 'ABORT_CLAIM' ? NO_VENDOR_FACTS : await this.vendorFacts(snap.paymentIntentId);
     const refusal =
       action === 'CLAIM'
         ? evaluateClaim(snap, facts)
@@ -86,14 +89,20 @@ export class ObligationResolver {
     return this.store.resolveAsOps(snap, operator, action, args);
   }
 
-  private async vendorFacts(pi: string | null): Promise<VendorFacts> {
-    if (pi === null) return EMPTY_FACTS;
-    const [disputes, refunds] = await Promise.all([
-      this.d.payments.listDisputes(pi),
-      this.d.payments.listRefunds(pi),
-    ]);
-    return { disputes, refunds };
+  private vendorFacts(pi: string | null): Promise<VendorFacts> {
+    return fetchVendorFacts(this.d.payments, pi);
   }
 }
 
-const EMPTY_FACTS: VendorFacts = { disputes: [], refunds: [] };
+/** The only vendor facts the rules read (R-7): the status of every dispute and refund of the PaymentIntent. NO L0 may be held (the vendor-call guard). */
+export async function fetchVendorFacts(
+  payments: Pick<PaymentPort, 'listDisputes' | 'listRefunds'>,
+  paymentIntentId: string | null,
+): Promise<VendorFacts> {
+  if (paymentIntentId === null) return NO_VENDOR_FACTS;
+  const [disputes, refunds] = await Promise.all([
+    payments.listDisputes(paymentIntentId),
+    payments.listRefunds(paymentIntentId),
+  ]);
+  return { disputes, refunds };
+}

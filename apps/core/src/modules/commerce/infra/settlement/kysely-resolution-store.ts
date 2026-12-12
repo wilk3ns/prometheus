@@ -1,12 +1,7 @@
 import { runTx, type Database } from '@prometheus/db';
 import type { IdGen } from '@prometheus/kernel';
 import { sql } from 'kysely';
-import {
-  ABORT_NOTE_CODE,
-  CLAIM_NOTE_CODE,
-  customerRepaid,
-  type SettleArgs,
-} from '../../domain/resolution.js';
+import { ABORT_NOTE_CODE, CLAIM_NOTE_CODE, type SettleArgs } from '../../domain/resolution.js';
 import type {
   ResolutionAction,
   ResolutionOutcome,
@@ -16,7 +11,7 @@ import type {
 import type { Trx } from '../commerce-runner.js';
 import { lockOrder } from '../locks.js';
 import type { ObligationWriter } from '../obligation-store.js';
-import { releaseCreditsAfterRefundIn } from '../settlement-store.js';
+import { settleEffectsIn } from './settle-effects.js';
 
 const REFUSED = (refusal: 'STALE_SNAPSHOT'): ResolutionOutcome => ({ ok: false, refusal });
 
@@ -162,25 +157,21 @@ export class KyselyResolutionStore implements ResolutionStore {
                  SET status = 'SUCCEEDED', ops_resolution = ${args.resolution}, consecutive_failures = 0,
                      last_error = NULL, updated_at = now()
                WHERE id = ${snap.id}::uuid`.execute(trx);
-    await sql`UPDATE apps.due_timer SET fired_at = now()
-               WHERE dedupe_key = ${`drive:${snap.id}`} AND fired_at IS NULL`.execute(trx);
-    const release =
-      snap.kind === 'FULL_REFUND' &&
-      snap.orderId !== null &&
-      order?.status === 'FAILED' &&
-      order.pi === snap.paymentIntentId &&
-      customerRepaid(args.resolution);
-    if (release && snap.orderId !== null) {
-      await releaseCreditsAfterRefundIn(trx, this.ids, snap.orderId);
-      if (order?.applicantId !== null && order?.applicantId !== undefined) {
+    const release = await settleEffectsIn(
+      trx,
+      { ids: this.ids, writer: this.writer },
+      snap,
+      order,
+      args.resolution,
+      async (t) => {
         const mail = await sql<{ obligation_id: string; inserted: boolean }>`
           SELECT obligation_id, inserted FROM commerce.ops_enqueue_mail(${snap.id}::uuid, 'failed-refund')`.execute(
-          trx,
+          t,
         );
         const row = mail.rows[0];
-        if (row?.inserted === true) await this.writer.armIn(trx, row.obligation_id, 0);
-      }
-    }
+        return row === undefined ? undefined : { obligationId: row.obligation_id, inserted: row.inserted };
+      },
+    );
     this.log({
       event: 'OBLIGATION_RESOLVED_BY_OPS',
       severity: 'P1',

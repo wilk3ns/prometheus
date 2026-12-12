@@ -6,6 +6,14 @@ export { TakeoverService } from './app/takeover-service.js';
 export { RolePermissionService } from './app/role-permission-service.js';
 export { BreakerClearService } from './app/breaker-clear-service.js';
 export { FlagService } from './app/flag-service.js';
+export { InboxService, INBOX_DEFAULT_PAGE, INBOX_MAX_PAGE } from './app/inbox-service.js';
+export { ManualRefundService } from './app/manual-refund-service.js';
+export {
+  OrderOpsService,
+  PromoMintService,
+  SettlementResolveService,
+  SiblingHoldService,
+} from './app/order-ops-services.js';
 export { StepUpPreflight } from './app/step-up-preflight.js';
 export { WikiRequestService } from './app/wiki-request-service.js';
 export type { CrawlerPolicyEnv } from '@prometheus/kernel';
@@ -25,6 +33,34 @@ export { KyselyRejectedRequestSource } from './infra/kysely-rejected-request-sou
 export { KyselyCuratorInbox } from './infra/kysely-curator-inbox.js';
 export { KyselyCrawlerAdminReader } from './infra/kysely-crawler-admin-reader.js';
 export { KyselyEconomicsReader } from './infra/kysely-economics-reader.js';
+export { KyselyTicketStore } from './infra/kysely-ticket-store.js';
+export { KyselyStudioReader } from './infra/kysely-studio-reader.js';
+export type {
+  InboxOverview,
+  TicketFilter,
+  TicketReadPort,
+  TicketRow,
+  TicketTransition,
+  TicketWorkPort,
+} from './app/inbox-ports.js';
+export type {
+  ManualRefundPort,
+  MailResendPort,
+  MoneyOpsPorts,
+  OrderPiiPort,
+  PromoMintPort,
+  SettlementResolvePort,
+  SiblingHoldPort,
+} from './app/money-ports.js';
+export type { PortalHealthReadPort, WikiStudioReadPort } from './app/studio-ports.js';
+export {
+  INBOX_FAMILY_BY_CATEGORY,
+  INBOX_FAMILY_BY_ROLE,
+  inboxScopeOf,
+  hidesApplicantFromInbox,
+  type InboxFamily,
+  type InboxScope,
+} from './app/inbox-scope.js';
 export type {
   AdminPrincipal,
   AdminReadTx,

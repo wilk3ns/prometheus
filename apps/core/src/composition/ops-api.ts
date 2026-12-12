@@ -2,11 +2,22 @@ import { createHmac } from 'node:crypto';
 import type { OpsApiConfig } from '@prometheus/config';
 import { connectAsOpsApi, type Database } from '@prometheus/db';
 import { SimpleWebAuthnVerifier } from '@prometheus/infra-adapters/webauthn';
+import { StripePayments } from '@prometheus/infra-adapters/stripe';
 import { ValkeyRateLimiter } from '@prometheus/infra-adapters/valkey';
-import type { SecretsPort } from '@prometheus/infra-ports';
-import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
+import type { PaymentPort, SecretsPort } from '@prometheus/infra-ports';
+import { createUuidV7Generator, systemClock, type IdGen } from '@prometheus/kernel';
 import { buildOpsApp, type BuiltOpsApp } from '../http/ops-app.js';
-import { KyselyRefundApprover, ObligationWriter } from '../modules/commerce/index.js';
+import {
+  KyselyManualRefund,
+  KyselyOrderOps,
+  KyselyPromoMint,
+  KyselyRefundApprover,
+  KyselySettlementAdmin,
+  KyselySiblingHold,
+  ObligationWriter,
+  RefundApprovalStore,
+  guardPaymentsAgainstL0,
+} from '../modules/commerce/index.js';
 import {
   ChallengePurgeJob,
   CuratorRejectionWatch,
@@ -16,15 +27,18 @@ import {
   KyselyAdminStore,
   KyselyCrawlerAdminReader,
   KyselyEconomicsReader,
+  KyselyStudioReader,
+  KyselyTicketStore,
   KyselyCuratorInbox,
   KyselyFlagStore,
   KyselyRolePermissionStore,
   RefusalCounters,
+  type MoneyOpsPorts,
   type SecurityEvent,
   type SecurityEventSink,
 } from '../modules/admin/index.js';
 import { KyselyBreakerClear } from '../modules/econ/index.js';
-import { TicketIncidentSink } from '../modules/ops/index.js';
+import { TicketIncidentSink, type IncidentSinkPort } from '../modules/ops/index.js';
 import { KyselyThreadTakeover } from '../modules/msg/index.js';
 
 export interface OpsApiRuntime extends BuiltOpsApp {
@@ -72,6 +86,29 @@ const logLine = (event: Record<string, unknown>): void => {
 };
 
 /**
+ * The commerce side of the economics routes (M2/M6), built ONCE for the process and for the integration tests: each adapter runs INSIDE the admin transaction the runner
+ * opened, takes the commerce lock hierarchy itself and calls the 0020 / 0021 definers that prove the step-up in the database. `payments` is the read-only face the
+ * settlement resolver needs (the vendor facts of the rules); the real adapter sits behind the no-vendor-call-under-L0 guard.
+ */
+export function composeMoneyOps(d: {
+  readonly ids: IdGen;
+  readonly incidents: IncidentSinkPort;
+  readonly log: (event: Record<string, unknown>) => void;
+  readonly payments: Pick<PaymentPort, 'listDisputes' | 'listRefunds'>;
+}): MoneyOpsPorts {
+  const writer = new ObligationWriter(d.ids, d.log);
+  const orderOps = new KyselyOrderOps(writer);
+  return {
+    manualRefunds: new KyselyManualRefund(new RefundApprovalStore(d.ids, d.incidents, d.log), writer),
+    siblingHolds: new KyselySiblingHold(d.ids, d.log),
+    promos: new KyselyPromoMint(),
+    orders: orderOps,
+    mail: orderOps,
+    settlements: new KyselySettlementAdmin(d.payments, writer, d.ids, d.log),
+  };
+}
+
+/**
  * Composition of the ops-api process (TC-19 F-04, `ops-server.ts`): its OWN pool as `ops_api_server` (verified at connect: it inherits `app_core`
  * and `ops_api`, holds NO `ops_admin` membership and is not a wiki_writer), the WebAuthn verifier, the Valkey rate limiter
  * and the `aud = 'ops'` session key. Nothing here is reachable from the public core's composition.
@@ -115,6 +152,19 @@ export async function openOpsApi(config: OpsApiConfig, secrets: SecretsPort): Pr
     curatorInbox: new KyselyCuratorInbox(),
     crawler: new KyselyCrawlerAdminReader(db),
     economics: new KyselyEconomicsReader(),
+    tickets: new KyselyTicketStore(),
+    studio: new KyselyStudioReader(),
+    money: composeMoneyOps({
+      ids,
+      incidents,
+      log: logLine,
+      payments: guardPaymentsAgainstL0(
+        new StripePayments({
+          secretKey: await secrets.getSecret('stripe_secret_key'),
+          webhookSecret: await secrets.getSecret('stripe_webhook_secret'),
+        }),
+      ),
+    }),
     crawlerPolicy: { publicBaseDomain: config.publicBaseDomain, fixtureHosts: config.fixtureHosts },
     events: new RefusalCounters(logSecurityEvents(logLine), incidents, () => clock.now().getTime(), logLine),
     rpId: config.rpId,

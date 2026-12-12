@@ -1,5 +1,4 @@
-import { ApiError, type STEP_UP_ACTIONS, type StepUpActionName } from '@prometheus/contracts';
-import type { z } from 'zod';
+import { ApiError, type StepUpActionName } from '@prometheus/contracts';
 import type { ActionOutcome } from '../app/action-runner.js';
 import type { BreakerClearService } from '../app/breaker-clear-service.js';
 import type { FlagService } from '../app/flag-service.js';
@@ -9,6 +8,7 @@ import type { RolePermissionService } from '../app/role-permission-service.js';
 import type { WikiRequestService } from '../app/wiki-request-service.js';
 import type { AdminRouteId } from '../domain/permissions.js';
 import type { ActionCtx, AdminRouteHandler } from './admin-route-table.js';
+import { stepUpHandler, type StepUpPayload } from './handler-kit.js';
 
 export interface ControlHandlerDeps {
   readonly rolePermissions: RolePermissionService;
@@ -18,16 +18,7 @@ export interface ControlHandlerDeps {
   readonly crawler: CrawlerAdminReadPort;
 }
 
-type Payload<A extends StepUpActionName> = z.output<(typeof STEP_UP_ACTIONS)[A]['payload']>;
-
-/** A step-up mutation typed by its action's schema; `successStatus` is the HTTP status of the accepted answer. */
-function mutation<A extends StepUpActionName>(
-  _action: A,
-  work: (tx: AdminTx, input: Payload<A>, ctx: ActionCtx) => Promise<ActionOutcome<unknown>>,
-  successStatus: 200 | 202 = 200,
-): AdminRouteHandler {
-  return { kind: 'MUTATION', successStatus, work: (tx, input, ctx) => work(tx, input as Payload<A>, ctx) };
-}
+type Payload<A extends StepUpActionName> = StepUpPayload<A>;
 
 type ControlId =
   | 'ROLE_PERMISSIONS_GET'
@@ -70,10 +61,10 @@ export function controlHandlers(d: ControlHandlerDeps): Record<ControlId, AdminR
       kind: 'READ',
       query: async (tx) => ({ result: await d.rolePermissions.list(tx.scope) }),
     },
-    ROLE_PERMISSION_PUT: mutation('ROLE_PERMISSION_SET', (tx, input, ctx) =>
+    ROLE_PERMISSION_PUT: stepUpHandler('ROLE_PERMISSION_SET', (tx, input, ctx) =>
       d.rolePermissions.put(tx, ctx.principal, needProof(ctx), input, ctx.pathParams['capability'] ?? ''),
     ),
-    ROLE_PERMISSIONS_RESET: mutation('ROLE_PERMISSIONS_RESET', (tx, input, ctx) =>
+    ROLE_PERMISSIONS_RESET: stepUpHandler('ROLE_PERMISSIONS_RESET', (tx, input, ctx) =>
       d.rolePermissions.reset(tx, ctx.principal, needProof(ctx), input),
     ),
     FLAG_SET: {
@@ -86,14 +77,14 @@ export function controlHandlers(d: ControlHandlerDeps): Record<ControlId, AdminR
           ctx.pathParams['flagKey'] ?? '',
         ),
     },
-    BREAKER_CLEAR: mutation('BREAKER_CLEAR', (tx, input, ctx) =>
+    BREAKER_CLEAR: stepUpHandler('BREAKER_CLEAR', (tx, input, ctx) =>
       d.breakers.clear(tx, ctx.principal, needProof(ctx), input, ctx.pathParams['breakerId'] ?? ''),
     ),
-    WIKI_NODE_EDIT: mutation('WIKI_HUMAN_EDIT', enqueue('WIKI_HUMAN_EDIT'), 202),
-    WIKI_QUARANTINE_RELEASE: mutation('WIKI_UNQUARANTINE', enqueue('WIKI_UNQUARANTINE'), 202),
-    WIKI_QUARANTINE_SET: mutation('WIKI_MANUAL_QUARANTINE', enqueue('WIKI_MANUAL_QUARANTINE'), 202),
-    WIKI_SCHEMA_DECISION: mutation('WIKI_SCHEMA_DECISION', enqueue('WIKI_SCHEMA_DECISION'), 202),
-    UNIVERSITY_DISPLAY_NAMES_EDIT: mutation(
+    WIKI_NODE_EDIT: stepUpHandler('WIKI_HUMAN_EDIT', enqueue('WIKI_HUMAN_EDIT'), 202),
+    WIKI_QUARANTINE_RELEASE: stepUpHandler('WIKI_UNQUARANTINE', enqueue('WIKI_UNQUARANTINE'), 202),
+    WIKI_QUARANTINE_SET: stepUpHandler('WIKI_MANUAL_QUARANTINE', enqueue('WIKI_MANUAL_QUARANTINE'), 202),
+    WIKI_SCHEMA_DECISION: stepUpHandler('WIKI_SCHEMA_DECISION', enqueue('WIKI_SCHEMA_DECISION'), 202),
+    UNIVERSITY_DISPLAY_NAMES_EDIT: stepUpHandler(
       'WIKI_DISPLAY_NAMES_EDIT',
       enqueue('WIKI_DISPLAY_NAMES_EDIT'),
       202,
@@ -121,7 +112,7 @@ export function controlHandlers(d: ControlHandlerDeps): Record<ControlId, AdminR
         },
       }),
     },
-    WIKI_ALLOWLIST_UPSERT: mutation('WIKI_ALLOWLIST_UPSERT', enqueue('WIKI_ALLOWLIST_UPSERT'), 202),
+    WIKI_ALLOWLIST_UPSERT: stepUpHandler('WIKI_ALLOWLIST_UPSERT', enqueue('WIKI_ALLOWLIST_UPSERT'), 202),
     WIKI_CRAWL_TARGETS_LIST: {
       kind: 'READ',
       query: async (tx) => ({
@@ -155,7 +146,11 @@ export function controlHandlers(d: ControlHandlerDeps): Record<ControlId, AdminR
         },
       }),
     },
-    WIKI_CRAWL_TARGET_UPSERT: mutation('WIKI_CRAWL_TARGET_UPSERT', enqueue('WIKI_CRAWL_TARGET_UPSERT'), 202),
+    WIKI_CRAWL_TARGET_UPSERT: stepUpHandler(
+      'WIKI_CRAWL_TARGET_UPSERT',
+      enqueue('WIKI_CRAWL_TARGET_UPSERT'),
+      202,
+    ),
     WIKI_CRAWL_RUNS_LIST: {
       kind: 'READ',
       query: async (tx) => ({
@@ -177,7 +172,7 @@ export function controlHandlers(d: ControlHandlerDeps): Record<ControlId, AdminR
         },
       }),
     },
-    WIKI_CRAWL_TRIGGER: mutation('WIKI_CRAWL_TRIGGER', enqueue('WIKI_CRAWL_TRIGGER'), 202),
-    WIKI_SEASONAL_BUILD: mutation('WIKI_SEASONAL_BUILD', enqueue('WIKI_SEASONAL_BUILD'), 202),
+    WIKI_CRAWL_TRIGGER: stepUpHandler('WIKI_CRAWL_TRIGGER', enqueue('WIKI_CRAWL_TRIGGER'), 202),
+    WIKI_SEASONAL_BUILD: stepUpHandler('WIKI_SEASONAL_BUILD', enqueue('WIKI_SEASONAL_BUILD'), 202),
   } satisfies Record<ControlId, AdminRouteHandler> & Partial<Record<AdminRouteId, AdminRouteHandler>>;
 }
