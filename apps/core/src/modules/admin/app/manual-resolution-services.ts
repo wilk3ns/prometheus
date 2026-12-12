@@ -111,7 +111,9 @@ export class ApplicantMessageService {
     principal: AdminPrincipal,
     applicantId: string,
     input: ApplicantMessageInput,
-  ): Promise<ActionOutcome<{ message_id: string; replay: boolean }>> {
+  ): Promise<
+    ActionOutcome<{ message_id: string; replay: boolean; delivery: 'TELEGRAM_QUEUED' | 'WEB_ONLY' | null }>
+  > {
     const out = await this.messages.send(tx.scope, {
       applicantId,
       adminId: principal.adminId,
@@ -121,7 +123,12 @@ export class ApplicantMessageService {
     if (out.kind === 'NOT_FOUND') throw new ApiError('NOT_FOUND');
     if (out.kind === 'NO_TAKEOVER') throw new ApiError('STATE_CONFLICT', 'TAKEOVER_NOT_ACTIVE');
     return {
-      result: { message_id: out.messageId, replay: out.kind === 'REPLAY' },
+      // a replay queued nothing new: its delivery is the first send's, which this answer does not repeat
+      result: {
+        message_id: out.messageId,
+        replay: out.kind === 'REPLAY',
+        delivery: out.kind === 'SENT' ? out.delivery : null,
+      },
       audit: {
         action: out.kind === 'SENT' ? 'APPLICANT_MESSAGE_SENT' : 'APPLICANT_MESSAGE_REPLAY',
         targetType: 'APPLICANT_THREAD',
@@ -205,7 +212,11 @@ export class ApplicationOpsService {
         targetType: 'APPLICATION',
         targetId: applicationId,
         before: auditState({ application_status: out.fromStatus }),
-        after: auditState({ application_status: out.toStatus, note_code: input.note }),
+        after: auditState({
+          application_status: out.toStatus,
+          note_code: input.note,
+          precondition_code: 'STUDENT_HANDOVER_STARTED',
+        }),
         reason: `recorded as submitted on the student's behalf (${input.note})`,
       },
     };

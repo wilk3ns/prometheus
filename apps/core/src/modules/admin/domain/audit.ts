@@ -33,7 +33,7 @@ type SettlementPayload = z.output<(typeof STEP_UP_ACTIONS)['SETTLEMENT_RESOLVE']
 
 export type AuditCode =
   | TakeoverPayload['reason_code']
-  /** M-7 (review log 2758-2760): the redact handler labels the audit row of a second redaction, when `fb.fn_redact_comment` returned false. The route lands in M-C3. */
+  /** M-7 (review log 2758-2760): the redact handler labels the audit row of a second redaction (action `FEEDBACK_COMMENT_REDACT_REPLAY`), when `fb.fn_redact_comment` returned false. */
   | 'FEEDBACK_COMMENT_REDACT_REPLAY'
   /** The closed reason set of a staff-created refund (`MANUAL_REFUND_REASON_CODES`). */
   | ManualRefundReasonCode
@@ -41,6 +41,8 @@ export type AuditCode =
   | 'TEMPLATE_FAILED_REFUND'
   /** The M3 application actions: a closed note and a closed waiver reason. */
   | ApplicationNoteCode
+  /** The precondition an operator's `mark-submitted` stands on (T6 interim for `signoff_consent_log`: the student started the guided hand-over). */
+  | 'STUDENT_HANDOVER_STARTED'
   | WaiverReasonCode
   /** The settlement resolution: the note and the resolution are closed enums of the payload, never an operator's sentence. */
   | SettlementPayload['note_code']
@@ -84,10 +86,10 @@ export class AuditPiiError extends Error {
 const CODE = /^[A-Z][A-Z0-9_]{2,63}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /**
- * A target that is not a row of a UUID-keyed table but a NAMED setting: a capability of the permission table, a feature flag, a breaker, a promo code (an upper-case code, never a person). A closed prefix and a
+ * A target that is not a row of a UUID-keyed table but a NAMED setting: a capability of the permission table, a feature flag, a breaker, a promo code (an upper-case code, never a person) or a NAMED READ SURFACE of the audited M7 / M8 aggregates (`VIEW:looking-glass.overview`: a read that names no row). A closed prefix and a
  * name made of the characters of those names, so it can carry no free text.
  */
-const NAMED_TARGET = /^(?:ROLE_PERMISSION|FLAG|BREAKER|PROMO):[A-Za-z0-9_.*-]{1,64}$/;
+const NAMED_TARGET = /^(?:ROLE_PERMISSION|FLAG|BREAKER|PROMO|VIEW):[A-Za-z0-9_.*-]{1,64}$/;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 const ENUM_TOKEN = /^[A-Z][A-Z0-9_]{1,63}$/;
@@ -153,7 +155,7 @@ export function cleanAudit(draft: AuditDraft): CleanAudit {
   if (!CODE.test(draft.targetType)) throw new AuditPiiError('targetType is not a code');
   if (!UUID.test(draft.targetId) && !NAMED_TARGET.test(draft.targetId))
     throw new AuditPiiError(
-      'targetId is neither a UUID nor a named setting (ROLE_PERMISSION:, FLAG:, BREAKER:, PROMO:)',
+      'targetId is neither a UUID nor a named setting (ROLE_PERMISSION:, FLAG:, BREAKER:, PROMO:, VIEW:)',
     );
   // the staff's own note is free text: scrubbed (digit-free tokens), never trusted
   const reason = redactSensitiveText(draft.reason).text.replace(/\s+/g, ' ').trim();

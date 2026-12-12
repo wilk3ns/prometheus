@@ -39,7 +39,10 @@ export function incidentKey(
   kind: 'counselor-escalation' | 'counselor-season-cap' | 'counselor-wiki-report',
   subject: string,
 ): IncidentKey;
-export function incidentKey(kind: 'wiki-step-up-rejected', requestId: string): IncidentKey;
+export function incidentKey(
+  kind: 'wiki-step-up-rejected' | 'feedback-escalation',
+  requestId: string,
+): IncidentKey;
 export function incidentKey(
   kind: 'wiki-apply-error' | 'wiki-urgent-quarantine-stuck',
   requestId: string,
@@ -282,6 +285,14 @@ export type Incident =
       readonly dedupeKey: IncidentKey;
       readonly applicantId: string;
       readonly summary: { readonly reason: 'HUMAN_HELP' | 'RE_ASK' | 'MODEL_FLAG' };
+    }
+  | {
+      /** A Looking Glass operator escalated one feedback event (M7): the student-side team takes it. Ids and the closed subject only, never the comment. */
+      readonly priority: 'P1';
+      readonly category: 'FEEDBACK_ESCALATION';
+      readonly dedupeKey: IncidentKey;
+      readonly applicantId: string;
+      readonly summary: { readonly eventId: string; readonly subjectType: string };
     }
   | {
       /** The counselor reports that Slice Cards contradict each other (public node ids only): the Wiki owners look. */

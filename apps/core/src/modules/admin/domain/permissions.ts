@@ -5,6 +5,14 @@ import {
   type StepUpActionName,
 } from '@prometheus/contracts';
 import { capabilityByKey } from './capabilities.js';
+import {
+  LG_OVERVIEW_DISCLOSURE,
+  OBS_CORE_DISCLOSURE,
+  OBS_FINANCE_DISCLOSURE,
+  type Disclosure,
+} from './disclosure.js';
+
+export type { Disclosure } from './disclosure.js';
 
 /**
  * THE canonical permission table of the admin plane (ENG-T6 section 6 item 1, G8; architect M-C1 C1 section 2.3, table v2.4): one row per route. It
@@ -26,7 +34,6 @@ import { capabilityByKey } from './capabilities.js';
  *           the break-glass pipeline lands.
  */
 export type AdminHttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
-export type Disclosure = 'FULL' | 'K5' | 'K5_NO_PII';
 export type RouteKind = 'CEREMONY' | 'READ' | 'MUTATION';
 
 export type GrantKind = 'APPLICANT_PII' | 'DOCUMENT';
@@ -481,6 +488,102 @@ export const ADMIN_ROUTES = [
     access: 'SESSION',
     capability: 'APPLICATION_OPS_WORK',
     kind: 'MUTATION',
+  },
+  // ---- M7 Looking Glass and M8 Attention Observatory (ENG-T6 section 6 M7/M8; architect RBAC-MATRIX 2, 2c): what a role SEES is fixed in code (`disclosure.ts`), who may call is the capability's ----
+  {
+    // aggregates of the feedback cells: S and O read the raw cells (audited), every other role reads the k >= 5 view
+    id: 'LG_OVERVIEW',
+    method: 'GET',
+    path: '/api/v1/admin/looking-glass/overview',
+    access: 'SESSION',
+    capability: 'LG_AGGREGATE_READ',
+    kind: 'READ',
+    readAudit: 'FULL_ONLY',
+    disclosure: LG_OVERVIEW_DISCLOSURE,
+  },
+  {
+    // the raw event stream names an applicant and shows a comment: no k5 view exists for it (lock L8: S and O only)
+    id: 'LG_STREAM',
+    method: 'GET',
+    path: '/api/v1/admin/looking-glass/stream',
+    access: 'SESSION',
+    capability: 'LG_FULL_READ',
+    kind: 'READ',
+    readAudit: 'ALWAYS',
+  },
+  {
+    id: 'LG_REPLAY',
+    method: 'GET',
+    path: '/api/v1/admin/looking-glass/events/:eventId/replay',
+    access: 'SESSION',
+    capability: 'LG_FULL_READ',
+    kind: 'READ',
+    readAudit: 'ALWAYS',
+  },
+  {
+    id: 'LG_ESCALATE',
+    method: 'POST',
+    path: '/api/v1/admin/looking-glass/events/:eventId/escalate',
+    access: 'SESSION',
+    capability: 'LG_LOOP_WORK',
+    kind: 'MUTATION',
+  },
+  {
+    id: 'LG_RESOLVE_LOOP',
+    method: 'POST',
+    path: '/api/v1/admin/looking-glass/events/:eventId/resolve-loop',
+    access: 'SESSION',
+    capability: 'LG_LOOP_WORK',
+    kind: 'MUTATION',
+  },
+  {
+    // TQ6: the comment becomes the constant `[REMOVED]`; a second redaction is a no-op that is audited as its own action (review M-7)
+    id: 'FEEDBACK_COMMENT_REDACT',
+    method: 'POST',
+    path: '/api/v1/admin/looking-glass/events/:eventId/redact-comment',
+    access: 'SESSION',
+    kind: 'MUTATION',
+    stepUp: { action: 'FEEDBACK_COMMENT_REDACT', targets: [{ field: 'event_id', param: 'eventId' }] },
+  },
+  {
+    id: 'OBS_OVERVIEW',
+    method: 'GET',
+    path: '/api/v1/admin/observatory/overview',
+    access: 'SESSION',
+    capability: 'OBS_CORE_READ',
+    kind: 'READ',
+    readAudit: 'FULL_ONLY',
+    disclosure: OBS_CORE_DISCLOSURE,
+  },
+  {
+    id: 'OBS_WATERFALL',
+    method: 'GET',
+    path: '/api/v1/admin/observatory/waterfall',
+    access: 'SESSION',
+    capability: 'OBS_CORE_READ',
+    kind: 'READ',
+    readAudit: 'FULL_ONLY',
+    disclosure: OBS_CORE_DISCLOSURE,
+  },
+  {
+    id: 'OBS_DUAL_BUYER',
+    method: 'GET',
+    path: '/api/v1/admin/observatory/dual-buyer',
+    access: 'SESSION',
+    capability: 'OBS_FINANCE_READ',
+    kind: 'READ',
+    readAudit: 'FULL_ONLY',
+    disclosure: OBS_FINANCE_DISCLOSURE,
+  },
+  {
+    id: 'OBS_KILLERS',
+    method: 'GET',
+    path: '/api/v1/admin/observatory/killers',
+    access: 'SESSION',
+    capability: 'OBS_FINANCE_READ',
+    kind: 'READ',
+    readAudit: 'FULL_ONLY',
+    disclosure: OBS_FINANCE_DISCLOSURE,
   },
   // ---- Wiki Studio (ENG-T6 section 6 M4, C1 5.2): a request to the curator, which re-verifies the signed payload itself ---------------------------------
   {

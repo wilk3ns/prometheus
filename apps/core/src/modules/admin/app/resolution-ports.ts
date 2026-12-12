@@ -164,7 +164,8 @@ export interface ProfileCorrectionPort {
 
 // ---- msg: a staff reply inside a takeover ------------------------------------------------------------------------------------------------------------
 export type HumanMessageOutcome =
-  | { readonly kind: 'SENT'; readonly messageId: string }
+  /** `delivery`: the student's linked Telegram chat got a queued push in the same transaction, or the reply is in the web thread only. */
+  | { readonly kind: 'SENT'; readonly messageId: string; readonly delivery: 'TELEGRAM_QUEUED' | 'WEB_ONLY' }
   /** The same `client_message_id` again: the message exists. */
   | { readonly kind: 'REPLAY'; readonly messageId: string }
   | { readonly kind: 'NOT_FOUND' }
@@ -194,7 +195,7 @@ export interface ApplicationOpsPort {
   closeIneligible(tx: TxScope, applicationId: string): Promise<ApplicationActionOutcome>;
   /**
    * Records the submission of an application on the student's behalf (the Stage 6 gates, the same WORM attestation). It requires that the STUDENT started the guided hand-over
-   * (`swap_locked_at`: the submission pack was generated): the platform never submits for a student who did not ask for it (docs/08 section 4, `signoff_consent_log`).
+   * (`swap_locked_at`: the submission pack was generated): the platform never submits for a student who did not ask for it. T6 interim for `signoff_consent_log` (TC ruling 2026-12-12); the predicate is replaced when the sign-off log lands.
    */
   markSubmitted(
     tx: TxScope,

@@ -1,17 +1,25 @@
 import type { TxScope } from '@prometheus/db';
 import { MailDeliveryError, type MailTransportPort } from '@prometheus/infra-ports/mail';
+import { isPermanentTelegramFailure } from '@prometheus/infra-ports/telegram';
 import { retryDelayMs } from '../domain/backoff.js';
 import { decideSend } from '../domain/gate.js';
+import {
+  STAFF_MESSAGE_PAYLOAD_KEY,
+  STAFF_MESSAGE_TEMPLATE,
+  telegramProviderMessageId,
+} from '../domain/staff-message.js';
 import { signUnsubscribeToken } from '../domain/unsubscribe-token.js';
 import { reportDeadRow, type DeadRowReporter } from './dead-row.js';
 import type {
   EnqueueRequest,
+  LinkedChatLookup,
   MsgIncident,
   MsgRowIncident,
   OutboxDeps,
   OutboxRow,
   OutboxStore,
   RenderedMail,
+  StudentTelegramSender,
 } from './ports.js';
 
 /** The marketing row a gate refused, or any row whose message could not be built, is terminal; a transient provider failure re-queues. */
@@ -20,6 +28,9 @@ export type DispatchOutcome = 'SENT' | 'SUPPRESSED' | 'FAILED' | 'REQUEUED' | 'B
 export interface DispatcherDeps extends OutboxDeps {
   readonly mail: MailTransportPort;
   readonly clock: { now(): Date };
+  /** The student bot (a staff message pushed to a linked chat) and the chat lookup it reads at send time. */
+  readonly telegram: StudentTelegramSender;
+  readonly chats: LinkedChatLookup;
   readonly appPublicOrigin: string;
   readonly unsubscribeKey: Buffer;
   readonly log: (event: Record<string, unknown>) => void;
@@ -136,6 +147,7 @@ export class OutboxDispatcher {
       this.d.log({ event: 'OUTBOX_SUPPRESSED', outboxId: row.id, reason: gate.reason });
       return 'SUPPRESSED';
     }
+    if (row.channel === 'TELEGRAM') return this.sendTelegram(row);
     if (row.channel !== 'EMAIL') return this.fail(row, 'CHANNEL_NOT_WIRED');
     const address = await this.addressOf(row);
     if (address.kind !== 'ADDRESS') return this.fail(row, address.kind);
@@ -170,6 +182,34 @@ export class OutboxDispatcher {
         await reportDeadRow(this.reporter, await store.hardBounce(row.id, this.d.clock.now()));
         return 'BOUNCED_HARD';
       }
+      return this.retryOrExhaust(row, 'SEND_TRANSIENT');
+    }
+  }
+
+  /**
+   * A staff message on the student's Telegram chat: the row names the stored message, the text is read (already scrubbed) and the chat is looked up NOW, so an unlinked student
+   * or an erased message dies as a dead row instead of reaching a stale chat. The text is sent verbatim. Telegram has no idempotency key: a crash between the send and `markSent`
+   * can deliver twice, which the lease bounds (accepted). The provider id keeps the row and Telegram's message id, never the chat.
+   */
+  private async sendTelegram(row: OutboxRow): Promise<DispatchOutcome> {
+    if (row.templateKey !== STAFF_MESSAGE_TEMPLATE) return this.fail(row, 'CHANNEL_NOT_WIRED');
+    const messageId = row.payload[STAFF_MESSAGE_PAYLOAD_KEY];
+    if (row.applicantId === null || messageId === undefined) return this.fail(row, 'RECIPIENT_GONE');
+    const chat = await this.d.chats.findChatByApplicant(row.applicantId);
+    if (chat === null) return this.fail(row, 'TELEGRAM_UNLINKED');
+    const text = await this.d.store.staffMessageText(row.applicantId, messageId);
+    if (text === null) return this.fail(row, 'SOURCE_ERASED');
+    try {
+      const sent = await this.d.telegram.send(chat.chatId, text);
+      await this.d.store.markSent(
+        row.id,
+        telegramProviderMessageId(row.id, sent.messageId),
+        this.d.clock.now(),
+      );
+      return 'SENT';
+    } catch (error) {
+      // a 403 (blocked) or a 400/404 can never succeed; 429, 5xx and a network failure back off like any transient failure
+      if (isPermanentTelegramFailure(error)) return this.fail(row, 'TELEGRAM_REFUSED');
       return this.retryOrExhaust(row, 'SEND_TRANSIENT');
     }
   }

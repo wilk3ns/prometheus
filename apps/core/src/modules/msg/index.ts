@@ -35,6 +35,8 @@ export type {
   PurgeCounts,
   StaleReceiptGroup,
   RecipientHasher,
+  LinkedChatLookup,
+  StudentTelegramSender,
   RenderInput,
   RenderResult,
   SealingPort,
@@ -47,6 +49,13 @@ export { signUnsubscribeToken } from './domain/unsubscribe-token.js';
 export { KyselyOutboxStore } from './infra/kysely-outbox-store.js';
 export { AesGcmSealing } from './infra/aes-seal.js';
 export { HmacRecipientHasher } from './infra/hmac-hasher.js';
+export { enqueueStaffMessageIn } from './infra/staff-message-outbox.js';
+export {
+  STAFF_MESSAGE_PAYLOAD_KEY,
+  STAFF_MESSAGE_TEMPLATE,
+  telegramRecipientRef,
+  type StaffDelivery,
+} from './domain/staff-message.js';
 export { emailRoutes } from './http/routes.js';
 export { telegramRoutes } from './http/telegram-routes.js';
 export { TelegramBot, type TelegramBotDeps, type UpdateOutcome } from './app/telegram-service.js';

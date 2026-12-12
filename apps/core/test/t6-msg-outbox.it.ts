@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { asTxScope, runTx } from '@prometheus/db';
 import { adminSql } from '@prometheus/db/testing';
+import { TelegramApiError } from '@prometheus/infra-ports/telegram';
 import { MailDeliveryError, type MailTransportPort, type OutboundMail } from '@prometheus/infra-ports/mail';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import {
@@ -19,6 +20,7 @@ import {
   signSvix,
   signUnsubscribeToken,
   type EnqueueRequest,
+  enqueueStaffMessageIn,
   type MsgIncident,
   type TemplateRenderer,
 } from '../src/modules/msg/index.js';
@@ -82,6 +84,11 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
       return { providerMessageId };
     },
   };
+  /** The student bot, as the dispatcher sees it: what it was asked to send, and how it answers. */
+  const tgSent: Array<{ chatId: bigint; text: string }> = [];
+  let tgBehaviour: 'OK' | 'TRANSIENT' | 'BLOCKED' = 'OK';
+  const chatOf = new Map<string, bigint>();
+  const STAFF_ADMIN = '00000000-0000-4000-8000-0000000000b7';
   const stamped: Array<{ orderId: string; recipients: number }> = [];
   const fallbacks: string[] = [];
   const applicants: string[] = [];
@@ -106,6 +113,22 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
       sealing,
       ids,
       mail,
+      telegram: {
+        send: (chatId, text) => {
+          if (tgBehaviour === 'TRANSIENT')
+            return Promise.reject(new TelegramApiError('down', { status: 503 }));
+          if (tgBehaviour === 'BLOCKED')
+            return Promise.reject(new TelegramApiError('blocked', { status: 403 }));
+          tgSent.push({ chatId, text });
+          return Promise.resolve({ messageId: 4242 });
+        },
+      },
+      chats: {
+        findChatByApplicant: (id) => {
+          const chatId = chatOf.get(id);
+          return Promise.resolve(chatId === undefined ? null : { chatId });
+        },
+      },
       clock: systemClock,
       appPublicOrigin: 'https://app.example.test',
       unsubscribeKey: unsubKey,
@@ -135,8 +158,9 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
   afterAll(async () => {
     for (const id of applicants)
       adminSql(
-        `SET session_replication_role = replica; DELETE FROM msg.outbox WHERE applicant_id = '${id}'; DELETE FROM identity.consent_record WHERE applicant_id = '${id}'; DELETE FROM identity.applicant WHERE id = '${id}'`,
+        `SET session_replication_role = replica; DELETE FROM msg.conversation_message WHERE applicant_id = '${id}'; DELETE FROM msg.conversation_thread WHERE applicant_id = '${id}'; DELETE FROM msg.outbox WHERE applicant_id = '${id}'; DELETE FROM identity.consent_record WHERE applicant_id = '${id}'; DELETE FROM identity.applicant WHERE id = '${id}'`,
       );
+    adminSql(`DELETE FROM ops.admin_user WHERE id = '${STAFF_ADMIN}'`);
     adminSql(
       `DELETE FROM msg.email_suppression WHERE reason IN ('HARD_BOUNCE','COMPLAINT') AND created_at > now() - interval '1 hour'`,
     );
@@ -1220,5 +1244,99 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
     expect(
       adminSql(`SELECT count(*) FROM identity.consent_record WHERE applicant_id = '${a}' AND NOT granted`),
     ).toBe('1');
+  });
+  describe("[T6-M-C3][P4a Q3] a staff message on the student's Telegram chat", () => {
+    /** An applicant with a staff message in an active takeover and its outbox row, queued exactly as the ops-api queues it. */
+    const staffMessage = async (
+      text: string,
+      linked = true,
+    ): Promise<{ applicant: string; key: string; chat: bigint }> => {
+      const applicant_ = applicant(`staff.${randomUUID().slice(0, 8)}@example.test`);
+      const chat = BigInt(8_000_000_000 + Math.floor(Math.random() * 900_000_000));
+      adminSql(
+        `INSERT INTO ops.admin_user (id, email, display_name, role) VALUES ('${STAFF_ADMIN}', 'staff.it@example.test', 'Staff IT', 'STUDENT_SUPPORT') ON CONFLICT (id) DO NOTHING;
+         UPDATE identity.applicant SET telegram_chat_id = ${chat}, telegram_linked_at = now() WHERE id = '${applicant_}'`,
+      );
+      const thread = randomUUID();
+      const message = randomUUID();
+      adminSql(
+        `INSERT INTO msg.conversation_thread (id, applicant_id, human_takeover_active, takeover_started_at, takeover_reason_code) VALUES ('${thread}', '${applicant_}', true, now(), 'STUDENT_REQUEST');
+         INSERT INTO msg.conversation_message (id, thread_id, applicant_id, channel, direction, content_scrubbed, admin_user_id, idempotency_key)
+         VALUES ('${message}', '${thread}', '${applicant_}', 'OPS_CONSOLE', 'OUTBOUND_HUMAN', '${text}', '${STAFF_ADMIN}', 'ops:${message}')`,
+      );
+      await runTx(h.runtime.db, 'DEFAULT', (trx) =>
+        enqueueStaffMessageIn(
+          asTxScope(trx),
+          { ids, hasher },
+          { applicantId: applicant_, conversationMessageId: message },
+        ),
+      );
+      if (linked) chatOf.set(applicant_, chat);
+      return { applicant: applicant_, key: `staff-tg:${message}`, chat };
+    };
+
+    it('[send] the stored, scrubbed text goes verbatim to the chat the account is linked to NOW; the provider id keeps the row and the Bot API message id, never the chat; sent once', async () => {
+      const m = await staffMessage('Please upload your transcript by Friday.');
+      tgSent.length = 0;
+      await drain();
+      expect(tgSent.filter((t) => t.chatId === m.chat).map((t) => t.text)).toEqual([
+        'Please upload your transcript by Friday.',
+      ]);
+      expect(status(m.key)).toBe('SENT');
+      const providerId = field(m.key, 'provider_message_id');
+      expect(providerId).toMatch(/^tg:[0-9a-f-]{36}:4242$/);
+      expect(providerId).not.toContain(String(m.chat));
+      tgSent.length = 0;
+      await drain();
+      expect(tgSent).toEqual([]);
+    });
+
+    it('[unlinked at send time] the chat was unlinked between enqueue and send: the row is FAILED / TELEGRAM_UNLINKED and nothing is sent', async () => {
+      const m = await staffMessage('too late', false);
+      tgSent.length = 0;
+      await drain();
+      expect([status(m.key), field(m.key, 'last_error_code')]).toEqual(['FAILED', 'TELEGRAM_UNLINKED']);
+      expect(tgSent).toEqual([]);
+    });
+
+    it('[transient] a 5xx re-queues with backoff and then sends the same text; [blocked] a 403 is terminal (TELEGRAM_REFUSED), not retried', async () => {
+      const m = await staffMessage('retry me');
+      tgBehaviour = 'TRANSIENT';
+      await drain();
+      expect([status(m.key), field(m.key, 'last_error_code')]).toEqual(['QUEUED', 'SEND_TRANSIENT']);
+      tgBehaviour = 'OK';
+      tgSent.length = 0;
+      adminSql(`UPDATE msg.outbox SET next_attempt_at = now() WHERE idempotency_key = '${m.key}'`);
+      await drain();
+      expect(status(m.key)).toBe('SENT');
+      expect(tgSent.map((t) => t.text)).toContain('retry me');
+      const blocked = await staffMessage('blocked student');
+      tgBehaviour = 'BLOCKED';
+      await drain();
+      tgBehaviour = 'OK';
+      expect([status(blocked.key), field(blocked.key, 'last_error_code')]).toEqual([
+        'FAILED',
+        'TELEGRAM_REFUSED',
+      ]);
+    });
+
+    it('[source gone] a message that no longer exists is FAILED / SOURCE_ERASED; an outbox TELEGRAM row of any other template is FAILED / CHANNEL_NOT_WIRED', async () => {
+      const m = await staffMessage('erased soon');
+      adminSql(
+        `SET session_replication_role = replica; DELETE FROM msg.conversation_message WHERE applicant_id = '${m.applicant}'`,
+      );
+      const other = applicant(`other.${randomUUID().slice(0, 8)}@example.test`);
+      chatOf.set(other, 9_100_000_001n);
+      const key = `test:${randomUUID()}`;
+      adminSql(
+        `INSERT INTO msg.outbox (id, idempotency_key, applicant_id, channel, purpose, recipient_hmac, template_key, locale, payload_json, next_attempt_at)
+         VALUES ('${randomUUID()}', '${key}', '${other}', 'TELEGRAM', 'TRANSACTIONAL', '${'c'.repeat(64)}', 'msg.portal_check_reminder', 'en', '{}'::jsonb, now())`,
+      );
+      tgSent.length = 0;
+      await drain();
+      expect([status(m.key), field(m.key, 'last_error_code')]).toEqual(['FAILED', 'SOURCE_ERASED']);
+      expect([status(key), field(key, 'last_error_code')]).toEqual(['FAILED', 'CHANNEL_NOT_WIRED']);
+      expect(tgSent).toEqual([]);
+    });
   });
 });

@@ -10,7 +10,6 @@ import {
 import {
   ADMIN_ROUTES,
   ART9_ROLES,
-  CAPABILITIES_WITHOUT_ROUTE_YET,
   PENDING_STEP_UP_CAPABILITIES,
   namedCapabilities,
   tableViolations,
@@ -102,7 +101,7 @@ describe('[T6-M-C3][M3] payloads and the table rows of the M3 routes', () => {
     expect(
       ResolveOpsReviewInput.safeParse({ decision: 'CLOSE_INELIGIBLE', note_code: 'STUDENT_REQUEST' }).success,
     ).toBe(true);
-    // a RETRY of the resolution is not a value of the enum: it has no path in the ops-api (UPSTREAM), so it cannot be asked for
+    // a RETRY of the resolution is not a value of the enum: it is deferred to T7 `ops:re-resolve` (TC-10 M-3), so it cannot be asked for
     expect(
       ResolveOpsReviewInput.safeParse({ decision: 'RETRY_RESOLUTION', note_code: 'STUDENT_REQUEST' }).success,
     ).toBe(false);
@@ -117,17 +116,7 @@ describe('[T6-M-C3][M3] payloads and the table rows of the M3 routes', () => {
     expect(ChecklistWaiveInput.safeParse({ waiver_code: 'free text' }).success).toBe(false);
   });
 
-  it('PINNED PROGRESS: exactly the capabilities of M7 and M8 still wait for a route (every M3 capability has one, and namedCapabilities agrees)', () => {
-    expect(Object.keys(CAPABILITIES_WITHOUT_ROUTE_YET).sort()).toEqual(
-      [
-        'FEEDBACK_COMMENT_REDACT',
-        'LG_AGGREGATE_READ',
-        'LG_FULL_READ',
-        'LG_LOOP_WORK',
-        'OBS_CORE_READ',
-        'OBS_FINANCE_READ',
-      ].sort(),
-    );
+  it('every M3 capability has a route, and namedCapabilities agrees (the close-out pin of the whole catalogue is in t6-mc3-p4b-intelligence)', () => {
     const named = namedCapabilities(ADMIN_ROUTES);
     for (const key of [
       'APPLICANT_360_READ',

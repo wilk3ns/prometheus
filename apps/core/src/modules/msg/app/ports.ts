@@ -16,6 +16,19 @@ export interface RecipientHasher {
   hash(email: string): string;
 }
 
+/**
+ * The student bot as the outbox dispatcher sees it: one verbatim text to one chat. Composed from the STUDENT bot only (never the send-only ops alert bot, SEC-05.3): a
+ * student's reply must not leave through the channel that carries engineering alerts.
+ */
+export interface StudentTelegramSender {
+  send(chatId: bigint, text: string): Promise<{ readonly messageId: number }>;
+}
+
+/** The chat a live account is linked to NOW (`null`: unlinked or being deleted); read at send time, never stored on the outbox row. */
+export interface LinkedChatLookup {
+  findChatByApplicant(applicantId: string): Promise<{ readonly chatId: bigint } | null>;
+}
+
 export interface EnqueueRequest {
   /** Stable per message: a replay of the enqueue (a retried settlement) inserts nothing. */
   readonly idempotencyKey: string;
@@ -134,6 +147,8 @@ export interface OutboxStore {
   gateFacts(
     row: OutboxRow,
   ): Promise<{ readonly latestMarketingConsent: boolean | null; readonly emailSuppressed: boolean }>;
+  /** The stored, scrubbed text of one staff message of this applicant (`null`: gone, e.g. erased, or another applicant's). */
+  staffMessageText(applicantId: string, conversationMessageId: string): Promise<string | null>;
   markSent(id: string, providerMessageId: string, now: Date): Promise<void>;
   /** Transactional with the group check: a suppressed row can be the last live row of a critical group (TC-25 R-1). */
   markSuppressed(id: string, reason: string, now: Date): Promise<DeadRowResult>;

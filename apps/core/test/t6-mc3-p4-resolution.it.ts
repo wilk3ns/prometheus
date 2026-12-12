@@ -8,6 +8,7 @@ import { auditCountOf, auditText, openRouteHarness, type RouteHarness } from './
 import { M3_EMAIL_LOCAL, M3_NAME, M3Fixtures } from './support/m3-fixtures.js';
 import { fileClock, retireStateSince } from './support/it-isolation.js';
 import { restoreRolePermissions } from './support/step-up-it.js';
+import { IT_RECIPIENT_HASHER } from './support/ops-api-it.js';
 import { RefusalCounters } from '../src/modules/admin/index.js';
 import { TicketIncidentSink } from '../src/modules/ops/index.js';
 
@@ -325,6 +326,87 @@ describe('[T6-M-C3][M3] POST /documents/:docId/override, /applicants/:id/message
         h.it$.db,
       );
       expect(rows(s.id)).toBe('OUTBOUND_HUMAN|OPS_CONSOLE|x');
+    });
+
+    describe('the Telegram push (architect ruling P4a Q3, docs/08 Module 3 "delivered seamlessly")', () => {
+      const outbox = (applicantId: string): string =>
+        q(
+          `SELECT coalesce(string_agg(channel || '|' || purpose || '|' || recipient_role || '|' || template_key || '|' || locale || '|' || status, ';'), 'none') FROM msg.outbox WHERE applicant_id = '${applicantId}'`,
+        );
+      const linked = (language = 'en'): { id: string; chat: string } => {
+        const s = fx.student();
+        // a chat id no other test row holds (the column is unique)
+        const chat = String(7_000_000_000 + Math.floor(Math.random() * 1_000_000_000));
+        q(
+          `UPDATE identity.applicant SET telegram_chat_id = ${chat}, telegram_linked_at = now(), preferred_language = '${language}' WHERE id = '${s.id}'`,
+        );
+        fx.thread(s.id, true);
+        return { id: s.id, chat };
+      };
+
+      it('a linked student gets ONE outbox row in the same transaction: TELEGRAM / TRANSACTIONAL, template staff.message, the student locale, a payload that names the message and holds no text, the keyed HMAC of the chat; a replay queues nothing', async () => {
+        const { id, chat } = linked('ru');
+        const body = { client_message_id: randomUUID(), content: 'Please upload the transcript today.' };
+        const res = await send('OPS_MANAGER', id, body);
+        expect([res.status, res.body['delivery']], JSON.stringify(res.body)).toEqual([
+          201,
+          'TELEGRAM_QUEUED',
+        ]);
+        const messageId = String(res.body['message_id']);
+        expect(outbox(id)).toBe('TELEGRAM|TRANSACTIONAL|APPLICANT|staff.message|ru|QUEUED');
+        const row = q(
+          `SELECT idempotency_key || '|' || payload_json::text || '|' || recipient_hmac FROM msg.outbox WHERE applicant_id = '${id}'`,
+        );
+        expect(row).toBe(
+          `staff-tg:${messageId}|{"conversation_message_id": "${messageId}"}|${IT_RECIPIENT_HASHER.hash(`telegram:${chat}`)}`,
+        );
+        // no text and no chat id anywhere on the row
+        const whole = q(`SELECT o::text FROM msg.outbox o WHERE applicant_id = '${id}'`);
+        expect(whole).not.toContain('transcript');
+        expect(whole).not.toContain(chat);
+        const again = await send('OPS_MANAGER', id, body);
+        expect([again.status, again.body['replay'], again.body['delivery']]).toEqual([200, true, null]);
+        expect(Number(q(`SELECT count(*) FROM msg.outbox WHERE applicant_id = '${id}'`))).toBe(1);
+        // control: a second, different message is a second row
+        expect(
+          (await send('OPS_MANAGER', id, { client_message_id: randomUUID(), content: 'ok' })).status,
+        ).toBe(201);
+        expect(Number(q(`SELECT count(*) FROM msg.outbox WHERE applicant_id = '${id}'`))).toBe(2);
+      });
+
+      it('an unlinked student, and a linked one whose deletion was requested, get no row: the reply is WEB_ONLY', async () => {
+        const unlinked = fx.student();
+        fx.thread(unlinked.id, true);
+        const res = await send('OPS_MANAGER', unlinked.id, {
+          client_message_id: randomUUID(),
+          content: 'hi',
+        });
+        expect([res.status, res.body['delivery']]).toEqual([201, 'WEB_ONLY']);
+        expect(outbox(unlinked.id)).toBe('none');
+        const leaving = linked();
+        q(`UPDATE identity.applicant SET deletion_requested_at = now() WHERE id = '${leaving.id}'`);
+        const out = await send('OPS_MANAGER', leaving.id, { client_message_id: randomUUID(), content: 'hi' });
+        expect([out.status, out.body['delivery']]).toEqual([201, 'WEB_ONLY']);
+        expect(outbox(leaving.id)).toBe('none');
+      });
+
+      it('an audit row that cannot be written rolls the message AND the outbox row back (one transaction): 0 and 0; the same request succeeds once the fault is gone', async () => {
+        const { id } = linked();
+        q(`CREATE OR REPLACE FUNCTION ops.it_refuse_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'it: audit refused'; END $$;
+           CREATE TRIGGER trg_it_refuse_audit BEFORE INSERT ON ops.admin_audit_log FOR EACH ROW WHEN (NEW.target_id = '${id}') EXECUTE FUNCTION ops.it_refuse_audit()`);
+        const body = { client_message_id: randomUUID(), content: 'will not survive' };
+        try {
+          const failed = await send('OPS_MANAGER', id, body);
+          expect(failed.status).toBeGreaterThanOrEqual(500);
+        } finally {
+          q(`DROP TRIGGER trg_it_refuse_audit ON ops.admin_audit_log; DROP FUNCTION ops.it_refuse_audit()`);
+        }
+        expect(rows(id)).toBe('none');
+        expect(outbox(id)).toBe('none');
+        const retry = await send('OPS_MANAGER', id, body);
+        expect([retry.status, retry.body['delivery']]).toEqual([201, 'TELEGRAM_QUEUED']);
+        expect(Number(q(`SELECT count(*) FROM msg.outbox WHERE applicant_id = '${id}'`))).toBe(1);
+      });
     });
 
     it('WIKI_EDITOR and FINANCE_ANALYST are 403, and a body outside the strict schema is 400', async () => {

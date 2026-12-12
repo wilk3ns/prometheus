@@ -47,6 +47,20 @@ export {
   type ProfileCorrectionPort,
   type ResolutionPorts,
 } from './app/resolution-ports.js';
+export { FeedbackLoopService } from './app/feedback-loop-service.js';
+export { LookingGlassService, ObservatoryService } from './app/intelligence-services.js';
+export type {
+  CommentRedactionPort,
+  FeedbackAggregatePort,
+  FeedbackEventPort,
+  FeedbackStreamPort,
+  IntelligencePorts,
+  ObservatoryReadPort,
+} from './app/intelligence-ports.js';
+export { KyselyLookingGlassK5Reader } from './infra/kysely-looking-glass-k5-reader.js';
+export { KyselyLookingGlassFullReader } from './infra/kysely-looking-glass-full-reader.js';
+export { KyselyObservatoryK5Reader } from './infra/kysely-observatory-k5-reader.js';
+export { KyselyObservatoryFullReader } from './infra/kysely-observatory-full-reader.js';
 export { StepUpPreflight } from './app/step-up-preflight.js';
 export { WikiRequestService } from './app/wiki-request-service.js';
 export type { CrawlerPolicyEnv } from '@prometheus/kernel';

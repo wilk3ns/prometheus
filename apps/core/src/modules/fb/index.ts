@@ -19,6 +19,7 @@ export type {
   StoredFeedback,
   SubjectOwnershipPort,
 } from './app/ports.js';
+export { KyselyFeedbackLoop } from './infra/kysely-feedback-loop.js';
 export { KyselyCommentModeration } from './infra/kysely-comment-moderation.js';
 export { KyselyFeedbackStore } from './infra/kysely-feedback-store.js';
 export { KyselySacredFacts, KyselySubjectOwnership } from './infra/kysely-sacred-facts.js';

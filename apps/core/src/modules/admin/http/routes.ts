@@ -10,6 +10,7 @@ import { stepUpHandler } from './handler-kit.js';
 import { controlHandlers, type ControlHandlerDeps } from './routes-control.js';
 import { economicsHandlers, type EconomicsHandlerDeps } from './routes-economics.js';
 import { inboxHandlers, type InboxHandlerDeps } from './routes-inbox.js';
+import { intelligenceHandlers, type IntelligenceHandlerDeps } from './routes-intelligence.js';
 import { moneyHandlers, type MoneyHandlerDeps } from './routes-money.js';
 import { resolutionHandlers, type ResolutionHandlerDeps } from './routes-resolution.js';
 import { studioHandlers, type StudioHandlerDeps } from './routes-studio.js';
@@ -19,6 +20,7 @@ export interface AdminHandlerDeps
     ControlHandlerDeps,
     EconomicsHandlerDeps,
     InboxHandlerDeps,
+    IntelligenceHandlerDeps,
     MoneyHandlerDeps,
     ResolutionHandlerDeps,
     StudioHandlerDeps {
@@ -41,6 +43,7 @@ export function adminHandlers(
     ...controlHandlers(d),
     ...economicsHandlers(d),
     ...inboxHandlers(d),
+    ...intelligenceHandlers(d),
     ...moneyHandlers(d),
     ...resolutionHandlers(d),
     ...studioHandlers(d),

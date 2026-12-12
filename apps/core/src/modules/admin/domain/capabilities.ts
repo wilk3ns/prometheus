@@ -127,17 +127,11 @@ export const ROUTE_CAPABILITIES: readonly CapabilityEntry[] = [
 
 /**
  * The capabilities no route of the table names YET, each with the milestone that adds its route (deviation #7: a catalogue entry without a route is a decision, not a
- * leftover). A unit test requires this list to be EXACTLY the catalogue minus the capabilities the table names: a route that lands removes its entry here, and a route
- * that disappears cannot leave its capability silently ungated.
+ * leftover). Empty since M-C3 part 4b: M7 and M8 landed the last six, so every one of the 45 capabilities gates a route. A unit test pins it empty AND requires it to be EXACTLY
+ * the catalogue minus the capabilities the table names: a capability that gains a catalogue entry before its route must be listed here with its milestone, and a route that
+ * disappears cannot leave its capability silently ungated.
  */
-export const CAPABILITIES_WITHOUT_ROUTE_YET: Readonly<Record<string, string>> = {
-  FEEDBACK_COMMENT_REDACT: 'M7 Looking Glass readers (the API wrapper exists, 0020; the route is M7)',
-  LG_AGGREGATE_READ: 'M7 Looking Glass readers',
-  LG_FULL_READ: 'M7 Looking Glass readers',
-  LG_LOOP_WORK: 'M7 Looking Glass readers',
-  OBS_CORE_READ: 'M8 Attention Observatory readers',
-  OBS_FINANCE_READ: 'M8 Attention Observatory readers',
-};
+export const CAPABILITIES_WITHOUT_ROUTE_YET: Readonly<Record<string, string>> = {};
 
 /** The 45 capabilities, sorted by key (the order the database boot read uses). */
 export const CAPABILITY_CATALOGUE: readonly CapabilityEntry[] = [

@@ -140,10 +140,10 @@ describe('[T6-M-C3][M3] POST /applications/:id/{resolve-ops-review,unlock-disput
   });
 
   describe('mark-submitted', () => {
-    const ready = (swapLocked: boolean, itemStatus = 'VALIDATED') => {
+    const ready = (swapLocked: boolean, itemStatus = 'VALIDATED', status = 'READY_TO_SUBMIT') => {
       const s = fx.student();
       const group = fx.slotGroup(s.id, 'TRANSCRIPT_OF_RECORDS');
-      const app = fx.application(s.id, { status: 'READY_TO_SUBMIT', swapLocked });
+      const app = fx.application(s.id, { status, swapLocked });
       fx.checklistItem(app.id, group, { status: itemStatus });
       return { s, app };
     };
@@ -170,6 +170,7 @@ describe('[T6-M-C3][M3] POST /applications/:id/{resolve-ops-review,unlock-disput
       expect(attestations(app.orderId)).toBe(1);
       const audit = auditText('APPLICATION_MARKED_SUBMITTED', app.id);
       expect(audit).not.toContain('PORTAL-77881');
+      expect(audit).toContain('STUDENT_HANDOVER_STARTED');
       // a second call finds a submitted application: 409, no second attestation
       expect((await h.post('SUPER_ADMIN', `${base}/${app.id}/mark-submitted`, note)).status).toBe(409);
       expect(attestations(app.orderId)).toBe(1);
@@ -180,6 +181,15 @@ describe('[T6-M-C3][M3] POST /applications/:id/{resolve-ops-review,unlock-disput
       const res = await h.post('OPS_MANAGER', `${base}/${app.id}/mark-submitted`, note);
       expect([res.status, res.body['code']]).toEqual([409, 'STATE_CONFLICT']);
       expect(status(app.id)).toBe('READY_TO_SUBMIT');
+      expect(attestations(app.orderId)).toBe(0);
+      expect(auditCountOf('APPLICATION_MARKED_SUBMITTED', app.id)).toBe(0);
+    });
+
+    it('control: from COLLECTING_DOCS with every item validated but no hand-over the answer is the same 409: status unchanged, 0 STAGE6_SUBMITTED rows, 0 audit rows', async () => {
+      const { app } = ready(false, 'VALIDATED', 'COLLECTING_DOCS');
+      const res = await h.post('OPS_MANAGER', `${base}/${app.id}/mark-submitted`, note);
+      expect([res.status, res.body['code']]).toEqual([409, 'STATE_CONFLICT']);
+      expect(status(app.id)).toBe('COLLECTING_DOCS');
       expect(attestations(app.orderId)).toBe(0);
       expect(auditCountOf('APPLICATION_MARKED_SUBMITTED', app.id)).toBe(0);
     });

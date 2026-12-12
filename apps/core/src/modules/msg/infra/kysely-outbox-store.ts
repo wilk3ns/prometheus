@@ -168,6 +168,15 @@ export class KyselyOutboxStore implements OutboxStore, DeliveryStore {
     };
   }
 
+  async staffMessageText(applicantId: string, conversationMessageId: string): Promise<string | null> {
+    const r = await sql<{ content_scrubbed: string }>`
+      SELECT content_scrubbed FROM msg.conversation_message
+       WHERE id = ${conversationMessageId}::uuid AND applicant_id = ${applicantId}::uuid AND direction = 'OUTBOUND_HUMAN'`.execute(
+      this.db,
+    );
+    return r.rows[0]?.content_scrubbed ?? null;
+  }
+
   async markSent(id: string, providerMessageId: string, now: Date): Promise<void> {
     await sql`UPDATE msg.outbox SET status = 'SENT', provider_message_id = ${providerMessageId}, sent_at = ${now}, next_attempt_at = NULL,
                 last_error_code = NULL WHERE id = ${id}::uuid AND status = 'SENDING'`.execute(this.db);

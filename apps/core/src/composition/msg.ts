@@ -33,6 +33,8 @@ import {
   type ReceiptAlarm,
   type ConsentLedgerHook,
   type CounselorTurnPort,
+  type LinkedChatLookup,
+  type StudentTelegramSender,
 } from '../modules/msg/index.js';
 import { incidentKey, type Incident, type IncidentSinkPort } from '../modules/ops/index.js';
 import { toKysely } from '@prometheus/db';
@@ -66,6 +68,20 @@ export function receiptAlarmHandler(incidents: IncidentSinkPort): (alarm: Receip
     await incidents.raise(receiptAlarmIncident(alarm));
     if (alarm.level === 'P0')
       await incidents.resolve(incidentKey('RECEIPT_AGE', alarm.groupKey, 'P1'), 'ESCALATED');
+  };
+}
+
+/**
+ * What the outbox dispatcher pushes a staff message through: the STUDENT bot (`adapters.telegram`) and the chat the account is linked to now. The send-only ops alert bot is not
+ * reachable from here: a student's reply must never leave through the channel that carries engineering alerts (SEC-05.3).
+ */
+export function staffPushChannel(
+  adapters: Pick<CoreAdapters, 'telegram'>,
+  chats: LinkedChatLookup,
+): { readonly telegram: StudentTelegramSender; readonly chats: LinkedChatLookup } {
+  return {
+    telegram: { send: (chatId, text) => adapters.telegram.sendMessage(chatId, text) },
+    chats,
   };
 }
 
@@ -231,6 +247,7 @@ export async function wireMsg(deps: {
       sealing,
       ids,
       mail: adapters.mail,
+      ...staffPushChannel(adapters, telegramAccounts),
       clock,
       appPublicOrigin: deps.config.appPublicOrigin,
       unsubscribeKey,

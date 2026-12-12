@@ -33,6 +33,10 @@ import {
   KyselyCrawlerAdminReader,
   KyselyEconomicsReader,
   KyselyApplicant360Reader,
+  KyselyLookingGlassFullReader,
+  KyselyLookingGlassK5Reader,
+  KyselyObservatoryFullReader,
+  KyselyObservatoryK5Reader,
   KyselyBreakGlassStore,
   KyselyStudioReader,
   KyselyTicketStore,
@@ -41,14 +45,17 @@ import {
   KyselyRolePermissionStore,
   RefusalCounters,
   type BreakGlassPort,
+  type IntelligencePorts,
   type MoneyOpsPorts,
   type ResolutionPorts,
   type SecurityEvent,
   type SecurityEventSink,
 } from '../modules/admin/index.js';
+import { KyselyCommentModeration, KyselyFeedbackLoop } from '../modules/fb/index.js';
 import { KyselyBreakerClear } from '../modules/econ/index.js';
 import { TicketIncidentSink, type IncidentSinkPort } from '../modules/ops/index.js';
-import { KyselyHumanMessages, KyselyThreadTakeover } from '../modules/msg/index.js';
+import { HmacRecipientHasher, KyselyHumanMessages, KyselyThreadTakeover } from '../modules/msg/index.js';
+import { readRecipientHmacKey } from './msg-secrets.js';
 
 export interface OpsApiRuntime extends BuiltOpsApp {
   readonly db: Database;
@@ -118,6 +125,21 @@ export function composeMoneyOps(d: {
 }
 
 /**
+ * The M7 / M8 side: the four readers of the Looking Glass and the Observatory (a K5 and a FULL one each: the service picks by the caller's disclosure) and the fb module's loop
+ * actions. Built ONCE for the process and for the integration tests.
+ */
+export function composeIntelligence(): IntelligencePorts {
+  return {
+    lookingGlassK5: new KyselyLookingGlassK5Reader(),
+    lookingGlassFull: new KyselyLookingGlassFullReader(),
+    observatoryK5: new KyselyObservatoryK5Reader(),
+    observatoryFull: new KyselyObservatoryFullReader(),
+    feedbackEvents: new KyselyFeedbackLoop(),
+    moderation: new KyselyCommentModeration(),
+  };
+}
+
+/**
  * The owning modules' side of the M3 routes (student 360, document override, profile correction, staff messages, application actions, dispute unlock), built ONCE for the process and
  * for the integration tests. Each adapter runs INSIDE the admin transaction. `blobs` is the vault object store, when the process has one: without it the break-glass document
  * view answers `download_url: null` (its facts are still audited and served). `digester` seals the Stage 6 attestation an operator's `mark-submitted` appends.
@@ -127,6 +149,8 @@ export function composeResolutionOps(d: {
   readonly ids: IdGen;
   readonly now: () => Date;
   readonly digester: FieldDigester;
+  /** Keys the recipient identifier of a staff message pushed to the student's Telegram chat. */
+  readonly recipientHasher: HmacRecipientHasher;
   readonly log: (event: Record<string, unknown>) => void;
   readonly blobs?: VaultBlobStorePort;
 }): { readonly resolution: ResolutionPorts; readonly grants: BreakGlassPort } {
@@ -137,7 +161,7 @@ export function composeResolutionOps(d: {
       documents: new KyselyDocumentAdmin(d.now),
       documentLinks: d.blobs === undefined ? undefined : new VaultDocumentLinks(d.blobs),
       profiles: new KyselyProfileCorrection(),
-      messages: new KyselyHumanMessages(d.ids),
+      messages: new KyselyHumanMessages(d.ids, d.recipientHasher),
       applications: new KyselyApplicationOps(new KyselyStage6Store(d.db, d.ids, d.now, d.digester)),
       disputes: new KyselyDisputeUnlock(d.log),
     },
@@ -190,11 +214,13 @@ export async function openOpsApi(config: OpsApiConfig, secrets: SecretsPort): Pr
     economics: new KyselyEconomicsReader(),
     tickets: new KyselyTicketStore(),
     studio: new KyselyStudioReader(),
+    intelligence: composeIntelligence(),
     ...composeResolutionOps({
       db,
       ids,
       now: () => clock.now(),
       digester: new FieldDigester(await secrets.getSecret('compliance_digest_key')),
+      recipientHasher: new HmacRecipientHasher(await readRecipientHmacKey(secrets)),
       log: logLine,
     }),
     money: composeMoneyOps({

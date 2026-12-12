@@ -12,8 +12,11 @@ import {
   DocumentBreakGlassService,
   DocumentOverrideService,
   ProfileCorrectionService,
+  FeedbackLoopService,
   FlagService,
   InboxService,
+  LookingGlassService,
+  ObservatoryService,
   ManualRefundService,
   OrderOpsService,
   PromoMintService,
@@ -35,6 +38,7 @@ import {
   type CrawlerPolicyEnv,
   type CuratorInboxPort,
   type FeatureFlagPort,
+  type IntelligencePorts,
   type MoneyOpsPorts,
   type PortalHealthReadPort,
   type RefundApprovalPort,
@@ -76,6 +80,8 @@ export interface OpsAppDeps {
   readonly resolution: ResolutionPorts;
   /** M3: the break-glass grants (`ops.break_glass_grant`, owned by the admin plane). */
   readonly grants: BreakGlassPort;
+  /** M7 / M8: the Looking Glass and the Observatory readers (K5 and FULL) and the loop actions on a feedback event. */
+  readonly intelligence: IntelligencePorts;
   /** `publicBaseDomain` and the local fixture hosts: the COMM-ARCH-T6-OPTION-B host policy reads both. */
   readonly crawlerPolicy: CrawlerPolicyEnv;
   readonly events: SecurityEventSink;
@@ -159,6 +165,16 @@ export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
       profileCorrection: new ProfileCorrectionService(deps.resolution.profiles),
       applicantMessages: new ApplicantMessageService(deps.resolution.messages),
       applicationOps: new ApplicationOpsService(deps.resolution.applications, deps.resolution.disputes),
+      lookingGlass: new LookingGlassService(
+        deps.intelligence.lookingGlassK5,
+        deps.intelligence.lookingGlassFull,
+      ),
+      observatory: new ObservatoryService(deps.intelligence.observatoryK5, deps.intelligence.observatoryFull),
+      feedbackLoop: new FeedbackLoopService(
+        deps.intelligence.feedbackEvents,
+        deps.intelligence.moderation,
+        deps.incidents,
+      ),
     }),
   });
   return { app, routes, fetch: app.fetch };

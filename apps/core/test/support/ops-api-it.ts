@@ -10,7 +10,12 @@ import { SoftAuthenticator } from '@prometheus/infra-adapters/testing';
 import { SimpleWebAuthnVerifier } from '@prometheus/infra-adapters/webauthn';
 import type { RateLimitPort, WebAuthnRequestOptions } from '@prometheus/infra-ports';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
-import { auditIpHmac, composeMoneyOps, composeResolutionOps } from '../../src/composition/ops-api.js';
+import {
+  auditIpHmac,
+  composeIntelligence,
+  composeMoneyOps,
+  composeResolutionOps,
+} from '../../src/composition/ops-api.js';
 import { FieldDigester } from '../../src/modules/compliance/index.js';
 import { buildOpsApp, type BuiltOpsApp } from '../../src/http/ops-app.js';
 import {
@@ -29,11 +34,13 @@ import {
 } from '../../src/modules/admin/index.js';
 import { KyselyRefundApprover, ObligationWriter } from '../../src/modules/commerce/index.js';
 import type { PaymentPort, VaultBlobStorePort } from '@prometheus/infra-ports';
-import { KyselyThreadTakeover } from '../../src/modules/msg/index.js';
+import { HmacRecipientHasher, KyselyThreadTakeover } from '../../src/modules/msg/index.js';
 import { KyselyBreakerClear } from '../../src/modules/econ/index.js';
 import { TicketIncidentSink } from '../../src/modules/ops/index.js';
 
 const REPO = fileURLToPath(new URL('../../../../', import.meta.url));
+/** The key of the recipient identifier the harness's staff messages carry (a test recomputes the HMAC with it). */
+export const IT_RECIPIENT_HASHER = new HmacRecipientHasher(randomBytes(32));
 export const RP_ID = 'ops.it.example.eu';
 export const ORIGIN = 'https://ops.it.example.eu';
 
@@ -146,11 +153,13 @@ export async function openOpsApiIt(
     economics: new KyselyEconomicsReader(),
     tickets: new KyselyTicketStore(),
     studio: new KyselyStudioReader(),
+    intelligence: composeIntelligence(),
     ...composeResolutionOps({
       db,
       ids,
       now: () => new Date(),
       digester: new FieldDigester(secret('compliance_digest_key', 'it-digest-key-'.repeat(4))),
+      recipientHasher: IT_RECIPIENT_HASHER,
       log: () => undefined,
       ...(overrides.blobs === undefined ? {} : { blobs: overrides.blobs }),
     }),

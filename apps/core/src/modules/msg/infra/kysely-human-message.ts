@@ -1,9 +1,12 @@
 import { pgErrorCode, toKysely, type TxScope } from '@prometheus/db';
 import { scrubText, type IdGen } from '@prometheus/kernel';
 import { sql } from 'kysely';
+import type { RecipientHasher } from '../app/ports.js';
+import type { StaffDelivery } from '../domain/staff-message.js';
+import { enqueueStaffMessageIn } from './staff-message-outbox.js';
 
 export type StaffMessageOutcome =
-  | { readonly kind: 'SENT'; readonly messageId: string }
+  | { readonly kind: 'SENT'; readonly messageId: string; readonly delivery: StaffDelivery }
   | { readonly kind: 'REPLAY'; readonly messageId: string }
   | { readonly kind: 'NOT_FOUND' }
   | { readonly kind: 'NO_TAKEOVER' };
@@ -11,10 +14,13 @@ export type StaffMessageOutcome =
 /**
  * `POST /admin/applicants/:applicantId/messages` on the msg side (docs/08 Module 3): a staff reply in the student's thread, written INSIDE the admin transaction. It exists only
  * while the human takeover is active: this adapter answers `NO_TAKEOVER` first, and the row's own trigger (`msg.guard_human_message`, 0024) refuses any other writer. The content
- * is scrubbed of card, IBAN, passport and FIN numbers before it is stored (the column is `content_scrubbed`), and a retry with the same `client_message_id` is the same message.
+ * is scrubbed of card, IBAN, passport and FIN numbers before it is stored (the column is `content_scrubbed`), and a retry with the same `client_message_id` is the same message. A student with a linked Telegram chat also gets ONE outbox row in the same transaction (the dispatcher pushes the stored text through the student bot).
  */
 export class KyselyHumanMessages {
-  constructor(private readonly ids: IdGen) {}
+  constructor(
+    private readonly ids: IdGen,
+    private readonly hasher: RecipientHasher,
+  ) {}
 
   async send(
     tx: TxScope,
@@ -62,6 +68,11 @@ export class KyselyHumanMessages {
     await sql`UPDATE msg.conversation_thread SET last_message_at = now() WHERE id = ${row.id}::uuid`.execute(
       trx,
     );
-    return { kind: 'SENT', messageId: id };
+    const delivery = await enqueueStaffMessageIn(
+      tx,
+      { ids: this.ids, hasher: this.hasher },
+      { applicantId: input.applicantId, conversationMessageId: id },
+    );
+    return { kind: 'SENT', messageId: id, delivery };
   }
 }

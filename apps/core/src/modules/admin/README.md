@@ -68,4 +68,4 @@ residual of M-C2a is closed at the database. Its route belongs to the M2/M6 econ
 | `http/handler-kit.ts`, `http/routes-{inbox,money,studio}.ts` | `stepUpHandler` (one typed helper for every step-up mutation) and the handlers of the new rows; `successStatus` may be a function of the result (201 for a created refund, 200 for its retry).                    |
 | `infra/kysely-studio-reader.ts`                              | The two Wiki Studio lists and the portal health board: reads only, counts and codes.                                                                                                                              |
 
-**Not yet in this module (open after part 3):** the break-glass pipeline (`grant` / `rowPolicy` rows), the M3 manual-resolution routes, the Looking Glass and Observatory readers, and the wiki-curator's application of the Wiki-node kinds is not this module's. Each is listed in `CAPABILITIES_WITHOUT_ROUTE_YET` or in the milestone hand-back; none is stubbed.
+**Open after M-C3:** nothing in this module is stubbed: `CAPABILITIES_WITHOUT_ROUTE_YET` is empty. The wiki-curator's application of the Wiki-node kinds is not this module's.

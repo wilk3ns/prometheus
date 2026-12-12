@@ -16,6 +16,7 @@ export * from './route-text.js';
 export * from './telemetry.js';
 export * from './admin.js';
 export * from './admin-actions.js';
+export * from './admin-intelligence-actions.js';
 export * from './admin-money-actions.js';
 export * from './admin-ops-actions.js';
 export * from './admin-resolution-actions.js';

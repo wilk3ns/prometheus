@@ -1,5 +1,6 @@
 import { toKysely, type TxScope } from '@prometheus/db';
 import { sql } from 'kysely';
+import { studentHandoverStarted } from '../../domain/handover.js';
 import type { KyselyStage6Store } from '../kysely-stage6-store.js';
 import { syncReadinessIn } from '../checklist-store.js';
 import {
@@ -55,7 +56,7 @@ export class KyselyApplicationOps {
     if (lock === undefined) return { kind: 'NOT_FOUND' };
     if (lock.status !== 'READY_TO_SUBMIT' && lock.status !== 'COLLECTING_DOCS')
       return { kind: 'WRONG_STATUS', status: lock.status };
-    if (lock.swapLockedAt === null) return { kind: 'REFUSED', code: 'STUDENT_HANDOVER_NOT_STARTED' };
+    if (!studentHandoverStarted(lock)) return { kind: 'REFUSED', code: 'STUDENT_HANDOVER_NOT_STARTED' };
     const out = await this.stage6.markSubmittedIn(
       trx,
       lock.applicantId,

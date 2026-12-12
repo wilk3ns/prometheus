@@ -51,6 +51,10 @@ describe('[T6-M-C3][P4] ops_api_server holds exactly the grants the M3 routes ne
     expect(table('UPDATE', 'apps.checklist_item')).toBe(true);
     expect(table('UPDATE', 'commerce.settlement_obligation')).toBe(true);
     expect(table('INSERT', 'msg.conversation_message')).toBe(true);
+    // the staff message's Telegram push: one outbox row INSERTed in the same transaction (the student's chat and language are read from the applicant row)
+    expect(table('INSERT', 'msg.outbox')).toBe(true);
+    for (const c of ['telegram_chat_id', 'preferred_language', 'deletion_requested_at'])
+      expect(column('SELECT', 'identity.applicant', c), c).toBe(true);
     expect(table('INSERT', 'compliance.checkout_attestation_log')).toBe(true);
     expect(
       can(`SELECT pg_has_role('ops_api_server', 'ops_admin', 'USAGE')`),

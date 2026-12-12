@@ -243,6 +243,21 @@ describe('[T6-M-C1] ops-api', () => {
     APPLICATION_UNLOCK_DISPUTE_SWAP: stepUpProbe('POST'),
     APPLICATION_MARK_SUBMITTED: stepUpProbe('POST'),
     CHECKLIST_ITEM_WAIVE: stepUpProbe('POST'),
+    // M-C3 P4b: M7 and M8. The aggregates are 200 for every role the table lets in (each at its own disclosure); the stream is 200; a replay or an escalation of an event that does
+    // not exist is 404; a loop resolution without its note code is 400 (strict body); the redaction is a step-up row. Their effects have their own ITs (t6-mc3-p4b-*).
+    LG_OVERVIEW: readProbe(200),
+    LG_STREAM: readProbe(200),
+    LG_REPLAY: readProbe(404),
+    LG_ESCALATE: {
+      call: (_a, token, path) => it$.request('POST', path, { token, body: {} }),
+      ok: () => 404,
+    },
+    LG_RESOLVE_LOOP: stepUpProbe('POST'),
+    FEEDBACK_COMMENT_REDACT: stepUpProbe('POST'),
+    OBS_OVERVIEW: readProbe(200),
+    OBS_WATERFALL: readProbe(200),
+    OBS_DUAL_BUYER: readProbe(200),
+    OBS_KILLERS: readProbe(200),
   };
 
   describe('the canonical permission table', () => {

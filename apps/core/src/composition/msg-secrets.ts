@@ -80,6 +80,22 @@ export function assertBotToken(name: string, raw: string): string {
   return raw;
 }
 
+/**
+ * The recipient HMAC key alone, validated exactly as `readMsgSecrets` does. The ops-api needs only this one: a staff message it queues carries the keyed HMAC of the student's
+ * chat, the same identifier the core's dispatcher and webhooks match on.
+ */
+export async function readRecipientHmacKey(secrets: SecretsPort): Promise<Buffer> {
+  return strongRecipientHmacKey((await secrets.getSecret('msg_recipient_hmac_key')).trim());
+}
+
+const strongRecipientHmacKey = (raw: string): Buffer =>
+  assertStrongKey(
+    'msg_recipient_hmac_key',
+    raw,
+    decode('msg_recipient_hmac_key', raw, BASE64URL, 'base64url'),
+    MIN_KEY_BYTES,
+  );
+
 /** Reads and validates every secret the msg module signs, seals or verifies with. Fails closed on the first weak one. */
 export async function readMsgSecrets(secrets: SecretsPort): Promise<MsgSecrets> {
   const get = async (name: string): Promise<string> => (await secrets.getSecret(name)).trim();
@@ -137,12 +153,7 @@ export async function readMsgSecrets(secrets: SecretsPort): Promise<MsgSecrets> 
     ),
     telegramBotToken,
     opsAlertBotToken,
-    recipientHmacKey: assertStrongKey(
-      'msg_recipient_hmac_key',
-      hmacRaw,
-      decode('msg_recipient_hmac_key', hmacRaw, BASE64URL, 'base64url'),
-      MIN_KEY_BYTES,
-    ),
+    recipientHmacKey: strongRecipientHmacKey(hmacRaw),
     recipientSealKey: seal,
     unsubscribeKey: assertStrongKey(
       'unsubscribe_token_key',
