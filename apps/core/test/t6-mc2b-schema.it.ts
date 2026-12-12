@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { connectAs, pgErrorCode, toKysely, type Database } from '@prometheus/db';
 import { adminSql, itConnection } from '@prometheus/db/testing';
 import { payloadSha256 } from '@prometheus/kernel';
@@ -15,9 +15,6 @@ import { inStepUpTx } from './support/step-up-it.js';
  * the relaxed flag-key CHECK, the seeded `crawler.paused` row, the widened Option B kinds, the crawl-target bounds, the crawl-run single-flight and its
  * grants, and the step-up form of `econ.clear_breaker`.
  */
-// each probe below is a `docker compose exec psql` round trip of ~2.5 s: under a loaded host the 60 s default timed three of them out (review C1 M-7)
-vi.setConfig({ testTimeout: 300_000 });
-
 const refusal = async (work: Promise<unknown>): Promise<{ code: string | undefined; message: string }> => {
   try {
     await work;

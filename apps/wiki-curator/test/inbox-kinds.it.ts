@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { adminSql } from '@prometheus/db/testing';
 import {
   MANUAL_CRAWL_COOLDOWN_MS,
@@ -31,9 +31,6 @@ import {
  * kinds over real rows: release and manual or breaker quarantine, schema and display-name decisions, and the four crawler controls with the host policy and the
  * seed-URL policy re-run in the curator. Every refusal has the control that proves the fixture is otherwise accepted.
  */
-// each staged request is several superuser round trips through the compose postgres: give the heavy tests room
-vi.setConfig({ testTimeout: 400_000 });
-
 describe('[T6-M-C2b] curator inbox: every request kind', () => {
   let it$: InboxIt;
   let editor: StagedAdmin;

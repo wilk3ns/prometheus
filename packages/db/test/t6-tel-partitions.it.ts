@@ -35,10 +35,13 @@ const createOldPartitions = (): void => {
   );
 };
 /**
- * The SQL that drops next month's partitions. A superuser statement runs through a synchronous `docker exec` that blocks the event loop, so a
- * lock held by one of THIS file's own open connections would block it for ever: `lock_timeout` turns that into a failing test, not a hang.
+ * The SQL that drops next month's partitions. A superuser statement runs through a synchronous call (`adminSql`) that blocks the event loop, so a
+ * lock held by one of THIS file's own open connections would block it for ever: `lock_timeout` turns that into a failing test, not a hang. It takes the
+ * maintenance advisory lock like the product's own functions do: the scaffolding is then excluded from refresh and ensure instead of deadlocking against them
+ * (a `DROP` that is not under the lock is a second, test-only lock order; at `docker exec` latency the refresh had always finished before it started).
  */
 const DROP_NEXT_MONTH_SQL = `SET lock_timeout = '30s';
+    SELECT pg_advisory_xact_lock(7417, 1);
     DO $$ DECLARE m text := to_char(date_trunc('month', now()) + interval '1 month', 'YYYYMM'); BEGIN
        EXECUTE format('DROP TABLE IF EXISTS tel.analytics_session_p%s', m);
        EXECUTE format('DROP TABLE IF EXISTS tel.user_behavior_event_p%s', m); END $$`;
@@ -97,7 +100,7 @@ describe('[T6-M-A1][A-3] refresh, ensure and drop share one advisory lock', () =
     })();
     const ensuring = (async () => {
       for (let i = 0; i < 50; i += 1) {
-        // one synchronous admin call per iteration (each is a `docker exec`: the loop was latency-bound at 100 calls)
+        // one synchronous admin call per iteration (the loop was latency-bound when each call was a `docker exec`)
         adminSql(
           `${DROP_NEXT_MONTH_SQL};
            INSERT INTO tel.analytics_session (session_id, started_at) VALUES ('${randomUUID()}', date_trunc('month', now()) + interval '1 month' + interval '1 day')`,

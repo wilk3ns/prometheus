@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import {
   copyFileSync,
   mkdirSync,
@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { afterAll, describe, expect, it } from 'vitest';
 import { adminUrl } from '../../../scripts/env.mjs';
+import { adminSqlOn } from './admin-sql.js';
 
 /**
  * [T6-M-A1][TC-21 A-1][L-7] migration 0017 backfills BEFORE the constraints that need them. dbmate has no `--target`, so a scratch database
@@ -24,7 +25,6 @@ import { adminUrl } from '../../../scripts/env.mjs';
  */
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const MIGRATIONS = `${ROOT}db/migrations`;
-const COMPOSE = `${ROOT}deploy/compose/compose.yaml`;
 const V0017 = '2026120800017';
 const dirs: string[] = [];
 const databases: string[] = [];
@@ -43,29 +43,7 @@ const dbmate = (db: string, dir: string, ...args: string[]) =>
       encoding: 'utf8',
     },
   );
-const psql = (db: string, sql: string): string =>
-  execFileSync(
-    'docker',
-    [
-      'compose',
-      '-f',
-      COMPOSE,
-      'exec',
-      '-T',
-      'postgres',
-      'psql',
-      '-U',
-      process.env['PG_ADMIN_USER'] ?? 'postgres',
-      '-d',
-      db,
-      '-At',
-      '-v',
-      'ON_ERROR_STOP=1',
-      '-c',
-      sql,
-    ],
-    { encoding: 'utf8' },
-  ).trim();
+const psql = adminSqlOn;
 
 function tempMigrations(
   include: (name: string) => boolean,

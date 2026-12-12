@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WIKI_REJECTIONS_WITHOUT_TICKET } from '@prometheus/contracts';
 import { adminSql } from '@prometheus/db/testing';
 import {
@@ -26,9 +26,6 @@ import {
  * the curator's inbox over REAL rows: a real enrolled key signs, the production definer consumes the challenge, and `wiki_writer` re-verifies and applies.
  * Every refusal is paired with the control that proves the fixture is otherwise accepted.
  */
-// each staged request is several superuser round trips through the compose postgres: give the heavy tests room
-vi.setConfig({ testTimeout: 300_000 });
-
 describe('[T6-M-C2b] curator inbox over real rows', () => {
   let it$: InboxIt;
   let editor: StagedAdmin;
