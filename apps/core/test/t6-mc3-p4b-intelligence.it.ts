@@ -433,10 +433,11 @@ describe('[T6-M-C3][M7][M8] Looking Glass and Attention Observatory', () => {
         ['dual-buyer', 'cells'],
         ['killers', 'killers'],
       ] as const) {
+        // architect ruling (a): waterfall and killers are the core funnel (docs/08 L55: Student Support "Read-Only Core Funnel (k>=5)"); only dual-buyer carries money
         const roles =
-          route === 'waterfall'
-            ? (['SUPER_ADMIN', 'OPS_MANAGER', 'STUDENT_SUPPORT', 'FINANCE_ANALYST'] as const)
-            : (['SUPER_ADMIN', 'OPS_MANAGER', 'FINANCE_ANALYST'] as const);
+          route === 'dual-buyer'
+            ? (['SUPER_ADMIN', 'OPS_MANAGER', 'FINANCE_ANALYST'] as const)
+            : (['SUPER_ADMIN', 'OPS_MANAGER', 'STUDENT_SUPPORT', 'FINANCE_ANALYST'] as const);
         for (const role of roles) {
           const res = await h.get(role, `${base}/observatory/${route}`);
           expect(res.status, `${route} ${role}`).toBe(200);
@@ -484,9 +485,8 @@ describe('[T6-M-C3][M7][M8] Looking Glass and Attention Observatory', () => {
       const res = await h.get('WIKI_EDITOR', `${base}/observatory/dual-buyer`);
       expect(res.status).toBe(200);
       expect(res.body).toMatchObject({ disclosure: 'K5_NO_PII', k_min: 5 });
-      // killers carry no money and read the no-money disclosure group (F2): a granted editor gets the same K5_NO_PII there
-      const killers = await h.get('WIKI_EDITOR', `${base}/observatory/killers`);
-      expect([killers.status, killers.body['disclosure']]).toEqual([200, 'K5_NO_PII']);
+      // the killers are the core funnel (OBS_CORE_READ, ruling (a)): the FINANCE grant does not open them (control) ...
+      expect((await h.get('WIKI_EDITOR', `${base}/observatory/killers`)).status).toBe(403);
       // the grant is in the history (its audit row and its P1 page belong to the route and are proved by t6-mc2b-routes: this helper edits through the definer)
       expect(
         Number(q(`SELECT count(*) FROM ops.role_permission_change WHERE capability = 'OBS_FINANCE_READ'`)),
@@ -498,6 +498,9 @@ describe('[T6-M-C3][M7][M8] Looking Glass and Attention Observatory', () => {
         'SUPER_ADMIN',
         'WIKI_EDITOR',
       ]);
+      // ... the core grant does, at the no-money K5_NO_PII disclosure
+      const killers = await h.get('WIKI_EDITOR', `${base}/observatory/killers`);
+      expect([killers.status, killers.body['disclosure']]).toEqual([200, 'K5_NO_PII']);
       const core = await h.get('WIKI_EDITOR', `${base}/observatory/overview`);
       expect(core.body).toMatchObject({ disclosure: 'K5_NO_PII', k_min: 5 });
       expect(stepRows(core.body['cells'] as Array<Record<string, unknown>>, STEP_SMALL)).toEqual([

@@ -1,5 +1,11 @@
 export { AdminAuthService, type AdminAuthDeps } from './app/auth-service.js';
-export { AdminActionRunner, type ActionOutcome, type StepUpInput } from './app/action-runner.js';
+export {
+  AdminActionRunner,
+  MUTATIONS_PER_MINUTE,
+  type MutationAdmission,
+  type ActionOutcome,
+  type StepUpInput,
+} from './app/action-runner.js';
 export { assertCapabilityCatalogue, CapabilityCatalogueDriftError } from './app/capability-boot-check.js';
 export { ChallengePurgeJob, CHALLENGE_PURGE_INTERVAL_MS } from './app/challenge-purge.js';
 export { TakeoverService } from './app/takeover-service.js';

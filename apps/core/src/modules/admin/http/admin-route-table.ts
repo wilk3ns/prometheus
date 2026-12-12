@@ -77,7 +77,7 @@ export type AdminRouteHandler =
       readonly successStatus?: SuccessStatus | ((result: unknown) => SuccessStatus);
       /**
        * Work that must NOT run inside the admin transaction (a vendor round trip would hold the connection and the consumed challenge idle under the transaction's timeouts). It runs after the
-       * role gate, the strict payload schema and the target binding, and before the runner opens its transaction; its answer reaches `work` as `ctx.gathered`. Whatever it read is a HINT:
+       * role gate, the strict payload schema, the target binding and the mutation throttle (`runner.admit`), and before the runner opens its transaction; its answer reaches `work` as `ctx.gathered`. Whatever it read is a HINT:
        * `work` re-reads the facts it depends on under its own locks and refuses a mismatch.
        */
       gather?(input: unknown, ctx: GatherCtx): Promise<unknown>;
@@ -270,16 +270,24 @@ async function respond(
       const principal = principalOf(c);
       if (def.stepUp === undefined) {
         const input = await readBody(c, handler.input as z.ZodType);
-        const result = await runner.run(principal, def, { ip, pathParams }, undefined, async (tx) => {
-          await enforceRowPolicy(deps, def, tx.scope, principal, pathParams);
-          return handler.work(tx, input, {
-            principal,
-            pathParams,
-            ip,
-            stepUp: undefined,
-            gathered: undefined,
-          });
-        });
+        const admission = await runner.admit(principal);
+        const result = await runner.run(
+          admission,
+          principal,
+          def,
+          { ip, pathParams },
+          undefined,
+          async (tx) => {
+            await enforceRowPolicy(deps, def, tx.scope, principal, pathParams);
+            return handler.work(tx, input, {
+              principal,
+              pathParams,
+              ip,
+              stepUp: undefined,
+              gathered: undefined,
+            });
+          },
+        );
         return c.json(result, statusOf(handler.successStatus, result));
       }
       const envelope = await readBody(c, StepUpEnvelope);
@@ -290,8 +298,11 @@ async function respond(
       );
       if (!parsed.success) throw validationError(parsed.error, 'the payload is not valid for this action');
       assertTargetsBound(def.stepUp, parsed.data, pathParams);
+      // counted BEFORE the pre-transaction vendor read: an admin past the budget costs the vendor nothing (architect PR review C2 finding 1)
+      const admission = await runner.admit(principal);
       const gathered = await handler.gather?.(parsed.data, { principal, pathParams });
       const result = await runner.run(
+        admission,
         principal,
         def,
         { ip, pathParams },

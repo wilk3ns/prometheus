@@ -107,7 +107,7 @@ describe('[T6-M-C3][M7][M8] the table rows of the intelligence routes', () => {
       ['OBS_OVERVIEW', 'GET /api/v1/admin/observatory/overview', 'OBS_CORE_READ', 'FULL_ONLY'],
       ['OBS_WATERFALL', 'GET /api/v1/admin/observatory/waterfall', 'OBS_CORE_READ', 'FULL_ONLY'],
       ['OBS_DUAL_BUYER', 'GET /api/v1/admin/observatory/dual-buyer', 'OBS_FINANCE_READ', 'FULL_ONLY'],
-      ['OBS_KILLERS', 'GET /api/v1/admin/observatory/killers', 'OBS_FINANCE_READ', 'FULL_ONLY'],
+      ['OBS_KILLERS', 'GET /api/v1/admin/observatory/killers', 'OBS_CORE_READ', 'FULL_ONLY'],
     ];
     for (const [id, route, capability, audit] of expected) {
       const def = row(id);

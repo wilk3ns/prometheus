@@ -461,6 +461,7 @@ describe('[T6-M-C2a][M-1] the challenge plane: one consume path, a write-once ch
       let worked = false;
       await expect(
         runner.run(
+          await runner.admit(principal(noUv)),
           principal(noUv),
           route,
           { ip: undefined, pathParams: {} },

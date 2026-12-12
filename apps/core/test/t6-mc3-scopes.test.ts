@@ -1,3 +1,6 @@
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { ADMIN_ROLES } from '@prometheus/contracts';
 import {
@@ -8,6 +11,7 @@ import {
   projectTelemetry,
   publicStatusOfSubsystem,
 } from '../src/modules/admin/domain/scopes.js';
+import { SETTLEMENT_RESOLVE_STEPS, settlementAuditAction } from '../src/modules/admin/domain/audit.js';
 
 /**
  * [T6-M-C3][H-1][docs/08 section 2 RBAC table; RBAC-MATRIX 2c AUDIT_LOG_BY_ROLE / TELEMETRY_BY_ROLE] the scope maps are total over the five roles and the projections drop what a role
@@ -43,7 +47,7 @@ const telemetry = {
 };
 
 describe('[T6-M-C3][H-1] the scope maps', () => {
-  it('are total over the five roles; Finance reads the five money actions, S and O all, W and SS none', () => {
+  it('are total over the five roles; Finance reads the money actions, S and O all, W and SS none', () => {
     for (const map of [AUDIT_LOG_BY_ROLE, TELEMETRY_BY_ROLE])
       expect(Object.keys(map).sort()).toEqual([...ADMIN_ROLES].sort());
     expect(AUDIT_LOG_BY_ROLE.FINANCE_ANALYST).toEqual(FINANCE_AUDIT_ACTIONS);
@@ -88,5 +92,44 @@ describe('[T6-M-C3][H-1] the response projections', () => {
     expect(publicStatusOfSubsystem(10, { OK: 9, DEADLINE: 1 })).toBe('DEGRADED');
     expect(publicStatusOfSubsystem(10, { OK: 9, ABSTAIN: 1 })).toBe('GREEN');
     expect(publicStatusOfSubsystem(0, {})).toBe('GREEN');
+  });
+});
+
+/** Every `.ts` file under the admin module that writes audit rows; `permissions.ts` is the step-up catalogue (action TYPES, not audit actions) and is not a writer. */
+function adminWriterSources(dir: string): string[] {
+  return readdirSync(dir).flatMap((name) => {
+    const path = join(dir, name);
+    if (statSync(path).isDirectory()) return adminWriterSources(path);
+    return path.endsWith('.ts') && name !== 'permissions.ts' && name !== 'scopes.ts'
+      ? [readFileSync(path, 'utf8')]
+      : [];
+  });
+}
+
+/** The names of `actions` that no code of the admin module writes as an audit `action` (a literal after `action:` or in `this.audit(`, or the settlement helper's closed output). */
+function neverWritten(actions: readonly string[]): string[] {
+  const sources = adminWriterSources(fileURLToPath(new URL('../src/modules/admin', import.meta.url)));
+  const settlement: readonly string[] = SETTLEMENT_RESOLVE_STEPS.map(settlementAuditAction);
+  return actions.filter(
+    (name) =>
+      !settlement.includes(name) &&
+      !sources.some((src) => new RegExp(String.raw`(?:action:|audit\()[^\n]*'${name}'`).test(src)),
+  );
+}
+
+describe('[T6-M-C3][N-1] the Finance audit scope lists only actions the code writes', () => {
+  it('every name in FINANCE_AUDIT_ACTIONS is written by the admin module; the three settlement steps are exactly what the resolve route writes', () => {
+    expect(neverWritten(FINANCE_AUDIT_ACTIONS)).toEqual([]);
+    expect(SETTLEMENT_RESOLVE_STEPS.map(settlementAuditAction)).toEqual([
+      'SETTLEMENT_CLAIM',
+      'SETTLEMENT_SETTLE',
+      'SETTLEMENT_ABORT_CLAIM',
+    ]);
+    for (const name of SETTLEMENT_RESOLVE_STEPS.map(settlementAuditAction))
+      expect(FINANCE_AUDIT_ACTIONS).toContain(name);
+  });
+
+  it('FAILING CONTROL: the pre-fix scope (SETTLEMENT_RESOLVE, a step-up action type and never an audit action) is reported as never written', () => {
+    expect(neverWritten([...FINANCE_AUDIT_ACTIONS, 'SETTLEMENT_RESOLVE'])).toEqual(['SETTLEMENT_RESOLVE']);
   });
 });

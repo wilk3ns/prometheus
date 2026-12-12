@@ -137,17 +137,16 @@ describe('[T6-M-C3][M2/M6] GET /breakers, /telemetry/ai, /payouts, /audit-log', 
       e.target_id.startsWith(`${tag}-`),
     );
 
-  it('[H-1] GET /audit-log: FINANCE_ANALYST reads the five money actions and NOTHING else (a break-glass row and its reason are absent), SUPER_ADMIN and OPS_MANAGER read all; a Wiki editor or Student Support who is granted the capability reads no row', async () => {
+  it('[H-1] GET /audit-log: FINANCE_ANALYST reads the money actions and NOTHING else (the settlement steps are proved through the real route in t6-mc3-finance-audit-scope.it) (a break-glass row and its reason are absent), SUPER_ADMIN and OPS_MANAGER read all; a Wiki editor or Student Support who is granted the capability reads no row', async () => {
     const secret = `${tag} break glass reason`;
     adminCleanupTx([
       auditRow(1, 'BREAK_GLASS_APPLICANT_PII', secret),
       auditRow(2, 'REFUND_APPROVE', 'refund approved for the it'),
       auditRow(3, 'APPLICANT_360_VIEWED', 'viewed'),
       auditRow(4, 'MANUAL_REFUND_REQUEST', 'manual refund asked'),
-      auditRow(5, 'SETTLEMENT_RESOLVE', 'settlement resolved'),
-      auditRow(6, 'PROMO_MINT', 'a code minted'),
-      auditRow(7, 'OPS_MAIL_RESEND', 'a mail resent'),
-      auditRow(8, 'HUMAN_TAKEOVER', 'a takeover'),
+      auditRow(5, 'PROMO_MINT', 'a code minted'),
+      auditRow(6, 'OPS_MAIL_RESEND', 'a mail resent'),
+      auditRow(7, 'HUMAN_TAKEOVER', 'a takeover'),
     ]);
     const f = await get('FINANCE_ANALYST', '/api/v1/admin/audit-log?limit=200');
     expect(f.status).toBe(200);
@@ -155,19 +154,11 @@ describe('[T6-M-C3][M2/M6] GET /breakers, /telemetry/ai, /payouts, /audit-log', 
       entriesOf(f.body)
         .map((e) => e.action)
         .sort(),
-    ).toEqual(
-      [
-        'MANUAL_REFUND_REQUEST',
-        'OPS_MAIL_RESEND',
-        'PROMO_MINT',
-        'REFUND_APPROVE',
-        'SETTLEMENT_RESOLVE',
-      ].sort(),
-    );
+    ).toEqual(['MANUAL_REFUND_REQUEST', 'OPS_MAIL_RESEND', 'PROMO_MINT', 'REFUND_APPROVE'].sort());
     // failing control: the same page read by the roles with the full scope DOES carry the rows Finance must not see
     for (const role of ['OPS_MANAGER', 'SUPER_ADMIN'] as const) {
       const all = await get(role, '/api/v1/admin/audit-log?limit=200');
-      expect(entriesOf(all.body), role).toHaveLength(8);
+      expect(entriesOf(all.body), role).toHaveLength(7);
       expect(JSON.stringify(all.body), role).toContain(secret);
     }
     expect(JSON.stringify(f.body)).not.toContain(secret);

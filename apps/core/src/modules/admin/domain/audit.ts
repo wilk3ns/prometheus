@@ -25,6 +25,12 @@ export interface AuditDraft {
   readonly reason: string;
 }
 
+/** The three steps of a manual-payout resolution (ENG-T4 section 4.4) and the audit action each one writes: the scope of the Finance audit log lists exactly these names. */
+export const SETTLEMENT_RESOLVE_STEPS = ['CLAIM', 'SETTLE', 'ABORT_CLAIM'] as const;
+export type SettlementResolveStep = (typeof SETTLEMENT_RESOLVE_STEPS)[number];
+export const settlementAuditAction = (step: SettlementResolveStep): `SETTLEMENT_${SettlementResolveStep}` =>
+  `SETTLEMENT_${step}`;
+
 type AuditValue = string | number | boolean | null;
 declare const auditStateBrand: unique symbol;
 

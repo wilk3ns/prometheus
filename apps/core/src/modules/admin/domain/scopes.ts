@@ -12,7 +12,9 @@ import type { AdminRole } from '@prometheus/contracts';
 export const FINANCE_AUDIT_ACTIONS = [
   'REFUND_APPROVE',
   'MANUAL_REFUND_REQUEST',
-  'SETTLEMENT_RESOLVE',
+  'SETTLEMENT_CLAIM',
+  'SETTLEMENT_SETTLE',
+  'SETTLEMENT_ABORT_CLAIM',
   'PROMO_MINT',
   'OPS_MAIL_RESEND',
 ] as const;

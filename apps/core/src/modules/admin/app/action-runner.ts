@@ -54,6 +54,20 @@ export function assertTargetsBound(
       throw new ApiError('VALIDATION_FAILED', `payload.${target.field} must equal the path`);
 }
 
+/**
+ * Proof that the per-admin mutation throttle was applied to THIS request. Only `AdminActionRunner.admit` issues one and `run` demands one, so a mutation cannot reach the
+ * transaction (and the route table cannot reach its pre-transaction vendor `gather`) without having been counted.
+ */
+export class MutationAdmission {
+  /** Private: a structurally identical object literal does not satisfy the type. */
+  private readonly admitted = true;
+
+  /** Read by `run`, which refuses anything but an issued admission. */
+  get proof(): boolean {
+    return this.admitted;
+  }
+}
+
 /** Mutations per admin per minute: a runaway script or a stolen session cannot drain a queue (reviewer M-C1 C1 M-3). */
 export const MUTATIONS_PER_MINUTE = 30;
 
@@ -70,19 +84,33 @@ export const MUTATIONS_PER_MINUTE = 30;
 export class AdminActionRunner {
   constructor(private readonly d: ActionRunnerDeps) {}
 
+  /**
+   * The first thing a mutation request does after its role gate and body validation, and BEFORE any pre-transaction work (the settlement route's Stripe `gather`): count the
+   * request against the admin's budget. Past it the answer is 429 and nothing downstream, vendor reads included, runs (architect PR review C2 finding 1).
+   */
+  async admit(principal: AdminPrincipal): Promise<MutationAdmission> {
+    const rate = await this.d.rateLimit.hit(`ops:mutation:${principal.adminId}`, MUTATIONS_PER_MINUTE, 60);
+    if (!rate.allowed) {
+      this.d.events.record({ kind: 'MUTATION_THROTTLED' });
+      throw new ApiError('RATE_LIMITED', undefined, { retryAfterSeconds: rate.retryAfterSeconds });
+    }
+    return new MutationAdmission();
+  }
+
   async run<T>(
+    admission: MutationAdmission,
     principal: AdminPrincipal,
     route: Pick<AdminRouteDef, 'stepUp'>,
     ctx: { readonly ip: string | undefined; readonly pathParams: Readonly<Record<string, string>> },
     stepUp: StepUpInput | undefined,
     work: (tx: AdminTx, proof: StepUpProof | undefined) => Promise<ActionOutcome<T>>,
   ): Promise<T> {
+    if (!admission.proof) throw new ApiError('INTERNAL');
     const binding = route.stepUp;
     if (binding !== undefined) {
       if (stepUp === undefined) throw new ApiError('STEP_UP_REQUIRED');
       assertTargetsBound(binding, stepUp.payload, ctx.pathParams);
     }
-    await this.throttleMutation(principal);
     try {
       return await this.inTransaction(principal, route, ctx, stepUp, work);
     } catch (error) {
@@ -123,13 +151,6 @@ export class AdminActionRunner {
         });
       return result;
     });
-  }
-
-  private async throttleMutation(principal: AdminPrincipal): Promise<void> {
-    const rate = await this.d.rateLimit.hit(`ops:mutation:${principal.adminId}`, MUTATIONS_PER_MINUTE, 60);
-    if (rate.allowed) return;
-    this.d.events.record({ kind: 'MUTATION_THROTTLED' });
-    throw new ApiError('RATE_LIMITED', undefined, { retryAfterSeconds: rate.retryAfterSeconds });
   }
 
   private inTransaction<T>(

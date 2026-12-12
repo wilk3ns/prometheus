@@ -580,7 +580,7 @@ export const ADMIN_ROUTES = [
     method: 'GET',
     path: '/api/v1/admin/observatory/killers',
     access: 'SESSION',
-    capability: 'OBS_FINANCE_READ',
+    capability: 'OBS_CORE_READ',
     kind: 'READ',
     readAudit: 'FULL_ONLY',
     disclosure: OBS_CORE_DISCLOSURE,

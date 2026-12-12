@@ -1,6 +1,6 @@
 import { ApiError, type STEP_UP_ACTIONS } from '@prometheus/contracts';
 import type { z } from 'zod';
-import { auditState } from '../domain/audit.js';
+import { auditState, settlementAuditAction } from '../domain/audit.js';
 import type { ActionOutcome } from './action-runner.js';
 import { withStepUpRefusal } from './db-refusal.js';
 import type {
@@ -230,7 +230,7 @@ export class SettlementResolveService {
       return {
         result: { obligation_id: p.obligation_id, action: out.action, credits_released: out.creditsReleased },
         audit: {
-          action: `SETTLEMENT_${out.action}`,
+          action: settlementAuditAction(out.action),
           targetType: 'SETTLEMENT_OBLIGATION',
           targetId: p.obligation_id,
           after: auditState({
