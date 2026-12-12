@@ -139,6 +139,7 @@ export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
         'item_status',
         'swap_credit_eur_cents',
         'card_refund_eur_cents',
+        'card_refund_state',
         'application_id',
       ),
       handler: async (c) => {

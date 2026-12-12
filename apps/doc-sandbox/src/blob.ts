@@ -80,6 +80,9 @@ export function download(
         const hash = createHash('sha256');
         const out = createWriteStream(dest, { mode: 0o600 });
         let bytes = 0;
+        // destroying the file while a chunk is still being written fails that write (ERR_STREAM_DESTROYED): with no listener that is an unhandled 'error' that
+        // kills the process, whatever the download already decided. The download's own verdict is the one that counts (a second reject is a no-op).
+        out.on('error', (e) => reject(new BlobFailure(e.message)));
         res.on('data', (chunk: Buffer) => {
           bytes += chunk.length;
           if (bytes > maxBytes) {

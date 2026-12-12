@@ -27,10 +27,18 @@ export interface CrawlRunnerDeps {
   readonly clock: ClockPort;
 }
 
+export interface CrawlOptions {
+  /** Asked before every fetch (the `crawler.paused` kill switch, option-B memo section 3.2): `false` stops the crawl where it is. */
+  readonly shouldContinue?: () => Promise<boolean>;
+}
+
+/** A crawl report, and whether the kill switch cut it short (a halted crawl is NOT marked crawled). */
+export type CrawlResult = CrawlReport & { readonly halted: boolean };
+
 export class CrawlRunner {
   constructor(private readonly deps: CrawlRunnerDeps) {}
 
-  async crawl(target: CrawlTargetRow): Promise<CrawlReport> {
+  async crawl(target: CrawlTargetRow, options: CrawlOptions = {}): Promise<CrawlResult> {
     const startedAt = this.deps.clock.now();
     const maxDepth = Math.min(Math.max(target.maxDepth, 0), CRAWL_POLICY.maxDepth);
     const maxPages = Math.min(Math.max(target.maxPages, 1), CRAWL_POLICY.maxPages);
@@ -40,6 +48,7 @@ export class CrawlRunner {
     const proxyHitsBefore = this.deps.capture.renderer.blockedProxyRequests();
     let fetched = 0;
 
+    let halted = false;
     let frontier: string[] = [];
     for (const seed of target.seedUrls) {
       const url = parseHttpUrl(seed);
@@ -59,10 +68,14 @@ export class CrawlRunner {
       frontier.push(key);
     }
 
-    for (let depth = 0; frontier.length > 0 && fetched < maxPages; depth += 1) {
+    for (let depth = 0; frontier.length > 0 && fetched < maxPages && !halted; depth += 1) {
       const harvested = new Map<string, DiscoveredLink>();
       for (const url of frontier) {
         if (fetched >= maxPages) break;
+        if (options.shouldContinue !== undefined && !(await options.shouldContinue())) {
+          halted = true;
+          break;
+        }
         fetched += 1;
         const outcome = await this.fetchOne(url, depth, target);
         outcomes.push(outcome.result);
@@ -73,7 +86,7 @@ export class CrawlRunner {
           }
         }
       }
-      if (depth >= maxDepth || harvested.size === 0) break;
+      if (halted || depth >= maxDepth || harvested.size === 0) break;
       const ranked = await this.deps.selector.select([...harvested.values()], {
         targetKey: target.targetKey,
         layerHint: target.layerHint,
@@ -88,8 +101,9 @@ export class CrawlRunner {
     }
 
     const finishedAt = this.deps.clock.now();
-    await this.deps.repo.markTargetCrawled(target.id, finishedAt);
+    if (!halted) await this.deps.repo.markTargetCrawled(target.id, finishedAt);
     return {
+      halted,
       targetKey: target.targetKey,
       startedAt: startedAt.toISOString(),
       finishedAt: finishedAt.toISOString(),

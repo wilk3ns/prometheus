@@ -43,11 +43,14 @@ import {
   seasonPromoRootsIn,
 } from './credit-ledger.js';
 import { lockScope } from './lock-scope.js';
+import { baselineColumnsIn } from './material-baseline.js';
 import { lineageRefsOf } from './lineage.js';
 import { loadOrder, pricedFacts } from './order-views.js';
 import { closeItemForSwapIn } from './swap-guards.js';
 import { isRefusal, loadSwapSubjectIn, swapRefusalIn, type SwapSubject } from './swap-origin.js';
 import type { Claimed, ObligationWriter } from './obligation-store.js';
+import type { RefundApprovalStore } from './refund-approval-store.js';
+import { paymentIntegrityAmount, requestGroupKey } from '../domain/refund-approval.js';
 
 /**
  * T-PAID (ENG-T4 §4.4, `decidePayment` rules 0..13): everything a succeeded charge does to the database, in the
@@ -82,6 +85,8 @@ export interface PaidCommitDeps {
   readonly ids: IdGen;
   readonly clock: ClockPort;
   readonly writer: ObligationWriter;
+  /** R4 / R5: a payment-integrity refund is an approval request first (FO-T6-1). */
+  readonly approvals: RefundApprovalStore;
   readonly hashSignal: SignalHasher;
   readonly config: CommerceConfig;
   readonly log: (event: Record<string, unknown>) => void;
@@ -234,6 +239,29 @@ export class PaidCommitter {
     return swap === undefined || promo === undefined ? undefined : [...swap, ...promo];
   }
 
+  /** R4 / R5 (TC-20 2.5): the PAYMENT_INTEGRITY request of an intent; its amount caps non-SUPER_ADMIN approvers, or is unknown (NULL). */
+  private openIntegrityRequestIn(
+    trx: Trx,
+    orderId: string,
+    pi: string,
+    order: OrderView | undefined,
+    facts: PaymentFacts | undefined,
+  ): Promise<string> {
+    return this.deps.approvals
+      .openIn(trx, {
+        category: 'PAYMENT_INTEGRITY',
+        orderId,
+        orderItemId: null,
+        groupKey: requestGroupKey.paymentIntent(pi),
+        amountCents: paymentIntegrityAmount({
+          factsAmountCents: facts?.amountCents,
+          orderGrossCents: order?.gross,
+          orderOwnsIntent: order?.providerPaymentIntentId === pi,
+        }),
+      })
+      .then((r) => r.id);
+  }
+
   private async apply(
     trx: Trx,
     claimed: Claimed,
@@ -286,6 +314,7 @@ export class PaidCommitter {
           orderId: d.orderId,
           paymentIntentId: pi,
           reasonCode: d.refundReason,
+          refundApprovalRequestId: await this.openIntegrityRequestIn(trx, d.orderId, pi, order, facts),
         });
         log({
           event:
@@ -324,6 +353,7 @@ export class PaidCommitter {
             orderId: order.id,
             paymentIntentId: pi,
             reasonCode: d.reason,
+            refundApprovalRequestId: await this.openIntegrityRequestIn(trx, order.id, pi, order, facts),
           });
           log({ event: FAIL_ALERT[d.reason], severity: 'P0', orderId: order.id, reason: d.reason });
         }
@@ -514,6 +544,8 @@ export class PaidCommitter {
         source_payment_legs_json: legsJson(legs),
         refunded_eur_cents: '0',
         item_status: 'ACTIVE',
+        // ruling 1: the upgrade freezes the target programme's facts and the buyer's budget at this moment
+        ...(await baselineColumnsIn(trx, entry, order.applicantId)),
       })
       .execute();
     const snapshot = await readProfileSnapshotIn(trx, order.applicantId, clock.now());
@@ -658,7 +690,7 @@ export class PaidCommitter {
         kind: 'REWARD_VEST_72H',
         dedupeKey: `vest:${rootId}`,
         targetId: rootId,
-        payload: { target: 'CREDIT' },
+        payload: { target: 'CREDIT', origin_order_id: orderId },
         runAt: vestAt,
       });
       return;
@@ -682,7 +714,7 @@ export class PaidCommitter {
       kind: 'REWARD_VEST_72H',
       dedupeKey: `vest:${payoutId}`,
       targetId: payoutId,
-      payload: { target: 'CAC_PAYOUT' },
+      payload: { target: 'CAC_PAYOUT', origin_order_id: orderId },
       runAt: vestAt,
     });
   }

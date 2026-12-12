@@ -1,3 +1,4 @@
+import { toUuid, toWikiNodeRef } from '../src/durable/durable-types.js';
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -13,8 +14,11 @@ import {
   type EnterScenarioAResult,
 } from '../src/modules/apps/index.js';
 import { launchCoreDurable, shutdownCoreDurable } from '../src/durable/dbos.js';
+import { KyselyMaterialBaselineReader, KyselyResolutionEvents } from '../src/modules/commerce/index.js';
+import { TicketIncidentSink } from '../src/modules/ops/index.js';
 import { openHarness, type Harness, type Session } from './support/core-it.js';
 import { commerceIt } from './support/commerce-it.js';
+import { PERF_GATE, assertQuietHost } from './support/perf-gate.js';
 import { captureEvents } from './support/voice-it.js';
 import {
   SEASON,
@@ -58,6 +62,10 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
   });
   afterAll(async () => {
     await h?.close();
+    // the [P4] test relaunches the engine under a NEWER application version; left in `dbos_core.application_versions` it would make the
+    // version every LATER file launches with "not the latest" for the rest of the run (an order-dependent break of workflow-driven ITs:
+    // vitest runs previously failed files first). The bump is this file's own state: remove it.
+    adminSql(`DELETE FROM dbos_core.application_versions WHERE version_name = 'core-wf-epoch-p4-bump'`);
   });
   afterEach(() => {
     vi.restoreAllMocks();
@@ -90,6 +98,8 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
       .execute();
   /** Mails delivered to `to` (optionally only those whose subject contains `subject`). */
   const mailCount = async (to: string, subject?: string): Promise<number> => {
+    // notices go through msg.outbox now: run the dispatcher like the 60 s sweep does before reading the inbox
+    for (let i = 0; i < 5 && (await h.runtime.msg.dispatcher.runOnce()).length > 0; i += 1);
     const url = process.env['MAILPIT_HTTP_URL'] ?? 'http://localhost:8025';
     const res = await fetch(`${url}/api/v1/search?query=${encodeURIComponent(`to:"${to}"`)}&limit=200`);
     const { messages } = (await res.json()) as { messages: Array<{ Subject: string }> };
@@ -173,7 +183,7 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
     expect(items.map((i) => [i.requirement_code, i.is_mandatory, i.status])).toEqual([
       ['MOTIVATION_LETTER', false, 'MISSING'],
       ['PASSPORT', true, 'MISSING'],
-      ['TRANSCRIPT', true, 'MISSING'],
+      ['TRANSCRIPT_OF_RECORDS', true, 'MISSING'],
     ]);
     const passport = await db()
       .selectFrom('apps.slot_group')
@@ -204,10 +214,25 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
     expect(await mailCount(await emailOf(s.applicantId))).toBeGreaterThanOrEqual(1);
   });
 
-  it('[<50ms] a warm Wiki hit resolves in under 50 ms (p95 over 120 runs, Valkey excluded) with zero econ.ai_usage_ledger rows', async () => {
+  it('[<=38ms] a warm Wiki hit resolves with zero econ.ai_usage_ledger rows; under PERF_GATE=1 on a quiet host in at most 38 ms (min of 5 batch p95s <= 38 ms; max batch p95 <= 50 ms; 5 batches of 40 warm runs, Valkey excluded)', async () => {
     const cat = await seed('perf');
-    const { s } = await pay('wf02-perf', [cat]);
+    const { s, orderId } = await pay('wf02-perf', [cat]);
     const app = await leaves(s.applicantId);
+    // TC-26 section 4: the order's OWN background workflows (the filler application's WF-02, the consolidated WF-07 notice) are still running when the
+    // focus application leaves PAID_RESOLVING_REQ; they share the pool and the CPU with the timed loop. Await their terminal state first (this test
+    // started them, so waiting is legitimate under TC-24). Measured A/B against the pre-M-A1 base on the same host: the residual variance is the host's.
+    const ownWorkflows = (
+      await db().selectFrom('apps.application').select('id').where('order_id', '=', orderId).execute()
+    ).map((a) => `blueprint:${a.id}:%`);
+    await waitFor(
+      "the order's own workflows to finish",
+      () =>
+        adminSql(
+          `SELECT count(*) FROM dbos_core.workflow_status WHERE status IN ('PENDING','ENQUEUED')
+             AND (workflow_uuid = 'notice:blueprint:${orderId}' OR workflow_uuid LIKE ANY (ARRAY[${ownWorkflows.map((w) => `'${w}'`).join(',')}]))`,
+        ) === '0',
+      60_000,
+    );
     const ids = createUuidV7Generator(systemClock);
     const log = (): void => undefined;
     const resolver = new BlueprintResolver({
@@ -215,39 +240,95 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
       store: new KyselyBlueprintStore(db(), ids, () => new Date(), log),
       ineligibility: h.runtime.commerce.ineligibility,
       notices: { send: () => Promise.resolve() },
+      baselines: new KyselyMaterialBaselineReader(db()),
+      events: new KyselyResolutionEvents(db()),
+      incidents: new TicketIncidentSink(db(), ids),
       now: () => new Date(),
       log,
     });
-    const io: DurableIo = { step: (_n, fn) => fn(), sleep: () => Promise.resolve() };
+    const io: DurableIo = { step: (_n, fn, ..._durable) => fn(), sleep: () => Promise.resolve() };
     const ledgerBefore = ledgerRows();
+    // default run: behaviour only (every warm run resolves to COLLECTING_DOCS and writes no AI ledger row); the 38 ms / 50 ms bounds are asserted under PERF_GATE=1 on a quiet host only (review MC2A M-8)
+    if (PERF_GATE) await assertQuietHost(() => sql`SELECT 1`.execute(db()));
+    const WARMUP_RUNS = 5; // untimed, same warm state: batches follow without flushes (TC-24 3)
+    const BATCHES = PERF_GATE ? 5 : 1;
+    const BATCH_SIZE = PERF_GATE ? 40 : 8;
     const runs: number[] = [];
-    for (let i = 0; i < 130; i += 1) {
+    for (let i = 0; i < WARMUP_RUNS + BATCHES * BATCH_SIZE; i += 1) {
       await sql`DELETE FROM apps.checklist_item WHERE application_id = ${app.id}::uuid`.execute(db());
       await sql`UPDATE apps.application SET status = 'PAID_RESOLVING_REQ' WHERE id = ${app.id}::uuid`.execute(
         db(),
       );
       const t0 = performance.now();
-      const outcome = await resolver.resolve(io, app.id);
+      const outcome = await resolver.resolve(io, toUuid(app.id));
       runs.push(performance.now() - t0);
       expect(outcome).toBe('COLLECTING_DOCS');
     }
-    const measured = runs.slice(10).sort((a, b) => a - b);
-    const p = (q: number): number =>
-      measured[Math.min(measured.length - 1, Math.ceil(q * measured.length) - 1)] ?? NaN;
-    const p50 = p(0.5);
-    const p95 = p(0.95);
+    const quantile = (sorted: number[], q: number): number =>
+      sorted[Math.min(sorted.length - 1, Math.ceil(q * sorted.length) - 1)] ?? NaN;
+    // TC-24: noise is additive, so a real regression raises every batch including the minimum (gate = min of 5 batch p95s); the max
+    // batch p95 is the tail guard against a partial regression the minimum would hide (lock/pool contention, GC cliff)
+    const batches = Array.from({ length: BATCHES }, (_, n) =>
+      runs.slice(WARMUP_RUNS + n * BATCH_SIZE, WARMUP_RUNS + (n + 1) * BATCH_SIZE).sort((a, c) => a - c),
+    );
+    const batchP95 = batches.map((b) => quantile(b, 0.95));
+    const gateMin = Math.min(...batchP95);
+    const maxBatch = Math.max(...batchP95);
+    const maxSample = Math.max(...runs.slice(WARMUP_RUNS));
     console.log(
       JSON.stringify({
         measurement: 'wf02-warm-hit',
-        runs: measured.length,
-        p50_ms: +p50.toFixed(2),
-        p95_ms: +p95.toFixed(2),
-        max_ms: +(measured.at(-1) ?? NaN).toFixed(2),
+        batch_p95_ms: batchP95.map((x) => +x.toFixed(2)),
+        gate_min_p95_ms: +gateMin.toFixed(2),
+        max_batch_p95_ms: +maxBatch.toFixed(2),
+        max_sample_ms: +maxSample.toFixed(2),
       }),
     );
-    expect(p95).toBeLessThan(50);
+    if (PERF_GATE) {
+      expect(gateMin).toBeLessThanOrEqual(38); // TC-18 1.5 / TC-24 1: 1.5 x the T5 measurement (25.65 ms); a miss on a quiet machine is a real regression for the architect, never widened locally
+      expect(maxBatch).toBeLessThanOrEqual(50); // TC-24 2: tail guard, not retryable
+    }
     expect(ledgerRows()).toBe(ledgerBefore);
   }, 120_000);
+
+  it('[TC-22 TQ3] requestVerify: a current node version leaves ONE inbox row keyed by the node KEY (not the id); a stale version leaves none', async () => {
+    const cat = await seed('tq3');
+    const { s } = await pay('wf02-tq3', [cat]);
+    const app = await leaves(s.applicantId);
+    const ids = createUuidV7Generator(systemClock);
+    const wiki = new KyselyBlueprintWiki(db());
+    const store = new KyselyBlueprintStore(
+      db(),
+      ids,
+      () => new Date(),
+      () => undefined,
+    );
+    const facts = await store.loadFacts(toUuid(app.id));
+    if (facts === null) throw new Error('the paid application has facts');
+    const specRef = (await wiki.resolveRefs(facts)).refs.find((r) => r.layer === 'PROGRAM_SPEC');
+    if (specRef === undefined) throw new Error('the seeded programme has a spec node');
+    const rowsOf = () =>
+      db().selectFrom('apps.wiki_verify_request').selectAll().where('node_key', '=', cat.specKey).execute();
+    expect(await rowsOf()).toHaveLength(0); // DEEP_VERIFIED: nothing was requested while resolving
+    const durable = {
+      layer: specRef.layer,
+      nodeId: toWikiNodeRef(specRef.layer, specRef.nodeId),
+      depth: specRef.depth,
+    };
+    // the node moved on while WF-02 waited: the durable ref carries an older version
+    await wiki.requestVerify(facts, [{ ...durable, version: specRef.version - 1 }]);
+    expect(await rowsOf()).toHaveLength(0);
+    // control: the same ref at the CURRENT version inserts (so the empty result above is the version filter, not a broken insert)
+    await wiki.requestVerify(facts, [{ ...durable, version: specRef.version }]);
+    const rows = await rowsOf();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      layer: 'PROGRAM_SPEC',
+      node_key: cat.specKey,
+      expected_version: specRef.version,
+    });
+    expect(rows[0]?.node_key).not.toBe(specRef.nodeId);
+  }, 60_000);
 
   // ---- dedupe -------------------------------------------------------------------------------------------------
   it('two applications of one order merge into shared slot groups (strictest limits), auto-link a validated document and downgrade it when a later application tightens the limits; one notice for the order', async () => {
@@ -256,7 +337,7 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
       documentStages: {
         stage_1: [
           { code: 'PASSPORT', mandatory: true, constraints: { max_mb: 3, formats: ['PDF'] } },
-          { code: 'TRANSCRIPT', mandatory: true },
+          { code: 'TRANSCRIPT_OF_RECORDS', mandatory: true },
         ],
       },
     });
@@ -300,7 +381,7 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
       return id;
     };
     const passportDoc = await doc('PASSPORT', 4 * 1_048_576);
-    await doc('TRANSCRIPT', 1_048_576);
+    await doc('TRANSCRIPT_OF_RECORDS', 1_048_576);
     expect((await oneApp(s.applicantId)).status).toBe('COLLECTING_DOCS');
 
     const second = await c.placeOrder(s, [b.item, (await seed('dd-fb')).item]);
@@ -321,7 +402,7 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
     expect(groups.map((g) => g.requirement_code).sort()).toEqual([
       'MOTIVATION_LETTER',
       'PASSPORT',
-      'TRANSCRIPT',
+      'TRANSCRIPT_OF_RECORDS',
     ]);
     expect((await group('PASSPORT')).strictest_constraints_json).toEqual({ max_mb: 3, formats: ['PDF'] });
     const items = await db()
@@ -341,9 +422,11 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
       linked_document_id: passportDoc,
     });
     // the transcript fits both: validated for app A, auto-linked and VALIDATED for app B
-    expect(at(appA.id, 'TRANSCRIPT')?.status).toBe('VALIDATED');
-    expect(at(appB.id, 'TRANSCRIPT')).toMatchObject({ status: 'VALIDATED' });
-    expect(at(appB.id, 'TRANSCRIPT')?.linked_document_id).toBe(at(appA.id, 'TRANSCRIPT')?.linked_document_id);
+    expect(at(appA.id, 'TRANSCRIPT_OF_RECORDS')?.status).toBe('VALIDATED');
+    expect(at(appB.id, 'TRANSCRIPT_OF_RECORDS')).toMatchObject({ status: 'VALIDATED' });
+    expect(at(appB.id, 'TRANSCRIPT_OF_RECORDS')?.linked_document_id).toBe(
+      at(appA.id, 'TRANSCRIPT_OF_RECORDS')?.linked_document_id,
+    );
     // each order gets its notice; the second order is one application, so exactly one consolidated notice for it
     await waitFor(
       'second order notice',
@@ -372,7 +455,7 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
     expect(groups.map((g) => g.requirement_code).sort()).toEqual([
       'MOTIVATION_LETTER',
       'PASSPORT',
-      'TRANSCRIPT',
+      'TRANSCRIPT_OF_RECORDS',
     ]);
     for (const g of groups) {
       const n = await db()
@@ -512,7 +595,7 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
       expect(rows.find((r) => r.program_id === good.item.program_id)?.status).toBe('COLLECTING_DOCS');
       const blocked = events.named('WIKI_QUARANTINE_BLUEPRINT_BLOCKED');
       expect(blocked).toHaveLength(1);
-      expect(blocked[0]).toMatchObject({ layer: 'UNIVERSITY', nodeKey: bad.universityId });
+      expect(blocked[0]).toMatchObject({ layer: 'UNIVERSITY', nodeId: bad.universityId });
     } finally {
       events.restore();
     }
@@ -535,6 +618,10 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
       expect((await leaves(s.applicantId)).status).toBe('OPS_REVIEW_REQ');
       await waitFor('both applications to settle', async () =>
         (await appOf(s.applicantId)).every((r) => r.status !== 'PAID_RESOLVING_REQ') ? true : undefined,
+      );
+      // the P1 is logged AFTER the status commit of its application, so a settled status does not yet mean the event is out: wait for it
+      await waitFor('both BLUEPRINT_NODE_MISSING events', () =>
+        events.named('BLUEPRINT_NODE_MISSING').length >= 2 ? true : undefined,
       );
       const missing = events.named('BLUEPRINT_NODE_MISSING');
       expect(missing).toHaveLength(2); // one per application (the filler has no GE-diploma rule either)
@@ -871,7 +958,12 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
     );
     expect(await restartedIds()).toContain(app.id);
     expect((await leaves(s.applicantId)).status).toBe('COLLECTING_DOCS');
-    expect(workflowStatus(`blueprint:${app.id}:1`)).toBe('SUCCESS');
+    // the DBOS status row lags the application row (reviewer C2-M-3a): wait for it, as the attempt-2 case below does
+    await waitFor(
+      `the swept workflow to be SUCCESS (${workflowDebug(`blueprint:${app.id}:1`)})`,
+      () => workflowStatus(`blueprint:${app.id}:1`) === 'SUCCESS',
+      15_000,
+    );
     // a second sweep re-starts nothing for it (the workflow row exists), and an Ops-raised attempt is a NEW workflow id
     await sql`UPDATE apps.application SET status = 'PAID_RESOLVING_REQ' WHERE id = ${app.id}::uuid`.execute(
       db(),
@@ -943,7 +1035,7 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
     const config = loadCoreConfig({ ...process.env, CLIENT_IP_HEADER: 'cf-connecting-ip' });
     const password = (await h.runtime.adapters.secrets.getSecret('dbos_sys_db_password')).trim();
     const pg = config.postgres;
-    await shutdownCoreDurable();
+    await shutdownCoreDurable({ keepRegistrations: true });
     await launchCoreDurable(
       `postgres://dbos_sys:${encodeURIComponent(password)}@${pg.host}:${pg.directPort}/${pg.database}?sslmode=${pg.sslmode}`,
       'core-wf-epoch-p4-bump',
@@ -969,9 +1061,22 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
         'DEADLINE_14D',
         'DEADLINE_72H',
       ]);
-      expect(events.named('APPLICATION_DEADLINE_14D_DUE').some((e) => e['applicationId'] === app.id)).toBe(
-        true,
-      );
+      // [T6 M-A3b] a deadline fire is a REMINDER now (COPY-U1 `msg.deadline_*`): one outbox row per kind, keyed by the application
+      expect(events.named('DUE_TIMER_DISPATCH_FAILED')).toEqual([]);
+      const reminders = async () =>
+        (
+          await h.runtime.db
+            .selectFrom('msg.outbox')
+            .select('template_key')
+            .where('application_id', '=', app.id)
+            .where('template_key', 'in', ['msg.deadline_14d', 'msg.deadline_72h', 'msg.app_deadline'])
+            .execute()
+        )
+          .map((r) => r.template_key)
+          .sort();
+      for (let i = 0; i < 100 && (await reminders()).length < 3; i += 1)
+        await new Promise((r) => setTimeout(r, 100)); // the WF-07 workflow enqueues asynchronously
+      expect(await reminders()).toEqual(['msg.app_deadline', 'msg.deadline_14d', 'msg.deadline_72h']);
     } finally {
       events.restore();
     }

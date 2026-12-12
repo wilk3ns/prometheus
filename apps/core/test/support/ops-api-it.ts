@@ -1,0 +1,238 @@
+import { execFileSync } from 'node:child_process';
+import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ADMIN_ROLES, type AdminRole } from '@prometheus/contracts';
+import { connectAsMigratorCli, connectAsOpsApi, type Database } from '@prometheus/db';
+import { itConnection } from '@prometheus/db/testing';
+import { SoftAuthenticator } from '@prometheus/infra-adapters/testing';
+import { SimpleWebAuthnVerifier } from '@prometheus/infra-adapters/webauthn';
+import type { RateLimitPort, WebAuthnRequestOptions } from '@prometheus/infra-ports';
+import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
+import { auditIpHmac, composeMoneyOps } from '../../src/composition/ops-api.js';
+import { buildOpsApp, type BuiltOpsApp } from '../../src/http/ops-app.js';
+import {
+  EnrollmentService,
+  Es256OpsSessionTokens,
+  KyselyAdminStore,
+  KyselyCrawlerAdminReader,
+  KyselyEconomicsReader,
+  KyselyStudioReader,
+  KyselyTicketStore,
+  KyselyCuratorInbox,
+  KyselyFlagStore,
+  KyselyProvisioningStore,
+  KyselyRolePermissionStore,
+  type SecurityEvent,
+} from '../../src/modules/admin/index.js';
+import { KyselyRefundApprover, ObligationWriter } from '../../src/modules/commerce/index.js';
+import type { PaymentPort } from '@prometheus/infra-ports';
+import { KyselyThreadTakeover } from '../../src/modules/msg/index.js';
+import { KyselyBreakerClear } from '../../src/modules/econ/index.js';
+import { TicketIncidentSink } from '../../src/modules/ops/index.js';
+
+const REPO = fileURLToPath(new URL('../../../../', import.meta.url));
+export const RP_ID = 'ops.it.example.eu';
+export const ORIGIN = 'https://ops.it.example.eu';
+
+function secret(name: string, fallback: string): string {
+  const file = join(process.env['SECRETS_DIR'] ?? `${REPO}.secrets`, name);
+  return existsSync(file) ? readFileSync(file, 'utf8').trim() : fallback;
+}
+
+export const allowAllLimiter: RateLimitPort = {
+  hit: () => Promise.resolve({ allowed: true, retryAfterSeconds: 0 }),
+  peek: () => Promise.resolve({ allowed: true, retryAfterSeconds: 0 }),
+  startCooldown: () => Promise.resolve(true),
+  cooldownActive: () => Promise.resolve(false),
+  endCooldown: () => Promise.resolve(),
+  close: () => Promise.resolve(),
+};
+
+export interface TestAdmin {
+  readonly id: string;
+  readonly role: AdminRole;
+  readonly email: string;
+  readonly auth: SoftAuthenticator;
+}
+
+export interface OpsApiIt {
+  readonly built: BuiltOpsApp;
+  readonly db: Database;
+  readonly provisioning: Database;
+  readonly enrollment: EnrollmentService;
+  readonly store: KyselyAdminStore;
+  /** The student-side key material of a token the ops-api must refuse. */
+  readonly foreignTokens: Es256OpsSessionTokens;
+  /** Every security event the ops-api recorded (zero PII: a kind and a reason enum). */
+  readonly events: SecurityEvent[];
+  admin(role: AdminRole, auth?: SoftAuthenticator): Promise<TestAdmin>;
+  login(admin: TestAdmin): Promise<string>;
+  request(
+    method: string,
+    path: string,
+    init?: { token?: string; body?: unknown; ip?: string },
+  ): Promise<{ status: number; body: Record<string, unknown>; headers: Headers }>;
+  stepUpOptions(
+    token: string,
+    actionType: string,
+    payload: Record<string, unknown>,
+  ): Promise<{ status: number; options: WebAuthnRequestOptions | undefined }>;
+  close(): Promise<void>;
+}
+
+const es256Jwk = (): string => {
+  const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  return JSON.stringify({
+    ...privateKey.export({ format: 'jwk' }),
+    kid: `it-${randomBytes(4).toString('hex')}`,
+  });
+};
+
+/** The ops-api over the REAL database as `ops_api_server`, with provisioning through the real migrator CLI path and a software authenticator. */
+/** The vendor facts of the settlement rules: a test that resolves an obligation hands in the dispute and refund lists it wants the vendor to report (none by default). */
+export type VendorFactsFake = Pick<PaymentPort, 'listDisputes' | 'listRefunds'>;
+const noVendorFacts: VendorFactsFake = {
+  listDisputes: () => Promise.resolve([]),
+  listRefunds: () => Promise.resolve([]),
+};
+
+export async function openOpsApiIt(
+  overrides: { rateLimit?: RateLimitPort; payments?: VendorFactsFake } = {},
+): Promise<OpsApiIt> {
+  execFileSync(process.execPath, [`${REPO}scripts/db.mjs`, 'dev-roles'], { env: process.env, stdio: 'pipe' });
+  const conn = itConnection('app_core');
+  const db = await connectAsOpsApi({
+    host: conn.host,
+    port: conn.port,
+    database: conn.database,
+    user: 'ops_api_server',
+    password: secret('ops_api_server_db_password', 'dev_ops_api_server'),
+    applicationName: 'it-ops-api',
+    maxConnections: 6,
+  });
+  const provisioning = await connectAsMigratorCli({
+    host: conn.host,
+    port: conn.port,
+    database: conn.database,
+    user: 'migrator_local',
+    password: secret('migrator_local_db_password', 'dev_migrator_local'),
+    applicationName: 'it-ops-admin',
+  });
+  const nowSeconds = (): number => Math.floor(Date.now() / 1000);
+  const tokens = await Es256OpsSessionTokens.fromPrivateJwk(es256Jwk(), nowSeconds);
+  const foreignTokens = await Es256OpsSessionTokens.fromPrivateJwk(es256Jwk(), nowSeconds);
+  const ids = createUuidV7Generator(systemClock);
+  const verifier = new SimpleWebAuthnVerifier();
+  const store = new KyselyAdminStore(db);
+  const events: SecurityEvent[] = [];
+  const incidents = new TicketIncidentSink(db, ids);
+  const built = buildOpsApp({
+    store,
+    verifier,
+    tokens,
+    rateLimit: overrides.rateLimit ?? allowAllLimiter,
+    ids,
+    threads: new KyselyThreadTakeover(ids),
+    refunds: new KyselyRefundApprover(new ObligationWriter(ids, () => undefined), incidents),
+    incidents,
+    rolePermissions: new KyselyRolePermissionStore(db),
+    flags: new KyselyFlagStore(),
+    breakers: new KyselyBreakerClear(),
+    curatorInbox: new KyselyCuratorInbox(),
+    crawler: new KyselyCrawlerAdminReader(db),
+    economics: new KyselyEconomicsReader(),
+    tickets: new KyselyTicketStore(),
+    studio: new KyselyStudioReader(),
+    money: composeMoneyOps({
+      ids,
+      incidents,
+      log: () => undefined,
+      payments: overrides.payments ?? noVendorFacts,
+    }),
+    crawlerPolicy: { publicBaseDomain: 'it.example.eu', fixtureHosts: [] },
+    events: { record: (event) => void events.push(event) },
+    rpId: RP_ID,
+    origin: ORIGIN,
+    ipHmac: auditIpHmac('it-ip-key'),
+    clientIpHeader: 'cf-connecting-ip',
+  });
+  const enrollment = new EnrollmentService({
+    store: new KyselyProvisioningStore(provisioning),
+    verifier,
+    ids,
+    clock: systemClock,
+    rpId: RP_ID,
+    origin: ORIGIN,
+  });
+
+  const request: OpsApiIt['request'] = async (method, path, init = {}) => {
+    const res = await built.fetch(
+      new Request(`http://ops.test${path}`, {
+        method,
+        headers: {
+          'content-type': 'application/json',
+          'cf-connecting-ip': init.ip ?? '203.0.113.7',
+          ...(init.token === undefined ? {} : { authorization: `Bearer ${init.token}` }),
+        },
+        ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+      }),
+    );
+    const text = await res.text();
+    return {
+      status: res.status,
+      body: text === '' ? {} : (JSON.parse(text) as Record<string, unknown>),
+      headers: res.headers,
+    };
+  };
+
+  return {
+    built,
+    db,
+    provisioning,
+    enrollment,
+    store,
+    foreignTokens,
+    events,
+    request,
+    async admin(role, auth = new SoftAuthenticator()) {
+      const email = `${role.toLowerCase()}-${randomUUID().slice(0, 8)}@it.example.eu`;
+      const { id } = await enrollment.create({
+        email,
+        displayName: `IT ${role}`,
+        role,
+        reason: 'it fixture',
+      });
+      const state = await enrollment.enrollStart(email);
+      await enrollment.enrollFinish(state, auth.register(state.options, ORIGIN), 'it fixture');
+      return { id, role, email, auth };
+    },
+    async login(admin) {
+      const options = await request('POST', '/api/v1/admin/auth/login/options');
+      const verify = await request('POST', '/api/v1/admin/auth/login/verify', {
+        body: { assertion: admin.auth.assert(options.body as unknown as WebAuthnRequestOptions, ORIGIN) },
+      });
+      if (verify.status !== 200)
+        throw new Error(`login refused: ${verify.status} ${JSON.stringify(verify.body)}`);
+      return String(verify.body['access_token']);
+    },
+    async stepUpOptions(token, actionType, payload) {
+      const res = await request('POST', '/api/v1/admin/step-up/options', {
+        token,
+        body: { action_type: actionType, payload },
+      });
+      return {
+        status: res.status,
+        options: res.status === 200 ? (res.body as unknown as WebAuthnRequestOptions) : undefined,
+      };
+    },
+    async close() {
+      await db.destroy();
+      await provisioning.destroy();
+    },
+  };
+}
+
+export const sha256 = (data: string | Buffer): string => createHash('sha256').update(data).digest('hex');
+export const ALL_ROLES: readonly AdminRole[] = ADMIN_ROLES;

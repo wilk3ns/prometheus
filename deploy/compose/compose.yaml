@@ -68,6 +68,7 @@ services:
         mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" &&
         for b in wiki-snapshots quarantine clean-vault exports; do mc mb --ignore-existing "local/$$b"; done &&
         { [ -n "$$(mc ilm rule ls local/quarantine 2>/dev/null)" ] || mc ilm rule add --expire-days 1 local/quarantine; } &&
+        { [ -n "$$(mc ilm rule ls local/exports 2>/dev/null)" ] || mc ilm rule add --expire-days 1 local/exports; } &&
         printf '%s' '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:*"],"Resource":["arn:aws:s3:::wiki-snapshots","arn:aws:s3:::wiki-snapshots/*","arn:aws:s3:::quarantine","arn:aws:s3:::quarantine/*","arn:aws:s3:::clean-vault","arn:aws:s3:::clean-vault/*","arn:aws:s3:::exports","arn:aws:s3:::exports/*"]}]}' > /tmp/prometheus-app-policy.json &&
         mc admin policy create local prometheus-app /tmp/prometheus-app-policy.json &&
         mc admin user add local "$$S3_APP_USER" "$$S3_APP_SECRET" &&
@@ -210,7 +211,10 @@ services:
   sbx-gateway:
     image: alpine/socat@sha256:0e7fa20211dba39c1759e602901c4b0121a17ab626cdce7f2c001ad73a5f6771 # was :latest (digest-pinned, MEDIUM-4)
     networks: [default, sbx_internal]
-    command: ['TCP-LISTEN:8080,fork,reuseaddr', 'TCP:doc-sandbox:8080']
+    # the forwarder is a bounded hop (TC-18 2): at most 16 concurrent forks, 64 MiB, 64 pids
+    command: ['TCP-LISTEN:8080,fork,reuseaddr,max-children=16', 'TCP:doc-sandbox:8080']
+    mem_limit: 64m
+    pids_limit: 64
     ports:
       - '127.0.0.1:${SANDBOX_GATEWAY_PORT:-8099}:8080'
     depends_on:

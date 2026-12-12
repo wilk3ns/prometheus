@@ -1,6 +1,7 @@
 export { type BlobStorePort, type PutOutcome, blobRef } from './blob-store.js';
 export { type SecretsPort, SecretNotFoundError } from './secrets.js';
 export { type CachePort } from './cache.js';
+export { type CounterPort } from './counter.js';
 export {
   type HopRefusal,
   type SniffedBodyKind,
@@ -16,7 +17,6 @@ export {
   HtmlExtractionError,
 } from './fetchers.js';
 export { type IdentityProviderPort, type VerifiedIdToken, IdTokenInvalidError } from './identity-provider.js';
-export { type MailTransportPort, type OutboundMail, MailDeliveryError } from './mail-transport.js';
 export { type BotProtectionPort, type BotCheck } from './bot-protection.js';
 export {
   type VoiceAgentPort,
@@ -59,5 +59,18 @@ export {
   type PresignRequest,
   type VaultBlobStorePort,
   type VaultBucket,
+  type VaultObjectStreamPort,
   MAX_PRESIGN_TTL_SECONDS,
 } from './vault-blob-store.js';
+export { type StreamPort, type StreamEntry } from './stream.js';
+export type {
+  WebAuthnVerifierPort,
+  WebAuthnAssertionJson,
+  WebAuthnRegistrationJson,
+  WebAuthnCredentialRecord,
+  WebAuthnRequestOptions,
+  WebAuthnCreationOptions,
+  AssertionVerdict,
+  RegistrationVerdict,
+  VerifiedRegistration,
+} from './webauthn.js';

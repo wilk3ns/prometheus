@@ -1,0 +1,408 @@
+import type { TxScope } from '@prometheus/db';
+import type { RequirementCode } from '../../../durable/durable-types.js';
+
+/**
+ * Where engineering hears of a problem only it can fix (TC-18 3.3, architect A-4): ONE ops-owned port for every module. The union is
+ * closed per category and every summary is PII-free by type (public product data, ids, counts, reason codes); a new category is a
+ * deliberate edit here, never a free-form record built at the call site.
+ */
+export type IncidentKey = string & { readonly __brand: 'IncidentKey' };
+
+/** The only constructor of a dedupe key: `<KIND>:<subject>`, one OPEN ticket per key (`uq_ops_ticket_open_dedupe`). */
+export function incidentKey(kind: 'REQ_UNCLASSIFIED', requirementCode: RequirementCode): IncidentKey;
+export function incidentKey(kind: 'DOC_REDRIVE', documentId: string): IncidentKey;
+export function incidentKey(kind: 'NOTICE_EXHAUSTED', dedupeKey: string): IncidentKey;
+export function incidentKey(kind: 'BOUNCE', deliveryGroupKey: string): IncidentKey;
+export function incidentKey(kind: 'EMAIL_ROW', outboxId: string, code: string): IncidentKey;
+export function incidentKey(kind: 'RECEIPT_AGE', deliveryGroupKey: string, level: 'P1' | 'P0'): IncidentKey;
+export function incidentKey(kind: 'RECEIPT_NO_RECIPIENT', orderId: string): IncidentKey;
+export function incidentKey(kind: 'RECEIPT_ROW_DEAD', orderId: string, role: string): IncidentKey;
+export function incidentKey(kind: 'ORDER_MAIL_BOUNCED', orderId: string, templateKey: string): IncidentKey;
+export function incidentKey(
+  kind: 'refund-approval' | 'refund-overdue' | 'refund-stale20',
+  requestId: string,
+): IncidentKey;
+export function incidentKey(kind: 'refund-erasure' | 'refund-erasure-d20', applicantId: string): IncidentKey;
+export function incidentKey(kind: 'deadline-breach' | 'wiki-cold-stall', subject: string): IncidentKey;
+export function incidentKey(kind: 'material-baseline-missing', applicationId: string): IncidentKey;
+export function incidentKey(
+  kind:
+    | 'scenario-a-auto-stuck'
+    | 'scenario-a-promo-short'
+    | 'vest-stalled-14d'
+    | 'vest-stalled-30d'
+    | 'cfo-origin-missing',
+  subject: string,
+): IncidentKey;
+export function incidentKey(kind: 'tg-undeliverable', subject: 'spike'): IncidentKey;
+export function incidentKey(
+  kind: 'counselor-escalation' | 'counselor-season-cap' | 'counselor-wiki-report',
+  subject: string,
+): IncidentKey;
+export function incidentKey(kind: 'wiki-step-up-rejected', requestId: string): IncidentKey;
+export function incidentKey(
+  kind: 'wiki-apply-error' | 'wiki-urgent-quarantine-stuck',
+  requestId: string,
+): IncidentKey;
+export function incidentKey(kind: 'role-permission-changed', changeId: string): IncidentKey;
+export function incidentKey(kind: 'breaker', breakerId: string, state: string): IncidentKey;
+export function incidentKey(kind: 'wiki-discrepancy-lock', cb04DedupeKey: string): IncidentKey;
+export function incidentKey(kind: 'stepup-assertion-fail', challengeSha256Prefix: string): IncidentKey;
+export function incidentKey(kind: 'admin-refusal-spike', securityEventKind: string): IncidentKey;
+export function incidentKey(kind: string, subject: string, extra?: string): IncidentKey {
+  const key = extra === undefined ? `${kind}:${subject}` : `${kind}:${subject}:${extra}`;
+  if (key.length > 200) throw new RangeError('incident key too long');
+  return key as IncidentKey;
+}
+
+/** The only closed set of categories whose ticket a later fact may close (`ops.ticket_auto_resolve` acts on `auto_resolvable` rows only). */
+export const AUTO_RESOLVABLE_CATEGORIES: ReadonlySet<Incident['category']> = new Set<Incident['category']>([
+  'RECEIPT_NOT_SENT',
+  'RECEIPT_UNDELIVERED',
+  'REFUND_APPROVAL_PENDING',
+  'REFUND_APPROVAL_OVERDUE',
+  'REFUND_APPROVAL_STALE_20D',
+  'REFUND_BLOCKS_ERASURE',
+  'REFUND_BLOCKS_ERASURE_D20',
+  'TELEGRAM_UNDELIVERABLE_SPIKE',
+]);
+
+export interface VestStalledSummary {
+  readonly orderId: string;
+  readonly targetId: string;
+  readonly unresolvedHeads: number;
+}
+
+/** PII-free by type: ids, the category, ages and deadlines only (TC-21 B-7). */
+export interface RefundRequestSummary {
+  readonly requestId: string;
+  readonly category: 'SCENARIO_A_BUYER' | 'SCENARIO_A_AUTO_14D' | 'PAYMENT_INTEGRITY' | 'OPS_MANUAL';
+  readonly amountCents: number | null;
+}
+
+export type Incident =
+  | {
+      /** A refund waits for staff approval (founder override FO-T6-1): P0 for payment-integrity refunds, P1 otherwise. */
+      readonly priority: 'P0' | 'P1';
+      readonly category: 'REFUND_APPROVAL_PENDING';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: RefundRequestSummary;
+    }
+  | {
+      /** A refund request is still unapproved after 72 hours. */
+      readonly priority: 'P0';
+      readonly category: 'REFUND_APPROVAL_OVERDUE';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: RefundRequestSummary & { readonly ageS: number };
+    }
+  | {
+      /** Unapproved after 20 days: the founder is paged (approve-only: the system can escalate, never approve). */
+      readonly priority: 'P0';
+      readonly category: 'REFUND_APPROVAL_STALE_20D';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: RefundRequestSummary & { readonly ageS: number; readonly escalation: 'FOUNDER' };
+    }
+  | {
+      /** An awaiting refund blocks a requested account deletion: the GDPR Art. 12(3) clock is running. */
+      readonly priority: 'P0';
+      readonly category: 'REFUND_BLOCKS_ERASURE';
+      readonly dedupeKey: IncidentKey;
+      readonly applicantId: string;
+      readonly summary: { readonly requestIds: readonly string[]; readonly dsrDeadlineAt: string };
+    }
+  | {
+      readonly priority: 'P0';
+      readonly category: 'REFUND_BLOCKS_ERASURE_D20';
+      readonly dedupeKey: IncidentKey;
+      readonly applicantId: string;
+      readonly summary: {
+        readonly requestIds: readonly string[];
+        readonly dsrDeadlineAt: string;
+        readonly escalation: 'FOUNDER';
+      };
+    }
+  | {
+      /** A receipt row of a delivered group is dead: a recipient never got the VÕS § 55 receipt (roles only, no address). */
+      readonly priority: 'P1';
+      readonly category: 'RECEIPT_RECIPIENT_UNDELIVERED';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly orderId: string; readonly roles: readonly string[] };
+    }
+  | {
+      /** An order-bound mail the portal cannot replace hard-bounced (T4 parity). */
+      readonly priority: 'P1';
+      readonly category: 'ORDER_MAIL_BOUNCED';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly orderId: string; readonly templateKey: string };
+    }
+  | {
+      /** A WF-07 notice could not be enqueued after its retry budget: the message is LOST until Ops re-drives it. */
+      readonly priority: 'P1';
+      readonly category: 'NOTICE_SEND_EXHAUSTED';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly kind: string; readonly dedupeKey: string };
+    }
+  | {
+      readonly priority: 'P1';
+      readonly category: 'REQUIREMENT_CODE_UNCLASSIFIED';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly requirementCode: RequirementCode; readonly registryVersion: number };
+    }
+  | {
+      readonly priority: 'P1';
+      readonly category: 'DOCUMENT_REDRIVE_EXHAUSTED';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly documentId: string; readonly runs: number };
+    }
+  | {
+      /** Every row of a critical delivery group hard-bounced: the portal fallback is the only channel left (TC-19 F-19). */
+      readonly priority: 'P1';
+      readonly category: 'EMAIL_HARD_BOUNCE';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly groupKey: string; readonly recipients: number };
+    }
+  | {
+      /**
+       * One e-mail row failed for a reason only engineering can fix (TC-26 section 1): the receipt's source changed after the promise
+       * (`RENDER_SOURCE_CHANGED`) or the provider holds other bytes under its idempotency key (`IDEMPOTENCY_CONFLICT`).
+       */
+      readonly priority: 'P1';
+      readonly category: 'EMAIL_ROW_FAILED';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: {
+        readonly code: 'RENDER_SOURCE_CHANGED' | 'IDEMPOTENCY_CONFLICT';
+        readonly outboxId: string;
+        readonly templateKey: string;
+        readonly orderId: string | null;
+      };
+    }
+  | {
+      /** A VÕS § 55 receipt group is older than 60 s and no mail of it has reached the provider (T4 M-l, TC-26 F-1). */
+      readonly priority: 'P1';
+      readonly category: 'RECEIPT_NOT_SENT';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly groupKey: string; readonly orderId: string; readonly ageS: number };
+    }
+  | {
+      /** A VÕS § 55 receipt group is still undelivered 15 minutes after it was enqueued: the legal proof is missing (T4 M-l). */
+      readonly priority: 'P0';
+      readonly category: 'RECEIPT_UNDELIVERED';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly groupKey: string; readonly orderId: string; readonly ageS: number };
+    }
+  | {
+      /** A paid order has no address to send its VÕS § 55 receipt to; the obligation settled without a mail. */
+      readonly priority: 'P1';
+      readonly category: 'RECEIPT_NO_RECIPIENT';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly orderId: string };
+    }
+  | {
+      /** The official deadline of an application that is still unsubmitted has passed (WF-21 `APP_DEADLINE`). */
+      readonly priority: 'P0';
+      readonly category: 'DEADLINE_BREACH';
+      readonly dedupeKey: IncidentKey;
+      readonly applicantId: string;
+      readonly summary: { readonly applicationId: string; readonly missingMandatory: number };
+    }
+  | {
+      /** WF-02 has waited on a cold Wiki for more than 30 minutes: the applicant is stuck without a checklist. */
+      readonly priority: 'P1';
+      readonly category: 'WIKI_COLD_STALL';
+      readonly dedupeKey: IncidentKey;
+      readonly applicantId: string;
+      readonly summary: { readonly applicationId: string; readonly status: string };
+    }
+  | {
+      /** A paid item that predates the material-change baseline got a deep-verified Wiki node: a human decides (no automatic trigger). */
+      readonly priority: 'P2';
+      readonly category: 'MATERIAL_CHANGE_BASELINE_MISSING';
+      readonly dedupeKey: IncidentKey;
+      readonly applicantId: string;
+      readonly summary: {
+        readonly applicationId: string;
+        readonly reason: 'BASELINE_MISSING' | 'FACTS_MISSING';
+      };
+    }
+  | {
+      /** The 14-day Scenario A timer could not choose for the buyer (a refusal other than "already chosen"): the item would wait forever. */
+      readonly priority: 'P1';
+      readonly category: 'SCENARIO_A_AUTO_RESOLVE_STUCK';
+      readonly dedupeKey: IncidentKey;
+      readonly applicantId: string | null;
+      readonly summary: {
+        readonly orderItemId: string;
+        readonly outcome: 'NOT_FOUND' | 'REFUND_NOT_ALLOWED' | 'ACCOUNT_DELETING' | 'LINEAGE_UNREADABLE';
+      };
+    }
+  | {
+      /** A ZERO_CASH item's promo credit could not be restored in full: the item stays CREDITED_INELIGIBLE for a human. */
+      readonly priority: 'P1';
+      readonly category: 'SCENARIO_A_PROMO_RESTORATION_SHORT';
+      readonly dedupeKey: IncidentKey;
+      readonly applicantId: string;
+      readonly summary: {
+        readonly orderItemId: string;
+        readonly promoBackedCents: number;
+        readonly restoredCents: number;
+      };
+    }
+  | {
+      /** Referral rewards of a lineage whose heads are still unresolved after 14 days (ops looks); nothing vests or claws back on elapsed time. */
+      readonly priority: 'P1';
+      readonly category: 'REWARD_VEST_STALLED_OPS_14D';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: VestStalledSummary;
+    }
+  | {
+      /** The same lineage after 30 days: the vest keeps waiting on the resolution event only (a weekly backstop poll). */
+      readonly priority: 'P1';
+      readonly category: 'REWARD_VEST_STALLED_30D';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: VestStalledSummary;
+    }
+  | {
+      /** CFO guard 1 could not run for a refunded item: it carries no `origin_order_id` (a legacy item), so the lineage was never evaluated. */
+      readonly priority: 'P1';
+      readonly category: 'CFO_GUARD_ORIGIN_MISSING';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly itemId: string };
+    }
+  | {
+      /** Telegram permanently refused (400) at least `threshold` replies within 10 minutes: the bot or its payload is broken. */
+      readonly priority: 'P1';
+      readonly category: 'TELEGRAM_UNDELIVERABLE_SPIKE';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly count10m: number; readonly threshold: number };
+    }
+  | {
+      /** A student asked for a person, asked the same thing a third time, or the counselor flagged that it cannot answer: a human takes the thread. */
+      readonly priority: 'P1';
+      readonly category: 'COUNSELOR_ESCALATION';
+      readonly dedupeKey: IncidentKey;
+      readonly applicantId: string;
+      readonly summary: { readonly reason: 'HUMAN_HELP' | 'RE_ASK' | 'MODEL_FLAG' };
+    }
+  | {
+      /** The counselor reports that Slice Cards contradict each other (public node ids only): the Wiki owners look. */
+      readonly priority: 'P1';
+      readonly category: 'COUNSELOR_WIKI_REPORT';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly nodeIds: readonly string[] };
+    }
+  | {
+      /** A paid student used the season's $1.00 of counselor spend: the static fallback is served until a human decides. */
+      readonly priority: 'P2';
+      readonly category: 'COUNSELOR_SEASON_CAP_REACHED';
+      readonly dedupeKey: IncidentKey;
+      readonly applicantId: string;
+      readonly summary: { readonly limitUsd: number };
+    }
+  | {
+      /**
+       * The wiki-curator refused a backoffice request because the proof does not hold (a payload, a row or a challenge changed after the founder signed,
+       * or a signature that does not verify): a compromised ops-api or a database writer is the one explanation. `detail` is the closed outcome code.
+       */
+      readonly priority: 'P1';
+      readonly category: 'WIKI_STEP_UP_REJECTED';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly requestId: string; readonly detail: string };
+    }
+  | {
+      /** The wiki-curator gave up applying a backoffice request after repeated failures and closed it unapplied (`REJECTED_INVALID` / `APPLY_ERROR`): a human must redo or drop it. */
+      readonly priority: 'P1';
+      readonly category: 'WIKI_REQUEST_APPLY_ERROR';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly requestId: string; readonly kind: string };
+    }
+  | {
+      /** An urgent quarantine (CB-04 refund signal) is still unapplied: the node keeps feeding Counselor answers until a human acts. The curator keeps retrying. */
+      readonly priority: 'P0';
+      readonly category: 'WIKI_URGENT_QUARANTINE_STUCK';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly requestId: string; readonly source: string };
+    }
+  | {
+      /** A founder changed which roles may run a capability (architect RBAC-CONFIGURABLE section 6): every change is paged. */
+      readonly priority: 'P1';
+      readonly category: 'ROLE_PERMISSION_CHANGED';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: {
+        readonly capability: string;
+        readonly added: readonly string[];
+        readonly removed: readonly string[];
+        readonly changeId: number;
+      };
+    }
+  | {
+      /** A WF-15 breaker (CB-01 .. CB-06) went above its previous state: the spec's page for that breaker. */
+      readonly priority: 'P0' | 'P1';
+      readonly category: 'BREAKER_TRIPPED';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: BreakerTrippedSummary;
+    }
+  | {
+      /** CB-04 RED filed an urgent quarantine request for a Wiki spec node: public node ids only. */
+      readonly priority: 'P0';
+      readonly category: 'WIKI_DISCREPANCY_LOCK';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: {
+        readonly layer: string;
+        readonly nodeKey: string;
+        readonly season: string;
+        readonly requestId: string;
+      };
+    }
+  | {
+      /** The auditor re-verified a stored admin assertion and its signature does not hold (R-STEPUP-1): a compromised ops-api login or a database writer. */
+      readonly priority: 'P0';
+      readonly category: 'STEP_UP_ASSERTION_INVALID';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: {
+        readonly challengeSha256: string;
+        readonly purpose: string;
+        readonly actionType: string | null;
+        readonly reason: string;
+      };
+    }
+  | {
+      /** More than the threshold of one kind of admin-plane refusal inside ten minutes (a login guesser, a raw-export probe, a break-glass probe). */
+      readonly priority: 'P2';
+      readonly category: 'ADMIN_REFUSAL_SPIKE';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: {
+        readonly eventKind: string;
+        readonly count: number;
+        readonly windowMinutes: number;
+      };
+    };
+
+/**
+ * The open-ticket facts of a tripped breaker. PII-free by type: the breaker id, its state, public issuer BIN prefixes (CB-02) and market codes (CB-05).
+ */
+export interface BreakerTrippedSummary {
+  readonly breakerId: string;
+  readonly state: 'YELLOW' | 'RED';
+  readonly failingBins: readonly string[];
+  readonly markets: readonly string[];
+}
+
+/** Every category the incident port can raise: the key set of the admin inbox's family map. */
+export type IncidentCategory = Incident['category'];
+
+export interface IncidentSinkPort {
+  /** Own transaction (a standalone statement). */
+  raise(incident: Incident): Promise<void>;
+  /**
+   * The caller's transaction (TC-25 R-2): the ticket commits or rolls back with the state change that caused it, so a rolled-back request
+   * leaves no ticket. Never catches: a failing ticket write fails the caller's transaction.
+   */
+  raiseIn(tx: TxScope, incident: Incident): Promise<void>;
+  /**
+   * Closes the OPEN ticket of `dedupeKey` in the caller's transaction (`ops.ticket_auto_resolve`: only `auto_resolvable` rows, a closed set of
+   * categories). Returns how many tickets closed; a key with no open ticket is 0, never an error. `reason` is an UPPER_SNAKE code, no free text.
+   */
+  resolveIn(tx: TxScope, dedupeKey: IncidentKey, reason: string): Promise<number>;
+  /** The same close in its own statement (sweeps and workers only). */
+  resolve(dedupeKey: IncidentKey, reason: string): Promise<number>;
+}

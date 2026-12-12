@@ -1,0 +1,367 @@
+import { describe, expect, it } from 'vitest';
+import {
+  BREAKER_IDS,
+  Wf15,
+  evaluateCb01,
+  evaluateCb02,
+  evaluateCb03,
+  evaluateCb04,
+  evaluateCb05,
+  evaluateCb06,
+  isEscalation,
+  ticketPriority,
+  type BreakerEvaluation,
+  type BreakerId,
+  type BreakerState,
+  type Cb01Input,
+  type Cb02Input,
+  type Cb05Input,
+  type Cb06Input,
+  type SpecSignal,
+} from '../src/modules/econ/index.js';
+import type { BreakerInputsPort, BreakerStatePort, Cb04QuarantinePort } from '../src/modules/econ/index.js';
+import type { Incident, IncidentSinkPort } from '../src/modules/ops/index.js';
+
+/**
+ * [T6-M-C3][P2 item 1][ENG-T6 section 6 M2/M6: CB-01..CB-06 thresholds, minimum samples, Yellow / Red, actions] the breaker table, one row per edge: the sample one below its
+ * minimum and AT it, each threshold exactly ON the line and one step over it.
+ */
+const cb01 = (o: Partial<Cb01Input> = {}): Cb01Input => ({
+  voiceCostUsd7d: 0,
+  paidCarts7d: 0,
+  voiceCostUsd24h: 0,
+  intakeCompleted7d: 0,
+  intakePaid7d: 0,
+  seedThresholds: false,
+  ...o,
+});
+
+describe('[CB-01] voice cost and Intake -> Paid', () => {
+  it('Yellow needs the minimum of 25 paid carts: 24 over the line is Green, 25 is Yellow', () => {
+    const over = (carts: number) => cb01({ paidCarts7d: carts, voiceCostUsd7d: 4.76 * carts });
+    expect(evaluateCb01(over(24)).state).toBe('GREEN');
+    expect(evaluateCb01(over(25)).state).toBe('YELLOW');
+  });
+  it('the line itself ($4.75 per paid cart) is not over it', () => {
+    expect(evaluateCb01(cb01({ paidCarts7d: 100, voiceCostUsd7d: 475 })).state).toBe('GREEN');
+    expect(evaluateCb01(cb01({ paidCarts7d: 100, voiceCostUsd7d: 475.01 })).state).toBe('YELLOW');
+  });
+  it('a daily voice spend above $40 is Yellow with no minimum sample, $40 exactly is not', () => {
+    expect(evaluateCb01(cb01({ voiceCostUsd24h: 40 })).state).toBe('GREEN');
+    expect(evaluateCb01(cb01({ voiceCostUsd24h: 40.01 })).state).toBe('YELLOW');
+  });
+  it('Red: daily above $50, or $150 under the Seed flag; and Intake -> Paid below 12% from 25 intakes', () => {
+    expect(evaluateCb01(cb01({ voiceCostUsd24h: 50 })).state).toBe('YELLOW');
+    expect(evaluateCb01(cb01({ voiceCostUsd24h: 50.01 })).state).toBe('RED');
+    expect(evaluateCb01(cb01({ voiceCostUsd24h: 149, seedThresholds: true })).state).toBe('YELLOW');
+    expect(evaluateCb01(cb01({ voiceCostUsd24h: 150.01, seedThresholds: true })).state).toBe('RED');
+    expect(evaluateCb01(cb01({ intakeCompleted7d: 24, intakePaid7d: 0 })).state).toBe('GREEN');
+    expect(evaluateCb01(cb01({ intakeCompleted7d: 25, intakePaid7d: 2 })).state).toBe('RED'); // 8%
+    expect(evaluateCb01(cb01({ intakeCompleted7d: 25, intakePaid7d: 3 })).state).toBe('GREEN'); // 3 / 25 = 12%: the line itself
+  });
+  it('12% exactly is not below the line (100 intakes, 12 paid)', () => {
+    expect(evaluateCb01(cb01({ intakeCompleted7d: 100, intakePaid7d: 12 })).state).toBe('GREEN');
+    expect(evaluateCb01(cb01({ intakeCompleted7d: 100, intakePaid7d: 11 })).state).toBe('RED');
+  });
+  it('RED trips cold_utm_chat_first and only RED does', () => {
+    expect(evaluateCb01(cb01({ voiceCostUsd24h: 60 })).tripFlags).toEqual(['cold_utm_chat_first']);
+    expect(evaluateCb01(cb01({ voiceCostUsd24h: 45 })).tripFlags).toEqual([]);
+  });
+});
+
+const cb02 = (attempts: number, approved: number): Cb02Input => ({
+  attempts72h: attempts,
+  approved72h: approved,
+  failingBins: ['412345', '456789'],
+});
+describe('[CB-02] first-attempt AZ card approval', () => {
+  it('a rate below the line needs 10 attempts: 9 declined attempts are Green, 10 are Red', () => {
+    expect(evaluateCb02(cb02(9, 0)).state).toBe('GREEN');
+    expect(evaluateCb02(cb02(10, 0)).state).toBe('RED');
+  });
+  it('80% exactly is Green, 72% exactly is Yellow, below 72% is Red', () => {
+    expect(evaluateCb02(cb02(10, 8)).state).toBe('GREEN');
+    expect(evaluateCb02(cb02(25, 18)).state).toBe('YELLOW'); // 72%
+    expect(evaluateCb02(cb02(25, 19)).state).toBe('YELLOW'); // 76%
+    expect(evaluateCb02(cb02(25, 17)).state).toBe('RED'); // 68%
+  });
+  it('carries the failing BINs (at most five) and trips no flag', () => {
+    const e = evaluateCb02({ attempts72h: 20, approved72h: 5, failingBins: ['1', '2', '3', '4', '5', '6'] });
+    expect(e.metrics['failing_bins']).toEqual(['1', '2', '3', '4', '5']);
+    expect(e.tripFlags).toEqual([]);
+  });
+});
+
+const channel = (o: Partial<{ s7: number; c7: number; s14: number; c14: number }> = {}) => ({
+  channel: 'meta',
+  spendUsd7d: o.s7 ?? 0,
+  customers7d: o.c7 ?? 0,
+  spendUsd14d: o.s14 ?? 0,
+  customers14d: o.c14 ?? 0,
+});
+describe('[CB-03] channel CAC', () => {
+  it('Yellow needs $250 of 7-day spend: $249.99 is Green, $250 with no customer is Yellow', () => {
+    expect(evaluateCb03({ channels: [channel({ s7: 249.99 })] }).state).toBe('GREEN');
+    expect(evaluateCb03({ channels: [channel({ s7: 250 })] }).state).toBe('YELLOW');
+  });
+  it('a CAC of exactly $55 is not above the line, one cent more is', () => {
+    expect(evaluateCb03({ channels: [channel({ s7: 275, c7: 5 })] }).state).toBe('GREEN');
+    expect(evaluateCb03({ channels: [channel({ s7: 275.01, c7: 5 })] }).state).toBe('YELLOW');
+  });
+  it('Red: 14-day CAC above $75 from $500 of spend; RED trips retarget_only_30pct', () => {
+    expect(evaluateCb03({ channels: [channel({ s14: 499.99, c14: 0 })] }).state).toBe('GREEN');
+    const red = evaluateCb03({ channels: [channel({ s14: 500, c14: 6 })] }); // CAC 83.33
+    expect(red.state).toBe('RED');
+    expect(red.tripFlags).toEqual(['retarget_only_30pct']);
+    expect(evaluateCb03({ channels: [channel({ s14: 600, c14: 8 })] }).state).toBe('GREEN'); // exactly $75
+  });
+  it('no spend row at all (the dormant state: no spend-entry route yet) is Green', () => {
+    expect(evaluateCb03({ channels: [] }).state).toBe('GREEN');
+  });
+  it('the worst channel decides', () => {
+    const e = evaluateCb03({
+      channels: [channel({ s7: 300, c7: 10 }), { ...channel({ s14: 800, c14: 1 }), channel: 'tiktok' }],
+    });
+    expect(e.state).toBe('RED');
+    expect(e.metrics['red_channels']).toEqual(['tiktok']);
+  });
+});
+
+const spec = (o: Partial<SpecSignal> = {}): SpecSignal => ({
+  nodeKey: 'pw-edu-pl:cs-bsc:2027-FALL',
+  season: '2027-FALL',
+  items30d: 0,
+  cashRefundedItems30d: 0,
+  scenarioAHouseholds30d: 0,
+  ...o,
+});
+describe('[CB-04] refund rate and Scenario A on one spec', () => {
+  it('the rate needs 30 items: 29 items with every item refunded is Green, 30 is Red', () => {
+    expect(evaluateCb04({ specs: [spec({ items30d: 29, cashRefundedItems30d: 29 })] }).state).toBe('GREEN');
+    expect(evaluateCb04({ specs: [spec({ items30d: 30, cashRefundedItems30d: 30 })] }).state).toBe('RED');
+  });
+  it('2.0% exactly is Green, above it Yellow; 3.5% exactly is Yellow, above it Red', () => {
+    expect(evaluateCb04({ specs: [spec({ items30d: 100, cashRefundedItems30d: 2 })] }).state).toBe('GREEN');
+    expect(evaluateCb04({ specs: [spec({ items30d: 100, cashRefundedItems30d: 3 })] }).state).toBe('YELLOW');
+    expect(evaluateCb04({ specs: [spec({ items30d: 200, cashRefundedItems30d: 7 })] }).state).toBe('YELLOW');
+    expect(evaluateCb04({ specs: [spec({ items30d: 200, cashRefundedItems30d: 8 })] }).state).toBe('RED');
+  });
+  it('Scenario A needs no sample: 2 households on one spec is Yellow, 3 is Red', () => {
+    expect(evaluateCb04({ specs: [spec({ scenarioAHouseholds30d: 1 })] }).state).toBe('GREEN');
+    expect(evaluateCb04({ specs: [spec({ scenarioAHouseholds30d: 2 })] }).state).toBe('YELLOW');
+    expect(evaluateCb04({ specs: [spec({ scenarioAHouseholds30d: 3 })] }).state).toBe('RED');
+  });
+  it('the signals of two specs do not add up: 2 + 2 Scenario A on different specs is Yellow, not Red', () => {
+    const e = evaluateCb04({
+      specs: [
+        spec({ scenarioAHouseholds30d: 2 }),
+        spec({ nodeKey: 'other:2027-FALL', scenarioAHouseholds30d: 2 }),
+      ],
+    });
+    expect(e.state).toBe('YELLOW');
+    expect(e.redSpecs).toEqual([]);
+  });
+  it('names exactly the RED specs for the quarantine', () => {
+    const red = spec({ nodeKey: 'a:2027-FALL', scenarioAHouseholds30d: 3 });
+    const e = evaluateCb04({ specs: [red, spec({ nodeKey: 'b:2027-FALL', scenarioAHouseholds30d: 2 })] });
+    expect(e.redSpecs).toEqual([red]);
+  });
+});
+
+const cb05 = (o: Partial<Cb05Input> = {}): Cb05Input => ({
+  retainedGrossEurCents: { AZ: 0, UA: 0 },
+  uahPerEur: 40,
+  marketsWithoutVatTin: [],
+  ...o,
+});
+describe('[CB-05] calendar-year retained gross (1.08 USD/EUR)', () => {
+  it('AZ: $6,000 is Yellow, a cent under is Green; $8,500 is Red, a cent under is Yellow', () => {
+    // 555556 EUR cents * 1.08 = $6,000.0048; 555555 -> $5,999.994
+    expect(evaluateCb05(cb05({ retainedGrossEurCents: { AZ: 555_555, UA: 0 } })).state).toBe('GREEN');
+    expect(evaluateCb05(cb05({ retainedGrossEurCents: { AZ: 555_556, UA: 0 } })).state).toBe('YELLOW');
+    expect(evaluateCb05(cb05({ retainedGrossEurCents: { AZ: 787_037, UA: 0 } })).state).toBe('YELLOW');
+    const red = evaluateCb05(cb05({ retainedGrossEurCents: { AZ: 787_038, UA: 0 } }));
+    expect(red.state).toBe('RED');
+    expect(red.tripFlags).toEqual(['market_block_az']);
+  });
+  it('UA: 750k UAH is Yellow, 900k UAH is Red (at the configured rate)', () => {
+    expect(evaluateCb05(cb05({ retainedGrossEurCents: { AZ: 0, UA: 1_874_999 } })).state).toBe('GREEN');
+    expect(evaluateCb05(cb05({ retainedGrossEurCents: { AZ: 0, UA: 1_875_000 } })).state).toBe('YELLOW');
+    const red = evaluateCb05(cb05({ retainedGrossEurCents: { AZ: 0, UA: 2_250_000 } }));
+    expect(red.state).toBe('RED');
+    expect(red.tripFlags).toEqual(['market_block_ua']);
+  });
+  it('with no UAH rate configured the UA line is unmeasurable, says so, and never trips', () => {
+    const e = evaluateCb05(cb05({ retainedGrossEurCents: { AZ: 0, UA: 999_999_999 }, uahPerEur: null }));
+    expect(e.state).toBe('GREEN');
+    expect(e.metrics['ua_fx_configured']).toBe(false);
+  });
+  it('a KZ / GE / UZ order without its vat_tin is Red at once and blocks exactly that market', () => {
+    const e = evaluateCb05(cb05({ marketsWithoutVatTin: ['KZ', 'UZ'] }));
+    expect(e.state).toBe('RED');
+    expect(e.tripFlags).toEqual(['market_block_kz', 'market_block_uz']);
+  });
+});
+
+const cb06 = (o: Partial<Cb06Input>): Cb06Input => ({
+  orders30d: 0,
+  chargebacks30d: 0,
+  paidOrdersLifetime: 1000,
+  ...o,
+});
+describe('[CB-06] non-inquiry chargebacks', () => {
+  it('the rate rules need 20 orders: 19 orders with 1 chargeback is Green once the book is past 300, 20 is Red', () => {
+    expect(evaluateCb06(cb06({ orders30d: 19, chargebacks30d: 1 })).state).toBe('GREEN');
+    expect(evaluateCb06(cb06({ orders30d: 20, chargebacks30d: 1 })).state).toBe('RED'); // 5%
+  });
+  it('0.30% exactly is Green, above it Yellow; 0.60% exactly is Yellow, above it Red', () => {
+    expect(evaluateCb06(cb06({ orders30d: 1000, chargebacks30d: 3 })).state).toBe('GREEN');
+    expect(evaluateCb06(cb06({ orders30d: 1000, chargebacks30d: 4 })).state).toBe('YELLOW');
+    expect(evaluateCb06(cb06({ orders30d: 1000, chargebacks30d: 6 })).state).toBe('YELLOW');
+    expect(evaluateCb06(cb06({ orders30d: 1000, chargebacks30d: 7 })).state).toBe('RED');
+  });
+  it('while the book is under 300 orders, 1 chargeback is Yellow and 2 are Red with no sample minimum', () => {
+    expect(evaluateCb06(cb06({ orders30d: 5, chargebacks30d: 1, paidOrdersLifetime: 299 })).state).toBe(
+      'YELLOW',
+    );
+    expect(evaluateCb06(cb06({ orders30d: 5, chargebacks30d: 2, paidOrdersLifetime: 299 })).state).toBe(
+      'RED',
+    );
+    expect(evaluateCb06(cb06({ orders30d: 5, chargebacks30d: 2, paidOrdersLifetime: 300 })).state).toBe(
+      'GREEN',
+    );
+  });
+  it('RED trips scale_pause', () => {
+    expect(evaluateCb06(cb06({ orders30d: 1000, chargebacks30d: 7 })).tripFlags).toEqual(['scale_pause']);
+  });
+});
+
+describe('what a state asks of people', () => {
+  it('pages: P0 at RED for CB-01 / 05 / 06, P1 from YELLOW for CB-02 / 03, CB-04 pages through its lock', () => {
+    expect(ticketPriority('CB-01', 'YELLOW')).toBeNull();
+    expect(ticketPriority('CB-01', 'RED')).toBe('P0');
+    expect(ticketPriority('CB-05', 'RED')).toBe('P0');
+    expect(ticketPriority('CB-06', 'RED')).toBe('P0');
+    expect(ticketPriority('CB-02', 'YELLOW')).toBe('P1');
+    expect(ticketPriority('CB-03', 'RED')).toBe('P1');
+    expect(ticketPriority('CB-04', 'RED')).toBeNull();
+    expect(ticketPriority('CB-02', 'GREEN')).toBeNull();
+  });
+  it('a page is due only when the state gets worse', () => {
+    expect(isEscalation('GREEN', 'YELLOW')).toBe(true);
+    expect(isEscalation('YELLOW', 'RED')).toBe(true);
+    expect(isEscalation('RED', 'RED')).toBe(false);
+    expect(isEscalation('RED', 'YELLOW')).toBe(false);
+  });
+});
+
+// ---- the WF-15 pass ----------------------------------------------------------------------------------------------------------------------------------------
+const GREEN_INPUTS = {
+  cb01: () => Promise.resolve(cb01()),
+  cb02: () => Promise.resolve(cb02(0, 0)),
+  cb03: () => Promise.resolve({ channels: [] }),
+  cb04: () => Promise.resolve({ specs: [] }),
+  cb05: () => Promise.resolve({ retainedGrossEurCents: { AZ: 0, UA: 0 }, marketsWithoutVatTin: [] }),
+  cb06: () => Promise.resolve(cb06({})),
+} satisfies BreakerInputsPort;
+
+function harness(
+  over: {
+    inputs?: Partial<BreakerInputsPort>;
+    stored?: Partial<Record<BreakerId, BreakerState>>;
+    claim?: boolean;
+    recordFails?: BreakerId;
+  } = {},
+) {
+  const raised: Incident[] = [];
+  const recorded: BreakerEvaluation[] = [];
+  const filed: SpecSignal[] = [];
+  let released = 0;
+  const wf = new Wf15({
+    inputs: { ...GREEN_INPUTS, ...over.inputs },
+    breakers: {
+      current: () =>
+        Promise.resolve(new Map(Object.entries(over.stored ?? {}) as [BreakerId, BreakerState][])),
+      record: (e) => {
+        if (e.id === over.recordFails) return Promise.reject(new Error('db down'));
+        recorded.push(e);
+        return Promise.resolve(e.state);
+      },
+    } satisfies BreakerStatePort,
+    quarantine: {
+      file: (s) => {
+        filed.push(s);
+        return Promise.resolve({ requestId: 'r', dedupeKey: 'k', inserted: true });
+      },
+    } satisfies Cb04QuarantinePort,
+    incidents: { raise: (i: Incident) => (raised.push(i), Promise.resolve()) } as unknown as IncidentSinkPort,
+    rateLimit: {
+      startCooldown: () => Promise.resolve(over.claim ?? true),
+      endCooldown: () => ((released += 1), Promise.resolve()),
+    } as never,
+    uahPerEur: 40,
+    log: () => undefined,
+  });
+  return { wf, raised, recorded, filed, released: () => released };
+}
+
+describe('[WF-15] one pass', () => {
+  it('evaluates the six breakers, records each, pages nothing when everything is Green', async () => {
+    const h = harness();
+    const report = await h.wf.run();
+    expect(report.ran).toBe(true);
+    expect(h.recorded.map((e) => e.id)).toEqual([...BREAKER_IDS]);
+    expect(h.raised).toEqual([]);
+  });
+  it('another replica holds the claim: nothing is read, recorded or paged', async () => {
+    const h = harness({ claim: false });
+    expect((await h.wf.run()).ran).toBe(false);
+    expect(h.recorded).toEqual([]);
+  });
+  it('a RED CB-06 pages P0 once: the next pass over the same RED state pages nothing (RED is sticky in the database)', async () => {
+    const red = { cb06: () => Promise.resolve(cb06({ orders30d: 1000, chargebacks30d: 7 })) };
+    const first = harness({ inputs: red });
+    await first.wf.run();
+    expect(first.raised.map((i) => `${i.priority} ${i.category}`)).toEqual(['P0 BREAKER_TRIPPED']);
+    expect(first.recorded.find((e) => e.id === 'CB-06')?.tripFlags).toEqual(['scale_pause']);
+    const again = harness({ inputs: red, stored: { 'CB-06': 'RED' } });
+    await again.wf.run();
+    expect(again.raised).toEqual([]);
+  });
+  it('CB-04 RED files one quarantine per RED spec', async () => {
+    const a = spec({ nodeKey: 'a:2027-FALL', scenarioAHouseholds30d: 3 });
+    const h = harness({
+      inputs: { cb04: () => Promise.resolve({ specs: [a, spec({ nodeKey: 'b:2027-FALL' })] }) },
+    });
+    await h.wf.run();
+    expect(h.filed).toEqual([a]);
+  });
+  it('one breaker failing does not stop the others, is reported P1 and gives the claim back', async () => {
+    const h = harness({ recordFails: 'CB-03' });
+    const report = await h.wf.run();
+    expect(report.failed).toEqual(['CB-03']);
+    expect(h.recorded.map((e) => e.id)).toEqual(['CB-01', 'CB-02', 'CB-04', 'CB-05', 'CB-06']);
+    expect(h.released()).toBe(1);
+  });
+  it('the page is raised BEFORE the record: a crash between them repeats an idempotent ticket, never loses the page', async () => {
+    const order: string[] = [];
+    const wf = new Wf15({
+      inputs: { ...GREEN_INPUTS, cb06: () => Promise.resolve(cb06({ orders30d: 1000, chargebacks30d: 7 })) },
+      breakers: {
+        current: () => Promise.resolve(new Map()),
+        record: (e) => (order.push(`record ${e.id}`), Promise.resolve(e.state)),
+      },
+      quarantine: { file: () => Promise.reject(new Error('unused')) },
+      incidents: { raise: () => (order.push('raise'), Promise.resolve()) } as unknown as IncidentSinkPort,
+      rateLimit: {
+        startCooldown: () => Promise.resolve(true),
+        endCooldown: () => Promise.resolve(),
+      } as never,
+      uahPerEur: null,
+      log: () => undefined,
+    });
+    await wf.run();
+    expect(order.indexOf('raise')).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf('raise')).toBeLessThan(order.indexOf('record CB-06'));
+  });
+});

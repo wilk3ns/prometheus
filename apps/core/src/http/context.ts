@@ -10,11 +10,21 @@ export interface AuthContext {
   readonly profileCompleted: boolean;
 }
 
+/** The admin plane's caller (the ops-api process only; resolved from the live `ops.admin_session` row on every request). */
+export interface AdminContext {
+  readonly adminId: string;
+  readonly role: 'SUPER_ADMIN' | 'OPS_MANAGER' | 'WIKI_EDITOR' | 'STUDENT_SUPPORT' | 'FINANCE_ANALYST';
+  readonly sessionId: string;
+  /** The capabilities the admin's role holds right now (`ops.role_permission`), loaded with the session row. */
+  readonly capabilities: ReadonlySet<string>;
+}
+
 export interface AppEnv {
   Variables: {
     traceId: string;
     clientIp: string | undefined;
     auth: AuthContext | undefined;
+    admin: AdminContext | undefined;
     /** Route pattern (`POST /api/v1/intake/sessions/:id/messages`) set by the route table. */
     routeKey: string;
   };

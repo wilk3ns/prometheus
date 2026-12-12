@@ -1,6 +1,6 @@
 import type { SliceCard, VerificationDepth, WikiLayer } from '@prometheus/contracts';
 import type { ClockPort } from '@prometheus/kernel';
-import type { WikiLayerRepository } from '../persistence/wiki-layer-repository.js';
+import type { NodeWrite, StoredNode, WikiLayerRepository } from '../persistence/wiki-layer-repository.js';
 import { LAYERS } from './layers.js';
 import type { Materializer, SliceCardCache } from './materializer.js';
 import { pathsOverlap } from './paths.js';
@@ -20,8 +20,17 @@ import { DEEP_VERIFIED_MIN_SCORE } from './publish-gate.js';
 export const MIN_REASON_CHARS = 20;
 const ADMIN_HANDLE = /^[a-z0-9][a-z0-9._-]{2,63}$/i;
 
+export type UnquarantineRefusal =
+  'NOT_QUARANTINED' | 'REQUIRED_PATH_UNCITED' | 'SCORE_BELOW_THRESHOLD' | 'NODE_UNKNOWN' | 'BAD_REQUEST';
+
 export class UnquarantineError extends Error {
   override readonly name = 'UnquarantineError';
+  constructor(
+    message: string,
+    readonly code: UnquarantineRefusal = 'BAD_REQUEST',
+  ) {
+    super(message);
+  }
 }
 
 export interface UnquarantineRequest {
@@ -58,44 +67,65 @@ export function validateUnquarantineRequest(req: Pick<UnquarantineRequest, 'acto
     throw new UnquarantineError('--actor must be an admin handle ([a-z0-9._-], 3-64)');
 }
 
+/**
+ * The pure rules of a release from quarantine, shared by the ops CLI and the backoffice inbox (one rule, two doors): the node must be QUARANTINED, every
+ * required path must carry a non-empty verbatim citation, and a DEEP_VERIFIED target needs the stored score. Returns the write that clears it.
+ */
+export function planRelease<L extends WikiLayer>(
+  node: StoredNode<L>,
+  req: Pick<UnquarantineRequest, 'depth' | 'activate' | 'reason'> & { readonly byline: string },
+  verifiedAt: Date,
+): NodeWrite<L> {
+  const descriptor = LAYERS[node.layer];
+  if (node.depth !== 'QUARANTINED') {
+    throw new UnquarantineError(
+      `${node.layer} ${node.nodeKey} is ${node.depth}, not QUARANTINED`,
+      'NOT_QUARANTINED',
+    );
+  }
+  const quoted = node.citations.filter((c) => c.verbatim_quote.trim() !== '');
+  const uncited = descriptor.requiredPaths.filter((p) => !quoted.some((c) => pathsOverlap(c.field_path, p)));
+  if (uncited.length > 0) {
+    throw new UnquarantineError(
+      `required path(s) without a verbatim citation: ${uncited.join(', ')}`,
+      'REQUIRED_PATH_UNCITED',
+    );
+  }
+  if (req.depth === 'DEEP_VERIFIED' && (node.score === null || node.score < DEEP_VERIFIED_MIN_SCORE)) {
+    throw new UnquarantineError(
+      `DEEP_VERIFIED needs verification_score >= ${DEEP_VERIFIED_MIN_SCORE}`,
+      'SCORE_BELOW_THRESHOLD',
+    );
+  }
+  return {
+    layer: node.layer,
+    nodeKey: node.nodeKey,
+    fields: node.fields,
+    depth: req.depth,
+    score: node.score,
+    citations: node.citations,
+    slotCompleteness: node.slotCompleteness,
+    wikiStatus: node.layer === 'PROGRAM_SPEC' && req.activate ? 'ACTIVE' : node.wikiStatus,
+    lockedPaths: node.lockedPaths,
+    expectedVersion: node.version,
+    actor: 'HUMAN',
+    reason: `${req.byline} ${req.reason.trim()}`,
+    verifiedAt,
+    evidenceBasis: 'HUMAN_CLEARANCE',
+  };
+}
+
 export async function unquarantine(
   deps: UnquarantineDeps,
   req: UnquarantineRequest,
 ): Promise<UnquarantineResult> {
   validateUnquarantineRequest(req);
-  const descriptor = LAYERS[req.layer];
   const outcome = await deps.layers.transaction(async (store) => {
     const node = await store.findNode(req.layer, req.nodeKey);
     if (node === undefined) throw new UnquarantineError(`${req.layer} ${req.nodeKey} does not exist`);
-    if (node.depth !== 'QUARANTINED') {
-      throw new UnquarantineError(`${req.layer} ${req.nodeKey} is ${node.depth}, not QUARANTINED`);
-    }
-    const quoted = node.citations.filter((c) => c.verbatim_quote.trim() !== '');
-    const uncited = descriptor.requiredPaths.filter(
-      (p) => !quoted.some((c) => pathsOverlap(c.field_path, p)),
+    const written = await store.writeNode(
+      planRelease(node, { ...req, byline: `[CLI:${req.actor}]` }, deps.clock.now()),
     );
-    if (uncited.length > 0) {
-      throw new UnquarantineError(`required path(s) without a verbatim citation: ${uncited.join(', ')}`);
-    }
-    if (req.depth === 'DEEP_VERIFIED' && (node.score === null || node.score < DEEP_VERIFIED_MIN_SCORE)) {
-      throw new UnquarantineError(`DEEP_VERIFIED needs verification_score >= ${DEEP_VERIFIED_MIN_SCORE}`);
-    }
-    const written = await store.writeNode({
-      layer: req.layer,
-      nodeKey: req.nodeKey,
-      fields: node.fields,
-      depth: req.depth,
-      score: node.score,
-      citations: node.citations,
-      slotCompleteness: node.slotCompleteness,
-      wikiStatus: req.layer === 'PROGRAM_SPEC' && req.activate ? 'ACTIVE' : node.wikiStatus,
-      lockedPaths: node.lockedPaths,
-      expectedVersion: node.version,
-      actor: 'HUMAN',
-      reason: `[CLI:${req.actor}] ${req.reason.trim()}`,
-      verifiedAt: deps.clock.now(),
-      evidenceBasis: 'HUMAN_CLEARANCE',
-    });
     const materialized = await deps.materializer.materialize(store, req.layer, req.nodeKey, req.season);
     return { version: written.version, materialized };
   });

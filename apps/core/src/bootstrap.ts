@@ -1,10 +1,22 @@
+import { assertCopyIntegrity } from '@prometheus/copy';
 import type { AiConfig, CoreConfig } from '@prometheus/config';
-import { buildAdapters, KyselyEconomics, ModelRouter } from '@prometheus/ai';
-import { connectAs, type Database } from '@prometheus/db';
+import {
+  assertHedgedRoutesServable,
+  buildAdapters,
+  KyselyEconomics,
+  ModelRouter,
+  type ModelAdapterPort,
+} from '@prometheus/ai';
+import type { ModelFamily } from '@prometheus/contracts';
+import { assertOpsAdminSealedIn, connectAs, type Database } from '@prometheus/db';
 import { createUuidV7Generator, systemClock, type ClockPort } from '@prometheus/kernel';
 import type { CoreAdapters } from './composition/adapters.js';
 import { wireApps } from './composition/apps.js';
 import { wireCommerce, type CommerceWiring } from './composition/commerce.js';
+import { wireMsg, type MsgWiring } from './composition/msg.js';
+import { wireOps } from './composition/ops.js';
+import { wireScheduledJobs, type ScheduledJobs } from './composition/scheduled-jobs.js';
+import type { TicketAlertDispatcher } from './modules/ops/index.js';
 import { wireVault, type VaultWiring } from './composition/vault.js';
 import { launchCoreDurable, shutdownCoreDurable } from './durable/dbos.js';
 import {
@@ -32,9 +44,16 @@ import {
   VoiceWebhooks,
   registerPostCallWorkflow,
   voiceCleanupHook,
+  intakeTimerHandlers,
   chatTombstoneHook,
   type IntakeStore,
+  ClaimReplyGuard,
 } from './modules/intake/index.js';
+import { OfficialHosts } from './composition/official-hosts.js';
+import { wireCounselor } from './composition/counselor.js';
+import { wireFeedback } from './composition/feedback.js';
+import { wireTelemetry, type TelemetryWiring } from './composition/telemetry.js';
+import { CommerceParentOrders } from './composition/parent-orders.js';
 import {
   KyselyMatchCatalog,
   KyselyPersistedMatches,
@@ -45,14 +64,18 @@ import {
   SqlSimilarity,
   type ProgramListingPort,
 } from './modules/matching/index.js';
-import type {
-  BlueprintStarter,
-  BlueprintTuning,
-  BlueprintWikiPort,
-  Stage6Service,
+import {
+  KyselyNoticeOutbox,
+  type BlueprintStarter,
+  type BlueprintTuning,
+  type BlueprintWikiPort,
+  type NoticeOutbox,
+  type Stage6Service,
+  type CorrectionService,
 } from './modules/apps/index.js';
 import type { RouteSpec } from './http/context.js';
 import { BlobErasureDrainer, type DocumentWorkflowOptions } from './modules/vault/index.js';
+import { TicketIncidentSink, readInstanceEpoch, type IncidentSinkPort } from './modules/ops/index.js';
 
 /**
  * Wiring of apps/core (the only place services are assembled; adapters come from composition/dev.ts or
@@ -83,9 +106,23 @@ export interface CoreRuntime {
   readonly commerce: CommerceWiring;
   /** ENG-T5 M-C: the document vault (WF-04, upload / confirm / status / essay review routes, WF-21 sweeps). */
   readonly vault: VaultWiring;
+  /** T6 M-A1: the durable e-mail outbox, its dispatcher and the Resend delivery webhooks. */
+  readonly msg: MsgWiring;
+  /** T6 M-A2: pages the ops chat about new P0 / P1 tickets through the separate ops alert bot (the 60 s sweep runs it). */
+  readonly opsAlerts: TicketAlertDispatcher;
+  /** T6 M-C3 part 2: WF-15 (CB-01 .. CB-06) and the step-up assertion auditor (both run by the 60 s sweep). */
+  readonly scheduled: ScheduledJobs;
   /** Stage 6 (`/applications`) and the vault routes, handed to `buildApp`. */
   readonly stage6: Stage6Service;
+  readonly corrections: CorrectionService;
   readonly vaultRoutes: readonly RouteSpec[];
+  readonly msgRoutes: readonly RouteSpec[];
+  /** `POST /api/v1/counselor/messages` (T6 M-B1). */
+  readonly counselorRoutes: readonly RouteSpec[];
+  /** `/api/v1/feedback/*` (T6 M-B2 `fb`). */
+  readonly feedbackRoutes: readonly RouteSpec[];
+  /** The telemetry engine (T6 M-B2 `tel`): `/api/v1/telemetry/*`, the stream drain and the upkeep. The opt-out write (`PATCH /api/v1/me/privacy`) is the identity module's. */
+  readonly telemetry: TelemetryWiring;
   readonly edge: CoreAdapters['edge'];
   /**
    * One sweep, as independent isolated jobs (A1): voice policy re-verification (LOW-1), voice reconciliation,
@@ -134,11 +171,17 @@ export interface CoreRuntimeOptions {
   readonly blueprintStarter?: (real: BlueprintStarter) => BlueprintStarter;
   /** Shortens the WF-04 step retry schedules (an IT that must exhaust them). Never set in production. */
   readonly vaultWorkflow?: DocumentWorkflowOptions;
+  /** Wraps the ops incident sink (an IT that must observe or replace what modules raise). Never set in production. */
+  readonly incidentSink?: (real: IncidentSinkPort) => IncidentSinkPort;
   /**
    * Replaces or removes adapters before anything is composed from them (an IT that must observe sandbox concurrency, or compose WITHOUT
    * the document pipeline as production does until T8). Never set in production.
    */
   readonly wrapAdapters?: (real: CoreAdapters) => CoreAdapters;
+  /** Replaces the model adapters before the router is built (an IT that scripts a vendor failure, a slow primary or a hostile answer). Never set in production. */
+  readonly wrapModelAdapters?: (
+    real: Readonly<Record<ModelFamily, ModelAdapterPort>>,
+  ) => Readonly<Record<ModelFamily, ModelAdapterPort>>;
 }
 
 export async function openCoreRuntime(
@@ -147,6 +190,8 @@ export async function openCoreRuntime(
   composed: CoreAdapters,
   options: CoreRuntimeOptions = {},
 ): Promise<CoreRuntime> {
+  // the verbatim legal copy is verified once, whole, before anything is built from it (a drifted catalog must not serve a single request)
+  assertCopyIntegrity();
   const adapters = options.wrapAdapters === undefined ? composed : options.wrapAdapters(composed);
   const { secrets } = adapters;
   const password = await secrets.getSecret('app_core_db_password');
@@ -156,10 +201,19 @@ export async function openCoreRuntime(
     applicationName: 'core',
     maxConnections: 20,
   });
+  // production only: a local database holds the dev logins (ops_local) as ops_admin members by design
+  if (!config.devEndpoints) await assertOpsAdminSealedIn(db);
   const clock = systemClock;
   const ids = createUuidV7Generator(clock);
   const economics = new KyselyEconomics(db, ids);
-  const router = new ModelRouter({ adapters: await buildAdapters(ai, secrets), economics });
+  const modelAdapters = await buildAdapters(ai, secrets);
+  // live only (replay adapters are always approved): the counselor's hedged route must be servable by BOTH legs, or the process does not start
+  if (ai.mode === 'live') assertHedgedRoutesServable(modelAdapters);
+  const router = new ModelRouter({
+    adapters:
+      options.wrapModelAdapters === undefined ? modelAdapters : options.wrapModelAdapters(modelAdapters),
+    economics,
+  });
   // V1 + LOW-1: voice starts only once the vendor enforces the per-variant duration caps server-side with client
   // overrides disabled; an unverifiable policy disables VOICE only (the core, auth and chat stay up)
   const voicePolicy = new VoicePolicyGate(adapters.voice, log);
@@ -204,6 +258,65 @@ export async function openCoreRuntime(
     config.voice.vendorRetry,
   );
   const unattributed = new UnattributedCalls(intakeStore, meter, workflow, log);
+  const ticketSink = new TicketIncidentSink(db, ids);
+  const incidents = options.incidentSink === undefined ? ticketSink : options.incidentSink(ticketSink);
+  // T6 M-A1: the e-mail outbox is wired before commerce, whose notices and receipts enqueue into it
+  const officialHosts = new OfficialHosts(
+    { active: () => intakeStore.allowlistedHosts(), deactivated: () => intakeStore.deactivatedHosts() },
+    config.publicBaseDomain,
+    () => clock.now().getTime(),
+  );
+  // T6 M-B2: the two engines the counselor reports to; the parent's pay link is bound once commerce exists
+  const parentOrders = new CommerceParentOrders(() => clock.now());
+  const feedback = await wireFeedback({
+    db,
+    ids,
+    clock,
+    adapters,
+    parents: parentOrders,
+    seasonCode: config.commerce.seasonCode,
+  });
+  const telemetry = wireTelemetry({
+    db,
+    config,
+    ids,
+    clock,
+    adapters,
+    parents: parentOrders,
+    tokens,
+    identityStore,
+    log,
+  });
+  const counselor = await wireCounselor({
+    db,
+    ids,
+    clock,
+    adapters,
+    router,
+    economics,
+    incidents,
+    hosts: officialHosts,
+    feedback: feedback.counselorPrompts,
+    events: telemetry.counselorEvents,
+    log,
+  });
+  const msg = await wireMsg({
+    db,
+    ids,
+    clock,
+    config,
+    adapters,
+    incidents,
+    counselor: counselor.telegramTurns,
+    ipRef: (ip) => crypto.opaqueRef('mute-ip', ip),
+    log,
+  });
+  const { opsAlerts } = await wireOps({ db, adapters, log });
+  const scheduled = wireScheduledJobs({ db, ids, config, adapters, incidents, log });
+  const noticeOutbox: NoticeOutbox = new KyselyNoticeOutbox(db, (tx, req) => msg.enqueuer.enqueueIn(tx, req));
+
+  // TC-MA3B-C1: read ONCE; a restore or clone of the database never keeps another instance's cache keys
+  const cacheEpoch = adapters.blueprintCache === undefined ? undefined : await readInstanceEpoch(db);
   // ENG-T4: commerce workflows are registered here too, before DBOS launches
   const commerce = await wireCommerce({
     db,
@@ -212,9 +325,11 @@ export async function openCoreRuntime(
     config,
     adapters,
     idempotency: idempotencyStore,
+    outbox: msg.receiptOutbox,
+    incidents,
     ipRef: (ip) => crypto.opaqueRef('pay-ip', ip),
     log,
-    wireApps: (ineligibility, digester) =>
+    wireApps: (ineligibility, digester, commerceFacing) =>
       wireApps({
         db,
         ids,
@@ -222,14 +337,21 @@ export async function openCoreRuntime(
         config,
         adapters,
         ineligibility,
+        commerce: commerceFacing,
         digester,
+        outbox: noticeOutbox,
+        incidents,
+        pushPortalCheck: (input) => msg.reminderMute.pushPortalCheck(input),
         log,
         ...(options.blueprintTuning === undefined ? {} : { tuning: options.blueprintTuning }),
-        ...(adapters.blueprintCache === undefined ? {} : { cache: adapters.blueprintCache }),
+        ...(adapters.blueprintCache === undefined || cacheEpoch === undefined
+          ? {}
+          : { cache: adapters.blueprintCache, cacheEpoch }),
         ...(options.blueprintStarter === undefined ? {} : { wrapStarter: options.blueprintStarter }),
         ...(options.blueprintWiki === undefined ? {} : { wrapWiki: options.blueprintWiki }),
       }),
   });
+  parentOrders.bind(commerce.orders);
   // ENG-T5 M-C: WF-04 is registered before DBOS launches too
   const vault = wireVault({
     db,
@@ -242,9 +364,14 @@ export async function openCoreRuntime(
     notices: commerce.apps.notices,
     referrals: commerce.mrzReferrals,
     ...(options.vaultWorkflow === undefined ? {} : { workflow: options.vaultWorkflow }),
+    incidents,
     mrzPepper: adapters.sandbox === undefined ? '' : await secrets.getSecret('commerce_mrz_pepper'),
     log,
   });
+  // F-32: the application module's mute is what the signed e-mail token and the signed Telegram button call
+  msg.reminderMute.bind(commerce.apps.reminderMute);
+  // WF-21 kinds owned by modules composed after the runner (voice slot expiry, vault retention clocks)
+  commerce.dueTimers.register({ ...intakeTimerHandlers(intakeStore, log), ...vault.timerHandlers });
   // D1: chat caps are keyed on an opaque reference of the identity anchor (aligned with the 180-day tombstone)
   const chatAnchorRef = (anchorHmac: string) => crypto.opaqueRef('chat-anchor', anchorHmac);
   const blobDrainer = new BlobErasureDrainer(db, adapters.vaultBlobs, log);
@@ -253,17 +380,23 @@ export async function openCoreRuntime(
     crypto,
     rateLimit: adapters.rateLimit,
     clock,
+    telegramBotUrl: `https://t.me/${config.telegramBotUsername}`,
     // U-2 sequence (owned by ProfileService): eraser.prepare (D1, quotes, D2, D3a) -> these hooks -> eraser.finalize (D3b)
     cleanupHooks: [
       voiceCleanupHook(intakeStore, workflow),
       chatTombstoneHook(intakeStore, chatAnchorRef, clock),
     ],
     eraser: commerce.eraser,
+    // TC-26: the outbox's sealed GUARDIAN / PAYER addresses die with the account, inside its transaction
+    erasureParticipants: [
+      { name: 'msg-outbox', runIn: (tx, applicantId) => msg.purger.purgeRecipientsIn(tx, applicantId) },
+    ],
     // ENG-T5 H5: listeners that run AFTER the erasure committed (the vault drains its blob-erasure outbox)
     afterErasure: [{ name: 'vault-blob-erasure', run: async () => void (await blobDrainer.drain()) }],
     log,
   });
   const intake = new IntakeService({
+    replyGuard: new ClaimReplyGuard(officialHosts),
     store: intakeStore,
     chat: new RouterIntakeChat(router),
     matcher: matching,
@@ -299,6 +432,7 @@ export async function openCoreRuntime(
     unattributed,
     nowMs: () => clock.now().getTime(),
     awaitWorkflowMs: config.voice.webhookAwaitMs,
+    log,
   });
   const reconciler = new VoiceReconciler(
     { store: intakeStore, voice: adapters.voice, workflow, meter, unattributed, clock, log },
@@ -339,7 +473,15 @@ export async function openCoreRuntime(
     commerce,
     vault,
     stage6: commerce.apps.stage6,
+    corrections: commerce.apps.corrections,
     vaultRoutes: vault.routes(),
+    msgRoutes: msg.routes(),
+    counselorRoutes: counselor.routes(),
+    feedbackRoutes: feedback.routes(),
+    telemetry,
+    msg,
+    opsAlerts,
+    scheduled,
     edge: adapters.edge,
     async sweep() {
       // T4 carry-in A1: independent jobs, each isolated, so one vendor error never halts the purges
@@ -356,7 +498,24 @@ export async function openCoreRuntime(
         // ENG-T5 M-C: confirmed uploads whose WF-04 never started; blob retention past `purge_after`
         vaultRestart: () => vault.restartSweep(),
         vaultRetention: () => vault.retentionSweep(),
+        // C-1: `P2 SWEEP_STALE:{key}` when a watermark-gated sweep has not succeeded for two periods (an independent job, so a failing sweep still alarms)
+        sweepWatch: () => vault.watchSweeps(),
         settlementAudit: () => commerce.audit.run(clock.now()),
+        // TC-26 F-1: the VÕS § 55 receipt-age alarm (settle-on-enqueue removed it from the settlement audit)
+        receiptWatch: () => msg.receiptWatch.run(),
+        // T6 M-A2: the 7-day update_id dedupe purge and spent vault upload links; new P0 / P1 tickets page the ops chat
+        telegramPurge: () => msg.purgeTelegram(),
+        telegramSpike: () => msg.telegramSpike.run(),
+        // TC-20 3.3: OPEN correction requests past their 30 days become EXPIRED
+        correctionExpiry: () => commerce.apps.expireCorrections(),
+        opsAlerts: () => opsAlerts.run(),
+        // T6 M-C3 P2: WF-15 breakers (claimed cluster-wide for 5 minutes) and the independent re-verification of every stored admin assertion (R-STEPUP-1)
+        breakers: () => scheduled.breakers.run(),
+        assertionAudit: () => scheduled.assertionAudit.run(),
+        // T6 M-B2: monthly `tel` partitions ahead, the 90 d / 180 d purge, the Observatory views REFRESH CONCURRENTLY (each throttled cluster-wide)
+        telemetryUpkeep: () => telemetry.upkeep.run(),
+        // T6 M-B2: parent feedback tokens expired more than a day ago are deleted (hourly, once per cluster)
+        feedbackUpkeep: () => feedback.upkeep.run(),
         // U-T4-1: paused erasure requests whose D3a blocks have cleared are executed by the system
         accountAutoErase: () => profile.autoErasePending(),
         // ENG-T5 H5: the vault's transactional blob-erasure outbox (also kicked after every erasure)

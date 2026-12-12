@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { sha256Hex } from '@prometheus/kernel';
 import {
+  assertCopyIntegrity,
+  CopyIntegrityError,
   COPY_SOURCE,
   CopyRenderError,
   copySha256,
@@ -64,5 +66,25 @@ describe('[T3-G1] packages/copy: COPY-U1 verbatim catalog', () => {
     expect(isCopyKey('intake.voice.qa_audio_banner')).toBe(true);
     expect(isCopyKey('intake.voice.made_up')).toBe(false);
     expect(Object.keys(COPY_U1.entries).length).toBeGreaterThanOrEqual(51);
+  });
+});
+
+describe('[T6-M-A3][MA1-C2 ruling 3] boot copy-integrity assertion', () => {
+  it('verifies every string of every locale against its import-time hash', () => {
+    expect(assertCopyIntegrity()).toBe(Object.keys(COPY_U1.entries).length * 3);
+  });
+  it('CONTROL: one drifted string fails it, naming the key and the locale only', () => {
+    const entries: Record<
+      string,
+      { text: Record<'az' | 'ru' | 'en', string>; sha256: Record<'az' | 'ru' | 'en', string> }
+    > = Object.fromEntries(
+      Object.entries(COPY_U1.entries).map(([k, e]) => [k, { text: { ...e.text }, sha256: { ...e.sha256 } }]),
+    );
+    const [key] = Object.keys(entries);
+    const victim = entries[key ?? ''];
+    if (victim === undefined) throw new Error('catalog is empty');
+    victim.text.az = `${victim.text.az} `;
+    expect(() => assertCopyIntegrity(entries)).toThrow(CopyIntegrityError);
+    expect(() => assertCopyIntegrity(entries)).toThrow(`${key}.az does not match`);
   });
 });

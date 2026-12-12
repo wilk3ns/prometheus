@@ -1,3 +1,4 @@
+import { seedRefundObligations } from './support/refund-approval.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { sql } from 'kysely';
@@ -100,11 +101,20 @@ describe('[T4-G6][U-2][I12][I13][R-9] the erasure is atomic with its payment pre
     status: string,
     over: { readonly dispute?: string; readonly age?: string } = {},
   ) =>
-    adminSql(
-      `INSERT INTO commerce.settlement_obligation (id, dedupe_key, kind, order_id, reason_code, status, dispute_status, created_at)
+    kind === 'FULL_REFUND'
+      ? seedRefundObligations({ category: 'PAYMENT_INTEGRITY', orderId }, [
+          {
+            kind: 'FULL_REFUND',
+            paymentIntentId: `pi_testkit_${randomUUID().replaceAll('-', '')}`,
+            status: status as 'MANUAL_PAYOUT_REQUIRED',
+            after: { created_at: `now() - interval '${over.age ?? '0 days'}'` },
+          },
+        ])
+      : adminSql(
+          `INSERT INTO commerce.settlement_obligation (id, dedupe_key, kind, order_id, reason_code, status, dispute_status, created_at)
        VALUES ('${randomUUID()}', '${kind}:${randomUUID()}', '${kind}', '${orderId}', 'TEST', '${status}',
                ${over.dispute === undefined ? 'NULL' : `'${over.dispute}'`}, now() - interval '${over.age ?? '0 days'}')`,
-    );
+        );
 
   // ---- happy path and the data it leaves ---------------------------------------------------------------------
 

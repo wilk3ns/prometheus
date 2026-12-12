@@ -31,6 +31,7 @@ export interface AppsApplication {
   admission_season: string;
   applicant_id: string;
   blueprint_attempt: Generated<number>;
+  closed_at: Timestamp | null;
   compiled_blueprint_id: string | null;
   created_at: Generated<Timestamp>;
   decided_at: Timestamp | null;
@@ -38,6 +39,7 @@ export interface AppsApplication {
   external_application_ref: string | null;
   eligibility_reasons_json: Json | null;
   eligibility_verdict: string | null;
+  handed_over_at: Timestamp | null;
   id: string;
   matched_profile_snapshot_json: Json | null;
   next_portal_reminder_at: Timestamp | null;
@@ -50,6 +52,7 @@ export interface AppsApplication {
   priced_profile_version: number | null;
   program_id: string;
   program_season_spec_id: string;
+  ready_notified_at: Timestamp | null;
   receipt_document_id: string | null;
   sends_email_notifications: Generated<boolean>;
   state_version: Generated<number>;
@@ -72,6 +75,9 @@ export interface AppsChecklistItem {
   slot_group_id: string;
   status: Generated<string>;
   updated_at: Generated<Timestamp>;
+  waived_at: Timestamp | null;
+  waived_by_admin_id: string | null;
+  waiver_reason: string | null;
 }
 
 export interface AppsCompiledBlueprint {
@@ -84,6 +90,19 @@ export interface AppsCompiledBlueprint {
   program_season_spec_id: string;
   wiki_versions_hash: string;
   wiki_versions_json: Json;
+}
+
+export interface AppsDocumentCorrectionRequest {
+  checklist_item_id: string;
+  created_at: Generated<Timestamp>;
+  expires_at: Generated<Timestamp>;
+  flag_code: string;
+  id: string;
+  opened_by_admin_id: string | null;
+  replacement_document_id: string | null;
+  resolved_at: Timestamp | null;
+  source: string;
+  status: Generated<string>;
 }
 
 export interface AppsDueTimer {
@@ -106,6 +125,26 @@ export interface AppsSlotGroup {
   requirement_code: string;
   strictest_constraints_json: Generated<Json>;
   updated_at: Generated<Timestamp>;
+}
+
+export interface AppsWikiCuratorRequest {
+  asserted_sign_count: Int8 | null;
+  created_at: Generated<Timestamp>;
+  credential_id: Buffer | null;
+  dedupe_key: string;
+  expected_version: number | null;
+  id: string;
+  kind: string;
+  layer: string | null;
+  node_key: string | null;
+  payload_json: Json;
+  payload_sha256: string;
+  reason: string;
+  requested_by_admin_id: string | null;
+  season: string | null;
+  source: string;
+  step_up_assertion_json: Json | null;
+  step_up_challenge_sha256: string | null;
 }
 
 export interface AppsWikiVerifyRequest {
@@ -160,6 +199,7 @@ export interface CommerceCreditLedger {
   justification: string | null;
   order_id: string | null;
   order_item_id: string | null;
+  origin_root_id: string | null;
   reason_code: string;
   root_id: string;
   season_code: string;
@@ -248,6 +288,10 @@ export interface CommerceOrder {
 
 export interface CommerceOrderItem {
   admission_season: string;
+  baseline_annual_budget_eur: number | null;
+  baseline_instruction_language: string | null;
+  baseline_spec_version: number | null;
+  baseline_tuition_annual_eur: number | null;
   created_at: Generated<Timestamp>;
   discount_eur_cents: Generated<Int8>;
   effective_cash_eur_cents: Int8;
@@ -282,6 +326,18 @@ export interface CommerceParentPayLink {
   token_sha256: string;
 }
 
+export interface CommercePaymentAttemptLog {
+  attempt_seq: number;
+  card_bin_country: string | null;
+  card_bin6: string | null;
+  created_at: Generated<Timestamp>;
+  decline_code: string | null;
+  id: string;
+  order_id: string;
+  outcome: string;
+  stripe_event_id: string;
+}
+
 export interface CommercePromoCode {
   active: Generated<boolean>;
   beneficiary_ref: string | null;
@@ -292,6 +348,23 @@ export interface CommercePromoCode {
   owner_applicant_id: string | null;
   owner_erased_at: Timestamp | null;
   partner_bounty_cents: Int8 | null;
+}
+
+export interface CommerceRefundApprovalRequest {
+  amount_eur_cents: Int8 | null;
+  approved_at: Timestamp | null;
+  approved_by_admin_id: string | null;
+  approved_by_operator: string | null;
+  approver_role: string | null;
+  category: string;
+  created_at: Generated<Timestamp>;
+  group_key: string;
+  id: string;
+  order_id: string;
+  order_item_id: string | null;
+  status: Generated<string>;
+  step_up_challenge_sha256: string | null;
+  ticket_ref: string | null;
 }
 
 export interface CommerceSettlementMutex {
@@ -317,6 +390,8 @@ export interface CommerceSettlementObligation {
   order_item_id: string | null;
   payment_intent_id: string | null;
   reason_code: string;
+  refund_approval_request_id: string | null;
+  released_at: Timestamp | null;
   status: Generated<string>;
   updated_at: Generated<Timestamp>;
   vendor_refund_id: string | null;
@@ -421,6 +496,28 @@ export interface EconAiUsageLedger {
   subsystem: string;
 }
 
+export interface EconBreakerEvent {
+  actor: string;
+  admin_user_id: string | null;
+  breaker_id: string;
+  created_at: Generated<Timestamp>;
+  from_state: string;
+  id: Generated<Int8>;
+  metrics_json: Json;
+  to_state: string;
+}
+
+export interface EconBreakerState {
+  breaker_id: string;
+  cleared_at: Timestamp | null;
+  cleared_by_admin_id: string | null;
+  last_evaluated_at: Timestamp | null;
+  metrics_json: Generated<Json>;
+  state: Generated<string>;
+  tripped_at: Timestamp | null;
+  updated_at: Generated<Timestamp>;
+}
+
 export interface EconCallBudget {
   attempts_count: Generated<number>;
   call_key: string;
@@ -428,6 +525,26 @@ export interface EconCallBudget {
   created_at: Generated<Timestamp>;
   reserved_usd: Generated<Numeric>;
   route: string;
+}
+
+export interface EconChannelSpendDaily {
+  channel: string;
+  created_at: Generated<Timestamp>;
+  day: string;
+  entered_by_admin_id: string;
+  spend_usd_micros: Int8;
+  utm_source: string;
+}
+
+export interface EconCounselorUsage {
+  applicant_id: string;
+  day_utc: string;
+  phase: string;
+  reserved_usd_micros: Generated<Int8>;
+  season_code: string | null;
+  spent_usd_micros: Generated<Int8>;
+  turns: Generated<number>;
+  updated_at: Generated<Timestamp>;
 }
 
 export interface EconRateCard {
@@ -438,7 +555,81 @@ export interface EconRateCard {
   valid_from: Generated<string>;
 }
 
+export interface FbAiFeedbackEvent {
+  alert_dispatched_at: Timestamp | null;
+  applicant_id: string;
+  card_fingerprint_hmac: string | null;
+  comment_redacted: string | null;
+  created_at: Generated<Timestamp>;
+  id: string;
+  loop_resolved_at: Timestamp | null;
+  loop_resolved_by_admin_id: string | null;
+  order_id: string | null;
+  phone_hmac: string | null;
+  prompt_version: string | null;
+  reason_codes: Generated<string[]>;
+  respondent_role: string;
+  route: string | null;
+  sentiment: string;
+  subject_type: string;
+  surface_code: string;
+  target_id: string;
+}
+
+export interface FbAiImplicitSignal {
+  applicant_id: string;
+  id: string;
+  occurred_at: Generated<Timestamp>;
+  signal_kind: string;
+  subject_type: string;
+  target_id: string;
+  value_num: Numeric | null;
+}
+
+export interface FbFeedbackClusteringSourceV {
+  comment_redacted: string | null;
+  day_utc: string | null;
+  id: string | null;
+  reason_codes: string[] | null;
+  sentiment: string | null;
+  subject_type: string | null;
+  surface_code: string | null;
+}
+
+export interface FbFeedbackFatigueState {
+  applicant_id: string;
+  dismiss_level: Generated<number>;
+  dismiss_until: Timestamp | null;
+  last_prompt_at: Timestamp | null;
+  prompts_in_window: Generated<number>;
+  season_code: string | null;
+  surface_cooldowns_json: Generated<Json>;
+  updated_at: Generated<Timestamp>;
+  window_7d_start: Timestamp | null;
+}
+
+export interface FbParentFeedbackToken {
+  applicant_id: string;
+  consumed_at: Timestamp | null;
+  created_at: Generated<Timestamp>;
+  expires_at: Timestamp;
+  order_id: string;
+  token_sha256: string;
+}
+
+export interface FbVFeedbackDailyK5 {
+  day_utc: string | null;
+  down_count: number | null;
+  neutral_count: number | null;
+  respondents: number | null;
+  subject_type: string | null;
+  suppressed: boolean | null;
+  surface_code: string | null;
+  up_count: number | null;
+}
+
 export interface IdentityApplicant {
+  analytics_opt_out: Generated<boolean>;
   apple_sub: string | null;
   attribution_json: Generated<Json>;
   citizenship_country: string | null;
@@ -450,7 +641,6 @@ export interface IdentityApplicant {
   first_deletion_requested_at: Timestamp | null;
   full_name_latin: string | null;
   google_sub: string | null;
-  human_takeover_active: Generated<boolean>;
   id: string;
   identity_anchor_hmac: string;
   last_login_at: Timestamp | null;
@@ -467,6 +657,7 @@ export interface IdentityApplicant {
   telegram_chat_id: Int8 | null;
   telegram_link_expires_at: Timestamp | null;
   telegram_link_token_sha256: string | null;
+  telegram_linked_at: Timestamp | null;
 }
 
 export interface IdentityAuthSession {
@@ -587,6 +778,7 @@ export interface IntakeQuotaTombstone {
   chat_day_utc: string | null;
   chat_sessions_today: Generated<number>;
   chat_spend_usd_today: Generated<Numeric>;
+  counselor_prepay_usd_micros: Generated<Int8>;
   expires_at: Timestamp;
   retry_used: Generated<boolean>;
   seconds_used: Generated<number>;
@@ -644,6 +836,417 @@ export interface MatchingEligibilityMatch {
   reasons_json: Generated<Json>;
 }
 
+export interface MsgConversationMessage {
+  admin_user_id: string | null;
+  applicant_id: string;
+  channel: string;
+  claim_validator_result: Generated<string>;
+  content_scrubbed: string;
+  created_at: Generated<Timestamp>;
+  direction: string;
+  grounded_sources_json: Json | null;
+  id: string;
+  idempotency_key: string;
+  is_ai_generated: Generated<boolean>;
+  model_provider: string | null;
+  model_version: string | null;
+  pii_scrubbed: Generated<boolean>;
+  prompt_version: string | null;
+  provider_msg_id: string | null;
+  thread_id: string;
+}
+
+export interface MsgConversationThread {
+  ai_disclosure_shown_at: Timestamp | null;
+  applicant_id: string;
+  created_at: Generated<Timestamp>;
+  human_takeover_active: Generated<boolean>;
+  id: string;
+  last_message_at: Timestamp | null;
+  takeover_admin_id: string | null;
+  takeover_reason_code: string | null;
+  takeover_started_at: Timestamp | null;
+}
+
+export interface MsgDeliveryGroup {
+  all_bounced_at: Timestamp | null;
+  application_id: string | null;
+  created_at: Generated<Timestamp>;
+  first_delivered_at: Timestamp | null;
+  group_key: string;
+  kind: string;
+  order_id: string | null;
+  status: Generated<string>;
+}
+
+export interface MsgEmailSuppression {
+  created_at: Generated<Timestamp>;
+  provider_event_id: string | null;
+  reason: string;
+  recipient_hmac: string;
+}
+
+export interface MsgEmailWebhookEvent {
+  diagnostic_code: string | null;
+  event_type: string;
+  outbox_id: string | null;
+  provider_event_id: string;
+  received_at: Generated<Timestamp>;
+}
+
+export interface MsgOutbox {
+  applicant_id: string | null;
+  application_id: string | null;
+  attempts: Generated<number>;
+  channel: string;
+  cost_usd_micros: Generated<Int8>;
+  created_at: Generated<Timestamp>;
+  delivered_at: Timestamp | null;
+  delivery_group_key: string | null;
+  id: string;
+  idempotency_key: string;
+  last_error_code: string | null;
+  list_unsubscribe: Generated<boolean>;
+  locale: string;
+  next_attempt_at: Timestamp | null;
+  order_id: string | null;
+  payload_json: Json;
+  provider_message_id: string | null;
+  purpose: string;
+  recipient_hmac: string;
+  recipient_override_ciphertext: Buffer | null;
+  recipient_role: Generated<string>;
+  sent_at: Timestamp | null;
+  status: Generated<string>;
+  template_key: string;
+}
+
+export interface MsgTelegramUpdateDedupe {
+  completed_at: Timestamp | null;
+  received_at: Generated<Timestamp>;
+  undeliverable_class: string | null;
+  update_id: Int8;
+}
+
+export interface MsgVaultUploadDeeplink {
+  applicant_id: string;
+  consumed_at: Timestamp | null;
+  created_at: Generated<Timestamp>;
+  expires_at: Timestamp;
+  token_hash: string;
+}
+
+export interface OpsAdminAuditLog {
+  action: string;
+  admin_role: string;
+  admin_user_id: string | null;
+  after_json: Json | null;
+  before_json: Json | null;
+  created_at: Generated<Timestamp>;
+  event_uuid: string;
+  id: Generated<Int8>;
+  ip_hmac: string;
+  reason: string;
+  step_up_challenge_sha256: string | null;
+  target_id: string;
+  target_type: string;
+}
+
+export interface OpsAdminCredential {
+  aaguid: Buffer | null;
+  admin_user_id: string;
+  created_at: Generated<Timestamp>;
+  credential_id: Buffer;
+  id: string;
+  public_key_cose: Buffer;
+  revoked_at: Timestamp | null;
+  transports: string[] | null;
+}
+
+export interface OpsAdminCredentialCounter {
+  credential_id: Buffer;
+  last_used_at: Timestamp | null;
+  sign_count: Generated<Int8>;
+}
+
+export interface OpsAdminSession {
+  admin_user_id: string;
+  amr_webauthn: Generated<boolean>;
+  created_at: Generated<Timestamp>;
+  expires_at: Timestamp;
+  id: string;
+  last_seen_at: Generated<Timestamp>;
+  revoked_at: Timestamp | null;
+  session_jti_hash: string;
+}
+
+export interface OpsAdminUser {
+  created_at: Generated<Timestamp>;
+  display_name: string;
+  email: string;
+  id: string;
+  last_login_at: Timestamp | null;
+  mfa_enrolled_at: Timestamp | null;
+  refund_cap_eur_cents: Int8 | null;
+  role: string;
+  status: Generated<string>;
+}
+
+export interface OpsAdminWebauthnAssertion {
+  action_type: string | null;
+  admin_user_id: string;
+  asserted_sign_count: Int8;
+  authenticator_data: Buffer;
+  challenge_sha256: string;
+  client_data_json: Buffer;
+  consumed_at: Generated<Timestamp>;
+  credential_id: Buffer;
+  payload_sha256: string | null;
+  purpose: string;
+  signature: Buffer;
+}
+
+export interface OpsAdminWebauthnChallenge {
+  action_type: string | null;
+  admin_user_id: string | null;
+  challenge_sha256: string;
+  consumed_at: Timestamp | null;
+  created_at: Generated<Timestamp>;
+  expires_at: Timestamp;
+  payload_sha256: string | null;
+  purpose: string;
+}
+
+export interface OpsAlertThrottleBucket {
+  digest_due_at: Timestamp | null;
+  digest_sent_at: Timestamp | null;
+  scope: string;
+  scope_key: string;
+  sent_count: Generated<number>;
+  suppressed_count: Generated<number>;
+  window_start: Timestamp;
+}
+
+export interface OpsBreakGlassGrant {
+  admin_user_id: string;
+  applicant_id: string;
+  document_id: string | null;
+  expires_at: Timestamp;
+  granted_at: Generated<Timestamp>;
+  id: string;
+  reason: string;
+  revoked_at: Timestamp | null;
+  step_up_challenge_sha256: string;
+  target_kind: string;
+}
+
+export interface OpsDiscrepancyTicket {
+  applicant_id: string | null;
+  application_id: string | null;
+  assignee_admin_id: string | null;
+  auto_resolvable: Generated<boolean>;
+  category: string;
+  created_at: Generated<Timestamp>;
+  dedupe_key: string;
+  id: string;
+  official_deadline_at: Timestamp | null;
+  priority: string;
+  resolution_note: string | null;
+  resolved_at: Timestamp | null;
+  resolved_by_admin_id: string | null;
+  status: Generated<string>;
+  summary_struct: Json;
+  tg_alert_sent_at: Timestamp | null;
+  tg_digest_roll_count: Generated<number>;
+  updated_at: Generated<Timestamp>;
+  wiki_node_id: string | null;
+}
+
+export interface OpsInstanceEpoch {
+  created_at: Generated<Timestamp>;
+  id: string;
+}
+
+export interface OpsRolePermission {
+  capability: string;
+  ceiling: string[];
+  default_roles: string[];
+  kind: string;
+  roles: string[];
+  updated_at: Generated<Timestamp>;
+  updated_by_admin_id: string | null;
+  version: Generated<Int8>;
+}
+
+export interface OpsRolePermissionChange {
+  admin_user_id: string;
+  after_roles: string[];
+  before_roles: string[];
+  capability: string;
+  change_kind: string;
+  changed_at: Generated<Timestamp>;
+  id: Generated<Int8>;
+  reason: string;
+  step_up_challenge_sha256: string;
+  version_after: Int8;
+}
+
+export interface OpsSiblingCardOverride {
+  admin_user_id: string;
+  admission_season: string;
+  created_at: Generated<Timestamp>;
+  distinct_passport_hmac: string;
+  id: string;
+  order_id: string;
+  reason: string;
+  step_up_challenge_sha256: string;
+  stripe_card_fingerprint_hmac: string;
+}
+
+export interface OpsSystemFeatureFlag {
+  enabled: Generated<boolean>;
+  flag_key: string;
+  reason: string | null;
+  source: Generated<string>;
+  updated_at: Generated<Timestamp>;
+  updated_by_admin_id: string | null;
+}
+
+export interface OpsSweepWatermark {
+  cursor_applicant_id: string | null;
+  cursor_at: Timestamp | null;
+  last_completed_at: Timestamp;
+  last_run_id: string;
+  last_success_at: Timestamp;
+  pass_started_at: Timestamp | null;
+  sweep_key: string;
+  watermark_at: Timestamp;
+}
+
+export interface OpsWebauthnAssertionVerdict {
+  challenge_sha256: string;
+  checked_at: Generated<Timestamp>;
+  reason_code: string;
+  verdict: string;
+}
+
+export interface TelAnalyticsSession {
+  applicant_id: string | null;
+  country_iso2: string | null;
+  device_class: Generated<string>;
+  is_parent_session: Generated<boolean>;
+  landing_path_norm: string | null;
+  locale: string | null;
+  referrer_host: string | null;
+  session_id: string;
+  started_at: Timestamp;
+  utm_campaign: string | null;
+  utm_medium: string | null;
+  utm_source: string | null;
+}
+
+export interface TelExperimentAssignment {
+  assigned_at: Generated<Timestamp>;
+  experiment_key: string;
+  subject_key: string;
+  subject_kind: string;
+  variant: string;
+}
+
+export interface TelFunnelStepSnapshot {
+  day: string;
+  distinct_actors: number;
+  funnel_key: string;
+  segment_key: Generated<string>;
+  step_key: string;
+  suppressed: Generated<boolean>;
+}
+
+export interface TelMvDualBuyerLive {
+  day: string | null;
+  gross_eur_cents: Int8 | null;
+  paid_by_role: string | null;
+  paid_orders: number | null;
+}
+
+export interface TelMvFunnelStepDaily {
+  day: string | null;
+  distinct_actors: number | null;
+  events: Int8 | null;
+  step_key: string | null;
+}
+
+export interface TelMvHookToRevenue {
+  buyers: number | null;
+  gross_eur_cents: Int8 | null;
+  paid_orders: number | null;
+  utm_campaign: string | null;
+  utm_source: string | null;
+  week: string | null;
+}
+
+export interface TelMvWeeklyCohorts {
+  active_applicants: number | null;
+  cohort_week: string | null;
+  week_offset: number | null;
+}
+
+export interface TelProductExperiment {
+  created_at: Generated<Timestamp>;
+  created_by_admin_id: string;
+  experiment_key: string;
+  slot_key: string;
+  started_at: Timestamp | null;
+  status: Generated<string>;
+  stopped_at: Timestamp | null;
+  traffic_pct: Generated<number>;
+  variants_json: Json;
+}
+
+export interface TelUserBehaviorEvent {
+  applicant_id: string | null;
+  authority: string;
+  event_id: string;
+  event_name: string;
+  occurred_at: Timestamp;
+  path_norm: string | null;
+  props_json: Generated<Json>;
+  session_id: string;
+}
+
+export interface TelVDualBuyerLiveK5 {
+  day: string | null;
+  gross_eur_cents: Int8 | null;
+  paid_by_role: string | null;
+  paid_orders: number | null;
+  suppressed: boolean | null;
+}
+
+export interface TelVFunnelStepDailyK5 {
+  day: string | null;
+  distinct_actors: number | null;
+  events: Int8 | null;
+  step_key: string | null;
+  suppressed: boolean | null;
+}
+
+export interface TelVHookToRevenueK5 {
+  buyers: number | null;
+  gross_eur_cents: Int8 | null;
+  paid_orders: number | null;
+  suppressed: boolean | null;
+  utm_campaign: string | null;
+  utm_source: string | null;
+  week: string | null;
+}
+
+export interface TelVWeeklyCohortsK5 {
+  active_applicants: number | null;
+  cohort_week: string | null;
+  suppressed: boolean | null;
+  week_offset: number | null;
+}
+
 export interface VaultBlobErasureQueue {
   attempts: Generated<number>;
   bucket: string;
@@ -690,6 +1293,24 @@ export interface VaultDocument {
   validation_status: Generated<string>;
 }
 
+export interface VaultDocumentChecklistFactsV {
+  applicant_id: string | null;
+  created_at: Timestamp | null;
+  document_id: string | null;
+  expires_on: string | null;
+  mime: string | null;
+  pages: Numeric | null;
+  size_bytes: Int8 | null;
+  slot_group_id: string | null;
+}
+
+export interface VaultDocumentIssueFactsV {
+  applicant_id: string | null;
+  document_id: string | null;
+  document_type: string | null;
+  reason_codes: string[] | null;
+}
+
 export interface VaultEssayReview {
   applicant_id: string;
   application_id: string | null;
@@ -702,6 +1323,15 @@ export interface VaultEssayReview {
   prompt_version: string;
 }
 
+export interface VaultHandoverExport {
+  applicant_id: string;
+  created_at: Generated<Timestamp>;
+  expires_at: Timestamp;
+  export_blob: string;
+  id: string;
+  size_bytes: Int8;
+}
+
 export interface VaultMeteredCall {
   applicant_id: string;
   application_id: string | null;
@@ -712,6 +1342,13 @@ export interface VaultMeteredCall {
   season_code: string;
   slot_group_id: string | null;
   subsystem: string;
+}
+
+export interface VaultPriorDegreeFactsV {
+  applicant_id: string | null;
+  document_id: string | null;
+  document_type: string | null;
+  instruction_language: string | null;
 }
 
 export interface WikiCityProfile {
@@ -732,8 +1369,37 @@ export interface WikiCityProfile {
   version: Generated<number>;
 }
 
+export interface WikiCrawlRun {
+  blocked_proxy_count: Generated<number>;
+  cost_usd_micros: Generated<Int8>;
+  country_iso2: string | null;
+  created_at: Generated<Timestamp>;
+  dbos_workflow_id: string | null;
+  error_code: string | null;
+  fetched_count: Generated<number>;
+  finished_at: Timestamp | null;
+  id: string;
+  mode: string;
+  not_fetched_count: Generated<number>;
+  request_id: string | null;
+  requested_by_admin_id: string | null;
+  run_kind: string;
+  season: string | null;
+  snapshot_error_count: Generated<number>;
+  snapshot_stored_count: Generated<number>;
+  started_at: Timestamp | null;
+  status: string;
+  summary_json: Generated<Json>;
+  target_key: string | null;
+  targets_failed: Generated<number>;
+  targets_processed: Generated<number>;
+  updated_at: Generated<Timestamp>;
+}
+
 export interface WikiCrawlTarget {
   active: Generated<boolean>;
+  bound_layer: string | null;
+  bound_node_key: string | null;
   country_iso2: string;
   created_at: Generated<Timestamp>;
   id: string;
@@ -741,8 +1407,19 @@ export interface WikiCrawlTarget {
   layer_hint: string;
   max_depth: Generated<number>;
   max_pages: Generated<number>;
+  season: string | null;
   seed_urls_json: Json;
   target_key: string;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface WikiCuratorRequestOutcome {
+  decided_at: Generated<Timestamp>;
+  detail_code: string | null;
+  node_revision_id: string | null;
+  outcome: string;
+  receipt_id: string | null;
+  request_id: string;
 }
 
 export interface WikiDestinationCountryRule {
@@ -759,6 +1436,30 @@ export interface WikiDestinationCountryRule {
   version: Generated<number>;
 }
 
+export interface WikiHumanEditReceipt {
+  action: string;
+  admin_role: string;
+  admin_user_id: string;
+  after_json: Json | null;
+  asserted_sign_count: Int8;
+  before_json: Json | null;
+  created_at: Generated<Timestamp>;
+  credential_id: Buffer;
+  field_path: string | null;
+  id: string;
+  layer: string | null;
+  lock_applied: Generated<boolean>;
+  node_key: string | null;
+  node_revision_id: string | null;
+  payload_sha256: string;
+  reason: string;
+  request_id: string;
+  season: string | null;
+  source_url: string | null;
+  step_up_challenge_sha256: string;
+  verbatim_quote: string | null;
+}
+
 export interface WikiNodeRevision {
   actor: string;
   after_json: Json;
@@ -773,6 +1474,7 @@ export interface WikiNodeRevision {
 }
 
 export interface WikiOfficialDomainAllowlist {
+  active: Generated<boolean>;
   allow_subdomains: Generated<boolean>;
   country_iso2: string;
   created_at: Generated<Timestamp>;
@@ -780,6 +1482,7 @@ export interface WikiOfficialDomainAllowlist {
   host: string;
   notes: string | null;
   org_kind: string;
+  updated_at: Generated<Timestamp>;
 }
 
 export interface WikiOriginEquivalencyRule {
@@ -859,6 +1562,22 @@ export interface WikiProgramSeasonSpec {
   wiki_status: Generated<string>;
 }
 
+export interface WikiSchemaCandidate {
+  created_at: Generated<Timestamp>;
+  decided_at: Timestamp | null;
+  decided_by_admin_id: string | null;
+  decision_request_id: string | null;
+  evidence_json: Json;
+  field_path: string;
+  id: string;
+  layer: string;
+  occurrences: Generated<number>;
+  proposed_enum_json: Json | null;
+  proposed_type: string;
+  status: Generated<string>;
+  updated_at: Generated<Timestamp>;
+}
+
 export interface WikiSourceSnapshot {
   clean_char_count: Generated<number>;
   clean_text_blob_ref: string | null;
@@ -886,6 +1605,7 @@ export interface WikiUniversity {
   city_id: string;
   country_iso2: string;
   credit_card_accepted: Generated<boolean>;
+  display_names_json: Generated<Json>;
   general_rules_json: Json;
   id: string;
   institution_type: string;
@@ -934,8 +1654,10 @@ export interface DB {
   "apps.application": AppsApplication;
   "apps.checklist_item": AppsChecklistItem;
   "apps.compiled_blueprint": AppsCompiledBlueprint;
+  "apps.document_correction_request": AppsDocumentCorrectionRequest;
   "apps.due_timer": AppsDueTimer;
   "apps.slot_group": AppsSlotGroup;
+  "apps.wiki_curator_request": AppsWikiCuratorRequest;
   "apps.wiki_verify_request": AppsWikiVerifyRequest;
   "commerce.cac_payout": CommerceCacPayout;
   "commerce.catalog_price": CommerceCatalogPrice;
@@ -949,7 +1671,9 @@ export interface DB {
   "commerce.order_item": CommerceOrderItem;
   "commerce.orphan_intent_alert": CommerceOrphanIntentAlert;
   "commerce.parent_pay_link": CommerceParentPayLink;
+  "commerce.payment_attempt_log": CommercePaymentAttemptLog;
   "commerce.promo_code": CommercePromoCode;
+  "commerce.refund_approval_request": CommerceRefundApprovalRequest;
   "commerce.settlement_mutex": CommerceSettlementMutex;
   "commerce.settlement_obligation": CommerceSettlementObligation;
   "commerce.settlement_resolution_audit": CommerceSettlementResolutionAudit;
@@ -960,8 +1684,18 @@ export interface DB {
   "compliance.non_eu_vat_evidence": ComplianceNonEuVatEvidence;
   "compliance.privileged_redaction_guard": CompliancePrivilegedRedactionGuard;
   "econ.ai_usage_ledger": EconAiUsageLedger;
+  "econ.breaker_event": EconBreakerEvent;
+  "econ.breaker_state": EconBreakerState;
   "econ.call_budget": EconCallBudget;
+  "econ.channel_spend_daily": EconChannelSpendDaily;
+  "econ.counselor_usage": EconCounselorUsage;
   "econ.rate_card": EconRateCard;
+  "fb.ai_feedback_event": FbAiFeedbackEvent;
+  "fb.ai_implicit_signal": FbAiImplicitSignal;
+  "fb.feedback_clustering_source_v": FbFeedbackClusteringSourceV;
+  "fb.feedback_fatigue_state": FbFeedbackFatigueState;
+  "fb.parent_feedback_token": FbParentFeedbackToken;
+  "fb.v_feedback_daily_k5": FbVFeedbackDailyK5;
   "identity.applicant": IdentityApplicant;
   "identity.auth_session": IdentityAuthSession;
   "identity.consent_record": IdentityConsentRecord;
@@ -976,21 +1710,67 @@ export interface DB {
   "intake.voice_quota": IntakeVoiceQuota;
   "intake.voice_slot": IntakeVoiceSlot;
   "matching.eligibility_match": MatchingEligibilityMatch;
+  "msg.conversation_message": MsgConversationMessage;
+  "msg.conversation_thread": MsgConversationThread;
+  "msg.delivery_group": MsgDeliveryGroup;
+  "msg.email_suppression": MsgEmailSuppression;
+  "msg.email_webhook_event": MsgEmailWebhookEvent;
+  "msg.outbox": MsgOutbox;
+  "msg.telegram_update_dedupe": MsgTelegramUpdateDedupe;
+  "msg.vault_upload_deeplink": MsgVaultUploadDeeplink;
+  "ops.admin_audit_log": OpsAdminAuditLog;
+  "ops.admin_credential": OpsAdminCredential;
+  "ops.admin_credential_counter": OpsAdminCredentialCounter;
+  "ops.admin_session": OpsAdminSession;
+  "ops.admin_user": OpsAdminUser;
+  "ops.admin_webauthn_assertion": OpsAdminWebauthnAssertion;
+  "ops.admin_webauthn_challenge": OpsAdminWebauthnChallenge;
+  "ops.alert_throttle_bucket": OpsAlertThrottleBucket;
+  "ops.break_glass_grant": OpsBreakGlassGrant;
+  "ops.discrepancy_ticket": OpsDiscrepancyTicket;
+  "ops.instance_epoch": OpsInstanceEpoch;
+  "ops.role_permission": OpsRolePermission;
+  "ops.role_permission_change": OpsRolePermissionChange;
+  "ops.sibling_card_override": OpsSiblingCardOverride;
+  "ops.system_feature_flag": OpsSystemFeatureFlag;
+  "ops.sweep_watermark": OpsSweepWatermark;
+  "ops.webauthn_assertion_verdict": OpsWebauthnAssertionVerdict;
+  "tel.analytics_session": TelAnalyticsSession;
+  "tel.experiment_assignment": TelExperimentAssignment;
+  "tel.funnel_step_snapshot": TelFunnelStepSnapshot;
+  "tel.mv_dual_buyer_live": TelMvDualBuyerLive;
+  "tel.mv_funnel_step_daily": TelMvFunnelStepDaily;
+  "tel.mv_hook_to_revenue": TelMvHookToRevenue;
+  "tel.mv_weekly_cohorts": TelMvWeeklyCohorts;
+  "tel.product_experiment": TelProductExperiment;
+  "tel.user_behavior_event": TelUserBehaviorEvent;
+  "tel.v_dual_buyer_live_k5": TelVDualBuyerLiveK5;
+  "tel.v_funnel_step_daily_k5": TelVFunnelStepDailyK5;
+  "tel.v_hook_to_revenue_k5": TelVHookToRevenueK5;
+  "tel.v_weekly_cohorts_k5": TelVWeeklyCohortsK5;
   "vault.blob_erasure_queue": VaultBlobErasureQueue;
   "vault.cdr_output": VaultCdrOutput;
   "vault.cdr_preview": VaultCdrPreview;
   "vault.document": VaultDocument;
+  "vault.document_checklist_facts_v": VaultDocumentChecklistFactsV;
+  "vault.document_issue_facts_v": VaultDocumentIssueFactsV;
   "vault.essay_review": VaultEssayReview;
+  "vault.handover_export": VaultHandoverExport;
   "vault.metered_call": VaultMeteredCall;
+  "vault.prior_degree_facts_v": VaultPriorDegreeFactsV;
   "wiki.city_profile": WikiCityProfile;
+  "wiki.crawl_run": WikiCrawlRun;
   "wiki.crawl_target": WikiCrawlTarget;
+  "wiki.curator_request_outcome": WikiCuratorRequestOutcome;
   "wiki.destination_country_rule": WikiDestinationCountryRule;
+  "wiki.human_edit_receipt": WikiHumanEditReceipt;
   "wiki.node_revision": WikiNodeRevision;
   "wiki.official_domain_allowlist": WikiOfficialDomainAllowlist;
   "wiki.origin_equivalency_rule": WikiOriginEquivalencyRule;
   "wiki.program": WikiProgram;
   "wiki.program_embedding": WikiProgramEmbedding;
   "wiki.program_season_spec": WikiProgramSeasonSpec;
+  "wiki.schema_candidate": WikiSchemaCandidate;
   "wiki.source_snapshot": WikiSourceSnapshot;
   "wiki.university": WikiUniversity;
   "wiki.university_housing": WikiUniversityHousing;

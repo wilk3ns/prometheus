@@ -1,0 +1,161 @@
+import type { ManualRefundReasonCode } from '@prometheus/contracts';
+import type { TxScope } from '@prometheus/db';
+
+/**
+ * The economics mutations of the admin plane (ENG-T6 section 6 M2/M6; architect RBAC-MATRIX 2c and 4.3), as ports the admin services call INSIDE the runner's
+ * transaction (the step-up challenge is already consumed in it). They are implemented by the commerce module (`commerce/infra/admin`), which owns the lock
+ * hierarchy (L0 -> L1 applicant -> L2 order), the obligation writer and the credit ledger; admin never imports commerce and never names a commerce table. A refusal
+ * of the database that is a business answer is a VALUE; anything else throws and rolls the whole transaction (the consumed challenge with it) back.
+ */
+
+// ---- MANUAL_REFUND_REQUEST ---------------------------------------------------------------------------------------------------------------------------------
+export type ManualRefundOpened =
+  | { readonly kind: 'OPENED'; readonly legId: string }
+  /** The same request id again: the request exists (a client retry); `sameShape` is false when it was made for another order or amount. */
+  | { readonly kind: 'EXISTS'; readonly status: 'PENDING_APPROVAL' | 'APPROVED'; readonly sameShape: boolean }
+  | { readonly kind: 'ORDER_NOT_FOUND' }
+  | {
+      readonly kind: 'NOT_REFUNDABLE';
+      readonly reason: 'ORDER_NOT_PAID' | 'NO_PAYMENT_INTENT' | 'AMOUNT_EXCEEDS_REFUNDABLE';
+    };
+
+export interface ManualRefundPort {
+  /** L0 -> L1 -> L2, then the OPS_MANUAL request (`ops:<request_id>`) and its one `AWAITING_APPROVAL` PARTIAL_REFUND leg. No ticket yet. */
+  open(
+    tx: TxScope,
+    input: {
+      readonly requestId: string;
+      readonly orderId: string;
+      readonly amountCents: bigint;
+      readonly reasonCode: ManualRefundReasonCode;
+    },
+  ): Promise<ManualRefundOpened>;
+  /** `ops.admin_user.refund_cap_eur_cents` of the caller (`null` = no cap granted: zero). */
+  refundCap(tx: TxScope, adminId: string): Promise<bigint | null>;
+  /**
+   * `commerce.api_self_approve_manual_refund` inside a SAVEPOINT, then arms the released legs. A refusal of the database (the role, the cap, the step-up) rolls the
+   * savepoint back and answers `REFUSED`: the request then queues.
+   */
+  selfApprove(
+    tx: TxScope,
+    input: {
+      readonly requestId: string;
+      readonly adminId: string;
+      readonly challengeSha256: string;
+      readonly reasonCode: ManualRefundReasonCode;
+    },
+  ): Promise<{ readonly kind: 'APPROVED'; readonly released: number } | { readonly kind: 'REFUSED' }>;
+  /** The P1 `REFUND_APPROVAL_PENDING` ticket of a request that waits for an approver. */
+  raisePendingTicket(
+    tx: TxScope,
+    input: { readonly requestId: string; readonly amountCents: bigint },
+  ): Promise<void>;
+}
+
+// ---- SIBLING_CARD_OVERRIDE ---------------------------------------------------------------------------------------------------------------------------------
+export type SiblingHoldOutcome =
+  | { readonly kind: 'RELEASED'; readonly heads: number }
+  | { readonly kind: 'ORDER_NOT_FOUND' }
+  /** The order has no reward held for sibling review (nothing to resolve, or already resolved). */
+  | { readonly kind: 'NOT_HELD' }
+  /** The third distinct passport on this card this season (`SIBLING_OVERRIDE_CAP_REACHED`). */
+  | { readonly kind: 'CAP_REACHED' }
+  /** This card, season and passport already carry an override. */
+  | { readonly kind: 'ALREADY_OVERRIDDEN' };
+
+export interface SiblingHoldPort {
+  release(
+    tx: TxScope,
+    input: {
+      readonly orderId: string;
+      readonly adminId: string;
+      readonly challengeSha256: string;
+      readonly reason: string;
+    },
+  ): Promise<SiblingHoldOutcome>;
+}
+
+// ---- PROMO_MINT --------------------------------------------------------------------------------------------------------------------------------------------
+export interface PromoMintPort {
+  /** The discount is the column's pinned EUR 20 (U-6): this port has no argument for it. */
+  mint(
+    tx: TxScope,
+    input: {
+      readonly code: string;
+      readonly kind: 'IELTS_PARTNER' | 'AMBASSADOR';
+      readonly beneficiaryRef: string;
+      readonly partnerBountyCents: number | undefined;
+    },
+  ): Promise<{ readonly kind: 'MINTED' } | { readonly kind: 'CODE_TAKEN' }>;
+}
+
+// ---- ORDER_PII_REDACT, OPS_MAIL_RESEND ---------------------------------------------------------------------------------------------------------------------
+export interface OrderPiiPort {
+  /** `compliance.api_redact_order_pii` (proves the step-up in the database). */
+  redact(
+    tx: TxScope,
+    input: {
+      readonly orderId: string;
+      readonly adminId: string;
+      readonly challengeSha256: string;
+      readonly reason: string;
+    },
+  ): Promise<{ readonly kind: 'REDACTED'; readonly rows: number } | { readonly kind: 'ORDER_NOT_FOUND' }>;
+}
+
+export interface MailResendPort {
+  /** `commerce.api_enqueue_mail` (proves the step-up in the database), then arms the new obligation's drive timer. */
+  enqueue(
+    tx: TxScope,
+    input: {
+      readonly sourceObligationId: string;
+      readonly template: 'manual' | 'failed-refund';
+      readonly adminId: string;
+      readonly challengeSha256: string;
+    },
+  ): Promise<
+    | { readonly kind: 'ENQUEUED'; readonly obligationId: string; readonly inserted: boolean }
+    | { readonly kind: 'SOURCE_NOT_FOUND' }
+  >;
+}
+
+// ---- SETTLEMENT_RESOLVE ------------------------------------------------------------------------------------------------------------------------------------
+export interface SettlementResolveInput {
+  readonly obligationId: string;
+  readonly adminId: string;
+  readonly challengeSha256: string;
+  readonly action: 'CLAIM' | 'ABORT_CLAIM' | 'SETTLE';
+  readonly resolution: string | null;
+  readonly externalRef: string | null;
+  readonly noteCode: string;
+  readonly ticketRef: string | null;
+  readonly payeeVerifiedSameAsPayer: boolean;
+}
+
+export type SettlementResolveOutcome =
+  | {
+      readonly kind: 'DONE';
+      readonly action: 'CLAIM' | 'ABORT_CLAIM' | 'SETTLE';
+      readonly creditsReleased: boolean;
+    }
+  | { readonly kind: 'NOT_FOUND' }
+  /** A refusal of the resolution rules (`commerce/domain/resolution.ts`): a closed code, never a sentence. */
+  | { readonly kind: 'REFUSED'; readonly refusal: string; readonly stale: boolean };
+
+export interface SettlementResolvePort {
+  /**
+   * The audited resolution of one obligation INSIDE the admin transaction: the unlocked snapshot, the vendor facts (before any lock), the rules, then L0 -> L1 ->
+   * L2 -> the compare-and-swap on the snapshot -> `commerce.api_resolve_obligation` (the step-up proof and the audit row) -> credit release and mail.
+   */
+  resolve(tx: TxScope, input: SettlementResolveInput): Promise<SettlementResolveOutcome>;
+}
+
+/** Everything the economics mutations need from the commerce module, as the composition hands it over in one piece. */
+export interface MoneyOpsPorts {
+  readonly manualRefunds: ManualRefundPort;
+  readonly siblingHolds: SiblingHoldPort;
+  readonly promos: PromoMintPort;
+  readonly orders: OrderPiiPort;
+  readonly mail: MailResendPort;
+  readonly settlements: SettlementResolvePort;
+}

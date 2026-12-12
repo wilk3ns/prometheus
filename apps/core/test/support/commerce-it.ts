@@ -1,3 +1,4 @@
+import { toUuid } from '../../src/durable/durable-types.js';
 import { randomUUID } from 'node:crypto';
 import { expect } from 'vitest';
 import { sql } from 'kysely';
@@ -9,7 +10,9 @@ import type { FakeConfirmation } from '@prometheus/infra-adapters/local';
 import { itConnection } from '@prometheus/db/testing';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import { FieldDigester } from '../../src/modules/compliance/index.js';
+import { TicketIncidentSink } from '../../src/modules/ops/index.js';
 import { ObligationWriter, SettlementStore, type Claimed } from '../../src/modules/commerce/index.js';
+import { approvePendingRefunds } from './refund-approval.js';
 import { call, completedAccount, type CallResult, type Harness, type Session } from './core-it.js';
 
 /**
@@ -290,6 +293,37 @@ export function commerceIt(harness: () => Harness) {
   /** Runs every due obligation to completion (the production driver is not started in ITs). */
   const settle = (): Promise<number> => h().runtime.commerce.driver.drainOnce();
 
+  /**
+   * FO-T6-1: every refund waits for staff approval. Approves each pending request through the interim CLI function (as `ops_admin`), arms
+   * its legs and drains the driver. Call it ONCE after the action that creates a refund; without it the leg stays AWAITING_APPROVAL and
+   * the vendor fake records no call (every converted test keeps that as its failing control).
+   */
+  const approveRefunds = async (): Promise<readonly string[]> => {
+    const ids = approvePendingRefunds();
+    await settle();
+    return ids;
+  };
+
+  /**
+   * Runs the e-mail outbox dispatcher until nothing is due (the production timer is not started in ITs). The provider fake's signed events
+   * arrive ~200 ms later, in process: wait for them with {@link until}.
+   */
+  const flushMail = async (): Promise<void> => {
+    const { dispatcher } = h().runtime.msg;
+    for (let i = 0; i < 20; i += 1) if ((await dispatcher.runOnce()).length === 0) return;
+  };
+
+  /** Polls `check` until it holds (a webhook-driven effect), failing loudly with the last observed state. */
+  const until = async <T>(check: () => Promise<T | undefined>, timeoutMs = 8_000): Promise<T> => {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const value = await check();
+      if (value !== undefined) return value;
+      if (Date.now() > deadline) throw new Error(`condition not met within ${timeoutMs} ms`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  };
+
   /** WF-21 as of `hours` from now: timer handlers enqueue (and kick) their obligations, then the driver drains. */
   const timeTravel = async (hours: number) => {
     const out = await h().runtime.commerce.dueTimers.runDueTimersNow(
@@ -319,7 +353,7 @@ export function commerceIt(harness: () => Harness) {
       .where('id', '=', applicationId)
       .executeTakeFirstOrThrow();
     return h().runtime.commerce.ineligibility.enterScenarioA({
-      applicationId,
+      applicationId: toUuid(applicationId),
       expectedProfileVersion: version ?? frozen.v ?? -1,
     });
   };
@@ -347,6 +381,9 @@ export function commerceIt(harness: () => Harness) {
     timeTravel,
     fake,
     settle,
+    approveRefunds,
+    flushMail,
+    until,
     makeDue,
     payStatus,
     obligations,
@@ -365,7 +402,15 @@ export async function settlementStoreFor(h: Harness) {
     ids,
     digester,
     writer,
-    store: new SettlementStore({ db: h.runtime.db, ids, clock: systemClock, writer, digester, log }),
+    store: new SettlementStore({
+      db: h.runtime.db,
+      ids,
+      clock: systemClock,
+      writer,
+      digester,
+      incidents: new TicketIncidentSink(h.runtime.db, ids),
+      log,
+    }),
   };
 }
 

@@ -9,6 +9,8 @@ import {
   openCurator,
   openDurableCurator,
   openModelRouter,
+  openCrawlRunGate,
+  openRequestServices,
   openRuntime,
   openWikiServices,
   type CuratorRuntime,
@@ -23,10 +25,11 @@ import { logEvent } from './curator/log.js';
 import { unquarantine, validateUnquarantineRequest } from './curator/unquarantine.js';
 import type { BaselineTargetSpec } from './curator/workflows.js';
 import { runCrawlBatch } from './ops/crawl-batch.js';
+import { serveRequestLoops } from './ops/serve-loops.js';
 import { revalidateQuarantined, validateRevalidateRequest } from './ops/revalidate-quarantined.js';
 import { VerifyRequestServer } from './ops/verify-requests.js';
 import { KyselyVerifyRequestSource } from './persistence/kysely-verify-request-source.js';
-import { applySeed, readSeedFile } from './seed/seed.js';
+import { applySeed, readSeedFile, seedPolicyFor } from './seed/seed.js';
 
 const USAGE = `usage:
   wiki-curator seed           --file <absolute path to seed-targets-v1.0 JSON>
@@ -40,6 +43,8 @@ const USAGE = `usage:
                               [--activate] --actor <admin_handle> --reason "<>= 20 chars>"
   wiki-curator serve-verify-requests [--once]
                               (long-running: starts WF-03 for the BASELINE nodes the core's Blueprint compiler waits on)
+  wiki-curator serve-requests [--once]
+                              (long-running: re-verifies and applies the backoffice requests, then drives the queued crawl runs)
   wiki-curator revalidate-quarantined --actor <admin_handle> --reason "<>= 10 chars>" [--layer <LAYER>]
                               [--node-id <KEY>] [--season <YYYY-FALL>] [--dry-run]
   wiki-curator eval-wiki-live [--target <program target_key>]   (AI_MODE=live only; dry run, writes nothing)`;
@@ -78,9 +83,7 @@ async function main(argv: readonly string[]): Promise<void> {
     if (!values.file) throw new UsageError('seed requires --file');
     const config = loadWikiCuratorConfig(process.env);
     // validate (same port policy as the crawler) before touching the database
-    const seed = await readSeedFile(values.file, {
-      nonDefaultPortHosts: new Set(config.crawler.localFixtureHosts),
-    });
+    const seed = await readSeedFile(values.file, seedPolicyFor(config));
     const runtime = await openRuntime(config);
     try {
       const result = await applySeed(runtime.repo, seed, runtime.ids);
@@ -126,7 +129,9 @@ async function main(argv: readonly string[]): Promise<void> {
     const plans = await Promise.all(files.map((f) => readGoldenPlan(f)));
     const seedPath = values.seed ?? defaultVaultFile('seed-5country-targets.json');
     if (!isAbsolute(seedPath)) throw new UsageError(`--seed must be absolute: ${seedPath}`);
-    const allowlist = new DomainAllowlist((await readSeedFile(seedPath)).allowlisted_domains);
+    const allowlist = new DomainAllowlist(
+      (await readSeedFile(seedPath, seedPolicyFor(loadWikiCuratorConfig(process.env)))).allowlisted_domains,
+    );
     const report = goldenProvenanceReport(plans);
     const citations = citationAllowlistReport(plans, (url) => allowlist.allows(url));
     console.log(JSON.stringify({ ...report, citationAllowlist: citations }, null, 2));
@@ -268,6 +273,37 @@ async function main(argv: readonly string[]): Promise<void> {
         process.once('SIGINT', () => stop.abort());
         process.once('SIGTERM', () => stop.abort());
         await server.serve(stop.signal);
+      } finally {
+        await durable.close();
+      }
+    });
+    return;
+  }
+
+  if (command === 'serve-requests') {
+    await withWiki(async (runtime, services) => {
+      const router = await openModelRouter(runtime, loadAiConfig(process.env));
+      const durable = await openDurableCurator(runtime, services, router, {
+        baselineGate: openCrawlRunGate(runtime),
+      });
+      try {
+        const { processor, executor } = openRequestServices(runtime, services, durable);
+        if (values.once) {
+          const inbox = await processor.tick();
+          const runs = await executor.tick();
+          console.log(JSON.stringify({ command: 'serve-requests', inbox, runs }));
+          return;
+        }
+        const stop = new AbortController();
+        process.once('SIGINT', () => stop.abort());
+        process.once('SIGTERM', () => stop.abort());
+        await serveRequestLoops({
+          inbox: processor,
+          runs: executor,
+          signal: stop.signal,
+          intervalMs: 2_000,
+          log: logEvent,
+        });
       } finally {
         await durable.close();
       }

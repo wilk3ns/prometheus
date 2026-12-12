@@ -9,6 +9,7 @@ export { IdentityCrypto, type IdentityPeppers, sha256Hex } from './app/crypto.js
 export type {
   AccountCleanupHook,
   AccountEraser,
+  ErasureParticipant,
   AccessTokenPort,
   IdentityStore,
   PendingDeletion,
@@ -18,8 +19,18 @@ export type {
 export { isMinor, adultCutoffDate } from './domain/age.js';
 export { canonicalEmail, firstName } from './domain/email.js';
 export { KyselyIdentityStore, KyselyIdempotencyStore } from './infra/kysely-identity-store.js';
+export {
+  KyselyTelegramAccounts,
+  type TelegramAccount,
+  type TelegramLocale,
+} from './infra/kysely-telegram-accounts.js';
+export {
+  withdrawMarketingConsentIn,
+  ALL_MARKETING_KINDS,
+  type MarketingKind,
+} from './infra/consent-withdrawal.js';
 export { markActiveApplicantIn } from './infra/applicant-status.js';
 export { Es256AccessTokens, ACCESS_TOKEN_TTL_SECONDS } from './infra/jwt-es256.js';
-export { identityRoutes, REFRESH_COOKIE } from './http/routes.js';
-export { authenticate, requireCompletedProfile, idempotency } from './http/middleware.js';
+export { identityRoutes, REFRESH_COOKIE, type SignedInHook } from './http/routes.js';
+export { authenticate, optionalApplicant, requireCompletedProfile, idempotency } from './http/middleware.js';
 export { PROFILE_GATE_EXEMPTIONS, isProfileGateExempt } from './http/profile-gate-exemptions.js';

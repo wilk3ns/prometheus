@@ -1,79 +1,36 @@
-import type { DocClass } from '@prometheus/contracts';
+import { registryHandlingOf, type RegistryHandling } from '../../requirements/index.js';
 
 /**
- * How the vault HANDLES a document, decided from the Wiki requirement code of its slot (TC-15). The Wiki vocabulary is product data and
- * stays as the curators wrote it (`PASSPORT`, `TRANSCRIPT_OF_RECORDS`, ...); the sandbox and the judge speak a closed set of handling
- * kinds. A code that looks identity-like but is not a known passport is WITHHELD (no preview, no model, a human glance), never judged as
- * a passport: the TD3 mask geometry would leak faces on other layouts and the fraud HMAC would be computed on a non-passport.
+ * How the vault HANDLES a document, decided from the Wiki requirement code of its slot by the REGISTRY (`requirement-registry.ts`,
+ * ENG-T6 TECH_CONSULT-18 3.1): an exhaustive table, never a token guess. A code the registry does not know is UNCLASSIFIED: withheld
+ * from every model, raised to engineering as a P1, parked for a human glance. The sandbox and the judge speak the closed set of
+ * handling kinds below.
  *
- * Pure: no I/O, no clock. Resolution order is first-match; exact tables before tokens; tokens are whole `_`-separated words.
+ * Pure: no I/O, no clock, no environment.
  */
-export type Handling =
-  /** An ICAO bio page: sandbox type `PASSPORT_BIO` (masked preview, page cap 4, framing), MRZ judge, fraud HMAC. */
-  | { readonly kind: 'PASSPORT' }
-  /** Text the applicant wrote: extracted by the sandbox, no preview, no vision model. */
-  | { readonly kind: 'TEXT' }
-  /** A portrait photo: no preview, no model, deterministic checks only. */
-  | { readonly kind: 'PORTRAIT_PHOTO' }
-  /** Identity-, health- or biometric-like: no preview, no model, parked for a human. */
-  | { readonly kind: 'SENSITIVE_WITHHELD' }
-  /** Everything else: masked-free preview read by the blind vision model; `allowed` is the interim class map (reviewer M-1). */
-  | { readonly kind: 'GENERAL'; readonly allowed: readonly DocClass[] | undefined };
+export type Handling = RegistryHandling;
 
-const PASSPORT_CODES: ReadonlySet<string> = new Set(['PASSPORT', 'PASSPORT_BIO']);
-const TEXT_CODES: ReadonlySet<string> = new Set(['CV_RESUME', 'MOTIVATION_LETTER', 'SOP']);
-const PHOTO_CODES: ReadonlySet<string> = new Set(['PASSPORT_PHOTO', 'PHOTO']);
-const SENSITIVE_TOKENS: ReadonlySet<string> = new Set([
-  'PASSPORT',
-  'PASSPORTS',
-  'ID',
-  'IDCARD',
-  'NATIONAL',
-  'IDENTITY',
-  'VISA',
-  'RESIDENCE',
-  'PERMIT',
-  'PHOTO',
-  'PHOTOS',
-  'PORTRAIT',
-  'SELFIE',
-  'BIOMETRIC',
-  'BIOMETRICS',
-  'FACE',
-  'DRIVER',
-  'DRIVING',
-  'MEDICAL',
-  'HEALTH',
-  'VACCINATION',
-  'VACCINE',
-  'HIV',
-  'TB',
-  'TUBERCULOSIS',
-  'DISABILITY',
-]);
+export const handlingOf = registryHandlingOf;
 
-/** INTERIM map (product ruling pending): a slot whose code is not listed is not gated; a mismatch is a human glance, never a rejection. */
-function allowedClasses(code: string): readonly DocClass[] | undefined {
-  if (code.startsWith('TRANSCRIPT')) return ['TRANSCRIPT', 'CERTIFICATE', 'DIPLOMA'];
-  if (code.startsWith('DIPLOMA')) return ['DIPLOMA', 'CERTIFICATE', 'TRANSCRIPT'];
-  if (code.endsWith('_CERT') || code.endsWith('_CERTIFICATE'))
-    return ['CERTIFICATE', 'DIPLOMA', 'TRANSCRIPT'];
-  if (code.endsWith('_LETTER') || code.startsWith('RECOMMENDATION')) return ['LETTER', 'CERTIFICATE'];
-  return undefined;
+/** What the sandbox is told. Invariant: `'PASSPORT_BIO'` if and only if the handling is PASSPORT (the run's registry snapshot). */
+export function sandboxDeclaredType(requirementCode: string, handling: Handling): string {
+  return handling.kind === 'PASSPORT' ? 'PASSPORT_BIO' : requirementCode;
 }
 
-export function handlingOf(requirementCode: string): Handling {
-  if (PASSPORT_CODES.has(requirementCode)) return { kind: 'PASSPORT' };
-  if (TEXT_CODES.has(requirementCode)) return { kind: 'TEXT' };
-  if (PHOTO_CODES.has(requirementCode)) return { kind: 'PORTRAIT_PHOTO' };
-  if (requirementCode.split('_').some((t) => SENSITIVE_TOKENS.has(t))) return { kind: 'SENSITIVE_WITHHELD' };
-  return { kind: 'GENERAL', allowed: allowedClasses(requirementCode) };
-}
+/** Does the sandbox build a preview and the vision model read it? Only a passport (TD3-masked) and a general document. */
+export const readsPreview = (h: Handling): boolean => h.kind === 'PASSPORT' || h.kind === 'GENERAL_VLM';
 
-/** What the sandbox is told. Invariant: `'PASSPORT_BIO'` if and only if `handlingOf(code).kind === 'PASSPORT'`. */
-export function sandboxDeclaredType(requirementCode: string): string {
-  return handlingOf(requirementCode).kind === 'PASSPORT' ? 'PASSPORT_BIO' : requirementCode;
-}
+/**
+ * Health data (GDPR Art. 9): a HEALTH_ART9 slot, or an UNKNOWN code that looks health-like. It is never previewed, never sent to a model,
+ * and a slot whose every checklist item is ON_ARRIVAL takes no upload at all.
+ */
+export const isHealthLike = (h: Handling): boolean =>
+  h.kind === 'HEALTH_ART9' || (h.kind === 'UNCLASSIFIED' && h.healthLike);
 
-/** Does the sandbox build a preview and the vision model read it? */
-export const readsPreview = (h: Handling): boolean => h.kind === 'PASSPORT' || h.kind === 'GENERAL';
+/**
+ * Is an upload to this slot refused outright (TC-18 7)? Health data whose every bound checklist item is presented ON ARRIVAL is never
+ * uploaded: there is nothing to validate and nothing to keep. A health-like slot with a SUBMISSION-phase item still takes an upload
+ * (it is withheld from every model and parked for a human glance); an empty phase list is a frozen slot, decided before this.
+ */
+export const isInPersonOnly = (h: Handling, phases: readonly string[]): boolean =>
+  isHealthLike(h) && phases.length > 0 && phases.every((p) => p === 'ON_ARRIVAL');

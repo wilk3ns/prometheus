@@ -37,7 +37,13 @@ const VENDOR_OWNERS = [
   {
     sdk: 'iovalkey',
     path: '(^|/)node_modules/iovalkey/',
-    owner: '^packages/infra-adapters/(local/valkey-cache|valkey/valkey-rate-limiter)[.]ts$',
+    owner:
+      '^packages/infra-adapters/(valkey/valkey-cache|valkey/valkey-rate-limiter|valkey/valkey-counter|valkey/valkey-stream)[.]ts$',
+  },
+  {
+    sdk: '@simplewebauthn/server',
+    path: '(^|/)node_modules/@simplewebauthn/',
+    owner: '^packages/infra-adapters/webauthn/',
   },
   {
     sdk: '@azure',
@@ -47,21 +53,21 @@ const VENDOR_OWNERS = [
   {
     sdk: 'pg',
     path: '(^|/)node_modules/pg/',
-    // the pool factory, plus the two test-only modules of the same package (connection-loss ITs, raw login-role sessions)
-    owner: '^packages/db/(src/factory|test/pg-fault-support|test/raw-login)[.]ts$',
+    // the pool factory, plus the test-only modules of the same package (connection-loss ITs, raw login-role sessions, the SQL trace, the
+    // multi-session lock-order IT of the tel maintenance functions)
+    owner:
+      '^packages/db/(src/factory|test/pg-fault-support|test/raw-login|test/sql-trace|test/t6-tel-partitions[.]it)[.]ts$',
   },
   {
     sdk: 'kysely',
     path: '(^|/)node_modules/kysely/',
     owner:
-      '^(packages/db/(src|test)/|packages/ai/src/econ/kysely-|packages/ai/test/|apps/wiki-curator/src/persistence/|apps/wiki-curator/test/|apps/core/src/modules/[^/]+/infra/|apps/core/test/|' +
-      // EXCEPTIONS found when the rule became live (T5 M-B HIGH-3; it had been inert): pre-T5 transactional code outside infra/.
-      // An enumerated list so it cannot grow silently; architect to rule: move behind infra/ or accept (FYI in the M-B handoff)
-      'apps/core/src/modules/commerce/settlement/(audit|deletion-audit|orphan-intents|reservation-healer|resolution|webhooks)[.]ts$|' +
-      'apps/core/src/modules/identity/app/ports[.]ts$)',
+      '^(packages/db/(src|test)/|packages/ai/src/econ/kysely-|packages/ai/test/|apps/wiki-curator/src/persistence/|apps/wiki-curator/test/|apps/core/src/modules/[^/]+/infra/|apps/core/test/)',
   },
   // TECH_CONSULT-9 H8: the independent ICAO oracle exists for the test tree only; src/ must never import it
   { sdk: 'mrz', path: '(^|/)node_modules/mrz/', owner: '^apps/core/test/' },
+  // architect M-A4 C1 M-2: the third-party ZIP reader that proves the in-house STORE writer interoperates; the test tree only
+  { sdk: 'jszip', path: '(^|/)node_modules/jszip/', owner: '^apps/core/test/' },
   { sdk: 'openai', path: '(^|/)node_modules/openai/', owner: '^packages/ai/src/adapters/openai[.]ts$' },
   {
     sdk: '@google/genai',
@@ -72,19 +78,19 @@ const VENDOR_OWNERS = [
     sdk: '@dbos-inc',
     path: '(^|/)node_modules/@dbos-inc/',
     owner:
-      '^(apps/wiki-curator/src/curator/(workflows|durable)|apps/core/src/(durable/dbos|modules/intake/infra/post-call-workflow|modules/apps/infra/dbos-blueprint|modules/vault/infra/dbos-validate)|apps/core/test/support/dbos-survival-child)[.]ts$',
+      '^(apps/wiki-curator/src/curator/(workflows|durable)|apps/core/src/(durable/dbos|modules/intake/infra/post-call-workflow|modules/apps/infra/dbos-blueprint|modules/vault/infra/dbos-validate)|apps/core/test/support/dbos-[a-z0-9-]+-child)[.]ts$',
   },
   {
     sdk: 'hono',
     path: '(^|/)node_modules/(hono|@hono)/',
     // apps/core HTTP adapters: the app shell, the route table and each module's http/ folder (ENG-T3 §1)
-    owner: '^apps/core/(src/(http/|server[.]ts|modules/[^/]+/http/)|test/)',
+    owner: '^apps/core/(src/(http/|server[.]ts|ops-server[.]ts|modules/[^/]+/http/)|test/)',
   },
   {
     sdk: 'jose',
     path: '(^|/)node_modules/jose/',
     owner:
-      '^(packages/infra-adapters/oidc/oidc-verifier|apps/core/src/modules/identity/infra/jwt-es256)[.]ts$',
+      '^(packages/infra-adapters/oidc/oidc-verifier|apps/core/src/modules/identity/infra/jwt-es256|apps/core/src/modules/admin/infra/jwt-ops-session)[.]ts$',
   },
   {
     // ENG-T4 Gate 1: the Stripe SDK lives ONLY in the prod Stripe adapter (stripe-fake never imports it)
@@ -95,7 +101,7 @@ const VENDOR_OWNERS = [
   {
     sdk: 'nodemailer',
     path: '(^|/)node_modules/nodemailer/',
-    owner: '^packages/infra-adapters/mail/smtp-or-resend[.]ts$',
+    owner: '^packages/infra-adapters/local/smtp-mail[.]ts$',
   },
 ];
 
@@ -121,6 +127,32 @@ module.exports = {
       severity: 'error',
       from: { path: '^packages/kernel/' },
       to: { path: '^(packages|apps)/', pathNot: '^packages/kernel/' },
+    },
+    {
+      name: 'counselor-is-read-only',
+      comment:
+        'the counselor reads the student account and the Wiki and writes only its own conversation and quota rows: it imports no other module (the ops incident port aside) and never the Wiki curator (TC-19 F-29, ENG-T6 5.1)',
+      severity: 'error',
+      from: { path: '^apps/core/src/modules/counselor/' },
+      to: {
+        path: '^apps/(core/src/modules/(?!counselor/|ops/index[.]ts)|wiki-curator/|doc-sandbox/)',
+      },
+    },
+    {
+      name: 'fb-spends-nothing',
+      comment:
+        'FIN-FB-01: the feedback engine makes no model call and writes no economics row; the router, the economics port and the ledger stores all live in packages/ai (the database CHECK chk_outbox_feedback_free is the second wall)',
+      severity: 'error',
+      from: { path: '^apps/core/src/modules/fb/' },
+      to: { path: '^packages/ai/' },
+    },
+    {
+      name: 'claim-validator-is-pure',
+      comment:
+        'the shared claim validator is pure: it imports nothing from the workspace (no kernel, no contracts, no I/O ports)',
+      severity: 'error',
+      from: { path: '^packages/claim-validator/' },
+      to: { path: '^(packages|apps)/', pathNot: '^packages/claim-validator/' },
     },
     {
       name: 'contracts-only-kernel',
@@ -151,10 +183,29 @@ module.exports = {
     {
       name: 'prod-composition-never-local',
       comment:
-        'ENG-T3 / ENG-T4 Gate 1: the production composition can never reach local adapters (mock-oidc, mailpit, turnstile-test, voice-fake, stripe-fake, local-edge) or the compose mock services, directly or transitively',
+        'ENG-T3 / ENG-T4 Gate 1 (+ architect M-C1 C1 A-10): the production composition and the ops-api composition can never reach local adapters (mock-oidc, mailpit, turnstile-test, voice-fake, stripe-fake, local-edge) or the compose mock services, directly or transitively. The ops-api ENTRY (ops-server.ts) may read local secrets until the T8 Key Vault port; the composition it calls may not.',
       severity: 'error',
-      from: { path: '^apps/core/src/composition/prod[.]ts$' },
+      from: { path: '^apps/core/src/composition/(prod|ops-api)[.]ts$' },
       to: { path: '^(packages/infra-adapters/local/|deploy/)|mock-oidc', reachable: true },
+    },
+    {
+      name: 'admin-http-never-db',
+      comment:
+        'architect M-C1 C1 A-4: the admin HTTP layer registers rows and parses wire input; every transaction, query and database type lives behind the admin app ports (the runner owns the transaction), so a handler cannot open its own',
+      severity: 'error',
+      from: { path: '^apps/core/src/modules/admin/http/' },
+      to: { path: '^packages/db/', pathNot: '^packages/db/dist/index[.]d[.]ts$' },
+    },
+    {
+      name: 'shipped-code-never-testing',
+      comment:
+        'reviewer M-C1 N-b: infra-adapters/testing holds test-only device stand-ins (the software WebAuthn authenticator); no shipped source and no composition root may reach it, directly or transitively',
+      severity: 'error',
+      from: {
+        path: '^(apps/[^/]+/src/|packages/)',
+        pathNot: '(^|/)tests?/|^packages/infra-adapters/testing/',
+      },
+      to: { path: '^packages/infra-adapters/testing/' },
     },
     {
       name: 'copy-only-kernel',
@@ -179,12 +230,67 @@ module.exports = {
       comment:
         'the app/ layer of a core module owns its ports and never imports its own infra/ (ENG-01 section 1: dependencies point inward; T5 M-B LOW-1)',
       severity: 'error',
-      // the one pre-existing T4 breach (two type-only imports) is named, not hidden; it may not grow
-      from: {
-        path: '^apps/core/src/modules/([^/]+)/app/',
-        pathNot: '^apps/core/src/modules/commerce/app/erasure-service[.]ts$',
-      },
+      from: { path: '^apps/core/src/modules/([^/]+)/app/' },
       to: { path: '^apps/core/src/modules/$1/infra/' },
+    },
+    {
+      name: 'settlement-orchestrators-never-import-infra-settlement',
+      comment:
+        'the settlement orchestrators decide over their store ports; the composition root builds the Kysely adapters (TC-21 A-3 / architect L-1)',
+      severity: 'error',
+      from: { path: '^apps/core/src/modules/commerce/settlement/' },
+      to: { path: '^apps/core/src/modules/commerce/infra/settlement/' },
+    },
+    {
+      name: 'msg-never-imports-modules',
+      comment:
+        'the msg module owns the TemplateRenderer port and never imports another module: the composition root builds the registry (TC-26 section 1)',
+      severity: 'error',
+      from: { path: '^apps/core/src/modules/msg/' },
+      to: { path: '^apps/core/src/modules/(?!msg/)' },
+    },
+    {
+      name: 'mail-transport-importers',
+      comment:
+        'the MailTransportPort subpath is imported only by msg, the OTP / magic-link path of identity (auth-service), the composition, the adapters and tests (TC-26 section 2)',
+      severity: 'error',
+      from: {
+        pathNot: [
+          '^apps/core/src/modules/msg/',
+          '^apps/core/src/modules/identity/app/auth-service[.]ts$',
+          '^apps/core/src/composition/',
+          '^packages/infra-adapters/',
+          '^packages/infra-ports/',
+          '(^|/)test/',
+          '^tests/',
+        ],
+      },
+      to: { path: '^packages/infra-ports/src/mail-transport[.]ts$' },
+    },
+    {
+      name: 'telegram-port-importers',
+      comment:
+        'the TelegramPort subpath is imported only by msg (the student bot), the composition (which also wires the send-only ops alert bot), the adapters and tests (TC-19 F-26)',
+      severity: 'error',
+      from: {
+        pathNot: [
+          '^apps/core/src/modules/msg/',
+          '^apps/core/src/composition/',
+          '^packages/infra-adapters/',
+          '^packages/infra-ports/',
+          '(^|/)test/',
+          '^tests/',
+        ],
+      },
+      to: { path: '^packages/infra-ports/src/telegram[.]ts$' },
+    },
+    {
+      name: 'durable-is-leaf',
+      comment:
+        'apps/core/src/durable is the engine-facing funnel (Durable shapes, sanitation, keys): it never reaches a module, the composition or http (architect L-4)',
+      severity: 'error',
+      from: { path: '^apps/core/src/durable/' },
+      to: { path: '^apps/core/src/(modules|composition|http)/' },
     },
     {
       name: 'packages-never-import-apps',
@@ -233,7 +339,19 @@ module.exports = {
       from: { path: '^apps/core/src/modules/[^/]+/domain/' },
       to: {
         path: '^(packages|apps)/|(^|/)node_modules/',
-        pathNot: '^(packages/(contracts|kernel)/|apps/core/src/modules/[^/]+/domain/)|(^|/)node_modules/zod/',
+        pathNot:
+          '^(packages/(contracts|kernel)/|apps/core/src/modules/[^/]+/domain/|apps/core/src/modules/requirements/)|(^|/)node_modules/zod/',
+      },
+    },
+    {
+      name: 'requirements-is-a-leaf',
+      comment:
+        'architect M-A4 C1 C-2: the requirement registry is pure data shared by vault and apps; it imports contracts and itself only, so neither of them can ever be closed into a cycle through it',
+      severity: 'error',
+      from: { path: '^apps/core/src/modules/requirements/' },
+      to: {
+        path: '^(packages|apps)/',
+        pathNot: '^(packages/contracts/|apps/core/src/modules/requirements/)',
       },
     },
     {

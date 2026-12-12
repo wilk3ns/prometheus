@@ -7,21 +7,25 @@
  * Students: R (referrer), A (the main journey), M (a master's applicant: the essay), U2 (Scenario A, refund, erasure).
  * Exits 0 only when every step passes; a failure prints the step and the evidence.
  */
-import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { sql } from 'kysely';
 import { ROUTES } from '@prometheus/ai';
 import { connectAs, type Database } from '@prometheus/db';
+import {
+  makeCanaryApplicant,
+  scanDbosCore,
+  type CanaryApplicant,
+} from '../../packages/db/test/dbos-canary.js';
 import { computeVatCreditNoteReduction } from '../../apps/core/src/modules/commerce/domain/vat-credit-note.js';
 import { GOLDEN_FILES, goldenPath, seedPath } from './test/support/golden.js';
 import {
   ROOT,
-  PORT,
   SEASON,
   StepFailed,
   adminQuery,
+  approvePendingRefundsAsFixture,
   api,
   attestations,
   check,
@@ -35,8 +39,10 @@ import {
   sleep,
   step,
   voiceIntake,
+  confirmAndDeliverIntent,
   waitFor,
   type Student,
+  CoreProcess,
 } from './support/smoke-kit.js';
 import {
   APPLICANT_A,
@@ -66,10 +72,11 @@ import {
 const CLI = `${ROOT}apps/wiki-curator/dist/cli.js`;
 const CORE = `${ROOT}apps/core/dist/server.js`;
 const CHAIN_VERIFY = `${ROOT}apps/core/dist/cli/chain-verify.js`;
-const BASE = `http://127.0.0.1:${PORT}`;
 const FINAL = ['VALIDATED', 'REJECTED', 'NEEDS_HUMAN_GLANCE'];
 const DOC_ISSUE_SUBJECT = 'Issue found with';
 const READY_SUBJECT = 'Open your Submission Pack';
+/** The canary applicant of step 15 (TC-18 1.4): U2 signs up with these values; the dbos_core scan looks for them after the erasure. */
+const CANARY_U2 = makeCanaryApplicant();
 
 /** The mandatory SUBMISSION-phase documents of the adult WUT checklist (the rest is post-admission / on arrival and does not gate). */
 const SUBMISSION_GATE = [
@@ -132,32 +139,7 @@ async function settleIntent(db: Database, who: Student, orderId: string, fingerp
       .where('id', '=', orderId)
       .executeTakeFirstOrThrow()
   ).provider_payment_intent_id;
-  const path = `/api/v1/dev/stripe/payment-intents/${intent ?? ''}`;
-  expectStatus(
-    await api('POST', `${path}/confirm`, {
-      body: {
-        outcome: 'succeeded',
-        card_country: 'AZ',
-        card_fingerprint: fingerprint,
-        payer_email: who.email,
-      },
-    }),
-    200,
-    'stripe-fake confirm',
-  );
-  const event = expectStatus(
-    await api('POST', `${path}/event`, { body: { type: 'payment_intent.succeeded' } }),
-    200,
-    'stripe-fake event',
-  ).body;
-  expectStatus(
-    await api('POST', '/api/v1/webhooks/stripe', {
-      raw: String(event['raw_body']),
-      headers: { 'content-type': 'application/json', 'stripe-signature': String(event['signature']) },
-    }),
-    200,
-    'signed Stripe webhook',
-  );
+  await confirmAndDeliverIntent(who.email, intent ?? '', fingerprint);
 }
 
 const cart = (programs: readonly string[], promo?: string) => ({
@@ -170,8 +152,9 @@ async function createStudent(
   ip: string,
   who: { fullNameLatin: string; dob: string },
   persona: 'BACHELOR_ATTESTAT' | 'MASTER_BACHELOR_DEGREE',
+  email?: string,
 ): Promise<Student> {
-  const s = await signIn(label, ip);
+  const s = await signIn(label, ip, email);
   expectStatus(await completeProfile(s, who), 200, `${label} profile`);
   await voiceIntake(s, persona);
   return s;
@@ -350,8 +333,7 @@ async function main(): Promise<void> {
     password: secret('app_core_db_password'),
     applicationName: 'smoke-t5',
   });
-  let core: ReturnType<typeof spawn> | undefined;
-  let coreErr = '';
+  let core: CoreProcess | undefined;
   let aNeedles: string[] = [];
   let u2Doc = '';
   try {
@@ -373,32 +355,15 @@ async function main(): Promise<void> {
       essayCassette(letterText, { ...programme, admission_season: SEASON }),
     ]);
 
-    core = spawn(process.execPath, [CORE], {
-      cwd: ROOT,
-      env: {
-        ...process.env,
-        CORE_HTTP_PORT: PORT,
-        CORE_SWEEP_INTERVAL_MS: '0',
-        // the referral journey runs on the ordinary Option C catalogue; the founding-beta discount blocks peer-referral codes by design
-        FOUNDING_BETA_ENABLED: 'false',
-        PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE',
-        AI_CASSETTE_DIR: cassetteDir,
-      },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    core.stderr?.on('data', (d: Buffer) => {
-      coreErr = (coreErr + d.toString()).slice(-4_000);
+    core = await CoreProcess.start(CORE, '0', {
+      // the referral journey runs on the ordinary Option C catalogue; the founding-beta discount blocks peer-referral codes by design
+      FOUNDING_BETA_ENABLED: 'false',
+      PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE',
+      AI_CASSETTE_DIR: cassetteDir,
     });
     const proc = core;
     await step('1f start apps/core (dist, local composition, replay cassettes)', () =>
-      waitFor('core health', 30_000, async () => {
-        if (proc.exitCode !== null) throw new StepFailed(`core exited early (code ${proc.exitCode})`);
-        try {
-          return (await fetch(`${BASE}/healthz`)).ok ? true : undefined;
-        } catch {
-          return undefined;
-        }
-      }),
+      proc.waitHealthy(30_000),
     );
 
     // ---- 2: A signs in, the Profile Gate, intake, matches ----
@@ -961,8 +926,9 @@ async function main(): Promise<void> {
       createStudent(
         'u2',
         '203.0.113.40',
-        { fullNameLatin: 'Leyla Hasanova', dob: '2000-02-02' },
+        { fullNameLatin: CANARY_U2.fullName, dob: CANARY_U2.dob },
         'BACHELOR_ATTESTAT',
+        CANARY_U2.email,
       ),
     );
     const u2Order = await step(
@@ -1049,8 +1015,10 @@ async function main(): Promise<void> {
           'scenario-a-choice',
         ).body;
         log(
-          `  choice -> ${String(r['item_status'])}, card refund ${String(r['card_refund_eur_cents'])} cents`,
+          `  choice -> ${String(r['item_status'])}, card refund ${String(r['card_refund_eur_cents'])} cents (${String(r['card_refund_state'])})`,
         );
+        check(r['card_refund_state'] === 'AWAITING_APPROVAL', 'the card refund waits for staff approval', r);
+        check(approvePendingRefundsAsFixture().length >= 1, 'the pending request was approved', r);
         const item = await waitFor('item REFUNDED', 30_000, async () => {
           await clock(0);
           const i = await db
@@ -1145,12 +1113,30 @@ async function main(): Promise<void> {
           leftovers,
         );
         // personal data (a date of birth, a name, the passport number): no durable step output or workflow input anywhere
-        for (const needle of ['2000-02-02', 'Hasanova', APPLICANT_A.dob, 'Mammadov', aNeedles[2] ?? '']) {
+        for (const needle of [CANARY_U2.dob, 'Vqcanaryy', APPLICANT_A.dob, 'Mammadov', aNeedles[2] ?? '']) {
           const hits = adminQuery(
             `SELECT (SELECT count(*) FROM dbos_core.operation_outputs WHERE output ILIKE '%${needle}%') + (SELECT count(*) FROM dbos_core.workflow_status WHERE inputs ILIKE '%${needle}%' OR output ILIKE '%${needle}%')`,
           );
           check(hits === '0', `dbos_core holds no "${needle}"`, hits);
         }
+        // [T6 M-0 / G9] the dynamic canary scan: every text-like column of every dbos_core table (discovered, not listed) holds no
+        // snapshot / name / contact / identity / extracted-text KEY, and none of this run's applicant values in any encoding
+        // the canary applicant U2 (name, e-mail, date of birth: TC-18 1.4 value set) and A (name, date of birth, the passport number and
+        // validity date of the real WF-04 passport run); the phone / FIN / GPA values of the canary never enter the smoke and are inert here
+        const canaryA: CanaryApplicant = {
+          ...makeCanaryApplicant(),
+          fullName: APPLICANT_A.fullNameLatin,
+          dob: APPLICANT_A.dob,
+          passport: aNeedles[2] ?? '',
+          passportExpiry: '2032-01-01',
+        };
+        const canary = scanDbosCore(adminQuery, [CANARY_U2, canaryA]);
+        check(canary.length === 0, 'dbos_core canary scan = 0 hits', canary.slice(0, 5));
+        // [TC-18a R-A] every wiki slug is mintable as a durable WikiNodeRef (a non-conforming one fails WF-02 closed at runtime)
+        const badSlugs = adminQuery(
+          `SELECT count(*) FROM (SELECT id FROM wiki.university WHERE id !~ '^[a-z0-9-]{1,64}$' UNION ALL SELECT id FROM wiki.city_profile WHERE id !~ '^[A-Z]{2}-[A-Z0-9-]{1,61}$') s`,
+        );
+        check(badSlugs === '0', 'every wiki university / city slug matches the WikiNodeRef format', badSlugs);
         // the applicant UUID: none in any WF-04 step output or input (TC-14 HIGH-1). WF-02's `load` step still carries it: reported, not asserted
         // (the tranche-wide "durable step outputs carry no personal data" rule is an open upstream proposal; UPSTREAM_FLAGS of the handoff)
         for (const id of [u2.applicantId, a.applicantId]) {
@@ -1183,10 +1169,10 @@ async function main(): Promise<void> {
     });
     log(`total ${Math.round((Date.now() - started) / 1000)} s`);
   } catch (error) {
-    if (coreErr !== '') log(`core stderr tail: ${coreErr.slice(-1_500)}`);
+    if (core !== undefined && core.output !== '') log(`core output tail: ${core.output.slice(-1_500)}`);
     throw error;
   } finally {
-    core?.kill('SIGTERM');
+    core?.stop();
     await db.destroy();
     // the Wiki ends as the golden record says, whatever happened above
     try {

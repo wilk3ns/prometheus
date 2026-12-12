@@ -1,5 +1,6 @@
 import { assertNoL0 } from '@prometheus/db';
-import type { MailTransportPort, PaymentPort } from '@prometheus/infra-ports';
+import type { PaymentPort } from '@prometheus/infra-ports';
+import type { InviteMailPort } from '../app/ports.js';
 
 /**
  * Vendor-call fitness hook (ENG-T4 consult item 9.5): a Stripe or mail round trip while this async context holds L0
@@ -49,7 +50,7 @@ export function guardPaymentsAgainstL0(inner: PaymentPort): PaymentPort {
   };
 }
 
-export function guardMailAgainstL0(inner: MailTransportPort): MailTransportPort {
+export function guardInviteMailAgainstL0(inner: InviteMailPort): InviteMailPort {
   return {
     send: (mail) => {
       assertNoL0('mail.send');

@@ -21,6 +21,7 @@ export {
   type DocumentValidationPort,
 } from './app/document-service.js';
 export { EssayService, ESSAY_PROMPT_VERSION, type EssayStore } from './app/essay-service.js';
+export { MAX_REDRIVES, planRedrive, type RedrivePlan } from './app/redrive-plan.js';
 export { DocumentValidator, type ValidateDeps, type ValidateOutcome } from './app/validate-document.js';
 export type { DocVlmPort, EssayModelPort, MrzReferralPort, ValidationStore } from './app/ports.js';
 export { KyselyDocumentStore } from './infra/kysely-document-store.js';
@@ -39,3 +40,11 @@ export {
   type WorkflowState,
 } from './infra/dbos-validate.js';
 export { vaultRoutes } from './http/routes.js';
+export {
+  vaultPurgeHandlers,
+  handoverExpiryHandlers,
+  type PurgeTimerStore,
+  type ExportTimerStore,
+} from './app/purge-timers.js';
+export { HandoverService, type HandoverStore, type HandoverDeps } from './app/handover-service.js';
+export { KyselyHandoverStore } from './infra/kysely-handover-store.js';

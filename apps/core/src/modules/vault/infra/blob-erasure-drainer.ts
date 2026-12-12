@@ -5,7 +5,7 @@ import { sql } from 'kysely';
 /**
  * Drains `vault.blob_erasure_queue` (ENG-T5 H5, ADR-S-T5-02): the transactional outbox that the `vault.document` triggers
  * fill in the SAME transaction that drops a blob reference (document delete, U-2 cascade, retention purge, WF-04
- * quarantine cleanup). Kicked after every successful account erasure and on every WF-21 tick, so a crash between the
+ * quarantine cleanup, the expiry or U-2 cascade of a Stage 8 handover archive in `exports`). Kicked after every successful account erasure and on every WF-21 tick, so a crash between the
  * commit and the object deletion only delays it. Deleting is idempotent: a missing object is success.
  *
  * Quarantine keys carry a 10 minute `not_before` (a presigned PUT of <= 5 minutes can still land after the row is gone),
@@ -34,7 +34,9 @@ export class BlobErasureDrainer {
       ? this.blobs.quarantine
       : bucket === 'clean-vault'
         ? this.blobs.cleanVault
-        : undefined;
+        : bucket === 'exports'
+          ? this.blobs.exports
+          : undefined;
   }
 
   async drain(limit = DRAIN_BATCH): Promise<DrainReport> {

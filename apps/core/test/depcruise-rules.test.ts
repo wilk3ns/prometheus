@@ -2,7 +2,10 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+
+// each case spawns dependency-cruiser over a growing module graph: the default 5 s is a load-dependent flake
+vi.setConfig({ testTimeout: 120_000 });
 
 /**
  * [T5-M-B][TECH_CONSULT-12 HIGH-3] the module-boundary linter proves it can FAIL. `lint:deps` reported 0 violations while the
@@ -82,32 +85,20 @@ describe('[T5-M-B][HIGH-3] vendor-sdk-confined rules are live: a non-owner impor
   });
 });
 
-describe('[T5-M-C][R2-L3] the frozen kysely exception list cannot grow', () => {
-  const EXPECTED = [
-    'audit',
-    'deletion-audit',
-    'orphan-intents',
-    'reservation-healer',
-    'resolution',
-    'webhooks',
-  ];
-
-  it('names exactly the 6 settlement files and identity/app/ports.ts (R-T6.0 deletes them, nothing adds to them)', () => {
+describe('[T6-G1][R-T6.0] the kysely exception list is gone (superseded: [T5-M-C][R2-L3] pinned its six + one entries)', () => {
+  it('the kysely owner list names NO settlement file and NO identity/app file: only infra/ folders, db, ai econ, curator persistence and tests', () => {
     const rules = readRules();
-    const settlement = /modules\/commerce\/settlement\/\(([^)]*)\)\[\.\]ts\$/.exec(rules)?.[1];
-    expect((settlement ?? '').split('|').sort()).toEqual([...EXPECTED].sort());
-    expect(rules).toContain("'apps/core/src/modules/identity/app/ports[.]ts$)'");
+    expect(rules).not.toContain('commerce/settlement/(');
+    expect(rules).not.toContain('identity/app/ports');
     // the WHOLE owner list is pinned: any new prefix, file or alternation changes this literal and fails here
     const owner = /sdk: 'kysely'[\s\S]*?owner:([\s\S]*?)\},/.exec(rules)?.[1] ?? '';
     const flat = [...owner.matchAll(/'([^']*)'/g)].map((m) => m[1]).join('');
     expect(flat).toBe(
-      '^(packages/db/(src|test)/|packages/ai/src/econ/kysely-|packages/ai/test/|apps/wiki-curator/src/persistence/|apps/wiki-curator/test/|apps/core/src/modules/[^/]+/infra/|apps/core/test/|' +
-        'apps/core/src/modules/commerce/settlement/(audit|deletion-audit|orphan-intents|reservation-healer|resolution|webhooks)[.]ts$|' +
-        'apps/core/src/modules/identity/app/ports[.]ts$)',
+      '^(packages/db/(src|test)/|packages/ai/src/econ/kysely-|packages/ai/test/|apps/wiki-curator/src/persistence/|apps/wiki-curator/test/|apps/core/src/modules/[^/]+/infra/|apps/core/test/)',
     );
   });
 
-  it('a NEW file beside the six in commerce/settlement is refused (control: an enumerated one passes)', () => {
+  it('a kysely import in ANY commerce/settlement file is refused (control: the six refactored orchestrators are clean)', () => {
     const fresh = fixture(
       'apps/core/src/modules/commerce/settlement',
       'dc-fixture-new-settlement.ts',
@@ -133,6 +124,41 @@ describe("[T5-M-B][LOW-1] an app/ layer may not import its own module's infra/",
     expect(bad.status).not.toBe(0);
     expect(bad.out).toContain('core-app-layer-never-imports-infra');
     expect(cruise(join(ROOT, 'apps/core/src/modules/apps/app/resolve-blueprint.ts')).status).toBe(0);
+  });
+});
+
+describe('[T6-M-A1][architect A-3/L-1/L-4] settlement orchestrators and the durable funnel have live boundary rules', () => {
+  it('an orchestrator importing a Kysely settlement store fails; the real orchestrators and the composition-side factory pass', () => {
+    const bad = cruise(
+      fixture(
+        'apps/core/src/modules/commerce/settlement',
+        'dc-fixture-orchestrator-infra.ts',
+        "import { KyselyAuditStore } from '../infra/settlement/kysely-audit-store.js';\nexport const x = KyselyAuditStore;\n",
+      ),
+    );
+    expect(bad.status).not.toBe(0);
+    expect(bad.out).toContain('settlement-orchestrators-never-import-infra-settlement');
+    for (const real of ['audit', 'orphan-intents', 'reservation-healer', 'resolution', 'webhooks'])
+      expect(cruise(join(ROOT, `apps/core/src/modules/commerce/settlement/${real}.ts`)).status, real).toBe(0);
+    expect(cruise(join(ROOT, 'apps/core/src/composition/commerce.ts')).status).toBe(0);
+  }, 120_000);
+
+  it('src/durable importing a module, the composition or http fails; the real durable files pass', () => {
+    const bad = cruise(
+      fixture(
+        'apps/core/src/durable',
+        'dc-fixture-durable-imports-module.ts',
+        "import { AccountErasureService } from '../modules/commerce/index.js';\nexport const x = AccountErasureService;\n",
+      ),
+    );
+    expect(bad.status).not.toBe(0);
+    expect(bad.out).toContain('durable-is-leaf');
+    for (const real of ['dbos', 'durable-types', 'errors', 'keys'])
+      expect(cruise(join(ROOT, `apps/core/src/durable/${real}.ts`)).status, real).toBe(0);
+  }, 120_000);
+
+  it('the commerce erasure service has no named exception left in core-app-layer-never-imports-infra', () => {
+    expect(readRules()).not.toContain('erasure-service');
   });
 });
 
@@ -178,3 +204,202 @@ describe('[T5-M-C][TC-14 MEDIUM-5] the air-gap rules of the doc-sandbox are live
     }
   });
 });
+
+describe('[T6-M-A1c][TC-26 sections 1-2] msg imports no module; the mail transport has an exact importer list', () => {
+  it('a msg file importing another module fails msg-never-imports-modules; the real msg files pass (control)', () => {
+    const bad = cruise(
+      fixture(
+        'apps/core/src/modules/msg/app',
+        'dc-fixture-msg-imports-commerce.ts',
+        "import { receiptRenderers } from '../../commerce/index.js';\nexport const x = receiptRenderers;\n",
+      ),
+    );
+    expect(bad.status).not.toBe(0);
+    expect(bad.out).toContain('msg-never-imports-modules');
+    for (const real of ['app/outbox-service', 'app/templates', 'infra/kysely-outbox-store', 'index'])
+      expect(cruise(join(ROOT, `apps/core/src/modules/msg/${real}.ts`)).out, real).not.toContain(
+        'msg-never-imports-modules',
+      );
+  }, 120_000);
+
+  it.each([
+    ['commerce', 'apps/core/src/modules/commerce/app'],
+    ['apps', 'apps/core/src/modules/apps/app'],
+    ['identity-other-file', 'apps/core/src/modules/identity/app'],
+    ['http', 'apps/core/src/http'],
+  ])(
+    '%s importing @prometheus/infra-ports/mail fails mail-transport-importers',
+    (name, dir) => {
+      const bad = cruise(
+        fixture(
+          dir,
+          `dc-fixture-mail-${name}.ts`,
+          "import type { MailTransportPort } from '@prometheus/infra-ports/mail';\nexport type X = MailTransportPort;\n",
+        ),
+      );
+      expect(bad.status).not.toBe(0);
+      expect(bad.out).toContain('mail-transport-importers');
+    },
+    120_000,
+  );
+
+  it('CONTROL: the named importers pass the rule, and receipts.ts, checkout-service.ts and l0-guard.ts name the transport nowhere', () => {
+    for (const real of [
+      'apps/core/src/modules/msg/app/outbox-service.ts',
+      'apps/core/src/modules/identity/app/auth-service.ts',
+      'apps/core/src/composition/adapters.ts',
+      'packages/infra-adapters/mail/resend.ts',
+    ])
+      expect(cruise(join(ROOT, real)).out, real).not.toContain('mail-transport-importers');
+    for (const file of [
+      'modules/commerce/settlement/receipts.ts',
+      'modules/commerce/app/checkout-service.ts',
+      'modules/commerce/infra/l0-guard.ts',
+    ])
+      expect(readFileSync(join(ROOT, 'apps/core/src', file), 'utf8'), file).not.toMatch(
+        /MailTransportPort|MailDeliveryError/,
+      );
+  }, 120_000);
+
+  it.each([
+    ['commerce', 'apps/core/src/modules/commerce/app'],
+    ['identity', 'apps/core/src/modules/identity/app'],
+    ['ops', 'apps/core/src/modules/ops/app'],
+    ['http', 'apps/core/src/http'],
+  ])(
+    '[T6-M-A2] %s importing @prometheus/infra-ports/telegram fails telegram-port-importers',
+    (name, dir) => {
+      const bad = cruise(
+        fixture(
+          dir,
+          `dc-fixture-telegram-${name}.ts`,
+          "import type { TelegramPort } from '@prometheus/infra-ports/telegram';\nexport type X = TelegramPort;\n",
+        ),
+      );
+      expect(bad.status).not.toBe(0);
+      expect(bad.out).toContain('telegram-port-importers');
+    },
+    120_000,
+  );
+
+  it('[T6-M-A2] CONTROL: the named importers pass the rule, and the production composition reaches neither the local adapters nor the fake', () => {
+    for (const real of [
+      'apps/core/src/modules/msg/app/telegram-service.ts',
+      'apps/core/src/composition/adapters.ts',
+      'packages/infra-adapters/telegram/bot-api.ts',
+      'packages/infra-adapters/local/telegram-fake.ts',
+    ])
+      expect(cruise(join(ROOT, real)).out, real).not.toContain('telegram-port-importers');
+    const prod = cruise(join(ROOT, 'apps/core/src/composition/prod.ts'));
+    expect(prod.status).toBe(0);
+    expect(prod.out).not.toContain('prod-composition-never-local');
+    expect(readFileSync(join(ROOT, 'apps/core/src/composition/prod.ts'), 'utf8')).not.toMatch(
+      /TelegramFake|telegram-fake|from '@prometheus\/infra-adapters\/local'/,
+    );
+  }, 120_000);
+
+  it('the barrel of infra-ports no longer exports the transport', () => {
+    expect(readFileSync(join(ROOT, 'packages/infra-ports/src/index.ts'), 'utf8')).not.toMatch(
+      /mail-transport|MailTransportPort/,
+    );
+  });
+});
+
+describe('[T6-M-B2-C1][architect L-5][FIN-FB-01] the feedback engine spends nothing: a rule, not only an integration test', () => {
+  it('a fb file importing the AI package (router, economics port, ledger stores) fails fb-spends-nothing; the real fb files pass (control)', () => {
+    for (const [name, source] of [
+      ['router', "import { ModelRouter } from '@prometheus/ai';\nexport const x = ModelRouter;\n"],
+      [
+        'econ-store',
+        "import { KyselyEconomics } from '../../../../../../packages/ai/src/econ/kysely-economics.js';\nexport const x = KyselyEconomics;\n",
+      ],
+    ] as const) {
+      const bad = cruise(fixture('apps/core/src/modules/fb/app', `dc-fixture-fb-${name}.ts`, source));
+      expect(bad.status, bad.out).not.toBe(0);
+      expect(bad.out).toContain('fb-spends-nothing');
+    }
+    for (const real of [
+      'apps/core/src/modules/fb/index.ts',
+      'apps/core/src/modules/fb/app/feedback-service.ts',
+      'apps/core/src/modules/fb/infra/kysely-feedback-store.ts',
+    ])
+      expect(cruise(join(ROOT, real)).out).not.toContain('fb-spends-nothing');
+  });
+});
+
+describe('[T6-M-C1][reviewer N-b] the test-only adapters are unreachable from shipped code', () => {
+  it('a composition file importing infra-adapters/testing fails; the same import from a test passes', () => {
+    const source =
+      "import { SoftAuthenticator } from '@prometheus/infra-adapters/testing';\nexport const x = SoftAuthenticator;\n";
+    const bad = cruise(fixture('apps/core/src/composition', 'dc-fixture-imports-testing.ts', source));
+    expect(bad.status).not.toBe(0);
+    expect(bad.out).toContain('shipped-code-never-testing');
+    expect(cruise(fixture('apps/core/test', 'dc-fixture-test-imports-testing.ts', source)).out).not.toContain(
+      'shipped-code-never-testing',
+    );
+  });
+});
+
+describe('[T6-M-C2a][architect C2a-6] admin-http-never-db and prod-composition-never-local can FAIL', () => {
+  it('a modules/admin/http file importing { runTx } from @prometheus/db is refused (the rule is not vacuous); the real http files pass', () => {
+    const bad = cruise(
+      fixture(
+        'apps/core/src/modules/admin/http',
+        'dc-fixture-http-opens-tx.ts',
+        "import { runTx } from '@prometheus/db';\nexport const x = runTx;\n",
+      ),
+    );
+    expect(bad.status, bad.out).not.toBe(0);
+    expect(bad.out).toContain('admin-http-never-db');
+    for (const real of ['admin-route-table.ts', 'routes.ts'])
+      expect(cruise(join(ROOT, 'apps/core/src/modules/admin/http', real)).out).not.toContain(
+        'admin-http-never-db',
+      );
+  });
+
+  it("the production and ops-api compositions can reach no local adapter: a composition file importing infra-adapters/local is refused under the rule with the real `to` side, and the rule's `from` names exactly prod.ts and ops-api.ts", () => {
+    const rule = readRulesObject().find((r) => r.name === 'prod-composition-never-local');
+    expect(rule?.from.path).toBe('^apps/core/src/composition/(prod|ops-api)[.]ts$');
+    for (const f of ['apps/core/src/composition/prod.ts', 'apps/core/src/composition/ops-api.ts'])
+      expect(new RegExp(rule?.from.path ?? '^$').test(f), f).toBe(true);
+    // a stand-in for ops-api.ts (the file itself must not be edited by a test): the same rule, its `from` widened to the fixture, `to` untouched
+    const standIn = fixture(
+      'apps/core/src/composition',
+      'dc-fixture-ops-composition.ts',
+      "import { LocalEdgeContext } from '@prometheus/infra-adapters/local';\nexport const x = LocalEdgeContext;\n",
+    );
+    const config = join(ROOT, 'node_modules', '.cache', 'dc-fixture-config.cjs');
+    mkdirSync(dirname(config), { recursive: true });
+    writeFileSync(
+      config,
+      `const base = require(${JSON.stringify(join(ROOT, '.dependency-cruiser.cjs'))});
+module.exports = { ...base, forbidden: base.forbidden.map((r) => r.name === 'prod-composition-never-local'
+  ? { ...r, from: { path: '^apps/core/src/composition/dc-fixture-ops-composition[.]ts$' } } : r) };`,
+    );
+    made.push(config);
+    const r = spawnSync(
+      process.execPath,
+      [BIN, '--config', config, '--output-type', 'err', relative(ROOT, standIn).split(sep).join('/')],
+      { cwd: ROOT, encoding: 'utf8' },
+    );
+    expect(r.status, `${r.stdout}${r.stderr}`).not.toBe(0);
+    expect(`${r.stdout}${r.stderr}`).toContain('prod-composition-never-local');
+    // CONTROL: the real ops-api composition passes
+    expect(cruise(join(ROOT, 'apps/core/src/composition/ops-api.ts')).out).not.toContain(
+      'prod-composition-never-local',
+    );
+  });
+});
+
+interface DepcruiseRule {
+  readonly name: string;
+  readonly from: { readonly path: string };
+}
+function readRulesObject(): readonly DepcruiseRule[] {
+  const config = join(ROOT, '.dependency-cruiser.cjs');
+  const text = readFileSync(config, 'utf8');
+  const out: DepcruiseRule[] = [];
+  for (const m of text.matchAll(/name: '([^']+)'[\s\S]*?from: \{ path: '([^']+)'/g))
+    out.push({ name: m[1] ?? '', from: { path: m[2] ?? '' } });
+  return out;
+}

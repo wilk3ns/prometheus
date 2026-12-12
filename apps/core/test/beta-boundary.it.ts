@@ -41,11 +41,25 @@ describe('[T4-G5][P5] Founding Beta cap boundary', () => {
     }
   };
 
+  /**
+   * Ten buyers complete their profile AT ONCE (SERIALIZABLE): when the server answers 503 "contention: serialization failure (retries exhausted)" the
+   * contract is "retry shortly", so a client retries with a fresh account. The cap under test is untouched by it.
+   */
+  const buyerRetrying = async (tag: string): ReturnType<typeof c.buyer> => {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await c.buyer(`${tag}-${attempt}`);
+      } catch (error) {
+        if (attempt >= 3 || !String(error).includes('retries exhausted')) throw error;
+      }
+    }
+  };
+
   /** Ten Beta orders pending at 47 settled seats, all paid together. Returns their final statuses. */
   const round = async (): Promise<{ paid: string[]; failed: string[]; refunds: string[] }> => {
     const orders = await Promise.all(
       Array.from({ length: 10 }, async (_, i) => {
-        const s = await c.buyer(`beta-r-${i}-${randomUUID().slice(0, 4)}`);
+        const s = await buyerRetrying(`beta-r-${i}-${randomUUID().slice(0, 4)}`);
         return c.placeOrder(s, [cat.t2, cat.t3]);
       }),
     );

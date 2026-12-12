@@ -2,20 +2,21 @@ import type {
   DocumentMime,
   EssayReviewResult,
   PreviewFraming,
-  SandboxJobResponse,
+  PreviewScreen,
   SandboxRejectCode,
 } from '@prometheus/contracts';
-import type { ApplicantFacts, JudgeConstraints, Verdict, VlmOutcome } from '../domain/document-judge.js';
+import type { DurableKey, RequirementCode, Sha256Hex, Uuid } from '../../../durable/durable-types.js';
+import type { ApplicantFacts, JudgeConstraints, VlmOutcome } from '../domain/document-judge.js';
 import type { MeterVerdict } from '../domain/metering.js';
+import type { RegistryHandling } from '../../requirements/index.js';
+import type { DurableVerdict } from './durable-verdict.js';
 
 /**
  * The durable engine interrupted the run (the workflow was cancelled, the process is shutting down, a checkpoint could not be written).
  * It says NOTHING about the document, so WF-04 never turns it into a verdict: the run ends, and the engine's recovery or the WF-21
  * sweep continues it. Only a failure of the pipeline itself (retries exhausted) ends in a terminal verdict.
  */
-export class WorkflowInterrupted extends Error {
-  override readonly name = 'WorkflowInterrupted';
-}
+export { WorkflowInterrupted } from '../../../durable/errors.js';
 
 /** One raster the vision model reads. Only the hash keys a cassette; the bytes are sent. */
 export interface PageImage {
@@ -31,23 +32,28 @@ export interface PageImage {
  * the document id inside its own transaction.
  */
 export interface DocumentWork {
-  readonly documentId: string;
-  readonly slotGroupId: string;
-  readonly documentType: string;
+  readonly documentId: Uuid;
+  readonly slotGroupId: Uuid;
+  readonly documentType: RequirementCode;
   readonly mime: DocumentMime;
   readonly sizeBytes: number;
-  readonly declaredSha256: string;
-  readonly quarantineKey: string;
+  readonly declaredSha256: Sha256Hex;
+  readonly quarantineKey: DurableKey;
   readonly constraints: JudgeConstraints & { readonly preserve_pades?: boolean | undefined };
-  readonly seasonCode: string;
+  /**
+   * The requirement registry as it was when the run CLAIMED the document (architect A-2): a deploy that changes a row between two
+   * steps must not change the body's decisions on replay, so every later read of the registry goes through this snapshot.
+   */
+  readonly handling: RegistryHandling;
+  readonly registryVersion: number;
 }
 
-import type { PriorVerdict } from '../domain/verdict-reuse.js';
-export type { PriorVerdict };
+import type { PriorDocument, PriorVerdict } from '../domain/verdict-reuse.js';
+export type { PriorDocument, PriorVerdict };
 
 export interface FinishInput {
   readonly work: DocumentWork;
-  readonly verdict: Verdict;
+  readonly verdict: DurableVerdict;
   readonly facts: {
     readonly inputSha256: string | null;
     readonly outSha256: string | null;
@@ -72,13 +78,27 @@ export interface FinishOutcome {
   readonly missing: boolean;
 }
 
-/** The sandbox's measured facts of one job, WITHOUT the extracted text (it is persisted inside the step that received it). */
-export type SandboxOk = Omit<Extract<SandboxJobResponse, { outcome: 'OK' }>, 'extracted_text'>;
+/** The sandbox's measured facts of one job (hashes validated, WITHOUT the extracted text: it is persisted inside the step that received it). */
+export interface SandboxFacts {
+  readonly inputSha256: Sha256Hex;
+  readonly outSha256: Sha256Hex;
+  readonly previewSha256: Sha256Hex | null;
+  readonly outMime: DocumentMime;
+  readonly outSizeBytes: number;
+  readonly padesPresent: boolean;
+  readonly pages: number;
+  readonly framing: PreviewFraming;
+  readonly previewScreen: PreviewScreen;
+}
 
-/** Output of the durable sandbox job (child workflow `WF-04a`). */
+/** Output of the durable sandbox job (child workflow `WF-04a`): a Durable shape. */
 export type SandboxStepResult =
-  | { readonly kind: 'OK'; readonly response: SandboxOk; readonly textPresent: boolean }
-  | { readonly kind: 'REJECTED'; readonly rejectCode: SandboxRejectCode; readonly inputSha256: string | null }
+  | { readonly kind: 'OK'; readonly facts: SandboxFacts; readonly textPresent: boolean }
+  | {
+      readonly kind: 'REJECTED';
+      readonly rejectCode: SandboxRejectCode;
+      readonly inputSha256: Sha256Hex | null;
+    }
   /** The sandbox died or timed out on THIS document twice: a hard reject, not an endless retry. */
   | { readonly kind: 'FAILED' }
   /** The document row is gone (erased) or already has a verdict. */
@@ -86,7 +106,8 @@ export type SandboxStepResult =
 
 /** Runs the sandbox job of one document on the admission-controlled queue (T8: the pool size is the queue's concurrency). */
 export interface SandboxJobPort {
-  run(documentId: string): Promise<SandboxStepResult>;
+  /** `handling` is the claim-time snapshot: the child workflow receives it as its argument and never reads the registry. */
+  run(documentId: Uuid, handling: RegistryHandling): Promise<SandboxStepResult>;
 }
 
 /** Persistence of WF-04. Every method is one transaction over `app_core`; outputs are JSON-safe. */
@@ -108,9 +129,19 @@ export interface ValidationStore {
     documentId: string,
     documentType: string,
     verifiedSha256: string,
-  ): Promise<PriorVerdict | undefined>;
+  ): Promise<PriorDocument | undefined>;
   /** What the judge compares the zone and the printed name with (read inside the step that uses it, never returned from a step). */
   judgeFacts(documentId: string): Promise<ApplicantFacts>;
+  /**
+   * Parks the validity date of the verdict being judged on its document (CAS on VALIDATING; null clears). The date is data the model
+   * read, so it stays here and never enters a durable step output: `finish` keeps it when the verdict says `expiry: 'PARKED'`.
+   */
+  parkExpiry(documentId: Uuid, expiresOn: string | null): Promise<void>;
+  /**
+   * Parks the language of instruction a degree page stated (ISO 639-1, as the model read it) the same way: it is data the model read, so it
+   * never enters a durable step output. `finish` keeps it for a VALIDATED verdict only; null clears.
+   */
+  parkInstructionLanguage(documentId: Uuid, language: string | null): Promise<void>;
   /** Parks the fraud HMAC of a validated passport on its document (CAS on VALIDATING). */
   recordMrzHmac(documentId: string, hmac: string): Promise<void>;
   /** The applicant and the parked HMAC of a document, for the referral step; `undefined` when there is none. */
@@ -127,14 +158,14 @@ export interface ValidationStore {
    * Stage 6 `decision` locks applications first and documents second, so a writer that held a document and then asked for
    * applications would close a cycle. Idempotent: replaying it changes nothing.
    */
-  link(documentId: string): Promise<{ readonly readyApplicationIds: readonly string[] }>;
+  link(documentId: string): Promise<{ readonly readyApplicationIds: readonly Uuid[] }>;
   /** A VALIDATED document whose effects (link, passport reconcile) have not completed: a run died between the verdict and them. */
   effectsPending(documentId: string): Promise<boolean>;
   /**
    * Applications in READY_TO_SUBMIT that own a checklist item of the document's slot group: on an effects re-drive `link` reports
    * only the applications IT moved, so one a lost run already moved is found here (reviewer L-3).
    */
-  readyApplications(documentId: string): Promise<readonly string[]>;
+  readyApplications(documentId: string): Promise<readonly Uuid[]>;
   /** Records that the effects of a VALIDATED document ran to the end. */
   markEffectsDone(documentId: string): Promise<void>;
 }

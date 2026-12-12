@@ -1,0 +1,19 @@
+export declare const CHECK_0016_SQL: string;
+export declare const CHECK_0017_QUERIES: ReadonlyArray<readonly [string, string]>;
+export declare const CHECK_0018_QUERIES: ReadonlyArray<readonly [string, string]>;
+export declare const CHECK_0021_QUERIES: ReadonlyArray<readonly [string, string]>;
+export declare const CHECK_0022_QUERIES: ReadonlyArray<readonly [string, string]>;
+export declare const PREFLIGHTS: Readonly<
+  Record<
+    string,
+    (
+      psql: (database: string, sql: string) => string,
+      database: string,
+    ) => { code: string; detail: string } | undefined
+  >
+>;
+export declare function runPreflight(
+  psql: (database: string, sql: string) => string,
+  database: string,
+  version: string,
+): { code: string; detail: string } | undefined;

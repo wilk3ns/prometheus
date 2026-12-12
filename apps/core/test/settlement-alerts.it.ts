@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { systemClock, createUuidV7Generator } from '@prometheus/kernel';
 import { ObligationWriter, SettlementAudit } from '../src/modules/commerce/index.js';
+import { KyselyAuditStore } from '../src/modules/commerce/infra/settlement/kysely-audit-store.js';
+import { KyselyDeletionAuditStore } from '../src/modules/commerce/infra/settlement/kysely-deletion-audit-store.js';
 import { openHarness, type Harness } from './support/core-it.js';
 import { adminCleanupTx, adminSql, commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
 import { captureEvents } from './support/voice-it.js';
@@ -33,6 +35,7 @@ describe('[T4-G6] settlement alerts (M-3)', () => {
     c.fake().tamper(intentId, { amountCents: 100n, pricedSha256: '0'.repeat(64) });
     c.fake().failNextRefunds(['error']);
     await c.pay(intentId);
+    await c.approveRefunds();
     const ob = (await c.obligations(orderId)).find((o) => o.kind === 'FULL_REFUND');
     expect(ob?.status).toBe('PENDING');
     return ob?.id ?? '';
@@ -98,9 +101,15 @@ describe('[T4-G6] settlement alerts (M-3)', () => {
   });
 
   it('VOS55 receipt during a mailer outage: P1 after 60 s, P0 after 15 min', async () => {
-    const id = await failingRefund('m3-receipt');
+    const refundId = await failingRefund('m3-receipt');
+    // a refund row can no longer be re-labelled (the gate freezes its kind): the receipt under test is its own failing row
+    const id = randomUUID();
     adminSql(
-      `UPDATE commerce.settlement_obligation SET kind = 'SEND_RECEIPT', reason_code = 'RECEIPT', created_at = now() - interval '61 seconds' WHERE id = '${id}'`,
+      `INSERT INTO commerce.settlement_obligation (id, dedupe_key, kind, order_id, reason_code, status, consecutive_failures, created_at)
+       SELECT '${id}', 'mail:vos55:alerts:${id}', 'SEND_RECEIPT', order_id, 'RECEIPT', 'PENDING', 1, now() - interval '61 seconds'
+         FROM commerce.settlement_obligation WHERE id = '${refundId}';
+       INSERT INTO apps.due_timer (id, kind, dedupe_key, target_id, payload_json, run_at)
+       VALUES (gen_random_uuid(), 'COMMERCE_DRIVE', 'drive:${id}', '${id}', '{}', now() + interval '1 day')`,
     );
     const events = captureEvents();
     try {
@@ -167,14 +176,17 @@ describe('[T4-G6] settlement alerts (M-3)', () => {
       await h.runtime.commerce.audit.run(new Date(now.getTime() + 25 * 3_600_000));
       expect(staleFor(events, stale)).toHaveLength(2);
       // ... and a second replica (fresh in-memory dedupe) repeats it once: documented, deliberate
+      const replicaWriter = new ObligationWriter(createUuidV7Generator(systemClock), () => undefined);
       const replica = new SettlementAudit({
-        db: h.runtime.db,
-        writer: new ObligationWriter(createUuidV7Generator(systemClock), () => undefined),
+        store: new KyselyAuditStore(h.runtime.db, replicaWriter),
+        deletionStore: new KyselyDeletionAuditStore(h.runtime.db),
+        writer: replicaWriter,
         log: (e) => console.warn(JSON.stringify(e)),
         kick: () => Promise.resolve(),
         claimStaleAfterMs: 24 * 3_600_000,
         orphanIntents: { run: () => Promise.resolve({ ordersSwept: 0, cancelsEnqueued: 0 }) },
         healer: { run: () => Promise.resolve({ healed: 0, unexplained: 0 }) },
+        refundWatch: { run: () => Promise.resolve({ raised: 0, closed: 0 }) },
       });
       await replica.run(new Date(now.getTime() + 25 * 3_600_000));
       expect(staleFor(events, stale)).toHaveLength(3);

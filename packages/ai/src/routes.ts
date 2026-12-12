@@ -1,4 +1,6 @@
-import type { AiSubsystem, DataClass, ModelTier, RouteId } from '@prometheus/contracts';
+import type { AiSubsystem, DataClass, ModelFamily, ModelTier, RouteId } from '@prometheus/contracts';
+import type { ModelAdapterPort } from './adapters/types.js';
+import { CATALOG } from './catalog.js';
 
 /**
  * Route policy table (ENG-T2 §3). A route fixes what data it may carry, which tiers may serve it (primary,
@@ -18,6 +20,29 @@ export interface RouteSpec {
   readonly requiresExcludeFamily: boolean;
   /** Prompt registry id; `undefined` for embedding routes. */
   readonly promptId: string | undefined;
+  /**
+   * Hedged routes (TC-19 F-12.7): the leg launched `hedgeAfterMs` after the primary, or at once when the primary fails. It is always of the
+   * OTHER family (cross-family by construction). `undefined` = not hedged.
+   */
+  readonly hedge?: ModelTier;
+}
+
+/** The tiers a hedged applicant-data route may be served by: the small tiers only. Pro / Frontier tiers are refused at registration. */
+export const HEDGEABLE_TIERS: ReadonlySet<ModelTier> = new Set<ModelTier>(['gg.lite', 'gg.flash', 'oa.mini']);
+
+/** A route that is not allowed to exist: checked once when the module loads, so a bad edit fails every process at import, not at the first call. */
+export function assertRegistrable(route: RouteSpec): void {
+  if (route.hedge === undefined) return;
+  for (const tier of [route.primary, route.hedge]) {
+    if (!HEDGEABLE_TIERS.has(tier))
+      throw new Error(
+        `${route.id}: tier ${tier} is not allowed on a hedged applicant-data route (Pro / Frontier refused)`,
+      );
+  }
+  if (CATALOG[route.primary].family === CATALOG[route.hedge].family)
+    throw new Error(`${route.id}: the hedge must be of the other model family`);
+  if (route.allowedDataClasses.some((d) => d !== 'APPLICANT_PII'))
+    throw new Error(`${route.id}: a hedged route carries applicant data only`);
 }
 
 export const ROUTES: Readonly<Record<RouteId, RouteSpec>> = {
@@ -147,4 +172,50 @@ export const ROUTES: Readonly<Record<RouteId, RouteSpec>> = {
     requiresExcludeFamily: false,
     promptId: 'essay.review',
   },
+  // TC-19 F-12 (T6 M-B1): the counselor turn. Applicant data only; ONE call budget of $0.003 covers the primary, the hedge and one repair.
+  // Primary gemini-2.5-flash-lite on Vertex EU, hedge gpt-4.1-mini on Azure OpenAI EU (Data Zone): cross-family by construction.
+  'RTE-counselor.answer': {
+    id: 'RTE-counselor.answer',
+    subsystem: 'COUNSELOR',
+    allowedDataClasses: ['APPLICANT_PII'],
+    primary: 'gg.lite',
+    fallback: undefined,
+    hedge: 'oa.mini',
+    costCapUsd: 0.003,
+    maxOutputTokens: 350,
+    timeoutMs: 8_000,
+    requiresExcludeFamily: false,
+    promptId: 'counselor.answer',
+  },
 };
+
+for (const route of Object.values(ROUTES)) assertRegistrable(route);
+
+/** The consumer Gemini API: never a valid endpoint for applicant data (ADR-010 rule 6), whatever an adapter claims. */
+export const CONSUMER_GEMINI_PROVIDER = 'google-genai';
+
+/** A hedged applicant-data route has a leg whose adapter may not receive applicant data: the process must not boot. */
+export class HedgedRouteNotServableError extends Error {
+  override readonly name = 'HedgedRouteNotServableError';
+}
+
+/**
+ * Boot guard (live mode): every leg of every hedged route must be served by an adapter approved for APPLICANT_PII and not the consumer Gemini
+ * API. Without it a misconfiguration (`GEMINI_MODE=direct`, a non-EU Azure host) would still start and silently turn every counselor turn into a
+ * hedge-only call (about 4.4x the primary price, a `POLICY_DENIED` ledger row per turn, no failover).
+ */
+export function assertHedgedRoutesServable(adapters: Readonly<Record<ModelFamily, ModelAdapterPort>>): void {
+  for (const route of Object.values(ROUTES)) {
+    if (route.hedge === undefined) continue;
+    for (const [leg, tier] of [
+      ['primary', route.primary],
+      ['hedge', route.hedge],
+    ] as const) {
+      const adapter = adapters[CATALOG[tier].family];
+      if (!adapter.piiApproved || adapter.provider === CONSUMER_GEMINI_PROVIDER)
+        throw new HedgedRouteNotServableError(
+          `${route.id}: ${leg} adapter ${adapter.provider} is not approved for APPLICANT_PII`,
+        );
+    }
+  }
+}

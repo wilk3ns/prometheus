@@ -17,7 +17,7 @@ import type { PaidCommitter } from '../infra/paid-commit.js';
 import type { Claimed, ObligationWriter } from '../infra/obligation-store.js';
 import type { CommitResult, SettlementStore } from '../infra/settlement-store.js';
 import type { HandlerOutcome } from './outcome.js';
-import type { ReceiptSender } from './receipts.js';
+import type { ReceiptHandler } from './receipts.js';
 
 /**
  * The eight obligation handlers (ENG-T4 §4.4). Shape of every handler: read the vendor's word OUTSIDE any lock, then
@@ -31,7 +31,7 @@ export interface HandlerDeps {
   readonly store: SettlementStore;
   readonly paid: PaidCommitter;
   readonly writer: ObligationWriter;
-  readonly receipts: ReceiptSender;
+  readonly receipts: ReceiptHandler;
   /** M4: told AFTER the paying commit which applications it created (WF-02 starts per application). */
   readonly blueprint: BlueprintResolutionPort;
   readonly vendor: PaymentPort;
@@ -266,7 +266,8 @@ export class SettlementHandlers {
       }
       case 'pending':
       case 'requires_action': {
-        const age = Date.now() - ob.createdAt.getTime();
+        // the poll clock starts when approval released the leg (an approval that took days must not read as an old refund)
+        const age = Date.now() - (ob.releasedAt ?? ob.createdAt).getTime();
         return { kind: 'VENDOR_PENDING', pollMs: vendorPendingPollMs(age), refundId: rf.refundId };
       }
       case 'failed':

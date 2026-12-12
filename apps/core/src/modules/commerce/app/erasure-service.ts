@@ -1,12 +1,12 @@
 import { ApiError, type AccountDeleteBlockedReason } from '@prometheus/contracts';
-import type { Trx } from '../infra/commerce-runner.js';
+import type { TxScope } from '@prometheus/db';
 import {
   SETTLEMENT_RETRY_AFTER_S,
   decideErasure,
   type ErasureBlockReason,
   type ErasureFacts,
+  type ErasureOutcome,
 } from '../domain/erasure.js';
-import type { ErasureOutcome } from '../infra/kysely-erasure-store.js';
 import type { OrderStore } from './ports.js';
 
 /** Persistence of U-2 for commerce (implemented by `KyselyErasureStore`). */
@@ -20,7 +20,7 @@ export interface ErasureStore {
   /** `true` only when this call started the clock. */
   startDsrClock(applicantId: string): Promise<boolean>;
   facts(applicantId: string): Promise<ErasureFacts>;
-  erase(applicantId: string, erase: (trx: Trx) => Promise<boolean>): Promise<ErasureOutcome>;
+  erase(applicantId: string, erase: (tx: TxScope) => Promise<boolean>): Promise<ErasureOutcome>;
 }
 
 export interface ErasureDeps {
@@ -75,7 +75,7 @@ export class AccountErasureService {
   }
 
   /** D3b. `erase` is identity's part (OTP purge + cascade), executed LAST inside the same transaction. */
-  async finalize(applicantId: string, erase: (trx: Trx) => Promise<boolean>): Promise<boolean> {
+  async finalize(applicantId: string, erase: (tx: TxScope) => Promise<boolean>): Promise<boolean> {
     const out = await this.d.store.erase(applicantId, erase);
     switch (out.kind) {
       case 'ERASED':
@@ -107,7 +107,8 @@ export class AccountErasureService {
     const deadline = Date.now() + this.d.closeWaitMs;
     for (;;) {
       const f = await this.d.store.facts(applicantId);
-      if (!f.openOrder && !f.openObligation) return;
+      // an awaiting-approval leg never clears by itself within the wait: the refusal follows at once
+      if (f.refundAwaitingApproval || (!f.openOrder && !f.openObligation)) return;
       if (Date.now() >= deadline) return;
       await sleep(POLL_MS);
     }
@@ -125,7 +126,9 @@ export class AccountErasureService {
     orphanReservedHeadId?: string,
   ): Promise<never> {
     const copyKey = NOTICE[reason];
-    const clockStarted = facts.manualRefundPending && (await this.d.store.startDsrClock(applicantId));
+    const clockStarted =
+      (facts.manualRefundPending || facts.refundAwaitingApproval) &&
+      (await this.d.store.startDsrClock(applicantId));
     if (clockStarted) {
       this.d.log({ event: 'ACCOUNT_DELETE_BLOCKED_MANUAL_REFUND', severity: 'P0', applicantId, reason });
     } else {

@@ -1,3 +1,4 @@
+import type { DurableKey } from '../../../durable/durable-types.js';
 import type { Locale, ProgramMatch, SlotKey, VoiceAgentProfile } from '@prometheus/contracts';
 import type { AcademicProfileValues, SlotMap } from '../domain/slots.js';
 import type { CallKind, ConsentToLog, QuotaState } from '../domain/voice-rules.js';
@@ -126,6 +127,21 @@ export interface VoiceLedgerRow {
   readonly costBasis: 'MEASURED' | 'RESERVATION';
 }
 
+/** Why a chat reply was withheld: the kind of the first finding of the shared claim validator (TC-19 F-13). */
+export type ReplyWithheldReason = 'URL' | 'MONEY' | 'DATE' | 'GUARANTEE' | 'CREDENTIAL';
+
+export type ReplyScreening =
+  { readonly ok: true } | { readonly ok: false; readonly reason: ReplyWithheldReason };
+
+/**
+ * The intake chat's door to the shared claim validator (T3's `reply-filter.ts` is gone). The intake assistant has no facts to state, so
+ * the implementation runs the validator in INTAKE mode: any amount, date, guarantee or link that is not on the official allowlist withholds
+ * the reply, and nothing is repaired.
+ */
+export interface ReplyGuardPort {
+  screen(reply: string): Promise<ReplyScreening>;
+}
+
 export interface IntakeStore {
   readGate(applicantId: string): Promise<ApplicantGate | undefined>;
   readQuota(applicantId: string): Promise<QuotaState | undefined>;
@@ -149,8 +165,10 @@ export interface IntakeStore {
   purgeExpiredTombstones(): Promise<number>;
   /** C1: server-side turn index (1-based) under the 40-turn cap; `undefined` once the cap is reached. */
   nextChatTurn(sessionId: string, maxTurns: number): Promise<number | undefined>;
-  /** Hosts of `wiki.official_domain_allowlist` (read via wiki_reader) for the chat reply filter (M7). */
+  /** Hosts of `wiki.official_domain_allowlist` (read via wiki_reader) for the reply guard's allowlist (M7). */
   allowlistedHosts(): Promise<ReadonlyArray<{ readonly host: string; readonly allowSubdomains: boolean }>>;
+  /** Hosts of the deactivated rows (`active = false`) of the same table: never cached by the caller (Option B, zero stale window). */
+  deactivatedHosts(): Promise<readonly string[]>;
   /**
    * ENG-T3 §4.2 `acquireVoiceSlot`, SERIALIZABLE with bounded retries on 40001/40P01: gate re-assertion, lazy
    * expiry, quota lock + decision, global concurrency count, session + slot insert (slot id = session id).
@@ -204,7 +222,7 @@ export interface IntakeStore {
   applyPostCall(
     slotId: string,
     durationSeconds: number,
-    endedReason: string,
+    endedReason: EndedReason,
     mode: ReconcileMode,
   ): Promise<PostCallApplied>;
   /** Records the NO_AUDIO verification on the session bound to `conversationId` (no-op once the account is gone). */
@@ -212,8 +230,10 @@ export interface IntakeStore {
     conversationId: string,
     facts: { readonly present: boolean; readonly deleted: boolean },
   ): Promise<void>;
-  /** Sweeper: releases every expired held slot as EXPIRED (the reservation stays charged). */
-  expireStaleSlots(): Promise<number>;
+  /** Releases held slots overdue by more than `graceSeconds` (the timer's backstop). */
+  expireOverdueSlots(graceSeconds?: number): Promise<number>;
+  /** The idempotent CAS of ONE slot's expiry (the `VOICE_SESSION_TIMEOUT` handler); `true` when this call released it. */
+  expireSlot(slotId: string): Promise<boolean>;
   /** Sweeper: expired slots without a reconciliation, older than `graceSeconds` past expiry. */
   unreconciledExpiredSlots(graceSeconds: number): Promise<ExpiredSlot[]>;
   /**
@@ -279,6 +299,22 @@ export type VendorPurgeTarget =
       readonly expiresAt: string;
     };
 
+/**
+ * The vendor's call status as a closed set (TC-22 TQ5): the raw status is free text of a third party and never crosses the durable
+ * boundary. `intake.voice_call.ended_reason` therefore holds EndedReason plus two reconciler-written values, `MINT_FAILED` and
+ * `NO_VENDOR_CONVERSATION`. [ASSUMPTION] done / failed / processing / initiated / in-progress is the ElevenLabs status set.
+ */
+export const ENDED_REASONS = [
+  'done',
+  'failed',
+  'processing',
+  'initiated',
+  'in-progress',
+  'SWEPT_EXPIRED',
+] as const;
+export type EndedReason = (typeof ENDED_REASONS)[number] | 'OTHER';
+export const endedReasonOf = (raw: string): EndedReason => ENDED_REASONS.find((r) => r === raw) ?? 'OTHER';
+
 /** Durable voice workflows on DBOS `dbos_core` (inputs and outputs carry opaque ids only). */
 export interface PostCallWorkflowPort {
   /** WF-11, single-flight id `voice-post-call:${conversation_id}`. */
@@ -286,7 +322,7 @@ export interface PostCallWorkflowPort {
     readonly conversationId: string;
     readonly slotId: string;
     readonly durationSeconds: number;
-    readonly endedReason: string;
+    readonly endedReason: EndedReason;
     readonly mode: ReconcileMode;
   }): Promise<StartedPostCall>;
   /** Durable vendor deletion with long backoff (sweeper re-drive / U-2), not awaited by the caller. */
@@ -300,7 +336,7 @@ export interface StartedPostCall {
 }
 
 export interface PostCallSummary {
-  readonly workflowId: string;
+  readonly workflowId: DurableKey;
   readonly applied: boolean;
   readonly vendorAudioPresent: boolean | null;
   readonly vendorDeleted: boolean | null;

@@ -15,6 +15,7 @@ import {
 import { ScriptedSandbox, sha } from './support/scripted-sandbox.js';
 import { BLUEPRINT_COMPILER_VERSION, KyselyBlueprintStore } from '../src/modules/apps/index.js';
 import { KyselyDocumentStore } from '../src/modules/vault/index.js';
+import { testIds } from './support/ids.js';
 import { buildApp } from '../src/http/app.js';
 import { clockDevRoutes, stripeFakeDevRoutes } from '../src/composition/dev-routes.js';
 
@@ -124,7 +125,7 @@ describe('[T5-M-C][TC-17] pre-merge fixes', () => {
     await sql`INSERT INTO vault.document (id, applicant_id, slot_group_id, document_type, quarantine_blob, size_bytes, mime, sha256, validation_status, clean_blob, report_json, effects_done_at, purge_after, created_at, updated_at)
               VALUES (${id}::uuid, ${d.applicantId}::uuid, ${d.slotId}::uuid, 'PASSPORT', ${`doc/${id}/q`}, 100, 'application/pdf', ${sha(id)}, 'VALIDATED',
                       ${held ? `doc/${id}/c` : null}, '{}'::jsonb, ${d.effectsDone === true ? sql`now()` : null},
-                      ${d.purgeAfter === undefined ? null : sql`now() - ${d.purgeAfter}::interval`},
+                      ${d.purgeAfter === undefined ? null : sql`date_trunc('second', now() - ${d.purgeAfter}::interval)`},
                       now() - ${d.createdAgo}::interval, now() - interval '30 minutes')`.execute(db());
     return id;
   }
@@ -318,7 +319,7 @@ describe('[T5-M-C][TC-17] pre-merge fixes', () => {
       adminSql(`SELECT purge_after IS NOT NULL FROM vault.document WHERE id = '${id}'`) === 't';
 
     it('three WAITLISTED applicants (not final) with the lowest ids fill a batch of three: the FINAL applicant with the greatest id still gets its clock in that tick; control: the pre-fix SELECT returns the three waiters and not the final', async () => {
-      const store = new KyselyDocumentStore(db());
+      const store = new KyselyDocumentStore(db(), testIds());
       await store.startRetentionClocks(100_000); // drain: every other unclocked applicant of the database is clocked or not final
       clean();
       try {
@@ -340,8 +341,8 @@ describe('[T5-M-C][TC-17] pre-merge fixes', () => {
       }
     }, 120_000);
 
-    it('the reverse pass protects a live application even AFTER its clock expired: cleared, never purged; control: with no live application the same documents are purged', async () => {
-      const store = new KyselyDocumentStore(db());
+    it('the reverse pass protects a live application even AFTER its clock expired: cleared, never purged; control: with no live application the same document is deleted by the backstop', async () => {
+      const store = new KyselyDocumentStore(db(), testIds());
       const { s, app } = await owner('ret-live');
       const slot = await slotOf(s.applicantId, 'PASSPORT');
       const expired = await seedDocument({
@@ -359,11 +360,11 @@ describe('[T5-M-C][TC-17] pre-merge fixes', () => {
       // the application is live (COLLECTING_DOCS, a new purchase after the clock started)
       expect(await store.clearStaleRetentionClocks(500)).toBeGreaterThanOrEqual(1);
       expect((await blob()).purge_after).toBeNull();
-      await store.purgeExpired(new Date(), 500);
+      await store.purgeOverdue(500);
       expect((await blob()).clean_blob).not.toBeNull();
 
       // control: the application is closed, so nothing protects the expired clock: the documents are purged
-      await sql`UPDATE vault.document SET purge_after = now() - interval '1 day' WHERE id = ${expired}::uuid`.execute(
+      await sql`UPDATE vault.document SET purge_after = date_trunc('second', now() - interval '1 day') WHERE id = ${expired}::uuid`.execute(
         db(),
       );
       await sql`UPDATE apps.application SET status = 'CANCELLED_INELIGIBLE' WHERE id = ${app.id}::uuid`.execute(
@@ -371,14 +372,54 @@ describe('[T5-M-C][TC-17] pre-merge fixes', () => {
       );
       await store.clearStaleRetentionClocks(500);
       expect((await blob()).purge_after).not.toBeNull();
-      await store.purgeExpired(new Date(), 500);
-      expect((await blob()).clean_blob).toBeNull();
-      // a purged row keeps its clock and is not "cleared" later by a new application (nothing is left to protect)
-      await sql`UPDATE apps.application SET status = 'COLLECTING_DOCS' WHERE id = ${app.id}::uuid`.execute(
-        db(),
-      );
+      expect(await store.purgeOverdue(500)).toContain(expired);
+      // the backstop deletes the row (architect ruling 6): nothing is left to protect or to relink
+      expect(
+        await db().selectFrom('vault.document').select('id').where('id', '=', expired).execute(),
+      ).toEqual([]);
+    }, 240_000);
+
+    it('[L-5] a live application created AFTER the clear and BEFORE the purge protects the expired clock from BOTH deletes (purgeDue timer path, purgeOverdue backstop); control: no new application, both delete', async () => {
+      const store = new KyselyDocumentStore(db(), testIds());
+      const { s, app } = await owner('ret-l5');
+      const slot = await slotOf(s.applicantId, 'PASSPORT');
+      const expiredDoc = async (): Promise<{ id: string; epoch: number }> => {
+        const id = await seedDocument({
+          applicantId: s.applicantId,
+          slotId: slot,
+          createdAgo: '1 hour',
+          purgeAfter: '1 day',
+        });
+        await sql`UPDATE vault.document SET purge_after = date_trunc('second', now() - interval '1 day') WHERE id = ${id}::uuid`.execute(
+          db(),
+        );
+        const r = await sql<{
+          e: string;
+        }>`SELECT extract(epoch FROM purge_after)::text AS e FROM vault.document WHERE id = ${id}::uuid`.execute(
+          db(),
+        );
+        return { id, epoch: Number(r.rows[0]?.e) };
+      };
+      const exists = async (id: string): Promise<boolean> =>
+        (await db().selectFrom('vault.document').select('id').where('id', '=', id).execute()).length === 1;
+      const setStatus = (status: string) =>
+        sql`UPDATE apps.application SET status = ${status} WHERE id = ${app.id}::uuid`.execute(db());
+
+      // the clear pass ran while nothing was live; then a new application appears (a purchase) before the deletes run
+      await setStatus('CANCELLED_INELIGIBLE');
+      const a = await expiredDoc();
+      const b = await expiredDoc();
       await store.clearStaleRetentionClocks(500);
-      expect((await blob()).purge_after).not.toBeNull();
+      await setStatus('COLLECTING_DOCS');
+      expect(await store.purgeDue(a.id, a.epoch)).toBe('STALE');
+      expect(await store.purgeOverdue(500)).not.toContain(b.id);
+      expect([await exists(a.id), await exists(b.id)]).toEqual([true, true]);
+
+      // control: the application is closed again, so the very same two expired rows are deleted by their paths
+      await setStatus('CANCELLED_INELIGIBLE');
+      expect(await store.purgeDue(a.id, a.epoch)).toBe('PURGED');
+      expect(await store.purgeOverdue(500)).toContain(b.id);
+      expect([await exists(a.id), await exists(b.id)]).toEqual([false, false]);
     }, 240_000);
   });
 

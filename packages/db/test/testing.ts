@@ -4,6 +4,13 @@
  * `packages/db/test` by relative path; production code under `src/` must never import it (dependency-cruiser).
  */
 export { itConnection } from './it-env.js';
-export { adminSql, adminCleanupTx, assertAdminSqlTarget } from './admin-sql.js';
+export {
+  AdminSqlError,
+  adminSql,
+  adminSqlOn,
+  adminCleanupTx,
+  assertAdminSqlTarget,
+  superuserUrl,
+} from './admin-sql.js';
 export * from './pg-fault-support.js';
 export { ensureOriginRule, type OriginRuleSeed } from './origin-rule.js';

@@ -1,7 +1,17 @@
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { ConfigError, loadAiConfig, loadOpsConfig, loadWikiCuratorConfig } from '../src/index.js';
+import {
+  ConfigError,
+  LOCAL_PUBLIC_BASE_DOMAIN,
+  loadAiConfig,
+  loadCoreConfig,
+  loadOpsAdminCliConfig,
+  loadOpsApiConfig,
+  resolvePublicBaseDomain,
+  loadOpsConfig,
+  loadWikiCuratorConfig,
+} from '../src/index.js';
 
 const abs = resolve(tmpdir(), 'prometheus-secrets');
 
@@ -41,6 +51,7 @@ describe('[T1-G1] config loader', () => {
       PG_HOST: 'pg.internal',
       PG_PORT: '5432',
       PG_DATABASE: 'prometheus',
+      PUBLIC_BASE_DOMAIN: 'prometheus.example',
       AZURE_BLOB_ACCOUNT_URL: 'https://acct.blob.core.windows.net',
       AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
     };
@@ -48,6 +59,21 @@ describe('[T1-G1] config loader', () => {
     expect(() => loadWikiCuratorConfig({ ...azure, ALLOW_LOCAL_FIXTURE_HOSTS: 'true' })).toThrow(
       /ALLOW_LOCAL_FIXTURE_HOSTS/,
     );
+  });
+
+  it('[review C1 L-5] PUBLIC_BASE_DOMAIN defaults only in the local profile: a deployed (azure) curator without it refuses to boot; CONTROL: with it set it boots', () => {
+    const azure = {
+      INFRA_PROFILE: 'azure',
+      PG_HOST: 'pg.internal',
+      PG_PORT: '5432',
+      PG_DATABASE: 'prometheus',
+      AZURE_BLOB_ACCOUNT_URL: 'https://acct.blob.core.windows.net',
+      AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
+    };
+    expect(() => loadWikiCuratorConfig(azure)).toThrow(/PUBLIC_BASE_DOMAIN/);
+    expect(
+      loadWikiCuratorConfig({ ...azure, PUBLIC_BASE_DOMAIN: 'prometheus.example' }).publicBaseDomain,
+    ).toBe('prometheus.example');
   });
 
   it('reports missing / invalid variables by name without echoing values', () => {
@@ -152,6 +178,7 @@ describe('[docs/06][R-2] Postgres TLS: PG_SSLMODE=disable is local-only', () => 
     PG_HOST: 'pg.internal',
     PG_PORT: '5432',
     PG_DATABASE: 'prometheus',
+    PUBLIC_BASE_DOMAIN: 'prometheus.example',
     AZURE_BLOB_ACCOUNT_URL: 'https://acct.blob.core.windows.net',
     AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
   };
@@ -172,5 +199,118 @@ describe('[docs/06][R-2] Postgres TLS: PG_SSLMODE=disable is local-only', () => 
     expect(() => loadOpsConfig({ ...ops, INFRA_PROFILE: 'azure', PG_SSLMODE: 'disable' })).toThrow(
       /PG_SSLMODE: 'disable' is refused/,
     );
+  });
+});
+
+/** [T6-M-C2a][reviewer M-C1 C1 M-3] the client address comes from a header the trusted edge writes; without it on azure the boot fails closed. */
+describe('[M-3] CLIENT_IP_HEADER is required on the azure deploy target', () => {
+  const opsApi = {
+    INFRA_PROFILE: 'azure',
+    OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server:pw@pg.internal:5432/prometheus',
+    VALKEY_URL: 'rediss://valkey.internal:6380',
+    PUBLIC_BASE_DOMAIN: 'prometheus.example',
+    SECRETS_DIR: abs,
+  };
+  it('the ops-api refuses an azure boot without it and accepts it with it', () => {
+    expect(() => loadOpsApiConfig(opsApi)).toThrow(/CLIENT_IP_HEADER/);
+    expect(loadOpsApiConfig({ ...opsApi, CLIENT_IP_HEADER: 'x-azure-clientip' }).clientIpHeader).toBe(
+      'x-azure-clientip',
+    );
+  });
+  it('the local profile needs no header (control)', () => {
+    expect(
+      loadOpsApiConfig({ ...opsApi, INFRA_PROFILE: 'local', VALKEY_URL: 'redis://localhost:6379' })
+        .clientIpHeader,
+    ).toBeUndefined();
+  });
+});
+
+/**
+ * [T6-M-C3][carry PUBLIC_BASE_DOMAIN, reviewer MC2B C1 L-5][guardrails: ops WebAuthn rpId and pay links come from the domain; a defaulted domain on a deployed process guards the wrong name]
+ * the domain has a default for INFRA_PROFILE=local only; core, ops-api, ops CLI and wiki-curator refuse to boot without it anywhere else.
+ */
+describe('[T6-M-C3] PUBLIC_BASE_DOMAIN defaults only in the local profile', () => {
+  const opsApi = {
+    OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server:pw@pg.internal:5432/prometheus',
+    VALKEY_URL: 'rediss://valkey.internal:6380',
+    CLIENT_IP_HEADER: 'x-azure-clientip',
+    SECRETS_DIR: abs,
+  };
+  const coreLocal = {
+    INFRA_PROFILE: 'local',
+    PG_HOST: 'localhost',
+    PG_PORT: '5432',
+    PG_DATABASE: 'p',
+    SECRETS_DIR: abs,
+    VALKEY_URL: 'redis://localhost:6379',
+    S3_ENDPOINT: 'http://localhost:9000',
+    S3_ACCESS_KEY_ID: 'minio-dev',
+    MOCK_OIDC_URL: 'http://localhost:9999',
+    GOOGLE_OIDC_CLIENT_IDS: 'g',
+    APPLE_OIDC_CLIENT_IDS: 'a',
+  };
+
+  it('the rule itself: local defaults, anything else without a value is refused naming the variable, a value always wins', () => {
+    expect(resolvePublicBaseDomain('local', undefined)).toEqual({
+      ok: true,
+      domain: LOCAL_PUBLIC_BASE_DOMAIN,
+    });
+    expect(resolvePublicBaseDomain('local', '')).toEqual({ ok: true, domain: LOCAL_PUBLIC_BASE_DOMAIN });
+    expect(resolvePublicBaseDomain('azure', undefined)).toMatchObject({ ok: false });
+    expect(resolvePublicBaseDomain('azure', '')).toMatchObject({ ok: false });
+    expect(resolvePublicBaseDomain('azure', 'prometheus.example')).toEqual({
+      ok: true,
+      domain: 'prometheus.example',
+    });
+  });
+
+  it('ops-api: azure without the domain refuses to boot (CONTROL: with it, rpId and origin follow it; local without it takes the dev default)', () => {
+    expect(() => loadOpsApiConfig({ ...opsApi, INFRA_PROFILE: 'azure' })).toThrow(/PUBLIC_BASE_DOMAIN/);
+    const deployed = loadOpsApiConfig({
+      ...opsApi,
+      INFRA_PROFILE: 'azure',
+      PUBLIC_BASE_DOMAIN: 'prometheus.example',
+    });
+    expect([deployed.rpId, deployed.origin]).toEqual([
+      'ops.prometheus.example',
+      'https://ops.prometheus.example',
+    ]);
+    const local = loadOpsApiConfig({
+      ...opsApi,
+      INFRA_PROFILE: 'local',
+      VALKEY_URL: 'redis://localhost:6379',
+    });
+    expect(local.publicBaseDomain).toBe(LOCAL_PUBLIC_BASE_DOMAIN);
+  });
+
+  it('ops CLI: the same rule (it signs for the same relying party)', () => {
+    const cli = { OPS_ADMIN_DATABASE_URL: 'postgres://migrator_local:pw@pg.internal:5432/prometheus' };
+    expect(() => loadOpsAdminCliConfig({ ...cli, INFRA_PROFILE: 'azure' })).toThrow(/PUBLIC_BASE_DOMAIN/);
+    expect(loadOpsAdminCliConfig({ ...cli, INFRA_PROFILE: 'local' }).rpId).toBe(
+      `ops.${LOCAL_PUBLIC_BASE_DOMAIN}`,
+    );
+  });
+
+  it('core: composable only locally before T8 (a non-local profile is refused outright); local without the domain takes the dev default and derives the pay origin from it', () => {
+    expect(() => loadCoreConfig({ ...coreLocal, INFRA_PROFILE: 'azure' })).toThrow(ConfigError);
+    const cfg = loadCoreConfig(coreLocal);
+    expect(cfg.publicBaseDomain).toBe(LOCAL_PUBLIC_BASE_DOMAIN);
+    expect(cfg.commerce.payPublicOrigin).toBe(`https://pay.${LOCAL_PUBLIC_BASE_DOMAIN}`);
+    expect(loadCoreConfig({ ...coreLocal, PUBLIC_BASE_DOMAIN: 'prometheus.example' }).publicBaseDomain).toBe(
+      'prometheus.example',
+    );
+  });
+
+  it('wiki-curator: azure without the domain refuses to boot (the rule it already had, now stated with the others)', () => {
+    expect(() =>
+      loadWikiCuratorConfig({
+        INFRA_PROFILE: 'azure',
+        PG_HOST: 'pg.internal',
+        PG_PORT: '5432',
+        PG_DATABASE: 'prometheus',
+        AZURE_BLOB_ACCOUNT_URL: 'https://acct.blob.core.windows.net',
+        AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
+      }),
+    ).toThrow(/PUBLIC_BASE_DOMAIN/);
   });
 });

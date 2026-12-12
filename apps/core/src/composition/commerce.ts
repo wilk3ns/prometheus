@@ -7,6 +7,7 @@ import {
   KyselyDueTimerStore,
   type AppsWiring,
   type BlueprintResolutionPort,
+  type CommerceFacing,
   type IneligibilityPort,
 } from '../modules/apps/index.js';
 import {
@@ -15,9 +16,12 @@ import {
   CheckoutService,
   CommerceRunner,
   KyselyErasureStore,
+  KyselyMaterialBaselineReader,
   KyselyMrzReferralReconciler,
   KyselyOrderStore,
   KyselyPostPaymentStore,
+  KyselyResolutionEvents,
+  RefundApprovalStore,
   KyselyScenarioAEntryStore,
   KyselyScenarioAStore,
   KyselySwapStore,
@@ -28,21 +32,26 @@ import {
   PaidCommitter,
   PayService,
   PostPaymentService,
-  ReceiptSender,
+  ReceiptHandler,
   ReservationHealer,
+  RefundApprovalWatch,
+  createSettlementStores,
   SettlementAudit,
   SettlementDriver,
   SettlementHandlers,
   SettlementStore,
   StripeWebhooks,
   commerceTimerHandlers,
-  guardMailAgainstL0,
+  guardInviteMailAgainstL0,
   guardPaymentsAgainstL0,
   type CommerceConfig,
+  type InviteMailPort,
+  type MailOutboxPort,
   type OrderStore,
   type RejectedWrite,
 } from '../modules/commerce/index.js';
 import { FieldDigester, KyselyComplianceStore } from '../modules/compliance/index.js';
+import type { IncidentSinkPort } from '../modules/ops/index.js';
 import { isMinor, type AccountEraser, type IdempotencyStore } from '../modules/identity/index.js';
 import type { CoreAdapters } from './adapters.js';
 
@@ -77,6 +86,13 @@ export interface CommerceWiring {
   kick(obligationIds: readonly string[]): Promise<void>;
 }
 
+/** The parent pay invite is the one mail commerce still sends itself (its link is a bearer secret): any provider failure is the caller's to swallow. */
+const inviteMailOver = (transport: CoreAdapters['mail']): InviteMailPort => ({
+  send: async (mail) => {
+    await transport.send(mail);
+  },
+});
+
 const REJECTED_PER_APPLICANT = { limit: 5, windowSeconds: 600 } as const;
 const REJECTED_PER_IP = { limit: 20, windowSeconds: 600 } as const;
 
@@ -87,13 +103,21 @@ export async function wireCommerce(deps: {
   readonly config: CoreConfig;
   readonly adapters: CoreAdapters;
   readonly idempotency: IdempotencyStore;
+  /** The msg outbox the receipts are enqueued into (built first, see composition/msg.ts). */
+  readonly outbox: MailOutboxPort;
+  /** The ops incident port (the receipt handler's NO_RECIPIENT alarm commits inside its settlement transaction). */
+  readonly incidents: IncidentSinkPort;
   readonly ipRef: (ip: string) => string;
   readonly log: (event: Record<string, unknown>) => void;
   /**
    * Builds the apps wiring around the money port this function owns (apps never imports commerce): the WF-02 workflow
    * calls `IneligibilityPort`, and the settlement handlers call the resulting `BlueprintResolutionPort` after payment.
    */
-  readonly wireApps: (ineligibility: IneligibilityPort, digester: FieldDigester) => AppsWiring;
+  readonly wireApps: (
+    ineligibility: IneligibilityPort,
+    digester: FieldDigester,
+    facing: CommerceFacing,
+  ) => AppsWiring;
 }): Promise<CommerceWiring> {
   const { db, ids, clock, adapters, log } = deps;
   const settings = deps.config.commerce;
@@ -111,27 +135,28 @@ export async function wireCommerce(deps: {
   const hashSignal = (kind: 'card' | 'phone', value: string) =>
     createHmac('sha256', pepper).update(`${kind}:${value}`, 'utf8').digest('hex');
   const payments = guardPaymentsAgainstL0(adapters.payments);
-  const mail = guardMailAgainstL0(adapters.mail);
+  const mail = guardInviteMailAgainstL0(inviteMailOver(adapters.mail));
 
   const compliance = new KyselyComplianceStore(db, digester);
   const runner = new CommerceRunner(db, adapters.rateLimit, log, { driverPermits: settings.driverL0Permits });
   const writer = new ObligationWriter(ids, log);
   const queue = new ObligationQueue(db, log, writer);
-  const store = new SettlementStore({ db, ids, clock, writer, digester, log });
-  const paid = new PaidCommitter({ ids, clock, writer, hashSignal, config, log });
-  const receipts = new ReceiptSender({
+  const store = new SettlementStore({ db, ids, clock, writer, digester, incidents: deps.incidents, log });
+  const approvals = new RefundApprovalStore(ids, deps.incidents, log);
+  const paid = new PaidCommitter({ ids, clock, writer, approvals, hashSignal, config, log });
+  const receipts = new ReceiptHandler({
     db,
-    ids,
-    clock,
     writer,
-    digester,
-    mail,
+    outbox: deps.outbox,
+    incidents: deps.incidents,
     vendor: payments,
-    config,
     log,
   });
-  const ineligibility = new KyselyScenarioAEntryStore(runner, ids, () => clock.now(), log);
-  const apps = deps.wireApps(ineligibility, digester);
+  const ineligibility = new KyselyScenarioAEntryStore(runner, ids, deps.incidents, () => clock.now(), log);
+  const apps = deps.wireApps(ineligibility, digester, {
+    baselines: new KyselyMaterialBaselineReader(db),
+    resolution: new KyselyResolutionEvents(db),
+  });
   const blueprint = apps.blueprint;
   const handlers = new SettlementHandlers({
     db,
@@ -155,7 +180,7 @@ export async function wireCommerce(deps: {
   };
 
   const orders = new KyselyOrderStore(db, runner, writer, ids, clock, config, digester, log);
-  const postStore = new KyselyPostPaymentStore(runner, ids, clock, log);
+  const postStore = new KyselyPostPaymentStore(runner, ids, clock, deps.incidents, log);
   const checkout = new CheckoutService({
     orders,
     settle: kick,
@@ -199,8 +224,9 @@ export async function wireCommerce(deps: {
     ipRef: deps.ipRef,
     log,
   });
+  const stores = createSettlementStores({ db, writer, runner, ids, log });
   const webhooks = new StripeWebhooks({
-    db,
+    store: stores.webhook,
     vendor: payments,
     writer,
     log,
@@ -208,20 +234,34 @@ export async function wireCommerce(deps: {
     kick,
     awaitMs: settings.webhookAwaitMs,
   });
+  const scenarioStore = new KyselyScenarioAStore(
+    runner,
+    ids,
+    writer,
+    approvals,
+    deps.incidents,
+    () => clock.now(),
+    log,
+  );
   const dueTimers = new DueTimerRunner(
     new KyselyDueTimerStore(db),
-    { ...commerceTimerHandlers({ db, writer, post: postStore, kick, log }), ...apps.timerHandlers },
+    {
+      ...commerceTimerHandlers({ db, writer, post: postStore, scenarios: scenarioStore, kick, log }),
+      ...apps.timerHandlers,
+    },
     log,
   );
   const audit = new SettlementAudit({
-    db,
+    store: stores.audit,
+    deletionStore: stores.deletionAudit,
     writer,
     log,
     kick,
     claimStaleAfterMs: settings.claimStaleAfterHours * 3_600_000,
-    healer: new ReservationHealer({ db, runner, ids, log }),
+    healer: new ReservationHealer({ store: stores.reservationHeal, log }),
+    refundWatch: new RefundApprovalWatch({ store: stores.refundWatch, incidents: deps.incidents }),
     orphanIntents: new OrphanIntentSweep({
-      db,
+      store: stores.orphanIntent,
       vendor: payments,
       enqueueCancel: (orderId, intentId) => orders.enqueueCancelIntent(orderId, intentId),
       kick,
@@ -234,9 +274,8 @@ export async function wireCommerce(deps: {
     pay,
     post: new PostPaymentService(
       new KyselySwapStore(runner, ids, clock, writer, log),
-      new KyselyScenarioAStore(runner, ids, writer, log),
+      scenarioStore,
       blueprint,
-      kick,
       log,
     ),
     blueprint,

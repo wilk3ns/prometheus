@@ -1,0 +1,185 @@
+import { createHmac } from 'node:crypto';
+import type { OpsApiConfig } from '@prometheus/config';
+import { connectAsOpsApi, type Database } from '@prometheus/db';
+import { SimpleWebAuthnVerifier } from '@prometheus/infra-adapters/webauthn';
+import { StripePayments } from '@prometheus/infra-adapters/stripe';
+import { ValkeyRateLimiter } from '@prometheus/infra-adapters/valkey';
+import type { PaymentPort, SecretsPort } from '@prometheus/infra-ports';
+import { createUuidV7Generator, systemClock, type IdGen } from '@prometheus/kernel';
+import { buildOpsApp, type BuiltOpsApp } from '../http/ops-app.js';
+import {
+  KyselyManualRefund,
+  KyselyOrderOps,
+  KyselyPromoMint,
+  KyselyRefundApprover,
+  KyselySettlementAdmin,
+  KyselySiblingHold,
+  ObligationWriter,
+  RefundApprovalStore,
+  guardPaymentsAgainstL0,
+} from '../modules/commerce/index.js';
+import {
+  ChallengePurgeJob,
+  CuratorRejectionWatch,
+  KyselyRejectedRequestSource,
+  assertCapabilityCatalogue,
+  Es256OpsSessionTokens,
+  KyselyAdminStore,
+  KyselyCrawlerAdminReader,
+  KyselyEconomicsReader,
+  KyselyStudioReader,
+  KyselyTicketStore,
+  KyselyCuratorInbox,
+  KyselyFlagStore,
+  KyselyRolePermissionStore,
+  RefusalCounters,
+  type MoneyOpsPorts,
+  type SecurityEvent,
+  type SecurityEventSink,
+} from '../modules/admin/index.js';
+import { KyselyBreakerClear } from '../modules/econ/index.js';
+import { TicketIncidentSink, type IncidentSinkPort } from '../modules/ops/index.js';
+import { KyselyThreadTakeover } from '../modules/msg/index.js';
+
+export interface OpsApiRuntime extends BuiltOpsApp {
+  readonly db: Database;
+  close(): Promise<void>;
+}
+
+/** The HMAC of a client address under the audit key: the audit log keeps this, never the address. */
+export function auditIpHmac(key: string): (ip: string | undefined) => string {
+  return (ip) =>
+    createHmac('sha256', key)
+      .update(ip ?? 'unknown')
+      .digest('hex');
+}
+
+/** A refused login is routine noise (P3: the spike ticket is the page); a database disagreement is P1; a probe of a hard lock is P2. */
+const severityOf = (event: SecurityEvent): 'P1' | 'P2' | 'P3' =>
+  event.kind === 'STEP_UP_DB_TS_DISAGREE'
+    ? 'P1'
+    : event.kind === 'MUTATION_THROTTLED' || event.kind === 'LOGIN_REFUSED'
+      ? 'P3'
+      : 'P2';
+
+/** A security event is one structured log line: a closed reason enum, no address, no credential, no payload (reviewer M-C1 C1 M-3). */
+export function logSecurityEvents(log: (event: Record<string, unknown>) => void): SecurityEventSink {
+  return {
+    record(event) {
+      log({
+        event: `ADMIN_${event.kind}`,
+        severity: severityOf(event),
+        ...(event.kind === 'LOGIN_REFUSED' || event.kind === 'STEP_UP_REFUSED'
+          ? { reason: event.reason }
+          : {}),
+        ...(event.kind === 'STEP_UP_REFUSED' || event.kind === 'STEP_UP_DB_TS_DISAGREE'
+          ? { action: event.action }
+          : {}),
+        ...(event.kind === 'STEP_UP_DB_TS_DISAGREE' ? { code: event.code } : {}),
+      });
+    },
+  };
+}
+
+const logLine = (event: Record<string, unknown>): void => {
+  console.log(JSON.stringify(event));
+};
+
+/**
+ * The commerce side of the economics routes (M2/M6), built ONCE for the process and for the integration tests: each adapter runs INSIDE the admin transaction the runner
+ * opened, takes the commerce lock hierarchy itself and calls the 0020 / 0021 definers that prove the step-up in the database. `payments` is the read-only face the
+ * settlement resolver needs (the vendor facts of the rules); the real adapter sits behind the no-vendor-call-under-L0 guard.
+ */
+export function composeMoneyOps(d: {
+  readonly ids: IdGen;
+  readonly incidents: IncidentSinkPort;
+  readonly log: (event: Record<string, unknown>) => void;
+  readonly payments: Pick<PaymentPort, 'listDisputes' | 'listRefunds'>;
+}): MoneyOpsPorts {
+  const writer = new ObligationWriter(d.ids, d.log);
+  const orderOps = new KyselyOrderOps(writer);
+  return {
+    manualRefunds: new KyselyManualRefund(new RefundApprovalStore(d.ids, d.incidents, d.log), writer),
+    siblingHolds: new KyselySiblingHold(d.ids, d.log),
+    promos: new KyselyPromoMint(),
+    orders: orderOps,
+    mail: orderOps,
+    settlements: new KyselySettlementAdmin(d.payments, writer, d.ids, d.log),
+  };
+}
+
+/**
+ * Composition of the ops-api process (TC-19 F-04, `ops-server.ts`): its OWN pool as `ops_api_server` (verified at connect: it inherits `app_core`
+ * and `ops_api`, holds NO `ops_admin` membership and is not a wiki_writer), the WebAuthn verifier, the Valkey rate limiter
+ * and the `aud = 'ops'` session key. Nothing here is reachable from the public core's composition.
+ */
+export async function openOpsApi(config: OpsApiConfig, secrets: SecretsPort): Promise<OpsApiRuntime> {
+  const db = await connectAsOpsApi({
+    host: config.postgres.host,
+    port: config.postgres.port,
+    database: config.postgres.database,
+    user: config.postgres.user,
+    password: config.postgres.password,
+    sslmode: config.postgres.sslmode,
+    applicationName: 'ops-api',
+    maxConnections: 5,
+  });
+  const rateLimit = new ValkeyRateLimiter(config.valkeyUrl);
+  const clock = systemClock;
+  const ids = createUuidV7Generator(clock);
+  const store = new KyselyAdminStore(db);
+  await assertCapabilityCatalogue(store); // the database seed must be the code's catalogue, else the service does not start
+  const incidents = new TicketIncidentSink(db, ids);
+  const purge = new ChallengePurgeJob(store, logLine);
+  purge.start();
+  const rejectionWatch = new CuratorRejectionWatch(new KyselyRejectedRequestSource(db), incidents, logLine);
+  rejectionWatch.start();
+  const built = buildOpsApp({
+    store,
+    verifier: new SimpleWebAuthnVerifier(),
+    tokens: await Es256OpsSessionTokens.fromPrivateJwk(
+      await secrets.getSecret('ops_session_es256_private_jwk'),
+      () => Math.floor(clock.now().getTime() / 1000),
+    ),
+    rateLimit,
+    ids,
+    threads: new KyselyThreadTakeover(ids),
+    refunds: new KyselyRefundApprover(new ObligationWriter(ids, logLine), incidents),
+    incidents,
+    rolePermissions: new KyselyRolePermissionStore(db),
+    flags: new KyselyFlagStore(),
+    breakers: new KyselyBreakerClear(),
+    curatorInbox: new KyselyCuratorInbox(),
+    crawler: new KyselyCrawlerAdminReader(db),
+    economics: new KyselyEconomicsReader(),
+    tickets: new KyselyTicketStore(),
+    studio: new KyselyStudioReader(),
+    money: composeMoneyOps({
+      ids,
+      incidents,
+      log: logLine,
+      payments: guardPaymentsAgainstL0(
+        new StripePayments({
+          secretKey: await secrets.getSecret('stripe_secret_key'),
+          webhookSecret: await secrets.getSecret('stripe_webhook_secret'),
+        }),
+      ),
+    }),
+    crawlerPolicy: { publicBaseDomain: config.publicBaseDomain, fixtureHosts: config.fixtureHosts },
+    events: new RefusalCounters(logSecurityEvents(logLine), incidents, () => clock.now().getTime(), logLine),
+    rpId: config.rpId,
+    origin: config.origin,
+    ipHmac: auditIpHmac(await secrets.getSecret('ops_audit_ip_hmac_key')),
+    clientIpHeader: config.clientIpHeader,
+  });
+  return {
+    ...built,
+    db,
+    async close() {
+      purge.stop();
+      rejectionWatch.stop();
+      await rateLimit.close();
+      await db.destroy();
+    },
+  };
+}

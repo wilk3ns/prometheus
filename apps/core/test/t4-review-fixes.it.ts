@@ -4,7 +4,7 @@ import { PaymentProviderError } from '@prometheus/infra-ports';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import { DueTimerRunner, KyselyDueTimerStore, scheduleTimerIn } from '../src/modules/apps/index.js';
 import { call, openHarness, type Harness } from './support/core-it.js';
-import { commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
+import { adminSql, commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
 import { captureEvents } from './support/voice-it.js';
 
 /**
@@ -77,6 +77,7 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
     let r;
     try {
       r = await c.pay(row.provider_payment_intent_id ?? '', { cardCountry: 'DE' });
+      await c.approveRefunds();
     } finally {
       events.restore();
     }
@@ -143,6 +144,7 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
     let r;
     try {
       r = await c.pay(dup.intentId);
+      await c.approveRefunds();
     } finally {
       events.restore();
     }
@@ -171,7 +173,7 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
     const base = Date.now();
     for (let i = 0; i < 100; i += 1) {
       await scheduleTimerIn(db(), ids, {
-        kind: 'PORTAL_CHECK_7D',
+        kind: 'REWARD_VEST_72H',
         dedupeKey: `m6-bad:${tag}:${i}`,
         targetId: randomUUID(),
         runAt: new Date(base - 3_600_000 + i),
@@ -179,7 +181,7 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
     }
     const goodTarget = randomUUID();
     await scheduleTimerIn(db(), ids, {
-      kind: 'DEADLINE_14D',
+      kind: 'CREDIT_EXPIRY',
       dedupeKey: `m6-good:${tag}`,
       targetId: goodTarget,
       runAt: new Date(base - 60_000),
@@ -189,8 +191,8 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
     const runner = new DueTimerRunner(
       new KyselyDueTimerStore(db()),
       {
-        PORTAL_CHECK_7D: () => Promise.reject(new Error('always fails')),
-        DEADLINE_14D: (t) => {
+        REWARD_VEST_72H: () => Promise.reject(new Error('always fails')),
+        CREDIT_EXPIRY: (t) => {
           fired.push(t.targetId);
           return Promise.resolve();
         },
@@ -241,6 +243,7 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
     try {
       const r = await c.pay(row.provider_payment_intent_id ?? '', { cardCountry: 'DE' });
       expect(r.status).toBe(200);
+      await c.approveRefunds();
     } finally {
       events.restore();
       refund.mockRestore();
@@ -265,6 +268,7 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
     const refund = vi.spyOn(c.fake(), 'createRefund').mockRejectedValue(new PaymentProviderError('down'));
     try {
       expect((await c.pay(intentId)).status).toBe(200);
+      await c.approveRefunds();
     } finally {
       events.restore();
       refund.mockRestore();
@@ -282,7 +286,7 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
     );
   });
 
-  it('[M-6] a failing receipt mail holds up neither the sweep nor the payment, and is retried by the obligation machine', async () => {
+  it('[M-6][TC-26] a failing receipt mail holds up neither the sweep nor the payment, and is retried by the outbox', async () => {
     const s = await c.buyer('m6-mail');
     const { orderId, intentId } = await c.placeOrder(s, [cat.t2, cat.t3]);
     c.fake().confirm(intentId, { outcome: 'succeeded' });
@@ -290,20 +294,28 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
     const started = performance.now();
     try {
       await c.timeTravel(1.1);
+      await c.flushMail();
       expect(performance.now() - started).toBeLessThan(5_000);
       expect((await c.orderRow(orderId)).status).toBe('PAID');
       expect((await c.orderRow(orderId)).vos_55_email_delivered_at).toBeNull();
+      // the obligation did its job (the receipt is promised durably in the outbox); the retry is the outbox's
       const receipt = (await c.obligations(orderId)).find((o) => o.kind === 'SEND_RECEIPT');
-      expect(receipt?.status).toBe('PENDING');
-      expect(receipt?.consecutive_failures).toBeGreaterThanOrEqual(1);
+      expect([receipt?.status, receipt?.reason_code]).toEqual(['SUCCEEDED', 'ENQUEUED']);
+      expect(
+        adminSql(`SELECT status || '|' || last_error_code FROM msg.outbox WHERE order_id = '${orderId}'`),
+      ).toBe('QUEUED|SEND_TRANSIENT');
     } finally {
       mail.mockRestore();
     }
-    // the mail is back: the obligation delivers on its next attempt, once
-    await c.makeDue();
-    await c.settle();
-    expect((await c.orderRow(orderId)).vos_55_email_delivered_at).not.toBeNull();
-    expect((await c.obligations(orderId)).find((o) => o.kind === 'SEND_RECEIPT')?.status).toBe('SUCCEEDED');
+    // the mail is back: the outbox delivers on its next attempt, once, and the DELIVERED webhook stamps VÕS § 55
+    adminSql(
+      `UPDATE msg.outbox SET next_attempt_at = now() WHERE order_id = '${orderId}' AND status = 'QUEUED'`,
+    );
+    await c.flushMail();
+    await c.until(async () => (await c.orderRow(orderId)).vos_55_email_delivered_at ?? undefined);
+    expect(
+      adminSql(`SELECT count(*) FROM msg.outbox WHERE order_id = '${orderId}' AND status = 'DELIVERED'`),
+    ).toBe('1');
   });
 
   it('[M-6] a close that fails on the vendor is really retried by the next attempt (T-REARM), not replayed', async () => {
@@ -329,7 +341,7 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
   it('[M-6] a hanging dispatch is cut at the deadline and the sweep goes on', async () => {
     const ids = createUuidV7Generator(systemClock);
     const tag = randomUUID();
-    for (const kind of ['PORTAL_CHECK_7D', 'DEADLINE_14D'] as const)
+    for (const kind of ['REWARD_VEST_72H', 'CREDIT_EXPIRY'] as const)
       await scheduleTimerIn(db(), ids, {
         kind,
         dedupeKey: `hang:${tag}:${kind}`,
@@ -338,7 +350,7 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
       });
     const runner = new DueTimerRunner(
       new KyselyDueTimerStore(db()),
-      { PORTAL_CHECK_7D: () => new Promise<void>(() => undefined), DEADLINE_14D: () => Promise.resolve() },
+      { REWARD_VEST_72H: () => new Promise<void>(() => undefined), CREDIT_EXPIRY: () => Promise.resolve() },
       () => undefined,
       {
         batchSize: 10,
@@ -385,6 +397,7 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
       // the cancel hit unexpected_state: it looks again after 5 s (pulled due) and finds the payment
       await c.makeDue();
       await c.settle();
+      await c.approveRefunds();
     } finally {
       events.restore();
     }

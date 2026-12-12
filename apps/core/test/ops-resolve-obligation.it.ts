@@ -7,6 +7,7 @@ import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import { itConnection } from '@prometheus/db/testing';
 import {
   ObligationResolver,
+  createResolutionStore,
   ObligationWriter,
   guardPaymentsAgainstL0,
   type SettleArgs,
@@ -45,10 +46,11 @@ describe('[T4-G2][P-ops] ops:resolve-obligation', () => {
     ops = await connectAsOps({ ...conn, user: OPS_LOGIN, password: OPS_PASSWORD, maxConnections: 3 });
     const ids = createUuidV7Generator(systemClock);
     const log = (e: Record<string, unknown>) => logs.push(e);
+    const writer = new ObligationWriter(ids, log);
     resolver = new ObligationResolver({
-      db: ops,
+      store: createResolutionStore({ db: ops, writer, ids, log }),
       payments: guardPaymentsAgainstL0(h.runtime.adapters.stripeFake),
-      writer: new ObligationWriter(ids, log),
+      writer,
       ids,
       log,
     });
@@ -69,6 +71,7 @@ describe('[T4-G2][P-ops] ops:resolve-obligation', () => {
     c.fake().setNextRefundStatus('failed');
     try {
       await c.pay(intentId);
+      await c.approveRefunds();
     } finally {
       c.fake().setNextRefundStatus('succeeded');
     }
@@ -127,6 +130,7 @@ describe('[T4-G2][P-ops] ops:resolve-obligation', () => {
       await c.makeDue();
       await c.settle();
       expect((await obRow(mail?.id ?? '')).status).toBe('SUCCEEDED');
+      await c.flushMail();
       expect(sendSpy).toHaveBeenCalled();
     } finally {
       sendSpy.mockRestore();

@@ -25,7 +25,7 @@ describe('[T5-G4][H4] single-writer wiki: the inbox is the only bridge', () => {
   });
 
   it('wiki_writer holds exactly SELECT on apps.wiki_verify_request among the apps tables (and USAGE on the schema, no CREATE)', () => {
-    expect(appsPrivileges('wiki_writer')).toBe('wiki_verify_request:SELECT');
+    expect(appsPrivileges('wiki_writer')).toBe('wiki_curator_request:SELECT,wiki_verify_request:SELECT');
     expect(adminSql(`SELECT has_schema_privilege('wiki_writer', 'apps', 'USAGE')`)).toBe('t');
     expect(adminSql(`SELECT has_schema_privilege('wiki_writer', 'apps', 'CREATE')`)).toBe('f');
   });
@@ -46,11 +46,13 @@ describe('[T5-G4][H4] single-writer wiki: the inbox is the only bridge', () => {
   it('control: a test-only GRANT of INSERT to the curator or of UPDATE on the wiki to the core makes the assertions above fail', () => {
     try {
       adminSql('GRANT INSERT ON apps.wiki_verify_request TO wiki_writer');
-      expect(appsPrivileges('wiki_writer')).not.toBe('wiki_verify_request:SELECT');
+      expect(appsPrivileges('wiki_writer')).not.toBe(
+        'wiki_curator_request:SELECT,wiki_verify_request:SELECT',
+      );
     } finally {
       adminSql('REVOKE INSERT ON apps.wiki_verify_request FROM wiki_writer');
     }
-    expect(appsPrivileges('wiki_writer')).toBe('wiki_verify_request:SELECT');
+    expect(appsPrivileges('wiki_writer')).toBe('wiki_curator_request:SELECT,wiki_verify_request:SELECT');
     try {
       adminSql('GRANT UPDATE ON wiki.city_profile TO app_core');
       expect(wikiWriteGrant('app_core')).toBe(true);

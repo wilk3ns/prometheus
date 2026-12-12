@@ -11,7 +11,9 @@ import type {
   ScenarioAChoice,
   SwapQuoteInputs,
 } from '@prometheus/contracts';
+import type { TxScope } from '@prometheus/db';
 import type { PricedCart, PricingFailure, PricingOutcome } from '../domain/cart-pricing.js';
+import type { RefundState } from '../domain/refund-state.js';
 
 export type { PricedCart, PricingFailure, PricingOutcome };
 
@@ -135,6 +137,8 @@ export interface OrderItemView {
   readonly refunded: bigint;
   readonly itemStatus: string;
   readonly scenarioAChoicePending: boolean;
+  /** Where the item's refund money is (derived from its refund obligations; `NONE` when it has none). */
+  readonly refundState: RefundState;
 }
 
 export interface CheckoutLogs {
@@ -224,6 +228,8 @@ export interface OrderStore {
   findOrderByIntent(intentId: string): Promise<OrderView | undefined>;
   openOrderIds(applicantId: string, scope?: OpenOrderScope): Promise<string[]>;
   findLink(tokenSha256: string): Promise<PayLinkView | undefined>;
+  /** The same link by its id (a read; the telemetry engine asks whether a nonce's link is still the live one). */
+  findLinkById(linkId: string): Promise<PayLinkView | undefined>;
   /** T-REGEN: revokes the active link, inserts a fresh one and moves the order window (<= 3 revocations, <= 48 h). */
   regenerateLink(orderId: string, applicantId: string, tokenSha256: string): Promise<RegenOutcome>;
   /** T-PAYCHECKOUT (S-2b): honours the confirmed offer (no re-price) and writes the checkout logs. */
@@ -274,9 +280,29 @@ export type VestOutcome =
   /** CFO guard 2: unresolved lineages would drop the order below 2 apps / EUR 115: vesting is re-armed (+24 h). */
   | 'REARMED';
 
+/**
+ * What a re-armed `REWARD_VEST_72H` timer carries from one fire to the next (architect ruling 4): how often the hold was re-read, when it began
+ * (epoch seconds of its first re-arm), which pages already went out, and the logical time of this fire (`atMs`: the timer's own due time, so a
+ * time-travelling IT and a late sweep both see the hold age the timer says; the store never goes below its clock).
+ */
+export interface VestState {
+  readonly rearm: number;
+  readonly stalledSinceS: number | null;
+  readonly alerted: { readonly d14: boolean; readonly d30: boolean };
+  readonly atMs?: number;
+}
+
+/**
+ * The payload key that exists ONLY on a guard-2 hold (a re-armed `REWARD_VEST_72H`; the first 72 h timer never carries it). A head-resolution
+ * event pulls forward only timers that carry it, so the first timer keeps its full 72 h and a refund/dispute in the window still claws back.
+ */
+export const VEST_HOLD_MARKER = 'stalled_since';
+
+export const FRESH_VEST: VestState = { rearm: 0, stalledSinceS: null, alerted: { d14: false, d30: false } };
+
 /** Post-payment units of work that stay in M-A: reward vesting and credit expiry (swaps / Scenario A are T5 / M-B). */
 export interface PostPaymentStore {
-  vest(targetId: string, target: 'CREDIT' | 'CAC_PAYOUT', rearm?: number): Promise<VestOutcome>;
+  vest(targetId: string, target: 'CREDIT' | 'CAC_PAYOUT', state?: VestState): Promise<VestOutcome>;
   expireCreditRoot(rootId: string): Promise<number>;
 }
 
@@ -290,15 +316,23 @@ export type ScenarioAOutcome =
       /** Cents sent back to the card (`K`); `0n` for the SWAP_CREDIT choice. */
       readonly cardRefundCents: bigint;
       readonly applicationId: string | null;
-      /** The `PARTIAL_REFUND` obligations to kick after the commit. */
-      readonly obligationIds: readonly string[];
+      /**
+       * FO-T6-1: a card refund is an approval request, never a send. NULL for SWAP_CREDIT. The legs wait `AWAITING_APPROVAL`; nothing is
+       * kicked here (the approval transaction arms and kicks them).
+       */
+      readonly refundApprovalRequestId: string | null;
     }
   | { readonly kind: 'NOT_FOUND' }
   /** Disputed lineage (`lineageDisputed`): the T7 Ops unlock is the only way out. */
   | { readonly kind: 'SWAP_LOCKED' }
   /** Nothing refundable for the chosen path (`A <= 0` or `K <= 0`). */
   | { readonly kind: 'REFUND_NOT_ALLOWED' }
-  | { readonly kind: 'STATE_CONFLICT'; readonly detail: string };
+  | {
+      readonly kind: 'STATE_CONFLICT';
+      readonly detail: string;
+      /** `NOT_PENDING`: the choice was made (or the item settled) another way, which is benign for the 14-day timer; the others are anomalies. */
+      readonly reason: 'NOT_PENDING' | 'ACCOUNT_DELETING' | 'LINEAGE_UNREADABLE';
+    };
 
 /** The Scenario A unit of work (`T-SCEN`, one `commerceTx`): `L0, L1 + referrers, L2 lineage orders, L4, L5, L6, L8, L9`. */
 export interface ScenarioAStore {
@@ -307,5 +341,45 @@ export interface ScenarioAStore {
     orderId: string,
     itemId: string,
     choice: ScenarioAChoice,
+    /** Who chose: the student, or the 14-day auto-resolve (which opens a pending request, never a refund). */
+    origin: 'BUYER' | 'AUTO_14D',
   ): Promise<ScenarioAOutcome>;
+  /** The 14-day timer: chooses for a buyer who did not (see `KyselyScenarioAStore.autoResolve`). */
+  autoResolve(itemId: string, rearm: number): Promise<'RESOLVED' | 'REARMED' | 'NOOP' | 'ESCALATED'>;
+}
+
+/**
+ * What the settlement handlers ask of the e-mail outbox (TC-26 section 1): commerce owns this shape, the composition root adapts it to
+ * the msg module's enqueuer (commerce never sends mail itself). `group` makes the rows one RECEIPT delivery group (VÕS § 55 only).
+ */
+export interface MailOutboxRequest {
+  /** Stable per message: a replayed settlement inserts nothing. */
+  readonly idempotencyKey: string;
+  readonly applicantId: string | null;
+  readonly orderId: string;
+  readonly group?: { readonly key: string };
+  readonly recipient: { readonly role: 'APPLICANT' | 'GUARDIAN' | 'PAYER'; readonly email: string };
+  readonly templateKey: string;
+  readonly locale: Locale;
+  /** Public facts only; the address, the name and the snapshot are read by the renderer at send time. */
+  readonly payload: Readonly<Record<string, string>>;
+}
+
+export interface MailOutboxPort {
+  /** Runs INSIDE the caller's transaction. */
+  enqueueIn(tx: TxScope, request: MailOutboxRequest): Promise<'ENQUEUED' | 'DUPLICATE'>;
+}
+
+/**
+ * The direct, non-durable mail of a checkout: the parent pay invite carries the pay link (a bearer secret in the URL fragment) and so can
+ * never sit in an outbox payload. Best effort by design (the student can share the link): the composition root adapts the transport.
+ */
+export interface InviteMailPort {
+  send(mail: {
+    readonly to: string;
+    readonly subject: string;
+    readonly html: string;
+    readonly language: Locale;
+    readonly idempotencyKey: string;
+  }): Promise<void>;
 }

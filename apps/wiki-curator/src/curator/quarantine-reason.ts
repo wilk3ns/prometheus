@@ -14,6 +14,7 @@ export type QuarantineReasonCode =
   | 'EU_VS_NONEU_MISMATCH'
   | 'LOCK_CONFLICT'
   | 'MANUAL_QUARANTINE'
+  | 'CB04_REFUND_SIGNAL'
   | 'OTHER';
 
 const QUOTE_CODES: ReadonlySet<ValidationErrorCode> = new Set([

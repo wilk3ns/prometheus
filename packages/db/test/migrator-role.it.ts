@@ -133,7 +133,7 @@ describe('[A6] non-superuser migrator', () => {
            CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('DELETE'),('TRUNCATE'),('REFERENCES'),('TRIGGER')) AS p(priv)
           WHERE n.nspname = 'apps' AND c.relkind = 'r' AND has_table_privilege('wiki_writer', c.oid, p.priv)`,
       ),
-    ).toBe('wiki_verify_request:SELECT');
+    ).toBe('wiki_curator_request:SELECT,wiki_verify_request:SELECT');
     // control: a test-only INSERT grant is visible to the same probe (the probe can fail)
     adminSql('GRANT INSERT ON apps.wiki_verify_request TO wiki_writer');
     try {

@@ -1,4 +1,7 @@
-import type { DB } from '@prometheus/db';
+import { uploadTarget, type UploadTarget } from '../domain/corrections.js';
+import { applyTranslationWaiverIn } from './translation-waiver.js';
+import { isLinkable } from '../domain/linkability.js';
+import type { DB, Database } from '@prometheus/db';
 import { sql, type Transaction } from 'kysely';
 import {
   documentSatisfies,
@@ -13,9 +16,10 @@ type Trx = Transaction<DB>;
  * Checklist state transitions shared by WF-02 (`KyselyBlueprintStore.applyIn`) and WF-04 (a VALIDATED document auto-links),
  * so the two can never disagree about "ready" (TECH_CONSULT-13 M-C carry 1, 2).
  *
- * Lock order of EVERY writer here: L4 applications ascending by id -> the slot group -> its checklist items ascending by id.
- * WF-02 takes the same order (its application first, then the slot groups in `requirement_code` order), so a WF-04 on one
- * applicant's document and a sibling WF-02 of the same applicant can never wait on each other in a cycle.
+ * Lock order of EVERY writer here: L4 applications ascending by id (ALL of the applicant's, in one statement: see `linkDocumentIn`) -> the
+ * slot group -> its checklist items ascending by id. WF-02 takes the same order (its application first, then the slot groups in
+ * `requirement_code` order), so a WF-04 on one applicant's document and a sibling WF-02 of the same applicant can never wait on each
+ * other in a cycle.
  */
 
 /** Mandatory items of an application that are neither VALIDATED nor WAIVED. The ONE definition of "still open". */
@@ -60,11 +64,6 @@ export interface LinkOutcome {
   readonly ready: readonly string[];
 }
 
-const MAX_LOCK_ROUNDS = 3;
-
-/** Applications a document may still change: documents are being collected for them and their pack was not handed out. */
-const LINKABLE_STATUSES = ['COLLECTING_DOCS', 'READY_TO_SUBMIT'];
-
 /**
  * Moves one locked application between COLLECTING_DOCS and READY_TO_SUBMIT to match its checklist: all mandatory items validated
  * promotes it, a regressed item (an open mandatory item) demotes it. Anything else (SUBMITTED, closed) is never touched.
@@ -95,7 +94,39 @@ export async function syncReadinessIn(
   return back === undefined ? undefined : 'REGRESSED';
 }
 
-/** Applications that own a checklist item of the slot group (an UNLOCKED read: it seeds the L4 set). */
+/**
+ * Where an upload to a slot group may go (TC-18 6.4 as amended by FO-T6-2): the bound applications and the OPEN correction requests on the
+ * group's items are read together, and the pure `uploadTarget` decides.
+ */
+export async function uploadTargetIn(q: Trx | Database, slotGroupId: string): Promise<UploadTarget> {
+  const items = q
+    .selectFrom('apps.checklist_item')
+    .select('application_id')
+    .where('slot_group_id', '=', slotGroupId);
+  const bound = await q
+    .selectFrom('apps.application as a')
+    .select(['a.status', 'a.swap_locked_at'])
+    .where('a.id', 'in', items)
+    .execute();
+  if (bound.some(isLinkable)) return { kind: 'LINKABLE' };
+  const open = await q
+    .selectFrom('apps.document_correction_request as r')
+    .innerJoin('apps.checklist_item as ci', 'ci.id', 'r.checklist_item_id')
+    .innerJoin('apps.application as a', 'a.id', 'ci.application_id')
+    .select(['r.id', 'a.status as applicationStatus'])
+    .where('ci.slot_group_id', '=', slotGroupId)
+    .where('r.status', '=', 'OPEN')
+    .where('r.expires_at', '>', sql<Date>`now()`) // an expired request answers no upload, whether or not anything has written EXPIRED yet
+    .execute();
+  return uploadTarget(bound, open);
+}
+
+/** The frozen-slot gate of the upload routes: a slot group is frozen unless a document may still change an application or answer an open correction. */
+export async function isSlotGroupFrozenIn(q: Trx | Database, slotGroupId: string): Promise<boolean> {
+  return (await uploadTargetIn(q, slotGroupId)).kind === 'FROZEN';
+}
+
+/** Applications that own a checklist item of the slot group (read AFTER the applicant's applications are locked: no WF-02 can still be merging). */
 async function applicationsOfSlotIn(trx: Trx, slotGroupId: string): Promise<string[]> {
   const rows = await trx
     .selectFrom('apps.checklist_item')
@@ -113,30 +144,21 @@ async function applicationsOfSlotIn(trx: Trx, slotGroupId: string): Promise<stri
  * `COLLECTING_DOCS` application whose mandatory items are now all validated to `READY_TO_SUBMIT`.
  */
 export async function linkDocumentIn(trx: Trx, req: LinkRequest): Promise<LinkOutcome> {
-  let locked: string[];
-  for (let round = 0; ; round += 1) {
-    const seed = await applicationsOfSlotIn(trx, req.slotGroupId);
-    // every application of the slot is locked (L4 ascending) so the order never depends on the status read below; only the ones a
-    // document may still change are linked: a SUBMITTED / handed-over / swap-locked application is frozen (TC-14 MEDIUM-1)
-    locked = (
-      seed.length === 0
-        ? []
-        : await trx
-            .selectFrom('apps.application')
-            .select(['id', 'status', 'swap_locked_at'])
-            .where('id', 'in', seed)
-            .where('applicant_id', '=', req.applicantId)
-            .orderBy('id')
-            .forUpdate()
-            .execute()
-    )
-      .filter((r) => LINKABLE_STATUSES.includes(r.status) && r.swap_locked_at === null)
-      .map((r) => r.id);
-    const again = await applicationsOfSlotIn(trx, req.slotGroupId);
-    if (again.length === seed.length && again.every((id, i) => id === seed[i])) break;
-    if (round + 1 >= MAX_LOCK_ROUNDS)
-      throw new Error('checklist link: the slot group keeps changing under the lock');
-  }
+  // EVERY application of the applicant is locked in ONE ascending statement, before anything else. The set of applications of a slot group is
+  // NOT a safe thing to lock by: a sibling WF-02 that has not merged its checklist yet makes the set GROW between a read and the locks, and
+  // locking the late (lower-id) application while already holding a higher one is an L4 order inversion (a deadlock with any transaction that
+  // holds the lower one and waits for the higher). The applicant's own applications cannot grow into a lower id (ids are time-ordered), and no WF-02
+  // of them can be in flight once they are held, so the slot group's set is read afterwards, under the locks, and is final.
+  // only the applications a document may still change are linked: a SUBMITTED / handed-over / swap-locked one is frozen (TC-14 MEDIUM-1)
+  const held = await trx
+    .selectFrom('apps.application')
+    .select(['id', 'status', 'swap_locked_at'])
+    .where('applicant_id', '=', req.applicantId)
+    .orderBy('id')
+    .forUpdate()
+    .execute();
+  const inSlot = new Set(await applicationsOfSlotIn(trx, req.slotGroupId));
+  const locked = held.filter((r) => inSlot.has(r.id) && isLinkable(r)).map((r) => r.id);
   const group = await trx
     .selectFrom('apps.slot_group')
     .select('strictest_constraints_json')
@@ -187,6 +209,8 @@ export async function linkDocumentIn(trx: Trx, req: LinkRequest): Promise<LinkOu
     if (fits) validated += 1;
     else needsRevision += 1;
   }
+  // a diploma that just passed may complete the PoliMi translation waiver (HUMAN-4); the readiness recompute below sees it
+  await applyTranslationWaiverIn(trx, locked);
   const ready: string[] = [];
   for (const applicationId of locked) {
     if ((await syncReadinessIn(trx, applicationId)) === 'READY') ready.push(applicationId);

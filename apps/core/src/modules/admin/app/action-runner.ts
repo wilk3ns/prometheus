@@ -1,0 +1,207 @@
+import { ApiError, type WebAuthnAssertion } from '@prometheus/contracts';
+import type { RateLimitPort, WebAuthnVerifierPort } from '@prometheus/infra-ports';
+import { challengeSha256, clientChallengeOf, payloadSha256, type IdGen } from '@prometheus/kernel';
+import { AuditPiiError, cleanAudit, type AuditDraft } from '../domain/audit.js';
+import { resolveAction, type AdminRouteDef, type Disclosure } from '../domain/permissions.js';
+import type { DbDisagreementCode, SecurityEventSink, StepUpRefusal } from '../domain/security-event.js';
+import type { AdminPrincipal, AdminReadTx, AdminStore, AdminTx, StepUpProof } from './ports.js';
+
+export interface ActionRunnerDeps {
+  readonly store: AdminStore;
+  readonly verifier: WebAuthnVerifierPort;
+  readonly rateLimit: RateLimitPort;
+  readonly events: SecurityEventSink;
+  readonly ids: IdGen;
+  readonly rpId: string;
+  readonly origin: string;
+  readonly ipHmac: (ip: string | undefined) => string;
+}
+
+/** What a mutation's work returns: the response body and the audit entry that must commit with it. */
+export interface ActionOutcome<T> {
+  readonly result: T;
+  readonly audit: AuditDraft;
+}
+
+export interface StepUpInput {
+  /**
+   * `parsed.data` of the action's strict schema in `STEP_UP_ACTIONS` (the registration parsed it before this runs). The hash of what was signed and the
+   * hash of what is stored are both taken over THIS value (C2a-11), so a schema that ever normalises cannot make them diverge.
+   */
+  readonly payload: Readonly<Record<string, unknown>>;
+  readonly assertion: WebAuthnAssertion;
+}
+
+/** A refused step-up: the same 403 whatever the reason; the reason goes to the security event, never to the caller. */
+export class StepUpRefusedError extends ApiError {
+  constructor(
+    readonly reason: StepUpRefusal,
+    /** Set when the database refused what the verifier had accepted: a second, P1 event. */
+    readonly dbDisagreement?: DbDisagreementCode,
+  ) {
+    super('STEP_UP_REQUIRED', 'step-up assertion refused');
+  }
+}
+
+/** Mutations per admin per minute: a runaway script or a stolen session cannot drain a queue (reviewer M-C1 C1 M-3). */
+export const MUTATIONS_PER_MINUTE = 30;
+
+/**
+ * The ONLY way an admin mutation runs (ENG-T6 section 6 item 1). One transaction on the `ops_api` login holds, in this order: the step-up
+ * verification (when the route binds one), the action itself, and the append-only audit row. A refused step-up, a failing action or a draft that
+ * cannot be written clean (`AuditPiiError`) rolls ALL of it back: the challenge stays unconsumed only because nothing committed, the counter does
+ * not move, and no half-audited change exists.
+ *
+ * The step-up is verified from `ops.admin_credential` (SELECT); the signature is checked here, and the challenge is consumed (and the counter advanced) solely by
+ * the migrator-owned `ops.consume_webauthn_challenge`, which re-checks the challenge, the credential, the live capability and the structure of the assertion
+ * and keeps it write-once. This module holds no other write path to a credential or a challenge.
+ */
+export class AdminActionRunner {
+  constructor(private readonly d: ActionRunnerDeps) {}
+
+  async run<T>(
+    principal: AdminPrincipal,
+    route: Pick<AdminRouteDef, 'stepUp'>,
+    ctx: { readonly ip: string | undefined; readonly pathParams: Readonly<Record<string, string>> },
+    stepUp: StepUpInput | undefined,
+    work: (tx: AdminTx, proof: StepUpProof | undefined) => Promise<ActionOutcome<T>>,
+  ): Promise<T> {
+    const binding = route.stepUp;
+    if (binding !== undefined) {
+      if (stepUp === undefined) throw new ApiError('STEP_UP_REQUIRED');
+      // the signature is for ONE target: a payload that names another is refused before anything is consumed
+      for (const target of binding.targets)
+        if (stepUp.payload[target.field] !== ctx.pathParams[target.param])
+          throw new ApiError('VALIDATION_FAILED', `payload.${target.field} must equal the path`);
+    }
+    await this.throttleMutation(principal);
+    try {
+      return await this.inTransaction(principal, route, ctx, stepUp, work);
+    } catch (error) {
+      if (error instanceof StepUpRefusedError && binding !== undefined) {
+        const action = resolveAction(binding, ctx.pathParams);
+        this.d.events.record({ kind: 'STEP_UP_REFUSED', reason: error.reason, action });
+        if (error.dbDisagreement !== undefined)
+          this.d.events.record({
+            kind: 'STEP_UP_DB_TS_DISAGREE',
+            action,
+            code: error.dbDisagreement,
+          });
+      }
+      throw error;
+    }
+  }
+
+  /** The read-side twin of `run`: one transaction, the query, and the audit row when the route's `readAudit` calls for one. */
+  async read<T>(
+    principal: AdminPrincipal,
+    route: Pick<AdminRouteDef, 'readAudit'>,
+    ctx: { readonly ip: string | undefined; readonly disclosure: Disclosure },
+    query: (tx: AdminReadTx) => Promise<{ readonly result: T; readonly audit?: AuditDraft }>,
+  ): Promise<T> {
+    return this.d.store.atomically(async (tx) => {
+      const { result, audit } = await query(tx);
+      const audited =
+        route.readAudit === 'ALWAYS' || (route.readAudit === 'FULL_ONLY' && ctx.disclosure === 'FULL');
+      if (audited && audit === undefined) throw new AuditPiiError('an audited read produced no audit draft');
+      if (audited && audit !== undefined)
+        await tx.insertAudit({
+          ...cleanAudit(audit),
+          eventUuid: this.d.ids.next(),
+          adminId: principal.adminId,
+          adminRole: principal.role,
+          stepUpChallengeSha256: null,
+          ipHmac: this.d.ipHmac(ctx.ip),
+        });
+      return result;
+    });
+  }
+
+  private async throttleMutation(principal: AdminPrincipal): Promise<void> {
+    const rate = await this.d.rateLimit.hit(`ops:mutation:${principal.adminId}`, MUTATIONS_PER_MINUTE, 60);
+    if (rate.allowed) return;
+    this.d.events.record({ kind: 'MUTATION_THROTTLED' });
+    throw new ApiError('RATE_LIMITED', undefined, { retryAfterSeconds: rate.retryAfterSeconds });
+  }
+
+  private inTransaction<T>(
+    principal: AdminPrincipal,
+    route: Pick<AdminRouteDef, 'stepUp'>,
+    ctx: { readonly ip: string | undefined; readonly pathParams: Readonly<Record<string, string>> },
+    stepUp: StepUpInput | undefined,
+    work: (tx: AdminTx, proof: StepUpProof | undefined) => Promise<ActionOutcome<T>>,
+  ): Promise<T> {
+    const binding = route.stepUp;
+    return this.d.store.atomically(async (tx) => {
+      const proof =
+        binding === undefined || stepUp === undefined
+          ? undefined
+          : await this.verifyStepUp(tx, principal, resolveAction(binding, ctx.pathParams), stepUp);
+      const { result, audit } = await work(tx, proof);
+      await tx.insertAudit({
+        ...cleanAudit(audit),
+        eventUuid: this.d.ids.next(),
+        adminId: principal.adminId,
+        adminRole: principal.role,
+        stepUpChallengeSha256: proof?.challengeSha256 ?? null,
+        ipHmac: this.d.ipHmac(ctx.ip),
+      });
+      return result;
+    });
+  }
+
+  private async verifyStepUp(
+    tx: AdminTx,
+    principal: AdminPrincipal,
+    actionType: string,
+    stepUp: StepUpInput,
+  ): Promise<StepUpProof> {
+    const presented = clientChallengeOf(stepUp.assertion.response.clientDataJSON);
+    if (presented === undefined) throw new StepUpRefusedError('MALFORMED_ASSERTION');
+    const sha = challengeSha256(presented);
+    const challenge = await tx.readChallenge(sha, 'STEP_UP');
+    if (challenge === undefined) throw new StepUpRefusedError('CHALLENGE_UNKNOWN_OR_SPENT');
+    if (
+      challenge.adminId !== principal.adminId ||
+      challenge.actionType !== actionType ||
+      challenge.payloadSha256 !== payloadSha256(stepUp.payload)
+    )
+      throw new StepUpRefusedError('CHALLENGE_NOT_BOUND_TO_ACTION');
+    const credential = await tx.findCredential(stepUp.assertion.id);
+    if (
+      credential === undefined ||
+      credential.revoked ||
+      !credential.adminActive ||
+      credential.adminId !== principal.adminId
+    )
+      throw new StepUpRefusedError('CREDENTIAL_NOT_USABLE');
+    const verdict = await this.d.verifier.verifyAuthentication({
+      assertion: stepUp.assertion,
+      isExpectedChallenge: (c) => challengeSha256(c) === sha,
+      origin: this.d.origin,
+      rpId: this.d.rpId,
+      credential: {
+        credentialId: credential.credentialId,
+        publicKeyCose: credential.publicKeyCose,
+        signCount: credential.signCount,
+        transports: credential.transports,
+      },
+    });
+    if (!verdict.verified) throw new StepUpRefusedError('ASSERTION_INVALID');
+    const consumed = await tx.consumeChallenge({
+      challengeSha256: sha,
+      purpose: 'STEP_UP',
+      adminId: principal.adminId,
+      credentialIdB64u: credential.credentialId,
+      newSignCount: verdict.newSignCount,
+      assertion: stepUp.assertion,
+    });
+    if (!consumed.consumed) throw new StepUpRefusedError(consumed.refusal, consumed.dbDisagreement);
+    return {
+      challengeSha256: sha,
+      credentialIdB64u: credential.credentialId,
+      assertedSignCount: verdict.newSignCount,
+      assertion: stepUp.assertion,
+    };
+  }
+}

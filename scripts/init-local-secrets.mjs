@@ -2,7 +2,7 @@
 // overwrites existing files. DB values are the dev-only defaults already public in the T1 migration; the T3 identity / webhook
 // secrets and (TC-14 reviewer M-5) the MinIO credentials are generated fresh (CSPRNG) per checkout: the air-gapped doc-sandbox
 // shares the object store's network, so MinIO must never accept a credential that is public in the repository.
-import { generateKeyPairSync, randomBytes } from 'node:crypto';
+import { generateKeyPairSync, randomBytes, randomInt } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { REPO_ROOT } from './env.mjs';
@@ -14,6 +14,7 @@ if (process.env.INFRA_PROFILE && process.env.INFRA_PROFILE !== 'local') {
 
 const secretsDir = join(REPO_ROOT, '.secrets');
 const random = () => randomBytes(32).toString('base64url');
+const botToken = () => `${randomInt(100_000_000, 999_999_999)}:${randomBytes(26).toString('base64url')}`;
 const es256Jwk = () => {
   const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   return JSON.stringify({
@@ -43,6 +44,25 @@ const devSecrets = {
   // ENG-T5 M-C: passport fraud-signal pepper (TECH_CONSULT-9 M9), ES256 key that signs doc-sandbox jobs (L5)
   commerce_mrz_pepper: random,
   sandbox_job_signing_private_jwk: es256Jwk,
+  // ENG-T6 M-A1 msg: recipient HMAC key, 32-byte AES-GCM sealing key (hex), one-click unsubscribe token key, Svix secret of the Resend webhook
+  msg_recipient_hmac_key: random,
+  msg_recipient_seal_key_1: () => randomBytes(32).toString('hex'),
+  unsubscribe_token_key: random,
+  reminder_mute_key: random,
+  resend_webhook_secret: () => `whsec_${randomBytes(24).toString('base64')}`,
+  // ENG-T6 M-A2 Telegram: webhook secret token (A-Za-z0-9_-), applicant-bound callback HMAC key, and two DISTINCT bot tokens in the real
+  // `<bot id>:<35 chars>` shape (the student bot and the send-only ops alert bot; the local fake never uses them, the boot validates them)
+  telegram_webhook_secret: random,
+  telegram_callback_hmac_key: random,
+  telegram_bot_token: () => botToken(),
+  ops_alert_bot_token: () => botToken(),
+  // ENG-T6 M-B2: HMAC key of the signed `_feedback_prompt`; the telemetry drain's LOGIN role password (the dev default `db:dev-roles` also uses)
+  feedback_prompt_hmac_key: random,
+  tel_ingest_login_db_password: () => 'dev_tel_ingest_login',
+  // ENG-T6 M-C1 ops-api: the `aud = 'ops'` session ES256 key (never the student key) and the HMAC key of the audit log's ip_hmac
+  ops_session_es256_private_jwk: es256Jwk,
+  ops_audit_ip_hmac_key: random,
+  ops_alert_chat_id: () => `-100${randomInt(1_000_000_000, 9_999_999_999)}`,
 };
 
 mkdirSync(secretsDir, { recursive: true });

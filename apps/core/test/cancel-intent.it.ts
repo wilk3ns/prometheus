@@ -10,6 +10,9 @@ import {
   SettlementAudit,
   STUCK_AFTER_ATTEMPTS,
 } from '../src/modules/commerce/index.js';
+import { KyselyAuditStore } from '../src/modules/commerce/infra/settlement/kysely-audit-store.js';
+import { KyselyDeletionAuditStore } from '../src/modules/commerce/infra/settlement/kysely-deletion-audit-store.js';
+import { KyselyOrphanIntentStore } from '../src/modules/commerce/infra/settlement/kysely-orphan-intent-store.js';
 import { openHarness, type Harness } from './support/core-it.js';
 import {
   adminSql,
@@ -181,7 +184,9 @@ describe('[T4-G5][M-B] CANCEL_INTENT split, reserved lane and orphan-intent swee
     new Date((await windowEnd(orderId)).getTime() + 25 * 60 * MIN);
   /** Runs the audit until `done` holds (the batch is shared with the other orders of the test database). */
   const sweepUntil = async (at: Date, done: () => Promise<boolean>) => {
-    for (let i = 0; i < 40; i += 1) {
+    // a batch is 20 orders, oldest first: every paid order of every file that ran before this one is swept ahead of this order, so the bound is
+    // generous (an early exit as soon as `done` holds: it costs nothing when the database is small)
+    for (let i = 0; i < 400; i += 1) {
       await h.runtime.commerce.audit.run(at);
       if (await done()) return;
     }
@@ -253,13 +258,15 @@ describe('[T4-G5][M-B] CANCEL_INTENT split, reserved lane and orphan-intent swee
     const { orderId, strayId } = await orderWithStray('sw-control');
     const { writer } = await settlementStoreFor(h);
     const noSweep = new SettlementAudit({
-      db: db(),
+      store: new KyselyAuditStore(db(), writer),
+      deletionStore: new KyselyDeletionAuditStore(db()),
       writer,
       log: () => undefined,
       kick: () => Promise.resolve(),
       claimStaleAfterMs: 24 * 3_600_000,
       orphanIntents: { run: () => Promise.resolve({ ordersSwept: 0, cancelsEnqueued: 0 }) },
       healer: { run: () => Promise.resolve({ healed: 0, unexplained: 0 }) },
+      refundWatch: { run: () => Promise.resolve({ raised: 0, closed: 0 }) },
     });
     await noSweep.run(await firstPass(orderId));
     await c.settle();
@@ -320,7 +327,7 @@ describe('[T4-G5][M-B] CANCEL_INTENT split, reserved lane and orphan-intent swee
 
   const sweeper = (vendor = h.runtime.adapters.stripeFake) =>
     new OrphanIntentSweep({
-      db: db(),
+      store: new KyselyOrphanIntentStore(db()),
       vendor,
       enqueueCancel: (orderId, intentId) => h.runtime.commerce.orders.enqueueCancelIntent(orderId, intentId),
       kick: () => Promise.resolve(),

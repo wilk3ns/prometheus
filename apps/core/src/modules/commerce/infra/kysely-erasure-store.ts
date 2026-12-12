@@ -1,31 +1,17 @@
-import type { Database, DB } from '@prometheus/db';
+import { asTxScope, type Database, type DB, type TxScope } from '@prometheus/db';
 import type { IdGen } from '@prometheus/kernel';
 import { sql, type Kysely } from 'kysely';
 import {
   DISPUTE_HOLD_DAYS,
   decideErasure,
-  type ErasureBlockReason,
   type ErasureFacts,
+  type ErasureOutcome,
 } from '../domain/erasure.js';
-import type { CommerceRunner, Trx } from './commerce-runner.js';
+import type { CommerceRunner } from './commerce-runner.js';
 import { forfeitApplicantCreditsIn } from './credit-ledger.js';
 import { lockAllOrdersOf, lockApplicantForErasure } from './locks.js';
 
 type Queryable = Kysely<DB>;
-
-export type ErasureOutcome =
-  | { readonly kind: 'ERASED' }
-  | { readonly kind: 'APPLICANT_GONE' }
-  /** D1 never ran, or D-CLEAR withdrew it: nothing may be erased without the flag that stops new commerce. */
-  | { readonly kind: 'NOT_REQUESTED' }
-  /** Refused before any erasure statement ran. `facts` is the snapshot decided on; `orphanReservedHeadId` is set when
-   *  the refusal is a credit still RESERVED while no open order or obligation explains it. */
-  | {
-      readonly kind: 'BLOCKED';
-      readonly reason: ErasureBlockReason;
-      readonly facts: ErasureFacts;
-      readonly orphanReservedHeadId?: string;
-    };
 
 /**
  * SQL of U-2 on the commerce side (ENG-T4 §4.4). D1 and the quote cleanup run OUTSIDE L0; D3b is one `commerceTx`:
@@ -82,7 +68,7 @@ export class KyselyErasureStore {
    * D3b. `erase` is the identity module's part (OTP purge + the SECURITY DEFINER cascade) and runs LAST, inside the
    * same transaction. Every refusal is returned BEFORE a single erasure statement ran, so committing is harmless.
    */
-  erase(applicantId: string, erase: (trx: Trx) => Promise<boolean>): Promise<ErasureOutcome> {
+  erase(applicantId: string, erase: (tx: TxScope) => Promise<boolean>): Promise<ErasureOutcome> {
     return this.runner.http(applicantId, async (trx): Promise<ErasureOutcome> => {
       if (!(await lockApplicantForErasure(trx, applicantId))) return { kind: 'APPLICANT_GONE' };
       await lockAllOrdersOf(trx, applicantId);
@@ -111,7 +97,7 @@ export class KyselyErasureStore {
         .set({ applicant_id: null, guardian_name: null, guardian_email: null, payer_email: null })
         .where('applicant_id', '=', applicantId)
         .execute();
-      return (await erase(trx)) ? { kind: 'ERASED' } : { kind: 'APPLICANT_GONE' };
+      return (await erase(asTxScope(trx))) ? { kind: 'ERASED' } : { kind: 'APPLICANT_GONE' };
     });
   }
 }
@@ -123,11 +109,17 @@ async function deleteQuotesIn(q: Queryable, applicantId: string): Promise<number
 
 /** The four payment facts of `decideErasure`, in ONE statement (a consistent snapshot of one instant). */
 async function factsIn(q: Queryable, applicantId: string): Promise<ErasureFacts> {
-  const open = sql`so.status IN ('PENDING', 'VENDOR_PENDING')`;
+  const open = sql`so.status IN ('AWAITING_APPROVAL', 'PENDING', 'VENDOR_PENDING')`;
   const terminal = sql`coalesce(so.dispute_status, 'needs_response') IN ('won', 'lost', 'warning_closed')`;
   const young = sql`so.created_at > now() - ${DISPUTE_HOLD_DAYS} * interval '1 day'`;
   const mine = sql`JOIN commerce."order" o ON o.id = so.order_id WHERE o.applicant_id = ${applicantId}::uuid`;
-  const r = await sql<{ open_order: boolean; open_ob: boolean; manual: boolean; dispute: boolean }>`
+  const r = await sql<{
+    open_order: boolean;
+    open_ob: boolean;
+    manual: boolean;
+    awaiting: boolean;
+    dispute: boolean;
+  }>`
     SELECT
       EXISTS (SELECT 1 FROM commerce."order" WHERE applicant_id = ${applicantId}::uuid
                  AND status IN ('PENDING_PAYMENT', 'PENDING_PARENT')) AS open_order,
@@ -136,12 +128,15 @@ async function factsIn(q: Queryable, applicantId: string): Promise<ErasureFacts>
       EXISTS (SELECT 1 FROM commerce.settlement_obligation so ${mine}
                  AND so.status = 'MANUAL_PAYOUT_REQUIRED') AS manual,
       EXISTS (SELECT 1 FROM commerce.settlement_obligation so ${mine}
+                 AND so.status = 'AWAITING_APPROVAL') AS awaiting,
+      EXISTS (SELECT 1 FROM commerce.settlement_obligation so ${mine}
                  AND so.kind = 'DISPUTE' AND NOT (${terminal}) AND ${young}) AS dispute`.execute(q);
   const row = r.rows[0];
   return {
     openOrder: row?.open_order === true,
     openObligation: row?.open_ob === true,
     manualRefundPending: row?.manual === true,
+    refundAwaitingApproval: row?.awaiting === true,
     openDispute: row?.dispute === true,
   };
 }

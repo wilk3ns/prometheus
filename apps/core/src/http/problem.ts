@@ -45,6 +45,18 @@ const TITLES: Readonly<Record<ErrorCode, string>> = {
   REFUND_NOT_ALLOWED: 'Nothing is refundable for this choice',
   ESSAY_REVIEW_CAP_REACHED: 'The essay review limit has been reached',
   SANDBOX_BUSY: 'The document sandbox is busy; retry shortly',
+  CORRECTION_ALREADY_OPEN: 'A correction request is already open for this document',
+  IDEMPOTENCY_IN_PROGRESS: 'A request with this Idempotency-Key is still being answered',
+  FORBIDDEN: 'This role may not perform this action',
+  STEP_UP_REQUIRED: 'A fresh hardware-key confirmation of this exact action is required',
+  RAW_EXPORT_FORBIDDEN: 'A raw export of student data is not available to any role',
+  ROLE_PERMISSION_LOCKED: 'That permission change is locked',
+  ROLE_PERMISSION_NO_CHANGE: 'That permission change changes nothing',
+  ROLE_PERMISSION_STALE: 'The permission table changed; reload and retry',
+  DUPLICATE_REQUEST: 'That request id was already used with another payload',
+  STALE_SNAPSHOT: 'The record changed since it was read',
+  REFUND_AWAITING_APPROVAL: 'The refund is still awaiting approval',
+  BREAK_GLASS_REQUIRED: 'A break-glass grant is required',
 };
 
 export function problemBody(error: ApiError, traceId: string): ProblemDetails {

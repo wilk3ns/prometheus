@@ -35,6 +35,12 @@ export interface UsageRecord {
   readonly costBasis?: CostBasis;
 }
 
+/** USD per 1M tokens of one SKU of one endpoint (an `econ.rate_card` row pair). */
+export interface LegPrice {
+  readonly inputUsdPer1M: number;
+  readonly outputUsdPer1M: number;
+}
+
 export interface EconomicsPort {
   /** Atomically reserves `amountUsd` under `callKey` (created with `capUsd` on first use). */
   reserve(callKey: string, route: RouteId, capUsd: number, amountUsd: number): Promise<boolean>;

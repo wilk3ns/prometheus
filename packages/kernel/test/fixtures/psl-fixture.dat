@@ -1,0 +1,76 @@
+// Hand-written fixture in the format of public_suffix_list.dat (NOT the real list): the same rule shapes, a handful of rules per shape.
+// ===BEGIN ICANN DOMAINS===
+
+// com, net, org
+com
+net
+org
+
+// ck: wildcard with an exception (the PSL test file's vectors)
+*.ck
+!www.ck
+
+// jp: wildcard, exception, plain
+jp
+*.kobe.jp
+!city.kobe.jp
+tokyo.jp
+
+// pl: the TLD, the generic second level, and the city / region names the embedded approximation missed
+pl
+edu.pl
+com.pl
+krakow.pl
+waw.pl
+mazowsze.pl
+
+// it: provinces, regions and cities
+it
+gov.it
+edu.it
+mi.it
+milano.it
+lombardia.it
+lombardy.it
+
+// hu
+hu
+co.hu
+agrar.hu
+edu.hu
+
+// tr
+tr
+com.tr
+edu.tr
+
+// us: three-label suffixes
+us
+ma.us
+k12.ma.us
+pvt.k12.ma.us
+
+// au: a longer chain
+au
+edu.au
+act.edu.au
+
+// a Unicode rule (stored in its ASCII form xn--p1ai) and a rule with trailing text after whitespace
+рф
+cy   // text after the first whitespace is ignored
+
+// ===END ICANN DOMAINS===
+// ===BEGIN PRIVATE DOMAINS===
+
+// shared hosting and CDNs that any tenant can register a sibling on
+herokuapp.com
+web.app
+firebaseapp.com
+blogspot.com
+r2.dev
+onrender.com
+github.io
+*.compute.example.net
+!keep.compute.example.net
+
+// ===END PRIVATE DOMAINS===

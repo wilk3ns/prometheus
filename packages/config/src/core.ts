@@ -1,6 +1,7 @@
 import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { ConfigError } from './env.js';
+import { PublicBaseDomain, resolvePublicBaseDomain } from './public-base-domain.js';
 
 /**
  * apps/core configuration. The core connects to Postgres ONLY as `app_core` (password from SecretsPort).
@@ -51,8 +52,14 @@ const CoreEnv = z.object({
   FEATURE_ESSAY_REVIEW: z.enum(['on', 'off']).default('off'),
   VAULT_QUARANTINE_BUCKET: z.string().min(3).default('quarantine'),
   VAULT_CLEAN_BUCKET: z.string().min(3).default('clean-vault'),
+  VAULT_EXPORTS_BUCKET: z.string().min(3).default('exports'),
   /** Public origin of the student app (magic links point at `${origin}/auth/magic#token=...`). */
   APP_PUBLIC_ORIGIN: z.url({ protocol: /^https?$/ }).default('http://localhost:5173'),
+  /** Username of the student bot (no `@`): the `/cmd@bot` suffix Telegram appends in groups and the `t.me` deep link are derived from it. */
+  TELEGRAM_BOT_USERNAME: z
+    .string()
+    .regex(/^[A-Za-z][A-Za-z0-9_]{4,31}$/)
+    .default('PrometheusEduBot'),
   /** Header carrying the client IP when behind a trusted proxy (Cloudflare: `cf-connecting-ip`); unset = socket. */
   CLIENT_IP_HEADER: z
     .string()
@@ -63,6 +70,13 @@ const CoreEnv = z.object({
   APPLE_OIDC_CLIENT_IDS: CsvIds,
   MAILPIT_SMTP_HOST: z.string().min(1).default('localhost'),
   MAILPIT_SMTP_PORT: Port.default(1025),
+  /**
+   * LOCAL provider fake (TC-26 section 3; the schema is local-profile only before T8): `auto` answers every accepted message with a
+   * signed delivery event, `off` does not. The event target is MAIL_FAKE_WEBHOOK_URL, or an in-process poster the composition injects
+   * (the IT harness), or the server's own port; `auto` with none of them fails at boot.
+   */
+  MAIL_FAKE_EVENTS: z.enum(['auto', 'off']).default('auto'),
+  MAIL_FAKE_WEBHOOK_URL: z.url({ protocol: /^https?$/ }).optional(),
   VOICE_MAX_CONCURRENT: z.coerce.number().int().min(1).max(1000).default(25),
   VOICE_PLAN_CONCURRENCY: z.coerce.number().int().min(1).max(1000).default(25),
   /** CB-01 hook: `CHAT_REDIRECT_COLD` sends cold paid traffic to chat instead of voice. */
@@ -89,6 +103,10 @@ const CoreEnv = z.object({
   VOICE_WEBHOOK_AWAIT_MS: z.coerce.number().int().min(0).max(30_000).default(5_000),
   /** Period of the reconciler / TTL-purge sweeper in the server process (0 = disabled). */
   CORE_SWEEP_INTERVAL_MS: z.coerce.number().int().min(0).default(60_000),
+  /** The e-mail outbox dispatcher runs on its own short timer, never on the 60 s sweep (a receipt or a notice must not wait a minute). 0 disables. */
+  CORE_OUTBOX_INTERVAL_MS: z.coerce.number().int().min(0).default(2_000),
+  /** The telemetry drain (`telemetry:ingest` -> `tel.*`, as `telemetry_writer`): every 3 s by default. 0 disables. */
+  CORE_TELEMETRY_DRAIN_INTERVAL_MS: z.coerce.number().int().min(0).default(3_000),
   ACTIVE_SEASON: z
     .string()
     .regex(/^\d{4}-(FALL|SPRING)$/)
@@ -106,12 +124,7 @@ const CoreEnv = z.object({
    */
   VAT_REGISTRATIONS_JSON: z.string().default('{}'),
   /** ENG-T5 section 2.1: the one public domain; `pay.`, `app.`, `ops.` and `hooks.` hang off it. */
-  PUBLIC_BASE_DOMAIN: z
-    .string()
-    .regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/, {
-      message: 'must be a lower-case DNS name',
-    })
-    .default('prometheusedu.eu'),
+  PUBLIC_BASE_DOMAIN: PublicBaseDomain.optional(),
   /** Origin of parent pay links; defaults to `https://pay.${PUBLIC_BASE_DOMAIN}`. */
   PAY_PUBLIC_ORIGIN: z.url({ protocol: /^https?$/ }).optional(),
   /** How long the Stripe webhook waits for the obligation driver before acknowledging (it continues durably). */
@@ -123,6 +136,13 @@ const CoreEnv = z.object({
   COMMERCE_DRIVE_TICK_MS: z.coerce.number().int().min(50).max(60_000).default(5_000),
   /** A manual payout claimed by an operator and left unsettled this long raises the P0 `CLAIM_STALE` (default 24 h). */
   COMMERCE_CLAIM_STALE_AFTER_HOURS: z.coerce.number().int().min(1).max(720).default(24),
+  /**
+   * CB-05 (WF-15): the UAH per EUR rate the UA retained-gross line is measured with (the spec states that line in UAH and the books are in EUR). No default: absent, the
+   * UA line is reported unmeasurable (`ua_fx_configured: false`) instead of guessing a rate.
+   */
+  BREAKER_UAH_PER_EUR: z.coerce.number().positive().max(1000).optional(),
+  /** The origin the admin plane's WebAuthn assertions are audited against (the ops-api's `OPS_ORIGIN`; default `https://ops.<PUBLIC_BASE_DOMAIN>`). */
+  OPS_ORIGIN: z.url({ protocol: /^https?$/ }).optional(),
   /** Direct (non-pooled) Postgres port of DBOS (LISTEN/NOTIFY + session SET need a session connection). */
   PG_DIRECT_PORT: Port.optional(),
 });
@@ -153,6 +173,8 @@ export interface CommerceSettings {
   readonly driveWorkers: number;
   readonly driveTickMs: number;
   readonly claimStaleAfterHours: number;
+  /** CB-05 UA line; `undefined` when not configured. */
+  readonly uahPerEur: number | undefined;
 }
 
 export interface CoreConfig {
@@ -178,6 +200,7 @@ export interface CoreConfig {
         readonly accessKeyId: string;
         readonly quarantineBucket: string;
         readonly cleanVaultBucket: string;
+        readonly exportsBucket: string;
         /** The endpoint the doc-sandbox reaches the store at (defaults to `endpoint`). */
         readonly sandboxEndpoint: string;
       }
@@ -189,10 +212,13 @@ export interface CoreConfig {
   readonly features: { readonly essayReview: boolean };
   readonly publicBaseDomain: string;
   readonly appPublicOrigin: string;
+  readonly telegramBotUsername: string;
   readonly clientIpHeader: string | undefined;
   readonly mockOidcUrl: string;
   readonly oidcClientIds: { readonly GOOGLE: readonly string[]; readonly APPLE: readonly string[] };
   readonly mailpit: { readonly host: string; readonly port: number };
+  /** The local provider fake; `webhookUrl` is honoured only when `events` is `auto`. */
+  readonly mailFake: { readonly events: 'auto' | 'off'; readonly webhookUrl: string | undefined };
   readonly voice: {
     readonly maxConcurrent: number;
     readonly planConcurrency: number;
@@ -209,7 +235,11 @@ export interface CoreConfig {
     readonly webhookAwaitMs: number;
   };
   readonly sweepIntervalMs: number;
+  readonly outboxIntervalMs: number;
+  readonly telemetryDrainIntervalMs: number;
   readonly commerce: CommerceSettings;
+  /** The relying party and the one origin the admin assertions are audited against (the same pair as the ops-api's). */
+  readonly opsWebAuthn: { readonly rpId: string; readonly origin: string };
 }
 
 function issues(error: z.ZodError, fallback: string): ConfigError {
@@ -220,6 +250,8 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
   const parsed = CoreEnv.safeParse(env);
   if (!parsed.success) throw issues(parsed.error, 'INFRA_PROFILE');
   const e = parsed.data;
+  const domain = resolvePublicBaseDomain(e.INFRA_PROFILE, e.PUBLIC_BASE_DOMAIN);
+  if (!domain.ok) throw new ConfigError([domain.issue]);
   if ((e.S3_ENDPOINT === undefined) !== (e.S3_ACCESS_KEY_ID === undefined))
     throw new ConfigError(['S3_ENDPOINT / S3_ACCESS_KEY_ID: set both (local MinIO) or neither']);
   return {
@@ -244,17 +276,23 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
             accessKeyId: e.S3_ACCESS_KEY_ID,
             quarantineBucket: e.VAULT_QUARANTINE_BUCKET,
             cleanVaultBucket: e.VAULT_CLEAN_BUCKET,
+            exportsBucket: e.VAULT_EXPORTS_BUCKET,
             sandboxEndpoint: e.S3_SANDBOX_ENDPOINT ?? e.S3_ENDPOINT,
           },
     sandboxUrl: e.SANDBOX_URL,
     sandboxConcurrency: e.SANDBOX_CONCURRENCY,
     features: { essayReview: e.FEATURE_ESSAY_REVIEW === 'on' },
-    publicBaseDomain: e.PUBLIC_BASE_DOMAIN,
+    publicBaseDomain: domain.domain,
     appPublicOrigin: e.APP_PUBLIC_ORIGIN.replace(/\/$/, ''),
+    telegramBotUsername: e.TELEGRAM_BOT_USERNAME,
     clientIpHeader: e.CLIENT_IP_HEADER,
     mockOidcUrl: e.MOCK_OIDC_URL,
     oidcClientIds: { GOOGLE: e.GOOGLE_OIDC_CLIENT_IDS, APPLE: e.APPLE_OIDC_CLIENT_IDS },
     mailpit: { host: e.MAILPIT_SMTP_HOST, port: e.MAILPIT_SMTP_PORT },
+    mailFake: {
+      events: e.MAIL_FAKE_EVENTS,
+      webhookUrl: e.MAIL_FAKE_EVENTS === 'auto' ? e.MAIL_FAKE_WEBHOOK_URL : undefined,
+    },
     voice: {
       maxConcurrent: e.VOICE_MAX_CONCURRENT,
       planConcurrency: e.VOICE_PLAN_CONCURRENCY,
@@ -271,18 +309,25 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
       webhookAwaitMs: e.VOICE_WEBHOOK_AWAIT_MS,
     },
     sweepIntervalMs: e.CORE_SWEEP_INTERVAL_MS,
+    outboxIntervalMs: e.CORE_OUTBOX_INTERVAL_MS,
+    telemetryDrainIntervalMs: e.CORE_TELEMETRY_DRAIN_INTERVAL_MS,
+    opsWebAuthn: {
+      rpId: `ops.${domain.domain}`,
+      origin: (e.OPS_ORIGIN ?? `https://ops.${domain.domain}`).replace(/\/$/, ''),
+    },
     commerce: {
       catalog: e.PRICING_CATALOG,
       azVatRegime: e.AZ_VAT_REGIME,
       foundingBetaEnabled: e.FOUNDING_BETA_ENABLED === 'true',
       vatTin: parseVatTin(e.VAT_REGISTRATIONS_JSON, e.AZ_VAT_REGIME),
       seasonCode: e.ACTIVE_SEASON,
-      payPublicOrigin: (e.PAY_PUBLIC_ORIGIN ?? `https://pay.${e.PUBLIC_BASE_DOMAIN}`).replace(/\/$/, ''),
+      payPublicOrigin: (e.PAY_PUBLIC_ORIGIN ?? `https://pay.${domain.domain}`).replace(/\/$/, ''),
       webhookAwaitMs: e.STRIPE_WEBHOOK_AWAIT_MS,
       driverL0Permits: e.COMMERCE_DRIVER_L0_PERMITS,
       driveWorkers: e.COMMERCE_DRIVE_WORKERS,
       driveTickMs: e.COMMERCE_DRIVE_TICK_MS,
       claimStaleAfterHours: e.COMMERCE_CLAIM_STALE_AFTER_HOURS,
+      uahPerEur: e.BREAKER_UAH_PER_EUR,
     },
   };
 }
@@ -316,10 +361,8 @@ const ProdAdapterEnv = z.object({
   APPLE_OIDC_CLIENT_IDS: CsvIds,
   /** Hostnames Turnstile tokens must have been solved on (LOW-1). */
   TURNSTILE_HOSTNAMES: CsvIds,
-  MAIL_PROVIDER: z.enum(['SMTP', 'RESEND']),
+  MAIL_PROVIDER: z.literal('RESEND'),
   MAIL_FROM: z.string().min(3).max(256),
-  SMTP_HOST: z.string().min(1).optional(),
-  SMTP_PORT: Port.default(587),
   ELEVENLABS_BASE_URL: z.url({ protocol: /^https$/ }).default('https://api.elevenlabs.io'),
   // one fixed-duration vendor agent per profile x call variant (T3 cycle-3 ruling: FREE 480 s, RETRY 435 s, BONUS 465 s)
   ELEVENLABS_AGENT_ID_NO_AUDIO: z.string().min(1),
@@ -340,9 +383,8 @@ export interface ProdAdapterConfig {
   readonly valkeyUrl: string;
   readonly oidcClientIds: { readonly GOOGLE: readonly string[]; readonly APPLE: readonly string[] };
   readonly turnstileHostnames: readonly string[];
-  readonly mail:
-    | { readonly provider: 'SMTP'; readonly from: string; readonly host: string; readonly port: number }
-    | { readonly provider: 'RESEND'; readonly from: string };
+  /** Production is the Resend HTTP API only (TC-19 F-19); Mailpit SMTP is a local adapter. */
+  readonly mail: { readonly provider: 'RESEND'; readonly from: string };
   readonly elevenlabs: {
     readonly baseUrl: string;
     readonly agentIds: {
@@ -356,9 +398,6 @@ export function loadProdAdapterConfig(env: Readonly<Record<string, string | unde
   const parsed = ProdAdapterEnv.safeParse(env);
   if (!parsed.success) throw issues(parsed.error, 'MAIL_PROVIDER');
   const e = parsed.data;
-  if (e.MAIL_PROVIDER === 'SMTP' && e.SMTP_HOST === undefined) {
-    throw new ConfigError(['SMTP_HOST: required when MAIL_PROVIDER=SMTP']);
-  }
   // T4 carry-in B3 / ENG-T4 §0.3 Item 4(a): the six fixed agents are distinct, so NO_AUDIO and QA_AUDIO_30D are disjoint
   const noAudio = [
     e.ELEVENLABS_AGENT_ID_NO_AUDIO,
@@ -381,10 +420,7 @@ export function loadProdAdapterConfig(env: Readonly<Record<string, string | unde
     valkeyUrl: e.VALKEY_URL,
     oidcClientIds: { GOOGLE: e.GOOGLE_OIDC_CLIENT_IDS, APPLE: e.APPLE_OIDC_CLIENT_IDS },
     turnstileHostnames: e.TURNSTILE_HOSTNAMES,
-    mail:
-      e.MAIL_PROVIDER === 'SMTP' && e.SMTP_HOST !== undefined
-        ? { provider: 'SMTP', from: e.MAIL_FROM, host: e.SMTP_HOST, port: e.SMTP_PORT }
-        : { provider: 'RESEND', from: e.MAIL_FROM },
+    mail: { provider: 'RESEND', from: e.MAIL_FROM },
     elevenlabs: {
       baseUrl: e.ELEVENLABS_BASE_URL,
       agentIds: {

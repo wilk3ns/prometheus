@@ -21,6 +21,8 @@ export interface BlueprintCatalogOptions {
   readonly housing?: Depth | null;
   readonly minGpa100?: number | null;
   readonly documentStages?: Record<string, unknown>;
+  /** `program_requirements_json.accepted_languages_without_translation` (the PoliMi rule); absent: the programme lists none. */
+  readonly acceptedLanguagesWithoutTranslation?: readonly string[];
   readonly minorConsent?: boolean;
   readonly closeAt?: string;
 }
@@ -48,9 +50,11 @@ const deepCols = (depth: Depth) =>
     : { verification_depth: depth };
 
 export async function seedBlueprintCatalog(
-  tag: string,
+  callerTag: string,
   options: BlueprintCatalogOptions = {},
 ): Promise<BlueprintCatalog> {
+  // 64 bits of randomness on top of the caller's label: a 4-hex suffix collided on `city_profile_pkey` now and then across a long run
+  const tag = `${callerTag}${randomUUID().replaceAll('-', '').slice(0, 16)}`;
   const writer: Database = await connectAs('wiki_writer', itConnection('wiki_writer'));
   try {
     const cityId = `TR-B${tag.toUpperCase()}`;
@@ -60,7 +64,7 @@ export async function seedBlueprintCatalog(
       options.minorConsent === true
         ? JSON.stringify([
             {
-              code: 'PARENTAL_CONSENT_IT',
+              code: 'MINOR_PARENTAL_CONSENT_WUT',
               authority: 'Test Authority',
               description: 'Parent consent',
               form_url: null,
@@ -172,10 +176,13 @@ export async function seedBlueprintCatalog(
         }),
         app_window_close_at: options.closeAt ?? '2027-07-15T21:59:00Z',
         program_requirements_json: JSON.stringify({
+          ...(options.acceptedLanguagesWithoutTranslation === undefined
+            ? {}
+            : { accepted_languages_without_translation: options.acceptedLanguagesWithoutTranslation }),
           document_stages: options.documentStages ?? {
             stage_1: [
               { code: 'PASSPORT', mandatory: true, constraints: { max_mb: 5, formats: ['PDF', 'JPEG'] } },
-              { code: 'TRANSCRIPT', mandatory: true },
+              { code: 'TRANSCRIPT_OF_RECORDS', mandatory: true },
               { code: 'MOTIVATION_LETTER', mandatory: false },
             ],
           },
@@ -201,12 +208,12 @@ export async function seedBlueprintCatalog(
 export async function seedBuyerProfile(
   h: Harness,
   applicantId: string,
-  over: { readonly gpa?: number; readonly priorField?: string } = {},
+  over: { readonly gpa?: number; readonly priorField?: string; readonly priorLanguage?: string } = {},
 ): Promise<void> {
   await sql`INSERT INTO intake.academic_profile
       (applicant_id, diploma_country, diploma_type, years_of_schooling, diploma_status, prior_instruction_language,
        prior_field_code, gpa_normalized_100, target_degree, target_season, annual_budget_eur, completeness_pct)
-    VALUES (${applicantId}::uuid, 'GE', 'CIS_11YR_ATTESTAT', 11, 'ISSUED', 'az', ${over.priorField ?? 'STEM_QRUP_1'},
+    VALUES (${applicantId}::uuid, 'GE', 'CIS_11YR_ATTESTAT', 11, 'ISSUED', ${over.priorLanguage ?? 'az'}, ${over.priorField ?? 'STEM_QRUP_1'},
             ${over.gpa ?? 85}, 'BACHELOR', '2027-FALL', 9000, 100)
     ON CONFLICT (applicant_id) DO NOTHING`.execute(h.runtime.db);
 }

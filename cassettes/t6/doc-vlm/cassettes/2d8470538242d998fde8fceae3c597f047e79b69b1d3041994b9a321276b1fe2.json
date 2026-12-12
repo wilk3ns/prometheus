@@ -1,0 +1,17 @@
+{
+  "key": "2d8470538242d998fde8fceae3c597f047e79b69b1d3041994b9a321276b1fe2",
+  "material": {
+    "route": "RTE-doc.vlm",
+    "promptHash": "45d800dec40877354f6064fbd5431d767faceb2e73ecc8da40d1ba1ba871818e",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "8f8288ca4d8174e975e7aae90e0bdd6e27855d813176b6af3df990560b9dbbe3"
+  },
+  "note": "t6 doc-vlm dv-014",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"doc_class\":\"NATIONAL_ID\",\"confidence\":0.97,\"tamper_flags\":[],\"mrz_lines\":[\"P<AZEMAMMADOV<<ELCHIN<<<<<<<<<<<<<<<<<<<<<<<\",\"C123456788AZE9905049M3201015<<<<<<<<<<<<<<<6\"],\"printed_name_latin\":null,\"expiry_date\":null}",
+    "inputTokens": 1800,
+    "outputTokens": 260
+  }
+}

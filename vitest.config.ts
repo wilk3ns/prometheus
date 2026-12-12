@@ -10,8 +10,11 @@ const workspaceSources = {
   resolve: {
     alias: {
       '@prometheus/kernel': src('./packages/kernel/src/index.ts'),
+      '@prometheus/claim-validator': src('./packages/claim-validator/src/index.ts'),
       '@prometheus/config': src('./packages/config/src/index.ts'),
       '@prometheus/contracts': src('./packages/contracts/src/index.ts'),
+      '@prometheus/infra-ports/telegram': src('./packages/infra-ports/src/telegram.ts'),
+      '@prometheus/infra-ports/mail': src('./packages/infra-ports/src/mail-transport.ts'),
       '@prometheus/infra-ports': src('./packages/infra-ports/src/index.ts'),
       '@prometheus/infra-adapters/local': src('./packages/infra-adapters/local/index.ts'),
       '@prometheus/infra-adapters/azure': src('./packages/infra-adapters/azure/index.ts'),
@@ -23,6 +26,8 @@ const workspaceSources = {
       '@prometheus/infra-adapters/elevenlabs': src('./packages/infra-adapters/elevenlabs/index.ts'),
       '@prometheus/infra-adapters/valkey': src('./packages/infra-adapters/valkey/index.ts'),
       '@prometheus/infra-adapters/stripe': src('./packages/infra-adapters/stripe/index.ts'),
+      '@prometheus/infra-adapters/telegram': src('./packages/infra-adapters/telegram/index.ts'),
+      '@prometheus/infra-adapters/webauthn': src('./packages/infra-adapters/webauthn/index.ts'),
       '@prometheus/infra-adapters/sandbox': src('./packages/infra-adapters/sandbox/index.ts'),
       '@prometheus/copy': src('./packages/copy/src/index.ts'),
       '@prometheus/db/testing': src('./packages/db/test/testing.ts'),
@@ -50,6 +55,10 @@ export default defineConfig({
           include: ['{packages,apps}/**/test/**/*.test.ts'],
           exclude: ['**/*.golden.test.ts', '**/node_modules/**'],
           environment: 'node',
+          // pure tests finish in milliseconds; the margin absorbs a stalled worker on a loaded host (138 files in parallel) and still catches a real hang.
+          // Tests that start threads or processes set their own, larger timeout.
+          testTimeout: 30_000,
+          hookTimeout: 60_000,
         },
       },
       {
@@ -60,6 +69,7 @@ export default defineConfig({
           exclude: ['**/*.golden.it.ts', '**/node_modules/**'],
           environment: 'node',
           globalSetup: ['./scripts/it-global-setup.mjs'],
+          setupFiles: ['./apps/core/test/support/sql-trace-setup.ts'],
           env: itEnv(),
           // ITs share one database, bucket and fixture server; run files sequentially for determinism.
           fileParallelism: false,

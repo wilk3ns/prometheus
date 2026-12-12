@@ -6,6 +6,7 @@ import { sql } from 'kysely';
 import { runTx } from '@prometheus/db';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import { FieldDigester } from '../src/modules/compliance/index.js';
+import { TicketIncidentSink } from '../src/modules/ops/index.js';
 import { KIND_PRIORITY } from '../src/modules/commerce/domain/obligations.js';
 import { releaseForOrderIn } from '../src/modules/commerce/infra/credit-ledger.js';
 import { lockApplicantAndOrder } from '../src/modules/commerce/infra/locks.js';
@@ -71,7 +72,15 @@ describe('[T4-G5] CLOSE-vs-PAID', () => {
     const log = (): void => undefined;
     const writer = new ObligationWriter(ids, log);
     const queue = new ObligationQueue(db(), log, writer);
-    const store = new SettlementStore({ db: db(), ids, clock: systemClock, writer, digester, log });
+    const store = new SettlementStore({
+      db: db(),
+      ids,
+      clock: systemClock,
+      writer,
+      digester,
+      incidents: new TicketIncidentSink(db(), ids),
+      log,
+    });
 
     const claimClose = async (orderId: string) => {
       const enq = await runTx(db(), 'COMMERCE', (trx) =>

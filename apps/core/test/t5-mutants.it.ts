@@ -1,3 +1,4 @@
+import { seedRefundObligations } from './support/refund-approval.js';
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -63,16 +64,25 @@ describe('[T5-G3][M7] removal controls of the T4 carry-over guards (M-C-3 / M-C-
     return { s, ...placed };
   };
   const owed = (orderId: string) =>
-    adminSql(
-      `INSERT INTO commerce.settlement_obligation (id, dedupe_key, kind, order_id, reason_code, status)
-       VALUES ('${randomUUID()}', 'FULL_REFUND:${randomUUID()}', 'FULL_REFUND', '${orderId}', 'TEST', 'MANUAL_PAYOUT_REQUIRED')`,
-    );
+    seedRefundObligations({ category: 'PAYMENT_INTEGRITY', orderId }, [
+      {
+        kind: 'FULL_REFUND',
+        paymentIntentId: `pi_testkit_${randomUUID().replaceAll('-', '')}`,
+        status: 'MANUAL_PAYOUT_REQUIRED',
+      },
+    ]);
   const exists = async (id: string) =>
     (await db().selectFrom('identity.applicant').select('id').where('id', '=', id).executeTakeFirst()) !==
     undefined;
 
   /** A paused erasure whose block has cleared but whose erasure keeps failing: every tick would re-announce without the guard. */
   const resolvedButFailing = async (tag: string, ticks: number) => {
+    // `autoErasePending` walks EVERY paused erasure request of the shared database (at most 20 attempts per tick): the requests earlier
+    // tests and earlier FILES left behind decide whether this applicant is reached at all. The sweep is global by design, so the test
+    // owns the global set: withdraw every other paused request first.
+    adminSql(
+      `UPDATE identity.applicant SET first_deletion_requested_at = NULL WHERE first_deletion_requested_at IS NOT NULL`,
+    );
     const { s, orderId } = await paid(tag);
     owed(orderId);
     expect((await del(s)).status).toBe(409);
@@ -210,10 +220,9 @@ describe('[T5-G3][M7] removal controls of the T4 carry-over guards (M-C-3 / M-C-
       adminSql(
         `UPDATE commerce."order" SET status = 'FAILED', provider_payment_intent_id = 'pi_unexplained_${randomUUID().slice(0, 8)}' WHERE id = '${b.orderId}'`,
       );
-      adminSql(
-        `INSERT INTO commerce.settlement_obligation (id, dedupe_key, kind, order_id, payment_intent_id, reason_code, status)
-         VALUES ('${randomUUID()}', 'refund:full:${pi}', 'FULL_REFUND', '${a.orderId}', '${pi}', 'TEST', 'SUCCEEDED')`,
-      );
+      seedRefundObligations({ category: 'PAYMENT_INTEGRITY', orderId: a.orderId }, [
+        { kind: 'FULL_REFUND', dedupeKey: `refund:full:${pi}`, paymentIntentId: pi, status: 'SUCCEEDED' },
+      ]);
       const events = captureEvents();
       try {
         await h.runtime.commerce.audit.run(new Date());

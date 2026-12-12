@@ -2,13 +2,16 @@ import { runTx, type Database } from '@prometheus/db';
 import type { IdGen } from '@prometheus/kernel';
 import { sql, type Transaction } from 'kysely';
 import type { DB } from '@prometheus/db';
-import type {
-  ApplicationFacts,
-  ApplyOutcome,
-  BlueprintStorePort,
-  ConsolidatedCancel,
-  OpsReviewMove,
-  OrderSiblingState,
+import { toUuid, type Uuid } from '../../../durable/durable-types.js';
+import {
+  parseApplicationStatus,
+  type ApplicationFacts,
+  type BlueprintHead,
+  type ApplyOutcome,
+  type BlueprintStorePort,
+  type ConsolidatedCancel,
+  type OpsReviewMove,
+  type OrderSiblingState,
 } from '../app/blueprint-ports.js';
 import type { ResolvingRow, ResolvingWindow, StaleResolvingStore } from '../app/blueprint-sweep.js';
 import {
@@ -26,6 +29,7 @@ import {
   type StoredDocumentFacts,
 } from '../domain/constraints.js';
 import { countOpenMandatoryIn } from './checklist-store.js';
+import { applyTranslationWaiverIn } from './translation-waiver.js';
 import { scheduleTimerIn, scheduleTimersIn } from './kysely-apps-store.js';
 import type { MatchedProfileSnapshot } from '../domain/profile-snapshot.js';
 
@@ -56,7 +60,37 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
     private readonly log: (event: Record<string, unknown>) => void,
   ) {}
 
-  async loadFacts(applicationId: string): Promise<ApplicationFacts | null> {
+  async loadHead(applicationId: Uuid): Promise<BlueprintHead | null> {
+    const r = await this.db
+      .selectFrom('apps.application as a')
+      .select([
+        'a.id',
+        'a.order_id',
+        'a.order_item_id',
+        'a.status',
+        'a.priced_profile_version',
+        sql<boolean>`a.matched_profile_snapshot_json IS NOT NULL AND jsonb_typeof(a.matched_profile_snapshot_json) = 'object'`.as(
+          'has_snapshot',
+        ),
+        sql<number | null>`(a.matched_profile_snapshot_json ->> 'profile_version')::int`.as(
+          'profile_version',
+        ),
+      ])
+      .where('a.id', '=', applicationId)
+      .executeTakeFirst();
+    if (r === undefined) return null;
+    return {
+      applicationId: toUuid(r.id),
+      orderId: toUuid(r.order_id),
+      orderItemId: toUuid(r.order_item_id),
+      status: parseApplicationStatus(r.status),
+      hasSnapshot: r.has_snapshot,
+      profileVersion: r.profile_version,
+      pricedProfileVersion: r.priced_profile_version,
+    };
+  }
+
+  async loadFacts(applicationId: Uuid): Promise<ApplicationFacts | null> {
     const r = await this.db
       .selectFrom('apps.application as a')
       .select([
@@ -78,11 +112,11 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
     if (r === undefined) return null;
     const snap = r.matched_profile_snapshot_json;
     return {
-      id: r.id,
+      id: toUuid(r.id),
       applicantId: r.applicant_id,
-      orderId: r.order_id,
-      orderItemId: r.order_item_id,
-      status: r.status,
+      orderId: toUuid(r.order_id),
+      orderItemId: toUuid(r.order_item_id),
+      status: parseApplicationStatus(r.status),
       programId: r.program_id,
       specId: r.program_season_spec_id,
       admissionSeason: r.admission_season,
@@ -144,7 +178,7 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
     compositeKey: string,
     versionsHash: string,
     compilerVersion: number,
-  ): Promise<{ id: string; payload: BlueprintPayload } | null> {
+  ): Promise<{ id: Uuid; payload: BlueprintPayload } | null> {
     const r = await this.db
       .selectFrom('apps.compiled_blueprint')
       .select(['id', 'payload_json'])
@@ -152,10 +186,12 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
       .where('wiki_versions_hash', '=', versionsHash)
       .where('compiler_version', '=', compilerVersion)
       .executeTakeFirst();
-    return r === undefined ? null : { id: r.id, payload: r.payload_json as unknown as BlueprintPayload };
+    return r === undefined
+      ? null
+      : { id: toUuid(r.id), payload: r.payload_json as unknown as BlueprintPayload };
   }
 
-  async persistBlueprint(artifact: BlueprintArtifact, specId: string, originRuleId: string): Promise<string> {
+  async persistBlueprint(artifact: BlueprintArtifact, specId: string, originRuleId: string): Promise<Uuid> {
     await this.db
       .insertInto('apps.compiled_blueprint')
       .values({
@@ -177,10 +213,10 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
       .where('wiki_versions_hash', '=', artifact.versionsHash)
       .where('compiler_version', '=', artifact.compilerVersion)
       .executeTakeFirstOrThrow();
-    return row.id;
+    return toUuid(row.id);
   }
 
-  async linkBlueprint(applicationId: string, blueprintId: string): Promise<void> {
+  async linkBlueprint(applicationId: Uuid, blueprintId: Uuid): Promise<void> {
     await this.db
       .updateTable('apps.application')
       .set({ compiled_blueprint_id: blueprintId, updated_at: sql`now()` })
@@ -189,7 +225,7 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
       .execute();
   }
 
-  async recordIneligibleReasons(applicationId: string, reasons: readonly string[]): Promise<void> {
+  async recordIneligibleReasons(applicationId: Uuid, reasons: readonly string[]): Promise<void> {
     await this.db
       .updateTable('apps.application')
       .set({ eligibility_reasons_json: JSON.stringify(reasons) })
@@ -198,7 +234,7 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
       .execute();
   }
 
-  async markOpsReview(applicationId: string): Promise<OpsReviewMove> {
+  async markOpsReview(applicationId: Uuid): Promise<OpsReviewMove> {
     const moved = await this.db
       .updateTable('apps.application')
       .set({ status: 'OPS_REVIEW_REQ', updated_at: sql`now()` })
@@ -212,10 +248,19 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
       .select('status')
       .where('id', '=', applicationId)
       .executeTakeFirst();
-    return { moved: false, status: now?.status ?? 'MISSING' };
+    return { moved: false, status: now === undefined ? 'MISSING' : parseApplicationStatus(now.status) };
   }
 
-  async scheduleConsolidatedNotice(orderId: string, runAt: Date): Promise<void> {
+  async scheduleColdEscalation(applicationId: Uuid, runAt: Date): Promise<void> {
+    await scheduleTimerIn(this.db, this.ids, {
+      kind: 'BLUEPRINT_COLD_ESCALATE',
+      dedupeKey: `cold-stall:${applicationId}`,
+      targetId: applicationId,
+      runAt,
+    });
+  }
+
+  async scheduleConsolidatedNotice(orderId: Uuid, runAt: Date): Promise<void> {
     await scheduleTimerIn(this.db, this.ids, {
       kind: 'BLUEPRINT_CONSOLIDATE_3M',
       dedupeKey: `blueprint-consolidate:${orderId}`,
@@ -230,7 +275,7 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
    * FAILED released its claim (`recordFailure` clears `claimed_at`) but left `_attempts` in the payload (TECH_CONSULT-13 MEDIUM-B):
    * it may already have started the notice workflow with the applications it saw, so such a timer is as lost as a claimed one.
    */
-  async cancelConsolidatedNotice(orderId: string): Promise<ConsolidatedCancel> {
+  async cancelConsolidatedNotice(orderId: Uuid): Promise<ConsolidatedCancel> {
     const key = `blueprint-consolidate:${orderId}`;
     const won = await this.db
       .updateTable('apps.due_timer')
@@ -260,7 +305,7 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
       : 'LOST';
   }
 
-  async siblings(orderId: string): Promise<OrderSiblingState> {
+  async siblings(orderId: Uuid): Promise<OrderSiblingState> {
     const [apps, timer] = await Promise.all([
       this.db
         .selectFrom('apps.application')
@@ -281,15 +326,17 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
     return {
       total: apps.length,
       settled: apps.filter((a) => a.status !== 'PAID_RESOLVING_REQ').length,
-      ready: apps.filter((a) => (READY_STATUSES as readonly string[]).includes(a.status)).map((a) => a.id),
+      ready: apps
+        .filter((a) => (READY_STATUSES as readonly string[]).includes(a.status))
+        .map((a) => toUuid(a.id)),
       consolidatedTimerFired:
         timer?.fired_at != null || timer?.claimed_at != null || timer?.attempted === true,
     };
   }
 
   async applyEligible(args: {
-    readonly applicationId: string;
-    readonly blueprintId: string;
+    readonly applicationId: Uuid;
+    readonly blueprintId: Uuid;
     readonly verdict: 'ELIGIBLE' | 'ELIGIBLE_WITH_CONDITIONS';
     readonly conditions: readonly string[];
   }): Promise<ApplyOutcome> {
@@ -303,8 +350,8 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
   private async applyIn(
     trx: Trx,
     args: {
-      readonly applicationId: string;
-      readonly blueprintId: string;
+      readonly applicationId: Uuid;
+      readonly blueprintId: Uuid;
       readonly verdict: 'ELIGIBLE' | 'ELIGIBLE_WITH_CONDITIONS';
       readonly conditions: readonly string[];
     },
@@ -317,7 +364,10 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
       .forUpdate()
       .executeTakeFirst();
     if (app === undefined || app.status !== 'PAID_RESOLVING_REQ')
-      return { kind: 'NOT_RESOLVING', status: app?.status ?? 'MISSING' };
+      return {
+        kind: 'NOT_RESOLVING',
+        status: app === undefined ? 'MISSING' : parseApplicationStatus(app.status),
+      };
     const blueprint = await trx
       .selectFrom('apps.compiled_blueprint')
       .select('payload_json')
@@ -332,6 +382,13 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
     // slot groups in ascending requirement_code: the same order in every sibling WF-02, so none can deadlock
     for (const item of draft) await this.mergeItem(trx, app.applicant_id, app.id, item, deadline);
     await this.relinkDocuments(trx, app.applicant_id, app.id, draft, asOf);
+    // the waiver reads the blueprint through the application row: bind it first (the update below states the rest)
+    await trx
+      .updateTable('apps.application')
+      .set({ compiled_blueprint_id: args.blueprintId })
+      .where('id', '=', app.id)
+      .execute();
+    await applyTranslationWaiverIn(trx, [app.id]);
 
     const open = await countOpenMandatoryIn(trx, app.id);
     const status = open === 0 ? 'READY_TO_SUBMIT' : 'COLLECTING_DOCS';
@@ -339,7 +396,6 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
       .updateTable('apps.application')
       .set({
         status,
-        compiled_blueprint_id: args.blueprintId,
         eligibility_verdict: args.verdict,
         eligibility_reasons_json: JSON.stringify(args.conditions),
         portal_url: payload.portal.portal_url,
@@ -450,17 +506,16 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
         .where('requirement_code', '=', item.requirement_code)
         .executeTakeFirstOrThrow();
       const strictest = parseConstraints(group.strictest_constraints_json);
+      // the vault says what its documents are: a validated document with a clean blob, its size, mime, expiry and page count (architect M-C1 C1 F-E)
       const docs = await trx
-        .selectFrom('vault.document')
-        .select(['id', 'size_bytes', 'mime', 'report_json', 'expires_on'])
+        .selectFrom('vault.document_checklist_facts_v')
+        .select(['document_id', 'size_bytes', 'mime', 'pages', 'expires_on'])
         .where('slot_group_id', '=', group.id)
-        .where('validation_status', '=', 'VALIDATED')
-        .where('clean_blob', 'is not', null)
         .orderBy('created_at', 'desc')
         .execute();
-      const facts = new Map(docs.map((d) => [d.id, documentFacts(d)]));
+      const facts = new Map(docs.map((d) => [d.document_id ?? '', documentFacts(d)]));
       const best = docs.find((d) =>
-        documentSatisfies(facts.get(d.id) as StoredDocumentFacts, strictest, asOf.getTime()),
+        documentSatisfies(facts.get(d.document_id ?? '') as StoredDocumentFacts, strictest, asOf.getTime()),
       );
       const items = await trx
         .selectFrom('apps.checklist_item')
@@ -483,8 +538,9 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
           (it.application_id !== applicationId && it.linked_document_id !== null)
         )
           continue;
-        if (best !== undefined) await this.setItem(trx, it.id, 'VALIDATED', best.id);
-        else if (docs[0] !== undefined) await this.setItem(trx, it.id, 'NEEDS_REVISION', docs[0].id);
+        if (best?.document_id != null) await this.setItem(trx, it.id, 'VALIDATED', best.document_id);
+        else if (docs[0]?.document_id != null)
+          await this.setItem(trx, it.id, 'NEEDS_REVISION', docs[0].document_id);
       }
     }
   }
@@ -507,20 +563,17 @@ function parseConstraints(raw: unknown): Constraints {
   return parsed.success ? parsed.data : {};
 }
 
+/** `pages` is the view's NUMERIC (a string over the wire): `Number()`, and only when the report really carried a number. */
 function documentFacts(d: {
-  size_bytes: string | number | bigint;
-  mime: string;
-  report_json: unknown;
+  size_bytes: string | number | bigint | null;
+  mime: string | null;
+  pages: string | number | null;
   expires_on: string | Date | null;
 }): StoredDocumentFacts {
-  const report =
-    typeof d.report_json === 'object' && d.report_json !== null
-      ? (d.report_json as Record<string, unknown>)
-      : {};
   return {
     sizeBytes: Number(d.size_bytes),
-    mime: d.mime,
-    pages: typeof report['pages'] === 'number' ? report['pages'] : undefined,
+    mime: d.mime ?? '',
+    pages: d.pages === null ? undefined : Number(d.pages),
     expiresOn:
       d.expires_on === null
         ? undefined

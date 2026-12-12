@@ -1,0 +1,185 @@
+// Rollback preflights (ENG-T6 TECH_CONSULT-18 5 / 18a R-C): a registry of read-only checks that must pass before `dbmate rollback`
+// reverses a given migration. A migration is never edited after it has shipped, so the guard against a destructive `down` lives
+// here, keyed by the migration VERSION, and `scripts/db.mjs` runs it for `rollback`, `verify` and `rollback-check`.
+//
+// A later migration registers its own check here (it never adds a guard to its `down`). A check returns `undefined` when the
+// rollback is safe, or a refusal `{ code, detail }` whose detail carries counts only (never a composite key: those encode
+// citizenship and diploma).
+
+/**
+ * 0016 (`2026120700016`, T5 M-C): its `down` restores `UNIQUE (composite_key, wiki_versions_hash)`. A blueprint compiled at two
+ * compiler versions (the same key and hash) then violates it (SQLSTATE 23505), so the rollback is refused while an older row of
+ * such a pair is still referenced by an application (the newer artifact would have to replace it silently).
+ */
+export const CHECK_0016_SQL = `SELECT count(*) FROM (
+  SELECT c.composite_key, c.wiki_versions_hash, count(*) AS blocking
+    FROM apps.compiled_blueprint c
+   WHERE EXISTS (SELECT 1 FROM apps.application a WHERE a.compiled_blueprint_id = c.id)
+     AND EXISTS (SELECT 1 FROM apps.compiled_blueprint n
+                  WHERE n.composite_key = c.composite_key AND n.wiki_versions_hash = c.wiki_versions_hash
+                    AND (c.compiler_version, c.id) < (n.compiler_version, n.id))
+   GROUP BY 1, 2) blocked`;
+
+function check0016(psql, database) {
+  const groups = Number(psql(database, CHECK_0016_SQL));
+  if (groups === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0016_DUPLICATE_BLUEPRINT_KEY',
+    detail: `${groups} (composite_key, wiki_versions_hash) group(s) have an older compiler version still referenced by an application`,
+  };
+}
+
+/**
+ * 0017 (`2026120800017`, T6 M-A1, TC-20 1.P): its `down` drops msg/ops/tel/fb and the T6 columns. It is refused while irreversible
+ * or append-only state exists: exports pending erasure, promo restorations, CB04 revisions, T6 ledger rows, live T6 timers, and any row of
+ * the append-only audit tables (ops.admin_audit_log, wiki.human_edit_receipt, econ.breaker_event). Counts only.
+ */
+export const CHECK_0017_QUERIES = [
+  [
+    'EXPORTS_PENDING_ERASURE',
+    "SELECT (SELECT count(*) FROM vault.handover_export) + (SELECT count(*) FROM vault.blob_erasure_queue WHERE bucket = 'exports')",
+  ],
+  ['PROMO_RESTORATIONS', 'SELECT count(*) FROM commerce.credit_ledger WHERE origin_root_id IS NOT NULL'],
+  [
+    'CB04_REVISIONS',
+    "SELECT count(*) FROM wiki.node_revision WHERE quarantine_reason_code = 'CB04_REFUND_SIGNAL'",
+  ],
+  [
+    'T6_LEDGER_ROWS',
+    "SELECT count(*) FROM econ.ai_usage_ledger WHERE subsystem = 'FEEDBACK_CLUSTERING' OR outcome = 'HEDGE_CANCELLED'",
+  ],
+  [
+    'LIVE_T6_TIMERS',
+    "SELECT count(*) FROM apps.due_timer WHERE kind IN ('VOICE_SESSION_TIMEOUT','SCENARIO_A_AUTO_RESOLVE_14D','VAULT_PURGE_WARNING_7D','VAULT_PURGE_DUE','BLUEPRINT_COLD_ESCALATE','HANDOVER_EXPORT_EXPIRE') AND fired_at IS NULL AND cancelled_at IS NULL",
+  ],
+  ['ADMIN_AUDIT_LOG_ROWS', 'SELECT count(*) FROM ops.admin_audit_log'],
+  ['HUMAN_EDIT_RECEIPT_ROWS', 'SELECT count(*) FROM wiki.human_edit_receipt'],
+  ['BREAKER_EVENT_ROWS', 'SELECT count(*) FROM econ.breaker_event'],
+];
+
+function check0017(psql, database) {
+  const hits = CHECK_0017_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0017_T6_STATE_EXISTS',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
+/**
+ * 0018 (`2026120800018`, T6 M-A3, TC-20 1.P): its `down` drops the refund-approval request table (an append-only approval record), the
+ * correction requests and the AWAITING_APPROVAL status. It is refused while any of that state exists. Counts only.
+ */
+export const CHECK_0018_QUERIES = [
+  ['REFUND_APPROVAL_REQUESTS', 'SELECT count(*) FROM commerce.refund_approval_request'],
+  ['DOCUMENT_CORRECTION_REQUESTS', 'SELECT count(*) FROM apps.document_correction_request'],
+  [
+    'AWAITING_APPROVAL_OBLIGATIONS',
+    "SELECT count(*) FROM commerce.settlement_obligation WHERE status = 'AWAITING_APPROVAL'",
+  ],
+];
+
+function check0018(psql, database) {
+  const hits = CHECK_0018_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0018_REFUND_APPROVAL_STATE_EXISTS',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
+/**
+ * 0021 (`2026121000021`, T6 M-C2a cycle 2): its `down` drops the founder's permission history and the retained WebAuthn assertions (evidence for the
+ * independent re-verification) and restores the 3-role approver CHECK. It is refused while any of that state exists (the `down` itself raises the same
+ * three conditions, so a `dbmate rollback` run outside `scripts/db.mjs` cannot lose them either). Counts only.
+ */
+export const CHECK_0021_QUERIES = [
+  ['ROLE_PERMISSION_CHANGES', 'SELECT count(*) FROM ops.role_permission_change'],
+  ['WEBAUTHN_ASSERTIONS', 'SELECT count(*) FROM ops.admin_webauthn_assertion'],
+  [
+    'APPROVER_ROLES_OUTSIDE_THE_0018_SET',
+    "SELECT count(*) FROM commerce.refund_approval_request WHERE approver_role IN ('STUDENT_SUPPORT', 'WIKI_EDITOR')",
+  ],
+];
+
+function check0021(psql, database) {
+  const hits = CHECK_0021_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0021_RBAC_OR_STEP_UP_EVIDENCE_EXISTS',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
+/**
+ * 0022 (`2026121000022`, T6 M-C2b): its `down` drops `wiki.crawl_run`, narrows the curator-request and receipt CHECKs and drops `allowlist.active` (which
+ * would silently re-allow a host an admin denied). It is refused while any of that state exists (the `down` raises the same conditions). Counts only.
+ */
+export const CHECK_0022_QUERIES = [
+  ['CRAWL_RUNS', 'SELECT count(*) FROM wiki.crawl_run'],
+  [
+    'OPTION_B_REQUESTS',
+    "SELECT count(*) FROM apps.wiki_curator_request WHERE kind IN ('ALLOWLIST_UPSERT', 'CRAWL_TARGET_UPSERT', 'CRAWL_RUN_TRIGGER', 'SEASONAL_BUILD_TRIGGER')",
+  ],
+  [
+    'OPTION_B_RECEIPTS',
+    "SELECT count(*) FROM wiki.human_edit_receipt WHERE action IN ('ALLOWLIST_UPSERT', 'CRAWL_TARGET_UPSERT', 'CRAWL_RUN_TRIGGER', 'SEASONAL_BUILD_TRIGGER')",
+  ],
+  ['DEACTIVATED_ALLOWLIST_HOSTS', 'SELECT count(*) FROM wiki.official_domain_allowlist WHERE NOT active'],
+  [
+    'BOUND_CRAWL_TARGETS',
+    'SELECT count(*) FROM wiki.crawl_target WHERE bound_layer IS NOT NULL OR season IS NOT NULL',
+  ],
+];
+
+function check0022(psql, database) {
+  const hits = CHECK_0022_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0022_CRAWLER_ADMIN_STATE_EXISTS',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
+/**
+ * 0023 (`2026121200023`, T6 M-C3 part 2): its `down` drops `ops.webauthn_assertion_verdict`, the append-only record of what the independent auditor concluded about each stored
+ * admin assertion. It is refused while a verdict exists (the `down` raises the same condition): the audit evidence is never dropped silently. Counts only.
+ */
+export const CHECK_0023_QUERIES = [
+  ['ASSERTION_VERDICTS', 'SELECT count(*) FROM ops.webauthn_assertion_verdict'],
+];
+
+function check0023(psql, database) {
+  const hits = CHECK_0023_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0023_ASSERTION_VERDICTS_EXIST',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
+/** Migration version (the filename prefix) -> check. */
+export const PREFLIGHTS = {
+  2026120700016: check0016,
+  2026120800017: check0017,
+  2026120800018: check0018,
+  2026121000021: check0021,
+  2026121000022: check0022,
+  2026121200023: check0023,
+};
+
+/** `undefined` when the rollback of `version` may proceed (no check registered, or the check passed). */
+export function runPreflight(psql, database, version) {
+  const check = PREFLIGHTS[version];
+  return check === undefined ? undefined : check(psql, database);
+}

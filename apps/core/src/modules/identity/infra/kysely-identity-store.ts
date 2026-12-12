@@ -1,7 +1,8 @@
+import { toKysely, type TxScope } from '@prometheus/db';
 import type { ConsentKind, Locale, OidcProvider } from '@prometheus/contracts';
 import { pgErrorCode, runSerializable, runTx, type Database } from '@prometheus/db';
 import type { IdGen } from '@prometheus/kernel';
-import { sql, type Selectable, type Transaction } from 'kysely';
+import { sql, type Selectable } from 'kysely';
 import type { DB } from '@prometheus/db';
 import type {
   PendingDeletion,
@@ -432,6 +433,15 @@ export class KyselyIdentityStore implements IdentityStore {
     );
   }
 
+  async setAnalyticsOptOut(applicantId: string, optOut: boolean): Promise<boolean> {
+    const r = await this.db
+      .updateTable('identity.applicant')
+      .set({ analytics_opt_out: optOut })
+      .where('id', '=', applicantId)
+      .executeTakeFirst();
+    return Number(r.numUpdatedRows) > 0;
+  }
+
   async updateProfile(applicantId: string, patch: ProfilePatch): Promise<ApplicantRow | undefined> {
     const r = await this.db
       .updateTable('identity.applicant')
@@ -486,7 +496,8 @@ export class KyselyIdentityStore implements IdentityStore {
       .execute();
   }
 
-  async eraseIn(trx: Transaction<DB>, applicantId: string): Promise<boolean> {
+  async eraseIn(tx: TxScope, applicantId: string): Promise<boolean> {
+    const trx = toKysely(tx);
     await sql`
       DELETE FROM identity.email_otp_challenge
        WHERE email_canonical_hmac = (SELECT email_canonical_hmac FROM identity.applicant WHERE id = ${applicantId}::uuid)`.execute(
@@ -502,12 +513,14 @@ export class KyselyIdentityStore implements IdentityStore {
       .selectFrom('identity.applicant')
       .select(['id', 'first_deletion_requested_at'])
       .where('first_deletion_requested_at', 'is not', null)
+      // the cursor is a JS Date (millisecond precision) and `first_deletion_requested_at = now()` carries microseconds: ordering and
+      // comparing on the raw column would re-return the cursor row on the next page, so BOTH use the millisecond-truncated value
       .$if(after !== undefined, (qb) =>
         qb.where(
-          sql<boolean>`(first_deletion_requested_at, id) > (${after?.firstRequestedAt ?? null}::timestamptz, ${after?.applicantId ?? null}::uuid)`,
+          sql<boolean>`(date_trunc('milliseconds', first_deletion_requested_at), id) > (${after?.firstRequestedAt ?? null}::timestamptz, ${after?.applicantId ?? null}::uuid)`,
         ),
       )
-      .orderBy('first_deletion_requested_at')
+      .orderBy(sql`date_trunc('milliseconds', first_deletion_requested_at)`)
       .orderBy('id')
       .limit(limit)
       .execute();

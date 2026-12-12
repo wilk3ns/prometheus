@@ -3,6 +3,8 @@ import type { IdGen } from '@prometheus/kernel';
 import { sql, type Transaction } from 'kysely';
 import type { LineageHead } from '../domain/cfo-guards.js';
 import { guard1Violated } from '../domain/cfo-guards.js';
+import { asTxScope } from '@prometheus/db';
+import { incidentKey, type IncidentSinkPort } from '../../ops/index.js';
 import { creditTransitionIn, transitionPayoutsIn } from './credit-ledger.js';
 
 type Trx = Transaction<DB>;
@@ -32,6 +34,29 @@ export async function lineageHeadsIn(trx: Trx, originOrderId: string): Promise<L
     applicationStatus: r.app_status,
     scenarioAChoicePending: r.pending,
   }));
+}
+
+/**
+ * Guard 1 for one refunded item (ruling 3): the lineage is the item's stored `origin_order_id`. An item without one (a legacy row) cannot be
+ * evaluated: that is never silent, it is a P1 `CFO_GUARD_ORIGIN_MISSING` in the caller's transaction (architect M-A3b C2 L-4).
+ */
+export async function enforceItemCfoGuard1In(
+  trx: Trx,
+  ids: IdGen,
+  incidents: IncidentSinkPort,
+  item: { readonly id: string; readonly origin_order_id: string | null },
+  lockedOwners: ReadonlySet<string>,
+): Promise<number> {
+  if (item.origin_order_id === null) {
+    await incidents.raiseIn(asTxScope(trx), {
+      priority: 'P1',
+      category: 'CFO_GUARD_ORIGIN_MISSING',
+      dedupeKey: incidentKey('cfo-origin-missing', item.id),
+      summary: { itemId: item.id },
+    });
+    return 0;
+  }
+  return enforceCfoGuard1In(trx, ids, item.origin_order_id, lockedOwners);
 }
 
 /**

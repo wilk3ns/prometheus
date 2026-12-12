@@ -241,6 +241,120 @@ export async function connectAsOps(options: OpsConnectionOptions): Promise<Datab
 }
 
 /**
+ * What the ops-api login connector reads about the login (TC-21 B-5, architect M-C1 C1 section 3): the login holds `app_core` and `ops_api` WITH
+ * INHERIT TRUE, SET FALSE (its reads and the api_* wrapper EXECUTE come by inheritance, it can never SET ROLE to either) and NO membership of
+ * `ops_admin`: every ops_admin capability it needs is a migrator-owned SECURITY DEFINER wrapper that asserts the step-up in the transaction.
+ */
+export interface OpsApiLoginFacts {
+  readonly superuser: boolean;
+  readonly memberOfWikiWriter: boolean;
+  readonly inheritsAppCore: boolean;
+  readonly inheritsOpsApi: boolean;
+  readonly canSetAppCore: boolean;
+  readonly canSetOpsApi: boolean;
+  /** The DIRECT (login, ops_admin) grant: `undefined` = none (the only accepted value). */
+  readonly opsAdmin: { readonly inherit: boolean; readonly set: boolean } | undefined;
+}
+
+function assertApproverBase(user: string, f: OpsApiLoginFacts): void {
+  if (f.superuser) throw new OpsRoleError(`'${user}' is a superuser`);
+  if (f.memberOfWikiWriter) throw new OpsRoleError(`'${user}' must not be a member of wiki_writer`);
+  if (!f.inheritsAppCore || !f.inheritsOpsApi)
+    throw new OpsRoleError(`'${user}' must inherit app_core and ops_api (INHERIT TRUE)`);
+  if (f.canSetAppCore || f.canSetOpsApi)
+    throw new OpsRoleError(`'${user}' must not be able to SET ROLE app_core or ops_api (SET FALSE)`);
+}
+
+/** The ADMIN API's login (M-C2 reuses it): `ops_admin` must be ABSENT, so no code path of the API can ever SET ROLE to it. */
+export function assertOpsApiLoginFacts(user: string, f: OpsApiLoginFacts): void {
+  assertApproverBase(user, f);
+  if (f.opsAdmin !== undefined) throw new OpsRoleError(`'${user}' must not be a member of ops_admin`);
+}
+
+/** The ADMIN API's pool: a login with the memberships of `assertOpsApiLoginFacts`, verified before returning. */
+export function connectAsOpsApi(options: OpsConnectionOptions): Promise<Database> {
+  return connectApprover(options, assertOpsApiLoginFacts);
+}
+
+/**
+ * The admin-provisioning CLI's pool (`pnpm ops:admin`, TC-19 F-15): repo tooling, never a runtime path. It logs in as the LOGIN that may
+ * `SET ROLE migrator` (`migrator_local` locally, the IaC break-glass login in production) and does so on its one connection, so the migrator-owned
+ * `ops.enroll_admin_credential` / `ops.revoke_admin_credential` and the `ops.admin_user` writes are reachable here and nowhere else. Verified before
+ * returning: `current_user` must be `migrator`.
+ */
+export async function connectAsMigratorCli(options: OpsConnectionOptions): Promise<Database> {
+  if (['app_core', 'wiki_writer', 'ops_admin', 'ops_api_server'].includes(options.user))
+    throw new OpsRoleError(`'${options.user}' is not a provisioning login`);
+  const pool = createPool({
+    ...options,
+    maxConnections: 1,
+    applicationName: options.applicationName ?? 'ops-admin',
+  });
+  pool.on('connect', (client) => {
+    // queued ahead of every later query of this connection; a refusal shows up in the `current_user` check below
+    client.query('SET ROLE migrator').catch(() => undefined);
+  });
+  const db = new Kysely<DB>({ dialect: new PostgresDialect({ pool }) });
+  try {
+    const { rows } = await sql<{ current_user: string }>`SELECT current_user`.execute(db);
+    if (rows[0]?.current_user !== 'migrator')
+      throw new OpsRoleError(`'${options.user}' could not SET ROLE migrator`);
+    return db;
+  } catch (error) {
+    await db.destroy();
+    throw error;
+  }
+}
+
+/** Verified before returning, so a mis-granted credential can never approve with broader (or narrower) privileges than designed. */
+async function connectApprover(
+  options: OpsConnectionOptions,
+  assertFacts: (user: string, f: OpsApiLoginFacts) => void,
+): Promise<Database> {
+  if (options.user === 'app_core' || options.user === 'wiki_writer' || options.user === 'ops_admin') {
+    throw new OpsRoleError(`'${options.user}' is not an ops api login role`);
+  }
+  const pool = createPool({ ...options, applicationName: options.applicationName ?? 'ops-api' });
+  const db = new Kysely<DB>({ dialect: new PostgresDialect({ pool }) });
+  try {
+    const { rows } = await sql<{
+      super: boolean;
+      wiki: boolean;
+      inh_core: boolean;
+      inh_api: boolean;
+      set_core: boolean;
+      set_api: boolean;
+      adm: { inherit: boolean; set: boolean } | null;
+    }>`
+      SELECT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) AS super,
+             pg_catalog.pg_has_role(current_user, 'wiki_writer', 'MEMBER') AS wiki,
+             pg_catalog.pg_has_role(current_user, 'app_core', 'USAGE') AS inh_core,
+             pg_catalog.pg_has_role(current_user, 'ops_api', 'USAGE') AS inh_api,
+             pg_catalog.pg_has_role(current_user, 'app_core', 'SET') AS set_core,
+             pg_catalog.pg_has_role(current_user, 'ops_api', 'SET') AS set_api,
+             (SELECT jsonb_build_object('inherit', m.inherit_option, 'set', m.set_option) FROM pg_catalog.pg_auth_members m
+               WHERE m.roleid = 'ops_admin'::regrole AND m.member = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user)
+               LIMIT 1) AS adm`.execute(db);
+    const r = rows[0];
+    assertFacts(options.user, {
+      superuser: r?.super !== false,
+      memberOfWikiWriter: r?.wiki !== false,
+      inheritsAppCore: r?.inh_core === true,
+      inheritsOpsApi: r?.inh_api === true,
+      canSetAppCore: r?.set_core !== false,
+      canSetOpsApi: r?.set_api !== false,
+      opsAdmin: r?.adm == null ? undefined : r.adm,
+    });
+    await assertPostgresVersion(db);
+    await assertNoSessionTransactionTimeout(db);
+    return db;
+  } catch (error) {
+    await db.destroy();
+    throw error;
+  }
+}
+
+/**
  * Creates a Kysely instance that logs in as exactly `role` and verifies it (`current_user`) before
  * returning, so a mis-wired credential can never silently run with broader privileges.
  */
@@ -253,6 +367,68 @@ export async function connectAs(role: DbRole, options: DbConnectionOptions): Pro
     if (actual !== role) throw new DbRoleMismatchError(role, actual);
     await assertPostgresVersion(db);
     if (role === 'app_core') await assertNoSessionTransactionTimeout(db);
+    return db;
+  } catch (error) {
+    await db.destroy();
+    throw error;
+  }
+}
+
+export interface TelemetryLoginFacts {
+  readonly superuser: boolean;
+  readonly canSetTelemetryWriter: boolean;
+  readonly inheritsTelemetryWriter: boolean;
+  readonly memberOfAppCore: boolean;
+  readonly memberOfWikiWriter: boolean;
+  readonly memberOfOpsAdmin: boolean;
+}
+
+/**
+ * Pure half of the telemetry login check (TC-19 F-20): the drain's LOGIN role is not a superuser, may `SET ROLE telemetry_writer` but does
+ * NOT inherit it (the transaction wrapper sets it per unit of work), and belongs to no application or ops role.
+ */
+export function assertTelemetryLoginFacts(user: string, f: TelemetryLoginFacts): void {
+  if (f.superuser) throw new OpsRoleError(`'${user}' is a superuser`);
+  if (!f.canSetTelemetryWriter) throw new OpsRoleError(`'${user}' must be able to SET ROLE telemetry_writer`);
+  if (f.inheritsTelemetryWriter)
+    throw new OpsRoleError(`'${user}' inherits telemetry_writer; grant it WITH INHERIT FALSE, SET TRUE`);
+  if (f.memberOfAppCore || f.memberOfWikiWriter || f.memberOfOpsAdmin)
+    throw new OpsRoleError(`'${user}' must not be a member of app_core, wiki_writer or ops_admin`);
+}
+
+/** The telemetry drain's connection: a LOGIN role (`tel_ingest_login`) that reaches `telemetry_writer` only through `SET ROLE`. Verified before returning. */
+export async function connectAsTelemetryWriter(options: OpsConnectionOptions): Promise<Database> {
+  if (options.user === 'app_core' || options.user === 'wiki_writer' || options.user === 'telemetry_writer') {
+    throw new OpsRoleError(`'${options.user}' is not a telemetry login role`);
+  }
+  const pool = createPool({ ...options, applicationName: options.applicationName ?? 'telemetry-drain' });
+  const db = new Kysely<DB>({ dialect: new PostgresDialect({ pool }) });
+  try {
+    const { rows } = await sql<{
+      super: boolean;
+      can_set: boolean;
+      inherits: boolean;
+      app_core: boolean;
+      wiki_writer: boolean;
+      ops_admin: boolean;
+    }>`
+      SELECT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) AS super,
+             pg_catalog.pg_has_role(current_user, 'telemetry_writer', 'SET') AS can_set,
+             pg_catalog.pg_has_role(current_user, 'telemetry_writer', 'USAGE') AS inherits,
+             pg_catalog.pg_has_role(current_user, 'app_core', 'MEMBER') AS app_core,
+             pg_catalog.pg_has_role(current_user, 'wiki_writer', 'MEMBER') AS wiki_writer,
+             pg_catalog.pg_has_role(current_user, 'ops_admin', 'MEMBER') AS ops_admin`.execute(db);
+    const r = rows[0];
+    assertTelemetryLoginFacts(options.user, {
+      superuser: r?.super !== false,
+      canSetTelemetryWriter: r?.can_set === true,
+      inheritsTelemetryWriter: r?.inherits !== false,
+      memberOfAppCore: r?.app_core !== false,
+      memberOfWikiWriter: r?.wiki_writer !== false,
+      memberOfOpsAdmin: r?.ops_admin !== false,
+    });
+    await assertPostgresVersion(db);
+    await assertNoSessionTransactionTimeout(db);
     return db;
   } catch (error) {
     await db.destroy();

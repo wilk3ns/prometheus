@@ -9,7 +9,7 @@
   "scripts": {
     "build": "turbo run build",
     "typecheck": "turbo run typecheck",
-    "lint": "turbo run lint && pnpm run lint:deps && pnpm run format:check",
+    "lint": "turbo run lint && pnpm run lint:deps && pnpm run lint:fitness && pnpm run psl:verify && pnpm run format:check",
     "lint:deps": "depcruise --config .dependency-cruiser.cjs packages apps",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
@@ -17,6 +17,7 @@
     "test:it": "vitest run --project it",
     "db:migrate": "node scripts/db.mjs migrate",
     "db:rollback": "node scripts/db.mjs rollback",
+    "db:reset": "node scripts/db.mjs reset-local",
     "db:dev-roles": "node scripts/db.mjs dev-roles",
     "db:verify": "node scripts/db.mjs verify",
     "secrets:init-local": "node scripts/init-local-secrets.mjs",
@@ -31,7 +32,11 @@
     "soak": "node scripts/soak.mjs",
     "smoke:t4": "pnpm run build && node scripts/init-local-secrets.mjs && node scripts/with-local-env.mjs node --conditions=@prometheus/source --import tsx tests/e2e/smoke-t4.ts",
     "smoke:t5": "pnpm run build && node scripts/init-local-secrets.mjs && node scripts/with-local-env.mjs node --conditions=@prometheus/source --import tsx tests/e2e/smoke-t5.ts",
-    "smoke:t5:rekey": "node scripts/init-local-secrets.mjs && node scripts/with-local-env.mjs node --conditions=@prometheus/source --import tsx tests/e2e/smoke-t5.ts --rekey"
+    "smoke:t6": "pnpm run build && node scripts/init-local-secrets.mjs && node scripts/with-local-env.mjs node --conditions=@prometheus/source --import tsx tests/e2e/smoke-t6.ts",
+    "smoke:t5:rekey": "node scripts/init-local-secrets.mjs && node scripts/with-local-env.mjs node --conditions=@prometheus/source --import tsx tests/e2e/smoke-t5.ts --rekey",
+    "psl:update": "node --import tsx scripts/update-psl.ts",
+    "psl:verify": "node --import tsx scripts/psl-verify.ts",
+    "lint:fitness": "node scripts/fitness/telegram-no-getfile.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
