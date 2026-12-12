@@ -18,6 +18,7 @@ import {
 } from '../src/modules/econ/index.js';
 import { TicketIncidentSink, incidentKey } from '../src/modules/ops/index.js';
 import { allowAllLimiter } from './support/ops-api-it.js';
+import { fileClock, retireStateSince } from './support/it-isolation.js';
 import { releaseOneSql } from './support/refund-release.js';
 
 /**
@@ -49,6 +50,7 @@ const GREEN: BreakerInputsPort = {
 
 describe('[T6-M-C3][WF-15] breakers over the real database', () => {
   let db: Database;
+  let clock: string;
   const ids = createUuidV7Generator(systemClock);
   /** `kept`: orders (and their applicants) that a Scenario A request points at. A refund request is append-only by design (the trigger is never loosened by a test), so what it references stays. */
   const seeded = {
@@ -143,9 +145,14 @@ describe('[T6-M-C3][WF-15] breakers over the real database', () => {
       `DELETE FROM econ.breaker_event`,
       `UPDATE ops.system_feature_flag SET enabled = false, source = 'SEED' WHERE source = 'BREAKER'`,
     ]);
+    // a breaker page an earlier file's sweep left open would absorb this file's page into its digest
+    adminSql(
+      `UPDATE ops.discrepancy_ticket SET status = 'RESOLVED', resolved_at = now() WHERE dedupe_key LIKE 'breaker:%' AND status IN ('OPEN', 'IN_PROGRESS')`,
+    );
   };
 
   beforeAll(async () => {
+    clock = fileClock();
     db = await connectAs('app_core', itConnection('app_core'));
     resetBreakers();
   });
@@ -164,6 +171,7 @@ describe('[T6-M-C3][WF-15] breakers over the real database', () => {
       `DELETE FROM econ.ai_usage_ledger WHERE idempotency_key LIKE '${tag}-%'`,
       `DELETE FROM econ.channel_spend_daily WHERE channel = 'itmc3'`,
     ]);
+    retireStateSince(clock);
     await db?.destroy();
   });
 
