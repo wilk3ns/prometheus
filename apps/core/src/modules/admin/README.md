@@ -21,13 +21,17 @@ role-permission definers, which recompute the payload hash in SQL); the binding 
 
 ## Layout
 
-| Path                           | Role                                                                                                                                                       |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `domain/capabilities.ts`       | The 45-capability catalogue (docs/08 seed, ceilings), the locks L1-L9, `permissionChangeViolations`, `selfApproval`, the boot-check comparison. Pure.      |
-| `domain/permissions.ts`        | The route table (v2.4): a row names a CAPABILITY (a step-up row's capability is its action), never a role list; `mayCall` asks the live set of the caller. |
-| `app/capability-boot-check.ts` | The ops-api refuses to start when `ops.role_permission` (kind, default roles, ceiling) differs from the catalogue.                                         |
-| `app/action-runner.ts`         | The ONLY way a mutation runs: verify the signature, consume through the definer, the action, the audit row, one transaction.                               |
-| `infra/kysely-admin-store.ts`  | `readChallenge` (plain SELECT), `consumeChallenge` (the definer, in a SAVEPOINT, refusals as values), the live session with its capabilities.              |
+| Path                                | Role                                                                                                                                                       |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `domain/capabilities.ts`            | The 45-capability catalogue (docs/08 seed, ceilings), the locks L1-L9, `permissionChangeViolations`, `selfApproval`, the boot-check comparison. Pure.      |
+| `domain/permissions.ts`             | The route table (v2.4): a row names a CAPABILITY (a step-up row's capability is its action), never a role list; `mayCall` asks the live set of the caller. |
+| `app/capability-boot-check.ts`      | The ops-api refuses to start when `ops.role_permission` (kind, default roles, ceiling) differs from the catalogue.                                         |
+| `app/action-runner.ts`              | The ONLY way a mutation runs: verify the signature, consume through the definer, the action, the audit row, one transaction.                               |
+| `infra/kysely-admin-store.ts`       | `readChallenge` (plain SELECT), `consumeChallenge` (the definer, in a SAVEPOINT, refusals as values), the live session with its capabilities.              |
+| `domain/masking.ts`                 | The default face of a student in the 360 view (name, e-mail, phone, birth date). Pure; only a live break-glass grant lifts it (S and O, lock L3).          |
+| `app/resolution-ports.ts`           | The M3 ports (grant, 360 read model, document ops, profile, staff message, application actions, dispute unlock) the owning modules implement.              |
+| `app/break-glass-service.ts`        | The two break-glass openings, the masked 360 view and the grant-gated document read.                                                                       |
+| `app/manual-resolution-services.ts` | The document override, profile correction, staff message and the four application actions: each audited, none holds a table of another module.             |
 
 The role sets are founder-adjustable data. Disclosure levels and row-filter scopes stay fixed per role in code (the founder decides who may call a route, the
 code decides what each role sees). No cache: capabilities load with the session row on every request, and the database re-checks the live table at every
