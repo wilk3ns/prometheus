@@ -41,6 +41,14 @@ export function superuserUrl(database: string, env: NodeJS.ProcessEnv = process.
   return url.toString();
 }
 
+/** A refused or failed statement. `stderr` carries the server's own `ERROR:` text (what `psql` printed), which tests read to tell one refusal from another. */
+export class AdminSqlError extends Error {
+  override readonly name = 'AdminSqlError';
+  constructor(readonly stderr: string) {
+    super(stderr);
+  }
+}
+
 let bridge: { worker: Worker; flag: Int32Array; inbox: MessagePort } | undefined;
 
 function openBridge() {
@@ -67,7 +75,7 @@ function call(url: string, statement: string): string {
   const message = receiveMessageOnPort(inbox)?.message as
     { ok: true; text: string } | { ok: false; message: string } | undefined;
   if (message === undefined) throw new Error('adminSql worker answered without a message');
-  if (!message.ok) throw new Error(message.message);
+  if (!message.ok) throw new AdminSqlError(message.message);
   return message.text.trim();
 }
 
