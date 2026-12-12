@@ -514,6 +514,44 @@ function assertMc2bCrawlerAdmin(db) {
     fail('wiki.crawl_run has no state-machine guard trigger');
 }
 
+/** T6 M-C3 / 0023: the assertion verdict is append-only for everyone, only a non-ops-api login may write it, and the auditor's reads are exactly the evidence and the key columns. */
+function assertMc3AssertionVerdict(db) {
+  const fail = (msg) => {
+    throw new Error(`0023 assertion failed: ${msg}`);
+  };
+  const mutators = psql(
+    db,
+    `SELECT string_agg(r.rolname, ',') FROM pg_roles r
+      WHERE r.rolname IN ('app_core', 'wiki_writer', 'ops_api', 'ops_api_server', 'telemetry_writer')
+        AND (has_table_privilege(r.oid, 'ops.webauthn_assertion_verdict', 'UPDATE') OR has_table_privilege(r.oid, 'ops.webauthn_assertion_verdict', 'DELETE')
+             OR has_table_privilege(r.oid, 'ops.webauthn_assertion_verdict', 'TRUNCATE'))`,
+  );
+  if (mutators !== '' && mutators !== null)
+    fail(`${mutators} can UPDATE / DELETE / TRUNCATE ops.webauthn_assertion_verdict`);
+  if (
+    psql(
+      db,
+      `SELECT count(*) FROM pg_trigger WHERE tgrelid = 'ops.webauthn_assertion_verdict'::regclass AND NOT tgisinternal
+          AND tgname IN ('trg_awv_insert_guard', 'trg_awv_no_mut', 'trg_awv_no_trunc')`,
+    ) !== '3'
+  )
+    fail('ops.webauthn_assertion_verdict is missing one of its three guard triggers');
+  if (
+    psql(
+      db,
+      `SELECT has_table_privilege('app_core', 'ops.webauthn_assertion_verdict', 'INSERT') AND has_table_privilege('app_core', 'ops.admin_webauthn_assertion', 'SELECT')
+          AND has_column_privilege('app_core', 'ops.admin_credential', 'public_key_cose', 'SELECT')
+          AND NOT has_table_privilege('app_core', 'ops.admin_credential', 'SELECT')
+          AND NOT has_any_column_privilege('app_core', 'ops.admin_credential', 'INSERT,UPDATE')`,
+    ) !== 't'
+  )
+    fail('app_core must read the stored assertions and the credential key columns only, and INSERT verdicts');
+  if (
+    psql(db, "SELECT has_table_privilege('wiki_writer', 'ops.webauthn_assertion_verdict', 'INSERT')") !== 'f'
+  )
+    fail('wiki_writer can write ops.webauthn_assertion_verdict');
+}
+
 function assertMc2aHardening(db) {
   const fail = (msg) => {
     throw new Error(`0021 assertion failed: ${msg}`);
@@ -649,9 +687,11 @@ if (command === 'migrate' || command === 'reset-local') {
     assertStepUpWrappers(scratch);
     assertMc2aHardening(scratch);
     assertMc2bCrawlerAdmin(scratch);
+    assertMc3AssertionVerdict(scratch);
     const first = dumpSchema(scratch);
     // each of the newest migrations in turn: its down alone must leave EXACTLY the schema of the migrations before it (compared with a database migrated only that far)
     for (const [label, before, previous] of [
+      ['0023', '2026121200023', '0022'],
       ['0022', '2026121000022', '0021'],
       ['0021', '2026121000021', '0020'],
       ['0020', '2026121000020', '0019'],
@@ -684,7 +724,7 @@ if (command === 'migrate' || command === 'reset-local') {
       throw new Error(
         'the 0017 down did not restore commerce.credit_before_insert_guard / identity.snapshot_quota_tombstone_before_delete byte-for-byte',
       );
-    for (let i = 6; i < migrationCount(); i += 1) rollbackOne(scratch); // 0022, 0021, 0020, 0019, 0018 and 0017 are already down
+    for (let i = 7; i < migrationCount(); i += 1) rollbackOne(scratch); // 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
     const leftover = psql(
       scratch,
       `SELECT count(*) FROM pg_namespace WHERE nspname IN (${APP_SCHEMAS_SQL}, 'dbos_core') AND nspname <> 'public'`,

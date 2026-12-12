@@ -1859,6 +1859,21 @@ BEGIN RAISE EXCEPTION 'ADMIN_AUDIT_LOG_APPEND_ONLY' USING ERRCODE = '42501'; END
 
 
 --
+-- Name: guard_assertion_verdict_insert(); Type: FUNCTION; Schema: ops; Owner: -
+--
+
+CREATE FUNCTION ops.guard_assertion_verdict_insert() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF pg_catalog.pg_has_role(current_user, 'ops_api', 'USAGE') THEN
+    RAISE EXCEPTION 'VERDICT_WRITER_IS_NOT_AN_AUDITOR' USING ERRCODE = '42501'; END IF;
+  RETURN NEW;
+END $$;
+
+
+--
 -- Name: guard_break_glass_grant(); Type: FUNCTION; Schema: ops; Owner: -
 --
 
@@ -4288,6 +4303,22 @@ CREATE TABLE ops.system_feature_flag (
 
 
 --
+-- Name: webauthn_assertion_verdict; Type: TABLE; Schema: ops; Owner: -
+--
+
+CREATE TABLE ops.webauthn_assertion_verdict (
+    challenge_sha256 character(64) NOT NULL,
+    verdict text NOT NULL,
+    reason_code text NOT NULL,
+    checked_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chk_awv_reason CHECK (((verdict = 'PASS'::text) = (reason_code = 'SIGNATURE_VALID'::text))),
+    CONSTRAINT webauthn_assertion_verdict_challenge_sha256_check CHECK ((challenge_sha256 ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT webauthn_assertion_verdict_reason_code_check CHECK ((reason_code ~ '^[A-Z][A-Z0-9_]{2,63}$'::text)),
+    CONSTRAINT webauthn_assertion_verdict_verdict_check CHECK ((verdict = ANY (ARRAY['PASS'::text, 'FAIL'::text])))
+);
+
+
+--
 -- Name: schema_migrations; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -6297,6 +6328,14 @@ ALTER TABLE ONLY ops.sibling_card_override
 
 
 --
+-- Name: webauthn_assertion_verdict webauthn_assertion_verdict_pkey; Type: CONSTRAINT; Schema: ops; Owner: -
+--
+
+ALTER TABLE ONLY ops.webauthn_assertion_verdict
+    ADD CONSTRAINT webauthn_assertion_verdict_pkey PRIMARY KEY (challenge_sha256);
+
+
+--
 -- Name: schema_migrations schema_migrations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7130,6 +7169,13 @@ CREATE INDEX ix_awa_admin_time ON ops.admin_webauthn_assertion USING btree (admi
 
 
 --
+-- Name: ix_awv_fail; Type: INDEX; Schema: ops; Owner: -
+--
+
+CREATE INDEX ix_awv_fail ON ops.webauthn_assertion_verdict USING btree (checked_at DESC) WHERE (verdict = 'FAIL'::text);
+
+
+--
 -- Name: ix_break_glass_active; Type: INDEX; Schema: ops; Owner: -
 --
 
@@ -7729,6 +7775,27 @@ CREATE TRIGGER trg_awa_no_mut BEFORE DELETE OR UPDATE ON ops.admin_webauthn_asse
 --
 
 CREATE TRIGGER trg_awa_no_trunc BEFORE TRUNCATE ON ops.admin_webauthn_assertion FOR EACH STATEMENT EXECUTE FUNCTION ops.forbid_audit_mutation();
+
+
+--
+-- Name: webauthn_assertion_verdict trg_awv_insert_guard; Type: TRIGGER; Schema: ops; Owner: -
+--
+
+CREATE TRIGGER trg_awv_insert_guard BEFORE INSERT ON ops.webauthn_assertion_verdict FOR EACH ROW EXECUTE FUNCTION ops.guard_assertion_verdict_insert();
+
+
+--
+-- Name: webauthn_assertion_verdict trg_awv_no_mut; Type: TRIGGER; Schema: ops; Owner: -
+--
+
+CREATE TRIGGER trg_awv_no_mut BEFORE DELETE OR UPDATE ON ops.webauthn_assertion_verdict FOR EACH ROW EXECUTE FUNCTION ops.forbid_audit_mutation();
+
+
+--
+-- Name: webauthn_assertion_verdict trg_awv_no_trunc; Type: TRIGGER; Schema: ops; Owner: -
+--
+
+CREATE TRIGGER trg_awv_no_trunc BEFORE TRUNCATE ON ops.webauthn_assertion_verdict FOR EACH STATEMENT EXECUTE FUNCTION ops.forbid_audit_mutation();
 
 
 --
@@ -9255,6 +9322,13 @@ REVOKE ALL ON FUNCTION ops.forbid_audit_mutation() FROM PUBLIC;
 
 
 --
+-- Name: FUNCTION guard_assertion_verdict_insert(); Type: ACL; Schema: ops; Owner: -
+--
+
+REVOKE ALL ON FUNCTION ops.guard_assertion_verdict_insert() FROM PUBLIC;
+
+
+--
 -- Name: FUNCTION guard_break_glass_grant(); Type: ACL; Schema: ops; Owner: -
 --
 
@@ -10127,6 +10201,7 @@ GRANT SELECT ON TABLE ops.admin_credential TO ops_api;
 --
 
 GRANT SELECT(admin_user_id) ON TABLE ops.admin_credential TO wiki_writer;
+GRANT SELECT(admin_user_id) ON TABLE ops.admin_credential TO app_core;
 
 
 --
@@ -10134,6 +10209,7 @@ GRANT SELECT(admin_user_id) ON TABLE ops.admin_credential TO wiki_writer;
 --
 
 GRANT SELECT(credential_id) ON TABLE ops.admin_credential TO wiki_writer;
+GRANT SELECT(credential_id) ON TABLE ops.admin_credential TO app_core;
 
 
 --
@@ -10141,6 +10217,7 @@ GRANT SELECT(credential_id) ON TABLE ops.admin_credential TO wiki_writer;
 --
 
 GRANT SELECT(public_key_cose) ON TABLE ops.admin_credential TO wiki_writer;
+GRANT SELECT(public_key_cose) ON TABLE ops.admin_credential TO app_core;
 
 
 --
@@ -10148,6 +10225,7 @@ GRANT SELECT(public_key_cose) ON TABLE ops.admin_credential TO wiki_writer;
 --
 
 GRANT SELECT(revoked_at) ON TABLE ops.admin_credential TO wiki_writer;
+GRANT SELECT(revoked_at) ON TABLE ops.admin_credential TO app_core;
 
 
 --
@@ -10232,6 +10310,7 @@ GRANT UPDATE(last_login_at) ON TABLE ops.admin_user TO ops_api;
 --
 
 GRANT SELECT ON TABLE ops.admin_webauthn_assertion TO wiki_writer;
+GRANT SELECT ON TABLE ops.admin_webauthn_assertion TO app_core;
 
 
 --
@@ -10450,6 +10529,13 @@ GRANT UPDATE(reason) ON TABLE ops.system_feature_flag TO ops_api;
 --
 
 GRANT UPDATE(updated_at) ON TABLE ops.system_feature_flag TO ops_api;
+
+
+--
+-- Name: TABLE webauthn_assertion_verdict; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT SELECT,INSERT ON TABLE ops.webauthn_assertion_verdict TO app_core;
 
 
 --
@@ -10844,3 +10930,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026121000020
 -- 2026121000021
 -- 2026121000022
+-- 2026121200023

@@ -63,13 +63,16 @@ describe('[T6-M-C2b][G2][item 7] the 0022 down: guarded, exact, and re-appliable
       ],
       { encoding: 'utf8' },
     ).trim();
-  const through0021 = (): string => {
+  /** The migrations strictly before `bound` as a directory dbmate can run: 0022 is the newest migration of THIS scenario, 0023 comes after it. */
+  const migrationsBefore = (bound: string): string => {
     const dir = mkdtempSync(join(tmpdir(), 'mc2b-down-'));
-    for (const f of readdirSync(MIGRATIONS).filter((n) => n.endsWith('.sql') && n < '2026121000022'))
+    for (const f of readdirSync(MIGRATIONS).filter((n) => n.endsWith('.sql') && n < bound))
       copyFileSync(join(MIGRATIONS, f), join(dir, f));
     dirs.push(dir);
     return dir;
   };
+  const through0021 = (): string => migrationsBefore('2026121000022');
+  const through0022 = (): string => migrationsBefore('2026121200023');
 
   /** Everything 0022 replaces, widens or grants, in one deterministic text. */
   const snapshot = (): string =>
@@ -96,7 +99,7 @@ describe('[T6-M-C2b][G2][item 7] the 0022 down: guarded, exact, and re-appliable
     const up0021 = dbmate(through0021(), 'up');
     expect(up0021.status, up0021.out).toBe(0);
     const s0021 = snapshot();
-    const up0022 = dbmate(MIGRATIONS, 'up');
+    const up0022 = dbmate(through0022(), 'up');
     expect(up0022.status, up0022.out).toBe(0);
     const s0022 = snapshot();
     expect(s0022).not.toBe(s0021);
@@ -172,7 +175,7 @@ describe('[T6-M-C2b][G2][item 7] the 0022 down: guarded, exact, and re-appliable
     expect(snapshot()).toBe(s0021);
     expect(psql("SELECT count(*) FROM schema_migrations WHERE version = '2026121000022'")).toBe('0');
     // up -> down -> up: the migration applies again and lands on the very same objects
-    const again = dbmate(MIGRATIONS, 'up');
+    const again = dbmate(through0022(), 'up');
     expect(again.status, again.out).toBe(0);
     expect(snapshot()).toBe(s0022);
   }, 400_000);

@@ -149,6 +149,25 @@ function check0022(psql, database) {
   };
 }
 
+/**
+ * 0023 (`2026121200023`, T6 M-C3 part 2): its `down` drops `ops.webauthn_assertion_verdict`, the append-only record of what the independent auditor concluded about each stored
+ * admin assertion. It is refused while a verdict exists (the `down` raises the same condition): the audit evidence is never dropped silently. Counts only.
+ */
+export const CHECK_0023_QUERIES = [
+  ['ASSERTION_VERDICTS', 'SELECT count(*) FROM ops.webauthn_assertion_verdict'],
+];
+
+function check0023(psql, database) {
+  const hits = CHECK_0023_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0023_ASSERTION_VERDICTS_EXIST',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
 /** Migration version (the filename prefix) -> check. */
 export const PREFLIGHTS = {
   2026120700016: check0016,
@@ -156,6 +175,7 @@ export const PREFLIGHTS = {
   2026120800018: check0018,
   2026121000021: check0021,
   2026121000022: check0022,
+  2026121200023: check0023,
 };
 
 /** `undefined` when the rollback of `version` may proceed (no check registered, or the check passed). */

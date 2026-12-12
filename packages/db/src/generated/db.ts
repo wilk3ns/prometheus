@@ -1123,6 +1123,13 @@ export interface OpsSweepWatermark {
   watermark_at: Timestamp;
 }
 
+export interface OpsWebauthnAssertionVerdict {
+  challenge_sha256: string;
+  checked_at: Generated<Timestamp>;
+  reason_code: string;
+  verdict: string;
+}
+
 export interface TelAnalyticsSession {
   applicant_id: string | null;
   country_iso2: string | null;
@@ -1727,6 +1734,7 @@ export interface DB {
   "ops.sibling_card_override": OpsSiblingCardOverride;
   "ops.system_feature_flag": OpsSystemFeatureFlag;
   "ops.sweep_watermark": OpsSweepWatermark;
+  "ops.webauthn_assertion_verdict": OpsWebauthnAssertionVerdict;
   "tel.analytics_session": TelAnalyticsSession;
   "tel.experiment_assignment": TelExperimentAssignment;
   "tel.funnel_step_snapshot": TelFunnelStepSnapshot;
