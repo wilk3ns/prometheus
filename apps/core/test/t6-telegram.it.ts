@@ -775,6 +775,8 @@ describe('[T6-M-A2] Telegram bot channel', () => {
     };
     beforeEach(() => {
       adminSql(`UPDATE ops.discrepancy_ticket SET tg_alert_sent_at = now() WHERE tg_alert_sent_at IS NULL`);
+      // the page-rate buckets are global (five pages per ten minutes): pages other files sent a few minutes earlier (a fast run no longer spaces files by hours) would hold these back
+      adminSql(`DELETE FROM ops.alert_throttle_bucket`);
     });
 
     it('a new P1 pages the ops chat once with {priority, category, short id, count} and no summary text; a repeat rolls the count and does not page again; a P2 is not paged', async () => {
