@@ -18,6 +18,7 @@ import { KyselyMaterialBaselineReader, KyselyResolutionEvents } from '../src/mod
 import { TicketIncidentSink } from '../src/modules/ops/index.js';
 import { openHarness, type Harness, type Session } from './support/core-it.js';
 import { commerceIt } from './support/commerce-it.js';
+import { PERF_GATE, assertQuietHost } from './support/perf-gate.js';
 import { captureEvents } from './support/voice-it.js';
 import {
   SEASON,
@@ -213,7 +214,7 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
     expect(await mailCount(await emailOf(s.applicantId))).toBeGreaterThanOrEqual(1);
   });
 
-  it('[<=38ms] a warm Wiki hit resolves in at most 38 ms (min of 5 batch p95s <= 38 ms; max batch p95 <= 50 ms; 5 batches of 40 warm runs, Valkey excluded) with zero econ.ai_usage_ledger rows', async () => {
+  it('[<=38ms] a warm Wiki hit resolves with zero econ.ai_usage_ledger rows; under PERF_GATE=1 on a quiet host in at most 38 ms (min of 5 batch p95s <= 38 ms; max batch p95 <= 50 ms; 5 batches of 40 warm runs, Valkey excluded)', async () => {
     const cat = await seed('perf');
     const { s, orderId } = await pay('wf02-perf', [cat]);
     const app = await leaves(s.applicantId);
@@ -247,9 +248,11 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
     });
     const io: DurableIo = { step: (_n, fn, ..._durable) => fn(), sleep: () => Promise.resolve() };
     const ledgerBefore = ledgerRows();
+    // default run: behaviour only (every warm run resolves to COLLECTING_DOCS and writes no AI ledger row); the 38 ms / 50 ms bounds are asserted under PERF_GATE=1 on a quiet host only (review MC2A M-8)
+    if (PERF_GATE) await assertQuietHost(() => sql`SELECT 1`.execute(db()));
     const WARMUP_RUNS = 5; // untimed, same warm state: batches follow without flushes (TC-24 3)
-    const BATCHES = 5;
-    const BATCH_SIZE = 40;
+    const BATCHES = PERF_GATE ? 5 : 1;
+    const BATCH_SIZE = PERF_GATE ? 40 : 8;
     const runs: number[] = [];
     for (let i = 0; i < WARMUP_RUNS + BATCHES * BATCH_SIZE; i += 1) {
       await sql`DELETE FROM apps.checklist_item WHERE application_id = ${app.id}::uuid`.execute(db());
@@ -281,8 +284,10 @@ describe('[T5-G4][WF-02] Blueprint Compiler', () => {
         max_sample_ms: +maxSample.toFixed(2),
       }),
     );
-    expect(gateMin).toBeLessThanOrEqual(38); // TC-18 1.5 / TC-24 1: 1.5 x the T5 measurement (25.65 ms); a miss on a quiet machine is a real regression for the architect, never widened locally
-    expect(maxBatch).toBeLessThanOrEqual(50); // TC-24 2: tail guard, not retryable
+    if (PERF_GATE) {
+      expect(gateMin).toBeLessThanOrEqual(38); // TC-18 1.5 / TC-24 1: 1.5 x the T5 measurement (25.65 ms); a miss on a quiet machine is a real regression for the architect, never widened locally
+      expect(maxBatch).toBeLessThanOrEqual(50); // TC-24 2: tail guard, not retryable
+    }
     expect(ledgerRows()).toBe(ledgerBefore);
   }, 120_000);
 

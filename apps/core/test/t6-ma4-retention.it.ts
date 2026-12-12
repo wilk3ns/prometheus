@@ -211,10 +211,13 @@ describe('[T6-M-A4][F-17] retention clock recompute', () => {
       );
     }
     asMigrator(`UPDATE ops.sweep_watermark SET watermark_at = now() - interval '1 hour'`);
+    const started = Number(
+      adminSql(`SELECT extract(epoch FROM watermark_at)::bigint FROM ops.sweep_watermark`),
+    );
     // limit 1 x 10 batches: the run walks 10 applicants and stops
     expect(await store().recomputeClocks(1, new Date())).toMatchObject({ batch: 10, wrapped: false });
     const watermark = adminSql(`SELECT extract(epoch FROM watermark_at)::bigint FROM ops.sweep_watermark`);
-    expect(Number(watermark)).toBeGreaterThan(Date.now() / 1000 - 3600 - 5);
+    expect(Number(watermark)).toBeGreaterThanOrEqual(started); // read back from the database itself: no host-clock margin to lose on a slow host
     // the next runs continue and one reaches the end
     let last = await store().recomputeClocks(100_000, new Date());
     expect(last.wrapped).toBe(true);

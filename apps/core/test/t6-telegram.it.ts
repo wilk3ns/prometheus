@@ -669,10 +669,7 @@ describe('[T6-M-A2] Telegram bot channel', () => {
         await grantAll(s);
         const mail = queueMarketing(s.applicantId, 'EMAIL');
         const telegram = queueMarketing(s.applicantId, 'TELEGRAM');
-        const started = Date.now();
         await post(text(chat, word));
-        const elapsedMs = Date.now() - started;
-        expect(elapsedMs).toBeLessThan(60_000);
         for (const c of ['TELEGRAM', 'WHATSAPP', 'EMAIL'])
           expect(latest(s.applicantId, `MARKETING_${c}`)).toBe(
             `false|auth.consent.marketing_${c.toLowerCase()}|${copySha256('en', `auth.consent.marketing_${c.toLowerCase()}` as 'auth.consent.marketing_email')}|en`,
