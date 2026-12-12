@@ -1,5 +1,6 @@
 import { ADMIN_ROLES, type AdminRole } from '@prometheus/contracts';
 import { adminSql } from '@prometheus/db/testing';
+import type { VaultBlobStorePort } from '@prometheus/infra-ports';
 import { ORIGIN, openOpsApiIt, type OpsApiIt, type TestAdmin, type VendorFactsFake } from './ops-api-it.js';
 
 /**
@@ -38,7 +39,7 @@ export interface RouteHarness {
 }
 
 export async function openRouteHarness(
-  overrides: { payments?: VendorFactsFake } = {},
+  overrides: { payments?: VendorFactsFake; blobs?: VaultBlobStorePort } = {},
 ): Promise<RouteHarness> {
   const it$ = await openOpsApiIt(overrides);
   const admins = new Map<AdminRole, TestAdmin>();

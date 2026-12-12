@@ -230,6 +230,19 @@ describe('[T6-M-C1] ops-api', () => {
     WIKI_QUARANTINES_LIST: readProbe(200),
     WIKI_SCHEMA_PROPOSALS_LIST: readProbe(200),
     PORTALS_HEALTH: readProbe(200),
+    // M-C3 P4: M3. The 360 of the fixture applicant is a 200 (masked) for S, O and SS; the document read without a grant is 403 BREAK_GLASS_REQUIRED for the two roles that may
+    // ask; the rest are step-up rows or bodies the strict schema refuses (400). Their effects have their own ITs (t6-mc3-p4-*).
+    APPLICANT_360: readProbe(200),
+    APPLICANT_PII_REVEAL: stepUpProbe('POST'),
+    DOCUMENT_BREAK_GLASS_OPEN: stepUpProbe('POST'),
+    DOCUMENT_BREAK_GLASS_GET: readProbe(403),
+    DOCUMENT_OVERRIDE: stepUpProbe('POST'),
+    APPLICANT_PROFILE_CORRECTION: stepUpProbe('POST'),
+    APPLICANT_MESSAGE: stepUpProbe('POST'),
+    APPLICATION_RESOLVE_OPS_REVIEW: stepUpProbe('POST'),
+    APPLICATION_UNLOCK_DISPUTE_SWAP: stepUpProbe('POST'),
+    APPLICATION_MARK_SUBMITTED: stepUpProbe('POST'),
+    CHECKLIST_ITEM_WAIVE: stepUpProbe('POST'),
   };
 
   describe('the canonical permission table', () => {

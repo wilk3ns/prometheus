@@ -142,7 +142,15 @@ describe('[T6-M-C1] the canonical permission table', () => {
     ],
     [
       'a grant on a read that is not always audited',
-      [bad({ id: 'A', method: 'GET', kind: 'READ', readAudit: 'FULL_ONLY', grant: 'DOCUMENT' })],
+      [
+        bad({
+          id: 'A',
+          method: 'GET',
+          kind: 'READ',
+          readAudit: 'FULL_ONLY',
+          grant: { kind: 'DOCUMENT', mode: 'REQUIRED' },
+        }),
+      ],
       /grant needs a READ with readAudit ALWAYS/,
     ],
   ])('refuses %s', (_name, table, pattern) => {

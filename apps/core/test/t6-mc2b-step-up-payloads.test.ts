@@ -41,6 +41,7 @@ const FIXTURES: Readonly<Record<StepUpActionName, Record<string, unknown>>> = {
     ticket_ref: null,
     payee_verified_same_as_payer: false,
   },
+  DOC_OVERRIDE: { document_id: UUID, decision: 'APPROVE', reason: REASON },
   FEEDBACK_COMMENT_REDACT: { event_id: UUID, reason: REASON },
   MANUAL_REFUND_REQUEST: {
     request_id: UUID,

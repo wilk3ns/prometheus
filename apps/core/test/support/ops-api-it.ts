@@ -10,7 +10,8 @@ import { SoftAuthenticator } from '@prometheus/infra-adapters/testing';
 import { SimpleWebAuthnVerifier } from '@prometheus/infra-adapters/webauthn';
 import type { RateLimitPort, WebAuthnRequestOptions } from '@prometheus/infra-ports';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
-import { auditIpHmac, composeMoneyOps } from '../../src/composition/ops-api.js';
+import { auditIpHmac, composeMoneyOps, composeResolutionOps } from '../../src/composition/ops-api.js';
+import { FieldDigester } from '../../src/modules/compliance/index.js';
 import { buildOpsApp, type BuiltOpsApp } from '../../src/http/ops-app.js';
 import {
   EnrollmentService,
@@ -27,7 +28,7 @@ import {
   type SecurityEvent,
 } from '../../src/modules/admin/index.js';
 import { KyselyRefundApprover, ObligationWriter } from '../../src/modules/commerce/index.js';
-import type { PaymentPort } from '@prometheus/infra-ports';
+import type { PaymentPort, VaultBlobStorePort } from '@prometheus/infra-ports';
 import { KyselyThreadTakeover } from '../../src/modules/msg/index.js';
 import { KyselyBreakerClear } from '../../src/modules/econ/index.js';
 import { TicketIncidentSink } from '../../src/modules/ops/index.js';
@@ -99,7 +100,7 @@ const noVendorFacts: VendorFactsFake = {
 };
 
 export async function openOpsApiIt(
-  overrides: { rateLimit?: RateLimitPort; payments?: VendorFactsFake } = {},
+  overrides: { rateLimit?: RateLimitPort; payments?: VendorFactsFake; blobs?: VaultBlobStorePort } = {},
 ): Promise<OpsApiIt> {
   execFileSync(process.execPath, [`${REPO}scripts/db.mjs`, 'dev-roles'], { env: process.env, stdio: 'pipe' });
   const conn = itConnection('app_core');
@@ -145,6 +146,14 @@ export async function openOpsApiIt(
     economics: new KyselyEconomicsReader(),
     tickets: new KyselyTicketStore(),
     studio: new KyselyStudioReader(),
+    ...composeResolutionOps({
+      db,
+      ids,
+      now: () => new Date(),
+      digester: new FieldDigester(secret('compliance_digest_key', 'it-digest-key-'.repeat(4))),
+      log: () => undefined,
+      ...(overrides.blobs === undefined ? {} : { blobs: overrides.blobs }),
+    }),
     money: composeMoneyOps({
       ids,
       incidents,

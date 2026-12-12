@@ -66,8 +66,8 @@ describe('[T6-M-C3][P3] economics step-up payloads', () => {
       expect(TicketCloseInput.safeParse({ note_code: bad }).success, bad).toBe(false);
   });
 
-  it('the six economics capabilities have a route now: none is pending, none is listed as without a route; DOC_OVERRIDE is the one step-up that still waits (P4)', () => {
-    expect(PENDING_STEP_UP_CAPABILITIES.map((c) => c.key)).toEqual(['DOC_OVERRIDE']);
+  it('the six economics capabilities have a route now: none is pending, none is listed as without a route; no step-up capability waits for a payload any more (DOC_OVERRIDE landed in P4)', () => {
+    expect(PENDING_STEP_UP_CAPABILITIES.map((c) => c.key)).toEqual([]);
     for (const key of [
       'MANUAL_REFUND_REQUEST',
       'SIBLING_CARD_OVERRIDE',
