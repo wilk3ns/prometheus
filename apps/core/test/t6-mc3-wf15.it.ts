@@ -51,6 +51,8 @@ const GREEN: BreakerInputsPort = {
 describe('[T6-M-C3][WF-15] breakers over the real database', () => {
   let db: Database;
   let clock: string;
+  /** The id of the CONTROL page of another file (see the state-machine test). */
+  let foreignPage: string | undefined;
   const ids = createUuidV7Generator(systemClock);
   /** `kept`: orders (and their applicants) that a Scenario A request points at. A refund request is append-only by design (the trigger is never loosened by a test), so what it references stays. */
   const seeded = {
@@ -172,6 +174,7 @@ describe('[T6-M-C3][WF-15] breakers over the real database', () => {
       `DELETE FROM econ.channel_spend_daily WHERE channel = 'itmc3'`,
     ]);
     retireStateSince(clock);
+    if (foreignPage !== undefined) adminSql(`DELETE FROM ops.discrepancy_ticket WHERE id = '${foreignPage}'`);
     await db?.destroy();
   });
 
@@ -438,6 +441,13 @@ describe('[T6-M-C3][WF-15] breakers over the real database', () => {
     const cb06 = (): string => q(`SELECT state FROM econ.breaker_state WHERE breaker_id = 'CB-06'`);
 
     it('YELLOW returns to GREEN by itself; RED trips its flag, pages P0 once and then stays RED whatever the numbers say', async () => {
+      // CONTROL: an earlier file's sweep left a RESOLVED page of this very key behind (a full run does: the core sweep of a harness that runs after the dispute ITs sees
+      // CB-06 RED); the assertions below count only what THIS file raised
+      foreignPage = randomUUID();
+      adminSql(
+        `INSERT INTO ops.discrepancy_ticket (id, priority, category, status, dedupe_key, summary_struct, created_at, resolved_at)
+           VALUES ('${foreignPage}', 'P0', 'BREAKER_TRIPPED', 'RESOLVED', '${incidentKey('breaker', 'CB-06', 'RED')}', '{}'::jsonb, now() - interval '1 hour', now() - interval '59 minutes')`,
+      );
       await scripted('YELLOW').run();
       expect(cb06()).toBe('YELLOW');
       await scripted('GREEN').run();
@@ -458,7 +468,7 @@ describe('[T6-M-C3][WF-15] breakers over the real database', () => {
       expect(pages()).toBe(1);
       expect(
         q(
-          `SELECT priority FROM ops.discrepancy_ticket WHERE dedupe_key = '${incidentKey('breaker', 'CB-06', 'RED')}'`,
+          `SELECT priority FROM ops.discrepancy_ticket WHERE dedupe_key = '${incidentKey('breaker', 'CB-06', 'RED')}' AND created_at >= '${clock}'::timestamptz`,
         ),
       ).toBe('P0');
       adminSql(
