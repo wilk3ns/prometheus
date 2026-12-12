@@ -1,26 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { SoftAuthenticator } from '@prometheus/infra-adapters/testing';
-import { ADMIN_ROLES, type AdminRole } from '@prometheus/contracts';
+import type { AdminRole } from '@prometheus/contracts';
 import { payloadSha256 } from '@prometheus/kernel';
-import {
-  ROOT,
-  adminQuery,
-  check,
-  expectStatus,
-  log,
-  run,
-  sleep,
-  step,
-  waitFor,
-  type Reply,
-} from './smoke-kit.js';
-import { OPS_ADMIN_CLI, OPS_ORIGIN, OpsApiProcess, opsAdminCliEnv, opsApi } from './smoke-ops.js';
-
-type CreationOptions = Parameters<SoftAuthenticator['register']>[0];
-type RequestOptions = Parameters<SoftAuthenticator['assert']>[0];
+import { ROOT, adminQuery, check, expectStatus, log, run, sleep, step, waitFor } from './smoke-kit.js';
+import { enrollAdmins, loginAdmins, stepUpAs, type SmokeAdmin } from './smoke-admins.js';
+import { OpsApiProcess, opsApi } from './smoke-ops.js';
 
 const CURATOR_CLI = `${ROOT}apps/wiki-curator/dist/cli.js`;
 const FIXTURE_ORIGIN = process.env['FIXTURE_SITES_ORIGIN'] ?? 'http://localhost:8088';
@@ -32,12 +15,6 @@ const SMOKE_EMAIL_DOMAIN = 'example.test';
 const BOUND_NODE = 'wut:bsc-cs-networks:2027-FALL';
 const SEASON = '2027-FALL';
 
-interface Admin {
-  readonly role: AdminRole;
-  readonly auth: SoftAuthenticator;
-  token: string;
-}
-
 /**
  * s8 (M-C2b, architect RBAC-CONFIGURABLE section 4 `8a`-`8e`, option-B memo section 4 G8 and G9): the founder-facing controls over two real processes (the
  * ops-api and the wiki-curator's `serve-requests`) and the real database. Part one is the permission table (`8a`-`8e`); part two is the crawler chain of G9 (an
@@ -45,8 +22,8 @@ interface Admin {
  * tampered-request controls (a changed payload is a REJECTED_STEP_UP and exactly one P1).
  */
 export async function stageS8(): Promise<void> {
-  const dir = mkdtempSync(join(tmpdir(), 'ops-s8-'));
-  const admins = new Map<AdminRole, Admin>();
+  const enrolled = enrollAdmins('s8');
+  const admins = enrolled.admins;
   const startedAt = adminQuery('SELECT now()');
   const ops = await OpsApiProcess.start(FIXTURE_ENV);
   const restore: string[] = [];
@@ -61,7 +38,7 @@ export async function stageS8(): Promise<void> {
   restore.push(
     `SET LOCAL ROLE migrator; UPDATE ops.system_feature_flag SET enabled = ${originalPaused === 't'} WHERE flag_key = 'crawler.paused'`,
   );
-  const as = (role: AdminRole): Admin => {
+  const as = (role: AdminRole): SmokeAdmin => {
     const a = admins.get(role);
     if (a === undefined) throw new Error(role);
     return a;
@@ -73,23 +50,13 @@ export async function stageS8(): Promise<void> {
     run(process.execPath, [CURATOR_CLI, 'serve-requests', '--once'], { ...process.env, ...FIXTURE_ENV });
 
   /** options (the preflight) then the route with the assertion. */
-  async function stepUp(
+  const stepUp = (
     role: AdminRole,
     method: string,
     path: string,
     action: string,
     payload: Record<string, unknown>,
-  ): Promise<{ status: number; body: Record<string, unknown>; stage: 'options' | 'route' }> {
-    const admin = as(role);
-    const options = await opsApi('POST', '/api/v1/admin/step-up/options', {
-      token: admin.token,
-      body: { action_type: action, payload },
-    });
-    if (options.status !== 200) return { status: options.status, body: options.body, stage: 'options' };
-    const assertion = admin.auth.assert(options.body as unknown as RequestOptions, OPS_ORIGIN);
-    const res: Reply = await opsApi(method, path, { token: admin.token, body: { payload, assertion } });
-    return { status: res.status, body: res.body, stage: 'route' };
-  }
+  ): ReturnType<typeof stepUpAs> => stepUpAs(as(role), method, path, action, payload);
   const queued = async (
     role: AdminRole,
     path: string,
@@ -116,68 +83,14 @@ export async function stageS8(): Promise<void> {
 
   try {
     await step(
-      's8.0 five admins (one per role): ops:admin create + enroll with soft authenticators, then dev roles',
+      's8.0 five admins (one per role) are enrolled: ops:admin create + enroll with soft authenticators, then dev roles',
       () => {
-        run(process.execPath, ['scripts/db.mjs', 'dev-roles']);
-        const env = opsAdminCliEnv();
-        const cli = (...args: string[]): string => run(process.execPath, [OPS_ADMIN_CLI, ...args], env);
-        for (const role of ADMIN_ROLES) {
-          const email = `smoke.s8.${role.toLowerCase()}.${randomUUID().slice(0, 8)}@${SMOKE_EMAIL_DOMAIN}`;
-          const auth = new SoftAuthenticator();
-          cli(
-            'create',
-            '--email',
-            email,
-            '--name',
-            `Smoke ${role}`,
-            '--role',
-            role,
-            '--reason',
-            'smoke stage s8 fixture',
-          );
-          const stateFile = join(dir, `${role}-state.json`);
-          cli('enroll-start', '--email', email, '--out', stateFile);
-          const state = JSON.parse(readFileSync(stateFile, 'utf8')) as { options: CreationOptions };
-          const responseFile = join(dir, `${role}-response.json`);
-          writeFileSync(responseFile, JSON.stringify(auth.register(state.options, OPS_ORIGIN)));
-          cli(
-            'enroll-finish',
-            '--state',
-            stateFile,
-            '--response',
-            responseFile,
-            '--reason',
-            'smoke stage s8 fixture',
-          );
-          admins.set(role, { role, auth, token: '' });
-        }
         check(admins.size === 5, 'all five roles are enrolled');
       },
     );
     await step('s8.1 start the ops-api (fixture exemption on) and log all five roles in', async () => {
       await ops.waitHealthy(30_000);
-      // the ops-api allows 10 ceremonies per minute per address and s7 has just used some: wait out a 429 instead of failing on the rate limit
-      const throttled = async (call: () => Promise<Reply>): Promise<Reply> => {
-        for (let attempt = 0; ; attempt += 1) {
-          const reply = await call();
-          if (reply.status !== 429 || attempt >= 8) return reply;
-          await sleep(10_000);
-        }
-      };
-      for (const admin of admins.values()) {
-        const options = expectStatus(
-          await throttled(() => opsApi('POST', '/api/v1/admin/auth/login/options')),
-          200,
-          'login options',
-        );
-        const assertion = admin.auth.assert(options.body as unknown as RequestOptions, OPS_ORIGIN);
-        const verify = expectStatus(
-          await throttled(() => opsApi('POST', '/api/v1/admin/auth/login/verify', { body: { assertion } })),
-          200,
-          'login',
-        );
-        admin.token = String(verify.body['access_token']);
-      }
+      await loginAdmins(admins);
     });
 
     // ---- 8a-8e: the permission table -------------------------------------------------------------------------------------------------------------------
@@ -603,7 +516,7 @@ export async function stageS8(): Promise<void> {
       log(`s8 cleanup: ${error instanceof Error ? error.message : String(error)}`);
     }
     ops.stop();
-    rmSync(dir, { recursive: true, force: true });
+    enrolled.cleanup();
     await sleep(300);
   }
 }
