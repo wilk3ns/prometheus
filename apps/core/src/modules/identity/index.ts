@@ -34,3 +34,4 @@ export { Es256AccessTokens, ACCESS_TOKEN_TTL_SECONDS } from './infra/jwt-es256.j
 export { identityRoutes, REFRESH_COOKIE, type SignedInHook } from './http/routes.js';
 export { authenticate, optionalApplicant, requireCompletedProfile, idempotency } from './http/middleware.js';
 export { PROFILE_GATE_EXEMPTIONS, isProfileGateExempt } from './http/profile-gate-exemptions.js';
+export { KyselyProfileCorrection } from './infra/admin/profile-correction.js';

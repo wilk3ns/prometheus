@@ -14,6 +14,39 @@ export {
   SettlementResolveService,
   SiblingHoldService,
 } from './app/order-ops-services.js';
+export {
+  Applicant360Service,
+  BreakGlassService,
+  DocumentBreakGlassService,
+} from './app/break-glass-service.js';
+export {
+  ApplicantMessageService,
+  ApplicationOpsService,
+  DocumentOverrideService,
+  ProfileCorrectionService,
+} from './app/manual-resolution-services.js';
+export { KyselyBreakGlassStore } from './infra/kysely-break-glass-store.js';
+export { KyselyApplicant360Reader } from './infra/kysely-applicant-360-reader.js';
+export {
+  ART9_ROLES,
+  type Applicant360Facts,
+  type Applicant360ReadPort,
+  type ApplicationActionOutcome,
+  type ApplicationOpsPort,
+  type BreakGlassPort,
+  type DisputeUnlockPort,
+  type DocumentFacts,
+  type DocumentLinkPort,
+  type DocumentOpsPort,
+  type DocumentOverrideOutcome,
+  type GrantTarget,
+  type HumanMessageOutcome,
+  type HumanMessagePort,
+  type LiveGrant,
+  type ProfileCorrectionOutcome,
+  type ProfileCorrectionPort,
+  type ResolutionPorts,
+} from './app/resolution-ports.js';
 export { StepUpPreflight } from './app/step-up-preflight.js';
 export { WikiRequestService } from './app/wiki-request-service.js';
 export type { CrawlerPolicyEnv } from '@prometheus/kernel';

@@ -9,6 +9,7 @@ import {
   RolePermissionSetPayload,
   RolePermissionsResetPayload,
 } from './admin-ops-actions.js';
+import { DocOverridePayload } from './admin-resolution-actions.js';
 import { ManualRefundPayload, PromoMintPayload, SiblingOverridePayload } from './admin-money-actions.js';
 import {
   WikiAllowlistUpsertPayload,
@@ -152,6 +153,12 @@ export const STEP_UP_ACTIONS = {
         .nullable(),
       payee_verified_same_as_payer: z.boolean(),
     }),
+  }),
+  /** Approve or refuse a document the pipeline parked for a human (docs/08 Module 3). Student Support may call it, but never on an Art. 9 document (lock L3, the row policy). */
+  DOC_OVERRIDE: defineAction({
+    defaultRoles: ['OPS_MANAGER', 'STUDENT_SUPPORT', 'SUPER_ADMIN'],
+    ceiling: EVERY_ROLE,
+    payload: DocOverridePayload,
   }),
   FEEDBACK_COMMENT_REDACT: defineAction({
     defaultRoles: SUPERVISOR_ROLES,

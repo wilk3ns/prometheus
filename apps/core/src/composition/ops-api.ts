@@ -4,10 +4,15 @@ import { connectAsOpsApi, type Database } from '@prometheus/db';
 import { SimpleWebAuthnVerifier } from '@prometheus/infra-adapters/webauthn';
 import { StripePayments } from '@prometheus/infra-adapters/stripe';
 import { ValkeyRateLimiter } from '@prometheus/infra-adapters/valkey';
-import type { PaymentPort, SecretsPort } from '@prometheus/infra-ports';
+import type { PaymentPort, SecretsPort, VaultBlobStorePort } from '@prometheus/infra-ports';
 import { createUuidV7Generator, systemClock, type IdGen } from '@prometheus/kernel';
 import { buildOpsApp, type BuiltOpsApp } from '../http/ops-app.js';
+import { KyselyApplicationOps, KyselyStage6Store } from '../modules/apps/index.js';
+import { FieldDigester } from '../modules/compliance/index.js';
+import { KyselyProfileCorrection } from '../modules/identity/index.js';
+import { KyselyDocumentAdmin, VaultDocumentLinks } from '../modules/vault/index.js';
 import {
+  KyselyDisputeUnlock,
   KyselyManualRefund,
   KyselyOrderOps,
   KyselyPromoMint,
@@ -27,19 +32,23 @@ import {
   KyselyAdminStore,
   KyselyCrawlerAdminReader,
   KyselyEconomicsReader,
+  KyselyApplicant360Reader,
+  KyselyBreakGlassStore,
   KyselyStudioReader,
   KyselyTicketStore,
   KyselyCuratorInbox,
   KyselyFlagStore,
   KyselyRolePermissionStore,
   RefusalCounters,
+  type BreakGlassPort,
   type MoneyOpsPorts,
+  type ResolutionPorts,
   type SecurityEvent,
   type SecurityEventSink,
 } from '../modules/admin/index.js';
 import { KyselyBreakerClear } from '../modules/econ/index.js';
 import { TicketIncidentSink, type IncidentSinkPort } from '../modules/ops/index.js';
-import { KyselyThreadTakeover } from '../modules/msg/index.js';
+import { KyselyHumanMessages, KyselyThreadTakeover } from '../modules/msg/index.js';
 
 export interface OpsApiRuntime extends BuiltOpsApp {
   readonly db: Database;
@@ -109,6 +118,33 @@ export function composeMoneyOps(d: {
 }
 
 /**
+ * The owning modules' side of the M3 routes (student 360, document override, profile correction, staff messages, application actions, dispute unlock), built ONCE for the process and
+ * for the integration tests. Each adapter runs INSIDE the admin transaction. `blobs` is the vault object store, when the process has one: without it the break-glass document
+ * view answers `download_url: null` (its facts are still audited and served). `digester` seals the Stage 6 attestation an operator's `mark-submitted` appends.
+ */
+export function composeResolutionOps(d: {
+  readonly db: Database;
+  readonly ids: IdGen;
+  readonly now: () => Date;
+  readonly digester: FieldDigester;
+  readonly log: (event: Record<string, unknown>) => void;
+  readonly blobs?: VaultBlobStorePort;
+}): { readonly resolution: ResolutionPorts; readonly grants: BreakGlassPort } {
+  return {
+    grants: new KyselyBreakGlassStore(),
+    resolution: {
+      view: new KyselyApplicant360Reader(),
+      documents: new KyselyDocumentAdmin(d.now),
+      documentLinks: d.blobs === undefined ? undefined : new VaultDocumentLinks(d.blobs),
+      profiles: new KyselyProfileCorrection(),
+      messages: new KyselyHumanMessages(d.ids),
+      applications: new KyselyApplicationOps(new KyselyStage6Store(d.db, d.ids, d.now, d.digester)),
+      disputes: new KyselyDisputeUnlock(d.log),
+    },
+  };
+}
+
+/**
  * Composition of the ops-api process (TC-19 F-04, `ops-server.ts`): its OWN pool as `ops_api_server` (verified at connect: it inherits `app_core`
  * and `ops_api`, holds NO `ops_admin` membership and is not a wiki_writer), the WebAuthn verifier, the Valkey rate limiter
  * and the `aud = 'ops'` session key. Nothing here is reachable from the public core's composition.
@@ -154,6 +190,13 @@ export async function openOpsApi(config: OpsApiConfig, secrets: SecretsPort): Pr
     economics: new KyselyEconomicsReader(),
     tickets: new KyselyTicketStore(),
     studio: new KyselyStudioReader(),
+    ...composeResolutionOps({
+      db,
+      ids,
+      now: () => clock.now(),
+      digester: new FieldDigester(await secrets.getSecret('compliance_digest_key')),
+      log: logLine,
+    }),
     money: composeMoneyOps({
       ids,
       incidents,

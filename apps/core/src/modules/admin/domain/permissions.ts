@@ -29,6 +29,19 @@ export type AdminHttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 export type Disclosure = 'FULL' | 'K5' | 'K5_NO_PII';
 export type RouteKind = 'CEREMONY' | 'READ' | 'MUTATION';
 
+export type GrantKind = 'APPLICANT_PII' | 'DOCUMENT';
+export interface GrantRequirement {
+  readonly kind: GrantKind;
+  readonly mode: 'UNMASKS' | 'REQUIRED';
+}
+/** The path parameter that names the target of each grant kind. */
+export const GRANT_PARAM: Readonly<Record<GrantKind, string>> = {
+  APPLICANT_PII: 'applicantId',
+  DOCUMENT: 'docId',
+};
+/** `ART9_MEDICAL_SUPER_OPS`: a GDPR Art. 9 (health) document is read and decided by SUPER_ADMIN and OPS_MANAGER only (lock L3). */
+export type RowPolicyId = 'ART9_MEDICAL_SUPER_OPS';
+
 export interface StepUpTarget {
   /** The payload field... */
   readonly field: string;
@@ -62,10 +75,13 @@ export interface AdminRouteDef {
   readonly readAudit?: 'NEVER' | 'FULL_ONLY' | 'ALWAYS';
   /** Keys set-equal to the capability's ceiling when present (the disclosure of a role is fixed in code: the founder decides who may call, the code what each role sees). */
   readonly disclosure?: Readonly<Partial<Record<AdminRole, Disclosure>>>;
-  /** A READ precondition: a live `ops.break_glass_grant` for (me, target). */
-  readonly grant?: 'APPLICANT_PII' | 'DOCUMENT';
-  /** A domain predicate id, evaluated in the transaction; 403 on deny. */
-  readonly rowPolicy?: 'ART9_MEDICAL_SUPER_OPS';
+  /**
+   * A READ that consults the live `ops.break_glass_grant` of (me, the path's target): `REQUIRED` refuses without one (403 BREAK_GLASS_REQUIRED), `UNMASKS` serves the read
+   * masked and lifts the mask for the holder of a grant. The target is the path parameter of the kind: `applicantId` for APPLICANT_PII, `docId` for DOCUMENT.
+   */
+  readonly grant?: GrantRequirement;
+  /** A domain predicate id on the path's `docId`, evaluated in the transaction (a deny is 403, a missing document 404). */
+  readonly rowPolicy?: RowPolicyId;
 }
 
 /** The session rows that name no capability: every ACTIVE session may call them (the ceremony itself and `/me`). */
@@ -366,6 +382,106 @@ export const ADMIN_ROUTES = [
     kind: 'READ',
     readAudit: 'NEVER',
   },
+  // ---- M3 Student 360 and manual resolution (ENG-T6 section 6 M3; architect RBAC-MATRIX 2b/2c): masked by default, break-glass 300 s, Art. 9 locked to S and O --------
+  {
+    id: 'APPLICANT_360',
+    method: 'GET',
+    path: '/api/v1/admin/applicants/:applicantId/360',
+    access: 'SESSION',
+    capability: 'APPLICANT_360_READ',
+    kind: 'READ',
+    readAudit: 'ALWAYS',
+    grant: { kind: 'APPLICANT_PII', mode: 'UNMASKS' },
+  },
+  {
+    id: 'APPLICANT_PII_REVEAL',
+    method: 'POST',
+    path: '/api/v1/admin/applicants/:applicantId/pii-reveal',
+    access: 'SESSION',
+    kind: 'MUTATION',
+    stepUp: {
+      action: 'BREAK_GLASS_APPLICANT_PII',
+      targets: [{ field: 'applicant_id', param: 'applicantId' }],
+    },
+  },
+  {
+    id: 'DOCUMENT_BREAK_GLASS_OPEN',
+    method: 'POST',
+    path: '/api/v1/admin/documents/:docId/break-glass',
+    access: 'SESSION',
+    kind: 'MUTATION',
+    stepUp: { action: 'BREAK_GLASS_DOCUMENT', targets: [{ field: 'document_id', param: 'docId' }] },
+    rowPolicy: 'ART9_MEDICAL_SUPER_OPS',
+  },
+  {
+    id: 'DOCUMENT_BREAK_GLASS_GET',
+    method: 'GET',
+    path: '/api/v1/admin/documents/:docId/break-glass',
+    access: 'SESSION',
+    capability: 'DOCUMENT_BREAK_GLASS_READ',
+    kind: 'READ',
+    readAudit: 'ALWAYS',
+    grant: { kind: 'DOCUMENT', mode: 'REQUIRED' },
+    rowPolicy: 'ART9_MEDICAL_SUPER_OPS',
+  },
+  {
+    id: 'DOCUMENT_OVERRIDE',
+    method: 'POST',
+    path: '/api/v1/admin/documents/:docId/override',
+    access: 'SESSION',
+    kind: 'MUTATION',
+    stepUp: { action: 'DOC_OVERRIDE', targets: [{ field: 'document_id', param: 'docId' }] },
+    rowPolicy: 'ART9_MEDICAL_SUPER_OPS',
+  },
+  {
+    id: 'APPLICANT_PROFILE_CORRECTION',
+    method: 'POST',
+    path: '/api/v1/admin/applicants/:applicantId/profile-correction',
+    access: 'SESSION',
+    kind: 'MUTATION',
+    stepUp: { action: 'PROFILE_CORRECTION', targets: [{ field: 'applicant_id', param: 'applicantId' }] },
+  },
+  {
+    // a staff reply: only while the human takeover is active (the service answers 409 and the row's trigger refuses a write outside one)
+    id: 'APPLICANT_MESSAGE',
+    method: 'POST',
+    path: '/api/v1/admin/applicants/:applicantId/messages',
+    access: 'SESSION',
+    capability: 'APPLICANT_MESSAGE_SEND',
+    kind: 'MUTATION',
+  },
+  {
+    id: 'APPLICATION_RESOLVE_OPS_REVIEW',
+    method: 'POST',
+    path: '/api/v1/admin/applications/:applicationId/resolve-ops-review',
+    access: 'SESSION',
+    capability: 'APPLICATION_OPS_WORK',
+    kind: 'MUTATION',
+  },
+  {
+    id: 'APPLICATION_UNLOCK_DISPUTE_SWAP',
+    method: 'POST',
+    path: '/api/v1/admin/applications/:applicationId/unlock-dispute-swap',
+    access: 'SESSION',
+    capability: 'APPLICATION_OPS_WORK',
+    kind: 'MUTATION',
+  },
+  {
+    id: 'APPLICATION_MARK_SUBMITTED',
+    method: 'POST',
+    path: '/api/v1/admin/applications/:applicationId/mark-submitted',
+    access: 'SESSION',
+    capability: 'APPLICATION_OPS_WORK',
+    kind: 'MUTATION',
+  },
+  {
+    id: 'CHECKLIST_ITEM_WAIVE',
+    method: 'POST',
+    path: '/api/v1/admin/applications/:applicationId/checklist/:itemId/waive',
+    access: 'SESSION',
+    capability: 'APPLICATION_OPS_WORK',
+    kind: 'MUTATION',
+  },
   // ---- Wiki Studio (ENG-T6 section 6 M4, C1 5.2): a request to the curator, which re-verifies the signed payload itself ---------------------------------
   {
     id: 'WIKI_NODE_EDIT',
@@ -591,6 +707,12 @@ export function tableViolations(table: readonly AdminRouteDef[]): string[] {
     }
     if (def.grant !== undefined && (def.kind !== 'READ' || def.readAudit !== 'ALWAYS'))
       problems.push(`${key}: a grant needs a READ with readAudit ALWAYS`);
+    if (def.grant !== undefined && !pathParamsOf(def.path).includes(GRANT_PARAM[def.grant.kind]))
+      problems.push(
+        `${key}: a ${def.grant.kind} grant names the path parameter ${GRANT_PARAM[def.grant.kind]}`,
+      );
+    if (def.rowPolicy !== undefined && !pathParamsOf(def.path).includes('docId'))
+      problems.push(`${key}: ${def.rowPolicy} is a predicate on the path's docId`);
     if (def.stepUp !== undefined) {
       const action = def.stepUp.action;
       if (!isStepUpAction(action)) problems.push(`${key}: unknown step-up action ${String(action)}`);

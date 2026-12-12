@@ -182,6 +182,7 @@ export type {
   SubmitResult,
 } from './app/stage6-ports.js';
 export { KyselyStage6Store } from './infra/kysely-stage6-store.js';
+export { KyselyApplicationOps } from './infra/admin/application-ops.js';
 export { applicationRoutes } from './http/routes.js';
 export { CorrectionService } from './app/correction-service.js';
 export { KyselyCorrectionStore, verifyCorrectionsIn } from './infra/kysely-correction-store.js';

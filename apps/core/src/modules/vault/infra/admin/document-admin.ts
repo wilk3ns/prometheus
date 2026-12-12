@@ -1,0 +1,119 @@
+import { pgErrorCode, toKysely, type TxScope } from '@prometheus/db';
+import { sql } from 'kysely';
+import { handlingOf, isHealthLike } from '../../domain/requirement-handling.js';
+import { linkValidatedDocumentIn } from '../document-link.js';
+
+export interface AdminDocumentFacts {
+  readonly id: string;
+  readonly applicantId: string;
+  readonly documentType: string;
+  readonly validationStatus: string;
+  readonly reasonCodes: readonly string[];
+  readonly mime: string;
+  readonly sizeBytes: number;
+  readonly padesPresent: boolean;
+  readonly cleanKey: string | null;
+  readonly art9: boolean;
+}
+
+export type AdminDocumentOverride =
+  | {
+      readonly kind: 'APPLIED';
+      readonly status: 'VALIDATED' | 'REJECTED';
+      readonly checklistValidated: number;
+    }
+  | { readonly kind: 'NOT_FOUND' }
+  | { readonly kind: 'REFUSED'; readonly code: 'STATE' | 'NO_CLEAN_OBJECT' };
+
+/**
+ * The vault's side of the admin plane (ENG-T6 section 6 M3), called INSIDE the admin transaction. `facts` classifies a document as Art. 9 health data by the REQUIREMENT
+ * REGISTRY (`handlingOf` on the slot's requirement code: never a guess from the document), the same rule the upload gate and the model firewall use. `override` calls the 0024
+ * definer (the step-up proof, the state rule), then, for an approval, links the document exactly as the pipeline's own `link` does: with the applicant's applications locked
+ * FIRST in ascending order (the Stage 6 `decision` path takes applications before documents, so this order closes no cycle).
+ */
+export class KyselyDocumentAdmin {
+  constructor(private readonly now: () => Date) {}
+
+  async facts(tx: TxScope, documentId: string): Promise<AdminDocumentFacts | undefined> {
+    const row = await toKysely(tx)
+      .selectFrom('vault.document as d')
+      .innerJoin('apps.slot_group as g', 'g.id', 'd.slot_group_id')
+      .select([
+        'd.id',
+        'd.applicant_id',
+        'd.document_type',
+        'd.validation_status',
+        'd.report_json',
+        'd.mime',
+        'd.size_bytes',
+        'd.pades_present',
+        'd.clean_blob',
+        'g.requirement_code',
+      ])
+      .where('d.id', '=', documentId)
+      .executeTakeFirst();
+    if (row === undefined) return undefined;
+    const report: unknown = row.report_json;
+    return {
+      id: row.id,
+      applicantId: row.applicant_id,
+      documentType: row.document_type,
+      validationStatus: row.validation_status,
+      reasonCodes:
+        typeof report === 'object' &&
+        report !== null &&
+        'reason_codes' in report &&
+        Array.isArray(report.reason_codes)
+          ? report.reason_codes.filter((x): x is string => typeof x === 'string')
+          : [],
+      mime: row.mime,
+      sizeBytes: Number(row.size_bytes),
+      padesPresent: row.pades_present,
+      cleanKey: row.clean_blob,
+      art9: isHealthLike(handlingOf(row.requirement_code)),
+    };
+  }
+
+  async override(
+    tx: TxScope,
+    input: {
+      readonly documentId: string;
+      readonly decision: 'APPROVE' | 'REJECT';
+      readonly adminId: string;
+      readonly challengeSha256: string;
+    },
+  ): Promise<AdminDocumentOverride> {
+    const trx = toKysely(tx);
+    const doc = await trx
+      .selectFrom('vault.document')
+      .select('applicant_id')
+      .where('id', '=', input.documentId)
+      .executeTakeFirst();
+    if (doc === undefined) return { kind: 'NOT_FOUND' };
+    // L4 (applications ascending) before the document row the definer locks
+    await trx
+      .selectFrom('apps.application')
+      .select('id')
+      .where('applicant_id', '=', doc.applicant_id)
+      .orderBy('id')
+      .forUpdate()
+      .execute();
+    try {
+      await sql`SELECT vault.api_override_document(${input.adminId}::uuid, ${input.challengeSha256}::bpchar, ${input.documentId}::uuid, ${input.decision})`.execute(
+        trx,
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      if (pgErrorCode(error) === '55000')
+        return {
+          kind: 'REFUSED',
+          code: message.includes('OVERRIDE_NO_CLEAN_OBJECT') ? 'NO_CLEAN_OBJECT' : 'STATE',
+        };
+      if (pgErrorCode(error) === 'P0002') return { kind: 'NOT_FOUND' };
+      throw error;
+    }
+    if (input.decision === 'REJECT') return { kind: 'APPLIED', status: 'REJECTED', checklistValidated: 0 };
+    const linked = await linkValidatedDocumentIn(trx, input.documentId, this.now());
+    return { kind: 'APPLIED', status: 'VALIDATED', checklistValidated: linked.validated };
+  }
+}

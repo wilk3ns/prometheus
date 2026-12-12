@@ -18,4 +18,5 @@ export * from './admin.js';
 export * from './admin-actions.js';
 export * from './admin-money-actions.js';
 export * from './admin-ops-actions.js';
+export * from './admin-resolution-actions.js';
 export * from './admin-wiki-actions.js';

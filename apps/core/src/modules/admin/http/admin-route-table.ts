@@ -7,10 +7,12 @@ import type { AppContext, AppEnv, AppMiddleware } from '../../../http/context.js
 import { problemResponse, validationError } from '../../../http/problem.js';
 import type { ActionOutcome, AdminActionRunner } from '../app/action-runner.js';
 import type { AdminPrincipal, AdminReadTx, AdminTx, StepUpProof } from '../app/ports.js';
+import { ART9_ROLES, type BreakGlassPort, type LiveGrant } from '../app/resolution-ports.js';
 import type { AuditDraft } from '../domain/audit.js';
 import type { SecurityEventSink } from '../domain/security-event.js';
 import {
   ADMIN_ROUTES,
+  GRANT_PARAM,
   mayCall,
   resolveAction,
   routeKeyOf,
@@ -39,6 +41,8 @@ export interface ReadCtx {
   /** The URL query (a handler validates it against its own strict schema). */
   readonly query: Readonly<Record<string, string>>;
   readonly disclosure: Disclosure;
+  /** The caller's live break-glass grant on the path's target, present only on a row that declares a `grant` (and, for `REQUIRED`, always: the registration refused otherwise). */
+  readonly grant: LiveGrant | undefined;
 }
 
 /**
@@ -75,9 +79,17 @@ export interface AdminRouteTableDeps {
   readonly runner: AdminActionRunner;
   /** A refusal of a DENY_ALL row (the raw export) is a zero-PII security event. */
   readonly events: SecurityEventSink;
+  /** The break-glass grants a `grant` row consults, in the request's own transaction. */
+  readonly grants: BreakGlassPort;
+  /** The `ART9_MEDICAL_SUPER_OPS` predicate: is this document GDPR Art. 9 health data? `undefined` when there is no such document. */
+  readonly art9: Art9Classifier;
   /** One handler per table id except the DENY_ALL rows (the registration answers those itself): a missing or an extra one fails the boot. */
   readonly handlers: Readonly<Record<Exclude<AdminRouteId, DenyAllId>, AdminRouteHandler>>;
   readonly table?: readonly AdminRouteDef[];
+}
+
+export interface Art9Classifier {
+  isArt9(tx: AdminReadTx['scope'], documentId: string): Promise<boolean | undefined>;
 }
 
 export interface RegisteredAdminRoute {
@@ -113,8 +125,6 @@ function handlerProblems(
       problems.push(
         `${def.id}: a step-up mutation takes its schema from STEP_UP_ACTIONS, any other mutation declares its own input`,
       );
-    if (def.grant !== undefined || def.rowPolicy !== undefined)
-      problems.push(`${def.id}: grant / rowPolicy rows wait for the break-glass pipeline`);
   }
   for (const id of Object.keys(handlers))
     if (!table.some((def) => def.id === id)) problems.push(`${id}: handler without a route`);
@@ -161,7 +171,7 @@ export function registerAdminRoutes(deps: AdminRouteTableDeps): readonly Registe
         await next();
         return undefined;
       });
-    deps.app.on([def.method], [def.path], ...chain, (c) => respond(deps.runner, def, handler, c));
+    deps.app.on([def.method], [def.path], ...chain, (c) => respond(deps, def, handler, c));
     registered.push({ key: routeKeyOf(def), def });
   }
   return registered;
@@ -178,13 +188,55 @@ const principalOf = (c: AppContext): AdminPrincipal => {
   return admin;
 };
 
+/**
+ * The row policy of `def` on the path's document, inside the transaction `scope` belongs to. A health (Art. 9) document is the business of SUPER_ADMIN and OPS_MANAGER only
+ * (lock L3): any other role is a 403 and a zero-PII security event (its metric is the A-9 counter), never a leak of whether the document exists.
+ */
+async function enforceRowPolicy(
+  deps: AdminRouteTableDeps,
+  def: AdminRouteDef,
+  scope: AdminReadTx['scope'],
+  principal: AdminPrincipal,
+  pathParams: Readonly<Record<string, string>>,
+): Promise<void> {
+  if (def.rowPolicy === undefined) return;
+  const art9 = await deps.art9.isArt9(scope, pathParams['docId'] ?? '');
+  if (art9 === undefined) throw new ApiError('NOT_FOUND');
+  if (art9 && !ART9_ROLES.includes(principal.role)) {
+    deps.events.record({ kind: 'BREAK_GLASS_ART9_DENIED' });
+    throw new ApiError('FORBIDDEN', 'ART9_MEDICAL_LOCK');
+  }
+}
+
+/** The caller's live grant on the path's target; a `REQUIRED` grant that does not exist is the 403 BREAK_GLASS_REQUIRED (before any read of the target). */
+async function liveGrantOf(
+  deps: AdminRouteTableDeps,
+  def: AdminRouteDef,
+  scope: AdminReadTx['scope'],
+  principal: AdminPrincipal,
+  pathParams: Readonly<Record<string, string>>,
+): Promise<LiveGrant | undefined> {
+  if (def.grant === undefined) return undefined;
+  const id = pathParams[GRANT_PARAM[def.grant.kind]] ?? '';
+  const grant = await deps.grants.live(
+    scope,
+    principal.adminId,
+    def.grant.kind === 'APPLICANT_PII'
+      ? { kind: 'APPLICANT_PII', applicantId: id }
+      : { kind: 'DOCUMENT', documentId: id },
+  );
+  if (grant === undefined && def.grant.mode === 'REQUIRED') throw new ApiError('BREAK_GLASS_REQUIRED');
+  return grant;
+}
+
 async function respond(
-  runner: AdminActionRunner,
+  deps: AdminRouteTableDeps,
   def: AdminRouteDef,
   handler: AdminRouteHandler | undefined,
   c: AppContext,
 ): Promise<Response> {
   if (handler === undefined) throw new ApiError('INTERNAL');
+  const runner = deps.runner;
   const ip = c.get('clientIp');
   const pathParams = c.req.param();
   switch (handler.kind) {
@@ -194,18 +246,21 @@ async function respond(
       const principal = principalOf(c);
       const disclosure = def.disclosure?.[principal.role] ?? 'FULL';
       return c.json(
-        await runner.read(principal, def, { ip, disclosure }, (tx) =>
-          handler.query(tx, { principal, pathParams, query: c.req.query(), disclosure }),
-        ),
+        await runner.read(principal, def, { ip, disclosure }, async (tx) => {
+          const grant = await liveGrantOf(deps, def, tx.scope, principal, pathParams);
+          await enforceRowPolicy(deps, def, tx.scope, principal, pathParams);
+          return handler.query(tx, { principal, pathParams, query: c.req.query(), disclosure, grant });
+        }),
       );
     }
     case 'MUTATION': {
       const principal = principalOf(c);
       if (def.stepUp === undefined) {
         const input = await readBody(c, handler.input as z.ZodType);
-        const result = await runner.run(principal, def, { ip, pathParams }, undefined, (tx) =>
-          handler.work(tx, input, { principal, pathParams, ip, stepUp: undefined }),
-        );
+        const result = await runner.run(principal, def, { ip, pathParams }, undefined, async (tx) => {
+          await enforceRowPolicy(deps, def, tx.scope, principal, pathParams);
+          return handler.work(tx, input, { principal, pathParams, ip, stepUp: undefined });
+        });
         return c.json(result, statusOf(handler.successStatus, result));
       }
       const envelope = await readBody(c, StepUpEnvelope);
@@ -220,7 +275,10 @@ async function respond(
         def,
         { ip, pathParams },
         { payload: parsed.data, assertion: envelope.assertion },
-        (tx, proof) => handler.work(tx, parsed.data, { principal, pathParams, ip, stepUp: proof }),
+        async (tx, proof) => {
+          await enforceRowPolicy(deps, def, tx.scope, principal, pathParams);
+          return handler.work(tx, parsed.data, { principal, pathParams, ip, stepUp: proof });
+        },
       );
       return c.json(result, statusOf(handler.successStatus, result));
     }

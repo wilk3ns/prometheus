@@ -1,0 +1,249 @@
+import type { TxScope } from '@prometheus/db';
+import type { AdminRole, ApplicationNoteCode, WaiverReasonCode } from '@prometheus/contracts';
+
+/**
+ * The M3 manual-resolution ports (ENG-T6 section 6 M3). The admin plane owns the break-glass grant and the masked view; everything that changes a student's state is a port the
+ * OWNING module implements (vault: documents, identity: profile, msg: the thread, apps: applications, commerce: the dispute lock), called INSIDE the transaction the
+ * runner opened. A refusal that is a business answer is a VALUE; anything else throws and rolls the whole transaction back with its consumed challenge.
+ */
+
+// ---- break-glass (ops.break_glass_grant, owned by admin) ---------------------------------------------------------------------------------------------------
+export type GrantTarget =
+  | { readonly kind: 'APPLICANT_PII'; readonly applicantId: string }
+  | { readonly kind: 'DOCUMENT'; readonly documentId: string };
+
+export interface LiveGrant {
+  readonly id: string;
+  readonly expiresAt: Date;
+}
+
+export interface BreakGlassPort {
+  /** The step-up is already consumed in this transaction; the grant row is born with `expires_at = now() + 300 s` and the guard trigger re-proves it. */
+  open(
+    tx: TxScope,
+    input: {
+      readonly id: string;
+      readonly adminId: string;
+      readonly challengeSha256: string;
+      readonly reason: string;
+      readonly target: GrantTarget;
+    },
+  ): Promise<
+    | { readonly kind: 'GRANTED'; readonly grant: LiveGrant; readonly applicantId: string }
+    | { readonly kind: 'TARGET_NOT_FOUND' }
+  >;
+  /** The grant of `adminId` on `target` that is neither revoked nor past its 300 s (DATABASE clock), or `undefined`. */
+  live(tx: TxScope, adminId: string, target: GrantTarget): Promise<LiveGrant | undefined>;
+}
+
+// ---- the 360 view (a read model) ----------------------------------------------------------------------------------------------------------------------------
+export interface Applicant360Facts {
+  readonly identity: {
+    readonly fullNameLatin: string | null;
+    readonly personalEmail: string;
+    readonly phoneE164: string | null;
+    readonly dob: string | null;
+  };
+  readonly profile: {
+    readonly status: string;
+    readonly citizenshipCountry: string | null;
+    readonly residenceCountry: string | null;
+    readonly preferredLanguage: string;
+    readonly preferredChannel: string;
+    readonly profileVersion: number;
+    readonly createdAt: Date;
+  };
+  readonly applications: ReadonlyArray<{
+    readonly id: string;
+    readonly programId: string;
+    readonly admissionSeason: string;
+    readonly status: string;
+    readonly officialDeadlineAt: Date | null;
+    readonly submittedAt: Date | null;
+    readonly checklist: ReadonlyArray<{
+      readonly id: string;
+      readonly requirementCode: string;
+      readonly isMandatory: boolean;
+      readonly status: string;
+      readonly linkedDocumentId: string | null;
+    }>;
+  }>;
+  readonly documents: ReadonlyArray<{
+    readonly id: string;
+    readonly documentType: string;
+    readonly validationStatus: string;
+    readonly reasonCodes: readonly string[];
+    readonly mime: string;
+    readonly sizeBytes: number;
+    readonly createdAt: Date;
+  }>;
+  readonly thread: {
+    readonly humanTakeoverActive: boolean;
+    readonly takeoverReasonCode: string | null;
+    readonly messages: ReadonlyArray<{
+      readonly id: string;
+      readonly direction: string;
+      readonly channel: string;
+      readonly contentScrubbed: string;
+      readonly createdAt: Date;
+    }>;
+  } | null;
+}
+
+export interface Applicant360ReadPort {
+  /** `undefined` when the applicant does not exist. Raw: the service masks it. */
+  read(tx: TxScope, applicantId: string): Promise<Applicant360Facts | undefined>;
+}
+
+// ---- documents (vault) ---------------------------------------------------------------------------------------------------------------------------------
+export interface DocumentFacts {
+  readonly id: string;
+  readonly applicantId: string;
+  readonly documentType: string;
+  readonly validationStatus: string;
+  readonly reasonCodes: readonly string[];
+  readonly mime: string;
+  readonly sizeBytes: number;
+  readonly padesPresent: boolean;
+  /** Bucket-relative key of the sanitised object, or `null` (a refused document keeps none). */
+  readonly cleanKey: string | null;
+  /** GDPR Art. 9 health data: withheld from every model, readable by a human only under lock L3. */
+  readonly art9: boolean;
+}
+
+export type DocumentOverrideOutcome =
+  | {
+      readonly kind: 'APPLIED';
+      readonly status: 'VALIDATED' | 'REJECTED';
+      readonly checklistValidated: number;
+    }
+  | { readonly kind: 'NOT_FOUND' }
+  | { readonly kind: 'REFUSED'; readonly code: 'STATE' | 'NO_CLEAN_OBJECT' };
+
+export interface DocumentOpsPort {
+  /** `undefined` when the document does not exist. */
+  facts(tx: TxScope, documentId: string): Promise<DocumentFacts | undefined>;
+  /** Calls `vault.api_override_document` (the step-up proof in the database) and, for an approval, links the document to the checklists of its slot. */
+  override(
+    tx: TxScope,
+    input: {
+      readonly documentId: string;
+      readonly decision: 'APPROVE' | 'REJECT';
+      readonly adminId: string;
+      readonly challengeSha256: string;
+    },
+  ): Promise<DocumentOverrideOutcome>;
+}
+
+/** A short-lived read link for a sanitised vault object (<= 300 s). Composed only where a blob store is; the break-glass view answers `download_url: null` without one. */
+export interface DocumentLinkPort {
+  readLink(cleanKey: string, ttlSeconds: number): Promise<string>;
+}
+
+// ---- identity: the profile correction -------------------------------------------------------------------------------------------------------------------
+export type ProfileCorrectionOutcome =
+  | { readonly kind: 'CORRECTED'; readonly profileVersion: number }
+  | { readonly kind: 'NOT_FOUND' }
+  | { readonly kind: 'REFUSED'; readonly constraint: string };
+
+export interface ProfileCorrectionPort {
+  correct(
+    tx: TxScope,
+    input: {
+      readonly adminId: string;
+      readonly challengeSha256: string;
+      readonly applicantId: string;
+      readonly dob: string;
+      readonly citizenshipCountry: string;
+      readonly residenceCountry: string;
+      readonly minorNoticeAckAt: string | null;
+      readonly minorNoticeCopySha256: string | null;
+    },
+  ): Promise<ProfileCorrectionOutcome>;
+}
+
+// ---- msg: a staff reply inside a takeover ------------------------------------------------------------------------------------------------------------
+export type HumanMessageOutcome =
+  | { readonly kind: 'SENT'; readonly messageId: string }
+  /** The same `client_message_id` again: the message exists. */
+  | { readonly kind: 'REPLAY'; readonly messageId: string }
+  | { readonly kind: 'NOT_FOUND' }
+  | { readonly kind: 'NO_TAKEOVER' };
+
+export interface HumanMessagePort {
+  send(
+    tx: TxScope,
+    input: {
+      readonly applicantId: string;
+      readonly adminId: string;
+      readonly clientMessageId: string;
+      readonly content: string;
+    },
+  ): Promise<HumanMessageOutcome>;
+}
+
+// ---- apps: the four application actions; commerce: the dispute lock ----------------------------------------------------------------------------------
+export type ApplicationActionOutcome<T extends object = object> =
+  | ({ readonly kind: 'DONE'; readonly fromStatus: string; readonly toStatus: string } & T)
+  | { readonly kind: 'NOT_FOUND' }
+  | { readonly kind: 'WRONG_STATUS'; readonly status: string }
+  | { readonly kind: 'REFUSED'; readonly code: string };
+
+export interface ApplicationOpsPort {
+  /** `OPS_REVIEW_REQ -> CANCELLED_INELIGIBLE` (compare-and-swap). */
+  closeIneligible(tx: TxScope, applicationId: string): Promise<ApplicationActionOutcome>;
+  /**
+   * Records the submission of an application on the student's behalf (the Stage 6 gates, the same WORM attestation). It requires that the STUDENT started the guided hand-over
+   * (`swap_locked_at`: the submission pack was generated): the platform never submits for a student who did not ask for it (docs/08 section 4, `signoff_consent_log`).
+   */
+  markSubmitted(
+    tx: TxScope,
+    input: { readonly applicationId: string; readonly externalApplicationRef: string | undefined },
+  ): Promise<ApplicationActionOutcome<{ readonly remindersScheduled: boolean }>>;
+  /** Waives one checklist item for a human reason, then recomputes the readiness of its application. */
+  waiveItem(
+    tx: TxScope,
+    input: {
+      readonly applicationId: string;
+      readonly itemId: string;
+      readonly adminId: string;
+      readonly reason: WaiverReasonCode;
+    },
+  ): Promise<
+    | { readonly kind: 'WAIVED'; readonly applicationStatus: string }
+    | { readonly kind: 'NOT_FOUND' }
+    | { readonly kind: 'REFUSED'; readonly code: 'ITEM_ALREADY_FINAL' | 'APPLICATION_NOT_OPEN' }
+  >;
+  /** The applicant's id of an application (for the audit target and the lock order), or `undefined`. */
+  exists(tx: TxScope, applicationId: string): Promise<boolean>;
+}
+
+export interface DisputeUnlockPort {
+  /**
+   * Clears the chargeback activation of the `won` disputes of the application's lineage (ENG-T5 section 0 rule 4: a `won` dispute keeps the lineage swap-locked until this
+   * Ops unlock), and refuses when ANY other dispute of the lineage is still open.
+   */
+  unlock(
+    tx: TxScope,
+    input: { readonly applicationId: string },
+  ): Promise<
+    | { readonly kind: 'UNLOCKED'; readonly cleared: number }
+    | { readonly kind: 'NOT_FOUND' }
+    | { readonly kind: 'REFUSED'; readonly code: 'NOTHING_TO_UNLOCK' | 'DISPUTE_STILL_OPEN' }
+  >;
+}
+
+/** Everything the M3 routes need from the owning modules, as the composition hands it over in one piece. */
+export interface ResolutionPorts {
+  readonly view: Applicant360ReadPort;
+  readonly documents: DocumentOpsPort;
+  readonly documentLinks: DocumentLinkPort | undefined;
+  readonly profiles: ProfileCorrectionPort;
+  readonly messages: HumanMessagePort;
+  readonly applications: ApplicationOpsPort;
+  readonly disputes: DisputeUnlockPort;
+}
+
+/** The Art. 9 lock (L3) as a role set: the only roles that may read or decide a health document. */
+export const ART9_ROLES: readonly AdminRole[] = ['SUPER_ADMIN', 'OPS_MANAGER'];
+export type { ApplicationNoteCode };

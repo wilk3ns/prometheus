@@ -4,7 +4,14 @@ import type { IdGen } from '@prometheus/kernel';
 import {
   AdminActionRunner,
   AdminAuthService,
+  Applicant360Service,
+  ApplicantMessageService,
+  ApplicationOpsService,
+  BreakGlassService,
   BreakerClearService,
+  DocumentBreakGlassService,
+  DocumentOverrideService,
+  ProfileCorrectionService,
   FlagService,
   InboxService,
   ManualRefundService,
@@ -20,6 +27,8 @@ import {
   registerAdminRoutes,
   type AdminSessionTokens,
   type AdminStore,
+  type BreakGlassPort,
+  type ResolutionPorts,
   type BreakerClearPort,
   type CrawlerAdminReadPort,
   type EconomicsReadPort,
@@ -63,6 +72,10 @@ export interface OpsAppDeps {
   readonly studio: WikiStudioReadPort & PortalHealthReadPort;
   /** M2/M6: the economics mutations, implemented by the commerce module. */
   readonly money: MoneyOpsPorts;
+  /** M3: the student 360 view, the document override, the profile correction, staff messages and the application actions, implemented by the owning modules. */
+  readonly resolution: ResolutionPorts;
+  /** M3: the break-glass grants (`ops.break_glass_grant`, owned by the admin plane). */
+  readonly grants: BreakGlassPort;
   /** `publicBaseDomain` and the local fixture hosts: the COMM-ARCH-T6-OPTION-B host policy reads both. */
   readonly crawlerPolicy: CrawlerPolicyEnv;
   readonly events: SecurityEventSink;
@@ -115,6 +128,8 @@ export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
     authenticate: (authorization) => auth.authenticate(authorization),
     runner: actions,
     events: deps.events,
+    grants: deps.grants,
+    art9: { isArt9: async (tx, documentId) => (await deps.resolution.documents.facts(tx, documentId))?.art9 },
     handlers: adminHandlers({
       auth,
       takeover: new TakeoverService(deps.threads),
@@ -133,6 +148,17 @@ export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
       promos: new PromoMintService(deps.money.promos),
       orderOps: new OrderOpsService(deps.money.orders, deps.money.mail),
       settlements: new SettlementResolveService(deps.money.settlements),
+      applicant360: new Applicant360Service(deps.resolution.view),
+      breakGlass: new BreakGlassService(deps.grants, deps.ids),
+      documentView: new DocumentBreakGlassService(
+        deps.resolution.documents,
+        deps.resolution.documentLinks,
+        () => new Date(),
+      ),
+      documentOverride: new DocumentOverrideService(deps.resolution.documents),
+      profileCorrection: new ProfileCorrectionService(deps.resolution.profiles),
+      applicantMessages: new ApplicantMessageService(deps.resolution.messages),
+      applicationOps: new ApplicationOpsService(deps.resolution.applications, deps.resolution.disputes),
     }),
   });
   return { app, routes, fetch: app.fetch };

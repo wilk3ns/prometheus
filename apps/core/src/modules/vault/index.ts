@@ -48,3 +48,5 @@ export {
 } from './app/purge-timers.js';
 export { HandoverService, type HandoverStore, type HandoverDeps } from './app/handover-service.js';
 export { KyselyHandoverStore } from './infra/kysely-handover-store.js';
+export { KyselyDocumentAdmin } from './infra/admin/document-admin.js';
+export { VaultDocumentLinks } from './infra/admin/document-links.js';

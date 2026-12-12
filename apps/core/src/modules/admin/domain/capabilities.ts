@@ -97,13 +97,11 @@ const DEFINED_ACTIONS: readonly CapabilityEntry[] = (Object.keys(STEP_UP_ACTIONS
 );
 
 /**
- * The step-up actions whose payloads, handlers and routes belong to a later milestone (the M2 / M3 economics and override endpoints, ENG-T6 section 6).
- * Their role sets are already live in the database seed, so the catalogue carries them now; a name must move out of this list the moment `STEP_UP_ACTIONS`
- * defines it (a unit test refuses an overlap).
+ * The step-up actions whose payloads, handlers and routes belong to a later milestone. Empty since M-C3 part 4: the last one, DOC_OVERRIDE, defines its payload in
+ * `STEP_UP_ACTIONS` and has its route. The list stays as the seam a future milestone uses (a name must move out of it the moment `STEP_UP_ACTIONS` defines it: a unit test
+ * refuses an overlap).
  */
-export const PENDING_STEP_UP_CAPABILITIES: readonly CapabilityEntry[] = [
-  entry('DOC_OVERRIDE', 'STEP_UP_ACTION', ['OPS_MANAGER', 'STUDENT_SUPPORT', 'SUPER_ADMIN']),
-];
+export const PENDING_STEP_UP_CAPABILITIES: readonly CapabilityEntry[] = [];
 
 /** The 18 groups of NON-step-up routes (ceremony rows excluded). The route ids that name them land with their routes (M-C2b). */
 export const ROUTE_CAPABILITIES: readonly CapabilityEntry[] = [
@@ -133,21 +131,12 @@ export const ROUTE_CAPABILITIES: readonly CapabilityEntry[] = [
  * that disappears cannot leave its capability silently ungated.
  */
 export const CAPABILITIES_WITHOUT_ROUTE_YET: Readonly<Record<string, string>> = {
-  PROFILE_CORRECTION:
-    'M3 manual resolution (the API wrapper api_correct_applicant_profile exists, 0020; the route is M3)',
   FEEDBACK_COMMENT_REDACT: 'M7 Looking Glass readers (the API wrapper exists, 0020; the route is M7)',
-  DOC_OVERRIDE: 'M3 manual resolution (POST /admin/documents/:docId/override)',
-  APPLICANT_360_READ: 'M3 break-glass pipeline (GET /admin/applicants/:id/360)',
-  DOCUMENT_BREAK_GLASS_READ: 'M3 break-glass pipeline (GET /admin/documents/:docId/break-glass)',
-  BREAK_GLASS_APPLICANT_PII: 'M3 break-glass pipeline (POST /admin/applicants/:id/pii-reveal)',
-  BREAK_GLASS_DOCUMENT: 'M3 break-glass pipeline (POST /admin/documents/:docId/break-glass)',
   LG_AGGREGATE_READ: 'M7 Looking Glass readers',
   LG_FULL_READ: 'M7 Looking Glass readers',
   LG_LOOP_WORK: 'M7 Looking Glass readers',
   OBS_CORE_READ: 'M8 Attention Observatory readers',
   OBS_FINANCE_READ: 'M8 Attention Observatory readers',
-  APPLICANT_MESSAGE_SEND: 'M3 manual resolution (POST /admin/applicants/:id/messages)',
-  APPLICATION_OPS_WORK: 'M3 manual resolution (POST /admin/applications/:id/...)',
 };
 
 /** The 45 capabilities, sorted by key (the order the database boot read uses). */

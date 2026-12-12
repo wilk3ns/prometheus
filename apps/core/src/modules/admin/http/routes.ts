@@ -11,10 +11,17 @@ import { controlHandlers, type ControlHandlerDeps } from './routes-control.js';
 import { economicsHandlers, type EconomicsHandlerDeps } from './routes-economics.js';
 import { inboxHandlers, type InboxHandlerDeps } from './routes-inbox.js';
 import { moneyHandlers, type MoneyHandlerDeps } from './routes-money.js';
+import { resolutionHandlers, type ResolutionHandlerDeps } from './routes-resolution.js';
 import { studioHandlers, type StudioHandlerDeps } from './routes-studio.js';
 
 export interface AdminHandlerDeps
-  extends ControlHandlerDeps, EconomicsHandlerDeps, InboxHandlerDeps, MoneyHandlerDeps, StudioHandlerDeps {
+  extends
+    ControlHandlerDeps,
+    EconomicsHandlerDeps,
+    InboxHandlerDeps,
+    MoneyHandlerDeps,
+    ResolutionHandlerDeps,
+    StudioHandlerDeps {
   readonly auth: AdminAuthService;
   readonly takeover: TakeoverService;
   readonly refunds: RefundApprovalPort;
@@ -35,6 +42,7 @@ export function adminHandlers(
     ...economicsHandlers(d),
     ...inboxHandlers(d),
     ...moneyHandlers(d),
+    ...resolutionHandlers(d),
     ...studioHandlers(d),
     AUTH_LOGIN_OPTIONS: {
       kind: 'CEREMONY',

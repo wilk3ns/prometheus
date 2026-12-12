@@ -118,6 +118,7 @@ export { KyselyMaterialBaselineReader } from './infra/material-baseline-reader.j
 export { KyselyResolutionEvents } from './infra/resolution-events.js';
 export { RefundApprovalStore, type OpenRefundRequest } from './infra/refund-approval-store.js';
 export { KyselyManualRefund } from './infra/admin/manual-refund.js';
+export { KyselyDisputeUnlock } from './infra/admin/dispute-unlock.js';
 export { KyselySiblingHold } from './infra/admin/sibling-hold.js';
 export { KyselyPromoMint } from './infra/admin/promo-mint.js';
 export { KyselyOrderOps } from './infra/admin/order-ops.js';

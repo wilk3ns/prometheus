@@ -1,4 +1,10 @@
-import type { ManualRefundReasonCode, STEP_UP_ACTIONS, TakeoverPayload } from '@prometheus/contracts';
+import type {
+  ApplicationNoteCode,
+  ManualRefundReasonCode,
+  STEP_UP_ACTIONS,
+  TakeoverPayload,
+  WaiverReasonCode,
+} from '@prometheus/contracts';
 import { containsSensitiveText, redactSensitiveText, type Sha256Hex } from '@prometheus/kernel';
 import type { z } from 'zod';
 
@@ -33,6 +39,9 @@ export type AuditCode =
   | ManualRefundReasonCode
   | 'TEMPLATE_MANUAL'
   | 'TEMPLATE_FAILED_REFUND'
+  /** The M3 application actions: a closed note and a closed waiver reason. */
+  | ApplicationNoteCode
+  | WaiverReasonCode
   /** The settlement resolution: the note and the resolution are closed enums of the payload, never an operator's sentence. */
   | SettlementPayload['note_code']
   | NonNullable<SettlementPayload['resolution']>;

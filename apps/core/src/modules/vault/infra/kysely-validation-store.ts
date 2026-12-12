@@ -9,11 +9,12 @@ import {
   type Uuid,
 } from '../../../durable/durable-types.js';
 import { documentObjectKey } from '../../../durable/keys.js';
-import { DocumentConstraints, linkDocumentIn, verifyCorrectionsIn } from '../../apps/index.js';
+import { DocumentConstraints } from '../../apps/index.js';
 import type { ApplicantFacts } from '../domain/document-judge.js';
 import { handlingOf } from '../domain/requirement-handling.js';
 import { REQUIREMENT_REGISTRY_VERSION } from '../../requirements/index.js';
 import { decideMeter, type MeterVerdict } from '../domain/metering.js';
+import { linkValidatedDocumentIn } from './document-link.js';
 import { meterLockKey } from './meter-lock.js';
 import type {
   DocumentWork,
@@ -352,53 +353,9 @@ export class KyselyValidationStore implements ValidationStore {
     return runTx(
       this.db,
       'DEFAULT',
-      async (trx) => {
-        const d = await trx
-          .selectFrom('vault.document')
-          .select([
-            'applicant_id',
-            'slot_group_id',
-            'size_bytes',
-            'mime',
-            'report_json',
-            'expires_on',
-            'validation_status',
-          ])
-          .where('id', '=', documentId)
-          .executeTakeFirst();
-        if (d === undefined || d.validation_status !== 'VALIDATED') return { readyApplicationIds: [] };
-        const report: unknown = d.report_json;
-        const pages =
-          typeof report === 'object' &&
-          report !== null &&
-          'pages' in report &&
-          typeof report.pages === 'number'
-            ? report.pages
-            : undefined;
-        const newer = await sql<{ id: string }>`
-          SELECT n.id FROM vault.document n
-           WHERE n.slot_group_id = ${d.slot_group_id}::uuid AND n.id <> ${documentId}::uuid
-             AND n.validation_status = 'VALIDATED' AND n.clean_blob IS NOT NULL
-             AND n.created_at > (SELECT created_at FROM vault.document WHERE id = ${documentId}::uuid)`.execute(
-          trx,
-        );
-        const out = await linkDocumentIn(trx, {
-          applicantId: d.applicant_id,
-          slotGroupId: d.slot_group_id,
-          document: {
-            id: documentId,
-            sizeBytes: Number(d.size_bytes),
-            mime: d.mime,
-            pages,
-            expiresOn: d.expires_on ?? undefined,
-          },
-          newerDocumentIds: new Set(newer.rows.map((r) => r.id)),
-          asOf: this.now(),
-        });
-        // FO-T6-2: a VALIDATED corrected document verifies the OPEN correction requests of its slot group (the checklist stays untouched)
-        await verifyCorrectionsIn(trx, d.applicant_id, d.slot_group_id, documentId);
-        return { readyApplicationIds: out.ready.map(toUuid) };
-      },
+      async (trx) => ({
+        readyApplicationIds: (await linkValidatedDocumentIn(trx, documentId, this.now())).ready.map(toUuid),
+      }),
       { lockTimeoutMs: 5000, retry: { maxAttempts: 3, backoffMs: 20 }, label: 'wf04-link' },
     );
   }
