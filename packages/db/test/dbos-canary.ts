@@ -96,6 +96,14 @@ const quote = (value: string): string => `'${value.replaceAll("'", "''")}'`;
 
 /** POSIX regex of a forbidden JSON key as it appears in stored text, plain (`"key":`) or escaped inside a JSON string (`\\"key\\":`). */
 const KEY_SQL = `(${BS}${BS})?"(${FORBIDDEN_KEY.source.slice(2, -2)})(${BS}${BS})?"[[:space:]]*:`;
+/**
+ * A needle made only of digits (the MRZ form of the passport validity date, the epoch milliseconds) is a short digit run, and `dbos_core` is full of other digit
+ * runs: epoch-millisecond timestamps (13 digits, ~1 in 3 per million for any 6 digits) and the hex of UUIDs and SHA-256 digests. So such a needle is matched as a
+ * WHOLE number only: not inside a longer run of digits, with at most one trailing check digit (an MRZ date field is followed by its check digit: `3104176`), and not
+ * inside a UUID or a hex digest, which are identifiers, never a typed date. A non-digit needle (a name, an e-mail, a passport number, an MRZ line) keeps the plain
+ * substring match: those are never a coincidence.
+ */
+const IDENTIFIER_NOISE = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32,}';
 /** `expiry` as a key whose value is NOT one of the verdict's enum words (a Postgres ARE negative lookahead). */
 const EXPIRY_KEY_SQL = `(${BS}${BS})?"(expiry)(${BS}${BS})?"[[:space:]]*:(?![[:space:]]*(${BS}${BS})?"(${EXPIRY_KEY_OK_VALUE.source.slice(2, -2)})(${BS}${BS})?")`;
 
@@ -133,7 +141,10 @@ export function scanDbosCore(exec: SqlExec, canaries: readonly CanaryApplicant[]
     k(re) AS (SELECT ${quote(KEY_SQL)}::text UNION ALL SELECT ${quote(EXPIRY_KEY_SQL)}::text)
     SELECT t || ' ' || c || ' KEY ' || coalesce((regexp_match(v, re))[2], '') FROM vals, k WHERE v ~ re
     UNION
-    SELECT t || ' ' || c || ' VALUE ' || label FROM vals JOIN n ON n.form <> '' AND position(n.form in lower(vals.v)) > 0
+    SELECT t || ' ' || c || ' VALUE ' || label FROM vals JOIN n ON n.form <> '' AND (
+      CASE WHEN n.form ~ '^[0-9]+$'
+           THEN regexp_replace(lower(vals.v), ${quote(IDENTIFIER_NOISE)}, ' ', 'g') ~ ('(^|[^0-9])' || n.form || '[0-9]?([^0-9]|$)')
+           ELSE position(n.form in lower(vals.v)) > 0 END)
     ORDER BY 1`;
   return exec(statement)
     .split('\n')

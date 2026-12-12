@@ -84,4 +84,53 @@ describe('[T6-G3][1.4] dbos_core PII canary scan', () => {
     }
     expect(scanDbosCore(exec, [canary])).toEqual([]);
   });
+  it('[T6-M-C3 P3] a digit-only needle is a whole number: an epoch-ms, a UUID or a digest that merely contains the digits is not a leak, and every form of a real leak still is', () => {
+    const canary = makeCanaryApplicant();
+    const needle = '310417'; // the MRZ form of the canary's passport validity date
+    const wf = randomUUID();
+    seedWorkflow(wf);
+    const put = (n: number, json: string) =>
+      exec(`SET session_replication_role = replica;
+        INSERT INTO dbos_core.operation_outputs (workflow_uuid, function_id, function_name, output, retention_timestamp)
+          VALUES ('${wf}', ${n}, 'digit-control-${n}', '${json}', 0)`);
+    const wipe = () => exec(`DELETE FROM dbos_core.operation_outputs WHERE workflow_uuid = '${wf}'`);
+    const sha = `e${needle}`.padEnd(64, 'a');
+    const noise = [
+      '{"json":1796310417123,"__dbos_serializer":"superjson"}', // epoch milliseconds that contain the digits (the P2 full-run failure)
+      '{"id":"0197a1b2-c3d4-7e31-8041-7e310417b1c2"}', // a UUID
+      `{"input_sha256":"${sha}"}`, // a digest
+    ];
+    const leaks = [
+      `{"x":"${needle}"}`, // bare
+      '{"zone":"AZE310417"}', // behind letters, as an MRZ zone writes it
+      '{"line":"F3104176<<<<<<<<"}', // the date field followed by its check digit
+      '{"n":"[310417]"}',
+    ];
+    try {
+      noise.forEach((json, i) => put(i + 1, json));
+      // the failing control: the old plain-substring rule finds the digits in every one of them, so this fixture is a real false positive
+      expect(
+        Number(
+          exec(
+            `SELECT count(*) FROM dbos_core.operation_outputs WHERE workflow_uuid = '${wf}' AND position('${needle}' in output) > 0`,
+          ),
+        ),
+      ).toBe(noise.length);
+      expect(scanDbosCore(exec, [canary]), 'noise is not a leak').toEqual([]);
+      wipe();
+      for (const json of leaks) {
+        put(1, json);
+        expect(scanDbosCore(exec, [canary]), json).toContainEqual(
+          expect.objectContaining({ kind: 'VALUE', what: 'expiryMrz' }),
+        );
+        wipe();
+      }
+      // a longer run of digits (the digits inside an 8-digit number) is another number
+      put(1, '{"n":"73104179"}');
+      expect(scanDbosCore(exec, [canary])).toEqual([]);
+    } finally {
+      exec(`DELETE FROM dbos_core.operation_outputs WHERE workflow_uuid = '${wf}';
+        DELETE FROM dbos_core.workflow_status WHERE workflow_uuid = '${wf}'`);
+    }
+  });
 });
