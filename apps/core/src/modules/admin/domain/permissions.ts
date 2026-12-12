@@ -203,6 +203,43 @@ export const ADMIN_ROUTES = [
     kind: 'MUTATION',
     stepUp: { action: 'BREAKER_CLEAR', targets: [{ field: 'breaker_id', param: 'breakerId' }] },
   },
+  // ---- M2/M6 economics reads (ENG-T6 section 6; architect M-C3 scope P2 item 4): no PII in any of them, so none is an audited read ----------------------
+  {
+    id: 'BREAKERS_LIST',
+    method: 'GET',
+    path: '/api/v1/admin/breakers',
+    access: 'SESSION',
+    capability: 'TELEMETRY_READ',
+    kind: 'READ',
+    readAudit: 'NEVER',
+  },
+  {
+    id: 'TELEMETRY_AI',
+    method: 'GET',
+    path: '/api/v1/admin/telemetry/ai',
+    access: 'SESSION',
+    capability: 'TELEMETRY_READ',
+    kind: 'READ',
+    readAudit: 'NEVER',
+  },
+  {
+    id: 'PAYOUTS_LIST',
+    method: 'GET',
+    path: '/api/v1/admin/payouts',
+    access: 'SESSION',
+    capability: 'REFUND_LEDGER_READ',
+    kind: 'READ',
+    readAudit: 'NEVER',
+  },
+  {
+    id: 'AUDIT_LOG_LIST',
+    method: 'GET',
+    path: '/api/v1/admin/audit-log',
+    access: 'SESSION',
+    capability: 'AUDIT_LOG_READ',
+    kind: 'READ',
+    readAudit: 'NEVER',
+  },
   // ---- Wiki Studio (ENG-T6 section 6 M4, C1 5.2): a request to the curator, which re-verifies the signed payload itself ---------------------------------
   {
     id: 'WIKI_NODE_EDIT',

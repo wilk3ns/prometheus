@@ -206,6 +206,11 @@ describe('[T6-M-C1] ops-api', () => {
     WIKI_CRAWL_RUNS_LIST: readProbe(200),
     WIKI_CRAWL_TRIGGER: stepUpProbe('POST'),
     WIKI_SEASONAL_BUILD: stepUpProbe('POST'),
+    // M-C3 P2: the economics reads (no PII, no audit row)
+    BREAKERS_LIST: readProbe(200),
+    TELEMETRY_AI: readProbe(200),
+    PAYOUTS_LIST: readProbe(200),
+    AUDIT_LOG_LIST: readProbe(200),
   };
 
   describe('the canonical permission table', () => {

@@ -136,6 +136,13 @@ const CoreEnv = z.object({
   COMMERCE_DRIVE_TICK_MS: z.coerce.number().int().min(50).max(60_000).default(5_000),
   /** A manual payout claimed by an operator and left unsettled this long raises the P0 `CLAIM_STALE` (default 24 h). */
   COMMERCE_CLAIM_STALE_AFTER_HOURS: z.coerce.number().int().min(1).max(720).default(24),
+  /**
+   * CB-05 (WF-15): the UAH per EUR rate the UA retained-gross line is measured with (the spec states that line in UAH and the books are in EUR). No default: absent, the
+   * UA line is reported unmeasurable (`ua_fx_configured: false`) instead of guessing a rate.
+   */
+  BREAKER_UAH_PER_EUR: z.coerce.number().positive().max(1000).optional(),
+  /** The origin the admin plane's WebAuthn assertions are audited against (the ops-api's `OPS_ORIGIN`; default `https://ops.<PUBLIC_BASE_DOMAIN>`). */
+  OPS_ORIGIN: z.url({ protocol: /^https?$/ }).optional(),
   /** Direct (non-pooled) Postgres port of DBOS (LISTEN/NOTIFY + session SET need a session connection). */
   PG_DIRECT_PORT: Port.optional(),
 });
@@ -166,6 +173,8 @@ export interface CommerceSettings {
   readonly driveWorkers: number;
   readonly driveTickMs: number;
   readonly claimStaleAfterHours: number;
+  /** CB-05 UA line; `undefined` when not configured. */
+  readonly uahPerEur: number | undefined;
 }
 
 export interface CoreConfig {
@@ -229,6 +238,8 @@ export interface CoreConfig {
   readonly outboxIntervalMs: number;
   readonly telemetryDrainIntervalMs: number;
   readonly commerce: CommerceSettings;
+  /** The relying party and the one origin the admin assertions are audited against (the same pair as the ops-api's). */
+  readonly opsWebAuthn: { readonly rpId: string; readonly origin: string };
 }
 
 function issues(error: z.ZodError, fallback: string): ConfigError {
@@ -300,6 +311,10 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
     sweepIntervalMs: e.CORE_SWEEP_INTERVAL_MS,
     outboxIntervalMs: e.CORE_OUTBOX_INTERVAL_MS,
     telemetryDrainIntervalMs: e.CORE_TELEMETRY_DRAIN_INTERVAL_MS,
+    opsWebAuthn: {
+      rpId: `ops.${domain.domain}`,
+      origin: (e.OPS_ORIGIN ?? `https://ops.${domain.domain}`).replace(/\/$/, ''),
+    },
     commerce: {
       catalog: e.PRICING_CATALOG,
       azVatRegime: e.AZ_VAT_REGIME,
@@ -312,6 +327,7 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
       driveWorkers: e.COMMERCE_DRIVE_WORKERS,
       driveTickMs: e.COMMERCE_DRIVE_TICK_MS,
       claimStaleAfterHours: e.COMMERCE_CLAIM_STALE_AFTER_HOURS,
+      uahPerEur: e.BREAKER_UAH_PER_EUR,
     },
   };
 }

@@ -15,9 +15,11 @@ import {
   Es256OpsSessionTokens,
   KyselyAdminStore,
   KyselyCrawlerAdminReader,
+  KyselyEconomicsReader,
   KyselyCuratorInbox,
   KyselyFlagStore,
   KyselyRolePermissionStore,
+  RefusalCounters,
   type SecurityEvent,
   type SecurityEventSink,
 } from '../modules/admin/index.js';
@@ -38,8 +40,13 @@ export function auditIpHmac(key: string): (ip: string | undefined) => string {
       .digest('hex');
 }
 
+/** A refused login is routine noise (P3: the spike ticket is the page); a database disagreement is P1; a probe of a hard lock is P2. */
 const severityOf = (event: SecurityEvent): 'P1' | 'P2' | 'P3' =>
-  event.kind === 'STEP_UP_DB_TS_DISAGREE' ? 'P1' : event.kind === 'MUTATION_THROTTLED' ? 'P3' : 'P2';
+  event.kind === 'STEP_UP_DB_TS_DISAGREE'
+    ? 'P1'
+    : event.kind === 'MUTATION_THROTTLED' || event.kind === 'LOGIN_REFUSED'
+      ? 'P3'
+      : 'P2';
 
 /** A security event is one structured log line: a closed reason enum, no address, no credential, no payload (reviewer M-C1 C1 M-3). */
 export function logSecurityEvents(log: (event: Record<string, unknown>) => void): SecurityEventSink {
@@ -107,8 +114,9 @@ export async function openOpsApi(config: OpsApiConfig, secrets: SecretsPort): Pr
     breakers: new KyselyBreakerClear(),
     curatorInbox: new KyselyCuratorInbox(),
     crawler: new KyselyCrawlerAdminReader(db),
+    economics: new KyselyEconomicsReader(),
     crawlerPolicy: { publicBaseDomain: config.publicBaseDomain, fixtureHosts: config.fixtureHosts },
-    events: logSecurityEvents(logLine),
+    events: new RefusalCounters(logSecurityEvents(logLine), incidents, () => clock.now().getTime(), logLine),
     rpId: config.rpId,
     origin: config.origin,
     ipHmac: auditIpHmac(await secrets.getSecret('ops_audit_ip_hmac_key')),

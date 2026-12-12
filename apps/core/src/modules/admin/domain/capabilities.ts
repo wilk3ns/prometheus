@@ -160,8 +160,6 @@ export const CAPABILITIES_WITHOUT_ROUTE_YET: Readonly<Record<string, string>> = 
   OBS_FINANCE_READ: 'M8 Attention Observatory readers',
   APPLICANT_MESSAGE_SEND: 'M3 manual resolution (POST /admin/applicants/:id/messages)',
   APPLICATION_OPS_WORK: 'M3 manual resolution (POST /admin/applications/:id/...)',
-  TELEMETRY_READ: 'M2/M6 economics endpoints (GET /admin/telemetry/ai)',
-  AUDIT_LOG_READ: 'M2/M6 economics endpoints (GET /admin/audit-log)',
   PORTALS_HEALTH_READ: 'M4/M5 portal health (GET /admin/portals/health)',
 };
 

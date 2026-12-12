@@ -45,6 +45,10 @@ export function incidentKey(
   requestId: string,
 ): IncidentKey;
 export function incidentKey(kind: 'role-permission-changed', changeId: string): IncidentKey;
+export function incidentKey(kind: 'breaker', breakerId: string, state: string): IncidentKey;
+export function incidentKey(kind: 'wiki-discrepancy-lock', cb04DedupeKey: string): IncidentKey;
+export function incidentKey(kind: 'stepup-assertion-fail', challengeSha256Prefix: string): IncidentKey;
+export function incidentKey(kind: 'admin-refusal-spike', securityEventKind: string): IncidentKey;
 export function incidentKey(kind: string, subject: string, extra?: string): IncidentKey {
   const key = extra === undefined ? `${kind}:${subject}` : `${kind}:${subject}:${extra}`;
   if (key.length > 200) throw new RangeError('incident key too long');
@@ -329,7 +333,59 @@ export type Incident =
         readonly removed: readonly string[];
         readonly changeId: number;
       };
+    }
+  | {
+      /** A WF-15 breaker (CB-01 .. CB-06) went above its previous state: the spec's page for that breaker. */
+      readonly priority: 'P0' | 'P1';
+      readonly category: 'BREAKER_TRIPPED';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: BreakerTrippedSummary;
+    }
+  | {
+      /** CB-04 RED filed an urgent quarantine request for a Wiki spec node: public node ids only. */
+      readonly priority: 'P0';
+      readonly category: 'WIKI_DISCREPANCY_LOCK';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: {
+        readonly layer: string;
+        readonly nodeKey: string;
+        readonly season: string;
+        readonly requestId: string;
+      };
+    }
+  | {
+      /** The auditor re-verified a stored admin assertion and its signature does not hold (R-STEPUP-1): a compromised ops-api login or a database writer. */
+      readonly priority: 'P0';
+      readonly category: 'STEP_UP_ASSERTION_INVALID';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: {
+        readonly challengeSha256: string;
+        readonly purpose: string;
+        readonly actionType: string | null;
+        readonly reason: string;
+      };
+    }
+  | {
+      /** More than the threshold of one kind of admin-plane refusal inside ten minutes (a login guesser, a raw-export probe, a break-glass probe). */
+      readonly priority: 'P2';
+      readonly category: 'ADMIN_REFUSAL_SPIKE';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: {
+        readonly eventKind: string;
+        readonly count: number;
+        readonly windowMinutes: number;
+      };
     };
+
+/**
+ * The open-ticket facts of a tripped breaker. PII-free by type: the breaker id, its state, public issuer BIN prefixes (CB-02) and market codes (CB-05).
+ */
+export interface BreakerTrippedSummary {
+  readonly breakerId: string;
+  readonly state: 'YELLOW' | 'RED';
+  readonly failingBins: readonly string[];
+  readonly markets: readonly string[];
+}
 
 export interface IncidentSinkPort {
   /** Own transaction (a standalone statement). */

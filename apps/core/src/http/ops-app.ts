@@ -16,6 +16,7 @@ import {
   type AdminStore,
   type BreakerClearPort,
   type CrawlerAdminReadPort,
+  type EconomicsReadPort,
   type CrawlerPolicyEnv,
   type CuratorInboxPort,
   type FeatureFlagPort,
@@ -44,6 +45,7 @@ export interface OpsAppDeps {
   readonly breakers: BreakerClearPort;
   readonly curatorInbox: CuratorInboxPort;
   readonly crawler: CrawlerAdminReadPort;
+  readonly economics: EconomicsReadPort;
   /** `publicBaseDomain` and the local fixture hosts: the COMM-ARCH-T6-OPTION-B host policy reads both. */
   readonly crawlerPolicy: CrawlerPolicyEnv;
   readonly events: SecurityEventSink;
@@ -105,6 +107,7 @@ export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
       breakers: new BreakerClearService(deps.breakers),
       wiki,
       crawler: deps.crawler,
+      economics: deps.economics,
     }),
   });
   return { app, routes, fetch: app.fetch };

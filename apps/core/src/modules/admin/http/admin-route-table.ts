@@ -34,6 +34,8 @@ export interface ActionCtx {
 export interface ReadCtx {
   readonly principal: AdminPrincipal;
   readonly pathParams: Readonly<Record<string, string>>;
+  /** The URL query (a handler validates it against its own strict schema). */
+  readonly query: Readonly<Record<string, string>>;
   readonly disclosure: Disclosure;
 }
 
@@ -186,7 +188,7 @@ async function respond(
       const disclosure = def.disclosure?.[principal.role] ?? 'FULL';
       return c.json(
         await runner.read(principal, def, { ip, disclosure }, (tx) =>
-          handler.query(tx, { principal, pathParams, disclosure }),
+          handler.query(tx, { principal, pathParams, query: c.req.query(), disclosure }),
         ),
       );
     }

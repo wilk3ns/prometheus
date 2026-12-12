@@ -12,6 +12,7 @@ export type { CrawlerPolicyEnv } from '@prometheus/kernel';
 export type {
   BreakerClearPort,
   CrawlerAdminReadPort,
+  EconomicsReadPort,
   CuratorInboxPort,
   FeatureFlagPort,
   RejectedRequestSource,
@@ -23,6 +24,7 @@ export { CuratorRejectionWatch, REJECTION_WATCH_INTERVAL_MS } from './app/curato
 export { KyselyRejectedRequestSource } from './infra/kysely-rejected-request-source.js';
 export { KyselyCuratorInbox } from './infra/kysely-curator-inbox.js';
 export { KyselyCrawlerAdminReader } from './infra/kysely-crawler-admin-reader.js';
+export { KyselyEconomicsReader } from './infra/kysely-economics-reader.js';
 export type {
   AdminPrincipal,
   AdminReadTx,
@@ -111,3 +113,5 @@ export {
   type ProvisioningStore,
 } from './app/enrollment-service.js';
 export { KyselyProvisioningStore } from './infra/kysely-provisioning-store.js';
+export { COUNTED_EVENT_KINDS, RefusalCounters, type CountedEventKind } from './app/refusal-counters.js';
+export { REFUSAL_SPIKE_THRESHOLD, REFUSAL_WINDOW_MS, RefusalWindow } from './domain/refusal-window.js';

@@ -15,6 +15,7 @@ import { wireApps } from './composition/apps.js';
 import { wireCommerce, type CommerceWiring } from './composition/commerce.js';
 import { wireMsg, type MsgWiring } from './composition/msg.js';
 import { wireOps } from './composition/ops.js';
+import { wireScheduledJobs, type ScheduledJobs } from './composition/scheduled-jobs.js';
 import type { TicketAlertDispatcher } from './modules/ops/index.js';
 import { wireVault, type VaultWiring } from './composition/vault.js';
 import { launchCoreDurable, shutdownCoreDurable } from './durable/dbos.js';
@@ -109,6 +110,8 @@ export interface CoreRuntime {
   readonly msg: MsgWiring;
   /** T6 M-A2: pages the ops chat about new P0 / P1 tickets through the separate ops alert bot (the 60 s sweep runs it). */
   readonly opsAlerts: TicketAlertDispatcher;
+  /** T6 M-C3 part 2: WF-15 (CB-01 .. CB-06) and the step-up assertion auditor (both run by the 60 s sweep). */
+  readonly scheduled: ScheduledJobs;
   /** Stage 6 (`/applications`) and the vault routes, handed to `buildApp`. */
   readonly stage6: Stage6Service;
   readonly corrections: CorrectionService;
@@ -309,6 +312,7 @@ export async function openCoreRuntime(
     log,
   });
   const { opsAlerts } = await wireOps({ db, adapters, log });
+  const scheduled = wireScheduledJobs({ db, ids, config, adapters, incidents, log });
   const noticeOutbox: NoticeOutbox = new KyselyNoticeOutbox(db, (tx, req) => msg.enqueuer.enqueueIn(tx, req));
 
   // TC-MA3B-C1: read ONCE; a restore or clone of the database never keeps another instance's cache keys
@@ -477,6 +481,7 @@ export async function openCoreRuntime(
     telemetry,
     msg,
     opsAlerts,
+    scheduled,
     edge: adapters.edge,
     async sweep() {
       // T4 carry-in A1: independent jobs, each isolated, so one vendor error never halts the purges
@@ -504,6 +509,9 @@ export async function openCoreRuntime(
         // TC-20 3.3: OPEN correction requests past their 30 days become EXPIRED
         correctionExpiry: () => commerce.apps.expireCorrections(),
         opsAlerts: () => opsAlerts.run(),
+        // T6 M-C3 P2: WF-15 breakers (claimed cluster-wide for 5 minutes) and the independent re-verification of every stored admin assertion (R-STEPUP-1)
+        breakers: () => scheduled.breakers.run(),
+        assertionAudit: () => scheduled.assertionAudit.run(),
         // T6 M-B2: monthly `tel` partitions ahead, the 90 d / 180 d purge, the Observatory views REFRESH CONCURRENTLY (each throttled cluster-wide)
         telemetryUpkeep: () => telemetry.upkeep.run(),
         // T6 M-B2: parent feedback tokens expired more than a day ago are deleted (hourly, once per cluster)

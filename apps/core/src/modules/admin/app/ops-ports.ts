@@ -223,3 +223,64 @@ export interface CrawlerAdminReadPort {
   runs(tx: TxScope, limit: number): Promise<readonly CrawlRunRow[]>;
   targetExists(tx: TxScope | undefined, targetKey: string): Promise<boolean>;
 }
+
+export interface BreakerRow {
+  readonly breakerId: string;
+  readonly state: 'GREEN' | 'YELLOW' | 'RED';
+  readonly metrics: Readonly<Record<string, unknown>>;
+  readonly lastEvaluatedAt: string | null;
+  readonly trippedAt: string | null;
+  readonly clearedAt: string | null;
+}
+export interface BreakerFlagRow {
+  readonly flagKey: string;
+  readonly enabled: boolean;
+  readonly source: string;
+}
+export interface AiTelemetry {
+  /** Per subsystem over the window: calls, spend, and the call count of every outcome. */
+  readonly subsystems: readonly {
+    readonly subsystem: string;
+    readonly calls: number;
+    readonly costUsd: number;
+    readonly outcomes: Readonly<Record<string, number>>;
+  }[];
+  /** Spend per UTC day, oldest first. */
+  readonly dailyCostUsd: readonly { readonly day: string; readonly costUsd: number }[];
+}
+export interface PayoutRow {
+  readonly id: string;
+  readonly refereeOrderId: string;
+  readonly beneficiaryKind: string;
+  readonly beneficiaryRef: string;
+  readonly amountEurCents: number;
+  readonly status: string;
+  readonly createdAt: string;
+}
+export interface AuditLogRow {
+  readonly id: number;
+  readonly eventUuid: string;
+  readonly adminUserId: string | null;
+  readonly adminRole: string;
+  readonly action: string;
+  readonly targetType: string;
+  readonly targetId: string;
+  readonly before: unknown;
+  readonly after: unknown;
+  readonly reason: string;
+  readonly createdAt: string;
+}
+
+/**
+ * The read side of M2/M6 (ENG-T6 section 6): the breakers, the AI spend, the partner payouts and the admin audit log. Reads only, on the ops-api pool; none of it holds a
+ * student's name, address or document (the audit log is zero-PII by construction, `cleanAudit`).
+ */
+export interface EconomicsReadPort {
+  breakers(
+    tx: TxScope,
+  ): Promise<{ readonly breakers: readonly BreakerRow[]; readonly flags: readonly BreakerFlagRow[] }>;
+  aiTelemetry(tx: TxScope, windowDays: number): Promise<AiTelemetry>;
+  payouts(tx: TxScope, limit: number): Promise<readonly PayoutRow[]>;
+  /** Newest first; `beforeId` pages backwards. The IP hash is never returned. */
+  auditLog(tx: TxScope, limit: number, beforeId: number | undefined): Promise<readonly AuditLogRow[]>;
+}

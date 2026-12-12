@@ -57,7 +57,12 @@ export type SecurityEvent =
   /** The database refused an assertion the application's verifier accepted (P1: the code is a closed enum, never a value of the assertion). */
   | { readonly kind: 'STEP_UP_DB_TS_DISAGREE'; readonly action: string; readonly code: DbDisagreementCode }
   /** A request for the raw export, which no role may have (L1): zero PII, no admin id. */
-  | { readonly kind: 'RAW_EXPORT_REFUSED' };
+  | { readonly kind: 'RAW_EXPORT_REFUSED' }
+  /**
+   * A role outside SUPER_ADMIN / OPS_MANAGER asked for an Art. 9 medical document (lock L3): zero PII, no document id. The metric slot exists from M-C3 part 2; the
+   * break-glass pipeline (M3, part 4) is what emits it.
+   */
+  | { readonly kind: 'BREAK_GLASS_ART9_DENIED' };
 
 export interface SecurityEventSink {
   record(event: SecurityEvent): void;

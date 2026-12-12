@@ -1,0 +1,114 @@
+import type { RateLimitPort } from '@prometheus/infra-ports';
+import type { IncidentSinkPort } from '../../ops/index.js';
+import { incidentKey } from '../../ops/index.js';
+import {
+  BREAKER_IDS,
+  evaluateCb01,
+  evaluateCb02,
+  evaluateCb03,
+  evaluateCb04,
+  evaluateCb05,
+  evaluateCb06,
+  isEscalation,
+  ticketPriority,
+  type BreakerEvaluation,
+  type BreakerId,
+  type BreakerState,
+  type Cb04Evaluation,
+} from '../domain/breakers.js';
+import type { BreakerInputsPort, BreakerStatePort, Cb04QuarantinePort } from './ports.js';
+
+/** WF-15 runs every five minutes (ENG-T6 section 6 M2/M6). */
+export const WF15_PERIOD_MS = 5 * 60_000;
+const COOLDOWN_KEY = 'wf15:breakers';
+
+export interface Wf15Deps {
+  readonly inputs: BreakerInputsPort;
+  readonly breakers: BreakerStatePort;
+  readonly quarantine: Cb04QuarantinePort;
+  readonly incidents: IncidentSinkPort;
+  /** The cluster-wide claim of one pass (`SET NX PX`): N replicas evaluate once per period. */
+  readonly rateLimit: RateLimitPort;
+  /** UAH per EUR for the CB-05 UA line; `null` when none is configured (the line then reports itself unmeasurable). */
+  readonly uahPerEur: number | null;
+  readonly log: (event: Record<string, unknown>) => void;
+}
+
+export interface Wf15Report {
+  readonly ran: boolean;
+  readonly states: Readonly<Partial<Record<BreakerId, BreakerState>>>;
+  readonly failed: readonly BreakerId[];
+}
+
+/**
+ * WF-15 (ENG-T6 section 6 M2/M6): evaluates the six breakers, pages the spec's priority when a state gets WORSE, files the CB-04 quarantines and hands every
+ * evaluation to the database definer. The model is not involved anywhere: a breaker is arithmetic over measured rows, and RED is cleared only by a founder's step-up.
+ *
+ * Order per breaker: page, file, then record. Each step is idempotent (ticket dedupe key, inbox dedupe key, the definer's own rules), so a crash between two of them
+ * is repaired by the next pass. One breaker's failure never stops the others (`WF15_BREAKER_FAILED`, P1) and gives the claim back so the next sweep retries.
+ */
+export class Wf15 {
+  constructor(private readonly d: Wf15Deps) {}
+
+  async run(): Promise<Wf15Report> {
+    if (!(await this.d.rateLimit.startCooldown(COOLDOWN_KEY, WF15_PERIOD_MS)))
+      return { ran: false, states: {}, failed: [] };
+    const before = await this.d.breakers.current();
+    const states: Partial<Record<BreakerId, BreakerState>> = {};
+    const failed: BreakerId[] = [];
+    for (const id of BREAKER_IDS) {
+      try {
+        states[id] = await this.pass(id, before.get(id) ?? 'GREEN');
+      } catch (error) {
+        failed.push(id);
+        this.d.log({
+          event: 'WF15_BREAKER_FAILED',
+          severity: 'P1',
+          breaker: id,
+          error: error instanceof Error ? error.name : 'unknown',
+        });
+      }
+    }
+    if (failed.length > 0) await this.d.rateLimit.endCooldown(COOLDOWN_KEY);
+    return { ran: true, states, failed };
+  }
+
+  private async evaluate(id: BreakerId): Promise<BreakerEvaluation | Cb04Evaluation> {
+    switch (id) {
+      case 'CB-01':
+        return evaluateCb01(await this.d.inputs.cb01());
+      case 'CB-02':
+        return evaluateCb02(await this.d.inputs.cb02());
+      case 'CB-03':
+        return evaluateCb03(await this.d.inputs.cb03());
+      case 'CB-04':
+        return evaluateCb04(await this.d.inputs.cb04());
+      case 'CB-05':
+        return evaluateCb05({ ...(await this.d.inputs.cb05()), uahPerEur: this.d.uahPerEur });
+      case 'CB-06':
+        return evaluateCb06(await this.d.inputs.cb06());
+    }
+  }
+
+  private async pass(id: BreakerId, previous: BreakerState): Promise<BreakerState> {
+    const evaluation = await this.evaluate(id);
+    const priority = ticketPriority(id, evaluation.state);
+    if (priority !== null && evaluation.state !== 'GREEN' && isEscalation(previous, evaluation.state))
+      await this.d.incidents.raise({
+        priority,
+        category: 'BREAKER_TRIPPED',
+        dedupeKey: incidentKey('breaker', id, evaluation.state),
+        summary: {
+          breakerId: id,
+          state: evaluation.state,
+          failingBins: asStrings(evaluation.metrics['failing_bins']),
+          markets: asStrings(evaluation.metrics['markets_without_vat_tin']),
+        },
+      });
+    if ('redSpecs' in evaluation) for (const spec of evaluation.redSpecs) await this.d.quarantine.file(spec);
+    return this.d.breakers.record(evaluation);
+  }
+}
+
+const asStrings = (value: BreakerEvaluation['metrics'][string] | undefined): readonly string[] =>
+  Array.isArray(value) ? value.filter((x): x is string => typeof x === 'string') : [];

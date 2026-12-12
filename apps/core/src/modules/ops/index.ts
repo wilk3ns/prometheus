@@ -40,3 +40,13 @@ export {
   type SweepWatermarkPort,
 } from './app/sweep-watermark.js';
 export { KyselySweepWatermark } from './infra/kysely-sweep-watermark.js';
+export {
+  AUDIT_BATCH,
+  AssertionAuditor,
+  type AssertionAuditorDeps,
+  type AssertionAuditStore,
+  type AuditReason,
+  type AuditReport,
+  type StoredAssertion,
+} from './app/assertion-auditor.js';
+export { KyselyAssertionAuditStore } from './infra/kysely-assertion-audit-store.js';
