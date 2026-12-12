@@ -137,6 +137,12 @@ export class PaymentUnexpectedStateError extends Error {
   override readonly name = 'PaymentUnexpectedStateError';
 }
 
+/**
+ * The read-only face of the payment vendor (H-2): the two list calls the settlement resolver's rules need, served by a Stripe RESTRICTED key (Disputes: read, Refunds: read) in the
+ * ops-api process, which holds neither the full secret key nor the webhook signing secret. A process that only needs facts never receives a port that can move money.
+ */
+export type PaymentReadPort = Pick<PaymentPort, 'listDisputes' | 'listRefunds'>;
+
 export interface PaymentPort {
   /** Card-only PaymentIntent (`payment_method_types: ['card']`, no automatic payment methods). @throws PaymentProviderError */
   createPaymentIntent(request: IntentRequest): Promise<MintedIntent>;

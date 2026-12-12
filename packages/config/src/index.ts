@@ -15,6 +15,7 @@ export {
 } from './ai.js';
 export { loadCacheConfig, type CacheConfig } from './cache.js';
 export {
+  assertBreakerFxConfigured,
   loadCoreConfig,
   loadProdAdapterConfig,
   type CoreConfig,

@@ -1,6 +1,6 @@
 import { pgErrorCode, toKysely, type TxScope } from '@prometheus/db';
 import { sql } from 'kysely';
-import { handlingOf, isHealthLike } from '../../domain/requirement-handling.js';
+import { handlingOf, isAdminArt9Locked } from '../../domain/requirement-handling.js';
 import { linkValidatedDocumentIn } from '../document-link.js';
 
 export interface AdminDocumentFacts {
@@ -70,7 +70,9 @@ export class KyselyDocumentAdmin {
       sizeBytes: Number(row.size_bytes),
       padesPresent: row.pades_present,
       cleanKey: row.clean_blob,
-      art9: isHealthLike(handlingOf(row.requirement_code)),
+      // fail closed: an UNCLASSIFIED code is locked like health data. The lock is TS-side by the architect's ruling (PR_ARCH_REVIEW F5: the disclosure is DB-gated by the break-glass
+      // grant, so the DB-side Art. 9 lock on the override is a T8 carry, not an M-C3 gap).
+      art9: isAdminArt9Locked(handlingOf(row.requirement_code)),
     };
   }
 

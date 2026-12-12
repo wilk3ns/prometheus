@@ -105,7 +105,12 @@ export class KyselyEconomicsReader implements EconomicsReadPort {
     }));
   }
 
-  async auditLog(tx: TxScope, limit: number, beforeId: number | undefined): Promise<readonly AuditLogRow[]> {
+  async auditLog(
+    tx: TxScope,
+    limit: number,
+    beforeId: number | undefined,
+    actions: 'ALL' | readonly string[],
+  ): Promise<readonly AuditLogRow[]> {
     const { rows } = await sql<{
       id: string;
       event_uuid: string;
@@ -121,6 +126,7 @@ export class KyselyEconomicsReader implements EconomicsReadPort {
     }>`SELECT id::text, event_uuid, admin_user_id, admin_role, action, target_type, target_id, before_json, after_json, reason, created_at
          FROM ops.admin_audit_log
         WHERE ${beforeId === undefined ? sql`true` : sql`id < ${beforeId}`}
+          AND ${actions === 'ALL' ? sql`true` : sql`action = ANY (${[...actions]}::text[])`}
         ORDER BY id DESC LIMIT ${limit}`.execute(toKysely(tx));
     return rows.map((r) => ({
       id: Number(r.id),

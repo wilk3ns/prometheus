@@ -1,5 +1,7 @@
 import { ApiError } from '@prometheus/contracts';
 import { z } from 'zod';
+import { FUNNEL_WATERFALL_STEPS } from '../../tel/index.js';
+import { buildWaterfall, topKillers, type FunnelWaterfallStep } from '../domain/observatory.js';
 import type { AuditDraft } from '../domain/audit.js';
 import { FEEDBACK_SUBJECTS_BY_ROLE, type Disclosure } from '../domain/disclosure.js';
 import type {
@@ -179,14 +181,15 @@ export const OBSERVATORY_VIEWS = ['overview', 'waterfall', 'dual-buyer', 'killer
 export type ObservatoryView = (typeof OBSERVATORY_VIEWS)[number];
 
 /**
- * M8 reads (ENG-T6 section 6; docs/12). One aggregate per route: OVERVIEW is the daily funnel, WATERFALL the weekly cohorts, DUAL-BUYER the paid orders by who paid, KILLERS the
- * hook-to-revenue by source and campaign [ASSUMPTION: the spec names the four routes, not their aggregates]. The reader is picked from the caller's disclosure exactly as
- * for the Looking Glass, and a FULL read is audited.
+ * M8 reads (ENG-T6 section 6; docs/08 Module 8; architect PR_ARCH_REVIEW F2). OVERVIEW is the daily funnel (Zone 1), WATERFALL the nine-step drop-off over the same funnel cells (Zone 2),
+ * DUAL-BUYER the paid orders by who paid (Zone 3), KILLERS the top six step transitions by actors lost (Zone 3), derived from the exposed funnel cells only. Weekly cohorts and
+ * hook-to-revenue are Zone 4 (Phase 1.5) and are not read. The reader is picked from the caller's disclosure exactly as for the Looking Glass, and a FULL read is audited.
  */
 export class ObservatoryService {
   constructor(
     private readonly k5: ObservatoryReadPort,
     private readonly full: ObservatoryReadPort,
+    private readonly steps: readonly FunnelWaterfallStep[] = FUNNEL_WATERFALL_STEPS,
   ) {}
 
   async read(
@@ -231,15 +234,20 @@ export class ObservatoryService {
             events: c.events,
           })),
         };
-      case 'waterfall':
+      case 'waterfall': {
+        const waterfall = buildWaterfall(await reader.funnel(tx.scope, days), this.steps);
         return {
-          cells: (await reader.cohorts(tx.scope, days)).map((c) => ({
-            cohort_week: c.cohortWeek,
-            week_offset: c.weekOffset,
+          unmapped_steps: waterfall.unmappedOrdinals,
+          cells: waterfall.cells.map((c) => ({
+            day: c.day,
+            step: c.ordinal,
+            step_key: c.stepKey,
             suppressed: c.suppressed,
-            active_applicants: c.activeApplicants,
+            distinct_actors: c.distinctActors,
+            retention_from_prev_pct: c.retentionFromPrevPct,
           })),
         };
+      }
       case 'dual-buyer':
         return {
           cells: (await reader.dualBuyer(tx.scope, days)).map((c) => ({
@@ -250,18 +258,20 @@ export class ObservatoryService {
             gross_eur_cents: c.grossEurCents,
           })),
         };
-      case 'killers':
+      case 'killers': {
+        const out = topKillers(await reader.funnel(tx.scope, days), this.steps);
         return {
-          cells: (await reader.hookToRevenue(tx.scope, days)).map((c) => ({
-            week: c.week,
-            utm_source: c.utmSource,
-            utm_campaign: c.utmCampaign,
-            suppressed: c.suppressed,
-            buyers: c.buyers,
-            paid_orders: c.paidOrders,
-            gross_eur_cents: c.grossEurCents,
+          partial: out.partial,
+          killers: out.killers.map((k) => ({
+            from_step: k.fromOrdinal,
+            to_step: k.toOrdinal,
+            from_actors: k.fromActors,
+            to_actors: k.toActors,
+            dropped_actors: k.droppedActors,
+            drop_pct: k.dropPct,
           })),
         };
+      }
     }
   }
 }

@@ -107,7 +107,13 @@ const noVendorFacts: VendorFactsFake = {
 };
 
 export async function openOpsApiIt(
-  overrides: { rateLimit?: RateLimitPort; payments?: VendorFactsFake; blobs?: VaultBlobStorePort } = {},
+  overrides: {
+    rateLimit?: RateLimitPort;
+    payments?: VendorFactsFake;
+    /** The process has no read-only vendor key (H-2): the settlement CLAIM / SETTLE routes answer 503. */
+    noVendorKey?: true;
+    blobs?: VaultBlobStorePort;
+  } = {},
 ): Promise<OpsApiIt> {
   execFileSync(process.execPath, [`${REPO}scripts/db.mjs`, 'dev-roles'], { env: process.env, stdio: 'pipe' });
   const conn = itConnection('app_core');
@@ -164,10 +170,11 @@ export async function openOpsApiIt(
       ...(overrides.blobs === undefined ? {} : { blobs: overrides.blobs }),
     }),
     money: composeMoneyOps({
+      db,
       ids,
       incidents,
       log: () => undefined,
-      payments: overrides.payments ?? noVendorFacts,
+      payments: overrides.noVendorKey === true ? undefined : (overrides.payments ?? noVendorFacts),
     }),
     crawlerPolicy: { publicBaseDomain: 'it.example.eu', fixtureHosts: [] },
     events: { record: (event) => void events.push(event) },

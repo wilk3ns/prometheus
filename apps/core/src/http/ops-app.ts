@@ -174,6 +174,7 @@ export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
         deps.intelligence.feedbackEvents,
         deps.intelligence.moderation,
         deps.incidents,
+        deps.intelligence.openTickets,
       ),
     }),
   });

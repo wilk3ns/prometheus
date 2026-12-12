@@ -10,6 +10,7 @@ import type {
   TicketTransition,
   TicketWorkPort,
 } from '../app/inbox-ports.js';
+import type { OpenTicketProbe } from '../app/intelligence-ports.js';
 import type { InboxScope } from '../app/inbox-scope.js';
 
 const iso = (d: Date | null): string | null => (d === null ? null : d.toISOString());
@@ -69,6 +70,17 @@ const scopePredicate = (scope: InboxScope): RawBuilder<boolean> =>
  * `ops_api` holds (status, assignee, resolution note, resolver, resolved_at, updated_at) and nothing else, so a transition can touch no summary and no category.
  * Every transition is ONE statement (a compare-and-swap on status and assignee): two admins claiming the same ticket cannot both win.
  */
+/** `OpenTicketProbe`: one existence read in the caller's transaction. */
+export class KyselyOpenTicketProbe implements OpenTicketProbe {
+  async isOpenIn(tx: TxScope, dedupeKey: string): Promise<boolean> {
+    const r = await sql<{ open: boolean }>`
+      SELECT EXISTS (SELECT 1 FROM ops.discrepancy_ticket WHERE dedupe_key = ${dedupeKey} AND status IN ('OPEN', 'IN_PROGRESS')) AS open`.execute(
+      toKysely(tx),
+    );
+    return r.rows[0]?.open === true;
+  }
+}
+
 export class KyselyTicketStore implements TicketReadPort, TicketWorkPort {
   async overview(tx: TxScope, scope: InboxScope): Promise<InboxOverview> {
     const r = await sql<{

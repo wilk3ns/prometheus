@@ -26,27 +26,10 @@ export interface FunnelCell {
   readonly events: number | null;
 }
 
-export interface CohortCell {
-  readonly cohortWeek: string;
-  readonly weekOffset: number;
-  readonly suppressed: boolean;
-  readonly activeApplicants: number | null;
-}
-
 export interface DualBuyerCell {
   readonly day: string;
   readonly paidByRole: string;
   readonly suppressed: boolean;
-  readonly paidOrders: number | null;
-  readonly grossEurCents: number | null;
-}
-
-export interface HookToRevenueCell {
-  readonly week: string;
-  readonly utmSource: string;
-  readonly utmCampaign: string;
-  readonly suppressed: boolean;
-  readonly buyers: number | null;
   readonly paidOrders: number | null;
   readonly grossEurCents: number | null;
 }
@@ -102,12 +85,14 @@ export interface FeedbackStreamPort {
   replay(tx: TxScope, eventId: string): Promise<ReplayFacts | undefined>;
 }
 
-/** The four observatory aggregates; implemented by the K5 reader and by the FULL reader. `days` is the window; a partition (a day, a week) is always read whole. */
+/**
+ * The observatory aggregates of the MVP (docs/08 Module 8 Zones 1-3): the daily funnel, from which the waterfall and the conversion killers are derived (`domain/observatory.ts`), and
+ * the paid orders by who paid. Weekly cohorts and hook-to-revenue are Zone 4 (Phase 1.5): their `tel.mv_*` views exist and have no reader until then. Implemented by the K5 reader and
+ * by the FULL reader; `days` is the window, a partition (a day) is always read whole.
+ */
 export interface ObservatoryReadPort {
   funnel(tx: TxScope, days: number): Promise<readonly FunnelCell[]>;
-  cohorts(tx: TxScope, days: number): Promise<readonly CohortCell[]>;
   dualBuyer(tx: TxScope, days: number): Promise<readonly DualBuyerCell[]>;
-  hookToRevenue(tx: TxScope, days: number): Promise<readonly HookToRevenueCell[]>;
 }
 
 // ---- the loop work on one feedback event (owned by the fb module) ---------------------------------------------------------------------------------------
@@ -143,6 +128,11 @@ export interface CommentRedactionPort {
   ): Promise<boolean>;
 }
 
+/** Does an OPEN or IN_PROGRESS ticket with this dedupe key exist? A read in the caller's transaction (`ops.discrepancy_ticket`); the ops module owns the table, the admin plane only asks. */
+export interface OpenTicketProbe {
+  isOpenIn(tx: TxScope, dedupeKey: string): Promise<boolean>;
+}
+
 /** Everything M7 and M8 need, as one dependency of the ops app: the two readers of each surface (the service picks by disclosure) and the fb module's loop side. */
 export interface IntelligencePorts {
   readonly lookingGlassK5: FeedbackAggregatePort;
@@ -151,4 +141,5 @@ export interface IntelligencePorts {
   readonly observatoryFull: ObservatoryReadPort;
   readonly feedbackEvents: FeedbackEventPort;
   readonly moderation: CommentRedactionPort;
+  readonly openTickets: OpenTicketProbe;
 }

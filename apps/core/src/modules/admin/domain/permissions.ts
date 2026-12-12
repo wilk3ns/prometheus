@@ -583,7 +583,7 @@ export const ADMIN_ROUTES = [
     capability: 'OBS_FINANCE_READ',
     kind: 'READ',
     readAudit: 'FULL_ONLY',
-    disclosure: OBS_FINANCE_DISCLOSURE,
+    disclosure: OBS_CORE_DISCLOSURE,
   },
   // ---- Wiki Studio (ENG-T6 section 6 M4, C1 5.2): a request to the curator, which re-verifies the signed payload itself ---------------------------------
   {

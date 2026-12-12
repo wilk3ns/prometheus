@@ -5,6 +5,7 @@ import {
   ConfigError,
   LOCAL_PUBLIC_BASE_DOMAIN,
   loadAiConfig,
+  assertBreakerFxConfigured,
   loadCoreConfig,
   loadOpsAdminCliConfig,
   loadOpsApiConfig,
@@ -312,5 +313,17 @@ describe('[T6-M-C3] PUBLIC_BASE_DOMAIN defaults only in the local profile', () =
         AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
       }),
     ).toThrow(/PUBLIC_BASE_DOMAIN/);
+  });
+});
+
+/**
+ * [T6-M-C3][reviewer M-2][WF-15 CB-05 UA >= 750k / 900k UAH] a deployed process with no UAH per EUR rate refuses to boot (a legal-threshold breaker whose UA half can never fire must not
+ * run silently); the local profile may run without it (the board then shows the UA line NOT_CONFIGURED: t6-mc3-breakers.test.ts).
+ */
+describe('[T6-M-C3][M-2] BREAKER_UAH_PER_EUR is required outside the local profile', () => {
+  it('azure without the rate is refused naming the variable; with it, and local without it, boot', () => {
+    expect(() => assertBreakerFxConfigured('azure', undefined)).toThrow(/BREAKER_UAH_PER_EUR/);
+    expect(() => assertBreakerFxConfigured('azure', 41.5)).not.toThrow();
+    expect(() => assertBreakerFxConfigured('local', undefined)).not.toThrow();
   });
 });

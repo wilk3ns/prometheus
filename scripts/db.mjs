@@ -528,6 +528,16 @@ function assertMc3AssertionVerdict(db) {
   );
   if (mutators !== '' && mutators !== null)
     fail(`${mutators} can UPDATE / DELETE / TRUNCATE ops.webauthn_assertion_verdict`);
+  // M-1: the insert guard also keys on session_user, but a login that can SET ROLE to app_core / ops_api is a second identity the ops-api must never have
+  const setters = psql(
+    db,
+    `SELECT string_agg(m.rolname || '->' || g.rolname, ',')
+       FROM pg_auth_members am JOIN pg_roles g ON g.oid = am.roleid JOIN pg_roles m ON m.oid = am.member
+      WHERE g.rolname IN ('app_core', 'ops_api') AND am.set_option AND m.rolcanlogin AND NOT m.rolsuper
+        AND (m.rolname = 'ops_api_server' OR pg_has_role(m.oid, 'ops_api', 'MEMBER'))`,
+  );
+  if (setters !== '' && setters !== null)
+    fail(`an ops-api login holds SET on a role it inherits: ${setters}`);
   if (
     psql(
       db,
@@ -583,6 +593,33 @@ function assertMc3ManualResolution(db) {
     ) !== 'f'
   )
     fail('msg.guard_human_message() is executable by PUBLIC');
+  if (
+    psql(
+      db,
+      `SELECT p.prosecdef AND pg_get_userbyid(p.proowner) = 'migrator' AND p.proconfig @> ARRAY['search_path=pg_catalog, pg_temp']
+              AND has_function_privilege('ops_api', p.oid, 'EXECUTE') AND NOT has_function_privilege('public', p.oid, 'EXECUTE')
+              AND NOT has_function_privilege('wiki_writer', p.oid, 'EXECUTE') AND NOT has_function_privilege('telemetry_writer', p.oid, 'EXECUTE')
+         FROM pg_proc p WHERE p.oid = 'commerce.api_mint_promo(uuid, char, text, text, text, bigint)'::regprocedure`,
+    ) !== 't'
+  )
+    fail(
+      'commerce.api_mint_promo must be a migrator-owned definer with a pinned search_path, EXECUTE for ops_api only',
+    );
+  if (
+    psql(
+      db,
+      `SELECT count(*) FROM pg_trigger WHERE tgrelid = 'commerce.promo_code'::regclass AND NOT tgisinternal
+          AND tgname IN ('trg_promo_code_insert_guard', 'trg_promo_code_rewrite_guard')`,
+    ) !== '2'
+  )
+    fail('commerce.promo_code is missing its insert or rewrite guard trigger');
+  if (
+    psql(
+      db,
+      `SELECT count(*) FROM pg_attribute WHERE attrelid = 'commerce.settlement_obligation'::regclass AND attname = 'swap_unlocked_at' AND NOT attisdropped`,
+    ) !== '1'
+  )
+    fail('commerce.settlement_obligation.swap_unlocked_at is missing');
 }
 
 function assertMc2aHardening(db) {

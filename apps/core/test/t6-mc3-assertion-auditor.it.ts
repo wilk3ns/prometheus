@@ -3,7 +3,7 @@ import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { WebAuthnAssertion } from '@prometheus/contracts';
 import { connectAs, pgErrorCode, type Database } from '@prometheus/db';
-import { AdminSqlError, adminCleanupTx, adminSql, itConnection } from '@prometheus/db/testing';
+import { AdminSqlError, adminCleanupTx, adminSql, itConnection, withRawLogin } from '@prometheus/db/testing';
 import { SimpleWebAuthnVerifier } from '@prometheus/infra-adapters/webauthn';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import { AssertionAuditor, KyselyAssertionAuditStore, TicketIncidentSink } from '../src/modules/ops/index.js';
@@ -128,6 +128,45 @@ describe('[T6-M-C3][R-STEPUP-1] the step-up proof auditor', () => {
       adminSql(`DELETE FROM ops.webauthn_assertion_verdict WHERE challenge_sha256 = '${sha}'`),
     ).toThrow(/ADMIN_AUDIT_LOG_APPEND_ONLY/);
     expect(verdictOf(sha)).toBe('PASS|SIGNATURE_VALID');
+  });
+
+  it('[M-1] the guard keys on the LOGIN too: an ops-api login that can SET ROLE app_core (a SET TRUE grant, the T8 IaC mistake) is still refused 42501; the dev profile holds SET FALSE; the failing control is a plain app_core login, which writes', async () => {
+    const who = await it$.admin('SUPER_ADMIN');
+    const sha = await consumeSigned(who, true);
+    const role = `it_m1_setter_${randomBytes(4).toString('hex')}`;
+    const password = randomBytes(12).toString('hex');
+    // the production-shaped mistake: a member of ops_api that may SET ROLE to app_core (and so shed `current_user IN ops_api`)
+    adminSql(
+      `CREATE ROLE ${role} LOGIN PASSWORD '${password}'; GRANT ops_api TO ${role} WITH INHERIT TRUE, SET FALSE; GRANT app_core TO ${role} WITH INHERIT TRUE, SET TRUE`,
+    );
+    try {
+      const verdictInsert = `INSERT INTO ops.webauthn_assertion_verdict (challenge_sha256, verdict, reason_code) VALUES ('${sha}', 'PASS', 'SIGNATURE_VALID')`;
+      const refused = await withRawLogin({ user: role, password }, async (session) => {
+        await session.query('SET ROLE app_core');
+        return session.query(verdictInsert).then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+      });
+      expect(pgErrorCode(refused)).toBe('42501');
+      expect((refused as Error).message).toContain('VERDICT_WRITER_IS_NOT_AN_AUDITOR');
+      expect(
+        adminSql(`SELECT count(*) FROM ops.webauthn_assertion_verdict WHERE challenge_sha256 = '${sha}'`),
+      ).toBe('0');
+      // the dev profile of the real ops-api login holds no SET on the roles it inherits (db:verify asserts the same on a scratch database)
+      expect(
+        adminSql(
+          `SELECT count(*) FROM pg_auth_members am JOIN pg_roles g ON g.oid = am.roleid JOIN pg_roles m ON m.oid = am.member WHERE m.rolname = 'ops_api_server' AND g.rolname IN ('app_core', 'ops_api') AND am.set_option`,
+        ),
+      ).toBe('0');
+    } finally {
+      adminSql(`DROP ROLE ${role}`);
+    }
+    // control: the auditor's own login (app_core, no ops_api membership) writes a verdict for the same challenge
+    await sql`INSERT INTO ops.webauthn_assertion_verdict (challenge_sha256, verdict, reason_code) VALUES (${sha}, 'FAIL', 'SIGNATURE_INVALID')`.execute(
+      appDb,
+    );
+    expect(verdictOf(sha)).toBe('FAIL|SIGNATURE_INVALID');
   });
 
   it('the ops-api login (inherits app_core) cannot pre-write a PASS for its own forgery; with the guard removed it can, and the auditor then never looks at the forgery (failing control)', async () => {

@@ -132,7 +132,7 @@ const spec = (o: Partial<SpecSignal> = {}): SpecSignal => ({
   season: '2027-FALL',
   items30d: 0,
   cashRefundedItems30d: 0,
-  scenarioAHouseholds30d: 0,
+  scenarioAEvents30d: 0,
   ...o,
 });
 describe('[CB-04] refund rate and Scenario A on one spec', () => {
@@ -146,24 +146,32 @@ describe('[CB-04] refund rate and Scenario A on one spec', () => {
     expect(evaluateCb04({ specs: [spec({ items30d: 200, cashRefundedItems30d: 7 })] }).state).toBe('YELLOW');
     expect(evaluateCb04({ specs: [spec({ items30d: 200, cashRefundedItems30d: 8 })] }).state).toBe('RED');
   });
-  it('Scenario A needs no sample: 2 households on one spec is Yellow, 3 is Red', () => {
-    expect(evaluateCb04({ specs: [spec({ scenarioAHouseholds30d: 1 })] }).state).toBe('GREEN');
-    expect(evaluateCb04({ specs: [spec({ scenarioAHouseholds30d: 2 })] }).state).toBe('YELLOW');
-    expect(evaluateCb04({ specs: [spec({ scenarioAHouseholds30d: 3 })] }).state).toBe('RED');
+  it('[M-3 a-c] Scenario A is counted per EVENT (section 6 L172): 1 event on one spec is Green, 2 Yellow, 3 Red', () => {
+    expect(evaluateCb04({ specs: [spec({ scenarioAEvents30d: 1 })] }).state).toBe('GREEN');
+    expect(evaluateCb04({ specs: [spec({ scenarioAEvents30d: 2 })] }).state).toBe('YELLOW');
+    expect(evaluateCb04({ specs: [spec({ scenarioAEvents30d: 3 })] }).state).toBe('RED');
+  });
+  it('[M-3 d] Scenario A needs no sample: 10 items sold (under the 30-item minimum) and 3 events is Red at once', () => {
+    const e = evaluateCb04({ specs: [spec({ items30d: 10, scenarioAEvents30d: 3 })] });
+    expect(e.state).toBe('RED');
+    expect(e.redSpecs).toHaveLength(1);
+  });
+  it('[M-3 e] the rate and the pattern are separate branches: 100 items with 2 cash refunds (2.0%, not above) and no Scenario A event is Green', () => {
+    expect(
+      evaluateCb04({ specs: [spec({ items30d: 100, cashRefundedItems30d: 2, scenarioAEvents30d: 0 })] })
+        .state,
+    ).toBe('GREEN');
   });
   it('the signals of two specs do not add up: 2 + 2 Scenario A on different specs is Yellow, not Red', () => {
     const e = evaluateCb04({
-      specs: [
-        spec({ scenarioAHouseholds30d: 2 }),
-        spec({ nodeKey: 'other:2027-FALL', scenarioAHouseholds30d: 2 }),
-      ],
+      specs: [spec({ scenarioAEvents30d: 2 }), spec({ nodeKey: 'other:2027-FALL', scenarioAEvents30d: 2 })],
     });
     expect(e.state).toBe('YELLOW');
     expect(e.redSpecs).toEqual([]);
   });
   it('names exactly the RED specs for the quarantine', () => {
-    const red = spec({ nodeKey: 'a:2027-FALL', scenarioAHouseholds30d: 3 });
-    const e = evaluateCb04({ specs: [red, spec({ nodeKey: 'b:2027-FALL', scenarioAHouseholds30d: 2 })] });
+    const red = spec({ nodeKey: 'a:2027-FALL', scenarioAEvents30d: 3 });
+    const e = evaluateCb04({ specs: [red, spec({ nodeKey: 'b:2027-FALL', scenarioAEvents30d: 2 })] });
     expect(e.redSpecs).toEqual([red]);
   });
 });
@@ -195,6 +203,11 @@ describe('[CB-05] calendar-year retained gross (1.08 USD/EUR)', () => {
     const e = evaluateCb05(cb05({ retainedGrossEurCents: { AZ: 0, UA: 999_999_999 }, uahPerEur: null }));
     expect(e.state).toBe('GREEN');
     expect(e.metrics['ua_fx_configured']).toBe(false);
+    // M-2: the board never calls an unmeasurable half GREEN; FAILING CONTROL: with a rate the same half is measured and says GREEN / YELLOW / RED
+    expect(e.metrics['ua_line']).toBe('NOT_CONFIGURED');
+    const measured = (ua: number) =>
+      evaluateCb05(cb05({ retainedGrossEurCents: { AZ: 0, UA: ua }, uahPerEur: 40 })).metrics['ua_line'];
+    expect([measured(0), measured(1_900_000), measured(2_250_000)]).toEqual(['GREEN', 'YELLOW', 'RED']);
   });
   it('a KZ / GE / UZ order without its vat_tin is Red at once and blocks exactly that market', () => {
     const e = evaluateCb05(cb05({ marketsWithoutVatTin: ['KZ', 'UZ'] }));
@@ -329,7 +342,7 @@ describe('[WF-15] one pass', () => {
     expect(again.raised).toEqual([]);
   });
   it('CB-04 RED files one quarantine per RED spec', async () => {
-    const a = spec({ nodeKey: 'a:2027-FALL', scenarioAHouseholds30d: 3 });
+    const a = spec({ nodeKey: 'a:2027-FALL', scenarioAEvents30d: 3 });
     const h = harness({
       inputs: { cb04: () => Promise.resolve({ specs: [a, spec({ nodeKey: 'b:2027-FALL' })] }) },
     });

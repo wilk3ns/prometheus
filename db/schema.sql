@@ -232,6 +232,26 @@ END $$;
 
 
 --
+-- Name: api_mint_promo(uuid, character, text, text, text, bigint); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.api_mint_promo(p_admin_id uuid, p_challenge_sha character, p_code text, p_kind text, p_beneficiary_ref text, p_bounty_cents bigint) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_n integer;
+BEGIN
+  PERFORM ops.assert_step_up_in_tx(p_admin_id, p_challenge_sha, 'PROMO_MINT');
+  IF p_kind IS NULL OR p_kind NOT IN ('IELTS_PARTNER', 'AMBASSADOR') THEN
+    RAISE EXCEPTION 'PROMO_KIND_INVALID' USING ERRCODE = '22023'; END IF;
+  INSERT INTO commerce.promo_code (code, kind, beneficiary_ref, partner_bounty_cents)
+    VALUES (p_code, p_kind, p_beneficiary_ref, p_bounty_cents) ON CONFLICT (code) DO NOTHING;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  RETURN CASE WHEN v_n = 1 THEN 'MINTED' ELSE 'CODE_TAKEN' END;
+END $$;
+
+
+--
 -- Name: api_resolve_obligation(uuid, character, uuid, text, timestamp with time zone, integer, text, text, text, text, boolean); Type: FUNCTION; Schema: commerce; Owner: -
 --
 
@@ -919,6 +939,37 @@ BEGIN
      AND (OLD.receipt_snapshot_json IS NOT NULL OR NEW.paid_at IS NULL) THEN
     RAISE EXCEPTION 'ORDER_RECEIPT_SOURCE_IMMUTABLE' USING ERRCODE = '42501'; END IF;
   RETURN NEW;
+END $$;
+
+
+--
+-- Name: guard_promo_code_insert(); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.guard_promo_code_insert() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NEW.kind IN ('IELTS_PARTNER', 'AMBASSADOR') AND current_user <> 'migrator' THEN
+    RAISE EXCEPTION 'PROMO_MINT_NEEDS_STEP_UP' USING ERRCODE = '42501'; END IF;
+  RETURN NEW;
+END $$;
+
+
+--
+-- Name: guard_promo_code_rewrite(); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.guard_promo_code_rewrite() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = session_user AND r.rolsuper)   -- a superuser login is the operator's, not the ops-api's
+     AND (pg_catalog.pg_has_role(session_user, 'ops_api', 'MEMBER') OR pg_catalog.pg_has_role(current_user, 'ops_api', 'USAGE')) THEN
+    RAISE EXCEPTION 'PROMO_CODE_IMMUTABLE_FOR_OPS_API' USING ERRCODE = '42501'; END IF;
+  RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
 END $$;
 
 
@@ -1887,7 +1938,9 @@ CREATE FUNCTION ops.guard_assertion_verdict_insert() RETURNS trigger
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 BEGIN
-  IF pg_catalog.pg_has_role(current_user, 'ops_api', 'USAGE') THEN
+  IF pg_catalog.pg_has_role(current_user, 'ops_api', 'USAGE')
+     OR (pg_catalog.pg_has_role(session_user, 'ops_api', 'MEMBER')
+         AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = session_user AND r.rolsuper)) THEN
     RAISE EXCEPTION 'VERDICT_WRITER_IS_NOT_AN_AUDITOR' USING ERRCODE = '42501'; END IF;
   RETURN NEW;
 END $$;
@@ -3032,6 +3085,7 @@ CREATE TABLE commerce.settlement_obligation (
     chargeback_activated_at timestamp with time zone,
     refund_approval_request_id uuid,
     released_at timestamp with time zone,
+    swap_unlocked_at timestamp with time zone,
     CONSTRAINT chk_so_chargeback_activated_kind CHECK (((chargeback_activated_at IS NULL) OR (kind = 'DISPUTE'::text))),
     CONSTRAINT chk_so_refund_needs_approval CHECK (((kind = ANY (ARRAY['FULL_REFUND'::text, 'PARTIAL_REFUND'::text])) = (refund_approval_request_id IS NOT NULL))),
     CONSTRAINT chk_so_release_shape CHECK ((((status <> 'AWAITING_APPROVAL'::text) OR ((refund_approval_request_id IS NOT NULL) AND (released_at IS NULL))) AND ((refund_approval_request_id IS NULL) OR (status = 'AWAITING_APPROVAL'::text) OR (released_at IS NOT NULL)))),
@@ -7662,6 +7716,20 @@ CREATE TRIGGER trg_order_receipt_source BEFORE UPDATE OF order_ref, gross_eur_ce
 
 
 --
+-- Name: promo_code trg_promo_code_insert_guard; Type: TRIGGER; Schema: commerce; Owner: -
+--
+
+CREATE TRIGGER trg_promo_code_insert_guard BEFORE INSERT ON commerce.promo_code FOR EACH ROW EXECUTE FUNCTION commerce.guard_promo_code_insert();
+
+
+--
+-- Name: promo_code trg_promo_code_rewrite_guard; Type: TRIGGER; Schema: commerce; Owner: -
+--
+
+CREATE TRIGGER trg_promo_code_rewrite_guard BEFORE DELETE OR UPDATE ON commerce.promo_code FOR EACH ROW EXECUTE FUNCTION commerce.guard_promo_code_rewrite();
+
+
+--
 -- Name: refund_approval_request trg_rar_guard; Type: TRIGGER; Schema: commerce; Owner: -
 --
 
@@ -9064,6 +9132,14 @@ GRANT ALL ON FUNCTION commerce.api_enqueue_mail(p_admin_id uuid, p_challenge_sha
 
 
 --
+-- Name: FUNCTION api_mint_promo(p_admin_id uuid, p_challenge_sha character, p_code text, p_kind text, p_beneficiary_ref text, p_bounty_cents bigint); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.api_mint_promo(p_admin_id uuid, p_challenge_sha character, p_code text, p_kind text, p_beneficiary_ref text, p_bounty_cents bigint) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.api_mint_promo(p_admin_id uuid, p_challenge_sha character, p_code text, p_kind text, p_beneficiary_ref text, p_bounty_cents bigint) TO ops_api;
+
+
+--
 -- Name: FUNCTION api_resolve_obligation(p_admin_id uuid, p_challenge_sha character, p_obligation_id uuid, p_action text, p_expected_updated_at timestamp with time zone, p_expected_attempts integer, p_resolution text, p_external_ref text, p_note_code text, p_ticket_ref text, p_payee_verified boolean); Type: ACL; Schema: commerce; Owner: -
 --
 
@@ -9164,6 +9240,20 @@ REVOKE ALL ON FUNCTION commerce.freeze_order_item_baseline() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION commerce.guard_order_receipt_source() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION guard_promo_code_insert(); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.guard_promo_code_insert() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION guard_promo_code_rewrite(); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.guard_promo_code_rewrite() FROM PUBLIC;
 
 
 --

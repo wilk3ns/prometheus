@@ -144,7 +144,11 @@ export { LockSetChanged, CreditOwnerNotLockedError } from './infra/lock-set.js';
 export { lockScope, type LockScope } from './infra/lock-scope.js';
 export { computeVatCreditNoteReduction } from './domain/vat-credit-note.js';
 export { peerCodeFromBytes, PRM_ALPHABET } from './domain/prm-code.js';
-export { guardInviteMailAgainstL0, guardPaymentsAgainstL0 } from './infra/l0-guard.js';
+export {
+  guardInviteMailAgainstL0,
+  guardPaymentReadsAgainstL0,
+  guardPaymentsAgainstL0,
+} from './infra/l0-guard.js';
 export { SettlementHandlers } from './settlement/handlers.js';
 export { SettlementDriver, DEFAULT_DRIVER } from './settlement/driver.js';
 export { SettlementAudit } from './settlement/audit.js';

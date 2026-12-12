@@ -2,9 +2,14 @@ import { createHmac } from 'node:crypto';
 import type { OpsApiConfig } from '@prometheus/config';
 import { connectAsOpsApi, type Database } from '@prometheus/db';
 import { SimpleWebAuthnVerifier } from '@prometheus/infra-adapters/webauthn';
-import { StripePayments } from '@prometheus/infra-adapters/stripe';
+import { StripeReadPayments } from '@prometheus/infra-adapters/stripe';
 import { ValkeyRateLimiter } from '@prometheus/infra-adapters/valkey';
-import type { PaymentPort, SecretsPort, VaultBlobStorePort } from '@prometheus/infra-ports';
+import {
+  SecretNotFoundError,
+  type PaymentReadPort,
+  type SecretsPort,
+  type VaultBlobStorePort,
+} from '@prometheus/infra-ports';
 import { createUuidV7Generator, systemClock, type IdGen } from '@prometheus/kernel';
 import { buildOpsApp, type BuiltOpsApp } from '../http/ops-app.js';
 import { KyselyApplicationOps, KyselyStage6Store } from '../modules/apps/index.js';
@@ -21,7 +26,7 @@ import {
   KyselySiblingHold,
   ObligationWriter,
   RefundApprovalStore,
-  guardPaymentsAgainstL0,
+  guardPaymentReadsAgainstL0,
 } from '../modules/commerce/index.js';
 import {
   ChallengePurgeJob,
@@ -39,6 +44,7 @@ import {
   KyselyObservatoryK5Reader,
   KyselyBreakGlassStore,
   KyselyStudioReader,
+  KyselyOpenTicketProbe,
   KyselyTicketStore,
   KyselyCuratorInbox,
   KyselyFlagStore,
@@ -107,10 +113,12 @@ const logLine = (event: Record<string, unknown>): void => {
  * settlement resolver needs (the vendor facts of the rules); the real adapter sits behind the no-vendor-call-under-L0 guard.
  */
 export function composeMoneyOps(d: {
+  readonly db: Database;
   readonly ids: IdGen;
   readonly incidents: IncidentSinkPort;
   readonly log: (event: Record<string, unknown>) => void;
-  readonly payments: Pick<PaymentPort, 'listDisputes' | 'listRefunds'>;
+  /** The READ-ONLY vendor face (H-2), or `undefined` when this process has no restricted key: the settlement CLAIM / SETTLE routes then answer 503 and the `ops_admin` CLI is the path. */
+  readonly payments: PaymentReadPort | undefined;
 }): MoneyOpsPorts {
   const writer = new ObligationWriter(d.ids, d.log);
   const orderOps = new KyselyOrderOps(writer);
@@ -120,7 +128,7 @@ export function composeMoneyOps(d: {
     promos: new KyselyPromoMint(),
     orders: orderOps,
     mail: orderOps,
-    settlements: new KyselySettlementAdmin(d.payments, writer, d.ids, d.log),
+    settlements: new KyselySettlementAdmin(d.payments, d.db, writer, d.ids, d.log),
   };
 }
 
@@ -136,6 +144,7 @@ export function composeIntelligence(): IntelligencePorts {
     observatoryFull: new KyselyObservatoryFullReader(),
     feedbackEvents: new KyselyFeedbackLoop(),
     moderation: new KyselyCommentModeration(),
+    openTickets: new KyselyOpenTicketProbe(),
   };
 }
 
@@ -166,6 +175,31 @@ export function composeResolutionOps(d: {
       disputes: new KyselyDisputeUnlock(d.log),
     },
   };
+}
+
+/** The one Stripe credential the ops-api may hold: a restricted key with Disputes and Refunds read only (H-2). It never reads `stripe_secret_key` or `stripe_webhook_secret`. */
+export const STRIPE_OPS_READ_KEY = 'stripe_ops_read_key';
+
+/**
+ * The read-only vendor port, or `undefined` when the key does not exist yet (T8 creates it): the settlement routes then answer 503 `VENDOR_FACTS_UNAVAILABLE` and the `ops_admin` CLI stays
+ * the way to resolve an obligation. A key that EXISTS must be a restricted key, and a local placeholder outside the local profile fails the boot (never a silent fallback to a full key).
+ */
+export async function openStripeReadPort(
+  secrets: SecretsPort,
+  profile: OpsApiConfig['infraProfile'],
+): Promise<PaymentReadPort | undefined> {
+  let key: string;
+  try {
+    key = (await secrets.getSecret(STRIPE_OPS_READ_KEY)).trim();
+  } catch (error) {
+    if (error instanceof SecretNotFoundError) return undefined;
+    throw error;
+  }
+  if (!/^rk_(test|live)_[A-Za-z0-9_]{8,}$/u.test(key))
+    throw new Error(`${STRIPE_OPS_READ_KEY} must be a Stripe restricted key (rk_...)`);
+  if (profile !== 'local' && key.startsWith('rk_test_local_'))
+    throw new Error(`${STRIPE_OPS_READ_KEY} is a local placeholder outside the local profile`);
+  return guardPaymentReadsAgainstL0(new StripeReadPayments({ restrictedKey: key }));
 }
 
 /**
@@ -224,15 +258,11 @@ export async function openOpsApi(config: OpsApiConfig, secrets: SecretsPort): Pr
       log: logLine,
     }),
     money: composeMoneyOps({
+      db,
       ids,
       incidents,
       log: logLine,
-      payments: guardPaymentsAgainstL0(
-        new StripePayments({
-          secretKey: await secrets.getSecret('stripe_secret_key'),
-          webhookSecret: await secrets.getSecret('stripe_webhook_secret'),
-        }),
-      ),
+      payments: await openStripeReadPort(secrets, config.infraProfile),
     }),
     crawlerPolicy: { publicBaseDomain: config.publicBaseDomain, fixtureHosts: config.fixtureHosts },
     events: new RefusalCounters(logSecurityEvents(logLine), incidents, () => clock.now().getTime(), logLine),

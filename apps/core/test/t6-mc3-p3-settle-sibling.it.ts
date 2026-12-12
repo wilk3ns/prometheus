@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { adminSql } from '@prometheus/db/testing';
+import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
+import { KyselySettlementAdmin, ObligationWriter } from '../src/modules/commerce/index.js';
 import { auditCountOf, auditText, openRouteHarness, type RouteHarness } from './support/admin-route-it.js';
 import { Fixtures, hex64 } from './support/money-fixtures.js';
 import { fileClock, retireStateSince } from './support/it-isolation.js';
@@ -12,7 +14,16 @@ import { restoreRolePermissions } from './support/step-up-it.js';
  * the sibling-hold release and the settlement resolution over the REAL database as `ops_api_server`.
  */
 describe('[T6-M-C3][M2/M6] POST /orders/:id/resolve-sibling-hold and POST /settlement-obligations/:id/resolve', () => {
-  const vendor = { disputes: [] as { status: string }[], refunds: [] as { status: string }[] };
+  const vendor = {
+    disputes: [] as { status: string }[],
+    refunds: [] as { status: string }[],
+    /** M-5: how long the vendor takes (the facts are read before the transaction opens). */
+    delayMs: 0,
+  };
+  const vendorAnswer = async <T>(rows: T): Promise<T> => {
+    if (vendor.delayMs > 0) await new Promise((r) => setTimeout(r, vendor.delayMs));
+    return rows;
+  };
   let h: RouteHarness;
   let clock: string;
   const fx = new Fixtures();
@@ -24,8 +35,8 @@ describe('[T6-M-C3][M2/M6] POST /orders/:id/resolve-sibling-hold and POST /settl
     clock = fileClock();
     h = await openRouteHarness({
       payments: {
-        listDisputes: () => Promise.resolve(vendor.disputes as never),
-        listRefunds: () => Promise.resolve(vendor.refunds as never),
+        listDisputes: () => vendorAnswer(vendor.disputes as never),
+        listRefunds: () => vendorAnswer(vendor.refunds as never),
       },
     });
     restoreRolePermissions(h.admin('SUPER_ADMIN').id);
@@ -367,5 +378,120 @@ describe('[T6-M-C3][M2/M6] POST /orders/:id/resolve-sibling-hold and POST /settl
       expect(blocked.status, JSON.stringify(blocked.body)).toBe(409);
       expect(awaiting.obligationId).not.toBe(legId);
     });
+
+    it('[M-5] a vendor that takes 6 s (over the 5 s idle-in-transaction bound) does not break the claim: the facts are read BEFORE the transaction opens; the same claim is 200 and the challenge was consumed once', async () => {
+      const { obligationId } = fx.manualPayout();
+      vendor.disputes = [];
+      vendor.refunds = [];
+      vendor.delayMs = 6_000;
+      try {
+        const res = await call('OPS_MANAGER', obligationId, payload(obligationId));
+        expect(res.status, JSON.stringify(res.body)).toBe(200);
+        expect(row(obligationId)).toBe('MANUAL_PAYOUT_REQUIRED|CLAIM_IN_PROGRESS');
+      } finally {
+        vendor.delayMs = 0;
+      }
+    }, 60_000);
+
+    it('[M-5] the facts are a hint, not the truth: facts read for ANOTHER PaymentIntent than the one the transaction snapshots are refused as STALE_SNAPSHOT before any lock, and nothing moves; facts read for the same intent pass (control)', async () => {
+      const { obligationId, pi } = fx.manualPayout();
+      const ids = createUuidV7Generator(systemClock);
+      const adapter = new KyselySettlementAdmin(
+        undefined,
+        h.it$.db,
+        new ObligationWriter(ids, () => undefined),
+        ids,
+        () => undefined,
+      );
+      const input = {
+        obligationId,
+        adminId: h.admin('OPS_MANAGER').id,
+        challengeSha256: 'f'.repeat(64),
+        action: 'CLAIM' as const,
+        resolution: null,
+        externalRef: null,
+        noteCode: 'CLAIM_FOR_WIRE_EXECUTION',
+        ticketRef: null,
+        payeeVerifiedSameAsPayer: false,
+      };
+      const stale = await h.it$.store.atomically((tx) =>
+        adapter.resolve(tx.scope, input, { paymentIntentId: `${pi}_moved`, disputes: [], refunds: [] }),
+      );
+      expect(stale).toEqual({ kind: 'REFUSED', refusal: 'STALE_SNAPSHOT', stale: true });
+      expect(row(obligationId)).toBe('MANUAL_PAYOUT_REQUIRED|-');
+      // control: the same facts for the snapshot's own intent get past the staleness check (the unspent challenge then fails in the database, which is not a refusal of this kind)
+      const own = await h.it$.store
+        .atomically((tx) =>
+          adapter.resolve(tx.scope, input, { paymentIntentId: pi, disputes: [], refunds: [] }),
+        )
+        .then(
+          (r) => r,
+          (e: unknown) => e,
+        );
+      expect(own).not.toEqual(stale);
+    });
+  });
+});
+
+describe('[T6-M-C3][H-2] a process with no read-only vendor key: the settlement CLAIM / SETTLE routes are a clean 503, an abort needs no vendor', () => {
+  let h: RouteHarness;
+  let clock: string;
+  const fx = new Fixtures();
+  const base = '/api/v1/admin';
+  const q = (text: string): string => adminSql(text);
+  const body = (obligationId: string, over: Record<string, unknown>): Record<string, unknown> => ({
+    obligation_id: obligationId,
+    action: 'CLAIM',
+    resolution: null,
+    external_ref: null,
+    note_code: 'CLAIM_FOR_WIRE_EXECUTION',
+    ticket_ref: null,
+    payee_verified_same_as_payer: false,
+    ...over,
+  });
+  const call = (obligationId: string, p: Record<string, unknown>) =>
+    h.signed(
+      'OPS_MANAGER',
+      'POST',
+      `${base}/settlement-obligations/${obligationId}/resolve`,
+      'SETTLEMENT_RESOLVE',
+      p,
+    );
+
+  beforeAll(async () => {
+    clock = fileClock();
+    h = await openRouteHarness({ noVendorKey: true });
+  });
+  afterAll(async () => {
+    retireStateSince(clock);
+    await h?.close();
+  });
+
+  it('CLAIM and SETTLE answer 503 SERVICE_UNAVAILABLE VENDOR_FACTS_UNAVAILABLE and move nothing; the challenge is not spent on a transaction (the next signed call is its own); ABORT_CLAIM is not a vendor call', async () => {
+    const { obligationId } = fx.manualPayout();
+    for (const p of [
+      body(obligationId, {}),
+      body(obligationId, {
+        action: 'SETTLE',
+        resolution: 'PAID_MANUALLY',
+        external_ref: 'wise:123456789',
+        note_code: 'BANK_TRANSFER_CONFIRMED_BY_FINANCE',
+        payee_verified_same_as_payer: true,
+      }),
+    ]) {
+      const res = await call(obligationId, p);
+      expect(res.status, JSON.stringify(res.body)).toBe(503);
+      expect(JSON.stringify(res.body)).toContain('VENDOR_FACTS_UNAVAILABLE');
+    }
+    expect(
+      q(
+        `SELECT status || '|' || coalesce(ops_resolution, '-') FROM commerce.settlement_obligation WHERE id = '${obligationId}'`,
+      ),
+    ).toBe('MANUAL_PAYOUT_REQUIRED|-');
+    const abort = await call(
+      obligationId,
+      body(obligationId, { action: 'ABORT_CLAIM', note_code: 'CLAIM_RELEASED_BY_OPERATOR' }),
+    );
+    expect(abort.status, JSON.stringify(abort.body)).not.toBe(503);
   });
 });

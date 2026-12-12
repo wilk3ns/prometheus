@@ -5,7 +5,7 @@ import { ApiError, STEP_UP_ACTIONS, StepUpEnvelope } from '@prometheus/contracts
 import { readBody } from '../../../http/body.js';
 import type { AppContext, AppEnv, AppMiddleware } from '../../../http/context.js';
 import { problemResponse, validationError } from '../../../http/problem.js';
-import type { ActionOutcome, AdminActionRunner } from '../app/action-runner.js';
+import { assertTargetsBound, type ActionOutcome, type AdminActionRunner } from '../app/action-runner.js';
 import type { AdminPrincipal, AdminReadTx, AdminTx, StepUpProof } from '../app/ports.js';
 import { ART9_ROLES, type BreakGlassPort, type LiveGrant } from '../app/resolution-ports.js';
 import type { AuditDraft } from '../domain/audit.js';
@@ -33,6 +33,13 @@ export interface ActionCtx {
   readonly ip: string | undefined;
   /** Present exactly on a step-up row: what authorised the action. */
   readonly stepUp: StepUpProof | undefined;
+  /** What the handler's `gather` returned (it ran BEFORE the transaction); `undefined` for a handler without one. */
+  readonly gathered: unknown;
+}
+
+export interface GatherCtx {
+  readonly principal: AdminPrincipal;
+  readonly pathParams: Readonly<Record<string, string>>;
 }
 
 export interface ReadCtx {
@@ -68,6 +75,12 @@ export type AdminRouteHandler =
       readonly input?: z.ZodType;
       /** The HTTP status of the accepted answer: 202 for a request the curator will act on, 201 for a created request, 200 otherwise; a function picks it from the result (a replay is not a creation). */
       readonly successStatus?: SuccessStatus | ((result: unknown) => SuccessStatus);
+      /**
+       * Work that must NOT run inside the admin transaction (a vendor round trip would hold the connection and the consumed challenge idle under the transaction's timeouts). It runs after the
+       * role gate, the strict payload schema and the target binding, and before the runner opens its transaction; its answer reaches `work` as `ctx.gathered`. Whatever it read is a HINT:
+       * `work` re-reads the facts it depends on under its own locks and refuses a mismatch.
+       */
+      gather?(input: unknown, ctx: GatherCtx): Promise<unknown>;
       work(tx: AdminTx, input: unknown, ctx: ActionCtx): Promise<ActionOutcome<unknown>>;
     };
 
@@ -259,7 +272,13 @@ async function respond(
         const input = await readBody(c, handler.input as z.ZodType);
         const result = await runner.run(principal, def, { ip, pathParams }, undefined, async (tx) => {
           await enforceRowPolicy(deps, def, tx.scope, principal, pathParams);
-          return handler.work(tx, input, { principal, pathParams, ip, stepUp: undefined });
+          return handler.work(tx, input, {
+            principal,
+            pathParams,
+            ip,
+            stepUp: undefined,
+            gathered: undefined,
+          });
         });
         return c.json(result, statusOf(handler.successStatus, result));
       }
@@ -270,6 +289,8 @@ async function respond(
         envelope.payload,
       );
       if (!parsed.success) throw validationError(parsed.error, 'the payload is not valid for this action');
+      assertTargetsBound(def.stepUp, parsed.data, pathParams);
+      const gathered = await handler.gather?.(parsed.data, { principal, pathParams });
       const result = await runner.run(
         principal,
         def,
@@ -277,7 +298,7 @@ async function respond(
         { payload: parsed.data, assertion: envelope.assertion },
         async (tx, proof) => {
           await enforceRowPolicy(deps, def, tx.scope, principal, pathParams);
-          return handler.work(tx, parsed.data, { principal, pathParams, ip, stepUp: proof });
+          return handler.work(tx, parsed.data, { principal, pathParams, ip, stepUp: proof, gathered });
         },
       );
       return c.json(result, statusOf(handler.successStatus, result));

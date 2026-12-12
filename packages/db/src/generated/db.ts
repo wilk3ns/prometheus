@@ -393,6 +393,7 @@ export interface CommerceSettlementObligation {
   refund_approval_request_id: string | null;
   released_at: Timestamp | null;
   status: Generated<string>;
+  swap_unlocked_at: Timestamp | null;
   updated_at: Generated<Timestamp>;
   vendor_refund_id: string | null;
 }

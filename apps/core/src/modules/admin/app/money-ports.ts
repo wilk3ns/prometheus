@@ -77,10 +77,12 @@ export interface SiblingHoldPort {
 
 // ---- PROMO_MINT --------------------------------------------------------------------------------------------------------------------------------------------
 export interface PromoMintPort {
-  /** The discount is the column's pinned EUR 20 (U-6): this port has no argument for it. */
+  /** `commerce.api_mint_promo` (proves the step-up in the database). The discount is the column's pinned EUR 20 (U-6): this port has no argument for it. */
   mint(
     tx: TxScope,
     input: {
+      readonly adminId: string;
+      readonly challengeSha256: string;
       readonly code: string;
       readonly kind: 'IELTS_PARTNER' | 'AMBASSADOR';
       readonly beneficiaryRef: string;
@@ -142,12 +144,37 @@ export type SettlementResolveOutcome =
   /** A refusal of the resolution rules (`commerce/domain/resolution.ts`): a closed code, never a sentence. */
   | { readonly kind: 'REFUSED'; readonly refusal: string; readonly stale: boolean };
 
+/** The vendor's word on the obligation's PaymentIntent, read BEFORE the transaction (M-5); `paymentIntentId` is the intent the facts were read for. */
+export interface SettlementVendorFacts {
+  readonly paymentIntentId: string | null;
+  /** The rules read the Stripe `status` of each dispute and refund and nothing else. */
+  readonly disputes: ReadonlyArray<{ readonly status: string }>;
+  readonly refunds: ReadonlyArray<{ readonly status: string }>;
+}
+
+export type SettlementGatherOutcome =
+  | { readonly kind: 'FACTS'; readonly facts: SettlementVendorFacts }
+  /** No read-only vendor key in this process (the `ops_admin` CLI stays the path), or the vendor did not answer in time: the route answers 503, a closed code. */
+  | { readonly kind: 'UNAVAILABLE' };
+
 export interface SettlementResolvePort {
   /**
-   * The audited resolution of one obligation INSIDE the admin transaction: the unlocked snapshot, the vendor facts (before any lock), the rules, then L0 -> L1 ->
-   * L2 -> the compare-and-swap on the snapshot -> `commerce.api_resolve_obligation` (the step-up proof and the audit row) -> credit release and mail.
+   * Phase 1, OUTSIDE any transaction (reviewer M-5): the vendor facts of the rules. A CLAIM or a SETTLE needs them; an ABORT_CLAIM does not (no vendor call, never unavailable).
+   * The facts are a hint: `resolve` compares the PaymentIntent they were read for with the snapshot it takes under its own transaction and refuses a mismatch as stale.
    */
-  resolve(tx: TxScope, input: SettlementResolveInput): Promise<SettlementResolveOutcome>;
+  gatherVendorFacts(input: {
+    readonly obligationId: string;
+    readonly action: 'CLAIM' | 'ABORT_CLAIM' | 'SETTLE';
+  }): Promise<SettlementGatherOutcome>;
+  /**
+   * Phase 2, the audited resolution of one obligation INSIDE the admin transaction: the unlocked snapshot, the rules over the gathered facts, then L0 -> L1 -> L2 -> the
+   * compare-and-swap on the snapshot -> `commerce.api_resolve_obligation` (the step-up proof and the audit row) -> credit release and mail.
+   */
+  resolve(
+    tx: TxScope,
+    input: SettlementResolveInput,
+    facts: SettlementVendorFacts,
+  ): Promise<SettlementResolveOutcome>;
 }
 
 /** Everything the economics mutations need from the commerce module, as the composition hands it over in one piece. */

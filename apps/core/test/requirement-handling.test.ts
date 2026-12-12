@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   handlingOf,
+  isAdminArt9Locked,
   isHealthLike,
   readsPreview,
   sandboxDeclaredType,
@@ -73,6 +74,10 @@ describe('[TC-18 3.1] handlingOf over the registry', () => {
     expect(isHealthLike(handlingOf('ZZ_MEDICAL_SAMPLE'))).toBe(true);
     expect(isHealthLike(handlingOf('ZZ_UNREGISTERED_SAMPLE'))).toBe(false);
     expect(isHealthLike(handlingOf('NFZ_PARENT_CONSENT'))).toBe(false);
+    // [reviewer M-8] the admin plane's lock fails closed: an UNCLASSIFIED code is locked like health data (the failing control is the model firewall's own answer above: false)
+    expect(isAdminArt9Locked(handlingOf('ZZ_UNREGISTERED_SAMPLE'))).toBe(true);
+    expect(isAdminArt9Locked(handlingOf('ZZ_MEDICAL_SAMPLE'))).toBe(true);
+    expect(isAdminArt9Locked(handlingOf('NFZ_PARENT_CONSENT'))).toBe(false);
   });
 
   it('only a passport and a general document read a preview (control: no other registered kind does)', () => {

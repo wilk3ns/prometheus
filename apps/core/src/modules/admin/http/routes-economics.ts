@@ -1,6 +1,7 @@
 import { ApiError } from '@prometheus/contracts';
 import { z } from 'zod';
 import type { EconomicsReadPort } from '../app/ops-ports.js';
+import { AUDIT_LOG_BY_ROLE, TELEMETRY_BY_ROLE, projectBreakers, projectTelemetry } from '../domain/scopes.js';
 import type { AdminRouteId } from '../domain/permissions.js';
 import type { AdminRouteHandler } from './admin-route-table.js';
 
@@ -25,40 +26,19 @@ export function economicsHandlers(d: EconomicsHandlerDeps): Record<EconomicsId, 
   return {
     BREAKERS_LIST: {
       kind: 'READ',
-      query: async (tx) => {
-        const { breakers, flags } = await d.economics.breakers(tx.scope);
-        return {
-          result: {
-            breakers: breakers.map((b) => ({
-              breaker_id: b.breakerId,
-              state: b.state,
-              metrics: b.metrics,
-              last_evaluated_at: b.lastEvaluatedAt,
-              tripped_at: b.trippedAt,
-              cleared_at: b.clearedAt,
-            })),
-            flags: flags.map((f) => ({ flag_key: f.flagKey, enabled: f.enabled, source: f.source })),
-          },
-        };
-      },
+      query: async (tx, ctx) => ({
+        result: projectBreakers(TELEMETRY_BY_ROLE[ctx.principal.role], await d.economics.breakers(tx.scope)),
+      }),
     },
     TELEMETRY_AI: {
       kind: 'READ',
-      query: async (tx) => {
-        const t = await d.economics.aiTelemetry(tx.scope, AI_TELEMETRY_WINDOW_DAYS);
-        return {
-          result: {
-            window_days: AI_TELEMETRY_WINDOW_DAYS,
-            subsystems: t.subsystems.map((s) => ({
-              subsystem: s.subsystem,
-              calls: s.calls,
-              cost_usd: s.costUsd,
-              outcomes: s.outcomes,
-            })),
-            daily_cost_usd: t.dailyCostUsd.map((x) => ({ day: x.day, cost_usd: x.costUsd })),
-          },
-        };
-      },
+      query: async (tx, ctx) => ({
+        result: projectTelemetry(
+          TELEMETRY_BY_ROLE[ctx.principal.role],
+          AI_TELEMETRY_WINDOW_DAYS,
+          await d.economics.aiTelemetry(tx.scope, AI_TELEMETRY_WINDOW_DAYS),
+        ),
+      }),
     },
     PAYOUTS_LIST: {
       kind: 'READ',
@@ -81,7 +61,12 @@ export function economicsHandlers(d: EconomicsHandlerDeps): Record<EconomicsId, 
       query: async (tx, ctx) => {
         const parsed = AuditLogQuery.safeParse(ctx.query);
         if (!parsed.success) throw new ApiError('VALIDATION_FAILED');
-        const rows = await d.economics.auditLog(tx.scope, parsed.data.limit, parsed.data.before_id);
+        const rows = await d.economics.auditLog(
+          tx.scope,
+          parsed.data.limit,
+          parsed.data.before_id,
+          AUDIT_LOG_BY_ROLE[ctx.principal.role],
+        );
         return {
           result: {
             entries: rows.map((r) => ({

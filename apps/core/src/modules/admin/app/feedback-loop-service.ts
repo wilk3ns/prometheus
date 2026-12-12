@@ -6,14 +6,20 @@ import { incidentKey } from '../../ops/index.js';
 import { auditState } from '../domain/audit.js';
 import type { ActionOutcome } from './action-runner.js';
 import { withStepUpRefusal } from './db-refusal.js';
-import type { CommentRedactionPort, FeedbackEventFacts, FeedbackEventPort } from './intelligence-ports.js';
+import type {
+  CommentRedactionPort,
+  FeedbackEventFacts,
+  FeedbackEventPort,
+  OpenTicketProbe,
+} from './intelligence-ports.js';
 import type { AdminPrincipal, AdminTx, StepUpProof } from './ports.js';
 
 const EventId = z.uuid();
 
 /**
  * M7's three actions on one feedback event (ENG-T6 section 6; docs/08 Module 7 "Replay + Escalate + Resolve"). An id that is not a UUID names no event: 404, like an unknown one.
- *   escalate        a P1 ticket for the student-side team, raised in the SAME transaction (a rolled-back request leaves none); refused for an event whose loop is already closed
+ *   escalate        a P1 ticket for the student-side team, raised in the SAME transaction (a rolled-back request leaves none); refused for an event whose loop is already closed.
+ *                   An escalation whose ticket is still open raises nothing and is audited as `LOOKING_GLASS_ESCALATE_REPLAY` (reviewer L-4)
  *   resolve-loop    compare-and-swap of `loop_resolved_at`: the first resolver wins, the second is a 409
  *   redact-comment  `fb.fn_redact_comment` behind a step-up. A second redaction (the comment is already `[REMOVED]`, or a concurrent one won) is a no-op that is AUDITED as its own
  *                   action `FEEDBACK_COMMENT_REDACT_REPLAY` (reviewer M-7), so the log never claims a removal twice
@@ -23,6 +29,7 @@ export class FeedbackLoopService {
     private readonly events: FeedbackEventPort,
     private readonly moderation: CommentRedactionPort,
     private readonly incidents: IncidentSinkPort,
+    private readonly tickets: OpenTicketProbe,
   ) {}
 
   private async existing(
@@ -42,20 +49,26 @@ export class FeedbackLoopService {
   ): Promise<ActionOutcome<{ event_id: string; escalated: true }>> {
     const { id, facts } = await this.existing(tx, eventIdParam);
     if (facts.loopResolved) throw new ApiError('STATE_CONFLICT', 'LOOP_ALREADY_RESOLVED');
-    await this.incidents.raiseIn(tx.scope, {
-      priority: 'P1',
-      category: 'FEEDBACK_ESCALATION',
-      dedupeKey: incidentKey('feedback-escalation', id),
-      applicantId: facts.applicantId,
-      summary: { eventId: id, subjectType: facts.subjectType },
-    });
+    const dedupeKey = incidentKey('feedback-escalation', id);
+    // an escalation that is already open raises nothing and is audited as its own action (reviewer L-4, the M-7 pattern): the log never claims an escalation twice
+    const replay = await this.tickets.isOpenIn(tx.scope, dedupeKey);
+    if (!replay)
+      await this.incidents.raiseIn(tx.scope, {
+        priority: 'P1',
+        category: 'FEEDBACK_ESCALATION',
+        dedupeKey,
+        applicantId: facts.applicantId,
+        summary: { eventId: id, subjectType: facts.subjectType },
+      });
     return {
       result: { event_id: id, escalated: true },
       audit: {
-        action: 'LOOKING_GLASS_ESCALATE',
+        action: replay ? 'LOOKING_GLASS_ESCALATE_REPLAY' : 'LOOKING_GLASS_ESCALATE',
         targetType: 'FEEDBACK_EVENT',
         targetId: id,
-        reason: 'feedback event escalated to the student-side team',
+        reason: replay
+          ? 'feedback event already escalated: no second ticket'
+          : 'feedback event escalated to the student-side team',
       },
     };
   }

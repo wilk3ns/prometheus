@@ -107,14 +107,31 @@ describe('[T6-M-C3][M3] POST /applications/:id/{resolve-ops-review,unlock-disput
         `SELECT (chargeback_activated_at IS NOT NULL)::text FROM commerce.settlement_obligation WHERE id = '${id}'`,
       );
 
+    /** CB-06's own numerator (`econ/infra/kysely-breaker-inputs.ts cb06()`): the chargebacks of the last 30 days, restricted to one order here. */
+    const cb06Chargebacks = (orderId: string): number =>
+      Number(
+        q(
+          `SELECT count(DISTINCT so.order_id) FROM commerce.settlement_obligation so WHERE so.kind = 'DISPUTE' AND so.order_id = '${orderId}' AND so.chargeback_activated_at >= now() - interval '30 days'`,
+        ),
+      );
+
     it('a dispute WON after a chargeback keeps the lineage locked until this unlock: it clears the marker of the won dispute and nothing else', async () => {
       const s = fx.student();
       const app = fx.application(s.id);
       const won = dispute(app.orderId, 'won', true);
+      const chargebacksBefore = cb06Chargebacks(app.orderId);
+      expect(chargebacksBefore).toBe(1);
       const res = await h.post('OPS_MANAGER', `${base}/${app.id}/unlock-dispute-swap`, note);
       expect(res.status, JSON.stringify(res.body)).toBe(200);
       expect(res.body).toEqual({ application_id: app.id, cleared: 1 });
-      expect(activated(won)).toBe('false');
+      // [M-6] the unlock is its own marker: `chargeback_activated_at` (the CB-06 numerator) is NOT rewritten, so an operator cannot un-tick a chargeback from the breaker
+      expect(activated(won)).toBe('true');
+      expect(
+        q(
+          `SELECT (swap_unlocked_at IS NOT NULL)::text FROM commerce.settlement_obligation WHERE id = '${won}'`,
+        ),
+      ).toBe('true');
+      expect(cb06Chargebacks(app.orderId)).toBe(chargebacksBefore);
       expect(q(`SELECT dispute_status FROM commerce.settlement_obligation WHERE id = '${won}'`)).toBe('won');
       expect(auditText('APPLICATION_DISPUTE_SWAP_UNLOCKED', app.id)).toContain('"cleared_count": 1');
     });
@@ -127,6 +144,9 @@ describe('[T6-M-C3][M3] POST /applications/:id/{resolve-ops-review,unlock-disput
       const refused = await h.post('OPS_MANAGER', `${base}/${app.id}/unlock-dispute-swap`, note);
       expect([refused.status, refused.body['code']]).toEqual([409, 'STATE_CONFLICT']);
       expect(activated(won)).toBe('true');
+      expect(
+        q(`SELECT (swap_unlocked_at IS NULL)::text FROM commerce.settlement_obligation WHERE id = '${won}'`),
+      ).toBe('true');
       expect(auditCountOf('APPLICATION_DISPUTE_SWAP_UNLOCKED', app.id)).toBe(0);
       const t = fx.application(fx.student().id);
       dispute(t.orderId, 'won', false);

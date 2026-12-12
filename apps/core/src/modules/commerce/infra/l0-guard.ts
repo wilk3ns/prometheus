@@ -1,5 +1,5 @@
 import { assertNoL0 } from '@prometheus/db';
-import type { PaymentPort } from '@prometheus/infra-ports';
+import type { PaymentPort, PaymentReadPort } from '@prometheus/infra-ports';
 import type { InviteMailPort } from '../app/ports.js';
 
 /**
@@ -47,6 +47,20 @@ export function guardPaymentsAgainstL0(inner: PaymentPort): PaymentPort {
     },
     // signature verification is local HMAC work, not a vendor round trip
     verifyStripeWebhook: (body, header, nowMs) => inner.verifyStripeWebhook(body, header, nowMs),
+  };
+}
+
+/** The same hook for the read-only vendor face of the ops-api process. */
+export function guardPaymentReadsAgainstL0(inner: PaymentReadPort): PaymentReadPort {
+  return {
+    listRefunds: (id) => {
+      assertNoL0('payments.listRefunds');
+      return inner.listRefunds(id);
+    },
+    listDisputes: (id) => {
+      assertNoL0('payments.listDisputes');
+      return inner.listDisputes(id);
+    },
   };
 }
 

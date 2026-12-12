@@ -169,12 +169,16 @@ function check0023(psql, database) {
 }
 
 /**
- * 0024 (`2026121200024`, T6 M-C3 part 4): its `down` drops the document-override definer and the human-message guard. It is refused while a document the override decided
- * (`report_json ? 'ops_override'`) or a staff message (`OUTBOUND_HUMAN`) exists (the `down` raises the same condition): guarded history is never unguarded silently. Counts only.
+ * 0024 (`2026121200024`, T6 M-C3 part 4): its `down` drops the document-override definer, the human-message guard, the promo mint definer and guards and the swap-unlock marker. It is refused while a document the override decided
+ * (`report_json ? 'ops_override'`), a staff message (`OUTBOUND_HUMAN`) or an unlocked dispute swap exists (the `down` raises the same condition): guarded history is never unguarded silently. Counts only.
  */
 export const CHECK_0024_QUERIES = [
   ['OVERRIDDEN_DOCUMENTS', "SELECT count(*) FROM vault.document WHERE report_json ? 'ops_override'"],
   ['STAFF_MESSAGES', "SELECT count(*) FROM msg.conversation_message WHERE direction = 'OUTBOUND_HUMAN'"],
+  [
+    'UNLOCKED_DISPUTE_SWAPS',
+    'SELECT count(*) FROM commerce.settlement_obligation WHERE swap_unlocked_at IS NOT NULL',
+  ],
 ];
 
 function check0024(psql, database) {

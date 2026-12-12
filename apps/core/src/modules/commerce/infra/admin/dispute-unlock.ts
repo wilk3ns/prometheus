@@ -10,7 +10,7 @@ export type DisputeUnlockOutcome =
 
 /**
  * `POST /admin/applications/:applicationId/unlock-dispute-swap` on the commerce side (ENG-T5 section 0 rule 4, TECH_CONSULT-9 H3: "locked until the T7 Ops unlock"): a dispute that was
- * `won` AFTER a chargeback had been activated keeps the payment lineage of the application swap-locked. The unlock clears the activation marker of those `won` disputes, under the
+ * `won` AFTER a chargeback had been activated keeps the payment lineage of the application swap-locked. The unlock stamps `swap_unlocked_at` on those `won` disputes (it never rewrites `chargeback_activated_at`: that is the CB-06 numerator and an operator cannot edit it), under the
  * commerce lock hierarchy (L0 -> the lock set of the item's orders and the buyer), and then asks the ONE definition of "disputed" (`lineageDisputedIn`) whether the lineage is
  * free: if any other dispute of it is still open the unlock is refused and the caller's transaction rolls the clearing back.
  */
@@ -38,7 +38,7 @@ export class KyselyDisputeUnlock {
     );
     const disputes = await trx
       .selectFrom('commerce.settlement_obligation as so')
-      .select(['so.id', 'so.dispute_status', 'so.chargeback_activated_at'])
+      .select(['so.id', 'so.dispute_status', 'so.chargeback_activated_at', 'so.swap_unlocked_at'])
       .where('so.kind', '=', 'DISPUTE')
       .where((eb) =>
         eb.or([
@@ -52,12 +52,12 @@ export class KyselyDisputeUnlock {
       .forUpdate()
       .execute();
     const clearable = disputes.filter(
-      (d) => d.dispute_status === 'won' && d.chargeback_activated_at !== null,
+      (d) => d.dispute_status === 'won' && d.chargeback_activated_at !== null && d.swap_unlocked_at === null,
     );
     if (clearable.length === 0) return { kind: 'REFUSED', code: 'NOTHING_TO_UNLOCK' };
     await trx
       .updateTable('commerce.settlement_obligation')
-      .set({ chargeback_activated_at: null })
+      .set({ swap_unlocked_at: sql`now()` })
       .where(
         'id',
         'in',

@@ -11,10 +11,10 @@ import {
   type PaymentPort,
   type RefundFacts,
   type RefundRequest,
-  type RefundStatus,
   type StripeWebhookEvent,
 } from '@prometheus/infra-ports';
 import { parseStripeEvent } from './event.js';
+import { refundFacts } from './refund-facts.js';
 import { mapRefundCreateError, mapRefundLookupError } from './refund-errors.js';
 import { verifyStripeSignature } from './signature.js';
 
@@ -42,29 +42,6 @@ const STATUSES: ReadonlySet<string> = new Set<PaymentIntentStatus>([
 function asStatus(s: string): PaymentIntentStatus {
   if (!STATUSES.has(s)) throw new PaymentProviderError(`unknown PaymentIntent status ${s.slice(0, 40)}`);
   return s as PaymentIntentStatus;
-}
-
-const REFUND_STATUSES: ReadonlySet<string> = new Set<RefundStatus>([
-  'pending',
-  'requires_action',
-  'succeeded',
-  'failed',
-  'canceled',
-]);
-
-function refundFacts(refund: Stripe.Refund, intentId: string | undefined): RefundFacts {
-  const pi = typeof refund.payment_intent === 'string' ? refund.payment_intent : refund.payment_intent?.id;
-  const status = refund.status ?? 'pending';
-  if (!REFUND_STATUSES.has(status)) throw new PaymentProviderError('unknown refund status');
-  const obligationId = refund.metadata?.['obligation_id'];
-  return {
-    refundId: refund.id,
-    paymentIntentId: pi ?? intentId ?? '',
-    status: status as RefundStatus,
-    amountCents: BigInt(refund.amount),
-    obligationId: obligationId === undefined || obligationId === '' ? undefined : obligationId,
-    failureReason: refund.failure_reason ?? undefined,
-  };
 }
 
 export class StripePayments implements PaymentPort {

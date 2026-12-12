@@ -1,4 +1,4 @@
-import type { PaymentPort } from '@prometheus/infra-ports';
+import type { PaymentPort, PaymentReadPort } from '@prometheus/infra-ports';
 import type { IdGen } from '@prometheus/kernel';
 import {
   OPERATOR_RE,
@@ -96,7 +96,7 @@ export class ObligationResolver {
 
 /** The only vendor facts the rules read (R-7): the status of every dispute and refund of the PaymentIntent. NO L0 may be held (the vendor-call guard). */
 export async function fetchVendorFacts(
-  payments: Pick<PaymentPort, 'listDisputes' | 'listRefunds'>,
+  payments: PaymentReadPort,
   paymentIntentId: string | null,
 ): Promise<VendorFacts> {
   if (paymentIntentId === null) return NO_VENDOR_FACTS;

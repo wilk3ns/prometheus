@@ -39,7 +39,7 @@ export interface RouteHarness {
 }
 
 export async function openRouteHarness(
-  overrides: { payments?: VendorFactsFake; blobs?: VaultBlobStorePort } = {},
+  overrides: { payments?: VendorFactsFake; noVendorKey?: true; blobs?: VaultBlobStorePort } = {},
 ): Promise<RouteHarness> {
   const it$ = await openOpsApiIt(overrides);
   const admins = new Map<AdminRole, TestAdmin>();

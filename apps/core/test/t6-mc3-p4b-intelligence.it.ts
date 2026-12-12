@@ -232,6 +232,20 @@ describe('[T6-M-C3][M7][M8] Looking Glass and Attention Observatory', () => {
       expect(ticket).toContain(`P1|FEEDBACK_ESCALATION|${ev.applicant}`);
       expect(ticket).not.toContain(COMMENT);
       expect(auditRows('LOOKING_GLASS_ESCALATE', ev.id)).toBe(1);
+      // [L-4] a second escalation of the same event raises no ticket and is audited as the REPLAY, never as a second escalation
+      const rolls = q(
+        `SELECT count(*) || '|' || min(tg_digest_roll_count) FROM ops.discrepancy_ticket WHERE dedupe_key = 'feedback-escalation:${ev.id}'`,
+      );
+      expect((await h.post('OPS_MANAGER', `${base}/looking-glass/events/${ev.id}/escalate`, {})).status).toBe(
+        200,
+      );
+      expect(auditRows('LOOKING_GLASS_ESCALATE', ev.id)).toBe(1);
+      expect(auditRows('LOOKING_GLASS_ESCALATE_REPLAY', ev.id)).toBe(1);
+      expect(
+        q(
+          `SELECT count(*) || '|' || min(tg_digest_roll_count) FROM ops.discrepancy_ticket WHERE dedupe_key = 'feedback-escalation:${ev.id}'`,
+        ),
+      ).toBe(rolls);
       expect(
         (await h.post('STUDENT_SUPPORT', `${base}/looking-glass/events/${ev.id}/escalate`, {})).status,
       ).toBe(403);
@@ -413,10 +427,11 @@ describe('[T6-M-C3][M7][M8] Looking Glass and Attention Observatory', () => {
     });
 
     it('the other three aggregates answer 200 with their own shape for every role the table lets in (W has none by default), and the raw export stays 403 for all five', async () => {
+      // F2: the waterfall and the killers are derived from the funnel cells (docs/12 names no event for any of the nine steps, so every step is reported unmapped and nothing is ranked); only dual-buyer has cells of its own
       for (const [route, key] of [
-        ['waterfall', 'cohort_week'],
-        ['dual-buyer', 'paid_by_role'],
-        ['killers', 'utm_source'],
+        ['waterfall', 'unmapped_steps'],
+        ['dual-buyer', 'cells'],
+        ['killers', 'killers'],
       ] as const) {
         const roles =
           route === 'waterfall'
@@ -426,10 +441,22 @@ describe('[T6-M-C3][M7][M8] Looking Glass and Attention Observatory', () => {
           const res = await h.get(role, `${base}/observatory/${route}`);
           expect(res.status, `${route} ${role}`).toBe(200);
           expect(res.body['view']).toBe(route);
-          for (const c of res.body['cells'] as Array<Record<string, unknown>>) expect(c).toHaveProperty(key);
+          expect(res.body, `${route} ${role}`).toHaveProperty(key);
+          for (const forbidden of ['cohort_week', 'utm_source', 'gross_eur_cents'])
+            if (route !== 'dual-buyer')
+              expect(JSON.stringify(res.body), `${route} ${role}`).not.toContain(forbidden);
         }
         expect((await h.get('WIKI_EDITOR', `${base}/observatory/${route}`)).status).toBe(403);
       }
+      expect((await h.get('SUPER_ADMIN', `${base}/observatory/waterfall`)).body).toMatchObject({
+        unmapped_steps: [1, 2, 3, 4, 5, 6, 7, 8, 9],
+        cells: [],
+      });
+      expect((await h.get('FINANCE_ANALYST', `${base}/observatory/killers`)).body).toMatchObject({
+        partial: false,
+        killers: [],
+        disclosure: 'K5',
+      });
       expect((await h.get('STUDENT_SUPPORT', `${base}/observatory/dual-buyer`)).status).toBe(403);
       for (const role of [
         'SUPER_ADMIN',
@@ -457,6 +484,9 @@ describe('[T6-M-C3][M7][M8] Looking Glass and Attention Observatory', () => {
       const res = await h.get('WIKI_EDITOR', `${base}/observatory/dual-buyer`);
       expect(res.status).toBe(200);
       expect(res.body).toMatchObject({ disclosure: 'K5_NO_PII', k_min: 5 });
+      // killers carry no money and read the no-money disclosure group (F2): a granted editor gets the same K5_NO_PII there
+      const killers = await h.get('WIKI_EDITOR', `${base}/observatory/killers`);
+      expect([killers.status, killers.body['disclosure']]).toEqual([200, 'K5_NO_PII']);
       // the grant is in the history (its audit row and its P1 page belong to the route and are proved by t6-mc2b-routes: this helper edits through the definer)
       expect(
         Number(q(`SELECT count(*) FROM ops.role_permission_change WHERE capability = 'OBS_FINANCE_READ'`)),

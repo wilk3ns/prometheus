@@ -137,8 +137,9 @@ const CoreEnv = z.object({
   /** A manual payout claimed by an operator and left unsettled this long raises the P0 `CLAIM_STALE` (default 24 h). */
   COMMERCE_CLAIM_STALE_AFTER_HOURS: z.coerce.number().int().min(1).max(720).default(24),
   /**
-   * CB-05 (WF-15): the UAH per EUR rate the UA retained-gross line is measured with (the spec states that line in UAH and the books are in EUR). No default: absent, the
-   * UA line is reported unmeasurable (`ua_fx_configured: false`) instead of guessing a rate.
+   * CB-05 (WF-15): the UAH per EUR rate the UA retained-gross line is measured with (the spec states that line in UAH and the books are in EUR). No default, and REQUIRED outside
+   * the local profile (the process refuses to boot without it: a legal-threshold breaker whose UA half can never fire must not run silently). Locally an absent rate leaves the UA
+   * line `NOT_CONFIGURED` on the breaker board instead of guessing one.
    */
   BREAKER_UAH_PER_EUR: z.coerce.number().positive().max(1000).optional(),
   /** The origin the admin plane's WebAuthn assertions are audited against (the ops-api's `OPS_ORIGIN`; default `https://ops.<PUBLIC_BASE_DOMAIN>`). */
@@ -246,12 +247,21 @@ function issues(error: z.ZodError, fallback: string): ConfigError {
   return new ConfigError(error.issues.map((i) => `${i.path.join('.') || fallback}: ${i.message}`));
 }
 
+/** The CB-05 rule (reviewer M-2): outside the local profile the UAH per EUR rate must be set, or the process refuses to boot. Takes the profile as text so T8's wider profile enum needs no edit here. */
+export function assertBreakerFxConfigured(profile: string, uahPerEur: number | undefined): void {
+  if (profile !== 'local' && uahPerEur === undefined)
+    throw new ConfigError([
+      `BREAKER_UAH_PER_EUR: required when INFRA_PROFILE=${profile} (CB-05's UA line cannot be measured without it; only the local profile may run without)`,
+    ]);
+}
+
 export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>): CoreConfig {
   const parsed = CoreEnv.safeParse(env);
   if (!parsed.success) throw issues(parsed.error, 'INFRA_PROFILE');
   const e = parsed.data;
   const domain = resolvePublicBaseDomain(e.INFRA_PROFILE, e.PUBLIC_BASE_DOMAIN);
   if (!domain.ok) throw new ConfigError([domain.issue]);
+  assertBreakerFxConfigured(e.INFRA_PROFILE, e.BREAKER_UAH_PER_EUR);
   if ((e.S3_ENDPOINT === undefined) !== (e.S3_ACCESS_KEY_ID === undefined))
     throw new ConfigError(['S3_ENDPOINT / S3_ACCESS_KEY_ID: set both (local MinIO) or neither']);
   return {

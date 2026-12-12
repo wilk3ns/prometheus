@@ -113,17 +113,27 @@ describe('[T6-M-C3][WF-15] breakers over the real database', () => {
     return id;
   };
   /** A Scenario A request on an item, from the household `household` (a phone fingerprint shared by its applicants): filed PENDING, then released through the product's own definer. */
-  const seedScenarioA = (itemId: string, orderId: string, applicant: string, household: string): void => {
+  const seedScenarioA = (
+    itemId: string,
+    orderId: string,
+    applicant: string,
+    household: string,
+    opts: { category?: string; groupKey?: string; ageDays?: number } = {},
+  ): void => {
     adminCleanupTx([
       `INSERT INTO commerce.fraud_identity_signal (applicant_id, email_canonical_hmac, phone_hmac)
         VALUES ('${applicant}', '${hex(64)}', '${household}') ON CONFLICT (applicant_id) DO NOTHING`,
     ]);
     const requestId = randomUUID();
+    const groupKey = opts.groupKey ?? `item:${itemId}`;
     adminSql(
-      `INSERT INTO commerce.refund_approval_request (id, group_key, category, order_id, order_item_id, amount_eur_cents)
-        VALUES ('${requestId}', 'item:${itemId}', 'SCENARIO_A_BUYER', '${orderId}', '${itemId}', 5000)`,
+      `INSERT INTO commerce.refund_approval_request (id, group_key, category, order_id, order_item_id, amount_eur_cents${opts.ageDays === undefined ? '' : ', created_at'})
+        VALUES ('${requestId}', '${groupKey}', '${opts.category ?? 'SCENARIO_A_BUYER'}', '${orderId}', '${itemId}', 5000${
+          opts.ageDays === undefined ? '' : `, now() - interval '${opts.ageDays} days'`
+        })`,
     );
-    adminSql(releaseOneSql(requestId, `item:${itemId}`, 5000n));
+    if (opts.category === undefined && opts.groupKey === undefined && opts.ageDays === undefined)
+      adminSql(releaseOneSql(requestId, groupKey, 5000n));
     seeded.kept.add(orderId);
     seeded.keptApplicants.add(applicant);
   };
@@ -249,21 +259,21 @@ describe('[T6-M-C3][WF-15] breakers over the real database', () => {
       });
     });
 
-    it('CB-04: refunded items and Scenario A households are counted per spec; one household is one signal', async () => {
+    it('CB-04: refunded items and Scenario A EVENTS (distinct order items) are counted per spec', async () => {
       const program = programId('c4');
       const first = seedApplicant();
       const second = seedApplicant();
       const o1 = seedOrder({ applicant: first, program, items: 3, refundedItems: 1 });
       const o2 = seedOrder({ applicant: second, program, items: 2 });
       seedScenarioA(o1.itemIds[0] ?? '', o1.orderId, first, hex(64));
-      seedScenarioA(o1.itemIds[1] ?? '', o1.orderId, first, hex(64)); // the same applicant again: the same household
+      seedScenarioA(o1.itemIds[1] ?? '', o1.orderId, first, hex(64)); // the same applicant again: a second EVENT (a second item)
       seedScenarioA(o2.itemIds[0] ?? '', o2.orderId, second, hex(64));
       expect(await scenarioASpec(program)).toEqual({
         nodeKey: `${program}:${SEASON}`,
         season: SEASON,
         items30d: 5,
         cashRefundedItems30d: 1,
-        scenarioAHouseholds30d: 2,
+        scenarioAEvents30d: 3,
       });
     });
 
@@ -340,7 +350,7 @@ describe('[T6-M-C3][WF-15] breakers over the real database', () => {
         log: () => undefined,
       });
 
-    it('three Scenario A households on one spec are RED; two ticks file ONE inbox row and page ONE P0 WIKI_DISCREPANCY_LOCK', async () => {
+    it('three Scenario A events on one spec are RED; two ticks file ONE inbox row and page ONE P0 WIKI_DISCREPANCY_LOCK', async () => {
       const program = programId('red');
       const spec = await redSpec(program);
       expect(evaluateCb04({ specs: [spec] }).state).toBe('RED');
@@ -397,20 +407,92 @@ describe('[T6-M-C3][WF-15] breakers over the real database', () => {
       expect(inboxRows(`${program}:${SEASON}`)).toBe(2);
     });
 
-    it('a household that bought twice is one signal: three requests from two households stay YELLOW and file nothing', async () => {
-      const program = programId('yellow');
-      const a = seedApplicant();
-      const b = seedApplicant();
+    /** `n` Scenario A events (one order item each) of ONE household: the same applicant, the same phone. */
+    const oneHousehold = (
+      program: string,
+      n: number,
+    ): { itemId: string; orderId: string; applicant: string }[] => {
+      const applicant = seedApplicant();
       const household = hex(64);
-      for (const applicant of [a, a, b]) {
+      return Array.from({ length: n }, () => {
         const o = seedOrder({ applicant, program });
-        seedScenarioA(o.itemIds[0] ?? '', o.orderId, applicant, applicant === a ? household : hex(64));
+        const itemId = o.itemIds[0] ?? '';
+        seedScenarioA(itemId, o.orderId, applicant, household);
+        return { itemId, orderId: o.orderId, applicant };
+      });
+    };
+    const runCb04 = async (program: string) => {
+      const spec = await scenarioASpec(program);
+      const state = evaluateCb04({ specs: spec === undefined ? [] : [spec] }).state;
+      await wf(new KyselyCb04Quarantine(db, ids, sink()), program).run();
+      return { spec, state };
+    };
+
+    it('[M-3 f] FAILING CONTROL on the household counting: three Scenario A events of ONE household on one spec are RED (they were one signal and stayed GREEN / YELLOW before): one quarantine row and ONE P0 over two ticks', async () => {
+      const program = programId('hh3');
+      oneHousehold(program, 3);
+      const spec = await scenarioASpec(program);
+      expect(spec?.scenarioAEvents30d).toBe(3);
+      const job = wf(new KyselyCb04Quarantine(db, ids, sink()), program);
+      await job.run();
+      await job.run();
+      const key = `${program}:${SEASON}`;
+      expect(evaluateCb04({ specs: spec === undefined ? [] : [spec] }).state).toBe('RED');
+      expect(inboxRows(key)).toBe(1);
+      expect(lockTickets(key)).toBe(1);
+    });
+
+    it('[M-3 g] two events of one household are YELLOW and file nothing', async () => {
+      const program = programId('hh2');
+      oneHousehold(program, 2);
+      const { spec, state } = await runCb04(program);
+      expect([spec?.scenarioAEvents30d, state]).toEqual([2, 'YELLOW']);
+      expect(inboxRows(`${program}:${SEASON}`)).toBe(0);
+    });
+
+    it('[M-3 h] one event is GREEN', async () => {
+      const program = programId('hh1');
+      oneHousehold(program, 1);
+      const { spec, state } = await runCb04(program);
+      expect([spec?.scenarioAEvents30d, state]).toEqual([1, 'GREEN']);
+    });
+
+    it('[M-3 i] the two Scenario A categories count alike (one BUYER, one AUTO_14D on two items is 2, YELLOW), and one item can never carry two requests: the schema refuses the second (group_key item:<id> is unique), so an event is one item', async () => {
+      const program = programId('dup');
+      const [first] = oneHousehold(program, 1);
+      if (first === undefined) throw new Error('seed');
+      const applicant = seedApplicant();
+      const o = seedOrder({ applicant, program });
+      seedScenarioA(o.itemIds[0] ?? '', o.orderId, applicant, hex(64), { category: 'SCENARIO_A_AUTO_14D' });
+      expect(() =>
+        seedScenarioA(first.itemId, first.orderId, first.applicant, hex(64), {
+          category: 'SCENARIO_A_AUTO_14D',
+        }),
+      ).toThrow(/refund_approval_request_group_key_key/);
+      const { spec, state } = await runCb04(program);
+      expect([spec?.scenarioAEvents30d, state]).toEqual([2, 'YELLOW']);
+    });
+
+    it('[M-3 j] an event older than 30 days is not counted: two recent events and one 40 days old are 2, YELLOW', async () => {
+      const program = programId('old');
+      const recent = oneHousehold(program, 2);
+      const applicant = seedApplicant();
+      const o = seedOrder({ applicant, program });
+      seedScenarioA(o.itemIds[0] ?? '', o.orderId, applicant, hex(64), { ageDays: 40 });
+      const { spec, state } = await runCb04(program);
+      expect(recent).toHaveLength(2);
+      expect([spec?.scenarioAEvents30d, state]).toEqual([2, 'YELLOW']);
+    });
+
+    it('[M-3 k] two fraud-signal rows and two items are 2 events, not 4: the count no longer joins the signal table', async () => {
+      const program = programId('fan');
+      for (const _ of [0, 1]) {
+        const applicant = seedApplicant();
+        const o = seedOrder({ applicant, program });
+        seedScenarioA(o.itemIds[0] ?? '', o.orderId, applicant, hex(64));
       }
       const spec = await scenarioASpec(program);
-      expect(spec?.scenarioAHouseholds30d).toBe(2);
-      expect(evaluateCb04({ specs: spec === undefined ? [] : [spec] }).state).toBe('YELLOW');
-      await wf(new KyselyCb04Quarantine(db, ids, sink()), program).run();
-      expect(inboxRows(`${program}:${SEASON}`)).toBe(0);
+      expect(spec?.scenarioAEvents30d).toBe(2);
     });
   });
 

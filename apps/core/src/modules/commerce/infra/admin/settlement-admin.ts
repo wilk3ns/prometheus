@@ -1,5 +1,5 @@
-import { L0_ACQUIRE_SQL, pgErrorCode, toKysely, type TxScope } from '@prometheus/db';
-import type { PaymentPort } from '@prometheus/infra-ports';
+import { L0_ACQUIRE_SQL, pgErrorCode, toKysely, type Database, type TxScope } from '@prometheus/db';
+import { PaymentProviderError, type PaymentReadPort } from '@prometheus/infra-ports';
 import type { IdGen } from '@prometheus/kernel';
 import { sql } from 'kysely';
 import {
@@ -9,6 +9,7 @@ import {
   type Resolution,
   type SettleArgs,
   type SettleNoteCode,
+  type VendorFacts,
 } from '../../domain/resolution.js';
 import { NO_VENDOR_FACTS, fetchVendorFacts } from '../../settlement/resolution.js';
 import type { ResolutionSnapshot } from '../../settlement/ports.js';
@@ -67,6 +68,16 @@ interface SnapshotRow {
   applicant_id: string | null;
 }
 
+/** The vendor facts of one obligation's PaymentIntent, read BEFORE the admin transaction opens. */
+export interface GatheredVendorFacts {
+  readonly paymentIntentId: string | null;
+  readonly disputes: VendorFacts['disputes'];
+  readonly refunds: VendorFacts['refunds'];
+}
+
+export type VendorFactsGather =
+  { readonly kind: 'FACTS'; readonly facts: GatheredVendorFacts } | { readonly kind: 'UNAVAILABLE' };
+
 /**
  * `POST /admin/settlement-obligations/:obligationId/resolve` on the commerce side: the `ops:resolve-obligation` flow (ENG-T4 section 4.4) INSIDE the admin transaction, as
  * `ops_api_server` instead of `ops_admin`. Same order as the CLI (`ObligationResolver` + `KyselyResolutionStore`): the unlocked snapshot, the vendor facts WITHOUT any lock (a
@@ -74,26 +85,61 @@ interface SnapshotRow {
  * database, re-checks the deterministic rules, compares the snapshot under the obligation's row lock and writes the audit row and the state -> the SETTLE effects
  * (`settleEffectsIn`, shared with the CLI). The pure rules are the CLI's own (`domain/resolution.ts`): there is no second copy.
  *
- * The vendor read happens inside the admin transaction (the step-up is already consumed in it, so an unauthenticated caller cannot reach the vendor) but BEFORE L0:
- * the transaction holds a connection and the challenge row for the length of two Stripe list calls, which the adapter bounds.
+ * The vendor read happens BEFORE the admin transaction opens (`gatherVendorFacts`, reviewer M-5): a Stripe latency spike must not hold a pooled connection and the consumed challenge idle
+ * under the transaction's 5 s idle bound and answer 500 on a dispute day. What it read is a hint: `resolve` takes the snapshot under its own transaction, refuses a different PaymentIntent as
+ * stale, and the compare-and-swap on that snapshot still guards the row. The process holds a READ-ONLY vendor port or none at all (H-2): with none, a CLAIM or a SETTLE is UNAVAILABLE.
  */
 export class KyselySettlementAdmin {
   constructor(
-    private readonly payments: Pick<PaymentPort, 'listDisputes' | 'listRefunds'>,
+    private readonly payments: PaymentReadPort | undefined,
+    private readonly db: Database,
     private readonly writer: ObligationWriter,
     private readonly ids: IdGen,
     private readonly log: (event: Record<string, unknown>) => void,
   ) {}
 
-  async resolve(tx: TxScope, input: SettlementResolveInput): Promise<SettlementResolveOutcome> {
+  /** Phase 1: no transaction, no lock. ABORT_CLAIM reads no vendor fact. */
+  async gatherVendorFacts(input: {
+    readonly obligationId: string;
+    readonly action: SettlementResolveInput['action'];
+  }): Promise<VendorFactsGather> {
+    if (input.action === 'ABORT_CLAIM')
+      return { kind: 'FACTS', facts: { paymentIntentId: null, ...NO_VENDOR_FACTS } };
+    if (this.payments === undefined) return { kind: 'UNAVAILABLE' };
+    const row = await sql<{ payment_intent_id: string | null }>`
+      SELECT payment_intent_id FROM commerce.settlement_obligation WHERE id = ${input.obligationId}::uuid`.execute(
+      this.db,
+    );
+    const paymentIntentId = row.rows[0]?.payment_intent_id ?? null;
+    try {
+      return {
+        kind: 'FACTS',
+        facts: { paymentIntentId, ...(await fetchVendorFacts(this.payments, paymentIntentId)) },
+      };
+    } catch (error) {
+      if (!(error instanceof PaymentProviderError)) throw error;
+      this.log({
+        event: 'SETTLEMENT_VENDOR_FACTS_UNAVAILABLE',
+        severity: 'P2',
+        obligationId: input.obligationId,
+      });
+      return { kind: 'UNAVAILABLE' };
+    }
+  }
+
+  async resolve(
+    tx: TxScope,
+    input: SettlementResolveInput,
+    gathered: GatheredVendorFacts,
+  ): Promise<SettlementResolveOutcome> {
     const trx = toKysely(tx);
     const snap = await this.snapshot(trx, input.obligationId);
     if (snap === undefined) return { kind: 'NOT_FOUND' };
     const args = input.action === 'SETTLE' ? settleArgsOf(input) : undefined;
-    const facts =
-      input.action === 'ABORT_CLAIM'
-        ? NO_VENDOR_FACTS
-        : await fetchVendorFacts(this.payments, snap.paymentIntentId);
+    // the facts were read for the PaymentIntent the obligation had BEFORE this transaction: a different one now is a stale read, never a fact about this obligation
+    if (input.action !== 'ABORT_CLAIM' && gathered.paymentIntentId !== snap.paymentIntentId)
+      return { kind: 'REFUSED', refusal: 'STALE_SNAPSHOT', stale: true };
+    const facts: VendorFacts = { disputes: gathered.disputes, refunds: gathered.refunds };
     const refusal =
       input.action === 'CLAIM'
         ? evaluateClaim(snap, facts)

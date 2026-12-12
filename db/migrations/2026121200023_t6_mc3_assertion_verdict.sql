@@ -5,7 +5,8 @@
 --      party and the origin. PostgreSQL cannot verify a signature; this is the detective control that 0021 promised for a compromised ops-api login.
 --   2  the auditor's read grants: the stored assertions and the credential columns it needs (never the counter, never any other admin column)
 -- ops_api_server INHERITS app_core, so the INSERT privilege alone would let a compromised ops-api pre-write a PASS for a forged assertion and make the auditor
--- skip it. The trigger below refuses an INSERT from any session whose current user holds the `ops_api` role: only a login that is NOT an ops-api login writes.
+-- skip it. The trigger below refuses an INSERT from any session whose current user holds the `ops_api` role AND from any session whose LOGIN (session_user) is a member of it, so
+-- a `SET ROLE app_core` cannot shed the check (db:verify also asserts the ops-api login holds SET FALSE on app_core / ops_api). A superuser login is the operator's, not the ops-api's.
 SET LOCAL ROLE migrator;
 
 CREATE TABLE ops.webauthn_assertion_verdict (
@@ -20,7 +21,9 @@ CREATE INDEX ix_awv_fail ON ops.webauthn_assertion_verdict (checked_at DESC) WHE
 CREATE FUNCTION ops.guard_assertion_verdict_insert() RETURNS trigger LANGUAGE plpgsql
   SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-  IF pg_catalog.pg_has_role(current_user, 'ops_api', 'USAGE') THEN
+  IF pg_catalog.pg_has_role(current_user, 'ops_api', 'USAGE')
+     OR (pg_catalog.pg_has_role(session_user, 'ops_api', 'MEMBER')
+         AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = session_user AND r.rolsuper)) THEN
     RAISE EXCEPTION 'VERDICT_WRITER_IS_NOT_AN_AUDITOR' USING ERRCODE = '42501'; END IF;
   RETURN NEW;
 END $$;

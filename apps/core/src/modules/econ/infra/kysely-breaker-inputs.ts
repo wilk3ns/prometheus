@@ -132,16 +132,13 @@ export class KyselyBreakerInputs implements BreakerInputsPort {
          WHERE o.paid_at >= now() - interval '30 days' AND o.status IN ${PAID_LIKE} AND i.item_status <> 'SWAPPED_PRE_PREFILL'
          GROUP BY i.program_id, i.admission_season`.execute(this.db)
     ).rows;
-    // Scenario A on a spec, per distinct HOUSEHOLD (phone + card fingerprint); an applicant with neither is their own household
+    // Scenario A on a spec, per EVENT (spec section 6 L172: ">= 2 Scenario A on same spec" is Yellow, ">= 3" Red; "distinct-household" qualifies only the paid-flag branch, which
+    // has no source yet). An event is one order item whose resolution request is a Scenario A one; a retry or a second request on the same item is the same event.
     const scenarioA = (
-      await sql<{ program_id: string; season: string; households: number }>`
-        SELECT i.program_id, i.admission_season AS season,
-               count(DISTINCT CASE WHEN f.phone_hmac IS NULL AND f.card_fingerprint_hmac IS NULL THEN coalesce(o.applicant_id::text, o.id::text)
-                                   ELSE coalesce(f.phone_hmac, '-') || ':' || coalesce(f.card_fingerprint_hmac, '-') END)::int AS households
+      await sql<{ program_id: string; season: string; events: number }>`
+        SELECT i.program_id, i.admission_season AS season, count(DISTINCT r.order_item_id)::int AS events
           FROM commerce.refund_approval_request r
           JOIN commerce.order_item i ON i.id = r.order_item_id
-          JOIN commerce."order" o ON o.id = i.order_id
-          LEFT JOIN commerce.fraud_identity_signal f ON f.applicant_id = o.applicant_id
          WHERE r.category IN ('SCENARIO_A_BUYER', 'SCENARIO_A_AUTO_14D') AND r.created_at >= now() - interval '30 days'
          GROUP BY i.program_id, i.admission_season`.execute(this.db)
     ).rows;
@@ -153,7 +150,7 @@ export class KyselyBreakerInputs implements BreakerInputsPort {
         season: s.season,
         items30d: num(s.items),
         cashRefundedItems30d: num(s.refunded),
-        scenarioAHouseholds30d: 0,
+        scenarioAEvents30d: 0,
       });
     for (const a of scenarioA) {
       const k = key(a.program_id, a.season);
@@ -163,7 +160,7 @@ export class KyselyBreakerInputs implements BreakerInputsPort {
         season: a.season,
         items30d: known?.items30d ?? 0,
         cashRefundedItems30d: known?.cashRefundedItems30d ?? 0,
-        scenarioAHouseholds30d: num(a.households),
+        scenarioAEvents30d: num(a.events),
       });
     }
     return { specs: [...bySpec.values()].sort((a, b) => (a.nodeKey < b.nodeKey ? -1 : 1)) };

@@ -80,7 +80,7 @@ export { KyselyRejectedRequestSource } from './infra/kysely-rejected-request-sou
 export { KyselyCuratorInbox } from './infra/kysely-curator-inbox.js';
 export { KyselyCrawlerAdminReader } from './infra/kysely-crawler-admin-reader.js';
 export { KyselyEconomicsReader } from './infra/kysely-economics-reader.js';
-export { KyselyTicketStore } from './infra/kysely-ticket-store.js';
+export { KyselyOpenTicketProbe, KyselyTicketStore } from './infra/kysely-ticket-store.js';
 export { KyselyStudioReader } from './infra/kysely-studio-reader.js';
 export type {
   InboxOverview,

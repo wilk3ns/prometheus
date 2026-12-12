@@ -104,6 +104,39 @@ describe('[T6-M-C3][M3] POST /documents/:docId/override, /applicants/:id/message
       expect(q(`SELECT status FROM apps.application WHERE id = '${app.id}'`)).toBe('COLLECTING_DOCS');
     });
 
+    it('[M-8][Art. 9 fails closed] a document whose requirement code the registry cannot classify is locked like health data: STUDENT_SUPPORT is 403 ART9_MEDICAL_LOCK, OPS_MANAGER 200 (the failing control is a classified, non-medical code, which STUDENT_SUPPORT may override)', async () => {
+      const unknown = scenario('ZZ_UNREGISTERED_SAMPLE');
+      const refused = await h.signed(
+        'STUDENT_SUPPORT',
+        'POST',
+        `${base}/documents/${unknown.doc}/override`,
+        'DOC_OVERRIDE',
+        override(unknown.doc),
+      );
+      expect([refused.status, refused.body['detail']]).toEqual([403, 'ART9_MEDICAL_LOCK']);
+      expect(docRow(unknown.doc)).toBe('NEEDS_HUMAN_GLANCE|true|-|PREVIEW_WITHHELD_FRAMING');
+      const plain = scenario();
+      expect(
+        (
+          await h.signed(
+            'STUDENT_SUPPORT',
+            'POST',
+            `${base}/documents/${plain.doc}/override`,
+            'DOC_OVERRIDE',
+            override(plain.doc),
+          )
+        ).status,
+      ).toBe(200);
+      const ok = await h.signed(
+        'OPS_MANAGER',
+        'POST',
+        `${base}/documents/${unknown.doc}/override`,
+        'DOC_OVERRIDE',
+        override(unknown.doc),
+      );
+      expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    });
+
     it('[Art. 9] STUDENT_SUPPORT on a medical document is 403 ART9_MEDICAL_LOCK, counted as BREAK_GLASS_ART9_DENIED, changes nothing and leaves the signature unconsumed; OPS_MANAGER on the same document is 200', async () => {
       const { doc } = scenario('MEDICAL_CERTIFICATE');
       const denied = h.it$.events.filter((e) => e.kind === 'BREAK_GLASS_ART9_DENIED').length;

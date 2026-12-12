@@ -245,9 +245,7 @@ describe('[T6-M-C3][M7][M8] the service picks the reader from the disclosure, ne
     const seen: string[] = [];
     const reader = (name: string): ObservatoryReadPort => ({
       funnel: () => (seen.push(`${name}:funnel`), Promise.resolve([])),
-      cohorts: () => (seen.push(`${name}:cohorts`), Promise.resolve([])),
       dualBuyer: () => (seen.push(`${name}:dual`), Promise.resolve([])),
-      hookToRevenue: () => (seen.push(`${name}:hook`), Promise.resolve([])),
     });
     const service = new ObservatoryService(reader('k5'), reader('full'));
     for (const view of ['overview', 'waterfall', 'dual-buyer', 'killers'] as const) {
@@ -270,6 +268,7 @@ describe('[T6-M-C3][M7] the loop actions and the M-7 replay label', () => {
       loopResolved: boolean;
       exists: boolean;
       redactReturns: boolean;
+      escalationOpen: boolean;
     }> = {},
   ) => {
     const s: {
@@ -277,11 +276,13 @@ describe('[T6-M-C3][M7] the loop actions and the M-7 replay label', () => {
       loopResolved: boolean;
       exists: boolean;
       redactReturns: boolean;
+      escalationOpen: boolean;
     } = {
       comment: 'PRESENT',
       loopResolved: false,
       exists: true,
       redactReturns: true,
+      escalationOpen: false,
       ...state,
     };
     const raised: unknown[] = [];
@@ -308,6 +309,7 @@ describe('[T6-M-C3][M7] the loop actions and the M-7 replay label', () => {
         resolveIn: () => Promise.resolve(0),
         resolve: () => Promise.resolve(0),
       },
+      { isOpenIn: () => Promise.resolve(s.escalationOpen) },
     );
     return { service, raised };
   };
@@ -346,6 +348,17 @@ describe('[T6-M-C3][M7] the loop actions and the M-7 replay label', () => {
     await expect(
       make().service.resolveLoop(tx, principal('OPS_MANAGER'), 'nope', 'DONE_CODE'),
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  it('[L-4] escalating an event whose escalation ticket is still open raises NO second ticket and is audited as LOOKING_GLASS_ESCALATE_REPLAY; the first escalation is LOOKING_GLASS_ESCALATE', async () => {
+    const first = make();
+    expect((await first.service.escalate(tx, UUID)).audit.action).toBe('LOOKING_GLASS_ESCALATE');
+    expect(first.raised).toHaveLength(1);
+    const again = make({ escalationOpen: true });
+    const out = await again.service.escalate(tx, UUID);
+    expect(out.audit.action).toBe('LOOKING_GLASS_ESCALATE_REPLAY');
+    expect(again.raised).toHaveLength(0);
+    expect(() => cleanAudit(out.audit)).not.toThrow();
   });
 
   it('escalate raises ONE P1 FEEDBACK_ESCALATION with ids and the closed subject only, in the caller transaction; a closed loop cannot be escalated; resolve-loop twice is a 409', async () => {

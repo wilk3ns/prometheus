@@ -39,6 +39,8 @@ const devSecrets = {
   voice_tool_shared_secret: random,
   // ENG-T4 commerce: stripe-fake webhook signing secret, compliance keyed-digest key, fraud-signal pepper
   stripe_webhook_secret: () => `whsec_local_${random()}`,
+  // the ops-api's READ-ONLY vendor key (Disputes + Refunds read): a local placeholder in the shape of a restricted key; prod's is created in Stripe (T8) and never the full secret key
+  stripe_ops_read_key: () => `rk_test_local_${randomBytes(24).toString('hex')}`,
   compliance_digest_key: random,
   commerce_signal_pepper: random,
   // ENG-T5 M-C: passport fraud-signal pepper (TECH_CONSULT-9 M9), ES256 key that signs doc-sandbox jobs (L5)

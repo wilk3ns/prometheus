@@ -166,20 +166,20 @@ export interface SpecSignal {
   /** Items sold on the spec in the window, and how many of them were refunded in cash. */
   readonly items30d: number;
   readonly cashRefundedItems30d: number;
-  /** Scenario A resolutions on the spec, counted per distinct household (phone + card fingerprint; the applicant when neither is known). */
-  readonly scenarioAHouseholds30d: number;
+  /** Scenario A resolutions (distinct order items) on the spec in 30 d, per section 6 L172; NOT household-deduped. The paid-flag branch (distinct households) is a future `paidFlagHouseholds30d`. */
+  readonly scenarioAEvents30d: number;
 }
 
 export function specState(s: SpecSignal): BreakerState {
   const rated = s.items30d >= CB04.minItems;
   if (
     (rated && s.cashRefundedItems30d * 1000 > CB04.redRatePerMille * s.items30d) ||
-    s.scenarioAHouseholds30d >= CB04.redScenarioA
+    s.scenarioAEvents30d >= CB04.redScenarioA
   )
     return 'RED';
   if (
     (rated && s.cashRefundedItems30d * 1000 > CB04.yellowRatePerMille * s.items30d) ||
-    s.scenarioAHouseholds30d >= CB04.yellowScenarioA
+    s.scenarioAEvents30d >= CB04.yellowScenarioA
   )
     return 'YELLOW';
   return 'GREEN';
@@ -257,6 +257,8 @@ export function evaluateCb05(i: Cb05Input): BreakerEvaluation {
       az_retained_gross_usd: Math.round(azUsd * 100) / 100,
       ua_retained_gross_uah: uaUah === null ? null : Math.round(uaUah),
       ua_fx_configured: i.uahPerEur !== null,
+      // the board's word for the UA half: a half that cannot be measured is NOT_CONFIGURED, never GREEN
+      ua_line: uaUah === null ? 'NOT_CONFIGURED' : uaRed ? 'RED' : uaYellow ? 'YELLOW' : 'GREEN',
       markets_without_vat_tin: i.marketsWithoutVatTin,
     },
   };

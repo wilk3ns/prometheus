@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { asMigrator } from './support/migrator-sql.js';
 import { call, openHarness, type Harness, type Session } from './support/core-it.js';
 import { commerceIt, ensurePeerCode, seedCatalog, type Catalog } from './support/commerce-it.js';
 
@@ -138,15 +139,10 @@ describe('[T4-G7] swaps, Scenario A, WF-09 vesting, WF-10 dispute', () => {
 
     // partner (IELTS) code: a CAC payout pending vest, clawed back on dispute
     const partner = `IELTS${randomUUID().slice(0, 6).toUpperCase()}`;
-    await db()
-      .insertInto('commerce.promo_code')
-      .values({
-        code: partner,
-        kind: 'IELTS_PARTNER',
-        beneficiary_ref: 'VOEN-1234567',
-        partner_bounty_cents: '3500',
-      })
-      .execute();
+    // 0024: a partner code is minted by the step-up definer only; the fixture writes it as the migrator (the definer's owner)
+    asMigrator(
+      `INSERT INTO commerce.promo_code (code, kind, beneficiary_ref, partner_bounty_cents) VALUES ('${partner}', 'IELTS_PARTNER', 'VOEN-1234567', 3500)`,
+    );
     const student = await c.buyer('disp-partner');
     const p = await paidOrder(student, [cat.t3, cat.t1], partner);
     expect(

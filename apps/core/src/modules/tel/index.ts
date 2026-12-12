@@ -43,3 +43,4 @@ export {
   utcDayStart,
   type TelemetryRecord,
 } from './domain/rules.js';
+export { FUNNEL_WATERFALL_STEPS, type FunnelWaterfallStep } from './domain/funnel-steps.js';

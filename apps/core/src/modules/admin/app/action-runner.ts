@@ -43,6 +43,17 @@ export class StepUpRefusedError extends ApiError {
   }
 }
 
+/** The signature is for ONE target: a payload that names another is refused before anything is consumed (and before any pre-transaction gathering). */
+export function assertTargetsBound(
+  binding: NonNullable<AdminRouteDef['stepUp']>,
+  payload: Readonly<Record<string, unknown>>,
+  pathParams: Readonly<Record<string, string>>,
+): void {
+  for (const target of binding.targets)
+    if (payload[target.field] !== pathParams[target.param])
+      throw new ApiError('VALIDATION_FAILED', `payload.${target.field} must equal the path`);
+}
+
 /** Mutations per admin per minute: a runaway script or a stolen session cannot drain a queue (reviewer M-C1 C1 M-3). */
 export const MUTATIONS_PER_MINUTE = 30;
 
@@ -69,10 +80,7 @@ export class AdminActionRunner {
     const binding = route.stepUp;
     if (binding !== undefined) {
       if (stepUp === undefined) throw new ApiError('STEP_UP_REQUIRED');
-      // the signature is for ONE target: a payload that names another is refused before anything is consumed
-      for (const target of binding.targets)
-        if (stepUp.payload[target.field] !== ctx.pathParams[target.param])
-          throw new ApiError('VALIDATION_FAILED', `payload.${target.field} must equal the path`);
+      assertTargetsBound(binding, stepUp.payload, ctx.pathParams);
     }
     await this.throttleMutation(principal);
     try {

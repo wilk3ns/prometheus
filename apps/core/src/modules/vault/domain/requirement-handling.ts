@@ -28,6 +28,12 @@ export const isHealthLike = (h: Handling): boolean =>
   h.kind === 'HEALTH_ART9' || (h.kind === 'UNCLASSIFIED' && h.healthLike);
 
 /**
+ * Does the ADMIN PLANE lock this document to SUPER_ADMIN / OPS_MANAGER (docs/08 L56 `ART9_MEDICAL_SUPER_OPS`)? A health-like slot, and every code the registry could not classify
+ * (fail closed: an unknown code is a document nobody has judged, and the lock errs toward the founder roles). Distinct from `isHealthLike`, which is the model firewall's question.
+ */
+export const isAdminArt9Locked = (h: Handling): boolean => h.kind === 'UNCLASSIFIED' || isHealthLike(h);
+
+/**
  * Is an upload to this slot refused outright (TC-18 7)? Health data whose every bound checklist item is presented ON ARRIVAL is never
  * uploaded: there is nothing to validate and nothing to keep. A health-like slot with a SUBMISSION-phase item still takes an upload
  * (it is withheld from every model and parked for a human glance); an empty phase list is a frozen slot, decided before this.

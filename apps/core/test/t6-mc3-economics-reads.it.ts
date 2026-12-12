@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { adminCleanupTx, adminSql } from '@prometheus/db/testing';
 import { openOpsApiIt, type OpsApiIt } from './support/ops-api-it.js';
+import { restoreRolePermissions, setRolePermission } from './support/step-up-it.js';
 
 /**
  * [T6-M-C3][P2 item 4][ENG-T6 section 6 M2/M6 endpoints, RBAC-CONFIGURABLE rows TELEMETRY_AI / BREAKERS -> TELEMETRY_READ, PAYOUTS -> REFUND_LEDGER_READ, AUDIT_LOG -> AUDIT_LOG_READ] the four reads over
@@ -23,7 +24,8 @@ describe('[T6-M-C3][M2/M6] GET /breakers, /telemetry/ai, /payouts, /audit-log', 
     adminCleanupTx([
       `DELETE FROM commerce.cac_payout WHERE id = ANY ('{${payoutIds.join(',')}}'::uuid[])`,
       `DELETE FROM econ.ai_usage_ledger WHERE idempotency_key LIKE '${tag}-%'`,
-      `UPDATE econ.breaker_state SET state = 'GREEN', tripped_at = NULL, metrics_json = '{}' WHERE breaker_id = 'CB-02'`,
+      `UPDATE econ.breaker_state SET state = 'GREEN', tripped_at = NULL, metrics_json = '{}' WHERE breaker_id IN ('CB-02', 'CB-04', 'CB-05')`,
+      `DELETE FROM ops.admin_audit_log WHERE target_id LIKE '${tag}-%'`,
     ]);
     await it$?.close();
   });
@@ -122,5 +124,123 @@ describe('[T6-M-C3][M2/M6] GET /breakers, /telemetry/ai, /payouts, /audit-log', 
       expect((await it$.request('GET', `/api/v1/admin/audit-log?${bad}`, { token })).status, bad).toBe(400);
     expect(adminSql('SELECT count(*) FROM ops.admin_audit_log')).not.toBe('0');
     expect((await get('STUDENT_SUPPORT', '/api/v1/admin/audit-log')).status).toBe(403);
+  });
+
+  // ---- H-1: what each role sees of the audit log, the AI telemetry and the breakers (docs/08 section 2; RBAC-MATRIX 2c AUDIT_LOG_BY_ROLE / TELEMETRY_BY_ROLE) ----------------------
+  const auditRow = (n: number, action: string, reason: string): string =>
+    `INSERT INTO ops.admin_audit_log (event_uuid, admin_role, action, target_type, target_id, reason, ip_hmac)
+      VALUES ('${randomUUID()}', 'OPS_MANAGER', '${action}', 'APPLICANT', '${tag}-${n}', '${reason}', '${'b'.repeat(64)}')`;
+  const entriesOf = (
+    body: Record<string, unknown>,
+  ): { action: string; reason: string; target_id: string }[] =>
+    (body['entries'] as { action: string; reason: string; target_id: string }[]).filter((e) =>
+      e.target_id.startsWith(`${tag}-`),
+    );
+
+  it('[H-1] GET /audit-log: FINANCE_ANALYST reads the five money actions and NOTHING else (a break-glass row and its reason are absent), SUPER_ADMIN and OPS_MANAGER read all; a Wiki editor or Student Support who is granted the capability reads no row', async () => {
+    const secret = `${tag} break glass reason`;
+    adminCleanupTx([
+      auditRow(1, 'BREAK_GLASS_APPLICANT_PII', secret),
+      auditRow(2, 'REFUND_APPROVE', 'refund approved for the it'),
+      auditRow(3, 'APPLICANT_360_VIEWED', 'viewed'),
+      auditRow(4, 'MANUAL_REFUND_REQUEST', 'manual refund asked'),
+      auditRow(5, 'SETTLEMENT_RESOLVE', 'settlement resolved'),
+      auditRow(6, 'PROMO_MINT', 'a code minted'),
+      auditRow(7, 'OPS_MAIL_RESEND', 'a mail resent'),
+      auditRow(8, 'HUMAN_TAKEOVER', 'a takeover'),
+    ]);
+    const f = await get('FINANCE_ANALYST', '/api/v1/admin/audit-log?limit=200');
+    expect(f.status).toBe(200);
+    expect(
+      entriesOf(f.body)
+        .map((e) => e.action)
+        .sort(),
+    ).toEqual(
+      [
+        'MANUAL_REFUND_REQUEST',
+        'OPS_MAIL_RESEND',
+        'PROMO_MINT',
+        'REFUND_APPROVE',
+        'SETTLEMENT_RESOLVE',
+      ].sort(),
+    );
+    // failing control: the same page read by the roles with the full scope DOES carry the rows Finance must not see
+    for (const role of ['OPS_MANAGER', 'SUPER_ADMIN'] as const) {
+      const all = await get(role, '/api/v1/admin/audit-log?limit=200');
+      expect(entriesOf(all.body), role).toHaveLength(8);
+      expect(JSON.stringify(all.body), role).toContain(secret);
+    }
+    expect(JSON.stringify(f.body)).not.toContain(secret);
+    expect(JSON.stringify(f.body)).not.toContain('BREAK_GLASS');
+    const su = it$.admin('SUPER_ADMIN');
+    await setRolePermission(it$, await su, 'AUDIT_LOG_READ', [
+      'FINANCE_ANALYST',
+      'OPS_MANAGER',
+      'STUDENT_SUPPORT',
+      'SUPER_ADMIN',
+      'WIKI_EDITOR',
+    ]);
+    try {
+      for (const role of ['WIKI_EDITOR', 'STUDENT_SUPPORT'] as const) {
+        const res = await get(role, '/api/v1/admin/audit-log?limit=200');
+        expect([res.status, res.body['entries'], res.body['next_before_id']], role).toEqual([200, [], null]);
+      }
+    } finally {
+      restoreRolePermissions((await su).id);
+    }
+  });
+
+  it('[H-1] GET /telemetry/ai and /breakers: WIKI_EDITOR reads the Wiki subsystems and CB-04 only with no USD, no flag and no other breaker; STUDENT_SUPPORT reads statuses only; the full roles still read cost and CB-05 retained revenue', async () => {
+    const row = (n: number, subsystem: string, outcome: string, cost: number): string =>
+      `INSERT INTO econ.ai_usage_ledger (id, idempotency_key, subsystem, route, provider, family, model_or_sku, prompt_id, prompt_version, prompt_hash, estimated_cost_usd, outcome)
+        VALUES ('${randomUUID()}', '${tag}-h1-${n}', '${subsystem}', 'r', 'elevenlabs', 'elevenlabs', 'm', 'p', '1', '${'a'.repeat(64)}', ${cost}, '${outcome}')`;
+    adminCleanupTx([
+      row(1, 'WIKI_BASELINE', 'OK', 0.5),
+      row(2, 'VOICE', 'OK', 2.5),
+      row(3, 'VOICE', 'ERROR', 0.5),
+      `UPDATE econ.breaker_state SET state = 'RED', tripped_at = now(), metrics_json = '{"az_retained_gross_usd": 123456}', last_evaluated_at = now() WHERE breaker_id = 'CB-05'`,
+      `UPDATE econ.breaker_state SET state = 'YELLOW', tripped_at = now(), last_evaluated_at = now() WHERE breaker_id = 'CB-04'`,
+    ]);
+    const money = ['cost_usd', 'daily_cost_usd', 'az_retained_gross_usd', '123456'];
+    // failing control: Finance and Ops DO see the money and the retained revenue
+    for (const role of ['FINANCE_ANALYST', 'OPS_MANAGER'] as const) {
+      const t = await get(role, '/api/v1/admin/telemetry/ai');
+      expect(JSON.stringify(t.body), role).toContain('cost_usd');
+      expect(JSON.stringify(t.body), role).toContain('daily_cost_usd');
+      expect(JSON.stringify((await get(role, '/api/v1/admin/breakers')).body), role).toContain(
+        'az_retained_gross_usd',
+      );
+    }
+    // WIKI_EDITOR: Wiki metrics only
+    const wt = await get('WIKI_EDITOR', '/api/v1/admin/telemetry/ai');
+    expect(wt.status).toBe(200);
+    const wsubs = wt.body['subsystems'] as { subsystem: string; calls: number; outcomes: unknown }[];
+    expect(wsubs.length).toBeGreaterThan(0);
+    expect(wsubs.every((s) => s.subsystem.startsWith('WIKI_'))).toBe(true);
+    expect(wsubs.find((s) => s.subsystem === 'WIKI_BASELINE')?.calls).toBeGreaterThanOrEqual(1);
+    const wb = await get('WIKI_EDITOR', '/api/v1/admin/breakers');
+    expect((wb.body['breakers'] as { breaker_id: string }[]).map((b) => b.breaker_id)).toEqual(['CB-04']);
+    expect(wb.body['flags']).toEqual([]);
+    for (const body of [wt.body, wb.body])
+      for (const needle of money) expect(JSON.stringify(body), needle).not.toContain(needle);
+    // STUDENT_SUPPORT: read-only status
+    const st = await get('STUDENT_SUPPORT', '/api/v1/admin/telemetry/ai');
+    const sb = await get('STUDENT_SUPPORT', '/api/v1/admin/breakers');
+    const ssubs = st.body['subsystems'] as { subsystem: string; status: string }[];
+    expect(ssubs.length).toBeGreaterThan(0);
+    for (const s of ssubs) {
+      expect(Object.keys(s).sort()).toEqual(['status', 'subsystem']);
+      expect(['GREEN', 'DEGRADED', 'DOWN']).toContain(s.status);
+    }
+    const sbreakers = sb.body['breakers'] as { breaker_id: string; status: string }[];
+    expect(sbreakers.find((b) => b.breaker_id === 'CB-05')).toEqual({ breaker_id: 'CB-05', status: 'DOWN' });
+    expect(sbreakers.find((b) => b.breaker_id === 'CB-04')).toEqual({
+      breaker_id: 'CB-04',
+      status: 'DEGRADED',
+    });
+    for (const body of [st.body, sb.body]) {
+      for (const needle of [...money, 'metrics', 'calls', 'outcomes', 'flag_key'])
+        expect(JSON.stringify(body), needle).not.toContain(needle);
+    }
   });
 });

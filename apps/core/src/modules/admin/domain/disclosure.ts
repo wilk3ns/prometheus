@@ -22,7 +22,7 @@ export const LG_OVERVIEW_DISCLOSURE: Readonly<Record<AdminRole, Disclosure>> = {
   FINANCE_ANALYST: 'K5_NO_PII',
 };
 
-/** `GET /observatory/{overview,waterfall}` (funnel and cohorts: no money). A Wiki editor who is granted the capability reads the least. */
+/** `GET /observatory/{overview,waterfall,killers}` (the funnel and what is derived from it: no money). A Wiki editor who is granted the capability reads the least. */
 export const OBS_CORE_DISCLOSURE: Readonly<Record<AdminRole, Disclosure>> = {
   SUPER_ADMIN: 'FULL',
   OPS_MANAGER: 'FULL',
@@ -31,7 +31,7 @@ export const OBS_CORE_DISCLOSURE: Readonly<Record<AdminRole, Disclosure>> = {
   FINANCE_ANALYST: 'K5',
 };
 
-/** `GET /observatory/{dual-buyer,killers}` (money by buyer and by source): Finance reads K5, any other granted role reads K5_NO_PII. */
+/** `GET /observatory/dual-buyer` (money by buyer): Finance reads K5, any other granted role reads K5_NO_PII. */
 export const OBS_FINANCE_DISCLOSURE: Readonly<Record<AdminRole, Disclosure>> = {
   SUPER_ADMIN: 'FULL',
   OPS_MANAGER: 'FULL',

@@ -3,6 +3,9 @@
 -- application actions need (apps.application, apps.checklist_item, commerce.settlement_obligation, msg.conversation_*), as t6-mc3-p4-grants.it.ts proves.
 --   1  vault.api_override_document: the manual document override (docs/08 Module 3 "Approve Manually (Override AI)"), behind its step-up proof (DOC_OVERRIDE), in the shape of the 0020 wrappers
 --   2  msg.guard_human_message: a staff reply is written only while the human takeover of the thread is active, by an ACTIVE admin whose role holds APPLICANT_MESSAGE_SEND
+--   3  commerce.api_mint_promo: the partner / ambassador code mint behind its step-up proof (PROMO_MINT), with a BEFORE INSERT guard that refuses those two kinds from any other writer and a
+--      BEFORE UPDATE/DELETE guard that refuses an ops-api session any rewrite of a code (ops_api_server inherits app_core's table grant; this is the cheap fence until the T8 role split)
+--   4  commerce.settlement_obligation.swap_unlocked_at: the dispute-swap unlock is its own marker (the admin is on the audit row); `chargeback_activated_at` (the CB-06 numerator) is never rewritten
 SET LOCAL ROLE migrator;
 
 -- 1. the override moves a document the pipeline PARKED for a human (NEEDS_HUMAN_GLANCE) and nothing else: a VALIDATED document is already approved, a REJECTED one has lost its bytes (a
@@ -52,15 +55,63 @@ END $$;
 CREATE TRIGGER trg_human_message_guard BEFORE INSERT ON msg.conversation_message
   FOR EACH ROW EXECUTE FUNCTION msg.guard_human_message();
 REVOKE ALL ON FUNCTION msg.guard_human_message() FROM PUBLIC;
+
+-- 3. PROMO_MINT. The discount is not an argument (the column default and CHECK pin it). A code that exists is never overwritten: the answer is CODE_TAKEN.
+CREATE FUNCTION commerce.api_mint_promo(p_admin_id uuid, p_challenge_sha char(64), p_code text, p_kind text, p_beneficiary_ref text, p_bounty_cents bigint) RETURNS text
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE v_n integer;
+BEGIN
+  PERFORM ops.assert_step_up_in_tx(p_admin_id, p_challenge_sha, 'PROMO_MINT');
+  IF p_kind IS NULL OR p_kind NOT IN ('IELTS_PARTNER', 'AMBASSADOR') THEN
+    RAISE EXCEPTION 'PROMO_KIND_INVALID' USING ERRCODE = '22023'; END IF;
+  INSERT INTO commerce.promo_code (code, kind, beneficiary_ref, partner_bounty_cents)
+    VALUES (p_code, p_kind, p_beneficiary_ref, p_bounty_cents) ON CONFLICT (code) DO NOTHING;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  RETURN CASE WHEN v_n = 1 THEN 'MINTED' ELSE 'CODE_TAKEN' END;
+END $$;
+REVOKE ALL ON FUNCTION commerce.api_mint_promo(uuid, char, text, text, text, bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION commerce.api_mint_promo(uuid, char, text, text, text, bigint) TO ops_api;
+
+CREATE FUNCTION commerce.guard_promo_code_insert() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF NEW.kind IN ('IELTS_PARTNER', 'AMBASSADOR') AND current_user <> 'migrator' THEN
+    RAISE EXCEPTION 'PROMO_MINT_NEEDS_STEP_UP' USING ERRCODE = '42501'; END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER trg_promo_code_insert_guard BEFORE INSERT ON commerce.promo_code
+  FOR EACH ROW EXECUTE FUNCTION commerce.guard_promo_code_insert();
+
+-- a code is never re-activated, re-priced or deleted by an ops-api session (session_user too: a SET ROLE to app_core must not shed the check)
+CREATE FUNCTION commerce.guard_promo_code_rewrite() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = session_user AND r.rolsuper)   -- a superuser login is the operator's, not the ops-api's
+     AND (pg_catalog.pg_has_role(session_user, 'ops_api', 'MEMBER') OR pg_catalog.pg_has_role(current_user, 'ops_api', 'USAGE')) THEN
+    RAISE EXCEPTION 'PROMO_CODE_IMMUTABLE_FOR_OPS_API' USING ERRCODE = '42501'; END IF;
+  RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+END $$;
+CREATE TRIGGER trg_promo_code_rewrite_guard BEFORE UPDATE OR DELETE ON commerce.promo_code
+  FOR EACH ROW EXECUTE FUNCTION commerce.guard_promo_code_rewrite();
+REVOKE ALL ON FUNCTION commerce.guard_promo_code_insert() FROM PUBLIC;
+REVOKE ALL ON FUNCTION commerce.guard_promo_code_rewrite() FROM PUBLIC;
+
+-- 4. the swap-unlock marker (reviewer M-6)
+ALTER TABLE commerce.settlement_obligation ADD COLUMN swap_unlocked_at timestamptz;
 RESET ROLE;
 
 -- migrate:down
 SET LOCAL ROLE migrator;
 DO $$ BEGIN   -- down guard: a document the override decided and a staff message are history this migration guards; they are never unguarded silently
   IF EXISTS (SELECT 1 FROM vault.document WHERE report_json ? 'ops_override')
-     OR EXISTS (SELECT 1 FROM msg.conversation_message WHERE direction = 'OUTBOUND_HUMAN') THEN
+     OR EXISTS (SELECT 1 FROM msg.conversation_message WHERE direction = 'OUTBOUND_HUMAN')
+     OR EXISTS (SELECT 1 FROM commerce.settlement_obligation WHERE swap_unlocked_at IS NOT NULL) THEN
     RAISE EXCEPTION '0024_DOWN_BLOCKED_MANUAL_RESOLUTION_STATE'; END IF;
 END $$;
+ALTER TABLE commerce.settlement_obligation DROP COLUMN swap_unlocked_at;
+DROP TRIGGER trg_promo_code_rewrite_guard ON commerce.promo_code;
+DROP TRIGGER trg_promo_code_insert_guard ON commerce.promo_code;
+DROP FUNCTION commerce.guard_promo_code_rewrite();
+DROP FUNCTION commerce.guard_promo_code_insert();
+DROP FUNCTION commerce.api_mint_promo(uuid, char, text, text, text, bigint);
 DROP TRIGGER trg_human_message_guard ON msg.conversation_message;
 DROP FUNCTION msg.guard_human_message();
 DROP FUNCTION vault.api_override_document(uuid, char, uuid, text);

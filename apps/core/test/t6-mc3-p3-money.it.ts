@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { sql } from 'kysely';
+import { pgErrorCode } from '@prometheus/db';
 import { adminSql } from '@prometheus/db/testing';
+import { asMigrator } from './support/migrator-sql.js';
 import { auditCountOf, auditText, openRouteHarness, type RouteHarness } from './support/admin-route-it.js';
 import { Fixtures } from './support/money-fixtures.js';
 import { fileClock, retireStateSince } from './support/it-isolation.js';
@@ -346,10 +349,47 @@ describe('[T6-M-C3][M2/M6] POST /orders/:id/refund, /promos, /orders/:id/pii-red
       expect(withDiscount.stage).toBe('options');
       expect(withDiscount.status).toBeGreaterThanOrEqual(400);
       expect(() =>
-        q(
+        asMigrator(
           `INSERT INTO commerce.promo_code (code, kind, beneficiary_ref, discount_eur_cents) VALUES ('IT3P-CHECK', 'AMBASSADOR', 'x-partner', 1000)`,
         ),
       ).toThrow(/discount_eur_cents/);
+    });
+
+    it('[F1][R-STEPUP-1] FAILING CONTROL: a direct INSERT of a partner / ambassador code as the ops-api login is 42501 (the table guard), and a code is never rewritten or deleted by that login; the route (the definer) still mints', async () => {
+      const direct = (code: string, kind: string) =>
+        sql`INSERT INTO commerce.promo_code (code, kind, beneficiary_ref) VALUES (${code}, ${kind}, 'x-partner')`.execute(
+          h.it$.db,
+        );
+      for (const kind of ['IELTS_PARTNER', 'AMBASSADOR']) {
+        const code = `IT3D-${randomUUID().slice(0, 8).toUpperCase()}`;
+        const err = await direct(code, kind).then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+        expect(pgErrorCode(err), kind).toBe('42501');
+        expect(row(code)).toBe('none');
+      }
+      const minted = promo();
+      expect((await h.signed('OPS_MANAGER', 'POST', `${base}/promos`, 'PROMO_MINT', minted)).status).toBe(
+        201,
+      );
+      const code = String(minted['code']);
+      for (const statement of [
+        sql`UPDATE commerce.promo_code SET active = false WHERE code = ${code}`,
+        sql`DELETE FROM commerce.promo_code WHERE code = ${code}`,
+      ]) {
+        const err = await statement.execute(h.it$.db).then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+        expect(pgErrorCode(err)).toBe('42501');
+      }
+      expect(row(code)).toBe('IELTS_PARTNER|2000|1500|true');
+      for (const priv of ['UPDATE', 'DELETE'])
+        expect(
+          q(`SELECT has_table_privilege('ops_api_server', 'commerce.promo_code', '${priv}')`),
+          `${priv} is inherited from app_core: the guard trigger is the fence`,
+        ).toBe('t');
     });
 
     it('a code that exists is never overwritten (409), a peer-referral prefix, a lower-case code, a bounty over EUR 35 and a name as beneficiary are refused before a challenge exists', async () => {

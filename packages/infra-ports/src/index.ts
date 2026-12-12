@@ -32,6 +32,7 @@ export {
 export { type RateLimitPort, type RateLimitDecision } from './rate-limit.js';
 export {
   type PaymentPort,
+  type PaymentReadPort,
   type IntentSummary,
   type PaymentFacts,
   type PaymentIntentStatus,

@@ -9,6 +9,7 @@ import type {
   PromoMintPort,
   SiblingHoldPort,
   SettlementResolvePort,
+  SettlementVendorFacts,
 } from './money-ports.js';
 import type { AdminPrincipal, AdminTx, StepUpProof } from './ports.js';
 
@@ -67,13 +68,13 @@ export class SiblingHoldService {
 export class PromoMintService {
   constructor(private readonly promos: PromoMintPort) {}
 
-  async mint(tx: AdminTx, p: PromoPayload): Promise<ActionOutcome<{ code: string; kind: string }>> {
-    const out = await this.promos.mint(tx.scope, {
-      code: p.code,
-      kind: p.kind,
-      beneficiaryRef: p.beneficiary_ref,
-      partnerBountyCents: p.partner_bounty_cents,
-    });
+  async mint(
+    tx: AdminTx,
+    principal: AdminPrincipal,
+    proof: StepUpProof,
+    p: PromoPayload,
+  ): Promise<ActionOutcome<{ code: string; kind: string }>> {
+    const out = await this.mintOnce(tx, principal, proof, p);
     if (out.kind === 'CODE_TAKEN') throw new ApiError('DUPLICATE_REQUEST', 'PROMO_CODE_TAKEN');
     return {
       result: { code: p.code, kind: p.kind },
@@ -88,6 +89,19 @@ export class PromoMintService {
         reason: p.reason,
       },
     };
+  }
+
+  private mintOnce(tx: AdminTx, principal: AdminPrincipal, proof: StepUpProof, p: PromoPayload) {
+    return withStepUpRefusal(() =>
+      this.promos.mint(tx.scope, {
+        adminId: principal.adminId,
+        challengeSha256: proof.challengeSha256,
+        code: p.code,
+        kind: p.kind,
+        beneficiaryRef: p.beneficiary_ref,
+        partnerBountyCents: p.partner_bounty_cents,
+      }),
+    );
   }
 }
 
@@ -171,27 +185,43 @@ const ARGUMENT_REFUSALS: ReadonlySet<string> = new Set([
 ]);
 
 /** `POST /admin/settlement-obligations/:obligationId/resolve` (ENG-T4 section 4.4 as an admin route): claim, abort a claim, or settle one manual payout. */
+const isVendorFacts = (v: unknown): v is SettlementVendorFacts =>
+  typeof v === 'object' && v !== null && 'disputes' in v && 'refunds' in v && 'paymentIntentId' in v;
+
 export class SettlementResolveService {
   constructor(private readonly settlements: SettlementResolvePort) {}
+
+  /** Before the transaction: the vendor facts. Without them (no read-only vendor key, or the vendor is silent) the route answers a clean 503 and the `ops_admin` CLI stays the path. */
+  async gather(p: SettlementPayload): Promise<SettlementVendorFacts> {
+    const out = await this.settlements.gatherVendorFacts({ obligationId: p.obligation_id, action: p.action });
+    if (out.kind === 'UNAVAILABLE') throw new ApiError('SERVICE_UNAVAILABLE', 'VENDOR_FACTS_UNAVAILABLE');
+    return out.facts;
+  }
 
   async resolve(
     tx: AdminTx,
     principal: AdminPrincipal,
     proof: StepUpProof,
     p: SettlementPayload,
+    gathered: unknown,
   ): Promise<ActionOutcome<{ obligation_id: string; action: string; credits_released: boolean }>> {
+    if (!isVendorFacts(gathered)) throw new ApiError('INTERNAL');
     return withStepUpRefusal(async () => {
-      const out = await this.settlements.resolve(tx.scope, {
-        obligationId: p.obligation_id,
-        adminId: principal.adminId,
-        challengeSha256: proof.challengeSha256,
-        action: p.action,
-        resolution: p.resolution,
-        externalRef: p.external_ref,
-        noteCode: p.note_code,
-        ticketRef: p.ticket_ref,
-        payeeVerifiedSameAsPayer: p.payee_verified_same_as_payer,
-      });
+      const out = await this.settlements.resolve(
+        tx.scope,
+        {
+          obligationId: p.obligation_id,
+          adminId: principal.adminId,
+          challengeSha256: proof.challengeSha256,
+          action: p.action,
+          resolution: p.resolution,
+          externalRef: p.external_ref,
+          noteCode: p.note_code,
+          ticketRef: p.ticket_ref,
+          payeeVerifiedSameAsPayer: p.payee_verified_same_as_payer,
+        },
+        gathered,
+      );
       if (out.kind === 'NOT_FOUND') throw new ApiError('NOT_FOUND');
       if (out.kind === 'REFUSED')
         throw out.stale || !ARGUMENT_REFUSALS.has(out.refusal)

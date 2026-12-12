@@ -281,6 +281,11 @@ export interface EconomicsReadPort {
   ): Promise<{ readonly breakers: readonly BreakerRow[]; readonly flags: readonly BreakerFlagRow[] }>;
   aiTelemetry(tx: TxScope, windowDays: number): Promise<AiTelemetry>;
   payouts(tx: TxScope, limit: number): Promise<readonly PayoutRow[]>;
-  /** Newest first; `beforeId` pages backwards. The IP hash is never returned. */
-  auditLog(tx: TxScope, limit: number, beforeId: number | undefined): Promise<readonly AuditLogRow[]>;
+  /** Newest first; `beforeId` pages backwards. The IP hash is never returned. `actions` is the caller's AUDIT_LOG_BY_ROLE scope, applied INSIDE the query (an empty list reads nothing). */
+  auditLog(
+    tx: TxScope,
+    limit: number,
+    beforeId: number | undefined,
+    actions: 'ALL' | readonly string[],
+  ): Promise<readonly AuditLogRow[]>;
 }

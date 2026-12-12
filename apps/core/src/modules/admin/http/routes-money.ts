@@ -49,12 +49,20 @@ export function moneyHandlers(d: MoneyHandlerDeps): AdminHandlerPart<MoneyId> {
     ORDER_PII_REDACT: stepUpHandler('ORDER_PII_REDACT', (tx, input, ctx) =>
       d.orderOps.redact(tx, ctx.principal, proofOf(ctx), input),
     ),
-    PROMO_MINT: stepUpHandler('PROMO_MINT', (tx, input) => d.promos.mint(tx, input), 201),
+    PROMO_MINT: stepUpHandler(
+      'PROMO_MINT',
+      (tx, input, ctx) => d.promos.mint(tx, ctx.principal, proofOf(ctx), input),
+      201,
+    ),
     OPS_MAIL_RESEND: stepUpHandler('OPS_MAIL_RESEND', (tx, input, ctx) =>
       d.orderOps.resendMail(tx, ctx.principal, proofOf(ctx), input),
     ),
-    SETTLEMENT_RESOLVE: stepUpHandler('SETTLEMENT_RESOLVE', (tx, input, ctx) =>
-      d.settlements.resolve(tx, ctx.principal, proofOf(ctx), input),
+    SETTLEMENT_RESOLVE: stepUpHandler(
+      'SETTLEMENT_RESOLVE',
+      (tx, input, ctx) => d.settlements.resolve(tx, ctx.principal, proofOf(ctx), input, ctx.gathered),
+      undefined,
+      // M-5: the vendor reads happen here, before the runner opens its transaction
+      (input) => d.settlements.gather(input),
     ),
   };
 }

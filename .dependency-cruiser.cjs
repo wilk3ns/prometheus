@@ -96,7 +96,7 @@ const VENDOR_OWNERS = [
     // ENG-T4 Gate 1: the Stripe SDK lives ONLY in the prod Stripe adapter (stripe-fake never imports it)
     sdk: 'stripe',
     path: '(^|/)node_modules/stripe/',
-    owner: '^packages/infra-adapters/stripe/stripe-payments[.]ts$',
+    owner: '^packages/infra-adapters/stripe/(stripe-payments|stripe-read-payments|refund-facts)[.]ts$',
   },
   {
     sdk: 'nodemailer',
