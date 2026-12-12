@@ -21,6 +21,7 @@ const V0019 = '2026120800019';
 const V0020 = '2026121000020';
 const V0022 = '2026121000022';
 const V0023 = '2026121200023';
+const V0024 = '2026121200024';
 
 import { adminUrl } from '../../../scripts/env.mjs';
 
@@ -69,6 +70,7 @@ function seedDuplicatePair(): void {
 describe('[T6-G2][F-23] 0016 rollback preflight', () => {
   it('(a) refuses to roll back 0016 over a referenced older compiler version, and 0016 stays applied; (b) the raw dbmate rollback fails 23505', () => {
     expect(db('reset').status).toBe(0);
+    expect(db('rollback').status).toBe(0); // 0024 (an empty database: its preflight counts no overridden document and no staff message)
     expect(db('rollback').status).toBe(0); // 0023 (an empty database: its preflight counts no auditor verdict)
     expect(db('rollback').status).toBe(0); // 0022 (an empty database: its preflight counts no run, no Option B request or receipt, no deactivated host)
     expect(db('rollback').status).toBe(0); // 0021 (an empty database: its preflight counts no history, no assertion and no approval by another role)
@@ -98,6 +100,7 @@ describe('[T6-G2][F-23] 0016 rollback preflight', () => {
     expect(db('rollback-check', '--version', V0020).status).toBe(0);
     expect(db('rollback-check', '--version', V0022).status).toBe(0);
     expect(db('rollback-check', '--version', V0023).status).toBe(0);
+    expect(db('rollback-check', '--version', V0024).status).toBe(0);
     const verify = db('verify');
     expect(verify.stderr + verify.stdout).toContain('db:verify OK');
   }, 600_000);
@@ -105,6 +108,7 @@ describe('[T6-G2][F-23] 0016 rollback preflight', () => {
   it('[T6-G2][TC-20 1.P] (e) the 0017 rollback is refused over an append-only audit row (counts only) and stays applied; the raw dbmate down destroys it (control); an empty database passes', () => {
     expect(db('reset').status).toBe(0);
     expect(db('rollback-check').status).toBe(0);
+    expect(db('rollback').status).toBe(0); // 0024 (an empty database: its preflight counts no overridden document and no staff message)
     expect(db('rollback').status).toBe(0); // 0023 (an empty database: its preflight counts no auditor verdict)
     expect(db('rollback').status).toBe(0); // 0022, then 0021 (an empty database)
     expect(db('rollback').status).toBe(0); // 0021
@@ -128,6 +132,7 @@ describe('[T6-G2][F-23] 0016 rollback preflight', () => {
 
   it('[T6-M-A3][TC-20 1.P] (f) the 0018 rollback is refused over an approval request (counts only) and stays applied; the raw dbmate down destroys the approval record (control)', () => {
     expect(db('reset').status).toBe(0);
+    expect(db('rollback').status).toBe(0); // 0024 (an empty database: its preflight counts no overridden document and no staff message)
     expect(db('rollback').status).toBe(0); // 0023 (an empty database: its preflight counts no auditor verdict)
     expect(db('rollback').status).toBe(0); // 0022 (an empty database)
     expect(db('rollback').status).toBe(0); // 0021 (an empty database)

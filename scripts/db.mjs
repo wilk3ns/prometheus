@@ -552,6 +552,39 @@ function assertMc3AssertionVerdict(db) {
     fail('wiki_writer can write ops.webauthn_assertion_verdict');
 }
 
+/** T6 M-C3 / 0024: the document override is a step-up definer ops_api alone may call, and a staff message cannot be written outside a takeover. */
+function assertMc3ManualResolution(db) {
+  const fail = (msg) => {
+    throw new Error(`0024 assertion failed: ${msg}`);
+  };
+  if (
+    psql(
+      db,
+      `SELECT p.prosecdef AND pg_get_userbyid(p.proowner) = 'migrator' AND p.proconfig @> ARRAY['search_path=pg_catalog, pg_temp']
+              AND has_function_privilege('ops_api', p.oid, 'EXECUTE') AND NOT has_function_privilege('public', p.oid, 'EXECUTE')
+              AND NOT has_function_privilege('wiki_writer', p.oid, 'EXECUTE') AND NOT has_function_privilege('telemetry_writer', p.oid, 'EXECUTE')
+         FROM pg_proc p WHERE p.oid = 'vault.api_override_document(uuid, char, uuid, text)'::regprocedure`,
+    ) !== 't'
+  )
+    fail(
+      'vault.api_override_document must be a migrator-owned definer with a pinned search_path, EXECUTE for ops_api only',
+    );
+  if (
+    psql(
+      db,
+      `SELECT count(*) FROM pg_trigger WHERE tgrelid = 'msg.conversation_message'::regclass AND tgname = 'trg_human_message_guard' AND NOT tgisinternal`,
+    ) !== '1'
+  )
+    fail('msg.conversation_message has no human-message guard trigger');
+  if (
+    psql(
+      db,
+      "SELECT has_function_privilege('public', 'msg.guard_human_message()'::regprocedure, 'EXECUTE')",
+    ) !== 'f'
+  )
+    fail('msg.guard_human_message() is executable by PUBLIC');
+}
+
 function assertMc2aHardening(db) {
   const fail = (msg) => {
     throw new Error(`0021 assertion failed: ${msg}`);
@@ -688,9 +721,11 @@ if (command === 'migrate' || command === 'reset-local') {
     assertMc2aHardening(scratch);
     assertMc2bCrawlerAdmin(scratch);
     assertMc3AssertionVerdict(scratch);
+    assertMc3ManualResolution(scratch);
     const first = dumpSchema(scratch);
     // each of the newest migrations in turn: its down alone must leave EXACTLY the schema of the migrations before it (compared with a database migrated only that far)
     for (const [label, before, previous] of [
+      ['0024', '2026121200024', '0023'],
       ['0023', '2026121200023', '0022'],
       ['0022', '2026121000022', '0021'],
       ['0021', '2026121000021', '0020'],
@@ -724,7 +759,7 @@ if (command === 'migrate' || command === 'reset-local') {
       throw new Error(
         'the 0017 down did not restore commerce.credit_before_insert_guard / identity.snapshot_quota_tombstone_before_delete byte-for-byte',
       );
-    for (let i = 7; i < migrationCount(); i += 1) rollbackOne(scratch); // 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
+    for (let i = 8; i < migrationCount(); i += 1) rollbackOne(scratch); // 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
     const leftover = psql(
       scratch,
       `SELECT count(*) FROM pg_namespace WHERE nspname IN (${APP_SCHEMAS_SQL}, 'dbos_core') AND nspname <> 'public'`,

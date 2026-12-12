@@ -1650,6 +1650,26 @@ END $$;
 
 
 --
+-- Name: guard_human_message(); Type: FUNCTION; Schema: msg; Owner: -
+--
+
+CREATE FUNCTION msg.guard_human_message() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NEW.direction <> 'OUTBOUND_HUMAN' THEN RETURN NEW; END IF;
+  IF NOT EXISTS (SELECT 1 FROM msg.conversation_thread t
+                  WHERE t.id = NEW.thread_id AND t.applicant_id = NEW.applicant_id AND t.human_takeover_active) THEN
+    RAISE EXCEPTION 'HUMAN_MESSAGE_NEEDS_TAKEOVER' USING ERRCODE = '42501'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM ops.admin_user u
+                  WHERE u.id = NEW.admin_user_id AND u.status = 'ACTIVE' AND ops.role_may(u.role, 'APPLICANT_MESSAGE_SEND')) THEN
+    RAISE EXCEPTION 'HUMAN_MESSAGE_ROLE' USING ERRCODE = '42501'; END IF;
+  RETURN NEW;
+END $$;
+
+
+--
 -- Name: api_reset_role_permissions(uuid, character, bigint, text); Type: FUNCTION; Schema: ops; Owner: -
 --
 
@@ -2251,6 +2271,38 @@ BEGIN
   DO UPDATE SET distinct_actors = EXCLUDED.distinct_actors, suppressed = EXCLUDED.suppressed;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   RETURN v_n;
+END $$;
+
+
+--
+-- Name: api_override_document(uuid, character, uuid, text); Type: FUNCTION; Schema: vault; Owner: -
+--
+
+CREATE FUNCTION vault.api_override_document(p_admin_id uuid, p_challenge_sha character, p_document_id uuid, p_decision text) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_status text; v_clean text;
+BEGIN
+  PERFORM ops.assert_step_up_in_tx(p_admin_id, p_challenge_sha, 'DOC_OVERRIDE');
+  IF p_decision IS NULL OR p_decision NOT IN ('APPROVE', 'REJECT') THEN
+    RAISE EXCEPTION 'OVERRIDE_DECISION_INVALID' USING ERRCODE = '22023'; END IF;
+  SELECT d.validation_status, d.clean_blob INTO v_status, v_clean FROM vault.document d WHERE d.id = p_document_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'DOCUMENT_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
+  IF v_status <> 'NEEDS_HUMAN_GLANCE' THEN RAISE EXCEPTION 'OVERRIDE_STATE_%', v_status USING ERRCODE = '55000'; END IF;
+  IF p_decision = 'APPROVE' THEN
+    IF v_clean IS NULL THEN RAISE EXCEPTION 'OVERRIDE_NO_CLEAN_OBJECT' USING ERRCODE = '55000'; END IF;
+    UPDATE vault.document
+       SET validation_status = 'VALIDATED', effects_done_at = pg_catalog.now(), updated_at = pg_catalog.now(),
+           report_json = pg_catalog.jsonb_set(report_json, '{reason_codes}', '[]'::jsonb) || pg_catalog.jsonb_build_object('ops_override', 'APPROVED')
+     WHERE id = p_document_id;
+  ELSE
+    UPDATE vault.document
+       SET validation_status = 'REJECTED', extracted_text = NULL, icao_mrz_hmac = NULL, expires_on = NULL, clean_blob = NULL, preview_blob = NULL,
+           updated_at = pg_catalog.now(), report_json = report_json || pg_catalog.jsonb_build_object('ops_override', 'REJECTED')
+     WHERE id = p_document_id;
+  END IF;
+  RETURN p_decision;
 END $$;
 
 
@@ -7750,6 +7802,13 @@ CREATE TRIGGER trg_gate_match BEFORE INSERT ON matching.eligibility_match FOR EA
 
 
 --
+-- Name: conversation_message trg_human_message_guard; Type: TRIGGER; Schema: msg; Owner: -
+--
+
+CREATE TRIGGER trg_human_message_guard BEFORE INSERT ON msg.conversation_message FOR EACH ROW EXECUTE FUNCTION msg.guard_human_message();
+
+
+--
 -- Name: admin_audit_log trg_admin_audit_no_mut; Type: TRIGGER; Schema: ops; Owner: -
 --
 
@@ -9270,6 +9329,13 @@ GRANT ALL ON FUNCTION intake.record_chat_tombstone_spend(p_anchor_hmac character
 
 
 --
+-- Name: FUNCTION guard_human_message(); Type: ACL; Schema: msg; Owner: -
+--
+
+REVOKE ALL ON FUNCTION msg.guard_human_message() FROM PUBLIC;
+
+
+--
 -- Name: FUNCTION api_reset_role_permissions(p_admin_id uuid, p_challenge_sha character, p_expected_epoch bigint, p_reason text); Type: ACL; Schema: ops; Owner: -
 --
 
@@ -9456,6 +9522,14 @@ GRANT ALL ON FUNCTION tel.refresh_observatory_views() TO app_core;
 
 REVOKE ALL ON FUNCTION tel.snapshot_funnel_day(p_day date) FROM PUBLIC;
 GRANT ALL ON FUNCTION tel.snapshot_funnel_day(p_day date) TO app_core;
+
+
+--
+-- Name: FUNCTION api_override_document(p_admin_id uuid, p_challenge_sha character, p_document_id uuid, p_decision text); Type: ACL; Schema: vault; Owner: -
+--
+
+REVOKE ALL ON FUNCTION vault.api_override_document(p_admin_id uuid, p_challenge_sha character, p_document_id uuid, p_decision text) FROM PUBLIC;
+GRANT ALL ON FUNCTION vault.api_override_document(p_admin_id uuid, p_challenge_sha character, p_document_id uuid, p_decision text) TO ops_api;
 
 
 --
@@ -10931,3 +11005,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026121000021
 -- 2026121000022
 -- 2026121200023
+-- 2026121200024

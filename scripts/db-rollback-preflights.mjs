@@ -168,6 +168,26 @@ function check0023(psql, database) {
   };
 }
 
+/**
+ * 0024 (`2026121200024`, T6 M-C3 part 4): its `down` drops the document-override definer and the human-message guard. It is refused while a document the override decided
+ * (`report_json ? 'ops_override'`) or a staff message (`OUTBOUND_HUMAN`) exists (the `down` raises the same condition): guarded history is never unguarded silently. Counts only.
+ */
+export const CHECK_0024_QUERIES = [
+  ['OVERRIDDEN_DOCUMENTS', "SELECT count(*) FROM vault.document WHERE report_json ? 'ops_override'"],
+  ['STAFF_MESSAGES', "SELECT count(*) FROM msg.conversation_message WHERE direction = 'OUTBOUND_HUMAN'"],
+];
+
+function check0024(psql, database) {
+  const hits = CHECK_0024_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0024_MANUAL_RESOLUTION_STATE_EXISTS',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
 /** Migration version (the filename prefix) -> check. */
 export const PREFLIGHTS = {
   2026120700016: check0016,
@@ -176,6 +196,7 @@ export const PREFLIGHTS = {
   2026121000021: check0021,
   2026121000022: check0022,
   2026121200023: check0023,
+  2026121200024: check0024,
 };
 
 /** `undefined` when the rollback of `version` may proceed (no check registered, or the check passed). */
