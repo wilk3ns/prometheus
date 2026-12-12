@@ -41,7 +41,7 @@ export function superuserUrl(database: string, env: NodeJS.ProcessEnv = process.
   return url.toString();
 }
 
-/** A refused or failed statement. `stderr` carries the server's own `ERROR:` text (what `psql` printed), which tests read to tell one refusal from another. */
+/** A refused or failed statement. `stderr` carries the server's own `ERROR:` text (what the psql client printed), which tests read to tell one refusal from another. */
 export class AdminSqlError extends Error {
   override readonly name = 'AdminSqlError';
   constructor(readonly stderr: string) {
