@@ -247,7 +247,7 @@ describe('[T6-M-C2b][C2-M-2] the identifier shadow is an allow-list', () => {
 /**
  * [T6-M-C3][reviewer MC2B-C3 N-7 (N-5, C2-M-1)][guardrails: SEC-05.3 no PII/PCI before the database or a model] the linear-time guarantee is a SCALING test, not a wall-clock bound: a
  * millisecond bound is either flaky on a loaded host or so loose that a light-constant quadratic scan passes it (a bare `/a+b/` costs ~190 ms at 16 k). Quadrupling the input must
- * cost about 4x for a linear scan and 16x for a quadratic one; the bound is 8x on the best of several runs, with a floor under the base time so timer resolution never decides.
+ * cost about 4x for a linear scan and 16x for a quadratic one; the bound is 8x on the best of several runs of the best of several trials, with a floor under the base time so timer resolution never decides.
  */
 describe('[T6-M-C3][N-7] scrubText scales linearly', () => {
   const BASE = 8_000;
@@ -255,6 +255,7 @@ describe('[T6-M-C3][N-7] scrubText scales linearly', () => {
   const MAX_RATIO = 8;
   const FLOOR_MS = 1;
   const RUNS = 5;
+  const TRIALS = 3;
 
   const best = (work: () => unknown): number => {
     work(); // warm-up
@@ -267,12 +268,22 @@ describe('[T6-M-C3][N-7] scrubText scales linearly', () => {
     return fastest;
   };
 
-  /** How many times slower the `GROWTH`x larger input is (the base time floored, so a sub-millisecond base cannot inflate the ratio). */
+  /**
+   * How many times slower the `GROWTH`x larger input is: the base time floored (a sub-millisecond base cannot inflate the ratio), and the LOWEST of `TRIALS` independent
+   * trials, each a best-of-`RUNS` pair. A collector pause or a noisy neighbour can spoil one trial of a linear scan (8.3x was seen once on a shared CI runner); it cannot
+   * spoil all three, while a quadratic scan costs 16x in EVERY trial, so the control below is still flagged and the bound stays 8x.
+   */
   const growth = (work: (size: number) => unknown): number =>
-    best(() => work(BASE * GROWTH)) /
-    Math.max(
-      best(() => work(BASE)),
-      FLOOR_MS,
+    Math.min(
+      ...Array.from(
+        { length: TRIALS },
+        () =>
+          best(() => work(BASE * GROWTH)) /
+          Math.max(
+            best(() => work(BASE)),
+            FLOOR_MS,
+          ),
+      ),
     );
 
   const SHAPES: ReadonlyArray<[string, (size: number) => string]> = [
