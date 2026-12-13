@@ -1,16 +1,15 @@
 ---
-// The document shell of every public page: html[lang] drives the script switch (base.css, ADR-11.2), the active face is preloaded
-// (ADR-S-T7-06), hreflang alternates + canonical are absolute (Astro `site`) and only on indexable pages, and nothing here runs script. The CSP is the edge's
-// (`script-src 'self'; style-src 'self'`, ADR-S-T7-09): no inline style or script is ever emitted (csp/inline-hashes.mjs gate).
+// The document shell of the legal and mailbox pages: html[lang] drives the script switch (base.css, ADR-11.2); the head is shared with the
+// landing (components/DocumentHead.astro); nothing here runs script. The landing has its own shell, ported from the mockup
+// (mockup/LandingLayout.astro).
 import '@prometheus/ui-tokens/css';
 import '@prometheus/ui-tokens/fonts';
-import { FONT_PRELOADS } from '@prometheus/ui-tokens/font-preloads';
-import favicon from '@prometheus/ui-tokens/logos/prometheus-favicon.svg?url';
 import type { UiLocale } from '@prometheus/ui-tokens/primitives';
+import DocumentHead from '../components/DocumentHead.astro';
 import SiteFooter from '../components/SiteFooter.astro';
 import SiteHeader from '../components/SiteHeader.astro';
 import { UI } from '../content/ui';
-import { alternates, localePath, type PageId } from '../routing';
+import type { PageId } from '../routing';
 import styles from './base.module.css';
 
 interface Props {
@@ -23,23 +22,12 @@ interface Props {
 }
 
 const { locale, page, title, description, noindex = false } = Astro.props;
-const site = Astro.site ?? new URL('https://prometheusedu.eu');
-const canonical = new URL(localePath(locale, page), site).href;
 ---
 
 <!doctype html>
 <html lang={locale}>
   <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>{title}</title>
-    {description !== undefined && <meta name="description" content={description} />}
-    {noindex && <meta name="robots" content="noindex" />}
-    {/* a noindex page sends no canonical or hreflang alternates: one consistent "not for search" signal (R3a NIT) */}
-    {!noindex && <link rel="canonical" href={canonical} />}
-    {!noindex && alternates(site, page).map((alt) => <link rel="alternate" hreflang={alt.hreflang} href={alt.href} />)}
-    {FONT_PRELOADS[locale].map((href) => <link rel="preload" href={href} as="font" type="font/woff2" crossorigin />)}
-    <link rel="icon" type="image/svg+xml" href={favicon} />
+    <DocumentHead locale={locale} page={page} title={title} description={description} noindex={noindex} />
   </head>
   <body class={styles.body}>
     <a class={styles.skip} href="#main">{UI[locale].skipToContent}</a>

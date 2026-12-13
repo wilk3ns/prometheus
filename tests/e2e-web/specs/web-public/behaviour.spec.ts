@@ -110,7 +110,7 @@ test.describe('locale routing', () => {
     await page.goto(url(PORT.public, '/az/'));
     const primary = page.locator('[data-cta="primary"]').first();
     await expect(primary).toHaveAttribute('href', 'https://app.prometheusedu.eu/start?lang=az');
-    await expect(page.getByRole('link', { name: 'Səssiz çatla davam et' }).first()).toHaveAttribute(
+    await expect(page.getByRole('link', { name: 'VƏ YA SƏSSİZ ÇATI SINA' }).first()).toHaveAttribute(
       'href',
       'https://app.prometheusedu.eu/start?lang=az&intake=chat',
     );

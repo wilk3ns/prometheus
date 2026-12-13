@@ -18,6 +18,8 @@ export default defineConfig({
     { name: 'shared-packages', testMatch: /shared-packages\/.*\.spec\.ts$/ },
     // M-A1: every web-public route (az/ru/en x 390/768/1440) on the production build under the public CSP
     { name: 'web-public', testMatch: /web-public\/.*\.spec\.ts$/ },
+    // T7 M-A1R: the landing next to the founder mockup it ports (needs PROMETHEUS_VAULT_DIR; skipped with a reason without it, e.g. CI)
+    { name: 'mockup-compare', testMatch: /mockup-compare\/.*\.spec\.ts$/ },
   ],
   webServer: [
     {

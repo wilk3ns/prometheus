@@ -1,71 +1,125 @@
 import { ENTRIES, LOCALES } from '@prometheus/copy/strings';
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { IMPRINT_LINES, IMPRINT_PENDING, LEGAL_DOCUMENTS_PENDING } from '../src/content/legal.js';
-import {
-  COMPARISON,
-  FAQ,
-  HERO,
-  NAV,
-  TAGLINE,
-  TRUST_BAR,
-  WITHHELD_COMPARISON_ROWS,
-} from '../src/content/marketing.js';
+import { NAV, TAGLINE } from '../src/content/marketing.js';
 import { UI } from '../src/content/ui.js';
+import { landingText } from '../src/mockup/content.js';
+import { HERO_CHAT_FLOWS, MOCKUP_COPY, STEP_DEMO_COPY } from '../src/mockup/copy.js';
 
 const VAULT = process.env['PROMETHEUS_VAULT_DIR'];
 const hasVault = VAULT !== undefined && existsSync(join(VAULT, 'marketing'));
 
-/** Every marketing string the site renders, per locale. */
+/** Every marketing/04 string the site renders, per locale. */
 const shipped = (locale: (typeof LOCALES)[number]): string[] => [
   TAGLINE[locale],
   NAV[locale].pricing,
   NAV[locale].faq,
   NAV[locale].signIn,
-  TRUST_BAR[locale],
-  HERO[locale].eyebrow,
-  HERO[locale].title,
-  HERO[locale].cta,
-  HERO[locale].secondary,
-  HERO[locale].reassurance,
-  COMPARISON[locale].title,
-  ...COMPARISON[locale].header,
-  ...COMPARISON[locale].rows.flat(),
-  ...FAQ[locale].flatMap((item) => [item.q, item.a]),
 ];
 
 describe('marketing copy (marketing/04, verbatim)', () => {
-  it.each(LOCALES)('ships no line that advertises permanently dropped scope (%s)', (locale) => {
-    // FD-2026-11-25B / ENG-T7 1.1 item 4: zero Co-Pilot, zero managed inbox, zero WhatsApp
-    for (const text of shipped(locale))
-      expect(text).not.toMatch(
-        /co-?pilot|whatsapp|unimailbox|managed (eu )?inbox|pre-?fill|180[- ]?(day|gün|дн)/i,
-      );
-  });
-
-  it('withholds exactly the managed-inbox comparison row in every locale', () => {
-    expect(WITHHELD_COMPARISON_ROWS).toEqual({
-      az: '**Portal şifrələri & e-poçt**',
-      ru: '**Доступ к порталам и почте**',
-      en: '**Portal Logins & Inbox**',
-    });
-    for (const locale of LOCALES) {
-      expect(COMPARISON[locale].rows).toHaveLength(5);
-      expect(COMPARISON[locale].rows.map(([label]) => label)).not.toContain(WITHHELD_COMPARISON_ROWS[locale]);
-    }
-  });
-
-  it('ships FAQ 1, 3 and 4 in every locale', () => {
-    for (const locale of LOCALES) expect(FAQ[locale].map((f) => f.id)).toEqual(['faq-1', 'faq-3', 'faq-4']);
-  });
-
   it.skipIf(!hasVault)('every shipped string is a byte-exact substring of the vault source', () => {
     const source = readFileSync(
       join(VAULT ?? '', 'marketing/04-multilingual-copy-and-creative-bank.md'),
       'utf8',
     );
     for (const locale of LOCALES) for (const text of shipped(locale)) expect(source).toContain(text);
+  });
+});
+
+/** Every string leaf of a text tree, with its dotted path. */
+const strings = (value: unknown, path = ''): [string, string][] =>
+  typeof value === 'string'
+    ? [[path, value]]
+    : typeof value === 'object' && value !== null
+      ? Object.entries(value).flatMap(([k, v]) => strings(v, path === '' ? k : `${path}.${k}`))
+      : [];
+
+const mockupTexts = (locale: (typeof LOCALES)[number]): [string, string][] => [
+  ...strings(MOCKUP_COPY[locale], 'copy'),
+  ...strings(HERO_CHAT_FLOWS[locale], 'heroChat'),
+  ...strings(STEP_DEMO_COPY[locale], 'demo'),
+];
+
+/**
+ * The mockup slots (en paths) whose text describes permanently dropped scope (FD-2026-11-25B: the browser Co-Pilot / portal pre-fill /
+ * "passwords stay yours", WhatsApp delivery and checkout). The founder's directive builds them as designed and has them listed back for a
+ * keep/cut call (T7 M-A1R hand-back); this list keeps that set explicit: a new mention fails here until it is listed.
+ */
+const DROPPED_SCOPE_SLOTS = [
+  'copy.dual.states.ready.pill3',
+  'copy.dual.states.ready.c3',
+  'copy.how.s4Title',
+  'copy.how.s4Desc',
+  'copy.how.details.0.bullets.2',
+  'copy.how.details.3.kicker',
+  'copy.how.details.3.badge',
+  'copy.how.details.3.lead',
+  'copy.how.details.3.bullets.0',
+  'copy.how.details.3.bullets.1',
+  'copy.how.details.3.bullets.2',
+  'copy.control.c2Title',
+  'copy.control.c2Desc',
+  'copy.proof.q4',
+  'copy.proof.q6',
+  'copy.pricing.c1B3',
+  'copy.pricing.c2B2',
+  'copy.pricing.c3B3',
+  'copy.faq.q3',
+  'copy.faq.a3',
+  'copy.faq.a5',
+  'heroChat.2.agent',
+  'demo.stageTags.3',
+  'demo.browser.note',
+  'demo.browser.lock',
+];
+const DROPPED_SCOPE =
+  /co-?pilot|whatsapp|passwords?|logins?|own (e-?mail|gmail|browser)|in your browser|inside your browser|inbox|pre-?fill|autofill|auto-filled|fills? (the|each|out)|filled out/i;
+
+describe('landing text (the founder mockup, T7 M-A1R)', () => {
+  it('has the same non-empty text slots in az, ru and en', () => {
+    const en = mockupTexts('en').map(([path]) => path);
+    for (const locale of LOCALES) {
+      const texts = mockupTexts(locale);
+      expect(texts.map(([path]) => path)).toEqual(en);
+      for (const [, text] of texts) expect(text.trim()).not.toBe('');
+    }
+  });
+
+  it('fills the nav slots with the marketing/04 §1.1 labels and every other slot with the mockup text', () => {
+    for (const locale of LOCALES) {
+      const text = landingText(locale);
+      expect(text.nav).toEqual({
+        how: MOCKUP_COPY[locale].nav.how,
+        pricing: NAV[locale].pricing,
+        faq: NAV[locale].faq,
+        login: NAV[locale].signIn,
+      });
+      expect({ ...text, nav: null }).toEqual({ ...MOCKUP_COPY[locale], nav: null });
+    }
+  });
+
+  it('lists every en slot that describes dropped scope (founder keep/cut list)', () => {
+    const found = mockupTexts('en')
+      .filter(([, text]) => DROPPED_SCOPE.test(text))
+      .map(([path]) => path);
+    expect(found).toEqual(DROPPED_SCOPE_SLOTS);
+  });
+
+  it.skipIf(!hasVault)('every mockup string is byte-exact in the vault mockup/app.js at the pin', () => {
+    const source = execFileSync('git', ['-C', VAULT ?? '', 'show', '48798e0:mockup/app.js'], {
+      encoding: 'utf8',
+      maxBuffer: 1 << 24,
+    });
+    for (const locale of LOCALES)
+      for (const [path, text] of mockupTexts(locale))
+        // logo values are reduced to their asset key (copy.ts header)
+        expect(path.endsWith('.logo') ? `./assets/universities/${text}.` : text, path).toSatisfy(
+          (needle: string) => source.includes(needle),
+        );
   });
 });
 

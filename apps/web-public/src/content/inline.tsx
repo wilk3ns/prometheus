@@ -49,16 +49,6 @@ export function inline(text: string): ComponentChildren[] {
   return out;
 }
 
-/** A line the source sets in bold as a whole (an FAQ question, a table row label): the text without its one wrapping pair. */
-export const unwrapStrong = (text: string): string => /^\*\*((?:(?!\*\*).)+)\*\*$/.exec(text)?.[1] ?? text;
-
-/** The plain text a reader sees (markers removed): for `<title>`, `aria-label` and tests. */
-export const plainText = (text: string): string =>
-  text
-    .replace(/\*\*(.+?)\*\*/g, '$1')
-    .replace(/\*([^*\s][^*]*?)\*/g, '$1')
-    .replace(/`([^`]+)`/g, '$1');
-
 /** `inline()` as a component, for `.astro` templates (Astro renders Preact components, not bare Preact vnodes). */
 export function Inline({ text }: { readonly text: string }) {
   return <>{inline(text)}</>;

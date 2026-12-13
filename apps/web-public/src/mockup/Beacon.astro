@@ -1,0 +1,22 @@
+---
+// The Forethought beacon exactly as the mockup draws it (pricing Smart Bundle mark, Co-Pilot demo rail, closing torchlight). `animated`
+// adds the two star classes the closing CTA animates (landing.css .beacon-star-outer / .beacon-star-core). Always decorative.
+interface Props {
+  readonly size: number;
+  readonly animated?: boolean;
+}
+const { size, animated = false } = Astro.props;
+---
+
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width={size} height={size} fill="none" aria-hidden="true">
+  <path d="M10 30V45L30 56V48L17.5 41V30H10Z" fill="#F7F4EF"></path>
+  <path d="M54 30V45L34 56V48L46.5 41V30H54Z" fill="#F7F4EF"></path>
+  <path
+    class={animated ? 'beacon-star-outer' : undefined}
+    d="M32 7Q34.6 20.4 46 23Q34.6 25.6 32 39Q29.4 25.6 18 23Q29.4 20.4 32 7Z"
+    fill="#F26522"></path>
+  <path
+    class={animated ? 'beacon-star-core' : undefined}
+    d="M32 15Q33.3 21.7 39 23Q33.3 24.3 32 31Q30.7 24.3 25 23Q30.7 21.7 32 15Z"
+    fill="#FFF2E2"></path>
+</svg>

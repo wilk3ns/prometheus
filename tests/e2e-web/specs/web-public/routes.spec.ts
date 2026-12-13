@@ -62,6 +62,12 @@ for (const locale of LOCALES) {
           });
           expect(broken).toEqual([]);
 
+          if (route.id === 'home') {
+            // the pricing deck waits half-faded until a reader reaches it (mockup scroll deal): audit it as it is read, dealt
+            await page.locator('#pricingCluster').scrollIntoViewIfNeeded();
+            await expect(page.locator('#pricingCluster')).toHaveClass(/is-dealt/);
+            await page.waitForTimeout(900);
+          }
           await axe(page);
           if (SHOTS)
             await page.screenshot({

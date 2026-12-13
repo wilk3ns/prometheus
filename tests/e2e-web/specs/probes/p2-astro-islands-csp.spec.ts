@@ -33,8 +33,13 @@ test.describe('P-2 web-public islands', () => {
     await page.goto(url(PORT.public, '/en/'));
     await expect(page.locator('script:not([src])')).toHaveCount(0);
     await expect(page.locator('style')).toHaveCount(0);
-    const family = await page.evaluate(() => getComputedStyle(document.documentElement).fontFamily);
+    // the landing (ported mockup) sets its faces on <body>
+    const family = await page.evaluate(() => getComputedStyle(document.body).fontFamily);
     expect(family.split(',')[0]?.trim().replaceAll('"', '')).toBe('Plus Jakarta Sans');
+    // audited as read: the pricing deck waits half-faded until a reader reaches it (mockup scroll deal)
+    await page.locator('#pricingCluster').scrollIntoViewIfNeeded();
+    await expect(page.locator('#pricingCluster')).toHaveClass(/is-dealt/);
+    await page.waitForTimeout(900);
     await axe(page);
   });
 });

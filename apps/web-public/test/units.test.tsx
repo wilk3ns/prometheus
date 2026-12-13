@@ -1,6 +1,6 @@
 import { render } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { inline, plainText, safeHttpsHref, unwrapStrong } from '../src/content/inline.js';
+import { inline, safeHttpsHref } from '../src/content/inline.js';
 import { takeFragmentToken } from '../src/islands/fragment-token.js';
 import { alternates, appHref, localePath } from '../src/routing.js';
 import { watchEngagement } from '../src/scripts/engagement.js';
@@ -25,12 +25,9 @@ describe('inline Markdown of verbatim lines', () => {
     expect(container.querySelector('strong span[data-mono]')?.textContent).toBe('≈ 468 AZN');
   });
 
-  it('refuses non-https hrefs and strips markers for plain text', () => {
+  it('refuses non-https hrefs', () => {
     expect(safeHttpsHref('javascript:alert(1)')).toBeNull();
     expect(safeHttpsHref('http://ttja.ee')).toBeNull();
-    expect(plainText('**prometheus.**')).toBe('prometheus.');
-    expect(unwrapStrong('**Question?**')).toBe('Question?');
-    expect(unwrapStrong('**a** and **b**')).toBe('**a** and **b**');
   });
 });
 

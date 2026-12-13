@@ -1,158 +1,1174 @@
 ---
-// Landing (ENG-T7 M-A item 1, anchored on mockup/index): hero, university bar, agency comparison (#pricing), FAQ (#faq), closing CTA.
-// Copy is verbatim marketing/04 (content/marketing.ts, with the dropped-scope lines withheld) and COPY-U1; prices are the static
-// marketing/04 §1.4 lines, never computed here (ADR-S-T7-04; the calculator needs a public price route: CONTRACT_GAP).
-// The one script is landing_engaged_10s (scripts/landing.ts); nothing is sent before 10 s of active, visible dwell, and nothing under GPC.
-import { ButtonLink, type UiLocale } from '@prometheus/ui-tokens/primitives';
-import { APP_ORIGIN } from '../../config';
-import { Inline, plainText, unwrapStrong } from '../../content/inline';
-import { COMPARISON, FAQ, HERO, NAV, TAGLINE, TRUST_BAR } from '../../content/marketing';
-import Base from '../../layouts/Base.astro';
-import { appHref, localeStaticPaths } from '../../routing';
-import layout from '../../styles/layout.module.css';
-import hero412avif from '../../assets/photos/hero-student-412.avif?url';
-import hero412webp from '../../assets/photos/hero-student-412.webp?url';
-import hero824avif from '../../assets/photos/hero-student-824.avif?url';
-import hero824webp from '../../assets/photos/hero-student-824.webp?url';
-import bologna from '../../assets/universities/bologna.webp?url';
-import elte from '../../assets/universities/elte.svg?url';
-import itu from '../../assets/universities/itu.webp?url';
-import polimi from '../../assets/universities/polimi.svg?url';
-import tum from '../../assets/universities/tum.svg?url';
-import warsaw from '../../assets/universities/warsaw.webp?url';
-import styles from '../../styles/landing.module.css';
+// The landing: a 1:1 port of the founder's mockup (vault mockup/index.html + styles.css + app.js @ 48798e0; founder directive
+// 2026-12-14 "realize the mockups 1:1"). The markup below is the mockup's, band by band, with its class names; the stylesheet is the
+// mockup's (mockup/landing.css) and the behaviour its app.js (mockup/landing.ts). Changes are only the allowed ones, each marked `PORT:`
+// where it happens: real links instead of the in-page preview modal and the client-side language toggle, server-rendered text per
+// locale (mockup/content.ts says which slot comes from which source), CSP-safe external script/style, self-hosted fonts, optimised
+// images, legal links + the COPY-U1 footer disclaimer, and accessibility fixes. landing_engaged_10s is unchanged (scripts/landing.ts).
+import '@prometheus/ui-tokens/fonts';
+import '../../mockup/landing.css';
+import { copyString } from '@prometheus/copy/strings';
+import type { UiLocale } from '@prometheus/ui-tokens/primitives';
+import DocumentHead from '../../components/DocumentHead.astro';
+import { APP_ORIGIN, SUPPORT_EMAIL } from '../../config';
+import { UI } from '../../content/ui';
+import { CAMPUS_PHOTO, EUROPE_PHOTO, HERO_PHOTO, uniLogo } from '../../mockup/assets';
+import Beacon from '../../mockup/Beacon.astro';
+import { landingText } from '../../mockup/content';
+import { HERO_CHAT_FLOWS, STEP_DEMO_COPY } from '../../mockup/copy';
+import StepDemo from '../../mockup/StepDemo.astro';
+import Wordmark from '../../mockup/Wordmark.astro';
+import { appHref, localePath, localeStaticPaths } from '../../routing';
 
 export const getStaticPaths = localeStaticPaths;
 
 const locale = Astro.params.locale as UiLocale;
-const hero = HERO[locale];
-const comparison = COMPARISON[locale];
+const t = landingText(locale);
+const ui = UI[locale];
+const labels = ui.landing;
+const home = localePath(locale, 'home');
 const start = appHref(APP_ORIGIN, locale, 'start');
 const chat = appHref(APP_ORIGIN, locale, 'chat');
+const signIn = appHref(APP_ORIGIN, locale, 'signIn');
+// the mockup's EN · AZ · RU order; each is a link to that locale's landing (ADR-S-T7-22 (d): the URL is the state)
+const languages = (['en', 'az', 'ru'] as const).map((code) => ({ code, href: localePath(code, 'home') }));
 
-// mockup/index resting state of the rotating bar, one flagship per destination; shown still (no rotation: motion without purpose)
-const crests = [
-  { name: 'Politecnico di Milano', src: polimi, width: 158, height: 45, shape: 'wide' },
-  { name: 'Technical University of Munich', src: tum, width: 96, height: 50, shape: 'compact' },
-  { name: 'University of Warsaw', src: warsaw, width: 88, height: 96, shape: 'seal', label: 'University of Warsaw' },
-  { name: 'University of Bologna', src: bologna, width: 96, height: 96, shape: 'seal', label: 'University of Bologna' },
-  { name: 'Eötvös Loránd University', src: elte, width: 237, height: 50, shape: 'wide' },
-  { name: 'Istanbul Technical University', src: itu, width: 171, height: 96, shape: 'tall' },
+const exploring = t.dual.states.exploring;
+const ready = t.dual.states.ready;
+const flows = HERO_CHAT_FLOWS[locale];
+const firstFlow = flows[0] ?? { agent: t.hero.bubble1, user: t.hero.bubble2 };
+const demo = STEP_DEMO_COPY[locale];
+
+/** The 18 marks of the rotating university strip: [stem, name, alt, kind, seal label] per slide, 3 slides per slot (mockup order). */
+type Slide = readonly [stem: string, title: string, alt: string, kind: 'wide' | 'compact' | 'tall' | 'seal', seal?: string];
+const slots: readonly (readonly Slide[])[] = [
+  [
+    ['polimi', 'Politecnico di Milano', 'Politecnico di Milano', 'wide'],
+    ['sapienza', 'Sapienza Università di Roma', 'Sapienza Università di Roma', 'wide'],
+    ['polito', 'Politecnico di Torino', 'Politecnico di Torino', 'tall'],
+  ],
+  [
+    ['tum', 'Technical University of Munich (TUM)', 'Technical University of Munich', 'compact'],
+    ['rwth', 'RWTH Aachen University', 'RWTH Aachen University', 'wide'],
+    ['lmu', 'LMU Munich', 'LMU Munich', 'compact'],
+  ],
+  [
+    ['warsaw', 'University of Warsaw', 'University of Warsaw', 'seal', 'Univ. of Warsaw'],
+    ['pw', 'Warsaw University of Technology', 'Warsaw University of Technology', 'wide'],
+    ['jagiellonian', 'Jagiellonian University', 'Jagiellonian University', 'seal', 'Jagiellonian'],
+  ],
+  [
+    ['bologna', 'University of Bologna', 'University of Bologna', 'seal', 'Univ. of Bologna'],
+    ['tuberlin', 'TU Berlin', 'TU Berlin', 'compact'],
+    ['padova', 'University of Padua', 'University of Padua', 'seal', 'Univ. of Padua'],
+  ],
+  [
+    ['elte', 'Eötvös Loránd University (ELTE)', 'ELTE Budapest', 'wide'],
+    ['debrecen', 'University of Debrecen', 'University of Debrecen', 'seal', 'Debrecen'],
+    ['bme', 'Budapest University of Technology and Economics (BME)', 'BME Budapest', 'wide'],
+  ],
+  [
+    ['itu', 'Istanbul Technical University (İTÜ)', 'Istanbul Technical University', 'tall'],
+    ['metu', 'Middle East Technical University (METU)', 'METU', 'wide'],
+    ['bogazici', 'Boğaziçi University', 'Boğaziçi University', 'seal', 'Boğaziçi'],
+  ],
+];
+
+const steps = [
+  { title: t.how.s1Title, brief: t.how.s1Desc },
+  { title: t.how.s2Title, brief: t.how.s2Desc },
+  { title: t.how.s3Title, brief: t.how.s3Desc },
+  { title: t.how.s4Title, brief: t.how.s4Desc },
+] as const;
+const stepIndexes = [0, 1, 2, 3] as const;
+
+const control = [
+  { title: t.control.c1Title, desc: t.control.c1Desc },
+  { title: t.control.c2Title, desc: t.control.c2Desc },
+  { title: t.control.c3Title, desc: t.control.c3Desc },
+  { title: t.control.c4Title, desc: t.control.c4Desc },
+] as const;
+
+const quotes = [
+  { q: t.proof.q1, a: t.proof.a1, initials: 'TR', avatar: 'avatar-ember' },
+  { q: t.proof.q2, a: t.proof.a2, initials: 'NA', avatar: 'avatar-blush' },
+  { q: t.proof.q3, a: t.proof.a3, initials: 'SH', avatar: 'avatar-cream' },
+  { q: t.proof.q4, a: t.proof.a4, initials: 'MK', avatar: 'avatar-slate' },
+  { q: t.proof.q5, a: t.proof.a5, initials: 'AG', avatar: 'avatar-ember' },
+  { q: t.proof.q6, a: t.proof.a6, initials: 'FM', avatar: 'avatar-blush' },
+] as const;
+
+const faqs = [
+  [t.faq.q1, t.faq.a1],
+  [t.faq.q2, t.faq.a2],
+  [t.faq.q3, t.faq.a3],
+  [t.faq.q4, t.faq.a4],
+  [t.faq.q5, t.faq.a5],
+  [t.faq.q6, t.faq.a6],
 ] as const;
 ---
 
-<Base locale={locale} page="home" title={`Prometheus — ${TAGLINE[locale]}`} description={TAGLINE[locale]}>
-  <section class={styles.hero} aria-labelledby="hero-title">
-    <div class:list={[layout.container, styles.heroGrid]}>
-      <div class={styles.heroCopy}>
-        <p class={styles.eyebrow}>{hero.eyebrow}</p>
-        <h1 id="hero-title" class={styles.heroTitle}>{hero.title}</h1>
-        <div class={styles.heroActions}>
-          <ButtonLink variant="primary" href={start}>{hero.cta}</ButtonLink>
-          <a class={styles.textLink} href={chat}>{hero.secondary}</a>
+<!doctype html>
+<html lang={locale}>
+  <head>
+    <DocumentHead locale={locale} page="home" title={t.pageTitle} description={t.hero.sub} />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">{t.skip}</a>
+
+    {/* BAND 1 — INTEGRATED HEADER + HERO + UNIVERSITY BAR. PORT: the header sits before <main> (a banner landmark; the mockup nested it in the hero section) and paints the hero ground itself. */}
+    <header class="site-header">
+      <div class="container header-inner">
+        <a href={home} class="brand-logo" aria-label={labels.home}>
+          <Wordmark class="wordmark-svg" />
+        </a>
+
+        <nav class="header-nav" aria-label={ui.mainNav}>
+          <a href="#how-it-works" class="nav-link">{t.nav.how}</a>
+          <a href="#pricing" class="nav-link">{t.nav.pricing}</a>
+          <a href="#faq" class="nav-link">{t.nav.faq}</a>
+
+          <div class="lang-switch" role="group" aria-label={labels.language}>
+            {
+              languages.map((language, index) => (
+                <>
+                  {index > 0 && (
+                    <span class="lang-sep" aria-hidden="true">
+                      ·
+                    </span>
+                  )}
+                  <a
+                    class:list={['lang-btn', { 'is-active': language.code === locale }]}
+                    href={language.href}
+                    hreflang={language.code}
+                    lang={language.code}
+                    aria-current={language.code === locale ? 'true' : undefined}
+                  >
+                    {language.code.toUpperCase()}
+                  </a>
+                </>
+              ))
+            }
+          </div>
+
+          <a class="nav-link nav-login" href={signIn}>{t.nav.login}</a>
+          <a class="btn btn-dark btn-sm" href={start}>
+            <span>{t.cta.getStarted}</span>
+            <span class="btn-arrow" aria-hidden="true">↗</span>
+          </a>
+        </nav>
+
+        <button
+          type="button"
+          class="mobile-menu-btn"
+          id="mobileMenuOpen"
+          aria-label={labels.openMenu}
+          aria-expanded="false"
+          aria-controls="mobileDrawer"
+        >
+          <svg
+            width="22"
+            height="22"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            aria-hidden="true"
+          >
+            <line x1="4" y1="7" x2="20" y2="7"></line>
+            <line x1="4" y1="12" x2="20" y2="12"></line>
+            <line x1="4" y1="17" x2="20" y2="17"></line>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <main id="main" tabindex="-1">
+      <section class="band band-hero">
+        <div class="container hero-grid">
+          <div class="hero-copy">
+            <div class="hero-tags">
+              <span class="hero-tag">{t.hero.tag1}</span>
+              <span class="hero-tag">{t.hero.tag2}</span>
+            </div>
+
+            <h1 class="hero-title">{t.hero.title}</h1>
+
+            <p class="hero-sub">{t.hero.sub}</p>
+
+            <div class="hero-actions">
+              <a class="btn btn-ember" href={start} data-cta="primary">
+                <span>{t.cta.getStarted}</span>
+                <span class="btn-arrow" aria-hidden="true">↗</span>
+              </a>
+              <a class="hero-text-link" href={chat}>{t.hero.silent}</a>
+            </div>
+          </div>
+
+          <div class="hero-visual">
+            <div class="hero-photo-frame">
+              <picture>
+                <source type="image/avif" srcset={HERO_PHOTO.avif} sizes="(max-width: 760px) 296px, 412px" />
+                <source type="image/webp" srcset={HERO_PHOTO.webp} sizes="(max-width: 760px) 296px, 412px" />
+                <img
+                  src={HERO_PHOTO.src}
+                  alt={labels.heroPhoto}
+                  class="hero-photo"
+                  width="368"
+                  height="488"
+                  loading="eager"
+                  fetchpriority="high"
+                  decoding="async"
+                />
+              </picture>
+            </div>
+
+            {/* PORT: no aria-live here (the scripted demo would announce itself every 7 s) */}
+            <div class="hero-chat-stack" id="heroChatStack">
+              <div class="hero-bubble bubble-typing is-visible" id="heroTypingBubble" aria-hidden="true">
+                <span class="typing-dot"></span>
+                <span class="typing-dot"></span>
+                <span class="typing-dot"></span>
+              </div>
+
+              <div class="hero-bubble bubble-agent" id="heroAgentBubble">
+                <div class="bubble-sender">
+                  <Wordmark width={82} height={17} label="prometheus." />
+                </div>
+                <p
+                  class="bubble-text"
+                  id="heroBubbleAgentText"
+                  data-flow-0={flows[0]?.agent}
+                  data-flow-1={flows[1]?.agent}
+                  data-flow-2={flows[2]?.agent}
+                >
+                  {firstFlow.agent}
+                </p>
+              </div>
+
+              <div class="hero-bubble bubble-user" id="heroUserBubble">
+                <p
+                  class="bubble-text"
+                  id="heroBubbleUserText"
+                  data-flow-0={flows[0]?.user}
+                  data-flow-1={flows[1]?.user}
+                  data-flow-2={flows[2]?.user}
+                >
+                  {firstFlow.user}
+                </p>
+              </div>
+            </div>
+          </div>
         </div>
-        <p class={styles.reassurance}>{hero.reassurance}</p>
-      </div>
-      <div class={styles.heroVisual}>
-        <picture>
-          <source type="image/avif" srcset={`${hero412avif} 412w, ${hero824avif} 824w`} sizes="(width > 960px) 412px, 86vw" />
-          <source type="image/webp" srcset={`${hero412webp} 412w, ${hero824webp} 824w`} sizes="(width > 960px) 412px, 86vw" />
-          <img class={styles.heroPhoto} src={hero412webp} alt="" width="412" height="549" fetchpriority="high" decoding="async" />
-        </picture>
-      </div>
-    </div>
 
-    <div class:list={[layout.container, styles.unis]}>
-      <p id="trust-bar" class={styles.trustBar}>{TRUST_BAR[locale]}</p>
-      <ul class={styles.crests} role="list" aria-labelledby="trust-bar">
-        {
-          crests.map((crest) => (
-            <li class={styles.crest}>
-              <img
-                class:list={[styles.crestImage, styles[crest.shape]]}
-                src={crest.src}
-                alt={crest.name}
-                width={crest.width}
-                height={crest.height}
-                loading="lazy"
-                decoding="async"
-              />
-              {'label' in crest && (
-                <span class={styles.crestName} aria-hidden="true">
-                  {crest.label}
+        <div class="container uni-strip">
+          <p class="uni-label">{t.hero.uniLabel}</p>
+          <ul class="uni-logos" id="uniLogoGrid" aria-label={labels.universities}>
+            {
+              slots.map((slides, slot) => (
+                <li class="uni-slot" data-slot={slot}>
+                  {slides.map(([stem, title, alt, kind, seal], index) => (
+                    <div
+                      class:list={['uni-slide', { 'uni-slide-seal': kind === 'seal', 'is-active': index === 0 }]}
+                      title={title}
+                    >
+                      {kind === 'seal' ? (
+                        <>
+                          <img src={uniLogo(stem)} alt={alt} class="uni-seal" decoding="async" />
+                          <span class="uni-seal-name">{seal}</span>
+                        </>
+                      ) : (
+                        <img src={uniLogo(stem)} alt={alt} class={`uni-img uni-img-${kind}`} decoding="async" />
+                      )}
+                    </div>
+                  ))}
+                </li>
+              ))
+            }
+          </ul>
+        </div>
+      </section>
+
+      {/* BAND 2 — DUAL-STATE SPLIT. PORT: both states are rendered here per locale (data-exploring / data-ready); landing.ts swaps them. */}
+      <section class="band band-blush">
+        <div class="container dual-grid">
+          <div class="dual-visual">
+            <div class="campus-portrait-wrap">
+              <picture>
+                <source type="image/avif" srcset={CAMPUS_PHOTO.avif} sizes="(max-width: 760px) 200px, 292px" />
+                <source type="image/webp" srcset={CAMPUS_PHOTO.webp} sizes="(max-width: 760px) 200px, 292px" />
+                <img
+                  src={CAMPUS_PHOTO.src}
+                  alt={labels.campusPhoto}
+                  class="campus-portrait"
+                  width="260"
+                  height="260"
+                  loading="lazy"
+                  decoding="async"
+                />
+              </picture>
+            </div>
+
+            <article class="match-card" id="dualMatchCard" aria-live="polite">
+              <div class="match-card-top">
+                <img
+                  src={uniLogo(exploring.logo)}
+                  alt={exploring.logoAlt}
+                  class:list={['match-uni-logo', { 'is-seal': exploring.logoSeal }]}
+                  id="matchUniLogo"
+                  loading="lazy"
+                  decoding="async"
+                  data-exploring-src={uniLogo(exploring.logo)}
+                  data-ready-src={uniLogo(ready.logo)}
+                  data-exploring-alt={exploring.logoAlt}
+                  data-ready-alt={ready.logoAlt}
+                  data-exploring-seal={String(exploring.logoSeal)}
+                  data-ready-seal={String(ready.logoSeal)}
+                />
+                <span class="match-status" id="matchStatus">
+                  <span class="match-status-dot" aria-hidden="true"></span>
+                  <span data-dual-field data-exploring={exploring.status} data-ready={ready.status}>
+                    {exploring.status}
+                  </span>
                 </span>
-              )}
-            </li>
-          ))
-        }
-      </ul>
-    </div>
-  </section>
+              </div>
 
-  <section id="pricing" class={styles.compare} aria-labelledby="compare-title">
-    <div class={layout.container}>
-      <h2 id="compare-title" class={styles.sectionTitleDark}>{comparison.title}</h2>
-      <div class={styles.table} role="table" aria-labelledby="compare-title">
-        <div class={styles.headRow} role="row">
+              <div class="match-identity">
+                <h3 class="match-degree" data-dual-field data-exploring={exploring.degree} data-ready={ready.degree}>
+                  {exploring.degree}
+                </h3>
+                <p class="match-uni" data-dual-field data-exploring={exploring.uni} data-ready={ready.uni}>
+                  {exploring.uni}
+                </p>
+              </div>
+
+              <div class="match-pills">
+                <span class="match-pill pill-cream" data-dual-field data-exploring={exploring.pill1} data-ready={ready.pill1}>
+                  {exploring.pill1}
+                </span>
+                <span class="match-pill pill-blush" data-dual-field data-exploring={exploring.pill2} data-ready={ready.pill2}>
+                  {exploring.pill2}
+                </span>
+                <span class="match-pill pill-mint" data-dual-field data-exploring={exploring.pill3} data-ready={ready.pill3}>
+                  {exploring.pill3}
+                </span>
+              </div>
+
+              <p class="match-kicker">{t.dual.why}</p>
+              <ul class="match-checks">
+                {
+                  (['c1', 'c2', 'c3'] as const).map((key) => (
+                    <li>
+                      <span class="check-icon" aria-hidden="true">
+                        ✓
+                      </span>
+                      <span data-dual-field data-exploring={exploring[key]} data-ready={ready[key]}>
+                        {exploring[key]}
+                      </span>
+                    </li>
+                  ))
+                }
+              </ul>
+
+              <div class="match-card-foot">
+                <span class="match-intake" data-dual-field data-exploring={exploring.intake} data-ready={ready.intake}>
+                  {exploring.intake}
+                </span>
+                <span class="match-fee">
+                  <span data-dual-field data-exploring={exploring.fee} data-ready={ready.fee}>{exploring.fee}</span>
+                  <span class="match-fee-arrow" aria-hidden="true">→</span>
+                </span>
+              </div>
+            </article>
+          </div>
+
+          <div class="dual-copy">
+            <div class="state-toggle" role="tablist" aria-label={labels.readiness}>
+              <button
+                type="button"
+                class="state-pill is-active"
+                role="tab"
+                aria-selected="true"
+                data-dual-state="exploring">{t.dual.tab1}</button
+              >
+              <button type="button" class="state-pill" role="tab" aria-selected="false" data-dual-state="ready"
+                >{t.dual.tab2}</button
+              >
+            </div>
+
+            <h2 class="section-h2 dual-h2" data-dual-field data-exploring={exploring.title} data-ready={ready.title}>
+              {exploring.title}
+            </h2>
+            <p class="dual-sub" data-dual-field data-exploring={exploring.sub} data-ready={ready.sub}>
+              {exploring.sub}
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* BAND 3 — HOW IT WORKS. PORT: the step copy and demo canvases the mockup builds at runtime are rendered here (StepDemo.astro). */}
+      <section class="band band-paper" id="how-it-works">
+        <div class="container">
+          <div class="how-header">
+            <h2 class="section-h2 how-h2">{t.how.title}</h2>
+            <span class="how-counter" id="howStepCounter" aria-hidden="true">01 / 04</span>
+          </div>
+
+          <div class="how-horizontal-shell" id="howStepsShell">
+            <div class="how-tabs-wrap">
+              <div
+                class="how-steps-list"
+                id="howStepsList"
+                role="tablist"
+                aria-orientation="horizontal"
+                aria-label={t.how.tablistLabel}
+              >
+                {
+                  stepIndexes.map((index) => {
+                    const detail = t.how.details[index];
+                    const n = String(index + 1);
+                    return (
+                      <div class:list={['how-step', { 'is-active': index === 0 }]} data-step-slot={index}>
+                        <button
+                          type="button"
+                          class:list={['how-step-trigger', { 'is-active': index === 0 }]}
+                          id={`step-tab-${n}`}
+                          role="tab"
+                          aria-selected={index === 0 ? 'true' : 'false'}
+                          aria-controls={`step-panel-${n}`}
+                          tabindex={index === 0 ? undefined : '-1'}
+                          data-step-trigger={index}
+                        >
+                          <span class="how-step-top">
+                            <span class="how-step-num">{`0${n}`}</span>
+                            <span class="how-step-icon" aria-hidden="true">
+                              <svg
+                                width="17"
+                                height="17"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="2"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                              >
+                                {index === 0 && (
+                                  <>
+                                    <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+                                    <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                                    <line x1="12" y1="19" x2="12" y2="22" />
+                                  </>
+                                )}
+                                {index === 1 && (
+                                  <>
+                                    <circle cx="12" cy="12" r="9" />
+                                    <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76" />
+                                  </>
+                                )}
+                                {index === 2 && (
+                                  <>
+                                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                                    <polyline points="14 2 14 8 20 8" />
+                                    <path d="m9 15 2 2 4-4" />
+                                  </>
+                                )}
+                                {index === 3 && (
+                                  <>
+                                    <rect x="3" y="4" width="18" height="16" rx="2" />
+                                    <line x1="3" y1="10" x2="21" y2="10" />
+                                    <path d="m9 15 2 2 4-4" />
+                                  </>
+                                )}
+                              </svg>
+                            </span>
+                          </span>
+                          <span class="how-step-head">
+                            <span class="how-step-title">{steps[index].title}</span>
+                            <span class="how-step-brief">{steps[index].brief}</span>
+                          </span>
+                        </button>
+                        <div class="how-step-expand" id={`step-expand-${n}`}>
+                          <div class="how-step-expand-inner" data-step-copy={index}>
+                            {detail !== undefined && (
+                              <div class="how-step-expand-pad">
+                                <p class="step-panel-lead">{detail.lead}</p>
+                                <ul class="step-bullets">
+                                  {detail.bullets.map((text) => (
+                                    <li>
+                                      <span class="step-bullet-check" aria-hidden="true">
+                                        ✓
+                                      </span>
+                                      <span class="step-bullet-text">{text}</span>
+                                    </li>
+                                  ))}
+                                </ul>
+                                <span class="step-outcome-pill">
+                                  <svg
+                                    width="14"
+                                    height="14"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    stroke-width="2.5"
+                                    stroke-linecap="round"
+                                    stroke-linejoin="round"
+                                    aria-hidden="true"
+                                  >
+                                    <polyline points="20 6 9 17 4 12" />
+                                  </svg>
+                                  <span>{detail.badge}</span>
+                                </span>
+                                <div class="how-mobile-demo">
+                                  <StepDemo index={index} copy={demo} />
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                }
+              </div>
+
+              <div class="how-rail-track" aria-hidden="true">
+                <span class="how-rail-active" id="stepsRailActive"></span>
+              </div>
+            </div>
+
+            <div class="how-stage-col" id="stepsStage">
+              {
+                stepIndexes.map((index) => {
+                  const detail = t.how.details[index];
+                  const n = String(index + 1);
+                  return (
+                    <div
+                      class:list={['how-stage-panel', { 'is-active': index === 0 }]}
+                      id={`step-panel-${n}`}
+                      role="tabpanel"
+                      aria-labelledby={`step-tab-${n}`}
+                      aria-hidden={index === 0 ? 'false' : 'true'}
+                      data-step-panel={index}
+                    >
+                      {detail !== undefined && (
+                        <div class="how-stage-card">
+                          <div class="how-stage-copy">
+                            <span class="how-stage-kicker">{detail.kicker}</span>
+                            <h3 class="how-stage-title">{steps[index].title}</h3>
+                            <p class="step-panel-lead">{detail.lead}</p>
+                            <ul class="step-bullets">
+                              {detail.bullets.map((text) => (
+                                <li>
+                                  <span class="step-bullet-check" aria-hidden="true">
+                                    ✓
+                                  </span>
+                                  <span class="step-bullet-text">{text}</span>
+                                </li>
+                              ))}
+                            </ul>
+                            <span class="step-outcome-pill">
+                              <svg
+                                width="14"
+                                height="14"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="2.5"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                                aria-hidden="true"
+                              >
+                                <polyline points="20 6 9 17 4 12" />
+                              </svg>
+                              <span>{detail.badge}</span>
+                            </span>
+                          </div>
+                          <StepDemo index={index} copy={demo} />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              }
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* BAND 4 — CONTROL YOUR OWN JOURNEY */}
+      <section class="band band-paper band-control">
+        <div class="container">
+          <h2 class="section-h2">{t.control.title}</h2>
+
+          <div class="control-grid">
+            {
+              control.map((card, index) => (
+                <article class="control-card">
+                  <div class="control-icon" aria-hidden="true">
+                    <svg
+                      width="19"
+                      height="19"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="#161412"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    >
+                      {index === 0 && (
+                        <>
+                          <circle cx="12" cy="12" r="9" />
+                          <line x1="8" y1="8" x2="16" y2="16" />
+                        </>
+                      )}
+                      {index === 1 && (
+                        <>
+                          <rect x="5" y="11" width="14" height="10" rx="2" />
+                          <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+                        </>
+                      )}
+                      {index === 2 && (
+                        <>
+                          <path d="M12 2v20" />
+                          <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
+                        </>
+                      )}
+                      {index === 3 && (
+                        <>
+                          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                          <path d="m9 12 2 2 4-4" />
+                        </>
+                      )}
+                    </svg>
+                  </div>
+                  <div>
+                    <h3 class="control-title">{card.title}</h3>
+                    <p class="control-desc">{card.desc}</p>
+                  </div>
+                </article>
+              ))
+            }
+          </div>
+        </div>
+      </section>
+
+      {/* BAND 5 — SOCIAL PROOF & BIG NUMBERS */}
+      <section class="band band-obsidian">
+        <div class="obsidian-backdrop" aria-hidden="true">
+          <picture>
+            <source type="image/avif" srcset={EUROPE_PHOTO.avif} sizes="100vw" />
+            <source type="image/webp" srcset={EUROPE_PHOTO.webp} sizes="100vw" />
+            <img src={EUROPE_PHOTO.src} alt="" class="obsidian-campus-img" loading="lazy" decoding="async" />
+          </picture>
+        </div>
+        <div class="container obsidian-content">
+          <h2 class="section-h2 h2-cream">{t.proof.title}</h2>
+
+          <div class="proof-split">
+            <article class="featured-quote-card">
+              <div>
+                <span class="featured-pill">{t.proof.featTag}</span>
+                <blockquote class="featured-quote">{t.proof.featQuote}</blockquote>
+              </div>
+              <div class="quote-author">
+                <span class="avatar avatar-featured" aria-hidden="true">LM</span>
+                <div>
+                  <p class="author-name">{t.proof.featName}</p>
+                  <p class="author-meta">{t.proof.featUni}</p>
+                </div>
+              </div>
+            </article>
+
+            <div class="mini-quotes-grid">
+              {
+                quotes.map((quote) => (
+                  <article class="mini-quote">
+                    <p class="mini-quote-text">{quote.q}</p>
+                    <div class="mini-author">
+                      <span class={`avatar ${quote.avatar}`} aria-hidden="true">
+                        {quote.initials}
+                      </span>
+                      <span>{quote.a}</span>
+                    </div>
+                  </article>
+                ))
+              }
+            </div>
+          </div>
+
+          <div class="stats-row">
+            <div class="stat-block">
+              <p class="stat-num">€49</p>
+              <p class="stat-label">{t.proof.stat1}</p>
+            </div>
+            <div class="stat-block">
+              <p class="stat-num">{t.proof.stat2Val}</p>
+              <p class="stat-label">{t.proof.stat2}</p>
+            </div>
+            <div class="stat-block">
+              <p class="stat-num">0%</p>
+              <p class="stat-label">{t.proof.stat3}</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* BAND 6 — SIMPLE FLAT PRICING (SCROLL-DEALT 3-CARD DECK). Prices are the mockup's figures (static: no public quote route yet). */}
+      <section class="band band-espresso" id="pricing">
+        <div class="container pricing-wrap">
+          <p class="pricing-eyebrow">{t.pricing.eyebrow}</p>
+          <h2 class="pricing-h2">
+            <span class="pricing-line-1">{t.pricing.line1}</span>
+            <span class="pricing-line-2">{t.pricing.line2}</span>
+          </h2>
+          <p class="pricing-sub">{t.pricing.sub}</p>
+
+          <div class="pricing-cluster" id="pricingCluster">
+            <article class="price-card price-card-left">
+              <div>
+                <div class="price-card-top">
+                  <span class="price-kicker">{t.pricing.c1Kicker}</span>
+                  <span class="price-pill-dark">€49–€72</span>
+                </div>
+
+                <h3 class="price-country">{t.pricing.c1Title}</h3>
+                <p class="price-type">{t.pricing.c1Sub}</p>
+
+                <div class="price-uni-strip" role="group" aria-label={labels.exampleUniversities}>
+                  <img src={uniLogo('itu')} alt="ITU" class="price-uni-logo" loading="lazy" decoding="async" />
+                  <img
+                    src={uniLogo('warsaw')}
+                    alt="University of Warsaw"
+                    class="price-uni-logo is-seal"
+                    loading="lazy"
+                    decoding="async"
+                  />
+                  <img src={uniLogo('elte')} alt="ELTE" class="price-uni-logo" loading="lazy" decoding="async" />
+                </div>
+
+                <ul class="price-checks">
+                  {
+                    [t.pricing.c1B1, t.pricing.c1B2, t.pricing.c1B3].map((text) => (
+                      <li>
+                        <span class="price-check" aria-hidden="true">
+                          ✓
+                        </span>
+                        <span>{text}</span>
+                      </li>
+                    ))
+                  }
+                </ul>
+              </div>
+
+              <div class="price-card-foot">
+                <span>{t.pricing.c1FootL}</span>
+                <strong>{t.pricing.c1FootR}</strong>
+              </div>
+            </article>
+
+            <article class="price-card price-card-center">
+              <div>
+                <div class="price-center-top">
+                  <div class="price-center-head">
+                    <span class="mini-beacon" aria-hidden="true">
+                      <Beacon size={18} />
+                    </span>
+                    <h3 class="price-bundle-title">{t.pricing.c2Title}</h3>
+                  </div>
+                  <span class="price-pill-mint">{t.pricing.c2Badge}</span>
+                </div>
+
+                <div class="price-hero-figure">
+                  <span class="price-big-num">€215</span>
+                  <div class="price-big-meta">
+                    <span class="price-big-azn">{t.pricing.c2Azn}</span>
+                    <span class="price-big-vs">{t.pricing.c2Vs}</span>
+                  </div>
+                </div>
+
+                <div class="price-breakdown">
+                  <div class="price-row">
+                    <span>{t.pricing.c2R1}</span>
+                    <strong>€95</strong>
+                  </div>
+                  <div class="price-row">
+                    <span>{t.pricing.c2R2}</span>
+                    <strong>€144</strong>
+                  </div>
+                  <div class="price-row is-discount">
+                    <span>{t.pricing.c2R3}</span>
+                    <strong>−€24</strong>
+                  </div>
+                </div>
+
+                <ul class="price-checks">
+                  {
+                    [t.pricing.c2B1, t.pricing.c2B2, t.pricing.c2B3].map((text) => (
+                      <li>
+                        <span class="price-check" aria-hidden="true">
+                          ✓
+                        </span>
+                        <span>{text}</span>
+                      </li>
+                    ))
+                  }
+                </ul>
+              </div>
+
+              <a class="btn btn-ember btn-full price-center-cta" href={start} data-cta="primary">
+                <span>{t.pricing.c2Cta}</span>
+                <span class="btn-arrow" aria-hidden="true">↗</span>
+              </a>
+            </article>
+
+            <article class="price-card price-card-right">
+              <div>
+                <div class="price-card-top">
+                  <span class="price-kicker">{t.pricing.c3Kicker}</span>
+                  <span class="price-pill-dark">€95</span>
+                </div>
+
+                <h3 class="price-country">{t.pricing.c3Title}</h3>
+                <p class="price-type">{t.pricing.c3Sub}</p>
+
+                <div class="price-uni-strip" role="group" aria-label={labels.exampleUniversities}>
+                  <img
+                    src={uniLogo('polimi')}
+                    alt="Politecnico di Milano"
+                    class="price-uni-logo"
+                    loading="lazy"
+                    decoding="async"
+                  />
+                  <img src={uniLogo('tum')} alt="TU Munich" class="price-uni-logo" loading="lazy" decoding="async" />
+                  <img
+                    src={uniLogo('bologna')}
+                    alt="University of Bologna"
+                    class="price-uni-logo is-seal"
+                    loading="lazy"
+                    decoding="async"
+                  />
+                </div>
+
+                <ul class="price-checks">
+                  {
+                    [t.pricing.c3B1, t.pricing.c3B2, t.pricing.c3B3].map((text) => (
+                      <li>
+                        <span class="price-check" aria-hidden="true">
+                          ✓
+                        </span>
+                        <span>{text}</span>
+                      </li>
+                    ))
+                  }
+                </ul>
+              </div>
+
+              <div class="price-card-foot">
+                <span>{t.pricing.c3FootL}</span>
+                <strong>{t.pricing.c3FootR}</strong>
+              </div>
+            </article>
+          </div>
+
+          <p class="pricing-footnote">{t.pricing.footnote}</p>
+        </div>
+      </section>
+
+      {/* BAND 7 — FAQ */}
+      <section class="band band-paper" id="faq">
+        <div class="container">
+          <h2 class="section-h2">{t.faq.title}</h2>
+
+          <div class="faq-list">
+            {
+              faqs.map(([question, answer], index) => (
+                <details class="faq-item" id={`faq-${String(index + 1)}`}>
+                  <summary class="faq-summary">
+                    <span>{question}</span>
+                    <span class="faq-chevron" aria-hidden="true">
+                      <svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2.4"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      >
+                        <polyline points="6 9 12 15 18 9" />
+                      </svg>
+                    </span>
+                  </summary>
+                  <p class="faq-answer">{answer}</p>
+                </details>
+              ))
+            }
+          </div>
+        </div>
+      </section>
+
+      {/* BAND 8 — COMING SOON */}
+      <section class="band band-paper band-coming">
+        <div class="container">
+          <div class="coming-header">
+            <h2 class="section-h2 coming-h2">{t.coming.title}</h2>
+            <span class="coming-eyebrow">{t.coming.sub}</span>
+          </div>
+
+          <div class="coming-grid">
+            <article class="coming-card coming-blush">
+              <div class="coming-top">
+                <span class="coming-pill">Q2 2027</span>
+                <span class="coming-icon" aria-hidden="true">
+                  <svg
+                    width="17"
+                    height="17"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <circle cx="12" cy="8" r="6"></circle>
+                    <path d="M15.477 12.89 17 22l-5-3-5 3 1.523-9.11"></path>
+                  </svg>
+                </span>
+              </div>
+
+              <div class="coming-preview coming-grants" aria-hidden="true">
+                <div class="grant-row">
+                  <span class="grant-name">DSU Regional Grant</span>
+                  <span class="grant-val grant-val-mint">€7,072/yr</span>
+                </div>
+                <div class="grant-row">
+                  <span class="grant-name">Stipendium Hungaricum</span>
+                  <span class="grant-val">{t.coming.c1Grant2}</span>
+                </div>
+              </div>
+
+              <div class="coming-copy">
+                <h3 class="coming-label">{t.coming.c1}</h3>
+                <p class="coming-desc">{t.coming.c1Desc}</p>
+              </div>
+            </article>
+
+            <article class="coming-card coming-ember">
+              <div class="coming-top">
+                <span class="coming-pill">Q2 2027</span>
+                <span class="coming-icon coming-icon-dark" aria-hidden="true">
+                  <svg
+                    width="17"
+                    height="17"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <path
+                      d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"
+                    ></path>
+                  </svg>
+                </span>
+              </div>
+
+              <div class="coming-preview coming-visa" aria-hidden="true">
+                <div class="visa-track">
+                  <span class="visa-track-fill"></span>
+                </div>
+                <div class="visa-nodes">
+                  <span class="visa-node is-done"><span class="visa-dot"></span><span>{t.coming.c2N1}</span></span>
+                  <span class="visa-node is-done"><span class="visa-dot"></span><span>{t.coming.c2N2}</span></span>
+                  <span class="visa-node is-next"><span class="visa-dot"></span><span>{t.coming.c2N3}</span></span>
+                </div>
+              </div>
+
+              <div class="coming-copy">
+                <h3 class="coming-label">{t.coming.c2}</h3>
+                <p class="coming-desc">{t.coming.c2Desc}</p>
+              </div>
+            </article>
+
+            <article class="coming-card coming-cream">
+              <div class="coming-top">
+                <span class="coming-pill">Q3 2027</span>
+                <div class="cohort-stack" aria-hidden="true">
+                  <span class="cohort-av av-1">LM</span>
+                  <span class="cohort-av av-2">TR</span>
+                  <span class="cohort-av av-3">NA</span>
+                  <span class="cohort-av av-more">+42</span>
+                </div>
+              </div>
+
+              <div class="coming-preview coming-channels" aria-hidden="true">
+                <span class="channel-chip">#milan-fall-27</span>
+                <span class="channel-chip">#warsaw-dorm</span>
+                <span class="channel-chip">#baku-departures</span>
+              </div>
+
+              <div class="coming-copy">
+                <h3 class="coming-label">{t.coming.c3}</h3>
+                <p class="coming-desc">{t.coming.c3Desc}</p>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      {/* BAND 9 — BOTTOM FULL-BLEED OBSIDIAN + PROMETHEUS TORCHLIGHT FINALE */}
+      <section class="band band-ember-cta" id="closingCta">
+        <div class="cta-ember-wash" aria-hidden="true"></div>
+        <div class="container cta-center">
+          <div class="cta-beacon-stage" aria-hidden="true">
+            <span class="cta-ring cta-ring-outer"></span>
+            <span class="cta-ring cta-ring-inner"></span>
+            <span class="cta-spark-mote mote-1"></span>
+            <span class="cta-spark-mote mote-2"></span>
+            <span class="cta-spark-mote mote-3"></span>
+            <div class="cta-beacon">
+              <Beacon size={74} animated />
+            </div>
+          </div>
+
+          <h2 class="cta-h2">
+            <span class="cta-line-1">{t.bottomCta.line1}</span><br />
+            <span class="cta-line-2">{t.bottomCta.line2}</span>
+          </h2>
+          <p class="cta-sub">{t.bottomCta.sub}</p>
+
+          <div class="cta-actions">
+            <a class="btn btn-ember cta-primary-btn" href={start} data-cta="primary">
+              <span>{t.cta.getStarted}</span>
+              <span class="btn-arrow" aria-hidden="true">↗</span>
+            </a>
+            <a class="cta-silent-link" href={chat}>{t.hero.silent}</a>
+          </div>
+
+          <p class="cta-reassure">{t.bottomCta.meta}</p>
+        </div>
+      </section>
+    </main>
+
+    {/* BAND 10 — ULTRA-CLEAN MINIMAL FOOTER. PORT: real targets; the legal line carries all four legal pages (legal/01 §3.5: imprint on every page) and the COPY-U1 disclaimer. */}
+    <footer class="site-footer">
+      <div class="footer-container">
+        <div class="footer-top">
+          <a href={home} class="brand-logo" aria-label={labels.home}>
+            <Wordmark class="wordmark-svg" />
+          </a>
+
+          <div class="footer-cols">
+            <div class="footer-col">
+              <h3 class="footer-heading">{t.footer.product}</h3>
+              <ul>
+                <li><a href="#how-it-works">{t.nav.how}</a></li>
+                <li><a href="#pricing">{t.nav.pricing}</a></li>
+                <li><a href="#faq">{t.nav.faq}</a></li>
+              </ul>
+            </div>
+
+            <div class="footer-col">
+              <h3 class="footer-heading">{t.footer.company}</h3>
+              <ul>
+                <li><a href="#how-it-works">{t.footer.about}</a></li>
+                <li><a href="#pricing">{t.footer.parents}</a></li>
+                <li><a href={`mailto:${SUPPORT_EMAIL}`}>{t.footer.contact}</a></li>
+              </ul>
+            </div>
+
+            {/* PORT: no social profile URLs exist yet (UPSTREAM marketing): the names stay as designed, as text, never a dead link */}
+            <div class="footer-col">
+              <h3 class="footer-heading">{t.footer.follow}</h3>
+              <ul>
+                <li><span class="footer-col-text">Instagram</span></li>
+                <li><span class="footer-col-text">TikTok</span></li>
+                <li><span class="footer-col-text">LinkedIn</span></li>
+              </ul>
+            </div>
+          </div>
+        </div>
+
+        <div class="footer-bottom">
+          <p>{t.footer.copy}</p>
+          <nav class="footer-legal" aria-label={ui.legalNav}>
+            <a href={localePath(locale, 'privacy')}>{t.footer.privacy}</a>
+            <a href={localePath(locale, 'terms')}>{t.footer.terms}</a>
+            <a href={localePath(locale, 'refundPolicy')}>{ui.pages.refundPolicy}</a>
+            <a href={localePath(locale, 'imprint')}>{ui.pages.imprint}</a>
+          </nav>
+        </div>
+        <p class="footer-disclaimer">{copyString(locale, 'footer.legal.disclaimer')}</p>
+      </div>
+    </footer>
+
+    {/* MOBILE NAVIGATION DRAWER */}
+    <div class="drawer-backdrop" id="mobileDrawer" hidden>
+      <div class="drawer-panel" role="dialog" aria-modal="true" aria-label={labels.menu}>
+        <div class="drawer-head">
+          <Wordmark class="wordmark-svg" label="Prometheus" />
+          <button type="button" class="icon-close" id="mobileMenuClose" aria-label={labels.closeMenu}>
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.2"
+              stroke-linecap="round"
+              aria-hidden="true"
+            >
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+
+        <nav class="drawer-links" aria-label={labels.mobileNav}>
+          <a href="#how-it-works" class="drawer-link">{t.nav.how}</a>
+          <a href="#pricing" class="drawer-link">{t.nav.pricing}</a>
+          <a href="#faq" class="drawer-link">{t.nav.faq}</a>
+        </nav>
+
+        <div class="drawer-lang" role="group" aria-label={labels.language}>
           {
-            comparison.header.map((cell, index) => (
-              <span class:list={[styles.headCell, index === 2 && styles.ours]} role="columnheader">
-                <Inline text={cell} />
-              </span>
+            languages.map((language, index) => (
+              <>
+                {index > 0 && (
+                  <span class="lang-sep" aria-hidden="true">
+                    ·
+                  </span>
+                )}
+                <a
+                  class:list={['lang-btn', { 'is-active': language.code === locale }]}
+                  href={language.href}
+                  hreflang={language.code}
+                  lang={language.code}
+                  aria-current={language.code === locale ? 'true' : undefined}
+                >
+                  {language.code.toUpperCase()}
+                </a>
+              </>
             ))
           }
         </div>
-        {
-          comparison.rows.map(([criterion, agencies, ours]) => (
-            <div class={styles.row} role="row">
-              <span class={styles.rowHead} role="rowheader">
-                <Inline text={unwrapStrong(criterion)} />
-              </span>
-              <span class={styles.cell} role="cell" data-label={plainText(comparison.header[1])}>
-                <span>
-                  <Inline text={agencies} />
-                </span>
-              </span>
-              <span class:list={[styles.cell, styles.oursCell]} role="cell" data-label={plainText(comparison.header[2])}>
-                <span>
-                  <Inline text={ours} />
-                </span>
-              </span>
-            </div>
-          ))
-        }
+
+        <div class="drawer-actions">
+          <a class="btn btn-ember btn-full" href={start} data-cta="primary">
+            <span>{t.cta.getStarted}</span>
+            <span class="btn-arrow" aria-hidden="true">↗</span>
+          </a>
+          <a class="drawer-text-btn" href={chat}>{t.hero.silent}</a>
+        </div>
       </div>
     </div>
-  </section>
 
-  <section id="faq" class:list={[layout.band, styles.faq]} aria-labelledby="faq-title">
-    <div class={layout.container}>
-      <h2 id="faq-title" class={styles.sectionTitle}>{NAV[locale].faq}</h2>
-      <div class={styles.faqList}>
-        {
-          FAQ[locale].map((item) => (
-            <details class={styles.faqItem} id={item.id}>
-              <summary class={styles.faqQuestion}><Inline text={unwrapStrong(item.q)} /></summary>
-              <p class={styles.faqAnswer}><Inline text={item.a} /></p>
-            </details>
-          ))
-        }
-      </div>
-    </div>
-  </section>
-
-  <section class={styles.closing} aria-labelledby="closing-title">
-    <div class:list={[layout.container, styles.closingInner]}>
-      <h2 id="closing-title" class={styles.closingTitle}>{TAGLINE[locale]}</h2>
-      <div class={styles.closingActions}>
-        <ButtonLink variant="primary" href={start}>{hero.cta}</ButtonLink>
-        <a class={styles.textLinkDark} href={chat}>{hero.secondary}</a>
-      </div>
-      <p class={styles.closingNote} data-mono="">{hero.reassurance}</p>
-    </div>
-  </section>
-</Base>
-
-<script>
-  import '../../scripts/landing';
-</script>
+    <script>
+      import '../../mockup/landing';
+      import '../../scripts/landing';
+    </script>
+  </body>
+</html>

@@ -1,0 +1,33 @@
+---
+// The <head> content of every public page (each layout writes the <head> element itself, where Astro injects the page stylesheets): the active face is preloaded (ADR-S-T7-06), hreflang alternates + canonical are absolute (Astro
+// `site`) and only on indexable pages, and nothing here runs script. The CSP is the edge's (`script-src 'self'; style-src 'self'`,
+// ADR-S-T7-09): no inline style or script is ever emitted (csp/inline-hashes.mjs gate). Stylesheets come from the page's imports.
+import { FONT_PRELOADS } from '@prometheus/ui-tokens/font-preloads';
+import favicon from '@prometheus/ui-tokens/logos/prometheus-favicon.svg?url';
+import type { UiLocale } from '@prometheus/ui-tokens/primitives';
+import { alternates, localePath, type PageId } from '../routing';
+
+interface Props {
+  readonly locale: UiLocale;
+  readonly page: PageId;
+  readonly title: string;
+  readonly description?: string | undefined;
+  /** Pages that must stay out of search results (token landing views, legal pages without their text yet). */
+  readonly noindex?: boolean;
+}
+
+const { locale, page, title, description, noindex = false } = Astro.props;
+const site = Astro.site ?? new URL('https://prometheusedu.eu');
+const canonical = new URL(localePath(locale, page), site).href;
+---
+
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>{title}</title>
+{description !== undefined && <meta name="description" content={description} />}
+{noindex && <meta name="robots" content="noindex" />}
+{/* a noindex page sends no canonical or hreflang alternates: one consistent "not for search" signal (R3a NIT) */}
+{!noindex && <link rel="canonical" href={canonical} />}
+{!noindex && alternates(site, page).map((alt) => <link rel="alternate" hreflang={alt.hreflang} href={alt.href} />)}
+{FONT_PRELOADS[locale].map((href) => <link rel="preload" href={href} as="font" type="font/woff2" crossorigin />)}
+<link rel="icon" type="image/svg+xml" href={favicon} />

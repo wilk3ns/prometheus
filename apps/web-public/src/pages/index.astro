@@ -1,6 +1,8 @@
 ---
-// M-A1: every page lives under /{locale}/; the bare root goes to the default market (src/routing.ts DEFAULT_LOCALE). Prerendered, this
-// is a static redirect document (meta refresh, noindex, canonical; no script) until the edge answers `/` with its own redirect.
+// ADR-S-T7-22 localized entry: the edge answers the bare `/` itself (302 by visitor country, then Accept-Language; deploy/edge). This
+// prerendered page is only the no-edge fallback (a static host, `astro preview`): a static redirect document (meta refresh, noindex,
+// canonical; no script, no detection) to the x-default market, az (src/routing.ts DEFAULT_LOCALE). No internal link ever targets `/`:
+// every logo, home and language link names its locale (tests/e2e-web/fitness/mockup-port.test.ts).
 import { DEFAULT_LOCALE, localePath } from '../routing';
 
 // 301: Astro's static redirect document refreshes immediately only for a permanent status (302 waits 2 s)

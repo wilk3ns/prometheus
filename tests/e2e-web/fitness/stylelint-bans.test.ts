@@ -43,6 +43,31 @@ describe('stylelint brand bans (ADR-S-T7-05)', () => {
     expect(await ruleIds(css)).toEqual([]);
   });
 
+  describe('the ported mockup stylesheet (founder directive 2026-12-14, T7 M-A1R)', () => {
+    const MOCKUP = 'apps/web-public/src/mockup/landing.css';
+    const raw =
+      '.a { color: #C94408; background: rgba(11, 17, 32, 0.14); background-image: linear-gradient(90deg, #C94408, #FF8A3D); border-radius: 210px 210px 26px 26px; }';
+
+    it('keeps its raw colours, gradients and radii, under apps/web-public/src/mockup/ only', async () => {
+      expect(await ruleIds(raw, MOCKUP)).toEqual([]);
+      expect(await ruleIds(raw, 'apps/web-public/src/styles/layout.module.css')).toEqual(
+        expect.arrayContaining([
+          'color-no-hex',
+          'function-disallowed-list',
+          'declaration-property-value-allowed-list',
+        ]),
+      );
+    });
+
+    it.each([
+      ['.a { font-family: Arial, sans-serif; }', 'declaration-property-value-allowed-list'],
+      ['.a { backdrop-filter: blur(8px); }', 'property-disallowed-list'],
+      ['.a { background-image: url(data:image/png;base64,AAAA); }', 'function-url-scheme-allowed-list'],
+    ])('still bans `%s` there (%s)', async (code, rule) => {
+      expect(await ruleIds(code, MOCKUP)).toContain(rule);
+    });
+  });
+
   it('exempts only the vendored brand tokens from the raw-value bans', async () => {
     const { results } = await stylelint.lint({
       files: [join(ROOT, 'packages/ui-tokens/src/vendor/tokens.css')],

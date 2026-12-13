@@ -9,6 +9,8 @@ export const PORT = {
   gallery: 7186,
   /** ADR-S-T7-21: the Stripe-key pay. build under the pay. production CSP (playwright.stripe.config.ts, env-gated). */
   stripePay: 7187,
+  /** T7 M-A1R: the founder mockup (vault mockup/, read-only) for the side-by-side comparison (specs/mockup-compare, vault-gated). */
+  mockup: 7188,
 } as const;
 
 export const url = (port: number, path = '/'): string => `http://127.0.0.1:${String(port)}${path}`;
