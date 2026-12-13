@@ -91,7 +91,8 @@ describe('no markup or style injection (ENG-T7 1.1, ADR-S-T7-05)', () => {
   it.each(['<div dangerouslySetInnerHTML={{ __html: "x" }} />', '<div style={{ color: "red" }} />'])(
     'bans `%s` on a web surface',
     async (jsx) => {
-      const ids = await ruleIds(`export const C = () => ${jsx};\n`, 'apps/web-app/src/shell.tsx');
+      // linted as the text of a real web-app source file (the TS project service needs an existing path)
+      const ids = await ruleIds(`export const C = () => ${jsx};\n`, 'apps/web-app/src/portal/views.tsx');
       expect(ids).toContain('no-restricted-syntax');
     },
   );

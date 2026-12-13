@@ -1,52 +1,84 @@
 // P-1 (ADR-S-T7-02): TanStack Router (react adapter on preact/compat) + preact-query on Preact 11, built by Vite, in Chromium under
 // `script-src 'self'; style-src 'self'`. Pass = typed route tree (compile-time controls in apps/web-{app,ops}/test/router.test.tsx),
 // loader data reaches the component, the route component is a separate chunk fetched on navigation, zero console errors (guard).
+// T7 M-B1: the student app's front door is now the guarded portal: without a session (the probe server answers the boot's
+// `GET /auth/session` signed-out) every address resolves client-side to /sign-in, whose card is a code-split chunk.
 import { test as unguarded, type Page } from '@playwright/test';
 import { installStorageTrap, unloadAndReadClientState } from '../../support/client-state.ts';
 import { expect, test } from '../../support/guard.ts';
 import { PORT, url } from '../../support/ports.ts';
 
-for (const [surface, port] of [
-  ['app', PORT.app],
-  ['ops', PORT.ops],
-] as const) {
-  test.describe(`P-1 web-${surface}`, () => {
-    test('loads the code-split home route under the strict CSP', async ({ page, axe }) => {
-      const chunks: string[] = [];
-      page.on('request', (request) => {
-        if (request.resourceType() === 'script') chunks.push(new URL(request.url()).pathname);
-      });
-      await page.goto(url(port));
-      await expect(page.locator('main[data-route="home"]')).toBeVisible();
-      expect(chunks.some((path) => /\/assets\/home\.lazy-[\w-]+\.js$/.test(path))).toBe(true);
-      expect(chunks.some((path) => /\/assets\/index-[\w-]+\.js$/.test(path))).toBe(true);
-      if (surface === 'app') await expect(page.locator('main')).toHaveAttribute('data-locale', 'en');
-      await axe(page);
+test.describe('P-1 web-ops', () => {
+  const port = PORT.ops;
+  test('loads the code-split home route under the strict CSP', async ({ page, axe }) => {
+    const chunks: string[] = [];
+    page.on('request', (request) => {
+      if (request.resourceType() === 'script') chunks.push(new URL(request.url()).pathname);
     });
-
-    test('serves deep links through the SPA shell and navigates back client-side', async ({ page }) => {
-      await page.goto(url(port, '/no-such-page'));
-      await expect(page.getByRole('img', { name: 'Prometheus' })).toBeVisible();
-      await page.getByRole('link', { name: 'Prometheus' }).click();
-      await expect(page).toHaveURL(url(port, '/'));
-      await expect(page.locator('main[data-route="home"]')).toBeVisible();
-    });
-
-    test('reaches the wordmark link by keyboard with a visible focus ring', async ({ page }) => {
-      await page.goto(url(port));
-      const link = page.getByRole('link', { name: 'Prometheus' });
-      // the SPA renders after `load`: a Tab pressed before the link exists lands on nothing (was a 1-in-10 flake)
-      await expect(link).toBeVisible();
-      await page.keyboard.press('Tab');
-      await expect(link).toBeFocused();
-      expect(await link.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe('solid');
-    });
+    await page.goto(url(port));
+    await expect(page.locator('main[data-route="home"]')).toBeVisible();
+    expect(chunks.some((path) => /\/assets\/home\.lazy-[\w-]+\.js$/.test(path))).toBe(true);
+    expect(chunks.some((path) => /\/assets\/index-[\w-]+\.js$/.test(path))).toBe(true);
+    await axe(page);
   });
-}
+
+  test('serves deep links through the SPA shell and navigates back client-side', async ({ page }) => {
+    await page.goto(url(port, '/no-such-page'));
+    await expect(page.getByRole('img', { name: 'Prometheus' })).toBeVisible();
+    await page.getByRole('link', { name: 'Prometheus' }).click();
+    await expect(page).toHaveURL(url(port, '/'));
+    await expect(page.locator('main[data-route="home"]')).toBeVisible();
+  });
+
+  test('reaches the wordmark link by keyboard with a visible focus ring', async ({ page }) => {
+    await page.goto(url(port));
+    const link = page.getByRole('link', { name: 'Prometheus' });
+    // the SPA renders after `load`: a Tab pressed before the link exists lands on nothing (was a 1-in-10 flake)
+    await expect(link).toBeVisible();
+    await page.keyboard.press('Tab');
+    await expect(link).toBeFocused();
+    expect(await link.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe('solid');
+  });
+});
+
+test.describe('P-1 web-app', () => {
+  const port = PORT.app;
+  const signIn = (page: Page) => page.locator('main[aria-labelledby="signInTitle"]');
+
+  test('boots signed-out into the code-split sign-in route under the strict CSP', async ({ page, axe }) => {
+    const chunks: string[] = [];
+    page.on('request', (request) => {
+      if (request.resourceType() === 'script') chunks.push(new URL(request.url()).pathname);
+    });
+    await page.goto(url(port));
+    await expect(signIn(page)).toBeVisible();
+    await expect(page).toHaveURL(url(port, '/sign-in'));
+    expect(chunks.some((path) => /\/assets\/entry\.lazy-[\w-]+\.js$/.test(path))).toBe(true);
+    expect(chunks.some((path) => /\/assets\/index-[\w-]+\.js$/.test(path))).toBe(true);
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+    await axe(page);
+  });
+
+  test('serves deep links through the SPA shell and resolves them client-side', async ({ page }) => {
+    await page.goto(url(port, '/no-such-page'));
+    await expect(signIn(page)).toBeVisible();
+    await expect(page).toHaveURL(url(port, '/sign-in'));
+  });
+
+  test('reaches the brand link by keyboard with a visible focus ring', async ({ page }) => {
+    await page.goto(url(port, '/sign-in'));
+    const link = page.getByRole('link', { name: 'prometheus.' });
+    await expect(link).toBeVisible();
+    await page.keyboard.press('Tab');
+    await expect(link).toBeFocused();
+    expect(await link.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe('solid');
+  });
+});
 
 // R2 NIT-B: a standing proof that the runtime guard catches TanStack's scroll-restoration write, the one storage path the dist scan's
 // exact-shape exemption cannot see. The real app bundle is served with its single `scrollRestoration:!1` flipped to `!0` in transit
-// (apps/web-app is untouched); the guarded run must then fail, and the unguarded evidence names the layer that caught it.
+// (apps/web-app is untouched); the guarded run must then fail, and the unguarded evidence names the layer that caught it. The client-side
+// redirect of an unknown address to /sign-in is the navigation the restoration records.
 const ENABLE_SCROLL_RESTORATION = async (page: Page): Promise<{ readonly flips: number }> => {
   const seen = { flips: 0 };
   await page.route(/\/assets\/index-[\w-]+\.js$/, async (route) => {
@@ -63,8 +95,7 @@ test.describe('P-1 scroll restoration control (NIT-B)', () => {
     test.fail();
     await ENABLE_SCROLL_RESTORATION(page);
     await page.goto(url(PORT.app, '/no-such-page'));
-    await page.getByRole('link', { name: 'Prometheus' }).click();
-    await expect(page.locator('main[data-route="home"]')).toBeVisible();
+    await expect(page.locator('main[aria-labelledby="signInTitle"]')).toBeVisible();
   });
 });
 
@@ -74,8 +105,7 @@ unguarded(
     const reported = await installStorageTrap(page);
     const seen = await ENABLE_SCROLL_RESTORATION(page);
     await page.goto(url(PORT.app, '/no-such-page'));
-    await page.getByRole('link', { name: 'Prometheus' }).click();
-    await expect(page.locator('main[data-route="home"]')).toBeVisible();
+    await expect(page.locator('main[aria-labelledby="signInTitle"]')).toBeVisible();
     expect(seen.flips, 'exactly one router option in the shipped chunk').toBe(1);
     const state = await unloadAndReadClientState(page, reported);
     expect(state.sessionStorage).toBeGreaterThanOrEqual(1);

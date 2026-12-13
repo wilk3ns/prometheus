@@ -2,6 +2,8 @@
 // tuple with a bounded lifetime, the request rules come from the pay. prod CSP, and a Prometheus-origin write always fails.
 import { describe, expect, it } from 'vitest';
 import {
+  APP_SESSION_COOKIE,
+  judgeAppSessionCookies,
   STRIPE_EXEMPT_COOKIE,
   STRIPE_FRAME_ORIGINS,
   STRIPE_ALLOWED_VENDOR_WRITES,
@@ -139,5 +141,36 @@ describe('judgeWrites', () => {
       expect(entry.key.length).toBeGreaterThan(0);
       expect(entry.purpose.length).toBeGreaterThan(10);
     }
+  });
+});
+
+// T7 M-B1: the guard's `appSession` option accepts ADR-S-T7-07's refresh cookie and nothing looser (failing controls per attribute)
+describe('app session cookie (ADR-S-T7-07 __Host-prom_rt)', () => {
+  const APP = 'app.prometheusedu.localhost';
+  const good = {
+    name: APP_SESSION_COOKIE,
+    domain: APP,
+    expires: 2_000_000_000,
+    path: '/',
+    httpOnly: true,
+    secure: true,
+    sameSite: 'Strict' as const,
+  };
+
+  it('accepts exactly the host-only HttpOnly Secure Strict Path=/ cookie and hands every other cookie on', () => {
+    const other = { name: 'x', domain: APP, expires: -1 };
+    expect(judgeAppSessionCookies([good, other], APP)).toEqual({ rest: [other], problems: [] });
+  });
+
+  it('refuses a domain cookie, a wrong path, a script-readable, insecure or Lax cookie, and a second copy', () => {
+    const cases = [
+      { ...good, domain: '.prometheusedu.localhost' },
+      { ...good, path: '/api/v1/auth' },
+      { ...good, httpOnly: false },
+      { ...good, secure: false },
+      { ...good, sameSite: 'Lax' as const },
+    ];
+    for (const cookie of cases) expect(judgeAppSessionCookies([cookie], APP).problems).toHaveLength(1);
+    expect(judgeAppSessionCookies([good, good], APP).problems).toEqual([`${APP_SESSION_COOKIE} appears 2 times`]);
   });
 });

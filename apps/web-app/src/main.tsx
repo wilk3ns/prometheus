@@ -3,10 +3,17 @@
 import './boot/scrub';
 import '@prometheus/ui-tokens/css';
 import '@prometheus/ui-tokens/fonts';
+// the founder mockups' own sheets (ported rule for rule): the portal (dashboard.css) and the sign-in card (signin.css, @scope (.pm-page))
+import './mockup/dashboard.css';
+import './mockup/signin.css';
 import { QueryClientProvider } from '@tanstack/preact-query';
 import { RouterProvider } from '@tanstack/react-router';
 import { render } from 'preact';
+import { locale } from './locale';
 import { createAppRouter, createQueryClient } from './router';
+
+// html[lang] drives the script-switching font rule from the first paint (the signal's subscription in locale.ts runs on import)
+document.documentElement.lang = locale.value;
 
 // ADR-S-T7-04: server state lives only in TanStack Query; the router reaches the same client through its context (loaders prefetch).
 const queryClient = createQueryClient();

@@ -12,6 +12,8 @@ interface AppCopy {
     readonly emailLabel: string;
     readonly emailSend: string;
     readonly emailSending: string;
+    readonly emailInvalid: string;
+    readonly codeInvalid: string;
     readonly codeLabel: string;
     readonly codeSentTo: (email: string) => string;
     readonly codeVerify: string;
@@ -38,6 +40,7 @@ interface AppCopy {
     readonly citizenship: string;
     readonly residence: string;
     readonly choose: string;
+    readonly countryMissing: string;
     readonly consentTitle: string;
     readonly consentMeta: string;
     readonly language: string;
@@ -95,6 +98,7 @@ interface AppCopy {
     readonly deleteDesc: string;
     readonly keep: string;
     readonly deleted: string;
+    readonly deletionCancelled: string;
     readonly saved: string;
   };
 }
@@ -106,6 +110,8 @@ export const APP_COPY = {
       emailLabel: 'Email address',
       emailSend: 'Email me a sign-in code',
       emailSending: 'Sending the code…',
+      emailInvalid: 'Enter a valid email address.',
+      codeInvalid: 'Enter the 6 digits from the email.',
       codeLabel: '6-digit code',
       codeSentTo: (email) => `We sent a code to ${email}. It works for 10 minutes.`,
       codeVerify: 'Sign in',
@@ -132,6 +138,7 @@ export const APP_COPY = {
       citizenship: 'Citizenship',
       residence: 'Country of residence',
       choose: 'Choose a country',
+      countryMissing: 'Choose a country.',
       consentTitle: 'Before we start',
       consentMeta: 'Read and tick what applies. Nothing is ticked for you.',
       language: 'Language of your account',
@@ -189,6 +196,7 @@ export const APP_COPY = {
       deleteDesc: 'Permanently erase your profile and documents.',
       keep: 'Keep my account',
       deleted: 'Your account has been deleted.',
+      deletionCancelled: 'Account deletion cancelled.',
       saved: 'Saved',
     },
   },
@@ -198,6 +206,8 @@ export const APP_COPY = {
       emailLabel: 'E-poçt ünvanı',
       emailSend: 'Giriş kodunu e-poçtuma göndər',
       emailSending: 'Kod göndərilir…',
+      emailInvalid: 'Düzgün e-poçt ünvanı daxil et.',
+      codeInvalid: 'E-poçtdakı 6 rəqəmi daxil et.',
       codeLabel: '6 rəqəmli kod',
       codeSentTo: (email) => `${email} ünvanına kod göndərdik. Kod 10 dəqiqə etibarlıdır.`,
       codeVerify: 'Daxil ol',
@@ -224,6 +234,7 @@ export const APP_COPY = {
       citizenship: 'Vətəndaşlıq',
       residence: 'Yaşadığın ölkə',
       choose: 'Ölkə seç',
+      countryMissing: 'Ölkə seç.',
       consentTitle: 'Başlamazdan əvvəl',
       consentMeta: 'Oxu və aid olanları işarələ. Heç nə sənin yerinə işarələnmir.',
       language: 'Hesabının dili',
@@ -281,6 +292,7 @@ export const APP_COPY = {
       deleteDesc: 'Profilini və sənədlərini həmişəlik sil.',
       keep: 'Hesabımı saxla',
       deleted: 'Hesabın silindi.',
+      deletionCancelled: 'Hesabın silinməsi ləğv edildi.',
       saved: 'Saxlanıldı',
     },
   },
@@ -290,6 +302,8 @@ export const APP_COPY = {
       emailLabel: 'Электронная почта',
       emailSend: 'Прислать код для входа на почту',
       emailSending: 'Отправляем код…',
+      emailInvalid: 'Введи правильный адрес почты.',
+      codeInvalid: 'Введи 6 цифр из письма.',
       codeLabel: 'Код из 6 цифр',
       codeSentTo: (email) => `Мы отправили код на ${email}. Он действует 10 минут.`,
       codeVerify: 'Войти',
@@ -316,6 +330,7 @@ export const APP_COPY = {
       citizenship: 'Гражданство',
       residence: 'Страна проживания',
       choose: 'Выбери страну',
+      countryMissing: 'Выбери страну.',
       consentTitle: 'Перед началом',
       consentMeta: 'Прочитай и отметь нужное. Ничего не отмечено за тебя.',
       language: 'Язык аккаунта',
@@ -373,6 +388,7 @@ export const APP_COPY = {
       deleteDesc: 'Безвозвратно удалить профиль и документы.',
       keep: 'Оставить аккаунт',
       deleted: 'Твой аккаунт удалён.',
+      deletionCancelled: 'Удаление аккаунта отменено.',
       saved: 'Сохранено',
     },
   },

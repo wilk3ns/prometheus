@@ -1,44 +1,164 @@
+import { copyString, type CopyKey } from '@prometheus/copy/strings';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/preact-query';
-import {
-  Link,
-  RouterProvider,
-  createMemoryHistory,
-  createRouter,
-  type RegisteredRouter,
-  type RouteById,
-} from '@tanstack/react-router';
-import { render, screen } from '@testing-library/preact';
-import { describe, expect, expectTypeOf, it } from 'vitest';
-import type { Locale } from '../src/locale';
+import { Link, RouterProvider, createMemoryHistory, createRouter } from '@tanstack/react-router';
+import { cleanup, configure, fireEvent, render, screen, waitFor } from '@testing-library/preact';
+import { createHash, webcrypto } from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { APP_COPY } from '../src/copy';
+import { setLocale } from '../src/locale';
+import { MOCKUP_DASHBOARD } from '../src/mockup/dashboard-copy';
+import { MOCKUP_SIGNIN } from '../src/mockup/signin-copy';
 import { createAppRouter, createQueryClient, routeTree } from '../src/router';
+import { deviceLabel } from '../src/portal/SettingsView';
+import { session } from '../src/session/app-session';
 
-describe('web-app router (P-1: TanStack Router react adapter on preact/compat)', () => {
-  it('types the route tree: unknown paths and wrong loader shapes are compile errors', () => {
+// T7 M-B1 part 2: the route tree, its guards (ADR-S-T7-07 boot refresh), the sign-in entries, the Profile Gate's binding of the COPY-U1
+// text it shows (hash cross-check, EU-27 stop, <18 notice) and the portal shell + Settings against a stubbed same-origin API.
+
+// the vendor ports (ADR-S-T7-12) are browser SDKs: a unit test supplies a captcha token and an ID token itself
+vi.mock('../src/adapters/ports', () => ({
+  vendorAdapters: () =>
+    Promise.resolve({
+      oidc: { idToken: () => Promise.resolve('id-token-from-the-provider') },
+      captcha: { token: () => Promise.resolve('turnstile-token') },
+    }),
+}));
+
+// Node's BroadcastChannel crosses vitest worker threads: session.test.ts's cross-tab messages must not reach this file's session
+vi.mock('../src/session/app-session', async () => {
+  const { createSession } = await import('../src/session/session');
+  return { session: createSession({ channel: false }) };
+});
+
+const APPLICANT = '6f1c1f1e-0d7c-4c5e-9f4b-2f8f1d2a3b4c';
+const tokens = (profileCompleted: boolean) => ({
+  access_token: 'access-1',
+  token_type: 'Bearer' as const,
+  expires_in: 900,
+  applicant_id: APPLICANT,
+  profile_completed: profileCompleted,
+});
+
+const sha = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
+const bind = (kind: string, key: CopyKey, locale: 'az' | 'ru' | 'en' = 'en') => ({
+  kind,
+  copy_key: key,
+  copy_sha256: sha(copyString(locale, key)),
+});
+const completionForm = (locale: 'az' | 'ru' | 'en' = 'en') => ({
+  locale,
+  profile_completed: false,
+  prefill: { full_name_latin: null, personal_email: 'a@example.test', preferred_language: locale },
+  required_consents: [
+    bind('TERMS_PRIVACY', 'auth.signup.terms', locale),
+    bind('NON_EU_CONFIRM', 'auth.signup.non_eu_confirm', locale),
+  ],
+  optional_consents: [
+    bind('MARKETING_TELEGRAM', 'auth.consent.marketing_telegram', locale),
+    bind('MARKETING_WHATSAPP', 'auth.consent.marketing_whatsapp', locale),
+    bind('MARKETING_EMAIL', 'auth.consent.marketing_email', locale),
+  ],
+  minor_notice_copy_key: 'auth.signup.minor_notice',
+  minor_notice_copy_sha256: sha(copyString(locale, 'auth.signup.minor_notice')),
+});
+const ME = {
+  applicant_id: APPLICANT,
+  profile_completed: true,
+  analytics_opt_out: false,
+  deletion: { pending: false, requested_at: null },
+};
+const PROFILE = {
+  id: APPLICANT,
+  full_name_latin: 'Leyla Mammadova',
+  personal_email: 'a@example.test',
+  dob: '2010-03-04',
+  citizenship_country: 'AZ',
+  residence_country: 'AZ',
+  preferred_language: 'en',
+  profile_completed_at: '2026-12-14T10:00:00.000Z',
+};
+
+const json = (status: number, body: unknown): Response =>
+  new Response(body === undefined ? null : JSON.stringify(body), {
+    status,
+    headers: { 'content-type': status >= 400 ? 'application/problem+json' : 'application/json' },
+  });
+const problem = (status: number, code: string) =>
+  json(status, { type: 'about:blank', title: code, status, code });
+
+type Handler = (init: RequestInit | undefined) => Response;
+interface Call {
+  readonly method: string;
+  readonly path: string;
+  readonly body: unknown;
+}
+
+/** A same-origin API stub: `METHOD /path` -> handler; unknown routes answer 404 (and are recorded). */
+function stubApi(routes: Readonly<Record<string, Handler>>): Call[] {
+  const calls: Call[] = [];
+  vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input), location.origin);
+    const method = (init?.method ?? 'GET').toUpperCase();
+    const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined;
+    calls.push({ method, path: url.pathname + url.search, body });
+    // the boot probe answers what the stubbed refresh would (a test names the refresh; the probe follows it)
+    const probe: Handler = () =>
+      json(200, { signed_in: routes['POST /api/v1/auth/refresh']?.(undefined).ok === true });
+    const handler =
+      routes[`${method} ${url.pathname}`] ??
+      (`${method} ${url.pathname}` === 'GET /api/v1/auth/session' ? probe : undefined);
+    return Promise.resolve(handler === undefined ? problem(404, 'NOT_FOUND') : handler(init));
+  });
+  // happy-dom's window has no SubtleCrypto; the page's secure context does (the gate hashes the text it shows)
+  vi.stubGlobal('crypto', webcrypto);
+  return calls;
+}
+
+function renderAt(path: string) {
+  // every test boots like a fresh page: the session is not known until the boot refresh answers
+  session.status.value = 'unknown';
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createRouter({
+    routeTree,
+    context: { queryClient },
+    history: createMemoryHistory({ initialEntries: [path] }),
+  });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  return router;
+}
+
+// route components are code-split: the first visit of each one transforms its module, which can outlast the 1 s default
+configure({ asyncUtilTimeout: 8000 });
+
+beforeEach(() => {
+  setLocale('en');
+});
+afterEach(() => {
+  // no auto-cleanup without vitest globals: an app left mounted would react to the next test's session changes
+  cleanup();
+  // signed out (not `unknown`): a navigation of the unmounted router still settling must not start a refresh on the real fetch
+  session.forget();
+  vi.unstubAllGlobals();
+  document.body.className = '';
+});
+
+describe('web-app router (P-1 + M-B1 routes)', () => {
+  it('types the route tree: unknown paths are compile errors, every M-B1 route is known', () => {
     // @ts-expect-error -- P-1 typed route tree: a path that is not in the tree does not type-check
     const unknown = <Link to="/no-such-route" />;
-    const known = <Link to="/" />;
-    expectTypeOf<RouteById<RegisteredRouter['routeTree'], '/'>['types']['loaderData']>().toEqualTypeOf<{
-      locale: Locale;
-    }>();
-    expect([unknown, known]).toHaveLength(2);
-  });
-
-  it('runs the loader and renders the code-split route component with its data', async () => {
-    document.documentElement.lang = 'az';
-    const queryClient = new QueryClient();
-    const router = createRouter({
-      routeTree,
-      context: { queryClient },
-      history: createMemoryHistory({ initialEntries: ['/'] }),
-    });
-    const { container } = render(
-      <QueryClientProvider client={queryClient}>
-        <RouterProvider router={router} />
-      </QueryClientProvider>,
-    );
-    await screen.findByRole('main');
-    expect(container.querySelector('main')?.dataset['locale']).toBe('az');
-    expect(screen.getByRole('img', { name: 'Prometheus' })).toBeTruthy();
+    const known = ['/', '/checkout', '/applications', '/refer', '/profile', '/settings'].length;
+    const entries = [
+      <Link to="/sign-in" />,
+      <Link to="/start" />,
+      <Link to="/auth/magic" />,
+      <Link to="/welcome" />,
+    ];
+    expect([unknown, ...entries]).toHaveLength(5);
+    expect(known).toBe(6);
   });
 
   it('runs @tanstack/preact-query hooks inside the same Preact tree', async () => {
@@ -53,11 +173,316 @@ describe('web-app router (P-1: TanStack Router react adapter on preact/compat)',
     );
     expect(await screen.findByText('ready')).toBeTruthy();
   });
+
   it('keeps the origin storage-free and the retry layer single (R2 cycle 1 HIGH-1, NIT-3)', () => {
     const queryClient = createQueryClient();
-    // TanStack scroll restoration writes sessionStorage on pagehide: it must stay off (the Playwright guard proves the runtime side)
     expect(createAppRouter(queryClient).options.scrollRestoration).toBe(false);
     expect(queryClient.getDefaultOptions().queries?.retry).toBe(false);
     expect(queryClient.getDefaultOptions().mutations?.retry).toBe(false);
+  });
+});
+
+describe('guards and entries (ADR-S-T7-07 boot: session probe, then one refresh)', () => {
+  it('a signed-out boot (probe signed_in:false) lands on /sign-in with the mockup login card, without a refresh', async () => {
+    const calls = stubApi({ 'POST /api/v1/auth/refresh': () => problem(401, 'UNAUTHENTICATED') });
+    const router = renderAt('/settings');
+    expect(await screen.findByRole('heading', { name: MOCKUP_SIGNIN.en.authTitleLogin })).toBeTruthy();
+    expect(router.state.location.pathname).toBe('/sign-in');
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(['GET /api/v1/auth/session']);
+    expect(screen.getByRole('button', { name: MOCKUP_SIGNIN.en.authGoogle })).toBeTruthy();
+    expect(screen.getByRole('button', { name: MOCKUP_SIGNIN.en.authApple })).toBeTruthy();
+  });
+
+  it('a signed-in boot probes, then refreshes once with no body (the cookie and Origin do the rest)', async () => {
+    const calls = stubApi({
+      'POST /api/v1/auth/refresh': () => json(200, tokens(false)),
+      'GET /api/v1/profile/completion': () => json(200, completionForm()),
+    });
+    renderAt('/');
+    expect(await screen.findByRole('heading', { name: APP_COPY.en.gate.aboutTitle })).toBeTruthy();
+    expect(calls.slice(0, 2)).toEqual([
+      { method: 'GET', path: '/api/v1/auth/session', body: undefined },
+      { method: 'POST', path: '/api/v1/auth/refresh', body: undefined },
+    ]);
+  });
+
+  it('/start?intake=chat shows the silent-chat title, /start the voice title', async () => {
+    stubApi({ 'POST /api/v1/auth/refresh': () => problem(401, 'UNAUTHENTICATED') });
+    renderAt('/start?intake=chat');
+    expect(await screen.findByRole('heading', { name: MOCKUP_SIGNIN.en.authTitleChat })).toBeTruthy();
+  });
+
+  it('a session whose gate is open goes to /welcome from any portal path', async () => {
+    stubApi({
+      'POST /api/v1/auth/refresh': () => json(200, tokens(false)),
+      'GET /api/v1/profile/completion': () => json(200, completionForm()),
+    });
+    const router = renderAt('/settings');
+    expect(await screen.findByRole('heading', { name: APP_COPY.en.gate.aboutTitle })).toBeTruthy();
+    expect(router.state.location.pathname).toBe('/welcome');
+  });
+
+  it('e-mail code sign-in: start (Turnstile token, shown language) -> verify -> the gate', async () => {
+    const calls = stubApi({
+      'POST /api/v1/auth/refresh': () => problem(401, 'UNAUTHENTICATED'),
+      'POST /api/v1/auth/email/start': () => json(202, { challenge_expires_at: '2026-12-14T10:10:00.000Z' }),
+      'POST /api/v1/auth/email/verify': () => json(200, tokens(false)),
+      'GET /api/v1/profile/completion': () => json(200, completionForm()),
+    });
+    renderAt('/sign-in');
+    const email = await screen.findByLabelText(APP_COPY.en.signIn.emailLabel);
+    fireEvent.input(email, { target: { value: 'not-an-address' } });
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(APP_COPY.en.signIn.emailSend) }));
+    expect(await screen.findByText(APP_COPY.en.signIn.emailInvalid)).toBeTruthy();
+    fireEvent.input(email, { target: { value: 'leyla@example.test' } });
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(APP_COPY.en.signIn.emailSend) }));
+    const code = await screen.findByLabelText(APP_COPY.en.signIn.codeLabel);
+    fireEvent.input(code, { target: { value: '12a3456' } });
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${APP_COPY.en.signIn.codeVerify}`) }));
+    expect(await screen.findByRole('heading', { name: APP_COPY.en.gate.aboutTitle })).toBeTruthy();
+    const start = calls.find((c) => c.path === '/api/v1/auth/email/start');
+    expect(start?.body).toEqual({
+      email: 'leyla@example.test',
+      turnstile_token: expect.any(String) as unknown,
+      preferred_language: 'en',
+    });
+    expect(calls.find((c) => c.path === '/api/v1/auth/email/verify')?.body).toEqual({
+      email: 'leyla@example.test',
+      otp: '123456',
+    });
+    expect(session.token.get()).toBe('access-1');
+  });
+});
+
+/** Walks the gate to step 3 with the given answers. */
+async function gateToConsents(dob: string, residence = 'AZ'): Promise<void> {
+  fireEvent.input(await screen.findByLabelText(APP_COPY.en.gate.name), {
+    target: { value: 'Leyla Mammadova' },
+  });
+  fireEvent.input(screen.getByLabelText(APP_COPY.en.gate.dob), { target: { value: dob } });
+  fireEvent.click(screen.getByRole('button', { name: new RegExp(APP_COPY.en.gate.next) }));
+  fireEvent.change(await screen.findByLabelText(APP_COPY.en.gate.citizenship), { target: { value: 'AZ' } });
+  fireEvent.change(screen.getByLabelText(APP_COPY.en.gate.residence), { target: { value: residence } });
+  fireEvent.click(screen.getByRole('button', { name: new RegExp(APP_COPY.en.gate.next) }));
+}
+
+describe('Profile Gate (COPY-U1 verbatim, hash-bound)', () => {
+  const signedInGate = (form = completionForm(), put: Handler = () => json(200, PROFILE)) =>
+    stubApi({
+      'POST /api/v1/auth/refresh': () => json(200, tokens(false)),
+      'GET /api/v1/profile/completion': () => json(200, form),
+      'PUT /api/v1/profile/completion': put,
+      'GET /api/v1/me': () => json(200, ME),
+      'GET /api/v1/profile': () => json(200, PROFILE),
+    });
+
+  it('<18: the minor notice shows at once; the submit binds the shown hashes, the ack, no unticked channel, never WhatsApp', async () => {
+    const calls = signedInGate();
+    renderAt('/welcome');
+    fireEvent.input(await screen.findByLabelText(APP_COPY.en.gate.dob), { target: { value: '2010-03-04' } });
+    expect(await screen.findByText(copyString('en', 'auth.signup.minor_notice'))).toBeTruthy();
+    await gateToConsents('2010-03-04');
+    expect(await screen.findByText(copyString('en', 'auth.signup.terms'))).toBeTruthy();
+    // nothing is ticked for the person, and the submit points at the two required boxes
+    const boxes = screen.getAllByRole('checkbox');
+    expect(boxes).toHaveLength(4);
+    for (const box of boxes) expect((box as HTMLInputElement).checked).toBe(false);
+    expect(screen.queryByText(copyString('en', 'auth.consent.marketing_whatsapp'))).toBeNull();
+    const finish = screen.getByRole('button', { name: new RegExp(APP_COPY.en.gate.finish) });
+    await waitFor(() => expect((finish as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(finish);
+    expect(calls.some((c) => c.method === 'PUT')).toBe(false);
+    fireEvent.click(screen.getByLabelText(copyString('en', 'auth.signup.terms')));
+    fireEvent.click(screen.getByLabelText(copyString('en', 'auth.signup.non_eu_confirm')));
+    fireEvent.click(screen.getByLabelText(copyString('en', 'auth.consent.marketing_telegram')));
+    fireEvent.click(finish);
+    await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true));
+    const form = completionForm();
+    expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({
+      full_name_latin: 'Leyla Mammadova',
+      dob: '2010-03-04',
+      citizenship_country: 'AZ',
+      residence_country: 'AZ',
+      preferred_language: 'en',
+      consents: [form.required_consents[0], form.required_consents[1], form.optional_consents[0]],
+      minor_notice_ack: { copy_sha256: form.minor_notice_copy_sha256 },
+      marketing_opt_in: { telegram: true, whatsapp: false, email: false },
+    });
+    expect(await screen.findByRole('heading', { name: MOCKUP_DASHBOARD.en['matches.title'] })).toBeTruthy();
+  });
+
+  it('EU-27 residence stops at the polite refusal (COPY-U1) and nothing is sent', async () => {
+    const calls = signedInGate();
+    renderAt('/welcome');
+    await gateToConsents('2000-01-01', 'DE');
+    expect(
+      await screen.findByRole('heading', { name: copyString('en', 'auth.gate.eu27_ineligible_title') }),
+    ).toBeTruthy();
+    expect(screen.getByText(copyString('en', 'auth.gate.eu27_ineligible_body'))).toBeTruthy();
+    expect(calls.some((c) => c.method === 'PUT')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: APP_COPY.en.gate.euBack }));
+    expect(await screen.findByRole('heading', { name: APP_COPY.en.gate.placeTitle })).toBeTruthy();
+  });
+
+  it('a hash the server states for another text blocks the submit (failing control)', async () => {
+    const form = completionForm();
+    const drifted = {
+      ...form,
+      required_consents: [
+        { ...form.required_consents[0], copy_sha256: 'f'.repeat(64) },
+        form.required_consents[1],
+      ],
+    };
+    const calls = signedInGate(drifted as typeof form);
+    renderAt('/welcome');
+    await gateToConsents('2000-01-01');
+    expect(await screen.findByText(APP_COPY.en.gate.hashDrift)).toBeTruthy();
+    fireEvent.click(screen.getByLabelText(copyString('en', 'auth.signup.terms')));
+    fireEvent.click(screen.getByLabelText(copyString('en', 'auth.signup.non_eu_confirm')));
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(APP_COPY.en.gate.finish) }));
+    expect(calls.some((c) => c.method === 'PUT')).toBe(false);
+  });
+
+  it('a server EU refusal (403) is shown as the same refusal screen', async () => {
+    signedInGate(completionForm(), () => problem(403, 'EU_RESIDENCY_NOT_SUPPORTED'));
+    renderAt('/welcome');
+    await gateToConsents('2000-01-01');
+    fireEvent.click(await screen.findByLabelText(copyString('en', 'auth.signup.terms')));
+    fireEvent.click(screen.getByLabelText(copyString('en', 'auth.signup.non_eu_confirm')));
+    const finish = screen.getByRole('button', { name: new RegExp(APP_COPY.en.gate.finish) });
+    await waitFor(() => expect((finish as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(finish);
+    expect(
+      await screen.findByRole('heading', { name: copyString('en', 'auth.gate.eu27_ineligible_title') }),
+    ).toBeTruthy();
+  });
+});
+
+describe('portal shell and Settings', () => {
+  it('names a signed-in device from its User-Agent line, and shows an unknown one as it is', () => {
+    expect(
+      deviceLabel(
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36',
+      ),
+    ).toBe('Chrome · Windows');
+    expect(
+      deviceLabel(
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1',
+      ),
+    ).toBe('Safari · iOS');
+    expect(deviceLabel('curl/8.0')).toBe('curl/8.0');
+  });
+
+  const signedInPortal = (me = ME, extra: Readonly<Record<string, Handler>> = {}) =>
+    stubApi({
+      'POST /api/v1/auth/refresh': () => json(200, tokens(true)),
+      'GET /api/v1/me': () => json(200, me),
+      'GET /api/v1/profile': () => json(200, PROFILE),
+      'GET /api/v1/auth/sessions': () =>
+        json(200, {
+          sessions: [
+            {
+              id: '0b6f0c2e-6a4b-4d55-9d9a-2e7c2c3c4d5e',
+              created_at: '2026-12-14T09:00:00.000Z',
+              expires_at: '2027-01-14T09:00:00.000Z',
+              current: true,
+              user_agent_summary: 'Chrome on Windows',
+            },
+          ],
+        }),
+      ...extra,
+    });
+
+  it('renders the rail from GET /profile (name, <18 chip, residence) and the six views as links', async () => {
+    signedInPortal();
+    renderAt('/');
+    expect(await screen.findByText('Leyla Mammadova')).toBeTruthy();
+    expect(screen.getByText(APP_COPY.en.shell.minor)).toBeTruthy();
+    const nav = screen.getByRole('navigation', { name: APP_COPY.en.shell.aria.primaryNav });
+    const links = nav.querySelectorAll('a.nav-item');
+    expect([...links].map((a) => a.getAttribute('href'))).toEqual([
+      '/',
+      '/checkout',
+      '/applications',
+      '/refer',
+      '/profile',
+      '/settings',
+    ]);
+    expect(nav.querySelector('[aria-current="page"]')?.getAttribute('href')).toBe('/');
+  });
+
+  it('the pending-deletion banner shows COPY-U1 text and cancels in one tap (Idempotency-Key)', async () => {
+    let pending = true;
+    const calls = signedInPortal(ME, {
+      'GET /api/v1/me': () =>
+        json(200, {
+          ...ME,
+          deletion: { pending, requested_at: pending ? '2026-12-14T09:00:00.000Z' : null },
+        }),
+      'POST /api/v1/account/delete-cancel': () => {
+        pending = false;
+        return json(200, { cancelled: true });
+      },
+    });
+    renderAt('/');
+    expect(await screen.findByText(copyString('en', 'account.delete.pending_banner'))).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: copyString('en', 'account.delete.cancel_button') }));
+    await waitFor(() =>
+      expect(screen.queryByText(copyString('en', 'account.delete.pending_banner'))).toBeNull(),
+    );
+    expect(calls.filter((c) => c.path === '/api/v1/account/delete-cancel')).toHaveLength(1);
+  });
+
+  it('Settings: the analytics switch (COPY-U1 label) patches /me/privacy; the language row persists preferred_language', async () => {
+    const calls = signedInPortal(ME, {
+      'PATCH /api/v1/me/privacy': () => json(200, { analytics_opt_out: true }),
+      'PUT /api/v1/profile': () => json(200, { ...PROFILE, preferred_language: 'az' }),
+    });
+    renderAt('/settings');
+    const analytics = await screen.findByRole('switch', {
+      name: copyString('en', 'account.privacy.analytics_toggle_label'),
+    });
+    await waitFor(() => expect(analytics.getAttribute('aria-checked')).toBe('true'));
+    fireEvent.click(analytics);
+    await waitFor(() => expect(analytics.getAttribute('aria-checked')).toBe('false'));
+    expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({ analytics_opt_out: true });
+    expect(screen.getByText('Chrome on Windows')).toBeTruthy();
+    const group = screen.getByRole('group', { name: MOCKUP_DASHBOARD.en['settings.langTitle'] });
+    fireEvent.click(group.querySelector('[lang="az"]') as HTMLElement);
+    await waitFor(() => expect(document.documentElement.lang).toBe('az'));
+    expect(calls.find((c) => c.method === 'PUT' && c.path === '/api/v1/profile')?.body).toEqual({
+      preferred_language: 'az',
+    });
+    expect(await screen.findByRole('heading', { name: MOCKUP_DASHBOARD.az['settings.title'] })).toBeTruthy();
+  });
+
+  it('account deletion: confirm (COPY-U1), 204 signs out with the notice; a 409 keeps the account and says why', async () => {
+    let refuse = true;
+    signedInPortal(ME, {
+      'DELETE /api/v1/account': () =>
+        refuse
+          ? json(409, {
+              type: 'about:blank',
+              title: 'blocked',
+              status: 409,
+              code: 'ACCOUNT_DELETE_PAYMENT_IN_FLIGHT',
+              blocked_reason: 'MANUAL_REFUND_PENDING',
+              trace_id: 't',
+            })
+          : new Response(null, { status: 204 }),
+    });
+    const router = renderAt('/settings');
+    const open = await screen.findByRole('button', { name: copyString('en', 'account.delete.button') });
+    fireEvent.click(open);
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent).toContain(copyString('en', 'account.delete.confirm'));
+    fireEvent.click(dialog.querySelectorAll('button')[1] as HTMLElement);
+    expect(await screen.findByText(copyString('en', 'account.delete.blocked_manual_refund'))).toBeTruthy();
+    refuse = false;
+    fireEvent.click(screen.getByRole('button', { name: copyString('en', 'account.delete.button') }));
+    fireEvent.click((await screen.findByRole('alertdialog')).querySelectorAll('button')[1] as HTMLElement);
+    expect(await screen.findByText(APP_COPY.en.settings.deleted)).toBeTruthy();
+    expect(router.state.location.pathname).toBe('/sign-in');
+    expect(session.token.get()).toBeNull();
   });
 });

@@ -33,7 +33,8 @@ export default defineConfig({
   ],
   webServer: [
     {
-      command: serve('../../apps/web-app/dist', PORT.app, 'strict', true),
+      // the student app's boot probe answers signed-out here (support/static-server.ts); no other API exists on this server
+      command: `${serve('../../apps/web-app/dist', PORT.app, 'strict', true)} app-signed-out`,
       port: PORT.app,
       reuseExistingServer: false,
     },

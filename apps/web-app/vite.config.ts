@@ -15,6 +15,10 @@ export default defineConfig({
   // workspace packages resolve to their TypeScript sources (Vite 8 defaults spelled out: setting `conditions` replaces them)
   resolve: { conditions: ['@prometheus/source', 'module', 'browser', 'development|production'] },
   build: {
+    // the local-adapter build never lands in the deployable dist/ (the fitness gates scan it) nor anywhere under apps/ (dependency-cruiser
+    // scans apps/): it is the test harness's own throwaway root, which the local edge mounts through EDGE_WEB_APP_DIST
+    outDir: vendorAdapters === 'local' ? '../../tests/e2e-web/dist/web-app-local-edge' : 'dist',
+    emptyOutDir: true,
     target: 'es2023',
     assetsInlineLimit: 0,
     modulePreload: { polyfill: false },

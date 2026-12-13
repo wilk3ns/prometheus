@@ -14,5 +14,16 @@ export default defineConfig({
   timeout: 120_000,
   reporter: [['list']],
   use: { ...devices['Desktop Chrome'], trace: 'retain-on-failure' },
-  projects: [{ name: 'pay-journey' }],
+  projects: [
+    { name: 'pay-journey', testMatch: /pay\.spec\.ts$/ },
+    // T7 M-B1: the student app (sign-in, Profile Gate, portal shell, Settings) through the edge and a real core:
+    //   1. VITE_VENDOR_ADAPTERS=local VITE_PUBLIC_SITE_ORIGIN=http://prometheusedu.localhost:7080 vite build   (apps/web-app ->
+    //      tests/e2e-web/dist/web-app-local-edge)
+    //   2. core on a scratch database (`pnpm db:reset` on a *_it name) with APP_PUBLIC_ORIGIN / PUBLIC_SITE_ORIGIN / OPS_ORIGIN = the edge
+    //      origins, CLIENT_IP_HEADER=cf-connecting-ip, CORE_TELEMETRY_DRAIN_INTERVAL_MS=0 (never drain the shared telemetry stream)
+    //   3. EDGE_WEB_APP_DIST=<abs>/tests/e2e-web/dist/web-app-local-edge CORE_HTTP_PORT=<core port> pnpm edge:up
+    //   4. JOURNEY_PG_DATABASE=<the scratch database> [PROMETHEUS_VAULT_DIR=<vault>] playwright test -c playwright.journey.config.ts
+    //      --project app-journey
+    { name: 'app-journey', testMatch: /app\.spec\.ts$/ },
+  ],
 });

@@ -2,7 +2,8 @@
    app.'s sign-in, magic-link and Profile Gate screens. Assembled from vault mockup/styles.css @ 48798e0, rule for rule and value for value
    (only prettier-formatted), inside ONE `@scope (.pm-page)` so none of it reaches the portal (both sheets define .modal-head and
    .modal-title): lines 6-54 (the landing's custom properties; `:root` becomes `:scope`, the only selector change), 78-113 (the base rules
-   the modal relies on: img/svg, button, a, headings, ul, :focus-visible), 3312-3326 (.icon-close) and 3383-4445 (the modal block minus
+   the modal relies on: img/svg, button, a, headings, ul, :focus-visible), 211-266 (the shared .btn / .btn-dark / .btn-ember / .btn-full
+   / .btn-arrow rules the modal's CTAs are built from), 3312-3326 (.icon-close) and 3383-4445 (the modal block minus
    its first two rules, .modal-backdrop and .modal-backdrop[hidden]: the page replaces the backdrop, and backdrop-filter is banned).
    Plus the PORT ADAPTATIONS block at the end. tests/e2e-web/fitness/mockup-port.test.ts proves the assembly against the vault and pins
    the off-token colours; stylelint exempts this directory from the raw-colour rules. */
@@ -101,6 +102,65 @@
     outline: 2px solid var(--ember);
     outline-offset: 3px;
     border-radius: 6px;
+  }
+
+  /* Shared Buttons */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 16px 32px;
+    border-radius: var(--radius-pill);
+    font-size: 16px;
+    font-weight: 700;
+    line-height: 1;
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+    transition:
+      background-color 0.2s var(--ease),
+      transform 0.2s var(--ease);
+  }
+
+  .btn-sm {
+    padding: 11px 20px;
+    font-size: 14px;
+  }
+
+  .btn-full {
+    width: 100%;
+  }
+
+  .btn-ember {
+    background: var(--ember);
+    color: #ffffff;
+  }
+
+  .btn-ember:hover {
+    background: var(--ember-hover);
+    transform: translateY(-1px);
+  }
+
+  .btn-dark {
+    background: var(--ink-primary);
+    color: #ffffff;
+    padding: 16px 32px;
+    font-size: 16px;
+  }
+
+  .btn-dark:hover {
+    background: #2c2420;
+    transform: translateY(-1px);
+  }
+
+  .btn-arrow {
+    font-size: 1.05em;
+    line-height: 1;
+    transition: transform 0.2s var(--ease);
+  }
+
+  .btn:hover .btn-arrow {
+    transform: translate(2px, -2px);
   }
 
   .icon-close {
@@ -1251,5 +1311,245 @@
   /* the portal sheet's .modal-title adds margin-top: 4px; on the landing the h-reset kept it 0 */
   .modal-title {
     margin-top: 0;
+  }
+
+  /* i18n: the mode-tab pill carries the language choice; the head holds brand, tabs and close in one row down to 320 px */
+  .pm-head .pm-mode-tab {
+    padding: 7px 11px;
+  }
+
+  /* the brand mark is a link home (the mockup's mark is a bare div) */
+  a.pm-brand-mark:focus-visible {
+    border-radius: 6px;
+  }
+
+  /* ---- studio-designed in the card's own language (screens the mockup does not draw: e-mail code, Profile Gate) ---- */
+
+  /* "or" between the providers and the e-mail form: the card's hairline, the privacy note's type */
+  .pm-or {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink-subtle);
+  }
+
+  .pm-or::before,
+  .pm-or::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background: var(--divider);
+  }
+
+  .pm-email-form,
+  .pm-field {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .pm-email-form > .pm-step3-cta {
+    margin-top: 6px;
+  }
+
+  /* label: the context card's mono-free 12.5 px / 700 muted line */
+  .pm-field-label {
+    font-size: 12.5px;
+    font-weight: 700;
+    line-height: 1.3;
+    color: var(--ink-muted);
+  }
+
+  /* input: the Google button's frame (52 px, card radius, 1.5 px hairline) on Parchment, Alabaster when focused */
+  .pm-input {
+    width: 100%;
+    min-height: 52px;
+    padding: 13px 16px;
+    border-radius: var(--radius-card);
+    border: 1.5px solid var(--divider);
+    background: var(--bg-hero);
+    color: var(--ink-primary);
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.3;
+    transition:
+      border-color 160ms var(--ease),
+      background-color 160ms var(--ease);
+  }
+
+  .pm-input::placeholder {
+    color: var(--ink-subtle);
+    font-weight: 500;
+  }
+
+  .pm-input:hover {
+    border-color: rgba(22, 20, 18, 0.28);
+  }
+
+  .pm-input:focus {
+    background: var(--bg-paper);
+    border-color: var(--ink-primary);
+  }
+
+  .pm-input[aria-invalid='true'] {
+    border-color: var(--color-crimson-600);
+  }
+
+  .pm-input-code {
+    font-family: var(--font-mono);
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: 0.32em;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .pm-select {
+    appearance: auto;
+    cursor: pointer;
+  }
+
+  .pm-field-error {
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1.4;
+    color: var(--color-crimson-600);
+  }
+
+  /* a failure the card cannot fix by itself: the saved-strip's geometry in Crimson */
+  .pm-error {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 11px 14px;
+    border-radius: var(--radius-card);
+    background: var(--color-crimson-50);
+    color: var(--color-crimson-600);
+    font-size: 13px;
+    line-height: 1.45;
+  }
+
+  .pm-error strong {
+    font-weight: 800;
+  }
+
+  /* the <18 notice (COPY-U1, verbatim): the saved-strip's geometry in Amber */
+  .pm-notice {
+    padding: 11px 14px;
+    border-radius: var(--radius-card);
+    background: var(--color-amber-50);
+    color: var(--color-amber-700);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.48;
+  }
+
+  .pm-vendor-host:empty {
+    display: none;
+  }
+
+  .pm-consents {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  /* the ConsentCheckbox label on the card's text scale (the option-card 14-15 px body, Warm Charcoal) */
+  .pm-consents label {
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--ink-primary);
+  }
+
+  /* brand, language tabs and close: the tabs sit with the close at the right, as the mockup's mode tabs sit with the brand */
+  .pm-head-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .pm-optional {
+    margin-top: 6px;
+  }
+
+  .pm-consent-links {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    font-size: 12.5px;
+    font-weight: 700;
+  }
+
+  .pm-consent-links a {
+    color: var(--ink-primary);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  /* the Profile Gate has three steps, the mockup's rail four */
+  .pm-progress-segments[data-steps='3'] {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .pm-title:focus {
+    outline: none;
+  }
+
+  .pm-text-btn:disabled {
+    cursor: default;
+    opacity: 0.6;
+  }
+
+  .btn:disabled {
+    cursor: wait;
+    opacity: 0.82;
+    transform: none;
+  }
+
+  /* long az/ru CTA labels wrap inside the card instead of overflowing it (the landing's .btn never wraps) */
+  .pm-step3-cta,
+  .pm-launch-cta {
+    white-space: normal;
+    text-align: center;
+    line-height: 1.25;
+  }
+
+  /* LOCAL STACK ONLY: the mock-oidc stand-in (adapters/local) */
+  .pm-local-oidc {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 13px 15px;
+    border-radius: var(--radius-card);
+    background: var(--bg-hero);
+    border: 1px dashed var(--divider);
+  }
+
+  .pm-local-nonce {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    word-break: break-all;
+    color: var(--ink-muted);
+  }
+
+  .pm-local-token {
+    min-height: 0;
+    font-family: var(--font-mono);
+    font-size: 11px;
+  }
+
+  @media (max-width: 480px) {
+    .pm-head {
+      gap: 8px;
+    }
+
+    .pm-head .pm-mode-tab {
+      padding: 7px 9px;
+    }
+
+    .pm-wordmark-svg {
+      width: 104px;
+    }
   }
 }

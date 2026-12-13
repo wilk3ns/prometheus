@@ -243,7 +243,7 @@ const DASHBOARD_OFF_TOKEN = [
   '#FECACA',
 ];
 /** signin.css (the landing modal block) colours that are not a brand token. */
-const SIGNIN_OFF_TOKEN = ['#282421', '#34D399', '#D9D2C7', 'rgb(52, 211, 153)'];
+const SIGNIN_OFF_TOKEN = ['#282421', '#2C2420', '#34D399', '#D9D2C7', 'rgb(52, 211, 153)'];
 const vaultFile = (file: string): string =>
   execFileSync('git', ['-C', VAULT ?? '', 'show', `48798e0:mockup/${file}`], { encoding: 'utf8' });
 /** The part of a ported sheet between its PORT header comment and its PORT ADAPTATIONS block. */
@@ -292,8 +292,10 @@ describe('web-app: ported portal sheets and text (T7 M-B1)', () => {
       expect(lines[3365]).toBe('.modal-backdrop {');
       expect(lines[3382]).toBe('.modal-card {');
       expect(lines[3311]).toBe('.icon-close {');
+      expect(lines[210]).toBe('/* Shared Buttons */');
+      expect(lines[265]).toBe('}');
       const root = range(6, 54).replace(/^:root \{/, ':scope {');
-      const body = [root, range(78, 113), range(3312, 3326), range(3383, 4445)].join('\n\n');
+      const body = [root, range(78, 113), range(211, 266), range(3312, 3326), range(3383, 4445)].join('\n\n');
       const sheetPath = join(APP_MOCKUP, 'signin.css');
       const expected = await format(`@scope (.pm-page) {\n${body}\n}\n`, {
         ...(await resolveConfig(sheetPath)),

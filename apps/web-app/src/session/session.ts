@@ -7,7 +7,7 @@ import {
   type AccessTokenHolder,
   type ApiClient,
 } from '@prometheus/api-client';
-import type { SessionTokens } from '@prometheus/contracts';
+import type { SessionProbeResponse, SessionTokens } from '@prometheus/contracts';
 
 /**
  * ADR-S-T7-07 session of the student app (app. origin), BUILDER-M02B CONTRACTS_FOR_FRONTEND:
@@ -39,6 +39,11 @@ export interface Session {
   readonly token: AccessTokenHolder;
   /** Mints a new access token from the cookie. Shared by every caller while one is in flight. */
   refresh(): Promise<RefreshOutcome>;
+  /**
+   * The page's first session check: `GET /auth/session` (side-effect free, a 200 either way, so a signed-out visitor costs no 401 and
+   * no rotation), then the refresh only when a session exists. A failed probe falls back to the refresh.
+   */
+  boot(): Promise<RefreshOutcome>;
   /** Adopts the tokens a sign-in route answered with. */
   signedIn(tokens: SessionTokens): void;
   /** Marks the profile gate as passed (after `PUT /profile/completion`). */
@@ -66,6 +71,7 @@ export function createSession(
   const tell = (message: Message): void => bus?.postMessage(message);
 
   let inFlight: Promise<RefreshOutcome> | null = null;
+  let booting: Promise<RefreshOutcome> | null = null;
 
   const adopt = (tokens: SessionTokens): void => {
     token.set(tokens.access_token);
@@ -119,6 +125,23 @@ export function createSession(
     auth,
     token,
     refresh,
+    boot() {
+      booting ??= (async (): Promise<RefreshOutcome> => {
+        try {
+          const probe = await auth.get<SessionProbeResponse>(apiPath`/api/v1/auth/session`);
+          if (!probe.signed_in) {
+            clear();
+            return 'signed_out';
+          }
+        } catch {
+          // the probe is only an optimisation: without it the refresh itself answers
+        }
+        return refresh();
+      })().finally(() => {
+        booting = null;
+      });
+      return booting;
+    },
     signedIn(tokens) {
       adopt(tokens);
       tell({ kind: 'signed_in' });

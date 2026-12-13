@@ -5,7 +5,13 @@
 import AxeBuilder from '@axe-core/playwright';
 import { test as base, expect, type Frame, type Page } from '@playwright/test';
 import { NO_CLIENT_STATE, installStorageTrap, unloadAndReadClientState } from './client-state.ts';
-import { judgeCookies, judgeWrites, offOriginAllowed, type VendorProfile } from './vendor-profile.ts';
+import {
+  judgeAppSessionCookies,
+  judgeCookies,
+  judgeWrites,
+  offOriginAllowed,
+  type VendorProfile,
+} from './vendor-profile.ts';
 
 /** A path (exact pathname of the failing resource) or a pattern tested against its full URL. */
 export type HttpErrorTarget = string | RegExp;
@@ -24,6 +30,12 @@ interface Guard {
 interface GuardOptions {
   /** `none` everywhere; the env-gated Stripe spec alone sets `stripe` (support/vendor-profile.ts). */
   readonly vendorProfile: VendorProfile;
+  /**
+   * The student app's host for a signed-in journey (`app.prometheusedu.localhost`), or `null` (default): then the ONE first-party
+   * cookie ADR-S-T7-07 mandates, `__Host-prom_rt` (HttpOnly, Secure, Strict, Path=/, host-only), is accepted on that host and checked
+   * attribute by attribute; every other cookie is judged as before. Storage stays forbidden in every case.
+   */
+  readonly appSession: string | null;
 }
 
 interface ExpectedHttpError {
@@ -115,6 +127,7 @@ const HTTP_ERROR = /^Failed to load resource: the server responded with a status
 
 export const test = base.extend<Guard & GuardOptions & { readonly expectedHttpErrors: ExpectedHttpError[] }>({
   vendorProfile: ['none', { option: true }],
+  appSession: [null, { option: true }],
   // eslint-disable-next-line no-empty-pattern
   expectedHttpErrors: async ({}, use) => {
     await use([]);
@@ -124,7 +137,7 @@ export const test = base.extend<Guard & GuardOptions & { readonly expectedHttpEr
       expectedHttpErrors.push({ status, target });
     });
   },
-  page: async ({ page, expectedHttpErrors, vendorProfile }, use) => {
+  page: async ({ page, expectedHttpErrors, vendorProfile, appSession }, use) => {
     const problems: string[] = [];
     page.on('console', (message) => {
       if (message.type() !== 'error') return;
@@ -171,8 +184,13 @@ export const test = base.extend<Guard & GuardOptions & { readonly expectedHttpEr
         { ...state, writes: writes.failing, cookies: [] },
         'no client storage before consent (also after unload)',
       ).toEqual(NO_CLIENT_STATE);
+      const session =
+        appSession === null
+          ? { rest: state.cookies, problems: [] }
+          : judgeAppSessionCookies(state.cookies, appSession);
+      expect(session.problems, 'the app session cookie is exactly ADR-S-T7-07 __Host-prom_rt').toEqual([]);
       expect(
-        judgeCookies(vendorProfile, state.cookies, {
+        judgeCookies(vendorProfile, session.rest, {
           prometheusHosts: visited.map((o) => new URL(o).hostname),
           nowSeconds: Date.now() / 1000,
         }),

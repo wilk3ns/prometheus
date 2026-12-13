@@ -3206,7 +3206,113 @@ body.rail-collapsed .rail-student-row {
    their routes exist (M-B5 counselor; portal free-text feedback is a CONTRACT_GAP); the mockup draws no disabled state */
 .counselor-input:disabled,
 .counselor-send-btn:disabled,
-.rail-feedback-btn:disabled {
+.rail-feedback-btn:disabled,
+.icon-btn-light:disabled,
+.switch-btn:disabled {
   cursor: not-allowed;
   opacity: 0.55;
+}
+
+/* mockup defect fix: `.portal-toast { display: inline-flex }` overrides the UA `[hidden]` rule, so the mockup's hidden toast still draws an
+   empty Obsidian pill at the bottom of the canvas; hidden means not drawn */
+.portal-toast[hidden] {
+  display: none;
+}
+
+/* the reminders switch is shown on and not operable (no route sets it): it keeps its full colour, only the cursor says so */
+.switch-btn.is-on:disabled {
+  opacity: 1;
+}
+
+/* real routes: the rail items and the mobile Cart pill are links (`<a>`), the mockup's are buttons */
+a.nav-item,
+a.mobile-pill-btn {
+  text-decoration: none;
+}
+
+/* CSP (style-src 'self'): the mockup's inline `style="margin-top:16px;"` under the pre-checkout Applications card */
+.apps-locked-actions {
+  margin-top: 16px;
+}
+
+/* the studio's interim card has no action under its text (the mockup's empty states end in a button) */
+.empty-surface[data-interim] p {
+  margin-bottom: 0;
+}
+
+/* U-T4-1 pending-deletion banner (COPY-U1 text + one-tap cancel): the forgiving-helper's Amber, laid out as a row with its action */
+.deletion-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  margin-bottom: 20px;
+  padding: 12px 14px;
+  line-height: 1.5;
+}
+
+.deletion-banner p {
+  flex: 1 1 320px;
+  margin: 0;
+}
+
+/* Settings, studio-designed rows in the mockup's card language: signed-in devices and account deletion */
+.settings-card + .settings-card {
+  margin-top: 14px;
+}
+
+.settings-card-head .toggle-desc {
+  margin-top: 4px;
+}
+
+.settings-session-list {
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.settings-row .toggle-title {
+  overflow-wrap: anywhere;
+}
+
+/* a row's action keeps its one line (az/ru labels are longer); the text beside it wraps instead */
+.settings-row > .btn-outline-sm {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.settings-current-tag {
+  margin-left: 8px;
+  vertical-align: 1px;
+}
+
+.settings-danger-btn {
+  color: var(--color-crimson-600);
+  border-color: var(--color-crimson-600);
+}
+
+.settings-danger-btn:hover {
+  background: var(--color-crimson-50);
+}
+
+.settings-danger-confirm {
+  border-color: var(--color-crimson-600);
+  background: var(--color-crimson-600);
+}
+
+.settings-danger-confirm:hover {
+  background: var(--color-crimson-600);
+  opacity: 0.9;
+}
+
+.modal-panel .fb-modal-sub {
+  margin: 0 0 18px;
+}
+
+/* a narrow phone: a settings control drops under its text instead of squeezing it */
+@media (max-width: 480px) {
+  .settings-row {
+    flex-wrap: wrap;
+  }
 }

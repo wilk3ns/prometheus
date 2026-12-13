@@ -84,8 +84,11 @@ export async function settle(page: Page): Promise<void> {
       window.scrollTo(0, y);
       await new Promise((r) => setTimeout(r, 40));
     }
+    // only images that are drawn: a lazy image inside a hidden pane (the dashboard's inactive views) never loads, so never decodes
     await Promise.all(
-      [...document.images].filter((img) => !img.complete).map((img) => img.decode().catch(() => undefined)),
+      [...document.images]
+        .filter((img) => !img.complete && img.getClientRects().length > 0)
+        .map((img) => img.decode().catch(() => undefined)),
     );
     window.scrollTo(0, 0);
   });

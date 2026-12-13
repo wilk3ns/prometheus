@@ -19,6 +19,37 @@ export interface GuardCookie {
   readonly domain: string;
   /** Unix seconds; -1 for a session cookie (Playwright's convention). */
   readonly expires: number;
+  readonly path?: string;
+  readonly httpOnly?: boolean;
+  readonly secure?: boolean;
+  readonly sameSite?: 'Strict' | 'Lax' | 'None';
+}
+
+/**
+ * ADR-S-T7-07 (BUILDER-M02B): the ONE cookie the student app's origin may hold, and only after a sign-in: the refresh credential
+ * `__Host-prom_rt`, HttpOnly, Secure, SameSite=Strict, Path=/, host-only on app. (no Domain attribute). The guard's `appSession` option
+ * (signed-in journeys only) accepts exactly this cookie, exactly once, on exactly the app host; anything else is still judged as usual.
+ */
+export const APP_SESSION_COOKIE = '__Host-prom_rt';
+
+export function judgeAppSessionCookies(
+  cookies: readonly GuardCookie[],
+  appHost: string,
+): { readonly rest: readonly GuardCookie[]; readonly problems: readonly string[] } {
+  const session = cookies.filter((c) => c.name === APP_SESSION_COOKIE);
+  const problems: string[] = [];
+  if (session.length > 1) problems.push(`${APP_SESSION_COOKIE} appears ${String(session.length)} times`);
+  for (const c of session) {
+    const wrong = [
+      c.domain !== appHost && `domain ${c.domain} (host-only ${appHost} expected)`,
+      c.path !== '/' && `path ${c.path ?? '?'}`,
+      c.httpOnly !== true && 'not HttpOnly',
+      c.secure !== true && 'not Secure',
+      c.sameSite !== 'Strict' && `SameSite=${c.sameSite ?? '?'}`,
+    ].filter((x): x is string => typeof x === 'string');
+    if (wrong.length > 0) problems.push(`${APP_SESSION_COOKIE}: ${wrong.join(', ')}`);
+  }
+  return { rest: cookies.filter((c) => c.name !== APP_SESSION_COOKIE), problems };
 }
 
 export const STRIPE_EXEMPT_COOKIE = {

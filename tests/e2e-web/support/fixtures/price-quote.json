@@ -1,0 +1,104 @@
+{
+  "T1,T2,T3": {
+    "catalog": "OPTION_C_VAT_INCLUSIVE",
+    "jurisdiction": "AZ",
+    "tier1_kind": "BUNDLE_10",
+    "founding_beta_applied": false,
+    "lines": [
+      {
+        "pricing_tier": "T1",
+        "unit_price_eur_cents": 4900,
+        "tier1_discount_eur_cents": 490,
+        "effective_cash_eur_cents": 4410
+      },
+      {
+        "pricing_tier": "T2",
+        "unit_price_eur_cents": 7200,
+        "tier1_discount_eur_cents": 720,
+        "effective_cash_eur_cents": 6480
+      },
+      {
+        "pricing_tier": "T3",
+        "unit_price_eur_cents": 9500,
+        "tier1_discount_eur_cents": 950,
+        "effective_cash_eur_cents": 8550
+      }
+    ],
+    "list_subtotal_eur_cents": 21600,
+    "tier1_discount_eur_cents": 2160,
+    "gross_eur_cents": 19440,
+    "vat_eur_cents": 0,
+    "net_eur_cents": 19440,
+    "approx_azn": 366,
+    "vat_block_state": "BETA_BANK_WITHHOLDING_NOTICE",
+    "official_portal_fees": {
+      "paid_separately": true
+    }
+  },
+  "T2,T2,T3": {
+    "catalog": "OPTION_C_VAT_INCLUSIVE",
+    "jurisdiction": "AZ",
+    "tier1_kind": "BUNDLE_10",
+    "founding_beta_applied": false,
+    "lines": [
+      {
+        "pricing_tier": "T2",
+        "unit_price_eur_cents": 7200,
+        "tier1_discount_eur_cents": 720,
+        "effective_cash_eur_cents": 6480
+      },
+      {
+        "pricing_tier": "T2",
+        "unit_price_eur_cents": 7200,
+        "tier1_discount_eur_cents": 720,
+        "effective_cash_eur_cents": 6480
+      },
+      {
+        "pricing_tier": "T3",
+        "unit_price_eur_cents": 9500,
+        "tier1_discount_eur_cents": 950,
+        "effective_cash_eur_cents": 8550
+      }
+    ],
+    "list_subtotal_eur_cents": 23900,
+    "tier1_discount_eur_cents": 2390,
+    "gross_eur_cents": 21510,
+    "vat_eur_cents": 0,
+    "net_eur_cents": 21510,
+    "approx_azn": 405,
+    "vat_block_state": "BETA_BANK_WITHHOLDING_NOTICE",
+    "official_portal_fees": {
+      "paid_separately": true
+    }
+  },
+  "T2,T2": {
+    "catalog": "OPTION_C_VAT_INCLUSIVE",
+    "jurisdiction": "AZ",
+    "tier1_kind": "NONE",
+    "founding_beta_applied": false,
+    "lines": [
+      {
+        "pricing_tier": "T2",
+        "unit_price_eur_cents": 7200,
+        "tier1_discount_eur_cents": 0,
+        "effective_cash_eur_cents": 7200
+      },
+      {
+        "pricing_tier": "T2",
+        "unit_price_eur_cents": 7200,
+        "tier1_discount_eur_cents": 0,
+        "effective_cash_eur_cents": 7200
+      }
+    ],
+    "list_subtotal_eur_cents": 14400,
+    "tier1_discount_eur_cents": 0,
+    "gross_eur_cents": 14400,
+    "vat_eur_cents": 0,
+    "net_eur_cents": 14400,
+    "approx_azn": 271,
+    "vat_block_state": "BETA_BANK_WITHHOLDING_NOTICE",
+    "official_portal_fees": {
+      "paid_separately": true
+    }
+  }
+}

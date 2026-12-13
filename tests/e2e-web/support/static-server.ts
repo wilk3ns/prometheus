@@ -22,13 +22,17 @@ const TYPES: Record<string, string> = {
   '.json': 'application/json',
 };
 
-const [dirArg, portArg, profileArg, spaArg] = process.argv.slice(2);
+const [dirArg, portArg, profileArg, spaArg, appArg] = process.argv.slice(2);
+// T7 M-B1: the student app boots with `GET /api/v1/auth/session` (BUILDER R1 hardening). Its build is served here without a core, so the
+// probe answers what core answers a browser without a session cookie: `{ "signed_in": false }` (contracts SessionProbeResponse). Every
+// other API path stays a 404 the guard fails on.
+const appSignedOut = appArg === 'app-signed-out';
 if (
   dirArg === undefined ||
   portArg === undefined ||
   (profileArg !== 'strict' && profileArg !== 'astro-hashed' && profileArg !== 'pay-prod')
 )
-  throw new Error('usage: static-server.ts <dir> <port> <strict|astro-hashed|pay-prod> [spa]');
+  throw new Error('usage: static-server.ts <dir> <port> <strict|astro-hashed|pay-prod> [spa] [app-signed-out]');
 
 // files are read per request: the P-2 negative-control server may start while the probe build is still being written
 const root = resolve(dirArg);
@@ -42,6 +46,17 @@ const policy =
 const permissions =
   profileArg === 'pay-prod' ? { 'Permissions-Policy': permissionsPolicyFor('pay', 'prod') } : {};
 const spa = spaArg === 'spa';
+const PRICE_QUOTE_PATH = '/api/v1/public/price-quote';
+const priceQuotes = JSON.parse(
+  readFileSync(new URL('./fixtures/price-quote.json', import.meta.url), 'utf8'),
+) as Record<string, unknown>;
+const MIN_CART_PROBLEM = {
+  type: 'about:blank',
+  title: 'MIN_CART_2_APPS_115_EUR',
+  status: 422,
+  code: 'MIN_CART_2_APPS_115_EUR',
+  trace_id: 'static-server',
+};
 
 function resolveFile(urlPath: string): string | null {
   const target = normalize(join(root, decodeURIComponent(urlPath)));
@@ -72,6 +87,23 @@ createServer((request, response) => {
     response
       .writeHead(200, { ...headers, ...cookie, 'Content-Type': 'text/plain; charset=utf-8' })
       .end('guard');
+    return;
+  }
+  // T7 M-B1: the landing's price slots read `GET /api/v1/public/price-quote` (same origin). The public build is served here without a
+  // core, so the three carts it asks for are answered from responses recorded from a real core (support/fixtures/price-quote.json,
+  // `node --import tsx support/price-quote-record.ts`); any other cart is the core's own 422.
+  if (appSignedOut && path === '/api/v1/auth/session') {
+    response
+      .writeHead(200, { ...headers, 'Content-Type': 'application/json' })
+      .end(JSON.stringify({ signed_in: false }));
+    return;
+  }
+  if (profileArg === 'astro-hashed' && path === PRICE_QUOTE_PATH) {
+    const tiers = new URL(request.url ?? '/', 'http://probe').searchParams.get('tiers') ?? '';
+    const recorded = priceQuotes[tiers];
+    response
+      .writeHead(recorded === undefined ? 422 : 200, { ...headers, 'Content-Type': 'application/json' })
+      .end(JSON.stringify(recorded ?? MIN_CART_PROBLEM));
     return;
   }
   if (file === null) {

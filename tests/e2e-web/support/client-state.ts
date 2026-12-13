@@ -186,6 +186,10 @@ export async function unloadAndReadClientState(
     name: c.name,
     domain: c.domain,
     expires: c.expires,
+    path: c.path,
+    httpOnly: c.httpOnly,
+    secure: c.secure,
+    sameSite: c.sameSite,
   }));
   return { writes: [...new Set([...live, ...unloadReported])], ...total, cookies };
 }

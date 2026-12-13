@@ -38,6 +38,12 @@ export const MOCKUP_DASHBOARD_KEYS = [
   'checkout.sub',
   'apps.kicker',
   'apps.title',
+  'checkout.emptyTitle',
+  'checkout.emptyDesc',
+  'checkout.backToMatches',
+  'apps.prePayTitle',
+  'apps.prePayDesc',
+  'apps.goCheckout',
   'refer.kicker',
   'refer.title',
   'refer.sub',
@@ -85,6 +91,14 @@ export const MOCKUP_DASHBOARD: Readonly<Record<UiLocale, Readonly<Record<MockupD
       'Zero hidden commission. Official university portal fees are paid directly by you later — €0 collected by Prometheus.',
     'apps.kicker': 'STAGE 4 · VERIFIED WIKI CHECKLISTS',
     'apps.title': 'Applications',
+    'checkout.emptyTitle': 'Your shortlist is empty',
+    'checkout.emptyDesc':
+      'Select one or more verified universities from Matches to calculate your flat filing fee and unlock Stage 4 checklists.',
+    'checkout.backToMatches': 'Browse Verified Matches',
+    'apps.prePayTitle': 'Stage 4 blueprints compile automatically after checkout',
+    'apps.prePayDesc':
+      'Once you complete checkout, each university in your shortlist unlocks a live DEEP VERIFIED document checklist, legalization order (Apostille / CIMEA / NAWA), and direct official portal walkthrough.',
+    'apps.goCheckout': 'Go to Shortlist & Pay',
     'refer.kicker': 'APPLICANT CREDIT LEDGER',
     'refer.title': 'Refer & Earn €20 / €25',
     'refer.sub':
@@ -130,6 +144,14 @@ export const MOCKUP_DASHBOARD: Readonly<Record<UiLocale, Readonly<Record<MockupD
       'Gizli komissiya yoxdur. Rəsmi universitet portal haqlarını sonra özün birbaşa ödəyirsən — Prometheus €0 tutur.',
     'apps.kicker': 'MƏRHƏLƏ 4 · TƏSDİQLƏNMİŞ SƏNƏD SİYAHILARI',
     'apps.title': 'Müraciətlər',
+    'checkout.emptyTitle': 'Seçilmiş siyahın boşdur',
+    'checkout.emptyDesc':
+      'Sabit xidmət haqqını hesablamaq və Mərhələ 4 sənəd siyahılarını açmaq üçün Uyğunluqlar bölməsindən universitet seç.',
+    'checkout.backToMatches': 'Uyğun universitetlərə bax',
+    'apps.prePayTitle': 'Mərhələ 4 sənəd siyahıları ödənişdən sonra avtomatik hazırlanır',
+    'apps.prePayDesc':
+      'Ödəniş tamamlanan kimi seçdiyin hər universitet üçün DEEP VERIFIED sənəd siyahısı, leqallaşdırma ardıcıllığı (Apostil / CIMEA / NAWA) və rəsmi portal təlimatı açılır.',
+    'apps.goCheckout': 'Siyahı və Ödənişə keç',
     'refer.kicker': 'TƏLƏBƏ KREDİT BALANSI',
     'refer.title': 'Dəvət et və €20 / €25 qazan',
     'refer.sub':
@@ -175,6 +197,14 @@ export const MOCKUP_DASHBOARD: Readonly<Record<UiLocale, Readonly<Record<MockupD
       '0% скрытых комиссий. Официальные сборы порталов вузов ты оплачиваешь напрямую позже — Prometheus берёт €0.',
     'apps.kicker': 'ЭТАП 4 · ПРОВЕРЕННЫЕ ЧЕК-ЛИСТЫ',
     'apps.title': 'Заявки',
+    'checkout.emptyTitle': 'Список подачи пуст',
+    'checkout.emptyDesc':
+      'Выбери один или несколько проверенных вузов в Подборке, чтобы рассчитать фиксированный сбор и открыть чек-листы Этапа 4.',
+    'checkout.backToMatches': 'К проверенным вузам',
+    'apps.prePayTitle': 'Чек-листы Этапа 4 собираются автоматически после оплаты',
+    'apps.prePayDesc':
+      'Сразу после оплаты каждый выбранный вуз откроет проверенный список документов (DEEP VERIFIED), порядок легализации (Апостиль / CIMEA / NAWA) и инструкцию по официальному порталу.',
+    'apps.goCheckout': 'Перейти к Выбору и Оплате',
     'refer.kicker': 'БОНУСНЫЙ БАЛАНС АБИТУРИЕНТА',
     'refer.title': 'Пригласи и получи €20 / €25',
     'refer.sub':

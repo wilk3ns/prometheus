@@ -2,6 +2,8 @@ import { signal } from '@preact/signals';
 import { isUiLocale, type UiLocale } from '@prometheus/ui-tokens/locale';
 
 export const LOCALES = ['az', 'ru', 'en'] as const;
+/** The mockups' own order of their language buttons (landing header, sign-in, portal rail, Settings): EN, AZ, RU. */
+export const LANGUAGE_BUTTON_ORDER = ['en', 'az', 'ru'] as const;
 export type Locale = UiLocale;
 
 /**
