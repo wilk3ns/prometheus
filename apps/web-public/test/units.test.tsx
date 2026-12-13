@@ -1,7 +1,7 @@
 import { render } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { inline, safeHttpsHref } from '../src/content/inline.js';
-import { takeFragmentToken } from '../src/islands/fragment-token.js';
+import { carryTokenAcrossLanguageLinks, takeFragmentToken } from '../src/islands/fragment-token.js';
 import { alternates, appHref, localePath } from '../src/routing.js';
 import { watchEngagement } from '../src/scripts/engagement.js';
 
@@ -180,5 +180,39 @@ describe('landing_engaged_10s (docs/12 AET)', () => {
     stop();
     run(20_000);
     expect(onEngaged).not.toHaveBeenCalled();
+  });
+});
+
+describe('mailbox views: the language switch keeps the action token (R3b N-5)', () => {
+  it('carries the held token as the next fragment on same-origin language links only, and stops once it is spent', () => {
+    for (const [id, hreflang, href] of [
+      ['ru', 'ru', '/ru/unsubscribe/'],
+      ['ext', 'en', 'https://evil.example/en/'],
+      ['other', null, '/ru/terms/'],
+    ] as const) {
+      const a = document.createElement('a');
+      a.id = id;
+      a.href = href;
+      a.setAttribute('href', href);
+      if (hreflang !== null) a.hreflang = hreflang;
+      a.textContent = id;
+      document.body.append(a);
+    }
+    let token: string | null = 'eyJhIjoiMSJ9.c2ln';
+    const detach = carryTokenAcrossLanguageLinks('u', () => token, document, location.origin);
+    const click = (id: string): string => {
+      const a = document.getElementById(id) as HTMLAnchorElement;
+      a.addEventListener('click', (e) => e.preventDefault(), { once: true });
+      a.click();
+      return a.getAttribute('href') ?? '';
+    };
+    expect(new URL(click('ru')).hash).toBe('#u=eyJhIjoiMSJ9.c2ln');
+    expect(new URL(click('ru')).search).toBe('');
+    expect(click('ext')).toBe('https://evil.example/en/');
+    expect(click('other')).toBe('/ru/terms/');
+    token = null;
+    document.getElementById('ru')?.setAttribute('href', '/ru/unsubscribe/');
+    expect(click('ru')).toBe('/ru/unsubscribe/');
+    detach();
   });
 });

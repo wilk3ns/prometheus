@@ -7,7 +7,7 @@ import { problemMessage, type FailureLike } from '@prometheus/ui-tokens/problem'
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { SUPPORT_EMAIL } from '../config';
-import { MOCKUP_PAY } from '../mockup/pay-copy';
+import { PAY_TEXT } from '../mockup/pay-founder-copy';
 import type { PayApi, PayOrder } from './api';
 import { parseTotals } from './api';
 import type { PayCapability } from './capability';
@@ -143,7 +143,7 @@ export function PayApp(props: PayAppProps) {
   }
 
   useEffect(() => {
-    document.title = MOCKUP_PAY[locale].pageTitle;
+    document.title = PAY_TEXT[locale].pageTitle;
   }, [locale]);
 
   return (
@@ -370,7 +370,7 @@ function Checkout(p: {
   readonly onDone: (outcome: Done) => void;
 }) {
   const { order, locale, props } = p;
-  const m = MOCKUP_PAY[locale];
+  const m = PAY_TEXT[locale];
   const ui = PAY_UI[locale];
   const [order0, setOrder] = useState(order);
   const [ticks, setTicks] = useState<Ticks>({});
@@ -782,7 +782,7 @@ function DeclineSheet(props: {
   readonly onRetry: () => void;
   readonly onOtherCard: () => void;
 }) {
-  const m = MOCKUP_PAY[props.locale];
+  const m = PAY_TEXT[props.locale];
   const ui = PAY_UI[props.locale];
   const panel = useRef<HTMLDivElement>(null);
   const close = useRef<HTMLButtonElement>(null);
@@ -811,7 +811,13 @@ function DeclineSheet(props: {
       }
     };
     document.addEventListener('keydown', keydown);
-    return () => document.removeEventListener('keydown', keydown);
+    // R3b N-6: the page behind the sheet does not scroll while it is open (CSSOM, not a style attribute: CSP style-src 'self')
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.removeEventListener('keydown', keydown);
+      document.body.style.overflow = overflow;
+    };
   }, []);
 
   return (
@@ -880,7 +886,7 @@ function PaidView(props: {
   readonly locale: UiLocale;
   readonly children?: ComponentChildren;
 }) {
-  const m = MOCKUP_PAY[props.locale];
+  const m = PAY_TEXT[props.locale];
   const ui = PAY_UI[props.locale];
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -943,7 +949,7 @@ function Settled(props: {
   readonly backoffMs: readonly number[];
   readonly onNotCompleted: () => void;
 }) {
-  const m = MOCKUP_PAY[props.locale];
+  const m = PAY_TEXT[props.locale];
   const ui = PAY_UI[props.locale];
   const [serverPaid, setServerPaid] = useState(false);
   const notCompleted = useRef(props.onNotCompleted);

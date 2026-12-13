@@ -1,9 +1,9 @@
 // Failing controls of scripts/fitness/web-surfaces.mjs: a scratch tree shaped like the repository, one violation per rule.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { scan } from '../../../scripts/fitness/web-surfaces.mjs';
+import { pendingMarkers, scan } from '../../../scripts/fitness/web-surfaces.mjs';
 
 const ROOT = join(import.meta.dirname, '../../..');
 const scratch = mkdtempSync(join(tmpdir(), 'web-fitness-'));
@@ -111,4 +111,57 @@ describe('web-surfaces fitness', () => {
   it('the real repository (sources and whatever is built) has 0 violations', () => {
     expect(scan(ROOT)).toEqual([]);
   });
+});
+
+// R3b M-2: release-pending markers ship in local builds (listed) and fail the release gate; a page without one passes it
+describe('release gate: release-pending markers', () => {
+  const tree = mkdtempSync(join(tmpdir(), 'web-release-'));
+  afterAll(() => rmSync(tree, { recursive: true, force: true }));
+  const write = (file: string, text: string) => {
+    mkdirSync(dirname(join(tree, file)), { recursive: true });
+    writeFileSync(join(tree, file), text);
+  };
+  write(
+    'apps/web-public/dist/client/en/index.html',
+    '<section data-copy-pending="testimonials"><p data-copy-pending="refund">x</p></section>',
+  );
+  write('apps/web-public/dist/client/en/terms/index.html', '<article data-legal-pending="terms">x</article>');
+  write('apps/web-public/dist/client/_astro/pay.js', 'h("section",{"data-legal-pending":"reassurance"})');
+  write('apps/web-public/dist/client/en/wiki-free/index.html', '<p>no marker</p>');
+
+  it('lists every marker in HTML and in built islands', () => {
+    expect(pendingMarkers(tree)).toEqual([
+      'apps/web-public/dist/client/_astro/pay.js data-legal-pending=reassurance',
+      'apps/web-public/dist/client/en/index.html data-copy-pending=refund',
+      'apps/web-public/dist/client/en/index.html data-copy-pending=testimonials',
+      'apps/web-public/dist/client/en/terms/index.html data-legal-pending=terms',
+    ]);
+  });
+
+  it('only a release run fails on them (failing control)', () => {
+    expect(scan(tree).filter((v) => v.rule === 'release-pending')).toEqual([]);
+    expect(
+      scan(tree, { release: true })
+        .filter((v) => v.rule === 'release-pending')
+        .map((v) => v.file),
+    ).toEqual([
+      'apps/web-public/dist/client/_astro/pay.js',
+      'apps/web-public/dist/client/en/index.html',
+      'apps/web-public/dist/client/en/index.html',
+      'apps/web-public/dist/client/en/terms/index.html',
+    ]);
+  });
+
+  it.skipIf(!existsSync(join(ROOT, 'apps/web-public/dist/client/en/index.html')))(
+    'the current apex build carries the landing copy markers (needs `pnpm build`)',
+    () => {
+      const markers = pendingMarkers(ROOT).filter((m) =>
+        m.startsWith('apps/web-public/dist/client/en/index.html'),
+      );
+      expect(markers.map((m) => m.split(' ')[1])).toEqual([
+        'data-copy-pending=refund',
+        'data-copy-pending=testimonials',
+      ]);
+    },
+  );
 });

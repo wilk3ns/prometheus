@@ -11,7 +11,7 @@ import {
 import type { UiLocale } from '@prometheus/ui-tokens/primitives';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { SUPPORT_EMAIL } from '../config';
-import { MOCKUP_PAY } from '../mockup/pay-copy';
+import { PAY_TEXT } from '../mockup/pay-founder-copy';
 
 /**
  * The Parent Post-Checkout Pulse (docs/11 §2.1 S3), ported from vault mockup/pay.html + pay.js @ 48798e0 (`.parent-pulse-card`, layer 1
@@ -38,7 +38,7 @@ const BUTTON_IDS: Readonly<Record<Scale, string>> = {
 type Phase = 'asking' | 'sending' | 'saved' | 'gone';
 
 export function Pulse({ api, locale }: { readonly api: ParentPulseApi; readonly locale: UiLocale }) {
-  const m = MOCKUP_PAY[locale];
+  const m = PAY_TEXT[locale];
   const ui = UI[locale].parent;
   const [phase, setPhase] = useState<Phase>('asking');
   const [rating, setRating] = useState<Scale | null>(null);

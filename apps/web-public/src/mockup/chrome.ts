@@ -37,6 +37,11 @@ export function initDrawer(): void {
   });
   for (const link of drawer.querySelectorAll('.drawer-link'))
     link.addEventListener('click', () => closeDrawer(false));
+  // R3b N-6: above 960 px the header nav replaces the drawer (landing.css), so a drawer left open by a widening viewport closes
+  const wide = window.matchMedia('(min-width: 961px)');
+  wide.addEventListener('change', (event) => {
+    if (event.matches) closeDrawer(false);
+  });
 
   document.addEventListener('keydown', (event) => {
     if (drawer.hidden) return;

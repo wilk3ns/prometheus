@@ -110,6 +110,28 @@ describe('ported mockup stylesheet: colours are brand tokens', () => {
 });
 
 // T7 M-A3R: the pay. sheet and text, the same proof as the landing's (no block of pay.css is left out)
+// R3b N-2: pages.css (the DERIVED legal/mailbox sheet) sits in the stylelint-exempt mockup/ path, so the same colour gate covers it, with
+// NO off-token allowance, plus named colours (which `colours` cannot see)
+const PAGES_SHEET = join(ROOT, 'apps/web-public/src/mockup/pages.css');
+const NAMED_COLOUR =
+  /:\s*[^;{}]*\b(white|black|red|green|blue|gray|grey|orange|yellow|purple|pink|brown|silver|navy|teal|maroon)\b(?![-\w])/i;
+
+describe('derived pages.css: colours are brand tokens', () => {
+  const tokens = new Set(colours(readFileSync(TOKENS, 'utf8')).map(([value]) => value));
+  const css = readFileSync(PAGES_SHEET, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+
+  it('has no colour literal outside the brand tokens and no named colour', () => {
+    expect(colours(css).filter(([value]) => !tokens.has(value))).toEqual([]);
+    expect(css.split('\n').filter((line) => NAMED_COLOUR.test(line))).toEqual([]);
+  });
+
+  it('failing control: a raw colour and a named colour are both caught', () => {
+    expect(colours('a{color:#123456}').filter(([value]) => !tokens.has(value))).toHaveLength(1);
+    expect(NAMED_COLOUR.test('a { color: white; }')).toBe(true);
+    expect(NAMED_COLOUR.test('a { white-space: normal; }')).toBe(false);
+  });
+});
+
 const PAY_SHEET = join(ROOT, 'apps/web-public/src/mockup/pay.css');
 /** pay.css colours that are not a brand token (reported in the M-A3R hand-back; kept because the design is binding). */
 const PAY_OFF_TOKEN = ['#111111', '#A7F3D0', '#CEC6BA', '#FDE68A'];

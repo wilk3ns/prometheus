@@ -64,7 +64,7 @@ export const FOUNDER_LINES: readonly FounderLine[] = [
     path: 'copy.how.details.3.lead',
     text: {
       en: 'Agencies take your applications out of your hands. Your counselor walks you through each official portal — what to enter, which file goes where.',
-      az: 'Agentliklər müraciəti özündə saxlayır. Məsləhətçin portalda yanında işləyir — nə yazmalı, hansı fayl hara, son klik tam səndə.',
+      az: 'Agentliklər müraciəti özündə saxlayır. Məsləhətçin portalı addım-addım izah edir — nə yazmalı, hansı fayl hara, son klik tam səndə.',
       ru: 'Агентства забирают подачу себе. Консультант ведёт тебя по каждому официальному порталу — что вписать и какой файл куда.',
     },
   },
@@ -152,7 +152,7 @@ export const FOUNDER_LINES: readonly FounderLine[] = [
     path: 'copy.faq.a5',
     text: {
       en: 'Yes. Once you pick your universities, you get one clear checkout link to send to your parent in any messenger. Your parent sees the exact list and pays securely from their own phone in seconds.',
-      az: 'Bəli. Universitetlərini seçdikdən sonra valideyninə istənilən messencerlə və ya e-poçtla göndərə biləcəyin təhlükəsiz ödəniş linki alırsan. Valideynin dəqiq siyahını görür və saniyələr içində təhlükəsiz ödəyir.',
+      az: 'Bəli. Universitetlərini seçdikdən sonra valideyninə istənilən messencerlə göndərə biləcəyin təhlükəsiz ödəniş linki alırsan. Valideynin dəqiq siyahını görür və saniyələr içində təhlükəsiz ödəyir.',
       ru: 'Да. Выбрав вузы, ты получаешь ссылку на оплату — отправь её родителю в любом мессенджере. Родитель увидит точный список и безопасно оплатит за пару секунд.',
     },
   },

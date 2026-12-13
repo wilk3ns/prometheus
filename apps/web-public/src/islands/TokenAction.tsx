@@ -3,7 +3,7 @@ import type { UiLocale } from '@prometheus/ui-tokens/primitives';
 import { problemMessage } from '@prometheus/ui-tokens/problem';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { takeFragmentToken } from './fragment-token';
+import { carryTokenAcrossLanguageLinks, takeFragmentToken } from './fragment-token';
 
 /**
  * The shared state machine of the two 1-tap mailbox views (unsubscribe, reminder mute): read the fragment token, wait for the person's
@@ -49,6 +49,8 @@ export function TokenAction(props: TokenActionProps) {
       token.current = read.token;
       setState({ kind: 'ready' });
     } else setState({ kind: read.kind === 'missing' ? 'incomplete' : 'invalid' });
+    // a language switch keeps the action (R3b N-5): the token rides the next URL's fragment, from this closure only
+    return carryTokenAcrossLanguageLinks(fragmentKey, () => token.current);
   }, [fragmentKey]);
 
   // move focus to the outcome so a keyboard or screen-reader user lands on what happened

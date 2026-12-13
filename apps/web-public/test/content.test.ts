@@ -4,18 +4,20 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { IMPRINT_LINES, IMPRINT_PENDING, LEGAL_DOCUMENTS_PENDING } from '../src/content/legal.js';
-import { NAV, TAGLINE } from '../src/content/marketing.js';
+import { NAV } from '../src/content/marketing.js';
 import { UI } from '../src/content/ui.js';
 import { landingChat, landingDemo, landingText } from '../src/mockup/content.js';
 import { DEMO_RAIL_TITLE, FOUNDER_LINES } from '../src/mockup/founder-copy.js';
 import { HERO_CHAT_FLOWS, MOCKUP_COPY, STEP_DEMO_COPY } from '../src/mockup/copy.js';
+import { MOCKUP_PAY } from '../src/mockup/pay-copy.js';
+import { PAY_FOUNDER_LINES, PAY_TEXT } from '../src/mockup/pay-founder-copy.js';
+import { PAY_UI } from '../src/pay/copy.js';
 
 const VAULT = process.env['PROMETHEUS_VAULT_DIR'];
 const hasVault = VAULT !== undefined && existsSync(join(VAULT, 'marketing'));
 
 /** Every marketing/04 string the site renders, per locale. */
 const shipped = (locale: (typeof LOCALES)[number]): string[] => [
-  TAGLINE[locale],
   NAV[locale].pricing,
   NAV[locale].faq,
   NAV[locale].signIn,
@@ -205,5 +207,56 @@ describe('UI microcopy (ADR-S-T7-17 parity)', () => {
       'msg.portal_mute.just_mute',
     ])
       expect(ENTRIES[key]).toBeDefined();
+  });
+});
+
+/**
+ * Founder decision 2026-12-15 "Telegram only (no WhatsApp anywhere)": no string rendered on the landing or on pay. names WhatsApp, in
+ * any locale or script. Rendered = the landing text (mockup + founder lines), the site UI microcopy, the pay. text (mockup + founder
+ * lines + pay. UI), and the COPY-U1 families these two surfaces render (`checkout.*`, `parent.*`, `footer.*`, `msg.*`).
+ */
+const WHATSAPP = /wh?ats\s*-?\s*app|vatsap|в[оа]тс[ао]?п|уотсап/i;
+
+describe('Telegram only (founder decision 2026-12-15)', () => {
+  const surfaceTexts = (locale: (typeof LOCALES)[number]): [string, string][] => [
+    ...renderedTexts(locale),
+    ...strings(UI[locale], 'ui'),
+    ...strings(PAY_TEXT[locale], 'pay'),
+    ...strings(PAY_UI[locale], 'payUi'),
+    ...Object.entries(ENTRIES)
+      .filter(([key]) => /^(checkout|parent|footer|msg)\./.test(key))
+      .map(([key, entry]): [string, string] => [key, entry.text[locale]]),
+  ];
+
+  it('no rendered landing or pay. string names WhatsApp, in az, ru or en', () => {
+    for (const locale of LOCALES) {
+      const texts = surfaceTexts(locale);
+      expect(texts.length).toBeGreaterThan(150);
+      expect(
+        texts.filter(([, text]) => WHATSAPP.test(text)),
+        locale,
+      ).toEqual([]);
+    }
+  });
+
+  it('failing control: the detector catches every spelling, and the mockup text it replaced', () => {
+    for (const bad of [
+      'WhatsApp',
+      'whatsapp',
+      'Whats App',
+      'WHATSAPP-da',
+      'Вотсап',
+      'в ватсап',
+      'WhatsApp-da cavab verir',
+    ])
+      expect(WHATSAPP.test(bad), bad).toBe(true);
+    for (const good of ['Telegram', 'e-poçt', 'по e-mail', 'what applies'])
+      expect(WHATSAPP.test(good), good).toBe(false);
+    for (const locale of LOCALES) {
+      expect(WHATSAPP.test(MOCKUP_PAY[locale].conciergeDesc), `${locale} mockup concierge`).toBe(true);
+      expect(WHATSAPP.test(MOCKUP_PAY[locale].pulseSavedIssue), `${locale} mockup pulse line`).toBe(true);
+      // every replaced slot is replaced in every locale
+      expect(Object.keys(PAY_FOUNDER_LINES[locale]).sort()).toEqual(['conciergeDesc', 'pulseSavedIssue']);
+    }
   });
 });

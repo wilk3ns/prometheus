@@ -49,6 +49,8 @@ function initDualState(): void {
       const active = pill.dataset['dualState'] === state;
       pill.classList.toggle('is-active', active);
       pill.setAttribute('aria-selected', String(active));
+      // a11y (R3b N-3): roving tabindex, the selected tab is the one tab stop
+      pill.tabIndex = active ? 0 : -1;
     }
     if (animate && card !== null) {
       card.classList.add('is-swapping');
@@ -59,13 +61,39 @@ function initDualState(): void {
     } else write();
   };
 
-  for (const pill of pills)
-    pill.addEventListener('click', () => {
-      const next = pill.dataset['dualState'];
-      if (next === undefined || next === state) return;
-      state = next;
-      render(true);
+  const select = (pill: HTMLButtonElement): void => {
+    const next = pill.dataset['dualState'];
+    if (next === undefined || next === state) return;
+    state = next;
+    render(true);
+  };
+
+  for (const [index, pill] of pills.entries()) {
+    pill.addEventListener('click', () => select(pill));
+    // a11y (R3b N-3, WAI-ARIA tabs): Left/Right wrap, Home/End jump; focus follows and the tab activates (as a click does)
+    pill.addEventListener('keydown', (event) => {
+      const last = pills.length - 1;
+      const target =
+        event.key === 'ArrowRight'
+          ? index === last
+            ? 0
+            : index + 1
+          : event.key === 'ArrowLeft'
+            ? index === 0
+              ? last
+              : index - 1
+            : event.key === 'Home'
+              ? 0
+              : event.key === 'End'
+                ? last
+                : undefined;
+      const next = target === undefined ? undefined : pills[target];
+      if (next === undefined) return;
+      event.preventDefault();
+      next.focus();
+      select(next);
     });
+  }
 }
 
 /* ROLEO-STYLE STAGGERED UNIVERSITY LOGO ROTATION (18 logos across 6 slots) */

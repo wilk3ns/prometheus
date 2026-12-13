@@ -11,10 +11,13 @@
 //                     app./ops. (a read that only feeds scroll restoration, which both routers keep off), at most once per chunk;
 //                     never on pay./apex. The runtime proof that scroll restoration stays off is the P-1 failing control.
 //   sourcemap-in-prod a source map (or a sourceMappingURL to one) in a deployable build: maps never sit in a served root
+//   release-pending   (release mode only: `--release` or RELEASE_GATE=1) a release-pending marker in a deployable build:
+//                     `data-legal-pending` (legal text not issued yet) or `data-copy-pending` (landing copy the owning team must
+//                     replace: refund promises vs FO-T6-1, sample testimonials; R3b M-2). Normal lint lists them, a release refuses them.
 //   vendor-profile    the e2e guard's `vendorProfile` option outside support/guard.ts, support/vendor-profile.ts and specs/stripe/**
 //                     (ADR-S-T7-21 (b): the Stripe cookie/request exemptions exist only in the env-gated Stripe spec)
 //
-//   node scripts/fitness/web-surfaces.mjs [root]      root defaults to the repository root
+//   node scripts/fitness/web-surfaces.mjs [root] [--release]      root defaults to the repository root
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -51,6 +54,8 @@ const CLIENT_STORAGE =
 const TANSTACK_SCROLL_PROBE =
   /function [\w$]+\(\)\{try\{return sessionStorage\}catch\{return\}\}var [\w$]+=`tsr-scroll-restoration-v1_3`/g;
 const SOURCEMAP = /\.map$|sourceMappingURL=/;
+/** the release-pending markers (R3b M-2): an attribute in built HTML (`data-x-pending="id"`) or in a built island (`"data-x-pending":"id"`) */
+const PENDING_MARKER = /\bdata-(legal|copy)-pending"?\s*[=:]\s*"([^"]*)"/g;
 
 /** @returns {string[]} posix paths (relative to root) of every scannable file under `entries` */
 function listFiles(root, entries) {
@@ -64,8 +69,18 @@ function listFiles(root, entries) {
   return out;
 }
 
-/** @returns {{ file: string, rule: string }[]} */
-export function scan(root) {
+/** @returns {string[]} every release-pending marker in the deployable builds, as `<file> data-<kind>-pending=<id>`, sorted */
+export function pendingMarkers(root) {
+  const found = new Set();
+  for (const file of listFiles(root, DIST_DIRS))
+    if (/\.(html|js)$/.test(file))
+      for (const m of readFileSync(join(root, file), 'utf8').matchAll(PENDING_MARKER))
+        found.add(`${file} data-${m[1]}-pending=${m[2]}`);
+  return [...found].sort();
+}
+
+/** @param {string} root @param {{ release?: boolean }} [options] @returns {{ file: string, rule: string }[]} */
+export function scan(root, options = {}) {
   const violations = [];
   const flag = (file, rule) => violations.push({ file, rule });
   for (const file of listFiles(root, SOURCE_DIRS)) {
@@ -101,17 +116,25 @@ export function scan(root) {
         flag(file, 'client-storage');
     }
   }
+  if (options.release === true)
+    for (const marker of pendingMarkers(root)) flag(marker.split(' ')[0] ?? marker, 'release-pending');
   return violations;
 }
 
 const here = fileURLToPath(import.meta.url);
 if (process.argv[1] && join(process.argv[1]) === here) {
-  const root = process.argv[2] ?? join(dirname(here), '../..');
-  const violations = scan(root);
+  const args = process.argv.slice(2);
+  const release = args.includes('--release') || process.env.RELEASE_GATE === '1';
+  const root = args.find((a) => !a.startsWith('--')) ?? join(dirname(here), '../..');
+  const violations = scan(root, { release });
   if (violations.length > 0) {
     console.error('web-surfaces fitness FAILED:');
     for (const { file, rule } of violations) console.error(`  ${rule}: ${file}`);
     process.exit(1);
   }
   console.log('web-surfaces fitness: 0 violations');
+  const pending = pendingMarkers(root);
+  // outside a release the markers are listed, so nobody forgets what the release gate will refuse
+  if (!release && pending.length > 0)
+    console.log(`release-pending markers (a release refuses them): ${String(pending.length)}`);
 }

@@ -288,3 +288,57 @@ test.describe('1-tap portal reminder mute (POST /api/v1/public/reminders/mute)',
     await expect(page.getByRole('group').getByRole('button')).toHaveCount(3);
   });
 });
+
+// R3b fixes (N-3, N-5, N-6) in a real browser
+test.describe('R3b: tabs, mailbox language switch, drawer', () => {
+  test('the readiness tabs: one tab stop, arrow keys move and select', async ({ page }) => {
+    await page.goto(url(PORT.public, '/en/'));
+    const tabs = page.locator('.state-toggle [role="tab"]');
+    await expect(tabs.nth(1)).toHaveAttribute('tabindex', '-1');
+    await tabs.nth(0).focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(tabs.nth(1)).toBeFocused();
+    await expect(tabs.nth(1)).toHaveAttribute('aria-selected', 'true');
+    await expect(tabs.nth(1)).toHaveAttribute('tabindex', '0');
+    await expect(tabs.nth(0)).toHaveAttribute('tabindex', '-1');
+    await expect(page.locator('#dualTitle')).toHaveText('…or ready to apply now.');
+    await page.keyboard.press('ArrowRight');
+    await expect(tabs.nth(0)).toBeFocused();
+    await expect(tabs.nth(0)).toHaveAttribute('aria-selected', 'true');
+    for (const tab of await tabs.all())
+      expect((await tab.getAttribute('aria-controls'))?.split(' ')).toEqual([
+        'dualMatchCard',
+        'dualTitle',
+        'dualSub',
+      ]);
+  });
+
+  test('switching language on the unsubscribe view keeps the action (the token rides the fragment, then is scrubbed)', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(url(PORT.public, `/en/unsubscribe/#u=${TOKEN}`));
+    await expect(
+      page
+        .getByRole('button')
+        .filter({ hasText: /unsubscribe/i })
+        .first(),
+    ).toBeVisible();
+    await page.locator('.header-nav a.lang-btn[hreflang="ru"]').click();
+    await expect(page).toHaveURL(url(PORT.public, '/ru/unsubscribe/'));
+    await expect(page.locator('html')).toHaveAttribute('lang', 'ru');
+    // the view read the carried token: it offers the action instead of the "incomplete link" state
+    await expect(page.locator('main button')).toHaveCount(1);
+    expect(new URL(page.url()).hash).toBe('');
+  });
+
+  test('the mobile drawer closes when the viewport widens past 960 px', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.goto(url(PORT.public, '/en/terms/'));
+    await page.locator('#mobileMenuOpen').click();
+    await expect(page.locator('#mobileDrawer')).toBeVisible();
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await expect(page.locator('#mobileDrawer')).toBeHidden();
+    await expect(page.locator('#mobileMenuOpen')).toHaveAttribute('aria-expanded', 'false');
+  });
+});

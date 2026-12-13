@@ -1,7 +1,7 @@
 import type { UiLocale } from '@prometheus/ui-tokens/primitives';
 import { render } from 'preact';
 import { useState } from 'preact/hooks';
-import { MOCKUP_PAY } from '../../../mockup/pay-copy';
+import { PAY_TEXT } from '../../../mockup/pay-founder-copy';
 import type { PaymentOutcome, PaymentUiPort, PaymentUiSession } from '../../payment-ui-port';
 
 /**
@@ -41,7 +41,7 @@ function LocalCardForm(props: {
   readonly onChange: (next: FormState) => void;
 }) {
   const [state, setState] = useState<FormState>(EMPTY);
-  const m = MOCKUP_PAY[props.locale];
+  const m = PAY_TEXT[props.locale];
   const set = (key: keyof FormState, value: string): void => {
     const next = { ...state, [key]: value };
     setState(next);

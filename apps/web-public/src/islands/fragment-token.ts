@@ -25,3 +25,28 @@ export function takeFragmentToken(
   if (value === null || value === '') return { kind: 'missing' };
   return value.length <= 256 && TOKEN.test(value) ? { kind: 'token', token: value } : { kind: 'invalid' };
 }
+
+/**
+ * R3b N-5: the chrome's language links (`a[hreflang]`) would reload the view without the (already scrubbed) token, losing the action.
+ * While a token is held, a click on one of them carries it as the next page's FRAGMENT (`/ru/unsubscribe/#u=<token>`), set on the link at
+ * click time from this closure: it is never stored, never in a query, never sent to a server or in a Referer, and the next page scrubs it
+ * on boot exactly as the mail link's. Only same-origin links are touched. Returns the detach function.
+ */
+export function carryTokenAcrossLanguageLinks(
+  key: 'u' | 'm',
+  token: () => string | null,
+  doc: Pick<Document, 'addEventListener' | 'removeEventListener'> = document,
+  origin: string = location.origin,
+): () => void {
+  const onClick = (event: Event): void => {
+    const target = event.target instanceof Element ? event.target.closest('a[hreflang]') : null;
+    const value = token();
+    if (!(target instanceof HTMLAnchorElement) || value === null) return;
+    const url = new URL(target.href, origin);
+    if (url.origin !== origin) return;
+    url.hash = new URLSearchParams({ [key]: value }).toString();
+    target.href = url.href;
+  };
+  doc.addEventListener('click', onClick, true);
+  return () => doc.removeEventListener('click', onClick, true);
+}

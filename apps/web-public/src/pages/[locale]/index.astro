@@ -96,6 +96,13 @@ const quotes = [
   { q: t.proof.q6, a: t.proof.a6, initials: 'FM', avatar: 'avatar-blush' },
 ] as const;
 
+/**
+ * R3b M-2: landing lines the owning teams must replace before release, marked for the release gate (scripts/fitness/web-surfaces.mjs
+ * `--release`), with no visual change: the unconditional refund / swap promises (control.c4Desc, pricing.c2B3, faq.a6) that the refund
+ * ruling FO-T6-1 does not grant (legal), and the proof band's sample testimonials and outcomes (marketing). UPSTREAM 2026-12-14 (R3a).
+ */
+const COPY_PENDING = { refund: 'refund', testimonials: 'testimonials' } as const;
+
 const faqs = [
   [t.faq.q1, t.faq.a1],
   [t.faq.q2, t.faq.a2],
@@ -318,22 +325,30 @@ const faqs = [
 
           <div class="dual-copy">
             <div class="state-toggle" role="tablist" aria-label={labels.readiness}>
+              {/* a11y (R3b N-3): the tabs pattern completed (roving tabindex, arrow keys in mockup/landing.ts, aria-controls) */}
               <button
                 type="button"
                 class="state-pill is-active"
                 role="tab"
                 aria-selected="true"
+                aria-controls="dualMatchCard dualTitle dualSub"
                 data-dual-state="exploring">{t.dual.tab1}</button
               >
-              <button type="button" class="state-pill" role="tab" aria-selected="false" data-dual-state="ready"
-                >{t.dual.tab2}</button
+              <button
+                type="button"
+                class="state-pill"
+                role="tab"
+                aria-selected="false"
+                aria-controls="dualMatchCard dualTitle dualSub"
+                tabindex="-1"
+                data-dual-state="ready">{t.dual.tab2}</button
               >
             </div>
 
-            <h2 class="section-h2 dual-h2" data-dual-field data-exploring={exploring.title} data-ready={ready.title}>
+            <h2 class="section-h2 dual-h2" id="dualTitle" data-dual-field data-exploring={exploring.title} data-ready={ready.title}>
               {exploring.title}
             </h2>
-            <p class="dual-sub" data-dual-field data-exploring={exploring.sub} data-ready={ready.sub}>
+            <p class="dual-sub" id="dualSub" data-dual-field data-exploring={exploring.sub} data-ready={ready.sub}>
               {exploring.sub}
             </p>
           </div>
@@ -577,7 +592,7 @@ const faqs = [
                   </div>
                   <div>
                     <h3 class="control-title">{card.title}</h3>
-                    <p class="control-desc">{card.desc}</p>
+                    <p class="control-desc" data-copy-pending={index === 3 ? COPY_PENDING.refund : undefined}>{card.desc}</p>
                   </div>
                 </article>
               ))
@@ -586,8 +601,8 @@ const faqs = [
         </div>
       </section>
 
-      {/* BAND 5 — SOCIAL PROOF & BIG NUMBERS */}
-      <section class="band band-obsidian">
+      {/* BAND 5 — SOCIAL PROOF & BIG NUMBERS. Sample testimonials and outcomes (mockup content): release-pending (R3b M-2) */}
+      <section class="band band-obsidian" data-copy-pending={COPY_PENDING.testimonials}>
         <div class="obsidian-backdrop" aria-hidden="true">
           <picture>
             <source type="image/avif" srcset={EUROPE_PHOTO.avif} sizes="100vw" />
@@ -737,8 +752,8 @@ const faqs = [
 
                 <ul class="price-checks">
                   {
-                    [t.pricing.c2B1, t.pricing.c2B2, t.pricing.c2B3].map((text) => (
-                      <li>
+                    [t.pricing.c2B1, t.pricing.c2B2, t.pricing.c2B3].map((text, index) => (
+                      <li data-copy-pending={index === 2 ? COPY_PENDING.refund : undefined}>
                         <span class="price-check" aria-hidden="true">
                           ✓
                         </span>
@@ -834,7 +849,7 @@ const faqs = [
                       </svg>
                     </span>
                   </summary>
-                  <p class="faq-answer">{answer}</p>
+                  <p class="faq-answer" data-copy-pending={index === 5 ? COPY_PENDING.refund : undefined}>{answer}</p>
                 </details>
               ))
             }

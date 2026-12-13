@@ -2,7 +2,7 @@ import { copyString, renderCopyString } from '@prometheus/copy/strings';
 import type { OrderTotals } from '@prometheus/contracts';
 import type { UiLocale } from '@prometheus/ui-tokens/primitives';
 import { useState } from 'preact/hooks';
-import { MOCKUP_PAY } from '../mockup/pay-copy';
+import { PAY_TEXT } from '../mockup/pay-founder-copy';
 import type { PayOrder } from './api';
 import { PAY_UI } from './copy';
 import { eur, eurWhole } from './format';
@@ -18,7 +18,7 @@ import { eur, eurWhole } from './format';
  * order (SEC-02).
  */
 export function OrderSummary({ order, locale }: { readonly order: PayOrder; readonly locale: UiLocale }) {
-  const m = MOCKUP_PAY[locale];
+  const m = PAY_TEXT[locale];
   const ui = PAY_UI[locale];
   const t = order.totals;
   const deductions: readonly (readonly [string, keyof OrderTotals])[] = [
