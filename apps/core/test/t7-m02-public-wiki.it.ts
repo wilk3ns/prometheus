@@ -135,7 +135,7 @@ describe('[T7-M-0.2] GET /api/v1/wiki/*: servable nodes only', () => {
 
   describe('/universities', () => {
     it('lists the servable university with its slug, names, city and counts; every quarantined, DRAFT-only or spec-less one is absent', async () => {
-      const res = await get('/api/v1/wiki/universities?country=TR&limit=100');
+      const res = await get('/api/v1/wiki/universities?country=TR&limit=100&after=ubpw');
       expect(res.status).toBe(200);
       expect(res.headers.get('cache-control')).toBe(PUBLIC_CACHE_CONTROL);
       const keys = (res.body['universities'] as Array<{ key: string }>).map((u) => u.key);
@@ -174,8 +174,9 @@ describe('[T7-M-0.2] GET /api/v1/wiki/*: servable nodes only', () => {
 
     it('keyset pagination: limit 1 walks the servable set once, next_after is null at the end', async () => {
       const seen: string[] = [];
-      let after: string | undefined;
-      for (let i = 0; i < 50; i += 1) {
+      // the shared database holds the universities of other files: start just before this file's own keys (every one begins `ubpw`)
+      let after: string | undefined = 'ubpw';
+      for (let i = 0; i < 12; i += 1) {
         const res = await get(
           `/api/v1/wiki/universities?country=TR&limit=1${after === undefined ? '' : `&after=${encodeURIComponent(after)}`}`,
         );
