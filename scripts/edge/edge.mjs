@@ -84,7 +84,9 @@ function prepareFixtureRoot() {
   mkdirSync(publicRoot, { recursive: true });
   cpSync(DISTS[0], publicRoot, { recursive: true });
   if (!existsSync(join(publicRoot, 'pay', 'index.html')))
-    throw new Error('apps/web-public/dist/client/pay/index.html is missing: build web-public first (pnpm build)');
+    throw new Error(
+      'apps/web-public/dist/client/pay/index.html is missing: build web-public first (pnpm build)',
+    );
   return publicRoot.replaceAll('\\', '/');
 }
 
