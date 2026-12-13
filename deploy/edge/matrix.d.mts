@@ -36,6 +36,8 @@ export const INLINE_HASHES_FILE: URL;
 export const MATRIX: Record<OriginKey, OriginEntry>;
 export const LOG_REDACT: { pattern: string; replacement: string };
 export function readInlineHashes(): InlineHashes;
+export function permissionsPolicyFor(origin: OriginKey, profile: Profile): string;
+export const PAYMENT_DELEGATES: string[];
 export function cspFor(
   origin: OriginKey,
   profile: Profile,

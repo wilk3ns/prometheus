@@ -1,5 +1,11 @@
 import { createHash } from 'node:crypto';
-import { ApiError, type Locale, type PayCheckoutRequest } from '@prometheus/contracts';
+import {
+  ApiError,
+  type Locale,
+  type PayCheckoutRequest,
+  type PayLinkGoneReason,
+  type PayStatusState,
+} from '@prometheus/contracts';
 import type { PaymentPort, RateLimitPort } from '@prometheus/infra-ports';
 import type { ClockPort } from '@prometheus/kernel';
 import { assertAttestations, declineHelp } from './copy-bound.js';
@@ -11,7 +17,7 @@ import {
   type CheckoutService,
   type RequestFacts,
 } from './checkout-service.js';
-import type { OrderStore, OrderView } from './ports.js';
+import type { OrderStore, OrderView, ProgramFacts } from './ports.js';
 
 /**
  * Parent payment API (ENG-T4 §4.2, `aud=pay`): the capability token travels in the BODY only (never in a URL or a
@@ -59,7 +65,19 @@ export interface PayServiceDeps {
  * What the payer is shown. A SWAP_DELTA order has no items until it is paid (rule 10 creates them): its single line is the
  * programme the student upgrades to, priced as the order froze it (list price, the value already paid as discount, the delta).
  */
-function payerLines(order: OrderView) {
+const PAID_STATUSES: ReadonlySet<string> = new Set(['PAID', 'PARTIALLY_REFUNDED', 'REFUNDED', 'DISPUTED']);
+
+const programIdsOf = (order: OrderView): string[] =>
+  order.orderKind === 'SWAP_DELTA'
+    ? order.inputs.items.slice(0, 1).map((i) => i.program_id)
+    : order.items.map((i) => i.programId);
+
+function payerLines(order: OrderView, facts: ReadonlyMap<string, ProgramFacts>) {
+  const named = (programId: string) => ({
+    university_name: facts.get(programId)?.universityName ?? '',
+    program_name: facts.get(programId)?.programName ?? '',
+    source_url: facts.get(programId)?.sourceUrl ?? null,
+  });
   if (order.orderKind === 'SWAP_DELTA') {
     const target = order.inputs.items[0];
     return target === undefined
@@ -68,6 +86,7 @@ function payerLines(order: OrderView) {
           {
             program_id: target.program_id,
             admission_season: target.admission_season,
+            ...named(target.program_id),
             pricing_tier: null,
             unit_price_eur_cents: Number(order.listSubtotal),
             discount_eur_cents: Number(order.tier1Discount),
@@ -80,6 +99,7 @@ function payerLines(order: OrderView) {
     .map((i) => ({
       program_id: i.programId,
       admission_season: i.admissionSeason,
+      ...named(i.programId),
       pricing_tier: i.pricingTier,
       unit_price_eur_cents: Number(i.unitPrice),
       discount_eur_cents: Number(i.discount),
@@ -103,12 +123,30 @@ export class PayService {
 
   private async gone(ref: string): Promise<never> {
     await this.deps.rateLimit.hit(`pay-miss:${ref}`, PAY_MISS_LIMIT - 1, PAY_MISS_WINDOW_SECONDS);
-    throw new ApiError('LINK_GONE');
+    throw new ApiError('LINK_GONE', 'EXPIRED' satisfies PayLinkGoneReason);
+  }
+
+  /** The state of the link's order for the payer: a miss that is a real, settled order is PAID (never a tarpit miss), everything else is a miss. */
+  private async stateOf(token: string): Promise<{ state: PayStatusState; orderRef: string | null }> {
+    const link = await this.deps.orders.findLink(tokenSha256(token));
+    if (link === undefined) return { state: 'EXPIRED', orderRef: null };
+    const order = await this.deps.orders.findOrder(link.orderId);
+    if (order === undefined) return { state: 'EXPIRED', orderRef: null };
+    if (PAID_STATUSES.has(order.status)) return { state: 'PAID', orderRef: order.orderRef };
+    const open =
+      link.status === 'ACTIVE' &&
+      link.expiresAt.getTime() > this.deps.clock.now().getTime() &&
+      order.status === 'PENDING_PARENT';
+    return { state: open ? 'OPEN' : 'EXPIRED', orderRef: open ? order.orderRef : null };
   }
 
   /** The live link + its open order, or 410 (a miss counts towards the tarpit). */
   private async live(token: string, ref: string): Promise<{ linkId: string; order: OrderView }> {
     const link = await this.deps.orders.findLink(tokenSha256(token));
+    const order = link === undefined ? undefined : await this.deps.orders.findOrder(link.orderId);
+    // a link whose order is settled says so (410 PAID): the payer reopening the email after paying is no probe, so it does not feed the tarpit
+    if (order !== undefined && PAID_STATUSES.has(order.status))
+      throw new ApiError('LINK_GONE', 'PAID' satisfies PayLinkGoneReason);
     if (
       link === undefined ||
       link.status !== 'ACTIVE' ||
@@ -116,10 +154,21 @@ export class PayService {
     ) {
       return this.gone(ref);
     }
-    const order = await this.deps.orders.findOrder(link.orderId);
     if (order === undefined || order.status !== 'PENDING_PARENT' || order.applicantId === null)
       return this.gone(ref);
     return { linkId: link.linkId, order };
+  }
+
+  /** `POST /pay/status`: OPEN / PAID / EXPIRED, with the order reference once it is the payer's to know. Throttled like every pay route; a token that names nothing is a tarpit miss. */
+  async status(
+    token: string,
+    ip: string | undefined,
+  ): Promise<{ state: PayStatusState; order_ref: string | null }> {
+    const ref = await this.throttle(ip);
+    const { state, orderRef } = await this.stateOf(token);
+    if (state === 'EXPIRED' && orderRef === null)
+      await this.deps.rateLimit.hit(`pay-miss:${ref}`, PAY_MISS_LIMIT - 1, PAY_MISS_WINDOW_SECONDS);
+    return { state, order_ref: orderRef };
   }
 
   async resolve(token: string, ip: string | undefined) {
@@ -131,7 +180,7 @@ export class PayService {
     return {
       order_ref: order.orderRef,
       student_full_name: buyer.fullNameLatin,
-      lines: payerLines(order),
+      lines: payerLines(order, await this.deps.orders.programFacts(programIdsOf(order))),
       totals: orderTotalsView(order, vatBlockStateOf(order)),
       priced_sha256: order.pricedSha256,
       vat_block_state: vatBlockStateOf(order),

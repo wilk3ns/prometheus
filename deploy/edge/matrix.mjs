@@ -219,6 +219,26 @@ function directives(origin, profile, opts, hashes) {
 }
 
 /**
+ * The origins the `payment` permission is delegated to in the prod profile: Apple Pay / Google Pay run inside Stripe's cross-origin Payment Element iframe, and `payment=(self)` alone
+ * withholds the permission from it [ASSUMPTION: Stripe's published Permissions-Policy guidance names js.stripe.com; re-verified in T8]. The local profile has no vendor frame and stays `(self)`.
+ */
+export const PAYMENT_DELEGATES = ['https://js.stripe.com'];
+
+/**
+ * @param {OriginKey} origin
+ * @param {Profile} profile
+ * @returns {string} the Permissions-Policy header value of one origin
+ */
+export function permissionsPolicyFor(origin, profile) {
+  const value = MATRIX[origin].permissionsPolicy;
+  if (profile !== 'prod' || !value.includes('payment=(self)')) return value;
+  return value.replace(
+    'payment=(self)',
+    `payment=(self ${PAYMENT_DELEGATES.map((o) => `"${o}"`).join(' ')})`,
+  );
+}
+
+/**
  * @param {OriginKey} origin
  * @param {Profile} profile
  * @param {{ blobOrigin?: string, hashes?: { 'script-src': string[], 'style-src': string[] } }} [opts]
@@ -250,4 +270,4 @@ export const hostOf = (origin, profile) =>
  * The bytes that must never reach an access log: parent tokens in `/p/<token>` and mailbox tokens in `/public/unsubscribe/<token>`.
  * One regexp, applied to the logged request URI by the renderer.
  */
-export const LOG_REDACT = { pattern: '^(/p/|/api/v1/public/unsubscribe/)[^?]*', replacement: '$1[REDACTED]' };
+export const LOG_REDACT = { pattern: '^(/p/|/api/v1/public/unsubscribe/).*', replacement: '$1[REDACTED]' };

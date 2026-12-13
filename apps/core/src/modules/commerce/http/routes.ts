@@ -5,6 +5,7 @@ import {
   PayCheckoutRequest,
   PayDeclineHelpRequest,
   PayResolveRequest,
+  PayStatusRequest,
   QuoteRequest,
   ScenarioAChoiceRequest,
   SwapRequest,
@@ -157,6 +158,16 @@ export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
       handler: async (c) => {
         const body = await readBody(c, PayResolveRequest);
         return c.json(await d.pay.resolve(body.token, facts(c).edge.clientIp ?? c.get('clientIp')));
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/v1/pay/status',
+      audience: 'pay',
+      bodyLimitBytes: 4 * 1024,
+      handler: async (c) => {
+        const body = await readBody(c, PayStatusRequest);
+        return c.json(await d.pay.status(body.token, facts(c).edge.clientIp ?? c.get('clientIp')));
       },
     },
     {

@@ -16,7 +16,6 @@ const DISTS = ['apps/web-public/dist/client', 'apps/web-app/dist', 'apps/web-ops
   join(REPO_ROOT, d),
 );
 const FIXTURE_ROOT = join(REPO_ROOT, 'tests/e2e-web/.edge-fixture');
-const SHELL_FIXTURE = join(REPO_ROOT, 'tests/e2e-web/edge-fixtures/pay');
 const SERVICE_CONTAINER = 'prometheus-edge-1';
 const edgePort = () => process.env['EDGE_PORT'] ?? '7080';
 
@@ -76,28 +75,27 @@ function down() {
 }
 
 /**
- * The public root of an edge TEST run: a copy of apps/web-public/dist/client, plus the pay. shell fixture only while the real prerendered
- * shell (`pay/index.html`) does not exist yet. The real build output is never written to.
+ * The public root of an edge TEST run: a copy of apps/web-public/dist/client, which must carry the real prerendered pay. shell (`pay/index.html`).
+ * The real build output is never written to.
  */
 function prepareFixtureRoot() {
   rmSync(FIXTURE_ROOT, { recursive: true, force: true });
   const publicRoot = join(FIXTURE_ROOT, 'public');
   mkdirSync(publicRoot, { recursive: true });
   cpSync(DISTS[0], publicRoot, { recursive: true });
-  const real = existsSync(join(publicRoot, 'pay', 'index.html'));
-  if (!real) cpSync(SHELL_FIXTURE, join(publicRoot, 'pay'), { recursive: true });
-  return { publicRoot: publicRoot.replaceAll('\\', '/'), shell: real ? 'real' : 'fixture' };
+  if (!existsSync(join(publicRoot, 'pay', 'index.html')))
+    throw new Error('apps/web-public/dist/client/pay/index.html is missing: build web-public first (pnpm build)');
+  return publicRoot.replaceAll('\\', '/');
 }
 
 async function test(/** @type {string[]} */ rest) {
-  const { publicRoot, shell } = prepareFixtureRoot();
+  const publicRoot = prepareFixtureRoot();
   const env = {
     ...process.env,
     CORE_HTTP_PORT: '18787',
     OPS_API_HTTP_PORT: '18788',
     WEB_PUBLIC_SSR_PORT: '17111',
     EDGE_WEB_PUBLIC_DIST: publicRoot,
-    EDGE_PAY_SHELL: shell,
   };
   await up(env);
   try {

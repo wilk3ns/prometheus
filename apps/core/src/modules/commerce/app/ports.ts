@@ -178,6 +178,13 @@ export type NewOrderOutcome =
   | { readonly kind: 'PRICE_CHANGED'; readonly cart: PricedCart }
   | { readonly kind: 'PRICING_FAILED'; readonly failure: PricingFailure };
 
+export interface ProgramFacts {
+  readonly programName: string;
+  readonly universityName: string;
+  /** The programme's official page (`wiki.program.official_program_url`). */
+  readonly sourceUrl: string;
+}
+
 export interface PayLinkView {
   readonly linkId: string;
   readonly orderId: string;
@@ -228,6 +235,8 @@ export interface OrderStore {
   findOrderByIntent(intentId: string): Promise<OrderView | undefined>;
   openOrderIds(applicantId: string, scope?: OpenOrderScope): Promise<string[]>;
   findLink(tokenSha256: string): Promise<PayLinkView | undefined>;
+  /** Public Wiki names of programmes (PII-free): what the payer's lines show beside the ids. */
+  programFacts(programIds: readonly string[]): Promise<ReadonlyMap<string, ProgramFacts>>;
   /** The same link by its id (a read; the telemetry engine asks whether a nonce's link is still the live one). */
   findLinkById(linkId: string): Promise<PayLinkView | undefined>;
   /** T-REGEN: revokes the active link, inserts a fresh one and moves the order window (<= 3 revocations, <= 48 h). */

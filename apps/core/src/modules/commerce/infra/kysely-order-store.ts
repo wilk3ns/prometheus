@@ -39,6 +39,7 @@ import type {
   OrderView,
   PayCheckoutOutcome,
   PayLinkView,
+  ProgramFacts,
   PricingOutcome,
   QuoteInputs,
   QuoteRow,
@@ -589,6 +590,22 @@ export class KyselyOrderStore implements OrderStore {
 
   async findLink(tokenSha256: string): Promise<PayLinkView | undefined> {
     return this.linkWhere('token_sha256', tokenSha256);
+  }
+
+  async programFacts(programIds: readonly string[]): Promise<ReadonlyMap<string, ProgramFacts>> {
+    if (programIds.length === 0) return new Map();
+    const rows = await this.db
+      .selectFrom('wiki.program as p')
+      .innerJoin('wiki.university as u', 'u.id', 'p.university_id')
+      .select(['p.id', 'p.name_en', 'p.official_program_url', 'u.name_en as university_name'])
+      .where('p.id', 'in', [...programIds])
+      .execute();
+    return new Map(
+      rows.map((r) => [
+        r.id,
+        { programName: r.name_en, universityName: r.university_name, sourceUrl: r.official_program_url },
+      ]),
+    );
   }
 
   async findLinkById(linkId: string): Promise<PayLinkView | undefined> {

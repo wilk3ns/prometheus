@@ -111,6 +111,18 @@ export const PayToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 
 export const PayResolveRequest = z.strictObject({ token: PayToken });
 
+/**
+ * Why a parent link answers 410 LINK_GONE (T7 M-0.2, M-A3 gap b): `PAID` = the order this link paid is settled (the payer may be told it is done), `EXPIRED` = anything else (window
+ * over, link revoked or consumed without a payment, order closed, unknown token). It is the `detail` of the problem and says nothing about a person.
+ */
+export const PAY_LINK_GONE_REASONS = ['PAID', 'EXPIRED'] as const;
+export type PayLinkGoneReason = (typeof PAY_LINK_GONE_REASONS)[number];
+
+/** `POST /pay/status` (T7 M-0.2, M-A3 gap c): the parent's own paid-status read, by the same capability token; the answer is one of these and nothing else. */
+export const PayStatusRequest = z.strictObject({ token: PayToken });
+export const PAY_STATUS_STATES = ['OPEN', 'PAID', 'EXPIRED'] as const;
+export type PayStatusState = (typeof PAY_STATUS_STATES)[number];
+
 export const PayCheckoutRequest = z.strictObject({
   token: PayToken,
   locale: Locale,

@@ -6,6 +6,7 @@ import {
   ORIGIN_KEYS,
   commonHeaders,
   cspFor,
+  permissionsPolicyFor,
   hostOf,
   readInlineHashes,
 } from './matrix.mjs';
@@ -90,7 +91,7 @@ function siteBlock(key, profile, opts) {
   const headers = {
     'Content-Security-Policy': cspFor(key, profile, opts),
     'Referrer-Policy': origin.referrerPolicy,
-    'Permissions-Policy': origin.permissionsPolicy,
+    'Permissions-Policy': permissionsPolicyFor(key, profile),
     ...commonHeaders(profile),
     ...(origin.robots ? {} : { 'X-Robots-Tag': 'noindex, nofollow' }),
   };

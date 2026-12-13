@@ -2,7 +2,14 @@
 // Caddy is proved by `pnpm e2e:edge`; these controls keep the generated file honest and the invariants greppable.
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { MATRIX, ORIGIN_KEYS, cspFor, readInlineHashes } from '../../../deploy/edge/matrix.mjs';
+import {
+  LOG_REDACT,
+  MATRIX,
+  ORIGIN_KEYS,
+  cspFor,
+  permissionsPolicyFor,
+  readInlineHashes,
+} from '../../../deploy/edge/matrix.mjs';
 import { renderCaddyfile } from '../../../deploy/edge/render-caddyfile.mjs';
 
 const read = (path: string): string => readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8');
@@ -59,6 +66,35 @@ describe('CSP matrix (ADR-S-T7-09)', () => {
       expect(csp).toContain("connect-src 'self'");
       expect(csp).not.toContain('upgrade-insecure-requests');
     }
+  });
+
+  it('MED-3: the prod profile delegates `payment` to the Stripe frame on pay. and app. only; the local profile and every other origin stay strict', () => {
+    for (const origin of ['pay', 'app'] as const) {
+      expect(permissionsPolicyFor(origin, 'prod'), origin).toContain(
+        'payment=(self "https://js.stripe.com")',
+      );
+      expect(permissionsPolicyFor(origin, 'local'), origin).toContain('payment=(self)');
+      expect(permissionsPolicyFor(origin, 'local'), origin).not.toContain('stripe');
+    }
+    for (const origin of ['public', 'ops'] as const) {
+      expect(permissionsPolicyFor(origin, 'prod'), origin).toContain('payment=()');
+      expect(permissionsPolicyFor(origin, 'prod'), origin).not.toContain('stripe');
+    }
+    const prod = renderCaddyfile({ profile: 'prod', blobOrigin: 'https://blob.example.eu' });
+    expect(prod).toContain('payment=(self \\"https://js.stripe.com\\")');
+    expect(renderCaddyfile({ profile: 'local' })).not.toContain('js.stripe.com');
+  });
+
+  it('MED-1: the log redaction drops the WHOLE /p/ and unsubscribe URI, query included', () => {
+    const re = new RegExp(LOG_REDACT.pattern);
+    for (const uri of [
+      '/p/TOKEN?payment_intent_client_secret=pi_x_secret_y&redirect_status=succeeded',
+      '/p/TOKEN',
+      '/api/v1/public/unsubscribe/TOKEN?x=1',
+    ])
+      expect(uri.replace(re, LOG_REDACT.replacement), uri).toMatch(
+        /^(\/p\/|\/api\/v1\/public\/unsubscribe\/)\[REDACTED\]$/,
+      );
   });
 
   it('prod profile: vendor origins appear only where ADR-09 names them; ops. has none', () => {
@@ -121,7 +157,7 @@ describe('rendered sites: isolation of the four origins (ADR-S-T7-10, -03)', () 
 
   it('every access log is redacted before it is written', () => {
     const file = renderCaddyfile({ profile: 'local' });
-    expect(file).toContain('request>uri regexp "^(/p/|/api/v1/public/unsubscribe/)[^?]*" "$1[REDACTED]"');
+    expect(file).toContain('request>uri regexp "^(/p/|/api/v1/public/unsubscribe/).*" "$1[REDACTED]"');
     for (const field of [
       'request>headers>Referer',
       'request>headers>Cookie',
