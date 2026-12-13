@@ -23,6 +23,7 @@ export interface OriginEntry {
   ssr?: { prefix: string[] };
   shell?: { match: string; file: string; assets: string[] };
   immutableAssets: string[];
+  entry?: boolean;
 }
 
 export interface InlineHashes {
@@ -45,3 +46,16 @@ export function cspFor(
 ): string;
 export function commonHeaders(profile: Profile): Record<string, string>;
 export function hostOf(origin: OriginKey, profile: Profile): string;
+export const ENTRY: {
+  path: string;
+  default: 'az';
+  countryToLocale: Record<string, 'az'>;
+  ruCountries: string[];
+  fallback: 'en';
+  acceptLanguage: string[];
+};
+export const COUNTRY_HEADER: { local: string };
+export function entryLocale(request: {
+  country?: string | null;
+  acceptLanguage?: string | null;
+}): 'az' | 'ru' | 'en';

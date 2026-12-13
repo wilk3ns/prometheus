@@ -112,7 +112,7 @@ const STUDENT_PREFIXES = [
 /**
  * @type {Record<OriginKey, {
  *   label: string, subdomain: string, root: string, spa: boolean, hashes: boolean, referrerPolicy: string, permissionsPolicy: string, htmlCache: string,
- *   robots: boolean, api: ApiRule[], ssr?: { prefix: string[] }, shell?: { match: string, file: string, assets: string[] }, immutableAssets: string[],
+ *   robots: boolean, api: ApiRule[], ssr?: { prefix: string[] }, shell?: { match: string, file: string, assets: string[] }, immutableAssets: string[], entry?: boolean,
  * }>}
  */
 export const MATRIX = {
@@ -130,6 +130,8 @@ export const MATRIX = {
     // wiki pages are the only server-rendered routes (ADR-03); the rest of the apex is prerendered files
     ssr: { prefix: ['/az/wiki', '/ru/wiki', '/en/wiki'] },
     immutableAssets: ['/_astro/*'],
+    // ADR-S-T7-22: the bare `/` of the apex is the localized entry (302 by country and Accept-Language), nothing else is redirected
+    entry: true,
   },
   pay: {
     label: 'pay. (parent payment page)',
@@ -271,3 +273,38 @@ export const hostOf = (origin, profile) =>
  * One regexp, applied to the logged request URI by the renderer.
  */
 export const LOG_REDACT = { pattern: '^(/p/|/api/v1/public/unsubscribe/).*', replacement: '$1[REDACTED]' };
+
+/**
+ * ADR-S-T7-22 localized entry: the bare apex `/` is answered by the EDGE with a 302 to `/az/`, `/ru/` or `/en/`; every other URL is never redirected (the URL locale is the state).
+ * Precedence, first match wins: (1) an explicit locale URL is not `/`, so never here; (2) country AZ -> az; (3) no Accept-Language -> az (x-default: crawlers without UA sniffing);
+ * (4) the first Accept-Language tag whose primary subtag is az / ru / en; (5) country in `ruCountries` -> ru; (6) en. No cookie, storage, Referer or User-Agent is read.
+ * The `ruCountries` list is [DERIVED] from marketing/04 section 1.1 (CIS plus Armenia, Moldova); GE and UA -> en is an [ASSUMPTION] pending marketing.
+ */
+export const ENTRY = {
+  path: '/',
+  default: 'az',
+  countryToLocale: { AZ: 'az' },
+  ruCountries: ['RU', 'BY', 'KZ', 'KG', 'TJ', 'TM', 'UZ', 'AM', 'MD'],
+  fallback: 'en',
+  acceptLanguage: ['az', 'ru', 'en'],
+};
+
+/** The request header that carries the visitor's ISO country: the local profile reads `X-Edge-Country` (a test sets it); prod takes the name of the T8 edge's geo header as a render option. */
+export const COUNTRY_HEADER = { local: 'X-Edge-Country' };
+
+/**
+ * The reference decision of the entry (the oracle the edge specs and the unit test compare the rendered Caddy matchers with).
+ * @param {{ country?: string | null, acceptLanguage?: string | null }} request
+ * @returns {'az' | 'ru' | 'en'}
+ */
+export function entryLocale({ country = null, acceptLanguage = null }) {
+  const iso = (country ?? '').trim().toUpperCase();
+  if (ENTRY.countryToLocale[iso] !== undefined) return /** @type {'az'} */ (ENTRY.countryToLocale[iso]);
+  const header = (acceptLanguage ?? '').trim();
+  if (header === '') return /** @type {'az'} */ (ENTRY.default);
+  for (const tag of header.split(',')) {
+    const primary = (tag.split(';')[0] ?? '').trim().split('-')[0]?.toLowerCase() ?? '';
+    if (ENTRY.acceptLanguage.includes(primary)) return /** @type {'az' | 'ru' | 'en'} */ (primary);
+  }
+  return ENTRY.ruCountries.includes(iso) ? 'ru' : /** @type {'en'} */ (ENTRY.fallback);
+}

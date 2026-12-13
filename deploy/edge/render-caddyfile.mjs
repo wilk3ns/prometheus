@@ -1,6 +1,8 @@
 // Renders the edge matrix (matrix.mjs) as a Caddyfile. Pure: the same inputs always give the same bytes, so the committed local Caddyfile is
 // checked for drift by a unit test and `pnpm edge:render --check`.
 import {
+  COUNTRY_HEADER,
+  ENTRY,
   LOG_REDACT,
   MATRIX,
   ORIGIN_KEYS,
@@ -29,8 +31,19 @@ const upstreamAddress = (/** @type {'core' | 'ops-api' | 'ssr'} */ name) =>
     ssr: 'host.docker.internal:{$SSR_UPSTREAM_PORT:7111}',
   })[name];
 
+/**
+ * The country header of a profile: the local profile reads `X-Edge-Country`; prod needs the T8 edge's geo header name (`countryHeader`), because a default would let a client choose its own country.
+ * @param {import('./matrix.mjs').Profile} profile @param {{ countryHeader?: string }} options
+ */
+function countryHeaderOf(profile, options) {
+  if (profile === 'local') return COUNTRY_HEADER.local;
+  if (options.countryHeader === undefined || !/^[A-Za-z][A-Za-z0-9-]{1,63}$/.test(options.countryHeader))
+    throw new Error("profile 'prod' needs countryHeader (the T8 edge's geo header) for the localized entry");
+  return options.countryHeader;
+}
+
 /** The access log of every site: tokens, cookies, credentials and referers are removed BEFORE a byte is written (MED-1, ADR-S-T7-03). */
-function logSnippet() {
+function logSnippet(/** @type {string} */ countryHeader) {
   return [
     '(redacted_log) {',
     ...indent([
@@ -44,6 +57,8 @@ function logSnippet() {
           ...indent([
             `request>uri regexp ${quote(LOG_REDACT.pattern)} ${quote(LOG_REDACT.replacement)}`,
             'request>headers>Referer delete',
+            // the visitor's country is derived by the edge for ONE redirect and is never written down (ADR-S-T7-22)
+            `request>headers>${countryHeader} delete`,
             'request>headers>Cookie delete',
             'request>headers>Authorization delete',
             'resp_headers>Set-Cookie delete',
@@ -83,6 +98,56 @@ function proxy(/** @type {'core' | 'ops-api' | 'ssr'} */ upstream, /** @type {bo
   ];
 }
 
+/**
+ * A tag of `Accept-Language` whose primary subtag is NOT az, ru or en (RE2 has no look-ahead, so the complement of the three is spelled out): any 1-letter or 3-8-letter primary,
+ * `*`, or a 2-letter one that is none of the three.
+ */
+const OTHER_TAG =
+  '\\s*(?:\\*|[a-z]|[a-z]{3,8}|[b-df-qs-z][a-z]|a[a-y]|e[a-mo-z]|r[a-tv-z])(?:-[a-z0-9]{1,8})*\\s*(?:;[^,]*)?,';
+const ownTag = (/** @type {string} */ locale) => `\\s*${locale}(?:-[a-z0-9]{1,8})*\\s*(?:;[^,]*)?(?:,|$)`;
+
+/**
+ * The localized entry (ADR-S-T7-22): `302` of exact `/` to `/{locale}/` with the query kept. The matchers are the precedence, in order, inside a `route` (a bare `handle` would run
+ * the directives in Caddy's own order and could let the redirect win over the headers or reorder two redirects). Cache-Control no-store and Vary make a cache key the two inputs.
+ * @param {import('./matrix.mjs').Profile} profile @param {string | undefined} countryHeader
+ */
+function entryHandler(profile, countryHeader) {
+  const country = profile === 'local' ? COUNTRY_HEADER.local : (countryHeader ?? '');
+  const to = (/** @type {string} */ matcher, /** @type {string} */ locale) =>
+    `redir ${matcher === '' ? '*' : matcher} /${locale}{uri} 302`;
+  const ru = ENTRY.ruCountries.join('|');
+  return [
+    `@entry path ${ENTRY.path}`,
+    'handle @entry {',
+    ...indent([
+      'route {',
+      ...indent([
+        'header >Cache-Control "no-store"',
+        `header >Vary ${quote(`Accept-Language, ${country}`)}`,
+        'header >X-Robots-Tag "noindex"',
+        // 2 country AZ
+        `@entry_country_az header_regexp ${country} (?i)^\\s*AZ\\s*$`,
+        to('@entry_country_az', 'az'),
+        // 3 no Accept-Language (absent or empty)
+        "@entry_no_language expression `{http.request.header.Accept-Language} == ''`",
+        to('@entry_no_language', 'az'),
+        // 4 the first tag that is az / ru / en
+        ...ENTRY.acceptLanguage.flatMap((locale) => [
+          `@entry_language_${locale} header_regexp Accept-Language (?i)^(?:${OTHER_TAG})*${ownTag(locale)}`,
+          to(`@entry_language_${locale}`, locale),
+        ]),
+        // 5 country in the Russian-speaking list
+        `@entry_country_ru header_regexp ${country} (?i)^\\s*(?:${ru})\\s*$`,
+        to('@entry_country_ru', 'ru'),
+        // 6 everyone else
+        to('', ENTRY.fallback),
+      ]),
+      '}',
+    ]),
+    '}',
+  ];
+}
+
 /** @param {import('./matrix.mjs').OriginKey} key @param {import('./matrix.mjs').Profile} profile */
 function siteBlock(key, profile, opts) {
   const origin = MATRIX[key];
@@ -109,6 +174,10 @@ function siteBlock(key, profile, opts) {
     ...indent(['respond "bad request" 400']),
     '}',
     ...(profile === 'local' ? guardHandlers() : []),
+    // prod: a client never chooses its own country; the geo header of the T8 edge is the only one read (when that header IS X-Edge-Country the edge in front overwrites it)
+    ...(profile === 'prod' && opts.countryHeader !== COUNTRY_HEADER.local
+      ? [`request_header -${COUNTRY_HEADER.local}`]
+      : []),
   ];
 
   for (const [index, rule] of origin.api.entries()) {
@@ -135,6 +204,8 @@ function siteBlock(key, profile, opts) {
     ]),
     '}',
   );
+
+  if (origin.entry !== undefined) body.push(...entryHandler(profile, opts.countryHeader));
 
   if (origin.ssr !== undefined) {
     const name = `@ssr_${key}`;
@@ -203,7 +274,7 @@ function siteBlock(key, profile, opts) {
 }
 
 /**
- * @param {{ profile?: import('./matrix.mjs').Profile, blobOrigin?: string, hashes?: { 'script-src': string[], 'style-src': string[] } }} [options]
+ * @param {{ profile?: import('./matrix.mjs').Profile, blobOrigin?: string, countryHeader?: string, hashes?: { 'script-src': string[], 'style-src': string[] } }} [options]
  * @returns {string} the whole Caddyfile
  */
 export function renderCaddyfile(options = {}) {
@@ -211,6 +282,7 @@ export function renderCaddyfile(options = {}) {
   const opts = {
     hashes: options.hashes ?? readInlineHashes(),
     ...(options.blobOrigin === undefined ? {} : { blobOrigin: options.blobOrigin }),
+    countryHeader: countryHeaderOf(profile, options),
   };
   const out = [
     `# GENERATED by deploy/edge/render-caddyfile.mjs from deploy/edge/matrix.mjs (profile: ${profile}). Do not edit: \`pnpm edge:render\`.`,
@@ -218,7 +290,7 @@ export function renderCaddyfile(options = {}) {
     ...indent(['admin off', 'auto_https off', 'persist_config off']),
     '}',
     '',
-    ...logSnippet(),
+    ...logSnippet(opts.countryHeader),
   ];
   if (profile === 'local') {
     out.push(

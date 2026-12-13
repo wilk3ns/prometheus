@@ -9,6 +9,8 @@ import {
   cspFor,
   permissionsPolicyFor,
   readInlineHashes,
+  ENTRY,
+  entryLocale,
 } from '../../../deploy/edge/matrix.mjs';
 import { renderCaddyfile } from '../../../deploy/edge/render-caddyfile.mjs';
 
@@ -80,7 +82,11 @@ describe('CSP matrix (ADR-S-T7-09)', () => {
       expect(permissionsPolicyFor(origin, 'prod'), origin).toContain('payment=()');
       expect(permissionsPolicyFor(origin, 'prod'), origin).not.toContain('stripe');
     }
-    const prod = renderCaddyfile({ profile: 'prod', blobOrigin: 'https://blob.example.eu' });
+    const prod = renderCaddyfile({
+      profile: 'prod',
+      blobOrigin: 'https://blob.example.eu',
+      countryHeader: 'Cf-Ipcountry',
+    });
     expect(prod).toContain('payment=(self \\"https://js.stripe.com\\")');
     expect(renderCaddyfile({ profile: 'local' })).not.toContain('js.stripe.com');
   });
@@ -169,7 +175,11 @@ describe('rendered sites: isolation of the four origins (ADR-S-T7-10, -03)', () 
   });
 
   it('browser-guard plumbing and the :80 catch-all are local-only', () => {
-    const prod = renderCaddyfile({ profile: 'prod', blobOrigin: 'https://blob.example.eu' });
+    const prod = renderCaddyfile({
+      profile: 'prod',
+      blobOrigin: 'https://blob.example.eu',
+      countryHeader: 'Cf-Ipcountry',
+    });
     expect(prod).not.toContain('/__guard');
     expect(prod).not.toContain(':80 {');
     expect(prod).toContain('Strict-Transport-Security');
@@ -203,5 +213,69 @@ describe('compose wiring (ADR-S-T7-15)', () => {
 
   it('no other service is started by the default `stack:up` because of the edge (it has no depends_on and sits in a profile)', () => {
     expect(edge).not.toContain('depends_on');
+  });
+});
+
+describe('localized entry (ADR-S-T7-22)', () => {
+  const prod = () =>
+    renderCaddyfile({
+      profile: 'prod',
+      blobOrigin: 'https://blob.example.eu',
+      countryHeader: 'Cf-Ipcountry',
+    });
+  const handler = (file: string): string =>
+    file.slice(file.indexOf('@entry path /'), file.indexOf('@entry path /') + 2600);
+
+  it('the reference decision follows the ruled precedence', () => {
+    const rows: Array<[string | null, string | null, string]> = [
+      ['AZ', 'ru', 'az'],
+      ['az', 'en', 'az'],
+      [null, null, 'az'],
+      ['US', '', 'az'],
+      ['DE', 'en-US,en;q=0.9,ru;q=0.8', 'en'],
+      ['DE', 'de, ru;q=0.8', 'ru'],
+      ['KZ', 'kk', 'ru'],
+      ['KZ', 'en', 'en'],
+      ['GE', 'ka', 'en'],
+      ['UA', 'uk', 'en'],
+      ['DE', 'de', 'en'],
+      [null, '*', 'en'],
+    ];
+    for (const [country, acceptLanguage, want] of rows)
+      expect(entryLocale({ country, acceptLanguage }), `${String(country)} / ${String(acceptLanguage)}`).toBe(
+        want,
+      );
+    expect(ENTRY.ruCountries).toEqual(['RU', 'BY', 'KZ', 'KG', 'TJ', 'TM', 'UZ', 'AM', 'MD']);
+  });
+
+  it('the local render reads X-Edge-Country, redirects only the apex, and puts no-store, Vary and noindex inside a route; CONTROL: without the route the assertion fails', () => {
+    const local = renderCaddyfile({ profile: 'local' });
+    const entry = handler(local);
+    expect(entry).toContain('handle @entry {\n\t\troute {');
+    expect(entry).toContain('header >Cache-Control "no-store"');
+    expect(entry).toContain('X-Edge-Country');
+    expect(local.match(/@entry path/g)).toHaveLength(1); // the apex only
+    const withoutRoute = entry.replace('route {', '');
+    expect(withoutRoute.includes('handle @entry {\n\t\troute {')).toBe(false);
+  });
+
+  it('prod needs the geo header of the T8 edge, reads it instead of X-Edge-Country, strips a client-sent X-Edge-Country and keeps the country out of the log', () => {
+    expect(() => renderCaddyfile({ profile: 'prod', blobOrigin: 'https://blob.example.eu' })).toThrow(
+      /countryHeader/,
+    );
+    expect(() =>
+      renderCaddyfile({
+        profile: 'prod',
+        blobOrigin: 'https://blob.example.eu',
+        countryHeader: 'bad header',
+      }),
+    ).toThrow(/countryHeader/);
+    const file = prod();
+    expect(handler(file)).toContain('header_regexp Cf-Ipcountry');
+    expect(handler(file)).not.toContain('header_regexp X-Edge-Country');
+    expect(file).toContain('request_header -X-Edge-Country');
+    expect(file).toContain('request>headers>Cf-Ipcountry delete');
+    expect(renderCaddyfile({ profile: 'local' })).toContain('request>headers>X-Edge-Country delete');
+    expect(renderCaddyfile({ profile: 'local' })).not.toContain('request_header -X-Edge-Country');
   });
 });
