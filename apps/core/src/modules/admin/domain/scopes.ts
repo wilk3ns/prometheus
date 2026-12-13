@@ -17,6 +17,7 @@ export const FINANCE_AUDIT_ACTIONS = [
   'SETTLEMENT_ABORT_CLAIM',
   'PROMO_MINT',
   'OPS_MAIL_RESEND',
+  'CHANNEL_SPEND_SET',
 ] as const;
 
 export type AuditScope = 'ALL' | readonly string[];

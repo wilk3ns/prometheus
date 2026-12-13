@@ -258,6 +258,13 @@ describe('[T6-M-C1] ops-api', () => {
     OBS_WATERFALL: readProbe(200),
     OBS_DUAL_BUYER: readProbe(200),
     OBS_KILLERS: readProbe(200),
+    // T7 M-0.2: the experiments and the channel spend (a read is 200, a mutation with an empty body is the strict-schema 400), and the re-resolve. Their effects have their own ITs (t7-m02-*).
+    OBS_EXPERIMENTS_LIST: readProbe(200),
+    OBS_EXPERIMENT_CREATE: stepUpProbe('POST'),
+    OBS_EXPERIMENT_PATCH: stepUpProbe('PATCH'),
+    CHANNEL_SPEND_LIST: readProbe(200),
+    CHANNEL_SPEND_SET: stepUpProbe('POST'),
+    APPLICATION_RE_RESOLVE: stepUpProbe('POST'),
   };
 
   describe('the canonical permission table', () => {

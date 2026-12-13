@@ -9,6 +9,8 @@ import {
   ApplicationOpsService,
   BreakGlassService,
   BreakerClearService,
+  ChannelSpendService,
+  ExperimentService,
   DocumentBreakGlassService,
   DocumentOverrideService,
   ProfileCorrectionService,
@@ -33,6 +35,8 @@ import {
   type BreakGlassPort,
   type ResolutionPorts,
   type BreakerClearPort,
+  type ChannelSpendPort,
+  type ExperimentAdminPort,
   type CrawlerAdminReadPort,
   type EconomicsReadPort,
   type CrawlerPolicyEnv,
@@ -78,6 +82,8 @@ export interface OpsAppDeps {
   readonly money: MoneyOpsPorts;
   /** M3: the student 360 view, the document override, the profile correction, staff messages and the application actions, implemented by the owning modules. */
   readonly resolution: ResolutionPorts;
+  /** M8 zone 5 / M6: the safe-slot experiments (owned by `tel`) and the channel spend (owned by `econ`). */
+  readonly growth: { readonly experiments: ExperimentAdminPort; readonly channelSpend: ChannelSpendPort };
   /** M3: the break-glass grants (`ops.break_glass_grant`, owned by the admin plane). */
   readonly grants: BreakGlassPort;
   /** M7 / M8: the Looking Glass and the Observatory readers (K5 and FULL) and the loop actions on a feedback event. */
@@ -146,6 +152,8 @@ export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
       wiki,
       crawler: deps.crawler,
       economics: deps.economics,
+      experiments: new ExperimentService(deps.growth.experiments),
+      channelSpend: new ChannelSpendService(deps.growth.channelSpend, () => new Date()),
       inbox: new InboxService(deps.tickets, deps.tickets),
       studio: deps.studio,
       portals: deps.studio,

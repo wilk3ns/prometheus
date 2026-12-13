@@ -5,7 +5,7 @@ import { connectAs, type Database } from '@prometheus/db';
 import { adminCleanupTx, adminSql, itConnection } from '@prometheus/db/testing';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import {
-  IncidentPaidFlagReaudit,
+  KyselyPaidFlagReaudit,
   KyselyBreakerInputs,
   KyselyBreakerState,
   KyselyCb04Quarantine,
@@ -164,7 +164,7 @@ describe('[T7-M-0.1][CB-04 paid-flag] fb WRONG_WIKI_RULE -> program_season_spec 
       },
       breakers: new KyselyBreakerState(db),
       quarantine: new KyselyCb04Quarantine(db, ids, sink()),
-      reaudit: new IncidentPaidFlagReaudit(sink()),
+      reaudit: new KyselyPaidFlagReaudit(db, ids, sink()),
       incidents: sink(),
       rateLimit: allowAllLimiter,
       uahPerEur: null,
@@ -233,8 +233,25 @@ describe('[T7-M-0.1][CB-04 paid-flag] fb WRONG_WIKI_RULE -> program_season_spec 
       households14d: 3,
     });
     expect(JSON.stringify(row?.summary_struct)).not.toMatch(/@|[0-9a-f]{40}/);
+    // M-0.2: the same two ticks filed ONE dual-pass re-audit request (system source, no admin, no proof) and no quarantine
     expect(
-      Number(adminSql(`SELECT count(*) FROM apps.wiki_curator_request WHERE node_key = '${nodeKey()}'`)),
+      adminSql(
+        `SELECT kind || ',' || source || ',' || (requested_by_admin_id IS NULL)::text || ',' || count(*) OVER ()
+           FROM apps.wiki_curator_request WHERE node_key = '${nodeKey()}'`,
+      ),
+    ).toBe('PAID_FLAG_REAUDIT,CB04_BREAKER,true,1');
+    expect(
+      adminSql(
+        `SELECT (payload_json ->> 'kind') || ',' || (payload_json ->> 'layer') || ',' || (payload_json ->> 'season')
+           FROM apps.wiki_curator_request WHERE node_key = '${nodeKey()}'`,
+      ),
+    ).toBe(`PAID_FLAG_REAUDIT,PROGRAM_SPEC,${SEASON}`);
+    expect(
+      Number(
+        adminSql(
+          `SELECT count(*) FROM apps.wiki_curator_request WHERE node_key = '${nodeKey()}' AND kind = 'QUARANTINE_URGENT'`,
+        ),
+      ),
     ).toBe(0);
     expect(
       Number(

@@ -54,6 +54,7 @@ export interface AppsApplication {
   program_season_spec_id: string;
   ready_notified_at: Timestamp | null;
   receipt_document_id: string | null;
+  resolve_requested_at: Timestamp | null;
   sends_email_notifications: Generated<boolean>;
   state_version: Generated<number>;
   status: Generated<string>;

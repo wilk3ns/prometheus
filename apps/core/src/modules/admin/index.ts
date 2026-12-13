@@ -53,6 +53,19 @@ export {
   type ProfileCorrectionPort,
   type ResolutionPorts,
 } from './app/resolution-ports.js';
+export { ChannelSpendService, ExperimentService } from './app/growth-services.js';
+export type {
+  ChannelSpendPort,
+  ChannelSpendRecord,
+  ExperimentAdminPort,
+  ExperimentRecord,
+} from './app/growth-ports.js';
+export {
+  OperatorReResolveService,
+  type OperatorReResolveOutcome,
+  type OperatorTx,
+} from './app/operator-re-resolve.js';
+export { KyselyOperatorTx } from './infra/kysely-operator-tx.js';
 export { FeedbackLoopService } from './app/feedback-loop-service.js';
 export { LookingGlassService, ObservatoryService } from './app/intelligence-services.js';
 export type {

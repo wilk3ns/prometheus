@@ -9,6 +9,7 @@ import type { AdminRouteHandler } from './admin-route-table.js';
 import { stepUpHandler } from './handler-kit.js';
 import { controlHandlers, type ControlHandlerDeps } from './routes-control.js';
 import { economicsHandlers, type EconomicsHandlerDeps } from './routes-economics.js';
+import { growthHandlers, type GrowthHandlerDeps } from './routes-growth.js';
 import { inboxHandlers, type InboxHandlerDeps } from './routes-inbox.js';
 import { intelligenceHandlers, type IntelligenceHandlerDeps } from './routes-intelligence.js';
 import { moneyHandlers, type MoneyHandlerDeps } from './routes-money.js';
@@ -19,6 +20,7 @@ export interface AdminHandlerDeps
   extends
     ControlHandlerDeps,
     EconomicsHandlerDeps,
+    GrowthHandlerDeps,
     InboxHandlerDeps,
     IntelligenceHandlerDeps,
     MoneyHandlerDeps,
@@ -42,6 +44,7 @@ export function adminHandlers(
   return {
     ...controlHandlers(d),
     ...economicsHandlers(d),
+    ...growthHandlers(d),
     ...inboxHandlers(d),
     ...intelligenceHandlers(d),
     ...moneyHandlers(d),

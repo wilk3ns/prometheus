@@ -35,7 +35,8 @@ import {
 import { KyselyRefundApprover, ObligationWriter } from '../../src/modules/commerce/index.js';
 import type { PaymentPort, VaultBlobStorePort } from '@prometheus/infra-ports';
 import { HmacRecipientHasher, KyselyThreadTakeover } from '../../src/modules/msg/index.js';
-import { KyselyBreakerClear } from '../../src/modules/econ/index.js';
+import { KyselyBreakerClear, KyselyChannelSpend } from '../../src/modules/econ/index.js';
+import { KyselyExperimentAdmin } from '../../src/modules/tel/index.js';
 import { TicketIncidentSink } from '../../src/modules/ops/index.js';
 
 const REPO = fileURLToPath(new URL('../../../../', import.meta.url));
@@ -157,6 +158,7 @@ export async function openOpsApiIt(
     curatorInbox: new KyselyCuratorInbox(),
     crawler: new KyselyCrawlerAdminReader(db),
     economics: new KyselyEconomicsReader(),
+    growth: { experiments: new KyselyExperimentAdmin(), channelSpend: new KyselyChannelSpend() },
     tickets: new KyselyTicketStore(),
     studio: new KyselyStudioReader(),
     intelligence: composeIntelligence(),

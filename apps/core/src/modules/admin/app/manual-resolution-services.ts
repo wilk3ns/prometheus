@@ -169,6 +169,33 @@ export class ApplicationOpsService {
     };
   }
 
+  /** `POST /applications/:id/re-resolve`: WF-02 is re-driven (a new attempt the WF-21 sweep starts); the audit row names the two statuses and the attempt number, never the applicant. */
+  async reResolve(
+    tx: AdminTx,
+    applicationId: string,
+    note: ApplicationNoteCode,
+  ): Promise<ActionOutcome<{ application_id: string; status: string; attempt: number }>> {
+    const out = await this.applications.reResolve(tx.scope, applicationId);
+    if (out.kind === 'NOT_FOUND') throw new ApiError('NOT_FOUND');
+    if (out.kind === 'WRONG_STATUS') throw new ApiError('STATE_CONFLICT', `APPLICATION_IS_${out.status}`);
+    if (out.kind === 'REFUSED') throw new ApiError('STATE_CONFLICT', out.code);
+    return {
+      result: { application_id: applicationId, status: out.toStatus, attempt: out.attempt },
+      audit: {
+        action: 'APPLICATION_RE_RESOLVED',
+        targetType: 'APPLICATION',
+        targetId: applicationId,
+        before: auditState({ application_status: out.fromStatus }),
+        after: auditState({
+          application_status: out.toStatus,
+          attempt_count: out.attempt,
+          note_code: note,
+        }),
+        reason: `WF-02 re-driven by an operator (${note})`,
+      },
+    };
+  }
+
   async unlockDisputeSwap(
     tx: AdminTx,
     applicationId: string,

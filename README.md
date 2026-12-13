@@ -442,6 +442,14 @@ pnpm --filter @prometheus/core ops:resolve-obligation -- --obligation <id> --ope
 
 The audit row also records the database login (`login_role`, default `session_user`; `ops_admin` has no INSERT privilege on that column), next to the operator name the CLI is given. A usage error never echoes the offending argument. `PAID_MANUALLY` is only accepted for `FULL_REFUND` / `PARTIAL_REFUND`; external references carry no separators (`lhv:` is alphanumeric) and an IBAN-shaped payload is refused after stripping `[-. ]`.
 
+Re-resolve CLI (T7 M-0.2; the same statement as `POST /api/v1/admin/applications/:id/re-resolve`): re-drives WF-02 on an application stuck `PAID_RESOLVING_REQ` (older than 40 min) or parked in `OPS_REVIEW_REQ`, once its Wiki nodes are servable. It runs as `OPS_ADMIN_DATABASE_URL` (`migrator_local` locally), takes `blueprint_attempt + 1` and writes one `ops.admin_audit_log` row (role `PROVISIONING_CLI`, no admin). The WF-21 restart sweep of the core starts the new attempt (about 2 minutes later).
+
+```sh
+pnpm --filter @prometheus/core ops:re-resolve --application <uuid> --note STUDENT_REQUEST|STUDENT_CONFIRMED_ON_PORTAL|INELIGIBLE_CONFIRMED|DISPUTE_WON_CONFIRMED|OTHER_SEE_TICKET
+```
+
+Exit codes: 0 re-driven, 2 usage, 3 refused (not found, wrong status, still resolving, Wiki not active), 1 failure.
+
 Exit codes: 0 applied, 2 usage, 3 refused (vendor block, stale snapshot, wrong state), 1 failure. Local setup: `pnpm db:dev-roles`
 (local profile only, idempotent) sets the dev password of `dbos_sys` from `.secrets/dbos_sys_db_password` and creates the
 LOGIN role `ops_local` with `GRANT ops_admin TO ops_local WITH INHERIT FALSE, SET TRUE` (the CLI uses an explicit

@@ -387,6 +387,20 @@ class KyselyInboxTx implements InboxTx {
     return row === undefined ? undefined : { countryIso2: row.country_iso2.trim() };
   }
 
+  async findBoundCrawlTarget(
+    layer: WikiLayer,
+    nodeKey: string,
+  ): Promise<{ readonly targetKey: string; readonly countryIso2: string } | undefined> {
+    const r = await sql<{ target_key: string; country_iso2: string }>`
+      SELECT target_key, country_iso2 FROM wiki.crawl_target
+       WHERE active AND bound_layer = ${layer} AND bound_node_key = ${nodeKey}
+       ORDER BY target_key LIMIT 1`.execute(this.db);
+    const row = r.rows[0];
+    return row === undefined
+      ? undefined
+      : { targetKey: row.target_key, countryIso2: row.country_iso2.trim() };
+  }
+
   async activeRun(args: {
     readonly runKind: 'CRAWL_TARGET' | 'SEASONAL_BUILD';
     readonly targetKey: string | null;

@@ -3,6 +3,7 @@ import {
   ApplicantMessageInput,
   ChecklistWaiveInput,
   MarkSubmittedInput,
+  ReResolveInput,
   ResolveOpsReviewInput,
   UnlockDisputeSwapInput,
 } from '@prometheus/contracts';
@@ -42,6 +43,7 @@ type ResolutionId =
   | 'APPLICANT_MESSAGE'
   | 'APPLICATION_RESOLVE_OPS_REVIEW'
   | 'APPLICATION_UNLOCK_DISPUTE_SWAP'
+  | 'APPLICATION_RE_RESOLVE'
   | 'APPLICATION_MARK_SUBMITTED'
   | 'CHECKLIST_ITEM_WAIVE';
 
@@ -91,6 +93,9 @@ export function resolutionHandlers(d: ResolutionHandlerDeps): AdminHandlerPart<R
     ),
     APPLICATION_RESOLVE_OPS_REVIEW: mutation(ResolveOpsReviewInput, (tx, body, ctx) =>
       d.applicationOps.resolveOpsReview(tx, param(ctx, 'applicationId'), body.note_code),
+    ),
+    APPLICATION_RE_RESOLVE: mutation(ReResolveInput, (tx, body, ctx) =>
+      d.applicationOps.reResolve(tx, param(ctx, 'applicationId'), body.note_code),
     ),
     APPLICATION_UNLOCK_DISPUTE_SWAP: mutation(UnlockDisputeSwapInput, (tx, body, ctx) =>
       d.applicationOps.unlockDisputeSwap(tx, param(ctx, 'applicationId'), body.note_code),

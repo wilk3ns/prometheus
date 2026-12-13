@@ -22,3 +22,4 @@ export * from './money-caps.js';
 export * from './admin-ops-actions.js';
 export * from './admin-resolution-actions.js';
 export * from './admin-wiki-actions.js';
+export * from './admin-growth-actions.js';

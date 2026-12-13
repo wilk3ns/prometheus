@@ -214,6 +214,32 @@ function check0025(psql, database) {
   };
 }
 
+/**
+ * 0026 (`2026121400026`, T7 M-0.2): its `down` narrows the curator inbox back to the urgent quarantine, drops `apps.application.resolve_requested_at` and removes the two route capabilities.
+ * It is refused while a CB-04 paid-flag re-audit request exists or the founder has ever changed one of the two capabilities (the `down` raises the same conditions). Counts only.
+ */
+export const CHECK_0026_QUERIES = [
+  [
+    'PAID_FLAG_REAUDIT_REQUESTS',
+    "SELECT count(*) FROM apps.wiki_curator_request WHERE kind = 'PAID_FLAG_REAUDIT'",
+  ],
+  [
+    'CAPABILITY_HISTORY',
+    "SELECT count(*) FROM ops.role_permission_change WHERE capability IN ('EXPERIMENT_WORK', 'CHANNEL_SPEND_WORK')",
+  ],
+];
+
+function check0026(psql, database) {
+  const hits = CHECK_0026_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0026_T7_M02_STATE_EXISTS',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
 /** Migration version (the filename prefix) -> check. */
 export const PREFLIGHTS = {
   2026120700016: check0016,
@@ -224,6 +250,7 @@ export const PREFLIGHTS = {
   2026121200023: check0023,
   2026121200024: check0024,
   2026121400025: check0025,
+  2026121400026: check0026,
 };
 
 /** `undefined` when the rollback of `version` may proceed (no check registered, or the check passed). */

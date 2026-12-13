@@ -75,7 +75,13 @@ export const WIKI_ACTION_KIND = {
   WIKI_SEASONAL_BUILD: 'SEASONAL_BUILD_TRIGGER',
 } as const;
 export type WikiActionName = keyof typeof WIKI_ACTION_KIND;
-export type WikiRequestKind = (typeof WIKI_ACTION_KIND)[WikiActionName];
+/**
+ * The kinds only the SYSTEM files (`source = 'CB04_BREAKER'`: no admin, no step-up; the row's CHECKs bind the source to these kinds). `PAID_FLAG_REAUDIT` is the CB-04
+ * paid-flag branch: three distinct paid households called one spec wrong inside 14 days, so the curator re-runs the dual-pass verification of that spec (never a quarantine).
+ */
+export const WIKI_SYSTEM_REQUEST_KINDS = ['PAID_FLAG_REAUDIT'] as const;
+export type WikiSystemRequestKind = (typeof WIKI_SYSTEM_REQUEST_KINDS)[number];
+export type WikiRequestKind = (typeof WIKI_ACTION_KIND)[WikiActionName] | WikiSystemRequestKind;
 
 const node = {
   request_id: Uuid,
@@ -104,6 +110,15 @@ export const WikiManualQuarantinePayload = z.strictObject({
   ...node,
   kind: z.literal('QUARANTINE_URGENT'),
 });
+export const WikiPaidFlagReauditPayload = z.strictObject({
+  request_id: Uuid,
+  kind: z.literal('PAID_FLAG_REAUDIT'),
+  layer: z.literal('PROGRAM_SPEC'),
+  node_key: NodeKey,
+  season: Season,
+  reason: Reason,
+});
+export type WikiPaidFlagReauditPayload = z.infer<typeof WikiPaidFlagReauditPayload>;
 export const WikiSchemaDecisionPayload = z.strictObject({
   request_id: Uuid,
   kind: z.literal('SCHEMA_DECISION'),

@@ -201,6 +201,14 @@ export interface ApplicationOpsPort {
     tx: TxScope,
     input: { readonly applicationId: string; readonly externalApplicationRef: string | undefined },
   ): Promise<ApplicationActionOutcome<{ readonly remindersScheduled: boolean }>>;
+  /**
+   * Re-drives WF-02 on a stuck `PAID_RESOLVING_REQ` or a parked `OPS_REVIEW_REQ` application whose Wiki is servable again: the application returns to `PAID_RESOLVING_REQ` on the next attempt and
+   * the WF-21 sweep starts the run. Refusals: `STILL_RESOLVING` (a live run may be working), `WIKI_NOT_ACTIVE`.
+   */
+  reResolve(
+    tx: TxScope,
+    applicationId: string,
+  ): Promise<ApplicationActionOutcome<{ readonly attempt: number }>>;
   /** Waives one checklist item for a human reason, then recomputes the readiness of its application. */
   waiveItem(
     tx: TxScope,

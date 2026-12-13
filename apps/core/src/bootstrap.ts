@@ -76,6 +76,7 @@ import {
 import type { RouteSpec } from './http/context.js';
 import { BlobErasureDrainer, type DocumentWorkflowOptions } from './modules/vault/index.js';
 import { TicketIncidentSink, readInstanceEpoch, type IncidentSinkPort } from './modules/ops/index.js';
+import { KyselyPublicWikiReader, PublicWikiService } from './modules/wikipub/index.js';
 
 /**
  * Wiring of apps/core (the only place services are assembled; adapters come from composition/dev.ts or
@@ -87,6 +88,8 @@ export interface CoreRuntime {
   readonly db: Database;
   readonly matching: MatchService;
   readonly programs: ProgramListingPort;
+  /** The public, read-only Wiki of the programmatic SEO pages (`GET /api/v1/wiki/{countries, universities, programs/:slugOrKey}`). */
+  readonly publicWiki: PublicWikiService;
   readonly clock: ClockPort;
   readonly devEndpoints: boolean;
   readonly clientIpHeader: string | undefined;
@@ -460,6 +463,7 @@ export async function openCoreRuntime(
     db,
     matching,
     programs: catalog,
+    publicWiki: new PublicWikiService(new KyselyPublicWikiReader(db)),
     clock,
     devEndpoints: config.devEndpoints,
     clientIpHeader: config.clientIpHeader,

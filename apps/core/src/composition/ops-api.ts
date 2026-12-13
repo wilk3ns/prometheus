@@ -58,7 +58,8 @@ import {
   type SecurityEventSink,
 } from '../modules/admin/index.js';
 import { KyselyCommentModeration, KyselyFeedbackLoop } from '../modules/fb/index.js';
-import { KyselyBreakerClear } from '../modules/econ/index.js';
+import { KyselyBreakerClear, KyselyChannelSpend } from '../modules/econ/index.js';
+import { KyselyExperimentAdmin } from '../modules/tel/index.js';
 import { TicketIncidentSink, type IncidentSinkPort } from '../modules/ops/index.js';
 import { HmacRecipientHasher, KyselyHumanMessages, KyselyThreadTakeover } from '../modules/msg/index.js';
 import { readRecipientHmacKey } from './msg-secrets.js';
@@ -246,6 +247,7 @@ export async function openOpsApi(config: OpsApiConfig, secrets: SecretsPort): Pr
     curatorInbox: new KyselyCuratorInbox(),
     crawler: new KyselyCrawlerAdminReader(db),
     economics: new KyselyEconomicsReader(),
+    growth: { experiments: new KyselyExperimentAdmin(), channelSpend: new KyselyChannelSpend() },
     tickets: new KyselyTicketStore(),
     studio: new KyselyStudioReader(),
     intelligence: composeIntelligence(),

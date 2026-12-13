@@ -652,6 +652,34 @@ function assertT7Deltas(db) {
     fail('created_by_admin_id must be INSERT-only for app_core and the ceiling function closed to PUBLIC');
 }
 
+/** T7 M-0.2 / 0026: the curator inbox admits the system re-audit kind only from the breaker, the two route capabilities are seeded, and re-resolve has its instant column. */
+function assertT7M02(db) {
+  const fail = (msg) => {
+    throw new Error(`0026 assertion failed: ${msg}`);
+  };
+  if (
+    psql(
+      db,
+      `SELECT string_agg(capability, ',' ORDER BY capability) FROM ops.role_permission WHERE capability IN ('EXPERIMENT_WORK', 'CHANNEL_SPEND_WORK')`,
+    ) !== 'CHANNEL_SPEND_WORK,EXPERIMENT_WORK'
+  )
+    fail('the EXPERIMENT_WORK / CHANNEL_SPEND_WORK capabilities are not seeded');
+  if (
+    psql(
+      db,
+      `SELECT count(*) FROM information_schema.columns WHERE table_schema = 'apps' AND table_name = 'application' AND column_name = 'resolve_requested_at'`,
+    ) !== '1'
+  )
+    fail('apps.application.resolve_requested_at is missing');
+  if (
+    psql(
+      db,
+      `SELECT pg_get_constraintdef(oid) ~ 'PAID_FLAG_REAUDIT' FROM pg_constraint WHERE conname = 'chk_wcr_source' AND conrelid = 'apps.wiki_curator_request'::regclass`,
+    ) !== 't'
+  )
+    fail('chk_wcr_source does not bind PAID_FLAG_REAUDIT to the breaker');
+}
+
 function assertMc2aHardening(db) {
   const fail = (msg) => {
     throw new Error(`0021 assertion failed: ${msg}`);
@@ -709,8 +737,9 @@ function assertMc2aHardening(db) {
     ) !== 'f'
   )
     fail('ops_api_server can EXECUTE ops.fn_advance_credential_counter');
-  if (psql(db, 'SELECT count(*) FROM ops.role_permission') !== '45')
-    fail('ops.role_permission is not the 45-row seed');
+  // the 45 of 0021 plus the two route capabilities 0026 seeds (EXPERIMENT_WORK, CHANNEL_SPEND_WORK; asserted by assertT7M02)
+  if (psql(db, 'SELECT count(*) FROM ops.role_permission') !== '47')
+    fail('ops.role_permission is not the 47-row seed');
 }
 
 /**
@@ -790,9 +819,11 @@ if (command === 'migrate' || command === 'reset-local') {
     assertMc3AssertionVerdict(scratch);
     assertMc3ManualResolution(scratch);
     assertT7Deltas(scratch);
+    assertT7M02(scratch);
     const first = dumpSchema(scratch);
     // each of the newest migrations in turn: its down alone must leave EXACTLY the schema of the migrations before it (compared with a database migrated only that far)
     for (const [label, before, previous] of [
+      ['0026', '2026121400026', '0025'],
       ['0025', '2026121400025', '0024'],
       ['0024', '2026121200024', '0023'],
       ['0023', '2026121200023', '0022'],
@@ -828,7 +859,7 @@ if (command === 'migrate' || command === 'reset-local') {
       throw new Error(
         'the 0017 down did not restore commerce.credit_before_insert_guard / identity.snapshot_quota_tombstone_before_delete byte-for-byte',
       );
-    for (let i = 9; i < migrationCount(); i += 1) rollbackOne(scratch); // 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
+    for (let i = 10; i < migrationCount(); i += 1) rollbackOne(scratch); // 0026, 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
     const leftover = psql(
       scratch,
       `SELECT count(*) FROM pg_namespace WHERE nspname IN (${APP_SCHEMAS_SQL}, 'dbos_core') AND nspname <> 'public'`,

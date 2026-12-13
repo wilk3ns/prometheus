@@ -3,6 +3,7 @@ import { sql } from 'kysely';
 import { studentHandoverStarted } from '../../domain/handover.js';
 import type { KyselyStage6Store } from '../kysely-stage6-store.js';
 import { syncReadinessIn } from '../checklist-store.js';
+import { reResolveIn, type ReResolveOutcome } from './re-resolve.js';
 import {
   cancelTimersIn,
   lockApplicationForPackIn,
@@ -41,6 +42,11 @@ export class KyselyApplicationOps {
     await markApplicationIneligibleIn(trx, applicationId);
     await cancelTimersIn(trx, applicationId);
     return { kind: 'DONE', fromStatus: 'OPS_REVIEW_REQ', toStatus: 'CANCELLED_INELIGIBLE' };
+  }
+
+  /** Ops re-resolve of a stuck or parked application (`reResolveIn`: the same statement the `ops:re-resolve` CLI runs). */
+  reResolve(tx: TxScope, applicationId: string): Promise<ReResolveOutcome> {
+    return reResolveIn(tx, applicationId);
   }
 
   /**

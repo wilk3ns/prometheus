@@ -30,6 +30,7 @@ import {
   type PersistedMatchesService,
   type ProgramListingPort,
 } from '../modules/matching/index.js';
+import { publicWikiRoutes, type PublicWikiService } from '../modules/wikipub/index.js';
 import { readBody, readQuery } from './body.js';
 import { installCommonHttp } from './common.js';
 import type { AppEnv, RouteSpec } from './context.js';
@@ -56,6 +57,7 @@ const ProgramsQuery = z.strictObject({ season: AdmissionSeason, country: Iso2.op
 
 export interface AppDeps {
   readonly programs: ProgramListingPort;
+  readonly publicWiki: PublicWikiService;
   readonly matching: MatchService;
   /** LOW-5: dev/test routes exist only when explicitly enabled (INFRA_PROFILE=local). */
   readonly devEndpoints: boolean;
@@ -116,6 +118,7 @@ export function buildApp(deps: AppDeps): BuiltApp {
     ...deps.counselorRoutes,
     ...deps.feedbackRoutes,
     ...deps.telemetry.routes(),
+    ...publicWikiRoutes(deps.publicWiki),
     ...commerceRoutes({
       checkout: deps.commerce.checkout,
       pay: deps.commerce.pay,

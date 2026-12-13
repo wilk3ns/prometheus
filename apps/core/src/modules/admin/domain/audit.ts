@@ -92,10 +92,11 @@ export class AuditPiiError extends Error {
 const CODE = /^[A-Z][A-Z0-9_]{2,63}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /**
- * A target that is not a row of a UUID-keyed table but a NAMED setting: a capability of the permission table, a feature flag, a breaker, a promo code (an upper-case code, never a person) or a NAMED READ SURFACE of the audited M7 / M8 aggregates (`VIEW:looking-glass.overview`: a read that names no row). A closed prefix and a
+ * A target that is not a row of a UUID-keyed table but a NAMED setting: a capability of the permission table, a feature flag, a breaker, a promo code (an upper-case code, never a person), an experiment key or a channel-spend cell (`CHANNEL_SPEND:{day}.{channel}.{utm_source}`, 64 characters at most: the API bounds the two free parts) or a NAMED READ SURFACE of the audited M7 / M8 aggregates (`VIEW:looking-glass.overview`: a read that names no row). A closed prefix and a
  * name made of the characters of those names, so it can carry no free text.
  */
-const NAMED_TARGET = /^(?:ROLE_PERMISSION|FLAG|BREAKER|PROMO|VIEW):[A-Za-z0-9_.*-]{1,64}$/;
+const NAMED_TARGET =
+  /^(?:ROLE_PERMISSION|FLAG|BREAKER|PROMO|VIEW|EXPERIMENT|CHANNEL_SPEND):[A-Za-z0-9_.*-]{1,64}$/;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 const ENUM_TOKEN = /^[A-Z][A-Z0-9_]{1,63}$/;
@@ -112,6 +113,7 @@ const MAX_REASON_CHARS = 500;
  *   `*_id`      a UUID                         `*_sha256`   a SHA-256 digest (64 hex; the only place hex is accepted: a known digest field)
  *   `*_at`      an ISO-8601 UTC instant        `*_code`, `*_status`, `*_state`, `*_kind`, `*_type`, `*_role`, `*_decision`   an enum token
  *   `*_count`, `*_seconds`, `*_days`, `*_version`   an integer from 0 to 1 000 000 (so never a card number)
+ *   `*_pct`     an integer from 0 to 100 (a traffic share)
  *   `*_cents`   an integer from 0 to 10 000 000 (an amount in euro cents, up to EUR 100 000: never a card or a phone number)
  * and any key may hold a boolean or `null` (neither can carry text). An enum token is also read by the personal-data detector, because
  * `AZE12345678` is a well-formed token. Every other key is refused: add a suffix HERE, with its type, when a mutation needs a new kind of state.
@@ -135,6 +137,7 @@ const KEY_TYPES: ReadonlyArray<readonly [suffixes: readonly string[], check: Val
   [['_code', '_status', '_state', '_kind', '_type', '_role', '_decision'], isEnumToken],
   [['_count', '_seconds', '_days', '_version'], boundedInt(MAX_INT)],
   [['_cents'], boundedInt(MAX_CENTS)],
+  [['_pct'], boundedInt(100)],
 ];
 
 function checkFor(key: string): ValueCheck | undefined {
@@ -161,7 +164,7 @@ export function cleanAudit(draft: AuditDraft): CleanAudit {
   if (!CODE.test(draft.targetType)) throw new AuditPiiError('targetType is not a code');
   if (!UUID.test(draft.targetId) && !NAMED_TARGET.test(draft.targetId))
     throw new AuditPiiError(
-      'targetId is neither a UUID nor a named setting (ROLE_PERMISSION:, FLAG:, BREAKER:, PROMO:, VIEW:)',
+      'targetId is neither a UUID nor a named setting (ROLE_PERMISSION:, FLAG:, BREAKER:, PROMO:, VIEW:, EXPERIMENT:, CHANNEL_SPEND:)',
     );
   // the staff's own note is free text: scrubbed (digit-free tokens), never trusted
   const reason = redactSensitiveText(draft.reason).text.replace(/\s+/g, ' ').trim();

@@ -67,6 +67,9 @@ describe('[T7-M-0.1][0025] the down: guarded, exact, and re-appliable', () => {
     return dir;
   };
   const through0024 = (): string => migrationsBefore('2026121400025');
+  // this file's own newest migration is 0025: a later one (0026, T7 M-0.2) must not be the one `rollback` undoes here
+  let ownDir: string | undefined;
+  const own = (): string => (ownDir ??= migrationsBefore('2026121400026'));
 
   /** Everything 0025 adds, re-bodies or grants, in one deterministic text. */
   const snapshot = (): string =>
@@ -102,7 +105,7 @@ describe('[T7-M-0.1][0025] the down: guarded, exact, and re-appliable', () => {
   };
 
   it('refuses while a staff refund request carries its creator (the down AND the db.mjs preflight) and changes nothing; counts only', () => {
-    const up = dbmate(MIGRATIONS, 'up');
+    const up = dbmate(own(), 'up');
     expect(up.status, up.out).toBe(0);
     const s0025 = snapshot();
     expect(preflight().status, 'nothing stands yet').toBe(0);
@@ -117,7 +120,7 @@ describe('[T7-M-0.1][0025] the down: guarded, exact, and re-appliable', () => {
        INSERT INTO commerce.refund_approval_request (id, group_key, category, order_id, amount_eur_cents, created_by_admin_id)
          VALUES ('${request}', 'ops:${request}', 'OPS_MANUAL', '${order}', 100, '${admin}')`,
     );
-    const refused = dbmate(MIGRATIONS, 'rollback');
+    const refused = dbmate(own(), 'rollback');
     expect(refused.status, refused.out).not.toBe(0);
     expect(refused.out).toMatch(/0025_DOWN_BLOCKED_REFUND_CREATOR_EVIDENCE/);
     const check = preflight();
@@ -134,7 +137,7 @@ describe('[T7-M-0.1][0025] the down: guarded, exact, and re-appliable', () => {
     const up0024 = dbmate(through0024(), 'up');
     expect(up0024.status, up0024.out).toBe(0);
     const s0024 = snapshot();
-    const up0025 = dbmate(MIGRATIONS, 'up');
+    const up0025 = dbmate(own(), 'up');
     expect(up0025.status, up0025.out).toBe(0);
     const s0025 = snapshot();
     expect(s0025).not.toBe(s0024);
@@ -142,11 +145,11 @@ describe('[T7-M-0.1][0025] the down: guarded, exact, and re-appliable', () => {
     expect(s0025).toContain('created_by_admin_id');
     expect(s0025).toContain('trg_cac_payout_guard_tier');
     expect(preflight().status, preflight().out).toBe(0);
-    const down = dbmate(MIGRATIONS, 'rollback');
+    const down = dbmate(own(), 'rollback');
     expect(down.status, down.out).toBe(0);
     expect(snapshot()).toBe(s0024);
     expect(psql("SELECT count(*) FROM schema_migrations WHERE version = '2026121400025'")).toBe('0');
-    const again = dbmate(MIGRATIONS, 'up');
+    const again = dbmate(own(), 'up');
     expect(again.status, again.out).toBe(0);
     expect(snapshot()).toBe(s0025);
   }, 400_000);

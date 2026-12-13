@@ -2600,6 +2600,7 @@ CREATE TABLE apps.application (
     ready_notified_at timestamp with time zone,
     closed_at timestamp with time zone,
     handed_over_at timestamp with time zone,
+    resolve_requested_at timestamp with time zone,
     CONSTRAINT application_blueprint_attempt_check CHECK ((blueprint_attempt >= 1)),
     CONSTRAINT application_decision_outcome_check CHECK (((decision_outcome IS NULL) OR (decision_outcome = ANY (ARRAY['ACCEPTED'::text, 'REJECTED'::text, 'WAITLISTED'::text, 'WITHDRAWN'::text])))),
     CONSTRAINT application_eligibility_verdict_check CHECK (((eligibility_verdict IS NULL) OR (eligibility_verdict = ANY (ARRAY['ELIGIBLE'::text, 'ELIGIBLE_WITH_CONDITIONS'::text, 'INELIGIBLE'::text])))),
@@ -2737,12 +2738,12 @@ CREATE TABLE apps.wiki_curator_request (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT chk_wcr_node CHECK (((kind = ANY (ARRAY['SCHEMA_DECISION'::text, 'ALLOWLIST_UPSERT'::text, 'CRAWL_TARGET_UPSERT'::text, 'CRAWL_RUN_TRIGGER'::text, 'SEASONAL_BUILD_TRIGGER'::text])) OR ((layer IS NOT NULL) AND (node_key IS NOT NULL)))),
     CONSTRAINT chk_wcr_payload_binds_columns CHECK ((((payload_json -> 'kind'::text) = to_jsonb(kind)) AND (NOT ((payload_json -> 'layer'::text) IS DISTINCT FROM to_jsonb(layer))) AND (NOT ((payload_json -> 'node_key'::text) IS DISTINCT FROM to_jsonb(node_key))) AND (NOT ((payload_json -> 'season'::text) IS DISTINCT FROM to_jsonb(season))) AND (NOT ((payload_json -> 'expected_version'::text) IS DISTINCT FROM to_jsonb(expected_version))))),
-    CONSTRAINT chk_wcr_source CHECK ((((source = 'CB04_BREAKER'::text) = (requested_by_admin_id IS NULL)) AND ((source <> 'CB04_BREAKER'::text) OR (kind = 'QUARANTINE_URGENT'::text)))),
+    CONSTRAINT chk_wcr_source CHECK ((((source = 'CB04_BREAKER'::text) = (requested_by_admin_id IS NULL)) AND ((source <> 'CB04_BREAKER'::text) OR (kind = ANY (ARRAY['QUARANTINE_URGENT'::text, 'PAID_FLAG_REAUDIT'::text]))) AND ((kind <> 'PAID_FLAG_REAUDIT'::text) OR (source = 'CB04_BREAKER'::text)))),
     CONSTRAINT chk_wcr_step_up CHECK (((source = 'CB04_BREAKER'::text) OR ((step_up_challenge_sha256 IS NOT NULL) AND (step_up_assertion_json IS NOT NULL) AND (credential_id IS NOT NULL) AND (asserted_sign_count IS NOT NULL)))),
     CONSTRAINT wiki_curator_request_asserted_sign_count_check CHECK (((asserted_sign_count IS NULL) OR (asserted_sign_count >= 0))),
     CONSTRAINT wiki_curator_request_dedupe_key_check CHECK ((char_length(dedupe_key) <= 200)),
     CONSTRAINT wiki_curator_request_expected_version_check CHECK (((expected_version IS NULL) OR (expected_version >= 1))),
-    CONSTRAINT wiki_curator_request_kind_check CHECK ((kind = ANY (ARRAY['QUARANTINE_URGENT'::text, 'HUMAN_EDIT'::text, 'UNQUARANTINE'::text, 'SCHEMA_DECISION'::text, 'DISPLAY_NAMES_EDIT'::text, 'ALLOWLIST_UPSERT'::text, 'CRAWL_TARGET_UPSERT'::text, 'CRAWL_RUN_TRIGGER'::text, 'SEASONAL_BUILD_TRIGGER'::text]))),
+    CONSTRAINT wiki_curator_request_kind_check CHECK ((kind = ANY (ARRAY['QUARANTINE_URGENT'::text, 'HUMAN_EDIT'::text, 'UNQUARANTINE'::text, 'SCHEMA_DECISION'::text, 'DISPLAY_NAMES_EDIT'::text, 'ALLOWLIST_UPSERT'::text, 'CRAWL_TARGET_UPSERT'::text, 'CRAWL_RUN_TRIGGER'::text, 'SEASONAL_BUILD_TRIGGER'::text, 'PAID_FLAG_REAUDIT'::text]))),
     CONSTRAINT wiki_curator_request_layer_check CHECK (((layer IS NULL) OR (layer = ANY (ARRAY['COUNTRY'::text, 'CITY'::text, 'ORIGIN_EQUIVALENCY'::text, 'UNIVERSITY'::text, 'HOUSING'::text, 'PROGRAM_SPEC'::text])))),
     CONSTRAINT wiki_curator_request_node_key_check CHECK (((node_key IS NULL) OR (char_length(node_key) <= 200))),
     CONSTRAINT wiki_curator_request_payload_json_check CHECK ((jsonb_typeof(payload_json) = 'object'::text)),
@@ -11236,3 +11237,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026121200023
 -- 2026121200024
 -- 2026121400025
+-- 2026121400026

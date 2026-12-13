@@ -133,20 +133,21 @@ describe('[T6-M-C3][M7][M8] the table rows of the intelligence routes', () => {
       expect(LoopResolveInput.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
   });
 
-  it('CLOSE-OUT (item 3): CAPABILITIES_WITHOUT_ROUTE_YET is empty, PENDING_STEP_UP_CAPABILITIES is empty, and EVERY one of the 45 capabilities of the catalogue is named by a route of the table', () => {
+  it('CLOSE-OUT (item 3): CAPABILITIES_WITHOUT_ROUTE_YET is empty, PENDING_STEP_UP_CAPABILITIES is empty, and EVERY one of the 47 capabilities of the catalogue is named by a route of the table', () => {
     expect(CAPABILITIES_WITHOUT_ROUTE_YET).toEqual({});
     expect(PENDING_STEP_UP_CAPABILITIES).toEqual([]);
-    expect(CAPABILITY_CATALOGUE).toHaveLength(45);
+    expect(CAPABILITY_CATALOGUE).toHaveLength(47);
     const named = namedCapabilities(ADMIN_ROUTES);
     expect(CAPABILITY_CATALOGUE.map((c) => c.key).filter((k) => !named.has(k))).toEqual([]);
   });
 
-  it('CONTROL (non-vacuous): without the M7 / M8 rows the six capabilities are unnamed again, so the empty list above would fail', () => {
+  it('CONTROL (non-vacuous): without the M7 / M8 rows (the T7 experiments are M8 rows) the seven capabilities are unnamed again, so the empty list above would fail', () => {
     const without = ADMIN_ROUTES.filter((r) => !/^(LG_|OBS_|FEEDBACK_COMMENT_REDACT)/.test(r.id));
     const named = namedCapabilities(without);
     const unnamed = CAPABILITY_CATALOGUE.map((c) => c.key).filter((k) => !named.has(k));
     expect(unnamed.sort()).toEqual(
       [
+        'EXPERIMENT_WORK',
         'FEEDBACK_COMMENT_REDACT',
         'LG_AGGREGATE_READ',
         'LG_FULL_READ',
