@@ -72,6 +72,9 @@ describe('[T6-M-C2a][IT 13][N1] the 0021 down: guarded, and exact', () => {
     dirs.push(dir);
     return dir;
   };
+  /** The migrations up to and including the one this file is about: a LATER migration must never become the one `rollback` reverses here. */
+  let ownDir: string | undefined;
+  const own = (): string => (ownDir ??= migrationsBefore('2026121000022'));
   const before0021 = (): string => migrationsBefore('2026121000021');
   const through0021 = (): string => migrationsBefore('2026121000022');
 
@@ -139,7 +142,7 @@ describe('[T6-M-C2a][IT 13][N1] the 0021 down: guarded, and exact', () => {
       },
     ];
     const refuses = (name: string, guard: RegExp, code: RegExp): void => {
-      const down = dbmate(MIGRATIONS, 'rollback');
+      const down = dbmate(own(), 'rollback');
       expect(down.status, `${name}: ${down.out}`).not.toBe(0);
       expect(down.out, name).toMatch(guard);
       const check = preflight();
@@ -159,7 +162,7 @@ describe('[T6-M-C2a][IT 13][N1] the 0021 down: guarded, and exact', () => {
     }
     // CONTROL: with the state gone the preflight passes and the down runs; every touched object is back to its 0020 form
     expect(preflight().status, preflight().out).toBe(0);
-    const down = dbmate(MIGRATIONS, 'rollback');
+    const down = dbmate(own(), 'rollback');
     expect(down.status, down.out).toBe(0);
     expect(snapshot()).toBe(s1);
     expect(psql("SELECT count(*) FROM schema_migrations WHERE version = '2026121000021'")).toBe('0');

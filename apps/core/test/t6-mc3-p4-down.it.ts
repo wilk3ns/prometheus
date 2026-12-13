@@ -66,6 +66,9 @@ describe('[T6-M-C3][0024] the down: guarded, exact, and re-appliable', () => {
     dirs.push(dir);
     return dir;
   };
+  /** The migrations up to and including the one this file is about: a LATER migration must never become the one `rollback` reverses here. */
+  let ownDir: string | undefined;
+  const own = (): string => (ownDir ??= migrationsBefore('2026121400025'));
   const through0023 = (): string => migrationsBefore('2026121200024');
 
   /** Everything 0024 adds or grants, in one deterministic text. */
@@ -90,7 +93,7 @@ describe('[T6-M-C3][0024] the down: guarded, exact, and re-appliable', () => {
     const up0023 = dbmate(through0023(), 'up');
     expect(up0023.status, up0023.out).toBe(0);
     const s0023 = snapshot();
-    const up0024 = dbmate(MIGRATIONS, 'up');
+    const up0024 = dbmate(own(), 'up');
     expect(up0024.status, up0024.out).toBe(0);
     const s0024 = snapshot();
     expect(s0024).not.toBe(s0023);
@@ -115,7 +118,7 @@ describe('[T6-M-C3][0024] the down: guarded, exact, and re-appliable', () => {
        INSERT INTO msg.conversation_message (id, thread_id, applicant_id, channel, direction, content_scrubbed, admin_user_id, idempotency_key)
          VALUES ('${thread}', '${thread}', '${applicant}', 'OPS_CONSOLE', 'OUTBOUND_HUMAN', 'x', '${applicant}', 'ops:it-down')`,
     );
-    const refused = dbmate(MIGRATIONS, 'rollback');
+    const refused = dbmate(own(), 'rollback');
     expect(refused.status, refused.out).not.toBe(0);
     expect(refused.out).toMatch(/0024_DOWN_BLOCKED_MANUAL_RESOLUTION_STATE/);
     const check = preflight();
@@ -133,11 +136,11 @@ describe('[T6-M-C3][0024] the down: guarded, exact, and re-appliable', () => {
     expect(preflight().status, 'a document still stands').toBe(1);
     psql(`SET session_replication_role = replica; DELETE FROM vault.document WHERE id = '${doc}'`);
     expect(preflight().status, preflight().out).toBe(0);
-    const down = dbmate(MIGRATIONS, 'rollback');
+    const down = dbmate(own(), 'rollback');
     expect(down.status, down.out).toBe(0);
     expect(snapshot()).toBe(s0023);
     expect(psql("SELECT count(*) FROM schema_migrations WHERE version = '2026121200024'")).toBe('0');
-    const again = dbmate(MIGRATIONS, 'up');
+    const again = dbmate(own(), 'up');
     expect(again.status, again.out).toBe(0);
     expect(snapshot()).toBe(s0024);
   }, 400_000);

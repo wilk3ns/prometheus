@@ -71,6 +71,9 @@ describe('[T6-M-C2b][G2][item 7] the 0022 down: guarded, exact, and re-appliable
     dirs.push(dir);
     return dir;
   };
+  /** The migrations up to and including the one this file is about: a LATER migration must never become the one `rollback` reverses here. */
+  let ownDir: string | undefined;
+  const own = (): string => (ownDir ??= migrationsBefore('2026121200023'));
   const through0021 = (): string => migrationsBefore('2026121000022');
   const through0022 = (): string => migrationsBefore('2026121200023');
 
@@ -158,7 +161,7 @@ describe('[T6-M-C2b][G2][item 7] the 0022 down: guarded, exact, and re-appliable
     for (const seed of seeds) {
       // the append-only triggers (receipts) are bypassed for the SETUP and CLEANUP statements only (replica role), never by the down
       psql(`SET session_replication_role = replica; ${seed.add}`);
-      const down = dbmate(MIGRATIONS, 'rollback');
+      const down = dbmate(own(), 'rollback');
       expect(down.status, `${seed.name}: ${down.out}`).not.toBe(0);
       expect(down.out, seed.name).toMatch(seed.guard);
       const check = preflight();
@@ -170,7 +173,7 @@ describe('[T6-M-C2b][G2][item 7] the 0022 down: guarded, exact, and re-appliable
     }
     // CONTROL: with the state gone the preflight passes and the down runs; every object 0022 touched is back to its 0021 form
     expect(preflight().status, preflight().out).toBe(0);
-    const down = dbmate(MIGRATIONS, 'rollback');
+    const down = dbmate(own(), 'rollback');
     expect(down.status, down.out).toBe(0);
     expect(snapshot()).toBe(s0021);
     expect(psql("SELECT count(*) FROM schema_migrations WHERE version = '2026121000022'")).toBe('0');
