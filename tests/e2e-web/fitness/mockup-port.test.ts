@@ -226,3 +226,130 @@ describe('ADR-S-T7-22 (d): no internal link to the bare `/`', () => {
       expect(BARE_ROOT_HREF.test(good), good).toBe(false);
   });
 });
+
+// T7 M-B1: the student portal's ported sheets and text (apps/web-app/src/mockup), the same proofs as the landing's and pay.'s
+const APP_MOCKUP = join(ROOT, 'apps/web-app/src/mockup');
+/** dashboard.css colours that are not a brand token (reported in the M-B1 hand-back; kept because the design is binding). */
+const DASHBOARD_OFF_TOKEN = [
+  '#111111',
+  '#2C2926',
+  '#36415C',
+  '#6EE7B7',
+  '#A7F3D0',
+  '#C7BEB2',
+  '#CEC6BA',
+  '#D6CFC5',
+  '#FDE68A',
+  '#FECACA',
+];
+/** signin.css (the landing modal block) colours that are not a brand token. */
+const SIGNIN_OFF_TOKEN = ['#282421', '#34D399', '#D9D2C7', 'rgb(52, 211, 153)'];
+const vaultFile = (file: string): string =>
+  execFileSync('git', ['-C', VAULT ?? '', 'show', `48798e0:mockup/${file}`], { encoding: 'utf8' });
+/** The part of a ported sheet between its PORT header comment and its PORT ADAPTATIONS block. */
+const portedBody = (sheet: string): string => {
+  const end = sheet.indexOf(ADAPTATIONS);
+  expect(end, 'a PORT ADAPTATIONS block').toBeGreaterThan(0);
+  return sheet.slice(sheet.indexOf('*/') + 2, end).trim();
+};
+
+describe('web-app: ported portal sheets and text (T7 M-B1)', () => {
+  const tokens = new Set(colours(readFileSync(TOKENS, 'utf8')).map(([value]) => value));
+  const offToken = (file: string): string[] =>
+    [
+      ...new Set(
+        colours(readFileSync(join(APP_MOCKUP, file), 'utf8'))
+          .filter(([value]) => !tokens.has(value))
+          .map(([, reported]) => reported),
+      ),
+    ].sort();
+
+  it('every colour is a brand token except the reported off-token lists', () => {
+    expect(colours(readFileSync(join(APP_MOCKUP, 'dashboard.css'), 'utf8')).length).toBeGreaterThan(30);
+    expect(offToken('dashboard.css')).toEqual(DASHBOARD_OFF_TOKEN);
+    expect(offToken('signin.css')).toEqual(SIGNIN_OFF_TOKEN);
+  });
+
+  it.skipIf(VAULT === undefined)(
+    'dashboard.css is the vault mockup/dashboard.css rule for rule',
+    async () => {
+      const sheetPath = join(APP_MOCKUP, 'dashboard.css');
+      const expected = await format(vaultFile('dashboard.css'), {
+        ...(await resolveConfig(sheetPath)),
+        filepath: sheetPath,
+      });
+      expect(portedBody(readFileSync(sheetPath, 'utf8'))).toBe(expected.trim());
+    },
+  );
+
+  it.skipIf(VAULT === undefined)(
+    'signin.css is the documented assembly of vault mockup/styles.css inside @scope (.pm-page)',
+    async () => {
+      const lines = vaultFile('styles.css').split('\n');
+      const range = (a: number, b: number): string => lines.slice(a - 1, b).join('\n');
+      // the anchors the line numbers rely on (a vault edit that moves them fails here, not silently)
+      expect(lines[5]).toBe(':root {');
+      expect(lines[3365]).toBe('.modal-backdrop {');
+      expect(lines[3382]).toBe('.modal-card {');
+      expect(lines[3311]).toBe('.icon-close {');
+      const root = range(6, 54).replace(/^:root \{/, ':scope {');
+      const body = [root, range(78, 113), range(3312, 3326), range(3383, 4445)].join('\n\n');
+      const sheetPath = join(APP_MOCKUP, 'signin.css');
+      const expected = await format(`@scope (.pm-page) {\n${body}\n}\n`, {
+        ...(await resolveConfig(sheetPath)),
+        filepath: sheetPath,
+      });
+      expect(portedBody(readFileSync(sheetPath, 'utf8'))).toBe(expected.trim());
+    },
+  );
+
+  it.skipIf(VAULT === undefined)(
+    "the portal and sign-in text is the mockups' own, byte for byte",
+    async () => {
+      const dictionary = (file: string, end: (source: string, start: number) => number) => {
+        const source = vaultFile(file);
+        const start = source.indexOf('const COPY = {');
+        // the mockup's dictionary is a plain object literal of strings and arrow functions (read from the pinned vault commit)
+        // eslint-disable-next-line @typescript-eslint/no-implied-eval
+        const read = new Function(`${source.slice(start, end(source, start))}; return COPY;`) as () => Record<
+          string,
+          Record<string, unknown>
+        >;
+        return read();
+      };
+      const dashboard = dictionary('dashboard.js', (s, start) => s.indexOf('/* ====', start));
+      const landing = dictionary('app.js', (s, start) => s.indexOf('\n  };', start) + 5);
+      const at = (value: unknown, path: string): unknown =>
+        path.split('.').reduce<unknown>((node, key) => (node as Record<string, unknown>)[key], value);
+      const { MOCKUP_DASHBOARD, MOCKUP_DASHBOARD_KEYS } =
+        await import('../../../apps/web-app/src/mockup/dashboard-copy.ts');
+      const { MOCKUP_SIGNIN, MOCKUP_SIGNIN_KEYS } =
+        await import('../../../apps/web-app/src/mockup/signin-copy.ts');
+      for (const locale of ['az', 'ru', 'en'] as const) {
+        for (const key of MOCKUP_DASHBOARD_KEYS)
+          expect(MOCKUP_DASHBOARD[locale][key], `${locale}.${key}`).toBe(at(dashboard[locale], key));
+        for (const key of MOCKUP_SIGNIN_KEYS)
+          expect(MOCKUP_SIGNIN[locale][key], `${locale}.modal.${key}`).toBe(
+            at(landing[locale], `modal.${key}`),
+          );
+      }
+    },
+  );
+
+  it.skipIf(VAULT === undefined)('the wordmark path is the one mockup/dashboard.html draws', async () => {
+    const { WORDMARK_PATH } = await import('../../../apps/web-app/src/mockup/wordmark.ts');
+    expect(vaultFile('dashboard.html')).toContain(`class="wordmark-letters-dark" d="${WORDMARK_PATH}"`);
+  });
+});
+
+describe('web-app: Profile Gate country lists (T7 M-B1)', () => {
+  it('the client EU-27 list equals packages/kernel EU27_ISO2; the ISO list holds all 249 assigned codes', async () => {
+    const { EU27, ISO_3166_ALPHA2, isEu27 } = await import('../../../apps/web-app/src/gate/countries.ts');
+    const { EU27_ISO2 } = await import('../../../packages/kernel/src/eu27.ts');
+    expect([...EU27].sort()).toEqual([...EU27_ISO2].sort());
+    expect(new Set(ISO_3166_ALPHA2).size).toBe(249);
+    for (const code of EU27_ISO2) expect(ISO_3166_ALPHA2).toContain(code);
+    expect(isEu27('DE')).toBe(true);
+    expect(isEu27('AZ')).toBe(false);
+  });
+});

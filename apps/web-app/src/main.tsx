@@ -1,3 +1,6 @@
+// ADR-S-T7-13: the address-bar scrub is the FIRST module evaluated (ES modules run in import order, depth first; boot/scrub imports
+// nothing), so no other module, request or telemetry path ever sees a token-bearing URL.
+import './boot/scrub';
 import '@prometheus/ui-tokens/css';
 import '@prometheus/ui-tokens/fonts';
 import { QueryClientProvider } from '@tanstack/preact-query';

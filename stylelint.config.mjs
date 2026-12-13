@@ -53,7 +53,8 @@ export default {
       // Founder directive 2026-12-14 (T7 M-A1R): the mockup's own stylesheet, ported 1:1, keeps its raw colour values, gradients and
       // radii. Only here. tests/e2e-web/fitness/mockup-port.test.ts proves each colour equals a brand/tokens.css value or is on its
       // reported off-token list; fonts stay var(--font-*), URLs self-hosted, no backdrop-filter.
-      files: ['apps/web-public/src/mockup/**/*.css'],
+      // T7 M-B1: the same exemption for the portal's ported sheets (mockup/dashboard.css, the sign-in block of mockup/styles.css)
+      files: ['apps/web-public/src/mockup/**/*.css', 'apps/web-app/src/mockup/**/*.css'],
       rules: {
         'color-no-hex': null,
         'color-named': null,
