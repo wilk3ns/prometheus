@@ -57,6 +57,7 @@ const TITLES: Readonly<Record<ErrorCode, string>> = {
   STALE_SNAPSHOT: 'The record changed since it was read',
   REFUND_AWAITING_APPROVAL: 'The refund is still awaiting approval',
   BREAK_GLASS_REQUIRED: 'A break-glass grant is required',
+  PAYMENT_IN_PROGRESS: 'A payment of this order is in progress',
 };
 
 export function problemBody(error: ApiError, traceId: string): ProblemDetails {

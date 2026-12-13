@@ -240,10 +240,7 @@ export class PayService {
         ? undefined
         : await this.deps.payments.retrievePaymentFacts(order.providerPaymentIntentId);
     if (prior?.status === 'processing' || prior?.status === 'succeeded') {
-      throw new ApiError(
-        'STATE_CONFLICT',
-        'PAYMENT_IN_PROGRESS: a payment for this order is being processed',
-      );
+      throw new ApiError('PAYMENT_IN_PROGRESS', 'a payment for this order is being processed');
     }
     // a card the vendor already saw on this order (declined attempt) is part of the gate's evidence
     await this.deps.checkout.assertNonEu(buyer, facts, order.id, prior?.cardBinCountry);

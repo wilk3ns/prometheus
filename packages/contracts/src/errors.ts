@@ -61,6 +61,8 @@ export const ErrorCode = z.enum([
   'STALE_SNAPSHOT',
   'REFUND_AWAITING_APPROVAL',
   'BREAK_GLASS_REQUIRED',
+  /** 409: a payment of this order is processing or already succeeded at the vendor; nothing can be re-signed (the pay. screen shows its processing state, never "the order changed"). */
+  'PAYMENT_IN_PROGRESS',
 ]);
 export type ErrorCode = z.infer<typeof ErrorCode>;
 
@@ -141,6 +143,7 @@ export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   STALE_SNAPSHOT: 409,
   REFUND_AWAITING_APPROVAL: 409,
   BREAK_GLASS_REQUIRED: 403,
+  PAYMENT_IN_PROGRESS: 409,
 };
 
 /** Typed domain/application error carried to the HTTP boundary and rendered as problem+json. */

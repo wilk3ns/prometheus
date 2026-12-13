@@ -215,7 +215,8 @@ describe('[T4-G6] parent pay, price re-validation and the compliance WORM chain'
     c.fake().confirm(intentId, { outcome: 'processing' });
     const busy = await checkout(link.token, link.quote['priced_sha256']);
     expect(busy.status).toBe(409);
-    expect(String(busy.body['detail'])).toContain('PAYMENT_IN_PROGRESS');
+    expect(busy.body['code']).toBe('PAYMENT_IN_PROGRESS'); // a stable code, not a detail prefix
+    expect(busy.body['detail']).not.toContain('STATE_CONFLICT');
   });
 
   it('compliance.* is WORM for app_core (42501); chain-verify passes before and after redaction', async () => {
