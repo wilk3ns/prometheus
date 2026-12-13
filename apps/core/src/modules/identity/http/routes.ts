@@ -15,37 +15,51 @@ import {
   RefreshRequest,
 } from '@prometheus/contracts';
 import { pathId, readBody, readQuery } from '../../../http/body.js';
+import { requireExactOrigin } from '../../../http/origin.js';
 import { principal, replayPick, type AppContext, type RouteSpec } from '../../../http/context.js';
 import type { AuthService, IssuedSession, RequestContext } from '../app/auth-service.js';
 import type { ProfileService } from '../app/profile-service.js';
 
-/** `/api/v1/auth/*`, `/api/v1/profile*`, `/api/v1/account*` (ENG-T3 §3). */
-export const REFRESH_COOKIE = 'prom_rt';
-const REFRESH_COOKIE_PATH = '/api/v1/auth';
+/**
+ * `/api/v1/auth/*`, `/api/v1/profile*`, `/api/v1/account*` (ENG-T3 §3).
+ * The refresh cookie (ADR-S-T7-07): `__Host-` pins it to the exact host (Secure, Path=/, no Domain), HttpOnly keeps it from script, SameSite=Strict
+ * from every cross-site request. A browser (a request carrying `Origin`) never sees the token in JSON.
+ */
+export const REFRESH_COOKIE = '__Host-prom_rt';
 
 function requestContext(c: AppContext): RequestContext {
   return { ip: c.get('clientIp'), userAgent: c.req.header('user-agent') };
 }
 
 function sessionResponse(c: AppContext, issued: IssuedSession): Response {
-  setCookie(c, REFRESH_COOKIE, issued.tokens.refresh_token, {
+  setCookie(c, REFRESH_COOKIE, issued.refreshToken, {
     httpOnly: true,
     secure: true,
-    sameSite: 'Lax',
-    path: REFRESH_COOKIE_PATH,
+    sameSite: 'Strict',
+    path: '/',
     expires: issued.refreshExpiresAt,
   });
   c.header('cache-control', 'no-store');
-  return c.json(issued.tokens, 200);
+  const { access_token, token_type, expires_in, applicant_id, profile_completed } = issued.tokens;
+  return c.json(
+    c.req.header('origin') === undefined
+      ? issued.tokens
+      : { access_token, token_type, expires_in, applicant_id, profile_completed },
+    200,
+  );
 }
 
 function clearRefreshCookie(c: AppContext): void {
-  deleteCookie(c, REFRESH_COOKIE, {
-    path: REFRESH_COOKIE_PATH,
-    secure: true,
-    httpOnly: true,
-    sameSite: 'Lax',
-  });
+  deleteCookie(c, REFRESH_COOKIE, { path: '/', secure: true, httpOnly: true, sameSite: 'Strict' });
+}
+
+/**
+ * The session cookie is a browser's credential: a request that carries an `Origin`, or the cookie itself, must come from an allowed origin
+ * (exact match). A pure-API client (no `Origin`, no cookie) presents its token in the body or header and is not a CSRF vector.
+ */
+function guardSessionOrigin(c: AppContext, allowedOrigins: readonly string[]): void {
+  if (c.req.header('origin') !== undefined || getCookie(c, REFRESH_COOKIE) !== undefined)
+    requireExactOrigin(c, allowedOrigins);
 }
 
 /** Refresh token from the HttpOnly cookie, or the JSON / header fallback for pure-API clients (ENG-T3 §3.1). */
@@ -72,6 +86,8 @@ export type SignedInHook = (applicantId: string, analyticsSessionId: string | un
 export function identityRoutes(
   auth: AuthService,
   profile: ProfileService,
+  /** The exact origins a refresh / logout may come from (the student app). */
+  allowedOrigins: readonly string[],
   onSignedIn?: SignedInHook,
 ): RouteSpec[] {
   const signedIn = async (c: AppContext, issued: IssuedSession): Promise<Response> => {
@@ -148,6 +164,7 @@ export function identityRoutes(
       path: '/api/v1/auth/refresh',
       audience: 'public',
       handler: async (c) => {
+        guardSessionOrigin(c, allowedOrigins);
         let token: string | undefined;
         try {
           token = await presentedRefreshToken(c);
@@ -167,6 +184,7 @@ export function identityRoutes(
       path: '/api/v1/auth/logout',
       audience: 'public',
       handler: async (c) => {
+        guardSessionOrigin(c, allowedOrigins);
         let token: string | undefined;
         try {
           token = await presentedRefreshToken(c);

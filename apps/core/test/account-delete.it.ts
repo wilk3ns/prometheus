@@ -324,7 +324,7 @@ describe('[T3-G7][S1] account-delete: privileged_op_guard hardening and the U-2 
     ).toBe(400);
     const del = await call(h, 'DELETE', '/api/v1/account', { token: s.accessToken, body: { confirm: true } });
     expect(del.status).toBe(204);
-    expect(del.headers.get('set-cookie')).toMatch(/prom_rt=;/);
+    expect(del.headers.get('set-cookie')).toMatch(/__Host-prom_rt=;/);
     // LOW-4 / V1: the vendor purge was queued durably before the cascade; it finds the unbound conversation by its
     // server-side correlation and deletes it (the account deletion itself never waited on the vendor)
     for (let i = 0; i < 100 && !fake.deletes.includes(unboundConversation); i += 1) {

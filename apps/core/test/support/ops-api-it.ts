@@ -29,6 +29,7 @@ import {
   KyselyCuratorInbox,
   KyselyFlagStore,
   KyselyProvisioningStore,
+  OPS_SESSION_COOKIE,
   KyselyRolePermissionStore,
   type SecurityEvent,
 } from '../../src/modules/admin/index.js';
@@ -81,7 +82,15 @@ export interface OpsApiIt {
   request(
     method: string,
     path: string,
-    init?: { token?: string; body?: unknown; ip?: string },
+    init?: {
+      token?: string;
+      body?: unknown;
+      ip?: string;
+      /** The `Origin` header of a non-GET request: the ops origin by default (a browser always sends it); `null` sends none. */
+      origin?: string | null;
+      /** A Bearer header: since ADR-S-T7-08 the ops-api reads no such transport (a control sends one and expects a 401). */
+      bearer?: string;
+    },
   ): Promise<{ status: number; body: Record<string, unknown>; headers: Headers }>;
   stepUpOptions(
     token: string,
@@ -201,7 +210,9 @@ export async function openOpsApiIt(
         headers: {
           'content-type': 'application/json',
           'cf-connecting-ip': init.ip ?? '203.0.113.7',
-          ...(init.token === undefined ? {} : { authorization: `Bearer ${init.token}` }),
+          ...(init.token === undefined ? {} : { cookie: `${OPS_SESSION_COOKIE}=${init.token}` }),
+          ...(init.bearer === undefined ? {} : { authorization: `Bearer ${init.bearer}` }),
+          ...(method === 'GET' || init.origin === null ? {} : { origin: init.origin ?? ORIGIN }),
         },
         ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
       }),
@@ -242,7 +253,7 @@ export async function openOpsApiIt(
       });
       if (verify.status !== 200)
         throw new Error(`login refused: ${verify.status} ${JSON.stringify(verify.body)}`);
-      return String(verify.body['access_token']);
+      return sessionTokenOf(verify.headers);
     },
     async stepUpOptions(token, actionType, payload) {
       const res = await request('POST', '/api/v1/admin/step-up/options', {
@@ -259,6 +270,13 @@ export async function openOpsApiIt(
       await provisioning.destroy();
     },
   };
+}
+
+/** The value of the `__Host-ops_session` cookie a response sets (the helper's "token"); throws when the response sets none or sets it unsafely. */
+export function sessionTokenOf(headers: Headers): string {
+  const line = headers.getSetCookie().find((c) => c.startsWith(`${OPS_SESSION_COOKIE}=`));
+  if (line === undefined) throw new Error('the response set no ops session cookie');
+  return line.slice(OPS_SESSION_COOKIE.length + 1).split(';')[0] ?? '';
 }
 
 export const sha256 = (data: string | Buffer): string => createHash('sha256').update(data).digest('hex');

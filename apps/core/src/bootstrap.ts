@@ -93,6 +93,8 @@ export interface CoreRuntime {
   readonly clock: ClockPort;
   readonly devEndpoints: boolean;
   readonly clientIpHeader: string | undefined;
+  /** The exact origins a refresh / logout carrying the session cookie may come from (the student app; ADR-S-T7-07). */
+  readonly sessionOrigins: readonly string[];
   readonly auth: AuthService;
   readonly profile: ProfileService;
   readonly intake: IntakeService;
@@ -467,6 +469,7 @@ export async function openCoreRuntime(
     clock,
     devEndpoints: config.devEndpoints,
     clientIpHeader: config.clientIpHeader,
+    sessionOrigins: [config.appPublicOrigin],
     auth,
     profile,
     intake,

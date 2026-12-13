@@ -51,7 +51,10 @@ export interface AuthServiceDeps {
 }
 
 export interface IssuedSession {
+  /** The JSON answer for a pure-API client: always carries `refresh_token` (the HTTP adapter omits it for a browser). */
   readonly tokens: SessionTokens;
+  /** The refresh token itself: the HTTP adapter puts it in the `__Host-prom_rt` cookie. */
+  readonly refreshToken: string;
   readonly refreshExpiresAt: Date;
 }
 
@@ -332,6 +335,7 @@ export class AuthService {
         refreshToken,
         applicant.profileCompletedAt !== null,
       ),
+      refreshToken,
       refreshExpiresAt,
     };
   }
@@ -353,6 +357,7 @@ export class AuthService {
     if (applicant === undefined) throw new ApiError('UNAUTHENTICATED');
     return {
       tokens: await this.tokensFor(applicant.id, sessionId, nextToken, applicant.profileCompletedAt !== null),
+      refreshToken: nextToken,
       refreshExpiresAt,
     };
   }

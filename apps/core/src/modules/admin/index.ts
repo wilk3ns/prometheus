@@ -217,3 +217,4 @@ export {
 export { KyselyProvisioningStore } from './infra/kysely-provisioning-store.js';
 export { COUNTED_EVENT_KINDS, RefusalCounters, type CountedEventKind } from './app/refusal-counters.js';
 export { REFUSAL_SPIKE_THRESHOLD, REFUSAL_WINDOW_MS, RefusalWindow } from './domain/refusal-window.js';
+export { OPS_SESSION_COOKIE } from './http/session-cookie.js';

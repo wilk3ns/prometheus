@@ -137,7 +137,8 @@ export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
   });
   const routes = registerAdminRoutes({
     app,
-    authenticate: (authorization) => auth.authenticate(authorization),
+    authenticate: (sessionToken) => auth.authenticate(sessionToken),
+    origin: deps.origin,
     runner: actions,
     events: deps.events,
     grants: deps.grants,

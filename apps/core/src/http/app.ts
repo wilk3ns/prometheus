@@ -62,6 +62,8 @@ export interface AppDeps {
   /** LOW-5: dev/test routes exist only when explicitly enabled (INFRA_PROFILE=local). */
   readonly devEndpoints: boolean;
   readonly clientIpHeader: string | undefined;
+  /** Exact origins allowed to refresh / log out with the session cookie (ADR-S-T7-07). */
+  readonly sessionOrigins: readonly string[];
   readonly auth: AuthService;
   readonly profile: ProfileService;
   readonly intake: IntakeService;
@@ -109,7 +111,7 @@ export function buildApp(deps: AppDeps): BuiltApp {
     isProfileGateExempt,
   });
   for (const spec of [
-    ...identityRoutes(deps.auth, deps.profile, deps.telemetry.onSignedIn),
+    ...identityRoutes(deps.auth, deps.profile, deps.sessionOrigins, deps.telemetry.onSignedIn),
     ...intakeRoutes(deps.intake, deps.webhooks),
     ...matchingRoutes(deps.matches),
     ...applicationRoutes(deps.stage6, deps.corrections),

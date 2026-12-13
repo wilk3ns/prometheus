@@ -38,8 +38,11 @@ export const SessionTokens = z.strictObject({
   access_token: z.string(),
   token_type: z.literal('Bearer'),
   expires_in: z.int(),
-  /** JSON fallback of the HttpOnly refresh cookie for pure-API clients / tests (ENG-T3 §3.1). */
-  refresh_token: z.string(),
+  /**
+   * JSON fallback of the HttpOnly `__Host-prom_rt` cookie for pure-API clients / tests (ENG-T3 §3.1). A request that carries an `Origin` header is a
+   * browser's: its refresh token stays in the cookie and is OMITTED here (ADR-S-T7-07).
+   */
+  refresh_token: z.string().optional(),
   applicant_id: z.uuid(),
   profile_completed: z.boolean(),
 });

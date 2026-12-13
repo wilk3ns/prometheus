@@ -17,7 +17,14 @@ import {
   type AdminRouteDef,
   type AdminRouteId,
 } from '../src/modules/admin/index.js';
-import { ORIGIN, openOpsApiIt, sha256, type OpsApiIt, type TestAdmin } from './support/ops-api-it.js';
+import {
+  ORIGIN,
+  openOpsApiIt,
+  sessionTokenOf,
+  sha256,
+  type OpsApiIt,
+  type TestAdmin,
+} from './support/ops-api-it.js';
 import { asMigrator } from './support/step-up-it.js';
 
 /**
@@ -450,6 +457,82 @@ describe('[T6-M-C1] ops-api', () => {
       const tokenB = await it$.login(b);
       await it$.enrollment.suspend(b.email, 'it suspend');
       expect((await it$.request('GET', '/api/v1/admin/me', { token: tokenB })).status).toBe(401);
+    });
+
+    it('the session is the __Host-ops_session cookie only: attributes, no token in the body, no Bearer transport [ADR-S-T7-08]', async () => {
+      const a = await it$.admin('STUDENT_SUPPORT');
+      const options = (await it$.request('POST', '/api/v1/admin/auth/login/options'))
+        .body as unknown as WebAuthnRequestOptions;
+      const verify = await it$.request('POST', '/api/v1/admin/auth/login/verify', {
+        body: { assertion: a.auth.assert(options, ORIGIN) },
+      });
+      expect(verify.status).toBe(200);
+      expect(Object.keys(verify.body).sort()).toEqual(['expires_at', 'role']);
+      const line = verify.headers.getSetCookie().find((c) => c.startsWith('__Host-ops_session=')) ?? '';
+      for (const attribute of [/HttpOnly/i, /Secure/i, /SameSite=Strict/i, /Path=\/(;|$)/i])
+        expect(line).toMatch(attribute);
+      expect(line).not.toMatch(/Domain=/i);
+      const token = sessionTokenOf(verify.headers);
+      expect((await it$.request('GET', '/api/v1/admin/me', { token })).status).toBe(200);
+      // failing control: the very same token as a Bearer header is nobody
+      const bearer = await it$.request('GET', '/api/v1/admin/me', { bearer: token });
+      expect(bearer.status).toBe(401);
+      // and the un-prefixed name is not read either
+      const res = await it$.built.fetch(
+        new Request('http://ops.test/api/v1/admin/me', { headers: { cookie: `ops_session=${token}` } }),
+      );
+      expect(res.status).toBe(401);
+      expect(
+        (await it$.request('POST', '/api/v1/admin/auth/logout', { token })).headers.getSetCookie()[0],
+      ).toMatch(/^__Host-ops_session=;/);
+    });
+
+    it('every non-GET needs the exact ops origin: a foreign, a lookalike, a null and a missing Origin are 403 and change nothing [ADR-S-T7-08]', async () => {
+      const a = await it$.admin('OPS_MANAGER');
+      const token = await it$.login(a);
+      for (const origin of [
+        'https://evil.example',
+        `${ORIGIN}.evil.example`,
+        `${ORIGIN}/`,
+        ORIGIN.replace('https:', 'http:'),
+        'null',
+        null,
+      ]) {
+        const r = await it$.request('POST', '/api/v1/admin/auth/logout', { token, origin });
+        expect(r.status, `origin ${String(origin)}`).toBe(403);
+        expect(r.body['detail']).toBe('ORIGIN_NOT_ALLOWED');
+      }
+      const login = await it$.request('POST', '/api/v1/admin/auth/login/options', {
+        origin: 'https://evil.example',
+      });
+      expect(login.status).toBe(403);
+      // the session is still alive: a refused origin revoked nothing, and a GET needs no Origin
+      expect((await it$.request('GET', '/api/v1/admin/me', { token })).status).toBe(200);
+      expect(auditCount(a.id, 'ADMIN_LOGOUT')).toBe(0);
+    });
+
+    it('a session idle for 30 minutes is over; 29 minutes later it is alive and the idle clock slides [ADR-S-T7-08]', async () => {
+      const a = await it$.admin('FINANCE_ANALYST');
+      const token = await it$.login(a);
+      const backdate = (seconds: number): void =>
+        void q(
+          `UPDATE ops.admin_session SET last_seen_at = now() - make_interval(secs => ${seconds}) WHERE admin_user_id = '${a.id}'`,
+        );
+      backdate(29 * 60);
+      expect((await it$.request('GET', '/api/v1/admin/me', { token })).status).toBe(200);
+      // the use above slid the clock forward
+      expect(
+        Number(
+          q(
+            `SELECT extract(epoch FROM now() - last_seen_at) FROM ops.admin_session WHERE admin_user_id = '${a.id}'`,
+          ),
+        ),
+      ).toBeLessThan(60);
+      backdate(30 * 60 + 1);
+      const idle = await it$.request('GET', '/api/v1/admin/me', { token });
+      expect(idle.status).toBe(401);
+      // the 8 h session row itself is untouched: it is the idle rule that ended it
+      expect(q(`SELECT revoked_at IS NULL FROM ops.admin_session WHERE admin_user_id = '${a.id}'`)).toBe('t');
     });
 
     it('login rate limit: the 11th ceremony of one address in a minute is 429', async () => {

@@ -7,6 +7,7 @@ import { auditState } from '../domain/audit.js';
 import type { AdminRouteId } from '../domain/permissions.js';
 import type { AdminRouteHandler } from './admin-route-table.js';
 import { stepUpHandler } from './handler-kit.js';
+import { clearOpsSessionCookie, setOpsSessionCookie } from './session-cookie.js';
 import { controlHandlers, type ControlHandlerDeps } from './routes-control.js';
 import { economicsHandlers, type EconomicsHandlerDeps } from './routes-economics.js';
 import { growthHandlers, type GrowthHandlerDeps } from './routes-growth.js';
@@ -59,12 +60,9 @@ export function adminHandlers(
       handle: async (c) => {
         const body = await readBody(c, AdminLoginVerifyRequest);
         const session = await d.auth.loginVerify(body.assertion, c.get('clientIp'));
-        return c.json({
-          access_token: session.token,
-          token_type: 'Bearer',
-          expires_at: session.expiresAt.toISOString(),
-          role: session.role,
-        });
+        // ADR-S-T7-08: the session token travels in the cookie only; the body says when it ends and which role signed in
+        setOpsSessionCookie(c, session.token, session.expiresAt);
+        return c.json({ expires_at: session.expiresAt.toISOString(), role: session.role });
       },
     },
     AUTH_LOGOUT: {
@@ -72,6 +70,7 @@ export function adminHandlers(
       handle: async (c, admin) => {
         if (admin === undefined) throw new ApiError('UNAUTHENTICATED');
         await d.auth.logout(admin, c.get('clientIp'));
+        clearOpsSessionCookie(c);
         return c.body(null, 204);
       },
     },
