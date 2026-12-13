@@ -1,4 +1,5 @@
-import { UI_LOCALES, type UiLocale } from '@prometheus/ui-tokens/primitives';
+// the locale list without the primitives' stylesheets: pay. imports this module, and a CSS side effect would land in its 110 KB shell
+import { UI_LOCALES, type UiLocale } from '@prometheus/ui-tokens/locale';
 
 /**
  * Public-site routing (M-A1): every page lives under `/{locale}/`. `az` is the default market (marketing/04 §1.1 "Default for AZ"): the

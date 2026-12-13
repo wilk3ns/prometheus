@@ -22,6 +22,11 @@
       "types": "./dist/problem/index.d.ts",
       "default": "./dist/problem/index.js"
     },
+    "./locale": {
+      "@prometheus/source": "./src/locale.ts",
+      "types": "./dist/locale.d.ts",
+      "default": "./dist/locale.js"
+    },
     "./font-preloads": {
       "@prometheus/source": "./src/font-preloads.ts",
       "types": "./dist/font-preloads.d.ts",

@@ -1,16 +1,17 @@
 import { ApiProblemError, createApiClient, failureView, type ApiClient } from '@prometheus/api-client';
-import { Button, InlineStatus, type UiLocale } from '@prometheus/ui-tokens/primitives';
+import type { UiLocale } from '@prometheus/ui-tokens/primitives';
 import { problemMessage } from '@prometheus/ui-tokens/problem';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { takeFragmentToken } from './fragment-token';
-import styles from './token-action.module.css';
 
 /**
  * The shared state machine of the two 1-tap mailbox views (unsubscribe, reminder mute): read the fragment token, wait for the person's
  * tap (a mail scanner that runs scripts never taps, so it never acts), POST once, then show the outcome. A 404 is the server's uniform
  * answer for a forged, expired or unknown token; every other failure is the shared RFC 9457 presenter's localized message with a retry.
  * No storage, no telemetry, no navigation: the token never leaves this closure except in the one same-origin POST body or path.
+ * T7 M-A3R: drawn in the derived page grammar of the ported landing chrome (mockup/pages.css: the landing's heading, calm status boxes,
+ * charcoal pill answers), not with the ui-tokens primitives, whose layered styles the landing's unlayered sheet would override.
  */
 export type ActionState =
   /** Server render and the first client render: no action is offered until the token has been read (no dead pre-hydration taps). */
@@ -84,16 +85,16 @@ export function TokenAction(props: TokenActionProps) {
   };
 
   return (
-    <div class={styles.view}>
-      <h1 class={styles.title}>{title}</h1>
-      <div ref={outcome} tabIndex={-1} class={styles.outcome}>
-        {state.kind === 'done' && <InlineStatus tone="success">{done}</InlineStatus>}
-        {state.kind === 'invalid' && <InlineStatus tone="error">{invalidText}</InlineStatus>}
-        {state.kind === 'incomplete' && <InlineStatus tone="warning">{incompleteText}</InlineStatus>}
+    <div class="page-view">
+      <h1 class="section-h2 page-title">{title}</h1>
+      <div ref={outcome} tabIndex={-1} class="page-outcome">
+        {state.kind === 'done' && <Status tone="success">{done}</Status>}
+        {state.kind === 'invalid' && <Status tone="error">{invalidText}</Status>}
+        {state.kind === 'incomplete' && <Status tone="warning">{incompleteText}</Status>}
         {state.kind === 'failed' && (
-          <InlineStatus tone="error" title={state.title}>
+          <Status tone="error" title={state.title}>
             {state.body}
-          </InlineStatus>
+          </Status>
         )}
       </div>
       {(state.kind === 'ready' || state.kind === 'sending' || state.kind === 'failed') &&
@@ -102,7 +103,23 @@ export function TokenAction(props: TokenActionProps) {
   );
 }
 
-/** One choice button: `quiet` look, busy while its own request is in flight (never Ember: a consent surface, ENG-T7 1.1). */
+/** An outcome line: `alert` for a failure, `status` otherwise (announced without moving the reader). */
+function Status(props: {
+  readonly tone: 'success' | 'warning' | 'error';
+  readonly title?: string;
+  readonly children: ComponentChildren;
+}) {
+  return (
+    <div class={`page-status is-${props.tone}`} role={props.tone === 'error' ? 'alert' : 'status'}>
+      {props.title !== undefined && props.title !== '' && (
+        <strong class="page-status-title">{props.title}</strong>
+      )}
+      {props.children}
+    </div>
+  );
+}
+
+/** One choice button: the landing's charcoal pill, busy while its own request is in flight (never Ember: a consent surface, ENG-T7 1.1). */
 export function Choice(props: {
   readonly value: string;
   readonly state: ActionState;
@@ -111,14 +128,14 @@ export function Choice(props: {
 }) {
   const busy = props.state.kind === 'sending' && props.state.choice === props.value;
   return (
-    <Button
-      variant="neutral"
-      block
-      loading={busy}
+    <button
+      type="button"
+      class="btn btn-dark btn-full page-choice"
+      aria-busy={busy ? true : undefined}
       aria-disabled={props.state.kind === 'sending' ? true : undefined}
       onClick={() => props.send(props.value)}
     >
       {props.children}
-    </Button>
+    </button>
   );
 }

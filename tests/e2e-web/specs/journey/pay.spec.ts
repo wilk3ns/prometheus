@@ -19,10 +19,15 @@ const PRIMARY = '[data-cta="primary"]';
 const SERVICE_SCOPE = '#pay-checkout-waiver-service_scope';
 const IMMEDIATE = '#pay-checkout-waiver-immediate_delivery';
 const GUARDIAN = '#pay-checkout-guardian-checkbox';
+/** The card fields: the local stand-in draws the mockup's own `.card-grid` (ids from vault mockup/pay.html), labelled per locale. */
+const CARD = '#payCardNumber';
+const EXPIRY = '#payCardExp';
+const CVC = '#payCardCvc';
 /** The token may travel in these POST bodies only (ADR-S-T7-13). */
 const TOKEN_BODIES = new Set([
   '/api/v1/pay/resolve',
   '/api/v1/pay/checkout',
+  '/api/v1/pay/status',
   '/api/v1/telemetry/parent-session',
   '/api/v1/feedback/parent/start',
 ]);
@@ -106,7 +111,7 @@ for (const locale of LOCALES) {
       );
       await expect(page.getByText(copyString(locale, 'checkout.waiver.service_scope'))).toBeVisible();
       await expect(page.getByText(copyString(locale, 'checkout.waiver.immediate_delivery'))).toBeVisible();
-      await expect(page.getByLabel('Card number')).toBeVisible();
+      await expect(page.locator(CARD)).toBeVisible();
       await expectLayout(page, 1);
       await axe(page);
       await page.screenshot({ path: `${SHOTS}/order-${locale}-${String(width)}.png`, fullPage: true });
@@ -115,7 +120,8 @@ for (const locale of LOCALES) {
       // (aria-disabled, not disabled: the CTA stays tappable so it can guide; Playwright's actionability check must be skipped)
       await page.locator(PRIMARY).click({ force: true });
       await expect(page.locator(SERVICE_SCOPE)).toBeFocused();
-      await expect(page.locator('#pay-helper')).not.toBeEmpty();
+      await expect(page.locator('#payForgivingHelper')).toBeVisible();
+      await expect(page.locator('#payForgivingHelper')).not.toBeEmpty();
 
       // keyboard only from here: Tab to each control in document order, Space ticks, typing fills
       await tabTo(page, SERVICE_SCOPE);
@@ -159,8 +165,9 @@ for (const locale of LOCALES) {
       await axe(page);
       await page.screenshot({ path: `${SHOTS}/paid-${locale}-${String(width)}.png`, fullPage: true });
 
-      // the Pulse: one answer, keyboard; the server's single-use pm_pfb cookie is spent (and cleared) by the answer
-      const scale = page.getByRole('group').getByRole('button').first();
+      // the Pulse (shown once /pay/status says PAID): one answer, keyboard; the server's single-use pm_pfb cookie is spent by the answer
+      const scale = page.locator('#pulseClearBtn');
+      await expect(scale).toBeVisible({ timeout: 15_000 });
       await tabTo(page, 'button[aria-pressed] >> nth=3'); // the 3 language buttons come first, then the scale
       await expect(scale).toBeFocused();
       const feedback = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/feedback/parent');
@@ -178,13 +185,14 @@ for (const locale of LOCALES) {
       expect(await telemetry[0]?.headerValue('x-ptn')).toBeTruthy();
       await expectTokenContained(seen, link.token);
 
-      // the same link once paid: the server's uniform 410, shown with the verbatim COPY-U1 expiry text
+      // the same link once paid: 410 LINK_GONE with detail PAID (T7 M-0.2a) is the "already paid" screen, never "expired"
       // (leave first: from /p/, /p/#<token> would only be a same-document fragment change)
       expectHttpError(410, '/api/v1/pay/resolve');
       await page.goto('about:blank');
       await page.goto(payUrl(link.token));
       // no order, so no order language: the browser's (Desktop Chrome profile: en-US)
-      await expect(page.getByText(copyString('en', 'parent.pay.expired'))).toBeVisible();
+      await expect(page.getByRole('heading', { level: 1 })).toHaveText('This order has already been paid');
+      await expect(page.getByText(copyString('en', 'parent.pay.expired'))).toHaveCount(0);
     });
   }
 }
@@ -195,9 +203,9 @@ test('AZ bank soft-decline: the verbatim drawer, axe clean, another card succeed
   await page.goto(payUrl(link.token));
   await page.locator(SERVICE_SCOPE).check();
   await page.locator(IMMEDIATE).check();
-  await page.getByLabel('Card number').fill('4000 0000 0000 0002');
-  await page.getByLabel('Expiry').fill('12 / 34');
-  await page.getByLabel('CVC').fill('123');
+  await page.locator(CARD).fill('4000 0000 0000 0002');
+  await page.locator(EXPIRY).fill('12 / 34');
+  await page.locator(CVC).fill('123');
   await page.locator(PRIMARY).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
@@ -208,10 +216,10 @@ test('AZ bank soft-decline: the verbatim drawer, axe clean, another card succeed
   await page.screenshot({ path: `${SHOTS}/decline-az-390.png` });
   await dialog.getByRole('button').last().click();
   await expect(dialog).toBeHidden();
-  await expect(page.getByLabel('Card number')).toHaveValue('');
-  await page.getByLabel('Card number').fill('4242 4242 4242 4242');
-  await page.getByLabel('Expiry').fill('12 / 34');
-  await page.getByLabel('CVC').fill('123');
+  await expect(page.locator(CARD)).toHaveValue('');
+  await page.locator(CARD).fill('4242 4242 4242 4242');
+  await page.locator(EXPIRY).fill('12 / 34');
+  await page.locator(CVC).fill('123');
   const checkout = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/pay/checkout');
   await page.locator(PRIMARY).click();
   const answer = await checkout;

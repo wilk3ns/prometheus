@@ -24,7 +24,8 @@ test.describe('P-2 web-public islands', () => {
   test('switch the az page to Inter (script switching, ADR-11.2)', async ({ page }) => {
     await page.goto(url(PORT.publicProbe, '/__probes/islands/'));
     await expect(page.locator('html')).toHaveAttribute('lang', 'az');
-    const family = await page.evaluate(() => getComputedStyle(document.documentElement).fontFamily);
+    // T7 M-A3R: the page sits on the ported landing sheet, which switches the BODY's family by html[lang] (mockup styles.css)
+    const family = await page.evaluate(() => getComputedStyle(document.body).fontFamily);
     expect(family.split(',')[0]?.trim()).toBe('Inter');
   });
 

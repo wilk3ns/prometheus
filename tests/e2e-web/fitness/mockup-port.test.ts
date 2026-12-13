@@ -109,6 +109,66 @@ describe('ported mockup stylesheet: colours are brand tokens', () => {
   });
 });
 
+// T7 M-A3R: the pay. sheet and text, the same proof as the landing's (no block of pay.css is left out)
+const PAY_SHEET = join(ROOT, 'apps/web-public/src/mockup/pay.css');
+/** pay.css colours that are not a brand token (reported in the M-A3R hand-back; kept because the design is binding). */
+const PAY_OFF_TOKEN = ['#111111', '#A7F3D0', '#CEC6BA', '#FDE68A'];
+
+describe('ported pay. stylesheet and text', () => {
+  const tokens = new Set(colours(readFileSync(TOKENS, 'utf8')).map(([value]) => value));
+  const found = colours(readFileSync(PAY_SHEET, 'utf8'));
+
+  it('finds the mockup palette (the parser is not blind)', () => {
+    expect(found.length).toBeGreaterThan(10);
+    expect(found.map(([value]) => value)).toContain('#FDE68A');
+  });
+
+  it('every colour equals a brand/tokens.css value, except the reported off-token list', () => {
+    const off = [
+      ...new Set(found.filter(([value]) => !tokens.has(value)).map(([, reported]) => reported)),
+    ].sort();
+    expect(off).toEqual(PAY_OFF_TOKEN);
+  });
+
+  it.skipIf(VAULT === undefined)(
+    'is the vault mockup/pay.css rule for rule (needs PROMETHEUS_VAULT_DIR)',
+    async () => {
+      const vault = execFileSync('git', ['-C', VAULT ?? '', 'show', '48798e0:mockup/pay.css'], {
+        encoding: 'utf8',
+      });
+      const expected = await format(vault, { ...(await resolveConfig(PAY_SHEET)), filepath: PAY_SHEET });
+      const sheet = readFileSync(PAY_SHEET, 'utf8');
+      const body = sheet.slice(sheet.indexOf('*/') + 2, sheet.indexOf(ADAPTATIONS)).trim();
+      expect(body).toBe(expected.trim());
+    },
+  );
+
+  it.skipIf(VAULT === undefined)(
+    'mockup/pay-copy.ts holds the vault mockup/pay.js text byte for byte (needs PROMETHEUS_VAULT_DIR)',
+    async () => {
+      const source = execFileSync('git', ['-C', VAULT ?? '', 'show', '48798e0:mockup/pay.js'], {
+        encoding: 'utf8',
+      });
+      const start = source.indexOf('const COPY = {');
+      const end = source.indexOf('/* ====', start);
+      // the mockup's dictionary is a plain object literal of strings and arrow functions (read from the pinned vault commit)
+      // eslint-disable-next-line @typescript-eslint/no-implied-eval
+      const read = new Function(`${source.slice(start, end)}; return COPY;`) as () => Record<
+        string,
+        Record<string, unknown>
+      >;
+      const copy = read();
+      const { MOCKUP_PAY, MOCKUP_PAY_KEYS } = await import('../../../apps/web-public/src/mockup/pay-copy.ts');
+      for (const locale of ['az', 'ru', 'en'] as const) {
+        for (const key of MOCKUP_PAY_KEYS)
+          expect(MOCKUP_PAY[locale][key], `${locale}.${key}`).toBe(copy[locale]?.[key]);
+        const discount = copy[locale]?.['discount'] as (pct: number) => string;
+        expect(`${MOCKUP_PAY[locale].discount} (-10%)`).toBe(discount(10));
+      }
+    },
+  );
+});
+
 describe('ADR-S-T7-22 (d): no internal link to the bare `/`', () => {
   it('no web-public source writes href="/"', () => {
     const offenders = sourceFiles(PUBLIC_SRC)

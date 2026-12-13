@@ -22,6 +22,9 @@ const ORDER = {
   lines: [
     {
       program_id: 'test:bsc-example',
+      university_name: 'Example Test University',
+      program_name: 'BSc Example Programme',
+      source_url: 'https://www.example.org/admissions',
       admission_season: '2027-FALL',
       pricing_tier: 'T2',
       unit_price_eur_cents: 7200,

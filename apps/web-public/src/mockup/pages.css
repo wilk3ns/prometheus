@@ -1,0 +1,158 @@
+/* DERIVED (T7 M-A3R, founder directive 2026-12-14): the legal pages and the mailbox views have no mockup. They sit on the ported landing
+   chrome (landing.css: header, footer, drawer) and this sheet gives their body the mockups' language, built only from the landing sheet's
+   own custom properties (no new colour): the parchment hero ground, the landing's section heading scale, hairline rows like its FAQ,
+   charcoal pill buttons (zero Ember on legal and consent-withdrawal views), calm status boxes in the Stone / Emerald washes. Legal prose
+   keeps Source Serif 4 (ENG-T7 1.1: editorial and legal text only; the same family brand/tokens.css names --font-editorial). */
+
+:root {
+  --font-editorial: 'Source Serif 4', Cambria, Georgia, serif;
+}
+
+/* the page band: the hero ground under the header, an editorial measure of at most 760 px (ENG-T7 M-A) */
+.page-band {
+  padding-top: 56px;
+  padding-bottom: var(--band-pad);
+  min-height: 56vh;
+}
+
+.page-measure {
+  max-width: calc(760px + 2 * var(--gutter));
+}
+
+.page-article,
+.page-view {
+  display: grid;
+  gap: 32px;
+}
+
+/* the landing's section heading, as the page's one h1 */
+.page-title {
+  margin-bottom: 0;
+  overflow-wrap: anywhere;
+  hyphens: auto;
+}
+
+.page-h2 {
+  font-size: 24px;
+  font-weight: 800;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  color: var(--ink-primary);
+}
+
+.page-section {
+  display: grid;
+  gap: 20px;
+}
+
+/* the legal notice: hairline-separated rows, as the landing's FAQ list */
+.page-facts {
+  display: grid;
+  margin: 0;
+  border-top: 1px solid var(--divider);
+}
+
+.page-fact {
+  display: grid;
+  gap: 6px;
+  padding-block: 16px;
+  border-bottom: 1px solid var(--divider);
+}
+
+.page-fact dt {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.page-fact dd {
+  margin: 0;
+  font-family: var(--font-editorial);
+  font-size: 17px;
+  line-height: 1.65;
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.page-fact dd a {
+  color: var(--ink-primary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* the mailbox views: the prompt, the answers as full-width charcoal pills that wrap long ru/az text */
+.page-lead {
+  font-size: 17px;
+  line-height: 1.6;
+  color: var(--ink-muted);
+}
+
+.page-fieldset {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.page-choices {
+  display: grid;
+  gap: 12px;
+  max-width: 480px;
+}
+
+.page-choice {
+  min-height: 52px;
+  white-space: normal;
+  line-height: 1.3;
+  text-align: center;
+}
+
+.page-choice[aria-disabled='true'] {
+  cursor: default;
+}
+
+.page-choice[aria-busy='true'] {
+  opacity: 0.72;
+}
+
+/* the outcome of a tap: Emerald when done, Stone otherwise; the outcome region takes focus, it is not a control */
+.page-outcome {
+  outline: none;
+}
+
+.page-outcome:empty {
+  display: none;
+}
+
+.page-status {
+  padding: 16px 18px;
+  border-left: 3px solid var(--ink-muted);
+  border-radius: var(--radius-card);
+  background: var(--blush);
+  color: var(--ink-primary);
+  font-size: 16px;
+  line-height: 1.55;
+}
+
+.page-status.is-success {
+  border-left-color: var(--mint-ink);
+  background: var(--mint-bg);
+}
+
+.page-status.is-error {
+  border-left-color: var(--ink-primary);
+}
+
+.page-status-title {
+  display: block;
+  margin-bottom: 4px;
+  font-weight: 700;
+}
+
+@media (max-width: 760px) {
+  .page-band {
+    padding-top: 40px;
+  }
+}

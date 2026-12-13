@@ -1,9 +1,9 @@
 ---
 // The InfoTS § 4 website legal notice (legal/01 §3.5), verbatim and in English, the only language legal has issued it in (az/ru pages
-// mark it `lang="en"`). The fields legal left as placeholders are not rendered (content/legal.ts IMPRINT_PENDING).
+// mark it `lang="en"`). The fields legal left as placeholders are not rendered (content/legal.ts IMPRINT_PENDING). Styled in the derived
+// page grammar (mockup/pages.css: hairline rows, Source Serif 4 values).
 import { Inline } from '../content/inline';
 import { IMPRINT_LINES } from '../content/legal';
-import styles from './legal-notice.module.css';
 
 interface Props {
   readonly headingId: string;
@@ -16,14 +16,16 @@ const { headingId, heading, level } = Astro.props;
 const Heading = level === 1 ? 'h1' : 'h2';
 ---
 
-<section class={styles.notice} aria-labelledby={headingId}>
-  <Heading id={headingId} class:list={[styles.heading, level === 1 && styles.pageTitle]}>{heading}</Heading>
-  <dl class={styles.list} lang="en">
+<section class="page-section" aria-labelledby={headingId}>
+  <Heading id={headingId} class={level === 1 ? 'section-h2 page-title' : 'page-h2'}>{heading}</Heading>
+  <dl class="page-facts" lang="en">
     {
       IMPRINT_LINES.map((line) => (
-        <div class={styles.item}>
-          <dt class={styles.term}>{line.term}</dt>
-          <dd class={styles.value}><Inline text={line.value} /></dd>
+        <div class="page-fact">
+          <dt>{line.term}</dt>
+          <dd>
+            <Inline text={line.value} />
+          </dd>
         </div>
       ))
     }

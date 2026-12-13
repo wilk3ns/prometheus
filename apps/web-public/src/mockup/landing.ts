@@ -10,6 +10,8 @@
  * Nothing is stored anywhere (zero client storage, U-1).
  */
 
+import { initDrawer } from './chrome';
+
 const prefersReduced = (): boolean => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const byId = <T extends HTMLElement>(id: string): T | null => document.getElementById(id) as T | null;
@@ -64,60 +66,6 @@ function initDualState(): void {
       state = next;
       render(true);
     });
-}
-
-/* MOBILE DRAWER */
-function initDrawer(): void {
-  const drawer = byId('mobileDrawer');
-  const open = byId<HTMLButtonElement>('mobileMenuOpen');
-  const close = byId<HTMLButtonElement>('mobileMenuClose');
-  if (drawer === null || open === null || close === null) return;
-
-  const focusables = (): HTMLElement[] => [
-    ...drawer.querySelectorAll<HTMLElement>('a[href], button:not([disabled])'),
-  ];
-
-  const openDrawer = (): void => {
-    drawer.hidden = false;
-    open.setAttribute('aria-expanded', 'true');
-    document.body.style.overflow = 'hidden';
-    close.focus();
-  };
-  const closeDrawer = (restoreFocus: boolean): void => {
-    if (drawer.hidden) return;
-    drawer.hidden = true;
-    open.setAttribute('aria-expanded', 'false');
-    document.body.style.overflow = '';
-    if (restoreFocus) open.focus();
-  };
-
-  open.addEventListener('click', openDrawer);
-  close.addEventListener('click', () => closeDrawer(true));
-  drawer.addEventListener('click', (event) => {
-    if (event.target === drawer) closeDrawer(true);
-  });
-  for (const link of drawer.querySelectorAll('.drawer-link'))
-    link.addEventListener('click', () => closeDrawer(false));
-
-  document.addEventListener('keydown', (event) => {
-    if (drawer.hidden) return;
-    if (event.key === 'Escape') {
-      closeDrawer(true);
-      return;
-    }
-    if (event.key !== 'Tab') return;
-    const items = focusables();
-    const first = items[0];
-    const last = items[items.length - 1];
-    if (first === undefined || last === undefined) return;
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first.focus();
-    }
-  });
 }
 
 /* ROLEO-STYLE STAGGERED UNIVERSITY LOGO ROTATION (18 logos across 6 slots) */

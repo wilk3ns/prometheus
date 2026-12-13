@@ -7,18 +7,20 @@
 // images, legal links + the COPY-U1 footer disclaimer, and accessibility fixes. landing_engaged_10s is unchanged (scripts/landing.ts).
 import '@prometheus/ui-tokens/fonts';
 import '../../mockup/landing.css';
-import { copyString } from '@prometheus/copy/strings';
 import type { UiLocale } from '@prometheus/ui-tokens/primitives';
 import DocumentHead from '../../components/DocumentHead.astro';
-import { APP_ORIGIN, SUPPORT_EMAIL } from '../../config';
+import { APP_ORIGIN } from '../../config';
 import { UI } from '../../content/ui';
 import { CAMPUS_PHOTO, EUROPE_PHOTO, HERO_PHOTO, uniLogo } from '../../mockup/assets';
 import Beacon from '../../mockup/Beacon.astro';
 import { landingText } from '../../mockup/content';
 import { HERO_CHAT_FLOWS, STEP_DEMO_COPY } from '../../mockup/copy';
 import StepDemo from '../../mockup/StepDemo.astro';
+import LandingDrawer from '../../mockup/LandingDrawer.astro';
+import LandingFooter from '../../mockup/LandingFooter.astro';
+import LandingHeader from '../../mockup/LandingHeader.astro';
 import Wordmark from '../../mockup/Wordmark.astro';
-import { appHref, localePath, localeStaticPaths } from '../../routing';
+import { appHref, localeStaticPaths } from '../../routing';
 
 export const getStaticPaths = localeStaticPaths;
 
@@ -26,12 +28,8 @@ const locale = Astro.params.locale as UiLocale;
 const t = landingText(locale);
 const ui = UI[locale];
 const labels = ui.landing;
-const home = localePath(locale, 'home');
 const start = appHref(APP_ORIGIN, locale, 'start');
 const chat = appHref(APP_ORIGIN, locale, 'chat');
-const signIn = appHref(APP_ORIGIN, locale, 'signIn');
-// the mockup's EN · AZ · RU order; each is a link to that locale's landing (ADR-S-T7-22 (d): the URL is the state)
-const languages = (['en', 'az', 'ru'] as const).map((code) => ({ code, href: localePath(code, 'home') }));
 
 const exploring = t.dual.states.exploring;
 const ready = t.dual.states.ready;
@@ -117,72 +115,7 @@ const faqs = [
     <a class="skip-link" href="#main">{t.skip}</a>
 
     {/* BAND 1 — INTEGRATED HEADER + HERO + UNIVERSITY BAR. PORT: the header sits before <main> (a banner landmark; the mockup nested it in the hero section) and paints the hero ground itself. */}
-    <header class="site-header">
-      <div class="container header-inner">
-        <a href={home} class="brand-logo" aria-label={labels.home}>
-          <Wordmark class="wordmark-svg" />
-        </a>
-
-        <nav class="header-nav" aria-label={ui.mainNav}>
-          <a href="#how-it-works" class="nav-link">{t.nav.how}</a>
-          <a href="#pricing" class="nav-link">{t.nav.pricing}</a>
-          <a href="#faq" class="nav-link">{t.nav.faq}</a>
-
-          <div class="lang-switch" role="group" aria-label={labels.language}>
-            {
-              languages.map((language, index) => (
-                <>
-                  {index > 0 && (
-                    <span class="lang-sep" aria-hidden="true">
-                      ·
-                    </span>
-                  )}
-                  <a
-                    class:list={['lang-btn', { 'is-active': language.code === locale }]}
-                    href={language.href}
-                    hreflang={language.code}
-                    lang={language.code}
-                    aria-current={language.code === locale ? 'true' : undefined}
-                  >
-                    {language.code.toUpperCase()}
-                  </a>
-                </>
-              ))
-            }
-          </div>
-
-          <a class="nav-link nav-login" href={signIn}>{t.nav.login}</a>
-          <a class="btn btn-dark btn-sm" href={start}>
-            <span>{t.cta.getStarted}</span>
-            <span class="btn-arrow" aria-hidden="true">↗</span>
-          </a>
-        </nav>
-
-        <button
-          type="button"
-          class="mobile-menu-btn"
-          id="mobileMenuOpen"
-          aria-label={labels.openMenu}
-          aria-expanded="false"
-          aria-controls="mobileDrawer"
-        >
-          <svg
-            width="22"
-            height="22"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2.2"
-            stroke-linecap="round"
-            aria-hidden="true"
-          >
-            <line x1="4" y1="7" x2="20" y2="7"></line>
-            <line x1="4" y1="12" x2="20" y2="12"></line>
-            <line x1="4" y1="17" x2="20" y2="17"></line>
-          </svg>
-        </button>
-      </div>
-    </header>
+    <LandingHeader locale={locale} page="home" />
 
     <main id="main" tabindex="-1">
       <section class="band band-hero">
@@ -1053,118 +986,9 @@ const faqs = [
       </section>
     </main>
 
-    {/* BAND 10 — ULTRA-CLEAN MINIMAL FOOTER. PORT: real targets; the legal line carries all four legal pages (legal/01 §3.5: imprint on every page) and the COPY-U1 disclaimer. */}
-    <footer class="site-footer">
-      <div class="footer-container">
-        <div class="footer-top">
-          <a href={home} class="brand-logo" aria-label={labels.home}>
-            <Wordmark class="wordmark-svg" />
-          </a>
+    <LandingFooter locale={locale} page="home" />
 
-          <div class="footer-cols">
-            <div class="footer-col">
-              <h3 class="footer-heading">{t.footer.product}</h3>
-              <ul>
-                <li><a href="#how-it-works">{t.nav.how}</a></li>
-                <li><a href="#pricing">{t.nav.pricing}</a></li>
-                <li><a href="#faq">{t.nav.faq}</a></li>
-              </ul>
-            </div>
-
-            <div class="footer-col">
-              <h3 class="footer-heading">{t.footer.company}</h3>
-              <ul>
-                <li><a href="#how-it-works">{t.footer.about}</a></li>
-                <li><a href="#pricing">{t.footer.parents}</a></li>
-                <li><a href={`mailto:${SUPPORT_EMAIL}`}>{t.footer.contact}</a></li>
-              </ul>
-            </div>
-
-            {/* PORT: no social profile URLs exist yet (UPSTREAM marketing): the names stay as designed, as text, never a dead link */}
-            <div class="footer-col">
-              <h3 class="footer-heading">{t.footer.follow}</h3>
-              <ul>
-                <li><span class="footer-col-text">Instagram</span></li>
-                <li><span class="footer-col-text">TikTok</span></li>
-                <li><span class="footer-col-text">LinkedIn</span></li>
-              </ul>
-            </div>
-          </div>
-        </div>
-
-        <div class="footer-bottom">
-          <p>{t.footer.copy}</p>
-          <nav class="footer-legal" aria-label={ui.legalNav}>
-            <a href={localePath(locale, 'privacy')}>{t.footer.privacy}</a>
-            <a href={localePath(locale, 'terms')}>{t.footer.terms}</a>
-            <a href={localePath(locale, 'refundPolicy')}>{ui.pages.refundPolicy}</a>
-            <a href={localePath(locale, 'imprint')}>{ui.pages.imprint}</a>
-          </nav>
-        </div>
-        <p class="footer-disclaimer">{copyString(locale, 'footer.legal.disclaimer')}</p>
-      </div>
-    </footer>
-
-    {/* MOBILE NAVIGATION DRAWER */}
-    <div class="drawer-backdrop" id="mobileDrawer" hidden>
-      <div class="drawer-panel" role="dialog" aria-modal="true" aria-label={labels.menu}>
-        <div class="drawer-head">
-          <Wordmark class="wordmark-svg" label="Prometheus" />
-          <button type="button" class="icon-close" id="mobileMenuClose" aria-label={labels.closeMenu}>
-            <svg
-              width="20"
-              height="20"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2.2"
-              stroke-linecap="round"
-              aria-hidden="true"
-            >
-              <line x1="6" y1="6" x2="18" y2="18"></line>
-              <line x1="18" y1="6" x2="6" y2="18"></line>
-            </svg>
-          </button>
-        </div>
-
-        <nav class="drawer-links" aria-label={labels.mobileNav}>
-          <a href="#how-it-works" class="drawer-link">{t.nav.how}</a>
-          <a href="#pricing" class="drawer-link">{t.nav.pricing}</a>
-          <a href="#faq" class="drawer-link">{t.nav.faq}</a>
-        </nav>
-
-        <div class="drawer-lang" role="group" aria-label={labels.language}>
-          {
-            languages.map((language, index) => (
-              <>
-                {index > 0 && (
-                  <span class="lang-sep" aria-hidden="true">
-                    ·
-                  </span>
-                )}
-                <a
-                  class:list={['lang-btn', { 'is-active': language.code === locale }]}
-                  href={language.href}
-                  hreflang={language.code}
-                  lang={language.code}
-                  aria-current={language.code === locale ? 'true' : undefined}
-                >
-                  {language.code.toUpperCase()}
-                </a>
-              </>
-            ))
-          }
-        </div>
-
-        <div class="drawer-actions">
-          <a class="btn btn-ember btn-full" href={start} data-cta="primary">
-            <span>{t.cta.getStarted}</span>
-            <span class="btn-arrow" aria-hidden="true">↗</span>
-          </a>
-          <a class="drawer-text-btn" href={chat}>{t.hero.silent}</a>
-        </div>
-      </div>
-    </div>
+    <LandingDrawer locale={locale} page="home" />
 
     <script>
       import '../../mockup/landing';

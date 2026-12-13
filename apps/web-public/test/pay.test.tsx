@@ -92,6 +92,9 @@ function order(over: Partial<PayOrder> = {}): PayOrder {
     lines: [
       {
         program_id: 'wut:bsc-cs-networks',
+        university_name: 'Warsaw University of Technology (WUT)',
+        program_name: 'BSc Computer Systems & Networks',
+        source_url: 'https://www.students.pw.edu.pl/index.php/How-to-Apply',
         admission_season: '2027-FALL',
         pricing_tier: 'T2',
         unit_price_eur_cents: 6500,
@@ -125,11 +128,19 @@ describe('the /pay/resolve answer is narrowed before money is rendered', () => {
     expect(parseOrder(JSON.parse(JSON.stringify(order()))).totals.gross_eur_cents).toBe(9100);
   });
 
+  it('keeps an https official source only (a javascript:, http: or credentialed URL is dropped, the order still renders)', () => {
+    for (const bad of ['javascript:alert(1)', 'http://uw.edu.pl/', 'https://user:pw@uw.edu.pl/', 42, null])
+      expect(
+        parseOrder({ ...order(), lines: [{ ...order().lines[0], source_url: bad }] }).lines[0]?.source_url,
+      ).toBeNull();
+  });
+
   it.each([
     ['a float amount', { totals: { ...order().totals, gross_eur_cents: 91.5 } }],
     ['a short hash', { priced_sha256: 'abc' }],
     ['no lines', { lines: [] }],
     ['an unknown VAT state', { vat_block_state: 'MAYBE' }],
+    ['a line without any name', { lines: [{ ...order().lines[0], university_name: '', program_name: '' }] }],
   ])('refuses %s as a malformed answer', (_name, over) => {
     expect(() => parseOrder({ ...order(), ...over })).toThrow(ApiTransportError);
   });
@@ -175,7 +186,11 @@ function fakePayments(outcome: PaymentOutcome): { port: PaymentUiPort; confirmed
   };
 }
 
-function mountApp(api: PayApi, outcome: PaymentOutcome = { kind: 'succeeded' }) {
+function mountApp(
+  api: PayApi,
+  outcome: PaymentOutcome = { kind: 'succeeded' },
+  ports?: () => Promise<PaymentUiPort>,
+) {
   const payments = fakePayments(outcome);
   const started = vi.fn();
   render(
@@ -184,12 +199,13 @@ function mountApp(api: PayApi, outcome: PaymentOutcome = { kind: 'succeeded' }) 
       api={api}
       client={createApiClient({ fetch: () => Promise.reject(new Error('no network')) })}
       token={() => TOKEN}
-      payments={() => Promise.resolve(payments.port)}
+      payments={ports ?? (() => Promise.resolve(payments.port))}
       onCheckoutStarted={started}
       onLocale={() => undefined}
       onResolved={() => undefined}
       legalHref={(l, page) => `https://prometheusedu.eu/${l}/${page}/`}
       initialLocale="az"
+      statusBackoffMs={[5, 5, 5, 5]}
     />,
   );
   return { payments, started };
@@ -213,6 +229,7 @@ describe('<PayApp />', () => {
       resolve: () => Promise.resolve(order()),
       checkout: vi.fn(),
       parentSession: () => Promise.resolve(null),
+      status: () => Promise.resolve({ state: 'OPEN', order_ref: null }),
     };
     mountApp(api);
     await screen.findByText(copyString('en', 'checkout.vat.beta_notice'));
@@ -229,11 +246,15 @@ describe('<PayApp />', () => {
       resolve: () => Promise.resolve(order()),
       checkout,
       parentSession: () => Promise.resolve(null),
+      status: () => Promise.resolve({ state: 'OPEN', order_ref: null }),
     });
     const pay = await screen.findByRole('button', { name: /Pay securely/ });
-    await waitFor(() => expect(pay.getAttribute('aria-disabled')).toBe('true'));
+    await waitFor(() => expect(pay.getAttribute('aria-disabled')).toBeNull());
     fireEvent.click(pay);
     await waitFor(() => expect(document.activeElement?.id).toBe('pay-checkout-waiver-service_scope'));
+    expect(document.getElementById('payForgivingHelper')?.textContent).toBe(PAY_UI.en.helper);
+    expect(document.getElementById('payForgivingHelper')?.hidden).toBe(false);
+    expect(document.getElementById('payConsentRow1')?.classList.contains('is-amber-pulse')).toBe(true);
     expect(checkout).not.toHaveBeenCalled();
   });
 
@@ -246,6 +267,7 @@ describe('<PayApp />', () => {
         return Promise.resolve({ payment_intent_client_secret: 'pi_fake_secret' });
       },
       parentSession: () => Promise.resolve(null),
+      status: () => Promise.resolve({ state: 'OPEN', order_ref: null }),
     };
     const { payments, started } = mountApp(api);
     await screen.findByText(copyString('en', 'checkout.waiver.service_scope'));
@@ -253,7 +275,7 @@ describe('<PayApp />', () => {
     const pay = screen.getByRole('button', { name: /Pay securely/ });
     await waitFor(() => expect(pay.getAttribute('aria-disabled')).toBeNull());
     fireEvent.click(pay);
-    await screen.findByRole('heading', { name: 'Your payment has been received' });
+    await screen.findByRole('heading', { name: 'Payment confirmed successfully' });
     expect(started).toHaveBeenCalledTimes(1);
     expect(payments.confirmed).toEqual(['pi_fake_secret']);
     expect(bodies[0]?.priced_sha256).toBe('a'.repeat(64));
@@ -275,6 +297,7 @@ describe('<PayApp />', () => {
         return Promise.resolve({ payment_intent_client_secret: 'pi_fake_secret' });
       },
       parentSession: () => Promise.resolve(null),
+      status: () => Promise.resolve({ state: 'OPEN', order_ref: null }),
     };
     mountApp(api);
     await screen.findByText(
@@ -292,7 +315,7 @@ describe('<PayApp />', () => {
       target: { value: 'rena@example.test' },
     });
     fireEvent.click(pay);
-    await screen.findByRole('heading', { name: 'Your payment has been received' });
+    await screen.findByRole('heading', { name: 'Payment confirmed successfully' });
     expect(bodies[0]?.guardian).toEqual({ name: 'Rena Aliyeva', email: 'rena@example.test' });
     expect(bodies[0]?.attestations.map((a) => a.copy_key)).toContain('checkout.guardian.checkbox');
   });
@@ -306,6 +329,7 @@ describe('<PayApp />', () => {
       resolve,
       checkout: () => Promise.reject(problem(409, 'STATE_CONFLICT')),
       parentSession: () => Promise.resolve(null),
+      status: () => Promise.resolve({ state: 'OPEN', order_ref: null }),
     };
     mountApp(api);
     await screen.findByText(copyString('en', 'checkout.waiver.service_scope'));
@@ -326,6 +350,7 @@ describe('<PayApp />', () => {
           problem(409, 'PRICE_CHANGED', { new_totals: newTotals, new_priced_sha256: 'c'.repeat(64) }),
         ),
       parentSession: () => Promise.resolve(null),
+      status: () => Promise.resolve({ state: 'OPEN', order_ref: null }),
     };
     mountApp(api);
     await screen.findByText(copyString('en', 'checkout.waiver.service_scope'));
@@ -342,6 +367,7 @@ describe('<PayApp />', () => {
         resolve: () => Promise.resolve(order()),
         checkout: () => Promise.resolve({ payment_intent_client_secret: 'pi_fake_secret' }),
         parentSession: () => Promise.resolve(null),
+        status: () => Promise.resolve({ state: 'OPEN', order_ref: null }),
       },
       { kind: 'declined', code: 'insufficient_funds' },
     );
@@ -354,6 +380,7 @@ describe('<PayApp />', () => {
       resolve: () => Promise.reject(problem(410, 'LINK_GONE')),
       checkout: vi.fn(),
       parentSession: () => Promise.resolve(null),
+      status: () => Promise.resolve({ state: 'OPEN', order_ref: null }),
     });
     await screen.findByText(copyString('az', 'parent.pay.expired'));
   });
@@ -362,6 +389,7 @@ describe('<PayApp />', () => {
     resolve: () => Promise.resolve(order()),
     checkout: () => Promise.resolve({ payment_intent_client_secret: 'pi_fake_secret' }),
     parentSession: () => Promise.resolve(null),
+    status: () => Promise.resolve({ state: 'OPEN', order_ref: null }),
   };
   const payWith = async (outcome: PaymentOutcome, api: PayApi = live) => {
     mountApp(api, outcome);
@@ -401,9 +429,7 @@ describe('<PayApp />', () => {
         resolve,
         checkout: () =>
           Promise.reject(
-            problem(409, 'STATE_CONFLICT', {
-              detail: 'PAYMENT_IN_PROGRESS: a payment for this order is being processed',
-            }),
+            problem(409, 'PAYMENT_IN_PROGRESS', { detail: 'a payment for this order is being processed' }),
           ),
       },
     );
@@ -417,7 +443,7 @@ describe('<PayApp />', () => {
     render(
       <PayApp
         capability={{ kind: 'returned', status: 'succeeded' }}
-        api={{ resolve: vi.fn(), checkout: vi.fn(), parentSession: vi.fn() }}
+        api={{ resolve: vi.fn(), checkout: vi.fn(), parentSession: vi.fn(), status: vi.fn() }}
         client={createApiClient({ fetch: () => Promise.reject(new Error('no network')) })}
         token={() => ''}
         payments={() => Promise.reject(new Error('not mounted'))}
@@ -429,7 +455,7 @@ describe('<PayApp />', () => {
       />,
     );
     await screen.findByRole('heading', { name: 'Your payment is being confirmed' });
-    expect(screen.queryByText('Your payment has been received')).toBeNull();
+    expect(screen.queryByText('Payment confirmed successfully')).toBeNull();
   });
 
   it('R3a MED-5/6: reassurance is release-pending with no refund promise; legal links open in a new tab', async () => {
@@ -446,6 +472,152 @@ describe('<PayApp />', () => {
       expect(link.rel).toBe('noopener noreferrer');
       expect(link.textContent).toContain('(opens in a new tab)');
     }
+  });
+});
+
+describe('<PayApp /> T7 M-A3R contracts', () => {
+  afterEach(() => {
+    document.body.replaceChildren();
+  });
+  const live = (over: Partial<PayApi> = {}): PayApi => ({
+    resolve: () => Promise.resolve(order()),
+    checkout: () => Promise.resolve({ payment_intent_client_secret: 'pi_fake_secret' }),
+    parentSession: () => Promise.resolve(null),
+    status: () => Promise.resolve({ state: 'OPEN', order_ref: null }),
+    ...over,
+  });
+
+  it('R3a MED-4: a line shows the university, the programme and the official source (new tab), never the internal program_id', async () => {
+    mountApp(live());
+    await screen.findByText('Warsaw University of Technology (WUT)');
+    expect(screen.getByText('BSc Computer Systems & Networks')).toBeTruthy();
+    const source = document.querySelector<HTMLAnchorElement>('.official-pill-link');
+    expect(source?.href).toBe('https://www.students.pw.edu.pl/index.php/How-to-Apply');
+    expect(source?.target).toBe('_blank');
+    expect(source?.rel).toBe('noopener noreferrer');
+    expect(source?.textContent).toContain('(www.students.pw.edu.pl)');
+    expect(document.body.textContent).not.toContain('wut:bsc-cs-networks');
+    expect(document.querySelector('.order-uni-fee')?.textContent).toBe('€65');
+  });
+
+  it('control: a STATE_CONFLICT whose detail TEXT says PAYMENT_IN_PROGRESS is not matched (the code is the contract)', async () => {
+    const resolve = vi
+      .fn<PayApi['resolve']>()
+      .mockResolvedValueOnce(order())
+      .mockResolvedValueOnce(order({ priced_sha256: 'b'.repeat(64) }));
+    mountApp(
+      live({
+        resolve,
+        checkout: () =>
+          Promise.reject(problem(409, 'STATE_CONFLICT', { detail: 'PAYMENT_IN_PROGRESS: text' })),
+      }),
+    );
+    await screen.findByText(copyString('en', 'checkout.waiver.service_scope'));
+    await tickAll();
+    fireEvent.click(screen.getByRole('button', { name: /Pay securely/ }));
+    await screen.findByText('The order has changed. Please review it and confirm again.');
+    expect(resolve).toHaveBeenCalledTimes(2);
+  });
+
+  it('a 410 with detail PAID is the "already paid" screen; detail EXPIRED is the verbatim expiry text', async () => {
+    mountApp(live({ resolve: () => Promise.reject(problem(410, 'LINK_GONE', { detail: 'PAID' })) }));
+    await screen.findByRole('heading', { name: PAY_UI.az.alreadyPaidTitle });
+    expect(screen.queryByText(copyString('az', 'parent.pay.expired'))).toBeNull();
+    expect(document.querySelector('[data-cta="primary"]')).toBeNull();
+    document.body.replaceChildren();
+    mountApp(live({ resolve: () => Promise.reject(problem(410, 'LINK_GONE', { detail: 'EXPIRED' })) }));
+    await screen.findByText(copyString('az', 'parent.pay.expired'));
+    expect(screen.queryByRole('heading', { name: PAY_UI.az.alreadyPaidTitle })).toBeNull();
+  });
+
+  it('processing polls /pay/status with backoff until PAID, then shows the paid screen and the Parent Pulse', async () => {
+    const status = vi
+      .fn<PayApi['status']>()
+      .mockResolvedValueOnce({ state: 'OPEN', order_ref: 'PRM-2027-ABCDEFGHJK' })
+      .mockResolvedValueOnce({ state: 'PAID', order_ref: 'PRM-2027-ABCDEFGHJK' });
+    mountApp(live({ status }), { kind: 'processing' });
+    await screen.findByText(copyString('en', 'checkout.waiver.service_scope'));
+    await tickAll();
+    fireEvent.click(screen.getByRole('button', { name: /Pay securely/ }));
+    await screen.findByRole('heading', { name: 'Your payment is being confirmed' });
+    expect(document.getElementById('parentPulseCard')).toBeNull();
+    await screen.findByRole('heading', { name: 'Payment confirmed successfully' });
+    expect(status).toHaveBeenCalledTimes(2);
+    expect(document.getElementById('parentPulseCard')).not.toBeNull();
+    expect(
+      document.querySelector('#parentPulseCard [data-cta="primary"]'),
+      'zero Ember on the Pulse',
+    ).toBeNull();
+  });
+
+  it('succeeded shows the paid screen at once; the Pulse waits for the server to say PAID', async () => {
+    const status = vi
+      .fn<PayApi['status']>()
+      .mockResolvedValue({ state: 'PAID', order_ref: 'PRM-2027-ABCDEFGHJK' });
+    mountApp(live({ status }));
+    await screen.findByText(copyString('en', 'checkout.waiver.service_scope'));
+    await tickAll();
+    fireEvent.click(screen.getByRole('button', { name: /Pay securely/ }));
+    await screen.findByRole('heading', { name: 'Payment confirmed successfully' });
+    await waitFor(() => expect(document.getElementById('pulseClearBtn')).not.toBeNull());
+    expect(screen.getByText('PRM-2027-ABCDEFGHJK')).toBeTruthy();
+  });
+
+  it('a processing payment that ends EXPIRED is "not completed", never paid', async () => {
+    mountApp(live({ status: () => Promise.resolve({ state: 'EXPIRED', order_ref: null }) }), {
+      kind: 'processing',
+    });
+    await screen.findByText(copyString('en', 'checkout.waiver.service_scope'));
+    await tickAll();
+    fireEvent.click(screen.getByRole('button', { name: /Pay securely/ }));
+    await screen.findByRole('heading', { name: PAY_UI.en.failedTitle });
+    expect(screen.queryByText('Payment confirmed successfully')).toBeNull();
+  });
+
+  it('R3a NIT: "nothing has been charged" shows when the form never loaded, never after a confirmation was sent', async () => {
+    mountApp(live(), { kind: 'succeeded' }, () => Promise.reject(new Error('Stripe.js unreachable')));
+    await screen.findByText(PAY_UI.en.unavailableTitle);
+    expect(document.body.textContent).toContain(PAY_UI.en.unavailableBody);
+    document.body.replaceChildren();
+
+    // first attempt: unconfirmed; the retry meets a changed order (409), the re-mounted form fails to load
+    let mounts = 0;
+    const ok = fakePayments({ kind: 'unconfirmed' }).port;
+    const resolve = vi
+      .fn<PayApi['resolve']>()
+      .mockResolvedValueOnce(order())
+      .mockResolvedValueOnce(order({ priced_sha256: 'b'.repeat(64) }));
+    const checkout = vi
+      .fn<PayApi['checkout']>()
+      .mockResolvedValueOnce({ payment_intent_client_secret: 'pi_fake_secret' })
+      .mockRejectedValueOnce(problem(409, 'STATE_CONFLICT'));
+    mountApp(live({ resolve, checkout }), { kind: 'unconfirmed' }, () => {
+      mounts += 1;
+      return mounts === 1 ? Promise.resolve(ok) : Promise.reject(new Error('Stripe.js unreachable'));
+    });
+    await screen.findByText(copyString('en', 'checkout.waiver.service_scope'));
+    await tickAll();
+    fireEvent.click(screen.getByRole('button', { name: /Pay securely/ }));
+    await screen.findByText(PAY_UI.en.unconfirmedTitle);
+    fireEvent.click(screen.getByRole('button', { name: /Pay securely/ }));
+    await screen.findByText(PAY_UI.en.unavailableTitle);
+    expect(document.body.textContent).toContain(PAY_UI.en.unavailableBodyRetry);
+    expect(document.body.textContent).not.toMatch(/nothing has been charged/i);
+  });
+
+  it('the decline sheet: focus moves in, Escape closes it and focus returns to the Pay button', async () => {
+    mountApp(live(), { kind: 'declined', code: 'card_declined' });
+    await screen.findByText(copyString('en', 'checkout.waiver.service_scope'));
+    await tickAll();
+    const pay = screen.getByRole('button', { name: /Pay securely/ });
+    fireEvent.click(pay);
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+    expect(dialog.textContent).toContain(copyString('en', 'parent.pay.decline_title'));
+    expect(dialog.querySelector('[data-cta="primary"]'), 'no Ember in the sheet').toBeNull();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(document.activeElement).toBe(pay);
   });
 });
 

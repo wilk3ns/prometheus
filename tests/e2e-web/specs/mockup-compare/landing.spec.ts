@@ -10,6 +10,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import type { Browser, Page } from '@playwright/test';
 import { expect, test } from '../../support/guard.ts';
+import { keep } from '../../support/mockup-compare.ts';
 import { PORT, url } from '../../support/ports.ts';
 
 const VAULT = process.env['PROMETHEUS_VAULT_DIR'];
@@ -160,6 +161,9 @@ for (const width of WIDTHS) {
 
     await mockup.screenshot({ path: join(OUT, `${String(width)}-00-full-mockup.png`), fullPage: true });
     await page.screenshot({ path: join(OUT, `${String(width)}-00-full-build.png`), fullPage: true });
+    // the coordinator's copy of the full-page pair (test-results/ is cleared by the next Playwright run)
+    if (width === 1440 || width === 390)
+      keep('landing', `${String(width)}-00-full-mockup.png`, `${String(width)}-00-full-build.png`);
 
     const rows: Record<string, { mockup: number | null; build: number | null; delta: number | null }> = {};
     for (const [name, selectors] of SECTIONS) {

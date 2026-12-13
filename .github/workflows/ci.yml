@@ -124,7 +124,15 @@ jobs:
     timeout-minutes: 20
     env:
       STRIPE_TEST_PUBLISHABLE_KEY: ${{ secrets.STRIPE_TEST_PUBLISHABLE_KEY }}
+      # R3a MED: in this job a missing or non-test key FAILS the run (playwright.stripe.config.ts); locally the spec still skips
+      STRIPE_SPEC_REQUIRED: '1'
     steps:
+      - name: Stripe test key present (a pk_test_ key; a skip must never pass for the T8 gate)
+        run: |
+          if ! printf '%s' "$STRIPE_TEST_PUBLISHABLE_KEY" | grep -Eq '^pk_test_[A-Za-z0-9]+$'; then
+            echo "::error::secret STRIPE_TEST_PUBLISHABLE_KEY is missing or is not a Stripe pk_test_ key"
+            exit 1
+          fi
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4

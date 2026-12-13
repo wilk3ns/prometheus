@@ -11,6 +11,9 @@ export const PORT = {
   stripePay: 7187,
   /** T7 M-A1R: the founder mockup (vault mockup/, read-only) for the side-by-side comparison (specs/mockup-compare, vault-gated). */
   mockup: 7188,
+  /** T7 M-A3R: the vault's mockup/ and brand/ (read-only) for the pay. comparison, and the stand-in pay. build it is compared with. */
+  mockupPay: 7189,
+  mockupPayBuild: 7190,
 } as const;
 
 export const url = (port: number, path = '/'): string => `http://127.0.0.1:${String(port)}${path}`;

@@ -42,7 +42,10 @@ export function watchEngagement(options: EngagementOptions): () => void {
   let stopped = false;
 
   const interacted = (): void => {
-    lastInteraction = now();
+    const at = now();
+    // R3a NIT: the first interaction starts the clock; the time before it (up to a tick) is never credited
+    if (lastInteraction === Number.NEGATIVE_INFINITY) lastTick = at;
+    lastInteraction = at;
   };
   const visibility = (): void => {
     // time spent hidden never counts: the next tick measures from the moment the page became visible again

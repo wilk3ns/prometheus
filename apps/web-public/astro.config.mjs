@@ -15,6 +15,9 @@ const probes = process.env['WEB_PUBLIC_PROBES'] === '1';
 const paymentUi = process.env['PUBLIC_PAYMENT_UI'] === 'local' ? 'local' : 'stripe';
 // ADR-S-T7-21: the env-gated Stripe spec builds with a Stripe test key into dist/stripe-spec/, never into the dist/client that ships
 const stripeSpec = process.env['WEB_PUBLIC_STRIPE_SPEC'] === '1';
+// T7 M-A3R: the mockup comparison builds pay. with the local stand-in (the mockup's own card fields) into dist/mockup-compare/, never into
+// the dist/client that ships nor the dist/local-edge/ the local edge serves (tests/e2e-web/support/build-mockup-compare.ts)
+const mockupCompare = process.env['WEB_PUBLIC_MOCKUP_COMPARE'] === '1';
 
 export default defineConfig({
   // absolute canonical + hreflang URLs (src/routing.ts); the local edge (M-D1) builds with its own origin
@@ -23,7 +26,9 @@ export default defineConfig({
   outDir: probes
     ? './dist-probe'
     : paymentUi === 'local'
-      ? './dist/local-edge'
+      ? mockupCompare
+        ? './dist/mockup-compare'
+        : './dist/local-edge'
       : stripeSpec
         ? './dist/stripe-spec'
         : './dist',

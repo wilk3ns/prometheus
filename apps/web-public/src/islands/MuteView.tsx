@@ -3,7 +3,6 @@ import { copyString, type CopyKey } from '@prometheus/copy/strings';
 import type { UiLocale } from '@prometheus/ui-tokens/primitives';
 import { UI } from '../content/ui';
 import { Choice, TokenAction, type TokenActionProps } from './TokenAction';
-import styles from './token-action.module.css';
 
 /**
  * 1-tap portal-check reminder mute (TC-19 F-32), wired to `POST /api/v1/public/reminders/mute {token, outcome}` (apps/core
@@ -34,9 +33,9 @@ export function MuteView({
         await api.post(apiPath`/api/v1/public/reminders/mute`, { token, outcome });
       }}
       choices={(send, state) => (
-        <fieldset class={styles.fieldset}>
-          <legend class={styles.prompt}>{copyString(locale, 'msg.portal_mute.prompt')}</legend>
-          <ul class={styles.choices} role="list">
+        <fieldset class="page-fieldset">
+          <legend class="page-lead">{copyString(locale, 'msg.portal_mute.prompt')}</legend>
+          <ul class="page-choices" role="list">
             {OUTCOMES.map(({ outcome, key }) => (
               <li key={outcome}>
                 <Choice value={outcome} state={state} send={send}>

@@ -4,10 +4,12 @@ import { describe, expect, it } from 'vitest';
 import {
   STRIPE_EXEMPT_COOKIE,
   STRIPE_FRAME_ORIGINS,
+  STRIPE_ALLOWED_VENDOR_WRITES,
   STRIPE_PAGE_ORIGINS,
   judgeCookies,
   judgeWrites,
   offOriginAllowed,
+  splitWrite,
   type GuardCookie,
 } from '../support/vendor-profile.ts';
 
@@ -85,16 +87,57 @@ describe('offOriginAllowed', () => {
 
 describe('judgeWrites', () => {
   const pay = 'http://pay.prometheusedu.localhost:7080';
-  it('a Prometheus-origin write always fails; a vendor-frame write is reported under stripe only', () => {
-    const writes = [
-      `Storage.setItem @ ${pay}`,
-      'Storage.setItem @ https://js.stripe.com',
-      'indexedDB.open @ null',
-    ];
-    expect(judgeWrites('stripe', writes, [pay])).toEqual({
-      failing: [`Storage.setItem @ ${pay}`, 'indexedDB.open @ null'],
-      vendor: ['Storage.setItem @ https://js.stripe.com'],
+  const listed = (api: string, key: string | null, origin: string): boolean =>
+    origin === 'https://js.stripe.com' && api === 'localStorage.setItem' && key === 'allowed-key';
+
+  it('reads the API, the key name and the origin back from the trap format', () => {
+    expect(splitWrite('localStorage.setItem "a @ b" @ https://js.stripe.com')).toEqual({
+      api: 'localStorage.setItem',
+      key: 'a @ b',
+      origin: 'https://js.stripe.com',
     });
-    expect(judgeWrites('none', writes, [pay]).failing).toEqual(writes);
+    expect(splitWrite(`navigator.storage.getDirectory @ ${pay}`)).toEqual({
+      api: 'navigator.storage.getDirectory',
+      key: null,
+      origin: pay,
+    });
+  });
+
+  it('a Prometheus-origin write always fails; a vendor-frame write passes only when exactly allow-listed', () => {
+    const writes = [
+      `localStorage.setItem "allowed-key" @ ${pay}`,
+      'localStorage.setItem "allowed-key" @ https://js.stripe.com',
+      'indexedDB.open "x" @ null',
+    ];
+    expect(judgeWrites('stripe', writes, [pay], listed)).toEqual({
+      failing: [`localStorage.setItem "allowed-key" @ ${pay}`, 'indexedDB.open "x" @ null'],
+      vendor: ['localStorage.setItem "allowed-key" @ https://js.stripe.com'],
+    });
+    expect(judgeWrites('none', writes, [pay], listed).failing).toEqual(writes);
+  });
+
+  it.each([
+    ['an unlisted key', 'localStorage.setItem "device-id" @ https://js.stripe.com'],
+    [
+      'the listed key in the other storage area',
+      'sessionStorage.setItem "allowed-key" @ https://js.stripe.com',
+    ],
+    [
+      'the listed key on another vendor origin',
+      'localStorage.setItem "allowed-key" @ https://hooks.stripe.com',
+    ],
+    ['the listed key through another API', 'indexedDB.open "allowed-key" @ https://js.stripe.com'],
+    ['a keyless write', 'localStorage.setItem @ https://js.stripe.com'],
+  ])('failing control: %s fails under stripe', (_name, write) => {
+    expect(judgeWrites('stripe', [write], [pay], listed).failing).toEqual([write]);
+  });
+
+  it('every entry of the real allowlist names an https origin, an API, a key and its purpose', () => {
+    for (const entry of STRIPE_ALLOWED_VENDOR_WRITES) {
+      expect(entry.origin).toMatch(/^https:\/\/[a-z.]+$/);
+      expect(entry.api).toMatch(/^(localStorage|sessionStorage)\.setItem$/);
+      expect(entry.key.length).toBeGreaterThan(0);
+      expect(entry.purpose.length).toBeGreaterThan(10);
+    }
   });
 });

@@ -3,7 +3,6 @@ import { copyString } from '@prometheus/copy/strings';
 import type { UiLocale } from '@prometheus/ui-tokens/primitives';
 import { UI } from '../content/ui';
 import { Choice, TokenAction, type TokenActionProps } from './TokenAction';
-import styles from './token-action.module.css';
 
 /**
  * 1-tap e-mail unsubscribe (TC-19 F-19), wired to `POST /api/v1/public/unsubscribe/:token` (apps/core msg/http/routes.ts; RFC 8058
@@ -27,7 +26,7 @@ export function UnsubscribeView({
         await api.post(apiPath`/api/v1/public/unsubscribe/${token}`);
       }}
       choices={(send, state) => (
-        <ul class={styles.choices} role="list">
+        <ul class="page-choices" role="list">
           <li>
             <Choice value="unsubscribe" state={state} send={send}>
               {ui.action}

@@ -1,10 +1,15 @@
 import { defineConfig, devices } from '@playwright/test';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { PORT } from './support/ports.ts';
 
 // ADR-S-T7-16: Chromium only. M-0.0 holds the probe project (P-1, P-2) over the built skeletons; M-D1/M-D3 add one project per origin
 // behind the Caddy edge plus the serial smoke:t7 journey. Needs `pnpm build` first (the servers refuse to start without a build).
 const serve = (dir: string, port: number, profile: 'strict' | 'astro-hashed', spa = false) =>
   `node --import tsx support/static-server.ts ${dir} ${String(port)} ${profile}${spa ? ' spa' : ''}`;
+// T7 M-A3R: the pay. comparison needs the vault (mockup/) and its own stand-in build; without the vault (CI) neither is started
+const vault = process.env['PROMETHEUS_VAULT_DIR'];
+const mockupCompare = vault !== undefined && existsSync(join(vault, 'mockup', 'pay.html'));
 
 export default defineConfig({
   testDir: './specs',
@@ -56,5 +61,15 @@ export default defineConfig({
       reuseExistingServer: false,
       timeout: 120_000,
     },
+    ...(mockupCompare
+      ? [
+          {
+            command: `node --import tsx support/build-mockup-compare.ts && ${serve('../../apps/web-public/dist/mockup-compare/client', PORT.mockupPayBuild, 'astro-hashed')}`,
+            port: PORT.mockupPayBuild,
+            reuseExistingServer: false,
+            timeout: 240_000,
+          },
+        ]
+      : []),
   ],
 });

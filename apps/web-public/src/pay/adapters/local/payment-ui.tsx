@@ -1,8 +1,8 @@
-import { TextField, type UiLocale } from '@prometheus/ui-tokens/primitives';
+import type { UiLocale } from '@prometheus/ui-tokens/primitives';
 import { render } from 'preact';
 import { useState } from 'preact/hooks';
+import { MOCKUP_PAY } from '../../../mockup/pay-copy';
 import type { PaymentOutcome, PaymentUiPort, PaymentUiSession } from '../../payment-ui-port';
-import styles from './local-payment.module.css';
 
 /**
  * LOCAL STACK ONLY (ADR-S-T7-12): the stand-in for the Stripe Payment Element in a `PUBLIC_PAYMENT_UI=local` build, which only the local
@@ -10,8 +10,9 @@ import styles from './local-payment.module.css';
  * runs its in-process `stripe-fake` instead (client secrets `pi_fake_<24 hex>_secret_<hex>`). This form takes Stripe's PUBLISHED TEST card
  * numbers only and maps them to Stripe's documented test outcomes; it never sends a card number anywhere (the fake has no card API: the
  * journey harness plays Stripe's part through core's local-only `/api/v1/dev/stripe/*` and the signed webhook, exactly as `smoke:t4`).
- * Refuses any client secret that is not the fake's. The marker below keeps the fitness gate `local-in-prod` able to see this module in a
- * minified bundle (production builds must never contain it).
+ * Refuses any client secret that is not the fake's. It draws the mockup's own card fields (vault mockup/pay.html `.card-grid`, ids and
+ * labels; the mockup's sample values are not prefilled). The marker below keeps the fitness gate `local-in-prod` able to see this module
+ * in a minified bundle (production builds must never contain it).
  */
 export const LOCAL_ADAPTER_MARKER = 'adapters/local/payment-ui';
 
@@ -23,6 +24,8 @@ const TEST_CARDS: Readonly<Record<string, PaymentOutcome>> = {
   '4000000000000127': { kind: 'not_completed', reason: 'card_cvc' },
 };
 const FAKE_SECRET = /^pi_fake_[0-9a-f]{24}_secret_[0-9a-f]+$/;
+const EXPIRY = /^(0[1-9]|1[0-2]) ?\/ ?\d{2}$/;
+const CVC = /^\d{3}$/;
 
 interface FormState {
   readonly number: string;
@@ -33,64 +36,60 @@ interface FormState {
 const EMPTY: FormState = { number: '', expiry: '', cvc: '' };
 
 function LocalCardForm(props: {
+  readonly locale: UiLocale;
   readonly showErrors: boolean;
   readonly onChange: (next: FormState) => void;
 }) {
   const [state, setState] = useState<FormState>(EMPTY);
+  const m = MOCKUP_PAY[props.locale];
   const set = (key: keyof FormState, value: string): void => {
     const next = { ...state, [key]: value };
     setState(next);
     props.onChange(next);
   };
-  const digits = state.number.replace(/\s/g, '');
-  const numberError =
-    props.showErrors && TEST_CARDS[digits] === undefined ? 'Use a Stripe test card number.' : null;
-  const expiryError =
-    props.showErrors && !/^(0[1-9]|1[0-2]) ?\/ ?\d{2}$/.test(state.expiry) ? 'MM / YY' : null;
-  const cvcError = props.showErrors && !/^\d{3}$/.test(state.cvc) ? '3 digits' : null;
-  return (
-    <div class={styles['form']} lang="en" data-adapter={LOCAL_ADAPTER_MARKER}>
-      <p class={styles['note']}>Local stack: Stripe test mode stand-in. Stripe test card numbers only.</p>
-      <TextField
-        label="Card number"
+  const invalid = {
+    number: props.showErrors && TEST_CARDS[state.number.replace(/\s/g, '')] === undefined,
+    expiry: props.showErrors && !EXPIRY.test(state.expiry),
+    cvc: props.showErrors && !CVC.test(state.cvc),
+  };
+  const field = (key: keyof FormState, id: string, label: string, full: boolean) => (
+    <div class={full ? 'field-group field-full' : 'field-group'}>
+      <label class="field-label" for={id}>
+        {label}
+      </label>
+      <input
+        type="text"
+        class={invalid[key] ? 'field-input mono-input is-invalid' : 'field-input mono-input'}
+        id={id}
         inputMode="numeric"
         autoComplete="off"
-        value={state.number}
-        error={numberError}
-        onInput={(e) => set('number', e.currentTarget.value)}
+        value={state[key]}
+        aria-invalid={invalid[key] ? true : undefined}
+        onInput={(e) => set(key, e.currentTarget.value)}
       />
-      <div class={styles['pair']}>
-        <TextField
-          label="Expiry"
-          inputMode="numeric"
-          autoComplete="off"
-          value={state.expiry}
-          error={expiryError}
-          onInput={(e) => set('expiry', e.currentTarget.value)}
-        />
-        <TextField
-          label="CVC"
-          inputMode="numeric"
-          autoComplete="off"
-          value={state.cvc}
-          error={cvcError}
-          onInput={(e) => set('cvc', e.currentTarget.value)}
-        />
-      </div>
+    </div>
+  );
+  return (
+    <div class="card-grid" data-adapter={LOCAL_ADAPTER_MARKER}>
+      {field('number', 'payCardNumber', m.cardNumber, true)}
+      {field('expiry', 'payCardExp', m.cardExp, false)}
+      {field('cvc', 'payCardCvc', m.cardCvc, false)}
     </div>
   );
 }
 
 export function localPaymentUi(): PaymentUiPort {
   return {
-    mount(target): Promise<PaymentUiSession> {
+    mount(target, options): Promise<PaymentUiSession> {
       let state: FormState = EMPTY;
       let showErrors = false;
       let generation = 0;
+      let locale = options.locale;
       const draw = (): void => {
         render(
           <LocalCardForm
             key={generation}
+            locale={locale}
             showErrors={showErrors}
             onChange={(next) => {
               state = next;
@@ -102,13 +101,17 @@ export function localPaymentUi(): PaymentUiPort {
       draw();
       const valid = (): boolean =>
         TEST_CARDS[state.number.replace(/\s/g, '')] !== undefined &&
-        /^(0[1-9]|1[0-2]) ?\/ ?\d{2}$/.test(state.expiry) &&
-        /^\d{3}$/.test(state.cvc);
+        EXPIRY.test(state.expiry) &&
+        CVC.test(state.cvc);
       return Promise.resolve({
-        setLocale: (_locale: UiLocale) => undefined,
+        setLocale: (next: UiLocale) => {
+          locale = next;
+          draw();
+        },
         validate: () => {
           showErrors = !valid();
           draw();
+          if (showErrors) target.querySelector<HTMLInputElement>('[aria-invalid="true"]')?.focus();
           return Promise.resolve({ ok: !showErrors });
         },
         confirm: (clientSecret) => {

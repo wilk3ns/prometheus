@@ -1,14 +1,13 @@
 ---
-// A public legal document (/terms, /privacy, /refund-policy; ENG-T7 M-A item 1: editorial <= 760 px measure). No vault source holds the
-// consumer-facing text of these documents yet (content/legal.ts LEGAL_DOCUMENTS_PENDING, UPSTREAM_FLAG): the page ships its route, its
-// title and the verbatim legal notice, stays `noindex`, and carries `data-legal-pending` for the release gate. Nothing is paraphrased.
+// A public legal document (/terms, /privacy, /refund-policy; ENG-T7 M-A item 1: editorial <= 760 px measure), on the ported landing
+// chrome (layouts/Base.astro, T7 M-A3R). No vault source holds the consumer-facing text of these documents yet (content/legal.ts
+// LEGAL_DOCUMENTS_PENDING, UPSTREAM_FLAG): the page ships its route, its title and the verbatim legal notice, stays `noindex`, and carries
+// `data-legal-pending` for the release gate. Nothing is paraphrased.
 import type { UiLocale } from '@prometheus/ui-tokens/primitives';
 import { LEGAL_DOCUMENTS_PENDING, type LegalDocument } from '../content/legal';
 import { UI } from '../content/ui';
 import Base from '../layouts/Base.astro';
-import layout from '../styles/layout.module.css';
 import LegalNotice from './LegalNotice.astro';
-import styles from './legal-page.module.css';
 
 interface Props {
   readonly locale: UiLocale;
@@ -21,8 +20,8 @@ const pending = (LEGAL_DOCUMENTS_PENDING as readonly string[]).includes(document
 ---
 
 <Base locale={locale} page={document} title={`${title} · Prometheus`} noindex={pending}>
-  <article class:list={[layout.measure, styles.page]} data-legal-pending={pending ? document : undefined}>
-    <h1 class={styles.title}>{title}</h1>
+  <article class="page-article" data-legal-pending={pending ? document : undefined}>
+    <h1 class="section-h2 page-title">{title}</h1>
     <LegalNotice headingId="legal-notice" heading={UI[locale].pages.imprint} level={2} />
   </article>
 </Base>

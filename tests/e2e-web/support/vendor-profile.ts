@@ -6,8 +6,9 @@
 //   - `STRIPE_BANNED_HOSTS` fail everywhere (the advanced-fraud-signals hosts `advancedFraudSignals: false` must keep away);
 //   - cookies are judged by `judgeCookies`: exactly one `__cf_bm` on exactly `.hcaptcha.com`, lifetime at most 3600 s, is tolerated; any
 //     cookie on or above a Prometheus host fails, `__stripe_mid` / `__stripe_sid` fail on any domain, everything else fails;
-//   - storage writes are tagged with the writing frame's origin: a Prometheus-origin write always fails; a write inside the Stripe subtree is
-//     reported (test annotation) so each one is named in an ADR amendment, not silently accepted.
+//   - storage writes are tagged with the writing frame's origin and the key they name: a Prometheus-origin write always fails; a write
+//     inside the Stripe subtree passes only when it is EXACTLY on `STRIPE_ALLOWED_VENDOR_WRITES` (origin + API + key; R3a MED, ADR-S-T7-21
+//     amendment), and is still reported as a test annotation; any other vendor write fails.
 import { cspFor } from '../../../deploy/edge/matrix.mjs';
 
 export type VendorProfile = 'none' | 'stripe';
@@ -129,28 +130,71 @@ export function judgeCookies(
   return problems;
 }
 
-/** A storage write as the trap tags it: `<api> @ <origin of the writing frame>`. */
-export function splitWrite(write: string): { readonly api: string; readonly origin: string } {
+/** A storage write as the trap tags it: `<api>[ "<key>"] @ <origin of the writing frame>` (support/client-state.ts). */
+export function splitWrite(write: string): {
+  readonly api: string;
+  readonly key: string | null;
+  readonly origin: string;
+} {
   const at = write.lastIndexOf(' @ ');
-  return at === -1 ? { api: write, origin: '' } : { api: write.slice(0, at), origin: write.slice(at + 3) };
+  const head = at === -1 ? write : write.slice(0, at);
+  const origin = at === -1 ? '' : write.slice(at + 3);
+  const space = head.indexOf(' ');
+  if (space === -1) return { api: head, key: null, origin };
+  try {
+    const key: unknown = JSON.parse(head.slice(space + 1));
+    return { api: head.slice(0, space), key: typeof key === 'string' ? key : null, origin };
+  } catch {
+    return { api: head, key: null, origin };
+  }
+}
+
+/** One storage write a vendor frame may make: exact origin, exact API, exact key, with the reason it is tolerated. */
+export interface AllowedVendorWrite {
+  readonly origin: string;
+  readonly api: string;
+  readonly key: string;
+  readonly purpose: string;
 }
 
 /**
- * Writes that fail the guard, and (under `stripe`) the writes made inside vendor frames, reported instead. A write tagged with a
+ * The exhaustive list of storage writes tolerated inside Stripe's frames under the `stripe` profile (R3a MED; ADR-S-T7-21 amendment to
+ * be written by the architect). Measured with the env-gated spec (specs/stripe/pay-stripe.spec.ts, Stripe test mode). Anything not listed
+ * here, a new key, another API or another origin, fails the guard: a Stripe.js change that starts persisting something new is caught.
+ */
+export const STRIPE_ALLOWED_VENDOR_WRITES: readonly AllowedVendorWrite[] = [
+  {
+    // measured 2026-12-14 (T7 M-A3R, Stripe test mode, Stripe's public sample key): the only write Stripe.js makes in its own frame.
+    // A Web Storage availability probe (written and removed at once; the frame's storage is partitioned under the pay. site); it
+    // carries no identifier. To be named in the ADR-S-T7-21 amendment and the privacy notice (R3a MED).
+    origin: 'https://js.stripe.com',
+    api: 'localStorage.setItem',
+    key: '__storage_test__',
+    purpose: 'Stripe.js Web Storage availability probe inside its own iframe (set and removed immediately; no identifier)',
+  },
+];
+
+const allowedVendorWrite = (api: string, key: string | null, origin: string): boolean =>
+  STRIPE_ALLOWED_VENDOR_WRITES.some((w) => w.origin === origin && w.api === api && w.key === key);
+
+/**
+ * Writes that fail the guard, and (under `stripe`) the allow-listed writes made inside vendor frames, reported. A write tagged with a
  * Prometheus origin (any origin the test committed a top-level document on), an opaque or a missing origin always fails; under `none`
- * every write fails. Under `stripe` the only other frames that can exist are the Stripe subtree (the request rules refuse anything else).
+ * every write fails; under `stripe` a vendor-frame write passes only when it is on `STRIPE_ALLOWED_VENDOR_WRITES` exactly.
  */
 export function judgeWrites(
   profile: VendorProfile,
   writes: readonly string[],
   prometheusOrigins: readonly string[],
+  allowed: (api: string, key: string | null, origin: string) => boolean = allowedVendorWrite,
 ): { readonly failing: string[]; readonly vendor: string[] } {
   const failing: string[] = [];
   const vendor: string[] = [];
   for (const write of writes) {
-    const { origin } = splitWrite(write);
+    const { api, key, origin } = splitWrite(write);
     const ours = origin === '' || origin === 'null' || prometheusOrigins.includes(origin);
-    if (profile === 'stripe' && !ours && origin.startsWith('https://')) vendor.push(write);
+    if (profile === 'stripe' && !ours && origin.startsWith('https://') && allowed(api, key, origin))
+      vendor.push(write);
     else failing.push(write);
   }
   return { failing, vendor };

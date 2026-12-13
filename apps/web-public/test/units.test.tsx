@@ -126,6 +126,18 @@ describe('landing_engaged_10s (docs/12 AET)', () => {
     expect(onEngaged).toHaveBeenCalledTimes(1);
   });
 
+  it('R3a NIT: the time before the first interaction inside the running tick is not credited (failing control)', () => {
+    const { onEngaged } = start();
+    clock = 900;
+    interact();
+    clock = 1000;
+    vi.advanceTimersByTime(1000); // the first tick credits 100 ms (interaction -> tick), never the 900 ms before it
+    run(9000);
+    expect(onEngaged).not.toHaveBeenCalled();
+    run(1000);
+    expect(onEngaged).toHaveBeenCalledTimes(1);
+  });
+
   it('fires once after 10 s of visible, active dwell', () => {
     const { onEngaged } = start();
     interact();

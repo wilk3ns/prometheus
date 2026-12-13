@@ -1,0 +1,88 @@
+---
+// The landing's mobile navigation drawer (vault mockup/index.html @ 48798e0), shared by the landing and the pages ported onto its chrome
+// (T7 M-A3R); mockup/chrome.ts opens and closes it.
+import type { UiLocale } from '@prometheus/ui-tokens/primitives';
+import { APP_ORIGIN } from '../config';
+import { UI } from '../content/ui';
+import { appHref, localePath, type PageId } from '../routing';
+import { landingText } from './content';
+import Wordmark from './Wordmark.astro';
+
+interface Props {
+  readonly locale: UiLocale;
+  /** The page this chrome sits on: its language links name the same page in each locale. */
+  readonly page: PageId;
+}
+
+const { locale, page } = Astro.props;
+const t = landingText(locale);
+const labels = UI[locale].landing;
+const home = localePath(locale, 'home');
+// on the landing the section links are in-page anchors (the mockup's); elsewhere they point at the landing's sections
+const anchor = (id: string): string => (page === 'home' ? `#${id}` : `${home}#${id}`);
+const start = appHref(APP_ORIGIN, locale, 'start');
+const chat = appHref(APP_ORIGIN, locale, 'chat');
+// the mockup's EN · AZ · RU order; each is a link to that locale's version of this page (ADR-S-T7-22 (d): the URL is the state)
+const languages = (['en', 'az', 'ru'] as const).map((code) => ({ code, href: localePath(code, page) }));
+---
+
+{/* MOBILE NAVIGATION DRAWER */}
+<div class="drawer-backdrop" id="mobileDrawer" hidden>
+  <div class="drawer-panel" role="dialog" aria-modal="true" aria-label={labels.menu}>
+    <div class="drawer-head">
+      <Wordmark class="wordmark-svg" label="Prometheus" />
+      <button type="button" class="icon-close" id="mobileMenuClose" aria-label={labels.closeMenu}>
+        <svg
+          width="20"
+          height="20"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2.2"
+          stroke-linecap="round"
+          aria-hidden="true"
+        >
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+        </svg>
+      </button>
+    </div>
+
+    <nav class="drawer-links" aria-label={labels.mobileNav}>
+      <a href={anchor('how-it-works')} class="drawer-link">{t.nav.how}</a>
+      <a href={anchor('pricing')} class="drawer-link">{t.nav.pricing}</a>
+      <a href={anchor('faq')} class="drawer-link">{t.nav.faq}</a>
+    </nav>
+
+    <div class="drawer-lang" role="group" aria-label={labels.language}>
+      {
+        languages.map((language, index) => (
+          <>
+            {index > 0 && (
+              <span class="lang-sep" aria-hidden="true">
+                ·
+              </span>
+            )}
+            <a
+              class:list={['lang-btn', { 'is-active': language.code === locale }]}
+              href={language.href}
+              hreflang={language.code}
+              lang={language.code}
+              aria-current={language.code === locale ? 'true' : undefined}
+            >
+              {language.code.toUpperCase()}
+            </a>
+          </>
+        ))
+      }
+    </div>
+
+    <div class="drawer-actions">
+      <a class="btn btn-ember btn-full" href={start} data-cta="primary">
+        <span>{t.cta.getStarted}</span>
+        <span class="btn-arrow" aria-hidden="true">↗</span>
+      </a>
+      <a class="drawer-text-btn" href={chat}>{t.hero.silent}</a>
+    </div>
+  </div>
+</div>

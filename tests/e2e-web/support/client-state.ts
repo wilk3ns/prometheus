@@ -14,8 +14,9 @@ export const HTTPONLY_COOKIE_CONTROL_PATH = '/__guard-control/httponly-cookie';
 
 export interface ClientState {
   /**
-   * Storage-writing API calls the trap saw, in order, each tagged with the writing frame's origin (`Storage.setItem @ http://...`,
-   * `indexedDB.open @ ...`, `document.cookie= @ ...`; support/vendor-profile.ts `splitWrite`).
+   * Storage-writing API calls the trap saw, in order, each tagged with the writing frame's origin and, where the API names one, the key
+   * (R3a MED: `localStorage.setItem "k" @ http://...`, `indexedDB.open "db" @ ...`, `document.cookie= "name" @ ...`,
+   * `navigator.storage.getDirectory @ ...`; never a value; support/vendor-profile.ts `splitWrite`).
    */
   readonly writes: readonly string[];
   readonly localStorage: number;
@@ -57,8 +58,10 @@ export async function installStorageTrap(page: Page): Promise<string[]> {
   await page.addInitScript(() => {
     const writes: string[] = (window.__storageWrites = []);
     // tagged with the writing frame's origin (ADR-S-T7-21 (b)): a vendor iframe's write is told apart from one on a Prometheus origin
-    const report = (api: string): void => {
-      const what = `${api} @ ${self.origin}`;
+    const report = (api: string, key?: string): void => {
+      // the key NAME only (never the value), JSON-quoted so any character survives, capped so a hostile name cannot flood the report
+      const named = key === undefined ? api : `${api} ${JSON.stringify(key.slice(0, 120))}`;
+      const what = `${named} @ ${self.origin}`;
       writes.push(what);
       try {
         window.__guardStorageWrite?.(what);
@@ -66,27 +69,51 @@ export async function installStorageTrap(page: Page): Promise<string[]> {
         // the binding is best effort during unload; the in-page list and the post-unload read still hold the evidence
       }
     };
-    const wrap = (target: object | undefined, key: string, label: string): void => {
+    /** The name the first argument gives (`setItem(key)`, `open(name)`, `cookieStore.set(name | { name })`); none for keyless APIs. */
+    const keyOf = (first: unknown): string | undefined => {
+      if (typeof first === 'string') return first;
+      if (typeof first === 'object' && first !== null) {
+        const name: unknown = Reflect.get(first, 'name');
+        if (typeof name === 'string') return name;
+      }
+      return undefined;
+    };
+    const wrap = (
+      target: object | undefined,
+      key: string,
+      label: string | ((self: unknown) => string),
+      keyed = false,
+    ): void => {
       if (target === undefined) return;
       const original: unknown = Reflect.get(target, key);
       if (typeof original !== 'function') return;
       Reflect.set(target, key, function (this: unknown, ...args: unknown[]): unknown {
-        report(label);
+        report(typeof label === 'string' ? label : label(this), keyed ? (keyOf(args[0]) ?? '') : undefined);
         const result: unknown = Reflect.apply(original, this, args);
         return result;
       });
+    };
+    /** Which Web Storage area a `setItem` writes to (reading the globals can throw in a sandboxed frame: then the area is unknown). */
+    const area = (self: unknown): string => {
+      try {
+        if (self === window.localStorage) return 'localStorage.setItem';
+        if (self === window.sessionStorage) return 'sessionStorage.setItem';
+      } catch {
+        // fall through
+      }
+      return 'Storage.setItem';
     };
     const proto = (name: string): object | undefined => {
       const ctor: unknown = Reflect.get(globalThis, name);
       return typeof ctor === 'function' ? (ctor.prototype as object) : undefined;
     };
-    wrap(proto('Storage'), 'setItem', 'Storage.setItem');
-    wrap(proto('IDBFactory'), 'open', 'indexedDB.open');
-    wrap(proto('CacheStorage'), 'open', 'caches.open');
+    wrap(proto('Storage'), 'setItem', area, true);
+    wrap(proto('IDBFactory'), 'open', 'indexedDB.open', true);
+    wrap(proto('CacheStorage'), 'open', 'caches.open', true);
     wrap(proto('StorageManager'), 'getDirectory', 'navigator.storage.getDirectory');
     wrap(proto('StorageManager'), 'persist', 'navigator.storage.persist');
     wrap(proto('ServiceWorkerContainer'), 'register', 'serviceWorker.register');
-    wrap(proto('CookieStore'), 'set', 'cookieStore.set');
+    wrap(proto('CookieStore'), 'set', 'cookieStore.set', true);
     const cookie = Object.getOwnPropertyDescriptor(Document.prototype, 'cookie');
     if (cookie?.get !== undefined && cookie.set !== undefined) {
       // the native accessors, as plain function properties (called with the document as `this` below)
@@ -101,7 +128,7 @@ export async function installStorageTrap(page: Page): Promise<string[]> {
           return native.get.call(this);
         },
         set(this: Document, value: string) {
-          report('document.cookie=');
+          report('document.cookie=', value.split(';')[0]?.split('=')[0]?.trim() ?? '');
           native.set.call(this, value);
         },
       });

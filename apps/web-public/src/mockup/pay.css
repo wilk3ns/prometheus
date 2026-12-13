@@ -1,0 +1,1183 @@
+/* PORT (T7 M-A3R, founder directive 2026-12-14): vault mockup/pay.css @ 48798e0, rule for rule and value for value (only
+   prettier-formatted), plus the PORT ADAPTATIONS block at the end. tests/e2e-web/fitness/mockup-port.test.ts proves both (against the
+   vault when PROMETHEUS_VAULT_DIR is set) and that every colour equals a brand/tokens.css value or is on its reported list; stylelint
+   exempts this directory from the raw-colour rules. Like the mockup, the page loads brand/tokens.css first (vendored byte-identical in
+   @prometheus/ui-tokens) and uses its custom properties; the fonts are the self-hosted @prometheus/ui-tokens faces (no Google Fonts). */
+
+/* ============================================================================
+   PROMETHEUS STANDALONE PARENT PAYMENT PAGE (pay.prometheus.app) — Brand v2.1
+   45+ Azerbaijani/CIS Parent Ergonomics: 16px+ body floor, 48px tap targets,
+   WhatsApp WebView 375px zero-overflow, max-width 560px desktop.
+   Strict ADR-11.1: ZERO #C94408 Ember in feedback / S3 Parent Pulse.
+   Strict Contrast: Never #7A736B on #F2EEE8 — use #57514A or #161412.
+   ============================================================================ */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  font-family: var(--font-body);
+  font-size: 16px;
+  line-height: 1.55;
+  color: var(--color-ink-primary);
+  background: var(--color-parchment);
+  -webkit-font-smoothing: antialiased;
+}
+
+html[lang='az'],
+html[lang='ru'] {
+  font-family: var(--font-multilingual);
+  font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+  background: var(--color-parchment);
+  color: var(--color-ink-primary);
+  overflow-x: hidden;
+}
+
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+a {
+  color: inherit;
+}
+
+.skip-link {
+  position: fixed;
+  top: -100px;
+  left: 16px;
+  z-index: 900;
+  padding: 10px 16px;
+  border-radius: var(--radius-md);
+  background: var(--color-obsidian-950);
+  color: var(--color-dark-ink);
+  text-decoration: none;
+  font-weight: 600;
+}
+.skip-link:focus {
+  top: 12px;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-cobalt-600);
+  outline-offset: 2px;
+}
+
+.mono-num,
+.kicker-mono,
+.ttl-pill-calm,
+.mono-tag-amber,
+.guardian-law-mono,
+.mono-input {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ============================================================================
+   BLOCK 1: STICKY HEADER & INSTITUTIONAL TRUST SUB-BAR
+   ============================================================================ */
+.pay-header {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  background: var(--color-alabaster);
+  border-bottom: 1px solid var(--color-hairline);
+}
+
+.pay-header-inner {
+  max-width: 560px;
+  margin-inline: auto;
+  height: 60px;
+  padding: 0 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.brand-wordmark {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
+.wordmark-svg {
+  width: 118px;
+  height: auto;
+  display: block;
+}
+
+.wordmark-letters-light {
+  fill: var(--color-ink-primary);
+}
+
+.wordmark-dot-light {
+  fill: var(--color-ember-dot);
+}
+
+.lang-switch-pill {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: var(--radius-pill);
+  background: var(--color-stone-100);
+  border: 1px solid var(--color-hairline);
+  gap: 2px;
+}
+
+.lang-btn {
+  min-width: 40px;
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.lang-btn.is-active {
+  background: var(--color-ink-primary);
+  color: var(--color-alabaster);
+}
+
+.pay-trust-subbar {
+  background: var(--color-stone-100);
+  border-top: 1px solid var(--color-hairline);
+}
+
+.pay-trust-subbar-inner {
+  max-width: 560px;
+  margin-inline: auto;
+  padding: 8px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.trust-entity-label {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--color-ink-primary);
+}
+
+/* Calm mono TTL pill — NEVER red or flashing */
+.ttl-pill-calm {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--color-alabaster);
+  border: 1px solid var(--color-hairline);
+  color: var(--color-ink-primary);
+  font-size: 0.8125rem;
+  font-weight: 700;
+}
+
+/* ============================================================================
+   MAIN SINGLE-COLUMN PARENT CANVAS (max-width 560px, 16px+ floor)
+   ============================================================================ */
+.pay-main {
+  max-width: 560px;
+  margin-inline: auto;
+  padding: 20px 16px 56px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.surface-card {
+  background: var(--color-alabaster);
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-card);
+  padding: 18px;
+}
+
+.kicker-mono {
+  margin: 0 0 6px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--color-ink-secondary);
+}
+
+.order-heading {
+  margin: 0;
+  font-size: 1.375rem;
+  line-height: 1.25;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--color-ink-primary);
+}
+
+.order-privacy-note {
+  margin: 8px 0 14px;
+  font-size: 1rem;
+  color: var(--color-ink-secondary);
+}
+
+.block-heading {
+  margin: 0 0 12px;
+  font-size: 1.0625rem;
+  font-weight: 800;
+  color: var(--color-ink-primary);
+}
+
+/* Itemized Universities with Official Source Links */
+.order-uni-list {
+  list-style: none;
+  margin: 0 0 14px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.order-uni-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--color-hairline);
+}
+.order-uni-row:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.order-uni-name {
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--color-ink-primary);
+}
+
+.order-uni-sub {
+  font-size: 0.9375rem;
+  color: var(--color-ink-secondary);
+}
+
+.official-pill-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--color-cobalt-50);
+  color: var(--color-cobalt-600);
+  font-size: 0.875rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+.official-pill-link:hover {
+  text-decoration: underline;
+}
+
+.order-uni-fee {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--color-ink-primary);
+  flex-shrink: 0;
+}
+
+/* Radical Fee Separation Ledger (#F2EEE8 -> ONLY #161412 / #57514A text) */
+.ledger-stone {
+  padding: 16px;
+  border-radius: var(--radius-md);
+  background: var(--color-stone-100);
+}
+
+.ledger-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 0;
+  font-size: 1rem;
+  color: var(--color-ink-secondary);
+}
+.ledger-row strong {
+  color: var(--color-ink-primary);
+}
+
+.ledger-sep {
+  height: 1px;
+  background: var(--color-hairline);
+  margin: 10px 0;
+}
+
+.ledger-now-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ledger-now-label {
+  font-size: 1rem;
+  font-weight: 800;
+  color: var(--color-ink-primary);
+}
+
+.ledger-now-val {
+  text-align: right;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.ledger-now-eur {
+  display: block;
+  font-size: 1.375rem;
+  font-weight: 800;
+  color: var(--color-ink-primary);
+}
+
+.ledger-now-azn {
+  display: block;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--color-ink-secondary);
+}
+
+.ledger-later-row {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed #cec6ba;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.9375rem;
+  color: var(--color-ink-secondary);
+}
+
+.ledger-anchor {
+  margin: 10px 0 0;
+  font-size: 0.9375rem;
+  color: var(--color-ink-secondary);
+}
+
+/* ============================================================================
+   BLOCK 3: FEATURE-FLAGGED AZ_VAT_REGIME TRUST BLOCK
+   ============================================================================ */
+.vat-card {
+  padding: 16px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--color-hairline);
+}
+
+.vat-card.is-emerald {
+  background: var(--color-emerald-50);
+  border-color: #a7f3d0;
+}
+
+.vat-card.is-amber {
+  background: var(--color-amber-50);
+  border-color: #fde68a;
+}
+
+.vat-top-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.vat-title {
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--color-ink-primary);
+}
+
+.vat-desc {
+  margin: 0;
+  font-size: 1rem;
+  color: var(--color-ink-secondary);
+}
+
+.qa-text-btn {
+  border: 0;
+  background: transparent;
+  padding: 4px 0;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--color-ink-secondary);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* ============================================================================
+   BLOCK 4: 4-POINT INSTITUTIONAL REASSURANCE ACCORDION (48px+ ROWS)
+   ============================================================================ */
+.accordion-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.acc-item {
+  border-top: 1px solid var(--color-hairline);
+}
+.acc-item:first-child {
+  border-top: 0;
+}
+
+.acc-trigger {
+  width: 100%;
+  min-height: 48px;
+  padding: 12px 0;
+  border: 0;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: left;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--color-ink-primary);
+  cursor: pointer;
+}
+
+.acc-chevron {
+  font-size: 0.9rem;
+  color: var(--color-ink-secondary);
+  flex-shrink: 0;
+}
+
+.acc-body {
+  padding: 0 0 14px;
+  font-size: 1rem;
+  color: var(--color-ink-secondary);
+}
+
+/* ============================================================================
+   BLOCK 5: MANDATORY UN-PRECHECKED CHECKBOXES (48px TAP TARGETS, CHARCOAL)
+   ============================================================================ */
+.consent-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.consent-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 12px 14px 12px 6px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--color-hairline);
+  background: var(--color-alabaster);
+  cursor: pointer;
+}
+
+.consent-card-tinted {
+  background: var(--color-stone-100);
+}
+
+.consent-card-embedded {
+  border: 0;
+  padding: 8px 0 0;
+  background: transparent;
+}
+
+.consent-tap-48 {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  flex-shrink: 0;
+  margin-top: -8px;
+}
+
+.consent-input {
+  position: absolute;
+  opacity: 0;
+  width: 48px;
+  height: 48px;
+  margin: 0;
+  cursor: pointer;
+}
+
+.consent-box {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 2px solid var(--color-ink-secondary);
+  background: var(--color-alabaster);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.consent-input:checked + .consent-box {
+  background: var(--color-ink-primary);
+  border-color: var(--color-ink-primary);
+}
+
+.consent-input:checked + .consent-box::after {
+  content: '';
+  width: 11px;
+  height: 6px;
+  border-left: 2.2px solid #ffffff;
+  border-bottom: 2.2px solid #ffffff;
+  transform: rotate(-45deg) translateY(-1px);
+}
+
+.consent-input:focus-visible + .consent-box {
+  outline: 2px solid var(--color-cobalt-600);
+  outline-offset: 2px;
+}
+
+.consent-text {
+  font-size: 1rem;
+  line-height: 1.5;
+  color: var(--color-ink-secondary);
+}
+.consent-text strong {
+  color: var(--color-ink-primary);
+}
+
+.guardian-card {
+  padding: 16px;
+  border-radius: var(--radius-card);
+  border: 1px solid #fde68a;
+  background: var(--color-amber-50);
+}
+
+.guardian-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.mono-tag-amber {
+  display: inline-flex;
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--color-alabaster);
+  border: 1px solid #fde68a;
+  color: var(--color-amber-700);
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.guardian-law-mono {
+  font-size: 0.75rem;
+  color: var(--color-amber-700);
+}
+
+.field-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.field-label {
+  font-size: 0.9375rem;
+  font-weight: 700;
+  color: var(--color-ink-primary);
+}
+
+.field-input {
+  height: 48px;
+  padding: 0 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-hairline);
+  background: var(--color-alabaster);
+  color: var(--color-ink-primary);
+  font-size: 1rem;
+}
+.field-input:focus {
+  border-color: var(--color-ink-primary);
+  outline: none;
+}
+
+/* Forgiving Amber 600ms Pulse */
+@keyframes amberPulsePay {
+  0% {
+    box-shadow: 0 0 0 0 rgba(180, 83, 9, 0.45);
+    border-color: var(--color-amber-700);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(180, 83, 9, 0.2);
+    border-color: var(--color-amber-700);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(180, 83, 9, 0);
+  }
+}
+
+.is-amber-pulse {
+  animation: amberPulsePay 600ms var(--ease-standard);
+  border-color: var(--color-amber-700) !important;
+}
+
+.forgiving-alert {
+  padding: 13px 15px;
+  border-radius: var(--radius-md);
+  background: var(--color-amber-50);
+  border: 1px solid #fde68a;
+  color: var(--color-amber-700);
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+/* ============================================================================
+   BLOCK 6: PAYMENT EXECUTION + PARENT CONCIERGE LIFELINE
+   ============================================================================ */
+.express-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.btn-express-apple,
+.btn-express-google {
+  height: 50px;
+  border-radius: var(--radius-md);
+  font-size: 1rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.btn-express-apple {
+  background: #111111;
+  color: #ffffff;
+  border: 1px solid #111111;
+}
+
+.btn-express-google {
+  background: var(--color-alabaster);
+  color: var(--color-ink-primary);
+  border: 1.5px solid var(--color-ink-primary);
+}
+
+.divider-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 16px 0;
+  font-size: 0.9375rem;
+  color: var(--color-ink-secondary);
+}
+.divider-line::before,
+.divider-line::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--color-hairline);
+}
+
+.card-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.field-full {
+  grid-column: span 2;
+}
+
+/* SOLE ACCESSIBLE EMBER CTA ON PAGE (#C94408) */
+.btn-ember-pay {
+  width: 100%;
+  min-height: 54px;
+  padding: 12px 20px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--color-ember-cta);
+  color: #ffffff;
+  font-size: 1.0625rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background var(--duration-fast);
+}
+.btn-ember-pay:hover {
+  background: var(--color-ember-hover);
+}
+
+.pay-card-foot {
+  margin-top: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pay-stripe-note {
+  font-size: 0.875rem;
+  color: var(--color-ink-secondary);
+}
+
+/* Concierge Card */
+.concierge-card {
+  padding: 18px;
+  border-radius: var(--radius-card);
+  background: var(--color-stone-100);
+  border: 1px solid var(--color-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.concierge-title {
+  display: block;
+  font-size: 1.0625rem;
+  color: var(--color-ink-primary);
+}
+
+.concierge-desc {
+  margin: 4px 0 0;
+  font-size: 1rem;
+  color: var(--color-ink-secondary);
+}
+
+/* Neutral 48px Tap Target Buttons (ZERO Ember) */
+.btn-charcoal-48,
+.btn-outline-48,
+.btn-ghost-48 {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  padding: 0 18px;
+  border-radius: var(--radius-pill);
+  font-size: 1rem;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.btn-charcoal-48 {
+  border: 1px solid var(--color-ink-primary);
+  background: var(--color-ink-primary);
+  color: var(--color-alabaster);
+}
+
+.btn-outline-48 {
+  border: 1.5px solid var(--color-ink-primary);
+  background: var(--color-alabaster);
+  color: var(--color-ink-primary);
+}
+
+.btn-ghost-48 {
+  border: 0;
+  background: transparent;
+  color: var(--color-ink-secondary);
+}
+
+/* ============================================================================
+   ORDER PAID STATE + DOC 11 S3 PARENT POST-CHECKOUT PULSE (ZERO EMBER!)
+   ============================================================================ */
+.paid-view {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.paid-hero-emerald {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 18px;
+  border-radius: var(--radius-card);
+  background: var(--color-emerald-50);
+  border: 1px solid #a7f3d0;
+}
+
+.paid-check-circle {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--color-emerald-600);
+  color: #ffffff;
+  font-size: 1.1rem;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.paid-title {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 800;
+  color: var(--color-ink-primary);
+}
+
+.paid-sub {
+  margin: 6px 0 0;
+  font-size: 1rem;
+  color: var(--color-ink-secondary);
+}
+
+/* S3 Parent Post-Checkout Pulse — Strictly Neutral + Emerald + Amber (ZERO Ember) */
+.parent-pulse-card {
+  padding: 18px;
+  border-radius: var(--radius-card);
+  background: var(--color-stone-100);
+  border: 1px solid var(--color-hairline);
+}
+
+.pulse-question {
+  margin: 0 0 12px;
+  font-size: 1.0625rem;
+  font-weight: 700;
+  color: var(--color-ink-primary);
+}
+
+.pulse-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pulse-btn {
+  width: 100%;
+  min-height: 48px;
+  padding: 10px 16px;
+  border-radius: var(--radius-md);
+  border: 1.5px solid var(--color-hairline);
+  background: var(--color-alabaster);
+  color: var(--color-ink-primary);
+  font-size: 1rem;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.pulse-btn:hover,
+.pulse-btn.is-selected {
+  border-color: var(--color-ink-primary);
+  background: var(--color-alabaster);
+}
+
+.pulse-saved-emerald {
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--color-emerald-600);
+}
+
+.pulse-layer2-amber {
+  margin-top: 14px;
+  padding: 14px;
+  border-radius: var(--radius-md);
+  background: var(--color-amber-50);
+  border: 1px solid #fde68a;
+}
+
+.pulse-l2-title {
+  margin: 0 0 10px;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--color-ink-primary);
+}
+
+.pulse-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.pulse-chip {
+  min-height: 44px;
+  padding: 8px 14px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-hairline);
+  background: var(--color-alabaster);
+  color: var(--color-ink-primary);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pulse-chip.is-selected {
+  background: var(--color-ink-primary);
+  border-color: var(--color-ink-primary);
+  color: var(--color-alabaster);
+}
+
+.pulse-l2-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* ============================================================================
+   AZ BANK SOFT-DECLINE RECOVERY BOTTOM SHEET
+   ============================================================================ */
+.sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: rgba(11, 17, 32, 0.58);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 12px;
+}
+.sheet-backdrop[hidden] {
+  display: none;
+}
+
+.sheet-panel {
+  width: 100%;
+  max-width: 540px;
+  max-height: 92dvh;
+  overflow-y: auto;
+  border-radius: var(--radius-xl);
+  background: var(--color-alabaster);
+  box-shadow: var(--shadow-modal);
+  overflow: hidden;
+}
+
+.sheet-amber-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px;
+  background: var(--color-amber-50);
+  border-bottom: 1px solid #fde68a;
+}
+
+.sheet-title {
+  margin: 6px 0 0;
+  font-size: 1.125rem;
+  font-weight: 800;
+  color: var(--color-ink-primary);
+}
+
+.sheet-close-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-sm);
+  border: 0;
+  background: transparent;
+  font-size: 1.125rem;
+  color: var(--color-ink-primary);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.sheet-body {
+  padding: 18px;
+}
+
+.sheet-intro {
+  margin: 0 0 12px;
+  font-size: 1rem;
+  color: var(--color-ink-secondary);
+}
+
+.sheet-checks {
+  list-style: none;
+  margin: 0 0 16px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sheet-checks li {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--color-parchment);
+  font-size: 1rem;
+}
+.sheet-checks strong {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--color-ink-primary);
+}
+.sheet-checks span {
+  color: var(--color-ink-secondary);
+}
+
+.sheet-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+@media (min-width: 600px) {
+  .sheet-backdrop {
+    align-items: center;
+  }
+}
+
+/* ==========================================================================
+   PORT ADAPTATIONS (T7 M-A3R) — each rule exists only because of an allowed change, named in its comment
+   ========================================================================== */
+
+/* a11y: text for assistive tech only (the TTL pill's label, "opens in a new tab") */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* a11y: <main> and the paid / state headings take focus programmatically; they are not controls, so they draw no ring */
+#payMain:focus,
+.paid-title:focus {
+  outline: none;
+}
+
+/* no layout shift: the trust sub-bar keeps the TTL pill's height while no live order shows the pill (static shell, dead link) */
+.pay-trust-subbar-inner {
+  min-height: 44px;
+}
+
+/* real data: the Payment Element (or the local stand-in, which draws the mockup's own .card-grid) mounts where the mockup drew its
+   sample card fields; the Stripe iframe gets the .card-grid's 16 px gap before the Pay button */
+.pay-element-slot:not(:has(.card-grid)) {
+  margin-bottom: 16px;
+}
+
+/* a11y / responsive (WCAG 1.4.10 reflow): the mockup's card inputs keep their intrinsic width inside the 1fr grid columns and run past
+   the card's right edge (visible in the mockup at every width); the grid items may shrink to their column */
+.card-grid > .field-group,
+.card-grid .field-input {
+  min-width: 0;
+}
+
+/* states without a mockup: the payment outcome lines sit in the payment card above the Pay button, in the forgiving-alert grammar */
+.pay-notice {
+  margin-bottom: 16px;
+}
+
+.pay-notice-title {
+  color: var(--color-ink-primary);
+}
+
+/* states without a mockup: the not-found / dead-link / failed cards reuse the order card's heading and note; the note is the last line */
+.pay-state-body {
+  margin-bottom: 0;
+}
+
+.pay-state-body + .btn-charcoal-48 {
+  margin-top: 14px;
+}
+
+/* states without a mockup: a payment the bank is still confirming is the paid hero in the mockup's amber */
+.paid-hero-amber {
+  background: var(--color-amber-50);
+  border-color: #fde68a;
+}
+
+.paid-hero-amber .paid-check-circle {
+  background: var(--color-amber-700);
+}
+
+/* the local stand-in's card fields (never in a production build): a refused test number is marked like the mockup's amber pulse */
+.field-input.is-invalid {
+  border-color: var(--color-amber-700);
+}
+
+/* the Pulse note (docs/11 ADR-11.3: optional, 350 characters): the mockup's field grammar, sized for two lines */
+.pulse-note {
+  margin-bottom: 14px;
+}
+
+.pulse-note-input {
+  height: auto;
+  min-height: 72px;
+  padding: 12px 14px;
+  resize: vertical;
+}
+
+.pulse-note-count {
+  align-self: flex-end;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.78rem;
+  color: var(--color-ink-secondary);
+}
+
+/* states without a mockup: the Pulse's "already answered" and "could not send" lines */
+.pulse-saved-emerald.pulse-gone {
+  color: var(--color-ink-secondary);
+}
+
+.pulse-failed {
+  margin: 12px 0 0;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--color-amber-700);
+}
+
+/* legal (legal/01 §3.5, R3a MED-6): terms / privacy / refund policy links and the COPY-U1 disclaimer close every pay. screen */
+.pay-legal {
+  padding-top: 8px;
+}
+
+.pay-legal-links {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+}
+
+.pay-legal-links a {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--color-ink-secondary);
+}
+
+.pay-legal-disclaimer {
+  margin: 12px 0 0;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--color-ink-secondary);
+}
+
+/* a11y: under reduced motion the amber pulse keeps its colour but does not animate (the scroll is instant in the script) */
+@media (prefers-reduced-motion: reduce) {
+  .is-amber-pulse {
+    animation: none;
+  }
+}

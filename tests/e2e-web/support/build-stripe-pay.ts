@@ -16,6 +16,10 @@ const result = spawnSync('pnpm exec astro build', {
   shell: true,
   env: {
     ...process.env,
+    // R3a NIT: this build sets its own switches; a developer shell's PUBLIC_PAYMENT_UI=local or WEB_PUBLIC_PROBES=1 is never inherited
+    // (either would send the key-bearing build to another dist/ and leave the spec serving a stale dist/stripe-spec/)
+    PUBLIC_PAYMENT_UI: 'stripe',
+    WEB_PUBLIC_PROBES: '0',
     WEB_PUBLIC_STRIPE_SPEC: '1',
     PUBLIC_STRIPE_PUBLISHABLE_KEY: key,
     PUBLIC_SITE_ORIGIN: 'https://prometheusedu.eu',

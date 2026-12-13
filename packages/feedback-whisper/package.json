@@ -11,6 +11,11 @@
       "@prometheus/source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./pulse-core": {
+      "@prometheus/source": "./src/pulse-core.ts",
+      "types": "./dist/pulse-core.d.ts",
+      "default": "./dist/pulse-core.js"
     }
   },
   "scripts": {

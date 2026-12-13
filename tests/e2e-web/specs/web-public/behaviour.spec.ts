@@ -87,9 +87,14 @@ test.describe('locale routing', () => {
 
   test('the language switch keeps the reader on the same page', async ({ page }) => {
     await page.goto(url(PORT.public, '/en/refund-policy/'));
-    const nav = page.getByRole('navigation', { name: 'Language' });
-    await expect(nav.getByRole('link', { name: /EN English/ })).toHaveAttribute('aria-current', 'true');
-    await nav.getByRole('link', { name: /RU Русский/ }).click();
+    // T7 M-A3R: the legal pages sit on the ported landing header (its EN · AZ · RU group of links)
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const group = page.locator('header').getByRole('group', { name: 'Language switcher' });
+    await expect(group.getByRole('link', { name: 'EN', exact: true })).toHaveAttribute(
+      'aria-current',
+      'true',
+    );
+    await group.getByRole('link', { name: 'RU', exact: true }).click();
     await expect(page).toHaveURL(url(PORT.public, '/ru/refund-policy/'));
     await expect(page.locator('html')).toHaveAttribute('lang', 'ru');
     await expect(page.locator('h1')).toHaveText('Политика возврата');
@@ -202,8 +207,10 @@ test('the prerendered mailbox pages offer no action before the island has read i
 }) => {
   for (const path of ['/en/unsubscribe/', '/az/reminders/mute/', '/reminders/mute/']) {
     const html = await (await request.get(url(PORT.public, path))).text();
-    expect(html).toContain('<astro-island');
-    expect(html).not.toContain('<button');
+    // the page's own content (the header's menu button and the drawer are chrome, outside <main>)
+    const main = html.slice(html.indexOf('<main'), html.indexOf('</main>'));
+    expect(main).toContain('<astro-island');
+    expect(main).not.toContain('<button');
   }
 });
 

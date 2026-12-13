@@ -273,19 +273,20 @@ unguarded.describe('client-state evidence (support/client-state.ts)', () => {
       const state = await unloadAndReadClientState(page, reported);
       expect(state).toMatchObject({ indexedDB: 1, caches: 1, opfsEntries: 1 });
       expect(state.cookies.map((c) => `${c.name}@${c.domain}`)).toEqual(['guard@127.0.0.1']);
-      // each write is tagged with the origin of the frame that made it (ADR-S-T7-21 (b))
+      // each write is tagged with the origin of the frame that made it (ADR-S-T7-21 (b)) and the key it names (R3a MED), never a value
       const app = new URL(url(PORT.app)).origin;
       expect(state.writes).toEqual(
         expect.arrayContaining(
           [
-            'document.cookie=',
-            'indexedDB.open',
-            'caches.open',
+            'document.cookie= "guard"',
+            'indexedDB.open "guard"',
+            'caches.open "guard"',
             'navigator.storage.getDirectory',
             'serviceWorker.register',
           ].map((api) => `${api} @ ${app}`),
         ),
       );
+      expect(state.writes.join('\n')).not.toContain('guard=1');
     },
   );
 

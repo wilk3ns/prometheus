@@ -1,16 +1,19 @@
 ---
-// The document shell of the legal and mailbox pages: html[lang] drives the script switch (base.css, ADR-11.2); the head is shared with the
-// landing (components/DocumentHead.astro); nothing here runs script. The landing has its own shell, ported from the mockup
-// (mockup/LandingLayout.astro).
-import '@prometheus/ui-tokens/css';
+// The document shell of the legal pages, the mailbox views and the P-2 probe (T7 M-A3R, founder directive 2026-12-14): these pages have
+// no mockup, so they sit on the PORTED landing chrome (mockup/LandingHeader, LandingFooter, LandingDrawer; the landing's own stylesheet
+// mockup/landing.css) and their body is DERIVED in the mockups' language (mockup/pages.css: the hero ground, the landing's type scale,
+// hairline rows, charcoal buttons, zero Ember). The head is shared with the landing (components/DocumentHead.astro). The one script is
+// the drawer's (mockup/chrome.ts), external under `script-src 'self'`.
 import '@prometheus/ui-tokens/fonts';
+import '../mockup/landing.css';
+import '../mockup/pages.css';
 import type { UiLocale } from '@prometheus/ui-tokens/primitives';
 import DocumentHead from '../components/DocumentHead.astro';
-import SiteFooter from '../components/SiteFooter.astro';
-import SiteHeader from '../components/SiteHeader.astro';
-import { UI } from '../content/ui';
+import { landingText } from '../mockup/content';
+import LandingDrawer from '../mockup/LandingDrawer.astro';
+import LandingFooter from '../mockup/LandingFooter.astro';
+import LandingHeader from '../mockup/LandingHeader.astro';
 import type { PageId } from '../routing';
-import styles from './base.module.css';
 
 interface Props {
   readonly locale: UiLocale;
@@ -29,12 +32,22 @@ const { locale, page, title, description, noindex = false } = Astro.props;
   <head>
     <DocumentHead locale={locale} page={page} title={title} description={description} noindex={noindex} />
   </head>
-  <body class={styles.body}>
-    <a class={styles.skip} href="#main">{UI[locale].skipToContent}</a>
-    <SiteHeader locale={locale} page={page} />
-    <main id="main" tabindex="-1" class={styles.main}>
-      <slot />
+  <body>
+    <a class="skip-link" href="#main">{landingText(locale).skip}</a>
+    <LandingHeader locale={locale} page={page} />
+    <main id="main" tabindex="-1">
+      <section class="band band-hero page-band">
+        <div class="container page-measure">
+          <slot />
+        </div>
+      </section>
     </main>
-    <SiteFooter locale={locale} page={page} />
+    <LandingFooter locale={locale} page={page} />
+    <LandingDrawer locale={locale} page={page} />
+    <script>
+      import { initDrawer } from '../mockup/chrome';
+
+      initDrawer();
+    </script>
   </body>
 </html>
