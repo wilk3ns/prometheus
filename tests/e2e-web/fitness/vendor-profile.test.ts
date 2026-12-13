@@ -171,6 +171,8 @@ describe('app session cookie (ADR-S-T7-07 __Host-prom_rt)', () => {
       { ...good, sameSite: 'Lax' as const },
     ];
     for (const cookie of cases) expect(judgeAppSessionCookies([cookie], APP).problems).toHaveLength(1);
-    expect(judgeAppSessionCookies([good, good], APP).problems).toEqual([`${APP_SESSION_COOKIE} appears 2 times`]);
+    expect(judgeAppSessionCookies([good, good], APP).problems).toEqual([
+      `${APP_SESSION_COOKIE} appears 2 times`,
+    ]);
   });
 });

@@ -263,14 +263,17 @@ test('landing price slots come from GET /public/price-quote through the apex edg
 }) => {
   const asked: string[] = [];
   page.on('request', (r) => {
-    if (r.url().includes('/api/v1/public/price-quote')) asked.push(decodeURIComponent(new URL(r.url()).search));
+    if (r.url().includes('/api/v1/public/price-quote'))
+      asked.push(decodeURIComponent(new URL(r.url()).search));
   });
   await page.goto(originUrl('public', '/en/'));
   const slots = page.locator('[data-price]');
   await expect(slots).toHaveCount(7);
   await expect(page.locator('[data-price][data-price-source="server"]')).toHaveCount(7);
   // the scratch core prices the Option C catalogue (49 / 72 / 95 EUR, 10% Smart Bundle): the server's own cents, formatted
-  const figures = await slots.evaluateAll((all) => all.map((el) => [el.getAttribute('data-price'), el.textContent]));
+  const figures = await slots.evaluateAll((all) =>
+    all.map((el) => [el.getAttribute('data-price'), el.textContent]),
+  );
   expect(Object.fromEntries(figures)).toEqual({
     'unit:T1': '€49',
     'range:T1:T2': '€49–€72',

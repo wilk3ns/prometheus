@@ -32,7 +32,9 @@ if (
   portArg === undefined ||
   (profileArg !== 'strict' && profileArg !== 'astro-hashed' && profileArg !== 'pay-prod')
 )
-  throw new Error('usage: static-server.ts <dir> <port> <strict|astro-hashed|pay-prod> [spa] [app-signed-out]');
+  throw new Error(
+    'usage: static-server.ts <dir> <port> <strict|astro-hashed|pay-prod> [spa] [app-signed-out]',
+  );
 
 // files are read per request: the P-2 negative-control server may start while the probe build is still being written
 const root = resolve(dirArg);
