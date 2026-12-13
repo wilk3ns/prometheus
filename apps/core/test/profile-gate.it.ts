@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import fc from 'fast-check';
 import { sql } from 'kysely';
-import { ApiError } from '@prometheus/contracts';
+import { ApiError, ProfileCompletionForm, ProfileView } from '@prometheus/contracts';
 import { copySha256 } from '@prometheus/copy';
 import { pgErrorCode } from '@prometheus/db';
 import { EU27_ISO2 } from '@prometheus/kernel';
@@ -164,6 +164,28 @@ describe('[T3-G4] profile gate, EU-27 block, <18 minor ack, route-table fitness'
     expect(
       (await call(h, 'DELETE', '/api/v1/account', { token: s.accessToken, body: { confirm: true } })).status,
     ).toBe(204);
+  });
+
+  it('[R1 C2 vanta] the profile read and write responses ARE the @prometheus/contracts schemas (strict: a stray or missing key fails here)', async () => {
+    const s = await signInOidc(h, 'APPLE', `sc-${randomUUID()}`, uniqueEmail('sc'));
+    const form = await call(h, 'GET', '/api/v1/profile/completion?locale=ru', { token: s.accessToken });
+    const parsed = ProfileCompletionForm.parse(form.body);
+    expect(parsed.locale).toBe('ru');
+    expect(parsed.required_consents.map((c) => c.kind)).toEqual(['TERMS_PRIVACY', 'NON_EU_CONFIRM']);
+    expect(parsed.optional_consents).toHaveLength(3);
+    // FAILING CONTROL: the strict schema refuses a response with an extra key
+    expect(ProfileCompletionForm.safeParse({ ...form.body, secret: 'x' }).success).toBe(false);
+    const done = await call(h, 'PUT', '/api/v1/profile/completion', {
+      token: s.accessToken,
+      body: completionBody(),
+    });
+    expect(done.status).toBe(200);
+    const view = ProfileView.parse(done.body);
+    expect(view.profile_completed_at).not.toBeNull();
+    expect(
+      ProfileView.parse((await call(h, 'GET', '/api/v1/profile', { token: s.accessToken })).body),
+    ).toEqual(view);
+    expect(ProfileView.safeParse({ ...done.body, extra: 1 }).success).toBe(false);
   });
 
   it('case 3: any EU-27 citizenship or residence -> 403 EU_RESIDENCY_NOT_SUPPORTED with 0 fields persisted', async () => {

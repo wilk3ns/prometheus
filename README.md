@@ -169,6 +169,8 @@ pnpm e2e:edge               # 150 specs against throwaway upstream stubs (18787 
 pnpm e2e:seed               # scenario `student-matched` into a running local core (see scripts/edge/seed.ts)
 ```
 
+Each mounted tree is overridable (`EDGE_WEB_PUBLIC_DIST`, `EDGE_WEB_APP_DIST`, `EDGE_WEB_OPS_DIST`; an absolute path, or relative to `deploy/compose/`; the defaults are the prod `dist/` trees), so a journey can mount a local-adapter build without overwriting the prod build; `edge:up` checks the overridden paths.
+
 Upstreams are host processes reached as `host.docker.internal`: the core on `CORE_HTTP_PORT` (8787), the ops-api on `OPS_API_HTTP_PORT` (8788), the
 web-public SSR node server (`node apps/web-public/dist/server/entry.mjs`, `PORT=7111`) on `WEB_PUBLIC_SSR_PORT`, used for `/{az,ru,en}/wiki/*` only.
 `/api/v1/admin/*` exists on ops. alone (-> ops-api); `/api/v1/dev/*` and `/api/v1/webhooks/*` are on no origin (fixtures and Stripe/ElevenLabs hit the core

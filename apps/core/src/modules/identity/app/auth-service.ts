@@ -362,6 +362,12 @@ export class AuthService {
     };
   }
 
+  /** The boot probe: a pure read of the same liveness a refresh would require. No rotation, no revocation (a reused token is `false`, and the family is left for a real refresh to revoke). */
+  async isSignedIn(refreshToken: string | undefined): Promise<boolean> {
+    if (refreshToken === undefined || refreshToken === '') return false;
+    return this.deps.store.hasLiveSession(sha256Hex(refreshToken));
+  }
+
   async logout(refreshToken: string | undefined): Promise<void> {
     if (refreshToken !== undefined && refreshToken !== '') {
       await this.deps.store.revokeFamilyByRefreshToken(sha256Hex(refreshToken), 'LOGOUT');

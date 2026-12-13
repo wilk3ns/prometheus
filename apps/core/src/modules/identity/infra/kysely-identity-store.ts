@@ -318,6 +318,19 @@ export class KyselyIdentityStore implements IdentityStore {
       .execute();
   }
 
+  async hasLiveSession(refreshTokenSha256: string): Promise<boolean> {
+    const row = await this.db
+      .selectFrom('identity.auth_session as s')
+      .innerJoin('identity.applicant as a', 'a.id', 's.applicant_id')
+      .select('s.id')
+      .where('s.refresh_token_sha256', '=', refreshTokenSha256)
+      .where('s.replaced_by_session_id', 'is', null)
+      .where('s.revoked_at', 'is', null)
+      .where('s.expires_at', '>', sql<Date>`now()`)
+      .executeTakeFirst();
+    return row !== undefined;
+  }
+
   async revokeFamilyByRefreshToken(refreshTokenSha256: string, reason: string): Promise<void> {
     const row = await this.db
       .selectFrom('identity.auth_session')

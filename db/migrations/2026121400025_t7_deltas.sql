@@ -39,7 +39,9 @@ BEGIN
     -- U-7 self-approval: only the creator, only within LEAST(personal cap, role ceiling); a SUPER_ADMIN without a personal cap is bounded by its ceiling alone
     v_ceiling := commerce.manual_refund_self_approve_ceiling(v_admin.role);
     v_cap := LEAST(coalesce(v_admin.refund_cap_eur_cents, CASE WHEN v_admin.role = 'SUPER_ADMIN' THEN v_ceiling ELSE 0 END), v_ceiling);
-    -- the ceiling is a TOTAL, not a per-request size: what this creator already self-approved on the same order counts (the caller holds the order lock L0->L2, so two concurrent requests are serialised and the second sees the first)
+    -- the ceiling is a TOTAL, not a per-request size: what this creator already self-approved on the same order counts. The DB serialises the approvals of one order ITSELF (the order row lock, held to commit; the app's L0->L2 order
+    -- lock is the same lock, re-taking it in this transaction is a no-op), so a caller that skips the app lock still cannot make two concurrent self-approvals both see an empty total
+    PERFORM 1 FROM commerce."order" o WHERE o.id = v_req.order_id FOR UPDATE; -- U-7 order lock
     SELECT coalesce(pg_catalog.sum(r.amount_eur_cents), 0)::bigint INTO v_prior
       FROM commerce.refund_approval_request r
      WHERE r.order_id = v_req.order_id AND r.category = 'OPS_MANUAL' AND r.status = 'APPROVED'
@@ -105,13 +107,14 @@ END $$;
 CREATE TRIGGER trg_so_manual_refund_reason BEFORE INSERT ON commerce.settlement_obligation
   FOR EACH ROW EXECUTE FUNCTION commerce.guard_manual_refund_leg_reason();
 
--- 2. the cumulative per-order ceiling of staff-created refunds (the caller holds the order lock, so two concurrent requests cannot both pass)
+-- 2. the cumulative per-order ceiling of staff-created refunds: the trigger takes the order row lock itself (SECURITY DEFINER: the inserting login may read an order, not lock it), so two concurrent requests of one order are serialised
+--    whatever the caller did, and the second one sees the first
 CREATE FUNCTION commerce.guard_manual_refund_order_cap() RETURNS trigger
-  LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE v_gross bigint; v_prior bigint;
 BEGIN
   IF NEW.category = 'OPS_MANUAL' THEN
-    SELECT o.gross_eur_cents INTO v_gross FROM commerce."order" o WHERE o.id = NEW.order_id;
+    SELECT o.gross_eur_cents INTO v_gross FROM commerce."order" o WHERE o.id = NEW.order_id FOR UPDATE; -- U-7 order lock
     SELECT coalesce(pg_catalog.sum(r.amount_eur_cents), 0)::bigint INTO v_prior
       FROM commerce.refund_approval_request r WHERE r.order_id = NEW.order_id AND r.category = 'OPS_MANUAL';
     IF v_gross IS NULL OR NEW.amount_eur_cents IS NULL
@@ -160,7 +163,6 @@ CREATE TRIGGER trg_cac_payout_guard_update BEFORE UPDATE ON commerce.cac_payout
 REVOKE UPDATE ON commerce.cac_payout FROM app_core;
 GRANT UPDATE (status) ON commerce.cac_payout TO app_core;
 
-RESET ROLE;
 RESET ROLE;
 
 -- migrate:down

@@ -6,15 +6,21 @@
 import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { renderCaddyfile } from '../../deploy/edge/render-caddyfile.mjs';
 import { REPO_ROOT } from '../env.mjs';
 
 const COMPOSE = join(REPO_ROOT, 'deploy/compose/compose.yaml');
 const CADDYFILE = join(REPO_ROOT, 'deploy/edge/Caddyfile.local');
-const DISTS = ['apps/web-public/dist/client', 'apps/web-app/dist', 'apps/web-ops/dist'].map((d) =>
-  join(REPO_ROOT, d),
-);
+/** The three mounted trees: a default under apps/, or the override compose reads (EDGE_WEB_PUBLIC_DIST / EDGE_WEB_APP_DIST / EDGE_WEB_OPS_DIST: a local-adapter build must not overwrite the prod dist; relative to the compose dir like compose). */
+const DIST_MOUNTS = [
+  ['EDGE_WEB_PUBLIC_DIST', 'apps/web-public/dist/client'],
+  ['EDGE_WEB_APP_DIST', 'apps/web-app/dist'],
+  ['EDGE_WEB_OPS_DIST', 'apps/web-ops/dist'],
+];
+const distOf = (/** @type {readonly string[]} */ [variable, fallback]) =>
+  process.env[variable] ? resolve(dirname(COMPOSE), process.env[variable]) : join(REPO_ROOT, fallback);
+const DISTS = DIST_MOUNTS.map(distOf);
 const FIXTURE_ROOT = join(REPO_ROOT, 'tests/e2e-web/.edge-fixture');
 const SERVICE_CONTAINER = 'prometheus-edge-1';
 const edgePort = () => process.env['EDGE_PORT'] ?? '7080';

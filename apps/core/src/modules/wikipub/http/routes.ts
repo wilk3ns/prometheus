@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { AdmissionSeason, DestinationCountry } from '@prometheus/contracts';
-import { readQuery } from '../../../http/body.js';
+import { readQuery, refuseQuery } from '../../../http/body.js';
 import type { AppContext, RouteSpec } from '../../../http/context.js';
 import type { PublicReadThrottle } from '../../../http/public-read-throttle.js';
 import {
@@ -88,7 +88,9 @@ export function publicWikiRoutes(service: PublicWikiService, throttle: PublicRea
   ];
 }
 
+/** The slug routes take no query (the answer is a function of the path alone): a query string is refused, not ignored. */
 function segment(c: AppContext): string {
+  refuseQuery(c);
   const v = c.req.param('slugOrKey');
   return v !== undefined && SLUG_OR_KEY.test(v) ? v : '';
 }

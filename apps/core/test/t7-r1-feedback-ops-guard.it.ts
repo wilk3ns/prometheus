@@ -26,13 +26,23 @@ describe('[T7-R1][0026] fb.fn_enrich_feedback refuses the ops-api login', () => 
     }>`SELECT fb.fn_enrich_feedback(${randomUUID()}::uuid, ${randomUUID()}::uuid, true, ARRAY['WRONG_WIKI_RULE']::text[], false, NULL) AS r`
       .execute(db)
       .then((res) => res.rows[0]?.r ?? 'none')
-      .catch((error: unknown) => pgErrorCode(error));
+      .catch(
+        (error: unknown) => `${pgErrorCode(error) ?? 'none'}: ${error instanceof Error ? error.message : ''}`,
+      );
 
-  it('the ops-api login is 42501 (FEEDBACK_ENRICH_NOT_FOR_OPS_API) even with the inherited EXECUTE', async () => {
-    expect(await enrich(ops.db)).toBe('42501');
+  it("the ops-api login has the inherited EXECUTE, and the refusal is the definer's own (42501 with FEEDBACK_ENRICH_NOT_FOR_OPS_API), not a lost grant", async () => {
+    const granted = await sql<{
+      ok: boolean;
+    }>`SELECT has_function_privilege('ops_api_server', 'fb.fn_enrich_feedback(uuid, uuid, boolean, text[], boolean, varchar)'::regprocedure, 'EXECUTE') AS ok`.execute(
+      core,
+    );
+    expect(granted.rows[0]?.ok).toBe(true);
+    const refused = await enrich(ops.db);
+    expect(refused).toMatch(/^42501: /);
+    expect(refused).toContain('FEEDBACK_ENRICH_NOT_FOR_OPS_API');
   });
 
   it('CONTROL: the core login reaches the definer (an answer that is not there is the uniform NOT_FOUND)', async () => {
-    expect(await enrich(core)).toBe('NOT_FOUND');
+    expect(await enrich(core)).toMatch(/^NOT_FOUND/);
   });
 });

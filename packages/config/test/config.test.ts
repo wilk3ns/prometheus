@@ -489,4 +489,20 @@ describe('[T7-R1] origin canonicalisation', () => {
       /OPS_ORIGIN: https is required/,
     );
   });
+
+  it('[R1 C2 NIT] OPS_ORIGIN: a loopback host is a boot refusal outside local (https://localhost, 127.x, [::1], *.localhost); the local profile and a public host are the controls', () => {
+    for (const host of ['https://localhost', 'https://127.0.0.1', 'https://[::1]', 'https://ops.localhost']) {
+      expect(resolveOpsOrigin('azure', host, 'prometheusedu.eu')).toEqual({
+        ok: false,
+        issue: 'OPS_ORIGIN: a loopback origin is refused when INFRA_PROFILE=azure',
+      });
+    }
+    expect(resolveOpsOrigin('local', 'http://localhost:5174', 'prometheusedu.eu')).toEqual({
+      ok: true,
+      origin: 'http://localhost:5174',
+    });
+    expect(resolveOpsOrigin('azure', 'https://ops.prometheusedu.eu', 'prometheusedu.eu')).toMatchObject({
+      ok: true,
+    });
+  });
 });

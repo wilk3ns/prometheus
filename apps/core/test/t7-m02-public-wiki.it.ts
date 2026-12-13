@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { connectAs, type Database } from '@prometheus/db';
 import { adminSql, itConnection } from '@prometheus/db/testing';
 import { installCommonHttp } from '../src/http/common.js';
 import type { AppEnv } from '../src/http/context.js';
+import { systemClock } from '@prometheus/kernel';
 import { PUBLIC_READ_BUDGETS, publicReadThrottle } from '../src/http/public-read-throttle.js';
 import type { RateLimitPort } from '@prometheus/infra-ports';
 import {
@@ -124,6 +126,7 @@ describe('[T7-M-0.2] GET /api/v1/wiki/*: servable nodes only', () => {
       rateLimit: allowAllLimiter,
       ipRef: (ip) => ip,
       log: () => undefined,
+      clock: systemClock,
     });
     for (const spec of publicWikiRoutes(new PublicWikiService(new KyselyPublicWikiReader(db)), throttle))
       routes.add(spec);
@@ -466,6 +469,22 @@ describe('[T7-M-0.2] GET /api/v1/wiki/*: servable nodes only', () => {
     expect(seen).toEqual(full.programs.map((p) => p.key));
   });
 
+  it('[R1 C2 MED-3] the slug and detail routes take NO query: any query string is a 400 (a cache-busting ?x=<random> never reaches the content reads); the same path without it, and the list routes with their documented params, are the controls', async () => {
+    const uniPath = `/api/v1/wiki/universities/${good.universityId}`;
+    const progPath = `/api/v1/wiki/programs/${good.item.program_id}`;
+    for (const path of [uniPath, progPath]) {
+      expect((await get(path)).status).toBe(200);
+      for (const query of ['?x=1', '?x=' + randomUUID(), '?season=2026', '?limit=1']) {
+        const res = await get(`${path}${query}`);
+        expect(res.status, `${path}${query}`).toBe(400);
+        expect(res.body['code']).toBe('VALIDATION_FAILED');
+      }
+    }
+    expect((await get('/api/v1/wiki/universities?limit=1')).status).toBe(200);
+    expect((await get('/api/v1/wiki/program-index?limit=1')).status).toBe(200);
+    expect((await get('/api/v1/wiki/countries?season=2026-FALL')).status).toBe(200);
+  });
+
   it('[R1] every public Wiki route counts against the per-address budget: the request over it is 429 with Retry-After on each of the four routes; another address is the control', async () => {
     const counts = new Map<string, number>();
     const limiter = {
@@ -486,7 +505,12 @@ describe('[T7-M-0.2] GET /api/v1/wiki/*: servable nodes only', () => {
       idempotency: () => refuse,
       isProfileGateExempt: () => true,
     });
-    const throttle = publicReadThrottle({ rateLimit: limiter, ipRef: (ip) => ip, log: () => undefined });
+    const throttle = publicReadThrottle({
+      rateLimit: limiter,
+      ipRef: (ip) => ip,
+      log: () => undefined,
+      clock: systemClock,
+    });
     for (const spec of publicWikiRoutes(new PublicWikiService(new KyselyPublicWikiReader(db)), throttle))
       table.add(spec);
     const ask = (path: string, ip: string) => limitedApp.request(path, { headers: { 'x-test-ip': ip } });

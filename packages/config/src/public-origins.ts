@@ -65,7 +65,12 @@ export function resolveOpsOrigin(
   override: string | undefined,
   publicBaseDomain: string,
 ): { readonly ok: true; readonly origin: string } | { readonly ok: false; readonly issue: string } {
-  return normaliseOrigin('OPS_ORIGIN', override ?? `https://ops.${publicBaseDomain}`, profile);
+  const raw = override ?? `https://ops.${publicBaseDomain}`;
+  const origin = normaliseOrigin('OPS_ORIGIN', raw, profile);
+  // judged on the raw value too, as for the public origins: the operator is told the host first
+  if (profile !== 'local' && isLoopbackUrl(raw))
+    return { ok: false, issue: `OPS_ORIGIN: a loopback origin is refused when INFRA_PROFILE=${profile}` };
+  return origin;
 }
 
 /**

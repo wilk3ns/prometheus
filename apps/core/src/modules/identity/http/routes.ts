@@ -10,7 +10,9 @@ import {
   NonceRequest,
   OidcSignInRequest,
   PrivacyPatchRequest,
+  ProfileCompletionForm,
   ProfileCompletionRequest,
+  ProfileView,
   ProfileUpdateRequest,
   RefreshRequest,
 } from '@prometheus/contracts';
@@ -180,6 +182,20 @@ export function identityRoutes(
       },
     },
     {
+      method: 'GET',
+      path: '/api/v1/auth/session',
+      audience: 'public',
+      handler: async (c) => {
+        // a same-origin GET carries no Origin header, so the browser's own `Sec-Fetch-Site: same-origin` stands in for it; any Origin that IS sent must be exact
+        const cookie = getCookie(c, REFRESH_COOKIE);
+        if (c.req.header('origin') !== undefined) requireExactOrigin(c, allowedOrigins);
+        else if (cookie !== undefined && c.req.header('sec-fetch-site') !== 'same-origin')
+          throw new ApiError('FORBIDDEN', 'ORIGIN_NOT_ALLOWED');
+        c.header('cache-control', 'no-store');
+        return c.json({ signed_in: await auth.isSignedIn(c.req.header('x-refresh-token') ?? cookie) });
+      },
+    },
+    {
       method: 'POST',
       path: '/api/v1/auth/logout',
       audience: 'public',
@@ -229,7 +245,9 @@ export function identityRoutes(
       audience: 'app',
       handler: async (c) => {
         const q = readQuery(c, CompletionQuery);
-        return c.json(await profile.completionForm(principal(c).applicantId, q.locale));
+        return c.json(
+          ProfileCompletionForm.parse(await profile.completionForm(principal(c).applicantId, q.locale)),
+        );
       },
     },
     {
@@ -238,14 +256,14 @@ export function identityRoutes(
       audience: 'app',
       handler: async (c) => {
         const body = await readBody(c, ProfileCompletionRequest);
-        return c.json(await profile.completeProfile(principal(c).applicantId, body));
+        return c.json(ProfileView.parse(await profile.completeProfile(principal(c).applicantId, body)));
       },
     },
     {
       method: 'GET',
       path: '/api/v1/profile',
       audience: 'app',
-      handler: async (c) => c.json(await profile.getProfile(principal(c).applicantId)),
+      handler: async (c) => c.json(ProfileView.parse(await profile.getProfile(principal(c).applicantId))),
     },
     {
       method: 'PUT',
@@ -253,7 +271,7 @@ export function identityRoutes(
       audience: 'app',
       handler: async (c) => {
         const body = await readBody(c, ProfileUpdateRequest);
-        return c.json(await profile.updateProfile(principal(c).applicantId, body));
+        return c.json(ProfileView.parse(await profile.updateProfile(principal(c).applicantId, body)));
       },
     },
     {

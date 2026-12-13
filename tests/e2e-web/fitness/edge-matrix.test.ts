@@ -211,6 +211,17 @@ describe('compose wiring (ADR-S-T7-15)', () => {
     expect(edge).toContain('host.docker.internal:host-gateway');
   });
 
+  it('[R1 C2 vanta] each of the three dist/ mounts is overridable (a local-adapter build must not overwrite the prod dist) and defaults to the prod tree', () => {
+    for (const [variable, fallback] of [
+      ['EDGE_WEB_PUBLIC_DIST', '../../apps/web-public/dist/client'],
+      ['EDGE_WEB_APP_DIST', '../../apps/web-app/dist'],
+      ['EDGE_WEB_OPS_DIST', '../../apps/web-ops/dist'],
+    ] as const)
+      expect(edge).toContain('source: ${' + variable + ':-' + fallback + '}');
+    // CONTROL: no mount is a bare path any more
+    expect(edge).not.toMatch(/source: \.\.\/\.\.\/apps/);
+  });
+
   it('no other service is started by the default `stack:up` because of the edge (it has no depends_on and sits in a profile)', () => {
     expect(edge).not.toContain('depends_on');
   });

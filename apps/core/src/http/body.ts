@@ -1,5 +1,5 @@
 import { ApiError } from '@prometheus/contracts';
-import type { z } from 'zod';
+import { z } from 'zod';
 import type { AppContext } from './context.js';
 import { validationError } from './problem.js';
 
@@ -20,6 +20,13 @@ export function readQuery<S extends z.ZodType>(c: AppContext, schema: S): z.outp
   const parsed = schema.safeParse(c.req.query());
   if (!parsed.success) throw validationError(parsed.error, 'query is invalid');
   return parsed.data;
+}
+
+const NoQuery = z.strictObject({});
+
+/** A route that takes no query: any key is a 400 (a cache-busting `?x=<random>` must not make every request a CDN miss). */
+export function refuseQuery(c: AppContext): void {
+  readQuery(c, NoQuery);
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;

@@ -18,6 +18,7 @@ import {
   directorySearchKeys,
 } from '../../src/composition/ops-api.js';
 import { FieldDigester } from '../../src/modules/compliance/index.js';
+import { IdentityCrypto, canonicalEmail } from '../../src/modules/identity/index.js';
 import { buildOpsApp, type BuiltOpsApp } from '../../src/http/ops-app.js';
 import {
   EnrollmentService,
@@ -55,10 +56,15 @@ function secret(name: string, fallback: string): string {
 
 /** The e-mail pepper of the harness's directory search: the local secret when the file exists (the identity module's own), else a fixed one. */
 const IT_EMAIL_PEPPER = secret('identity_email_pepper', 'it-email-pepper-'.repeat(3));
-/** `identity.applicant.email_canonical_hmac` of an e-mail exactly as the identity module (and the harness's directory search) computes it. */
 const itSearchKeys = directorySearchKeys({ emailPepper: IT_EMAIL_PEPPER, auditKey: 'it-ip-key' });
-export const itEmailHmac = (email: string): string =>
-  itSearchKeys.emailHmac(itSearchKeys.canonicalEmail(email));
+/** The identity module's own crypto (the object `AuthService` writes `email_canonical_hmac` with): the fixtures seed through it, so a drift of the directory search from the identity derivation turns the lookups red. */
+const itIdentityCrypto = new IdentityCrypto({
+  email: IT_EMAIL_PEPPER,
+  anchor: 'it-anchor-pepper-'.repeat(2),
+  ip: 'it-ip-pepper-'.repeat(3),
+});
+/** `identity.applicant.email_canonical_hmac` of an e-mail exactly as the identity module writes it. */
+export const itEmailHmac = (email: string): string => itIdentityCrypto.emailHmac(canonicalEmail(email));
 
 export const allowAllLimiter: RateLimitPort = {
   hit: () => Promise.resolve({ allowed: true, retryAfterSeconds: 0 }),

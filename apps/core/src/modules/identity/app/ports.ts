@@ -145,6 +145,8 @@ export interface IdentityStore {
     refreshTokenSha256: string,
     next: Omit<NewSession, 'applicantId' | 'familyId'>,
   ): Promise<RotateOutcome & { readonly familyId?: string }>;
+  /** Read-only: is this refresh token the CURRENT, unrevoked, unexpired token of a session whose applicant exists (what a refresh would rotate)? Never revokes, even for a reused token. */
+  hasLiveSession(refreshTokenSha256: string): Promise<boolean>;
   revokeFamilyByRefreshToken(refreshTokenSha256: string, reason: string): Promise<void>;
   revokeFamily(applicantId: string, sessionId: string, reason: string): Promise<boolean>;
   listActiveSessions(applicantId: string): Promise<SessionSummary[]>;

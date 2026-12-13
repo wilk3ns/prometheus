@@ -249,12 +249,12 @@ services:
         read_only: true
         bind: { create_host_path: false }
       - type: bind
-        source: ../../apps/web-app/dist
+        source: ${EDGE_WEB_APP_DIST:-../../apps/web-app/dist}
         target: /srv/app
         read_only: true
         bind: { create_host_path: false }
       - type: bind
-        source: ../../apps/web-ops/dist
+        source: ${EDGE_WEB_OPS_DIST:-../../apps/web-ops/dist}
         target: /srv/ops
         read_only: true
         bind: { create_host_path: false }

@@ -473,6 +473,7 @@ export async function openCoreRuntime(
       rateLimit: adapters.rateLimit,
       ipRef: (ip) => crypto.opaqueRef('public-read-ip', ip),
       log,
+      clock,
     }),
     clock,
     devEndpoints: config.devEndpoints,

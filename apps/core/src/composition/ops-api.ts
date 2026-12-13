@@ -15,7 +15,7 @@ import { createUuidV7Generator, systemClock, type IdGen } from '@prometheus/kern
 import { buildOpsApp, type BuiltOpsApp } from '../http/ops-app.js';
 import { KyselyApplicationOps, KyselyStage6Store } from '../modules/apps/index.js';
 import { FieldDigester } from '../modules/compliance/index.js';
-import { KyselyProfileCorrection, canonicalEmail } from '../modules/identity/index.js';
+import { KyselyProfileCorrection, canonicalEmail, emailCanonicalHmac } from '../modules/identity/index.js';
 import { KyselyDocumentAdmin, VaultDocumentLinks } from '../modules/vault/index.js';
 import {
   KyselyDisputeUnlock,
@@ -90,8 +90,7 @@ export function directorySearchKeys(secrets: {
 }): DirectorySearchKeys {
   return {
     canonicalEmail,
-    emailHmac: (canonical) =>
-      createHmac('sha256', secrets.emailPepper).update(canonical, 'utf8').digest('hex'),
+    emailHmac: (canonical) => emailCanonicalHmac(secrets.emailPepper, canonical),
     queryDigest: (kind, normalised) =>
       createHmac('sha256', secrets.auditKey)
         .update(`directory-query\x1f${kind}\x1f${normalised}`, 'utf8')

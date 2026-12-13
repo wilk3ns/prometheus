@@ -63,12 +63,12 @@ export const PublicProgramListItem = z.object({
   instruction_language: z.string(),
   duration_semesters: z.number().int(),
   ects_total: z.number().int().nullable(),
-  official_program_url: z.url(),
+  official_program_url: z.url({ protocol: /^https$/ }),
 });
 
 export const PublicHousing = z.object({
   rates_season: z.string(),
-  official_info_url: z.url(),
+  official_info_url: z.url({ protocol: /^https$/ }),
   monthly_min_eur: z.number().nullable(),
   monthly_max_eur: z.number().nullable(),
   total_places: z.number().int().nullable(),

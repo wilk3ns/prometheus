@@ -5,7 +5,7 @@
  */
 export { AuthService, type AuthServiceDeps, type RequestContext } from './app/auth-service.js';
 export { ProfileService, type ProfileServiceDeps } from './app/profile-service.js';
-export { IdentityCrypto, type IdentityPeppers, sha256Hex } from './app/crypto.js';
+export { IdentityCrypto, emailCanonicalHmac, type IdentityPeppers, sha256Hex } from './app/crypto.js';
 export type {
   AccountCleanupHook,
   AccountEraser,

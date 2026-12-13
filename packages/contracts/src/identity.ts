@@ -34,6 +34,13 @@ export const EmailVerifyRequest = z.union([
 
 export const RefreshRequest = z.strictObject({ refresh_token: z.string().min(1).max(256).optional() });
 
+/**
+ * `GET /api/v1/auth/session`: the side-effect-free "is this browser signed in" probe of the app shell's boot (a signed-out visitor is a 200, not a 401 the console logs). It never rotates, never revokes, never
+ * sets a cookie and carries no token: a boolean, nothing else.
+ */
+export const SessionProbeResponse = z.strictObject({ signed_in: z.boolean() });
+export type SessionProbeResponse = z.infer<typeof SessionProbeResponse>;
+
 export const SessionTokens = z.strictObject({
   access_token: z.string(),
   token_type: z.literal('Bearer'),
@@ -152,5 +159,52 @@ export const MeView = z.strictObject({
   deletion: z.strictObject({ pending: z.boolean(), requested_at: z.iso.datetime().nullable() }),
 });
 export type MeView = z.infer<typeof MeView>;
+
+/** `GET|PUT /api/v1/profile`, `PUT /profile/completion`: the applicant's own profile (the response of every profile read and write). */
+export const ProfileView = z.strictObject({
+  id: z.uuid(),
+  full_name_latin: z.string().nullable(),
+  personal_email: z.string(),
+  phone_e164: z.string().nullable(),
+  dob: IsoDate.nullable(),
+  citizenship_country: Iso2.nullable(),
+  residence_country: Iso2.nullable(),
+  preferred_language: Locale,
+  preferred_channel: z.enum(['EMAIL', 'TELEGRAM', 'WHATSAPP']),
+  status: z.enum([
+    'PROFILE_INCOMPLETE',
+    'INTAKE_IN_PROGRESS',
+    'PROFILE_READY',
+    'ACTIVE_APPLICANT',
+    'OFFBOARDED',
+  ]),
+  profile_version: z.int().min(0),
+  profile_completed_at: z.iso.datetime().nullable(),
+});
+export type ProfileView = z.infer<typeof ProfileView>;
+
+/** One consent the Profile Gate shows: its kind and the COPY-U1 key and SHA-256 the answer must bind (the text itself is rendered from `@prometheus/copy`). */
+export const ConsentDescriptor = z.strictObject({
+  kind: ConsentKind,
+  copy_key: z.string().min(1).max(128),
+  copy_sha256: Sha256Hex,
+});
+export type ConsentDescriptor = z.infer<typeof ConsentDescriptor>;
+
+/** `GET /api/v1/profile/completion?locale=`: what the 3-step Profile Gate renders (prefill, the required and optional consents, the minor notice to bind). */
+export const ProfileCompletionForm = z.strictObject({
+  locale: Locale,
+  profile_completed: z.boolean(),
+  prefill: z.strictObject({
+    full_name_latin: z.string().nullable(),
+    personal_email: z.string(),
+    preferred_language: Locale,
+  }),
+  required_consents: z.array(ConsentDescriptor),
+  optional_consents: z.array(ConsentDescriptor),
+  minor_notice_copy_key: z.string().min(1),
+  minor_notice_copy_sha256: Sha256Hex,
+});
+export type ProfileCompletionForm = z.infer<typeof ProfileCompletionForm>;
 
 export const DeleteAccountRequest = z.strictObject({ confirm: z.literal(true) });
