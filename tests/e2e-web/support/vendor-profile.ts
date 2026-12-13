@@ -170,7 +170,8 @@ export const STRIPE_ALLOWED_VENDOR_WRITES: readonly AllowedVendorWrite[] = [
     origin: 'https://js.stripe.com',
     api: 'localStorage.setItem',
     key: '__storage_test__',
-    purpose: 'Stripe.js Web Storage availability probe inside its own iframe (set and removed immediately; no identifier)',
+    purpose:
+      'Stripe.js Web Storage availability probe inside its own iframe (set and removed immediately; no identifier)',
   },
 ];
 
