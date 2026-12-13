@@ -358,6 +358,7 @@ export interface CommerceRefundApprovalRequest {
   approver_role: string | null;
   category: string;
   created_at: Generated<Timestamp>;
+  created_by_admin_id: string | null;
   group_key: string;
   id: string;
   order_id: string;

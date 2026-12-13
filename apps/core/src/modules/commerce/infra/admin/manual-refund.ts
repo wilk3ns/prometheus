@@ -1,3 +1,4 @@
+import { manualRefundRoomCents } from '@prometheus/contracts';
 import { L0_ACQUIRE_SQL, pgErrorCode, toKysely, type TxScope } from '@prometheus/db';
 import { sql } from 'kysely';
 import { requestGroupKey } from '../../domain/refund-approval.js';
@@ -11,7 +12,8 @@ export type ManualRefundOpened =
   | { readonly kind: 'ORDER_NOT_FOUND' }
   | {
       readonly kind: 'NOT_REFUNDABLE';
-      readonly reason: 'ORDER_NOT_PAID' | 'NO_PAYMENT_INTENT' | 'AMOUNT_EXCEEDS_REFUNDABLE';
+      readonly reason:
+        'ORDER_NOT_PAID' | 'NO_PAYMENT_INTENT' | 'AMOUNT_EXCEEDS_REFUNDABLE' | 'ORDER_MANUAL_CAP_EXCEEDED';
     };
 
 /** The order states a card refund may be requested in: paid, or paid and already partly refunded (a refunded order has nothing left; a disputed one belongs to the dispute machine). */
@@ -37,6 +39,7 @@ export class KyselyManualRefund {
       readonly orderId: string;
       readonly amountCents: bigint;
       readonly reasonCode: string;
+      readonly createdByAdminId: string;
     },
   ): Promise<ManualRefundOpened> {
     const trx = toKysely(tx);
@@ -73,12 +76,23 @@ export class KyselyManualRefund {
     const refundable = gross - BigInt(committed.rows[0]?.committed ?? '0');
     if (input.amountCents > refundable)
       return { kind: 'NOT_REFUNDABLE', reason: 'AMOUNT_EXCEEDS_REFUNDABLE' };
+    // U-7: every staff-created refund of the order together stays within min(what the card paid, EUR 1,000); the guard trigger of 0025 is the backstop of this check
+    const requested = await sql<{ requested: string }>`
+      SELECT coalesce(sum(amount_eur_cents), 0)::text AS requested
+        FROM commerce.refund_approval_request
+       WHERE order_id = ${input.orderId}::uuid AND category = 'OPS_MANUAL'`.execute(trx);
+    if (
+      input.amountCents >
+      BigInt(manualRefundRoomCents(Number(gross), Number(requested.rows[0]?.requested ?? '0')))
+    )
+      return { kind: 'NOT_REFUNDABLE', reason: 'ORDER_MANUAL_CAP_EXCEEDED' };
     await this.approvals.insertIn(trx, input.requestId, {
       category: 'OPS_MANUAL',
       orderId: input.orderId,
       orderItemId: null,
       groupKey,
       amountCents: input.amountCents,
+      createdByAdminId: input.createdByAdminId,
     });
     const leg = await this.writer.enqueueIn(trx, {
       kind: 'PARTIAL_REFUND',

@@ -8,6 +8,7 @@ import type {
   Cb04Input,
   Cb05Input,
   Cb06Input,
+  PaidFlagSignal,
   SpecSignal,
 } from '../domain/breakers.js';
 
@@ -17,6 +18,8 @@ export interface BreakerInputsPort {
   cb02(): Promise<Cb02Input>;
   cb03(): Promise<Cb03Input>;
   cb04(): Promise<Cb04Input>;
+  /** The paid-flag branch of CB-04 (docs/11 R3): per spec, the distinct paid households that flagged it WRONG_WIKI_RULE in the window. A spec with no flag has no row. */
+  cb04PaidFlags(): Promise<readonly PaidFlagSignal[]>;
   /** The UAH rate is configuration, not a measurement: the caller adds it. */
   cb05(): Promise<Omit<Cb05Input, 'uahPerEur'>>;
   cb06(): Promise<Cb06Input>;
@@ -41,4 +44,11 @@ export interface QuarantineFiling {
  */
 export interface Cb04QuarantinePort {
   file(spec: SpecSignal): Promise<QuarantineFiling>;
+}
+
+/**
+ * The re-audit of a spec that paid households call wrong (CB-04 paid-flag branch). ONE request per spec while it is open (a second tick, replica or restart adds none). It escalates to a human and a verifier; it never quarantines and never changes a breaker state.
+ */
+export interface PaidFlagReauditPort {
+  request(signal: PaidFlagSignal): Promise<void>;
 }

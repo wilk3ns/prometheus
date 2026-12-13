@@ -12,7 +12,14 @@ import {
 import { scheduleTimerIn } from '../../apps/index.js';
 import { incidentKey, type IncidentSinkPort } from '../../ops/index.js';
 import type { CommerceRunner } from './commerce-runner.js';
-import { guard1Violated, guard2Violated, isUnresolved, vestStallStep } from '../domain/cfo-guards.js';
+import {
+  guard1Violated,
+  guard2Violated,
+  guardBasisOfPayout,
+  isUnresolved,
+  vestStallStep,
+  type GuardBasis,
+} from '../domain/cfo-guards.js';
 import {
   creditTransitionIn,
   headsOfRootIn,
@@ -64,6 +71,16 @@ export class KyselyPostPaymentStore implements PostPaymentStore {
     return head?.orderId ?? undefined;
   }
 
+  /** U-6: a partner payout of at most EUR 15 vests on the single-item rule; any larger one (and every credit) keeps CFO Guard 1. The amount never changes after the insert. */
+  private async payoutBasisIn(trx: Trx, payoutId: string): Promise<GuardBasis> {
+    const row = await trx
+      .selectFrom('commerce.cac_payout')
+      .select('amount_eur_cents')
+      .where('id', '=', payoutId)
+      .executeTakeFirst();
+    return row === undefined ? 'GUARD_1' : guardBasisOfPayout(Number(row.amount_eur_cents));
+  }
+
   vest(
     targetId: string,
     target: 'CREDIT' | 'CAC_PAYOUT',
@@ -76,7 +93,8 @@ export class KyselyPostPaymentStore implements PostPaymentStore {
         this.log({ event: 'CREDIT_OWNER_MISSING', severity: 'P1', orderId, owners: owners.length }),
       );
       const heads = await lineageHeadsIn(trx, orderId);
-      if (heads.length > 0 && guard2Violated(heads) && !guard1Violated(heads)) {
+      const basis = target === 'CAC_PAYOUT' ? await this.payoutBasisIn(trx, targetId) : 'GUARD_1';
+      if (heads.length > 0 && guard2Violated(heads, basis) && !guard1Violated(heads, basis)) {
         // CFO guard 2: unresolved lineages (WF-02 not done, Scenario A pending) must not be counted away: look again later. Time only decides
         // who is told and how often: it never vests or claws back (architect ruling 4); a head-resolution event pulls the timer forward.
         const atMs = Math.max(state.atMs ?? 0, this.clock.now().getTime());
@@ -110,7 +128,7 @@ export class KyselyPostPaymentStore implements PostPaymentStore {
         this.alertRearm(orderId, targetId, state.rearm + 1);
         return 'REARMED';
       }
-      const belowMinimum = heads.length > 0 && guard1Violated(heads);
+      const belowMinimum = heads.length > 0 && guard1Violated(heads, basis);
       if (target === 'CAC_PAYOUT') {
         // L2 (the referee order) is held; L9 (the payout row) next
         const order = await lockOrder(trx, orderId);

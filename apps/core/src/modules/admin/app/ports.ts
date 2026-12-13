@@ -179,4 +179,4 @@ export type RefundApprovalOutcome =
       readonly category: string;
     }
   | { readonly kind: 'NOT_FOUND' }
-  | { readonly kind: 'REFUSED'; readonly code: 'ROLE' | 'CAP_EXCEEDED' | 'STEP_UP_MISSING' };
+  | { readonly kind: 'REFUSED'; readonly code: 'ROLE' | 'CAP_EXCEEDED' | 'IS_CREATOR' | 'STEP_UP_MISSING' };

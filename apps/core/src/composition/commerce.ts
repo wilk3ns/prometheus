@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
 import type { CoreConfig } from '@prometheus/config';
 import type { Database } from '@prometheus/db';
+import type { ServerEventPort } from '@prometheus/infra-ports';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
 import {
   DueTimerRunner,
@@ -109,6 +110,8 @@ export async function wireCommerce(deps: {
   readonly incidents: IncidentSinkPort;
   readonly ipRef: (ip: string) => string;
   readonly log: (event: Record<string, unknown>) => void;
+  /** The funnel's server-authoritative events (told after the paying commit). Optional: a composition without analytics wires none. */
+  readonly events?: ServerEventPort;
   /**
    * Builds the apps wiring around the money port this function owns (apps never imports commerce): the WF-02 workflow
    * calls `IneligibilityPort`, and the settlement handlers call the resulting `BlueprintResolutionPort` after payment.
@@ -168,6 +171,7 @@ export async function wireCommerce(deps: {
     blueprint,
     vendor: payments,
     log,
+    ...(deps.events === undefined ? {} : { events: deps.events }),
   });
   const driver = new SettlementDriver(queue, handlers, log, {
     workers: settings.driveWorkers,

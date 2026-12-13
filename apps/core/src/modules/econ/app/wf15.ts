@@ -10,13 +10,19 @@ import {
   evaluateCb05,
   evaluateCb06,
   isEscalation,
+  paidFlagReaudits,
   ticketPriority,
   type BreakerEvaluation,
   type BreakerId,
   type BreakerState,
   type Cb04Evaluation,
 } from '../domain/breakers.js';
-import type { BreakerInputsPort, BreakerStatePort, Cb04QuarantinePort } from './ports.js';
+import type {
+  BreakerInputsPort,
+  BreakerStatePort,
+  Cb04QuarantinePort,
+  PaidFlagReauditPort,
+} from './ports.js';
 
 /** WF-15 runs every five minutes (ENG-T6 section 6 M2/M6). */
 export const WF15_PERIOD_MS = 5 * 60_000;
@@ -26,6 +32,8 @@ export interface Wf15Deps {
   readonly inputs: BreakerInputsPort;
   readonly breakers: BreakerStatePort;
   readonly quarantine: Cb04QuarantinePort;
+  /** CB-04's paid-flag branch: the re-audit request of a spec that 3 paid households called wrong. */
+  readonly reaudit: PaidFlagReauditPort;
   readonly incidents: IncidentSinkPort;
   /** The cluster-wide claim of one pass (`SET NX PX`): N replicas evaluate once per period. */
   readonly rateLimit: RateLimitPort;
@@ -106,6 +114,10 @@ export class Wf15 {
         },
       });
     if ('redSpecs' in evaluation) for (const spec of evaluation.redSpecs) await this.d.quarantine.file(spec);
+    // CB-04's paid-flag branch is a SEPARATE signal: it asks for a re-audit and a human, and never feeds the state recorded below (docs/11 R3: never RED alone)
+    if (id === 'CB-04')
+      for (const flagged of paidFlagReaudits(await this.d.inputs.cb04PaidFlags()))
+        await this.d.reaudit.request(flagged);
     return this.d.breakers.record(evaluation);
   }
 }

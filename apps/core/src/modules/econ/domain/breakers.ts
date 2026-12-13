@@ -215,6 +215,35 @@ export function evaluateCb04(i: Cb04Input): Cb04Evaluation {
   };
 }
 
+// ---- CB-04 paid-flag branch: paid households that call the same spec wrong ---------------------------------------------------------------------------------
+/**
+ * docs/11 R3 (L250) and section 9.2 (L368), plan ruling 5: at least 3 DISTINCT paid households flag `WRONG_WIKI_RULE` on the same `program_season_spec` within 14 days. A household is the
+ * card fingerprint (the studio's reading of the doc's `phone_hmac + stripe_card_fingerprint`: the phone was dropped with SMS), so sybil cards from one family collapse to one signal.
+ * The effect is a dual-pass Deep Verifier RE-AUDIT of the spec and a P1 ticket, NEVER a RED state and never a lock of its own: the lock stays with `specState` (refund rate, Scenario A)
+ * or a human, exactly as the doc says. Free accounts have no weight here at all: only a household that paid is counted.
+ */
+export const CB04_PAID_FLAG = {
+  reasonCode: 'WRONG_WIKI_RULE',
+  /** The subjects a flag may be about: the blueprint of an application and a match result both resolve to ONE program-season spec. */
+  subjectTypes: ['BLUEPRINT', 'MATCH_RESULT'],
+  minHouseholds: 3,
+  windowDays: 14,
+} as const;
+
+/** One spec and the number of distinct paid households that flagged it as wrong inside the window. */
+export interface PaidFlagSignal {
+  readonly nodeKey: string;
+  readonly season: string;
+  readonly households14d: number;
+}
+
+/** The specs that need the re-audit: exactly those at or above the household threshold (a pure filter; it moves no breaker state). */
+export function paidFlagReaudits(signals: readonly PaidFlagSignal[]): readonly PaidFlagSignal[] {
+  return signals
+    .filter((s) => s.households14d >= CB04_PAID_FLAG.minHouseholds)
+    .sort((a, b) => (a.nodeKey < b.nodeKey ? -1 : a.nodeKey > b.nodeKey ? 1 : 0));
+}
+
 // ---- CB-05: calendar-year retained gross per market -----------------------------------------------------------------------------------------------------
 export const CB05 = {
   /** The pinned FX of the spec: USD per EUR. */

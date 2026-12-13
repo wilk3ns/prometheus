@@ -15,6 +15,7 @@ const EXEMPT = new Set([
   'apps/core/test/t6-mc2b-down.it.ts',
   'apps/core/test/t6-mc3-down.it.ts',
   'apps/core/test/t6-mc3-p4-down.it.ts',
+  'apps/core/test/t7-m01-down.it.ts',
   'apps/core/test/rollback-preflight.it.ts',
 ]);
 

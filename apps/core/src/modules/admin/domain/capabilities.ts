@@ -193,17 +193,7 @@ export function catalogueDrift(
 }
 
 /**
- * Who decides a staff-created manual refund (docs/08 L57): SUPER_ADMIN always; another role only when it holds REFUND_APPROVE AND the amount is within
- * its cap; otherwise the request queues for an approver. Over-cap and no-capability are different answers (the first is a cap, the second a role).
+ * Who decides a staff-created manual refund (docs/08 L57, narrowed by finance U-7 on 2026-12-13): the rule and its ceilings are PURE contract code
+ * (`@prometheus/contracts` money-caps), mirrored by `commerce.refund_approve_core`; the admin plane only re-exports the name it asks it by.
  */
-export type SelfApproval = 'SELF' | 'CAP_EXCEEDED' | 'ROLE_REQUEST_ONLY';
-export function selfApproval(input: {
-  readonly isSuperAdmin: boolean;
-  readonly holdsRefundApprove: boolean;
-  readonly amountCents: number;
-  readonly capCents: number;
-}): SelfApproval {
-  if (input.isSuperAdmin) return 'SELF';
-  if (!input.holdsRefundApprove) return 'ROLE_REQUEST_ONLY';
-  return input.amountCents <= input.capCents ? 'SELF' : 'CAP_EXCEEDED';
-}
+export { selfApproval, type SelfApproval } from '@prometheus/contracts';

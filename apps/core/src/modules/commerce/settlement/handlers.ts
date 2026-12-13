@@ -1,6 +1,7 @@
 import type { CloseReason } from '@prometheus/contracts';
 import { CloseReason as CloseReasonSchema } from '@prometheus/contracts';
 import { runTx, type Database } from '@prometheus/db';
+import type { ServerEventPort } from '@prometheus/infra-ports';
 import {
   PaymentProviderError,
   PaymentRejectedError,
@@ -36,6 +37,8 @@ export interface HandlerDeps {
   readonly blueprint: BlueprintResolutionPort;
   readonly vendor: PaymentPort;
   readonly log: (event: Record<string, unknown>) => void;
+  /** Funnel step 7 (`order_paid`): told AFTER the paying commit. Absent in compositions that run no analytics. */
+  readonly events?: ServerEventPort;
 }
 
 const SHORT_RETIME_MS = 5_000;
@@ -105,6 +108,7 @@ export class SettlementHandlers {
       case 'TRANSIENT':
         return { kind: 'REARM', error: out.reason };
       case 'SETTLED':
+        if (out.paidApplicantId !== null) this.d.events?.emit(out.paidApplicantId, 'order_paid');
         for (const applicationId of out.startedApplications) {
           try {
             await this.d.blueprint.start(applicationId);

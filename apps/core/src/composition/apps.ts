@@ -1,6 +1,6 @@
 import type { CoreConfig } from '@prometheus/config';
 import type { Database } from '@prometheus/db';
-import type { CachePort } from '@prometheus/infra-ports';
+import type { CachePort, ServerEventPort } from '@prometheus/infra-ports';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
 import {
   BlueprintResolver,
@@ -56,6 +56,8 @@ export function wireApps(deps: {
   readonly incidents: IncidentSinkPort;
   /** Pushes the portal-check reminder to a linked Telegram chat with its mute button (msg owns the channel). */
   readonly pushPortalCheck?: (input: PortalCheckPush) => Promise<boolean>;
+  /** The funnel's server-authoritative events (Stage 6 pack ready, portal submitted). Optional: a composition without analytics wires none. */
+  readonly events?: ServerEventPort;
   readonly log: (event: Record<string, unknown>) => void;
   /** Test seam for the wait loop timings (production uses the defaults of ENG-T5 4.1). */
   readonly tuning?: Partial<BlueprintTuning>;
@@ -99,7 +101,12 @@ export function wireApps(deps: {
   const correctionStore = new KyselyCorrectionStore(db, ids);
   return {
     blueprint: starter,
-    stage6: new Stage6Service({ store: stage6Store, blobs: deps.adapters.vaultStore, now }),
+    stage6: new Stage6Service({
+      store: stage6Store,
+      blobs: deps.adapters.vaultStore,
+      now,
+      ...(deps.events === undefined ? {} : { events: deps.events }),
+    }),
     corrections: new CorrectionService(correctionStore),
     reminderMute: { mute: (applicationId, outcome) => stage6Store.muteReminders(applicationId, outcome) },
     expireCorrections: () => correctionStore.expireDue(CORRECTION_SWEEP_BATCH),

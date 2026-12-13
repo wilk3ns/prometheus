@@ -1,4 +1,5 @@
 import { ApiError, type FitTier, type MatchFlag, type ProgramMatch } from '@prometheus/contracts';
+import type { ServerEventPort } from '@prometheus/infra-ports';
 
 /**
  * Persisted matches (ENG-T3 §5). A `ProgramMatch` from the $0 engine maps onto one `eligibility_match` row:
@@ -55,7 +56,11 @@ export interface PersistedMatchesPort {
 }
 
 export class PersistedMatchesService {
-  constructor(private readonly port: PersistedMatchesPort) {}
+  /** `events` (funnel step 5, `match_shortlisted`) is told AFTER a shortlist commits; absent in compositions that run no analytics. */
+  constructor(
+    private readonly port: PersistedMatchesPort,
+    private readonly events?: ServerEventPort,
+  ) {}
 
   async list(applicantId: string, filter: MatchListFilter) {
     const version = await this.port.latestProfileVersion(applicantId);
@@ -90,6 +95,7 @@ export class PersistedMatchesService {
   async shortlist(applicantId: string, matchId: string, on: boolean) {
     // ADR-026: a foreign or unknown match id is NOT_FOUND
     if (!(await this.port.setShortlisted(applicantId, matchId, on))) throw new ApiError('NOT_FOUND');
+    if (on) this.events?.emit(applicantId, 'match_shortlisted');
     return { match_id: matchId, is_shortlisted: on };
   }
 }

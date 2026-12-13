@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { StaffReason } from './admin-ops-actions.js';
+import { MANUAL_REFUND_MAX_CENTS, MANUAL_REFUND_REASON_CODES } from './money-caps.js';
 
 /**
  * The payloads of the economics step-up actions (ENG-T6 section 6 M2/M6; architect RBAC-MATRIX 4.3 and 2c; M-C3 part 3): the manual refund, the sibling-card
@@ -8,22 +9,6 @@ import { StaffReason } from './admin-ops-actions.js';
  * `SETTLEMENT_RESOLVE`) keep their payloads in `admin-actions.ts`.
  */
 const Uuid = z.uuid();
-
-/**
- * The reasons a staff-created refund may name (a closed set, so the audit row and the SQL hash carry a code, never a sentence).
- * [ASSUMPTION] U-7: finance owns the list; this is the architect's interim set.
- */
-export const MANUAL_REFUND_REASON_CODES = [
-  'SERVICE_FAILURE',
-  'DUPLICATE_PAYMENT',
-  'POST_PAYMENT_INELIGIBILITY',
-  'GOODWILL',
-  'OTHER_SEE_TICKET',
-] as const;
-export type ManualRefundReasonCode = (typeof MANUAL_REFUND_REASON_CODES)[number];
-
-/** EUR 10 000: above any order of the catalogue. What may actually be refunded is bounded by the order (the adapter), this bound only keeps a typo out of a signature. */
-export const MANUAL_REFUND_MAX_CENTS = 1_000_000;
 
 /**
  * `request_id` is chosen by the client: it becomes the id of the refund request (the SQL function recomputes this very payload, so the request must be

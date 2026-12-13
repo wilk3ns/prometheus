@@ -6,6 +6,7 @@ import { KyselySettlementAdmin, ObligationWriter } from '../src/modules/commerce
 import { auditCountOf, auditText, openRouteHarness, type RouteHarness } from './support/admin-route-it.js';
 import { Fixtures, hex64 } from './support/money-fixtures.js';
 import { fileClock, retireStateSince } from './support/it-isolation.js';
+import { ENSURE_TESTKIT_CREATOR_SQL, TESTKIT_CREATOR } from './support/refund-release.js';
 import { restoreRolePermissions } from './support/step-up-it.js';
 
 /**
@@ -370,9 +371,10 @@ describe('[T6-M-C3][M2/M6] POST /orders/:id/resolve-sibling-hold and POST /settl
       const pi = `pi_it_${randomUUID().replaceAll('-', '')}`;
       const order = fx.order({ pi });
       q(
-        `INSERT INTO commerce.refund_approval_request (id, group_key, category, order_id, amount_eur_cents) VALUES ('${reqId}', 'ops:${reqId}', 'OPS_MANUAL', '${order}', 5000);
+        `${ENSURE_TESTKIT_CREATOR_SQL};
+         INSERT INTO commerce.refund_approval_request (id, group_key, category, order_id, amount_eur_cents, created_by_admin_id) VALUES ('${reqId}', 'ops:${reqId}', 'OPS_MANUAL', '${order}', 5000, '${TESTKIT_CREATOR}');
          INSERT INTO commerce.settlement_obligation (id, dedupe_key, kind, order_id, payment_intent_id, amount_eur_cents, reason_code, status, refund_approval_request_id)
-           VALUES ('${legId}', 'refund:fx:${legId}', 'PARTIAL_REFUND', '${order}', '${pi}', 5000, 'TEST', 'AWAITING_APPROVAL', '${reqId}')`,
+           VALUES ('${legId}', 'refund:fx:${legId}', 'PARTIAL_REFUND', '${order}', '${pi}', 5000, 'GOODWILL_DELAY', 'AWAITING_APPROVAL', '${reqId}')`,
       );
       const blocked = await call('SUPER_ADMIN', legId, payload(legId));
       expect(blocked.status, JSON.stringify(blocked.body)).toBe(409);

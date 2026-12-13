@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import { FUNNEL_STEPS, TelemetryEventName } from '@prometheus/contracts';
 import type { TxScope } from '@prometheus/db';
-import { FUNNEL_WATERFALL_STEPS } from '../src/modules/tel/index.js';
+import {
+  FUNNEL_WATERFALL_STEPS,
+  SERVER_EVENT_NAMES,
+  TelemetryRejectedError,
+  assertClientAuthority,
+} from '../src/modules/tel/index.js';
 import {
   KILLERS_TOP_N,
   buildWaterfall,
@@ -25,16 +31,64 @@ const cell = (day: string, stepKey: string, actors: number | null): ExposedFunne
   distinctActors: actors,
 });
 
-describe('[T6-M-C3][M8] the shipped step tuple', () => {
-  it('has nine ordered steps and invents no event name (docs/12 gap): all unmapped, so nothing is derived', () => {
-    expect(FUNNEL_WATERFALL_STEPS.map((s) => s.ordinal)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
-    expect(FUNNEL_WATERFALL_STEPS.every((s) => s.eventName === null)).toBe(true);
-    const cells = [cell('2026-12-01', 'landing_view', 50)];
-    expect(buildWaterfall(cells, FUNNEL_WATERFALL_STEPS)).toEqual({
+describe('[T7-M-0.1][M8] the shipped step tuple (COMM-ARCH-T7-RULINGS section 2)', () => {
+  it('has the nine ordered steps with the ruled event names; every step is mapped, so a funnel row derives a cell', () => {
+    expect(FUNNEL_WATERFALL_STEPS.map((s) => [s.ordinal, s.eventName])).toEqual([
+      [1, 'landing_engaged_10s'],
+      [2, 'account_registered'],
+      [3, 'intake_started'],
+      [4, 'intake_completed'],
+      [5, 'match_shortlisted'],
+      [6, 'checkout_started'],
+      [7, 'order_paid'],
+      [8, 'stage6_pack_ready'],
+      [9, 'portal_submitted'],
+    ]);
+    const cells = [
+      cell('2026-12-01', 'landing_engaged_10s', 50),
+      cell('2026-12-01', 'account_registered', 20),
+    ];
+    const w = buildWaterfall(cells, FUNNEL_WATERFALL_STEPS);
+    expect(w.unmappedOrdinals).toEqual([]);
+    expect(w.cells.find((c) => c.ordinal === 2)).toMatchObject({
+      distinctActors: 20,
+      retentionFromPrevPct: 40,
+    });
+    // CONTROL (the T6 state): with no names, nothing is derived
+    const unmapped = FUNNEL_WATERFALL_STEPS.map((s) => ({ ordinal: s.ordinal, eventName: null }));
+    expect(buildWaterfall(cells, unmapped)).toEqual({
       cells: [],
       unmappedOrdinals: [1, 2, 3, 4, 5, 6, 7, 8, 9],
     });
-    expect(topKillers(cells, FUNNEL_WATERFALL_STEPS)).toEqual({ killers: [], partial: false });
+    expect(topKillers(cells, FUNNEL_WATERFALL_STEPS).killers.length).toBeGreaterThan(0);
+  });
+
+  it('exactly six of the nine are server-authoritative, and exactly those six are refused from a client', () => {
+    const server = FUNNEL_STEPS.filter((s) => s.authority === 'SERVER_AUTHORITATIVE').map((s) => s.eventName);
+    expect(server).toEqual([
+      'account_registered',
+      'intake_completed',
+      'match_shortlisted',
+      'order_paid',
+      'stage6_pack_ready',
+      'portal_submitted',
+    ]);
+    for (const name of server) expect(SERVER_EVENT_NAMES.has(name), name).toBe(true);
+    for (const s of FUNNEL_STEPS.filter((x) => x.authority === 'CLIENT'))
+      expect(SERVER_EVENT_NAMES.has(s.eventName), s.eventName).toBe(false);
+    const batch = (name: string) => ({
+      session_id: '0c7f2c9e-7e0e-4a38-9a3b-1b6b2a3c4d5e',
+      events: [{ event_id: '1c7f2c9e-7e0e-4a38-9a3b-1b6b2a3c4d5e', name }],
+    });
+    for (const name of server)
+      expect(() => assertClientAuthority(batch(name)), name).toThrow(TelemetryRejectedError);
+    for (const s of FUNNEL_STEPS.filter((x) => x.authority === 'CLIENT'))
+      expect(() => assertClientAuthority(batch(s.eventName)), s.eventName).not.toThrow();
+  });
+
+  it('every funnel name is a valid telemetry event name', () => {
+    for (const s of FUNNEL_STEPS)
+      expect(TelemetryEventName.safeParse(s.eventName).success, s.eventName).toBe(true);
   });
 });
 

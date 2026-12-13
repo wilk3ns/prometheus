@@ -1,4 +1,4 @@
-import type { CreditType, Locale } from '@prometheus/contracts';
+import { partnerPayoutCents, type CreditType, type Locale } from '@prometheus/contracts';
 import { COPY_SOURCE, copyText, isLocale, renderCopy } from '@prometheus/copy';
 import type { PaymentFacts } from '@prometheus/infra-ports';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
@@ -66,6 +66,8 @@ export type PaidOutcome =
       readonly reason: string;
       /** Applications created by this commit: the caller starts their Blueprint resolution AFTER the commit. */
       readonly startedApplications: readonly string[];
+      /** The applicant whose payment this commit settled as PAID (funnel step 7); `null` for every other settlement. */
+      readonly paidApplicantId: string | null;
     };
 
 /** One named P0 alert per FAIL reason (M-3): a refunded payment is never silent. */
@@ -279,7 +281,7 @@ export class PaidCommitter {
       reason: string,
     ): Promise<PaidOutcome> => {
       if (!(await writer.settleIn(trx, claimed, status, reason))) return { kind: 'FENCE_LOST' };
-      return { kind: 'SETTLED', reason, startedApplications: [] };
+      return { kind: 'SETTLED', reason, startedApplications: [], paidApplicantId: null };
     };
     switch (d.kind) {
       case 'TRANSIENT':
@@ -370,7 +372,12 @@ export class PaidCommitter {
         const started = await this.commitPaid(trx, order, facts, subject);
         if (!(await writer.settleIn(trx, claimed, 'SUCCEEDED', d.late ? 'PAID_LATE' : 'PAID')))
           return { kind: 'FENCE_LOST' };
-        return { kind: 'SETTLED', reason: d.late ? 'PAID_LATE' : 'PAID', startedApplications: started };
+        return {
+          kind: 'SETTLED',
+          reason: d.late ? 'PAID_LATE' : 'PAID',
+          startedApplications: started,
+          paidApplicantId: order.applicantId,
+        };
       }
     }
   }
@@ -471,7 +478,15 @@ export class PaidCommitter {
         })),
       );
       if (order.promoCode !== null && !order.foundingBetaApplied) {
-        await this.rewardIn(trx, order.id, order.promoCode, applicantId, order.seasonCode, active.length);
+        await this.rewardIn(
+          trx,
+          order.id,
+          order.promoCode,
+          applicantId,
+          order.seasonCode,
+          active.length,
+          order.listSubtotal,
+        );
       }
       await this.mintPeerCodeIn(trx, applicantId);
     }
@@ -667,6 +682,7 @@ export class PaidCommitter {
     refereeId: string,
     seasonCode: string,
     itemCount: number,
+    listSubtotal: bigint,
   ): Promise<void> {
     const { ids } = this.deps;
     const promo = await loadPromo(trx, code);
@@ -696,6 +712,12 @@ export class PaidCommitter {
       return;
     }
     if (promo.partnerBountyCents === null || promo.beneficiaryRef === null) return;
+    // U-6: min(bounty, EUR 15) unless the order meets CFO Guard 1 (the 0025 insert trigger refuses anything else)
+    const payoutCents = partnerPayoutCents({
+      bountyCents: Number(promo.partnerBountyCents),
+      activeItems: itemCount,
+      listSubtotalCents: Number(listSubtotal),
+    });
     const payoutId = ids.next();
     const inserted = await trx
       .insertInto('commerce.cac_payout')
@@ -704,7 +726,7 @@ export class PaidCommitter {
         referee_order_id: orderId,
         beneficiary_kind: promo.kind,
         beneficiary_ref: promo.beneficiaryRef,
-        amount_eur_cents: promo.partnerBountyCents.toString(),
+        amount_eur_cents: payoutCents.toString(),
       })
       .onConflict((oc) => oc.column('referee_order_id').doNothing())
       .returning('id')

@@ -8,6 +8,7 @@ import { sql } from 'kysely';
 import {
   KyselyBreakerInputs,
   KyselyBreakerState,
+  IncidentPaidFlagReaudit,
   KyselyCb04Quarantine,
   Wf15,
   evaluateCb04,
@@ -44,6 +45,7 @@ const GREEN: BreakerInputsPort = {
   cb02: () => Promise.resolve({ attempts72h: 0, approved72h: 0, failingBins: [] }),
   cb03: () => Promise.resolve({ channels: [] }),
   cb04: () => Promise.resolve({ specs: [] }),
+  cb04PaidFlags: () => Promise.resolve([]),
   cb05: () => Promise.resolve({ retainedGrossEurCents: { AZ: 0, UA: 0 }, marketsWithoutVatTin: [] }),
   cb06: () => Promise.resolve({ orders30d: 0, chargebacks30d: 0, paidOrdersLifetime: 1000 }),
 };
@@ -344,6 +346,7 @@ describe('[T6-M-C3][WF-15] breakers over the real database', () => {
         },
         breakers: new KyselyBreakerState(db),
         quarantine,
+        reaudit: new IncidentPaidFlagReaudit(sink()),
         incidents: sink(),
         rateLimit: allowAllLimiter,
         uahPerEur: null,
@@ -514,6 +517,7 @@ describe('[T6-M-C3][WF-15] breakers over the real database', () => {
         },
         breakers,
         quarantine: new KyselyCb04Quarantine(db, ids, sink()),
+        reaudit: new IncidentPaidFlagReaudit(sink()),
         incidents: sink(),
         rateLimit: allowAllLimiter,
         uahPerEur: null,

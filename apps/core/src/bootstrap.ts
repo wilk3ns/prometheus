@@ -239,6 +239,19 @@ export async function openCoreRuntime(
     await secrets.getSecret('jwt_es256_private_jwk'),
     () => Math.floor(clock.now().getTime() / 1000),
   );
+  // T6 M-B2: the two engines the counselor reports to; the parent's pay link is bound once commerce exists. Telemetry is wired BEFORE the modules that tell it the funnel steps (T7 M-0.1).
+  const parentOrders = new CommerceParentOrders(() => clock.now());
+  const telemetry = wireTelemetry({
+    db,
+    config,
+    ids,
+    clock,
+    adapters,
+    parents: parentOrders,
+    tokens,
+    identityStore,
+    log,
+  });
   const auth = new AuthService({
     store: identityStore,
     crypto,
@@ -250,6 +263,7 @@ export async function openCoreRuntime(
     ids,
     clock,
     appPublicOrigin: config.appPublicOrigin,
+    events: telemetry.serverEvents,
   });
   // durable voice workflows are registered before DBOS launches (DBOS requirement)
   const meter = new VoiceMeter(intakeStore, adapters.voice, log);
@@ -266,8 +280,6 @@ export async function openCoreRuntime(
     config.publicBaseDomain,
     () => clock.now().getTime(),
   );
-  // T6 M-B2: the two engines the counselor reports to; the parent's pay link is bound once commerce exists
-  const parentOrders = new CommerceParentOrders(() => clock.now());
   const feedback = await wireFeedback({
     db,
     ids,
@@ -275,17 +287,6 @@ export async function openCoreRuntime(
     adapters,
     parents: parentOrders,
     seasonCode: config.commerce.seasonCode,
-  });
-  const telemetry = wireTelemetry({
-    db,
-    config,
-    ids,
-    clock,
-    adapters,
-    parents: parentOrders,
-    tokens,
-    identityStore,
-    log,
   });
   const counselor = await wireCounselor({
     db,
@@ -329,6 +330,7 @@ export async function openCoreRuntime(
     incidents,
     ipRef: (ip) => crypto.opaqueRef('pay-ip', ip),
     log,
+    events: telemetry.serverEvents,
     wireApps: (ineligibility, digester, commerceFacing) =>
       wireApps({
         db,
@@ -342,6 +344,7 @@ export async function openCoreRuntime(
         outbox: noticeOutbox,
         incidents,
         pushPortalCheck: (input) => msg.reminderMute.pushPortalCheck(input),
+        events: telemetry.serverEvents,
         log,
         ...(options.blueprintTuning === undefined ? {} : { tuning: options.blueprintTuning }),
         ...(adapters.blueprintCache === undefined || cacheEpoch === undefined
@@ -396,6 +399,7 @@ export async function openCoreRuntime(
     log,
   });
   const intake = new IntakeService({
+    events: telemetry.serverEvents,
     replyGuard: new ClaimReplyGuard(officialHosts),
     store: intakeStore,
     chat: new RouterIntakeChat(router),
@@ -463,7 +467,7 @@ export async function openCoreRuntime(
     profile,
     intake,
     webhooks,
-    matches: new PersistedMatchesService(new KyselyPersistedMatches(db)),
+    matches: new PersistedMatchesService(new KyselyPersistedMatches(db), telemetry.serverEvents),
     tokens,
     identityStore,
     idempotencyStore,

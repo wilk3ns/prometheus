@@ -25,7 +25,7 @@ describe('[T6-M-C3][M2/M6] POST /orders/:id/refund, /promos, /orders/:id/pii-red
     request_id: randomUUID(),
     order_id: orderId,
     amount_eur_cents: 5_000,
-    reason_code: 'SERVICE_FAILURE',
+    reason_code: 'TECH_FAILURE_VOICE_OR_VAULT',
     ...over,
   });
   const requestRow = (id: string): string =>
@@ -97,13 +97,13 @@ describe('[T6-M-C3][M2/M6] POST /orders/:id/refund, /promos, /orders/:id/pii-red
       const applicant = fx.applicant();
       const order = fx.order({ applicantId: applicant });
       q(`UPDATE commerce."order" SET payer_email = 'canary.payer@example.test' WHERE id = '${order}'`);
-      const p = refundPayload(order, { reason_code: 'GOODWILL' });
+      const p = refundPayload(order, { reason_code: 'GOODWILL_DELAY' });
       expect(
         (await h.signed('SUPER_ADMIN', 'POST', `${base}/orders/${order}/refund`, 'MANUAL_REFUND_REQUEST', p))
           .status,
       ).toBe(201);
       const audit = auditText('MANUAL_REFUND_REQUEST', String(p['request_id']));
-      expect(audit).toContain('"reason_code": "GOODWILL"');
+      expect(audit).toContain('"reason_code": "GOODWILL_DELAY"');
       expect(audit).toContain('"request_status": "APPROVED"');
       expect(audit).toContain('"self_approved": true');
       for (const pii of ['canary.payer', 'example.test', applicant, order])
@@ -159,6 +159,101 @@ describe('[T6-M-C3][M2/M6] POST /orders/:id/refund, /promos, /orders/:id/pii-red
       expect(requestRow(String(over['request_id']))).toBe('APPROVED|SUPER_ADMIN|15000');
     });
 
+    it('[T7 U-7] the role ceilings bind whatever the personal cap: OPS_MANAGER (cap EUR 10,000) approves itself at EUR 150 and QUEUES one cent over; SUPER_ADMIN at EUR 500 and one cent over; EUR 1,000 is the most one request may name', async () => {
+      const o = h.admin('OPS_MANAGER');
+      q(`UPDATE ops.admin_user SET refund_cap_eur_cents = 1000000 WHERE id = '${o.id}'`);
+      const post = (role: 'OPS_MANAGER' | 'SUPER_ADMIN', order: string, cents: number) => {
+        const p = refundPayload(order, { amount_eur_cents: cents });
+        return h
+          .signed(role, 'POST', `${base}/orders/${order}/refund`, 'MANUAL_REFUND_REQUEST', p)
+          .then((res) => ({ res, id: String(p['request_id']) }));
+      };
+      const big = fx.order({ grossCents: 400_000 });
+      const a = await post('OPS_MANAGER', big, 15_000);
+      expect(a.res.body['status'], JSON.stringify(a.res.body)).toBe('APPROVED');
+      const b = await post('OPS_MANAGER', big, 15_001);
+      expect(b.res.body).toMatchObject({ status: 'PENDING_APPROVAL', queued_reason: 'CAP_EXCEEDED' });
+      expect(requestRow(b.id)).toBe('PENDING_APPROVAL|-|15001');
+      const c = await post('SUPER_ADMIN', big, 50_000);
+      expect(c.res.body['status'], JSON.stringify(c.res.body)).toBe('APPROVED');
+      const d = await post('SUPER_ADMIN', fx.order({ grossCents: 400_000 }), 50_001);
+      expect(d.res.body).toMatchObject({ status: 'PENDING_APPROVAL', queued_reason: 'CAP_EXCEEDED' });
+      expect(legRows(d.id)).toBe('PARTIAL_REFUND|AWAITING_APPROVAL|50001');
+      expect(ticketCount(d.id)).toBe(1);
+      // the founder cannot approve a request it created itself (approver <> creator): REFUND_APPROVER_IS_CREATOR
+      const own = await h.signed(
+        'SUPER_ADMIN',
+        'POST',
+        `${base}/refund-requests/${d.id}/approve`,
+        'REFUND_APPROVE',
+        { request_id: d.id, group_key: `ops:${d.id}`, amount_eur_cents: 50_001 },
+      );
+      expect(own.status, JSON.stringify(own.body)).toBe(403);
+      expect(requestRow(d.id)).toBe('PENDING_APPROVAL|-|50001');
+      // CONTROL: another admin whose personal cap covers it approves the very same request
+      const second = await h.signed(
+        'OPS_MANAGER',
+        'POST',
+        `${base}/refund-requests/${d.id}/approve`,
+        'REFUND_APPROVE',
+        { request_id: d.id, group_key: `ops:${d.id}`, amount_eur_cents: 50_001 },
+      );
+      expect(second.status, JSON.stringify(second.body)).toBe(200);
+      expect(requestRow(d.id)).toBe('APPROVED|OPS_MANAGER|50001');
+    });
+
+    it('[T7 U-7] the cumulative staff refunds of an order stop at min(card-paid, EUR 1,000): the request that would pass it is 409 ORDER_MANUAL_CAP_EXCEEDED and leaves nothing; the same amount on a fresh order is the control', async () => {
+      const order = fx.order({ grossCents: 250_000 });
+      const first = refundPayload(order, { amount_eur_cents: 60_000 });
+      expect(
+        (
+          await h.signed(
+            'SUPER_ADMIN',
+            'POST',
+            `${base}/orders/${order}/refund`,
+            'MANUAL_REFUND_REQUEST',
+            first,
+          )
+        ).status,
+      ).toBe(201);
+      const over = refundPayload(order, { amount_eur_cents: 40_001 });
+      const refused = await h.signed(
+        'SUPER_ADMIN',
+        'POST',
+        `${base}/orders/${order}/refund`,
+        'MANUAL_REFUND_REQUEST',
+        over,
+      );
+      expect(refused.status, JSON.stringify(refused.body)).toBe(409);
+      expect(refused.body).toMatchObject({ detail: 'ORDER_MANUAL_CAP_EXCEEDED' });
+      expect(requestRow(String(over['request_id']))).toBe('none');
+      const exact = refundPayload(order, { amount_eur_cents: 40_000 });
+      expect(
+        (
+          await h.signed(
+            'SUPER_ADMIN',
+            'POST',
+            `${base}/orders/${order}/refund`,
+            'MANUAL_REFUND_REQUEST',
+            exact,
+          )
+        ).status,
+      ).toBe(201);
+      const fresh = fx.order({ grossCents: 250_000 });
+      const control = refundPayload(fresh, { amount_eur_cents: 40_001 });
+      expect(
+        (
+          await h.signed(
+            'SUPER_ADMIN',
+            'POST',
+            `${base}/orders/${fresh}/refund`,
+            'MANUAL_REFUND_REQUEST',
+            control,
+          )
+        ).status,
+      ).toBe(201);
+    });
+
     it('STUDENT_SUPPORT is request-only: its request QUEUES (ROLE_REQUEST_ONLY) even for EUR 1; FINANCE_ANALYST and WIKI_EDITOR are 403 before the body is read', async () => {
       const order = fx.order();
       const p = refundPayload(order, { amount_eur_cents: 100 });
@@ -191,7 +286,7 @@ describe('[T6-M-C3][M2/M6] POST /orders/:id/refund, /promos, /orders/:id/pii-red
       const before = unconsumedStepUps(h.admin('SUPER_ADMIN').id, 'MANUAL_REFUND_REQUEST');
       const attempts: Record<string, unknown>[] = [
         { ...signed, amount_eur_cents: 90_000 },
-        { ...signed, reason_code: 'GOODWILL' },
+        { ...signed, reason_code: 'GOODWILL_DELAY' },
         { ...signed, request_id: randomUUID() },
       ];
       for (const tampered of attempts) {

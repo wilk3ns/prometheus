@@ -1,5 +1,5 @@
 import { ApiError } from '@prometheus/contracts';
-import type { VaultBlobStorePort } from '@prometheus/infra-ports';
+import type { ServerEventPort, VaultBlobStorePort } from '@prometheus/infra-ports';
 import type {
   ApplicationRecord,
   ChecklistLine,
@@ -27,6 +27,8 @@ export interface Stage6Deps {
   /** Absent when the document pipeline is not composed: downloads are then `null`, state transitions still work. */
   readonly blobs: VaultBlobStorePort | undefined;
   readonly now: () => Date;
+  /** Funnel steps 8 (`stage6_pack_ready`) and 9 (`portal_submitted`): told AFTER the commit. Absent in compositions that run no analytics. */
+  readonly events?: ServerEventPort;
 }
 
 /**
@@ -60,6 +62,7 @@ export class Stage6Service {
       case 'CHECKLIST_OPEN':
         throw new ApiError('STATE_CONFLICT', `${r.open} mandatory documents are not validated`);
       case 'LOCKED':
+        this.d.events?.emit(applicantId, 'stage6_pack_ready');
         return {
           application_id: id,
           swap_locked_at: r.swapLockedAt.toISOString(),
@@ -98,6 +101,7 @@ export class Stage6Service {
       case 'RECEIPT_NOT_FOUND':
         throw new ApiError('NOT_FOUND', 'receipt document');
       case 'SUBMITTED':
+        this.d.events?.emit(applicantId, 'portal_submitted');
         return {
           application_id: id,
           status: 'SUBMITTED',

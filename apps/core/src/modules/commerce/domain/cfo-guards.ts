@@ -1,3 +1,5 @@
+import { payoutTierOf } from '@prometheus/contracts';
+
 /**
  * The CFO's two `WF-09` guards (ENG-T5 section 3.3, pure): the referral reward of an initial order stays earned only while
  * the order still stands at the Beta minimum (2 applications and EUR 115 of origin-catalogue list price).
@@ -76,18 +78,34 @@ export const isUnresolved = (h: LineageHead): boolean =>
  */
 export const listBasis = (h: LineageHead): bigint => h.unitPriceCents;
 
-function standsAtMinimum(heads: readonly LineageHead[]): boolean {
+/**
+ * What a reward needs from the order to stay earned (finance U-6, 2026-12-13): `GUARD_1` is the Beta minimum above (2 applications, EUR 115); `SINGLE_ITEM` is the
+ * rule of a partner payout of at most EUR 15 (`payoutTierOf`), which stays earned while at least ONE lineage is not refunded to the card.
+ */
+export type GuardBasis = 'GUARD_1' | 'SINGLE_ITEM';
+
+export const guardBasisOfPayout = (payoutCents: number): GuardBasis =>
+  payoutTierOf(payoutCents) === 'SINGLE_ITEM' ? 'SINGLE_ITEM' : 'GUARD_1';
+
+function standsAtMinimum(heads: readonly LineageHead[], basis: GuardBasis): boolean {
+  if (basis === 'SINGLE_ITEM') return heads.length >= 1;
   return (
     heads.length >= CFO_MIN_APPLICATIONS && heads.reduce((a, h) => a + listBasis(h), 0n) >= CFO_MIN_LIST_CENTS
   );
 }
 
 /** Guard 1: true when the retained lineages no longer reach the minimum (the unvested rewards are clawed back). */
-export function guard1Violated(heads: readonly LineageHead[]): boolean {
-  return !standsAtMinimum(heads.filter((h) => !isCardRefunding(h)));
+export function guard1Violated(heads: readonly LineageHead[], basis: GuardBasis = 'GUARD_1'): boolean {
+  return !standsAtMinimum(
+    heads.filter((h) => !isCardRefunding(h)),
+    basis,
+  );
 }
 
 /** Guard 2: true when counting unresolved lineages away would drop the order below the minimum (re-arm, do not vest). */
-export function guard2Violated(heads: readonly LineageHead[]): boolean {
-  return !standsAtMinimum(heads.filter((h) => !isCardRefunding(h) && !isUnresolved(h)));
+export function guard2Violated(heads: readonly LineageHead[], basis: GuardBasis = 'GUARD_1'): boolean {
+  return !standsAtMinimum(
+    heads.filter((h) => !isCardRefunding(h) && !isUnresolved(h)),
+    basis,
+  );
 }

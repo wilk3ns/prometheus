@@ -12,6 +12,15 @@ export const ENSURE_TESTKIT_APPROVER_SQL = `INSERT INTO ops.admin_user (id, emai
   VALUES ('${TESTKIT_APPROVER}', 'testkit.approver@example.test', 'Testkit approver', 'SUPER_ADMIN') ON CONFLICT (id) DO NOTHING`;
 
 /**
+ * The staff member a seeded OPS_MANUAL request names as its creator (0025: a staff refund always has one, and its queued approval is never by that admin). It is NOT the
+ * testkit approver, so the fixture's release is a genuine second-approver decision.
+ */
+export const TESTKIT_CREATOR = '00000000-0000-4000-8000-0000000000a2';
+
+export const ENSURE_TESTKIT_CREATOR_SQL = `INSERT INTO ops.admin_user (id, email, display_name, role)
+  VALUES ('${TESTKIT_CREATOR}', 'testkit.creator@example.test', 'Testkit creator', 'STUDENT_SUPPORT') ON CONFLICT (id) DO NOTHING`;
+
+/**
  * plpgsql for the body of a loop over `commerce.refund_approval_request` rows named `r` (columns `id`, `group_key`, `amount_eur_cents`): records
  * the consumed challenge bound to the request, then releases it.
  */

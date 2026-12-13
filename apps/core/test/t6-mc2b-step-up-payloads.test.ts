@@ -47,7 +47,7 @@ const FIXTURES: Readonly<Record<StepUpActionName, Record<string, unknown>>> = {
     request_id: UUID,
     order_id: UUID2,
     amount_eur_cents: 5000,
-    reason_code: 'SERVICE_FAILURE',
+    reason_code: 'TECH_FAILURE_VOICE_OR_VAULT',
   },
   SIBLING_CARD_OVERRIDE: { order_id: UUID, reason: 'checked with both families by phone, siblings' },
   PROMO_MINT: {

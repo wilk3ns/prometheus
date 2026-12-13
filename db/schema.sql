@@ -334,14 +334,16 @@ END $_$;
 CREATE FUNCTION commerce.api_self_approve_manual_refund(p_request_id uuid, p_admin_user_id uuid, p_challenge_sha character, p_reason_code text) RETURNS TABLE(obligation_id uuid, newly_approved boolean)
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
-    AS $_$
+    AS $$
 DECLARE v_req commerce.refund_approval_request%ROWTYPE;
 BEGIN
-  IF p_reason_code IS NULL OR p_reason_code !~ '^[A-Z][A-Z0-9_]{2,63}$' THEN
+  IF p_reason_code IS NULL OR p_reason_code NOT IN ('GOODWILL_DELAY', 'DUPLICATE_CHARGE', 'TECH_FAILURE_VOICE_OR_VAULT', 'WIKI_ERROR_POST_PAY',
+                                                    'OPS_ESCALATION_APPROVED', 'LEGAL_WITHDRAWAL') THEN
     RAISE EXCEPTION 'MANUAL_REFUND_REASON_INVALID' USING ERRCODE = '22023'; END IF;
   SELECT * INTO v_req FROM commerce.refund_approval_request r WHERE r.id = p_request_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'REFUND_REQUEST_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
   IF v_req.category <> 'OPS_MANUAL' OR v_req.status <> 'PENDING_APPROVAL' OR v_req.created_at <> pg_catalog.now()
+     OR v_req.created_by_admin_id IS DISTINCT FROM p_admin_user_id
      OR NOT EXISTS (SELECT 1 FROM commerce.settlement_obligation s WHERE s.refund_approval_request_id = v_req.id) THEN
     RAISE EXCEPTION 'MANUAL_REFUND_SELF_APPROVAL_INVALID' USING ERRCODE = '42501'; END IF;
   RETURN QUERY SELECT c.obligation_id, c.newly_approved FROM commerce.refund_approve_core(v_req.id, p_admin_user_id, p_challenge_sha,
@@ -350,7 +352,7 @@ BEGIN
       '{"amount_eur_cents":%s,"order_id":%s,"reason_code":%s,"request_id":%s}',
       v_req.amount_eur_cents::text, pg_catalog.to_json(v_req.order_id::text)::text,
       pg_catalog.to_json(p_reason_code)::text, pg_catalog.to_json(v_req.id::text)::text), 'UTF8')), 'hex')) c;
-END $_$;
+END $$;
 
 
 --
@@ -435,6 +437,26 @@ BEGIN
        (OLD.status = 'PENDING_VEST' AND NEW.status IN ('APPROVED', 'CLAWED_BACK'))
     OR (OLD.status = 'APPROVED' AND NEW.status = 'PAID')) THEN
     RAISE EXCEPTION 'CAC_PAYOUT_TRANSITION_FORBIDDEN: % -> %', OLD.status, NEW.status USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END $$;
+
+
+--
+-- Name: cac_payout_guard_tier(); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.cac_payout_guard_tier() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_list bigint; v_items bigint;
+BEGIN
+  IF NEW.amount_eur_cents > 1500 THEN
+    SELECT o.list_subtotal_eur_cents INTO v_list FROM commerce."order" o WHERE o.id = NEW.referee_order_id;
+    SELECT pg_catalog.count(*) INTO v_items FROM commerce.order_item i WHERE i.order_id = NEW.referee_order_id AND i.item_status = 'ACTIVE';
+    IF v_list IS NULL OR v_list < 11500 OR v_items < 2 THEN
+      RAISE EXCEPTION 'CAC_PAYOUT_ABOVE_SINGLE_ITEM_TIER' USING ERRCODE = '23514'; END IF;
   END IF;
   RETURN NEW;
 END $$;
@@ -895,6 +917,46 @@ END $$;
 
 
 --
+-- Name: guard_manual_refund_leg_reason(); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.guard_manual_refund_leg_reason() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NEW.refund_approval_request_id IS NOT NULL
+     AND EXISTS (SELECT 1 FROM commerce.refund_approval_request r WHERE r.id = NEW.refund_approval_request_id AND r.category = 'OPS_MANUAL')
+     AND NEW.reason_code NOT IN ('GOODWILL_DELAY', 'DUPLICATE_CHARGE', 'TECH_FAILURE_VOICE_OR_VAULT', 'WIKI_ERROR_POST_PAY',
+                                 'OPS_ESCALATION_APPROVED', 'LEGAL_WITHDRAWAL') THEN
+    RAISE EXCEPTION 'MANUAL_REFUND_REASON_INVALID: %', NEW.reason_code USING ERRCODE = '23514'; END IF;
+  RETURN NEW;
+END $$;
+
+
+--
+-- Name: guard_manual_refund_order_cap(); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.guard_manual_refund_order_cap() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_gross bigint; v_prior bigint;
+BEGIN
+  IF NEW.category = 'OPS_MANUAL' THEN
+    SELECT o.gross_eur_cents INTO v_gross FROM commerce."order" o WHERE o.id = NEW.order_id;
+    SELECT coalesce(pg_catalog.sum(r.amount_eur_cents), 0)::bigint INTO v_prior
+      FROM commerce.refund_approval_request r WHERE r.order_id = NEW.order_id AND r.category = 'OPS_MANUAL';
+    IF v_gross IS NULL OR NEW.amount_eur_cents IS NULL
+       OR v_prior + NEW.amount_eur_cents > LEAST(v_gross, 100000::bigint) THEN
+      RAISE EXCEPTION 'MANUAL_REFUND_ORDER_CAP_EXCEEDED' USING ERRCODE = '23514'; END IF;
+  END IF;
+  RETURN NEW;
+END $$;
+
+
+--
 -- Name: guard_obligation_ops_resolution(); Type: FUNCTION; Schema: commerce; Owner: -
 --
 
@@ -1081,6 +1143,17 @@ CREATE FUNCTION commerce.lock_refund_request(p_request_id uuid) RETURNS TABLE(re
 
 
 --
+-- Name: manual_refund_self_approve_ceiling(text); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.manual_refund_self_approve_ceiling(p_role text) RETURNS bigint
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT CASE p_role WHEN 'OPS_MANAGER' THEN 15000::bigint WHEN 'SUPER_ADMIN' THEN 50000::bigint ELSE 0::bigint END $$;
+
+
+--
 -- Name: ops_enqueue_mail(uuid, text); Type: FUNCTION; Schema: commerce; Owner: -
 --
 
@@ -1147,7 +1220,7 @@ CREATE FUNCTION commerce.refund_approve_core(p_request_id uuid, p_admin_user_id 
     LANGUAGE plpgsql
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
-DECLARE v_req commerce.refund_approval_request%ROWTYPE; v_admin ops.admin_user%ROWTYPE;
+DECLARE v_req commerce.refund_approval_request%ROWTYPE; v_admin ops.admin_user%ROWTYPE; v_ceiling bigint; v_cap bigint;
 BEGIN
   SELECT * INTO v_req FROM commerce.refund_approval_request r WHERE r.id = p_request_id FOR UPDATE;
   IF NOT FOUND OR v_req.status <> 'PENDING_APPROVAL'
@@ -1157,11 +1230,23 @@ BEGIN
   SELECT * INTO v_admin FROM ops.admin_user u WHERE u.id = p_admin_user_id;
   IF NOT FOUND OR v_admin.status <> 'ACTIVE' OR NOT ops.role_may(v_admin.role, 'REFUND_APPROVE') THEN
     RAISE EXCEPTION 'REFUND_APPROVER_ROLE' USING ERRCODE = '42501'; END IF;
-  IF v_admin.role <> 'SUPER_ADMIN' AND (v_req.amount_eur_cents IS NULL
-       OR v_req.amount_eur_cents > coalesce(v_admin.refund_cap_eur_cents, 0)
+  IF p_action = 'MANUAL_REFUND_REQUEST' THEN
+    -- U-7 self-approval: only the creator, only within LEAST(personal cap, role ceiling); a SUPER_ADMIN without a personal cap is bounded by its ceiling alone
+    v_ceiling := commerce.manual_refund_self_approve_ceiling(v_admin.role);
+    v_cap := LEAST(coalesce(v_admin.refund_cap_eur_cents, CASE WHEN v_admin.role = 'SUPER_ADMIN' THEN v_ceiling ELSE 0 END), v_ceiling);
+    IF v_req.created_by_admin_id IS DISTINCT FROM p_admin_user_id OR v_req.amount_eur_cents IS NULL OR v_req.amount_eur_cents > v_cap
        OR EXISTS (SELECT 1 FROM commerce.settlement_obligation s
-                   WHERE s.refund_approval_request_id = p_request_id AND s.kind = 'FULL_REFUND')) THEN
-    RAISE EXCEPTION 'REFUND_APPROVAL_CAP_EXCEEDED' USING ERRCODE = '42501'; END IF;
+                   WHERE s.refund_approval_request_id = p_request_id AND s.kind = 'FULL_REFUND') THEN
+      RAISE EXCEPTION 'REFUND_APPROVAL_CAP_EXCEEDED' USING ERRCODE = '42501'; END IF;
+  ELSE
+    IF v_req.category = 'OPS_MANUAL' AND v_req.created_by_admin_id = p_admin_user_id THEN
+      RAISE EXCEPTION 'REFUND_APPROVER_IS_CREATOR' USING ERRCODE = '42501'; END IF;
+    IF v_admin.role <> 'SUPER_ADMIN' AND (v_req.amount_eur_cents IS NULL
+         OR v_req.amount_eur_cents > coalesce(v_admin.refund_cap_eur_cents, 0)
+         OR EXISTS (SELECT 1 FROM commerce.settlement_obligation s
+                     WHERE s.refund_approval_request_id = p_request_id AND s.kind = 'FULL_REFUND')) THEN
+      RAISE EXCEPTION 'REFUND_APPROVAL_CAP_EXCEEDED' USING ERRCODE = '42501'; END IF;
+  END IF;
   IF NOT EXISTS (SELECT 1 FROM ops.admin_webauthn_challenge c
                   WHERE c.challenge_sha256 = p_challenge_sha AND c.admin_user_id = p_admin_user_id AND c.purpose = 'STEP_UP'
                     AND c.action_type = p_action AND c.payload_sha256 = p_payload_sha AND c.consumed_at = pg_catalog.now()) THEN
@@ -3033,6 +3118,7 @@ CREATE TABLE commerce.refund_approval_request (
     ticket_ref text,
     approved_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    created_by_admin_id uuid,
     CONSTRAINT chk_rar_amount CHECK (((category = 'PAYMENT_INTEGRITY'::text) OR (amount_eur_cents IS NOT NULL))),
     CONSTRAINT chk_rar_decision CHECK ((((status = 'PENDING_APPROVAL'::text) AND (approved_at IS NULL) AND (approved_by_admin_id IS NULL) AND (approver_role IS NULL) AND (step_up_challenge_sha256 IS NULL) AND (approved_by_operator IS NULL) AND (ticket_ref IS NULL)) OR ((status = 'APPROVED'::text) AND (approved_at IS NOT NULL) AND (((approved_by_admin_id IS NOT NULL) AND (approver_role IS NOT NULL) AND (step_up_challenge_sha256 IS NOT NULL) AND (approved_by_operator IS NULL) AND (ticket_ref IS NULL)) OR ((approved_by_operator IS NOT NULL) AND (ticket_ref IS NOT NULL) AND (approved_by_admin_id IS NULL) AND (approver_role IS NULL) AND (step_up_challenge_sha256 IS NULL)))))),
     CONSTRAINT chk_rar_group CHECK ((((category = ANY (ARRAY['SCENARIO_A_BUYER'::text, 'SCENARIO_A_AUTO_14D'::text])) AND (order_item_id IS NOT NULL) AND (group_key = ('item:'::text || (order_item_id)::text))) OR ((category = 'PAYMENT_INTEGRITY'::text) AND (order_item_id IS NULL) AND (group_key ~~ 'pi:%'::text)) OR ((category = 'OPS_MANUAL'::text) AND (group_key = ('ops:'::text || (id)::text))))),
@@ -5586,6 +5672,14 @@ ALTER TABLE ONLY commerce.catalog_price
 
 
 --
+-- Name: refund_approval_request chk_rar_ops_manual_creator; Type: CHECK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE commerce.refund_approval_request
+    ADD CONSTRAINT chk_rar_ops_manual_creator CHECK (((category <> 'OPS_MANUAL'::text) OR (created_by_admin_id IS NOT NULL))) NOT VALID;
+
+
+--
 -- Name: credit_ledger credit_ledger_pkey; Type: CONSTRAINT; Schema: commerce; Owner: -
 --
 
@@ -7667,6 +7761,13 @@ CREATE TRIGGER trg_cac_payout_guard_status BEFORE UPDATE OF status ON commerce.c
 
 
 --
+-- Name: cac_payout trg_cac_payout_guard_tier; Type: TRIGGER; Schema: commerce; Owner: -
+--
+
+CREATE TRIGGER trg_cac_payout_guard_tier BEFORE INSERT ON commerce.cac_payout FOR EACH ROW EXECUTE FUNCTION commerce.cac_payout_guard_tier();
+
+
+--
 -- Name: credit_ledger trg_credit_before_insert; Type: TRIGGER; Schema: commerce; Owner: -
 --
 
@@ -7737,6 +7838,13 @@ CREATE TRIGGER trg_rar_guard BEFORE INSERT OR DELETE OR UPDATE ON commerce.refun
 
 
 --
+-- Name: refund_approval_request trg_rar_manual_refund_order_cap; Type: TRIGGER; Schema: commerce; Owner: -
+--
+
+CREATE TRIGGER trg_rar_manual_refund_order_cap BEFORE INSERT ON commerce.refund_approval_request FOR EACH ROW EXECUTE FUNCTION commerce.guard_manual_refund_order_cap();
+
+
+--
 -- Name: refund_approval_request trg_rar_no_trunc; Type: TRIGGER; Schema: commerce; Owner: -
 --
 
@@ -7755,6 +7863,13 @@ CREATE TRIGGER trg_res_audit_no_mut BEFORE DELETE OR UPDATE ON commerce.settleme
 --
 
 CREATE TRIGGER trg_res_audit_no_trunc BEFORE TRUNCATE ON commerce.settlement_resolution_audit FOR EACH STATEMENT EXECUTE FUNCTION commerce.forbid_audit_mutation();
+
+
+--
+-- Name: settlement_obligation trg_so_manual_refund_reason; Type: TRIGGER; Schema: commerce; Owner: -
+--
+
+CREATE TRIGGER trg_so_manual_refund_reason BEFORE INSERT ON commerce.settlement_obligation FOR EACH ROW EXECUTE FUNCTION commerce.guard_manual_refund_leg_reason();
 
 
 --
@@ -8403,6 +8518,14 @@ ALTER TABLE ONLY commerce.quote
 
 ALTER TABLE ONLY commerce.refund_approval_request
     ADD CONSTRAINT refund_approval_request_approved_by_admin_id_fkey FOREIGN KEY (approved_by_admin_id) REFERENCES ops.admin_user(id);
+
+
+--
+-- Name: refund_approval_request refund_approval_request_created_by_admin_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.refund_approval_request
+    ADD CONSTRAINT refund_approval_request_created_by_admin_id_fkey FOREIGN KEY (created_by_admin_id) REFERENCES ops.admin_user(id);
 
 
 --
@@ -9279,6 +9402,15 @@ GRANT ALL ON FUNCTION commerce.lock_refund_request(p_request_id uuid) TO app_cor
 
 
 --
+-- Name: FUNCTION manual_refund_self_approve_ceiling(p_role text); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.manual_refund_self_approve_ceiling(p_role text) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.manual_refund_self_approve_ceiling(p_role text) TO app_core;
+GRANT ALL ON FUNCTION commerce.manual_refund_self_approve_ceiling(p_role text) TO ops_api;
+
+
+--
 -- Name: FUNCTION ops_enqueue_mail(p_source_obligation_id uuid, p_template text); Type: ACL; Schema: commerce; Owner: -
 --
 
@@ -9907,6 +10039,13 @@ GRANT INSERT(order_item_id) ON TABLE commerce.refund_approval_request TO app_cor
 --
 
 GRANT INSERT(amount_eur_cents) ON TABLE commerce.refund_approval_request TO app_core;
+
+
+--
+-- Name: COLUMN refund_approval_request.created_by_admin_id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(created_by_admin_id) ON TABLE commerce.refund_approval_request TO app_core;
 
 
 --
@@ -11096,3 +11235,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026121000022
 -- 2026121200023
 -- 2026121200024
+-- 2026121400025

@@ -1,5 +1,10 @@
 import { incidentKey, type IncidentSinkPort } from '../../ops/index.js';
-import { REFUND_ERASURE_FOUNDER_MS, REFUND_OVERDUE_MS, REFUND_STALE_MS } from '../domain/refund-approval.js';
+import {
+  REFUND_ERASURE_FOUNDER_MS,
+  REFUND_OVERDUE_MS,
+  REFUND_STALE_MS,
+  SYSTEM_REFUND_SLA_WARN_MS,
+} from '../domain/refund-approval.js';
 import type { RefundWatchStore } from './ports.js';
 
 export interface RefundWatchDeps {
@@ -13,6 +18,7 @@ export interface RefundWatchDeps {
  * deadlines) and keyed so a repeat sweep rolls the digest instead of paging again. Tickets close on approval (in the approval transaction);
  * the erasure tickets also close here, when the block clears.
  *
+ *   >= 40 h unapproved, system-created      -> P1 SYSTEM_REFUND_PENDING_SLA_BREACH (once per request; never for a staff OPS_MANUAL request)
  *   >= 72 h unapproved                       -> P0 REFUND_APPROVAL_OVERDUE
  *   >= 20 d unapproved                       -> P0 REFUND_APPROVAL_STALE_20D (founder)
  *   deletion requested + awaiting leg        -> P0 REFUND_BLOCKS_ERASURE (Art. 12(3) deadline: first request + 1 calendar month, in SQL)
@@ -27,6 +33,15 @@ export class RefundApprovalWatch {
     let raised = 0;
     for (const r of await store.pendingRequests()) {
       const summary = { requestId: r.id, category: r.category, amountCents: r.amountCents };
+      if (r.category !== 'OPS_MANUAL' && r.ageS * 1000 >= SYSTEM_REFUND_SLA_WARN_MS) {
+        await incidents.raise({
+          priority: 'P1',
+          category: 'SYSTEM_REFUND_PENDING_SLA_BREACH',
+          dedupeKey: incidentKey('refund-sla40', r.id),
+          summary: { ...summary, ageS: r.ageS },
+        });
+        raised += 1;
+      }
       if (r.ageS * 1000 >= REFUND_STALE_MS) {
         await incidents.raise({
           priority: 'P0',

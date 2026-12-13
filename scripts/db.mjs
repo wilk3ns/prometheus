@@ -622,6 +622,36 @@ function assertMc3ManualResolution(db) {
     fail('commerce.settlement_obligation.swap_unlocked_at is missing');
 }
 
+/** T7 M-0.1 / 0025: the role ceilings have ONE SQL statement, the staff-refund and payout guards exist, and the creator column is writable by app_core alone. */
+function assertT7Deltas(db) {
+  const fail = (msg) => {
+    throw new Error(`0025 assertion failed: ${msg}`);
+  };
+  if (
+    psql(
+      db,
+      `SELECT commerce.manual_refund_self_approve_ceiling('OPS_MANAGER') || ',' || commerce.manual_refund_self_approve_ceiling('SUPER_ADMIN') || ',' || commerce.manual_refund_self_approve_ceiling('FINANCE_ANALYST')`,
+    ) !== '15000,50000,0'
+  )
+    fail('the self-approval ceilings are not 15000 / 50000 / 0');
+  if (
+    psql(
+      db,
+      `SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND tgname IN ('trg_rar_manual_refund_order_cap', 'trg_so_manual_refund_reason', 'trg_cac_payout_guard_tier')`,
+    ) !== '3'
+  )
+    fail('a staff-refund or payout-tier guard trigger is missing');
+  if (
+    psql(
+      db,
+      `SELECT NOT has_function_privilege('public', 'commerce.manual_refund_self_approve_ceiling(text)'::regprocedure, 'EXECUTE')
+          AND has_column_privilege('app_core', 'commerce.refund_approval_request', 'created_by_admin_id', 'INSERT')
+          AND NOT has_column_privilege('app_core', 'commerce.refund_approval_request', 'created_by_admin_id', 'UPDATE')`,
+    ) !== 't'
+  )
+    fail('created_by_admin_id must be INSERT-only for app_core and the ceiling function closed to PUBLIC');
+}
+
 function assertMc2aHardening(db) {
   const fail = (msg) => {
     throw new Error(`0021 assertion failed: ${msg}`);
@@ -759,9 +789,11 @@ if (command === 'migrate' || command === 'reset-local') {
     assertMc2bCrawlerAdmin(scratch);
     assertMc3AssertionVerdict(scratch);
     assertMc3ManualResolution(scratch);
+    assertT7Deltas(scratch);
     const first = dumpSchema(scratch);
     // each of the newest migrations in turn: its down alone must leave EXACTLY the schema of the migrations before it (compared with a database migrated only that far)
     for (const [label, before, previous] of [
+      ['0025', '2026121400025', '0024'],
       ['0024', '2026121200024', '0023'],
       ['0023', '2026121200023', '0022'],
       ['0022', '2026121000022', '0021'],
@@ -796,7 +828,7 @@ if (command === 'migrate' || command === 'reset-local') {
       throw new Error(
         'the 0017 down did not restore commerce.credit_before_insert_guard / identity.snapshot_quota_tombstone_before_delete byte-for-byte',
       );
-    for (let i = 8; i < migrationCount(); i += 1) rollbackOne(scratch); // 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
+    for (let i = 9; i < migrationCount(); i += 1) rollbackOne(scratch); // 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
     const leftover = psql(
       scratch,
       `SELECT count(*) FROM pg_namespace WHERE nspname IN (${APP_SCHEMAS_SQL}, 'dbos_core') AND nspname <> 'public'`,

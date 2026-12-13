@@ -18,6 +18,11 @@ export const APPROVER_ROLES = ['SUPER_ADMIN', 'OPS_MANAGER', 'FINANCE_ANALYST'] 
 export type ApproverRole = (typeof APPROVER_ROLES)[number];
 
 /** Approve-only (no deny): an unanswered request is escalated mechanically, never closed (TC-21 B-7). */
+/**
+ * Finance U-7 (2026-12-13): a SYSTEM-created refund (anything but a staff `OPS_MANUAL` request) that waits for approval is paged at 40 hours, eight hours before the 48-hour promise
+ * the buyer was given, so a human can still keep it. Once per request.
+ */
+export const SYSTEM_REFUND_SLA_WARN_MS = 40 * 3_600_000;
 export const REFUND_OVERDUE_MS = 72 * 3_600_000;
 export const REFUND_STALE_MS = 20 * 86_400_000;
 /** Art. 12(3) GDPR: the one-month response period; the founder is paged at day 20 (TC-21 B-7). */

@@ -41,6 +41,7 @@ export class ManualRefundService {
         orderId: p.order_id,
         amountCents,
         reasonCode: p.reason_code,
+        createdByAdminId: principal.adminId,
       });
       switch (opened.kind) {
         case 'ORDER_NOT_FOUND':
@@ -60,10 +61,10 @@ export class ManualRefundService {
       }
       const cap = await this.refunds.refundCap(tx.scope, principal.adminId);
       const decision = selfApproval({
-        isSuperAdmin: principal.role === 'SUPER_ADMIN',
+        role: principal.role,
         holdsRefundApprove: principal.capabilities.has('REFUND_APPROVE'),
         amountCents: p.amount_eur_cents,
-        capCents: Number(cap ?? 0n),
+        personalCapCents: cap === null ? null : Number(cap),
       });
       let queuedReason: ManualRefundResult['queued_reason'];
       if (decision === 'SELF') {

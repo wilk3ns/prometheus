@@ -5,8 +5,8 @@ export const COPY_U1 = {
   "source": {
     "path": "communication/2026-11-26-trilingual-copy-pack-u1.md",
     "docId": "COPY-U1-2026-11-26",
-    "status": "FINAL v1.5 — READY FOR packages/copy (107 KEYS: FULL T5 CLOSEOUT & T6 SCENARIO-A EMAIL/ZERO-CASH/REASON LABELS, DOC ISSUES, ESSAY REVIEW, DEADLINES, COUNSELOR AI DISCLOSURE, TG EDGE FIREWALL & STAGE 8 HANDOVER)",
-    "documentSha256": "f673b74d8832a809b7564a359698a1fb785c99a416e1bda1d11557f969750f73"
+    "status": "FINAL v1.6 — READY FOR packages/copy (117 KEYS: FULL T1–T7 REGULATED, TRANSACTIONAL, COMPLIANCE & EDGE-STATE TRILINGUAL PACK)",
+    "documentSha256": "6e0225b6fb263e5536dee50c16c6834395639c4de188328ef48947a8063879ec"
   },
   "entries": {
     "account.delete.blocked_dispute": {
@@ -48,6 +48,19 @@ export const COPY_U1 = {
         "en": "36b9581f3dfaabf87e8c34c4b69fa2b2221283d89caa96230d4b6ae166472518"
       }
     },
+    "account.delete.cancel_button": {
+      "section": "7. Regulated, Compliance & Edge-State Web UI Copy (`T7` Web Surfaces — `auth.gate.*`, `account.*`, `vault.*`, `stage6.*`, `counselor.*`, `footer.*`)",
+      "text": {
+        "az": "Hesabın silinməsini ləğv et",
+        "ru": "Отменить удаление аккаунта",
+        "en": "Cancel account deletion"
+      },
+      "sha256": {
+        "az": "30177c2fb95d161bb17cdc4644de3c24654d4cd45f359e548312714bca1bd150",
+        "ru": "81e572de2ecb204d9715cf48252b1364bef5af5be2320a4ea6fb974edc60309d",
+        "en": "25c29196d2d18dc8475b2b11f606fedf87d6e85ad20326da5d0647df5ef50916"
+      }
+    },
     "account.delete.confirm": {
       "section": "1. Registration, Non-EU Gate & AI Voice Notice (`auth.*`, `intake.*`)",
       "text": {
@@ -59,6 +72,32 @@ export const COPY_U1 = {
         "az": "47dec0b26179bdf0105ea3eb854265aea182262be244fc7c7e55c075800bdf07",
         "ru": "891262a60ee1892e8699a0616948ef5d166e6ba2fcb3c702c5569da776ee2386",
         "en": "e9efa59d74ac07efa581f47f0753be3d1172031c2b3e4b23d86365f3a0c240cc"
+      }
+    },
+    "account.delete.pending_banner": {
+      "section": "7. Regulated, Compliance & Edge-State Web UI Copy (`T7` Web Surfaces — `auth.gate.*`, `account.*`, `vault.*`, `stage6.*`, `counselor.*`, `footer.*`)",
+      "text": {
+        "az": "Hesabın silinməsi sorğunuz növbəyə alınıb: aktiv geri ödəniş və ya bank mübahisəsi yekunlaşan kimi hesabınız və məlumatlarınız avtomatik silinəcək. İstəsəniz, silinmə sorğusunu indi ləğv edə bilərsiniz.",
+        "ru": "Запрос на удаление аккаунта поставлен в очередь: ваш аккаунт и данные будут удалены автоматически сразу после завершения возврата средств или платёжного спора. При желании вы можете отменить удаление сейчас.",
+        "en": "Your account deletion request is queued and will run automatically as soon as your pending refund or card dispute settles. You can cancel the deletion request anytime before then."
+      },
+      "sha256": {
+        "az": "4c65913f88c4fed7386999e213c3b8c147513c8bb738d8f98b4fcafb3783f011",
+        "ru": "d584954ea954a478ae7804a0d717645c11c0ecf10d5d7bc1c9a9a4845365e190",
+        "en": "ec6de357dfee845da11dd278b0c5215ff95b57667398cf30eb7541536d117588"
+      }
+    },
+    "account.privacy.analytics_toggle_label": {
+      "section": "7. Regulated, Compliance & Edge-State Web UI Copy (`T7` Web Surfaces — `auth.gate.*`, `account.*`, `vault.*`, `stage6.*`, `counselor.*`, `footer.*`)",
+      "text": {
+        "az": "Daxili məhsul analitikası və istifadə təcrübəsinin təkmilləşdirilməsi (GDPR Maddə 21 üzrə istənilən vaxt söndürə bilərsiniz)",
+        "ru": "Внутренняя продуктовая аналитика и улучшение интерфейса (можно отключить в любой момент по ст. 21 GDPR)",
+        "en": "First-party product analytics & UX improvements (you can turn this off anytime under GDPR Art. 21)"
+      },
+      "sha256": {
+        "az": "69a9dea8497d42ea7c6cdbd4bdf01f5d2295a4c479b84d0b88648b9bb00ecbbd",
+        "ru": "95f265879256a3a1be1afd54d5650343e98894d90a77998106999a043bf31067",
+        "en": "eb84fd918eaa095b9c1743a0eb466981af2a43f67a2ee78eaaaca5fc87dcbd8f"
       }
     },
     "auth.consent.marketing_email": {
@@ -98,6 +137,32 @@ export const COPY_U1 = {
         "az": "d40b236ab1884c308564fc449eb1b1b2d2e1021a5a527ce9f54a4e18404e74d0",
         "ru": "fd30c85a206a8929dd4d0664ca036c798cbef399b751ef45e84f8732613eee1d",
         "en": "fd0b06b1aab84808ff44f1db89c9a295d8df11e7603e347bcbaa2d27bef972a0"
+      }
+    },
+    "auth.gate.eu27_ineligible_body": {
+      "section": "7. Regulated, Compliance & Edge-State Web UI Copy (`T7` Web Surfaces — `auth.gate.*`, `account.*`, `vault.*`, `stage6.*`, `counselor.*`, `footer.*`)",
+      "text": {
+        "az": "Aİ (Avropa İttifaqı) vətəndaşları və rezidentləri fərqli təhsil haqqı və portal qaydaları olan daxili/Aİ qəbul kvotaları üzrə müraciət edirlər. Bu səbəbdən Prometheus Aİ kateqoriyalı müraciətləri qəbul edə bilmir.",
+        "ru": "Граждане и резиденты ЕС поступают по внутренним квотам ЕС с другими правилами порталов и стоимостью обучения, поэтому Prometheus не может сопровождать заявки по треку ЕС.",
+        "en": "EU citizens and residents apply through domestic/EU university tracks with different tuition and portal rules, so Prometheus cannot process EU-track applications."
+      },
+      "sha256": {
+        "az": "d098da4caa13e92433291b243eeffd14c5e07bac7ac3576c95930de7a448802b",
+        "ru": "edcea1cdbe27c2c802dfe3660cc23f383e8c3bbc866c8db2c511ab7d6e004bf4",
+        "en": "4150dd42840f1969f65c76662469898fae4e44c6bbd6b99cfe67921ae1e80e14"
+      }
+    },
+    "auth.gate.eu27_ineligible_title": {
+      "section": "7. Regulated, Compliance & Edge-State Web UI Copy (`T7` Web Surfaces — `auth.gate.*`, `account.*`, `vault.*`, `stage6.*`, `counselor.*`, `footer.*`)",
+      "text": {
+        "az": "Prometheus hazırda yalnız qeyri-Aİ müraciətçiləri üçün nəzərdə tutulub",
+        "ru": "Prometheus сейчас работает только для абитуриентов из стран вне ЕС",
+        "en": "Prometheus currently serves Non-EU applicants only"
+      },
+      "sha256": {
+        "az": "efb1bc878089ab9dd4a2c078003eb0bfb91f1db6616cb3b5517cdcb463c44db9",
+        "ru": "def76a5355639d9824a3cd9c74e7c8be8043d1d8816b552cd5717526a441c418",
+        "en": "cf56f6633ed5d96e06e7eaea8336ae59896bbcf69b17377776b010b0c299247e"
       }
     },
     "auth.signup.minor_notice": {
@@ -228,6 +293,19 @@ export const COPY_U1 = {
         "az": "2bd06a8d2ec830dacc387b89d3903a043a920337c98a8bec1e2a7be429079908",
         "ru": "cc2fba6af5509b57d74def8e0c38950332d1cdfef1b3926124aaa99afc2ee74b",
         "en": "78b296fe795c3e8f8b48bac731ccb4bbdace0f2d7d30f3c4248d522b107e7b59"
+      }
+    },
+    "counselor.human_takeover_active_banner": {
+      "section": "7. Regulated, Compliance & Edge-State Web UI Copy (`T7` Web Surfaces — `auth.gate.*`, `account.*`, `vault.*`, `stage6.*`, `counselor.*`, `footer.*`)",
+      "text": {
+        "az": "Çata Prometheus-un qəbul üzrə mütəxəssisi qoşuldu — hazırda sizinlə canlı əməkdaşımız yazışır.",
+        "ru": "К диалогу подключился специалист по поступлению Prometheus — сейчас вам отвечает живой консультант.",
+        "en": "A Prometheus admissions specialist has joined this conversation — you are now chatting with a human team member."
+      },
+      "sha256": {
+        "az": "dc587bf2fedaed030817df4a1b7b6236649d4098d3e95dd9e5f0b0d4dc21f322",
+        "ru": "ffcebf4fa660c15b1884ecaffb74ba48e90d79168e75f76e0cdc94807152232b",
+        "en": "d161c6e45271595c139b9b94ce52dac72b51410c150ea3d08565a005fb0fe2ea"
       }
     },
     "doc.issue.active_content_rejected": {
@@ -787,6 +865,19 @@ export const COPY_U1 = {
         "az": "f1373d308ee756419ecbcd81dfca7a27b9cb697fdacb8ad2f83a7b7447d5dfb8",
         "ru": "950e7c0de332bbe9964a1beb488a292d1d10659c454756a303ac9af4c64e2e1c",
         "en": "019f22fc6eb367e1178c517c71523767b359788fed5dd90ef10786a08748c521"
+      }
+    },
+    "footer.legal.disclaimer": {
+      "section": "7. Regulated, Compliance & Edge-State Web UI Copy (`T7` Web Surfaces — `auth.gate.*`, `account.*`, `vault.*`, `stage6.*`, `counselor.*`, `footer.*`)",
+      "text": {
+        "az": "© Prometheus OÜ (Estoniyada qeydiyyatdan keçib) — müstəqil müraciət və qəbul bələdçiliyi platformasıdır, siyahıda göstərilən universitetlərlə rəsmi əlaqəsi yoxdur və onları təmsil etmir. Universitetlərin rəsmi portal rüsumları ayrıca ödənilir; qəbul qərarları müstəsna olaraq müvafiq universitetlər tərəfindən verilir.",
+        "ru": "© Prometheus OÜ (зарегистрирована в Эстонии) — независимая платформа сопровождения поступления, не аффилированная с указанными университетами. Официальные сборы вузовских порталов оплачиваются отдельно; решения о зачислении принимаются исключительно самими университетами.",
+        "en": "© Prometheus OÜ (registered in Estonia) is an independent admissions guidance platform and is not affiliated with or endorsed by the listed universities. Official university portal fees are paid separately; admission decisions rest solely with each university."
+      },
+      "sha256": {
+        "az": "a9d2faf477bd1c5a4a43e5fab34b297a5484e1a30177c1c1fa38b8c59328aafe",
+        "ru": "fcd8d97c5db1b6ec14f7e6536ba188bcf76b6f55826989ac92e54ce965d03e15",
+        "en": "737b18248eb7f8ee35118c2fe45b3bcf87166531bfa0970b663db84ee5120493"
       }
     },
     "intake.chat.ai_banner": {
@@ -1398,6 +1489,45 @@ export const COPY_U1 = {
         "az": "5f35a82143055c12e0b47c44cfb359aa5a9d6fe727cf71bf4f530dd6b9fd14cf",
         "ru": "04ee8f6118e835e2fc4e8c7380270b83d0726aa01e93aa1a779885010f371d0b",
         "en": "8affde3a524e438cc2e4a694a3af32e45e83d628067e37a0c715c4c1f3b2771b"
+      }
+    },
+    "stage6.pack.confirm_submitted_checkbox": {
+      "section": "7. Regulated, Compliance & Edge-State Web UI Copy (`T7` Web Surfaces — `auth.gate.*`, `account.*`, `vault.*`, `stage6.*`, `counselor.*`, `footer.*`)",
+      "text": {
+        "az": "Təsdiq edirəm ki, müraciətimi universitetin rəsmi portalında şəxsən göndərdim və rəsmi müraciət nömrəsini (əgər təqdim olunubsa) daxil etdim.",
+        "ru": "Подтверждаю, что я лично отправил(а) заявку на официальном портале университета и указал(а) официальный номер заявки (если он был присвоен).",
+        "en": "I confirm that I personally submitted my application on the official university portal and entered my official application reference (if provided)."
+      },
+      "sha256": {
+        "az": "d72ebb15e0c50ff8c3c6c6684eb0d3e72ee3cae799ebb6f6a5cb42bca8b88460",
+        "ru": "0396b1fcd61dd11067155ee0216448a6b99944f981cb4e4900cea3f1db7b1f2c",
+        "en": "7883488dbb277e33e10d6fcc0d9516907adff98b3e44b24b3b1f5f7b8b9b4ca8"
+      }
+    },
+    "vault.consent.art9_health_upload": {
+      "section": "7. Regulated, Compliance & Edge-State Web UI Copy (`T7` Web Surfaces — `auth.gate.*`, `account.*`, `vault.*`, `stage6.*`, `counselor.*`, `footer.*`)",
+      "text": {
+        "az": "Bu tibbi/əlillik sənədinin yalnız universitet tələbinin koordinator tərəfindən yoxlanılması məqsədilə Prometheus OÜ tərəfindən şifrələnmiş yaddaşda saxlanılmasına açıq razılıq verirəm (GDPR Maddə 9(2)(a)). Sənəd heç vaxt süni intellekt (AI) sistemlərinə göndərilmir və faylı və ya hesabımı silməklə razılığımı istənilən vaxt geri götürə bilərəm.",
+        "ru": "Я даю явное согласие компании Prometheus OÜ на хранение этого медицинского документа / справки об инвалидности в зашифрованном хранилище исключительно для проверки координатором по требованию вуза (ст. 9(2)(a) GDPR). Документ никогда не передаётся ИИ-системам; согласие можно отозвать в любой момент, удалив файл или аккаунт.",
+        "en": "I explicitly consent to Prometheus OÜ storing this medical/disability document in encrypted storage solely for human coordinator verification of university requirements (GDPR Art. 9(2)(a)). It is never sent to AI systems, and I can withdraw consent anytime by deleting the file or my account."
+      },
+      "sha256": {
+        "az": "6cf6391c25ea6a6f1150fe207b6a59f7919a60212fba3c37907c51b5c1624272",
+        "ru": "2e7eb5c79eaaba5ba8804472645e842e71832f99d2500e1748cd3367259fa333",
+        "en": "fea63d7f6a67d4c244b402d57adb4f97e58348764193aa7d09466716303f027e"
+      }
+    },
+    "vault.health.on_arrival_no_upload": {
+      "section": "7. Regulated, Compliance & Edge-State Web UI Copy (`T7` Web Surfaces — `auth.gate.*`, `account.*`, `vault.*`, `stage6.*`, `counselor.*`, `footer.*`)",
+      "text": {
+        "az": "İndi yükləmək tələb olunmur — tibbi arayışın əslini universitetə çatdıqdan sonra qeydiyyat zamanı birbaşa təqdim edin.",
+        "ru": "Загружать сейчас не нужно — предоставьте оригинал медицинской справки напрямую в вуз при зачислении после приезда.",
+        "en": "No upload needed now — bring the original medical certificate directly to university enrollment after arrival."
+      },
+      "sha256": {
+        "az": "7795fcd5a391f050ea79a506e20ff49fb4f9c3881734b6b663cfa8bd6b03fa6a",
+        "ru": "229df78528a3dc446136a34f7cfa2cd2d4239778c67c2d1f5e6a250d721b0c6f",
+        "en": "105fd883b6c73fefbc2a04253c0dd005105585d66e854ad22166c5613beb150a"
       }
     }
   }

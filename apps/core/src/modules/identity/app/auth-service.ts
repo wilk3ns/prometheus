@@ -6,6 +6,7 @@ import {
   type IdentityProviderPort,
   type RateLimitPort,
 } from '@prometheus/infra-ports';
+import type { ServerEventPort } from '@prometheus/infra-ports';
 import { MailDeliveryError, type MailTransportPort } from '@prometheus/infra-ports/mail';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
 import { canonicalEmail } from '../domain/email.js';
@@ -45,6 +46,8 @@ export interface AuthServiceDeps {
   readonly ids: IdGen;
   readonly clock: ClockPort;
   readonly appPublicOrigin: string;
+  /** Funnel step 2 (`account_registered`): told AFTER the applicant row is committed. Absent in compositions that run no analytics. */
+  readonly events?: ServerEventPort;
 }
 
 export interface IssuedSession {
@@ -176,6 +179,9 @@ export class AuthService {
     if (!inserted) throw new ApiError('STATE_CONFLICT', 'account already exists; sign in again');
     const created = await this.deps.store.findApplicant(id);
     if (created === undefined) throw new Error('applicant vanished after insert');
+    this.deps.events?.emit(id, 'account_registered', {
+      method: args.googleSub !== null ? 'google' : args.appleSub !== null ? 'apple' : 'email',
+    });
     return created;
   }
 

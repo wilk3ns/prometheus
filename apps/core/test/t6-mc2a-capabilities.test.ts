@@ -171,16 +171,19 @@ describe('[T6-M-C2a][RBAC] the preflight of a founder edit (the database enforce
 });
 
 describe('[T6-M-C2a][RBAC][docs/08 L57] a staff manual refund: who may approve their own request', () => {
-  const base = { isSuperAdmin: false, holdsRefundApprove: true, amountCents: 10_000, capCents: 10_000 };
-  it('SUPER_ADMIN always; another role only with the capability and within its cap; over the cap and no capability are different answers', () => {
-    expect(selfApproval({ ...base, isSuperAdmin: true, holdsRefundApprove: false, capCents: 0 })).toBe(
-      'SELF',
-    );
+  const base = {
+    role: 'OPS_MANAGER',
+    holdsRefundApprove: true,
+    amountCents: 10_000,
+    personalCapCents: 10_000 as number | null,
+  };
+  it('a role decides itself only with the capability and within LEAST(personal cap, role ceiling); over the cap and no capability are different answers', () => {
     expect(selfApproval(base)).toBe('SELF');
     expect(selfApproval({ ...base, amountCents: 10_001 })).toBe('CAP_EXCEEDED');
     expect(selfApproval({ ...base, holdsRefundApprove: false })).toBe('ROLE_REQUEST_ONLY');
     expect(selfApproval({ ...base, holdsRefundApprove: false, amountCents: 1 })).toBe('ROLE_REQUEST_ONLY');
-    expect(selfApproval({ ...base, capCents: 0, amountCents: 1 })).toBe('CAP_EXCEEDED');
+    expect(selfApproval({ ...base, personalCapCents: 0, amountCents: 1 })).toBe('CAP_EXCEEDED');
+    expect(selfApproval({ ...base, personalCapCents: null, amountCents: 1 })).toBe('CAP_EXCEEDED');
   });
 });
 

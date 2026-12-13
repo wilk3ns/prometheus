@@ -13,11 +13,13 @@ export interface OpenRefundRequest {
   readonly groupKey: string;
   /** NULL only for a PAYMENT_INTEGRITY request whose charge could not be bound (SUPER_ADMIN only). */
   readonly amountCents: bigint | null;
+  /** The staff member who created an OPS_MANUAL request (a request needs one: the approver is never its creator). Absent for every system request. */
+  readonly createdByAdminId?: string;
 }
 
 /**
  * `commerce.refund_approval_request` writer (FO-T6-1, TC-20 2.5). `openIn` runs INSIDE the transaction that makes the refund necessary,
- * so the request, its `AWAITING_APPROVAL` legs and its ticket commit or roll back together (TC-21 B-11 c). app_core holds INSERT on six
+ * so the request, its `AWAITING_APPROVAL` legs and its ticket commit or roll back together (TC-21 B-11 c). app_core holds INSERT on seven
  * columns only: it can never write a status, so a request is always born `PENDING_APPROVAL`.
  */
 export class RefundApprovalStore {
@@ -52,6 +54,7 @@ export class RefundApprovalStore {
         order_id: r.orderId,
         order_item_id: r.orderItemId,
         amount_eur_cents: r.amountCents === null ? null : r.amountCents.toString(),
+        ...(r.createdByAdminId === undefined ? {} : { created_by_admin_id: r.createdByAdminId }),
       })
       .onConflict((oc) => oc.column('group_key').doNothing())
       .returning('id')

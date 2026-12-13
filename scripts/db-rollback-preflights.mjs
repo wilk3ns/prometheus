@@ -192,6 +192,28 @@ function check0024(psql, database) {
   };
 }
 
+/**
+ * 0025 (`2026121400025`, T7 M-0.1): its `down` drops `commerce.refund_approval_request.created_by_admin_id`, the creator evidence behind the approver <> creator rule of a staff refund. It is
+ * refused while any request carries one (the `down` raises the same condition). Counts only.
+ */
+export const CHECK_0025_QUERIES = [
+  [
+    'CREATOR_RECORDED',
+    'SELECT count(*) FROM commerce.refund_approval_request WHERE created_by_admin_id IS NOT NULL',
+  ],
+];
+
+function check0025(psql, database) {
+  const hits = CHECK_0025_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0025_REFUND_CREATOR_EVIDENCE_EXISTS',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
 /** Migration version (the filename prefix) -> check. */
 export const PREFLIGHTS = {
   2026120700016: check0016,
@@ -201,6 +223,7 @@ export const PREFLIGHTS = {
   2026121000022: check0022,
   2026121200023: check0023,
   2026121200024: check0024,
+  2026121400025: check0025,
 };
 
 /** `undefined` when the rollback of `version` may proceed (no check registered, or the check passed). */
