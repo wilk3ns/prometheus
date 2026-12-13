@@ -1,48 +1,34 @@
-import { minHint, NotFound, type CacheHint, type WikiApi } from './api';
+import { minHint, type CacheHint, type WikiReader } from './api';
 import { latestSeasons } from './hub';
 import { WIKI_PATHS } from './seo';
 
-const CONCURRENCY = 6;
-
 /**
- * Every servable wiki path of the catalogue (T7 M-A2) and the cache hint of the responses it used. Programme URLs need each university's
- * detail (no public programme list exists: CONTRACT_GAP), fetched with bounded concurrency through the API's cache. R3b c2 NIT-E: a
- * university is listed only when its detail still answers; one quarantined between the list and its detail 404s and is dropped, its
- * programmes with it. Any other upstream failure propagates (`WikiUnavailable`: the route answers 503).
+ * Every servable wiki path of the catalogue (T7 M-A2) and the cache hint of the responses it used. R1: three list reads, never a detail
+ * fan-out: the countries, the universities and the programme index (`GET /api/v1/wiki/program-index`), all served from core's one
+ * catalogue snapshot, so a quarantined node is absent from every list at once (R3b c2 NIT-E). A programme is listed only when its
+ * university is listed too. Any upstream failure propagates (`WikiUnavailable`: the route answers 503).
  */
-export async function sitemapPaths(api: WikiApi): Promise<{ paths: string[]; hint: CacheHint }> {
-  const [[countries, a], [universities, b]] = await Promise.all([api.countries(), api.universities()]);
-  let hint: CacheHint = minHint(a, b);
+export async function sitemapPaths(api: WikiReader): Promise<{ paths: string[]; hint: CacheHint }> {
+  const [[countries, a], [universities, b], [programs, c]] = await Promise.all([
+    api.countries(),
+    api.universities(),
+    api.programIndex(),
+  ]);
+  const hint: CacheHint = minHint(minHint(a, b), c);
   const listed = latestSeasons(countries);
   const destinations = [...new Set(universities.map((u) => u.countryIso2))].filter((iso2) =>
     listed.has(iso2),
   );
-  const programs: string[] = [];
-  const servable: string[] = [];
-  for (let i = 0; i < universities.length; i += CONCURRENCY) {
-    const batch = universities.slice(i, i + CONCURRENCY);
-    const details = await Promise.all(
-      batch.map((u) =>
-        api.university(u.slug).catch((error: unknown) => {
-          if (error instanceof NotFound) return undefined;
-          throw error;
-        }),
-      ),
-    );
-    details.forEach((detail, at) => {
-      const university = batch[at];
-      if (detail === undefined || university === undefined) return;
-      servable.push(university.slug);
-      programs.push(...detail[0].programs.map((p) => p.slug));
-      hint = minHint(hint, detail[1]);
-    });
-  }
+  const universitySlugs = new Set(universities.map((u) => u.slug));
+  const programSlugs = [
+    ...new Set(programs.filter((p) => universitySlugs.has(p.universitySlug)).map((p) => p.slug)),
+  ];
   return {
     paths: [
       WIKI_PATHS.hub,
       ...destinations.sort().map(WIKI_PATHS.destination),
-      ...servable.map(WIKI_PATHS.university),
-      ...[...new Set(programs)].sort().map(WIKI_PATHS.program),
+      ...[...universitySlugs].map(WIKI_PATHS.university),
+      ...programSlugs.sort().map(WIKI_PATHS.program),
     ],
     hint,
   };

@@ -2,6 +2,7 @@
 // browser specs can replay it where no core runs (CI). Every route the SSR pages call is recorded with its status, Cache-Control and
 // body; the replay (wiki-api-replay.ts) answers anything unrecorded with the core's own 404. Recorded from the golden PoliMi / WUT
 // records (official university data; no student data) with one WUT programme QUARANTINED, so the 404 of a quarantined node is the real one.
+// R1 (ce8a85e): responses are the allow-listed contracts `public-wiki` shapes (no `rules` / `general_rules`), plus the programme index.
 //   node --import tsx support/wiki-api-record.ts <core-origin>
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -33,6 +34,15 @@ for (let after: string | null = null; ;) {
     next_after: string | null;
   };
   universities.push(...page.universities);
+  if (page.next_after === null) break;
+  after = page.next_after;
+}
+// R1: the sitemaps read the programme index (keyset pages of 1000, exactly as src/wiki/api.ts asks for them)
+for (let after: string | null = null; ;) {
+  const query = new URLSearchParams({ limit: '1000', ...(after === null ? {} : { after }) });
+  const page = (await record(`/api/v1/wiki/program-index?${query.toString()}`)) as {
+    next_after: string | null;
+  };
   if (page.next_after === null) break;
   after = page.next_after;
 }

@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createWikiApi, NotFound, parseCacheControl, WikiUnavailable } from '../src/wiki/api.js';
+import {
+  clientIpFrom,
+  createWikiApi,
+  NotFound,
+  parseCacheControl,
+  WikiThrottled,
+  WikiUnavailable,
+} from '../src/wiki/api.js';
 import { WIKI } from '../src/wiki/copy.js';
 import {
   decodeProgram,
@@ -10,7 +17,7 @@ import {
 import { citedFact, deadline, humanize, seasonLabel, sourcePath, sourceRows } from '../src/wiki/format.js';
 import { load, respond } from '../src/wiki/page.js';
 import { jsonLdText, urlset } from '../src/wiki/seo.js';
-import { createServerWikiApi, upstreamFromEnv } from '../src/wiki/server.js';
+import { clientIpHeaderFromEnv, createServerWikiApi, upstreamFromEnv } from '../src/wiki/server.js';
 import { sitemapPaths } from '../src/wiki/sitemap.js';
 import { firstAttribute, inlineHashes, isJsonLd } from '../csp/inline-hashes.mjs';
 
@@ -295,27 +302,109 @@ describe('R3b cycle 2 (MED-1, NIT-A, NIT-E, NIT-F)', () => {
     expect(isJsonLd(' title="type=application/ld+json"')).toBe(false);
   });
 
-  it('NIT-E: a university whose detail 404s is not in the sitemap, nor are its programmes', async () => {
+  it('NIT-E / R1: the sitemap lists from the three list reads only; a programme whose university is not listed is dropped', async () => {
     const hint = { maxAge: 300, staleWhileRevalidate: 600 };
+    const university = vi.fn();
     const api = {
       countries: () => Promise.resolve([[], hint]),
-      universities: () =>
+      universities: () => Promise.resolve([[{ slug: 'kept', countryIso2: 'IT' }], hint]),
+      programIndex: () =>
         Promise.resolve([
           [
-            { slug: 'kept', countryIso2: 'IT' },
-            { slug: 'quarantined', countryIso2: 'IT' },
+            { slug: 'kept-msc', universitySlug: 'kept' },
+            { slug: 'orphan-msc', universitySlug: 'quarantined' },
           ],
-          hint,
+          { maxAge: 60, staleWhileRevalidate: 600 },
         ]),
-      university: (slug: string) =>
-        slug === 'kept'
-          ? Promise.resolve([{ programs: [{ slug: 'kept-msc' }] }, hint])
-          : Promise.reject(new NotFound()),
+      university,
     } as unknown as Parameters<typeof sitemapPaths>[0];
-    const { paths } = await sitemapPaths(api);
-    expect(paths).toContain('/wiki/universities/kept/');
-    expect(paths).toContain('/wiki/programs/kept-msc/');
-    expect(paths.some((path) => path.includes('quarantined'))).toBe(false);
+    const { paths, hint: used } = await sitemapPaths(api);
+    expect(paths).toEqual(['/wiki/', '/wiki/universities/kept/', '/wiki/programs/kept-msc/']);
+    expect(university).not.toHaveBeenCalled();
+    expect(used.maxAge).toBe(60);
+  });
+
+  it('R1: the programme index is paged by its keyset and malformed entries are dropped', async () => {
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            programs: [
+              {
+                key: 'a:1',
+                slug: 'a-1',
+                university_key: 'a',
+                university_slug: 'uni-a',
+                verified_at: '2026-12-01T00:00:00Z',
+              },
+              {
+                key: 'a:2',
+                slug: '../x',
+                university_key: 'a',
+                university_slug: 'uni-a',
+                verified_at: '2026-12-01T00:00:00Z',
+              },
+            ],
+            next_after: 'a:2',
+          }),
+          { headers: { 'content-type': 'application/json', 'cache-control': 'public, max-age=300' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ programs: [], next_after: null }), {
+          headers: { 'content-type': 'application/json', 'cache-control': 'public, max-age=300' },
+        }),
+      );
+    const api = createWikiApi({ origin: 'http://127.0.0.1:1', fetch });
+    const [programs] = await api.programIndex();
+    expect(programs).toEqual([{ slug: 'a-1', universitySlug: 'uni-a' }]);
+    const urls = fetch.mock.calls.map(([target]) => (target instanceof URL ? target.href : target));
+    expect(urls).toEqual([
+      'http://127.0.0.1:1/api/v1/wiki/program-index?limit=1000',
+      'http://127.0.0.1:1/api/v1/wiki/program-index?limit=1000&after=a%3A2',
+    ]);
+  });
+
+  it('R1 MED-3: a 429 is WikiThrottled and the page answers 503 with the upstream Retry-After', async () => {
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValue(new Response('{}', { status: 429, headers: { 'retry-after': '17' } }));
+    const api = createWikiApi({ origin: 'http://127.0.0.1:1', fetch });
+    const error: unknown = await api.program('polimi-msc-cse').catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(WikiThrottled);
+    expect(error).toBeInstanceOf(WikiUnavailable);
+    const loaded = await load(() => api.program('polimi-msc-cse'));
+    expect(loaded).toEqual({ kind: 'unavailable', retryAfterSeconds: 17 });
+    const response = { status: undefined as number | undefined, headers: new Headers() };
+    respond(response, loaded);
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('17');
+  });
+
+  it("R1 MED-3: the visitor address is forwarded in core's CLIENT_IP_HEADER only, from that header only", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response('{}', { status: 404 }));
+    const api = createWikiApi({ origin: 'http://127.0.0.1:1', fetch, clientIpHeader: 'cf-connecting-ip' });
+    const visitor = new Headers({
+      'cf-connecting-ip': '198.51.100.1, 203.0.113.9',
+      'x-forwarded-for': '10.0.0.1',
+    });
+    await api
+      .forClient(clientIpFrom(visitor, 'cf-connecting-ip'))
+      .program('p')
+      .catch(() => undefined);
+    const sent = new Headers(fetch.mock.calls[0]?.[1]?.headers);
+    expect(sent.get('cf-connecting-ip')).toBe('203.0.113.9');
+    expect(sent.get('x-forwarded-for')).toBeNull();
+    // controls: no configured header, a non-IP value, the base API without a visitor
+    expect(clientIpFrom(visitor, undefined)).toBeUndefined();
+    expect(
+      clientIpFrom(new Headers({ 'cf-connecting-ip': 'evil.example' }), 'cf-connecting-ip'),
+    ).toBeUndefined();
+    await api.program('q').catch(() => undefined);
+    expect(new Headers(fetch.mock.calls[1]?.[1]?.headers).get('cf-connecting-ip')).toBeNull();
+    expect(clientIpHeaderFromEnv({ CLIENT_IP_HEADER: 'CF-Connecting-IP' })).toBe('cf-connecting-ip');
+    expect(clientIpHeaderFromEnv({ CLIENT_IP_HEADER: 'bad header' })).toBeUndefined();
   });
 
   it('NIT-F: only a bare host name survives as the official domain', () => {

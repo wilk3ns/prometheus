@@ -9,7 +9,9 @@ import { safeHttpsHref } from '../content/inline';
  *    the page answers 503, never a guess.
  *  - Every other field is optional: absent, null or malformed means NOT RENDERED. Nothing is defaulted or invented.
  *  - Every URL that becomes a link is `https` without credentials (`safeHttpsHref`), or it is dropped.
- *  - Free-form JSON the API passes through (`rules`, `general_rules`, `display_names`) is ignored: it has no contract.
+ *  - The wire shapes are contracts `public-wiki` (R1: core parses every answer through them and strips any other key; `rules` /
+ *    `general_rules` are gone). This decoder stays the untrusted-input boundary: it reads only the fields the pages render, by those
+ *    contract names, and refuses or drops what does not fit. `display_names` is not rendered yet.
  */
 export class UpstreamShapeError extends Error {
   constructor(what: string) {
@@ -252,6 +254,27 @@ function programSummary(raw: Json, what: string): ProgramSummary {
     durationSemesters: count(raw['duration_semesters']) || undefined,
     ectsTotal: count(raw['ects_total']) || undefined,
     officialProgramUrl: link(raw['official_program_url']),
+  };
+}
+
+/**
+ * `GET /api/v1/wiki/program-index` (contracts `PublicProgramIndexResponse`): slugs only, each checked as any slug the pages link to; a
+ * malformed entry is dropped (a sitemap never lists a URL the pages would 404), a malformed envelope is an upstream shape error.
+ */
+export function decodeProgramIndex(body: unknown): {
+  readonly programs: readonly { readonly slug: string; readonly universitySlug: string }[];
+  readonly nextAfter: string | undefined;
+} {
+  const o = object(body, 'program-index');
+  if (!Array.isArray(o['programs'])) throw new UpstreamShapeError('program-index.programs is not a list');
+  return {
+    programs: o['programs'].flatMap((raw: unknown) => {
+      if (!isObject(raw)) return [];
+      const slug = matching(raw['slug'], SLUG);
+      const universitySlug = matching(raw['university_slug'], SLUG);
+      return slug === undefined || universitySlug === undefined ? [] : [{ slug, universitySlug }];
+    }),
+    nextAfter: text(o['next_after']),
   };
 }
 

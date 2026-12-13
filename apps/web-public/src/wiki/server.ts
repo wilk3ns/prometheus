@@ -1,4 +1,4 @@
-import { createWikiApi, type WikiApi } from './api';
+import { clientIpFrom, createWikiApi, type WikiApi, type WikiReader } from './api';
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -36,17 +36,29 @@ export function unconfiguredWikiApi(log: (line: string) => void): WikiApi {
   });
 }
 
+/**
+ * R1 MED-3: `CLIENT_IP_HEADER` is the SAME variable core reads (packages/config core.ts): the header the edge writes the visitor's address
+ * into. The SSR reads the address from that header only (never from `X-Forwarded-For` or the socket) and forwards it in the same header,
+ * so core throttles the visitor, not the SSR process. Unset: nothing is forwarded.
+ */
+export function clientIpHeaderFromEnv(env: Env | undefined): string | undefined {
+  const value = env?.['CLIENT_IP_HEADER']?.toLowerCase();
+  return value !== undefined && /^[a-z0-9-]+$/.test(value) ? value : undefined;
+}
+
 export function createServerWikiApi(env: Env | undefined, log: (line: string) => void): WikiApi {
   const origin = upstreamFromEnv(env);
-  return origin === undefined ? unconfiguredWikiApi(log) : createWikiApi({ origin });
+  if (origin === undefined) return unconfiguredWikiApi(log);
+  const clientIpHeader = clientIpHeaderFromEnv(env);
+  return createWikiApi(clientIpHeader === undefined ? { origin } : { origin, clientIpHeader });
 }
 
 let api: WikiApi | undefined;
 
-/** The one API client of the SSR process (its in-process cache is per process). */
-export function wikiApi(): WikiApi {
-  api ??= createServerWikiApi((globalThis as { process?: { env?: Env } }).process?.env, (line) =>
-    console.error(line),
-  );
-  return api;
+const processEnv = (): Env | undefined => (globalThis as { process?: { env?: Env } }).process?.env;
+
+/** The SSR process's API reader for one page request (one in-process cache per process; the visitor's address forwarded). */
+export function wikiApi(request: Request): WikiReader {
+  api ??= createServerWikiApi(processEnv(), (line) => console.error(line));
+  return api.forClient(clientIpFrom(request.headers, clientIpHeaderFromEnv(processEnv())));
 }

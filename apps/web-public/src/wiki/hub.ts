@@ -1,5 +1,5 @@
 import type { UiLocale } from '@prometheus/ui-tokens/primitives';
-import { minHint, type CacheHint, type WikiApi } from './api';
+import { minHint, type CacheHint, type WikiReader } from './api';
 import { seasonOrder, type CountrySummary, type UniversitySummary } from './decode';
 import { countryName } from './format';
 
@@ -43,7 +43,7 @@ export function groupByCountry(
 }
 
 export async function hubData(
-  api: WikiApi,
+  api: WikiReader,
 ): Promise<readonly [{ countries: CountrySummary[]; universities: UniversitySummary[] }, CacheHint]> {
   const [[countries, a], [universities, b]] = await Promise.all([api.countries(), api.universities()]);
   return [{ countries, universities }, minHint(a, b)];

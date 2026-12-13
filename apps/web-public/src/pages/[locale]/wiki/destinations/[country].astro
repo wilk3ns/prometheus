@@ -27,7 +27,7 @@ if (!isLocale(locale)) return new Response('Not found', { status: 404, headers: 
 const t = WIKI[locale];
 const site = Astro.site ?? new URL('https://prometheusedu.eu');
 const param = Astro.params.country ?? '';
-const api = wikiApi();
+const api = wikiApi(Astro.request);
 const loaded = await load(async () => {
   // lower-case ISO alpha-2 in the URL; anything else names no destination
   if (!/^[a-z]{2}$/.test(param)) throw new NotFound();

@@ -1,5 +1,5 @@
 import type { APIRoute } from 'astro';
-import { cacheControlOf, WikiUnavailable } from '../../../wiki/api';
+import { cacheControlOf, retryAfterOf, WikiUnavailable } from '../../../wiki/api';
 import { isLocale, urlset } from '../../../wiki/seo';
 import { wikiApi } from '../../../wiki/server';
 import { sitemapPaths } from '../../../wiki/sitemap';
@@ -13,11 +13,11 @@ import { sitemapPaths } from '../../../wiki/sitemap';
  */
 export const prerender = false;
 
-export const GET: APIRoute = async ({ params, site }) => {
+export const GET: APIRoute = async ({ params, site, request }) => {
   const locale = params['locale'];
   if (!isLocale(locale))
     return new Response('Not found', { status: 404, headers: { 'Content-Type': 'text/plain' } });
-  const api = wikiApi();
+  const api = wikiApi(request);
   try {
     const { paths, hint } = await sitemapPaths(api);
     const origin = site ?? new URL('https://prometheusedu.eu');
@@ -35,7 +35,11 @@ export const GET: APIRoute = async ({ params, site }) => {
     console.error(`[wiki] sitemap: upstream unavailable: ${error.message}`);
     return new Response('Service unavailable', {
       status: 503,
-      headers: { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store', 'Retry-After': '60' },
+      headers: {
+        'Content-Type': 'text/plain',
+        'Cache-Control': 'no-store',
+        'Retry-After': String(retryAfterOf(error)),
+      },
     });
   }
 };
