@@ -14,5 +14,4 @@ export {
 } from './admin-sql.js';
 export * from './pg-fault-support.js';
 export { ensureOriginRule, type OriginRuleSeed } from './origin-rule.js';
-export { withRawLogin, type RawSession } from './raw-login.js';
-export { withSuperuserSessions, type SuperuserSession } from './superuser-session.js';
+export { withRawLogin, withSuperuserSessions, type RawSession, type SuperuserSession } from './raw-login.js';
