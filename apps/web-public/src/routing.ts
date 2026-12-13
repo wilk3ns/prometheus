@@ -21,6 +21,15 @@ export type PageId = keyof typeof PAGES;
 
 export const localePath = (locale: UiLocale, page: PageId): string => `/${locale}${PAGES[page]}`;
 
+/**
+ * A page the shared chrome and head can sit on: a prerendered page by id, or a server-rendered page (the SEO wiki, ADR-S-T7-03) by its
+ * locale-independent path (`/wiki/universities/<slug>/`), so its language links and alternates name the same page in every locale.
+ */
+export type PageRef = PageId | { readonly path: string };
+
+export const pageHref = (locale: UiLocale, page: PageRef): string =>
+  typeof page === 'string' ? localePath(locale, page) : `/${locale}${page.path}`;
+
 /** `getStaticPaths` for every `[locale]` page. */
 export const localeStaticPaths = () => UI_LOCALES.map((locale) => ({ params: { locale } }));
 
@@ -30,10 +39,10 @@ export interface Alternate {
 }
 
 /** Absolute `hreflang` alternates of one page (Google requires absolute URLs and a self-reference). */
-export function alternates(site: URL, page: PageId): readonly Alternate[] {
+export function alternates(site: URL, page: PageRef): readonly Alternate[] {
   return [
-    ...UI_LOCALES.map((locale) => ({ hreflang: locale, href: new URL(localePath(locale, page), site).href })),
-    { hreflang: 'x-default', href: new URL(localePath(DEFAULT_LOCALE, page), site).href },
+    ...UI_LOCALES.map((locale) => ({ hreflang: locale, href: new URL(pageHref(locale, page), site).href })),
+    { hreflang: 'x-default', href: new URL(pageHref(DEFAULT_LOCALE, page), site).href },
   ];
 }
 

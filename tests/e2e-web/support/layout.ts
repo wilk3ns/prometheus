@@ -15,7 +15,8 @@ export async function countPrimaryCtasPerViewport(page: Page): Promise<number[]>
     const height = window.innerHeight;
     const last = Math.max(0, document.documentElement.scrollHeight - height);
     for (let y = 0; ; y = Math.min(last, y + height / 2)) {
-      window.scrollTo(0, y);
+      // instant: the landing sheet sets `scroll-behavior: smooth`, and a smooth scroll would still be at its start when measured
+      window.scrollTo({ top: y, behavior: 'instant' });
       counts.push(
         [...document.querySelectorAll('[data-cta="primary"]')].filter((el) => {
           const box = el.getBoundingClientRect();
@@ -24,7 +25,7 @@ export async function countPrimaryCtasPerViewport(page: Page): Promise<number[]>
       );
       if (y >= last) break;
     }
-    window.scrollTo(0, 0);
+    window.scrollTo({ top: 0, behavior: 'instant' });
     return counts;
   });
 }

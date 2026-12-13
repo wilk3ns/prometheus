@@ -1,0 +1,29 @@
+---
+// A programme of a university: the same card anatomy as UniversityCard (the landing's `.match-card`), degree as the kicker.
+import type { UiLocale } from '@prometheus/ui-tokens/primitives';
+import type { WikiText } from '../copy';
+import type { ProgramSummary } from '../decode';
+import { labelOf, languageName } from '../format';
+import { WIKI_PATHS } from '../seo';
+
+interface Props {
+  readonly locale: UiLocale;
+  readonly t: WikiText;
+  readonly program: ProgramSummary;
+}
+
+const { locale, t, program: p } = Astro.props;
+---
+
+<article class="wiki-card">
+  {p.degreeLevel !== undefined && <p class="match-kicker">{labelOf(t.program.degree, p.degreeLevel)}</p>}
+  <h3 class="match-degree wiki-card-title">
+    <a class="wiki-card-link" href={`/${locale}${WIKI_PATHS.program(p.slug)}`}>{p.nameEn}</a>
+  </h3>
+  {p.nameLocal !== undefined && p.nameLocal !== p.nameEn && <p class="match-uni">{p.nameLocal}</p>}
+  <ul class="match-pills wiki-pills">
+    {p.instructionLanguage !== undefined && <li class="match-pill pill-cream">{t.program.taughtIn(languageName(locale, p.instructionLanguage))}</li>}
+    {p.durationSemesters !== undefined && <li class="match-pill pill-blush">{t.program.semesters(p.durationSemesters)}</li>}
+    {p.ectsTotal !== undefined && <li class="match-pill pill-blush">{t.program.ects(p.ectsTotal)}</li>}
+  </ul>
+</article>

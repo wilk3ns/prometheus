@@ -4,14 +4,14 @@ import { copyString } from '@prometheus/copy/strings';
 import type { UiLocale } from '@prometheus/ui-tokens/primitives';
 import { SUPPORT_EMAIL } from '../config';
 import { UI } from '../content/ui';
-import { localePath, type PageId } from '../routing';
+import { localePath, type PageRef } from '../routing';
 import { landingText } from './content';
 import Wordmark from './Wordmark.astro';
 
 interface Props {
   readonly locale: UiLocale;
   /** The page this chrome sits on: its language links name the same page in each locale. */
-  readonly page: PageId;
+  readonly page: PageRef;
 }
 
 const { locale, page } = Astro.props;

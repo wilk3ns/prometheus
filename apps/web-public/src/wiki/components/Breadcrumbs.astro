@@ -1,0 +1,29 @@
+---
+// The wiki's breadcrumb trail (the BreadcrumbList JSON-LD names the same crumbs); the last crumb is the current page.
+import type { Crumb } from '../seo';
+
+interface Props {
+  readonly label: string;
+  readonly crumbs: readonly Crumb[];
+}
+
+const { label, crumbs } = Astro.props;
+---
+
+<nav class="wiki-crumbs" aria-label={label}>
+  <ol>
+    {
+      crumbs.map((crumb, i) => (
+        <li>
+          {i === crumbs.length - 1 ? (
+            <a href={crumb.href} aria-current="page">
+              {crumb.name}
+            </a>
+          ) : (
+            <a href={crumb.href}>{crumb.name}</a>
+          )}
+        </li>
+      ))
+    }
+  </ol>
+</nav>

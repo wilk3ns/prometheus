@@ -5,20 +5,27 @@
 import { FONT_PRELOADS } from '@prometheus/ui-tokens/font-preloads';
 import favicon from '@prometheus/ui-tokens/logos/prometheus-favicon.svg?url';
 import type { UiLocale } from '@prometheus/ui-tokens/primitives';
-import { alternates, localePath, type PageId } from '../routing';
+import { alternates, pageHref, type PageRef } from '../routing';
+import type { JsonLdText } from '../wiki/seo';
 
 interface Props {
   readonly locale: UiLocale;
-  readonly page: PageId;
+  readonly page: PageRef;
   readonly title: string;
   readonly description?: string | undefined;
   /** Pages that must stay out of search results (token landing views, legal pages without their text yet). */
   readonly noindex?: boolean;
+  /**
+   * schema.org JSON-LD (the SEO wiki): already serialised by `wiki/seo.ts` `jsonLdText`, which escapes every `<`, `>`, `&` and line
+   * separator, so the text can never close the element. A `type="application/ld+json"` block is a data block the browser never executes:
+   * it is not a script under CSP `script-src` and needs no hash (csp/inline-hashes.mjs exempts exactly this type).
+   */
+  readonly jsonLd?: JsonLdText | undefined;
 }
 
-const { locale, page, title, description, noindex = false } = Astro.props;
+const { locale, page, title, description, noindex = false, jsonLd } = Astro.props;
 const site = Astro.site ?? new URL('https://prometheusedu.eu');
-const canonical = new URL(localePath(locale, page), site).href;
+const canonical = new URL(pageHref(locale, page), site).href;
 ---
 
 <meta charset="utf-8" />
@@ -31,3 +38,10 @@ const canonical = new URL(localePath(locale, page), site).href;
 {!noindex && alternates(site, page).map((alt) => <link rel="alternate" hreflang={alt.hreflang} href={alt.href} />)}
 {FONT_PRELOADS[locale].map((href) => <link rel="preload" href={href} as="font" type="font/woff2" crossorigin />)}
 <link rel="icon" type="image/svg+xml" href={favicon} />
+{
+  /* The one raw insertion on the site, and only of `JsonLdText` (typed: wiki/seo.ts `jsonLdText` is its sole producer, and its output
+     holds no `<`, `>` or `&`, so it cannot leave the element; test/wiki.test.ts). Astro has no other way to write a data block's text:
+     an expression is HTML-escaped, which would turn every `"` of the JSON into `&quot;`. */
+}
+{/* eslint-disable-next-line astro/no-set-html-directive -- JSON-LD data block of JsonLdText only (see above) */}
+{jsonLd !== undefined && <script type="application/ld+json" set:html={jsonLd} />}

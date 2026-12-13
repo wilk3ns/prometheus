@@ -14,6 +14,12 @@ export const PORT = {
   /** T7 M-A3R: the vault's mockup/ and brand/ (read-only) for the pay. comparison, and the stand-in pay. build it is compared with. */
   mockupPay: 7189,
   mockupPayBuild: 7190,
+  /** T7 M-A2: the public wiki API the SSR reads (support/wiki-api-replay.ts; or a real core through WIKI_E2E_API_ORIGIN). */
+  wikiApi: 7191,
+  /** T7 M-A2: the web-public SSR server (apps/web-public/dist/server/entry.mjs). */
+  wikiSsr: 7192,
+  /** T7 M-A2: the apex edge stand-in in front of the SSR (support/wiki-proxy.ts: the edge matrix's apex CSP and headers). */
+  wikiPublic: 7193,
 } as const;
 
 export const url = (port: number, path = '/'): string => `http://127.0.0.1:${String(port)}${path}`;

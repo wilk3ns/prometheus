@@ -1,0 +1,44 @@
+---
+// Every official source of the page, one hairline row per URL (the landing FAQ's row rhythm): the citation pill, what it backs, and when
+// the curator retrieved it (ENG-T7 M-A: "official source links + retrieved date").
+import type { UiLocale } from '@prometheus/ui-tokens/primitives';
+import type { WikiText } from '../copy';
+import { date, sourcePath, type SourceRow } from '../format';
+import Source from './Source.astro';
+
+interface Props {
+  readonly locale: UiLocale;
+  readonly t: WikiText;
+  readonly rows: readonly SourceRow[];
+  readonly verifiedAt?: string | undefined;
+}
+
+const { locale, t, rows, verifiedAt } = Astro.props;
+---
+
+{
+  rows.length > 0 && (
+    <section class="wiki-section" aria-labelledby="wiki-sources">
+      <div class="wiki-section-head">
+        <h2 class="wiki-h2" id="wiki-sources">
+          {t.sources.title}
+        </h2>
+        {verifiedAt !== undefined && <p class="wiki-verified">{t.sources.verified(date(locale, verifiedAt))}</p>}
+      </div>
+      <p class="wiki-lead">{t.sources.lead}</p>
+      <ul class="wiki-source-list">
+        {rows.map((row) => (
+          <li class="wiki-source-row">
+            <Source citation={row} t={t} />
+            <span class="wiki-source-what">
+              {row.labels.join(' · ')}
+              {/* the page on that host: two sources of one site stay distinguishable */}
+              <span class="wiki-source-path">{sourcePath(row.url)}</span>
+            </span>
+            <span class="wiki-source-date">{t.sources.retrieved(date(locale, row.retrievedAt))}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}

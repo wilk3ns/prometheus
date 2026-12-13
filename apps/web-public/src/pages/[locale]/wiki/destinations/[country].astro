@@ -1,0 +1,110 @@
+---
+// One destination of the SEO wiki (T7 M-A2; ENG-T7 M-A `/{locale}/destinations/:country`, here under /wiki/ where the edge routes SSR):
+// its servable universities and the official sources of its country rules. Same grammar as the hub (wiki/index.astro). A country the
+// API does not list (unknown, or its rule QUARANTINED) is the uniform 404.
+import { APP_ORIGIN } from '../../../../config';
+import { appHref, localePath } from '../../../../routing';
+import { minHint } from '../../../../wiki/api';
+import { WIKI } from '../../../../wiki/copy';
+import Breadcrumbs from '../../../../wiki/components/Breadcrumbs.astro';
+import CtaBand from '../../../../wiki/components/CtaBand.astro';
+import SourcesList from '../../../../wiki/components/SourcesList.astro';
+import UniversityCard from '../../../../wiki/components/UniversityCard.astro';
+import WikiState from '../../../../wiki/components/WikiState.astro';
+import { countryName, sourceRows } from '../../../../wiki/format';
+import { latestSeasons } from '../../../../wiki/hub';
+import { NotFound } from '../../../../wiki/api';
+import { load, respond } from '../../../../wiki/page';
+import { isLocale, universityListLd, WIKI_PATHS } from '../../../../wiki/seo';
+import { wikiApi } from '../../../../wiki/server';
+import WikiLayout from '../../../../wiki/WikiLayout.astro';
+
+export const prerender = false;
+
+const locale = Astro.params.locale;
+if (!isLocale(locale)) return new Response('Not found', { status: 404, headers: { 'Content-Type': 'text/plain' } });
+
+const t = WIKI[locale];
+const site = Astro.site ?? new URL('https://prometheusedu.eu');
+const param = Astro.params.country ?? '';
+const api = wikiApi(Astro.site);
+const loaded = await load(async () => {
+  // lower-case ISO alpha-2 in the URL; anything else names no destination
+  if (!/^[a-z]{2}$/.test(param)) throw new NotFound();
+  const iso2 = param.toUpperCase();
+  const [countries, a] = await api.countries();
+  const country = latestSeasons(countries).get(iso2);
+  if (country === undefined) throw new NotFound();
+  const [universities, b] = await api.universities(iso2);
+  return [{ country, universities }, minHint(a, b)] as const;
+});
+respond(Astro.response, loaded);
+
+const iso2 = param.toUpperCase();
+const name = loaded.kind === 'ok' ? countryName(locale, iso2) : '';
+const page = { path: WIKI_PATHS.destination(loaded.kind === 'ok' ? iso2 : param) };
+const url = new URL(`/${locale}${page.path}`, site).href;
+const crumbs = [
+  { name: 'Prometheus', href: localePath(locale, 'home') },
+  { name: t.wiki, href: `/${locale}${WIKI_PATHS.hub}` },
+  { name, href: `/${locale}${page.path}` },
+];
+const collator = new Intl.Collator(locale);
+const universities = loaded.kind === 'ok' ? [...loaded.data.universities].sort((x, y) => collator.compare(x.nameEn, y.nameEn)) : [];
+const rows = loaded.kind === 'ok' ? sourceRows([{ label: () => t.destination.rulesSources, citations: loaded.data.country.citations }]) : [];
+---
+
+<WikiLayout
+  locale={locale}
+  page={page}
+  title={loaded.kind === 'ok' ? `${t.destination.title(name)} · Prometheus` : `${t[loaded.kind].title} · Prometheus`}
+  description={loaded.kind === 'ok' ? t.destination.metaDescription(name) : undefined}
+  noindex={loaded.kind !== 'ok' || universities.length === 0}
+  jsonLd={loaded.kind === 'ok' ? universityListLd(t.destination.title(name), url, universities, crumbs, locale, site) : undefined}
+>
+  {loaded.kind !== 'ok' && <WikiState locale={locale} t={t} kind={loaded.kind} />}
+  {
+    loaded.kind === 'ok' && (
+      <>
+        <section class="band band-hero wiki-hero">
+          <div class="container">
+            <Breadcrumbs label={t.breadcrumb} crumbs={crumbs} />
+            <p class="hero-tag wiki-kicker">{t.hub.kicker}</p>
+            <h1 class="section-h2 wiki-title">{t.destination.title(name)}</h1>
+            <p class="hero-sub wiki-sub">{t.destination.lead(name)}</p>
+            <ul class="match-pills wiki-pills">
+              <li class="match-pill pill-blush">{t.count.universities(universities.length)}</li>
+              <li class="match-pill pill-blush">{t.count.programs(loaded.data.country.programsCount)}</li>
+            </ul>
+          </div>
+        </section>
+
+        <section class="band band-blush wiki-band">
+          <div class="container wiki-stack">
+            {universities.length === 0 ? (
+              <p class="wiki-lead">{t.destination.empty}</p>
+            ) : (
+              <ul class="wiki-grid">
+                {universities.map((u) => (
+                  <li>
+                    <UniversityCard locale={locale} t={t} university={u} headingLevel={2} />
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </section>
+
+        {rows.length > 0 && (
+          <section class="band band-paper wiki-band">
+            <div class="container wiki-stack">
+              <SourcesList locale={locale} t={t} rows={rows} verifiedAt={loaded.data.country.verifiedAt} />
+            </div>
+          </section>
+        )}
+
+        <CtaBand t={t} locale={locale} href={appHref(APP_ORIGIN, locale, 'start')} />
+      </>
+    )
+  }
+</WikiLayout>

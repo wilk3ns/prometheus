@@ -13,14 +13,41 @@ const PINNED = new URL('./inline-hashes.json', import.meta.url);
 /** @param {string} body */
 export const cspHash = (body) => `'sha256-${createHash('sha256').update(body, 'utf8').digest('base64')}'`;
 
+/**
+ * A JSON-LD block (the SEO wiki's schema.org data, T7 M-A2): `type="application/ld+json"` makes the element a data block, which the
+ * browser never executes, so CSP `script-src` does not govern it and it needs no hash. Exactly this one type is exempt; every other
+ * inline <script> (a classic script, a module, an unknown type) must still hash to a pinned source.
+ */
+const JSON_LD = /\stype\s*=\s*(["']?)application\/ld\+json\1(?=[\s>/]|$)/i;
+
 /** @param {string} html @returns {{ 'script-src': string[], 'style-src': string[] }} the CSP hash source of every inline block */
 export function inlineHashes(html) {
-  const hashes = (/** @type {RegExp} */ re) =>
-    [...html.matchAll(re)].filter((m) => !/\ssrc\s*=/i.test(m[1] ?? '')).map((m) => cspHash(m[2] ?? ''));
+  const hashes = (/** @type {RegExp} */ re, /** @type {boolean} */ scripts) =>
+    [...html.matchAll(re)]
+      .filter((m) => !/\ssrc\s*=/i.test(m[1] ?? ''))
+      .filter((m) => !(scripts && JSON_LD.test(m[1] ?? '')))
+      .map((m) => cspHash(m[2] ?? ''));
   return {
-    'script-src': hashes(/<script(\s[^>]*)?>([\s\S]*?)<\/script>/gi),
-    'style-src': hashes(/<style(\s[^>]*)?>([\s\S]*?)<\/style>/gi),
+    'script-src': hashes(/<script(\s[^>]*)?>([\s\S]*?)<\/script>/gi, true),
+    'style-src': hashes(/<style(\s[^>]*)?>([\s\S]*?)<\/style>/gi, false),
   };
+}
+
+/** @returns {{ 'script-src': string[], 'style-src': string[] }} the pinned sources (csp/inline-hashes.json) */
+export const pinnedHashes = () => JSON.parse(readFileSync(PINNED, 'utf8'));
+
+/**
+ * Every inline block of one HTML document that does not hash to a pinned source, as `<directive> <hash>`: the build gate runs it on
+ * each prerendered file, and the SSR wiki check (tests/e2e-web/specs/wiki) on each server-rendered response, which no build sees.
+ * @param {string} html @param {{ 'script-src': readonly string[], 'style-src': readonly string[] }} pinned @returns {string[]}
+ */
+export function unpinnedInline(html, pinned) {
+  const found = inlineHashes(html);
+  return /** @type {const} */ (['script-src', 'style-src']).flatMap((directive) =>
+    found[directive]
+      .filter((hash) => !pinned[directive].includes(hash))
+      .map((hash) => `${directive} ${hash}`),
+  );
 }
 
 /** @param {string} dir @returns {string[]} */
@@ -35,17 +62,13 @@ export function cspInlineHashGate() {
     name: 'prometheus:csp-inline-hash-gate',
     hooks: {
       'astro:build:done': ({ dir, logger }) => {
-        const pinned = JSON.parse(readFileSync(PINNED, 'utf8'));
-        const unknown = [];
+        const pinned = pinnedHashes();
         const files = htmlFiles(fileURLToPath(dir));
         if (files.length === 0)
           throw new Error(`csp-inline-hash-gate: no HTML under ${fileURLToPath(dir)}: nothing was checked`);
-        for (const file of files) {
-          const found = inlineHashes(readFileSync(file, 'utf8'));
-          for (const directive of /** @type {const} */ (['script-src', 'style-src']))
-            for (const hash of found[directive])
-              if (!pinned[directive].includes(hash)) unknown.push(`${directive} ${hash} in ${file}`);
-        }
+        const unknown = files.flatMap((file) =>
+          unpinnedInline(readFileSync(file, 'utf8'), pinned).map((entry) => `${entry} in ${file}`),
+        );
         if (unknown.length > 0)
           throw new Error(
             `inline content without a pinned CSP hash (csp/inline-hashes.json, ADR-S-T7-09):\n${unknown.join('\n')}`,

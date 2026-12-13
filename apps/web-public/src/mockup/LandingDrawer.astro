@@ -4,14 +4,14 @@
 import type { UiLocale } from '@prometheus/ui-tokens/primitives';
 import { APP_ORIGIN } from '../config';
 import { UI } from '../content/ui';
-import { appHref, localePath, type PageId } from '../routing';
+import { appHref, localePath, pageHref, type PageRef } from '../routing';
 import { landingText } from './content';
 import Wordmark from './Wordmark.astro';
 
 interface Props {
   readonly locale: UiLocale;
   /** The page this chrome sits on: its language links name the same page in each locale. */
-  readonly page: PageId;
+  readonly page: PageRef;
 }
 
 const { locale, page } = Astro.props;
@@ -23,7 +23,7 @@ const anchor = (id: string): string => (page === 'home' ? `#${id}` : `${home}#${
 const start = appHref(APP_ORIGIN, locale, 'start');
 const chat = appHref(APP_ORIGIN, locale, 'chat');
 // the mockup's EN · AZ · RU order; each is a link to that locale's version of this page (ADR-S-T7-22 (d): the URL is the state)
-const languages = (['en', 'az', 'ru'] as const).map((code) => ({ code, href: localePath(code, page) }));
+const languages = (['en', 'az', 'ru'] as const).map((code) => ({ code, href: pageHref(code, page) }));
 ---
 
 {/* MOBILE NAVIGATION DRAWER */}

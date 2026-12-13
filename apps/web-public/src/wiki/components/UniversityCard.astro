@@ -1,0 +1,42 @@
+---
+// A university in a list: the landing's program card anatomy (vault mockup/index.* `.match-card`: identity, pills, hairline foot), flat
+// and upright in a grid, zero Beacon (ENG-T7 M-A). The name is the link; the whole card is its hit area.
+import type { UiLocale } from '@prometheus/ui-tokens/primitives';
+import type { WikiText } from '../copy';
+import type { UniversitySummary } from '../decode';
+import { countryName, labelOf } from '../format';
+import { WIKI_PATHS } from '../seo';
+
+interface Props {
+  readonly locale: UiLocale;
+  readonly t: WikiText;
+  readonly university: UniversitySummary;
+  readonly headingLevel: 2 | 3;
+}
+
+const { locale, t, university: u, headingLevel } = Astro.props;
+const Heading = headingLevel === 2 ? 'h2' : 'h3';
+const place = [u.cityName, countryName(locale, u.countryIso2)].filter((p) => p !== undefined).join(', ');
+---
+
+<article class="wiki-card">
+  <p class="match-kicker">{place}</p>
+  <Heading class="match-degree wiki-card-title">
+    <a class="wiki-card-link" href={`/${locale}${WIKI_PATHS.university(u.slug)}`}>{u.nameEn}</a>
+  </Heading>
+  {u.nameLocal !== undefined && u.nameLocal !== u.nameEn && <p class="match-uni">{u.nameLocal}</p>}
+  <ul class="match-pills wiki-pills">
+    {u.institutionType !== undefined && <li class="match-pill pill-cream">{labelOf(t.university.institution, u.institutionType)}</li>}
+    {u.programsCount !== undefined && <li class="match-pill pill-blush">{t.count.programs(u.programsCount)}</li>}
+  </ul>
+  {
+    u.officialDomain !== undefined && (
+      <p class="match-card-foot wiki-card-foot">
+        <span class="match-intake">{u.officialDomain}</span>
+        <span class="wiki-card-arrow" aria-hidden="true">
+          →
+        </span>
+      </p>
+    )
+  }
+</article>
