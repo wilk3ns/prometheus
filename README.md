@@ -497,7 +497,7 @@ pnpm --filter @prometheus/wiki-curator eval:wiki-live   # manual AI_MODE=live be
 ```
 
 T3 environment (local defaults in `scripts/env.mjs`): `MOCK_OIDC_URL`, `GOOGLE_OIDC_CLIENT_IDS`, `APPLE_OIDC_CLIENT_IDS`,
-`MAILPIT_SMTP_HOST` / `MAILPIT_SMTP_PORT` / `MAILPIT_HTTP_URL`, `APP_PUBLIC_ORIGIN` (magic links), `CLIENT_IP_HEADER`
+`MAILPIT_SMTP_HOST` / `MAILPIT_SMTP_PORT` / `MAILPIT_HTTP_URL`, `APP_PUBLIC_ORIGIN` (magic links; the student app), `PUBLIC_SITE_ORIGIN` (the apex: mailbox pages `/{locale}/unsubscribe/#u=` and `/{locale}/reminders/mute/#m=`, the one-click unsubscribe endpoint; defaults to `https://<PUBLIC_BASE_DOMAIN>`; outside the local profile `APP_PUBLIC_ORIGIN` is required and a loopback origin on either is a boot refusal), `CLIENT_IP_HEADER`
 (trusted proxy IP header, e.g. `cf-connecting-ip`), `VOICE_MAX_CONCURRENT` / `VOICE_PLAN_CONCURRENCY` (25),
 `VOICE_COLD_TRAFFIC_MODE` (`ALLOW`, enforced at session start too), `ACTIVE_SEASON` (`2027-FALL`), voice
 reconciliation (review cycle 2): `VOICE_RECONCILE_GRACE_SECONDS` (300), `VOICE_REDRIVE_AFTER_SECONDS` (90000),

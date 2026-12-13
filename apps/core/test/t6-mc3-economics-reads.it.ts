@@ -137,6 +137,28 @@ describe('[T6-M-C3][M2/M6] GET /breakers, /telemetry/ai, /payouts, /audit-log', 
       e.target_id.startsWith(`${tag}-`),
     );
 
+  /**
+   * Every page of the log newest-first until this file's rows are found (or the log ends): the integration files share ONE database and write audit rows beside this one, so the 7 rows
+   * can sit past the first 200 of a busy moment. A page is cheap; the bound is 40 pages.
+   */
+  const pagesUntilMine = async (
+    role: Parameters<OpsApiIt['admin']>[0],
+    wanted: number,
+  ): Promise<Record<string, unknown>> => {
+    const entries: unknown[] = [];
+    let before: number | undefined;
+    for (let page = 0; page < 40; page += 1) {
+      const res = await get(
+        role,
+        `/api/v1/admin/audit-log?limit=200${before === undefined ? '' : `&before_id=${before}`}`,
+      );
+      entries.push(...(res.body['entries'] as unknown[]));
+      before = (res.body['next_before_id'] as number | null) ?? undefined;
+      if (before === undefined || entriesOf({ entries }).length >= wanted) return { ...res.body, entries };
+    }
+    return { entries };
+  };
+
   it('[H-1] GET /audit-log: FINANCE_ANALYST reads the money actions and NOTHING else (the settlement steps are proved through the real route in t6-mc3-finance-audit-scope.it) (a break-glass row and its reason are absent), SUPER_ADMIN and OPS_MANAGER read all; a Wiki editor or Student Support who is granted the capability reads no row', async () => {
     const secret = `${tag} break glass reason`;
     adminCleanupTx([
@@ -148,21 +170,21 @@ describe('[T6-M-C3][M2/M6] GET /breakers, /telemetry/ai, /payouts, /audit-log', 
       auditRow(6, 'OPS_MAIL_RESEND', 'a mail resent'),
       auditRow(7, 'HUMAN_TAKEOVER', 'a takeover'),
     ]);
-    const f = await get('FINANCE_ANALYST', '/api/v1/admin/audit-log?limit=200');
-    expect(f.status).toBe(200);
+    // Finance sees the four money rows among its own; the log is read until those are found
+    const f = await pagesUntilMine('FINANCE_ANALYST', 4);
     expect(
-      entriesOf(f.body)
+      entriesOf(f)
         .map((e) => e.action)
         .sort(),
     ).toEqual(['MANUAL_REFUND_REQUEST', 'OPS_MAIL_RESEND', 'PROMO_MINT', 'REFUND_APPROVE'].sort());
     // failing control: the same page read by the roles with the full scope DOES carry the rows Finance must not see
     for (const role of ['OPS_MANAGER', 'SUPER_ADMIN'] as const) {
-      const all = await get(role, '/api/v1/admin/audit-log?limit=200');
-      expect(entriesOf(all.body), role).toHaveLength(7);
-      expect(JSON.stringify(all.body), role).toContain(secret);
+      const all = await pagesUntilMine(role, 7);
+      expect(entriesOf(all), role).toHaveLength(7);
+      expect(JSON.stringify(all), role).toContain(secret);
     }
-    expect(JSON.stringify(f.body)).not.toContain(secret);
-    expect(JSON.stringify(f.body)).not.toContain('BREAK_GLASS');
+    expect(JSON.stringify(f)).not.toContain(secret);
+    expect(JSON.stringify(f)).not.toContain('BREAK_GLASS');
     const su = it$.admin('SUPER_ADMIN');
     await setRolePermission(it$, await su, 'AUDIT_LOG_READ', [
       'FINANCE_ANALYST',

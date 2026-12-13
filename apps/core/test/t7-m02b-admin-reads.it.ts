@@ -176,7 +176,7 @@ describe('[T7-M-0.2b] back-office directory reads', () => {
       q(
         `INSERT INTO commerce.settlement_obligation (id, dedupe_key, kind, reason_code, status, created_at)
            VALUES ('${waiting}', '${tag}-w', 'SEND_RECEIPT', 'IT7B', 'MANUAL_PAYOUT_REQUIRED', now() - interval '3 days'),
-                  ('${done}', '${tag}-d', 'SEND_RECEIPT', 'IT7B', 'SUCCEEDED', now() - interval '2 days')`,
+                  ('${done}', '${tag}-d', 'SEND_RECEIPT', 'IT7B', 'SUCCEEDED', now())`,
       );
       const open = await h.get('FINANCE_ANALYST', `${base}/settlement-obligations?limit=200`);
       expect(open.status, JSON.stringify(open.body)).toBe(200);
@@ -185,9 +185,9 @@ describe('[T7-M-0.2b] back-office directory reads', () => {
       expect(ids).toContain(waiting);
       expect(ids).not.toContain(done);
       const all = await h.get('FINANCE_ANALYST', `${base}/settlement-obligations?scope=ALL&limit=200`);
-      expect((all.body['obligations'] as { id: string }[]).map((o) => o.id)).toEqual(
-        expect.arrayContaining([waiting, done]),
-      );
+      // ALL is newest first on a database the other files share: the settled row (created now) is on the first page, the three-day-old waiting row may not be
+      expect((all.body['obligations'] as { id: string }[]).map((o) => o.id)).toContain(done);
+      expect(all.body['scope']).toBe('ALL');
       const row = (open.body['obligations'] as Record<string, unknown>[]).find((o) => o['id'] === waiting);
       expect(Object.keys(row ?? {}).sort()).toEqual([
         'amount_eur_cents',
