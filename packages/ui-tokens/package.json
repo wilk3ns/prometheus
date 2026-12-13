@@ -12,14 +12,25 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./primitives": {
+      "@prometheus/source": "./src/primitives/index.ts",
+      "types": "./dist/primitives/index.d.ts",
+      "default": "./dist/primitives/index.js"
+    },
+    "./problem": {
+      "@prometheus/source": "./src/problem/index.ts",
+      "types": "./dist/problem/index.d.ts",
+      "default": "./dist/problem/index.js"
+    },
     "./css": "./src/css/index.css",
     "./fonts": "./src/css/fonts.css",
     "./tokens.css": "./src/vendor/tokens.css",
     "./tokens.json": "./src/vendor/tokens.json",
+    "./assets/*": "./src/vendor/logos/*",
     "./logos/*": "./src/vendor/logos/*"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node scripts/copy-css-modules.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint src test"
   },

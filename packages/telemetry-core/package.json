@@ -14,7 +14,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "lint": "eslint src"
+    "lint": "eslint src test",
+    "size": "vitest run --root ../.. --project web packages/telemetry-core/test/size-budget.test.ts"
   },
   "dependencies": {
     "@prometheus/contracts": "workspace:*"

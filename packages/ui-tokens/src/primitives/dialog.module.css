@@ -1,0 +1,107 @@
+/* Modal dialog: one Alabaster layer on an Obsidian scrim (no blur, no glass; ENG-T7 1.1). */
+@layer components {
+  .dialog {
+    inline-size: min(100% - 32px, 560px);
+    max-block-size: min(100dvh - 32px, 880px);
+    padding: 0;
+    margin: auto;
+    background-color: var(--color-alabaster);
+    color: var(--color-ink-primary);
+    border: 1px solid var(--color-hairline);
+    border-radius: var(--radius-xl);
+    box-shadow: var(--shadow-modal);
+    overflow: hidden;
+  }
+
+  .dialog[open] {
+    display: flex;
+    flex-direction: column;
+    animation: enter var(--duration-base) var(--ease-standard);
+  }
+
+  .wide {
+    inline-size: min(100% - 32px, 720px);
+  }
+
+  .dialog::backdrop {
+    background-color: var(--color-obsidian-950);
+    opacity: 0.48;
+  }
+
+  .header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 24px 24px 0;
+  }
+
+  .title {
+    font-size: var(--text-h2);
+    font-weight: 800;
+    line-height: 1.2;
+    letter-spacing: -0.02em;
+  }
+
+  .description {
+    margin-block-start: 6px;
+    font-size: var(--text-body);
+    line-height: 1.5;
+    color: var(--color-ink-secondary);
+  }
+
+  .close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    inline-size: 44px;
+    block-size: 44px;
+    margin: -10px -10px 0 0;
+    padding: 0;
+    background-color: transparent;
+    border: 0;
+    border-radius: var(--radius-pill);
+    color: var(--color-ink-secondary);
+  }
+
+  .close:hover {
+    background-color: var(--color-stone-100);
+    color: var(--color-ink-primary);
+  }
+
+  .close:focus-visible {
+    outline: 2px solid var(--color-ink-primary);
+    outline-offset: 0;
+  }
+
+  .body {
+    padding: 20px 24px;
+    overflow-y: auto;
+    font-size: var(--text-body);
+    line-height: 1.5;
+  }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 12px;
+    padding: 16px 24px 24px;
+    border-block-start: 1px solid var(--color-hairline);
+  }
+
+  @media (width <= 520px) {
+    .actions {
+      flex-direction: column-reverse;
+      align-items: stretch;
+    }
+  }
+
+  @keyframes enter {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+  }
+}

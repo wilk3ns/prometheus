@@ -1,0 +1,268 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  ApiProblemError,
+  ApiTransportError,
+  assertApiPath,
+  createAccessTokenHolder,
+  createApiClient,
+  failureView,
+  priceChangeOf,
+} from '../src/index.js';
+
+const ORIGIN = 'https://app.prometheusedu.localhost';
+
+const json = (status: number, body: unknown, headers: Record<string, string> = {}): Response =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      'content-type': status >= 400 ? 'application/problem+json' : 'application/json',
+      ...headers,
+    },
+  });
+
+type FetchCall = [input: RequestInfo | URL, init: RequestInit | undefined];
+
+function fakeFetch(...answers: (Response | Error | ((init: RequestInit) => Promise<Response>))[]) {
+  const calls: FetchCall[] = [];
+  const impl = vi.fn((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    calls.push([input, init]);
+    const next = answers.shift();
+    if (next === undefined) throw new Error('unexpected request');
+    if (next instanceof Error) return Promise.reject(next);
+    if (typeof next === 'function') return next(init ?? {});
+    return Promise.resolve(next);
+  });
+  return { impl: impl as unknown as typeof fetch, calls };
+}
+
+const headerOf = (call: FetchCall | undefined, name: string): string | undefined =>
+  (call?.[1]?.headers as Record<string, string> | undefined)?.[name];
+
+describe('same-origin only (ADR-S-T7-10)', () => {
+  it.each([
+    'https://evil.example/api/v1/me',
+    '//evil.example/api/v1/me',
+    '/api/v2/me',
+    '/api/v1/../admin',
+    '/api/v1/a//b',
+    '/api/v1/me\\x',
+    'api/v1/me',
+  ])('refuses %s before any request leaves', async (path) => {
+    const { impl, calls } = fakeFetch();
+    const client = createApiClient({ origin: ORIGIN, fetch: impl });
+    expect(() => assertApiPath(path)).toThrow(TypeError);
+    await expect(client.get(path)).rejects.toThrow(TypeError);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('sends same-origin credentials, refuses redirects and accepts JSON', async () => {
+    const { impl, calls } = fakeFetch(json(200, { ok: true }));
+    const client = createApiClient({ origin: ORIGIN, fetch: impl });
+    await expect(client.get('/api/v1/me?x=1')).resolves.toEqual({ ok: true });
+    expect(calls[0]?.[0]).toBe(`${ORIGIN}/api/v1/me?x=1`);
+    expect(calls[0]?.[1]).toMatchObject({ method: 'GET', credentials: 'same-origin', redirect: 'error' });
+    expect(headerOf(calls[0], 'accept')).toBe('application/json');
+  });
+});
+
+describe('in-memory access token (ADR-S-T7-07)', () => {
+  it('sends the bearer it holds and nothing when it holds none', async () => {
+    const token = createAccessTokenHolder();
+    const { impl, calls } = fakeFetch(json(200, {}), json(200, {}));
+    const client = createApiClient({ origin: ORIGIN, fetch: impl, token });
+    await client.get('/api/v1/me');
+    token.set('at-1');
+    await client.get('/api/v1/me');
+    expect(headerOf(calls[0], 'authorization')).toBeUndefined();
+    expect(headerOf(calls[1], 'authorization')).toBe('Bearer at-1');
+  });
+
+  it('refreshes once, single-flight, on concurrent 401s and replays each request once', async () => {
+    const token = createAccessTokenHolder();
+    token.set('stale');
+    const refresh = vi.fn(async () => {
+      await Promise.resolve();
+      token.set('fresh');
+      return true;
+    });
+    const { impl, calls } = fakeFetch(
+      json(401, { code: 'UNAUTHENTICATED', status: 401 }),
+      json(401, { code: 'UNAUTHENTICATED', status: 401 }),
+      json(200, { n: 1 }),
+      json(200, { n: 2 }),
+    );
+    const client = createApiClient({ origin: ORIGIN, fetch: impl, token, refresh });
+    const results = await Promise.all([client.get('/api/v1/a'), client.post('/api/v1/b', { x: 1 })]);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(results).toEqual([{ n: 1 }, { n: 2 }]);
+    expect(headerOf(calls[2], 'authorization')).toBe('Bearer fresh');
+    expect(headerOf(calls[3], 'authorization')).toBe('Bearer fresh');
+  });
+
+  it('surfaces the 401 when the refresh fails, without a second replay', async () => {
+    const { impl, calls } = fakeFetch(json(401, { code: 'UNAUTHENTICATED', status: 401, trace_id: 't' }));
+    const client = createApiClient({ origin: ORIGIN, fetch: impl, refresh: () => Promise.resolve(false) });
+    await expect(client.get('/api/v1/me')).rejects.toMatchObject({ code: 'UNAUTHENTICATED', status: 401 });
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe('RFC 9457 problems', () => {
+  it('types the server problem, keeps field errors and Retry-After', async () => {
+    const problem = {
+      type: 'https://prometheusedu.eu/problems/validation',
+      title: 'Validation failed',
+      status: 422,
+      code: 'VALIDATION_FAILED',
+      field_errors: [{ path: 'email', message: 'Invalid email' }, { bad: true }],
+      trace_id: 'tr-1',
+    };
+    const { impl } = fakeFetch(json(422, problem, { 'retry-after': '7' }));
+    const client = createApiClient({ origin: ORIGIN, fetch: impl });
+    const error = await client.post('/api/v1/x', {}).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiProblemError);
+    const p = error as ApiProblemError;
+    expect(p.problem).toMatchObject({ code: 'VALIDATION_FAILED', status: 422, trace_id: 'tr-1' });
+    expect(p.problem.field_errors).toEqual([{ path: 'email', message: 'Invalid email' }]);
+    expect(p.retryAfterSeconds).toBe(7);
+    expect(failureView(p)).toEqual({
+      status: 422,
+      code: 'VALIDATION_FAILED',
+      field_errors: [{ path: 'email', message: 'Invalid email' }],
+    });
+  });
+
+  it('turns a non-problem error body (an edge HTML page) into a synthetic problem by status', async () => {
+    const { impl } = fakeFetch(new Response('<html>bad gateway</html>', { status: 404 }));
+    const client = createApiClient({ origin: ORIGIN, fetch: impl });
+    await expect(client.get('/api/v1/x')).rejects.toMatchObject({
+      problem: { code: 'NOT_FOUND', status: 404, type: 'about:blank' },
+    });
+  });
+
+  it('refuses a 2xx whose body is not JSON instead of passing it on as data', async () => {
+    const { impl } = fakeFetch(
+      new Response('<html/>', { status: 200, headers: { 'content-type': 'text/html' } }),
+    );
+    const client = createApiClient({ origin: ORIGIN, fetch: impl });
+    await expect(client.get('/api/v1/x')).rejects.toMatchObject({ kind: 'malformed' });
+  });
+
+  it('returns undefined for 204 and runs the caller parser on a body', async () => {
+    const { impl } = fakeFetch(new Response(null, { status: 204 }), json(200, { id: 'a' }));
+    const client = createApiClient({ origin: ORIGIN, fetch: impl });
+    await expect(client.post('/api/v1/feedback/dismiss', { prompt: 'p' })).resolves.toBeUndefined();
+    const parse = vi.fn((data: unknown) => {
+      if (typeof data !== 'object' || data === null || !('id' in data)) throw new Error('shape');
+      return data as { id: string };
+    });
+    await expect(client.get('/api/v1/feedback/a', { parse })).resolves.toEqual({ id: 'a' });
+    expect(parse).toHaveBeenCalledOnce();
+  });
+});
+
+describe('409 PRICE_CHANGED (ADR-S-T7-04)', () => {
+  const sha = 'a'.repeat(64);
+
+  it('surfaces the server re-validated totals and their hash, never a client recomputation', async () => {
+    const { impl } = fakeFetch(
+      json(409, {
+        type: 'about:blank',
+        title: 'Price changed',
+        status: 409,
+        code: 'PRICE_CHANGED',
+        new_totals: { total_cents: 24900, currency: 'EUR' },
+        new_priced_sha256: sha,
+        trace_id: 't',
+      }),
+    );
+    const client = createApiClient({ origin: ORIGIN, fetch: impl });
+    const error = await client.post('/api/v1/checkout/sessions', {}).catch((e: unknown) => e);
+    expect(priceChangeOf(error)).toEqual({
+      newTotals: { total_cents: 24900, currency: 'EUR' },
+      newPricedSha256: sha,
+    });
+  });
+
+  it('is null for any other failure and for a PRICE_CHANGED without usable totals', () => {
+    const bare = new ApiProblemError({
+      type: '',
+      title: '',
+      status: 409,
+      code: 'PRICE_CHANGED',
+      trace_id: '',
+    });
+    const other = new ApiProblemError({
+      type: '',
+      title: '',
+      status: 409,
+      code: 'STATE_CONFLICT',
+      trace_id: '',
+    });
+    expect(priceChangeOf(bare)).toBeNull();
+    expect(priceChangeOf(other)).toBeNull();
+    expect(priceChangeOf(new ApiTransportError('network'))).toBeNull();
+  });
+});
+
+describe('retry, timeout and abort', () => {
+  it('retries an idempotent GET on network failure and 503, then succeeds', async () => {
+    const { impl, calls } = fakeFetch(
+      new TypeError('fetch failed'),
+      json(503, { code: 'SERVICE_UNAVAILABLE', status: 503 }),
+      json(200, { ok: 1 }),
+    );
+    const client = createApiClient({ origin: ORIGIN, fetch: impl, retryDelaysMs: [1, 1] });
+    await expect(client.get('/api/v1/x')).resolves.toEqual({ ok: 1 });
+    expect(calls).toHaveLength(3);
+  });
+
+  it.each(['POST', 'PUT', 'PATCH', 'DELETE'] as const)('never replays a %s', async (method) => {
+    const { impl, calls } = fakeFetch(json(503, { code: 'SERVICE_UNAVAILABLE', status: 503 }));
+    const client = createApiClient({ origin: ORIGIN, fetch: impl, retryDelaysMs: [1, 1] });
+    await expect(client.request(method, '/api/v1/x', {})).rejects.toMatchObject({ status: 503 });
+    expect(calls).toHaveLength(1);
+  });
+
+  it('stops after the configured retries and surfaces the last failure', async () => {
+    const { impl, calls } = fakeFetch(new TypeError('a'), new TypeError('b'), new TypeError('c'));
+    const client = createApiClient({ origin: ORIGIN, fetch: impl, retryDelaysMs: [1, 1] });
+    await expect(client.get('/api/v1/x')).rejects.toMatchObject({ kind: 'network' });
+    expect(calls).toHaveLength(3);
+  });
+
+  it('times out an attempt as `timeout`', async () => {
+    const hang = (init: RequestInit): Promise<Response> =>
+      new Promise((_, reject) => {
+        init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+      });
+    const { impl } = fakeFetch(hang);
+    const client = createApiClient({ origin: ORIGIN, fetch: impl, timeoutMs: 5 });
+    await expect(client.post('/api/v1/x', {})).rejects.toMatchObject({ kind: 'timeout' });
+  });
+
+  it('reports the caller abort as `aborted` and does not retry it', async () => {
+    const controller = new AbortController();
+    const hang = (init: RequestInit): Promise<Response> =>
+      new Promise((_, reject) => {
+        init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+        controller.abort();
+      });
+    const { impl, calls } = fakeFetch(hang);
+    const client = createApiClient({ origin: ORIGIN, fetch: impl, retryDelaysMs: [1, 1] });
+    await expect(client.get('/api/v1/x', { signal: controller.signal })).rejects.toMatchObject({
+      kind: 'aborted',
+    });
+    expect(calls).toHaveLength(1);
+  });
+
+  it('sends the Idempotency-Key and extra headers it is given', async () => {
+    const { impl, calls } = fakeFetch(json(201, { id: 'x' }));
+    const client = createApiClient({ origin: ORIGIN, fetch: impl, headers: () => ({ 'x-ptn': 'nonce' }) });
+    await client.post('/api/v1/x', { a: 1 }, { idempotencyKey: 'k-1' });
+    expect(headerOf(calls[0], 'idempotency-key')).toBe('k-1');
+    expect(headerOf(calls[0], 'x-ptn')).toBe('nonce');
+    expect(headerOf(calls[0], 'content-type')).toBe('application/json');
+    expect(calls[0]?.[1]?.body).toBe('{"a":1}');
+  });
+});

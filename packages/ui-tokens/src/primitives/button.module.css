@@ -1,0 +1,120 @@
+/* Buttons (mockup pill grammar: Ember fill reserved for the ONE primary CTA of a viewport, ENG-T7 1.1 / ADR-S-T7-05). */
+@layer components {
+  .button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 44px;
+    padding: 10px 22px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-pill);
+    font-size: var(--text-body);
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: -0.01em;
+    text-align: center;
+    text-decoration: none;
+    cursor: pointer;
+    transition:
+      background-color var(--duration-fast) var(--ease-standard),
+      border-color var(--duration-fast) var(--ease-standard),
+      color var(--duration-fast) var(--ease-standard);
+  }
+
+  .sm {
+    min-height: 36px;
+    padding: 6px 14px;
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
+  .block {
+    width: 100%;
+  }
+
+  .primary {
+    background-color: var(--color-ember-cta);
+    border-color: var(--color-ember-cta);
+    color: var(--color-alabaster);
+  }
+
+  .primary:hover {
+    background-color: var(--color-ember-hover);
+    border-color: var(--color-ember-hover);
+  }
+
+  .ink {
+    background-color: var(--color-ink-primary);
+    border-color: var(--color-ink-primary);
+    color: var(--color-parchment);
+  }
+
+  .ink:hover {
+    background-color: var(--color-ink-secondary);
+    border-color: var(--color-ink-secondary);
+  }
+
+  .neutral {
+    background-color: var(--color-alabaster);
+    border-color: var(--color-hairline);
+    color: var(--color-ink-primary);
+  }
+
+  .neutral:hover {
+    background-color: var(--color-stone-100);
+    border-color: var(--color-ink-muted);
+  }
+
+  .quiet {
+    min-height: 44px;
+    padding-inline: 8px;
+    background-color: transparent;
+    color: var(--color-ink-secondary);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .quiet:hover {
+    color: var(--color-ink-primary);
+  }
+
+  .button:focus-visible {
+    outline: 2px solid var(--color-ink-primary);
+    outline-offset: 2px;
+  }
+
+  .primary:focus-visible {
+    outline-color: var(--color-ember-hover);
+  }
+
+  .button:disabled,
+  .button[aria-disabled='true'] {
+    cursor: not-allowed;
+  }
+
+  .button:disabled {
+    background-color: var(--color-stone-100);
+    border-color: var(--color-hairline);
+    color: var(--color-ink-muted);
+  }
+
+  .quiet:disabled {
+    background-color: transparent;
+  }
+
+  .spinner {
+    inline-size: 1em;
+    block-size: 1em;
+    border: 2px solid currentcolor;
+    border-inline-end-color: transparent;
+    border-radius: var(--radius-pill);
+    animation: spin 700ms linear infinite;
+  }
+
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+}

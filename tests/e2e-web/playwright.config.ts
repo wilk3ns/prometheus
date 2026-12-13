@@ -12,7 +12,11 @@ export default defineConfig({
   retries: 0,
   reporter: [['list']],
   use: { ...devices['Desktop Chrome'], trace: 'retain-on-failure' },
-  projects: [{ name: 'probes', testMatch: /probes\/.*\.spec\.ts$/ }],
+  projects: [
+    { name: 'probes', testMatch: /probes\/.*\.spec\.ts$/ },
+    // M-0.3: the shared packages (ui-tokens primitives, feedback-whisper) in a real browser, under the strict app CSP
+    { name: 'shared-packages', testMatch: /shared-packages\/.*\.spec\.ts$/ },
+  ],
   webServer: [
     {
       command: serve('../../apps/web-app/dist', PORT.app, 'strict', true),
@@ -41,6 +45,12 @@ export default defineConfig({
       command: serve('../../apps/web-public/dist/client', PORT.public, 'astro-hashed'),
       port: PORT.public,
       reuseExistingServer: false,
+    },
+    {
+      command: `node --import tsx support/build-gallery.ts && ${serve('dist/shared-packages-gallery', PORT.gallery, 'strict')}`,
+      port: PORT.gallery,
+      reuseExistingServer: false,
+      timeout: 120_000,
     },
   ],
 });

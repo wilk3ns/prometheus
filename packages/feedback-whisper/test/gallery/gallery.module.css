@@ -1,0 +1,67 @@
+/* Layout of the test-only gallery page (brand tokens only, like every web stylesheet). */
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 40px;
+  inline-size: 100%;
+  max-inline-size: 760px;
+  margin-inline: auto;
+  padding: 32px var(--gutter-mobile) 120px;
+}
+
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.title {
+  font-size: var(--text-h1);
+  font-weight: 800;
+  letter-spacing: -0.03em;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.heading {
+  font-size: var(--text-h2);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.card {
+  overflow: hidden;
+  background-color: var(--color-alabaster);
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-card);
+}
+
+.cardBody {
+  padding: 18px;
+  color: var(--color-ink-secondary);
+}
+
+.darkCard {
+  overflow: hidden;
+  background-color: var(--color-obsidian-950);
+  border: 1px solid var(--color-obsidian-800);
+  border-radius: var(--radius-card);
+}
+
+.darkBody {
+  padding: 18px;
+  color: var(--color-dark-muted);
+}

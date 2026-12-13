@@ -17,6 +17,38 @@ describe('ui-tokens stylesheets', () => {
     }
   });
 
+  it('primitive CSS Modules read only declared brand tokens and live in the components layer', () => {
+    const modules = readdirSync(join(import.meta.dirname, '../src/primitives')).filter((f) =>
+      f.endsWith('.module.css'),
+    );
+    expect(modules.length).toBeGreaterThan(0);
+    for (const file of modules) {
+      const css = read(`../src/primitives/${file}`);
+      for (const [, name] of css.matchAll(/var\((--[a-z0-9-]+)/g))
+        expect(declared, `${file} uses ${name}`).toContain(name);
+      expect(
+        css
+          .replace(/\/\*[\s\S]*?\*\//g, '')
+          .trim()
+          .startsWith('@layer components {'),
+        file,
+      ).toBe(true);
+      expect(css, file).not.toContain('!important');
+    }
+  });
+
+  it('spend Ember only on the one primary CTA (ENG-T7 1.1 one-spark rule)', () => {
+    for (const file of readdirSync(join(import.meta.dirname, '../src/primitives')).filter((f) =>
+      f.endsWith('.module.css'),
+    )) {
+      const css = read(`../src/primitives/${file}`);
+      const rules = [
+        ...css.matchAll(/([^{}]+)\{([^{}]*--color-ember-(?:cta|hover|dot|mark|vivid)[^{}]*)\}/g),
+      ];
+      for (const [, selector] of rules) expect(`${file}: ${(selector ?? '').trim()}`).toMatch(/\.primary\b/);
+    }
+  });
+
   it('declare the cascade layers once, in the ADR-S-T7-05 order, before any import', () => {
     const index = read('../src/css/index.css')
       .replace(/\/\*[\s\S]*?\*\//g, '')
