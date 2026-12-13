@@ -66,7 +66,8 @@ export async function installStorageTrap(page: Page): Promise<string[]> {
       if (typeof original !== 'function') return;
       Reflect.set(target, key, function (this: unknown, ...args: unknown[]): unknown {
         report(label);
-        return Reflect.apply(original, this, args);
+        const result: unknown = Reflect.apply(original, this, args);
+        return result;
       });
     };
     const proto = (name: string): object | undefined => {
@@ -82,16 +83,20 @@ export async function installStorageTrap(page: Page): Promise<string[]> {
     wrap(proto('CookieStore'), 'set', 'cookieStore.set');
     const cookie = Object.getOwnPropertyDescriptor(Document.prototype, 'cookie');
     if (cookie?.get !== undefined && cookie.set !== undefined) {
-      const { get, set } = cookie;
+      // the native accessors, as plain function properties (called with the document as `this` below)
+      const native = cookie as {
+        readonly get: (this: Document) => string;
+        readonly set: (this: Document, value: string) => void;
+      };
       Object.defineProperty(Document.prototype, 'cookie', {
         configurable: true,
         enumerable: cookie.enumerable ?? true,
         get(this: Document) {
-          return get.call(this) as string;
+          return native.get.call(this);
         },
         set(this: Document, value: string) {
           report('document.cookie=');
-          set.call(this, value);
+          native.set.call(this, value);
         },
       });
     }

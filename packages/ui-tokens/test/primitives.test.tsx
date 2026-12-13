@@ -193,7 +193,7 @@ describe('Dialog: non-dismissible holds against every native close request (MED-
   it('reopens at once when the browser closes it anyway, without calling onClose', async () => {
     const onClose = vi.fn();
     render(<Locked onClose={onClose} />);
-    const dialog = screen.getByRole('dialog') as HTMLDialogElement;
+    const dialog = screen.getByRole<HTMLDialogElement>('dialog');
     dialog.close(); // what a non-cancelable close request does
     await vi.waitFor(() => expect(dialog.open).toBe(true));
     expect(onClose).not.toHaveBeenCalled();
@@ -206,7 +206,7 @@ describe('Dialog: non-dismissible holds against every native close request (MED-
         <p>Body</p>
       </Dialog>,
     );
-    const dialog = screen.getByRole('dialog') as HTMLDialogElement;
+    const dialog = screen.getByRole<HTMLDialogElement>('dialog');
     const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
     fireEvent(dialog, escape);
     expect(escape.defaultPrevented).toBe(false);
@@ -220,7 +220,7 @@ describe('ConsentCheckbox (MED-5: never pre-ticked by construction)', () => {
   it("starts unticked on every mount, reports the person's act and is findable by the first-paint check", async () => {
     const onChange = vi.fn();
     const { unmount } = render(<ConsentCheckbox label="Waiver text" onChange={onChange} />);
-    const box = screen.getByRole('checkbox', { name: 'Waiver text' }) as HTMLInputElement;
+    const box = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Waiver text' });
     expect(box.checked).toBe(false);
     expect(box.hasAttribute(CONSENT_INPUT_ATTRIBUTE)).toBe(true);
     expect(box.getAttribute('autocomplete')).toBe('off');
@@ -231,7 +231,7 @@ describe('ConsentCheckbox (MED-5: never pre-ticked by construction)', () => {
     expect(onChange).toHaveBeenLastCalledWith(false);
     unmount();
     render(<ConsentCheckbox label="Waiver text" onChange={onChange} />);
-    expect((screen.getByRole('checkbox', { name: 'Waiver text' }) as HTMLInputElement).checked).toBe(false);
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Waiver text' }).checked).toBe(false);
   });
 
   it('cannot be told to render ticked: a type error, and ignored at run time', () => {
@@ -245,12 +245,12 @@ describe('ConsentCheckbox (MED-5: never pre-ticked by construction)', () => {
       </>,
     );
     for (const name of ['Typed', 'Forced'])
-      expect((screen.getByRole('checkbox', { name }) as HTMLInputElement).checked).toBe(false);
+      expect(screen.getByRole<HTMLInputElement>('checkbox', { name }).checked).toBe(false);
   });
 
   it('failing control: the plain Checkbox renders whatever it is given', () => {
     render(<Checkbox label="Plain" checked onChange={() => undefined} />);
-    expect((screen.getByRole('checkbox', { name: 'Plain' }) as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Plain' }).checked).toBe(true);
   });
 });
 
