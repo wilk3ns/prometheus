@@ -1,8 +1,8 @@
 import type { APIRoute } from 'astro';
-import { cacheControlOf, minHint, NotFound, WikiUnavailable, type CacheHint } from '../../../wiki/api';
-import { latestSeasons } from '../../../wiki/hub';
-import { isLocale, urlset, WIKI_PATHS } from '../../../wiki/seo';
+import { cacheControlOf, WikiUnavailable } from '../../../wiki/api';
+import { isLocale, urlset } from '../../../wiki/seo';
 import { wikiApi } from '../../../wiki/server';
+import { sitemapPaths } from '../../../wiki/sitemap';
 
 /**
  * `/{locale}/wiki/sitemap.xml` (T7 M-A2): every servable wiki URL of one locale, generated from the API AT REQUEST TIME (SSR, cached as
@@ -13,43 +13,13 @@ import { wikiApi } from '../../../wiki/server';
  */
 export const prerender = false;
 
-const CONCURRENCY = 6;
-
 export const GET: APIRoute = async ({ params, site }) => {
   const locale = params['locale'];
   if (!isLocale(locale))
     return new Response('Not found', { status: 404, headers: { 'Content-Type': 'text/plain' } });
-  const api = wikiApi(site);
+  const api = wikiApi();
   try {
-    const [[countries, a], [universities, b]] = await Promise.all([api.countries(), api.universities()]);
-    let hint: CacheHint = minHint(a, b);
-    const listed = latestSeasons(countries);
-    const destinations = [...new Set(universities.map((u) => u.countryIso2))].filter((iso2) =>
-      listed.has(iso2),
-    );
-    const programs: string[] = [];
-    for (let i = 0; i < universities.length; i += CONCURRENCY) {
-      const details = await Promise.all(
-        universities.slice(i, i + CONCURRENCY).map((u) =>
-          api.university(u.slug).catch((error: unknown) => {
-            // a university quarantined between the list and its detail is simply not listed
-            if (error instanceof NotFound) return undefined;
-            throw error;
-          }),
-        ),
-      );
-      for (const detail of details) {
-        if (detail === undefined) continue;
-        programs.push(...detail[0].programs.map((p) => p.slug));
-        hint = minHint(hint, detail[1]);
-      }
-    }
-    const paths = [
-      WIKI_PATHS.hub,
-      ...destinations.sort().map(WIKI_PATHS.destination),
-      ...universities.map((u) => WIKI_PATHS.university(u.slug)),
-      ...[...new Set(programs)].sort().map(WIKI_PATHS.program),
-    ];
+    const { paths, hint } = await sitemapPaths(api);
     const origin = site ?? new URL('https://prometheusedu.eu');
     return new Response(
       urlset(

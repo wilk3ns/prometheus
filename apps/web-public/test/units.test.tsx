@@ -215,4 +215,32 @@ describe('mailbox views: the language switch keeps the action token (R3b N-5)', 
     expect(click('ru')).toBe('/ru/unsubscribe/');
     detach();
   });
+
+  it('puts the original href back after the navigation starts and on pagehide (R3b c2 NIT-D)', () => {
+    vi.useFakeTimers();
+    try {
+      document.body.replaceChildren();
+      const link = document.createElement('a');
+      link.id = 'ru';
+      link.hreflang = 'ru';
+      link.setAttribute('href', '/ru/unsubscribe/');
+      link.textContent = 'RU';
+      document.body.append(link);
+      const detach = carryTokenAcrossLanguageLinks('u', () => 'eyJhIjoiMSJ9.c2ln', document, location.origin);
+      const a = document.getElementById('ru') as HTMLAnchorElement;
+      a.addEventListener('click', (e) => e.preventDefault());
+      a.click();
+      // the navigation reads the carried token in the click's activation step
+      expect(a.getAttribute('href')).toContain('#u=eyJhIjoiMSJ9.c2ln');
+      vi.runAllTimers();
+      expect(a.getAttribute('href')).toBe('/ru/unsubscribe/');
+      a.click();
+      expect(a.getAttribute('href')).toContain('#u=');
+      dispatchEvent(new Event('pagehide'));
+      expect(a.getAttribute('href')).toBe('/ru/unsubscribe/');
+      detach();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

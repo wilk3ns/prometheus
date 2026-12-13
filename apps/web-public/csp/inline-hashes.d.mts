@@ -7,6 +7,8 @@ export interface InlineHashes {
 }
 
 export function cspHash(body: string): string;
+export function firstAttribute(attrs: string, name: string): string | undefined;
+export function isJsonLd(attrs: string): boolean;
 export function inlineHashes(html: string): { 'script-src': string[]; 'style-src': string[] };
 export function pinnedHashes(): { 'script-src': string[]; 'style-src': string[] };
 export function unpinnedInline(html: string, pinned: InlineHashes): string[];

@@ -14,18 +14,36 @@ const PINNED = new URL('./inline-hashes.json', import.meta.url);
 export const cspHash = (body) => `'sha256-${createHash('sha256').update(body, 'utf8').digest('base64')}'`;
 
 /**
- * A JSON-LD block (the SEO wiki's schema.org data, T7 M-A2): `type="application/ld+json"` makes the element a data block, which the
- * browser never executes, so CSP `script-src` does not govern it and it needs no hash. Exactly this one type is exempt; every other
- * inline <script> (a classic script, a module, an unknown type) must still hash to a pinned source.
+ * The value of the FIRST attribute named `name` in an element's raw attribute text, as the HTML tokenizer reads it (R3b c2 NIT-A): a
+ * name is followed by an optional `=` and a double-quoted, single-quoted or unquoted value; a later duplicate is dropped by the browser,
+ * so it is ignored here too; text inside another attribute's value (`data-x=" type=application/ld+json "`) is never an attribute.
+ * `undefined` when the attribute is absent; `''` for a bare attribute.
+ * @param {string} attrs @param {string} name @returns {string | undefined}
  */
-const JSON_LD = /\stype\s*=\s*(["']?)application\/ld\+json\1(?=[\s>/]|$)/i;
+export function firstAttribute(attrs, name) {
+  const re = /([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  for (const m of attrs.matchAll(re))
+    if ((m[1] ?? '').toLowerCase() === name) return m[2] ?? m[3] ?? m[4] ?? '';
+  return undefined;
+}
+
+/**
+ * A JSON-LD block (the SEO wiki's schema.org data, T7 M-A2): `type="application/ld+json"` makes the element a data block, which the
+ * browser never executes, so CSP `script-src` does not govern it and it needs no hash. Exactly this one type is exempt (read from the
+ * element's first `type` attribute, ASCII case-insensitive, surrounding whitespace ignored, as the browser compares it); every other
+ * inline <script> (a classic script, a module, an unknown type) must still hash to a pinned source.
+ * @param {string} attrs
+ */
+export const isJsonLd = (attrs) =>
+  firstAttribute(attrs, 'type')?.trim().toLowerCase() === 'application/ld+json';
 
 /** @param {string} html @returns {{ 'script-src': string[], 'style-src': string[] }} the CSP hash source of every inline block */
 export function inlineHashes(html) {
   const hashes = (/** @type {RegExp} */ re, /** @type {boolean} */ scripts) =>
     [...html.matchAll(re)]
-      .filter((m) => !/\ssrc\s*=/i.test(m[1] ?? ''))
-      .filter((m) => !(scripts && JSON_LD.test(m[1] ?? '')))
+      // an external script (a real first `src` attribute) has no inline body to hash; `src` text inside another value does not count
+      .filter((m) => !(scripts && firstAttribute(m[1] ?? '', 'src') !== undefined))
+      .filter((m) => !(scripts && isJsonLd(m[1] ?? '')))
       .map((m) => cspHash(m[2] ?? ''));
   return {
     'script-src': hashes(/<script(\s[^>]*)?>([\s\S]*?)<\/script>/gi, true),

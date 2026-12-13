@@ -12,6 +12,7 @@ import { HERO_CHAT_FLOWS, MOCKUP_COPY, STEP_DEMO_COPY } from '../src/mockup/copy
 import { MOCKUP_PAY } from '../src/mockup/pay-copy.js';
 import { PAY_FOUNDER_LINES, PAY_TEXT } from '../src/mockup/pay-founder-copy.js';
 import { PAY_UI } from '../src/pay/copy.js';
+import { WIKI } from '../src/wiki/copy.js';
 
 const VAULT = process.env['PROMETHEUS_VAULT_DIR'];
 const hasVault = VAULT !== undefined && existsSync(join(VAULT, 'marketing'));
@@ -213,9 +214,18 @@ describe('UI microcopy (ADR-S-T7-17 parity)', () => {
 /**
  * Founder decision 2026-12-15 "Telegram only (no WhatsApp anywhere)": no string rendered on the landing or on pay. names WhatsApp, in
  * any locale or script. Rendered = the landing text (mockup + founder lines), the site UI microcopy, the pay. text (mockup + founder
- * lines + pay. UI), and the COPY-U1 families these two surfaces render (`checkout.*`, `parent.*`, `footer.*`, `msg.*`).
+ * lines + pay. UI), the SEO wiki text, and the COPY-U1 families these two surfaces render (`checkout.*`, `parent.*`, `footer.*`, `msg.*`).
  */
 const WHATSAPP = /wh?ats\s*-?\s*app|vatsap|в[оа]тс[ао]?п|уотсап/i;
+
+/** A copy function rendered with placeholder arguments (R3b c2 NIT-C: the wiki text has templated lines). */
+const templated = (value: unknown, path: string): [string, string][] =>
+  Object.entries(value as Record<string, unknown>).flatMap(([k, v]): [string, string][] => {
+    const at = `${path}.${k}`;
+    if (typeof v === 'function') return [[at, String((v as (...a: string[]) => unknown)('X', 'Y', 'Z'))]];
+    if (typeof v === 'string') return [[at, v]];
+    return typeof v === 'object' && v !== null ? templated(v, at) : [];
+  });
 
 describe('Telegram only (founder decision 2026-12-15)', () => {
   const surfaceTexts = (locale: (typeof LOCALES)[number]): [string, string][] => [
@@ -223,10 +233,22 @@ describe('Telegram only (founder decision 2026-12-15)', () => {
     ...strings(UI[locale], 'ui'),
     ...strings(PAY_TEXT[locale], 'pay'),
     ...strings(PAY_UI[locale], 'payUi'),
+    // R3b c2 NIT-C: the SEO wiki's own text, templated lines included
+    ...templated(WIKI[locale], 'wiki'),
     ...Object.entries(ENTRIES)
       .filter(([key]) => /^(checkout|parent|footer|msg)\./.test(key))
       .map(([key, entry]): [string, string] => [key, entry.text[locale]]),
   ];
+
+  it('reads the wiki text, templated lines included (failing control for R3b c2 NIT-C)', () => {
+    const wiki = templated(WIKI.en, 'wiki');
+    expect(wiki.length).toBeGreaterThan(30);
+    expect(wiki.some(([, text]) => text.includes('Universities in X'))).toBe(true);
+    const bad = templated({ a: { b: (x: string) => `Message us on WhatsApp in ${x}` } }, 'wiki');
+    expect(bad.filter(([, text]) => WHATSAPP.test(text))).toEqual([
+      ['wiki.a.b', 'Message us on WhatsApp in X'],
+    ]);
+  });
 
   it('no rendered landing or pay. string names WhatsApp, in az, ru or en', () => {
     for (const locale of LOCALES) {

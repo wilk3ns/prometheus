@@ -1,10 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createWikiApi, NotFound, parseCacheControl, WikiUnavailable } from '../src/wiki/api.js';
 import { WIKI } from '../src/wiki/copy.js';
-import { decodeProgram, decodeUniversity, UpstreamShapeError } from '../src/wiki/decode.js';
+import {
+  decodeProgram,
+  decodeUniversities,
+  decodeUniversity,
+  UpstreamShapeError,
+} from '../src/wiki/decode.js';
 import { citedFact, deadline, humanize, seasonLabel, sourcePath, sourceRows } from '../src/wiki/format.js';
 import { load, respond } from '../src/wiki/page.js';
 import { jsonLdText, urlset } from '../src/wiki/seo.js';
+import { createServerWikiApi, upstreamFromEnv } from '../src/wiki/server.js';
+import { sitemapPaths } from '../src/wiki/sitemap.js';
+import { firstAttribute, inlineHashes, isJsonLd } from '../csp/inline-hashes.mjs';
 
 // T7 M-A2: the SSR wiki's boundary (decode), its upstream client (api), the response it sets (page) and its SEO output (seo).
 
@@ -227,5 +235,111 @@ describe('microcopy (ADR-S-T7-17 parity)', () => {
     for (const locale of ['az', 'ru', 'en'] as const)
       for (const leaf of leaves(WIKI[locale]))
         expect(typeof leaf === 'function' ? (leaf as (n: number) => string)(2) : leaf).toMatch(/\S/);
+  });
+});
+
+describe('R3b cycle 2 (MED-1, NIT-A, NIT-E, NIT-F)', () => {
+  it('MED-1: without WIKI_API_ORIGIN the wiki fails closed: no request, WikiUnavailable, one log line', async () => {
+    const spy = vi.spyOn(globalThis, 'fetch');
+    try {
+      for (const env of [
+        undefined,
+        {},
+        { WIKI_API_ORIGIN: '' },
+        { PUBLIC_SITE_ORIGIN: 'https://prometheusedu.eu' },
+      ])
+        expect(upstreamFromEnv(env)).toBeUndefined();
+      const log = vi.fn();
+      const api = createServerWikiApi({ PUBLIC_SITE_ORIGIN: 'https://prometheusedu.eu' }, log);
+      await expect(api.countries()).rejects.toBeInstanceOf(WikiUnavailable);
+      await expect(api.program('polimi-msc-cse')).rejects.toBeInstanceOf(WikiUnavailable);
+      expect(spy).not.toHaveBeenCalled();
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(String(log.mock.calls[0]?.[0])).toContain('WIKI_API_ORIGIN is not set');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('MED-1 failing control: with WIKI_API_ORIGIN set, the request goes to exactly that origin', async () => {
+    const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 404 }));
+    try {
+      const api = createServerWikiApi({ WIKI_API_ORIGIN: 'http://127.0.0.1:8787' }, vi.fn());
+      await expect(api.program('polimi-msc-cse')).rejects.toBeInstanceOf(NotFound);
+      const target = spy.mock.calls[0]?.[0];
+      expect(target instanceof URL ? target.href : target).toBe(
+        'http://127.0.0.1:8787/api/v1/wiki/programs/polimi-msc-cse',
+      );
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('NIT-A: the JSON-LD exemption reads the first real `type` attribute only', () => {
+    const body = '{"@context":"https://schema.org"}';
+    const hashedCount = (attrs: string): number =>
+      inlineHashes(`<script${attrs}>${body}</script>`)['script-src'].length;
+    expect(hashedCount(' type="application/ld+json"')).toBe(0);
+    expect(hashedCount(" type='Application/LD+JSON '")).toBe(0);
+    expect(hashedCount(' type=application/ld+json')).toBe(0);
+    // negative controls: the type hidden in another attribute's value, a duplicate after a real type, other types, no type
+    expect(hashedCount(' data-x=" type=application/ld+json "')).toBe(1);
+    expect(hashedCount(' type="module" type="application/ld+json"')).toBe(1);
+    expect(hashedCount(' type="application/json"')).toBe(1);
+    expect(hashedCount(' type="module"')).toBe(1);
+    expect(hashedCount('')).toBe(1);
+    // `src` text inside another value does not make an inline script external
+    expect(hashedCount(' data-x=" src=/a.js "')).toBe(1);
+    expect(hashedCount(' src="/a.js"')).toBe(0);
+    expect(firstAttribute(' a="1" b=2 c', 'c')).toBe('');
+    expect(isJsonLd(' title="type=application/ld+json"')).toBe(false);
+  });
+
+  it('NIT-E: a university whose detail 404s is not in the sitemap, nor are its programmes', async () => {
+    const hint = { maxAge: 300, staleWhileRevalidate: 600 };
+    const api = {
+      countries: () => Promise.resolve([[], hint]),
+      universities: () =>
+        Promise.resolve([
+          [
+            { slug: 'kept', countryIso2: 'IT' },
+            { slug: 'quarantined', countryIso2: 'IT' },
+          ],
+          hint,
+        ]),
+      university: (slug: string) =>
+        slug === 'kept'
+          ? Promise.resolve([{ programs: [{ slug: 'kept-msc' }] }, hint])
+          : Promise.reject(new NotFound()),
+    } as unknown as Parameters<typeof sitemapPaths>[0];
+    const { paths } = await sitemapPaths(api);
+    expect(paths).toContain('/wiki/universities/kept/');
+    expect(paths).toContain('/wiki/programs/kept-msc/');
+    expect(paths.some((path) => path.includes('quarantined'))).toBe(false);
+  });
+
+  it('NIT-F: only a bare host name survives as the official domain', () => {
+    const uni = (official_domain: unknown) =>
+      decodeUniversities({
+        universities: [
+          {
+            key: 'polimi',
+            slug: 'politecnico-di-milano',
+            name_en: 'PoliMi',
+            country_iso2: 'IT',
+            official_domain,
+          },
+        ],
+      }).universities[0]?.officialDomain;
+    expect(uni('polimi.it')).toBe('polimi.it');
+    for (const bad of [
+      'https://polimi.it',
+      'polimi.it/x',
+      'user@polimi.it',
+      'polimi.it:443',
+      'localhost',
+      '<b>x</b>.it',
+    ])
+      expect(uni(bad), bad).toBeUndefined();
   });
 });

@@ -23,7 +23,7 @@ if (!isLocale(locale)) return new Response('Not found', { status: 404, headers: 
 
 const t = WIKI[locale];
 const site = Astro.site ?? new URL('https://prometheusedu.eu');
-const loaded = await load(() => hubData(wikiApi(Astro.site)));
+const loaded = await load(() => hubData(wikiApi()));
 respond(Astro.response, loaded);
 
 const page = { path: WIKI_PATHS.hub };

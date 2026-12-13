@@ -142,6 +142,9 @@ const CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
 const isObject = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
 const list = (v: unknown): readonly unknown[] => (Array.isArray(v) ? v : []);
 
+/** A bare host name (`polimi.it`): letters, digits, dots, hyphens and a 2+ letter TLD; never a scheme, path, port or credentials. */
+export const OFFICIAL_DOMAIN = /^[a-z0-9.-]+\.[a-z]{2,}$/i;
+
 const text = (v: unknown): string | undefined => {
   if (typeof v !== 'string') return undefined;
   const t = v.trim();
@@ -215,7 +218,8 @@ function universitySummary(raw: Json, what: string): UniversitySummary {
     countryIso2: required(matching(raw['country_iso2'], ISO2), `${what}.country_iso2`),
     cityName: text(raw['city_name']),
     institutionType: matching(raw['institution_type'], CODE),
-    officialDomain: text(raw['official_domain']),
+    // R3b c2 NIT-F: a host name or nothing, checked once here so every renderer (card text, page link, JSON-LD) gets the same value
+    officialDomain: matching(raw['official_domain'], OFFICIAL_DOMAIN),
     programsCount: count(raw['programs_count']),
     verifiedAt: instant(raw['verified_at']),
   };

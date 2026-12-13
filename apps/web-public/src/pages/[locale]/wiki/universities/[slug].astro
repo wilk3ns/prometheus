@@ -24,7 +24,7 @@ if (!isLocale(locale)) return new Response('Not found', { status: 404, headers: 
 const t = WIKI[locale];
 const site = Astro.site ?? new URL('https://prometheusedu.eu');
 const slug = Astro.params.slug ?? '';
-const loaded = await load(() => wikiApi(Astro.site).university(slug));
+const loaded = await load(() => wikiApi().university(slug));
 respond(Astro.response, loaded);
 // a request by key or by another spelling answers with the one canonical URL (no duplicate pages)
 if (loaded.kind === 'ok' && loaded.data.slug !== slug)

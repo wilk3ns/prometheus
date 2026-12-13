@@ -31,6 +31,9 @@ export function takeFragmentToken(
  * While a token is held, a click on one of them carries it as the next page's FRAGMENT (`/ru/unsubscribe/#u=<token>`), set on the link at
  * click time from this closure: it is never stored, never in a query, never sent to a server or in a Referer, and the next page scrubs it
  * on boot exactly as the mail link's. Only same-origin links are touched. Returns the detach function.
+ * R3b c2 NIT-D: the token stays on the link only for the navigation it starts. The browser reads `href` in the click's activation step,
+ * right after dispatch; the next task (and, at the latest, `pagehide`, before the page can enter the back/forward cache) puts the
+ * original `href` back, so a page restored by Back holds no token in its DOM.
  */
 export function carryTokenAcrossLanguageLinks(
   key: 'u' | 'm',
@@ -45,7 +48,16 @@ export function carryTokenAcrossLanguageLinks(
     const url = new URL(target.href, origin);
     if (url.origin !== origin) return;
     url.hash = new URLSearchParams({ [key]: value }).toString();
+    const original = target.getAttribute('href');
+    const restore = (): void => {
+      clearTimeout(timer);
+      removeEventListener('pagehide', restore);
+      if (original === null) target.removeAttribute('href');
+      else target.setAttribute('href', original);
+    };
     target.href = url.href;
+    const timer = setTimeout(restore, 0);
+    addEventListener('pagehide', restore, { once: true });
   };
   doc.addEventListener('click', onClick, true);
   return () => doc.removeEventListener('click', onClick, true);

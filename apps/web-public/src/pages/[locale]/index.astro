@@ -80,11 +80,25 @@ const steps = [
 ] as const;
 const stepIndexes = [0, 1, 2, 3] as const;
 
+/**
+ * R3b M-2: landing lines the owning teams must replace before release, marked for the release gate (scripts/fitness/web-surfaces.mjs
+ * `--release`), with no visual change: the unconditional refund / swap promises (control.c4Desc, pricing.c2B3, faq.a6) that the refund
+ * ruling FO-T6-1 does not grant (legal), and the proof band's sample testimonials and outcomes (marketing). UPSTREAM 2026-12-14 (R3a).
+ * R3b c2 NIT-B: each marker is bound to its copy SLOT (the id below travels with the text it marks), never to a position in a list.
+ */
+const COPY_PENDING = { refund: 'refund', testimonials: 'testimonials' } as const;
+const PENDING_SLOTS: Readonly<Record<string, string>> = {
+  'control.c4Desc': COPY_PENDING.refund,
+  'pricing.c2B3': COPY_PENDING.refund,
+  'faq.a6': COPY_PENDING.refund,
+};
+const pendingFor = (slot: string): string | undefined => PENDING_SLOTS[slot];
+
 const control = [
-  { title: t.control.c1Title, desc: t.control.c1Desc },
-  { title: t.control.c2Title, desc: t.control.c2Desc },
-  { title: t.control.c3Title, desc: t.control.c3Desc },
-  { title: t.control.c4Title, desc: t.control.c4Desc },
+  { title: t.control.c1Title, desc: t.control.c1Desc, pending: pendingFor('control.c1Desc') },
+  { title: t.control.c2Title, desc: t.control.c2Desc, pending: pendingFor('control.c2Desc') },
+  { title: t.control.c3Title, desc: t.control.c3Desc, pending: pendingFor('control.c3Desc') },
+  { title: t.control.c4Title, desc: t.control.c4Desc, pending: pendingFor('control.c4Desc') },
 ] as const;
 
 const quotes = [
@@ -96,20 +110,14 @@ const quotes = [
   { q: t.proof.q6, a: t.proof.a6, initials: 'FM', avatar: 'avatar-blush' },
 ] as const;
 
-/**
- * R3b M-2: landing lines the owning teams must replace before release, marked for the release gate (scripts/fitness/web-surfaces.mjs
- * `--release`), with no visual change: the unconditional refund / swap promises (control.c4Desc, pricing.c2B3, faq.a6) that the refund
- * ruling FO-T6-1 does not grant (legal), and the proof band's sample testimonials and outcomes (marketing). UPSTREAM 2026-12-14 (R3a).
- */
-const COPY_PENDING = { refund: 'refund', testimonials: 'testimonials' } as const;
 
 const faqs = [
-  [t.faq.q1, t.faq.a1],
-  [t.faq.q2, t.faq.a2],
-  [t.faq.q3, t.faq.a3],
-  [t.faq.q4, t.faq.a4],
-  [t.faq.q5, t.faq.a5],
-  [t.faq.q6, t.faq.a6],
+  [t.faq.q1, t.faq.a1, pendingFor('faq.a1')],
+  [t.faq.q2, t.faq.a2, pendingFor('faq.a2')],
+  [t.faq.q3, t.faq.a3, pendingFor('faq.a3')],
+  [t.faq.q4, t.faq.a4, pendingFor('faq.a4')],
+  [t.faq.q5, t.faq.a5, pendingFor('faq.a5')],
+  [t.faq.q6, t.faq.a6, pendingFor('faq.a6')],
 ] as const;
 ---
 
@@ -592,7 +600,7 @@ const faqs = [
                   </div>
                   <div>
                     <h3 class="control-title">{card.title}</h3>
-                    <p class="control-desc" data-copy-pending={index === 3 ? COPY_PENDING.refund : undefined}>{card.desc}</p>
+                    <p class="control-desc" data-copy-pending={card.pending}>{card.desc}</p>
                   </div>
                 </article>
               ))
@@ -752,8 +760,14 @@ const faqs = [
 
                 <ul class="price-checks">
                   {
-                    [t.pricing.c2B1, t.pricing.c2B2, t.pricing.c2B3].map((text, index) => (
-                      <li data-copy-pending={index === 2 ? COPY_PENDING.refund : undefined}>
+                    (
+                      [
+                        [t.pricing.c2B1, pendingFor('pricing.c2B1')],
+                        [t.pricing.c2B2, pendingFor('pricing.c2B2')],
+                        [t.pricing.c2B3, pendingFor('pricing.c2B3')],
+                      ] as const
+                    ).map(([text, pending]) => (
+                      <li data-copy-pending={pending}>
                         <span class="price-check" aria-hidden="true">
                           ✓
                         </span>
@@ -830,7 +844,7 @@ const faqs = [
 
           <div class="faq-list">
             {
-              faqs.map(([question, answer], index) => (
+              faqs.map(([question, answer, pending], index) => (
                 <details class="faq-item" id={`faq-${String(index + 1)}`}>
                   <summary class="faq-summary">
                     <span>{question}</span>
@@ -849,7 +863,7 @@ const faqs = [
                       </svg>
                     </span>
                   </summary>
-                  <p class="faq-answer" data-copy-pending={index === 5 ? COPY_PENDING.refund : undefined}>{answer}</p>
+                  <p class="faq-answer" data-copy-pending={pending}>{answer}</p>
                 </details>
               ))
             }
