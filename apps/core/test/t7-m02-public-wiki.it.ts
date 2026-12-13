@@ -418,7 +418,14 @@ describe('[T7-M-0.2] GET /api/v1/wiki/*: servable nodes only', () => {
   it('[R1] every public answer parses with its @prometheus/contracts schema (an extra field is stripped), all instants are UTC', async () => {
     const countries = PublicCountriesResponse.parse((await get('/api/v1/wiki/countries')).body);
     expect(countries.countries.length).toBeGreaterThan(0);
-    const list = PublicUniversitiesResponse.parse((await get('/api/v1/wiki/universities?limit=100')).body);
+    // the shared integration database holds hundreds of servable universities: walk the keyset pages until the seeded one shows up
+    let list = PublicUniversitiesResponse.parse((await get('/api/v1/wiki/universities?limit=100')).body);
+    for (let i = 0; i < 100 && !list.universities.some((u) => u.key === good.universityId); i += 1) {
+      if (list.next_after === null) break;
+      list = PublicUniversitiesResponse.parse(
+        (await get(`/api/v1/wiki/universities?limit=100&after=${encodeURIComponent(list.next_after)}`)).body,
+      );
+    }
     expect(list.universities.map((u) => u.key)).toContain(good.universityId);
     const uni = PublicUniversityDetail.parse(
       (await get(`/api/v1/wiki/universities/${good.universityId}`)).body,

@@ -59,7 +59,7 @@ export class KyselyPublicWikiReader implements PublicWikiReader {
        WHERE u.verification_depth <> 'QUARANTINED'
          AND EXISTS (SELECT 1 FROM wiki.program p JOIN wiki.program_season_spec s ON s.program_id = p.id
                       WHERE p.university_id = u.id AND s.wiki_status = 'ACTIVE' AND s.verification_depth <> 'QUARANTINED')
-       ORDER BY u.id`.execute(this.db);
+       ORDER BY u.id COLLATE "C"`.execute(this.db);
     return rows.rows.map((r) => ({ id: r.id, name: r.name_en, countryIso2: iso2(r.country_iso2) }));
   }
 
@@ -89,7 +89,7 @@ export class KyselyPublicWikiReader implements PublicWikiReader {
         FROM wiki.university u
         LEFT JOIN wiki.city_profile c ON c.id = u.city_id AND c.verification_depth <> 'QUARANTINED'
        WHERE u.id = ANY (${[...ids]}::text[]) AND u.verification_depth <> 'QUARANTINED'
-       ORDER BY u.id`.execute(this.db);
+       ORDER BY u.id COLLATE "C"`.execute(this.db);
     return rows.rows.map((r) => ({
       id: r.id,
       nameEn: r.name_en,
@@ -138,9 +138,9 @@ export class KyselyPublicWikiReader implements PublicWikiReader {
 
   async programCatalogue(): Promise<readonly string[]> {
     const rows = await sql<{ id: string }>`
-      SELECT DISTINCT p.id FROM wiki.program p JOIN wiki.program_season_spec s ON s.program_id = p.id
+      SELECT DISTINCT p.id COLLATE "C" AS id FROM wiki.program p JOIN wiki.program_season_spec s ON s.program_id = p.id
         JOIN wiki.university u ON u.id = p.university_id
-       WHERE ${SERVABLE_SPEC} ORDER BY p.id`.execute(this.db);
+       WHERE ${SERVABLE_SPEC} ORDER BY id`.execute(this.db);
     return rows.rows.map((r) => r.id);
   }
 
@@ -149,7 +149,7 @@ export class KyselyPublicWikiReader implements PublicWikiReader {
       SELECT p.id, p.university_id, max(s.verified_at) AS verified_at
         FROM wiki.program p JOIN wiki.program_season_spec s ON s.program_id = p.id
         JOIN wiki.university u ON u.id = p.university_id
-       WHERE ${SERVABLE_SPEC} GROUP BY p.id, p.university_id ORDER BY p.id`.execute(this.db);
+       WHERE ${SERVABLE_SPEC} GROUP BY p.id, p.university_id ORDER BY p.id COLLATE "C"`.execute(this.db);
     return rows.rows.map((r) => ({ id: r.id, universityId: r.university_id, verifiedAt: r.verified_at }));
   }
 
@@ -220,7 +220,7 @@ export class KyselyPublicWikiReader implements PublicWikiReader {
        WHERE ${where} AND u.verification_depth <> 'QUARANTINED'
          AND EXISTS (SELECT 1 FROM wiki.program_season_spec s WHERE s.program_id = p.id AND s.wiki_status = 'ACTIVE'
                       AND s.verification_depth <> 'QUARANTINED')
-       ORDER BY p.id`.execute(this.db);
+       ORDER BY p.id COLLATE "C"`.execute(this.db);
     return rows.rows.map((r) => ({
       id: r.id,
       universityId: r.university_id,
