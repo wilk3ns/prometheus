@@ -5,7 +5,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   Button,
   ButtonLink,
+  CONSENT_INPUT_ATTRIBUTE,
   Checkbox,
+  ConsentCheckbox,
   Dialog,
   EmptyState,
   ErrorState,
@@ -169,6 +171,86 @@ describe('Dialog', () => {
     expect(cancel.defaultPrevented).toBe(true);
     expect(locked.hasAttribute('open')).toBe(true);
     expect(screen.queryByRole('button', { name: 'Bağla' })).toBeNull();
+  });
+});
+
+describe('Dialog: non-dismissible holds against every native close request (MED-3)', () => {
+  function Locked({ onClose }: { onClose: () => void }) {
+    return (
+      <Dialog open onClose={onClose} title="Payment in progress" locale="en" dismissible={false}>
+        <p>Body</p>
+      </Dialog>
+    );
+  }
+
+  it('cancels Escape at keydown, so no close request starts', () => {
+    render(<Locked onClose={() => undefined} />);
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    fireEvent(screen.getByRole('dialog'), escape);
+    expect(escape.defaultPrevented).toBe(true);
+  });
+
+  it('reopens at once when the browser closes it anyway, without calling onClose', async () => {
+    const onClose = vi.fn();
+    render(<Locked onClose={onClose} />);
+    const dialog = screen.getByRole('dialog') as HTMLDialogElement;
+    dialog.close(); // what a non-cancelable close request does
+    await vi.waitFor(() => expect(dialog.open).toBe(true));
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('control: a dismissible dialog does close and report it', async () => {
+    const onClose = vi.fn();
+    render(
+      <Dialog open onClose={onClose} title="Confirm" locale="en">
+        <p>Body</p>
+      </Dialog>,
+    );
+    const dialog = screen.getByRole('dialog') as HTMLDialogElement;
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    fireEvent(dialog, escape);
+    expect(escape.defaultPrevented).toBe(false);
+    dialog.close();
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(dialog.open).toBe(false);
+  });
+});
+
+describe('ConsentCheckbox (MED-5: never pre-ticked by construction)', () => {
+  it("starts unticked on every mount, reports the person's act and is findable by the first-paint check", async () => {
+    const onChange = vi.fn();
+    const { unmount } = render(<ConsentCheckbox label="Waiver text" onChange={onChange} />);
+    const box = screen.getByRole('checkbox', { name: 'Waiver text' }) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    expect(box.hasAttribute(CONSENT_INPUT_ATTRIBUTE)).toBe(true);
+    expect(box.getAttribute('autocomplete')).toBe('off');
+    await userEvent.click(box);
+    expect(box.checked).toBe(true);
+    expect(onChange).toHaveBeenLastCalledWith(true);
+    await userEvent.click(box);
+    expect(onChange).toHaveBeenLastCalledWith(false);
+    unmount();
+    render(<ConsentCheckbox label="Waiver text" onChange={onChange} />);
+    expect((screen.getByRole('checkbox', { name: 'Waiver text' }) as HTMLInputElement).checked).toBe(false);
+  });
+
+  it('cannot be told to render ticked: a type error, and ignored at run time', () => {
+    const forced = { checked: true, defaultChecked: true } as unknown as Record<string, never>;
+    // @ts-expect-error -- MED-5: `checked` is not a prop of a consent box
+    const typed = <ConsentCheckbox label="Typed" onChange={() => undefined} checked />;
+    render(
+      <>
+        {typed}
+        <ConsentCheckbox label="Forced" onChange={() => undefined} {...forced} />
+      </>,
+    );
+    for (const name of ['Typed', 'Forced'])
+      expect((screen.getByRole('checkbox', { name }) as HTMLInputElement).checked).toBe(false);
+  });
+
+  it('failing control: the plain Checkbox renders whatever it is given', () => {
+    render(<Checkbox label="Plain" checked onChange={() => undefined} />);
+    expect((screen.getByRole('checkbox', { name: 'Plain' }) as HTMLInputElement).checked).toBe(true);
   });
 });
 

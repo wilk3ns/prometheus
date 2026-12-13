@@ -112,6 +112,22 @@ describe('<FeedbackWhisper /> (U-3)', () => {
     await waitFor(() => expect(document.activeElement).toBe(ack));
   });
 
+  it('scrubs a caller-supplied route too: a capability, query or fragment never leaves (MED-2)', async () => {
+    const api = fakeApi();
+    render(
+      <FeedbackWhisper
+        api={api}
+        subject={SUBJECT}
+        locale="en"
+        text={TEXT}
+        reasons={REASONS}
+        route="/p/9f8e7d6c5b4a39281706f5e4d3c2b1a0?x=1#t=y"
+      />,
+    );
+    await userEvent.click(await screen.findByRole('button', { name: 'Spot on' }));
+    expect(api.submit.mock.calls[0]?.[0]).toMatchObject({ route: '/p/[REDACTED]' });
+  });
+
   it('opens Layer 2 on a negative tap and sends the chosen reasons and note', async () => {
     const api = fakeApi();
     render(<FeedbackWhisper api={api} subject={SUBJECT} locale="en" text={TEXT} reasons={REASONS} />);
@@ -211,16 +227,14 @@ describe('whisperApi over api-client', () => {
         }),
       );
     });
-    const api = whisperApi(
-      createApiClient({ origin: 'https://app.example', fetch: fetchImpl as unknown as typeof fetch }),
-    );
+    const api = whisperApi(createApiClient({ fetch: fetchImpl as unknown as typeof fetch }));
     await expect(api.eligibility(SUBJECT, new AbortController().signal)).resolves.toEqual(eligible);
     await api.submit({ prompt: TOKEN, sentiment: 'UP' });
     await api.dismiss({ prompt: TOKEN });
     expect(calls.map(([url, init]) => [url, init.method])).toEqual([
-      ['https://app.example/api/v1/feedback/eligibility', 'POST'],
-      ['https://app.example/api/v1/feedback', 'POST'],
-      ['https://app.example/api/v1/feedback/dismiss', 'POST'],
+      [`${location.origin}/api/v1/feedback/eligibility`, 'POST'],
+      [`${location.origin}/api/v1/feedback`, 'POST'],
+      [`${location.origin}/api/v1/feedback/dismiss`, 'POST'],
     ]);
     expect(parseEligibility({ eligible: true, prompt: { token: 'short' } })).toMatchObject({
       eligible: false,
@@ -243,7 +257,7 @@ describe('Parent Post-Checkout Pulse (docs/11 S3)', () => {
       return Promise.resolve(input.endsWith('/start') ? new Response(null, { status: 204 }) : answer());
     });
     const api = parentPulseApi(
-      createApiClient({ origin: 'https://pay.example', fetch: impl as unknown as typeof fetch }),
+      createApiClient({ fetch: impl as unknown as typeof fetch }),
       () => 'pay-link-capability-token-0001',
     );
     return { api, calls };
@@ -262,10 +276,10 @@ describe('Parent Post-Checkout Pulse (docs/11 S3)', () => {
     expect((await screen.findByRole('status')).textContent).toContain('təşəkkür');
     expect(calls).toEqual([
       {
-        url: 'https://pay.example/api/v1/feedback/parent/start',
+        url: `${location.origin}/api/v1/feedback/parent/start`,
         body: { token: 'pay-link-capability-token-0001' },
       },
-      { url: 'https://pay.example/api/v1/feedback/parent', body: { sentiment: 'UP' } },
+      { url: `${location.origin}/api/v1/feedback/parent`, body: { sentiment: 'UP' } },
     ]);
   });
 

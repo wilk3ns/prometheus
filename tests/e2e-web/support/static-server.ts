@@ -4,6 +4,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, normalize, resolve, sep } from 'node:path';
+import { HTTPONLY_COOKIE_CONTROL_PATH, STORAGE_PROBE_PATH } from './client-state.ts';
 import { csp } from './csp.ts';
 
 const TYPES: Record<string, string> = {
@@ -46,6 +47,18 @@ createServer((request, response) => {
     'X-Content-Type-Options': 'nosniff',
     'Cache-Control': 'no-store',
   };
+  // guard plumbing (support/client-state.ts): an inert same-origin document to read storage from after a real unload, and the
+  // HttpOnly Set-Cookie the guard's failing control needs
+  if (path === STORAGE_PROBE_PATH || path === HTTPONLY_COOKIE_CONTROL_PATH) {
+    const cookie =
+      path === HTTPONLY_COOKIE_CONTROL_PATH
+        ? { 'Set-Cookie': 'guard_control=1; HttpOnly; Path=/; SameSite=Strict' }
+        : {};
+    response
+      .writeHead(200, { ...headers, ...cookie, 'Content-Type': 'text/plain; charset=utf-8' })
+      .end('guard');
+    return;
+  }
   if (file === null) {
     response.writeHead(404, { ...headers, 'Content-Type': 'text/plain; charset=utf-8' }).end('not found');
     return;

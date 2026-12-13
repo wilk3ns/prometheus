@@ -74,6 +74,43 @@ describe('WYSIWYS canonical JSON + SHA-256 (ADR-S-T7-14)', () => {
     }).toThrow(TypeError);
   });
 
+  it('freezes the children of an already-frozen parent (MED-4: no frozen-parent short-circuit)', () => {
+    const nested = { amount_eur_cents: 9900, lines: [{ sku: 'a' }] };
+    const shown = deepFreeze(Object.freeze({ order: nested }));
+    expect(Object.isFrozen(nested)).toBe(true);
+    expect(Object.isFrozen(nested.lines[0])).toBe(true);
+    expect(() => {
+      (shown.order as { amount_eur_cents: number }).amount_eur_cents = 1;
+    }).toThrow(TypeError);
+  });
+
+  it('failing control: Object.freeze alone leaves a nested object and a Date mutable', () => {
+    const nested = { amount_eur_cents: 9900 };
+    Object.freeze({ order: nested });
+    nested.amount_eur_cents = 1;
+    expect(nested.amount_eur_cents).toBe(1);
+    const date = Object.freeze(new Date('2026-12-13T10:20:30.000Z'));
+    date.setTime(0);
+    expect(date.getTime()).toBe(0);
+  });
+
+  it.each([
+    ['a Date', { due: new Date('2026-12-13T10:20:30.000Z') }],
+    ['a Date under a frozen parent', Object.freeze({ order: { due: new Date(0) } })],
+    ['a Map', { a: new Map() }],
+    ['a typed array', { a: new Uint8Array(1) }],
+  ])('deepFreeze refuses %s in a displayed payload (MED-4)', (_, value) => {
+    expect(() => deepFreeze(value)).toThrow(CanonicalJsonError);
+  });
+
+  it('deepFreeze handles shared and cyclic references without looping', () => {
+    const shared = { x: 1 };
+    const cyclic: Record<string, unknown> = { a: shared, b: shared };
+    cyclic['self'] = cyclic;
+    deepFreeze(cyclic);
+    expect(Object.isFrozen(shared)).toBe(true);
+  });
+
   it.each([
     ['an undefined member', { a: undefined }],
     ['a non-finite number', { a: Number.NaN }],

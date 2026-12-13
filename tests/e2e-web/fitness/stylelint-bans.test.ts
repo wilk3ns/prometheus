@@ -27,6 +27,8 @@ describe('stylelint brand bans (ADR-S-T7-05)', () => {
     ],
     ['.a { backdrop-filter: blur(8px); }', 'property-disallowed-list'],
     ['.a { font-family: Arial, sans-serif; }', 'declaration-property-value-allowed-list'],
+    ['.a { font: 600 1rem/1.5 Arial, sans-serif; }', 'declaration-property-value-allowed-list'],
+    ['.a { font: 1rem var(--font-sans); }', 'declaration-property-value-allowed-list'],
     ['.a { border-radius: 8px; }', 'declaration-property-value-allowed-list'],
     ['.a { border-top-left-radius: 3px; }', 'declaration-property-value-allowed-list'],
     ['.a { background-image: url(https://fonts.gstatic.com/x.woff2); }', 'function-url-scheme-allowed-list'],
@@ -37,7 +39,7 @@ describe('stylelint brand bans (ADR-S-T7-05)', () => {
 
   it('accepts token-based CSS', async () => {
     const css =
-      '.a { color: var(--color-ink-primary); font-family: var(--font-mono); border-radius: var(--radius-card); border: 1px solid var(--color-hairline); }';
+      '.a { color: var(--color-ink-primary); font-family: var(--font-mono); font: inherit; border-radius: var(--radius-card); border: 1px solid var(--color-hairline); }';
     expect(await ruleIds(css)).toEqual([]);
   });
 

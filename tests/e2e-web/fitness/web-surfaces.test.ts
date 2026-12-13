@@ -33,11 +33,43 @@ describe('web-surfaces fitness', () => {
       'apps/web-public/dist-probe/client/__probes/islands/index.html',
       '<a href="/__probes/islands/">probe build is fine</a>',
     );
+    // client storage in a production build (HIGH-1): assembled so this file holds no storage identifier as one token
+    const ls = ['local', 'Storage'].join('');
+    const ss = ['session', 'Storage'].join('');
+    put('apps/web-public/dist/client/_astro/pay.js', `${ls}.setItem("k","v")`);
+    put('apps/web-public/dist/client/_astro/apex.js', `document.${['coo', 'kie'].join('')}="a=b"`);
+    put(
+      'apps/web-public/dist/client/_astro/stripe.js',
+      `navigator.${['service', 'Worker'].join('')}.register("/sw.js")`,
+    );
+    put('apps/web-public/dist/client/_astro/opfs.js', `navigator.storage.${['get', 'Directory'].join('')}()`);
+    put('apps/web-public/dist/client/_astro/cache.js', `caches.${'open'}("c")`);
+    // the TanStack scroll-restoration probe is exempt on app./ops. only, and only in its exact shape
+    const tanstack = `function Qr(){try{return ${ss}}catch{return}}var $r=\`tsr-scroll-restoration-v1_3\`,ei=Qr();`;
+    put('apps/web-app/dist/assets/router.js', tanstack);
+    put(
+      'apps/web-ops/dist/assets/router.js',
+      `${tanstack}addEventListener("pagehide",()=>${ss}.setItem("x","y"))`,
+    );
+    put('apps/web-public/dist/client/_astro/router.js', tanstack);
+    // a source map in a deployable build (NIT-2)
+    put('apps/web-app/dist/assets/index-abc.js', '0;\n//# sourceMappingURL=index-abc.js.map');
 
-    expect(scan(scratch).sort((a, b) => a.file.localeCompare(b.file))).toEqual([
+    const byFileThenRule = (a: { file: string; rule: string }, b: { file: string; rule: string }) =>
+      a.file.localeCompare(b.file) || a.rule.localeCompare(b.rule);
+    expect(scan(scratch).sort(byFileThenRule)).toEqual([
+      { file: 'apps/web-app/dist/assets/index-abc.js', rule: 'sourcemap-in-prod' },
       { file: 'apps/web-app/dist/assets/index.js', rule: 'local-in-prod' },
       { file: 'apps/web-app/index.html', rule: 'cdn' },
       { file: 'apps/web-ops/dist/assets/index.js.map', rule: 'local-in-prod' },
+      { file: 'apps/web-ops/dist/assets/index.js.map', rule: 'sourcemap-in-prod' },
+      { file: 'apps/web-ops/dist/assets/router.js', rule: 'client-storage' },
+      { file: 'apps/web-public/dist/client/_astro/apex.js', rule: 'client-storage' },
+      { file: 'apps/web-public/dist/client/_astro/cache.js', rule: 'client-storage' },
+      { file: 'apps/web-public/dist/client/_astro/opfs.js', rule: 'client-storage' },
+      { file: 'apps/web-public/dist/client/_astro/pay.js', rule: 'client-storage' },
+      { file: 'apps/web-public/dist/client/_astro/router.js', rule: 'client-storage' },
+      { file: 'apps/web-public/dist/client/_astro/stripe.js', rule: 'client-storage' },
       { file: 'apps/web-public/dist/client/index.html', rule: 'probe-in-prod' },
       { file: 'apps/web-public/src/pages/a.astro', rule: 'astro-style' },
       { file: 'apps/web-public/src/pages/b.astro', rule: 'astro-is-inline' },

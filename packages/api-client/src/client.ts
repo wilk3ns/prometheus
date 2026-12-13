@@ -5,7 +5,10 @@ import type { AccessTokenHolder } from './token.js';
  * The typed same-origin fetch every web surface talks to the API through (ADR-S-T7-04/07/10).
  *
  *  - Same origin only: a path is `/api/v1/...` on the page's own origin (the edge routes it; there is no CORS). An absolute URL, a
- *    protocol-relative path or a dot segment is a programming error and throws before any request leaves.
+ *    protocol-relative path, a dot segment in any spelling (`..`, `%2e%2e`, `.%2E`) or an encoded separator (`%2f`, `%5c`) is a
+ *    programming error and throws before any request leaves; the URL the browser would send must be byte-identical to the path given
+ *    (a client-side path traversal can never reach another endpoint, ADR-S-T7-10). Build parameterised paths with `apiPath`.
+ *  - No `Referer`: every request goes out with `referrerPolicy: 'no-referrer'` (a pay. capability URL never leaves in a header).
  *  - Bearer from the in-memory `AccessTokenHolder` (never storage); one single-flight `refresh` and one replay on a 401.
  *  - Every attempt has a timeout and honours the caller's `AbortSignal`.
  *  - Only GET is retried (network failure, timeout, 502/503/504), with a short back-off; a mutation is never replayed by this client,
@@ -16,7 +19,10 @@ import type { AccessTokenHolder } from './token.js';
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
 export interface ApiClientOptions {
-  /** Defaults to `location.origin`. Tests pass one explicitly. */
+  /**
+   * Defaults to `location.origin`. Only for tests without a page origin (Node, happy-dom on `about:blank`): on a real page any value
+   * other than `location.origin` is refused at construction.
+   */
   readonly origin?: string;
   /** Defaults to the global `fetch`. */
   readonly fetch?: typeof fetch;
@@ -64,12 +70,56 @@ const RETRYABLE_STATUS = new Set([502, 503, 504]);
 
 /** `/api/v1/` followed by URL path/query characters only. */
 const API_PATH = /^\/api\/v1\/[A-Za-z0-9\-._~%!$&'()*+,;=:@/?]*$/;
+/** A percent-encoded dot or separator in the path: WHATWG URL treats `%2e` as `.` in dot segments, and the server may decode `%2f`/`%5c`. */
+const ENCODED_DOT_OR_SEPARATOR = /%(?:2e|2f|5c)/i;
+const API_PREFIX = '/api/v1/';
+const PARSE_BASE = 'https://api.invalid';
 
-/** Throws on anything that is not a same-origin API path: the request never leaves (ADR-S-T7-10). */
+const refuse = (path: string): never => {
+  throw new TypeError(`not a same-origin API path: ${path.slice(0, 80)}`);
+};
+
+/**
+ * Throws on anything that is not a same-origin API path: the request never leaves (ADR-S-T7-10). Beyond the character allowlist, the path
+ * must survive URL parsing unchanged: any normalization (a dot segment in any encoding, a re-encoded character) means the browser would
+ * send something other than what the caller wrote, so it is refused.
+ */
 export function assertApiPath(path: string): void {
   const pathname = path.split('?')[0] ?? '';
-  if (!API_PATH.test(path) || pathname.includes('//') || /(^|\/)\.{1,2}(\/|$)/.test(pathname))
-    throw new TypeError(`not a same-origin API path: ${path.slice(0, 80)}`);
+  if (
+    !API_PATH.test(path) ||
+    pathname.includes('//') ||
+    /(^|\/)\.{1,2}(\/|$)/.test(pathname) ||
+    ENCODED_DOT_OR_SEPARATOR.test(pathname)
+  )
+    refuse(path);
+  const url = new URL(path, PARSE_BASE);
+  if (url.origin !== PARSE_BASE || !url.pathname.startsWith(API_PREFIX) || url.pathname + url.search !== path)
+    refuse(path);
+}
+
+/**
+ * Builds a parameterised API path: `apiPath\`/api/v1/applications/${id}/withdraw\``. Every interpolation is `encodeURIComponent`-ed;
+ * one in the path part must be a whole, non-empty segment value that is not `.`/`..` and holds no `/` or `\\` (an id is never a path).
+ * Interpolations after the `?` are encoded query values. The result is checked by `assertApiPath`. This is the only supported way to
+ * put a route parameter or any other runtime value into an API path.
+ */
+export function apiPath(strings: TemplateStringsArray, ...values: readonly (string | number)[]): string {
+  let out = strings[0] ?? '';
+  values.forEach((value, i) => {
+    const text = String(value);
+    const inQuery = out.includes('?');
+    if (!inQuery && (text === '' || text === '.' || text === '..' || /[/\\]/.test(text)))
+      throw new TypeError(`not a path segment value: ${text.slice(0, 40)}`);
+    // RFC 3986 strict: encodeURIComponent leaves !'()* alone, and the URL parser would re-encode `'` in a query (refused as drift)
+    const encoded = encodeURIComponent(text).replace(
+      /[!'()*]/g,
+      (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+    );
+    out += encoded + (strings[i + 1] ?? '');
+  });
+  assertApiPath(out);
+  return out;
 }
 
 interface Answer {
@@ -110,6 +160,15 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
   const retryDelays = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
   let refreshing: Promise<boolean> | null = null;
 
+  // NIT-4: an origin override is a test seam only; on a real page it can never point the client (and its bearer) anywhere else
+  const pageOrigin = (globalThis as { location?: Location }).location?.origin;
+  if (
+    options.origin !== undefined &&
+    pageOrigin !== undefined &&
+    pageOrigin !== 'null' &&
+    options.origin !== pageOrigin
+  )
+    throw new TypeError('the api-client origin must be the page origin');
   const origin = (): string => options.origin ?? globalThis.location.origin;
 
   function refreshOnce(): Promise<boolean> {
@@ -177,18 +236,24 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
     assertApiPath(path);
     const base = origin();
     const url = new URL(path, base);
-    if (url.origin !== new URL(base).origin) throw new TypeError('cross-origin API request refused');
+    if (url.origin !== new URL(base).origin || url.pathname + url.search !== path)
+      throw new TypeError('cross-origin API request refused');
 
-    const build = (): RequestInit => {
+    const build = (token: string | null): RequestInit => {
       const headers: Record<string, string> = {
         accept: 'application/json',
         ...options.headers?.(),
         ...req.headers,
       };
-      const token = options.token?.get() ?? null;
       if (token !== null) headers['authorization'] = `Bearer ${token}`;
       if (req.idempotencyKey !== undefined) headers['idempotency-key'] = req.idempotencyKey;
-      const init: RequestInit = { method, headers, credentials: 'same-origin', redirect: 'error' };
+      const init: RequestInit = {
+        method,
+        headers,
+        credentials: 'same-origin',
+        redirect: 'error',
+        referrerPolicy: 'no-referrer',
+      };
       if (body !== undefined) {
         headers['content-type'] = 'application/json';
         init.body = JSON.stringify(body);
@@ -197,12 +262,13 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
     };
 
     const timeoutMs = req.timeoutMs ?? options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    let refreshed = false;
+    let replayed = false;
     let retries = 0;
     for (;;) {
+      const sent = options.token?.get() ?? null;
       let answer: Answer;
       try {
-        answer = await exchange(url.href, build(), req.signal, timeoutMs);
+        answer = await exchange(url.href, build(sent), req.signal, timeoutMs);
       } catch (error) {
         const transient =
           error instanceof ApiTransportError && (error.kind === 'network' || error.kind === 'timeout');
@@ -215,8 +281,10 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
         throw error;
       }
 
-      if (answer.status === 401 && !refreshed && options.refresh !== undefined) {
-        refreshed = true;
+      if (answer.status === 401 && !replayed && options.refresh !== undefined) {
+        replayed = true;
+        // a refresh finished while this request was in flight: replay with the new token instead of refreshing a second time
+        if ((options.token?.get() ?? null) !== sent) continue;
         if (await refreshOnce()) continue;
       }
 

@@ -49,7 +49,7 @@ export interface FeedbackWhisperProps {
   readonly tone?: 'light' | 'obsidian';
   /** Keeps the band's 48 px slot while eligibility is pending or refused, for layouts where content below it is visible. */
   readonly reserve?: boolean;
-  /** The page route to report; defaults to the current path, scrubbed (`/p/[REDACTED]`, no query or fragment). */
+  /** The page route to report; defaults to the current path. Always scrubbed before it leaves (`/p/[REDACTED]`, no query or fragment). */
   readonly route?: string;
 }
 
@@ -134,7 +134,7 @@ export function FeedbackWhisper({
         sentiment: answer.sentiment,
         ...(answer.detailed && chosen.length > 0 ? { reason_codes: [...chosen] } : {}),
         ...(answer.detailed && comment !== '' && tone === 'light' ? { comment } : {}),
-        route: route ?? scrubPath(location.pathname),
+        route: scrubPath(route ?? location.pathname),
       })
       .then(
         () => setPhase({ name: 'done', sentiment: answer.sentiment }),

@@ -11,8 +11,9 @@ import type { TelemetryBatch, TelemetryEventIn, TelemetryPropValue } from '@prom
  *  - Client attention events only: the server-authoritative names are refused here (compile time and run time) as the server refuses them.
  *  - Paths are scrubbed before they leave: query and fragment dropped (`#t=`, magic links), `/p/<token>` -> `/p/[REDACTED]`, identifiers
  *    -> placeholders (the client half of the dual-layer normaliser; the server normalises again).
- *  - Micro-batches of <= 20 events and <= 16 KB, flushed every 5 s, at 20 events, and on `pagehide` / hidden (`fetch` keepalive, or
- *    `sendBeacon` when no header is needed).
+ *  - Micro-batches of <= 20 events and <= 16 KB, flushed every 5 s, at 20 events, and on `pagehide` / hidden, always by `fetch` with
+ *    `keepalive` and `referrerPolicy: 'no-referrer'`: a beacon cannot drop the `Referer`, which on pay. would carry the `/p/<token>`
+ *    capability URL into the edge's access log (ENG-T7 1.1 item 4, ADR-S-T7-13).
  *  - Budget: <= 2.8 KB gzipped (hard cap 3.5 KB), measured by test/size-budget.test.ts.
  */
 
@@ -39,7 +40,7 @@ export interface TelemetryOptions {
   /** Default `/api/v1/telemetry/events` (same origin, ADR-S-T7-10). */
   readonly endpoint?: string;
   readonly locale?: () => 'az' | 'ru' | 'en' | undefined;
-  /** Headers for every batch: app.'s `authorization` (in-memory bearer), pay.'s `x-ptn`. A batch with headers is never a beacon. */
+  /** Headers for every batch: app.'s `authorization` (in-memory bearer), pay.'s `x-ptn`. */
   readonly headers?: () => Readonly<Record<string, string>> | undefined;
   /** Start opted out (e.g. app. until `/me` says `analytics_opt_out: false`). */
   readonly optedOut?: boolean;
@@ -51,8 +52,8 @@ export interface Telemetry {
   readonly sessionId: string;
   /** Queues a client event; `false` when it was refused (collection off, server name, malformed name or props). */
   track<N extends string>(name: N & ClientEventName<N>, props?: TelemetryProps): boolean;
-  /** Sends what is queued now; `final` prefers a beacon (unload). */
-  flush(final?: boolean): void;
+  /** Sends what is queued now (also on unload: keepalive fetch). */
+  flush(): void;
   /** The account's `analytics_opt_out` (Art. 21): `true` drops the queue and stops collection. */
   setOptOut(optedOut: boolean): void;
   /** Removes the page listeners and the timer (SPA teardown, tests). */
@@ -132,23 +133,22 @@ export function createTelemetry(options: TelemetryOptions = {}): Telemetry {
     if (value !== undefined && UTM.test(value)) base[key] = value;
   }
 
-  const send = (events: TelemetryEventIn[], final: boolean): void => {
+  const send = (events: TelemetryEventIn[]): void => {
     const locale = options.locale?.();
     const body = JSON.stringify({ ...base, ...(locale ? { locale } : {}), events });
     const headers = options.headers?.();
-    if (final && !headers && nav.sendBeacon?.(endpoint, new Blob([body], { type: 'application/json' })))
-      return;
     // best effort by design: an analytics failure must never surface to, or block, the person using the page
     fetch(endpoint, {
       method: 'POST',
       body,
       keepalive: true,
       credentials: 'same-origin',
+      referrerPolicy: 'no-referrer',
       headers: { 'content-type': 'application/json', ...headers },
     }).catch(() => undefined);
   };
 
-  const flush = (final = false): void => {
+  const flush = (): void => {
     clearTimeout(timer);
     timer = undefined;
     let batch: TelemetryEventIn[] = [];
@@ -156,20 +156,20 @@ export function createTelemetry(options: TelemetryOptions = {}): Telemetry {
     for (const event of queue.splice(0)) {
       const bytes = JSON.stringify(event).length + 1;
       if (batch.length === MAX_EVENTS || (batch.length > 0 && size + bytes > MAX_BODY - 600)) {
-        send(batch, final);
+        send(batch);
         batch = [];
         size = 0;
       }
       batch.push(event);
       size += bytes;
     }
-    if (batch.length > 0) send(batch, final);
+    if (batch.length > 0) send(batch);
   };
 
   const onHide = (): void => {
-    if (document.visibilityState === 'hidden') flush(true);
+    if (document.visibilityState === 'hidden') flush();
   };
-  const onPageHide = (): void => flush(true);
+  const onPageHide = (): void => flush();
   addEventListener('pagehide', onPageHide);
   document.addEventListener('visibilitychange', onHide);
 
@@ -199,7 +199,7 @@ export function createTelemetry(options: TelemetryOptions = {}): Telemetry {
       }
     },
     dispose() {
-      flush(true);
+      flush();
       removeEventListener('pagehide', onPageHide);
       document.removeEventListener('visibilitychange', onHide);
     },

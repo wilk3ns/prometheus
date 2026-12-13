@@ -25,6 +25,8 @@ export default {
     'declaration-property-value-allowed-list': [
       {
         'font-family': ['/^var\\(--font-[a-z]+\\)$/', 'inherit'],
+        // the shorthand would carry a family past the allowlist (R2 NIT-5): only `inherit`; set sizes and weights with longhands
+        font: ['inherit'],
         '/^border(-(start|end)-(start|end)|-(top|bottom)-(left|right))?-radius$/': [
           '/^var\\(--radius-[a-z]+\\)$/',
           '0',

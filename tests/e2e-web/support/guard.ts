@@ -1,7 +1,10 @@
 // ADR-S-T7-16 auto-guard: every test fails on a console error, an uncaught page error, a CSP violation, a request that leaves the page's
-// own origin, or any client storage written before consent. Specs import `test`/`expect` from here, never from @playwright/test.
+// own origin, or any client storage written before consent (support/client-state.ts: a write trap from the first byte, then a real unload
+// and a fresh read of the origin, cookies through the browser context so HttpOnly ones count). Specs import `test`/`expect` from here,
+// never from @playwright/test.
 import AxeBuilder from '@axe-core/playwright';
 import { test as base, expect, type Page } from '@playwright/test';
+import { NO_CLIENT_STATE, installStorageTrap, unloadAndReadClientState } from './client-state.ts';
 
 interface Guard {
   /** Run axe (WCAG 2.1 A/AA) on the current page state and expect zero violations. */
@@ -21,10 +24,16 @@ export const test = base.extend<Guard>({
       if (message.type() === 'error') problems.push(`console.error: ${message.text()}`);
     });
     page.on('pageerror', (error) => problems.push(`pageerror: ${error.message}`));
+    // the origin of the last committed document: a request an unloading page sends (a keepalive beacon) is still judged against it
+    let origin: string | undefined;
+    page.on('framenavigated', (frame) => {
+      if (frame === page.mainFrame() && /^https?:/.test(frame.url())) origin = new URL(frame.url()).origin;
+    });
     page.on('request', (request) => {
-      const origin = new URL(page.url() === 'about:blank' ? request.url() : page.url()).origin;
-      if (!request.url().startsWith(origin) && !request.url().startsWith('data:'))
-        problems.push(`off-origin request: ${request.url()}`);
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) return; // the test's own goto
+      const url = request.url();
+      if (url.startsWith('data:')) return;
+      if (origin === undefined || new URL(url).origin !== origin) problems.push(`off-origin request: ${url}`);
     });
     await page.addInitScript(() => {
       window.__cspViolations = [];
@@ -33,25 +42,15 @@ export const test = base.extend<Guard>({
       });
     });
 
+    const reported = await installStorageTrap(page);
+
     await use(page);
 
-    if (page.url() !== 'about:blank') {
-      const state = await page.evaluate(async () => ({
-        csp: window.__cspViolations ?? [],
-        storage: {
-          localStorage: window.localStorage.length,
-          sessionStorage: window.sessionStorage.length,
-          cookie: document.cookie,
-          indexedDB: (await window.indexedDB.databases()).length,
-        },
-      }));
-      problems.push(...state.csp.map((v) => `CSP violation: ${v}`));
-      expect(state.storage, 'no client storage before consent').toEqual({
-        localStorage: 0,
-        sessionStorage: 0,
-        cookie: '',
-        indexedDB: 0,
-      });
+    if (page.url() !== 'about:blank' && !page.isClosed()) {
+      const csp = await page.evaluate(() => window.__cspViolations ?? []);
+      problems.push(...csp.map((v) => `CSP violation: ${v}`));
+      const state = await unloadAndReadClientState(page, reported);
+      expect(state, 'no client storage before consent (also after unload)').toEqual(NO_CLIENT_STATE);
     }
     expect(problems, 'guarded page events').toEqual([]);
   },

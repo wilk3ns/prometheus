@@ -75,6 +75,41 @@ jobs:
           PROMETHEUS_VAULT_DIR: ${{ vars.PROMETHEUS_VAULT_DIR }}
         run: pnpm copy:check
 
+  # ADR-S-T7-16 browser guard suite (R2 MED-6): probes P-1/P-2, the auto-guard controls (CSP, client storage incl. unload writes and
+  # HttpOnly cookies, off-origin requests) and the shared-packages gallery with axe, in Chromium against the built skeletons. No stack,
+  # no secrets: the probe servers in tests/e2e-web/support serve the builds.
+  e2e-web:
+    name: web surfaces in Chromium (test:e2e-web)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build
+        run: pnpm build
+      - name: Cache the Playwright browser
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Install Chromium (and its system dependencies)
+        working-directory: tests/e2e-web
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Browser guard suite
+        run: pnpm test:e2e-web
+      - name: Traces on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-web-test-results
+          path: tests/e2e-web/test-results
+          retention-days: 7
+
   integration:
     name: integration suite (manual)
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.integration }}

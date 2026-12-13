@@ -6,6 +6,7 @@ interface SentBatch {
   readonly body: Record<string, unknown> & { events: Record<string, unknown>[] };
   readonly headers?: Record<string, string>;
   readonly keepalive?: boolean;
+  readonly referrerPolicy?: ReferrerPolicy;
 }
 
 let sent: SentBatch[] = [];
@@ -29,6 +30,7 @@ beforeEach(() => {
         body: JSON.parse(init.body as string) as SentBatch['body'],
         headers: init.headers as Record<string, string>,
         ...(init.keepalive === undefined ? {} : { keepalive: init.keepalive }),
+        ...(init.referrerPolicy === undefined ? {} : { referrerPolicy: init.referrerPolicy }),
       });
       return Promise.resolve(new Response(null, { status: 204 }));
     }),
@@ -85,7 +87,7 @@ describe('consent: Global Privacy Control and analytics_opt_out (U-1)', () => {
     Object.defineProperty(nav, 'globalPrivacyControl', { configurable: true, value: true });
     const t = telemetry();
     expect(t.track('landing_engaged_10s')).toBe(false);
-    t.flush(true);
+    t.flush();
     expect(sent).toEqual([]);
   });
 
@@ -102,7 +104,7 @@ describe('consent: Global Privacy Control and analytics_opt_out (U-1)', () => {
     t.setOptOut(false);
     expect(t.track('intake_started')).toBe(true);
     t.setOptOut(true);
-    t.flush(true);
+    t.flush();
     expect(sent).toEqual([]);
     expect(t.track('intake_started')).toBe(false);
   });
@@ -200,23 +202,31 @@ describe('batching and transport', () => {
     for (const batch of sent) expect(JSON.stringify(batch.body).length).toBeLessThanOrEqual(16 * 1024);
   });
 
-  it('uses a beacon on pagehide when no header is needed', async () => {
+  it('never uses a beacon: on pagehide it sends by keepalive fetch with no Referer (MED-1)', async () => {
     const t = telemetry();
     t.track('landing_engaged_10s');
     dispatchEvent(new Event('pagehide'));
     await vi.waitFor(() => expect(sent).toHaveLength(1));
-    expect(sent[0]?.via).toBe('beacon');
+    // a beacon carries the page URL (on pay. the /p/<token> capability) as Referer and cannot opt out
+    expect(sent[0]).toMatchObject({ via: 'fetch', keepalive: true, referrerPolicy: 'no-referrer' });
+    await new Promise((resolve) => setTimeout(resolve, 0)); // a beacon's body would land here (Blob.text is async)
+    expect(sent.map((batch) => batch.via)).toEqual(['fetch']);
     expect(t.sessionId).toBe(sent[0]?.body['session_id']);
   });
 
-  it('keeps headers (bearer, X-PTN) on unload by using fetch keepalive instead of a beacon', () => {
+  it('keeps headers (bearer, X-PTN) on unload by using fetch keepalive', () => {
     const t = telemetry({ headers: () => ({ 'x-ptn': 'nonce-1' }) });
     t.track('pay_page_viewed');
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
     document.dispatchEvent(new Event('visibilitychange'));
     Reflect.deleteProperty(document, 'visibilityState');
     expect(sent).toHaveLength(1);
-    expect(sent[0]).toMatchObject({ via: 'fetch', keepalive: true, headers: { 'x-ptn': 'nonce-1' } });
+    expect(sent[0]).toMatchObject({
+      via: 'fetch',
+      keepalive: true,
+      referrerPolicy: 'no-referrer',
+      headers: { 'x-ptn': 'nonce-1' },
+    });
   });
 
   it('keeps only well-formed UTM values (first touch, RAM only)', () => {

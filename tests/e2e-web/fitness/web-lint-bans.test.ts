@@ -24,6 +24,27 @@ const STORAGE_CONTROLS = [
   'const read = () => document.cookie;',
   'const { localStorage: ls } = window;',
   'void caches.open("c");',
+  // HIGH-1 (R2 cycle 1): the indirect and newer storage APIs
+  'void window[`localStorage`].setItem("k", "v");',
+  'void document["coo" + "kie"];',
+  'void Reflect.get(globalThis, "localStorage");',
+  'const k = "sessionStorage";\nvoid k;',
+  'void navigator.storage.getDirectory();',
+  'void window.navigator.storage.persist();',
+  'const { storage } = navigator;\nvoid storage;',
+  'void navigator.serviceWorker.register("/sw.js");',
+  'void cookieStore.set("a", "b");',
+];
+
+/** Every shipped source tree the zero-storage ban covers (ENG-T7 1.1 items 2 and 4), one real file each. */
+const ZERO_STORAGE_SOURCES = [
+  'packages/telemetry-core/src/index.ts',
+  'packages/feedback-whisper/src/index.ts',
+  'packages/ui-tokens/src/primitives/language-switch.tsx',
+  'packages/api-client/src/token.ts',
+  'apps/web-app/src/locale.ts',
+  'apps/web-ops/src/router.tsx',
+  'apps/web-public/src/probes/HydrationProbe.tsx',
 ];
 
 describe('zero client storage (ENG-T7 1.1, ADR-12.1)', () => {
@@ -32,13 +53,13 @@ describe('zero client storage (ENG-T7 1.1, ADR-12.1)', () => {
     expect(ids.some((id) => id === 'no-restricted-syntax' || id === 'no-restricted-globals')).toBe(true);
   });
 
-  it('bans storage in feedback-whisper and in web-public islands', async () => {
-    for (const file of [
-      'packages/feedback-whisper/src/index.ts',
-      'apps/web-public/src/probes/HydrationProbe.tsx',
-    ]) {
-      const ids = await ruleIds('localStorage.setItem("k", "v");\nexport {};\n', file);
-      expect(ids, file).toContain('no-restricted-globals');
+  it.each(ZERO_STORAGE_SOURCES)('bans storage in %s', async (file) => {
+    for (const code of ['localStorage.setItem("k", "v");', 'document.cookie = "a=b";']) {
+      const ids = await ruleIds(`${code}\nexport {};\n`, file);
+      expect(
+        ids.some((id) => id === 'no-restricted-syntax' || id === 'no-restricted-globals'),
+        `${file}: ${code}`,
+      ).toBe(true);
     }
   });
 
@@ -51,9 +72,18 @@ describe('zero client storage (ENG-T7 1.1, ADR-12.1)', () => {
     ).toBeGreaterThanOrEqual(2);
   });
 
-  it('does not apply to web-app (post-login surface, governed by ADR-07 instead)', async () => {
-    const ids = await ruleIds('export const n = localStorage.length;\n', 'apps/web-app/src/locale.ts');
-    expect(ids).not.toContain('no-restricted-globals');
+  it('leaves ordinary code and test files alone', async () => {
+    const plain = await ruleIds(
+      'export const n = [1, 2].map((x) => x * 2);\nexport const href = window.location.href;\n',
+      'apps/web-app/src/locale.ts',
+    );
+    expect(plain).not.toContain('no-restricted-syntax');
+    // tests probe storage on purpose (telemetry-core's runtime traps); only shipped sources are covered
+    const test = await ruleIds(
+      'export const names = ["localStorage"];\n',
+      'packages/telemetry-core/test/telemetry.test.ts',
+    );
+    expect(test).not.toContain('no-restricted-syntax');
   });
 });
 
@@ -73,6 +103,23 @@ describe('no markup or style injection (ENG-T7 1.1, ADR-S-T7-05)', () => {
     expect(
       await ruleIds('---\n---\n<p set:html={"x"} />\n', 'apps/web-public/src/pages/index.astro'),
     ).toContain('astro/no-set-html-directive');
+  });
+});
+
+describe('API paths are built with apiPath (R2 HIGH-2, ADR-S-T7-10)', () => {
+  it.each([
+    'export const p = (id: string) => `/api/v1/applications/${id}/withdraw`;',
+    'export const p = (id: string) => "/api/v1/applications/" + id;',
+  ])('bans `%s`', async (code) => {
+    expect(await ruleIds(code, 'apps/web-app/src/locale.ts')).toContain('no-restricted-syntax');
+  });
+
+  it('allows the apiPath tag and constant paths', async () => {
+    const ids = await ruleIds(
+      'import { apiPath } from "@prometheus/api-client";\nexport const p = (id: string) => apiPath`/api/v1/applications/${id}/withdraw`;\nexport const q = `/api/v1/me`;\n',
+      'apps/web-app/src/locale.ts',
+    );
+    expect(ids).not.toContain('no-restricted-syntax');
   });
 });
 

@@ -10,7 +10,7 @@ import {
 import { render, screen } from '@testing-library/preact';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { Locale } from '../src/locale';
-import { routeTree } from '../src/router';
+import { createAppRouter, createQueryClient, routeTree } from '../src/router';
 
 describe('web-app router (P-1: TanStack Router react adapter on preact/compat)', () => {
   it('types the route tree: unknown paths and wrong loader shapes are compile errors', () => {
@@ -52,5 +52,12 @@ describe('web-app router (P-1: TanStack Router react adapter on preact/compat)',
       </QueryClientProvider>,
     );
     expect(await screen.findByText('ready')).toBeTruthy();
+  });
+  it('keeps the origin storage-free and the retry layer single (R2 cycle 1 HIGH-1, NIT-3)', () => {
+    const queryClient = createQueryClient();
+    // TanStack scroll restoration writes sessionStorage on pagehide: it must stay off (the Playwright guard proves the runtime side)
+    expect(createAppRouter(queryClient).options.scrollRestoration).toBe(false);
+    expect(queryClient.getDefaultOptions().queries?.retry).toBe(false);
+    expect(queryClient.getDefaultOptions().mutations?.retry).toBe(false);
   });
 });

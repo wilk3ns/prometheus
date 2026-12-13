@@ -5,6 +5,11 @@
 //   astro-is-inline   `is:inline` in an .astro file (skips bundling, so the script/style escapes the CSP hash gate, ADR-S-T7-09)
 //   local-in-prod     a local adapter or the dev API in a production build (ADR-S-T7-12)
 //   probe-in-prod     the P-2 probe route in the production web-public build (it belongs in dist-probe/ only)
+//   client-storage    a client storage API in a production build (ENG-T7 1.1 items 2 and 4, G2/G5): Web Storage, IndexedDB, CookieStore,
+//                     WebSQL, service workers, the Cache API, navigator.storage or document.cookie, from our code or any dependency.
+//                     The one exemption is TanStack router-core's module-level `try { return sessionStorage } catch {}` probe on
+//                     app./ops. (a read that only feeds scroll restoration, which both routers keep off); never on pay./apex.
+//   sourcemap-in-prod a source map (or a sourceMappingURL to one) in a deployable build: maps never sit in a served root
 //
 //   node scripts/fitness/web-surfaces.mjs [root]      root defaults to the repository root
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -31,6 +36,12 @@ const CDN =
   /(?:cdn[.]jsdelivr[.]net|unpkg[.]com|cdnjs[.]cloudflare[.]com|esm[.]sh|cdn[.]skypack[.]dev|ga[.]jspm[.]io)/i;
 const LOCAL_IN_PROD = /adapters[/\\]local[/\\]|[/]api[/]v1[/]dev[/]/;
 const PROBE = /__probes/;
+const CLIENT_STORAGE =
+  /\b(?:localStorage|sessionStorage|indexedDB|cookieStore|openDatabase|serviceWorker)\b|\bdocument\s*\.\s*cookie\b|\bcaches\s*\.\s*(?:open|keys|match|has|delete)\b|\.\s*storage\s*\.\s*(?:getDirectory|persist|estimate)\b/;
+/** TanStack router-core's guarded sessionStorage probe (scroll-restoration.ts), exactly as Vite minifies it; app./ops. only. */
+const TANSTACK_SCROLL_PROBE =
+  /function [\w$]+\(\)\{try\{return sessionStorage\}catch\{return\}\}var [\w$]+=`tsr-scroll-restoration-v1_3`/g;
+const SOURCEMAP = /\.map$|sourceMappingURL=/;
 
 /** @returns {string[]} posix paths (relative to root) of every scannable file under `entries` */
 function listFiles(root, entries) {
@@ -63,6 +74,12 @@ export function scan(root) {
     if (CDN.test(text)) flag(file, 'cdn');
     if (LOCAL_IN_PROD.test(text)) flag(file, 'local-in-prod');
     if (file.startsWith('apps/web-public/') && PROBE.test(text)) flag(file, 'probe-in-prod');
+    if (SOURCEMAP.test(file) || SOURCEMAP.test(text)) flag(file, 'sourcemap-in-prod');
+    if (!file.endsWith('.map')) {
+      const spa = file.startsWith('apps/web-app/') || file.startsWith('apps/web-ops/');
+      if (CLIENT_STORAGE.test(spa ? text.replace(TANSTACK_SCROLL_PROBE, '') : text))
+        flag(file, 'client-storage');
+    }
   }
   return violations;
 }

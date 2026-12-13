@@ -68,22 +68,37 @@ export function payloadSha256(payload: unknown, subtle?: SubtleCrypto): Promise<
   return sha256Hex(canonicalJson(payload), subtle);
 }
 
+/** A `Date` is mutable even when frozen (`setTime`), so a displayed payload carries ISO strings from the server instead: `never` here. */
 export type DeepReadonly<T> = T extends (infer U)[]
   ? readonly DeepReadonly<U>[]
   : T extends Date
-    ? T
+    ? never
     : T extends object
       ? { readonly [K in keyof T]: DeepReadonly<T[K]> }
       : T;
 
 /**
  * Freezes the displayed payload in place, all the way down, so the object the modal renders and the object it hashes cannot drift apart
- * between the render and the signature (ADR-S-T7-14).
+ * between the render and the signature (ADR-S-T7-14). Total: it descends into already-frozen parents too (an `Object.freeze({ nested })`
+ * still has a mutable `nested`), and it refuses anything freezing cannot make immutable or canonical JSON cannot carry as displayed data
+ * (a `Date`, whose `setTime` survives `Object.freeze`; a Map, Set, typed array or class instance): render ISO strings from the server.
  */
 export function deepFreeze<T>(value: T): DeepReadonly<T> {
-  if (typeof value === 'object' && value !== null && !Object.isFrozen(value)) {
-    Object.freeze(value);
-    for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
-  }
+  freezeAll(value, '$', new WeakSet());
   return value as DeepReadonly<T>;
+}
+
+function freezeAll(value: unknown, path: string, seen: WeakSet<object>): void {
+  if (typeof value !== 'object' || value === null || seen.has(value)) return;
+  if (!Array.isArray(value)) {
+    const proto: unknown = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null)
+      throw new CanonicalJsonError(
+        `${value instanceof Date ? 'a Date' : 'a non-plain object'} cannot be frozen as displayed data at ${path.slice(0, 40)}`,
+      );
+  }
+  seen.add(value);
+  Object.freeze(value);
+  for (const [key, child] of Object.entries(value as Record<string, unknown>))
+    freezeAll(child, `${path}.${key}`, seen);
 }

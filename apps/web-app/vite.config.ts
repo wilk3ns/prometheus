@@ -12,7 +12,8 @@ export default defineConfig({
     target: 'es2023',
     assetsInlineLimit: 0,
     modulePreload: { polyfill: false },
-    sourcemap: 'hidden',
+    // no source map in the deployable output (R2 NIT-2): dist/ is the served root, and a map there would publish the sources
+    sourcemap: false,
   },
   server: { port: 7112, strictPort: true },
   preview: { port: 7112, strictPort: true },

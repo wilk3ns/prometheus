@@ -1,4 +1,4 @@
-import type { ComponentChildren, TargetedEvent } from 'preact';
+import type { ComponentChildren, TargetedEvent, TargetedKeyboardEvent } from 'preact';
 import { useEffect, useId, useRef } from 'preact/hooks';
 import { UI_LABELS, type UiLocale } from '../locale.js';
 import { cx } from './cx.js';
@@ -7,7 +7,9 @@ import styles from './dialog.module.css';
 /**
  * A modal on the native `<dialog>` (`showModal()`): the browser provides the focus containment, the inert background and the top layer; this
  * component adds the labelled header, Escape handling and the focus return. `dismissible={false}` (a step-up or a payment in flight)
- * ignores Escape and hides the close button; the surface then owns every way out.
+ * hides the close button and holds against every native close request: Escape is cancelled at `keydown` (so Chromium's close watcher
+ * never sees it, including a second Escape without user activation, whose `cancel` is not cancelable), and should the browser still
+ * close it (another close request), it is reopened at once without `onClose`. The surface then owns every way out (ADR-S-T7-14).
  */
 export interface DialogProps {
   readonly open: boolean;
@@ -62,12 +64,22 @@ export function Dialog({
     [],
   );
 
+  const onKeyDown = (event: TargetedKeyboardEvent<HTMLDialogElement>) => {
+    if (!dismissible && event.key === 'Escape') event.preventDefault();
+  };
+
   const onCancel = (event: TargetedEvent<HTMLDialogElement>) => {
     event.preventDefault();
     if (dismissible) onClose();
   };
 
   const onNativeClose = () => {
+    const dialog = ref.current;
+    if (!dismissible && open && dialog?.isConnected === true && !dialog.open) {
+      // the browser closed it anyway (a non-cancelable close request): the surface still owns the exit, so it stays open
+      dialog.showModal();
+      return;
+    }
     const target = opener.current;
     opener.current = null;
     if (target instanceof HTMLElement && target.isConnected) target.focus();
@@ -80,6 +92,7 @@ export function Dialog({
       class={cx(styles['dialog'], size === 'wide' && styles['wide'], extra)}
       aria-labelledby={titleId}
       aria-describedby={description === undefined ? undefined : descriptionId}
+      onKeyDown={onKeyDown}
       onCancel={onCancel}
       onClose={onNativeClose}
     >

@@ -13,10 +13,13 @@ export {
   type ButtonVariant,
 } from './button.js';
 export {
+  CONSENT_INPUT_ATTRIBUTE,
   Checkbox,
+  ConsentCheckbox,
   TextArea,
   TextField,
   type CheckboxProps,
+  type ConsentCheckboxProps,
   type TextAreaProps,
   type TextFieldProps,
 } from './field.js';

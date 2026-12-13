@@ -4,7 +4,7 @@ import type {
   PartialInputHTMLAttributes,
   TextareaHTMLAttributes,
 } from 'preact';
-import { useId } from 'preact/hooks';
+import { useId, useState } from 'preact/hooks';
 import { cx } from './cx.js';
 import styles from './field.module.css';
 
@@ -188,5 +188,47 @@ export function Checkbox({ label, checked, error, id, class: extra, children, ..
         </p>
       )}
     </div>
+  );
+}
+
+/** The attribute every regulated consent input carries; the Playwright first-paint check (tests/e2e-web/support/consent.ts) finds it. */
+export const CONSENT_INPUT_ATTRIBUTE = 'data-consent';
+
+export interface ConsentCheckboxProps extends Omit<
+  CheckboxProps,
+  'checked' | 'onChange' | 'onInput' | 'onClick'
+> {
+  /** A consent box owns its state and always starts unticked: there is no way to pass one in. */
+  readonly checked?: never;
+  readonly defaultChecked?: never;
+  /** The person's own act, as a boolean (the only way out of the component). */
+  readonly onChange: (checked: boolean) => void;
+}
+
+/**
+ * The checkbox for every regulated consent key (`checkout.waiver.service_scope`, `checkout.waiver.immediate_delivery`,
+ * `vault.consent.art9_health_upload`; ENG-T7 1.1 item 2, legal/01 VÕS § 53(4) p 7¹): never pre-ticked by construction. It holds its own
+ * state, which starts `false` on every mount; no prop can set it (a server draft or a "remembered" flag cannot render it ticked), and
+ * `autocomplete="off"` keeps the browser from restoring a tick on reload or back/forward. The label is the verbatim copy key text.
+ */
+export function ConsentCheckbox({
+  onChange,
+  checked: _checked,
+  defaultChecked: _defaultChecked,
+  ...rest
+}: ConsentCheckboxProps) {
+  const [checked, setChecked] = useState(false);
+  return (
+    <Checkbox
+      {...rest}
+      data-consent=""
+      autoComplete="off"
+      checked={checked}
+      onChange={(event) => {
+        const next = event.currentTarget.checked;
+        setChecked(next);
+        onChange(next);
+      }}
+    />
   );
 }

@@ -1,6 +1,7 @@
 // M-0.3 real-browser check of the shared packages (ui-tokens primitives, FeedbackWhisper, Parent Pulse) on the test-only gallery, in
 // Chromium under the strict app CSP (`script-src 'self'; style-src 'self'`). The guard fails any console error, CSP violation, off-origin
 // request or client storage; axe runs WCAG 2.1 A/AA (incl. colour contrast) on every interactive state, in az, ru and en.
+import { expectConsentUncheckedOnFirstPaint } from '../../support/consent.ts';
 import { expect, test } from '../../support/guard.ts';
 import { PORT, url } from '../../support/ports.ts';
 
@@ -112,4 +113,52 @@ test('reduced motion: animations collapse to effectively zero', async ({ page })
   const spinner = page.locator('button[aria-busy="true"] span').first();
   const duration = await spinner.evaluate((el) => getComputedStyle(el).animationDuration);
   expect(parseFloat(duration)).toBeLessThan(0.001);
+});
+
+// R2 MED-3: Chromium's close watcher turns a second Escape without user activation in between into a non-cancelable close request, so
+// a dialog that only prevents `cancel` closes anyway. The locked (non-dismissible) Dialog must hold against any number of them.
+test('locked dialog: repeated Escape never closes it; only the surface ends it', async ({ page }) => {
+  await page.goto(url(PORT.gallery, '/?lang=en'));
+  await page.getByRole('button', { name: 'Open locked dialog' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Payment in progress' });
+  await expect(dialog).toBeVisible();
+  for (let i = 0; i < 4; i += 1) {
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(50);
+  }
+  await expect(dialog).toBeVisible();
+  expect(await dialog.evaluate((el) => el.matches(':modal'))).toBe(true);
+  await expect(page.getByRole('button', { name: 'Close' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Finish' }).click();
+  await expect(dialog).toBeHidden();
+});
+
+test('failing control: a native dialog that only prevents `cancel` does close on a repeated Escape', async ({
+  page,
+}) => {
+  await page.goto(url(PORT.gallery, '/?lang=en'));
+  await page.evaluate(() => {
+    const dialog = document.createElement('dialog');
+    dialog.id = 'control-dialog';
+    dialog.setAttribute('aria-label', 'control');
+    dialog.addEventListener('cancel', (event) => event.preventDefault());
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+  const control = page.locator('#control-dialog');
+  for (let i = 0; i < 4; i += 1) {
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(50);
+  }
+  expect(await control.evaluate((el) => (el as HTMLDialogElement).open)).toBe(false);
+});
+
+test('consent box: unticked from first paint and after a reload (MED-5)', async ({ page }) => {
+  await expectConsentUncheckedOnFirstPaint(page, url(PORT.gallery, '/?lang=en'));
+});
+
+test('failing control: the first-paint check catches a pre-ticked consent box', async ({ page }) => {
+  await expect(
+    expectConsentUncheckedOnFirstPaint(page, url(PORT.gallery, '/?lang=en&control=prechecked')),
+  ).rejects.toThrow(/ticked before the person acted/);
 });

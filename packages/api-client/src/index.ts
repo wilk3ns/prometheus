@@ -3,6 +3,7 @@
  * problem details, the access token held in memory only, and the browser twin of the server's step-up payload hash (ADR-S-T7-04/07/10/14).
  */
 export {
+  apiPath,
   assertApiPath,
   createApiClient,
   type ApiClient,

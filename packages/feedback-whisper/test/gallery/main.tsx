@@ -7,6 +7,7 @@ import {
   Button,
   ButtonLink,
   Checkbox,
+  ConsentCheckbox,
   Dialog,
   EmptyState,
   ErrorState,
@@ -33,7 +34,10 @@ import {
 } from '../../src/index.js';
 import styles from './gallery.module.css';
 
-const requested = new URLSearchParams(location.search).get('lang') ?? 'en';
+const params = new URLSearchParams(location.search);
+const requested = params.get('lang') ?? 'en';
+/** `?control=prechecked`: the failing control of the consent first-paint check (a plain Checkbox marked as consent, ticked). */
+const prechecked = params.get('control') === 'prechecked';
 const locale: UiLocale = isUiLocale(requested) ? requested : 'en';
 document.documentElement.lang = locale;
 
@@ -66,6 +70,7 @@ const voiceReasons = BANK_CHIPS['voice.chips'][locale].map((label, i) => ({
 
 function Gallery() {
   const [open, setOpen] = useState(false);
+  const [locked, setLocked] = useState(false);
   const [agreed, setAgreed] = useState(false);
   const [note, setNote] = useState('');
   const [toasts, setToasts] = useState<readonly ToastItem[]>([]);
@@ -122,11 +127,21 @@ function Gallery() {
           softLimit={280}
           onInput={(event) => setNote(event.currentTarget.value)}
         />
-        <Checkbox
+        <ConsentCheckbox
           label="I agree that the service starts now (example consent text; real text comes from @prometheus/copy)."
-          checked={agreed}
-          onChange={(event) => setAgreed(event.currentTarget.checked)}
+          onChange={setAgreed}
         />
+        {prechecked && (
+          <Checkbox
+            label="Control: a pre-ticked consent box"
+            checked
+            data-consent=""
+            onChange={() => undefined}
+          />
+        )}
+        <p class={styles['cardBody']} data-agreed={agreed ? 'yes' : 'no'}>
+          {agreed ? 'Consent given' : 'Consent not given'}
+        </p>
       </section>
 
       <section class={styles['section']} aria-labelledby="status">
@@ -147,6 +162,7 @@ function Gallery() {
         {network !== null && <ErrorState as="h3" message={network} onAction={() => undefined} />}
         <div class={styles['row']}>
           <Button onClick={() => setOpen(true)}>Open dialog</Button>
+          <Button onClick={() => setLocked(true)}>Open locked dialog</Button>
           <Button
             onClick={() =>
               setToasts((t) => [...t, { id: String(t.length), message: 'Saved', tone: 'success' }])
@@ -225,6 +241,21 @@ function Gallery() {
         }
       >
         <p>Refund of the displayed amount to the original card.</p>
+      </Dialog>
+      <Dialog
+        open={locked}
+        onClose={() => setLocked(false)}
+        title="Payment in progress"
+        description="Stays open until the surface ends it."
+        locale={locale}
+        dismissible={false}
+        actions={
+          <Button variant="ink" onClick={() => setLocked(false)}>
+            Finish
+          </Button>
+        }
+      >
+        <p>Escape does nothing here.</p>
       </Dialog>
       <ToastRegion
         toasts={toasts}

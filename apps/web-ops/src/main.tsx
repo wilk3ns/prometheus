@@ -1,12 +1,12 @@
 import '@prometheus/ui-tokens/css';
 import '@prometheus/ui-tokens/fonts';
-import { QueryClient, QueryClientProvider } from '@tanstack/preact-query';
+import { QueryClientProvider } from '@tanstack/preact-query';
 import { RouterProvider } from '@tanstack/react-router';
 import { render } from 'preact';
-import { createAppRouter } from './router';
+import { createAppRouter, createQueryClient } from './router';
 
 // ADR-S-T7-04: server state lives only in TanStack Query; the router reaches the same client through its context (loaders prefetch).
-const queryClient = new QueryClient();
+const queryClient = createQueryClient();
 const router = createAppRouter(queryClient);
 
 const root = document.getElementById('app');

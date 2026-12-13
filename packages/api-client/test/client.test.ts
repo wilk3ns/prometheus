@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   ApiProblemError,
   ApiTransportError,
+  apiPath,
   assertApiPath,
   createAccessTokenHolder,
   createApiClient,
@@ -9,7 +10,8 @@ import {
   priceChangeOf,
 } from '../src/index.js';
 
-const ORIGIN = 'https://app.prometheusedu.localhost';
+// the page origin of the test environment (happy-dom): an `origin` override that differs from it is refused (NIT-4)
+const ORIGIN = globalThis.location.origin;
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}): Response =>
   new Response(JSON.stringify(body), {
@@ -55,13 +57,92 @@ describe('same-origin only (ADR-S-T7-10)', () => {
     expect(calls).toHaveLength(0);
   });
 
+  // HIGH-2 (R2 cycle 1): WHATWG URL treats `%2e` as `.` in a dot segment, so these resolved to other endpoints before the fix
+  const TRAVERSALS = [
+    '/api/v1/applications/%2e%2e/%2e%2e/admin/refunds', // the reviewer's payload: resolves to /api/admin/refunds
+    '/api/v1/x/%2E%2e/y',
+    '/api/v1/a/.%2e/b',
+    '/api/v1/a/%2e./b',
+    '/api/v1/a/%2E/b',
+    '/api/v1/a%2fb',
+    '/api/v1/a%2Fb',
+    '/api/v1/a%5cb',
+    '/api/v1/a%5Cb',
+    "/api/v1/q?name=O'Brien", // the parser would re-encode the query: what is sent must be what was written
+  ];
+
+  it.each(TRAVERSALS)('refuses %s (encoded dot segment, separator or normalization)', async (path) => {
+    const { impl, calls } = fakeFetch();
+    const client = createApiClient({ origin: ORIGIN, fetch: impl });
+    expect(() => assertApiPath(path)).toThrow(TypeError);
+    await expect(client.post(path, { amount: 1 })).rejects.toThrow(TypeError);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('failing control: the payload really escapes /api/v1/ and passed the old character and literal-dot check', () => {
+    const payload = TRAVERSALS[0] ?? '';
+    expect(new URL(payload, ORIGIN).pathname).toBe('/api/admin/refunds');
+    // the pre-fix guard, verbatim: it accepted the payload (so the refusal above is the new check, not the allowlist)
+    const legacy = (path: string): boolean => {
+      const pathname = path.split('?')[0] ?? '';
+      return (
+        /^\/api\/v1\/[A-Za-z0-9\-._~%!$&'()*+,;=:@/?]*$/.test(path) &&
+        !pathname.includes('//') &&
+        !/(^|\/)\.{1,2}(\/|$)/.test(pathname)
+      );
+    };
+    expect(TRAVERSALS.slice(0, 4).every(legacy)).toBe(true);
+  });
+
+  it('accepts ordinary paths and queries unchanged', () => {
+    for (const path of [
+      '/api/v1/me',
+      '/api/v1/applications/3f2a/withdraw',
+      '/api/v1/a.b/c?x=1&y=%20z',
+      '/api/v1/a%20b',
+    ])
+      expect(() => assertApiPath(path)).not.toThrow();
+  });
+
   it('sends same-origin credentials, refuses redirects and accepts JSON', async () => {
     const { impl, calls } = fakeFetch(json(200, { ok: true }));
     const client = createApiClient({ origin: ORIGIN, fetch: impl });
     await expect(client.get('/api/v1/me?x=1')).resolves.toEqual({ ok: true });
     expect(calls[0]?.[0]).toBe(`${ORIGIN}/api/v1/me?x=1`);
-    expect(calls[0]?.[1]).toMatchObject({ method: 'GET', credentials: 'same-origin', redirect: 'error' });
+    expect(calls[0]?.[1]).toMatchObject({
+      method: 'GET',
+      credentials: 'same-origin',
+      redirect: 'error',
+      referrerPolicy: 'no-referrer', // MED-1: no Referer, so a capability URL never leaves in a header
+    });
     expect(headerOf(calls[0], 'accept')).toBe('application/json');
+  });
+});
+
+describe('apiPath: the one way to put a runtime value into an API path (HIGH-2)', () => {
+  it('encodes every interpolation, so a route param can never add a segment', () => {
+    const id = '%2e%2e';
+    expect(apiPath`/api/v1/applications/${id}/withdraw`).toBe('/api/v1/applications/%252e%252e/withdraw');
+    expect(apiPath`/api/v1/applications/${'a b'}/x`).toBe('/api/v1/applications/a%20b/x');
+    expect(apiPath`/api/v1/orders/${42}`).toBe('/api/v1/orders/42');
+    expect(apiPath`/api/v1/applications/${'..%2f'}`).toBe('/api/v1/applications/..%252f'); // a literal name, not a traversal
+    expect(apiPath`/api/v1/search?q=${"O'Brien & co/x"}`).toBe('/api/v1/search?q=O%27Brien%20%26%20co%2Fx');
+  });
+
+  it.each(['..', '.', '', 'a/b', '/', 'a\\b'])('refuses %j as a path segment value', (value) => {
+    expect(() => apiPath`/api/v1/applications/${value}/withdraw`).toThrow(TypeError);
+  });
+
+  it('checks the literal parts too', () => {
+    expect(() => apiPath`/api/v2/${'x'}`).toThrow(TypeError);
+    expect(() => apiPath`/api/v1/../admin/${'x'}`).toThrow(TypeError);
+  });
+});
+
+describe('origin override (NIT-4)', () => {
+  it('is refused when it is not the page origin', () => {
+    expect(() => createApiClient({ origin: 'https://evil.example' })).toThrow(TypeError);
+    expect(() => createApiClient({ origin: ORIGIN })).not.toThrow();
   });
 });
 
@@ -97,6 +178,25 @@ describe('in-memory access token (ADR-S-T7-07)', () => {
     expect(results).toEqual([{ n: 1 }, { n: 2 }]);
     expect(headerOf(calls[2], 'authorization')).toBe('Bearer fresh');
     expect(headerOf(calls[3], 'authorization')).toBe('Bearer fresh');
+  });
+
+  it('replays a 401 that arrives after a completed refresh with the new token, without refreshing again (NIT-4)', async () => {
+    const token = createAccessTokenHolder();
+    token.set('stale');
+    const refresh = vi.fn(() => Promise.resolve(true));
+    const { impl, calls } = fakeFetch(
+      () => {
+        // another request's refresh completes while this one is in flight
+        token.set('fresh');
+        return Promise.resolve(json(401, { code: 'UNAUTHENTICATED', status: 401 }));
+      },
+      json(200, { ok: true }),
+    );
+    const client = createApiClient({ origin: ORIGIN, fetch: impl, token, refresh });
+    await expect(client.get('/api/v1/me')).resolves.toEqual({ ok: true });
+    expect(refresh).not.toHaveBeenCalled();
+    expect(headerOf(calls[0], 'authorization')).toBe('Bearer stale');
+    expect(headerOf(calls[1], 'authorization')).toBe('Bearer fresh');
   });
 
   it('surfaces the 401 when the refresh fails, without a second replay', async () => {
