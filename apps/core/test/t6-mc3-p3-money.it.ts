@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { sql } from 'kysely';
-import { pgErrorCode } from '@prometheus/db';
-import { adminSql } from '@prometheus/db/testing';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { connectAs, pgErrorCode, type Database } from '@prometheus/db';
+import { adminSql, itConnection } from '@prometheus/db/testing';
+import { FieldDigester, appendVatEvidenceIn } from '../src/modules/compliance/index.js';
 import { asMigrator } from './support/migrator-sql.js';
 import { auditCountOf, auditText, openRouteHarness, type RouteHarness } from './support/admin-route-it.js';
 import { Fixtures } from './support/money-fixtures.js';
@@ -17,6 +20,8 @@ import { restoreRolePermissions } from './support/step-up-it.js';
  */
 describe('[T6-M-C3][M2/M6] POST /orders/:id/refund, /promos, /orders/:id/pii-redact, /settlement-obligations/:id/mail-resend', () => {
   let h: RouteHarness;
+  let appDb: Database;
+  let digester: FieldDigester;
   let clock: string;
   const fx = new Fixtures();
   const base = '/api/v1/admin';
@@ -55,6 +60,10 @@ describe('[T6-M-C3][M2/M6] POST /orders/:id/refund, /promos, /orders/:id/pii-red
 
   beforeAll(async () => {
     clock = fileClock();
+    appDb = await connectAs('app_core', itConnection('app_core'));
+    digester = new FieldDigester(
+      readFileSync(join(process.env['SECRETS_DIR'] ?? '', 'compliance_digest_key'), 'utf8').trim(),
+    );
     h = await openRouteHarness();
     restoreRolePermissions(h.admin('SUPER_ADMIN').id);
   });
@@ -64,6 +73,7 @@ describe('[T6-M-C3][M2/M6] POST /orders/:id/refund, /promos, /orders/:id/pii-red
     retireStateSince(clock);
     q(`DELETE FROM commerce.promo_code WHERE code LIKE 'IT3P-%'`);
     await h?.close();
+    await appDb?.destroy();
   });
 
   describe('POST /orders/:orderId/refund (MANUAL_REFUND_REQUEST, selfApproval)', () => {
@@ -512,18 +522,31 @@ describe('[T6-M-C3][M2/M6] POST /orders/:id/refund, /promos, /orders/:id/pii-red
   });
 
   describe('POST /orders/:orderId/pii-redact (ORDER_PII_REDACT)', () => {
-    const evidence = (orderId: string, ip: string): string => {
+    // a VALID record of the WORM chain (keyed digests of every column, written by the product's own appender): a hand-made row with empty digests stays in the append-only chain
+    // for the rest of the run and fails every later `verifyComplianceChains` of another file
+    const evidence = async (orderId: string, ip: string): Promise<string> => {
       const id = randomUUID();
-      q(
-        `INSERT INTO compliance.non_eu_vat_evidence (id, order_id, attempt_id, declared_residency, outcome, client_ip, field_digests_json, prev_record_sha256, record_sha256)
-           VALUES ('${id}', '${orderId}', '${randomUUID()}', 'KZ', 'ACCEPTED', '${ip}', '{}'::jsonb, repeat('0', 64), repeat('1', 64))`,
-      );
+      await appendVatEvidenceIn(appDb, digester, {
+        id,
+        orderId,
+        attemptId: randomUUID(),
+        ipCountry: null,
+        cardBinCountry: null,
+        declaredResidency: 'KZ',
+        vpnDetected: false,
+        asn: null,
+        fxRateSource: 'ECB',
+        fxRate: '1.8800',
+        outcome: 'ACCEPTED',
+        clientIp: ip,
+        createdAt: new Date(),
+      });
       return id;
     };
 
     it("redacts the order's personal evidence through the definer: the address is gone, the row stays, the count is returned, the audit row holds the count and no address", async () => {
       const order = fx.order();
-      const id = evidence(order, '198.51.100.77');
+      const id = await evidence(order, '198.51.100.77');
       const reason = 'student asked for erasure of the checkout evidence';
       const res = await h.signed(
         'SUPER_ADMIN',
@@ -555,7 +578,7 @@ describe('[T6-M-C3][M2/M6] POST /orders/:id/refund, /promos, /orders/:id/pii-red
 
     it('TAMPERED PAYLOAD: signed for one reason, sent with another is 403 and redacts nothing; an unknown order is 404; STUDENT_SUPPORT, WIKI_EDITOR and FINANCE_ANALYST are 403', async () => {
       const order = fx.order();
-      const id = evidence(order, '198.51.100.78');
+      const id = await evidence(order, '198.51.100.78');
       const signed = { order_id: order, reason: 'student asked for erasure of the checkout evidence' };
       const res = await h.signed(
         'SUPER_ADMIN',
