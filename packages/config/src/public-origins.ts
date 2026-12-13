@@ -19,12 +19,54 @@ export function isLoopbackOrigin(origin: string): boolean {
   return LOOPBACK_HOST.test(new URL(origin).hostname);
 }
 
+function isLoopbackUrl(value: string): boolean {
+  try {
+    return isLoopbackOrigin(new URL(value).origin);
+  } catch {
+    return false;
+  }
+}
+
 export interface PublicOrigins {
   readonly appPublicOrigin: string;
   readonly publicSiteOrigin: string;
 }
 
-const stripSlash = (origin: string): string => origin.replace(/\/$/, '');
+/**
+ * ONE canonical form for every origin the process compares byte-for-byte (the session cookies' `Origin` check, the ops mutation check, the WebAuthn origin, the links it writes): `new URL(value).origin`,
+ * so an upper-case host or a default port (`https://APP.Example.eu:443`) is the same origin the browser sends. A path, a query, a fragment or credentials are refused (an origin has none, and the
+ * value would never equal an `Origin` header), and outside the local profile only `https:` is accepted (a `__Host-` cookie never round-trips over http).
+ */
+export function normaliseOrigin(
+  name: string,
+  value: string,
+  profile: string,
+): { readonly ok: true; readonly origin: string } | { readonly ok: false; readonly issue: string } {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return { ok: false, issue: `${name}: not a URL` };
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:')
+    return { ok: false, issue: `${name}: only http(s) origins are accepted` };
+  if (url.username !== '' || url.password !== '')
+    return { ok: false, issue: `${name}: an origin carries no credentials` };
+  if (url.pathname !== '/' || url.search !== '' || url.hash !== '')
+    return { ok: false, issue: `${name}: an origin has no path, query or fragment (${url.origin})` };
+  if (profile !== 'local' && url.protocol !== 'https:')
+    return { ok: false, issue: `${name}: https is required when INFRA_PROFILE=${profile}` };
+  return { ok: true, origin: url.origin };
+}
+
+/** The ops console origin (the one the WebAuthn assertions and every ops mutation must come from): the override or `https://ops.<domain>`, canonicalised by `normaliseOrigin`. */
+export function resolveOpsOrigin(
+  profile: string,
+  override: string | undefined,
+  publicBaseDomain: string,
+): { readonly ok: true; readonly origin: string } | { readonly ok: false; readonly issue: string } {
+  return normaliseOrigin('OPS_ORIGIN', override ?? `https://ops.${publicBaseDomain}`, profile);
+}
 
 /**
  * ONE rule for the process that mints links (core): the app origin defaults to the dev server and the public site to `https://<PUBLIC_BASE_DOMAIN>` (itself required outside
@@ -42,15 +84,20 @@ export function resolvePublicOrigins(
     issues.push(
       `APP_PUBLIC_ORIGIN: required when INFRA_PROFILE=${profile} (the localhost default exists for the local profile only)`,
     );
-  const appPublicOrigin = stripSlash(env.appPublicOrigin ?? LOCAL_APP_PUBLIC_ORIGIN);
-  const publicSiteOrigin = stripSlash(env.publicSiteOrigin ?? `https://${publicBaseDomain}`);
+  const appRaw = env.appPublicOrigin ?? LOCAL_APP_PUBLIC_ORIGIN;
+  const siteRaw = env.publicSiteOrigin ?? `https://${publicBaseDomain}`;
+  const app = normaliseOrigin('APP_PUBLIC_ORIGIN', appRaw, profile);
+  const site = normaliseOrigin('PUBLIC_SITE_ORIGIN', siteRaw, profile);
+  if (!app.ok) issues.push(app.issue);
+  if (!site.ok) issues.push(site.issue);
   if (!local) {
-    if (isLoopbackOrigin(appPublicOrigin))
+    // judged on the raw value too: a loopback host over http is BOTH refusals, and the operator is told about the host first
+    if (isLoopbackUrl(appRaw))
       issues.push(`APP_PUBLIC_ORIGIN: a loopback origin is refused when INFRA_PROFILE=${profile}`);
-    if (isLoopbackOrigin(publicSiteOrigin))
+    if (isLoopbackUrl(siteRaw))
       issues.push(`PUBLIC_SITE_ORIGIN: a loopback origin is refused when INFRA_PROFILE=${profile}`);
   }
-  return issues.length > 0
+  return issues.length > 0 || !app.ok || !site.ok
     ? { ok: false, issues }
-    : { ok: true, origins: { appPublicOrigin, publicSiteOrigin } };
+    : { ok: true, origins: { appPublicOrigin: app.origin, publicSiteOrigin: site.origin } };
 }

@@ -60,11 +60,13 @@ export class ManualRefundService {
           break;
       }
       const cap = await this.refunds.refundCap(tx.scope, principal.adminId);
+      const prior = await this.refunds.selfApprovedTotal(tx.scope, p.order_id, principal.adminId);
       const decision = selfApproval({
         role: principal.role,
         holdsRefundApprove: principal.capabilities.has('REFUND_APPROVE'),
         amountCents: p.amount_eur_cents,
         personalCapCents: cap === null ? null : Number(cap),
+        priorSelfApprovedCents: Number(prior),
       });
       let queuedReason: ManualRefundResult['queued_reason'];
       if (decision === 'SELF') {

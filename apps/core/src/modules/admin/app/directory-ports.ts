@@ -5,9 +5,17 @@ import type { TxScope } from '@prometheus/db';
  * `ops_api_server` pool (SELECT inherited from `app_core`), implemented by the admin plane's own reader the way the economics and studio readers are (admin imports no module). Nothing here
  * is a document, a message or a payment instrument; a person appears as a MASKED identity (`Applicant360Service`'s masking, applied by the service, not by the reader).
  */
+/**
+ * What the directory looks up (R1: no substring search over the masked identity, which was a letter-by-letter oracle that sidestepped the masking and the break-glass grant): one applicant by id, one by the
+ * EXACT HMAC of the canonical e-mail (`email_canonical_hmac`), or the names that START with a prefix of at least `NAME_PREFIX_MIN_CHARS` characters.
+ */
+export type ApplicantSearch =
+  | { readonly kind: 'ID'; readonly id: string }
+  | { readonly kind: 'EMAIL'; readonly emailHmac: string }
+  | { readonly kind: 'NAME_PREFIX'; readonly prefix: string };
+
 export interface ApplicantListQuery {
-  /** A UUID names one applicant; any other text is matched against the name and the e-mail (case-insensitive substring). Never stored, never audited. */
-  readonly q: string | undefined;
+  readonly search: ApplicantSearch | undefined;
   readonly status: string | undefined;
   /** Rows to return PLUS ONE (the service uses the extra row to say whether a next page exists). */
   readonly fetch: number;

@@ -4,6 +4,16 @@ import { connectAs, type Database } from '@prometheus/db';
 import { adminSql, itConnection } from '@prometheus/db/testing';
 import { installCommonHttp } from '../src/http/common.js';
 import type { AppEnv } from '../src/http/context.js';
+import { PUBLIC_READ_BUDGETS, publicReadThrottle } from '../src/http/public-read-throttle.js';
+import type { RateLimitPort } from '@prometheus/infra-ports';
+import {
+  PublicCountriesResponse,
+  PublicProgramDetail,
+  PublicProgramIndexResponse,
+  PublicUniversitiesResponse,
+  PublicUniversityDetail,
+} from '@prometheus/contracts';
+import { allowAllLimiter } from './support/ops-api-it.js';
 import { RouteTable } from '../src/http/route-table.js';
 import {
   KyselyPublicWikiReader,
@@ -110,7 +120,12 @@ describe('[T7-M-0.2] GET /api/v1/wiki/*: servable nodes only', () => {
       idempotency: () => refuse,
       isProfileGateExempt: () => true,
     });
-    for (const spec of publicWikiRoutes(new PublicWikiService(new KyselyPublicWikiReader(db))))
+    const throttle = publicReadThrottle({
+      rateLimit: allowAllLimiter,
+      ipRef: (ip) => ip,
+      log: () => undefined,
+    });
+    for (const spec of publicWikiRoutes(new PublicWikiService(new KyselyPublicWikiReader(db)), throttle))
       routes.add(spec);
 
     good = await seedBlueprintCatalog('pwg', { housing: 'DEEP_VERIFIED' });
@@ -303,7 +318,8 @@ describe('[T7-M-0.2] GET /api/v1/wiki/*: servable nodes only', () => {
       expect(res.status).toBe(200);
       expect(res.headers.get('cache-control')).toBe(PUBLIC_CACHE_CONTROL);
       const tr = (res.body['countries'] as Array<Record<string, unknown>>).find((c) => c['iso2'] === 'TR');
-      expect(tr).toMatchObject({ iso2: 'TR', season: '2027-FALL', rules: { country_iso2: 'TR' } });
+      expect(tr).toMatchObject({ iso2: 'TR', season: '2027-FALL' });
+      expect(tr, 'free-form rules JSON is not public (R1)').not.toHaveProperty('rules');
       expect(tr?.['universities_count']).toBeGreaterThanOrEqual(2);
       expect(tr?.['programs_count']).toBeGreaterThanOrEqual(2);
       const season = '2098-FALL';
@@ -333,11 +349,162 @@ describe('[T7-M-0.2] GET /api/v1/wiki/*: servable nodes only', () => {
       await get('/api/v1/wiki/universities?country=TR&limit=100'),
       await get(`/api/v1/wiki/universities/${good.universityId}`),
       await get(`/api/v1/wiki/programs/${good.item.program_id}`),
+      await get('/api/v1/wiki/program-index'),
     ];
     for (const res of all) {
       expect(res.status).toBe(200);
       for (const id of hidden()) expect(res.text).not.toContain(id);
     }
+  });
+
+  it('[R1] NO quote leak: a verbatim quote stored ANYWHERE (a citation, the free-form country rules, the university rules, the display names) is on no public route', async () => {
+    const season = '2097-FALL';
+    const canary = (n: string) => `CANARY-QUOTE-${n}-${season}`;
+    adminSql(
+      `INSERT INTO wiki.destination_country_rule (id, country_iso2, admission_season, rules_payload_json, citations_json, verification_depth)
+       VALUES (gen_random_uuid(), 'DE', '${season}', '{"country_iso2":"DE","visa":{"verbatim_quote":"${canary('RULES')}"},"quote":"${canary('LOOSE')}"}',
+               '[{"field_path":"rules_payload_json.visa","snapshot_id":null,"source_url":"https://www.example.eu/visa","verbatim_quote":"${canary('CITATION')}","retrieved_at":"2026-12-01T00:00:00Z"}]', 'BASELINE')`,
+    );
+    adminSql(
+      `UPDATE wiki.university SET general_rules_json = '{"rankings":{"verbatim_quote":"${canary('GENERAL')}"}}', display_names_json = '{"en":"Good University","az":"Yaxşı"}'
+        WHERE id = '${good.universityId}'`,
+    );
+    // payment data and internal ids inside the free-form payloads (R3B MED-2): stored, never public
+    adminSql(
+      `UPDATE wiki.destination_country_rule SET rules_payload_json = rules_payload_json || '{"fees":{"iban":"CANARY-PAYMENT-IBAN","swift":"CANARY-PAYMENT-SWIFT","beneficiary":"CANARY-PAYMENT-BENEFICIARY"},"university_id":"x","city_id":"y"}'::jsonb WHERE admission_season = '${season}'`,
+    );
+    try {
+      // CONTROL: the quotes ARE in the database (the absence below is not vacuous)
+      expect(
+        adminSql(
+          `SELECT count(*) FROM wiki.destination_country_rule WHERE rules_payload_json::text LIKE '%${canary('RULES')}%' AND rules_payload_json::text LIKE '%CANARY-PAYMENT-IBAN%'`,
+        ),
+      ).toBe('1');
+      expect(
+        adminSql(
+          `SELECT count(*) FROM wiki.university WHERE general_rules_json::text LIKE '%${canary('GENERAL')}%'`,
+        ),
+      ).toBe('1');
+      const all = [
+        await get(`/api/v1/wiki/countries?season=${season}`),
+        await get('/api/v1/wiki/countries'),
+        await get('/api/v1/wiki/universities?limit=100'),
+        await get(`/api/v1/wiki/universities/${good.universityId}`),
+        await get(`/api/v1/wiki/programs/${good.item.program_id}`),
+        await get('/api/v1/wiki/program-index'),
+      ];
+      expect((all[0]?.body['countries'] as unknown[]).length).toBe(1); // the canary country is served, with its https citation
+      for (const res of all) {
+        expect(res.status).toBe(200);
+        expect(res.text).not.toContain('CANARY-QUOTE');
+        expect(res.text).not.toMatch(/verbatim|"quote"|snapshot_id/i);
+        expect(res.text).not.toMatch(/iban|swift|beneficiary|"university_id"|"city_id"/i);
+        expect(res.text).not.toContain('official requirement quote used by the integration seed');
+      }
+      // an allow-listed name still shows; the foreign key beside it does not
+      const uni = await get(`/api/v1/wiki/universities/${good.universityId}`);
+      expect(uni.body['display_names']).toEqual({ en: 'Good University', az: 'Yaxşı' });
+    } finally {
+      adminSql(`DELETE FROM wiki.destination_country_rule WHERE admission_season = '${season}'`);
+      adminSql(
+        `UPDATE wiki.university SET general_rules_json = '{}', display_names_json = '{}' WHERE id = '${good.universityId}'`,
+      );
+    }
+  });
+
+  it('[R1] every public answer parses with its @prometheus/contracts schema (an extra field is stripped), all instants are UTC', async () => {
+    const countries = PublicCountriesResponse.parse((await get('/api/v1/wiki/countries')).body);
+    expect(countries.countries.length).toBeGreaterThan(0);
+    const list = PublicUniversitiesResponse.parse((await get('/api/v1/wiki/universities?limit=100')).body);
+    expect(list.universities.map((u) => u.key)).toContain(good.universityId);
+    const uni = PublicUniversityDetail.parse(
+      (await get(`/api/v1/wiki/universities/${good.universityId}`)).body,
+    );
+    expect(uni.programs.length).toBeGreaterThan(0);
+    const program = PublicProgramDetail.parse(
+      (await get(`/api/v1/wiki/programs/${good.item.program_id}`)).body,
+    );
+    expect(program.seasons.length).toBeGreaterThan(0);
+    for (const season of program.seasons) expect(season.app_window_close_at).toMatch(/Z$/);
+    // CONTROL: the schema STRIPS a field the route must not send (parse-and-strip is what the boundary does)
+    const stripped = PublicUniversityDetail.parse({
+      ...uni,
+      general_rules: { iban: 'X' },
+      city: { ...uni.city, city_id: 'c' },
+    });
+    expect(JSON.stringify(stripped)).not.toMatch(/general_rules|iban|city_id/);
+  });
+
+  it('[R1] GET /wiki/program-index lists every servable program with its slug, its university slug and a verified date, keyset-paged; a hidden program is absent', async () => {
+    const full = PublicProgramIndexResponse.parse((await get('/api/v1/wiki/program-index?limit=1000')).body);
+    const mine = full.programs.find((p) => p.key === good.item.program_id);
+    expect(mine).toBeDefined();
+    expect(mine?.university_key).toBe(good.universityId);
+    expect(mine?.slug).toBeTruthy();
+    expect(mine?.university_slug).toBeTruthy();
+    expect(Number.isNaN(Date.parse(mine?.verified_at ?? ''))).toBe(false);
+    for (const id of hidden()) expect(full.programs.map((p) => p.key)).not.toContain(id); // CONTROL: quarantined / draft are not listed
+    // the slug resolves back to the same program through the detail route
+    const detail = await get(`/api/v1/wiki/programs/${mine?.slug ?? ''}`);
+    expect(detail.body['key']).toBe(good.item.program_id);
+    // keyset paging walks the same list
+    const seen: string[] = [];
+    let after: string | null = null;
+    for (let i = 0; i < 500; i += 1) {
+      const page = PublicProgramIndexResponse.parse(
+        (
+          await get(
+            `/api/v1/wiki/program-index?limit=2${after === null ? '' : `&after=${encodeURIComponent(after)}`}`,
+          )
+        ).body,
+      );
+      expect(page.programs.length).toBeLessThanOrEqual(2);
+      seen.push(...page.programs.map((p) => p.key));
+      after = page.next_after;
+      if (after === null) break;
+    }
+    expect(seen).toEqual(full.programs.map((p) => p.key));
+  });
+
+  it('[R1] every public Wiki route counts against the per-address budget: the request over it is 429 with Retry-After on each of the four routes; another address is the control', async () => {
+    const counts = new Map<string, number>();
+    const limiter = {
+      hit: (key: string, limit: number) => {
+        const n = (counts.get(key) ?? 0) + 1;
+        counts.set(key, n);
+        return Promise.resolve({ allowed: n <= limit, retryAfterSeconds: 17 });
+      },
+    } as unknown as RateLimitPort;
+    const limitedApp = new Hono<AppEnv>();
+    installCommonHttp(limitedApp, 'x-test-ip');
+    const refuse = (): never => {
+      throw new Error('a public route reached a guard');
+    };
+    const table = new RouteTable(limitedApp, {
+      authenticate: refuse,
+      requireCompletedProfile: refuse,
+      idempotency: () => refuse,
+      isProfileGateExempt: () => true,
+    });
+    const throttle = publicReadThrottle({ rateLimit: limiter, ipRef: (ip) => ip, log: () => undefined });
+    for (const spec of publicWikiRoutes(new PublicWikiService(new KyselyPublicWikiReader(db)), throttle))
+      table.add(spec);
+    const ask = (path: string, ip: string) => limitedApp.request(path, { headers: { 'x-test-ip': ip } });
+    const countries = '/api/v1/wiki/countries';
+    const list = '/api/v1/wiki/universities?limit=1';
+    const university = '/api/v1/wiki/universities/no-such-slug';
+    const program = '/api/v1/wiki/programs/no-such-slug';
+    // the budget is shared by the four routes (one bucket per address): spend it, then every route refuses
+    for (let i = 0; i < PUBLIC_READ_BUDGETS.wiki.limit; i += 1)
+      await ask(i % 2 === 0 ? countries : list, '9.9.9.9');
+    for (const path of [countries, list, university, program]) {
+      const res = await ask(path, '9.9.9.9');
+      expect(res.status, path).toBe(429);
+      expect(res.headers.get('retry-after'), path).toBe('17');
+    }
+    // CONTROL: another address is served, and an unknown slug there is the uniform 404 (not a 429)
+    expect((await ask(university, '8.8.8.8')).status).toBe(404);
+    expect((await ask(countries, '8.8.8.8')).status).toBe(200);
   });
 
   it('the routes are public GETs only: a write is 404/405 and none needs a token', async () => {

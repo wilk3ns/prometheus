@@ -277,7 +277,7 @@ export const LOG_REDACT = { pattern: '^(/p/|/api/v1/public/unsubscribe/).*', rep
 /**
  * ADR-S-T7-22 localized entry: the bare apex `/` is answered by the EDGE with a 302 to `/az/`, `/ru/` or `/en/`; every other URL is never redirected (the URL locale is the state).
  * Precedence, first match wins: (1) an explicit locale URL is not `/`, so never here; (2) country AZ -> az; (3) no Accept-Language -> az (x-default: crawlers without UA sniffing);
- * (4) the first Accept-Language tag whose primary subtag is az / ru / en; (5) country in `ruCountries` -> ru; (6) en. No cookie, storage, Referer or User-Agent is read.
+ * (4) the first Accept-Language tag whose primary subtag is az / ru / en and that is ACCEPTABLE (`q=0` means "not acceptable": `ru;q=0` is skipped); (5) country in `ruCountries` -> ru; (6) en. No cookie, storage, Referer or User-Agent is read.
  * The `ruCountries` list is [DERIVED] from marketing/04 section 1.1 (CIS plus Armenia, Moldova); GE and UA -> en is an [ASSUMPTION] pending marketing.
  */
 export const ENTRY = {
@@ -292,6 +292,10 @@ export const ENTRY = {
 /** The request header that carries the visitor's ISO country: the local profile reads `X-Edge-Country` (a test sets it); prod takes the name of the T8 edge's geo header as a render option. */
 export const COUNTRY_HEADER = { local: 'X-Edge-Country' };
 
+/** The weight grammar of RFC 9110 (`q=0`, `q=0.0`..`q=0.000` is "not acceptable"; `q=1[.000]` or `q=0.xxx` with a non-zero digit is a preference): the same two shapes the rendered Caddy matchers spell out. */
+const Q_ZERO = /^;\s*q\s*=\s*0(?:\.0{0,3})?\s*$/i;
+const Q_POSITIVE = /^;\s*q\s*=\s*(?:1(?:\.0{0,3})?|0\.\d{0,2}[1-9]\d{0,2})\s*$/i;
+
 /**
  * The reference decision of the entry (the oracle the edge specs and the unit test compare the rendered Caddy matchers with).
  * @param {{ country?: string | null, acceptLanguage?: string | null }} request
@@ -303,8 +307,13 @@ export function entryLocale({ country = null, acceptLanguage = null }) {
   const header = (acceptLanguage ?? '').trim();
   if (header === '') return /** @type {'az'} */ (ENTRY.default);
   for (const tag of header.split(',')) {
-    const primary = (tag.split(';')[0] ?? '').trim().split('-')[0]?.toLowerCase() ?? '';
-    if (ENTRY.acceptLanguage.includes(primary)) return /** @type {'az' | 'ru' | 'en'} */ (primary);
+    const cut = tag.indexOf(';');
+    const params = cut < 0 ? '' : tag.slice(cut);
+    const primary = (cut < 0 ? tag : tag.slice(0, cut)).trim().split('-')[0]?.toLowerCase() ?? '';
+    if (!ENTRY.acceptLanguage.includes(primary)) continue;
+    if (Q_ZERO.test(params)) continue;
+    if (params.trim() === '' || Q_POSITIVE.test(params)) return /** @type {'az' | 'ru' | 'en'} */ (primary);
+    break; // a supported language with parameters that are not a weight: the rendered matcher stops here too, so the two never disagree
   }
   return ENTRY.ruCountries.includes(iso) ? 'ru' : /** @type {'en'} */ (ENTRY.fallback);
 }

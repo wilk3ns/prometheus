@@ -9,6 +9,8 @@ import {
   loadCoreConfig,
   loadOpsAdminCliConfig,
   loadOpsApiConfig,
+  normaliseOrigin,
+  resolveOpsOrigin,
   resolvePublicBaseDomain,
   resolvePublicOrigins,
   loadOpsConfig,
@@ -395,5 +397,96 @@ describe('[T7-M-0.2b] public origins', () => {
     });
     expect(cfg.publicSiteOrigin).toBe('http://prometheusedu.localhost:7080');
     expect(cfg.appPublicOrigin).toBe('http://localhost:5173');
+  });
+});
+
+/**
+ * [T7 R1 MEDIUM][ADR-S-T7-07/08 exact byte-equal Origin checks] every origin the process compares byte for byte is canonicalised with `new URL(v).origin`: a value that would never equal the browser's `Origin`
+ * header (upper-case host, default port) is normalised instead of locking every browser out, a path / query / fragment / credentials are refused, and a deployed process takes https only.
+ */
+describe('[T7-R1] origin canonicalisation', () => {
+  it('upper-case host, default port and a trailing slash all become the origin a browser sends', () => {
+    for (const [raw, want] of [
+      ['https://APP.Prometheusedu.EU', 'https://app.prometheusedu.eu'],
+      ['https://app.prometheusedu.eu:443', 'https://app.prometheusedu.eu'],
+      ['https://app.prometheusedu.eu/', 'https://app.prometheusedu.eu'],
+      ['https://app.prometheusedu.eu:8443', 'https://app.prometheusedu.eu:8443'],
+    ] as const) {
+      expect(normaliseOrigin('X', raw, 'azure'), raw).toEqual({ ok: true, origin: want });
+    }
+  });
+
+  it('a path, a query, a fragment, credentials and a non-http scheme are refused (CONTROL: the bare origin passes)', () => {
+    for (const raw of [
+      'https://app.prometheusedu.eu/app',
+      'https://app.prometheusedu.eu/?a=1',
+      'https://app.prometheusedu.eu/#x',
+      'https://user:pw@app.prometheusedu.eu',
+      'ftp://app.prometheusedu.eu',
+      'not a url',
+    ])
+      expect(normaliseOrigin('X', raw, 'azure').ok, raw).toBe(false);
+    expect(normaliseOrigin('X', 'https://app.prometheusedu.eu', 'azure').ok).toBe(true);
+  });
+
+  it('http is local-only: refused outside the local profile, accepted locally (CONTROL)', () => {
+    expect(normaliseOrigin('X', 'http://app.prometheusedu.eu', 'azure')).toMatchObject({ ok: false });
+    expect(normaliseOrigin('X', 'http://localhost:5173', 'local')).toEqual({
+      ok: true,
+      origin: 'http://localhost:5173',
+    });
+  });
+
+  it('APP_PUBLIC_ORIGIN and PUBLIC_SITE_ORIGIN: canonical when set, a path or http refused on a deployed profile, each naming its variable', () => {
+    const ok = resolvePublicOrigins(
+      'azure',
+      { appPublicOrigin: 'https://APP.prometheusedu.eu:443/', publicSiteOrigin: 'https://Prometheusedu.eu' },
+      'prometheusedu.eu',
+    );
+    expect(ok).toEqual({
+      ok: true,
+      origins: {
+        appPublicOrigin: 'https://app.prometheusedu.eu',
+        publicSiteOrigin: 'https://prometheusedu.eu',
+      },
+    });
+    const bad = resolvePublicOrigins(
+      'azure',
+      {
+        appPublicOrigin: 'http://app.prometheusedu.eu',
+        publicSiteOrigin: 'https://prometheusedu.eu/landing',
+      },
+      'prometheusedu.eu',
+    );
+    expect(!bad.ok && bad.issues.join(' ')).toMatch(/APP_PUBLIC_ORIGIN: https is required/);
+    expect(!bad.ok && bad.issues.join(' ')).toMatch(/PUBLIC_SITE_ORIGIN: an origin has no path/);
+  });
+
+  it('OPS_ORIGIN: the override is canonicalised in the core, the ops-api and the ops CLI; a path or http is a boot refusal on azure', () => {
+    expect(resolveOpsOrigin('azure', 'https://OPS.prometheusedu.eu:443', 'prometheusedu.eu')).toEqual({
+      ok: true,
+      origin: 'https://ops.prometheusedu.eu',
+    });
+    expect(resolveOpsOrigin('azure', undefined, 'prometheusedu.eu')).toEqual({
+      ok: true,
+      origin: 'https://ops.prometheusedu.eu',
+    });
+    const opsApi = {
+      INFRA_PROFILE: 'azure',
+      OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server:pw@pg.internal:5432/prometheus',
+      VALKEY_URL: 'rediss://valkey.internal:6380',
+      CLIENT_IP_HEADER: 'x-azure-clientip',
+      SECRETS_DIR: abs,
+      PUBLIC_BASE_DOMAIN: 'prometheusedu.eu',
+    };
+    expect(loadOpsApiConfig({ ...opsApi, OPS_ORIGIN: 'https://OPS.prometheusedu.eu:443' }).origin).toBe(
+      'https://ops.prometheusedu.eu',
+    );
+    expect(() => loadOpsApiConfig({ ...opsApi, OPS_ORIGIN: 'https://ops.prometheusedu.eu/console' })).toThrow(
+      /OPS_ORIGIN: an origin has no path/,
+    );
+    expect(() => loadOpsApiConfig({ ...opsApi, OPS_ORIGIN: 'http://ops.prometheusedu.eu' })).toThrow(
+      /OPS_ORIGIN: https is required/,
+    );
   });
 });

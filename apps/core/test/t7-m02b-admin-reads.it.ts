@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { adminCleanupTx, adminSql } from '@prometheus/db/testing';
 import { openRouteHarness, type RouteHarness } from './support/admin-route-it.js';
+import { itEmailHmac } from './support/ops-api-it.js';
 
 /**
  * [T7 M-0.2b][ENG-T7 M-C back-office reads][guardrails: docs/08 section 4 default PII masking, zero-PII audit, G8 RBAC rows (APPLICANT_360_READ, REFUND_LEDGER_READ, TELEMETRY_READ, WIKI_STUDIO_READ)] the directory reads the
@@ -23,7 +24,7 @@ describe('[T7-M-0.2b] back-office directory reads', () => {
     students.push(id);
     q(
       `INSERT INTO identity.applicant (id, personal_email, full_name_latin, status, profile_completed_at, dob, citizenship_country, residence_country, email_canonical_hmac, identity_anchor_hmac)
-         VALUES ('${id}', '${email}', '${name}', '${status}', ${status === 'PROFILE_INCOMPLETE' ? 'NULL, NULL, NULL, NULL' : "now(), '2000-01-01', 'AZ', 'AZ'"}, '${id.replaceAll('-', '')}${'c'.repeat(32)}', '${id.replaceAll('-', '')}${'d'.repeat(32)}')`,
+         VALUES ('${id}', '${email}', '${name}', '${status}', ${status === 'PROFILE_INCOMPLETE' ? 'NULL, NULL, NULL, NULL' : "now(), '2000-01-01', 'AZ', 'AZ'"}, '${itEmailHmac(email)}', '${id.replaceAll('-', '')}${'d'.repeat(32)}')`,
     );
     return id;
   };
@@ -42,10 +43,10 @@ describe('[T7-M-0.2b] back-office directory reads', () => {
   });
 
   describe('GET /applicants', () => {
-    it('lists MASKED identities, finds them by id and by a name or e-mail fragment, filters by status, pages by keyset; the audit row holds the query KIND and the count, never the text', async () => {
-      const a = student(`Elvin ${tag}`, `elvin.${tag}@example.test`);
-      const b = student(`Leyla ${tag}`, `leyla.${tag}@example.test`, 'ACTIVE_APPLICANT');
-      const c = student(`Murad ${tag}`, `murad.${tag}@example.test`);
+    it('lists MASKED identities, finds them by id, by the EXACT e-mail and by a name PREFIX, filters by status, pages by keyset; the audit row holds the query KIND, the count and a keyed digest, never the text', async () => {
+      const a = student(`${tag} Elvin`, `elvin.${tag}@example.test`);
+      const b = student(`${tag} Leyla`, `leyla.${tag}@example.test`, 'ACTIVE_APPLICANT');
+      const c = student(`${tag} Murad`, `murad.${tag}@example.test`);
       const byId = await h.get('STUDENT_SUPPORT', `${base}/applicants?q=${a}`);
       expect(byId.status, JSON.stringify(byId.body)).toBe(200);
       const [one] = byId.body['applicants'] as Record<string, unknown>[];
@@ -55,10 +56,18 @@ describe('[T7-M-0.2b] back-office directory reads', () => {
         applications_count: 0,
         profile_completed: false,
       });
-      expect(String(one?.['name'])).toMatch(/^E\*+ [A-Za-z0-9*]+$/);
+      expect(String(one?.['name'])).toMatch(/^[a-z]\*+ E\*+$/);
       expect(String(one?.['email'])).toMatch(/^e\*\*\*@e\*+\.test$/);
       expect(JSON.stringify(byId.body)).not.toContain(`elvin.${tag}`);
       expect(JSON.stringify(byId.body)).not.toContain('Elvin');
+      // the exact address finds exactly its owner (case and surrounding blanks are not part of the address)
+      const byMail = await h.get(
+        'STUDENT_SUPPORT',
+        `${base}/applicants?q=${encodeURIComponent(` ELVIN.${tag}@Example.test `)}`,
+      );
+      expect((byMail.body['applicants'] as { applicant_id: string }[]).map((x) => x.applicant_id)).toEqual([
+        a,
+      ]);
       const byText = await h.get('OPS_MANAGER', `${base}/applicants?q=${tag}&limit=2`);
       const page1 = byText.body['applicants'] as { applicant_id: string }[];
       expect(page1).toHaveLength(2);
@@ -82,11 +91,39 @@ describe('[T7-M-0.2b] back-office directory reads', () => {
           .length,
       ).toBe(0);
       const audit = auditRows('APPLICANT_DIRECTORY_SEARCHED');
-      expect(audit).toContain('"query_kind": "ID"');
-      expect(audit).toContain('"query_kind": "TEXT"');
+      for (const kind of ['ID', 'EMAIL', 'NAME_PREFIX']) expect(audit).toContain(`"query_kind": "${kind}"`);
+      expect(audit).toMatch(/"query_sha256": "[0-9a-f]{64}"/);
       expect(audit).not.toContain(tag);
       expect(audit).not.toContain('example.test');
       expect(audit).not.toContain('Elvin');
+    });
+
+    it('[R1 MEDIUM] the letter-by-letter oracle is gone: a fragment from the MIDDLE of a name or an address finds nothing, a partial address finds nothing, a prefix under 3 characters is 400; the old substring reading is the control', async () => {
+      const mid = `zq${randomUUID().slice(0, 6)}`;
+      const owner = student(`Prefix${mid} Rzayev`, `local.${mid}@example.test`);
+      const get = (query: string) =>
+        h.get('OPS_MANAGER', `${base}/applicants?q=${encodeURIComponent(query)}`);
+      const idsOf = (res: { body: Record<string, unknown> }) =>
+        (res.body['applicants'] as { applicant_id: string }[]).map((x) => x.applicant_id);
+      // a fragment of the middle of the name / the address: nothing (the infix `%q%` of the old reader found the owner for each of these)
+      expect(idsOf(await get(mid))).toEqual([]);
+      expect(idsOf(await get(`local.${mid}`))).toEqual([]);
+      expect(idsOf(await get(`local.${mid}@example`))).toEqual([]);
+      expect(idsOf(await get(`@example.test`))).toEqual([]);
+      // CONTROLS: the whole name's beginning and the whole address still find the owner
+      expect(idsOf(await get(`Prefix${mid}`))).toEqual([owner]);
+      expect(idsOf(await get(`local.${mid}@example.test`))).toEqual([owner]);
+      expect((await get('Pr')).status).toBe(400);
+      // the text of every probe stays out of the audit row
+      expect(auditRows('APPLICANT_DIRECTORY_SEARCHED')).not.toContain(mid);
+    });
+
+    it('[R1 MEDIUM] a search page is capped at 25 rows whatever limit asks for; an id or the empty list keep their own page size', async () => {
+      const stem = `cap${randomUUID().slice(0, 6)}`;
+      for (let i = 0; i < 27; i += 1) student(`${stem} N${i}`, `n${i}.${stem}@example.test`);
+      const res = await h.get('OPS_MANAGER', `${base}/applicants?q=${stem}&limit=100`);
+      expect((res.body['applicants'] as unknown[]).length).toBe(25);
+      expect(typeof res.body['next_cursor']).toBe('string');
     });
 
     it('CONTROLS: a short query, an unknown parameter, a forged cursor and an over-large page are 400; FINANCE_ANALYST and WIKI_EDITOR are 403; no session is 401', async () => {

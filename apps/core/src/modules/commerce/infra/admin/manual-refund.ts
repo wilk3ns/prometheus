@@ -116,6 +116,19 @@ export class KyselyManualRefund {
     return row?.refund_cap_eur_cents == null ? null : BigInt(row.refund_cap_eur_cents);
   }
 
+  async selfApprovedTotal(tx: TxScope, orderId: string, adminId: string): Promise<bigint> {
+    const row = await toKysely(tx)
+      .selectFrom('commerce.refund_approval_request')
+      .select(sql<string>`coalesce(sum(amount_eur_cents), 0)::text`.as('total'))
+      .where('order_id', '=', orderId)
+      .where('category', '=', 'OPS_MANUAL')
+      .where('status', '=', 'APPROVED')
+      .where('created_by_admin_id', '=', adminId)
+      .where('approved_by_admin_id', '=', adminId)
+      .executeTakeFirstOrThrow();
+    return BigInt(row.total);
+  }
+
   async selfApprove(
     tx: TxScope,
     input: {

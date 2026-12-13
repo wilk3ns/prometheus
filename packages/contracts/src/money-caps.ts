@@ -39,7 +39,7 @@ export function selfApprovalCapCents(role: string, personalCapCents: number | nu
   return Math.min(personalCapCents ?? (role === 'SUPER_ADMIN' ? ceiling : 0), ceiling);
 }
 
-/** Who decides a staff-created manual refund: itself (SELF), a second approver because of the amount (CAP_EXCEEDED) or because of the role (ROLE_REQUEST_ONLY). */
+/** Who decides a staff-created manual refund (the self-approval cap is cumulative per order and creator, mirrored by `commerce.refund_approve_core`): itself (SELF), a second approver because of the amount (CAP_EXCEEDED) or because of the role (ROLE_REQUEST_ONLY). */
 export type SelfApproval = 'SELF' | 'CAP_EXCEEDED' | 'ROLE_REQUEST_ONLY';
 
 export function selfApproval(input: {
@@ -47,9 +47,12 @@ export function selfApproval(input: {
   readonly holdsRefundApprove: boolean;
   readonly amountCents: number;
   readonly personalCapCents: number | null;
+  /** What this creator already self-approved on the SAME order (its OPS_MANUAL requests approved by itself): the cap is a total, so splitting a refund never beats it. */
+  readonly priorSelfApprovedCents: number;
 }): SelfApproval {
   if (!input.holdsRefundApprove) return 'ROLE_REQUEST_ONLY';
-  return input.amountCents <= selfApprovalCapCents(input.role, input.personalCapCents)
+  return input.priorSelfApprovedCents + input.amountCents <=
+    selfApprovalCapCents(input.role, input.personalCapCents)
     ? 'SELF'
     : 'CAP_EXCEEDED';
 }

@@ -78,11 +78,11 @@ http://prometheusedu.localhost {
 			redir @entry_country_az /az{uri} 302
 			@entry_no_language expression `{http.request.header.Accept-Language} == ''`
 			redir @entry_no_language /az{uri} 302
-			@entry_language_az header_regexp Accept-Language (?i)^(?:\s*(?:\*|[a-z]|[a-z]{3,8}|[b-df-qs-z][a-z]|a[a-y]|e[a-mo-z]|r[a-tv-z])(?:-[a-z0-9]{1,8})*\s*(?:;[^,]*)?,)*\s*az(?:-[a-z0-9]{1,8})*\s*(?:;[^,]*)?(?:,|$)
+			@entry_language_az header_regexp Accept-Language (?i)^(?:\s*(?:\*|[a-z]|[a-z]{3,8}|[b-df-qs-z][a-z]|a[a-y]|e[a-mo-z]|r[a-tv-z])(?:-[a-z0-9]{1,8})*\s*(?:;[^,]*)?,|\s*(?:\*|[a-z]{1,8})(?:-[a-z0-9]{1,8})*\s*;\s*q\s*=\s*0(?:\.0{0,3})?\s*,)*\s*az(?:-[a-z0-9]{1,8})*\s*(?:;\s*q\s*=\s*(?:1(?:\.0{0,3})?|0\.\d{0,2}[1-9]\d{0,2})\s*)?(?:,|$)
 			redir @entry_language_az /az{uri} 302
-			@entry_language_ru header_regexp Accept-Language (?i)^(?:\s*(?:\*|[a-z]|[a-z]{3,8}|[b-df-qs-z][a-z]|a[a-y]|e[a-mo-z]|r[a-tv-z])(?:-[a-z0-9]{1,8})*\s*(?:;[^,]*)?,)*\s*ru(?:-[a-z0-9]{1,8})*\s*(?:;[^,]*)?(?:,|$)
+			@entry_language_ru header_regexp Accept-Language (?i)^(?:\s*(?:\*|[a-z]|[a-z]{3,8}|[b-df-qs-z][a-z]|a[a-y]|e[a-mo-z]|r[a-tv-z])(?:-[a-z0-9]{1,8})*\s*(?:;[^,]*)?,|\s*(?:\*|[a-z]{1,8})(?:-[a-z0-9]{1,8})*\s*;\s*q\s*=\s*0(?:\.0{0,3})?\s*,)*\s*ru(?:-[a-z0-9]{1,8})*\s*(?:;\s*q\s*=\s*(?:1(?:\.0{0,3})?|0\.\d{0,2}[1-9]\d{0,2})\s*)?(?:,|$)
 			redir @entry_language_ru /ru{uri} 302
-			@entry_language_en header_regexp Accept-Language (?i)^(?:\s*(?:\*|[a-z]|[a-z]{3,8}|[b-df-qs-z][a-z]|a[a-y]|e[a-mo-z]|r[a-tv-z])(?:-[a-z0-9]{1,8})*\s*(?:;[^,]*)?,)*\s*en(?:-[a-z0-9]{1,8})*\s*(?:;[^,]*)?(?:,|$)
+			@entry_language_en header_regexp Accept-Language (?i)^(?:\s*(?:\*|[a-z]|[a-z]{3,8}|[b-df-qs-z][a-z]|a[a-y]|e[a-mo-z]|r[a-tv-z])(?:-[a-z0-9]{1,8})*\s*(?:;[^,]*)?,|\s*(?:\*|[a-z]{1,8})(?:-[a-z0-9]{1,8})*\s*;\s*q\s*=\s*0(?:\.0{0,3})?\s*,)*\s*en(?:-[a-z0-9]{1,8})*\s*(?:;\s*q\s*=\s*(?:1(?:\.0{0,3})?|0\.\d{0,2}[1-9]\d{0,2})\s*)?(?:,|$)
 			redir @entry_language_en /en{uri} 302
 			@entry_country_ru header_regexp X-Edge-Country (?i)^\s*(?:RU|BY|KZ|KG|TJ|TM|UZ|AM|MD)\s*$
 			redir @entry_country_ru /ru{uri} 302

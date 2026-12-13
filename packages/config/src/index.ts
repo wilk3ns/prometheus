@@ -32,4 +32,10 @@ export {
 } from './ops-api.js';
 export { tlsPolicyIssue, type PgSslMode } from './tls.js';
 export { LOCAL_PUBLIC_BASE_DOMAIN, resolvePublicBaseDomain } from './public-base-domain.js';
-export { resolvePublicOrigins, isLoopbackOrigin, type PublicOrigins } from './public-origins.js';
+export {
+  normaliseOrigin,
+  resolveOpsOrigin,
+  resolvePublicOrigins,
+  isLoopbackOrigin,
+  type PublicOrigins,
+} from './public-origins.js';

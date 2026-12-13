@@ -186,6 +186,10 @@ describe('[T7-M-0.1] server-authoritative funnel events', () => {
     );
     expect((await api(s, 'POST', `/applications/${app.id}/submission-pack`)).status).toBe(200);
     expect(namesOf(await funnelOf(s.applicantId, ['stage6_pack_ready']))).toContain('stage6_pack_ready');
+    // R1 NIT: an idempotent re-lock hands the same pack again but states the step ONCE per application
+    expect((await api(s, 'POST', `/applications/${app.id}/submission-pack`)).status).toBe(200);
+    await new Promise((r) => setTimeout(r, 400)); // a second emit, had there been one, has reached the stream by now
+    expect(namesOf(await funnelOf(s.applicantId)).filter((n) => n === 'stage6_pack_ready')).toHaveLength(1);
     expect(namesOf(await funnelOf(s.applicantId))).not.toContain('portal_submitted');
 
     expect((await api(s, 'POST', `/applications/${app.id}/mark-submitted`, {})).status).toBe(200);

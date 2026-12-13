@@ -15,7 +15,7 @@ import { createUuidV7Generator, systemClock, type IdGen } from '@prometheus/kern
 import { buildOpsApp, type BuiltOpsApp } from '../http/ops-app.js';
 import { KyselyApplicationOps, KyselyStage6Store } from '../modules/apps/index.js';
 import { FieldDigester } from '../modules/compliance/index.js';
-import { KyselyProfileCorrection } from '../modules/identity/index.js';
+import { KyselyProfileCorrection, canonicalEmail } from '../modules/identity/index.js';
 import { KyselyDocumentAdmin, VaultDocumentLinks } from '../modules/vault/index.js';
 import {
   KyselyDisputeUnlock,
@@ -58,6 +58,7 @@ import {
   type ResolutionPorts,
   type SecurityEvent,
   type SecurityEventSink,
+  type DirectorySearchKeys,
 } from '../modules/admin/index.js';
 import { KyselyCommentModeration, KyselyFeedbackLoop } from '../modules/fb/index.js';
 import { KyselyBreakerClear, KyselyChannelSpend } from '../modules/econ/index.js';
@@ -77,6 +78,25 @@ export function auditIpHmac(key: string): (ip: string | undefined) => string {
     createHmac('sha256', key)
       .update(ip ?? 'unknown')
       .digest('hex');
+}
+
+/**
+ * The keys of the applicant directory search. The e-mail lookup is `email_canonical_hmac` exactly as the identity module writes it (its canonical form, its pepper), so an operator finds a student by the
+ * whole address and never by a fragment; the audit digest is an HMAC under the audit key with its own domain prefix, so it is not the address digest of the audit row's `ip_hmac`.
+ */
+export function directorySearchKeys(secrets: {
+  readonly emailPepper: string;
+  readonly auditKey: string;
+}): DirectorySearchKeys {
+  return {
+    canonicalEmail,
+    emailHmac: (canonical) =>
+      createHmac('sha256', secrets.emailPepper).update(canonical, 'utf8').digest('hex'),
+    queryDigest: (kind, normalised) =>
+      createHmac('sha256', secrets.auditKey)
+        .update(`directory-query\x1f${kind}\x1f${normalised}`, 'utf8')
+        .digest('hex'),
+  };
 }
 
 /** A refused login is routine noise (P3: the spike ticket is the page); a database disagreement is P1; a probe of a hard lock is P2. */
@@ -293,6 +313,10 @@ export async function openOpsApi(config: OpsApiConfig, secrets: SecretsPort): Pr
     rpId: config.rpId,
     origin: config.origin,
     ipHmac: auditIpHmac(await secrets.getSecret('ops_audit_ip_hmac_key')),
+    directorySearch: directorySearchKeys({
+      emailPepper: await secrets.getSecret('identity_email_pepper'),
+      auditKey: await secrets.getSecret('ops_audit_ip_hmac_key'),
+    }),
     clientIpHeader: config.clientIpHeader,
   });
   return {

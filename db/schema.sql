@@ -463,6 +463,28 @@ END $$;
 
 
 --
+-- Name: cac_payout_guard_update(); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.cac_payout_guard_update() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_list bigint; v_items bigint;
+BEGIN
+  IF NEW.amount_eur_cents IS DISTINCT FROM OLD.amount_eur_cents OR NEW.referee_order_id IS DISTINCT FROM OLD.referee_order_id THEN
+    RAISE EXCEPTION 'CAC_PAYOUT_IMMUTABLE_COLUMN' USING ERRCODE = '23514'; END IF;
+  IF NEW.status = 'APPROVED' AND OLD.status IS DISTINCT FROM 'APPROVED' AND NEW.amount_eur_cents > 1500 THEN
+    SELECT o.list_subtotal_eur_cents INTO v_list FROM commerce."order" o WHERE o.id = NEW.referee_order_id;
+    SELECT pg_catalog.count(*) INTO v_items FROM commerce.order_item i WHERE i.order_id = NEW.referee_order_id AND i.item_status = 'ACTIVE';
+    IF v_list IS NULL OR v_list < 11500 OR v_items < 2 THEN
+      RAISE EXCEPTION 'CAC_PAYOUT_ABOVE_SINGLE_ITEM_TIER' USING ERRCODE = '23514'; END IF;
+  END IF;
+  RETURN NEW;
+END $$;
+
+
+--
 -- Name: credit_before_insert_guard(); Type: FUNCTION; Schema: commerce; Owner: -
 --
 
@@ -1220,7 +1242,7 @@ CREATE FUNCTION commerce.refund_approve_core(p_request_id uuid, p_admin_user_id 
     LANGUAGE plpgsql
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
-DECLARE v_req commerce.refund_approval_request%ROWTYPE; v_admin ops.admin_user%ROWTYPE; v_ceiling bigint; v_cap bigint;
+DECLARE v_req commerce.refund_approval_request%ROWTYPE; v_admin ops.admin_user%ROWTYPE; v_ceiling bigint; v_cap bigint; v_prior bigint;
 BEGIN
   SELECT * INTO v_req FROM commerce.refund_approval_request r WHERE r.id = p_request_id FOR UPDATE;
   IF NOT FOUND OR v_req.status <> 'PENDING_APPROVAL'
@@ -1234,7 +1256,12 @@ BEGIN
     -- U-7 self-approval: only the creator, only within LEAST(personal cap, role ceiling); a SUPER_ADMIN without a personal cap is bounded by its ceiling alone
     v_ceiling := commerce.manual_refund_self_approve_ceiling(v_admin.role);
     v_cap := LEAST(coalesce(v_admin.refund_cap_eur_cents, CASE WHEN v_admin.role = 'SUPER_ADMIN' THEN v_ceiling ELSE 0 END), v_ceiling);
-    IF v_req.created_by_admin_id IS DISTINCT FROM p_admin_user_id OR v_req.amount_eur_cents IS NULL OR v_req.amount_eur_cents > v_cap
+    -- the ceiling is a TOTAL, not a per-request size: what this creator already self-approved on the same order counts (the caller holds the order lock L0->L2, so two concurrent requests are serialised and the second sees the first)
+    SELECT coalesce(pg_catalog.sum(r.amount_eur_cents), 0)::bigint INTO v_prior
+      FROM commerce.refund_approval_request r
+     WHERE r.order_id = v_req.order_id AND r.category = 'OPS_MANUAL' AND r.status = 'APPROVED'
+       AND r.created_by_admin_id = p_admin_user_id AND r.approved_by_admin_id = r.created_by_admin_id;
+    IF v_req.created_by_admin_id IS DISTINCT FROM p_admin_user_id OR v_req.amount_eur_cents IS NULL OR v_prior + v_req.amount_eur_cents > v_cap
        OR EXISTS (SELECT 1 FROM commerce.settlement_obligation s
                    WHERE s.refund_approval_request_id = p_request_id AND s.kind = 'FULL_REFUND') THEN
       RAISE EXCEPTION 'REFUND_APPROVAL_CAP_EXCEEDED' USING ERRCODE = '42501'; END IF;
@@ -1505,6 +1532,11 @@ DECLARE
   v_created timestamptz;
   v_comment varchar;
 BEGIN
+  -- ops_api_server INHERITS app_core and so this EXECUTE (R1 MEDIUM): only the core serves a student's own answer. The login (session_user) is checked because a definer's current_user is its owner;
+  -- a superuser login is the operator's, not the ops-api's (the same pattern as the 0023 verdict guard).
+  IF pg_catalog.pg_has_role(session_user, 'ops_api', 'MEMBER')
+     AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = session_user AND r.rolsuper) THEN
+    RAISE EXCEPTION 'FEEDBACK_ENRICH_NOT_FOR_OPS_API' USING ERRCODE = '42501'; END IF;
   SELECT e.created_at, e.comment_redacted INTO v_created, v_comment
     FROM fb.ai_feedback_event e
    WHERE e.id = p_event_id AND e.applicant_id = p_applicant_id AND e.respondent_role = 'APPLICANT'
@@ -7796,6 +7828,13 @@ CREATE TRIGGER trg_cac_payout_guard_tier BEFORE INSERT ON commerce.cac_payout FO
 
 
 --
+-- Name: cac_payout trg_cac_payout_guard_update; Type: TRIGGER; Schema: commerce; Owner: -
+--
+
+CREATE TRIGGER trg_cac_payout_guard_update BEFORE UPDATE ON commerce.cac_payout FOR EACH ROW EXECUTE FUNCTION commerce.cac_payout_guard_update();
+
+
+--
 -- Name: credit_ledger trg_credit_before_insert; Type: TRIGGER; Schema: commerce; Owner: -
 --
 
@@ -9930,7 +9969,14 @@ GRANT SELECT ON TABLE apps.wiki_verify_request TO wiki_writer;
 -- Name: TABLE cac_payout; Type: ACL; Schema: commerce; Owner: -
 --
 
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE commerce.cac_payout TO app_core;
+GRANT SELECT,INSERT,DELETE ON TABLE commerce.cac_payout TO app_core;
+
+
+--
+-- Name: COLUMN cac_payout.status; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT UPDATE(status) ON TABLE commerce.cac_payout TO app_core;
 
 
 --

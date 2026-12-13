@@ -6,6 +6,7 @@ import {
   AdminAuthService,
   Applicant360Service,
   ApplicantDirectoryService,
+  type DirectorySearchKeys,
   ApplicantMessageService,
   ApplicationOpsService,
   BreakGlassService,
@@ -100,6 +101,8 @@ export interface OpsAppDeps {
   readonly rpId: string;
   readonly origin: string;
   readonly ipHmac: (ip: string | undefined) => string;
+  /** The keys of the applicant directory search (exact e-mail by HMAC, keyed query digest in the audit row). */
+  readonly directorySearch: DirectorySearchKeys;
   readonly clientIpHeader: string | undefined;
 }
 
@@ -160,7 +163,7 @@ export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
       crawler: deps.crawler,
       economics: deps.economics,
       directory: deps.directory,
-      applicantDirectory: new ApplicantDirectoryService(deps.directory),
+      applicantDirectory: new ApplicantDirectoryService(deps.directory, deps.directorySearch),
       experiments: new ExperimentService(deps.growth.experiments),
       channelSpend: new ChannelSpendService(deps.growth.channelSpend, () => new Date()),
       inbox: new InboxService(deps.tickets, deps.tickets),

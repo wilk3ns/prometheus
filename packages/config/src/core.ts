@@ -2,7 +2,7 @@ import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { ConfigError } from './env.js';
 import { PublicBaseDomain, resolvePublicBaseDomain } from './public-base-domain.js';
-import { OriginUrl, resolvePublicOrigins } from './public-origins.js';
+import { OriginUrl, resolveOpsOrigin, resolvePublicOrigins } from './public-origins.js';
 
 /**
  * apps/core configuration. The core connects to Postgres ONLY as `app_core` (password from SecretsPort).
@@ -273,6 +273,8 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
     domain.domain,
   );
   if (!origins.ok) throw new ConfigError(origins.issues);
+  const opsOrigin = resolveOpsOrigin(e.INFRA_PROFILE, e.OPS_ORIGIN, domain.domain);
+  if (!opsOrigin.ok) throw new ConfigError([opsOrigin.issue]);
   if ((e.S3_ENDPOINT === undefined) !== (e.S3_ACCESS_KEY_ID === undefined))
     throw new ConfigError(['S3_ENDPOINT / S3_ACCESS_KEY_ID: set both (local MinIO) or neither']);
   return {
@@ -335,7 +337,7 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
     telemetryDrainIntervalMs: e.CORE_TELEMETRY_DRAIN_INTERVAL_MS,
     opsWebAuthn: {
       rpId: `ops.${domain.domain}`,
-      origin: (e.OPS_ORIGIN ?? `https://ops.${domain.domain}`).replace(/\/$/, ''),
+      origin: opsOrigin.origin,
     },
     commerce: {
       catalog: e.PRICING_CATALOG,

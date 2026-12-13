@@ -69,10 +69,20 @@ describe('[T7-U7] manual refund ceiling and reason set', () => {
   });
 
   it('selfApproval edges: exactly at the ceiling is SELF, one cent over queues; a role without a ceiling always queues', () => {
-    const op = { role: 'OPS_MANAGER', holdsRefundApprove: true, personalCapCents: 1_000_000 };
+    const op = {
+      role: 'OPS_MANAGER',
+      holdsRefundApprove: true,
+      personalCapCents: 1_000_000,
+      priorSelfApprovedCents: 0,
+    };
     expect(selfApproval({ ...op, amountCents: 15_000 })).toBe('SELF');
     expect(selfApproval({ ...op, amountCents: 15_001 })).toBe('CAP_EXCEEDED');
-    const sa = { role: 'SUPER_ADMIN', holdsRefundApprove: true, personalCapCents: null };
+    const sa = {
+      role: 'SUPER_ADMIN',
+      holdsRefundApprove: true,
+      personalCapCents: null,
+      priorSelfApprovedCents: 0,
+    };
     expect(selfApproval({ ...sa, amountCents: 50_000 })).toBe('SELF');
     expect(selfApproval({ ...sa, amountCents: 50_001 })).toBe('CAP_EXCEEDED');
     expect(selfApproval({ ...sa, amountCents: 100_000 })).toBe('CAP_EXCEEDED');
@@ -81,10 +91,22 @@ describe('[T7-U7] manual refund ceiling and reason set', () => {
         role: 'FINANCE_ANALYST',
         holdsRefundApprove: true,
         personalCapCents: 1_000_000,
+        priorSelfApprovedCents: 0,
         amountCents: 1,
       }),
     ).toBe('CAP_EXCEEDED');
     expect(selfApproval({ ...sa, holdsRefundApprove: false, amountCents: 1 })).toBe('ROLE_REQUEST_ONLY');
+  });
+
+  it('[U-7][R1] the self-approval cap is a TOTAL per order: what the creator already self-approved counts, so a split refund queues once the cap is used (control: per-request reading would approve all)', () => {
+    const op = { role: 'OPS_MANAGER', holdsRefundApprove: true, personalCapCents: 1_000_000 };
+    expect(selfApproval({ ...op, amountCents: 15_000, priorSelfApprovedCents: 0 })).toBe('SELF');
+    expect(selfApproval({ ...op, amountCents: 10_000, priorSelfApprovedCents: 5_000 })).toBe('SELF');
+    expect(selfApproval({ ...op, amountCents: 100, priorSelfApprovedCents: 15_000 })).toBe('CAP_EXCEEDED');
+    expect(selfApproval({ ...op, amountCents: 10_001, priorSelfApprovedCents: 5_000 })).toBe('CAP_EXCEEDED');
+    const sa = { role: 'SUPER_ADMIN', holdsRefundApprove: true, personalCapCents: null };
+    expect(selfApproval({ ...sa, amountCents: 50_000, priorSelfApprovedCents: 50_000 })).toBe('CAP_EXCEEDED');
+    expect(selfApproval({ ...sa, amountCents: 1, priorSelfApprovedCents: 49_999 })).toBe('SELF');
   });
 
   it('order ceiling is min(card-paid, EUR 1,000); the room left never goes negative', () => {

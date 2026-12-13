@@ -257,6 +257,24 @@ describe('[T7-M-0.2b] student and public gap routes', () => {
           .map(([t, p]) => [t, Number(p)]),
       );
 
+    it('[R1] the anonymous quote has a per-address budget: the request over it is 429 with Retry-After, another address still gets its quote', async () => {
+      const ip = `203.0.113.${100 + Math.floor(Math.random() * 100)}`;
+      const statuses: number[] = [];
+      for (let i = 0; i < 121; i += 1)
+        statuses.push((await call(h, 'GET', '/api/v1/public/price-quote?tiers=T2,T2,T2,T1', { ip })).status);
+      expect(statuses.slice(0, 120).every((s) => s === 200)).toBe(true);
+      expect(statuses[120]).toBe(429);
+      const refused = await call(h, 'GET', '/api/v1/public/price-quote?tiers=T2,T2,T2,T1', { ip });
+      expect(Number(refused.headers.get('retry-after'))).toBeGreaterThan(0);
+      expect(
+        (
+          await call(h, 'GET', '/api/v1/public/price-quote?tiers=T2,T2,T2,T1', {
+            ip: `198.51.100.${Math.floor(Math.random() * 200)}`,
+          })
+        ).status,
+      ).toBe(200);
+    });
+
     it('prices the same bundle the cart would, anonymously, cacheably, with no personal field; the tier order does not matter', async () => {
       const res = await call(h, 'GET', '/api/v1/public/price-quote?tiers=T2,T2,T2,T1');
       expect(res.status, JSON.stringify(res.body)).toBe(200);

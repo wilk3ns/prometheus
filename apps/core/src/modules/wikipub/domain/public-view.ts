@@ -39,6 +39,21 @@ export function publicCitations(stored: unknown): PublicCitation[] {
   return out.sort((a, b) => (a.field_path < b.field_path ? -1 : a.field_path > b.field_path ? 1 : 0));
 }
 
+/**
+ * The display names of a university as the public may see them: ONLY the three site languages, each a short string. The stored object is free-form JSON, so it is read through an allow-list (a key that is
+ * not az / ru / en, or a value that is not a short string, never leaves).
+ */
+export function publicDisplayNames(stored: unknown): { az?: string; ru?: string; en?: string } {
+  const out: { az?: string; ru?: string; en?: string } = {};
+  if (typeof stored !== 'object' || stored === null || Array.isArray(stored)) return out;
+  const record = stored as Record<string, unknown>;
+  for (const locale of ['az', 'ru', 'en'] as const) {
+    const v = record[locale];
+    if (typeof v === 'string' && v.trim() !== '' && v.length <= 200) out[locale] = v;
+  }
+  return out;
+}
+
 /** Letters Unicode does not decompose into a base letter and a mark; each folds to the ASCII a reader would type. */
 const FOLD: Readonly<Record<string, string>> = {
   ł: 'l',

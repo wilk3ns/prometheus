@@ -9,8 +9,6 @@ import type {
   SettlementListScope,
 } from '../app/directory-ports.js';
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 /** `%`, `_` and `\` are LIKE metacharacters: a search for `a_b` finds `a_b`, never `axb`. */
 const likeEscape = (text: string): string => text.replace(/[\\%_]/g, (c) => `\\${c}`);
 
@@ -21,9 +19,10 @@ const likeEscape = (text: string): string => text.replace(/[\\%_]/g, (c) => `\\$
  */
 export class KyselyDirectoryReader implements DirectoryReadPort {
   async applicants(tx: TxScope, query: ApplicantListQuery): Promise<readonly ApplicantListRow[]> {
-    const q = query.q?.trim();
-    const byId = q !== undefined && UUID.test(q);
-    const pattern = q === undefined || byId || q === '' ? undefined : `%${likeEscape(q.toLowerCase())}%`;
+    const s = query.search;
+    const id = s?.kind === 'ID' ? s.id : null;
+    const emailHmac = s?.kind === 'EMAIL' ? s.emailHmac : null;
+    const prefix = s?.kind === 'NAME_PREFIX' ? `${likeEscape(s.prefix)}%` : null;
     const rows = await sql<{
       id: string;
       full_name_latin: string | null;
@@ -40,10 +39,9 @@ export class KyselyDirectoryReader implements DirectoryReadPort {
              a.profile_completed_at, a.created_at,
              (SELECT count(*)::int FROM apps.application x WHERE x.applicant_id = a.id) AS applications_count
         FROM identity.applicant a
-       WHERE (${byId ? q : null}::uuid IS NULL OR a.id = ${byId ? q : null}::uuid)
-         AND (${pattern ?? null}::text IS NULL
-              OR lower(a.personal_email) LIKE ${pattern ?? null} ESCAPE '\\'
-              OR lower(coalesce(a.full_name_latin, '')) LIKE ${pattern ?? null} ESCAPE '\\')
+       WHERE (${id}::uuid IS NULL OR a.id = ${id}::uuid)
+         AND (${emailHmac}::text IS NULL OR a.email_canonical_hmac = ${emailHmac})
+         AND (${prefix}::text IS NULL OR lower(coalesce(a.full_name_latin, '')) LIKE ${prefix} ESCAPE '\\')
          AND (${query.status ?? null}::text IS NULL OR a.status = ${query.status ?? null})
          AND (${query.after?.createdAt ?? null}::timestamptz IS NULL
               OR (a.created_at, a.id) < (${query.after?.createdAt ?? null}::timestamptz, ${query.after?.id ?? null}::uuid))

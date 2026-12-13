@@ -240,12 +240,70 @@ describe('localized entry (ADR-S-T7-22)', () => {
       ['UA', 'uk', 'en'],
       ['DE', 'de', 'en'],
       [null, '*', 'en'],
+      // R1 NIT: q=0 is "not acceptable" (RFC 9110), so the tag is skipped; a positive weight still counts (controls)
+      ['DE', 'ru;q=0', 'en'],
+      ['DE', 'ru;q=0.0, en', 'en'],
+      ['DE', 'az;q=0, ru', 'ru'],
+      ['DE', 'ru;q=0.000, az;q=0.001', 'az'],
+      ['DE', 'ru;q=0.5', 'ru'],
+      ['DE', 'ru;q=1.0', 'ru'],
+      ['KZ', 'ru;q=0', 'ru'], // no acceptable tag: the country rule still applies
+      ['DE', 'en;q=0, ru;q=0', 'en'],
     ];
     for (const [country, acceptLanguage, want] of rows)
       expect(entryLocale({ country, acceptLanguage }), `${String(country)} / ${String(acceptLanguage)}`).toBe(
         want,
       );
     expect(ENTRY.ruCountries).toEqual(['RU', 'BY', 'KZ', 'KG', 'TJ', 'TM', 'UZ', 'AM', 'MD']);
+  });
+
+  it('the rendered Accept-Language matchers ARE the reference decision (RE2 pattern evaluated here), q=0 and malformed weights included', () => {
+    const file = renderCaddyfile({ profile: 'local' });
+    const matcher = (locale: string): RegExp => {
+      const line = file.split('\n').find((l) => l.includes(`@entry_language_${locale} header_regexp`));
+      const source = /Accept-Language \(\?i\)(.*)$/.exec(line ?? '')?.[1];
+      if (source === undefined) throw new Error(`no matcher for ${locale}`);
+      return new RegExp(source, 'i');
+    };
+    const [az, ru, en] = [matcher('az'), matcher('ru'), matcher('en')];
+    const viaCaddy = (header: string): string => {
+      if (header.trim() === '') return 'az';
+      return az.test(header) ? 'az' : ru.test(header) ? 'ru' : en.test(header) ? 'en' : 'rest';
+    };
+    const grid = [
+      'az',
+      'ru',
+      'en',
+      'ru;q=0',
+      'ru;q=0.0',
+      'ru;q=0.000',
+      'ru;q=0.0001',
+      'ru;q=0.001',
+      'ru;q=0.5',
+      'ru;q=1',
+      'ru;q=1.0',
+      'en;q=0, ru;q=0',
+      'az;q=0, ru',
+      'az;q=0, ru;q=0, en',
+      'de, ru;q=0, en;q=0.3',
+      'ru ; q = 0',
+      'ru;q=abc, en',
+      '*;q=0, en',
+      'en-US,en;q=0.9,ru;q=0.8',
+      'tr-TR,tr;q=0.9',
+      'es-419, ru',
+    ];
+    for (const header of grid) {
+      const reference = entryLocale({ country: 'DE', acceptLanguage: header });
+      const rendered = viaCaddy(header);
+      // `rest` is the country / fallback branch: in the reference that is en for DE
+      expect(rendered === 'rest' ? 'en' : rendered, header).toBe(reference);
+    }
+    // CONTROL: the old matcher shape (any parameters) would have chosen ru for `ru;q=0`
+    const oldRu =
+      /^(?:\s*(?:\*|[a-z]|[a-z]{3,8}|[b-df-qs-z][a-z]|a[a-y]|e[a-mo-z]|r[a-tv-z])(?:-[a-z0-9]{1,8})*\s*(?:;[^,]*)?,)*\s*ru(?:-[a-z0-9]{1,8})*\s*(?:;[^,]*)?(?:,|$)/i;
+    expect(oldRu.test('ru;q=0')).toBe(true);
+    expect(ru.test('ru;q=0')).toBe(false);
   });
 
   it('the local render reads X-Edge-Country, redirects only the apex, and puts no-store, Vary and noindex inside a route; CONTROL: without the route the assertion fails', () => {

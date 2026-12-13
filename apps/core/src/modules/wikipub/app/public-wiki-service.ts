@@ -1,5 +1,12 @@
-import { ApiError } from '@prometheus/contracts';
-import { assignSlugs, publicCitations, resolveSlugOrKey } from '../domain/public-view.js';
+import {
+  ApiError,
+  PublicCountriesResponse,
+  PublicProgramDetail,
+  PublicProgramIndexResponse,
+  PublicUniversitiesResponse,
+  PublicUniversityDetail,
+} from '@prometheus/contracts';
+import { assignSlugs, publicCitations, publicDisplayNames, resolveSlugOrKey } from '../domain/public-view.js';
 import type {
   CountryRow,
   HousingRow,
@@ -11,13 +18,14 @@ import type {
 
 export const PUBLIC_UNIVERSITIES_DEFAULT_PAGE = 50;
 export const PUBLIC_UNIVERSITIES_MAX_PAGE = 100;
+export const PUBLIC_PROGRAM_INDEX_DEFAULT_PAGE = 500;
+export const PUBLIC_PROGRAM_INDEX_MAX_PAGE = 1000;
 
 const iso = (d: Date | null): string | null => (d === null ? null : d.toISOString());
 
 const countryView = (r: CountryRow) => ({
   iso2: r.iso2,
   season: r.season,
-  rules: r.rules,
   citations: publicCitations(r.citations),
   verified_at: r.verifiedAt.toISOString(),
   universities_count: r.universitiesCount,
@@ -58,7 +66,9 @@ export class PublicWikiService {
   constructor(private readonly reader: PublicWikiReader) {}
 
   async countries(season: string | undefined) {
-    return { countries: (await this.reader.countries(season)).map(countryView) };
+    return PublicCountriesResponse.parse({
+      countries: (await this.reader.countries(season)).map(countryView),
+    });
   }
 
   async universities(q: { country: string | undefined; after: string | undefined; limit: number }) {
@@ -73,10 +83,31 @@ export class PublicWikiService {
       .slice(0, q.limit + 1);
     const ids = page.slice(0, q.limit).map((u) => u.id);
     const rows = await this.reader.universities(ids);
-    return {
+    return PublicUniversitiesResponse.parse({
       universities: rows.map((r) => this.universityListView(r, slugs.get(r.id) ?? r.id)),
       next_after: page.length > q.limit ? (ids.at(-1) ?? null) : null,
-    };
+    });
+  }
+
+  /** The sitemap index: every servable program with its slug, its university's slug and when it was last verified, keyset-paged by key. */
+  async programIndex(q: { after?: string | undefined; limit: number }) {
+    const [index, universitySlugs] = await Promise.all([
+      this.reader.programIndex(),
+      this.reader.universityCatalogue().then(assignSlugs),
+    ]);
+    const programSlugs = assignProgramSlugs(index.map((p) => p.id));
+    const page = index.filter((p) => q.after === undefined || p.id > q.after).slice(0, q.limit + 1);
+    const shown = page.slice(0, q.limit);
+    return PublicProgramIndexResponse.parse({
+      programs: shown.map((p) => ({
+        key: p.id,
+        slug: programSlugs.get(p.id) ?? p.id,
+        university_key: p.universityId,
+        university_slug: universitySlugs.get(p.universityId) ?? p.universityId,
+        verified_at: p.verifiedAt.toISOString(),
+      })),
+      next_after: page.length > q.limit ? (shown.at(-1)?.id ?? null) : null,
+    });
   }
 
   async university(slugOrKey: string) {
@@ -90,9 +121,8 @@ export class PublicWikiService {
       this.reader.programsOf(id),
       this.reader.programCatalogue().then((ids) => assignProgramSlugs(ids)),
     ]);
-    return {
+    return PublicUniversityDetail.parse({
       ...this.universityListView(row, slugs.get(id) ?? id),
-      general_rules: row.generalRules,
       city: {
         key: row.cityId,
         name: row.cityName,
@@ -102,7 +132,7 @@ export class PublicWikiService {
       housing: housing.map(housingView),
       programs: programs.map((p) => programListView(p, programSlugs.get(p.id) ?? p.id)),
       citations: publicCitations(row.citations),
-    };
+    });
   }
 
   async program(slugOrKey: string) {
@@ -118,18 +148,18 @@ export class PublicWikiService {
     if (specs.length === 0) throw new ApiError('NOT_FOUND');
     const [university] = await this.reader.universities([program.universityId]);
     if (university === undefined) throw new ApiError('NOT_FOUND');
-    return {
+    return PublicProgramDetail.parse({
       ...programListView(program, programSlugs.get(id) ?? id),
       university: {
         key: university.id,
         slug: universitySlugs.get(university.id) ?? university.id,
         name_en: university.nameEn,
-        display_names: university.displayNames,
+        display_names: publicDisplayNames(university.displayNames),
         country_iso2: university.countryIso2,
         city_name: university.cityName,
       },
       seasons: specs.map(specView),
-    };
+    });
   }
 
   private universityListView(r: UniversityRow, slug: string) {
@@ -138,7 +168,7 @@ export class PublicWikiService {
       slug,
       name_en: r.nameEn,
       name_local: r.nameLocal,
-      display_names: r.displayNames,
+      display_names: publicDisplayNames(r.displayNames),
       country_iso2: r.countryIso2,
       city_name: r.cityName,
       institution_type: r.institutionType,

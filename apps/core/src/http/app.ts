@@ -35,6 +35,7 @@ import { publicWikiRoutes, type PublicWikiService } from '../modules/wikipub/ind
 import { readBody, readQuery } from './body.js';
 import { installCommonHttp } from './common.js';
 import type { AppEnv, RouteSpec } from './context.js';
+import type { PublicReadThrottle } from './public-read-throttle.js';
 import { RouteTable } from './route-table.js';
 
 /**
@@ -59,6 +60,8 @@ const ProgramsQuery = z.strictObject({ season: AdmissionSeason, country: Iso2.op
 export interface AppDeps {
   readonly programs: ProgramListingPort;
   readonly publicWiki: PublicWikiService;
+  /** R1: the per-address budget of the anonymous read routes (`/wiki/*`, `/public/price-quote`). */
+  readonly publicReadThrottle: PublicReadThrottle;
   readonly matching: MatchService;
   /** LOW-5: dev/test routes exist only when explicitly enabled (INFRA_PROFILE=local). */
   readonly devEndpoints: boolean;
@@ -122,7 +125,7 @@ export function buildApp(deps: AppDeps): BuiltApp {
     ...deps.counselorRoutes,
     ...deps.feedbackRoutes,
     ...deps.telemetry.routes(),
-    ...publicWikiRoutes(deps.publicWiki),
+    ...publicWikiRoutes(deps.publicWiki, deps.publicReadThrottle),
     ...commerceRoutes({
       checkout: deps.commerce.checkout,
       publicQuote: deps.commerce.publicQuote,
@@ -130,6 +133,7 @@ export function buildApp(deps: AppDeps): BuiltApp {
       post: deps.commerce.post,
       webhooks: deps.commerce.webhooks,
       edge: deps.edge,
+      throttle: deps.publicReadThrottle,
     }),
   ]) {
     routes.add(spec);
@@ -140,6 +144,7 @@ export function buildApp(deps: AppDeps): BuiltApp {
     path: '/api/v1/wiki/programs',
     audience: 'public',
     handler: async (c) => {
+      await deps.publicReadThrottle.enforce(c, 'wiki');
       const q = readQuery(c, ProgramsQuery);
       return c.json({ programs: await deps.programs.listMatchable(q.season, q.country) });
     },

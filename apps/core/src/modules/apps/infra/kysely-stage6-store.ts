@@ -181,6 +181,7 @@ export class KyselyStage6Store implements Stage6Store, PortalCheckPort {
         return {
           kind: 'LOCKED',
           swapLockedAt: locked.swap_locked_at ?? this.now(),
+          firstLock: lock.swapLockedAt === null,
           items: await this.packItemsIn(trx, applicationId),
         };
       },

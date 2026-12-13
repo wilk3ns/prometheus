@@ -125,7 +125,7 @@ export type {
   WikiNodeListRow,
   WikiStudioReadPort,
 } from './app/studio-ports.js';
-export { ApplicantDirectoryService } from './app/directory-service.js';
+export { ApplicantDirectoryService, type DirectorySearchKeys } from './app/directory-service.js';
 export type {
   ApplicantListQuery,
   ApplicantListRow,

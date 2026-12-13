@@ -3,6 +3,7 @@ import { sql } from 'kysely';
 import type {
   CountryRow,
   HousingRow,
+  ProgramIndexRow,
   ProgramRow,
   PublicWikiReader,
   SpecRow,
@@ -25,13 +26,12 @@ export class KyselyPublicWikiReader implements PublicWikiReader {
     const rows = await sql<{
       country_iso2: string;
       admission_season: string;
-      rules_payload_json: unknown;
       citations_json: unknown;
       verified_at: Date;
       universities_count: string;
       programs_count: string;
     }>`
-      SELECT d.country_iso2, d.admission_season, d.rules_payload_json, d.citations_json, d.verified_at,
+      SELECT d.country_iso2, d.admission_season, d.citations_json, d.verified_at,
              (SELECT count(DISTINCT u.id) FROM wiki.program_season_spec s JOIN wiki.program p ON p.id = s.program_id
                 JOIN wiki.university u ON u.id = p.university_id
                WHERE u.country_iso2 = d.country_iso2 AND s.admission_season = d.admission_season AND ${SERVABLE_SPEC}) AS universities_count,
@@ -44,7 +44,6 @@ export class KyselyPublicWikiReader implements PublicWikiReader {
     return rows.rows.map((r) => ({
       iso2: iso2(r.country_iso2),
       season: r.admission_season,
-      rules: r.rules_payload_json,
       citations: r.citations_json,
       verifiedAt: r.verified_at,
       universitiesCount: Number(r.universities_count),
@@ -78,14 +77,13 @@ export class KyselyPublicWikiReader implements PublicWikiReader {
       monthly_living_max_eur: number | null;
       institution_type: string;
       official_domain: string;
-      general_rules_json: unknown;
       citations_json: unknown;
       verified_at: Date;
       programs_count: string;
     }>`
       SELECT u.id, u.name_en, u.name_local, u.display_names_json, u.country_iso2, u.city_id,
              c.city_name_en, c.monthly_living_min_eur, c.monthly_living_max_eur,
-             u.institution_type, u.official_domain, u.general_rules_json, u.citations_json, u.verified_at,
+             u.institution_type, u.official_domain, u.citations_json, u.verified_at,
              (SELECT count(DISTINCT p.id) FROM wiki.program p JOIN wiki.program_season_spec s ON s.program_id = p.id
                WHERE p.university_id = u.id AND s.wiki_status = 'ACTIVE' AND s.verification_depth <> 'QUARANTINED') AS programs_count
         FROM wiki.university u
@@ -104,7 +102,6 @@ export class KyselyPublicWikiReader implements PublicWikiReader {
       cityLivingMaxEur: r.monthly_living_max_eur,
       institutionType: r.institution_type,
       officialDomain: r.official_domain,
-      generalRules: r.general_rules_json,
       citations: r.citations_json,
       verifiedAt: r.verified_at,
       programsCount: Number(r.programs_count),
@@ -145,6 +142,15 @@ export class KyselyPublicWikiReader implements PublicWikiReader {
         JOIN wiki.university u ON u.id = p.university_id
        WHERE ${SERVABLE_SPEC} ORDER BY p.id`.execute(this.db);
     return rows.rows.map((r) => r.id);
+  }
+
+  async programIndex(): Promise<readonly ProgramIndexRow[]> {
+    const rows = await sql<{ id: string; university_id: string; verified_at: Date }>`
+      SELECT p.id, p.university_id, max(s.verified_at) AS verified_at
+        FROM wiki.program p JOIN wiki.program_season_spec s ON s.program_id = p.id
+        JOIN wiki.university u ON u.id = p.university_id
+       WHERE ${SERVABLE_SPEC} GROUP BY p.id, p.university_id ORDER BY p.id`.execute(this.db);
+    return rows.rows.map((r) => ({ id: r.id, universityId: r.university_id, verifiedAt: r.verified_at }));
   }
 
   async program(id: string): Promise<ProgramRow | undefined> {

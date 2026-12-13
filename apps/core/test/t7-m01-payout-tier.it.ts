@@ -158,4 +158,77 @@ describe('[T7-U6] partner payout tier: insert guard and vest rules', () => {
       expect(code).toBe('23514');
     });
   });
+
+  describe('[R1 MEDIUM] the 0025 UPDATE backstop: the amount and the order never change, an over-tier payout is approved only while Guard 1 still holds', () => {
+    const insert = (orderId: string, cents: number): string => {
+      const id = randomUUID();
+      adminSql(
+        `INSERT INTO commerce.cac_payout (id, referee_order_id, beneficiary_kind, beneficiary_ref, amount_eur_cents)
+         VALUES ('${id}', '${orderId}', 'IELTS_PARTNER', 'VOEN-1234567', ${cents})`,
+      );
+      return id;
+    };
+    const guard1Order = async (tag: string): Promise<string> =>
+      (await c.placeOrder(await c.buyer(tag), [cat.t3, cat.t2])).orderId;
+
+    it('the amount and the referee order are immutable after the insert (even for the owner of the table); a status move is the control', async () => {
+      const orderId = await guard1Order('u6-upd-immutable');
+      const id = insert(orderId, 1_500);
+      expect(() =>
+        adminSql(`UPDATE commerce.cac_payout SET amount_eur_cents = 3500 WHERE id = '${id}'`),
+      ).toThrow(/CAC_PAYOUT_IMMUTABLE_COLUMN/);
+      const other = await guard1Order('u6-upd-immutable-2');
+      expect(() =>
+        adminSql(`UPDATE commerce.cac_payout SET referee_order_id = '${other}' WHERE id = '${id}'`),
+      ).toThrow(/CAC_PAYOUT_IMMUTABLE_COLUMN/);
+      adminSql(`UPDATE commerce.cac_payout SET status = 'APPROVED' WHERE id = '${id}'`); // control: the vest move still works
+      expect(await payoutStatus(id)).toBe('APPROVED');
+    });
+
+    it('app_core holds UPDATE on the status column alone: rewriting the amount as the core is 42501, the status move is the control', async () => {
+      const orderId = await guard1Order('u6-upd-grant');
+      const id = insert(orderId, 1_500);
+      const code = await db()
+        .updateTable('commerce.cac_payout')
+        .set({ amount_eur_cents: '3500' })
+        .where('id', '=', id)
+        .execute()
+        .then(() => 'updated')
+        .catch((error: unknown) => pgErrorCode(error));
+      expect(code).toBe('42501');
+      await db()
+        .updateTable('commerce.cac_payout')
+        .set({ status: 'APPROVED' })
+        .where('id', '=', id)
+        .execute();
+      expect(await payoutStatus(id)).toBe('APPROVED');
+    });
+
+    it('a EUR 35 payout moves to APPROVED only while Guard 1 holds: after an item was cancelled the move is CAC_PAYOUT_ABOVE_SINGLE_ITEM_TIER; the untouched order and a EUR 15 payout are the controls', async () => {
+      const intact = await guard1Order('u6-upd-intact');
+      const ok = insert(intact, 3_500);
+      adminSql(`UPDATE commerce.cac_payout SET status = 'APPROVED' WHERE id = '${ok}'`);
+      expect(await payoutStatus(ok)).toBe('APPROVED');
+
+      const cancelled = await guard1Order('u6-upd-cancelled');
+      const big = insert(cancelled, 3_500);
+      adminSql(
+        `UPDATE commerce.order_item SET item_status = 'REFUNDED' WHERE id = (SELECT id FROM commerce.order_item WHERE order_id = '${cancelled}' ORDER BY id LIMIT 1)`,
+      );
+      expect(() =>
+        adminSql(`UPDATE commerce.cac_payout SET status = 'APPROVED' WHERE id = '${big}'`),
+      ).toThrow(/CAC_PAYOUT_ABOVE_SINGLE_ITEM_TIER/);
+      expect(await payoutStatus(big)).toBe('PENDING_VEST');
+      // CLAWED_BACK is not an approval: the guard does not trap the legitimate exit
+      adminSql(`UPDATE commerce.cac_payout SET status = 'CLAWED_BACK' WHERE id = '${big}'`);
+      // control: a EUR 15 payout of the same degraded shape still vests
+      const small = await guard1Order('u6-upd-small');
+      const smallId = insert(small, 1_500);
+      adminSql(
+        `UPDATE commerce.order_item SET item_status = 'REFUNDED' WHERE id = (SELECT id FROM commerce.order_item WHERE order_id = '${small}' ORDER BY id LIMIT 1)`,
+      );
+      adminSql(`UPDATE commerce.cac_payout SET status = 'APPROVED' WHERE id = '${smallId}'`);
+      expect(await payoutStatus(smallId)).toBe('APPROVED');
+    });
+  });
 });

@@ -14,6 +14,7 @@ import {
 import type { EdgeContextPort } from '@prometheus/infra-ports';
 import { pathId, readBody, readQuery } from '../../../http/body.js';
 import { principal, replayPick, type AppContext, type RouteSpec } from '../../../http/context.js';
+import type { PublicReadThrottle } from '../../../http/public-read-throttle.js';
 import type { CheckoutService, RequestFacts } from '../app/checkout-service.js';
 import type { PayService } from '../app/pay-service.js';
 import type { PublicQuoteService } from '../app/public-quote-service.js';
@@ -39,6 +40,8 @@ export interface CommerceRouteDeps {
   readonly edge: EdgeContextPort;
   /** `GET /api/v1/public/price-quote`: the landing's price card (anonymous, cacheable). */
   readonly publicQuote: PublicQuoteService;
+  /** The per-address budget of the anonymous routes (R1). */
+  readonly throttle: PublicReadThrottle;
 }
 
 export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
@@ -52,6 +55,7 @@ export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
       path: '/api/v1/public/price-quote',
       audience: 'public',
       handler: async (c) => {
+        await d.throttle.enforce(c, 'priceQuote');
         const quote = await d.publicQuote.quote(readQuery(c, PublicPriceQuoteQuery));
         // the same tiers always cost the same until the catalog or the Founding Beta count moves: a minute at the edge is safe and spares the database
         c.header('cache-control', 'public, max-age=60, s-maxage=60');

@@ -62,7 +62,7 @@ export class Stage6Service {
       case 'CHECKLIST_OPEN':
         throw new ApiError('STATE_CONFLICT', `${r.open} mandatory documents are not validated`);
       case 'LOCKED':
-        this.d.events?.emit(applicantId, 'stage6_pack_ready');
+        if (r.firstLock) this.d.events?.emit(applicantId, 'stage6_pack_ready');
         return {
           application_id: id,
           swap_locked_at: r.swapLockedAt.toISOString(),

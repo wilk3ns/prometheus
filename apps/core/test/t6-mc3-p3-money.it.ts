@@ -264,6 +264,67 @@ describe('[T6-M-C3][M2/M6] POST /orders/:id/refund, /promos, /orders/:id/pii-red
       ).toBe(201);
     });
 
+    it('[T7 U-7][R1 HIGH] the self-approval ceiling is a TOTAL per order and creator: OPS_MANAGER 6 x EUR 150 + EUR 100 on a EUR 1,000 order approves the FIRST and queues the rest; SUPER_ADMIN 2 x EUR 500 approves one; a fresh order and another admin are the controls', async () => {
+      const o = h.admin('OPS_MANAGER');
+      q(`UPDATE ops.admin_user SET refund_cap_eur_cents = 1000000 WHERE id = '${o.id}'`);
+      const post = async (role: 'OPS_MANAGER' | 'SUPER_ADMIN', order: string, cents: number) => {
+        const p = refundPayload(order, { amount_eur_cents: cents });
+        const res = await h.signed(
+          role,
+          'POST',
+          `${base}/orders/${order}/refund`,
+          'MANUAL_REFUND_REQUEST',
+          p,
+        );
+        expect(res.status, JSON.stringify(res.body)).toBe(201);
+        return { body: res.body, id: String(p['request_id']) };
+      };
+      const order = fx.order({ grossCents: 100_000 });
+      const split = [15_000, 15_000, 15_000, 15_000, 15_000, 15_000, 10_000];
+      const outcomes: string[] = [];
+      for (const cents of split)
+        outcomes.push(String((await post('OPS_MANAGER', order, cents)).body['status']));
+      // the old per-request reading would have released all seven (EUR 1,000 with no second approver)
+      expect(outcomes).toEqual(['APPROVED', ...Array<string>(6).fill('PENDING_APPROVAL')]);
+      expect(
+        q(
+          `SELECT coalesce(sum(amount_eur_cents), 0) FROM commerce.refund_approval_request WHERE order_id = '${order}' AND status = 'APPROVED'`,
+        ),
+      ).toBe('15000');
+      const queuedRows = q(
+        `SELECT count(*) FROM commerce.refund_approval_request WHERE order_id = '${order}' AND status = 'PENDING_APPROVAL'`,
+      );
+      expect(queuedRows).toBe('6');
+      // CONTROL: the same admin on a fresh order is within the cap again
+      const shared = fx.order({ grossCents: 100_000 });
+      expect((await post('OPS_MANAGER', shared, 15_000)).body['status']).toBe('APPROVED');
+      // CONTROL: another admin has its own ceiling on the order the first one has used up
+      expect((await post('SUPER_ADMIN', shared, 40_000)).body['status']).toBe('APPROVED');
+      // SUPER_ADMIN: 2 x EUR 500 on one order queues the second (the first self-approved total is the whole ceiling)
+      const big = fx.order({ grossCents: 100_000 });
+      const first = await post('SUPER_ADMIN', big, 50_000);
+      const second = await post('SUPER_ADMIN', big, 50_000);
+      expect(first.body['status']).toBe('APPROVED');
+      expect(second.body).toMatchObject({ status: 'PENDING_APPROVAL', queued_reason: 'CAP_EXCEEDED' });
+      expect(legRows(second.id)).toBe('PARTIAL_REFUND|AWAITING_APPROVAL|50000');
+      expect(driveTimers(second.id)).toBe(0);
+      expect(ticketCount(second.id)).toBe(1);
+    });
+
+    it('[T7 U-7][R1 HIGH] two concurrent self-approvals of one order cannot both pass the total: exactly one of 2 x EUR 100 (ceiling EUR 150) is APPROVED', async () => {
+      const o = h.admin('OPS_MANAGER');
+      q(`UPDATE ops.admin_user SET refund_cap_eur_cents = 1000000 WHERE id = '${o.id}'`);
+      const order = fx.order({ grossCents: 100_000 });
+      const fire = (): Promise<string> => {
+        const p = refundPayload(order, { amount_eur_cents: 10_000 });
+        return h
+          .signed('OPS_MANAGER', 'POST', `${base}/orders/${order}/refund`, 'MANUAL_REFUND_REQUEST', p)
+          .then((res) => String(res.body['status']));
+      };
+      const results = await Promise.all([fire(), fire()]);
+      expect(results.slice().sort()).toEqual(['APPROVED', 'PENDING_APPROVAL']);
+    });
+
     it('STUDENT_SUPPORT is request-only: its request QUEUES (ROLE_REQUEST_ONLY) even for EUR 1; FINANCE_ANALYST and WIKI_EDITOR are 403 before the body is read', async () => {
       const order = fx.order();
       const p = refundPayload(order, { amount_eur_cents: 100 });

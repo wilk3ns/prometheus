@@ -104,7 +104,11 @@ function proxy(/** @type {'core' | 'ops-api' | 'ssr'} */ upstream, /** @type {bo
  */
 const OTHER_TAG =
   '\\s*(?:\\*|[a-z]|[a-z]{3,8}|[b-df-qs-z][a-z]|a[a-y]|e[a-mo-z]|r[a-tv-z])(?:-[a-z0-9]{1,8})*\\s*(?:;[^,]*)?,';
-const ownTag = (/** @type {string} */ locale) => `\\s*${locale}(?:-[a-z0-9]{1,8})*\\s*(?:;[^,]*)?(?:,|$)`;
+/** A tag of any language whose weight is zero (`;q=0`, `;q=0.0`..`;q=0.000`): RFC 9110 "not acceptable", so it is skipped like a language the entry does not serve. */
+const ZERO_TAG = '\\s*(?:\\*|[a-z]{1,8})(?:-[a-z0-9]{1,8})*\\s*;\\s*q\\s*=\\s*0(?:\\.0{0,3})?\\s*,';
+/** The weight of a tag the entry may choose: absent, or `q=1[.000]` / `q=0.xxx` with a non-zero digit. Mirrors `Q_POSITIVE` of the reference decision. */
+const POSITIVE_Q = '(?:;\\s*q\\s*=\\s*(?:1(?:\\.0{0,3})?|0\\.\\d{0,2}[1-9]\\d{0,2})\\s*)?';
+const ownTag = (/** @type {string} */ locale) => `\\s*${locale}(?:-[a-z0-9]{1,8})*\\s*${POSITIVE_Q}(?:,|$)`;
 
 /**
  * The localized entry (ADR-S-T7-22): `302` of exact `/` to `/{locale}/` with the query kept. The matchers are the precedence, in order, inside a `route` (a bare `handle` would run
@@ -133,7 +137,7 @@ function entryHandler(profile, countryHeader) {
         to('@entry_no_language', 'az'),
         // 4 the first tag that is az / ru / en
         ...ENTRY.acceptLanguage.flatMap((locale) => [
-          `@entry_language_${locale} header_regexp Accept-Language (?i)^(?:${OTHER_TAG})*${ownTag(locale)}`,
+          `@entry_language_${locale} header_regexp Accept-Language (?i)^(?:${OTHER_TAG}|${ZERO_TAG})*${ownTag(locale)}`,
           to(`@entry_language_${locale}`, locale),
         ]),
         // 5 country in the Russian-speaking list

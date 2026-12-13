@@ -38,6 +38,11 @@ DECLARE
   v_created timestamptz;
   v_comment varchar;
 BEGIN
+  -- ops_api_server INHERITS app_core and so this EXECUTE (R1 MEDIUM): only the core serves a student's own answer. The login (session_user) is checked because a definer's current_user is its owner;
+  -- a superuser login is the operator's, not the ops-api's (the same pattern as the 0023 verdict guard).
+  IF pg_catalog.pg_has_role(session_user, 'ops_api', 'MEMBER')
+     AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = session_user AND r.rolsuper) THEN
+    RAISE EXCEPTION 'FEEDBACK_ENRICH_NOT_FOR_OPS_API' USING ERRCODE = '42501'; END IF;
   SELECT e.created_at, e.comment_redacted INTO v_created, v_comment
     FROM fb.ai_feedback_event e
    WHERE e.id = p_event_id AND e.applicant_id = p_applicant_id AND e.respondent_role = 'APPLICANT'

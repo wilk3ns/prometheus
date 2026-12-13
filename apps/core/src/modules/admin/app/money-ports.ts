@@ -36,6 +36,11 @@ export interface ManualRefundPort {
   /** `ops.admin_user.refund_cap_eur_cents` of the caller (`null` = no cap granted: zero). */
   refundCap(tx: TxScope, adminId: string): Promise<bigint | null>;
   /**
+   * What `adminId` already self-approved on the order (its OPS_MANUAL requests approved by the creator itself): the self-approval cap is a total. Read inside the
+   * transaction `open` took the order lock in, so a concurrent request of the same order is serialised behind it.
+   */
+  selfApprovedTotal(tx: TxScope, orderId: string, adminId: string): Promise<bigint>;
+  /**
    * `commerce.api_self_approve_manual_refund` inside a SAVEPOINT, then arms the released legs. A refusal of the database (the role, the cap, the step-up) rolls the
    * savepoint back and answers `REFUSED`: the request then queues.
    */

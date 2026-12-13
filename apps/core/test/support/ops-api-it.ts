@@ -15,6 +15,7 @@ import {
   composeIntelligence,
   composeMoneyOps,
   composeResolutionOps,
+  directorySearchKeys,
 } from '../../src/composition/ops-api.js';
 import { FieldDigester } from '../../src/modules/compliance/index.js';
 import { buildOpsApp, type BuiltOpsApp } from '../../src/http/ops-app.js';
@@ -51,6 +52,13 @@ function secret(name: string, fallback: string): string {
   const file = join(process.env['SECRETS_DIR'] ?? `${REPO}.secrets`, name);
   return existsSync(file) ? readFileSync(file, 'utf8').trim() : fallback;
 }
+
+/** The e-mail pepper of the harness's directory search: the local secret when the file exists (the identity module's own), else a fixed one. */
+const IT_EMAIL_PEPPER = secret('identity_email_pepper', 'it-email-pepper-'.repeat(3));
+/** `identity.applicant.email_canonical_hmac` of an e-mail exactly as the identity module (and the harness's directory search) computes it. */
+const itSearchKeys = directorySearchKeys({ emailPepper: IT_EMAIL_PEPPER, auditKey: 'it-ip-key' });
+export const itEmailHmac = (email: string): string =>
+  itSearchKeys.emailHmac(itSearchKeys.canonicalEmail(email));
 
 export const allowAllLimiter: RateLimitPort = {
   hit: () => Promise.resolve({ allowed: true, retryAfterSeconds: 0 }),
@@ -198,6 +206,7 @@ export async function openOpsApiIt(
     rpId: RP_ID,
     origin: ORIGIN,
     ipHmac: auditIpHmac('it-ip-key'),
+    directorySearch: itSearchKeys,
     clientIpHeader: 'cf-connecting-ip',
   });
   const enrollment = new EnrollmentService({

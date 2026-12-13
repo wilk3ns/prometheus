@@ -176,6 +176,7 @@ describe('[T6-M-C2a][RBAC][docs/08 L57] a staff manual refund: who may approve t
     holdsRefundApprove: true,
     amountCents: 10_000,
     personalCapCents: 10_000 as number | null,
+    priorSelfApprovedCents: 0,
   };
   it('a role decides itself only with the capability and within LEAST(personal cap, role ceiling); over the cap and no capability are different answers', () => {
     expect(selfApproval(base)).toBe('SELF');

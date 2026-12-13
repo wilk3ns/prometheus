@@ -158,6 +158,26 @@ describe('[T6-M-C3][M2/M6] GET /breakers, /telemetry/ai, /payouts, /audit-log', 
     }
     return { entries };
   };
+  /** Every page newest-first down to (and including) the row id `floor`: a role with a narrower scope is read over the SAME id range the full-scope control was, so a negative check cannot pass on a shorter read. */
+  const pagesDownTo = async (
+    role: Parameters<OpsApiIt['admin']>[0],
+    floor: number,
+  ): Promise<Record<string, unknown>> => {
+    const entries: { id: number }[] = [];
+    let before: number | undefined;
+    for (let page = 0; page < 200; page += 1) {
+      const res = await get(
+        role,
+        `/api/v1/admin/audit-log?limit=200${before === undefined ? '' : `&before_id=${before}`}`,
+      );
+      entries.push(...(res.body['entries'] as { id: number }[]));
+      before = (res.body['next_before_id'] as number | null) ?? undefined;
+      if (before === undefined || before <= floor) break;
+    }
+    return { entries };
+  };
+  const lowestId = (body: Record<string, unknown>): number =>
+    Math.min(...(body['entries'] as { id: number }[]).map((e) => e.id));
 
   it('[H-1] GET /audit-log: FINANCE_ANALYST reads the money actions and NOTHING else (the settlement steps are proved through the real route in t6-mc3-finance-audit-scope.it) (a break-glass row and its reason are absent), SUPER_ADMIN and OPS_MANAGER read all; a Wiki editor or Student Support who is granted the capability reads no row', async () => {
     const secret = `${tag} break glass reason`;
@@ -170,19 +190,21 @@ describe('[T6-M-C3][M2/M6] GET /breakers, /telemetry/ai, /payouts, /audit-log', 
       auditRow(6, 'OPS_MAIL_RESEND', 'a mail resent'),
       auditRow(7, 'HUMAN_TAKEOVER', 'a takeover'),
     ]);
-    // Finance sees the four money rows among its own; the log is read until those are found
-    const f = await pagesUntilMine('FINANCE_ANALYST', 4);
+    // failing control first: the roles with the full scope DO carry the rows Finance must not see; the lowest id they had to read down to is the range Finance is read over too
+    let floor = Number.POSITIVE_INFINITY;
+    for (const role of ['OPS_MANAGER', 'SUPER_ADMIN'] as const) {
+      const all = await pagesUntilMine(role, 7);
+      expect(entriesOf(all), role).toHaveLength(7);
+      expect(JSON.stringify(all), role).toContain(secret);
+      floor = Math.min(floor, lowestId(all));
+    }
+    // Finance sees the four money rows among its own, and in the WHOLE range the full-scope roles read nothing else of this file
+    const f = await pagesDownTo('FINANCE_ANALYST', floor);
     expect(
       entriesOf(f)
         .map((e) => e.action)
         .sort(),
     ).toEqual(['MANUAL_REFUND_REQUEST', 'OPS_MAIL_RESEND', 'PROMO_MINT', 'REFUND_APPROVE'].sort());
-    // failing control: the same page read by the roles with the full scope DOES carry the rows Finance must not see
-    for (const role of ['OPS_MANAGER', 'SUPER_ADMIN'] as const) {
-      const all = await pagesUntilMine(role, 7);
-      expect(entriesOf(all), role).toHaveLength(7);
-      expect(JSON.stringify(all), role).toContain(secret);
-    }
     expect(JSON.stringify(f)).not.toContain(secret);
     expect(JSON.stringify(f)).not.toContain('BREAK_GLASS');
     const su = it$.admin('SUPER_ADMIN');

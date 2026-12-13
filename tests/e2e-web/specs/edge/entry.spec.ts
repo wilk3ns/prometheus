@@ -50,6 +50,24 @@ const ROWS: ReadonlyArray<[string, string, Record<string, string>, string]> = [
     language('en-US,en;q=0.9,ru;q=0.8'),
     '/en/',
   ],
+  [
+    'ru;q=0 is not acceptable: DE with only ru;q=0 is en',
+    '/',
+    { ...country('DE'), ...language('ru;q=0') },
+    '/en/',
+  ],
+  [
+    'az;q=0, ru picks ru: a zero weight is skipped, not chosen',
+    '/',
+    { ...country('DE'), ...language('az;q=0, ru') },
+    '/ru/',
+  ],
+  [
+    'ru;q=0.001 still counts (the weight is positive)',
+    '/',
+    { ...country('DE'), ...language('ru;q=0.001') },
+    '/ru/',
+  ],
   ['a lower-case country header is read', '/', { ...country('az'), ...language('ru') }, '/az/'],
 ];
 
@@ -81,6 +99,10 @@ test('entry: the rendered rule IS the reference decision, over a grid of countri
     'tr-TR,tr;q=0.9',
     'ENG',
     'es-419, ru',
+    'ru;q=0',
+    'az;q=0, ru',
+    'ru;q=0.0, en;q=0',
+    'ru;q=0.5',
   ];
   for (const c of countries)
     for (const l of languages) {

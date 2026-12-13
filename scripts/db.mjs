@@ -637,10 +637,20 @@ function assertT7Deltas(db) {
   if (
     psql(
       db,
-      `SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND tgname IN ('trg_rar_manual_refund_order_cap', 'trg_so_manual_refund_reason', 'trg_cac_payout_guard_tier')`,
-    ) !== '3'
+      `SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND tgname IN ('trg_rar_manual_refund_order_cap', 'trg_so_manual_refund_reason', 'trg_cac_payout_guard_tier', 'trg_cac_payout_guard_update')`,
+    ) !== '4'
   )
-    fail('a staff-refund or payout-tier guard trigger is missing');
+    fail('a staff-refund or payout guard trigger is missing');
+  // R1: app_core may UPDATE the payout STATUS only (the amount and the order are immutable at the grant as well as in the trigger)
+  if (
+    psql(
+      db,
+      `SELECT has_column_privilege('app_core', 'commerce.cac_payout', 'status', 'UPDATE')
+          AND NOT has_column_privilege('app_core', 'commerce.cac_payout', 'amount_eur_cents', 'UPDATE')
+          AND NOT has_column_privilege('app_core', 'commerce.cac_payout', 'referee_order_id', 'UPDATE')`,
+    ) !== 't'
+  )
+    fail('app_core must hold UPDATE on commerce.cac_payout.status alone');
   if (
     psql(
       db,
@@ -689,6 +699,14 @@ function assertT7M02(db) {
     ) !== 't'
   )
     fail('fb.fn_enrich_feedback is not a closed definer (or app_core can UPDATE the answers)');
+  // R1: ops_api_server inherits app_core, so the definer itself refuses an ops-api login
+  if (
+    psql(
+      db,
+      `SELECT prosrc ~ 'FEEDBACK_ENRICH_NOT_FOR_OPS_API' FROM pg_proc WHERE oid = to_regprocedure('fb.fn_enrich_feedback(uuid, uuid, boolean, text[], boolean, varchar)')`,
+    ) !== 't'
+  )
+    fail('fb.fn_enrich_feedback does not refuse an ops-api session');
 }
 
 function assertMc2aHardening(db) {

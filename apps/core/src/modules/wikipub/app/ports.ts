@@ -5,7 +5,6 @@
 export interface CountryRow {
   readonly iso2: string;
   readonly season: string;
-  readonly rules: unknown;
   readonly citations: unknown;
   readonly verifiedAt: Date;
   readonly universitiesCount: number;
@@ -24,7 +23,6 @@ export interface UniversityRow {
   readonly cityLivingMaxEur: number | null;
   readonly institutionType: string;
   readonly officialDomain: string;
-  readonly generalRules: unknown;
   readonly citations: unknown;
   readonly verifiedAt: Date;
   readonly programsCount: number;
@@ -70,6 +68,13 @@ export interface SpecRow {
   readonly verifiedAt: Date;
 }
 
+/** One servable program of the sitemap index: its key, its university and when its newest servable spec was verified. */
+export interface ProgramIndexRow {
+  readonly id: string;
+  readonly universityId: string;
+  readonly verifiedAt: Date;
+}
+
 export interface PublicWikiReader {
   countries(season: string | undefined): Promise<readonly CountryRow[]>;
   /** The id, English name and country of every servable university (the slug catalogue and the page keys). */
@@ -82,6 +87,8 @@ export interface PublicWikiReader {
   programsOf(universityId: string): Promise<readonly ProgramRow[]>;
   /** The id of every program with at least one servable spec (the slug catalogue). */
   programCatalogue(): Promise<readonly string[]>;
+  /** Every program with at least one servable spec, with the newest `verified_at` of its servable specs, ordered by id (the sitemap index). */
+  programIndex(): Promise<readonly ProgramIndexRow[]>;
   program(id: string): Promise<ProgramRow | undefined>;
   specsOf(programId: string): Promise<readonly SpecRow[]>;
 }
