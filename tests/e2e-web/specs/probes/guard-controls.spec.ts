@@ -88,6 +88,28 @@ test.describe('auto-guard controls', () => {
     await page.goto(url(PORT.public, '/en/'));
   });
 
+  test('R3a NIT: a declaration for one resource does not absorb a same-status failure of another', async ({
+    page,
+    expectHttpError,
+  }) => {
+    test.fail();
+    expectHttpError(404, '/declared-resource');
+    await page.goto(url(PORT.public, '/en/'));
+    await page.evaluate(async () => {
+      await fetch('/no-such-file');
+    });
+    await page.waitForTimeout(100);
+  });
+
+  test('accepts a declared HTTP error of exactly the named resource', async ({ page, expectHttpError }) => {
+    expectHttpError(404, '/no-such-file');
+    await page.goto(url(PORT.public, '/en/'));
+    await page.evaluate(async () => {
+      await fetch('/no-such-file');
+    });
+    await page.waitForTimeout(100);
+  });
+
   test('accepts exactly the declared HTTP error (no false positive)', async ({ page, expectHttpError }) => {
     expectHttpError(404);
     await page.goto(url(PORT.public, '/en/'));
@@ -226,7 +248,7 @@ unguarded.describe('client-state evidence (support/client-state.ts)', () => {
     }, HTTPONLY_COOKIE_CONTROL_PATH);
     expect(await page.evaluate(() => document.cookie)).toBe('');
     const state = await unloadAndReadClientState(page, reported);
-    expect(state.cookies).toEqual(['guard_control@127.0.0.1']);
+    expect(state.cookies.map((c) => `${c.name}@${c.domain}`)).toEqual(['guard_control@127.0.0.1']);
   });
 
   unguarded(
@@ -249,15 +271,20 @@ unguarded.describe('client-state evidence (support/client-state.ts)', () => {
         await navigator.serviceWorker.register('/no-such-worker.js').catch(() => undefined);
       });
       const state = await unloadAndReadClientState(page, reported);
-      expect(state).toMatchObject({ indexedDB: 1, caches: 1, opfsEntries: 1, cookies: ['guard@127.0.0.1'] });
+      expect(state).toMatchObject({ indexedDB: 1, caches: 1, opfsEntries: 1 });
+      expect(state.cookies.map((c) => `${c.name}@${c.domain}`)).toEqual(['guard@127.0.0.1']);
+      // each write is tagged with the origin of the frame that made it (ADR-S-T7-21 (b))
+      const app = new URL(url(PORT.app)).origin;
       expect(state.writes).toEqual(
-        expect.arrayContaining([
-          'document.cookie=',
-          'indexedDB.open',
-          'caches.open',
-          'navigator.storage.getDirectory',
-          'serviceWorker.register',
-        ]),
+        expect.arrayContaining(
+          [
+            'document.cookie=',
+            'indexedDB.open',
+            'caches.open',
+            'navigator.storage.getDirectory',
+            'serviceWorker.register',
+          ].map((api) => `${api} @ ${app}`),
+        ),
       );
     },
   );

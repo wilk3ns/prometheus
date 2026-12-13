@@ -17,6 +17,10 @@ on:
         description: 'Also assert the wall-clock bounds (PERF_GATE=1; refuses to measure on a noisy host)'
         type: boolean
         default: false
+      stripe:
+        description: 'Run the Stripe Payment Element spec (test mode; needs the STRIPE_TEST_PUBLISHABLE_KEY secret, a pk_test_ key)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -109,6 +113,32 @@ jobs:
           name: e2e-web-test-results
           path: tests/e2e-web/test-results
           retention-days: 7
+
+  # ADR-S-T7-21 / R3a HIGH: the real Stripe Payment Element under the pay. production CSP (zero cookies on our hosts, no fraud-signals
+  # host, the single scoped __cf_bm exemption). MANUAL only: it reaches Stripe (test mode) and needs a publishable test key from the
+  # secret store; the spec skips itself unless the key is a pk_test_ key. Required green before T8.
+  e2e-stripe:
+    name: Stripe Payment Element in Chromium (manual, test mode)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.stripe }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      STRIPE_TEST_PUBLISHABLE_KEY: ${{ secrets.STRIPE_TEST_PUBLISHABLE_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build
+        run: pnpm build
+      - name: Install Chromium (and its system dependencies)
+        working-directory: tests/e2e-web
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Stripe spec
+        run: pnpm --filter @prometheus/e2e-web test:stripe
 
   integration:
     name: integration suite (manual)

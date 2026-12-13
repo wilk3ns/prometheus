@@ -180,7 +180,7 @@ for (const locale of LOCALES) {
 
       // the same link once paid: the server's uniform 410, shown with the verbatim COPY-U1 expiry text
       // (leave first: from /p/, /p/#<token> would only be a same-document fragment change)
-      expectHttpError(410);
+      expectHttpError(410, '/api/v1/pay/resolve');
       await page.goto('about:blank');
       await page.goto(payUrl(link.token));
       // no order, so no order language: the browser's (Desktop Chrome profile: en-US)
@@ -241,7 +241,7 @@ test('an unknown, expired or used capability is the uniform 410 with the verbati
   axe,
   expectHttpError,
 }) => {
-  expectHttpError(410);
+  expectHttpError(410, '/api/v1/pay/resolve');
   await page.goto(payUrl('A'.repeat(43)));
   expect(page.url()).toBe(originUrl('pay', '/p/'));
   await expect(page.locator('html')).toHaveAttribute('lang', 'en'); // the browser's language (no order states one)
@@ -257,7 +257,7 @@ test.describe('a Russian-language phone', () => {
     page,
     expectHttpError,
   }) => {
-    expectHttpError(410);
+    expectHttpError(410, '/api/v1/pay/resolve');
     await page.goto(payUrl('B'.repeat(43)));
     await expect(page.locator('html')).toHaveAttribute('lang', 'ru');
     await expect(page.getByText(copyString('ru', 'parent.pay.expired'))).toBeVisible();

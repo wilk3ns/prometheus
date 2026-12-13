@@ -111,8 +111,27 @@ describe('landing_engaged_10s (docs/12 AET)', () => {
     return { onEngaged, stop };
   };
 
+  const interact = (type = 'pointerdown') => window.dispatchEvent(new Event(type));
+
+  it('failing control (R3a MED-7): a zero-interaction visit never fires, however long the tab stays visible', () => {
+    const { onEngaged } = start();
+    run(120_000);
+    expect(onEngaged).not.toHaveBeenCalled();
+  });
+
+  it('time counts only from the first real interaction', () => {
+    const { onEngaged } = start();
+    run(30_000);
+    interact('scroll');
+    run(9000);
+    expect(onEngaged).not.toHaveBeenCalled();
+    run(1000);
+    expect(onEngaged).toHaveBeenCalledTimes(1);
+  });
+
   it('fires once after 10 s of visible, active dwell', () => {
     const { onEngaged } = start();
+    interact();
     run(9000);
     expect(onEngaged).not.toHaveBeenCalled();
     run(1000);
@@ -123,6 +142,7 @@ describe('landing_engaged_10s (docs/12 AET)', () => {
 
   it('does not count hidden time', () => {
     const { onEngaged } = start();
+    interact();
     run(5000);
     visible = false;
     run(60_000);
@@ -137,6 +157,7 @@ describe('landing_engaged_10s (docs/12 AET)', () => {
   it('an idle reader stops accruing: with a 20 s threshold only 15 s count until they interact', () => {
     const onEngaged = vi.fn();
     watchEngagement({ onEngaged, now: () => clock, doc, thresholdMs: 20_000 });
+    interact('keydown');
     run(60_000);
     expect(onEngaged).not.toHaveBeenCalled();
     window.dispatchEvent(new Event('keydown'));
@@ -146,6 +167,7 @@ describe('landing_engaged_10s (docs/12 AET)', () => {
 
   it('stop() removes the timer and the listeners', () => {
     const { onEngaged, stop } = start();
+    interact();
     stop();
     run(20_000);
     expect(onEngaged).not.toHaveBeenCalled();

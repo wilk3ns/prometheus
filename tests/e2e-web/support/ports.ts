@@ -7,6 +7,8 @@ export const PORT = {
   public: 7185,
   /** M-0.3: the shared-packages gallery (test-only build of packages/feedback-whisper/test/gallery). */
   gallery: 7186,
+  /** ADR-S-T7-21: the Stripe-key pay. build under the pay. production CSP (playwright.stripe.config.ts, env-gated). */
+  stripePay: 7187,
 } as const;
 
 export const url = (port: number, path = '/'): string => `http://127.0.0.1:${String(port)}${path}`;

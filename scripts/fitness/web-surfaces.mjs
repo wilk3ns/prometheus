@@ -11,6 +11,8 @@
 //                     app./ops. (a read that only feeds scroll restoration, which both routers keep off), at most once per chunk;
 //                     never on pay./apex. The runtime proof that scroll restoration stays off is the P-1 failing control.
 //   sourcemap-in-prod a source map (or a sourceMappingURL to one) in a deployable build: maps never sit in a served root
+//   vendor-profile    the e2e guard's `vendorProfile` option outside support/guard.ts, support/vendor-profile.ts and specs/stripe/**
+//                     (ADR-S-T7-21 (b): the Stripe cookie/request exemptions exist only in the env-gated Stripe spec)
 //
 //   node scripts/fitness/web-surfaces.mjs [root]      root defaults to the repository root
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -31,6 +33,12 @@ const SOURCE_DIRS = [
 /** production build output only (dist-probe/ is a probe build and never deployed) */
 const DIST_DIRS = ['apps/web-public/dist/client', 'apps/web-app/dist', 'apps/web-ops/dist'];
 const SCANNED = /\.(?:[cm]?[jt]sx?|astro|css|html|map)$/;
+/** the browser test harness: where the guard's vendor profile may (and may not) be named */
+const E2E_DIRS = ['tests/e2e-web/specs', 'tests/e2e-web/support'];
+const E2E_CONFIGS = /^tests\/e2e-web\/playwright[^/]*\.ts$/;
+const VENDOR_PROFILE = /\bvendorProfile\b/;
+const VENDOR_PROFILE_ALLOWED =
+  /^tests\/e2e-web\/(?:support\/guard\.ts|support\/vendor-profile\.ts|specs\/stripe\/)/;
 
 const THIRD_PARTY_FONT = new RegExp(['fonts[.]google', 'apis[.]com|fonts[.]gstatic[.]com'].join(''), 'i');
 const CDN =
@@ -68,6 +76,15 @@ export function scan(root) {
       if (/<style[\s>]/i.test(text)) flag(file, 'astro-style');
       if (/\bis:inline\b/.test(text)) flag(file, 'astro-is-inline');
     }
+  }
+  const configs = existsSync(join(root, 'tests/e2e-web'))
+    ? readdirSync(join(root, 'tests/e2e-web'))
+        .map((name) => `tests/e2e-web/${name}`)
+        .filter((file) => E2E_CONFIGS.test(file))
+    : [];
+  for (const file of [...listFiles(root, E2E_DIRS), ...configs]) {
+    if (!VENDOR_PROFILE_ALLOWED.test(file) && VENDOR_PROFILE.test(readFileSync(join(root, file), 'utf8')))
+      flag(file, 'vendor-profile');
   }
   for (const file of listFiles(root, DIST_DIRS)) {
     const text = readFileSync(join(root, file), 'utf8');

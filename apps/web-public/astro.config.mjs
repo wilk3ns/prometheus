@@ -13,12 +13,20 @@ const probes = process.env['WEB_PUBLIC_PROBES'] === '1';
 // ADR-S-T7-12: the pay. payment adapter is fixed at build time. Every deployable build is `stripe`; `local` (the stand-in for core's
 // stripe-fake, the only one the local edge CSP can run) builds into dist/local-edge/, never into the dist/client the fitness gates scan.
 const paymentUi = process.env['PUBLIC_PAYMENT_UI'] === 'local' ? 'local' : 'stripe';
+// ADR-S-T7-21: the env-gated Stripe spec builds with a Stripe test key into dist/stripe-spec/, never into the dist/client that ships
+const stripeSpec = process.env['WEB_PUBLIC_STRIPE_SPEC'] === '1';
 
 export default defineConfig({
   // absolute canonical + hreflang URLs (src/routing.ts); the local edge (M-D1) builds with its own origin
   site: process.env['PUBLIC_SITE_ORIGIN'] ?? 'https://prometheusedu.eu',
   // P-2 (ADR-S-T7-09): the CSP island probe page exists only in a probe build, which writes to dist-probe/ and never to dist/.
-  outDir: probes ? './dist-probe' : paymentUi === 'local' ? './dist/local-edge' : './dist',
+  outDir: probes
+    ? './dist-probe'
+    : paymentUi === 'local'
+      ? './dist/local-edge'
+      : stripeSpec
+        ? './dist/stripe-spec'
+        : './dist',
   integrations: [
     preact(),
     cspInlineHashGate(),

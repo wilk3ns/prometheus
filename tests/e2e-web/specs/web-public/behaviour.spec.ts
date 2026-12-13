@@ -29,6 +29,7 @@ test.describe('landing_engaged_10s (funnel step 1, CLIENT)', () => {
     await page.clock.install();
     const sent = await answer(page, TELEMETRY, 204, null);
     await page.goto(url(PORT.public, '/ru/'));
+    await page.mouse.move(20, 20);
     await page.clock.runFor(9_000);
     expect(sent, 'nothing before 10 s').toHaveLength(0);
     await page.clock.runFor(2_000);
@@ -44,6 +45,16 @@ test.describe('landing_engaged_10s (funnel step 1, CLIENT)', () => {
     expect(sent[0]?.headers()['referer']).toBeUndefined();
     await page.clock.runFor(60_000);
     expect(sent, 'fires once per page view').toHaveLength(1);
+  });
+
+  test('a visit with no interaction is never engaged (arrival is not an interaction, R3a MED-7)', async ({
+    page,
+  }) => {
+    await page.clock.install();
+    const sent = await answer(page, TELEMETRY, 204, null);
+    await page.goto(url(PORT.public, '/en/'));
+    await page.clock.runFor(60_000);
+    expect(sent).toHaveLength(0);
   });
 
   test('is never measured or sent under Global Privacy Control', async ({ page }) => {
@@ -218,7 +229,7 @@ test.describe('1-tap unsubscribe (POST /api/v1/public/unsubscribe/:token)', () =
     axe,
     expectHttpError,
   }) => {
-    expectHttpError(404);
+    expectHttpError(404, `/api/v1/public/unsubscribe/${TOKEN}`);
     await answer(page, `/api/v1/public/unsubscribe/${TOKEN}`, 404, { code: 'NOT_FOUND', status: 404 });
     await page.goto(url(PORT.public, `/en/unsubscribe/#u=${TOKEN}`));
     await page.getByRole('button', { name: 'Unsubscribe from promotional emails' }).click();
@@ -262,7 +273,7 @@ test.describe('1-tap portal reminder mute (POST /api/v1/public/reminders/mute)',
     page,
     expectHttpError,
   }) => {
-    expectHttpError(429);
+    expectHttpError(429, '/api/v1/public/reminders/mute');
     await answer(page, '/api/v1/public/reminders/mute', 429, { code: 'RATE_LIMITED', status: 429 });
     await page.goto(url(PORT.public, `/en/reminders/mute/#m=${TOKEN}`));
     await page.getByRole('button', { name: copyString('en', 'msg.portal_mute.rejected') }).click();

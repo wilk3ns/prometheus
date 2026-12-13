@@ -21,7 +21,7 @@ import type { PayCapability } from './capability';
 import { PAY_UI } from './copy';
 import { clock, eurAmount, eur, secondsLeft } from './format';
 import { OrderSummary } from './OrderSummary';
-import type { PaymentUiPort, PaymentUiSession } from './payment-ui-port';
+import type { PaymentOutcome, PaymentUiPort, PaymentUiSession } from './payment-ui-port';
 import styles from './pay.module.css';
 
 /**
@@ -193,8 +193,15 @@ export function PayApp(props: PayAppProps) {
             <ul class={styles['legalLinks']} role="list">
               {(['terms', 'privacy', 'refundPolicy'] as const).map((page) => (
                 <li key={page}>
-                  <a class={styles['legalLink']} href={props.legalHref(locale, page)}>
+                  {/* a new tab (R3a MED-6): pay. is no-store and holds the token only in memory, so leaving the tab would lose the order and every tick */}
+                  <a
+                    class={styles['legalLink']}
+                    href={props.legalHref(locale, page)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
                     {ui[page]}
+                    <span class={styles['visuallyHidden']}> {ui.newTab}</span>
                   </a>
                 </li>
               ))}
@@ -216,14 +223,27 @@ function initialScreen(capability: PayCapability): Screen {
     case 'invalid':
       return { kind: 'gone' };
     case 'returned':
+      // `redirect_status` is a query parameter anyone can forge (R3a NIT): it never shows "payment received". The return carries no token
+      // (nothing may be stored across the bank redirect, G5), so the page cannot ask the server; it shows the processing state, and the
+      // receipt email is the confirmation.
       return capability.status === 'failed'
         ? { kind: 'returned-failed' }
-        : { kind: 'done', outcome: capability.status, order: null };
+        : { kind: 'done', outcome: 'processing', order: null };
   }
 }
 
 const isGone = (error: unknown): boolean =>
   error instanceof ApiProblemError && (error.status === 410 || error.code === 'LINK_GONE');
+
+/**
+ * core PayService.checkoutOnce refuses a second checkout while the order's PaymentIntent is processing or has succeeded (409
+ * STATE_CONFLICT, detail `PAYMENT_IN_PROGRESS: ...`): the bank is settling, so it is the processing state, not "the order changed" (R3a MED-2).
+ * [ASSUMPTION] the detail prefix is the signal until core states it as a contract field (UPSTREAM to builder).
+ */
+export const isPaymentInProgress = (error: unknown): boolean =>
+  error instanceof ApiProblemError &&
+  error.code === 'STATE_CONFLICT' &&
+  (error.problem.detail?.startsWith('PAYMENT_IN_PROGRESS') ?? false);
 
 function FailedScreen(props: {
   readonly failure: FailureLike;
@@ -278,6 +298,16 @@ function TtlPill(props: {
 }
 
 type PayPhase = 'idle' | 'working' | 'confirming';
+/** The inline lines above the Pay button: a changed order, or a payment outcome that is not the decline drawer (R3a MED-2). */
+type Notice = 'changed' | 'incomplete' | 'refused' | 'unconfirmed';
+
+/** A payment outcome that is not settled and not the decline drawer, as the line the parent reads (never Stripe's own message). */
+function noticeOf(
+  outcome: Exclude<PaymentOutcome, { kind: 'succeeded' | 'processing' | 'declined' }>,
+): Notice {
+  if (outcome.kind === 'unconfirmed') return 'unconfirmed';
+  return outcome.reason === 'authentication' || outcome.reason === 'validation' ? 'incomplete' : 'refused';
+}
 
 function Checkout(p: {
   readonly order: PayOrder;
@@ -299,7 +329,7 @@ function Checkout(p: {
   const [nudge, setNudge] = useState<string | null>(null);
   const [phase, setPhase] = useState<PayPhase>('idle');
   const [failure, setFailure] = useState<FailureLike | null>(null);
-  const [notice, setNotice] = useState<'changed' | 'failed' | null>(p.changed ? 'changed' : null);
+  const [notice, setNotice] = useState<Notice | null>(p.changed ? 'changed' : null);
   const [decline, setDecline] = useState(false);
   const [paymentUi, setPaymentUi] = useState<'mounting' | 'ready' | 'unavailable'>('mounting');
   const slot = useRef<HTMLDivElement>(null);
@@ -410,11 +440,15 @@ function Checkout(p: {
       }
       setPhase('idle');
       if (outcome.kind === 'declined') setDecline(true);
-      else setNotice('failed');
+      else setNotice(noticeOf(outcome));
     } catch (error) {
       setPhase('idle');
       if (isGone(error)) {
         p.onGone();
+        return;
+      }
+      if (isPaymentInProgress(error)) {
+        p.onDone('processing');
         return;
       }
       const change = priceChangeOf(error);
@@ -513,9 +547,19 @@ function Checkout(p: {
             {ui.unavailableBody}
           </InlineStatus>
         )}
-        {notice === 'failed' && (
+        {notice === 'incomplete' && (
           <InlineStatus tone="warning" title={ui.failedTitle}>
             {ui.failedBody}
+          </InlineStatus>
+        )}
+        {notice === 'refused' && (
+          <InlineStatus tone="warning" title={ui.refusedTitle}>
+            {ui.refusedBody}
+          </InlineStatus>
+        )}
+        {notice === 'unconfirmed' && (
+          <InlineStatus tone="warning" title={ui.unconfirmedTitle}>
+            {ui.unconfirmedBody}
           </InlineStatus>
         )}
         {message !== null && (

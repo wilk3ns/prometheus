@@ -80,6 +80,34 @@ describe('web-surfaces fitness', () => {
     ]);
   });
 
+  it('ADR-S-T7-21: the guard vendor profile is named only by the guard, its module and the Stripe specs', () => {
+    const root = mkdtempSync(join(tmpdir(), 'web-fitness-vendor-'));
+    try {
+      const at = (file: string, text: string) => {
+        mkdirSync(dirname(join(root, file)), { recursive: true });
+        writeFileSync(join(root, file), text);
+      };
+      // assembled so this file itself holds the option name only in these strings
+      const use = `test.use({ ${['vendor', 'Profile'].join('')}: 'stripe' });`;
+      at('tests/e2e-web/support/guard.ts', use);
+      at('tests/e2e-web/support/vendor-profile.ts', use);
+      at('tests/e2e-web/specs/stripe/pay-stripe.spec.ts', use);
+      at('tests/e2e-web/specs/web-public/pay-shell.spec.ts', use);
+      at('tests/e2e-web/support/edge.ts', use);
+      at(
+        'tests/e2e-web/playwright.config.ts',
+        `export default { use: { ${['vendor', 'Profile'].join('')}: 'stripe' } };`,
+      );
+      expect(scan(root).sort((a, b) => a.file.localeCompare(b.file))).toEqual([
+        { file: 'tests/e2e-web/playwright.config.ts', rule: 'vendor-profile' },
+        { file: 'tests/e2e-web/specs/web-public/pay-shell.spec.ts', rule: 'vendor-profile' },
+        { file: 'tests/e2e-web/support/edge.ts', rule: 'vendor-profile' },
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('the real repository (sources and whatever is built) has 0 violations', () => {
     expect(scan(ROOT)).toEqual([]);
   });

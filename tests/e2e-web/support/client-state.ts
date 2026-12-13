@@ -5,6 +5,7 @@
 //   2. a real unload (navigate away, so `pagehide`/`visibilitychange` handlers run), then a fresh read of the same origin in the same tab
 //      (sessionStorage is per tab), plus every cookie in the browser context, HttpOnly included, through `context.cookies()`.
 import type { Page } from '@playwright/test';
+import type { GuardCookie } from './vendor-profile.ts';
 
 /** Served by support/static-server.ts on every probe origin: an empty same-origin document that runs no script of the app. */
 export const STORAGE_PROBE_PATH = '/__guard/storage-probe';
@@ -12,7 +13,10 @@ export const STORAGE_PROBE_PATH = '/__guard/storage-probe';
 export const HTTPONLY_COOKIE_CONTROL_PATH = '/__guard-control/httponly-cookie';
 
 export interface ClientState {
-  /** Storage-writing API calls the trap saw, in order (`Storage.setItem`, `indexedDB.open`, `caches.open`, `document.cookie=`, ...). */
+  /**
+   * Storage-writing API calls the trap saw, in order, each tagged with the writing frame's origin (`Storage.setItem @ http://...`,
+   * `indexedDB.open @ ...`, `document.cookie= @ ...`; support/vendor-profile.ts `splitWrite`).
+   */
   readonly writes: readonly string[];
   readonly localStorage: number;
   readonly sessionStorage: number;
@@ -20,8 +24,8 @@ export interface ClientState {
   readonly caches: number;
   readonly opfsEntries: number;
   readonly serviceWorkers: number;
-  /** `name@domain` of every cookie in the context, HttpOnly and third-party included. */
-  readonly cookies: readonly string[];
+  /** Every cookie in the context, HttpOnly and third-party included (judged by support/vendor-profile.ts `judgeCookies`). */
+  readonly cookies: readonly GuardCookie[];
 }
 
 export const NO_CLIENT_STATE: ClientState = {
@@ -52,7 +56,9 @@ export async function installStorageTrap(page: Page): Promise<string[]> {
   });
   await page.addInitScript(() => {
     const writes: string[] = (window.__storageWrites = []);
-    const report = (what: string): void => {
+    // tagged with the writing frame's origin (ADR-S-T7-21 (b)): a vendor iframe's write is told apart from one on a Prometheus origin
+    const report = (api: string): void => {
+      const what = `${api} @ ${self.origin}`;
       writes.push(what);
       try {
         window.__guardStorageWrite?.(what);
@@ -149,6 +155,10 @@ export async function unloadAndReadClientState(
     });
     for (const key of Object.keys(total) as (keyof typeof total)[]) total[key] += stored[key];
   }
-  const cookies = (await page.context().cookies()).map((c) => `${c.name}@${c.domain}`);
+  const cookies = (await page.context().cookies()).map((c) => ({
+    name: c.name,
+    domain: c.domain,
+    expires: c.expires,
+  }));
   return { writes: [...new Set([...live, ...unloadReported])], ...total, cookies };
 }

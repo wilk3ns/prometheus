@@ -12,6 +12,7 @@ import { parseOrder, type PayApi, type PayCheckoutBody, type PayOrder } from '..
 import { browserLocale } from '../src/pay/boot.js';
 import { SCRUBBED_PATH, takePayCapability } from '../src/pay/capability.js';
 import { clock, eur, eurAmount, secondsLeft } from '../src/pay/format.js';
+import { PAY_UI } from '../src/pay/copy.js';
 import { PayApp, attestationsFor } from '../src/pay/PayApp.js';
 import type { PaymentOutcome, PaymentUiPort } from '../src/pay/payment-ui-port.js';
 
@@ -355,6 +356,96 @@ describe('<PayApp />', () => {
       parentSession: () => Promise.resolve(null),
     });
     await screen.findByText(copyString('az', 'parent.pay.expired'));
+  });
+
+  const live: PayApi = {
+    resolve: () => Promise.resolve(order()),
+    checkout: () => Promise.resolve({ payment_intent_client_secret: 'pi_fake_secret' }),
+    parentSession: () => Promise.resolve(null),
+  };
+  const payWith = async (outcome: PaymentOutcome, api: PayApi = live) => {
+    mountApp(api, outcome);
+    await screen.findByText(copyString('en', 'checkout.waiver.service_scope'));
+    await tickAll();
+    fireEvent.click(screen.getByRole('button', { name: /Pay securely/ }));
+  };
+  const NOT_CHARGED = /nothing has been charged/i;
+
+  it('R3a MED-2: an unconfirmed outcome asks the parent to check before retrying and never says nothing was charged', async () => {
+    await payWith({ kind: 'unconfirmed' });
+    await screen.findByText('We couldn’t confirm the payment status');
+    expect(document.body.textContent).toMatch(/check your email for a receipt and your bank app/);
+    expect(document.body.textContent).not.toMatch(NOT_CHARGED);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('a card-data error is the generic "not accepted" state, never the bank drawer', async () => {
+    await payWith({ kind: 'not_completed', reason: 'card_cvc' });
+    await screen.findByText('Your card was not accepted');
+    expect(screen.queryByRole('dialog'), 'the drawer stays closed').toBeNull();
+    expect(document.body.textContent).not.toMatch(NOT_CHARGED);
+  });
+
+  it('an abandoned bank authentication did not go through and may be retried', async () => {
+    await payWith({ kind: 'not_completed', reason: 'authentication' });
+    await screen.findByText('The payment did not go through. You can try again.');
+    expect(document.body.textContent).not.toMatch(NOT_CHARGED);
+  });
+
+  it('a 409 PAYMENT_IN_PROGRESS is the processing state, not "order changed", and nothing is re-offered', async () => {
+    const resolve = vi.fn<PayApi['resolve']>().mockResolvedValue(order());
+    await payWith(
+      { kind: 'succeeded' },
+      {
+        ...live,
+        resolve,
+        checkout: () =>
+          Promise.reject(
+            problem(409, 'STATE_CONFLICT', {
+              detail: 'PAYMENT_IN_PROGRESS: a payment for this order is being processed',
+            }),
+          ),
+      },
+    );
+    await screen.findByRole('heading', { name: 'Your payment is being confirmed' });
+    expect(screen.queryByText('The order has changed. Please review it and confirm again.')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Pay securely/ })).toBeNull();
+    expect(resolve).toHaveBeenCalledTimes(1);
+  });
+
+  it('R3a NIT: a forged ?redirect_status=succeeded return shows processing, never "payment received"', async () => {
+    render(
+      <PayApp
+        capability={{ kind: 'returned', status: 'succeeded' }}
+        api={{ resolve: vi.fn(), checkout: vi.fn(), parentSession: vi.fn() }}
+        client={createApiClient({ fetch: () => Promise.reject(new Error('no network')) })}
+        token={() => ''}
+        payments={() => Promise.reject(new Error('not mounted'))}
+        onCheckoutStarted={vi.fn()}
+        onLocale={() => undefined}
+        onResolved={() => undefined}
+        legalHref={(l, page) => `https://prometheusedu.eu/${l}/${page}/`}
+        initialLocale="en"
+      />,
+    );
+    await screen.findByRole('heading', { name: 'Your payment is being confirmed' });
+    expect(screen.queryByText('Your payment has been received')).toBeNull();
+  });
+
+  it('R3a MED-5/6: reassurance is release-pending with no refund promise; legal links open in a new tab', async () => {
+    mountApp(live);
+    await screen.findByText(copyString('en', 'checkout.waiver.service_scope'));
+    const reassurance = document.querySelector('[data-legal-pending="reassurance"]');
+    expect(reassurance).not.toBeNull();
+    for (const locale of ['az', 'ru', 'en'] as const)
+      for (const row of PAY_UI[locale].reassurance) expect(`${row.title} ${row.body}`).not.toMatch(/100\s?%/);
+    const links = [...document.querySelectorAll<HTMLAnchorElement>('nav a')];
+    expect(links).toHaveLength(3);
+    for (const link of links) {
+      expect(link.target).toBe('_blank');
+      expect(link.rel).toBe('noopener noreferrer');
+      expect(link.textContent).toContain('(opens in a new tab)');
+    }
   });
 });
 

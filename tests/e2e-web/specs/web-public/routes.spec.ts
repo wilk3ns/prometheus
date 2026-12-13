@@ -75,21 +75,28 @@ for (const locale of LOCALES) {
         page,
       }) => {
         await page.goto(url(PORT.public, `/${locale}${route.path}`));
-        await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
-          'href',
-          `https://prometheusedu.eu/${locale}${route.path}`,
-        );
+        const indexable = route.id === 'home';
         const alternates = await page
           .locator('link[rel="alternate"]')
           .evaluateAll((links) =>
             links.map((l) => `${l.getAttribute('hreflang') ?? ''} ${l.getAttribute('href') ?? ''}`),
           );
-        expect(alternates).toEqual([
-          `az https://prometheusedu.eu/az${route.path}`,
-          `ru https://prometheusedu.eu/ru${route.path}`,
-          `en https://prometheusedu.eu/en${route.path}`,
-          `x-default https://prometheusedu.eu/az${route.path}`,
-        ]);
+        if (indexable) {
+          await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
+            'href',
+            `https://prometheusedu.eu/${locale}${route.path}`,
+          );
+          expect(alternates).toEqual([
+            `az https://prometheusedu.eu/az${route.path}`,
+            `ru https://prometheusedu.eu/ru${route.path}`,
+            `en https://prometheusedu.eu/en${route.path}`,
+            `x-default https://prometheusedu.eu/az${route.path}`,
+          ]);
+        } else {
+          // R3a NIT: a noindex page sends one consistent signal, no canonical and no hreflang
+          await expect(page.locator('link[rel="canonical"]')).toHaveCount(0);
+          expect(alternates).toEqual([]);
+        }
         const preloads = await page
           .locator('link[rel="preload"][as="font"]')
           .evaluateAll((links) => links.map((l) => l.getAttribute('href') ?? ''));
@@ -100,7 +107,7 @@ for (const locale of LOCALES) {
           );
         await expect(page.locator('footer')).toContainText(copyString(locale, 'footer.legal.disclaimer'));
         const noindex = page.locator('meta[name="robots"][content="noindex"]');
-        await expect(noindex).toHaveCount(route.id === 'home' ? 0 : 1);
+        await expect(noindex).toHaveCount(indexable ? 0 : 1);
       });
     });
   }

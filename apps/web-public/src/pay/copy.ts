@@ -5,8 +5,13 @@ import type { UiLocale } from '@prometheus/ui-tokens/primitives';
  * (ux/01 §1.3). None of it is regulated text: the title, subtitle, CTA, consent boxes, guardian labels, VAT notices, expiry and decline
  * texts are COPY-U1, verbatim through `@prometheus/copy/strings`. Where ux/01 §2.2 gives the exact words (the TTL tooltip and the
  * "3D Secure" loading line in az, the unticked-box helper in az and ru, the AZN footnote in az) they are used as written. az/ru await
- * native review before T8 (ARCHITECT-T7-PLAN UPSTREAM_FLAGS 5); the reassurance rows restate ux/01 §2.2 Block 4 and need marketing/legal
- * sign-off like every other studio line on a payment surface.
+ * native review before T8 (ARCHITECT-T7-PLAN UPSTREAM_FLAGS 5).
+ *
+ * RELEASE-PENDING (R3a MED-5): the reassurance rows are studio text on a pre-contract surface. They make no refund promise of their own
+ * (ux/01 Block 4 item 3, "100% refund on Scenario A or D", conflicts with the FO-T6-1 A/B/C ruling of COMM-ARCH-T7-RULINGS §2 and is routed
+ * to legal); the section carries `data-legal-pending="reassurance"` until legal issues COPY-U1 keys for it. The payment-outcome lines
+ * (`failed*`, `refused*`, `unconfirmed*`, R3a MED-2) are studio microcopy awaiting the same review; none of them claims that nothing was
+ * charged unless the page knows it (the form never loaded).
  */
 export interface PayText {
   readonly pageTitle: string;
@@ -46,6 +51,10 @@ export interface PayText {
   readonly declineAnotherCard: string;
   readonly failedTitle: string;
   readonly failedBody: string;
+  readonly refusedTitle: string;
+  readonly refusedBody: string;
+  readonly unconfirmedTitle: string;
+  readonly unconfirmedBody: string;
   readonly processingTitle: string;
   readonly processingBody: string;
   readonly paidTitle: string;
@@ -57,6 +66,7 @@ export interface PayText {
   readonly terms: string;
   readonly privacy: string;
   readonly refundPolicy: string;
+  readonly newTab: string;
 }
 
 export const PAY_UI: Readonly<Record<UiLocale, PayText>> = {
@@ -83,7 +93,7 @@ export const PAY_UI: Readonly<Record<UiLocale, PayText>> = {
       'Ödəniş EUR ilə tutulur; bankınızın konvertasiya məzənnəsindən asılı olaraq təqribi AZN məbləği.',
     paidLater: 'Universitetlərin rəsmi portal rüsumları',
     paidLaterValue: 'İndi €0 — sonra birbaşa rəsmi portalda',
-    reassuranceHeading: 'Valideynlər üçün zəmanətlər',
+    reassuranceHeading: 'Prometheus və bu ödəniş haqqında',
     reassurance: [
       {
         title: 'Estoniya OÜ · Rəsmi Aİ fakturası',
@@ -94,8 +104,8 @@ export const PAY_UI: Readonly<Record<UiLocale, PayText>> = {
         body: 'Kart məlumatları Prometheus-da saxlanılmır: ödənişi Stripe və bankınızın 3D Secure təsdiqi aparır.',
       },
       {
-        title: 'Uyğunsuzluq və səhv zəmanəti',
-        body: 'Dərin yoxlamada uyğunsuzluq və ya Prometheus səhvi olarsa, ödənişsiz dəyişdirmə və ya 100% geri ödəniş seçə bilərsiniz.',
+        title: 'Geri ödəniş və dəyişdirmə',
+        body: 'Nəyin və hansı hallarda geri ödənilə və ya dəyişdirilə biləcəyi Geri ödəniş siyasətində göstərilir.',
       },
       {
         title: 'Portallara nəzarət tələbədədir',
@@ -116,7 +126,12 @@ export const PAY_UI: Readonly<Record<UiLocale, PayText>> = {
     orderChanged: 'Sifariş dəyişib. Zəhmət olmasa yenidən nəzərdən keçirib təsdiqləyin.',
     declineAnotherCard: 'Başqa kartla ödəyin',
     failedTitle: 'Ödəniş tamamlanmadı',
-    failedBody: 'Kartınızdan heç nə tutulmayıb. Yenidən cəhd edə bilərsiniz.',
+    failedBody: 'Ödəniş həyata keçmədi. Yenidən cəhd edə bilərsiniz.',
+    refusedTitle: 'Kartınız qəbul edilmədi',
+    refusedBody: 'Kart məlumatlarını yoxlayın və ya başqa kartla ödəyin.',
+    unconfirmedTitle: 'Ödənişin statusunu təsdiqləyə bilmədik',
+    unconfirmedBody:
+      'Yenidən cəhd etməzdən əvvəl e-poçtunuzda qəbzi və bank tətbiqinizdə ödənişi yoxlayın. Ödəniş keçibsə, qəbz e-poçtla gələcək.',
     processingTitle: 'Ödəniş təsdiqlənir',
     processingBody: 'Bankınız ödənişi hələ təsdiqləyir. Nəticə və qəbz e-poçtla göndəriləcək.',
     paidTitle: 'Ödənişiniz qəbul edildi',
@@ -128,6 +143,7 @@ export const PAY_UI: Readonly<Record<UiLocale, PayText>> = {
     terms: 'İstifadə şərtləri',
     privacy: 'Məxfilik siyasəti',
     refundPolicy: 'Geri ödəniş siyasəti',
+    newTab: '(yeni vərəqdə açılır)',
   },
   ru: {
     pageTitle: 'Страница оплаты для родителей · Prometheus',
@@ -151,7 +167,7 @@ export const PAY_UI: Readonly<Record<UiLocale, PayText>> = {
     aznNote: 'Списание в EUR; сумма в AZN приблизительная и зависит от курса конвертации Вашего банка.',
     paidLater: 'Официальные сборы порталов вузов',
     paidLaterValue: '€0 сейчас — позже напрямую на официальном портале',
-    reassuranceHeading: 'Гарантии для родителей',
+    reassuranceHeading: 'О Prometheus и этом платеже',
     reassurance: [
       {
         title: 'Эстонское OÜ · официальный инвойс ЕС',
@@ -162,8 +178,8 @@ export const PAY_UI: Readonly<Record<UiLocale, PayText>> = {
         body: 'Данные карты не хранятся у Prometheus: платёж проводит Stripe с подтверждением 3D Secure Вашего банка.',
       },
       {
-        title: 'Гарантия при несоответствии или ошибке',
-        body: 'Если глубокая проверка выявит несоответствие или Prometheus допустит ошибку, Вы можете выбрать бесплатную замену или 100% возврат.',
+        title: 'Возвраты и замены',
+        body: 'Что и в каких случаях можно вернуть или заменить, указано в Политике возврата.',
       },
       {
         title: 'Порталы под контролем студента',
@@ -183,7 +199,12 @@ export const PAY_UI: Readonly<Record<UiLocale, PayText>> = {
     orderChanged: 'Заказ изменился. Пожалуйста, проверьте его и подтвердите ещё раз.',
     declineAnotherCard: 'Оплатить другой картой',
     failedTitle: 'Оплата не завершена',
-    failedBody: 'С Вашей карты ничего не списано. Можно попробовать ещё раз.',
+    failedBody: 'Платёж не прошёл. Можно попробовать ещё раз.',
+    refusedTitle: 'Карта не принята',
+    refusedBody: 'Проверьте данные карты или оплатите другой картой.',
+    unconfirmedTitle: 'Не удалось подтвердить статус платежа',
+    unconfirmedBody:
+      'Прежде чем пробовать снова, проверьте e-mail на наличие квитанции и приложение банка на наличие списания. Если платёж прошёл, квитанция придёт на e-mail.',
     processingTitle: 'Платёж подтверждается',
     processingBody: 'Ваш банк ещё подтверждает платёж. Результат и квитанция придут на e-mail.',
     paidTitle: 'Ваш платёж принят',
@@ -195,6 +216,7 @@ export const PAY_UI: Readonly<Record<UiLocale, PayText>> = {
     terms: 'Условия использования',
     privacy: 'Политика конфиденциальности',
     refundPolicy: 'Политика возврата',
+    newTab: '(откроется в новой вкладке)',
   },
   en: {
     pageTitle: 'Parent payment page · Prometheus',
@@ -218,7 +240,7 @@ export const PAY_UI: Readonly<Record<UiLocale, PayText>> = {
     aznNote: 'Charged in EUR; the AZN amount is approximate and depends on your bank’s conversion rate.',
     paidLater: 'Official university portal fees',
     paidLaterValue: '€0 now — paid later directly on the official portal',
-    reassuranceHeading: 'Guarantees for parents',
+    reassuranceHeading: 'About Prometheus and this payment',
     reassurance: [
       {
         title: 'Estonian OÜ · official EU invoice',
@@ -229,8 +251,8 @@ export const PAY_UI: Readonly<Record<UiLocale, PayText>> = {
         body: 'Prometheus never stores card details: Stripe processes the payment with your bank’s 3D Secure confirmation.',
       },
       {
-        title: 'Mismatch and error guarantee',
-        body: 'If deep verification finds an ineligibility or Prometheus makes an error, you can choose a free swap or a 100% refund.',
+        title: 'Refunds and swaps',
+        body: 'What can be refunded or swapped, and when, is set out in the Refund policy.',
       },
       {
         title: 'The student controls every portal',
@@ -250,7 +272,12 @@ export const PAY_UI: Readonly<Record<UiLocale, PayText>> = {
     orderChanged: 'The order has changed. Please review it and confirm again.',
     declineAnotherCard: 'Pay with another card',
     failedTitle: 'The payment was not completed',
-    failedBody: 'Nothing has been charged to your card. You can try again.',
+    failedBody: 'The payment did not go through. You can try again.',
+    refusedTitle: 'Your card was not accepted',
+    refusedBody: 'Check the card details, or pay with another card.',
+    unconfirmedTitle: 'We couldn’t confirm the payment status',
+    unconfirmedBody:
+      'Before you try again, check your email for a receipt and your bank app for a charge. If the payment went through, the receipt will arrive by email.',
     processingTitle: 'Your payment is being confirmed',
     processingBody:
       'Your bank is still confirming the payment. The result and the receipt will follow by email.',
@@ -263,5 +290,6 @@ export const PAY_UI: Readonly<Record<UiLocale, PayText>> = {
     terms: 'Terms of service',
     privacy: 'Privacy policy',
     refundPolicy: 'Refund policy',
+    newTab: '(opens in a new tab)',
   },
 };

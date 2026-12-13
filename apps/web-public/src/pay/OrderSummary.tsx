@@ -87,7 +87,8 @@ export function OrderSummary({ order, locale }: { readonly order: PayOrder; read
 
       <VatBlock state={order.vat_block_state} locale={locale} />
 
-      <section class={styles['card']} aria-labelledby="pay-reassurance">
+      {/* studio text on a pre-contract surface: release-pending until legal issues COPY-U1 keys for it (R3a MED-5, copy.ts) */}
+      <section class={styles['card']} aria-labelledby="pay-reassurance" data-legal-pending="reassurance">
         <h2 id="pay-reassurance" class={styles['subheading']}>
           {ui.reassuranceHeading}
         </h2>

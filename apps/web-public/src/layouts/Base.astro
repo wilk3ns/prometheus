@@ -1,6 +1,6 @@
 ---
 // The document shell of every public page: html[lang] drives the script switch (base.css, ADR-11.2), the active face is preloaded
-// (ADR-S-T7-06), hreflang alternates + canonical are absolute (Astro `site`), and nothing here runs script. The CSP is the edge's
+// (ADR-S-T7-06), hreflang alternates + canonical are absolute (Astro `site`) and only on indexable pages, and nothing here runs script. The CSP is the edge's
 // (`script-src 'self'; style-src 'self'`, ADR-S-T7-09): no inline style or script is ever emitted (csp/inline-hashes.mjs gate).
 import '@prometheus/ui-tokens/css';
 import '@prometheus/ui-tokens/fonts';
@@ -35,8 +35,9 @@ const canonical = new URL(localePath(locale, page), site).href;
     <title>{title}</title>
     {description !== undefined && <meta name="description" content={description} />}
     {noindex && <meta name="robots" content="noindex" />}
-    <link rel="canonical" href={canonical} />
-    {alternates(site, page).map((alt) => <link rel="alternate" hreflang={alt.hreflang} href={alt.href} />)}
+    {/* a noindex page sends no canonical or hreflang alternates: one consistent "not for search" signal (R3a NIT) */}
+    {!noindex && <link rel="canonical" href={canonical} />}
+    {!noindex && alternates(site, page).map((alt) => <link rel="alternate" hreflang={alt.hreflang} href={alt.href} />)}
     {FONT_PRELOADS[locale].map((href) => <link rel="preload" href={href} as="font" type="font/woff2" crossorigin />)}
     <link rel="icon" type="image/svg+xml" href={favicon} />
   </head>

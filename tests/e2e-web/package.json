@@ -5,10 +5,11 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "lint": "eslint specs support fitness playwright.config.ts playwright.edge.config.ts playwright.journey.config.ts",
+    "lint": "eslint specs support fitness playwright.config.ts playwright.edge.config.ts playwright.journey.config.ts playwright.stripe.config.ts",
     "test": "playwright test",
     "test:edge": "playwright test -c playwright.edge.config.ts",
-    "test:journey": "playwright test -c playwright.journey.config.ts"
+    "test:journey": "playwright test -c playwright.journey.config.ts",
+    "test:stripe": "playwright test -c playwright.stripe.config.ts"
   },
   "dependencies": {
     "@prometheus/contracts": "workspace:*",

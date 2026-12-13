@@ -3,8 +3,12 @@
 // and a fresh read of the origin, cookies through the browser context so HttpOnly ones count). Specs import `test`/`expect` from here,
 // never from @playwright/test.
 import AxeBuilder from '@axe-core/playwright';
-import { test as base, expect, type Page } from '@playwright/test';
+import { test as base, expect, type Frame, type Page } from '@playwright/test';
 import { NO_CLIENT_STATE, installStorageTrap, unloadAndReadClientState } from './client-state.ts';
+import { judgeCookies, judgeWrites, offOriginAllowed, type VendorProfile } from './vendor-profile.ts';
+
+/** A path (exact pathname of the failing resource) or a pattern tested against its full URL. */
+export type HttpErrorTarget = string | RegExp;
 
 interface Guard {
   /** Run axe (WCAG 2.1 A/AA) on the current page state and expect zero violations. */
@@ -12,8 +16,29 @@ interface Guard {
   /**
    * Declares ONE expected HTTP error response of the test's own scenario (a 404 for a forged token, a 429 when throttled): Chromium logs
    * each as `Failed to load resource: ... status of N`, which the guard otherwise fails on. Consumed once; an unused declaration fails.
+   * With `target` (R3a NIT) only a failure of that resource matches, so an unrelated same-status failure is still a problem.
    */
-  readonly expectHttpError: (status: number) => void;
+  readonly expectHttpError: (status: number, target?: HttpErrorTarget) => void;
+}
+
+interface GuardOptions {
+  /** `none` everywhere; the env-gated Stripe spec alone sets `stripe` (support/vendor-profile.ts). */
+  readonly vendorProfile: VendorProfile;
+}
+
+interface ExpectedHttpError {
+  readonly status: number;
+  readonly target: HttpErrorTarget | undefined;
+}
+
+function matchesTarget(target: HttpErrorTarget | undefined, resource: string): boolean {
+  if (target === undefined) return true;
+  if (typeof target !== 'string') return target.test(resource);
+  try {
+    return new URL(resource).pathname === target;
+  } catch {
+    return false;
+  }
 }
 
 declare global {
@@ -35,7 +60,11 @@ export interface RequestWatch {
  * navigation to another origin (`location.assign`, a form post, `window.open` in the same tab) is a problem, as is every sub-resource
  * request off the page's origin. `data:` URLs never leave the page.
  */
-export function watchRequests(page: Page, problems: string[]): RequestWatch {
+export function watchRequests(
+  page: Page,
+  problems: string[],
+  vendorProfile: VendorProfile = 'none',
+): RequestWatch {
   const issued: string[] = [];
   const visited: string[] = [];
   // the origin of the last committed document: a request an unloading page sends (a keepalive fetch) is still judged against it
@@ -58,7 +87,18 @@ export function watchRequests(page: Page, problems: string[]): RequestWatch {
       if (!sameOrigin) problems.push(`off-origin navigation: ${target}`);
       return;
     }
-    if (!sameOrigin) problems.push(`off-origin request: ${target}`);
+    if (sameOrigin) return;
+    // the requesting frame and its ancestors below the main frame (ADR-S-T7-21 (b): a subframe request is judged by its subtree)
+    // an iframe's own document load is judged by the frame that embeds it (its URL is not committed yet)
+    const chain: string[] = [];
+    const first = request.isNavigationRequest() ? request.frame().parentFrame() : request.frame();
+    for (
+      let frame: Frame | null = first;
+      frame !== null && frame !== page.mainFrame();
+      frame = frame.parentFrame()
+    )
+      chain.push(frame.url());
+    if (!offOriginAllowed(vendorProfile, target, chain)) problems.push(`off-origin request: ${target}`);
   });
   return {
     expectNavigation: (target) => {
@@ -73,22 +113,26 @@ export function watchRequests(page: Page, problems: string[]): RequestWatch {
 
 const HTTP_ERROR = /^Failed to load resource: the server responded with a status of (\d{3})\b/;
 
-export const test = base.extend<Guard & { readonly expectedHttpErrors: number[] }>({
+export const test = base.extend<Guard & GuardOptions & { readonly expectedHttpErrors: ExpectedHttpError[] }>({
+  vendorProfile: ['none', { option: true }],
   // eslint-disable-next-line no-empty-pattern
   expectedHttpErrors: async ({}, use) => {
     await use([]);
   },
   expectHttpError: async ({ expectedHttpErrors }, use) => {
-    await use((status) => {
-      expectedHttpErrors.push(status);
+    await use((status, target) => {
+      expectedHttpErrors.push({ status, target });
     });
   },
-  page: async ({ page, expectedHttpErrors }, use) => {
+  page: async ({ page, expectedHttpErrors, vendorProfile }, use) => {
     const problems: string[] = [];
     page.on('console', (message) => {
       if (message.type() !== 'error') return;
       const status = Number(HTTP_ERROR.exec(message.text())?.[1]);
-      const at = expectedHttpErrors.indexOf(status);
+      const resource = message.location().url;
+      const at = expectedHttpErrors.findIndex(
+        (e) => e.status === status && matchesTarget(e.target, resource),
+      );
       if (at !== -1) {
         expectedHttpErrors.splice(at, 1);
         return;
@@ -96,7 +140,7 @@ export const test = base.extend<Guard & { readonly expectedHttpErrors: number[] 
       problems.push(`console.error: ${message.text()}`);
     });
     page.on('pageerror', (error) => problems.push(`pageerror: ${error.message}`));
-    const requests = watchRequests(page, problems);
+    const requests = watchRequests(page, problems, vendorProfile);
     const goto = page.goto.bind(page);
     page.goto = (target, options) => {
       requests.expectNavigation(target);
@@ -117,8 +161,23 @@ export const test = base.extend<Guard & { readonly expectedHttpErrors: number[] 
       const csp = await page.evaluate(() => window.__cspViolations ?? []);
       problems.push(...csp.map((v) => `CSP violation: ${v}`));
       // NIT-A: every origin the test committed a document on is read back, not only the last one
-      const state = await unloadAndReadClientState(page, reported, requests.visitedOrigins());
-      expect(state, 'no client storage before consent (also after unload)').toEqual(NO_CLIENT_STATE);
+      const visited = requests.visitedOrigins();
+      const state = await unloadAndReadClientState(page, reported, visited);
+      const writes = judgeWrites(vendorProfile, state.writes, visited);
+      // a write inside a vendor frame is named for the ADR, never silently accepted (ADR-S-T7-21 (b))
+      for (const write of writes.vendor)
+        base.info().annotations.push({ type: 'vendor-storage-write', description: write });
+      expect(
+        { ...state, writes: writes.failing, cookies: [] },
+        'no client storage before consent (also after unload)',
+      ).toEqual(NO_CLIENT_STATE);
+      expect(
+        judgeCookies(vendorProfile, state.cookies, {
+          prometheusHosts: visited.map((o) => new URL(o).hostname),
+          nowSeconds: Date.now() / 1000,
+        }),
+        'no cookie before consent (vendor profile exemptions only)',
+      ).toEqual([]);
     }
     expect(problems, 'guarded page events').toEqual([]);
     expect(expectedHttpErrors, 'declared HTTP errors the page never produced').toEqual([]);

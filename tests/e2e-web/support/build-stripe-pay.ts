@@ -1,0 +1,26 @@
+// Builds web-public with a Stripe TEST publishable key (ADR-S-T7-21, the env-gated Stripe spec) into apps/web-public/dist/stripe-spec/,
+// never into the dist/client that ships or that the fitness gates scan. The key comes from the environment only and is never written to
+// the repository; anything but a pk_test_ key is refused before the build starts.
+import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
+import { STRIPE_TEST_KEY } from './stripe-key.ts';
+
+const key = process.env['STRIPE_TEST_PUBLISHABLE_KEY'] ?? '';
+if (!STRIPE_TEST_KEY.test(key)) throw new Error('STRIPE_TEST_PUBLISHABLE_KEY is not a Stripe pk_test_ key');
+
+const cwd = join(import.meta.dirname, '../../../apps/web-public');
+// a fixed command string (no argument interpolation) through the shell, so `pnpm` resolves to pnpm.cmd on Windows
+const result = spawnSync('pnpm exec astro build', {
+  cwd,
+  stdio: 'inherit',
+  shell: true,
+  env: {
+    ...process.env,
+    WEB_PUBLIC_STRIPE_SPEC: '1',
+    PUBLIC_STRIPE_PUBLISHABLE_KEY: key,
+    PUBLIC_SITE_ORIGIN: 'https://prometheusedu.eu',
+    ASTRO_TELEMETRY_DISABLED: '1',
+  },
+});
+if (result.status !== 0)
+  throw new Error(`web-public Stripe-spec build failed (exit ${String(result.status)})`);

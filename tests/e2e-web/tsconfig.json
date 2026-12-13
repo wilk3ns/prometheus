@@ -11,6 +11,7 @@
     "fitness",
     "playwright.config.ts",
     "playwright.edge.config.ts",
-    "playwright.journey.config.ts"
+    "playwright.journey.config.ts",
+    "playwright.stripe.config.ts"
   ]
 }

@@ -1,8 +1,8 @@
 /**
  * Active Engaged Time (docs/12 §"AET"): time counts only while `document.visibilityState === 'visible'` AND the last interaction is at
  * most 15 s old. `onEngaged` fires once, when AET reaches the threshold (funnel step 1 `landing_engaged_10s`, ordinal 1, CLIENT
- * authority; comm 2026-12-13 waterfall row). [ASSUMPTION] Arriving on the page counts as the first interaction, so a reader who lands and
- * reads without touching anything is active for 15 s (docs/12 defines no other start).
+ * authority; comm 2026-12-13 waterfall row). Arriving is NOT an interaction (R3a MED-7): until the first real one (pointer, key, scroll,
+ * wheel, touch) no time is credited, so a tab left open untouched, or a headless renderer, never counts as engaged.
  */
 export interface EngagementOptions {
   readonly onEngaged: () => void;
@@ -35,8 +35,9 @@ export function watchEngagement(options: EngagementOptions): () => void {
     doc = document,
     win = window,
   } = options;
-  let lastInteraction = now();
-  let lastTick = lastInteraction;
+  // no interaction yet: `at - lastInteraction` is Infinity, beyond any idle window
+  let lastInteraction = Number.NEGATIVE_INFINITY;
+  let lastTick = now();
   let active = 0;
   let stopped = false;
 

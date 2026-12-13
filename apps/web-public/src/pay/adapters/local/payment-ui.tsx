@@ -15,11 +15,12 @@ import styles from './local-payment.module.css';
  */
 export const LOCAL_ADAPTER_MARKER = 'adapters/local/payment-ui';
 
-/** Stripe test cards (docs.stripe.com/testing): success, generic decline, insufficient funds. */
+/** Stripe test cards (docs.stripe.com/testing): success, generic decline, insufficient funds, incorrect CVC (a card error outside the drawer codes). */
 const TEST_CARDS: Readonly<Record<string, PaymentOutcome>> = {
   '4242424242424242': { kind: 'succeeded' },
   '4000000000000002': { kind: 'declined', code: 'card_declined' },
   '4000000000009995': { kind: 'declined', code: 'insufficient_funds' },
+  '4000000000000127': { kind: 'not_completed', reason: 'card_cvc' },
 };
 const FAKE_SECRET = /^pi_fake_[0-9a-f]{24}_secret_[0-9a-f]+$/;
 
@@ -113,7 +114,9 @@ export function localPaymentUi(): PaymentUiPort {
         confirm: (clientSecret) => {
           if (!FAKE_SECRET.test(clientSecret))
             throw new Error('the local payment adapter only confirms stripe-fake intents');
-          return Promise.resolve(TEST_CARDS[state.number.replace(/\s/g, '')] ?? { kind: 'failed' });
+          return Promise.resolve(
+            TEST_CARDS[state.number.replace(/\s/g, '')] ?? { kind: 'not_completed', reason: 'card_other' },
+          );
         },
         reset: () => {
           state = EMPTY;

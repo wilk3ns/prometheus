@@ -14,21 +14,48 @@ export interface PaymentUiOptions {
   readonly amountCents: number;
 }
 
+/**
+ * The tokens that open the AZ bank soft-decline drawer, exactly the six ux/01 §2.2 Block 6 names (ADR-S-T7-21). They are matched against
+ * the vendor `decline_code` first, then its `code`: `card_declined` is a code, so every issuer or Radar refusal opens the drawer whatever
+ * its decline code; card-data errors (`incorrect_cvc`, `expired_card`, ...) never do.
+ */
+export const SOFT_DECLINE_CODES = [
+  'do_not_honor',
+  'insufficient_funds',
+  'transaction_not_allowed',
+  'card_declined',
+  'authentication_required',
+  'generic_decline',
+] as const;
+export type SoftDeclineCode = (typeof SOFT_DECLINE_CODES)[number];
+
+export const isSoftDeclineCode = (value: string | undefined): value is SoftDeclineCode =>
+  value !== undefined && (SOFT_DECLINE_CODES as readonly string[]).includes(value);
+
+/** Why a payment definitely did not go through (nothing to settle; the parent may correct and try again). */
+export type NotCompletedReason =
+  'card_number' | 'card_cvc' | 'card_expiry' | 'card_other' | 'authentication' | 'validation';
+
 export type PaymentOutcome =
   | { readonly kind: 'succeeded' }
   /** The bank has not answered yet (the webhook will settle the order; the receipt follows by email). */
   | { readonly kind: 'processing' }
-  /** The issuer refused: the AZ bank soft-decline drawer (ux/01 Block 6). `code` is the vendor decline code, when there is one. */
-  | { readonly kind: 'declined'; readonly code: string | null }
-  /** Anything else (authentication abandoned, network): the payer may simply try again. */
-  | { readonly kind: 'failed' };
+  /** The issuer refused with one of `SOFT_DECLINE_CODES`: the AZ bank soft-decline drawer (ux/01 Block 6). */
+  | { readonly kind: 'declined'; readonly code: SoftDeclineCode }
+  /** A card-data error, an authentication that failed or was abandoned, an incomplete form. */
+  | { readonly kind: 'not_completed'; readonly reason: NotCompletedReason }
+  /**
+   * The page cannot tell what happened (a vendor API error, a dropped connection after the confirmation was sent, a status it does not
+   * know). The intent may have succeeded: the parent is told to check before retrying, never that nothing was charged (R3a MED-2).
+   */
+  | { readonly kind: 'unconfirmed' };
 
 export interface PaymentUiSession {
   /** Re-labels the form (the parent switched language). */
   setLocale(locale: UiLocale): void;
   /** Checks the card fields before the order is confirmed server-side; `ok: false` keeps focus in the form. */
   validate(): Promise<{ readonly ok: boolean }>;
-  /** Confirms the PaymentIntent whose client secret `/pay/checkout` returned. */
+  /** Confirms the PaymentIntent whose client secret `/pay/checkout` returned. A vendor or network failure is an outcome, never a rejection. */
   confirm(clientSecret: string): Promise<PaymentOutcome>;
   /** Clears the card fields for another attempt after a decline. */
   reset(): void;
