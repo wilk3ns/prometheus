@@ -1,0 +1,399 @@
+import { randomBytes } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ApiProblemError, ApiTransportError, createApiClient } from '@prometheus/api-client';
+import { ENTRIES, copyString } from '@prometheus/copy/strings';
+import { fireEvent, render, screen, waitFor } from '@testing-library/preact';
+import { userEvent } from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PAY_BUDGET_GZ_BYTES, measurePayShell } from '../pay-budget.mjs';
+import { parseOrder, type PayApi, type PayCheckoutBody, type PayOrder } from '../src/pay/api.js';
+import { browserLocale } from '../src/pay/boot.js';
+import { SCRUBBED_PATH, takePayCapability } from '../src/pay/capability.js';
+import { clock, eur, eurAmount, secondsLeft } from '../src/pay/format.js';
+import { PayApp, attestationsFor } from '../src/pay/PayApp.js';
+import type { PaymentOutcome, PaymentUiPort } from '../src/pay/payment-ui-port.js';
+
+const TOKEN = 'a'.repeat(21) + '_' + 'B'.repeat(21);
+
+function fakeLocation(href: string) {
+  const url = new URL(href);
+  const replaced: string[] = [];
+  return {
+    loc: { hash: url.hash, pathname: url.pathname, search: url.search },
+    hist: {
+      state: null,
+      replaceState: (_s: unknown, _t: string, to?: string | URL | null) => replaced.push(String(to)),
+    },
+    replaced,
+  };
+}
+
+describe('pay capability scrub (ADR-S-T7-13)', () => {
+  it('takes the fragment token of the share URL and replaces the address with the bare /p/', () => {
+    const f = fakeLocation(`https://pay.prometheusedu.eu/p/#${TOKEN}`);
+    expect(takePayCapability(f.loc, f.hist)).toEqual({ kind: 'token', token: TOKEN });
+    expect(f.replaced).toEqual([SCRUBBED_PATH]);
+  });
+
+  it('takes the /p/<token> path form too, and drops any query', () => {
+    const f = fakeLocation(`https://pay.prometheusedu.eu/p/${TOKEN}?utm_source=wa`);
+    expect(takePayCapability(f.loc, f.hist)).toEqual({ kind: 'token', token: TOKEN });
+    expect(f.replaced).toEqual([SCRUBBED_PATH]);
+  });
+
+  it('a malformed token is invalid (no request is made for it); a bare /p/ is missing and not rewritten', () => {
+    const bad = fakeLocation('https://pay.prometheusedu.eu/p/#short');
+    expect(takePayCapability(bad.loc, bad.hist)).toEqual({ kind: 'invalid' });
+    expect(bad.replaced).toEqual([SCRUBBED_PATH]);
+    const bare = fakeLocation('https://pay.prometheusedu.eu/p/');
+    expect(takePayCapability(bare.loc, bare.hist)).toEqual({ kind: 'missing' });
+    expect(bare.replaced).toEqual([]);
+  });
+
+  it('reads and scrubs a Stripe redirect return without keeping its client secret', () => {
+    const f = fakeLocation(
+      'https://pay.prometheusedu.eu/p/?payment_intent=pi_1&payment_intent_client_secret=pi_1_secret_x&redirect_status=succeeded',
+    );
+    expect(takePayCapability(f.loc, f.hist)).toEqual({ kind: 'returned', status: 'succeeded' });
+    expect(f.replaced).toEqual([SCRUBBED_PATH]);
+    const failed = fakeLocation('https://pay.prometheusedu.eu/p/?redirect_status=failed');
+    expect(takePayCapability(failed.loc, failed.hist)).toEqual({ kind: 'returned', status: 'failed' });
+  });
+});
+
+describe('money and time display (no client money maths)', () => {
+  it('formats integer cents digit by digit', () => {
+    expect(eurAmount(25920)).toBe('259.20');
+    expect(eurAmount(5)).toBe('0.05');
+    expect(eurAmount(0)).toBe('0.00');
+    expect(eur(-2880)).toBe('-€28.80');
+    expect(() => eurAmount(12.5)).toThrow(TypeError);
+  });
+
+  it('counts the link down calmly and never below zero', () => {
+    expect(clock(85278)).toBe('23:41:18');
+    expect(secondsLeft('2026-12-14T00:00:00Z', Date.parse('2026-12-14T00:00:10Z'))).toBe(0);
+  });
+
+  it('picks the first browser language pay. speaks, else az', () => {
+    expect(browserLocale(['ru-RU', 'en'])).toBe('ru');
+    expect(browserLocale(['de-DE', 'en-GB'])).toBe('en');
+    expect(browserLocale(['tr-TR'])).toBe('az');
+  });
+});
+
+function order(over: Partial<PayOrder> = {}): PayOrder {
+  return {
+    order_ref: 'PRM-2027-ABCDEFGHJK',
+    student_full_name: 'Leyla Aliyeva',
+    lines: [
+      {
+        program_id: 'wut:bsc-cs-networks',
+        admission_season: '2027-FALL',
+        pricing_tier: 'T2',
+        unit_price_eur_cents: 6500,
+        discount_eur_cents: 1950,
+        effective_cash_eur_cents: 4550,
+      },
+    ],
+    totals: {
+      list_subtotal_eur_cents: 13000,
+      tier1_discount_eur_cents: 3900,
+      promo_discount_eur_cents: 0,
+      swap_credit_used_eur_cents: 0,
+      promo_credit_used_eur_cents: 0,
+      gross_eur_cents: 9100,
+      vat_eur_cents: 0,
+      net_eur_cents: 9100,
+      approx_azn: 172,
+      vat_block_state: 'BETA_BANK_WITHHOLDING_NOTICE',
+    },
+    priced_sha256: 'a'.repeat(64),
+    vat_block_state: 'BETA_BANK_WITHHOLDING_NOTICE',
+    requires_guardian: false,
+    locale_default: 'en',
+    expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+    ...over,
+  };
+}
+
+describe('the /pay/resolve answer is narrowed before money is rendered', () => {
+  it('accepts the documented shape', () => {
+    expect(parseOrder(JSON.parse(JSON.stringify(order()))).totals.gross_eur_cents).toBe(9100);
+  });
+
+  it.each([
+    ['a float amount', { totals: { ...order().totals, gross_eur_cents: 91.5 } }],
+    ['a short hash', { priced_sha256: 'abc' }],
+    ['no lines', { lines: [] }],
+    ['an unknown VAT state', { vat_block_state: 'MAYBE' }],
+  ])('refuses %s as a malformed answer', (_name, over) => {
+    expect(() => parseOrder({ ...order(), ...over })).toThrow(ApiTransportError);
+  });
+});
+
+describe('attestations bind the SHA-256 of the text shown, in the language shown', () => {
+  it('uses the COPY-U1 hash of each key in the given locale', () => {
+    const out = attestationsFor('ru', [
+      'checkout.waiver.service_scope',
+      'checkout.waiver.immediate_delivery',
+    ]);
+    expect(out).toEqual([
+      {
+        copy_key: 'checkout.waiver.service_scope',
+        copy_sha256: ENTRIES['checkout.waiver.service_scope']?.sha256.ru,
+      },
+      {
+        copy_key: 'checkout.waiver.immediate_delivery',
+        copy_sha256: ENTRIES['checkout.waiver.immediate_delivery']?.sha256.ru,
+      },
+    ]);
+  });
+});
+
+/** A payment port test double (the adapters are proven in the browser journey; this pins the page's own state machine). */
+function fakePayments(outcome: PaymentOutcome): { port: PaymentUiPort; confirmed: string[] } {
+  const confirmed: string[] = [];
+  return {
+    confirmed,
+    port: {
+      mount: () =>
+        Promise.resolve({
+          setLocale: () => undefined,
+          validate: () => Promise.resolve({ ok: true }),
+          confirm: (secret: string) => {
+            confirmed.push(secret);
+            return Promise.resolve(outcome);
+          },
+          reset: () => undefined,
+          destroy: () => undefined,
+        }),
+    },
+  };
+}
+
+function mountApp(api: PayApi, outcome: PaymentOutcome = { kind: 'succeeded' }) {
+  const payments = fakePayments(outcome);
+  const started = vi.fn();
+  render(
+    <PayApp
+      capability={{ kind: 'token', token: TOKEN }}
+      api={api}
+      client={createApiClient({ fetch: () => Promise.reject(new Error('no network')) })}
+      token={() => TOKEN}
+      payments={() => Promise.resolve(payments.port)}
+      onCheckoutStarted={started}
+      onLocale={() => undefined}
+      onResolved={() => undefined}
+      legalHref={(l, page) => `https://prometheusedu.eu/${l}/${page}/`}
+      initialLocale="az"
+    />,
+  );
+  return { payments, started };
+}
+
+async function tickAll(): Promise<void> {
+  for (const box of document.querySelectorAll<HTMLInputElement>('input[data-consent]'))
+    await userEvent.click(box);
+}
+
+const problem = (status: number, code: string, extra: Record<string, unknown> = {}) =>
+  new ApiProblemError({ type: 'about:blank', title: code, status, code, ...extra } as never);
+
+describe('<PayApp />', () => {
+  afterEach(() => {
+    document.body.replaceChildren();
+  });
+
+  it('renders the server totals and verbatim texts, with every confirmation unticked', async () => {
+    const api: PayApi = {
+      resolve: () => Promise.resolve(order()),
+      checkout: vi.fn(),
+      parentSession: () => Promise.resolve(null),
+    };
+    mountApp(api);
+    await screen.findByText(copyString('en', 'checkout.vat.beta_notice'));
+    expect(screen.getByText('€91.00')).toBeTruthy();
+    expect(screen.getByText('-€39.00')).toBeTruthy();
+    const boxes = document.querySelectorAll<HTMLInputElement>('input[data-consent]');
+    expect(boxes).toHaveLength(2);
+    for (const box of boxes) expect(box.checked).toBe(false);
+  });
+
+  it('a Pay tap without the confirmations sends nothing and points at the first missing box', async () => {
+    const checkout = vi.fn();
+    mountApp({
+      resolve: () => Promise.resolve(order()),
+      checkout,
+      parentSession: () => Promise.resolve(null),
+    });
+    const pay = await screen.findByRole('button', { name: /Pay securely/ });
+    await waitFor(() => expect(pay.getAttribute('aria-disabled')).toBe('true'));
+    fireEvent.click(pay);
+    await waitFor(() => expect(document.activeElement?.id).toBe('pay-checkout-waiver-service_scope'));
+    expect(checkout).not.toHaveBeenCalled();
+  });
+
+  it('pays with both attestations, the server hash and a fresh idempotency key, then shows the paid screen', async () => {
+    const bodies: PayCheckoutBody[] = [];
+    const api: PayApi = {
+      resolve: () => Promise.resolve(order()),
+      checkout: (body) => {
+        bodies.push(body);
+        return Promise.resolve({ payment_intent_client_secret: 'pi_fake_secret' });
+      },
+      parentSession: () => Promise.resolve(null),
+    };
+    const { payments, started } = mountApp(api);
+    await screen.findByText(copyString('en', 'checkout.waiver.service_scope'));
+    await tickAll();
+    const pay = screen.getByRole('button', { name: /Pay securely/ });
+    await waitFor(() => expect(pay.getAttribute('aria-disabled')).toBeNull());
+    fireEvent.click(pay);
+    await screen.findByRole('heading', { name: 'Your payment has been received' });
+    expect(started).toHaveBeenCalledTimes(1);
+    expect(payments.confirmed).toEqual(['pi_fake_secret']);
+    expect(bodies[0]?.priced_sha256).toBe('a'.repeat(64));
+    expect(bodies[0]?.locale).toBe('en');
+    expect(bodies[0]?.attestations.map((a) => a.copy_key)).toEqual([
+      'checkout.waiver.service_scope',
+      'checkout.waiver.immediate_delivery',
+    ]);
+    expect(bodies[0]?.idempotency_key).toMatch(/^[0-9a-f-]{36}$/);
+    expect(document.querySelector('[data-cta="primary"]'), 'zero Ember after payment').toBeNull();
+  });
+
+  it('a <18 order needs the guardian name, email and authorisation before anything is sent', async () => {
+    const bodies: PayCheckoutBody[] = [];
+    const api: PayApi = {
+      resolve: () => Promise.resolve(order({ requires_guardian: true })),
+      checkout: (body) => {
+        bodies.push(body);
+        return Promise.resolve({ payment_intent_client_secret: 'pi_fake_secret' });
+      },
+      parentSession: () => Promise.resolve(null),
+    };
+    mountApp(api);
+    await screen.findByText(
+      copyString('en', 'checkout.guardian.checkbox').replace('{student_full_name}', 'Leyla Aliyeva'),
+    );
+    await tickAll();
+    const pay = screen.getByRole('button', { name: /Pay securely/ });
+    fireEvent.click(pay);
+    await waitFor(() => expect(document.activeElement?.id).toBe('pay-guardian-name'));
+    expect(bodies).toHaveLength(0);
+    fireEvent.input(screen.getByLabelText(copyString('en', 'checkout.guardian.name_label')), {
+      target: { value: 'Rena Aliyeva' },
+    });
+    fireEvent.input(screen.getByLabelText(copyString('en', 'checkout.guardian.email_label')), {
+      target: { value: 'rena@example.test' },
+    });
+    fireEvent.click(pay);
+    await screen.findByRole('heading', { name: 'Your payment has been received' });
+    expect(bodies[0]?.guardian).toEqual({ name: 'Rena Aliyeva', email: 'rena@example.test' });
+    expect(bodies[0]?.attestations.map((a) => a.copy_key)).toContain('checkout.guardian.checkbox');
+  });
+
+  it('a 409 STATE_CONFLICT re-resolves the order and asks for every confirmation again', async () => {
+    const resolve = vi
+      .fn<PayApi['resolve']>()
+      .mockResolvedValueOnce(order())
+      .mockResolvedValueOnce(order({ priced_sha256: 'b'.repeat(64) }));
+    const api: PayApi = {
+      resolve,
+      checkout: () => Promise.reject(problem(409, 'STATE_CONFLICT')),
+      parentSession: () => Promise.resolve(null),
+    };
+    mountApp(api);
+    await screen.findByText(copyString('en', 'checkout.waiver.service_scope'));
+    await tickAll();
+    fireEvent.click(screen.getByRole('button', { name: /Pay securely/ }));
+    await screen.findByText('The order has changed. Please review it and confirm again.');
+    expect(resolve).toHaveBeenCalledTimes(2);
+    for (const box of document.querySelectorAll<HTMLInputElement>('input[data-consent]'))
+      expect(box.checked).toBe(false);
+  });
+
+  it('a 409 PRICE_CHANGED renders the server new totals (never a client sum) and unticks the boxes', async () => {
+    const newTotals = { ...order().totals, gross_eur_cents: 9900, approx_azn: 187 };
+    const api: PayApi = {
+      resolve: () => Promise.resolve(order()),
+      checkout: () =>
+        Promise.reject(
+          problem(409, 'PRICE_CHANGED', { new_totals: newTotals, new_priced_sha256: 'c'.repeat(64) }),
+        ),
+      parentSession: () => Promise.resolve(null),
+    };
+    mountApp(api);
+    await screen.findByText(copyString('en', 'checkout.waiver.service_scope'));
+    await tickAll();
+    fireEvent.click(screen.getByRole('button', { name: /Pay securely/ }));
+    await screen.findByText('€99.00');
+    for (const box of document.querySelectorAll<HTMLInputElement>('input[data-consent]'))
+      expect(box.checked).toBe(false);
+  });
+
+  it('a decline opens the verbatim bank drawer; a 410 is the verbatim expiry text', async () => {
+    mountApp(
+      {
+        resolve: () => Promise.resolve(order()),
+        checkout: () => Promise.resolve({ payment_intent_client_secret: 'pi_fake_secret' }),
+        parentSession: () => Promise.resolve(null),
+      },
+      { kind: 'declined', code: 'insufficient_funds' },
+    );
+    await screen.findByText(copyString('en', 'checkout.waiver.service_scope'));
+    await tickAll();
+    fireEvent.click(screen.getByRole('button', { name: /Pay securely/ }));
+    await screen.findByText(copyString('en', 'parent.pay.decline_tips'));
+    document.body.replaceChildren();
+    mountApp({
+      resolve: () => Promise.reject(problem(410, 'LINK_GONE')),
+      checkout: vi.fn(),
+      parentSession: () => Promise.resolve(null),
+    });
+    await screen.findByText(copyString('az', 'parent.pay.expired'));
+  });
+});
+
+describe('pay. budget gate (G4, 110 KB gzipped)', () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  function fakeDist(chunkBytes: number): string {
+    const dir = mkdtempSync(join(tmpdir(), 'pay-budget-'));
+    dirs.push(dir);
+    mkdirSync(join(dir, 'pay'));
+    mkdirSync(join(dir, '_astro'));
+    writeFileSync(
+      join(dir, 'pay', 'index.html'),
+      '<link rel="stylesheet" href="/_astro/a.css"><script type="module" src="/_astro/entry.js"></script>',
+    );
+    writeFileSync(join(dir, '_astro', 'a.css'), 'body{color:red}');
+    writeFileSync(join(dir, '_astro', 'entry.js'), 'import("./boot.js");');
+    // incompressible content, so the gzipped size tracks `chunkBytes`
+    const noise = randomBytes(chunkBytes).toString('base64');
+    writeFileSync(join(dir, '_astro', 'boot.js'), `const x=${JSON.stringify(noise)};`);
+    return dir;
+  }
+
+  it('follows the entry into its dynamic imports and counts every linked asset', () => {
+    const { files, totalGz } = measurePayShell(fakeDist(1_000));
+    expect(files.map((f) => f.file).sort()).toEqual(['a.css', 'boot.js', 'entry.js']);
+    expect(totalGz).toBeLessThan(PAY_BUDGET_GZ_BYTES);
+  });
+
+  it('failing control: a shell whose closure is over 110 KB gzipped is over budget', () => {
+    expect(measurePayShell(fakeDist(150_000)).totalGz).toBeGreaterThan(PAY_BUDGET_GZ_BYTES);
+  });
+
+  it('a build without /pay/index.html fails loudly', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pay-budget-'));
+    dirs.push(dir);
+    expect(() => measurePayShell(dir)).toThrow(/pay\/index.html/);
+  });
+});

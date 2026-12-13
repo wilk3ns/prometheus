@@ -1,0 +1,49 @@
+---
+// The pay. static shell (ADR-S-T7-03/13, ENG-T7 M-A3): emitted as /pay/index.html; the edge answers every `/p/*` on pay. with this file and
+// never proxies it, so the parent's capability (`/p/#<token>`) reaches no server, log or Referer. No canonical, no hreflang, noindex: a
+// payment page is never a search result. The one script is the entry module (src/pay/entry.ts), external under `script-src 'self'`; its
+// first statement scrubs the address bar. The static markup is the same header the app renders, so the swap causes no layout shift.
+import '@prometheus/ui-tokens/css';
+import '@prometheus/ui-tokens/fonts';
+import { FONT_PRELOADS } from '@prometheus/ui-tokens/font-preloads';
+import favicon from '@prometheus/ui-tokens/logos/prometheus-favicon.svg?url';
+import wordmark from '@prometheus/ui-tokens/logos/prometheus-wordmark-light.svg?url';
+import { PAY_UI } from '../../pay/copy';
+import styles from '../../pay/pay.module.css';
+
+// az is the default market (ux/01 §2.2 Block 1); the app switches html[lang] to the order's language after resolve
+const ui = PAY_UI.az;
+---
+
+<!doctype html>
+<html lang="az">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="referrer" content="no-referrer" />
+    <title>{ui.pageTitle}</title>
+    {FONT_PRELOADS.az.map((href) => <link rel="preload" href={href} as="font" type="font/woff2" crossorigin />)}
+    <link rel="icon" type="image/svg+xml" href={favicon} />
+  </head>
+  <body class={styles.page}>
+    <div id="pay-root">
+      <header class={styles.header}>
+        <div class={styles.headerInner}>
+          <img class={styles.wordmark} src={wordmark} alt="Prometheus" width="118" height="25" />
+        </div>
+        <div class={styles.subbar}>
+          <div class={styles.subbarInner}>
+            <span class={styles.entity}>{ui.entity}</span>
+          </div>
+        </div>
+      </header>
+      <main class={styles.main}>
+        <p class={styles.loading}>{ui.loading}</p>
+      </main>
+    </div>
+    <script>
+      import '../../pay/entry';
+    </script>
+  </body>
+</html>

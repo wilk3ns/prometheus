@@ -67,17 +67,24 @@ async function expectUnticked(page: Page, minimum: number): Promise<void> {
 
 /**
  * Loads `url` and expects every consent box unticked from first paint (`minimum` boxes at least); then ticks one as the person would and
- * reloads, and expects them all unticked again (no restored or remembered tick).
+ * loads the page again, and expects them all unticked again (no restored or remembered tick).
+ *
+ * `reopen: 'navigate'` is for capability pages that scrub their own URL (pay. `/p/#<token>`): a reload would load the scrubbed address,
+ * so the page is left (about:blank) and the original link opened again, which is what a parent re-tapping the link does.
  */
 export async function expectConsentUncheckedOnFirstPaint(
   page: Page,
   url: string,
   minimum = 1,
+  options: { readonly reopen?: 'reload' | 'navigate' } = {},
 ): Promise<void> {
   await watchConsentBoxes(page);
   await page.goto(url);
   await expectUnticked(page, minimum);
   await page.locator(SELECTOR).first().check();
-  await page.reload();
+  if (options.reopen === 'navigate') {
+    await page.goto('about:blank');
+    await page.goto(url);
+  } else await page.reload();
   await expectUnticked(page, minimum);
 }

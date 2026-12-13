@@ -1,0 +1,20 @@
+/* Local-stack stand-in for the Stripe Payment Element (never in a production build). */
+.form {
+  display: grid;
+  gap: 12px;
+}
+
+.note {
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px dashed var(--color-ink-muted);
+  border-radius: var(--radius-sm);
+  color: var(--color-ink-secondary);
+  font-size: var(--text-sm);
+}
+
+.pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
