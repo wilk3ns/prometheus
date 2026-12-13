@@ -95,7 +95,7 @@ export async function stageS8(): Promise<void> {
 
     // ---- 8a-8e: the permission table -------------------------------------------------------------------------------------------------------------------
     await step(
-      's8.2 [8a] SUPER_ADMIN reads the 45-capability table with roles = default_roles; OPS_MANAGER is 403',
+      's8.2 [8a] SUPER_ADMIN reads the 47-capability table with roles = default_roles; OPS_MANAGER is 403',
       async () => {
         const res = expectStatus(
           await opsApi('GET', '/api/v1/admin/role-permissions', { token: as('SUPER_ADMIN').token }),
@@ -103,7 +103,7 @@ export async function stageS8(): Promise<void> {
           '8a',
         );
         const caps = res.body['capabilities'] as Array<{ roles: string[]; default_roles: string[] }>;
-        check(caps.length === 45, '45 capabilities', caps.length);
+        check(caps.length === 47, '47 capabilities', caps.length);
         check(
           caps.every(
             (c) => JSON.stringify([...c.roles].sort()) === JSON.stringify([...c.default_roles].sort()),
