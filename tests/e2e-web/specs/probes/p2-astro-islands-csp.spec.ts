@@ -29,7 +29,8 @@ test.describe('P-2 web-public islands', () => {
   });
 
   test('production index ships no inline script or style at all', async ({ page, axe }) => {
-    await page.goto(url(PORT.public, '/'));
+    // the en landing (the bare root is the az redirect document since M-A1)
+    await page.goto(url(PORT.public, '/en/'));
     await expect(page.locator('script:not([src])')).toHaveCount(0);
     await expect(page.locator('style')).toHaveCount(0);
     const family = await page.evaluate(() => getComputedStyle(document.documentElement).fontFamily);

@@ -1,0 +1,8 @@
+---
+// The link form apps/core documents today (msg/domain/mute-token.ts: `/reminders/mute#m=<token>`) carries no locale: it renders the
+// default locale in place (a redirect would drop the fragment, and with it the token). Locale-aware links use /{locale}/reminders/mute/.
+import TokenPage from '../../components/TokenPage.astro';
+import { DEFAULT_LOCALE } from '../../routing';
+---
+
+<TokenPage locale={DEFAULT_LOCALE} view="mute" />

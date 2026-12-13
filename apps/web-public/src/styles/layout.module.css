@@ -1,0 +1,44 @@
+/* Shared page grammar (mockup/index): a band spans the viewport; its container holds the 1184 px measure inside the brand gutters. */
+.container {
+  width: 100%;
+  max-width: calc(var(--container-max) + 2 * var(--gutter-mobile));
+  margin-inline: auto;
+  padding-inline: var(--gutter-mobile);
+}
+
+/* Editorial measure for legal and status pages (ENG-T7 M-A: <= 760 px). */
+.measure {
+  width: 100%;
+  max-width: calc(760px + 2 * var(--gutter-mobile));
+  margin-inline: auto;
+  padding-inline: var(--gutter-mobile);
+}
+
+.band {
+  padding-block: var(--band-pad-mobile);
+}
+
+.visuallyHidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (width > 760px) {
+  .container {
+    max-width: calc(var(--container-max) + 2 * var(--gutter));
+    padding-inline: var(--gutter);
+  }
+
+  .measure {
+    max-width: calc(760px + 2 * var(--gutter));
+    padding-inline: var(--gutter);
+  }
+
+  .band {
+    padding-block: var(--band-pad);
+  }
+}

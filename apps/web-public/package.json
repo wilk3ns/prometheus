@@ -8,7 +8,7 @@
     "build": "astro build",
     "preview": "astro preview",
     "typecheck": "astro check",
-    "lint": "eslint src csp astro.config.mjs"
+    "lint": "eslint src test csp astro.config.mjs"
   },
   "dependencies": {
     "@astrojs/node": "11.2.0",

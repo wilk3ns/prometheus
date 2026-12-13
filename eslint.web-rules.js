@@ -114,9 +114,10 @@ export const NO_UNSAFE_MARKUP = [
     selector: "JSXAttribute[name.name='style']",
     message: 'No style attributes (ADR-S-T7-05): style through a CSS Module class.',
   },
-  // path injection is the same family: a runtime value enters an API path only through api-client's `apiPath` tag (R2 HIGH-2)
+  // path injection is the same family: a runtime value enters an API path only through api-client's `apiPath` tag (R2 HIGH-2). Only that
+  // tag is exempt (MED-B: `String.raw` is not); the binding check is the type (`request()` takes only an `ApiPath`)
   {
-    selector: `TemplateLiteral[expressions.length>0][quasis.0.value.raw=${API_PATH_START}]:not(TaggedTemplateExpression > .quasi)`,
+    selector: `TemplateLiteral[expressions.length>0][quasis.0.value.raw=${API_PATH_START}]:not(TaggedTemplateExpression[tag.name='apiPath'] > .quasi)`,
     message: API_PATH_MESSAGE,
   },
   { selector: `BinaryExpression[operator='+'][left.value=${API_PATH_START}]`, message: API_PATH_MESSAGE },

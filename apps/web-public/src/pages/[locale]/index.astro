@@ -1,0 +1,158 @@
+---
+// Landing (ENG-T7 M-A item 1, anchored on mockup/index): hero, university bar, agency comparison (#pricing), FAQ (#faq), closing CTA.
+// Copy is verbatim marketing/04 (content/marketing.ts, with the dropped-scope lines withheld) and COPY-U1; prices are the static
+// marketing/04 §1.4 lines, never computed here (ADR-S-T7-04; the calculator needs a public price route: CONTRACT_GAP).
+// The one script is landing_engaged_10s (scripts/landing.ts); nothing is sent before 10 s of active, visible dwell, and nothing under GPC.
+import { ButtonLink, type UiLocale } from '@prometheus/ui-tokens/primitives';
+import { APP_ORIGIN } from '../../config';
+import { Inline, plainText, unwrapStrong } from '../../content/inline';
+import { COMPARISON, FAQ, HERO, NAV, TAGLINE, TRUST_BAR } from '../../content/marketing';
+import Base from '../../layouts/Base.astro';
+import { appHref, localeStaticPaths } from '../../routing';
+import layout from '../../styles/layout.module.css';
+import hero412avif from '../../assets/photos/hero-student-412.avif?url';
+import hero412webp from '../../assets/photos/hero-student-412.webp?url';
+import hero824avif from '../../assets/photos/hero-student-824.avif?url';
+import hero824webp from '../../assets/photos/hero-student-824.webp?url';
+import bologna from '../../assets/universities/bologna.webp?url';
+import elte from '../../assets/universities/elte.svg?url';
+import itu from '../../assets/universities/itu.webp?url';
+import polimi from '../../assets/universities/polimi.svg?url';
+import tum from '../../assets/universities/tum.svg?url';
+import warsaw from '../../assets/universities/warsaw.webp?url';
+import styles from '../../styles/landing.module.css';
+
+export const getStaticPaths = localeStaticPaths;
+
+const locale = Astro.params.locale as UiLocale;
+const hero = HERO[locale];
+const comparison = COMPARISON[locale];
+const start = appHref(APP_ORIGIN, locale, 'start');
+const chat = appHref(APP_ORIGIN, locale, 'chat');
+
+// mockup/index resting state of the rotating bar, one flagship per destination; shown still (no rotation: motion without purpose)
+const crests = [
+  { name: 'Politecnico di Milano', src: polimi, width: 158, height: 45, shape: 'wide' },
+  { name: 'Technical University of Munich', src: tum, width: 96, height: 50, shape: 'compact' },
+  { name: 'University of Warsaw', src: warsaw, width: 88, height: 96, shape: 'seal', label: 'University of Warsaw' },
+  { name: 'University of Bologna', src: bologna, width: 96, height: 96, shape: 'seal', label: 'University of Bologna' },
+  { name: 'Eötvös Loránd University', src: elte, width: 237, height: 50, shape: 'wide' },
+  { name: 'Istanbul Technical University', src: itu, width: 171, height: 96, shape: 'tall' },
+] as const;
+---
+
+<Base locale={locale} page="home" title={`Prometheus — ${TAGLINE[locale]}`} description={TAGLINE[locale]}>
+  <section class={styles.hero} aria-labelledby="hero-title">
+    <div class:list={[layout.container, styles.heroGrid]}>
+      <div class={styles.heroCopy}>
+        <p class={styles.eyebrow}>{hero.eyebrow}</p>
+        <h1 id="hero-title" class={styles.heroTitle}>{hero.title}</h1>
+        <div class={styles.heroActions}>
+          <ButtonLink variant="primary" href={start}>{hero.cta}</ButtonLink>
+          <a class={styles.textLink} href={chat}>{hero.secondary}</a>
+        </div>
+        <p class={styles.reassurance}>{hero.reassurance}</p>
+      </div>
+      <div class={styles.heroVisual}>
+        <picture>
+          <source type="image/avif" srcset={`${hero412avif} 412w, ${hero824avif} 824w`} sizes="(width > 960px) 412px, 86vw" />
+          <source type="image/webp" srcset={`${hero412webp} 412w, ${hero824webp} 824w`} sizes="(width > 960px) 412px, 86vw" />
+          <img class={styles.heroPhoto} src={hero412webp} alt="" width="412" height="549" fetchpriority="high" decoding="async" />
+        </picture>
+      </div>
+    </div>
+
+    <div class:list={[layout.container, styles.unis]}>
+      <p id="trust-bar" class={styles.trustBar}>{TRUST_BAR[locale]}</p>
+      <ul class={styles.crests} role="list" aria-labelledby="trust-bar">
+        {
+          crests.map((crest) => (
+            <li class={styles.crest}>
+              <img
+                class:list={[styles.crestImage, styles[crest.shape]]}
+                src={crest.src}
+                alt={crest.name}
+                width={crest.width}
+                height={crest.height}
+                loading="lazy"
+                decoding="async"
+              />
+              {'label' in crest && (
+                <span class={styles.crestName} aria-hidden="true">
+                  {crest.label}
+                </span>
+              )}
+            </li>
+          ))
+        }
+      </ul>
+    </div>
+  </section>
+
+  <section id="pricing" class={styles.compare} aria-labelledby="compare-title">
+    <div class={layout.container}>
+      <h2 id="compare-title" class={styles.sectionTitleDark}>{comparison.title}</h2>
+      <div class={styles.table} role="table" aria-labelledby="compare-title">
+        <div class={styles.headRow} role="row">
+          {
+            comparison.header.map((cell, index) => (
+              <span class:list={[styles.headCell, index === 2 && styles.ours]} role="columnheader">
+                <Inline text={cell} />
+              </span>
+            ))
+          }
+        </div>
+        {
+          comparison.rows.map(([criterion, agencies, ours]) => (
+            <div class={styles.row} role="row">
+              <span class={styles.rowHead} role="rowheader">
+                <Inline text={unwrapStrong(criterion)} />
+              </span>
+              <span class={styles.cell} role="cell" data-label={plainText(comparison.header[1])}>
+                <span>
+                  <Inline text={agencies} />
+                </span>
+              </span>
+              <span class:list={[styles.cell, styles.oursCell]} role="cell" data-label={plainText(comparison.header[2])}>
+                <span>
+                  <Inline text={ours} />
+                </span>
+              </span>
+            </div>
+          ))
+        }
+      </div>
+    </div>
+  </section>
+
+  <section id="faq" class:list={[layout.band, styles.faq]} aria-labelledby="faq-title">
+    <div class={layout.container}>
+      <h2 id="faq-title" class={styles.sectionTitle}>{NAV[locale].faq}</h2>
+      <div class={styles.faqList}>
+        {
+          FAQ[locale].map((item) => (
+            <details class={styles.faqItem} id={item.id}>
+              <summary class={styles.faqQuestion}><Inline text={unwrapStrong(item.q)} /></summary>
+              <p class={styles.faqAnswer}><Inline text={item.a} /></p>
+            </details>
+          ))
+        }
+      </div>
+    </div>
+  </section>
+
+  <section class={styles.closing} aria-labelledby="closing-title">
+    <div class:list={[layout.container, styles.closingInner]}>
+      <h2 id="closing-title" class={styles.closingTitle}>{TAGLINE[locale]}</h2>
+      <div class={styles.closingActions}>
+        <ButtonLink variant="primary" href={start}>{hero.cta}</ButtonLink>
+        <a class={styles.textLinkDark} href={chat}>{hero.secondary}</a>
+      </div>
+      <p class={styles.closingNote} data-mono="">{hero.reassurance}</p>
+    </div>
+  </section>
+</Base>
+
+<script>
+  import '../../scripts/landing';
+</script>

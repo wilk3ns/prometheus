@@ -8,6 +8,7 @@ export {
   createApiClient,
   type ApiClient,
   type ApiClientOptions,
+  type ApiPath,
   type HttpMethod,
   type RequestOptions,
 } from './client.js';

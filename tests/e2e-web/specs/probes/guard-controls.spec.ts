@@ -7,7 +7,7 @@ import {
   installStorageTrap,
   unloadAndReadClientState,
 } from '../../support/client-state.ts';
-import { test } from '../../support/guard.ts';
+import { test, watchRequests } from '../../support/guard.ts';
 import { PORT, url } from '../../support/ports.ts';
 
 test.describe('auto-guard controls', () => {
@@ -30,13 +30,13 @@ test.describe('auto-guard controls', () => {
 
   test('fails on client storage written before consent', async ({ page }) => {
     test.fail();
-    await page.goto(url(PORT.public));
+    await page.goto(url(PORT.public, '/en/'));
     await page.evaluate(() => window.sessionStorage.setItem('guard', 'control'));
   });
 
   test('fails on storage written in a pagehide handler (seen only after a real unload)', async ({ page }) => {
     test.fail();
-    await page.goto(url(PORT.public));
+    await page.goto(url(PORT.public, '/en/'));
     await page.evaluate(() =>
       addEventListener('pagehide', () => window.sessionStorage.setItem('guard', 'pagehide')),
     );
@@ -44,10 +44,57 @@ test.describe('auto-guard controls', () => {
 
   test('fails on an HttpOnly cookie set by the server', async ({ page }) => {
     test.fail();
-    await page.goto(url(PORT.public));
+    await page.goto(url(PORT.public, '/en/'));
     await page.evaluate(async (path) => {
       await fetch(path);
     }, HTTPONLY_COOKIE_CONTROL_PATH);
+  });
+
+  // MED-A (R2 cycle 2): only navigations the harness issued are exempt. Both targets are reachable probe origins, so these fail only
+  // because the guard caught them (not by accident, on an unreachable host).
+  test('fails on an off-origin fetch', async ({ page }) => {
+    test.fail();
+    // a document without the probe CSP, so `connect-src 'self'` cannot be what catches it: the off-origin layer must
+    await page.route(url(PORT.public, NO_CSP_PATH), (route) =>
+      route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>no csp</title>' }),
+    );
+    await page.goto(url(PORT.public, NO_CSP_PATH));
+    // the page-side outcome is irrelevant (and swallowed, so the control can only fail through the guard): the request left
+    await page.evaluate(async (target) => {
+      await fetch(target, { mode: 'no-cors' }).catch(() => undefined);
+    }, url(PORT.app));
+  });
+
+  test('fails on an off-origin location.assign', async ({ page }) => {
+    test.fail();
+    await page.goto(url(PORT.public, '/en/'));
+    await Promise.all([
+      page.waitForURL(url(PORT.app)),
+      page.evaluate((target) => location.assign(target), url(PORT.app)),
+    ]);
+  });
+
+  test('fails on an undeclared HTTP error response', async ({ page }) => {
+    test.fail();
+    await page.goto(url(PORT.public, '/en/'));
+    await page.evaluate(async () => {
+      await fetch('/no-such-file');
+    });
+  });
+
+  test('fails when a declared HTTP error never happens', async ({ page, expectHttpError }) => {
+    test.fail();
+    expectHttpError(404);
+    await page.goto(url(PORT.public, '/en/'));
+  });
+
+  test('accepts exactly the declared HTTP error (no false positive)', async ({ page, expectHttpError }) => {
+    expectHttpError(404);
+    await page.goto(url(PORT.public, '/en/'));
+    await page.evaluate(async () => {
+      await fetch('/no-such-file');
+    });
+    await page.waitForTimeout(100);
   });
 
   test('fails on a CSP violation', async ({ page }) => {
@@ -63,12 +110,70 @@ test.describe('auto-guard controls', () => {
   });
 });
 
+/** Routed by the controls only (never served): a document of the public probe origin without the probe CSP header. */
+const NO_CSP_PATH = '/__guard-control/no-csp';
+
+// MED-A evidence: the request watcher names exactly what it caught, so the `test.fail` controls above cannot pass for another reason.
+unguarded.describe('request watcher evidence (support/guard.ts)', () => {
+  const watched = (page: Page) => {
+    const problems: string[] = [];
+    const watch = watchRequests(page, problems);
+    const goto = async (target: string) => {
+      watch.expectNavigation(target);
+      await page.goto(target);
+    };
+    return { problems, goto };
+  };
+
+  unguarded('names an off-origin fetch from a document without CSP', async ({ page }) => {
+    const { problems, goto } = watched(page);
+    await page.route(url(PORT.public, NO_CSP_PATH), (route) =>
+      route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>no csp</title>' }),
+    );
+    await goto(url(PORT.public, NO_CSP_PATH));
+    await page.evaluate(
+      async (target) => {
+        await fetch(target, { mode: 'no-cors' }).catch(() => undefined);
+      },
+      url(PORT.app, '/'),
+    );
+    expect(problems).toEqual([`off-origin request: ${url(PORT.app, '/')}`]);
+  });
+
+  unguarded(
+    'names a script navigation to another origin, and exempts a harness goto only once',
+    async ({ page }) => {
+      const { problems, goto } = watched(page);
+      await goto(url(PORT.public, '/en/'));
+      await goto(url(PORT.app)); // issued by the harness: exempt
+      expect(problems).toEqual([]);
+      await goto(url(PORT.public, '/en/'));
+      await Promise.all([
+        page.waitForURL(url(PORT.app)),
+        page.evaluate((target) => location.assign(target), url(PORT.app)), // the same URL again, now from script: not exempt
+      ]);
+      expect(problems).toEqual([`off-origin navigation: ${url(PORT.app)}`]);
+    },
+  );
+
+  unguarded('lets a same-origin script navigation through (no false positive)', async ({ page }) => {
+    const { problems, goto } = watched(page);
+    await goto(url(PORT.public, '/en/'));
+    await Promise.all([
+      page.waitForURL(url(PORT.public, '/az/')),
+      page.evaluate(() => location.assign('/az/')),
+    ]);
+    expect(problems).toEqual([]);
+  });
+});
+
 // HIGH-1 (R2 cycle 1): the client-state evidence itself, asserted directly so each control proves the exact layer that must see it
 // (a `test.fail` above passes on any failure; these name what was caught).
 unguarded.describe('client-state evidence (support/client-state.ts)', () => {
   const open = async (page: Page, port: number): Promise<string[]> => {
     const reported = await installStorageTrap(page);
-    await page.goto(url(port));
+    // the public root is a redirect document: load a real page, so an evaluate never races the meta refresh
+    await page.goto(port === PORT.public ? url(port, '/en/') : url(port));
     return reported;
   };
 
@@ -84,6 +189,25 @@ unguarded.describe('client-state evidence (support/client-state.ts)', () => {
       // the trap's binding does not get out of a document that is unloading (measured in Chromium): the post-unload read is the layer
       // that must catch this one
       expect((await unloadAndReadClientState(page, reported)).sessionStorage).toBe(1);
+    },
+  );
+
+  unguarded(
+    'NIT-A: reads back an earlier origin the test left (property-assignment write)',
+    async ({ page }) => {
+      const reported = await open(page, PORT.public);
+      await page.evaluate(() => {
+        window.localStorage['guard'] = 'control';
+      });
+      await page.goto(url(PORT.app));
+      // failing control: reading only the final origin misses it
+      expect((await unloadAndReadClientState(page, reported)).localStorage).toBe(0);
+      await page.goto(url(PORT.app));
+      const both = await unloadAndReadClientState(page, reported, [
+        new URL(url(PORT.public, '/en/')).origin,
+        new URL(url(PORT.app)).origin,
+      ]);
+      expect(both.localStorage).toBe(1);
     },
   );
 

@@ -16,6 +16,8 @@ export default defineConfig({
     { name: 'probes', testMatch: /probes\/.*\.spec\.ts$/ },
     // M-0.3: the shared packages (ui-tokens primitives, feedback-whisper) in a real browser, under the strict app CSP
     { name: 'shared-packages', testMatch: /shared-packages\/.*\.spec\.ts$/ },
+    // M-A1: every web-public route (az/ru/en x 390/768/1440) on the production build under the public CSP
+    { name: 'web-public', testMatch: /web-public\/.*\.spec\.ts$/ },
   ],
   webServer: [
     {

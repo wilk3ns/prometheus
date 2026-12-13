@@ -8,7 +8,8 @@
 //   client-storage    a client storage API in a production build (ENG-T7 1.1 items 2 and 4, G2/G5): Web Storage, IndexedDB, CookieStore,
 //                     WebSQL, service workers, the Cache API, navigator.storage or document.cookie, from our code or any dependency.
 //                     The one exemption is TanStack router-core's module-level `try { return sessionStorage } catch {}` probe on
-//                     app./ops. (a read that only feeds scroll restoration, which both routers keep off); never on pay./apex.
+//                     app./ops. (a read that only feeds scroll restoration, which both routers keep off), at most once per chunk;
+//                     never on pay./apex. The runtime proof that scroll restoration stays off is the P-1 failing control.
 //   sourcemap-in-prod a source map (or a sourceMappingURL to one) in a deployable build: maps never sit in a served root
 //
 //   node scripts/fitness/web-surfaces.mjs [root]      root defaults to the repository root
@@ -77,7 +78,9 @@ export function scan(root) {
     if (SOURCEMAP.test(file) || SOURCEMAP.test(text)) flag(file, 'sourcemap-in-prod');
     if (!file.endsWith('.map')) {
       const spa = file.startsWith('apps/web-app/') || file.startsWith('apps/web-ops/');
-      if (CLIENT_STORAGE.test(spa ? text.replace(TANSTACK_SCROLL_PROBE, '') : text))
+      // NIT-B: the exemption strips at most ONE probe per chunk; a second copy is not the router-core module any more
+      const probes = spa ? (text.match(TANSTACK_SCROLL_PROBE) ?? []).length : 0;
+      if (probes > 1 || CLIENT_STORAGE.test(spa ? text.replace(TANSTACK_SCROLL_PROBE, '') : text))
         flag(file, 'client-storage');
     }
   }

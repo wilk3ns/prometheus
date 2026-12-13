@@ -1,5 +1,8 @@
 ---
-import Base from '../layouts/Base.astro';
----
+// M-A1: every page lives under /{locale}/; the bare root goes to the default market (src/routing.ts DEFAULT_LOCALE). Prerendered, this
+// is a static redirect document (meta refresh, noindex, canonical; no script) until the edge answers `/` with its own redirect.
+import { DEFAULT_LOCALE, localePath } from '../routing';
 
-<Base lang="en" />
+// 301: Astro's static redirect document refreshes immediately only for a permanent status (302 waits 2 s)
+return Astro.redirect(localePath(DEFAULT_LOCALE, 'home'), 301);
+---

@@ -52,6 +52,8 @@ describe('web-surfaces fitness', () => {
       `${tanstack}addEventListener("pagehide",()=>${ss}.setItem("x","y"))`,
     );
     put('apps/web-public/dist/client/_astro/router.js', tanstack);
+    // NIT-B: the exemption applies at most once per chunk
+    put('apps/web-app/dist/assets/twice.js', `${tanstack}${tanstack}`);
     // a source map in a deployable build (NIT-2)
     put('apps/web-app/dist/assets/index-abc.js', '0;\n//# sourceMappingURL=index-abc.js.map');
 
@@ -60,6 +62,7 @@ describe('web-surfaces fitness', () => {
     expect(scan(scratch).sort(byFileThenRule)).toEqual([
       { file: 'apps/web-app/dist/assets/index-abc.js', rule: 'sourcemap-in-prod' },
       { file: 'apps/web-app/dist/assets/index.js', rule: 'local-in-prod' },
+      { file: 'apps/web-app/dist/assets/twice.js', rule: 'client-storage' },
       { file: 'apps/web-app/index.html', rule: 'cdn' },
       { file: 'apps/web-ops/dist/assets/index.js.map', rule: 'local-in-prod' },
       { file: 'apps/web-ops/dist/assets/index.js.map', rule: 'sourcemap-in-prod' },

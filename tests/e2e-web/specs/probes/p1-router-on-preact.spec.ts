@@ -1,6 +1,8 @@
 // P-1 (ADR-S-T7-02): TanStack Router (react adapter on preact/compat) + preact-query on Preact 11, built by Vite, in Chromium under
 // `script-src 'self'; style-src 'self'`. Pass = typed route tree (compile-time controls in apps/web-{app,ops}/test/router.test.tsx),
 // loader data reaches the component, the route component is a separate chunk fetched on navigation, zero console errors (guard).
+import { test as unguarded, type Page } from '@playwright/test';
+import { installStorageTrap, unloadAndReadClientState } from '../../support/client-state.ts';
 import { expect, test } from '../../support/guard.ts';
 import { PORT, url } from '../../support/ports.ts';
 
@@ -32,10 +34,50 @@ for (const [surface, port] of [
 
     test('reaches the wordmark link by keyboard with a visible focus ring', async ({ page }) => {
       await page.goto(url(port));
-      await page.keyboard.press('Tab');
       const link = page.getByRole('link', { name: 'Prometheus' });
+      // the SPA renders after `load`: a Tab pressed before the link exists lands on nothing (was a 1-in-10 flake)
+      await expect(link).toBeVisible();
+      await page.keyboard.press('Tab');
       await expect(link).toBeFocused();
       expect(await link.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe('solid');
     });
   });
 }
+
+// R2 NIT-B: a standing proof that the runtime guard catches TanStack's scroll-restoration write, the one storage path the dist scan's
+// exact-shape exemption cannot see. The real app bundle is served with its single `scrollRestoration:!1` flipped to `!0` in transit
+// (apps/web-app is untouched); the guarded run must then fail, and the unguarded evidence names the layer that caught it.
+const ENABLE_SCROLL_RESTORATION = async (page: Page): Promise<{ readonly flips: number }> => {
+  const seen = { flips: 0 };
+  await page.route(/\/assets\/index-[\w-]+\.js$/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.text();
+    seen.flips += body.split('scrollRestoration:!1').length - 1;
+    await route.fulfill({ response, body: body.replace('scrollRestoration:!1', 'scrollRestoration:!0') });
+  });
+  return seen;
+};
+
+test.describe('P-1 scroll restoration control (NIT-B)', () => {
+  test('fails when the app router has scroll restoration on', async ({ page }) => {
+    test.fail();
+    await ENABLE_SCROLL_RESTORATION(page);
+    await page.goto(url(PORT.app, '/no-such-page'));
+    await page.getByRole('link', { name: 'Prometheus' }).click();
+    await expect(page.locator('main[data-route="home"]')).toBeVisible();
+  });
+});
+
+unguarded(
+  'NIT-B evidence: the flipped bundle writes sessionStorage, read back after the real unload',
+  async ({ page }) => {
+    const reported = await installStorageTrap(page);
+    const seen = await ENABLE_SCROLL_RESTORATION(page);
+    await page.goto(url(PORT.app, '/no-such-page'));
+    await page.getByRole('link', { name: 'Prometheus' }).click();
+    await expect(page.locator('main[data-route="home"]')).toBeVisible();
+    expect(seen.flips, 'exactly one router option in the shipped chunk').toBe(1);
+    const state = await unloadAndReadClientState(page, reported);
+    expect(state.sessionStorage).toBeGreaterThanOrEqual(1);
+  },
+);

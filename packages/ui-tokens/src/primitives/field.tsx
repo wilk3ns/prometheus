@@ -210,6 +210,11 @@ export interface ConsentCheckboxProps extends Omit<
  * `vault.consent.art9_health_upload`; ENG-T7 1.1 item 2, legal/01 VÕS § 53(4) p 7¹): never pre-ticked by construction. It holds its own
  * state, which starts `false` on every mount; no prop can set it (a server draft or a "remembered" flag cannot render it ticked), and
  * `autocomplete="off"` keeps the browser from restoring a tick on reload or back/forward. The label is the verbatim copy key text.
+ *
+ * Re-consent (R2 NIT-C): there is no reset prop on purpose. When the terms the person consented to change under them (a 409
+ * `PRICE_CHANGED` re-confirm, a new quote), the surface remounts the box with a new `key` (e.g. `key={quote.version}`), which starts it
+ * unticked again, and clears its own copy of the answer in the same render. Never keep the old box mounted next to a reset parent state:
+ * the tick on screen and the state the parent submits would diverge.
  */
 export function ConsentCheckbox({
   onChange,

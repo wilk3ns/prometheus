@@ -109,32 +109,46 @@ interface DirectoryKeys {
 }
 
 /**
- * Reads what the current document recorded, then forces a real unload and re-reads the origin from a fresh document in the same tab.
- * Leaves the page on the storage probe document of the origin it was on.
+ * Reads what the current document recorded, then forces a real unload and re-reads each origin from a fresh document in the same tab
+ * (`origins` defaults to the current page's; NIT-A: the guard passes every origin the test visited, so a property-assignment write to an
+ * earlier origin, which bypasses the `setItem` trap, is still read back). Counts are summed over the origins. Leaves the page on the
+ * storage probe document of the last origin read.
  */
 export async function unloadAndReadClientState(
   page: Page,
   reported: readonly string[],
+  origins: readonly string[] = [],
 ): Promise<ClientState> {
-  const origin = new URL(page.url()).origin;
+  const current = new URL(page.url()).origin;
   const live = await page.evaluate(() => window.__storageWrites ?? []);
   await page.goto('about:blank'); // pagehide, visibilitychange and unload handlers run here
   // snapshot now: the probe document's own reads below go through the same trap
   const unloadReported = [...reported];
-  await page.goto(`${origin}${STORAGE_PROBE_PATH}`);
-  const stored = await page.evaluate(async () => {
-    const directory = (await navigator.storage.getDirectory()) as unknown as DirectoryKeys;
-    let opfsEntries = 0;
-    for await (const name of directory.keys()) if (name !== '') opfsEntries += 1;
-    return {
-      localStorage: window.localStorage.length,
-      sessionStorage: window.sessionStorage.length,
-      indexedDB: (await window.indexedDB.databases()).length,
-      caches: (await window.caches.keys()).length,
-      opfsEntries,
-      serviceWorkers: (await navigator.serviceWorker.getRegistrations()).length,
-    };
-  });
+  const total = {
+    localStorage: 0,
+    sessionStorage: 0,
+    indexedDB: 0,
+    caches: 0,
+    opfsEntries: 0,
+    serviceWorkers: 0,
+  };
+  for (const origin of [...new Set([...origins, current])]) {
+    await page.goto(`${origin}${STORAGE_PROBE_PATH}`);
+    const stored = await page.evaluate(async () => {
+      const directory = (await navigator.storage.getDirectory()) as unknown as DirectoryKeys;
+      let opfsEntries = 0;
+      for await (const name of directory.keys()) if (name !== '') opfsEntries += 1;
+      return {
+        localStorage: window.localStorage.length,
+        sessionStorage: window.sessionStorage.length,
+        indexedDB: (await window.indexedDB.databases()).length,
+        caches: (await window.caches.keys()).length,
+        opfsEntries,
+        serviceWorkers: (await navigator.serviceWorker.getRegistrations()).length,
+      };
+    });
+    for (const key of Object.keys(total) as (keyof typeof total)[]) total[key] += stored[key];
+  }
   const cookies = (await page.context().cookies()).map((c) => `${c.name}@${c.domain}`);
-  return { writes: [...new Set([...live, ...unloadReported])], ...stored, cookies };
+  return { writes: [...new Set([...live, ...unloadReported])], ...total, cookies };
 }

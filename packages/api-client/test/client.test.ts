@@ -8,6 +8,7 @@ import {
   createApiClient,
   failureView,
   priceChangeOf,
+  type ApiPath,
 } from '../src/index.js';
 
 // the page origin of the test environment (happy-dom): an `origin` override that differs from it is refused (NIT-4)
@@ -53,7 +54,7 @@ describe('same-origin only (ADR-S-T7-10)', () => {
     const { impl, calls } = fakeFetch();
     const client = createApiClient({ origin: ORIGIN, fetch: impl });
     expect(() => assertApiPath(path)).toThrow(TypeError);
-    await expect(client.get(path)).rejects.toThrow(TypeError);
+    await expect(client.get(path as ApiPath)).rejects.toThrow(TypeError);
     expect(calls).toHaveLength(0);
   });
 
@@ -75,7 +76,7 @@ describe('same-origin only (ADR-S-T7-10)', () => {
     const { impl, calls } = fakeFetch();
     const client = createApiClient({ origin: ORIGIN, fetch: impl });
     expect(() => assertApiPath(path)).toThrow(TypeError);
-    await expect(client.post(path, { amount: 1 })).rejects.toThrow(TypeError);
+    await expect(client.post(path as ApiPath, { amount: 1 })).rejects.toThrow(TypeError);
     expect(calls).toHaveLength(0);
   });
 
@@ -107,7 +108,7 @@ describe('same-origin only (ADR-S-T7-10)', () => {
   it('sends same-origin credentials, refuses redirects and accepts JSON', async () => {
     const { impl, calls } = fakeFetch(json(200, { ok: true }));
     const client = createApiClient({ origin: ORIGIN, fetch: impl });
-    await expect(client.get('/api/v1/me?x=1')).resolves.toEqual({ ok: true });
+    await expect(client.get(apiPath`/api/v1/me?x=1`)).resolves.toEqual({ ok: true });
     expect(calls[0]?.[0]).toBe(`${ORIGIN}/api/v1/me?x=1`);
     expect(calls[0]?.[1]).toMatchObject({
       method: 'GET',
@@ -136,6 +137,46 @@ describe('apiPath: the one way to put a runtime value into an API path (HIGH-2)'
   it('checks the literal parts too', () => {
     expect(() => apiPath`/api/v2/${'x'}`).toThrow(TypeError);
     expect(() => apiPath`/api/v1/../admin/${'x'}`).toThrow(TypeError);
+    expect(() => apiPath`/api/v1/a#b`).toThrow(TypeError);
+    expect(() => apiPath`/api/v1/a?x=${'1'}?y`).toThrow(TypeError);
+  });
+});
+
+// R2 MED-B: a `?` that a once-decoded route param (`%3F` -> `?`) carries into an untagged template moved the authenticated mutation to
+// the parent resource (`/x?/withdraw` is `/x` with the query `?/withdraw`). Now the runtime refuses that shape and the type refuses the
+// untagged template.
+describe('a value that breaks out of its segment with `?` (MED-B)', () => {
+  const id = 'x?';
+  // eslint-disable-next-line no-restricted-syntax -- the MED-B attack shape itself, built on purpose
+  const injected = `/api/v1/applications/${id}/withdraw`;
+
+  it('is refused at runtime before any request leaves', async () => {
+    const { impl, calls } = fakeFetch();
+    const client = createApiClient({ origin: ORIGIN, fetch: impl });
+    expect(() => assertApiPath(injected)).toThrow(TypeError);
+    expect(() => assertApiPath('/api/v1/a?b?c')).toThrow(TypeError);
+    await expect(client.post(injected as ApiPath, {})).rejects.toThrow(TypeError);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('failing control: the browser really sends it to the parent resource', () => {
+    const url = new URL(injected, ORIGIN);
+    expect(url.pathname).toBe('/api/v1/applications/x');
+    expect(url.search).toBe('?/withdraw');
+  });
+
+  it('is encoded into its own segment by apiPath', () => {
+    expect(apiPath`/api/v1/applications/${id}/withdraw`).toBe('/api/v1/applications/x%3F/withdraw');
+  });
+
+  it('is a type error without apiPath (an untagged path is not an ApiPath)', () => {
+    const client = createApiClient({ origin: ORIGIN, fetch: fakeFetch().impl });
+    /* eslint-disable no-restricted-syntax -- these compile-time controls need the banned shapes */
+    // @ts-expect-error a plain string (untagged template, String.raw, concat) is not an ApiPath
+    void client.post(`/api/v1/applications/${id}/withdraw`, {}).catch(() => undefined);
+    // @ts-expect-error String.raw yields a plain string as well
+    void client.get(String.raw`/api/v1/applications/${id}`).catch(() => undefined);
+    /* eslint-enable no-restricted-syntax */
   });
 });
 
@@ -151,9 +192,9 @@ describe('in-memory access token (ADR-S-T7-07)', () => {
     const token = createAccessTokenHolder();
     const { impl, calls } = fakeFetch(json(200, {}), json(200, {}));
     const client = createApiClient({ origin: ORIGIN, fetch: impl, token });
-    await client.get('/api/v1/me');
+    await client.get(apiPath`/api/v1/me`);
     token.set('at-1');
-    await client.get('/api/v1/me');
+    await client.get(apiPath`/api/v1/me`);
     expect(headerOf(calls[0], 'authorization')).toBeUndefined();
     expect(headerOf(calls[1], 'authorization')).toBe('Bearer at-1');
   });
@@ -173,7 +214,10 @@ describe('in-memory access token (ADR-S-T7-07)', () => {
       json(200, { n: 2 }),
     );
     const client = createApiClient({ origin: ORIGIN, fetch: impl, token, refresh });
-    const results = await Promise.all([client.get('/api/v1/a'), client.post('/api/v1/b', { x: 1 })]);
+    const results = await Promise.all([
+      client.get(apiPath`/api/v1/a`),
+      client.post(apiPath`/api/v1/b`, { x: 1 }),
+    ]);
     expect(refresh).toHaveBeenCalledTimes(1);
     expect(results).toEqual([{ n: 1 }, { n: 2 }]);
     expect(headerOf(calls[2], 'authorization')).toBe('Bearer fresh');
@@ -193,7 +237,7 @@ describe('in-memory access token (ADR-S-T7-07)', () => {
       json(200, { ok: true }),
     );
     const client = createApiClient({ origin: ORIGIN, fetch: impl, token, refresh });
-    await expect(client.get('/api/v1/me')).resolves.toEqual({ ok: true });
+    await expect(client.get(apiPath`/api/v1/me`)).resolves.toEqual({ ok: true });
     expect(refresh).not.toHaveBeenCalled();
     expect(headerOf(calls[0], 'authorization')).toBe('Bearer stale');
     expect(headerOf(calls[1], 'authorization')).toBe('Bearer fresh');
@@ -202,7 +246,10 @@ describe('in-memory access token (ADR-S-T7-07)', () => {
   it('surfaces the 401 when the refresh fails, without a second replay', async () => {
     const { impl, calls } = fakeFetch(json(401, { code: 'UNAUTHENTICATED', status: 401, trace_id: 't' }));
     const client = createApiClient({ origin: ORIGIN, fetch: impl, refresh: () => Promise.resolve(false) });
-    await expect(client.get('/api/v1/me')).rejects.toMatchObject({ code: 'UNAUTHENTICATED', status: 401 });
+    await expect(client.get(apiPath`/api/v1/me`)).rejects.toMatchObject({
+      code: 'UNAUTHENTICATED',
+      status: 401,
+    });
     expect(calls).toHaveLength(1);
   });
 });
@@ -219,7 +266,7 @@ describe('RFC 9457 problems', () => {
     };
     const { impl } = fakeFetch(json(422, problem, { 'retry-after': '7' }));
     const client = createApiClient({ origin: ORIGIN, fetch: impl });
-    const error = await client.post('/api/v1/x', {}).catch((e: unknown) => e);
+    const error = await client.post(apiPath`/api/v1/x`, {}).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ApiProblemError);
     const p = error as ApiProblemError;
     expect(p.problem).toMatchObject({ code: 'VALIDATION_FAILED', status: 422, trace_id: 'tr-1' });
@@ -235,7 +282,7 @@ describe('RFC 9457 problems', () => {
   it('turns a non-problem error body (an edge HTML page) into a synthetic problem by status', async () => {
     const { impl } = fakeFetch(new Response('<html>bad gateway</html>', { status: 404 }));
     const client = createApiClient({ origin: ORIGIN, fetch: impl });
-    await expect(client.get('/api/v1/x')).rejects.toMatchObject({
+    await expect(client.get(apiPath`/api/v1/x`)).rejects.toMatchObject({
       problem: { code: 'NOT_FOUND', status: 404, type: 'about:blank' },
     });
   });
@@ -245,18 +292,18 @@ describe('RFC 9457 problems', () => {
       new Response('<html/>', { status: 200, headers: { 'content-type': 'text/html' } }),
     );
     const client = createApiClient({ origin: ORIGIN, fetch: impl });
-    await expect(client.get('/api/v1/x')).rejects.toMatchObject({ kind: 'malformed' });
+    await expect(client.get(apiPath`/api/v1/x`)).rejects.toMatchObject({ kind: 'malformed' });
   });
 
   it('returns undefined for 204 and runs the caller parser on a body', async () => {
     const { impl } = fakeFetch(new Response(null, { status: 204 }), json(200, { id: 'a' }));
     const client = createApiClient({ origin: ORIGIN, fetch: impl });
-    await expect(client.post('/api/v1/feedback/dismiss', { prompt: 'p' })).resolves.toBeUndefined();
+    await expect(client.post(apiPath`/api/v1/feedback/dismiss`, { prompt: 'p' })).resolves.toBeUndefined();
     const parse = vi.fn((data: unknown) => {
       if (typeof data !== 'object' || data === null || !('id' in data)) throw new Error('shape');
       return data as { id: string };
     });
-    await expect(client.get('/api/v1/feedback/a', { parse })).resolves.toEqual({ id: 'a' });
+    await expect(client.get(apiPath`/api/v1/feedback/a`, { parse })).resolves.toEqual({ id: 'a' });
     expect(parse).toHaveBeenCalledOnce();
   });
 });
@@ -277,7 +324,7 @@ describe('409 PRICE_CHANGED (ADR-S-T7-04)', () => {
       }),
     );
     const client = createApiClient({ origin: ORIGIN, fetch: impl });
-    const error = await client.post('/api/v1/checkout/sessions', {}).catch((e: unknown) => e);
+    const error = await client.post(apiPath`/api/v1/checkout/sessions`, {}).catch((e: unknown) => e);
     expect(priceChangeOf(error)).toEqual({
       newTotals: { total_cents: 24900, currency: 'EUR' },
       newPricedSha256: sha,
@@ -313,21 +360,21 @@ describe('retry, timeout and abort', () => {
       json(200, { ok: 1 }),
     );
     const client = createApiClient({ origin: ORIGIN, fetch: impl, retryDelaysMs: [1, 1] });
-    await expect(client.get('/api/v1/x')).resolves.toEqual({ ok: 1 });
+    await expect(client.get(apiPath`/api/v1/x`)).resolves.toEqual({ ok: 1 });
     expect(calls).toHaveLength(3);
   });
 
   it.each(['POST', 'PUT', 'PATCH', 'DELETE'] as const)('never replays a %s', async (method) => {
     const { impl, calls } = fakeFetch(json(503, { code: 'SERVICE_UNAVAILABLE', status: 503 }));
     const client = createApiClient({ origin: ORIGIN, fetch: impl, retryDelaysMs: [1, 1] });
-    await expect(client.request(method, '/api/v1/x', {})).rejects.toMatchObject({ status: 503 });
+    await expect(client.request(method, apiPath`/api/v1/x`, {})).rejects.toMatchObject({ status: 503 });
     expect(calls).toHaveLength(1);
   });
 
   it('stops after the configured retries and surfaces the last failure', async () => {
     const { impl, calls } = fakeFetch(new TypeError('a'), new TypeError('b'), new TypeError('c'));
     const client = createApiClient({ origin: ORIGIN, fetch: impl, retryDelaysMs: [1, 1] });
-    await expect(client.get('/api/v1/x')).rejects.toMatchObject({ kind: 'network' });
+    await expect(client.get(apiPath`/api/v1/x`)).rejects.toMatchObject({ kind: 'network' });
     expect(calls).toHaveLength(3);
   });
 
@@ -338,7 +385,7 @@ describe('retry, timeout and abort', () => {
       });
     const { impl } = fakeFetch(hang);
     const client = createApiClient({ origin: ORIGIN, fetch: impl, timeoutMs: 5 });
-    await expect(client.post('/api/v1/x', {})).rejects.toMatchObject({ kind: 'timeout' });
+    await expect(client.post(apiPath`/api/v1/x`, {})).rejects.toMatchObject({ kind: 'timeout' });
   });
 
   it('reports the caller abort as `aborted` and does not retry it', async () => {
@@ -350,7 +397,7 @@ describe('retry, timeout and abort', () => {
       });
     const { impl, calls } = fakeFetch(hang);
     const client = createApiClient({ origin: ORIGIN, fetch: impl, retryDelaysMs: [1, 1] });
-    await expect(client.get('/api/v1/x', { signal: controller.signal })).rejects.toMatchObject({
+    await expect(client.get(apiPath`/api/v1/x`, { signal: controller.signal })).rejects.toMatchObject({
       kind: 'aborted',
     });
     expect(calls).toHaveLength(1);
@@ -359,7 +406,7 @@ describe('retry, timeout and abort', () => {
   it('sends the Idempotency-Key and extra headers it is given', async () => {
     const { impl, calls } = fakeFetch(json(201, { id: 'x' }));
     const client = createApiClient({ origin: ORIGIN, fetch: impl, headers: () => ({ 'x-ptn': 'nonce' }) });
-    await client.post('/api/v1/x', { a: 1 }, { idempotencyKey: 'k-1' });
+    await client.post(apiPath`/api/v1/x`, { a: 1 }, { idempotencyKey: 'k-1' });
     expect(headerOf(calls[0], 'idempotency-key')).toBe('k-1');
     expect(headerOf(calls[0], 'x-ptn')).toBe('nonce');
     expect(headerOf(calls[0], 'content-type')).toBe('application/json');

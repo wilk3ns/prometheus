@@ -1,0 +1,9 @@
+---
+import type { UiLocale } from '@prometheus/ui-tokens/primitives';
+import TokenPage from '../../../components/TokenPage.astro';
+import { localeStaticPaths } from '../../../routing';
+
+export const getStaticPaths = localeStaticPaths;
+---
+
+<TokenPage locale={Astro.params.locale as UiLocale} view="mute" />

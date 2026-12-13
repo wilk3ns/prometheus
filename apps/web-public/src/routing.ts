@@ -1,0 +1,48 @@
+import { UI_LOCALES, type UiLocale } from '@prometheus/ui-tokens/primitives';
+
+/**
+ * Public-site routing (M-A1): every page lives under `/{locale}/`. `az` is the default market (marketing/04 §1.1 "Default for AZ"): the
+ * bare root redirects there, and it is the `x-default` alternate. Paths always end in `/` (Astro `build.format: 'directory'`).
+ */
+export const DEFAULT_LOCALE: UiLocale = 'az';
+
+/** The locale-independent part of every prerendered page, as served under `/{locale}`. */
+export const PAGES = {
+  home: '/',
+  terms: '/terms/',
+  privacy: '/privacy/',
+  refundPolicy: '/refund-policy/',
+  imprint: '/legal/imprint/',
+  unsubscribe: '/unsubscribe/',
+  mute: '/reminders/mute/',
+} as const;
+export type PageId = keyof typeof PAGES;
+
+export const localePath = (locale: UiLocale, page: PageId): string => `/${locale}${PAGES[page]}`;
+
+/** `getStaticPaths` for every `[locale]` page. */
+export const localeStaticPaths = () => UI_LOCALES.map((locale) => ({ params: { locale } }));
+
+export interface Alternate {
+  readonly hreflang: UiLocale | 'x-default';
+  readonly href: string;
+}
+
+/** Absolute `hreflang` alternates of one page (Google requires absolute URLs and a self-reference). */
+export function alternates(site: URL, page: PageId): readonly Alternate[] {
+  return [
+    ...UI_LOCALES.map((locale) => ({ hreflang: locale, href: new URL(localePath(locale, page), site).href })),
+    { hreflang: 'x-default', href: new URL(localePath(DEFAULT_LOCALE, page), site).href },
+  ];
+}
+
+/**
+ * Entry points into the student app (`app.` origin, M-B1). The app owns these routes; web-public only links to them. `intake=chat` asks
+ * the app to open the silent chat instead of the voice call (marketing/04 §1.2 secondary action).
+ */
+export function appHref(appOrigin: string, locale: UiLocale, entry: 'start' | 'chat' | 'signIn'): string {
+  const url = new URL(entry === 'signIn' ? '/sign-in' : '/start', appOrigin);
+  url.searchParams.set('lang', locale);
+  if (entry === 'chat') url.searchParams.set('intake', 'chat');
+  return url.href;
+}

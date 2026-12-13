@@ -18,6 +18,15 @@ import type { AccessTokenHolder } from './token.js';
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
+declare const API_PATH_BRAND: unique symbol;
+
+/**
+ * A same-origin API path built by `apiPath` (R2 MED-B). `request()` and its helpers accept nothing else, so interpolating a runtime value
+ * into an API path any other way (an untagged template, `String.raw`, `.concat`, `+`) is a type error, not just a lint finding. The
+ * runtime still re-checks every path (`assertApiPath`), so a cast cannot smuggle one through either.
+ */
+export type ApiPath = string & { readonly [API_PATH_BRAND]: true };
+
 export interface ApiClientOptions {
   /**
    * Defaults to `location.origin`. Only for tests without a page origin (Node, happy-dom on `about:blank`): on a real page any value
@@ -53,15 +62,15 @@ export interface RequestOptions<T> {
 export interface ApiClient {
   request<T = unknown>(
     method: HttpMethod,
-    path: string,
+    path: ApiPath,
     body?: unknown,
     options?: RequestOptions<T>,
   ): Promise<T>;
-  get<T = unknown>(path: string, options?: RequestOptions<T>): Promise<T>;
-  post<T = unknown>(path: string, body?: unknown, options?: RequestOptions<T>): Promise<T>;
-  put<T = unknown>(path: string, body?: unknown, options?: RequestOptions<T>): Promise<T>;
-  patch<T = unknown>(path: string, body?: unknown, options?: RequestOptions<T>): Promise<T>;
-  delete<T = unknown>(path: string, options?: RequestOptions<T>): Promise<T>;
+  get<T = unknown>(path: ApiPath, options?: RequestOptions<T>): Promise<T>;
+  post<T = unknown>(path: ApiPath, body?: unknown, options?: RequestOptions<T>): Promise<T>;
+  put<T = unknown>(path: ApiPath, body?: unknown, options?: RequestOptions<T>): Promise<T>;
+  patch<T = unknown>(path: ApiPath, body?: unknown, options?: RequestOptions<T>): Promise<T>;
+  delete<T = unknown>(path: ApiPath, options?: RequestOptions<T>): Promise<T>;
 }
 
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -85,9 +94,13 @@ const refuse = (path: string): never => {
  * send something other than what the caller wrote, so it is refused.
  */
 export function assertApiPath(path: string): void {
-  const pathname = path.split('?')[0] ?? '';
+  const [pathname = '', ...query] = path.split('?');
   if (
     !API_PATH.test(path) ||
+    // MED-B: a raw `?` or `/` after the query mark is a path a value broke out of (`/x?/withdraw` would reach `/x`); a real query value
+    // reaches the path only encoded, through `apiPath`
+    query.length > 1 ||
+    (query[0] ?? '').includes('/') ||
     pathname.includes('//') ||
     /(^|\/)\.{1,2}(\/|$)/.test(pathname) ||
     ENCODED_DOT_OR_SEPARATOR.test(pathname)
@@ -99,12 +112,15 @@ export function assertApiPath(path: string): void {
 }
 
 /**
- * Builds a parameterised API path: `apiPath\`/api/v1/applications/${id}/withdraw\``. Every interpolation is `encodeURIComponent`-ed;
- * one in the path part must be a whole, non-empty segment value that is not `.`/`..` and holds no `/` or `\\` (an id is never a path).
- * Interpolations after the `?` are encoded query values. The result is checked by `assertApiPath`. This is the only supported way to
- * put a route parameter or any other runtime value into an API path.
+ * Builds an API path, the only constructor of `ApiPath`: `apiPath\`/api/v1/applications/${id}/withdraw\`` (a constant path is
+ * `apiPath\`/api/v1/me\``). Every interpolation is `encodeURIComponent`-ed; one in the path part must be a whole, non-empty segment value
+ * that is not `.`/`..` and holds no `/` or `\\` (an id is never a path). Interpolations after the `?` are encoded query values. The
+ * literal parts may hold one `?` (the query mark) and never a `#`. The result is checked by `assertApiPath`.
  */
-export function apiPath(strings: TemplateStringsArray, ...values: readonly (string | number)[]): string {
+export function apiPath(strings: TemplateStringsArray, ...values: readonly (string | number)[]): ApiPath {
+  const literal = strings.join('');
+  if (literal.includes('#') || literal.split('?').length > 2)
+    throw new TypeError(`not an API path template: ${literal.slice(0, 80)}`);
   let out = strings[0] ?? '';
   values.forEach((value, i) => {
     const text = String(value);
@@ -119,7 +135,7 @@ export function apiPath(strings: TemplateStringsArray, ...values: readonly (stri
     out += encoded + (strings[i + 1] ?? '');
   });
   assertApiPath(out);
-  return out;
+  return out as ApiPath;
 }
 
 interface Answer {
@@ -229,7 +245,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
 
   async function request<T>(
     method: HttpMethod,
-    path: string,
+    path: ApiPath,
     body?: unknown,
     req: RequestOptions<T> = {},
   ): Promise<T> {

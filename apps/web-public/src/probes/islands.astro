@@ -5,7 +5,7 @@ import Base from '../layouts/Base.astro';
 import { HydrationProbe } from './HydrationProbe';
 ---
 
-<Base lang="az">
+<Base locale="az" page="home" title="P-2 probe" noindex>
   <HydrationProbe client:load name="load" />
   <HydrationProbe client:idle name="idle" />
   <HydrationProbe client:visible name="visible" />

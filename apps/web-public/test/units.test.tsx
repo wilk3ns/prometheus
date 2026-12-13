@@ -1,0 +1,153 @@
+import { render } from '@testing-library/preact';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { inline, plainText, safeHttpsHref, unwrapStrong } from '../src/content/inline.js';
+import { takeFragmentToken } from '../src/islands/fragment-token.js';
+import { alternates, appHref, localePath } from '../src/routing.js';
+import { watchEngagement } from '../src/scripts/engagement.js';
+
+describe('inline Markdown of verbatim lines', () => {
+  it('renders strong, em, mono and https links as elements, never as HTML', () => {
+    const { container } = render(
+      <p>{inline('**0% komissiya** — `2,500 AZN` *Studienkolleg* `https://komisjon.ee` <img src=x>')}</p>,
+    );
+    expect(container.querySelector('strong')?.textContent).toBe('0% komissiya');
+    expect(container.querySelector('em')?.textContent).toBe('Studienkolleg');
+    expect(container.querySelector('span[data-mono]')?.textContent).toBe('2,500 AZN');
+    const link = container.querySelector('a');
+    expect(link?.getAttribute('href')).toBe('https://komisjon.ee/');
+    expect(link?.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.textContent).toContain('<img src=x>');
+  });
+
+  it('nests a code span inside bold, as marketing/04 §1.4 writes it', () => {
+    const { container } = render(<p>{inline('**avg €249 · `≈ 468 AZN`, VAT**')}</p>);
+    expect(container.querySelector('strong span[data-mono]')?.textContent).toBe('≈ 468 AZN');
+  });
+
+  it('refuses non-https hrefs and strips markers for plain text', () => {
+    expect(safeHttpsHref('javascript:alert(1)')).toBeNull();
+    expect(safeHttpsHref('http://ttja.ee')).toBeNull();
+    expect(plainText('**prometheus.**')).toBe('prometheus.');
+    expect(unwrapStrong('**Question?**')).toBe('Question?');
+    expect(unwrapStrong('**a** and **b**')).toBe('**a** and **b**');
+  });
+});
+
+describe('routing', () => {
+  it('builds locale paths, absolute hreflang alternates and x-default = az', () => {
+    expect(localePath('ru', 'imprint')).toBe('/ru/legal/imprint/');
+    expect(alternates(new URL('https://prometheusedu.eu'), 'terms')).toEqual([
+      { hreflang: 'az', href: 'https://prometheusedu.eu/az/terms/' },
+      { hreflang: 'ru', href: 'https://prometheusedu.eu/ru/terms/' },
+      { hreflang: 'en', href: 'https://prometheusedu.eu/en/terms/' },
+      { hreflang: 'x-default', href: 'https://prometheusedu.eu/az/terms/' },
+    ]);
+  });
+
+  it('links into the app origin with the locale', () => {
+    expect(appHref('https://app.prometheusedu.eu', 'az', 'chat')).toBe(
+      'https://app.prometheusedu.eu/start?lang=az&intake=chat',
+    );
+    expect(appHref('https://app.prometheusedu.eu', 'en', 'signIn')).toBe(
+      'https://app.prometheusedu.eu/sign-in?lang=en',
+    );
+  });
+});
+
+describe('fragment token', () => {
+  const at = (hash: string) => {
+    const replaceState = vi.fn();
+    return {
+      loc: { hash, pathname: '/en/reminders/mute/', search: '' },
+      hist: { replaceState, state: null },
+      replaceState,
+    };
+  };
+
+  it('reads the token once and scrubs the fragment from the address bar', () => {
+    const { loc, hist, replaceState } = at('#m=eyJhIjoiMSJ9.c2ln');
+    expect(takeFragmentToken('m', loc, hist)).toEqual({ kind: 'token', token: 'eyJhIjoiMSJ9.c2ln' });
+    expect(replaceState).toHaveBeenCalledWith(null, '', '/en/reminders/mute/');
+  });
+
+  it('reports a missing or malformed token without keeping it', () => {
+    expect(takeFragmentToken('m', at('').loc, at('').hist)).toEqual({ kind: 'missing' });
+    const other = at('#u=abc.def');
+    expect(takeFragmentToken('m', other.loc, other.hist)).toEqual({ kind: 'missing' });
+    expect(other.replaceState).toHaveBeenCalled();
+    for (const bad of ['#m=../x', '#m=abc', `#m=${'a'.repeat(250)}.${'b'.repeat(10)}`, '#m=a.b.c'])
+      expect(takeFragmentToken('m', at(bad).loc, at(bad).hist)).toEqual({ kind: 'invalid' });
+  });
+});
+
+describe('landing_engaged_10s (docs/12 AET)', () => {
+  let clock = 0;
+  let visible = true;
+  const doc = {
+    get visibilityState() {
+      return visible ? 'visible' : 'hidden';
+    },
+    addEventListener: document.addEventListener.bind(document),
+    removeEventListener: document.removeEventListener.bind(document),
+  } as unknown as Document;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    clock = 0;
+    visible = true;
+  });
+  afterEach(() => vi.useRealTimers());
+
+  const run = (ms: number) => {
+    for (let i = 0; i < ms / 1000; i += 1) {
+      clock += 1000;
+      vi.advanceTimersByTime(1000);
+    }
+  };
+  const start = () => {
+    const onEngaged = vi.fn();
+    const stop = watchEngagement({ onEngaged, now: () => clock, doc });
+    return { onEngaged, stop };
+  };
+
+  it('fires once after 10 s of visible, active dwell', () => {
+    const { onEngaged } = start();
+    run(9000);
+    expect(onEngaged).not.toHaveBeenCalled();
+    run(1000);
+    expect(onEngaged).toHaveBeenCalledTimes(1);
+    run(30_000);
+    expect(onEngaged).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not count hidden time', () => {
+    const { onEngaged } = start();
+    run(5000);
+    visible = false;
+    run(60_000);
+    expect(onEngaged).not.toHaveBeenCalled();
+    visible = true;
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('pointerdown'));
+    run(5000);
+    expect(onEngaged).toHaveBeenCalledTimes(1);
+  });
+
+  it('an idle reader stops accruing: with a 20 s threshold only 15 s count until they interact', () => {
+    const onEngaged = vi.fn();
+    watchEngagement({ onEngaged, now: () => clock, doc, thresholdMs: 20_000 });
+    run(60_000);
+    expect(onEngaged).not.toHaveBeenCalled();
+    window.dispatchEvent(new Event('keydown'));
+    run(5000);
+    expect(onEngaged).toHaveBeenCalledTimes(1);
+  });
+
+  it('stop() removes the timer and the listeners', () => {
+    const { onEngaged, stop } = start();
+    stop();
+    run(20_000);
+    expect(onEngaged).not.toHaveBeenCalled();
+  });
+});

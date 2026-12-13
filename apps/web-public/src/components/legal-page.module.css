@@ -1,0 +1,25 @@
+.page {
+  display: grid;
+  gap: 40px;
+  padding-block: 40px var(--band-pad-mobile);
+}
+
+.title {
+  margin: 0;
+  font-size: var(--text-h1);
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: -0.03em;
+  overflow-wrap: anywhere;
+  hyphens: auto;
+}
+
+@media (width > 760px) {
+  .page {
+    padding-block: 64px var(--band-pad);
+  }
+
+  .title {
+    font-size: var(--text-display);
+  }
+}

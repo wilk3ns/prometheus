@@ -1,4 +1,4 @@
-import type { ApiClient } from '@prometheus/api-client';
+import { apiPath, type ApiClient } from '@prometheus/api-client';
 import type {
   DismissFeedbackRequest,
   FeedbackEligibilityRequest,
@@ -40,12 +40,12 @@ export function parseEligibility(data: unknown): FeedbackEligibilityResponse {
 export function whisperApi(client: ApiClient): WhisperApi {
   return {
     eligibility: (req, signal) =>
-      client.post('/api/v1/feedback/eligibility', req, { signal, parse: parseEligibility }),
+      client.post(apiPath`/api/v1/feedback/eligibility`, req, { signal, parse: parseEligibility }),
     submit: async (req) => {
-      await client.post('/api/v1/feedback', req);
+      await client.post(apiPath`/api/v1/feedback`, req);
     },
     dismiss: async (req) => {
-      await client.post('/api/v1/feedback/dismiss', req);
+      await client.post(apiPath`/api/v1/feedback/dismiss`, req);
     },
   };
 }
@@ -62,8 +62,8 @@ export interface ParentPulseApi {
 export function parentPulseApi(client: ApiClient, payToken: () => string): ParentPulseApi {
   return {
     submit: async (req) => {
-      await client.post('/api/v1/feedback/parent/start', { token: payToken() });
-      await client.post('/api/v1/feedback/parent', req);
+      await client.post(apiPath`/api/v1/feedback/parent/start`, { token: payToken() });
+      await client.post(apiPath`/api/v1/feedback/parent`, req);
     },
   };
 }

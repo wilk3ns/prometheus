@@ -110,6 +110,8 @@ describe('API paths are built with apiPath (R2 HIGH-2, ADR-S-T7-10)', () => {
   it.each([
     'export const p = (id: string) => `/api/v1/applications/${id}/withdraw`;',
     'export const p = (id: string) => "/api/v1/applications/" + id;',
+    // MED-B: any tag other than apiPath is no exemption
+    'export const p = (id: string) => String.raw`/api/v1/applications/${id}/withdraw`;',
   ])('bans `%s`', async (code) => {
     expect(await ruleIds(code, 'apps/web-app/src/locale.ts')).toContain('no-restricted-syntax');
   });

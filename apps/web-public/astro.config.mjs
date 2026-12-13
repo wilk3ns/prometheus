@@ -11,6 +11,8 @@ import { cspInlineHashGate } from './csp/inline-hashes.mjs';
 const probes = process.env['WEB_PUBLIC_PROBES'] === '1';
 
 export default defineConfig({
+  // absolute canonical + hreflang URLs (src/routing.ts); the local edge (M-D1) builds with its own origin
+  site: process.env['PUBLIC_SITE_ORIGIN'] ?? 'https://prometheusedu.eu',
   // P-2 (ADR-S-T7-09): the CSP island probe page exists only in a probe build, which writes to dist-probe/ and never to dist/.
   outDir: probes ? './dist-probe' : './dist',
   integrations: [

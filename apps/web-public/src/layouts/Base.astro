@@ -1,33 +1,51 @@
 ---
+// The document shell of every public page: html[lang] drives the script switch (base.css, ADR-11.2), the active face is preloaded
+// (ADR-S-T7-06), hreflang alternates + canonical are absolute (Astro `site`), and nothing here runs script. The CSP is the edge's
+// (`script-src 'self'; style-src 'self'`, ADR-S-T7-09): no inline style or script is ever emitted (csp/inline-hashes.mjs gate).
 import '@prometheus/ui-tokens/css';
 import '@prometheus/ui-tokens/fonts';
+import { FONT_PRELOADS } from '@prometheus/ui-tokens/font-preloads';
 import favicon from '@prometheus/ui-tokens/logos/prometheus-favicon.svg?url';
-import wordmark from '@prometheus/ui-tokens/logos/prometheus-wordmark-light.svg?url';
+import type { UiLocale } from '@prometheus/ui-tokens/primitives';
+import SiteFooter from '../components/SiteFooter.astro';
+import SiteHeader from '../components/SiteHeader.astro';
+import { UI } from '../content/ui';
+import { alternates, localePath, type PageId } from '../routing';
 import styles from './base.module.css';
 
 interface Props {
-  lang: 'az' | 'ru' | 'en';
+  readonly locale: UiLocale;
+  readonly page: PageId;
+  readonly title: string;
+  readonly description?: string;
+  /** Pages that must stay out of search results (token landing views, legal pages without their text yet). */
+  readonly noindex?: boolean;
 }
 
-const { lang } = Astro.props;
+const { locale, page, title, description, noindex = false } = Astro.props;
+const site = Astro.site ?? new URL('https://prometheusedu.eu');
+const canonical = new URL(localePath(locale, page), site).href;
 ---
 
 <!doctype html>
-<html lang={lang}>
+<html lang={locale}>
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    {description !== undefined && <meta name="description" content={description} />}
+    {noindex && <meta name="robots" content="noindex" />}
+    <link rel="canonical" href={canonical} />
+    {alternates(site, page).map((alt) => <link rel="alternate" hreflang={alt.hreflang} href={alt.href} />)}
+    {FONT_PRELOADS[locale].map((href) => <link rel="preload" href={href} as="font" type="font/woff2" crossorigin />)}
     <link rel="icon" type="image/svg+xml" href={favicon} />
-    <title>Prometheus</title>
   </head>
-  <body>
-    <header class={styles.header}>
-      <a class={styles.wordmark} href="/">
-        <img src={wordmark} alt="Prometheus" width="112" height="24" />
-      </a>
-    </header>
-    <main id="main" class={styles.main}>
+  <body class={styles.body}>
+    <a class={styles.skip} href="#main">{UI[locale].skipToContent}</a>
+    <SiteHeader locale={locale} page={page} />
+    <main id="main" tabindex="-1" class={styles.main}>
       <slot />
     </main>
+    <SiteFooter locale={locale} page={page} />
   </body>
 </html>

@@ -1,0 +1,9 @@
+---
+import type { UiLocale } from '@prometheus/ui-tokens/primitives';
+import LegalPage from '../../components/LegalPage.astro';
+import { localeStaticPaths } from '../../routing';
+
+export const getStaticPaths = localeStaticPaths;
+---
+
+<LegalPage locale={Astro.params.locale as UiLocale} document="privacy" />
