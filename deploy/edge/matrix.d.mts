@@ -1,0 +1,45 @@
+export type Profile = 'local' | 'prod';
+export type OriginKey = 'public' | 'pay' | 'app' | 'ops';
+
+export interface ApiRule {
+  upstream: 'core' | 'ops-api';
+  exact?: string[];
+  prefix?: string[];
+  exceptExact?: string[];
+  exceptPrefix?: string[];
+}
+
+export interface OriginEntry {
+  label: string;
+  subdomain: string;
+  root: string;
+  spa: boolean;
+  hashes: boolean;
+  referrerPolicy: string;
+  permissionsPolicy: string;
+  htmlCache: string;
+  robots: boolean;
+  api: ApiRule[];
+  ssr?: { prefix: string[] };
+  shell?: { match: string; file: string; assets: string[] };
+  immutableAssets: string[];
+}
+
+export interface InlineHashes {
+  'script-src': string[];
+  'style-src': string[];
+}
+
+export const ORIGIN_KEYS: readonly OriginKey[];
+export const DOMAIN: Record<Profile, string>;
+export const INLINE_HASHES_FILE: URL;
+export const MATRIX: Record<OriginKey, OriginEntry>;
+export const LOG_REDACT: { pattern: string; replacement: string };
+export function readInlineHashes(): InlineHashes;
+export function cspFor(
+  origin: OriginKey,
+  profile: Profile,
+  opts?: { blobOrigin?: string; hashes?: InlineHashes },
+): string;
+export function commonHeaders(profile: Profile): Record<string, string>;
+export function hostOf(origin: OriginKey, profile: Profile): string;

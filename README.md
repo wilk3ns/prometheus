@@ -153,6 +153,28 @@ not correctness; the step keeps a restored database from serving blueprints comp
 - **Rejection watch isolation (N-6).** Each source (step-up rejections, APPLY_ERROR closures, stuck urgent quarantines) and each row is isolated: a failing source logs `WIKI_REJECTION_WATCH_FAILED` (P2, with the source name), a poison row logs `WIKI_REJECTION_WATCH_ROW_FAILED`, and the others still run.
 - **Scrub-text scaling (N-7):** the linear-time guarantee of `scrubText` is a scaling ratio (4x input costs at most 8x time, best of 5), not a millisecond bound.
 
+## T7 M-D1: the local 4-origin edge (Caddy) and the e2e seed
+
+One Caddy container (`edge` service, compose profile `edge`, image pinned by digest) serves the four isolated origins over plain HTTP on
+`{,pay.,app.,ops.}prometheusedu.localhost:${EDGE_PORT:-7080}` (Chromium treats `*.localhost` as loopback and a secure context: probe E-1,
+`tests/e2e-web/specs/edge/e1-secure-context.spec.ts`). Nothing about the edge is hand-written Caddy: `deploy/edge/matrix.mjs` is the ONE file with the
+per-origin headers, CSP, API path allow-list and static roots; `deploy/edge/render-caddyfile.mjs` renders it to `deploy/edge/Caddyfile.local`
+(committed; a unit test fails when it drifts). T8's production edge renders the same matrix with `profile: 'prod'` (vendor CSP origins, HSTS, https).
+
+```text
+pnpm build                  # the edge mounts apps/web-public/dist/client, apps/web-app/dist, apps/web-ops/dist read-only
+pnpm edge:render            # after editing deploy/edge/matrix.mjs (pnpm edge:render --check verifies)
+pnpm edge:up / edge:down    # only the `edge` service of project prometheus; refuses a port something else holds
+pnpm e2e:edge               # 150 specs against throwaway upstream stubs (18787 / 18788 / 17111), then removes the edge
+pnpm e2e:seed               # scenario `student-matched` into a running local core (see scripts/edge/seed.ts)
+```
+
+Upstreams are host processes reached as `host.docker.internal`: the core on `CORE_HTTP_PORT` (8787), the ops-api on `OPS_API_HTTP_PORT` (8788), the
+web-public SSR node server (`node apps/web-public/dist/server/entry.mjs`, `PORT=7111`) on `WEB_PUBLIC_SSR_PORT`, used for `/{az,ru,en}/wiki/*` only.
+`/api/v1/admin/*` exists on ops. alone (-> ops-api); `/api/v1/dev/*` and `/api/v1/webhooks/*` are on no origin (fixtures and Stripe/ElevenLabs hit the core
+directly). `pay.` rewrites `/p/*` to the static shell `/pay/index.html` of web-public inside the edge: the token never reaches an upstream, and the
+access log writes `/p/[REDACTED]`.
+
 ## T6 M-C2b at a glance (migration 0022: crawler admin, `crawler.paused`, the step-up `clear_breaker`)
 
 - **Run once after pulling M-C2b:** `pnpm db:reset` (local profile), then `pnpm db:dev-roles`. `pnpm db:verify` also asserts (p) nobody holds DELETE / TRUNCATE on `wiki.crawl_run` and `ops_api_server` only reads it, (q) the 0017 `econ.clear_breaker(text,uuid)` is gone and the step-up form `clear_breaker(text,text,uuid,char)` is EXECUTE for `ops_api` alone, (r) `econ.wiki_spend_gate()` is EXECUTE for `wiki_writer` alone and the call-budget index and the crawl-run state trigger exist; the 0022 down restores 0021 byte for byte.

@@ -1,0 +1,171 @@
+// ENG-T7 M-D1 fitness: the edge matrix (deploy/edge/matrix.mjs), its rendering and the compose wiring, without Docker. The behaviour behind a real
+// Caddy is proved by `pnpm e2e:edge`; these controls keep the generated file honest and the invariants greppable.
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { MATRIX, ORIGIN_KEYS, cspFor, readInlineHashes } from '../../../deploy/edge/matrix.mjs';
+import { renderCaddyfile } from '../../../deploy/edge/render-caddyfile.mjs';
+
+const read = (path: string): string => readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8');
+const siteBlocks = (caddyfile: string): Map<string, string> => {
+  const blocks = new Map<string, string>();
+  for (const m of caddyfile.matchAll(/^(https?:\/\/[^\s{]+) \{\n([\s\S]*?)^\}/gm))
+    blocks.set(m[1] ?? '', m[2] ?? '');
+  return blocks;
+};
+const FAKE = { 'script-src': ["'sha256-AAAA'"], 'style-src': ["'sha256-BBBB'"] };
+
+describe('the committed local Caddyfile', () => {
+  it('is exactly what the matrix renders (run `pnpm edge:render` after editing matrix.mjs)', () => {
+    expect(read('deploy/edge/Caddyfile.local')).toBe(renderCaddyfile({ profile: 'local' }));
+  });
+
+  it('has one site per origin on plain http and never allows unsafe-inline / unsafe-eval', () => {
+    const file = renderCaddyfile({ profile: 'local' });
+    expect([...siteBlocks(file).keys()]).toEqual([
+      'http://prometheusedu.localhost',
+      'http://pay.prometheusedu.localhost',
+      'http://app.prometheusedu.localhost',
+      'http://ops.prometheusedu.localhost',
+    ]);
+    expect(file).not.toMatch(/unsafe-(inline|eval)/);
+    expect(file).not.toMatch(/Access-Control/i);
+  });
+});
+
+describe('CSP matrix (ADR-S-T7-09)', () => {
+  it('apex and pay. carry exactly the pinned Astro inline hashes (inline-hashes.json), app. and ops. carry none', () => {
+    const pinned = readInlineHashes();
+    for (const origin of ORIGIN_KEYS) {
+      const csp = cspFor(origin, 'local');
+      const hashed = origin === 'public' || origin === 'pay';
+      for (const hash of [...pinned['script-src'], ...pinned['style-src']])
+        expect(csp.includes(hash), `${origin} ${hash}`).toBe(hashed);
+    }
+  });
+
+  it('a changed pinned hash changes the policy of exactly the hashed origins (the header can never drift from the build gate)', () => {
+    expect(cspFor('public', 'local', { hashes: FAKE })).toContain(
+      "script-src 'self' 'sha256-AAAA'; style-src 'self' 'sha256-BBBB'",
+    );
+    expect(cspFor('pay', 'local', { hashes: FAKE })).toContain("'sha256-AAAA'");
+    expect(cspFor('app', 'local', { hashes: FAKE })).not.toContain('sha256');
+  });
+
+  it('local profile: no vendor origin, no wildcard, no scheme source, self-only connect/frame-ancestors none', () => {
+    for (const origin of ORIGIN_KEYS) {
+      const csp = cspFor(origin, 'local');
+      expect(csp, origin).not.toMatch(/https?:|wss?:|\*|data:|blob:/);
+      expect(csp).toContain("frame-ancestors 'none'");
+      expect(csp).toContain("connect-src 'self'");
+      expect(csp).not.toContain('upgrade-insecure-requests');
+    }
+  });
+
+  it('prod profile: vendor origins appear only where ADR-09 names them; ops. has none', () => {
+    const opts = { blobOrigin: 'https://blob.example.eu' };
+    expect(cspFor('pay', 'prod', opts)).toContain('https://js.stripe.com');
+    expect(cspFor('pay', 'prod', opts)).not.toContain('turnstile');
+    const app = cspFor('app', 'prod', opts);
+    for (const vendor of [
+      'https://js.stripe.com',
+      'https://challenges.cloudflare.com',
+      'https://api.elevenlabs.io',
+      'accounts.google.com',
+      'appleid',
+      'https://blob.example.eu',
+    ])
+      expect(app, vendor).toContain(vendor);
+    expect(cspFor('ops', 'prod', opts)).toBe(cspFor('ops', 'local').concat('; upgrade-insecure-requests'));
+    expect(cspFor('public', 'prod', opts)).not.toMatch(/https?:/);
+    expect(() => cspFor('app', 'prod')).toThrow(/blobOrigin/);
+  });
+});
+
+describe('rendered sites: isolation of the four origins (ADR-S-T7-10, -03)', () => {
+  const blocks = siteBlocks(renderCaddyfile({ profile: 'local' }));
+  const site = (sub: string): string => blocks.get(`http://${sub}prometheusedu.localhost`) ?? '';
+
+  it('/api/v1/admin is routed on ops. alone, and only to the ops-api upstream', () => {
+    expect(site('ops.')).toContain('/api/v1/admin/*');
+    for (const sub of ['', 'pay.', 'app.'])
+      expect(site(sub), sub).not.toMatch(/\/api\/v1\/admin(?!\/)|\/api\/v1\/admin\/\*/);
+    const opsApiHandle = /@api_ops_0 \{[\s\S]*?\}\n\thandle @api_ops_0 \{\n\t\t(reverse_proxy [^\n]+)/.exec(
+      site('ops.'),
+    );
+    expect(opsApiHandle?.[1]).toContain('OPS_UPSTREAM_PORT');
+    for (const sub of ['', 'pay.', 'app.']) expect(site(sub)).not.toContain('OPS_UPSTREAM_PORT');
+  });
+
+  it('every origin refuses every other /api/* path itself', () => {
+    for (const [name, block] of blocks) expect(block, name).toContain('handle /api/* {');
+  });
+
+  it('/p/* is rewritten to the static shell on pay. only; the apex and the SPAs have no such route', () => {
+    expect(site('pay.')).toMatch(/handle \/p\/\* \{\n\t\trewrite \* \/pay\/index\.html/);
+    for (const sub of ['', 'app.', 'ops.']) expect(site(sub), sub).not.toContain('/p/*');
+    expect(MATRIX.pay.shell?.match).toBe('/p/*');
+  });
+
+  it('the Referer is stripped before the upstream on the origins whose policy is no-referrer', () => {
+    expect(site('pay.')).toContain('header_up -Referer');
+    expect(site('ops.')).toContain('header_up -Referer');
+    expect(site('app.')).not.toContain('header_up -Referer');
+  });
+
+  it('the path-normalisation guard and the error route (headers on file_server 404s) exist on every site', () => {
+    for (const [name, block] of blocks) {
+      expect(block, name).toContain('handle @unsafe {');
+      expect(block, name).toContain('handle_errors {');
+    }
+  });
+
+  it('every access log is redacted before it is written', () => {
+    const file = renderCaddyfile({ profile: 'local' });
+    expect(file).toContain('request>uri regexp "^(/p/|/api/v1/public/unsubscribe/)[^?]*" "$1[REDACTED]"');
+    for (const field of [
+      'request>headers>Referer',
+      'request>headers>Cookie',
+      'request>headers>Authorization',
+      'resp_headers>Set-Cookie',
+    ])
+      expect(file).toContain(`${field} delete`);
+    for (const [name, block] of blocks) expect(block, name).toContain('import redacted_log');
+  });
+
+  it('browser-guard plumbing and the :80 catch-all are local-only', () => {
+    const prod = renderCaddyfile({ profile: 'prod', blobOrigin: 'https://blob.example.eu' });
+    expect(prod).not.toContain('/__guard');
+    expect(prod).not.toContain(':80 {');
+    expect(prod).toContain('Strict-Transport-Security');
+    expect([...siteBlocks(prod).keys()]).toEqual([
+      'https://prometheusedu.eu',
+      'https://pay.prometheusedu.eu',
+      'https://app.prometheusedu.eu',
+      'https://ops.prometheusedu.eu',
+    ]);
+    expect(renderCaddyfile({ profile: 'local' })).toContain('/__guard/storage-probe');
+  });
+});
+
+describe('compose wiring (ADR-S-T7-15)', () => {
+  const compose = read('deploy/compose/compose.yaml').replaceAll('\r\n', '\n');
+  const edge = /^ {2}edge:\n([\s\S]*?)(?=^\S|^ {2}[a-z-]+:\n)/m.exec(compose)?.[1] ?? '';
+
+  it('the edge image is pinned by digest and the service is opt-in (profile edge)', () => {
+    expect(edge).toMatch(/image: caddy@sha256:[0-9a-f]{64}/);
+    expect(edge).toContain('profiles: [edge]');
+  });
+
+  it('binds loopback only, mounts every dist/ read-only and refuses to create a missing host path', () => {
+    expect(edge).toContain("'127.0.0.1:${EDGE_PORT:-7080}:80'");
+    expect(edge.match(/read_only: true\n\s+bind: \{ create_host_path: false \}/g)).toHaveLength(3);
+    expect(edge).toContain('/etc/caddy/Caddyfile:ro');
+    expect(edge).toMatch(/\n {4}read_only: true/);
+    expect(edge).toContain('cap_drop: [ALL]');
+    expect(edge).toContain('host.docker.internal:host-gateway');
+  });
+
+  it('no other service is started by the default `stack:up` because of the edge (it has no depends_on and sits in a profile)', () => {
+    expect(edge).not.toContain('depends_on');
+  });
+});

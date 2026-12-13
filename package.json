@@ -40,7 +40,12 @@
     "lint:css": "stylelint --allow-empty-input \"apps/web-*/src/**/*.css\" \"packages/{ui-tokens,feedback-whisper}/src/**/*.css\"",
     "lint:web-fitness": "node scripts/fitness/web-surfaces.mjs",
     "tokens:check": "node scripts/tokens-check.mjs",
-    "test:e2e-web": "pnpm --filter @prometheus/e2e-web test"
+    "test:e2e-web": "pnpm --filter @prometheus/e2e-web test",
+    "edge:render": "node scripts/edge/edge.mjs render",
+    "edge:up": "node scripts/edge/edge.mjs up",
+    "edge:down": "node scripts/edge/edge.mjs down",
+    "e2e:edge": "node scripts/edge/edge.mjs test",
+    "e2e:seed": "node scripts/with-local-env.mjs node --conditions=@prometheus/source --import tsx scripts/edge/seed.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

@@ -14,3 +14,6 @@ packages/db/src/generated/.verify-db.ts
 packages/db/test/support/*.generated.ts
 
 apps/core/test/settlement-sql-trace.snap.actual
+
+# T7 M-D1: the throwaway public root of an edge test run
+.edge-fixture/

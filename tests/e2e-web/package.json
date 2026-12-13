@@ -5,8 +5,9 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "lint": "eslint specs support fitness playwright.config.ts",
-    "test": "playwright test"
+    "lint": "eslint specs support fitness playwright.config.ts playwright.edge.config.ts",
+    "test": "playwright test",
+    "test:edge": "playwright test -c playwright.edge.config.ts"
   },
   "dependencies": {
     "@prometheus/contracts": "workspace:*",

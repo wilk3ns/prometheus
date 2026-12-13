@@ -5,5 +5,5 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "include": ["specs", "support", "fitness", "playwright.config.ts"]
+  "include": ["specs", "support", "fitness", "playwright.config.ts", "playwright.edge.config.ts"]
 }

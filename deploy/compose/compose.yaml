@@ -226,6 +226,52 @@ services:
     read_only: true
     restart: unless-stopped
 
+  # ENG-T7 M-D1 (ADR-S-T7-15): the local 4-origin edge, opt-in (`--profile edge`, `pnpm edge:up`) so `stack:up` never needs a web build. Plain HTTP on
+  # {,pay.,app.,ops.}prometheusedu.localhost:${EDGE_PORT} (Chromium: loopback + secure context); the Caddyfile is GENERATED from deploy/edge/matrix.mjs.
+  # Upstreams are the host-run core / ops-api / web-public SSR node server, reached as host.docker.internal; the three dist/ trees are read-only.
+  # Digest of caddy:2-alpine (Caddy 2.11.9), pulled from Docker Hub on 2026-12-14 (human-approved download).
+  edge:
+    image: caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    profiles: [edge]
+    command: ['caddy', 'run', '--config', '/etc/caddy/Caddyfile']
+    extra_hosts: ['host.docker.internal:host-gateway']
+    environment:
+      CORE_UPSTREAM_PORT: ${CORE_HTTP_PORT:-8787}
+      OPS_UPSTREAM_PORT: ${OPS_API_HTTP_PORT:-8788}
+      SSR_UPSTREAM_PORT: ${WEB_PUBLIC_SSR_PORT:-7111}
+    ports:
+      - '127.0.0.1:${EDGE_PORT:-7080}:80'
+    volumes:
+      - ../edge/Caddyfile.local:/etc/caddy/Caddyfile:ro
+      - type: bind
+        source: ${EDGE_WEB_PUBLIC_DIST:-../../apps/web-public/dist/client}
+        target: /srv/public
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: ../../apps/web-app/dist
+        target: /srv/app
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: ../../apps/web-ops/dist
+        target: /srv/ops
+        read_only: true
+        bind: { create_host_path: false }
+    read_only: true
+    tmpfs: ['/data', '/config']
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ['no-new-privileges:true']
+    mem_limit: 128m
+    pids_limit: 128
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:80/__edge/healthz']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
 networks:
   default: {}
   sbx_internal:
