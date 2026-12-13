@@ -10,7 +10,9 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const DOWNLOAD = new RegExp(['get', 'File', '|[/]file[/]', 'bot'].join(''), 'i');
+// The method name matches as a whole identifier (any case): a longer identifier that merely starts with it, such as V8's
+// `CallSite#getFileName` in a bundled dependency, is not the Bot API method (T7 M-0.0: the Astro server build ships one via `depd`).
+const DOWNLOAD = new RegExp(['\\bget', 'File\\b', '|[/]file[/]', 'bot'].join(''), 'i');
 const HOST = new RegExp(['api[.]telegram', '[.]org'].join(''), 'i');
 const SCANNED = /\.[cm]?[jt]s$/;
 const SKIPPED_DIRS = new Set(['node_modules', '.turbo', '.git']);

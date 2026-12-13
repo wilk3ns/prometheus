@@ -6,6 +6,10 @@ dist/
 *.tsbuildinfo
 coverage/
 test-results/
+# T7 web: probe builds (never deployed), Astro's generated types, Playwright reports
+dist-probe/
+.astro/
+playwright-report/
 packages/db/src/generated/.verify-db.ts
 packages/db/test/support/*.generated.ts
 

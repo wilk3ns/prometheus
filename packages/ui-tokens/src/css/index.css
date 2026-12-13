@@ -1,0 +1,7 @@
+/* Brand v2.1 entry stylesheet (ADR-S-T7-05). Cascade layers are declared once, here, in their final order; every surface imports this
+ * file first. brand/tokens.css is vendored byte-identical (pnpm tokens:check) and only ever wrapped into the `tokens` layer, never edited. */
+@layer reset, tokens, base, components, utilities;
+
+@import url('../vendor/tokens.css') layer(tokens);
+@import url('./reset.css') layer(reset);
+@import url('./base.css') layer(base);

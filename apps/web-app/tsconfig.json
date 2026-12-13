@@ -1,0 +1,18 @@
+{
+  "extends": "../../tsconfig.web.json",
+  "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "noEmit": true,
+    "declaration": false,
+    "declarationMap": false,
+    "types": ["vite/client"],
+    // TanStack Router's react adapter runs on preact/compat (P-1): its react imports type-check against Preact's compat types
+    "paths": {
+      "react": ["./node_modules/preact/compat"],
+      "react-dom": ["./node_modules/preact/compat"],
+      "react/jsx-runtime": ["./node_modules/preact/jsx-runtime"]
+    }
+  },
+  "include": ["src", "test", "vite.config.ts"]
+}

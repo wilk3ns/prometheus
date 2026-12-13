@@ -1,0 +1,34 @@
+{
+  "name": "@prometheus/feedback-whisper",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": [
+    "**/*.css"
+  ],
+  "exports": {
+    ".": {
+      "@prometheus/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint src"
+  },
+  "dependencies": {
+    "@preact/signals": "2.12.0",
+    "@prometheus/api-client": "workspace:*",
+    "@prometheus/contracts": "workspace:*",
+    "@prometheus/copy": "workspace:*",
+    "@prometheus/telemetry-core": "workspace:*",
+    "@prometheus/ui-tokens": "workspace:*",
+    "preact": "11.3.0"
+  },
+  "devDependencies": {
+    "@testing-library/preact": "3.2.6",
+    "@testing-library/user-event": "14.6.15"
+  }
+}

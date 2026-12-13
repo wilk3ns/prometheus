@@ -1,0 +1,49 @@
+/* Document defaults on the Parchment ground (ENG-T7 1.1). Script switching (ADR-11.2): Plus Jakarta Sans for `en`; `az` and `ru`
+ * switch to Inter with the cv02/cv03/cv04/cv11 alternates so Azerbaijani and Cyrillic glyphs never fall back mid-word. */
+html {
+  color-scheme: light;
+  background-color: var(--color-parchment);
+  color: var(--color-ink-primary);
+  font-family: var(--font-body);
+  font-size: 100%;
+  line-height: 1.5;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+html:lang(az),
+html:lang(ru) {
+  font-family: var(--font-multilingual);
+  font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+}
+
+body {
+  min-height: 100dvh;
+}
+
+/* Prices, IDs, citations, timers and KPIs: JetBrains Mono with tabular figures. */
+:where(code, kbd, samp, [data-mono]) {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-ink-primary);
+  outline-offset: 2px;
+}
+
+::selection {
+  background-color: var(--color-ember-tint);
+  color: var(--color-ink-primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}

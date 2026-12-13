@@ -137,6 +137,20 @@ describe('[T6-M-A2][F-26] layer 3: the fitness script over src and dist', () => 
     ]);
   });
 
+  it('matches the method name as a whole identifier: a longer one built on it (the V8 CallSite file-name getter) does not trip, the method still does', () => {
+    const root = tree({
+      // V8's CallSite API, as bundled by `depd` into the Astro server build (T7 M-0.0)
+      'apps/web-public/dist/server/entry.mjs': `var file = callSite.${DOWNLOAD}Name() || '<anonymous>';\n`,
+      'apps/core/src/stack.ts': `export const f = (s: NodeJS.CallSite) => s.${DOWNLOAD}Name();\n`,
+      'apps/core/src/still-banned.ts': `bot.${DOWNLOAD}(id); const n = cs.${DOWNLOAD}Name();\n`,
+      'apps/core/dist/still-banned.js': `api["${DOWNLOAD.toUpperCase()}"](id);\n`,
+    });
+    expect(fitness.scan(root).sort((a, b) => a.file.localeCompare(b.file))).toEqual([
+      { file: 'apps/core/dist/still-banned.js', rule: 'download' },
+      { file: 'apps/core/src/still-banned.ts', rule: 'download' },
+    ]);
+  });
+
   it('the Bot API host outside the adapter folder (source or dist) is a violation', () => {
     const root = tree({
       'apps/core/src/h.ts': `const u = '${HOST}';\n`,

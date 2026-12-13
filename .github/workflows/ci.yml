@@ -52,6 +52,15 @@ jobs:
         run: pnpm lint:deps
       - name: Fitness scans
         run: pnpm lint:fitness
+      - name: Web stylesheet bans (stylelint, ADR-S-T7-05)
+        run: pnpm lint:css
+      - name: Web-surface fitness (fonts, CDNs, inline Astro, local adapters in prod builds)
+        run: pnpm lint:web-fitness
+      # Pinned sha256 always; the byte comparison against the vault pin runs where PROMETHEUS_VAULT_DIR names a vault checkout
+      - name: Vendored brand tokens (tokens:check)
+        env:
+          PROMETHEUS_VAULT_DIR: ${{ vars.PROMETHEUS_VAULT_DIR }}
+        run: pnpm tokens:check
       - name: Format
         run: pnpm format:check
       - name: Public Suffix List (sha and age)

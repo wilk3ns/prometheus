@@ -1,0 +1,29 @@
+.header {
+  display: flex;
+  align-items: center;
+  min-height: 64px;
+  padding-inline: var(--gutter-mobile);
+  border-block-end: 1px solid var(--color-hairline);
+}
+
+.wordmark {
+  display: inline-flex;
+  border-radius: var(--radius-sm);
+}
+
+.main {
+  width: 100%;
+  max-width: var(--container-max);
+  margin-inline: auto;
+  padding: var(--band-pad-mobile) var(--gutter-mobile);
+}
+
+@media (width > 760px) {
+  .header {
+    padding-inline: var(--gutter);
+  }
+
+  .main {
+    padding: var(--band-pad) var(--gutter);
+  }
+}

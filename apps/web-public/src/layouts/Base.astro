@@ -1,0 +1,33 @@
+---
+import '@prometheus/ui-tokens/css';
+import '@prometheus/ui-tokens/fonts';
+import favicon from '@prometheus/ui-tokens/logos/prometheus-favicon.svg?url';
+import wordmark from '@prometheus/ui-tokens/logos/prometheus-wordmark-light.svg?url';
+import styles from './base.module.css';
+
+interface Props {
+  lang: 'az' | 'ru' | 'en';
+}
+
+const { lang } = Astro.props;
+---
+
+<!doctype html>
+<html lang={lang}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/svg+xml" href={favicon} />
+    <title>Prometheus</title>
+  </head>
+  <body>
+    <header class={styles.header}>
+      <a class={styles.wordmark} href="/">
+        <img src={wordmark} alt="Prometheus" width="112" height="24" />
+      </a>
+    </header>
+    <main id="main" class={styles.main}>
+      <slot />
+    </main>
+  </body>
+</html>

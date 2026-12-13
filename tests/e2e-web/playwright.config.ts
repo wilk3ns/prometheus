@@ -1,0 +1,46 @@
+import { defineConfig, devices } from '@playwright/test';
+import { PORT } from './support/ports.ts';
+
+// ADR-S-T7-16: Chromium only. M-0.0 holds the probe project (P-1, P-2) over the built skeletons; M-D1/M-D3 add one project per origin
+// behind the Caddy edge plus the serial smoke:t7 journey. Needs `pnpm build` first (the servers refuse to start without a build).
+const serve = (dir: string, port: number, profile: 'strict' | 'astro-hashed', spa = false) =>
+  `node --import tsx support/static-server.ts ${dir} ${String(port)} ${profile}${spa ? ' spa' : ''}`;
+
+export default defineConfig({
+  testDir: './specs',
+  forbidOnly: !!process.env['CI'],
+  retries: 0,
+  reporter: [['list']],
+  use: { ...devices['Desktop Chrome'], trace: 'retain-on-failure' },
+  projects: [{ name: 'probes', testMatch: /probes\/.*\.spec\.ts$/ }],
+  webServer: [
+    {
+      command: serve('../../apps/web-app/dist', PORT.app, 'strict', true),
+      port: PORT.app,
+      reuseExistingServer: false,
+    },
+    {
+      command: serve('../../apps/web-ops/dist', PORT.ops, 'strict', true),
+      port: PORT.ops,
+      reuseExistingServer: false,
+    },
+    {
+      command: `node --import tsx support/build-probes.ts && ${serve('../../apps/web-public/dist-probe/client', PORT.publicProbe, 'astro-hashed')}`,
+      port: PORT.publicProbe,
+      reuseExistingServer: false,
+      timeout: 180_000,
+    },
+    {
+      // P-2 negative control: the same probe build behind `script-src 'self'` without the pinned hashes
+      command: serve('../../apps/web-public/dist-probe/client', PORT.publicProbeUnhashed, 'strict'),
+      port: PORT.publicProbeUnhashed,
+      reuseExistingServer: false,
+      timeout: 180_000,
+    },
+    {
+      command: serve('../../apps/web-public/dist/client', PORT.public, 'astro-hashed'),
+      port: PORT.public,
+      reuseExistingServer: false,
+    },
+  ],
+});

@@ -1,0 +1,10 @@
+{
+  // Browser code (ADR-S-T7-02): DOM libs, Preact JSX, no Node globals. Package build configs (tsconfig.build.json) keep `types: []` so a Node API in shipped source fails the build; the typecheck configs add node for the test tree only.
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": [],
+    "jsx": "react-jsx",
+    "jsxImportSource": "preact"
+  }
+}

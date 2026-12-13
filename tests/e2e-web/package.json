@@ -1,0 +1,19 @@
+{
+  "name": "@prometheus/e2e-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint specs support fitness playwright.config.ts",
+    "test": "playwright test"
+  },
+  "dependencies": {
+    "@prometheus/contracts": "workspace:*",
+    "@prometheus/copy": "workspace:*"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@playwright/test": "1.65.1"
+  }
+}

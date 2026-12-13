@@ -1,0 +1,33 @@
+{
+  "name": "@prometheus/web-public",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview",
+    "typecheck": "astro check",
+    "lint": "eslint src csp astro.config.mjs"
+  },
+  "dependencies": {
+    "@astrojs/node": "11.2.0",
+    "@astrojs/preact": "6.1.7",
+    "@preact/signals": "2.12.0",
+    "@prometheus/api-client": "workspace:*",
+    "@prometheus/contracts": "workspace:*",
+    "@prometheus/copy": "workspace:*",
+    "@prometheus/feedback-whisper": "workspace:*",
+    "@prometheus/telemetry-core": "workspace:*",
+    "@prometheus/ui-tokens": "workspace:*",
+    "@stripe/stripe-js": "10.5.0",
+    "astro": "7.5.1",
+    "preact": "11.3.0"
+  },
+  "devDependencies": {
+    "@astrojs/check": "0.9.12",
+    "@babel/core": "7.29.19",
+    "@testing-library/preact": "3.2.6",
+    "@testing-library/user-event": "14.6.15"
+  }
+}

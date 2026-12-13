@@ -1,13 +1,35 @@
 import js from '@eslint/js';
+import astro from 'eslint-plugin-astro';
+import reactHooks from 'eslint-plugin-react-hooks';
 import tseslint from 'typescript-eslint';
 import { NO_FILE_DOWNLOAD, NO_TELEGRAM_HOST } from './eslint.telegram-rules.js';
+import {
+  CONTRACTS_TYPES_ONLY,
+  CONTRACTS_TYPES_ONLY_FILES,
+  NO_CLIENT_STORAGE,
+  NO_CLIENT_STORAGE_GLOBALS,
+  NO_UNSAFE_MARKUP,
+  WEB_FILES,
+  WEB_RESTRICTED_IMPORTS,
+  WEB_TS_FILES,
+  ZERO_STORAGE_FILES,
+} from './eslint.web-rules.js';
+
+// eslint-plugin-astro's recommended set ends with a rules-only block that has no `files`: scope it to .astro sources
+const astroRecommended = astro.configs['flat/recommended'].map((block) =>
+  block.rules && !block.files ? { ...block, files: ['**/*.astro'] } : block,
+);
 
 export default tseslint.config(
   {
     ignores: [
       '**/dist/**',
+      '**/dist-probe/**',
+      '**/.astro/**',
       '**/node_modules/**',
       '**/.turbo/**',
+      '**/test-results/**',
+      '**/playwright-report/**',
       'packages/db/src/generated/**',
       // the failing control of the DBOS fitness test: deliberately outside every tsconfig (it does not type-check, by design)
       'apps/core/test/fitness/fixtures/**',
@@ -15,7 +37,9 @@ export default tseslint.config(
   },
   js.configs.recommended,
   {
-    files: ['**/*.ts'],
+    files: ['**/*.{ts,tsx}'],
+    // the script blocks eslint-plugin-astro extracts from .astro files are virtual: no tsconfig can own them
+    ignores: ['**/*.astro/*'],
     extends: [...tseslint.configs.recommendedTypeChecked],
     languageOptions: {
       parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname },
@@ -69,5 +93,56 @@ export default tseslint.config(
       '@typescript-eslint/require-await': 'off',
       '@typescript-eslint/no-unnecessary-type-assertion': 'off',
     },
+  },
+
+  // ---- T7 web surfaces (ADR-S-T7-01/05/09, ENG-T7 1.1) ----
+  ...astroRecommended,
+  {
+    files: WEB_TS_FILES,
+    plugins: { 'react-hooks': reactHooks },
+    rules: {
+      'react-hooks/rules-of-hooks': 'error',
+      'react-hooks/exhaustive-deps': 'error',
+    },
+  },
+  {
+    files: WEB_FILES,
+    rules: {
+      'no-restricted-syntax': ['error', ...NO_FILE_DOWNLOAD, ...NO_TELEGRAM_HOST, ...NO_UNSAFE_MARKUP],
+      'no-eval': 'error',
+      'no-new-func': 'error',
+      'astro/no-set-html-directive': 'error',
+    },
+  },
+  {
+    files: ['apps/web-{public,app,ops}/**/*.{ts,tsx,astro}', 'apps/web-public/**/*.astro/*.{js,ts}'],
+    rules: { 'no-restricted-imports': ['error', WEB_RESTRICTED_IMPORTS] },
+  },
+  {
+    // after the WEB_FILES block on purpose: these files get the same syntax bans plus the storage ban (last block wins)
+    files: ZERO_STORAGE_FILES,
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        ...NO_FILE_DOWNLOAD,
+        ...NO_TELEGRAM_HOST,
+        ...NO_UNSAFE_MARKUP,
+        ...NO_CLIENT_STORAGE,
+      ],
+      'no-restricted-globals': ['error', ...NO_CLIENT_STORAGE_GLOBALS],
+    },
+  },
+  {
+    files: CONTRACTS_TYPES_ONLY_FILES,
+    rules: { '@typescript-eslint/no-restricted-imports': ['error', CONTRACTS_TYPES_ONLY] },
+  },
+  {
+    // build-time Node modules of web-public (Astro config, CSP hash gate)
+    files: ['apps/web-public/*.mjs', 'apps/web-public/csp/*.mjs'],
+    languageOptions: { globals: { process: 'readonly', URL: 'readonly' } },
+  },
+  {
+    files: ['**/test/**/*.tsx'],
+    rules: { '@typescript-eslint/no-unsafe-assignment': 'off' },
   },
 );
