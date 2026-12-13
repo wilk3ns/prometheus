@@ -3,6 +3,9 @@
 // at build time instead so it ships without JS and without layout shift. Classes, order and text are the mockup's; its animations are CSS.
 // The only change: the Co-Pilot rail's top group gets the class `demo-copilot-top` (the mockup set three inline styles, banned by the
 // CSP `style-src 'self'`; landing.css carries the same three declarations).
+// Founder decision 2026-12-14: canvas 04 is the counselor-guidance view in the same frame, classes and motion: the university's own
+// application form on the left (what the student types, field by field), the counselor's rail on the right saying what goes in the
+// highlighted field; its heading (`rail`, the mockup hard-coded "Co-Pilot") and texts come from mockup/founder-copy.ts.
 import { uniLogo } from './assets';
 import Beacon from './Beacon.astro';
 import type { StepDemoCopy } from './copy';
@@ -10,8 +13,10 @@ import type { StepDemoCopy } from './copy';
 interface Props {
   readonly index: 0 | 1 | 2 | 3;
   readonly copy: StepDemoCopy;
+  /** The demo 04 rail's heading (founder-copy.ts DEMO_RAIL_TITLE). */
+  readonly rail: string;
 }
-const { index, copy: d } = Astro.props;
+const { index, copy: d, rail } = Astro.props;
 const b = d.browser;
 ---
 
@@ -130,7 +135,7 @@ const b = d.browser;
               <div class="demo-copilot-top">
                 <div class="demo-copilot-head">
                   <Beacon size={18} />
-                  <span>Co-Pilot</span>
+                  <span>{rail}</span>
                 </div>
                 <span class="demo-copilot-badge">{b.ready}</span>
                 <p class="demo-copilot-note">{b.note}</p>

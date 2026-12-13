@@ -13,8 +13,8 @@ import { APP_ORIGIN } from '../../config';
 import { UI } from '../../content/ui';
 import { CAMPUS_PHOTO, EUROPE_PHOTO, HERO_PHOTO, uniLogo } from '../../mockup/assets';
 import Beacon from '../../mockup/Beacon.astro';
-import { landingText } from '../../mockup/content';
-import { HERO_CHAT_FLOWS, STEP_DEMO_COPY } from '../../mockup/copy';
+import { landingChat, landingDemo, landingText } from '../../mockup/content';
+import { DEMO_RAIL_TITLE } from '../../mockup/founder-copy';
 import StepDemo from '../../mockup/StepDemo.astro';
 import LandingDrawer from '../../mockup/LandingDrawer.astro';
 import LandingFooter from '../../mockup/LandingFooter.astro';
@@ -33,9 +33,9 @@ const chat = appHref(APP_ORIGIN, locale, 'chat');
 
 const exploring = t.dual.states.exploring;
 const ready = t.dual.states.ready;
-const flows = HERO_CHAT_FLOWS[locale];
+const flows = landingChat(locale);
 const firstFlow = flows[0] ?? { agent: t.hero.bubble1, user: t.hero.bubble2 };
-const demo = STEP_DEMO_COPY[locale];
+const demo = landingDemo(locale);
 
 /** The 18 marks of the rotating university strip: [stem, name, alt, kind, seal label] per slide, 3 slides per slot (mockup order). */
 type Slide = readonly [stem: string, title: string, alt: string, kind: 'wide' | 'compact' | 'tall' | 'seal', seal?: string];
@@ -453,7 +453,7 @@ const faqs = [
                                   <span>{detail.badge}</span>
                                 </span>
                                 <div class="how-mobile-demo">
-                                  <StepDemo index={index} copy={demo} />
+                                  <StepDemo index={index} copy={demo} rail={DEMO_RAIL_TITLE[locale]} />
                                 </div>
                               </div>
                             )}
@@ -517,7 +517,7 @@ const faqs = [
                               <span>{detail.badge}</span>
                             </span>
                           </div>
-                          <StepDemo index={index} copy={demo} />
+                          <StepDemo index={index} copy={demo} rail={DEMO_RAIL_TITLE[locale]} />
                         </div>
                       )}
                     </div>

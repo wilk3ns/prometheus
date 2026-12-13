@@ -6,7 +6,8 @@ import { describe, expect, it } from 'vitest';
 import { IMPRINT_LINES, IMPRINT_PENDING, LEGAL_DOCUMENTS_PENDING } from '../src/content/legal.js';
 import { NAV, TAGLINE } from '../src/content/marketing.js';
 import { UI } from '../src/content/ui.js';
-import { landingText } from '../src/mockup/content.js';
+import { landingChat, landingDemo, landingText } from '../src/mockup/content.js';
+import { DEMO_RAIL_TITLE, FOUNDER_LINES } from '../src/mockup/founder-copy.js';
 import { HERO_CHAT_FLOWS, MOCKUP_COPY, STEP_DEMO_COPY } from '../src/mockup/copy.js';
 
 const VAULT = process.env['PROMETHEUS_VAULT_DIR'];
@@ -45,39 +46,41 @@ const mockupTexts = (locale: (typeof LOCALES)[number]): [string, string][] => [
 ];
 
 /**
- * The mockup slots (en paths) whose text describes permanently dropped scope (FD-2026-11-25B: the browser Co-Pilot / portal pre-fill /
- * "passwords stay yours", WhatsApp delivery and checkout). The founder's directive builds them as designed and has them listed back for a
- * keep/cut call (T7 M-A1R hand-back); this list keeps that set explicit: a new mention fails here until it is listed.
+ * The mockup slots (en paths) whose text described permanently dropped scope (FD-2026-11-25B: the browser Co-Pilot / portal autofill,
+ * WhatsApp delivery and checkout). The founder decided (DECISIONS 2026-12-14 "landing copy for dropped scope") to replace each with the
+ * counselor-guided applying text (mockup/founder-copy.ts). The raw mockup still carries them (its vault parity holds); the rendered
+ * landing carries NONE of them in any locale.
  */
 const DROPPED_SCOPE_SLOTS = [
   'copy.dual.states.ready.pill3',
-  'copy.dual.states.ready.c3',
   'copy.how.s4Title',
   'copy.how.s4Desc',
   'copy.how.details.0.bullets.2',
   'copy.how.details.3.kicker',
-  'copy.how.details.3.badge',
   'copy.how.details.3.lead',
   'copy.how.details.3.bullets.0',
-  'copy.how.details.3.bullets.1',
   'copy.how.details.3.bullets.2',
-  'copy.control.c2Title',
   'copy.control.c2Desc',
   'copy.proof.q4',
-  'copy.proof.q6',
   'copy.pricing.c1B3',
   'copy.pricing.c2B2',
   'copy.pricing.c3B3',
-  'copy.faq.q3',
   'copy.faq.a3',
   'copy.faq.a5',
   'heroChat.2.agent',
   'demo.stageTags.3',
   'demo.browser.note',
-  'demo.browser.lock',
 ];
+/** A dropped-scope claim in any of the three languages (Co-Pilot, autofill, the browser as the place of applying, WhatsApp). */
 const DROPPED_SCOPE =
-  /co-?pilot|whatsapp|passwords?|logins?|own (e-?mail|gmail|browser)|in your browser|inside your browser|inbox|pre-?fill|autofill|auto-filled|fills? (the|each|out)|filled out/i;
+  /co-?pilot|whatsapp|auto-?fill|pre-?fill|fills? (the|each|out)|filled out|(in|inside) (your|my) (own )?browser|own browser|brauzer|браузер|заполняет|doldurur/i;
+
+const renderedTexts = (locale: (typeof LOCALES)[number]): [string, string][] => [
+  ...strings(landingText(locale), 'copy'),
+  ...strings(landingChat(locale), 'heroChat'),
+  ...strings(landingDemo(locale), 'demo'),
+  ['demo.rail', DEMO_RAIL_TITLE[locale]],
+];
 
 describe('landing text (the founder mockup, T7 M-A1R)', () => {
   it('has the same non-empty text slots in az, ru and en', () => {
@@ -98,15 +101,44 @@ describe('landing text (the founder mockup, T7 M-A1R)', () => {
         faq: NAV[locale].faq,
         login: NAV[locale].signIn,
       });
-      expect({ ...text, nav: null }).toEqual({ ...MOCKUP_COPY[locale], nav: null });
+      // every slot is the mockup's, except the founder decision's replacements (mockup/founder-copy.ts)
+      const founder = new Set(FOUNDER_LINES.map((l) => l.path));
+      for (const [path, value] of strings({ ...text, nav: null }, 'copy'))
+        if (!founder.has(path)) expect(value, path).toBe(new Map(mockupTexts(locale)).get(path));
     }
   });
 
-  it('lists every en slot that describes dropped scope (founder keep/cut list)', () => {
+  it('failing control: the raw mockup text still describes the dropped scope at exactly the listed en slots', () => {
     const found = mockupTexts('en')
       .filter(([, text]) => DROPPED_SCOPE.test(text))
       .map(([path]) => path);
     expect(found).toEqual(DROPPED_SCOPE_SLOTS);
+    // the old lines, one per language, are caught (the detector is not blind in az/ru)
+    for (const old of [
+      'Brauzer Co-Pilot + pulsuz dəyişmə',
+      'Подача в твоём браузере',
+      '1-tap WhatsApp / Telegram parent checkout',
+      'Co-Pilot formaları yanında doldurur.',
+    ])
+      expect(DROPPED_SCOPE.test(old), old).toBe(true);
+  });
+
+  it('founder decision 2026-12-14: the rendered landing carries none of the dropped-scope claims, in any locale', () => {
+    for (const locale of LOCALES) {
+      const offending = renderedTexts(locale).filter(([, text]) => DROPPED_SCOPE.test(text));
+      expect(offending, locale).toEqual([]);
+    }
+  });
+
+  it('founder decision 2026-12-14: every replaced slot exists, is non-empty in az/ru/en and differs from the mockup', () => {
+    for (const line of FOUNDER_LINES)
+      for (const locale of LOCALES) {
+        const mockup = new Map(mockupTexts(locale)).get(line.path);
+        const rendered = new Map(renderedTexts(locale)).get(line.path);
+        expect(mockup, `${locale} ${line.path} is a mockup slot`).toBeDefined();
+        expect(rendered?.trim(), `${locale} ${line.path}`).not.toBe('');
+        expect(rendered, `${locale} ${line.path}`).not.toBe(mockup);
+      }
   });
 
   it.skipIf(!hasVault)('every mockup string is byte-exact in the vault mockup/app.js at the pin', () => {
