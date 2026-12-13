@@ -24,6 +24,8 @@ export const PROFILE_GATE_EXEMPTIONS: readonly GateExemption[] = [
   { method: 'POST', path: '/api/v1/account/delete-cancel' },
   // ENG-T6 5.2: the analytics switch (`PATCH /api/v1/me/privacy`, identity-owned) belongs to the person, not to a completed profile
   { method: 'PATCH', path: '/api/v1/me/privacy' },
+  // ENG-T7 M-0.2b: the shell's account state (deletion banner, analytics switch) is read before and after completion alike
+  { method: 'GET', path: '/api/v1/me' },
 ];
 
 export function isProfileGateExempt(method: HttpMethod, path: string): boolean {

@@ -118,7 +118,22 @@ export type {
   SettlementResolvePort,
   SiblingHoldPort,
 } from './app/money-ports.js';
-export type { PortalHealthReadPort, WikiStudioReadPort } from './app/studio-ports.js';
+export type {
+  PortalHealthReadPort,
+  WikiNodeDetail,
+  WikiNodeListQuery,
+  WikiNodeListRow,
+  WikiStudioReadPort,
+} from './app/studio-ports.js';
+export { ApplicantDirectoryService } from './app/directory-service.js';
+export type {
+  ApplicantListQuery,
+  ApplicantListRow,
+  DirectoryReadPort,
+  PromoListRow,
+  SettlementListRow,
+} from './app/directory-ports.js';
+export { KyselyDirectoryReader } from './infra/kysely-directory-reader.js';
 export {
   INBOX_FAMILY_BY_CATEGORY,
   INBOX_FAMILY_BY_ROLE,

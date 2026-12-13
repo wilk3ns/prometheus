@@ -16,6 +16,7 @@ import {
   PARENT_TOKENS_PER_ORDER,
   signPrompt,
   verifyPrompt,
+  type EnrichOutcome,
   type FatigueState,
   type FeedbackStore,
   type NewFeedbackEvent,
@@ -241,8 +242,42 @@ class MemoryStore implements FeedbackStore {
     this.events.push(e);
     return Promise.resolve({ id: e.id, created: true });
   }
-  findEvent() {
-    return Promise.resolve(undefined);
+  findEvent(applicantId: string, id: string) {
+    const e = this.events.find((x) => x.applicantId === applicantId && x.id === id);
+    return Promise.resolve(
+      e === undefined
+        ? undefined
+        : {
+            id: e.id,
+            subjectType: e.subjectType,
+            targetId: e.targetId,
+            surfaceCode: e.surfaceCode,
+            sentiment: e.sentiment,
+            reasonCodes: e.reasonCodes,
+            commentRedacted: e.commentRedacted,
+            createdAt: new Date(NOW),
+          },
+    );
+  }
+  /** What `fb.fn_enrich_feedback` answers; the window and the lock are the database's, proven by the IT. */
+  enrichAnswer: EnrichOutcome = 'UPDATED';
+  enrichCalls: { id: string; patch: { reasonCodes?: readonly string[]; comment?: string | null } }[] = [];
+  enrichEvent(
+    applicantId: string,
+    id: string,
+    patch: { reasonCodes?: readonly string[]; comment?: string | null },
+  ) {
+    this.enrichCalls.push({ id, patch });
+    const e = this.events.find((x) => x.applicantId === applicantId && x.id === id);
+    if (e === undefined) return Promise.resolve('NOT_FOUND' as const);
+    if (this.enrichAnswer === 'UPDATED') {
+      this.events[this.events.indexOf(e)] = {
+        ...e,
+        ...(patch.reasonCodes === undefined ? {} : { reasonCodes: patch.reasonCodes }),
+        ...(patch.comment === undefined ? {} : { commentRedacted: patch.comment }),
+      };
+    }
+    return Promise.resolve(this.enrichAnswer);
   }
   insertImplicit() {
     return Promise.resolve();
@@ -339,6 +374,38 @@ describe('[T6-M-B2][FIN-FB-01] FeedbackService (in memory)', () => {
     expect(store.events).toHaveLength(1);
     expect(store.events[0]?.commentRedacted).not.toMatch(/\d{4}|\+994/);
     expect(store.events[0]?.sentiment).toBe('UP');
+  });
+
+  it("[docs/11 4.2] PATCH enriches the same answer: chips and a scrubbed note, never the sentiment, never a second answer; a closed window or a removed comment is a 409 and someone else's answer a 404", async () => {
+    const { svc, store } = service();
+    const token = (await svc.eligibility(APPLICANT, 'sess-1', req)).prompt?.token ?? '';
+    const answer = await svc.submit(APPLICANT, { prompt: token, sentiment: 'DOWN' });
+    const enriched = await svc.enrich(APPLICANT, answer.id, {
+      reason_codes: ['WRONG_INFO'],
+      comment: 'call me +994501234567',
+    });
+    expect(enriched.sentiment).toBe('DOWN');
+    expect(enriched.reasonCodes).toEqual(['WRONG_INFO']);
+    expect(enriched.commentRedacted).not.toMatch(/\d{4}|\+994/);
+    expect(store.events).toHaveLength(1);
+    // an omitted field is left alone; '' clears the note
+    await svc.enrich(APPLICANT, answer.id, { comment: '' });
+    expect(store.enrichCalls.at(-1)?.patch).toEqual({ comment: null });
+    await svc.enrich(APPLICANT, answer.id, { reason_codes: [] });
+    expect(store.enrichCalls.at(-1)?.patch).toEqual({ reasonCodes: [] });
+    await expect(svc.enrich('other-applicant', answer.id, { reason_codes: ['X_Y'] })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    store.enrichAnswer = 'WINDOW_CLOSED';
+    await expect(svc.enrich(APPLICANT, answer.id, { reason_codes: ['X_Y'] })).rejects.toMatchObject({
+      code: 'STATE_CONFLICT',
+      detail: 'FEEDBACK_ENRICH_WINDOW_CLOSED',
+    });
+    store.enrichAnswer = 'COMMENT_LOCKED';
+    await expect(svc.enrich(APPLICANT, answer.id, { comment: 'again' })).rejects.toMatchObject({
+      code: 'STATE_CONFLICT',
+      detail: 'FEEDBACK_COMMENT_REMOVED',
+    });
   });
 
   it('a prompt of another applicant, a forged token and an expired one are the same 404 (no IDOR through the body)', async () => {

@@ -6,15 +6,17 @@ import {
   PayDeclineHelpRequest,
   PayResolveRequest,
   PayStatusRequest,
+  PublicPriceQuoteQuery,
   QuoteRequest,
   ScenarioAChoiceRequest,
   SwapRequest,
 } from '@prometheus/contracts';
 import type { EdgeContextPort } from '@prometheus/infra-ports';
-import { pathId, readBody } from '../../../http/body.js';
+import { pathId, readBody, readQuery } from '../../../http/body.js';
 import { principal, replayPick, type AppContext, type RouteSpec } from '../../../http/context.js';
 import type { CheckoutService, RequestFacts } from '../app/checkout-service.js';
 import type { PayService } from '../app/pay-service.js';
+import type { PublicQuoteService } from '../app/public-quote-service.js';
 import type { StripeWebhooks } from '../settlement/webhooks.js';
 import type { PostPaymentService } from '../app/post-payment-service.js';
 
@@ -35,6 +37,8 @@ export interface CommerceRouteDeps {
   readonly post: PostPaymentService;
   readonly webhooks: StripeWebhooks;
   readonly edge: EdgeContextPort;
+  /** `GET /api/v1/public/price-quote`: the landing's price card (anonymous, cacheable). */
+  readonly publicQuote: PublicQuoteService;
 }
 
 export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
@@ -43,6 +47,17 @@ export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
     userAgent: c.req.header('user-agent'),
   });
   return [
+    {
+      method: 'GET',
+      path: '/api/v1/public/price-quote',
+      audience: 'public',
+      handler: async (c) => {
+        const quote = await d.publicQuote.quote(readQuery(c, PublicPriceQuoteQuery));
+        // the same tiers always cost the same until the catalog or the Founding Beta count moves: a minute at the edge is safe and spares the database
+        c.header('cache-control', 'public, max-age=60, s-maxage=60');
+        return c.json(quote);
+      },
+    },
     {
       method: 'POST',
       path: '/api/v1/cart/quote',
@@ -108,6 +123,13 @@ export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
       path: '/api/v1/credits',
       audience: 'app',
       handler: async (c) => c.json(await d.checkout.credits(principal(c).applicantId)),
+    },
+    {
+      // ENG-T7 M-0.2b: the student's referral ledger (own `PRM-` code, rewards with their 72 h vest); under /account so the app. edge's existing prefix carries it
+      method: 'GET',
+      path: '/api/v1/account/referrals',
+      audience: 'app',
+      handler: async (c) => c.json(await d.checkout.referrals(principal(c).applicantId)),
     },
     {
       // equal-tier / downgrade / waived-upgrade swap; a paid upgrade (N - E >= 50) answers PAYMENT_REQUIRED (S-3)

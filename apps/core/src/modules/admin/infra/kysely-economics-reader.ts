@@ -6,6 +6,7 @@ import type {
   BreakerFlagRow,
   BreakerRow,
   EconomicsReadPort,
+  FeatureFlagRow,
   PayoutRow,
 } from '../app/ops-ports.js';
 
@@ -48,6 +49,27 @@ export class KyselyEconomicsReader implements EconomicsReadPort {
       })),
       flags: flags.map((f) => ({ flagKey: f.flag_key, enabled: f.enabled, source: f.source })),
     };
+  }
+
+  async flags(tx: TxScope): Promise<readonly FeatureFlagRow[]> {
+    const rows = (
+      await sql<{
+        flag_key: string;
+        enabled: boolean;
+        source: string;
+        reason: string | null;
+        updated_at: Date;
+      }>`SELECT flag_key, enabled, source, reason, updated_at FROM ops.system_feature_flag ORDER BY flag_key`.execute(
+        toKysely(tx),
+      )
+    ).rows;
+    return rows.map((r) => ({
+      flagKey: r.flag_key,
+      enabled: r.enabled,
+      source: r.source,
+      reason: r.reason,
+      updatedAt: r.updated_at.toISOString(),
+    }));
   }
 
   async aiTelemetry(tx: TxScope, windowDays: number): Promise<AiTelemetry> {

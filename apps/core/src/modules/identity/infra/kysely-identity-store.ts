@@ -6,6 +6,7 @@ import { sql, type Selectable } from 'kysely';
 import type { DB } from '@prometheus/db';
 import type {
   PendingDeletion,
+  AccountState,
   ApplicantRow,
   AuthState,
   CompletionWrite,
@@ -529,6 +530,20 @@ export class KyselyIdentityStore implements IdentityStore {
         ? []
         : [{ applicantId: r.id, firstRequestedAt: r.first_deletion_requested_at }],
     );
+  }
+
+  async accountState(applicantId: string): Promise<AccountState | undefined> {
+    const r = await this.db
+      .selectFrom('identity.applicant')
+      .select(['analytics_opt_out', 'deletion_requested_at', 'first_deletion_requested_at'])
+      .where('id', '=', applicantId)
+      .executeTakeFirst();
+    return r === undefined
+      ? undefined
+      : {
+          analyticsOptOut: r.analytics_opt_out,
+          deletionRequestedAt: r.first_deletion_requested_at ?? r.deletion_requested_at,
+        };
   }
 
   async cancelDeletion(applicantId: string): Promise<boolean> {

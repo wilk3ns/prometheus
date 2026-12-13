@@ -1,0 +1,106 @@
+import {
+  ApiError,
+  type PricingCatalog,
+  type PricingTier,
+  type PublicPriceQuoteQuery,
+} from '@prometheus/contracts';
+import { priceCart, type PriceTable } from '../domain/pricing.js';
+import type { CommerceConfig } from './ports.js';
+import { totalsView } from './checkout-service.js';
+
+/** What the anonymous quote reads: the catalog's price table and how many Founding Beta orders are paid (a count, never a person). */
+export interface PublicPricingPort {
+  priceTable(catalog: PricingCatalog): Promise<PriceTable>;
+  paidFoundingBetaOrders(): Promise<number>;
+}
+
+export interface PublicPriceQuote {
+  readonly catalog: PricingCatalog;
+  readonly jurisdiction: string;
+  readonly tier1_kind: string;
+  readonly founding_beta_applied: boolean;
+  readonly lines: readonly {
+    readonly pricing_tier: PricingTier;
+    readonly unit_price_eur_cents: number;
+    readonly tier1_discount_eur_cents: number;
+    readonly effective_cash_eur_cents: number;
+  }[];
+  readonly list_subtotal_eur_cents: number;
+  readonly tier1_discount_eur_cents: number;
+  readonly gross_eur_cents: number;
+  readonly vat_eur_cents: number;
+  readonly net_eur_cents: number;
+  readonly approx_azn: number;
+  readonly vat_block_state: string | null;
+  /** The university's own portal fees are never in the price (docs/01): the card says so, the server states it. */
+  readonly official_portal_fees: { readonly paid_separately: true };
+}
+
+const TIER_ORDER: Readonly<Record<PricingTier, number>> = { T1: 1, T2: 2, T3: 3 };
+const DEFAULT_RESIDENCE = 'AZ';
+
+/**
+ * The landing price card (ENG-T7 M-0.2b). No pricing rule lives here: it builds the same `WaterfallInput` the cart builds (a first, add-on-free order without a code or credits) and
+ * runs `priceCart`, so a number on the landing is the number the cart computes for the same tiers. Tiers are sorted before pricing so one cart has one answer (and one cache entry).
+ */
+export class PublicQuoteService {
+  constructor(
+    private readonly d: {
+      readonly pricing: PublicPricingPort;
+      readonly config: Pick<
+        CommerceConfig,
+        'catalog' | 'azVatRegime' | 'foundingBetaEnabled' | 'vatTin' | 'seasonCode'
+      >;
+    },
+  ) {}
+
+  async quote(query: PublicPriceQuoteQuery): Promise<PublicPriceQuote> {
+    const tiers = (query.tiers.split(',') as PricingTier[]).sort((a, b) => TIER_ORDER[a] - TIER_ORDER[b]);
+    const residence = query.residence ?? DEFAULT_RESIDENCE;
+    const { catalog } = this.d.config;
+    const result = priceCart({
+      catalog,
+      prices: await this.d.pricing.priceTable(catalog),
+      lines: tiers.map((tier, i) => ({
+        programId: `public-${String(i)}`,
+        admissionSeason: this.d.config.seasonCode,
+        tier,
+      })),
+      applicantId: 'public',
+      isAddOn: false,
+      foundingBetaEnabled: this.d.config.foundingBetaEnabled,
+      paidBetaOrdersCount: await this.d.pricing.paidFoundingBetaOrders(),
+      promo: undefined,
+      promoUnknown: false,
+      credits: [],
+      tax: { jurisdiction: residence, azVatRegime: this.d.config.azVatRegime, vatTin: this.d.config.vatTin },
+    });
+    if (!result.ok) {
+      if (result.error === 'MIN_CART_2_APPS_115_EUR') throw new ApiError('MIN_CART_2_APPS_115_EUR');
+      // a residence with a statutory VAT registration the company does not hold yet: the cart refuses the same way
+      throw new ApiError('VALIDATION_FAILED', result.error, { status: 422 });
+    }
+    const p = result.priced;
+    const totals = totalsView(p.totals);
+    return {
+      catalog: p.catalog,
+      jurisdiction: p.taxJurisdiction,
+      tier1_kind: p.tier1Kind,
+      founding_beta_applied: p.foundingBetaApplied,
+      lines: p.lines.map((l) => ({
+        pricing_tier: l.tier,
+        unit_price_eur_cents: Number(l.unitPrice),
+        tier1_discount_eur_cents: Number(l.tier1Discount),
+        effective_cash_eur_cents: Number(l.effectiveCash),
+      })),
+      list_subtotal_eur_cents: totals.list_subtotal_eur_cents,
+      tier1_discount_eur_cents: totals.tier1_discount_eur_cents,
+      gross_eur_cents: totals.gross_eur_cents,
+      vat_eur_cents: totals.vat_eur_cents,
+      net_eur_cents: totals.net_eur_cents,
+      approx_azn: totals.approx_azn,
+      vat_block_state: totals.vat_block_state,
+      official_portal_fees: { paid_separately: true },
+    };
+  }
+}

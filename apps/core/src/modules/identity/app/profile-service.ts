@@ -2,6 +2,7 @@ import {
   ApiError,
   type AccountConsentsRequest,
   type Locale,
+  type MeView,
   type ProfileCompletionRequest,
   type ProfileUpdateRequest,
 } from '@prometheus/contracts';
@@ -148,6 +149,24 @@ export class ProfileService {
     });
     if (!done) throw new ApiError('STATE_CONFLICT', 'profile already completed');
     return profileView(await this.applicant(applicantId));
+  }
+
+  /** `GET /me`: the shell's account state (profile done?, analytics switch, pending erasure). */
+  async me(applicantId: string): Promise<MeView> {
+    const [a, state] = await Promise.all([
+      this.applicant(applicantId),
+      this.deps.store.accountState(applicantId),
+    ]);
+    if (state === undefined) throw new ApiError('UNAUTHENTICATED');
+    return {
+      applicant_id: a.id,
+      profile_completed: a.profileCompletedAt !== null,
+      analytics_opt_out: state.analyticsOptOut,
+      deletion: {
+        pending: state.deletionRequestedAt !== null,
+        requested_at: state.deletionRequestedAt?.toISOString() ?? null,
+      },
+    };
   }
 
   async getProfile(applicantId: string) {

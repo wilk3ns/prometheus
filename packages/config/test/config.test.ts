@@ -10,6 +10,7 @@ import {
   loadOpsAdminCliConfig,
   loadOpsApiConfig,
   resolvePublicBaseDomain,
+  resolvePublicOrigins,
   loadOpsConfig,
   loadWikiCuratorConfig,
 } from '../src/index.js';
@@ -325,5 +326,74 @@ describe('[T6-M-C3][M-2] BREAKER_UAH_PER_EUR is required outside the local profi
     expect(() => assertBreakerFxConfigured('azure', undefined)).toThrow(/BREAKER_UAH_PER_EUR/);
     expect(() => assertBreakerFxConfigured('azure', 41.5)).not.toThrow();
     expect(() => assertBreakerFxConfigured('local', undefined)).not.toThrow();
+  });
+});
+
+/**
+ * [T7-M-0.2b][mail links] the student app and the public site are two origins; a deployed process refuses a localhost one and an unset app origin, the local profile defaults both.
+ */
+describe('[T7-M-0.2b] public origins', () => {
+  const none = { appPublicOrigin: undefined, publicSiteOrigin: undefined };
+  it('local defaults the app to the dev server and the site to https://<domain>; an explicit value wins and loses its trailing slash', () => {
+    const r = resolvePublicOrigins('local', none, 'prometheusedu.eu');
+    expect(r).toEqual({
+      ok: true,
+      origins: { appPublicOrigin: 'http://localhost:5173', publicSiteOrigin: 'https://prometheusedu.eu' },
+    });
+    const set = resolvePublicOrigins(
+      'local',
+      {
+        appPublicOrigin: 'http://app.prometheusedu.localhost:7080/',
+        publicSiteOrigin: 'http://prometheusedu.localhost:7080/',
+      },
+      'prometheusedu.eu',
+    );
+    expect(set.ok && set.origins.publicSiteOrigin).toBe('http://prometheusedu.localhost:7080');
+  });
+  it('a deployed process (azure) needs an explicit app origin and refuses a loopback one on either variable', () => {
+    const missing = resolvePublicOrigins('azure', none, 'prometheusedu.eu');
+    expect(!missing.ok && missing.issues.join(' ')).toMatch(/APP_PUBLIC_ORIGIN: required/);
+    for (const host of [
+      'http://localhost:5173',
+      'http://127.0.0.1:5173',
+      'http://app.prometheusedu.localhost:7080',
+    ]) {
+      const r = resolvePublicOrigins(
+        'azure',
+        { appPublicOrigin: host, publicSiteOrigin: undefined },
+        'prometheusedu.eu',
+      );
+      expect(!r.ok && r.issues.join(' '), host).toMatch(/APP_PUBLIC_ORIGIN: a loopback origin is refused/);
+      const s = resolvePublicOrigins(
+        'azure',
+        { appPublicOrigin: 'https://app.prometheusedu.eu', publicSiteOrigin: host },
+        'prometheusedu.eu',
+      );
+      expect(!s.ok && s.issues.join(' '), host).toMatch(/PUBLIC_SITE_ORIGIN: a loopback origin is refused/);
+    }
+    const ok = resolvePublicOrigins(
+      'azure',
+      { appPublicOrigin: 'https://app.prometheusedu.eu', publicSiteOrigin: undefined },
+      'prometheusedu.eu',
+    );
+    expect(ok.ok && ok.origins.publicSiteOrigin).toBe('https://prometheusedu.eu');
+  });
+  it('loadCoreConfig carries both origins', () => {
+    const cfg = loadCoreConfig({
+      INFRA_PROFILE: 'local',
+      PG_HOST: 'localhost',
+      PG_PORT: '5432',
+      PG_DATABASE: 'p',
+      SECRETS_DIR: abs,
+      VALKEY_URL: 'redis://localhost:6379',
+      S3_ENDPOINT: 'http://localhost:9000',
+      S3_ACCESS_KEY_ID: 'minio-dev',
+      MOCK_OIDC_URL: 'http://localhost:9999',
+      GOOGLE_OIDC_CLIENT_IDS: 'g',
+      APPLE_OIDC_CLIENT_IDS: 'a',
+      PUBLIC_SITE_ORIGIN: 'http://prometheusedu.localhost:7080',
+    });
+    expect(cfg.publicSiteOrigin).toBe('http://prometheusedu.localhost:7080');
+    expect(cfg.appPublicOrigin).toBe('http://localhost:5173');
   });
 });

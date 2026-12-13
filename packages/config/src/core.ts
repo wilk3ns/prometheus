@@ -2,6 +2,7 @@ import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { ConfigError } from './env.js';
 import { PublicBaseDomain, resolvePublicBaseDomain } from './public-base-domain.js';
+import { OriginUrl, resolvePublicOrigins } from './public-origins.js';
 
 /**
  * apps/core configuration. The core connects to Postgres ONLY as `app_core` (password from SecretsPort).
@@ -53,8 +54,10 @@ const CoreEnv = z.object({
   VAULT_QUARANTINE_BUCKET: z.string().min(3).default('quarantine'),
   VAULT_CLEAN_BUCKET: z.string().min(3).default('clean-vault'),
   VAULT_EXPORTS_BUCKET: z.string().min(3).default('exports'),
-  /** Public origin of the student app (magic links point at `${origin}/auth/magic#token=...`). */
-  APP_PUBLIC_ORIGIN: z.url({ protocol: /^https?$/ }).default('http://localhost:5173'),
+  /** Public origin of the student app (magic links point at `${origin}/auth/magic#token=...`). Defaults to the dev server for the local profile only (`resolvePublicOrigins`). */
+  APP_PUBLIC_ORIGIN: OriginUrl.optional(),
+  /** Public origin of the marketing site (the apex): mailbox pages `/{locale}/unsubscribe/#u=` and `/{locale}/reminders/mute/#m=`, the one-click unsubscribe endpoint. Defaults to `https://<PUBLIC_BASE_DOMAIN>`. */
+  PUBLIC_SITE_ORIGIN: OriginUrl.optional(),
   /** Username of the student bot (no `@`): the `/cmd@bot` suffix Telegram appends in groups and the `t.me` deep link are derived from it. */
   TELEGRAM_BOT_USERNAME: z
     .string()
@@ -213,6 +216,8 @@ export interface CoreConfig {
   readonly features: { readonly essayReview: boolean };
   readonly publicBaseDomain: string;
   readonly appPublicOrigin: string;
+  /** The apex: where mailbox links (unsubscribe, reminder mute) and the one-click unsubscribe endpoint live. */
+  readonly publicSiteOrigin: string;
   readonly telegramBotUsername: string;
   readonly clientIpHeader: string | undefined;
   readonly mockOidcUrl: string;
@@ -262,6 +267,12 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
   const domain = resolvePublicBaseDomain(e.INFRA_PROFILE, e.PUBLIC_BASE_DOMAIN);
   if (!domain.ok) throw new ConfigError([domain.issue]);
   assertBreakerFxConfigured(e.INFRA_PROFILE, e.BREAKER_UAH_PER_EUR);
+  const origins = resolvePublicOrigins(
+    e.INFRA_PROFILE,
+    { appPublicOrigin: e.APP_PUBLIC_ORIGIN, publicSiteOrigin: e.PUBLIC_SITE_ORIGIN },
+    domain.domain,
+  );
+  if (!origins.ok) throw new ConfigError(origins.issues);
   if ((e.S3_ENDPOINT === undefined) !== (e.S3_ACCESS_KEY_ID === undefined))
     throw new ConfigError(['S3_ENDPOINT / S3_ACCESS_KEY_ID: set both (local MinIO) or neither']);
   return {
@@ -293,7 +304,8 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
     sandboxConcurrency: e.SANDBOX_CONCURRENCY,
     features: { essayReview: e.FEATURE_ESSAY_REVIEW === 'on' },
     publicBaseDomain: domain.domain,
-    appPublicOrigin: e.APP_PUBLIC_ORIGIN.replace(/\/$/, ''),
+    appPublicOrigin: origins.origins.appPublicOrigin,
+    publicSiteOrigin: origins.origins.publicSiteOrigin,
     telegramBotUsername: e.TELEGRAM_BOT_USERNAME,
     clientIpHeader: e.CLIENT_IP_HEADER,
     mockOidcUrl: e.MOCK_OIDC_URL,

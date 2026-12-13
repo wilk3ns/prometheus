@@ -3,6 +3,8 @@
 --   1  CB-04 paid-flag dual-pass: the curator inbox gets the SYSTEM kind PAID_FLAG_REAUDIT (source CB04_BREAKER, no admin, no step-up: chk_wcr_source binds the kind to the source).
 --   2  ops re-resolve: apps.application.resolve_requested_at, the instant an operator re-drove WF-02. The WF-21 restart sweep dates a re-driven application from it, so the new attempt
 --      (blueprint_attempt + 1) is STARTED by the sweep (the ops-api holds no durable engine) instead of being escalated straight back to OPS_REVIEW_REQ as a "run that never existed".
+--   4  PATCH /api/v1/feedback/:id (docs/11 section 4.2): the ENRICHMENT of the student's own answer (reason chips, a note) for 15 minutes after it was given. The answer itself (its sentiment) never changes, a second POST
+--      still returns the first, and a comment a moderator removed ('[REMOVED]') is never restored. app_core gets EXECUTE on one definer, not UPDATE on the table (the grant stays INSERT-only: an answer is not editable in place).
 --   3  ops.role_permission seeds of the routes M-0.2 adds: EXPERIMENT_WORK (U-4 safe-slot experiments) and CHANNEL_SPEND_WORK (CB-03 daily spend entry). Reads reuse OBS_CORE_READ / REFUND_LEDGER_READ.
 SET LOCAL ROLE migrator;
 
@@ -26,10 +28,37 @@ INSERT INTO ops.role_permission (capability, kind, roles, default_roles, ceiling
      '{FINANCE_ANALYST,OPS_MANAGER,STUDENT_SUPPORT,SUPER_ADMIN,WIKI_EDITOR}'),
   ('CHANNEL_SPEND_WORK', 'ROUTE', '{FINANCE_ANALYST,OPS_MANAGER,SUPER_ADMIN}', '{FINANCE_ANALYST,OPS_MANAGER,SUPER_ADMIN}',
      '{FINANCE_ANALYST,OPS_MANAGER,STUDENT_SUPPORT,SUPER_ADMIN,WIKI_EDITOR}');
+
+-- 4. ------------------------------------------------------------------------------------------------------------------------------
+-- Returns the outcome as text (the caller maps it to a status; a definer never raises on the user's ordinary mistakes): UPDATED | NOT_FOUND | WINDOW_CLOSED | COMMENT_LOCKED.
+-- NOT_FOUND is the same for "not yours" and "not there" (docs/11 AT-05.7: uniform 404).
+CREATE FUNCTION fb.fn_enrich_feedback(p_applicant_id uuid, p_event_id uuid, p_set_reasons boolean, p_reason_codes text[], p_set_comment boolean, p_comment varchar)
+  RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_created timestamptz;
+  v_comment varchar;
+BEGIN
+  SELECT e.created_at, e.comment_redacted INTO v_created, v_comment
+    FROM fb.ai_feedback_event e
+   WHERE e.id = p_event_id AND e.applicant_id = p_applicant_id AND e.respondent_role = 'APPLICANT'
+     FOR UPDATE;
+  IF NOT FOUND THEN RETURN 'NOT_FOUND'; END IF;
+  IF v_created < pg_catalog.now() - INTERVAL '15 minutes' THEN RETURN 'WINDOW_CLOSED'; END IF;
+  IF p_set_comment AND v_comment = '[REMOVED]' THEN RETURN 'COMMENT_LOCKED'; END IF;
+  UPDATE fb.ai_feedback_event
+     SET reason_codes     = CASE WHEN p_set_reasons THEN p_reason_codes ELSE reason_codes END,
+         comment_redacted = CASE WHEN p_set_comment THEN p_comment ELSE comment_redacted END
+   WHERE id = p_event_id;
+  RETURN 'UPDATED';
+END $$;
+REVOKE ALL ON FUNCTION fb.fn_enrich_feedback(uuid, uuid, boolean, text[], boolean, varchar) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION fb.fn_enrich_feedback(uuid, uuid, boolean, text[], boolean, varchar) TO app_core;
 RESET ROLE;
 
 -- migrate:down
 SET LOCAL ROLE migrator;
+-- 4
+DROP FUNCTION fb.fn_enrich_feedback(uuid, uuid, boolean, text[], boolean, varchar);
 -- 3
 DO $$ BEGIN
   IF EXISTS (SELECT 1 FROM ops.role_permission_change WHERE capability IN ('EXPERIMENT_WORK', 'CHANNEL_SPEND_WORK')) THEN

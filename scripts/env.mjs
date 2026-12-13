@@ -37,6 +37,8 @@ export const LOCAL_DEFAULTS = {
   MAILPIT_SMTP_PORT: '1025',
   MAILPIT_HTTP_URL: 'http://localhost:8025',
   APP_PUBLIC_ORIGIN: 'http://localhost:5173',
+  // ENG-T7 M-0.2b: the apex the mailbox pages (unsubscribe, reminder mute) live on; the local edge serves it on EDGE_PORT
+  PUBLIC_SITE_ORIGIN: `http://prometheusedu.localhost:${process.env.EDGE_PORT ?? '7080'}`,
 };
 
 export function applyLocalDefaults(env = process.env) {

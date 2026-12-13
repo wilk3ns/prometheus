@@ -234,6 +234,13 @@ describe('[T6-M-C1] ops-api', () => {
     PROMO_MINT: stepUpProbe('POST'),
     OPS_MAIL_RESEND: stepUpProbe('POST'),
     SETTLEMENT_RESOLVE: stepUpProbe('POST'),
+    // ENG-T7 M-0.2b: the directory reads (the node of a ghost key is 404 for every role the gate lets through)
+    APPLICANTS_LIST: readProbe(200),
+    PROMOS_LIST: readProbe(200),
+    SETTLEMENT_OBLIGATIONS_LIST: readProbe(200),
+    FLAGS_LIST: readProbe(200),
+    WIKI_NODES_LIST: readProbe(200),
+    WIKI_NODE_GET: readProbe(404),
     WIKI_QUARANTINES_LIST: readProbe(200),
     WIKI_SCHEMA_PROPOSALS_LIST: readProbe(200),
     PORTALS_HEALTH: readProbe(200),

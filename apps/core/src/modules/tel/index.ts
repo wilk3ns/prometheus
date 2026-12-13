@@ -8,6 +8,7 @@ export {
   type IngestContext,
   type TelemetryServiceDeps,
 } from './app/telemetry-service.js';
+export { ServerEventEmitter, type ServerEventEmitterDeps } from './app/server-event-emitter.js';
 export {
   TelemetryDrain,
   DRAIN_BATCH,

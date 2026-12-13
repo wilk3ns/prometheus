@@ -216,6 +216,23 @@ export interface CreditHeadView {
   readonly expiresAt: Date;
 }
 
+/** A referral reward as the student's ledger shows it: ONE earned reward (the root of its credit chain), never the referee. */
+export interface ReferralRewardView {
+  readonly id: string;
+  readonly amountCents: bigint;
+  /** The status of the newest head of the chain (`PENDING_VEST` until the 72 h vest, then `AVAILABLE` ... `CONSUMED`; `CLAWED_BACK` after a refund). */
+  readonly status: string;
+  readonly seasonCode: string;
+  readonly earnedAt: Date;
+  readonly expiresAt: Date;
+}
+
+export interface ReferralLedgerView {
+  /** The student's own `PRM-XXXXXXXX` code, minted on their first paid order; `null` before it. */
+  readonly code: string | null;
+  readonly rewards: readonly ReferralRewardView[];
+}
+
 /** Orders, quotes, links and the checkout units of work (every multi-row write is one `commerceTx` under L0). */
 export interface OrderStore {
   readBuyer(applicantId: string): Promise<Buyer | undefined>;
@@ -250,6 +267,8 @@ export interface OrderStore {
     payerEmail: string | null,
   ): Promise<PayCheckoutOutcome>;
   credits(applicantId: string): Promise<CreditHeadView[]>;
+  /** The student's referral code and the rewards it earned (newest first, bounded). */
+  referralLedger(applicantId: string): Promise<ReferralLedgerView>;
 }
 
 export type SwapOutcome =

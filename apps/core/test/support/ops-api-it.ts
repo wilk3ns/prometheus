@@ -23,6 +23,7 @@ import {
   Es256OpsSessionTokens,
   KyselyAdminStore,
   KyselyCrawlerAdminReader,
+  KyselyDirectoryReader,
   KyselyEconomicsReader,
   KyselyStudioReader,
   KyselyTicketStore,
@@ -77,6 +78,8 @@ export interface OpsApiIt {
   readonly foreignTokens: Es256OpsSessionTokens;
   /** Every security event the ops-api recorded (zero PII: a kind and a reason enum). */
   readonly events: SecurityEvent[];
+  /** The funnel events an operator's action told the analytics engine, after its commit (the harness records them instead of writing a stream). */
+  readonly emitted: { readonly applicantId: string; readonly name: string }[];
   admin(role: AdminRole, auth?: SoftAuthenticator): Promise<TestAdmin>;
   login(admin: TestAdmin): Promise<string>;
   request(
@@ -151,6 +154,7 @@ export async function openOpsApiIt(
   const verifier = new SimpleWebAuthnVerifier();
   const store = new KyselyAdminStore(db);
   const events: SecurityEvent[] = [];
+  const emitted: { applicantId: string; name: string }[] = [];
   const incidents = new TicketIncidentSink(db, ids);
   const built = buildOpsApp({
     store,
@@ -166,11 +170,13 @@ export async function openOpsApiIt(
     breakers: new KyselyBreakerClear(),
     curatorInbox: new KyselyCuratorInbox(),
     crawler: new KyselyCrawlerAdminReader(db),
+    directory: new KyselyDirectoryReader(),
     economics: new KyselyEconomicsReader(),
     growth: { experiments: new KyselyExperimentAdmin(), channelSpend: new KyselyChannelSpend() },
     tickets: new KyselyTicketStore(),
     studio: new KyselyStudioReader(),
     intelligence: composeIntelligence(),
+    serverEvents: { emit: (applicantId, name) => void emitted.push({ applicantId, name }) },
     ...composeResolutionOps({
       db,
       ids,
@@ -233,6 +239,7 @@ export async function openOpsApiIt(
     store,
     foreignTokens,
     events,
+    emitted,
     request,
     async admin(role, auth = new SoftAuthenticator()) {
       const email = `${role.toLowerCase()}-${randomUUID().slice(0, 8)}@it.example.eu`;

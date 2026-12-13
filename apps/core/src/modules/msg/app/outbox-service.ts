@@ -1,8 +1,17 @@
 import type { TxScope } from '@prometheus/db';
+import { renderCopy } from '@prometheus/copy';
 import { MailDeliveryError, type MailTransportPort } from '@prometheus/infra-ports/mail';
 import { isPermanentTelegramFailure } from '@prometheus/infra-ports/telegram';
 import { retryDelayMs } from '../domain/backoff.js';
 import { decideSend } from '../domain/gate.js';
+import {
+  mutePageUrl,
+  unsubscribeApiUrl,
+  unsubscribePageUrl,
+  urlLabel,
+  withMailLinks,
+  type MailLink,
+} from '../domain/mail-links.js';
 import {
   STAFF_MESSAGE_PAYLOAD_KEY,
   STAFF_MESSAGE_TEMPLATE,
@@ -31,8 +40,11 @@ export interface DispatcherDeps extends OutboxDeps {
   /** The student bot (a staff message pushed to a linked chat) and the chat lookup it reads at send time. */
   readonly telegram: StudentTelegramSender;
   readonly chats: LinkedChatLookup;
-  readonly appPublicOrigin: string;
+  /** The apex (`https://prometheusedu.eu`): where the mailbox pages and the one-click unsubscribe endpoint live. NOT the student app's origin. */
+  readonly publicSiteOrigin: string;
   readonly unsubscribeKey: Buffer;
+  /** The signed mute token of an application's reminder (the e-mail mute link). */
+  readonly muteToken: (applicationId: string) => string;
   readonly log: (event: Record<string, unknown>) => void;
   readonly onHardBounceFallback: (group: {
     readonly groupKey: string;
@@ -55,6 +67,8 @@ const incidentOf = (code: MsgRowIncident['code'], row: OutboxRow): MsgIncident =
   orderId: row.orderId,
 });
 
+/** The one e-mail that carries a mute link (the 7-day portal-check reminder, TC-19 F-32). */
+const PORTAL_CHECK_TEMPLATE = 'msg.portal_check_reminder';
 const EMAIL_LIKE = /[^\s@/]+@[^\s@/]+\.[^\s@/]+/;
 const LEASE_MS = 5 * 60_000;
 const BATCH = 25;
@@ -126,6 +140,33 @@ export class OutboxDispatcher {
     };
   }
 
+  private unsubscribeToken(applicantId: string): string {
+    return signUnsubscribeToken(this.d.unsubscribeKey, { applicantId, channel: 'EMAIL' });
+  }
+
+  /**
+   * The visible links of a mail (the header alone is invisible to a person): marketing rows carry the unsubscribe page (COPY-U1 has no label for it, so the link shows itself; flagged
+   * upstream), the portal-check reminder carries the mute page labelled with the mute button's own COPY-U1 string.
+   */
+  private withLinks(row: OutboxRow, html: string): string {
+    const links: MailLink[] = [];
+    if (row.listUnsubscribe && row.applicantId !== null) {
+      const href = unsubscribePageUrl(
+        this.d.publicSiteOrigin,
+        row.locale,
+        this.unsubscribeToken(row.applicantId),
+      );
+      links.push({ href, labelHtml: urlLabel(href) });
+    }
+    if (row.templateKey === PORTAL_CHECK_TEMPLATE && row.applicationId !== null) {
+      links.push({
+        href: mutePageUrl(this.d.publicSiteOrigin, row.locale, this.d.muteToken(row.applicationId)),
+        labelHtml: renderCopy(row.locale, 'msg.portal_check_mute_btn', {}, { escape: 'html' }),
+      });
+    }
+    return withMailLinks(html, links);
+  }
+
   /** FAILED is terminal and, like a suppression, can be the last live row of a critical group. */
   private async fail(row: OutboxRow, code: string): Promise<DispatchOutcome> {
     await reportDeadRow(this.reporter, await this.d.store.markFailed(row.id, code, this.d.clock.now()));
@@ -160,12 +201,15 @@ export class OutboxDispatcher {
       const result = await this.d.mail.send({
         to,
         subject: mailText.subject,
-        html: mailText.html,
+        html: this.withLinks(row, mailText.html),
         language: row.locale,
         idempotencyKey: row.idempotencyKey,
         ...(row.listUnsubscribe && row.applicantId !== null
           ? {
-              listUnsubscribeUrl: `${this.d.appPublicOrigin}/api/v1/public/unsubscribe/${signUnsubscribeToken(this.d.unsubscribeKey, { applicantId: row.applicantId, channel: 'EMAIL' })}`,
+              listUnsubscribeUrl: unsubscribeApiUrl(
+                this.d.publicSiteOrigin,
+                this.unsubscribeToken(row.applicantId),
+              ),
             }
           : {}),
       });

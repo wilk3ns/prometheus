@@ -109,6 +109,12 @@ export {
 export { PaidCommitter, type SignalHasher } from './infra/paid-commit.js';
 export { SettlementStore } from './infra/settlement-store.js';
 export { KyselyOrderStore } from './infra/kysely-order-store.js';
+export { KyselyPublicPricing } from './infra/kysely-public-pricing.js';
+export {
+  PublicQuoteService,
+  type PublicPricingPort,
+  type PublicPriceQuote,
+} from './app/public-quote-service.js';
 export { KyselyPostPaymentStore } from './infra/kysely-post-payment-store.js';
 export { KyselyErasureStore } from './infra/kysely-erasure-store.js';
 export type { ErasureOutcome } from './domain/erasure.js';

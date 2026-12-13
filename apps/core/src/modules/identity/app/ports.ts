@@ -174,6 +174,8 @@ export interface IdentityStore {
    * page after `after`; every request is returned exactly once per walk. Scans `idx_applicant_pending_deletion` (the paused set is small).
    */
   listPendingDeletion(limit: number, after?: PendingDeletion): Promise<PendingDeletion[]>;
+  /** The person's own switches and the erasure clock (`GET /me`); `undefined` when the applicant is gone. */
+  accountState(applicantId: string): Promise<AccountState | undefined>;
   /** U-T4-1 escape hatch: withdraws the request (`deletion_requested_at` and `first_deletion_requested_at` -> NULL); false when none was pending. */
   cancelDeletion(applicantId: string): Promise<boolean>;
 }
@@ -203,6 +205,12 @@ export interface AccountCleanupHook {
 export interface ErasureParticipant {
   readonly name: string;
   runIn(tx: TxScope, applicantId: string): Promise<void>;
+}
+
+/** What `GET /me` reads beyond the profile: the analytics flag and when an erasure was first requested (null: none pending). */
+export interface AccountState {
+  readonly analyticsOptOut: boolean;
+  readonly deletionRequestedAt: Date | null;
 }
 
 /** An erasure request paused by a D3a block: the GDPR Art. 12(3) clock started at `firstRequestedAt`. */

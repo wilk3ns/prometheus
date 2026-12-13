@@ -165,3 +165,17 @@ export const OrderTotals = z.strictObject({
     .nullable(),
 });
 export type OrderTotals = z.infer<typeof OrderTotals>;
+
+/**
+ * `GET /api/v1/public/price-quote?tiers=T1,T2,T3&residence=AZ` (ENG-T7 M-0.2b): the landing page's Smart Bundle / price card. Anonymous, no personal data, cacheable: the SAME pricing waterfall
+ * as the cart (`priceCart`) over the catalog price table, for 1..10 applications of the named university tiers. A cart below the initial-order minimum is the cart's own refusal
+ * (`MIN_CART_2_APPS_115_EUR`), so the landing and the checkout can never disagree.
+ */
+export const PublicPriceQuoteQuery = z.strictObject({
+  tiers: z.string().regex(/^T[123](,T[123]){0,9}$/),
+  residence: z
+    .string()
+    .regex(/^[A-Z]{2}$/)
+    .optional(),
+});
+export type PublicPriceQuoteQuery = z.infer<typeof PublicPriceQuoteQuery>;

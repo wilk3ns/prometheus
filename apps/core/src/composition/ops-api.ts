@@ -3,10 +3,11 @@ import type { OpsApiConfig } from '@prometheus/config';
 import { connectAsOpsApi, type Database } from '@prometheus/db';
 import { SimpleWebAuthnVerifier } from '@prometheus/infra-adapters/webauthn';
 import { StripeReadPayments } from '@prometheus/infra-adapters/stripe';
-import { ValkeyRateLimiter } from '@prometheus/infra-adapters/valkey';
+import { ValkeyRateLimiter, ValkeyStream } from '@prometheus/infra-adapters/valkey';
 import {
   SecretNotFoundError,
   type PaymentReadPort,
+  type ServerEventPort,
   type SecretsPort,
   type VaultBlobStorePort,
 } from '@prometheus/infra-ports';
@@ -36,6 +37,7 @@ import {
   Es256OpsSessionTokens,
   KyselyAdminStore,
   KyselyCrawlerAdminReader,
+  KyselyDirectoryReader,
   KyselyEconomicsReader,
   KyselyApplicant360Reader,
   KyselyLookingGlassFullReader,
@@ -59,7 +61,7 @@ import {
 } from '../modules/admin/index.js';
 import { KyselyCommentModeration, KyselyFeedbackLoop } from '../modules/fb/index.js';
 import { KyselyBreakerClear, KyselyChannelSpend } from '../modules/econ/index.js';
-import { KyselyExperimentAdmin } from '../modules/tel/index.js';
+import { KyselyAnalyticsOptOut, KyselyExperimentAdmin, ServerEventEmitter } from '../modules/tel/index.js';
 import { TicketIncidentSink, type IncidentSinkPort } from '../modules/ops/index.js';
 import { HmacRecipientHasher, KyselyHumanMessages, KyselyThreadTakeover } from '../modules/msg/index.js';
 import { readRecipientHmacKey } from './msg-secrets.js';
@@ -100,6 +102,15 @@ export function logSecurityEvents(log: (event: Record<string, unknown>) => void)
           : {}),
         ...(event.kind === 'STEP_UP_DB_TS_DISAGREE' ? { code: event.code } : {}),
       });
+    },
+  };
+}
+
+/** The fire-and-forget `ServerEventPort` over the emitter (the emitter swallows and logs its own failures). */
+export function serverEventPort(emitter: ServerEventEmitter): ServerEventPort {
+  return {
+    emit: (applicantId, name, props = {}) => {
+      void emitter.emit(applicantId, name, props);
     },
   };
 }
@@ -220,6 +231,7 @@ export async function openOpsApi(config: OpsApiConfig, secrets: SecretsPort): Pr
     maxConnections: 5,
   });
   const rateLimit = new ValkeyRateLimiter(config.valkeyUrl);
+  const telemetryStream = new ValkeyStream(config.valkeyUrl);
   const clock = systemClock;
   const ids = createUuidV7Generator(clock);
   const store = new KyselyAdminStore(db);
@@ -246,11 +258,21 @@ export async function openOpsApi(config: OpsApiConfig, secrets: SecretsPort): Pr
     breakers: new KyselyBreakerClear(),
     curatorInbox: new KyselyCuratorInbox(),
     crawler: new KyselyCrawlerAdminReader(db),
+    directory: new KyselyDirectoryReader(),
     economics: new KyselyEconomicsReader(),
     growth: { experiments: new KyselyExperimentAdmin(), channelSpend: new KyselyChannelSpend() },
     tickets: new KyselyTicketStore(),
     studio: new KyselyStudioReader(),
     intelligence: composeIntelligence(),
+    serverEvents: serverEventPort(
+      new ServerEventEmitter({
+        stream: telemetryStream,
+        optOut: new KyselyAnalyticsOptOut(db),
+        ids,
+        clock,
+        log: logLine,
+      }),
+    ),
     ...composeResolutionOps({
       db,
       ids,
@@ -280,6 +302,7 @@ export async function openOpsApi(config: OpsApiConfig, secrets: SecretsPort): Pr
       purge.stop();
       rejectionWatch.stop();
       await rateLimit.close();
+      await telemetryStream.close();
       await db.destroy();
     },
   };

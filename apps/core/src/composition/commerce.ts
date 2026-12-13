@@ -15,6 +15,8 @@ import {
   ACCOUNT_DELETE_CLOSE_WAIT_MS,
   AccountErasureService,
   CheckoutService,
+  KyselyPublicPricing,
+  PublicQuoteService,
   CommerceRunner,
   KyselyErasureStore,
   KyselyMaterialBaselineReader,
@@ -63,6 +65,8 @@ import type { CoreAdapters } from './adapters.js';
  */
 export interface CommerceWiring {
   readonly checkout: CheckoutService;
+  /** The landing's anonymous price card (same waterfall as the cart). */
+  readonly publicQuote: PublicQuoteService;
   readonly pay: PayService;
   readonly post: PostPaymentService;
   /** The WF-02 -> money transition for an INELIGIBLE verdict (the compiler workflow calls it). */
@@ -275,6 +279,7 @@ export async function wireCommerce(deps: {
   });
   return {
     checkout,
+    publicQuote: new PublicQuoteService({ pricing: new KyselyPublicPricing(db), config }),
     pay,
     post: new PostPaymentService(
       new KyselySwapStore(runner, ids, clock, writer, log),

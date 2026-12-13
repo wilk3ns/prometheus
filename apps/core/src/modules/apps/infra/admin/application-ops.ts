@@ -56,7 +56,7 @@ export class KyselyApplicationOps {
   async markSubmitted(
     tx: TxScope,
     input: { readonly applicationId: string; readonly externalApplicationRef: string | undefined },
-  ): Promise<AdminApplicationAction<{ readonly remindersScheduled: boolean }>> {
+  ): Promise<AdminApplicationAction<{ readonly remindersScheduled: boolean; readonly applicantId: string }>> {
     const trx = toKysely(tx);
     const lock = await lockApplicationForPackIn(trx, input.applicationId);
     if (lock === undefined) return { kind: 'NOT_FOUND' };
@@ -77,6 +77,7 @@ export class KyselyApplicationOps {
           fromStatus: lock.status,
           toStatus: 'SUBMITTED',
           remindersScheduled: out.remindersScheduled,
+          applicantId: lock.applicantId,
         };
       case 'NOT_FOUND':
         return { kind: 'NOT_FOUND' };

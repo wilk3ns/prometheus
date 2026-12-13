@@ -43,6 +43,7 @@ import type {
   PricingOutcome,
   QuoteInputs,
   QuoteRow,
+  ReferralLedgerView,
   RegenOutcome,
 } from '../app/ports.js';
 import type { CloseReason } from '@prometheus/contracts';
@@ -781,6 +782,40 @@ export class KyselyOrderStore implements OrderStore {
           preferredLanguage: r.preferred_language as Locale,
           deletionRequested: r.deletion_requested_at !== null,
         };
+  }
+
+  async referralLedger(applicantId: string): Promise<ReferralLedgerView> {
+    const code = await this.db
+      .selectFrom('commerce.promo_code')
+      .select('code')
+      .where('kind', '=', 'PEER_REFERRAL')
+      .where('owner_applicant_id', '=', applicantId)
+      .executeTakeFirst();
+    const rows = await sql<{
+      id: string;
+      amount_eur_cents: string;
+      season_code: string;
+      created_at: Date;
+      expires_at: Date;
+      status: string | null;
+    }>`
+      SELECT r.id, r.amount_eur_cents, r.season_code, r.created_at, r.expires_at,
+             (SELECT h.status FROM commerce.credit_head h WHERE h.root_id = r.id ORDER BY h.created_at DESC, h.id DESC LIMIT 1) AS status
+        FROM commerce.credit_ledger r
+       WHERE r.applicant_id = ${applicantId}::uuid AND r.reason_code = 'REFERRAL_EARNED' AND r.id = r.root_id
+       ORDER BY r.created_at DESC, r.id DESC
+       LIMIT 100`.execute(this.db);
+    return {
+      code: code?.code ?? null,
+      rewards: rows.rows.map((r) => ({
+        id: r.id,
+        amountCents: BigInt(r.amount_eur_cents),
+        status: r.status ?? 'PENDING_VEST',
+        seasonCode: r.season_code,
+        earnedAt: r.created_at,
+        expiresAt: r.expires_at,
+      })),
+    };
   }
 
   async credits(applicantId: string): Promise<CreditHeadView[]> {

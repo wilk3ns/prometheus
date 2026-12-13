@@ -130,8 +130,9 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
         },
       },
       clock: systemClock,
-      appPublicOrigin: 'https://app.example.test',
+      publicSiteOrigin: 'https://site.example.test',
       unsubscribeKey: unsubKey,
+      muteToken: (applicationId) => `mute-for-${applicationId}`,
       log: (e) => void logged.push(e),
       onHardBounceFallback,
       onIncident: (i) => (incidents.push(i), Promise.resolve()),
@@ -329,10 +330,35 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
       expect(status(r1.idempotencyKey)).toBe('SENT');
       const mailed = sent.find((m) => m.idempotencyKey === r1.idempotencyKey);
       expect(mailed?.listUnsubscribeUrl).toMatch(
-        /^https:\/\/app\.example\.test\/api\/v1\/public\/unsubscribe\//,
+        /^https:\/\/site\.example\.test\/api\/v1\/public\/unsubscribe\//,
+      );
+      // the header is invisible to a person: the body carries the same unsubscribe as a visible page link, the token in the FRAGMENT (ENG-T7 M-0.2b)
+      const page = /https:\/\/site\.example\.test\/en\/unsubscribe\/#u=([A-Za-z0-9_.-]+)/.exec(
+        mailed?.html ?? '',
+      );
+      expect(page?.[1], 'the unsubscribe page link is in the body').toBeDefined();
+      expect(mailed?.listUnsubscribeUrl).toMatch(
+        new RegExp(`/unsubscribe/${(page?.[1] ?? '').replaceAll('.', '\\.')}$`),
       );
       expect(status(r2.idempotencyKey)).toBe('SUPPRESSED');
       expect(status(r3.idempotencyKey)).toBe('SUPPRESSED');
+    });
+
+    it('CONTROL: a transactional mail carries no unsubscribe link; the portal-check reminder carries the mute page link (fragment token, COPY-U1 label), and only it [ENG-T7 M-0.2b]', async () => {
+      const a = applicant('links@example.test');
+      const application = randomUUID();
+      const plain = request(a, 'links@example.test', { templateKey: 'msg.matches_ready', payload: {} });
+      const reminder = request(a, 'links@example.test', { applicationId: application, locale: 'ru' });
+      await enqueue(plain);
+      await enqueue(reminder);
+      await drain();
+      const html = (key: string): string => sent.find((m) => m.idempotencyKey === key)?.html ?? '';
+      expect(html(plain.idempotencyKey)).not.toMatch(/unsubscribe|reminders\/mute|<a /);
+      expect(html(reminder.idempotencyKey)).toContain(
+        `<a href="https://site.example.test/ru/reminders/mute/#m=mute-for-${application}">`,
+      );
+      expect(html(reminder.idempotencyKey)).not.toContain('unsubscribe');
+      expect(html(reminder.idempotencyKey)).toContain('Отключить напоминания для этого вуза');
     });
 
     it('a withdrawal AFTER the enqueue wins at dispatch (the gate is re-checked at send time)', async () => {

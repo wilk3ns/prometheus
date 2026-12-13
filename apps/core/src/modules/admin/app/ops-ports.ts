@@ -237,6 +237,14 @@ export interface BreakerFlagRow {
   readonly enabled: boolean;
   readonly source: string;
 }
+/** One row of `ops.system_feature_flag` as the cockpit lists it (`reason` is the staff's own scrubbed note of the last change). */
+export interface FeatureFlagRow {
+  readonly flagKey: string;
+  readonly enabled: boolean;
+  readonly source: string;
+  readonly reason: string | null;
+  readonly updatedAt: string;
+}
 export interface AiTelemetry {
   /** Per subsystem over the window: calls, spend, and the call count of every outcome. */
   readonly subsystems: readonly {
@@ -279,6 +287,8 @@ export interface EconomicsReadPort {
   breakers(
     tx: TxScope,
   ): Promise<{ readonly breakers: readonly BreakerRow[]; readonly flags: readonly BreakerFlagRow[] }>;
+  /** Every feature flag, by key (the breaker board lists only the nine the breakers drive). */
+  flags(tx: TxScope): Promise<readonly FeatureFlagRow[]>;
   aiTelemetry(tx: TxScope, windowDays: number): Promise<AiTelemetry>;
   payouts(tx: TxScope, limit: number): Promise<readonly PayoutRow[]>;
   /** Newest first; `beforeId` pages backwards. The IP hash is never returned. `actions` is the caller's AUDIT_LOG_BY_ROLE scope, applied INSIDE the query (an empty list reads nothing). */

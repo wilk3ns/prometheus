@@ -6,6 +6,7 @@ import {
   type STEP_UP_ACTIONS,
   type WaiverReasonCode,
 } from '@prometheus/contracts';
+import type { ServerEventPort } from '@prometheus/infra-ports';
 import type { z } from 'zod';
 import { auditState } from '../domain/audit.js';
 import type { ActionOutcome } from './action-runner.js';
@@ -145,6 +146,8 @@ export class ApplicationOpsService {
   constructor(
     private readonly applications: ApplicationOpsPort,
     private readonly disputes: DisputeUnlockPort,
+    /** Funnel step 9 (`portal_submitted`) is true for an operator's record exactly as for the student's own tap: told after the commit. */
+    private readonly events: ServerEventPort,
   ) {}
 
   async resolveOpsReview(
@@ -234,6 +237,7 @@ export class ApplicationOpsService {
         status: out.toStatus,
         portal_check_scheduled: out.remindersScheduled,
       },
+      afterCommit: () => this.events.emit(out.applicantId, 'portal_submitted'),
       audit: {
         action: 'APPLICATION_MARKED_SUBMITTED',
         targetType: 'APPLICATION',

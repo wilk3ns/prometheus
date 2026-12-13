@@ -1,4 +1,4 @@
-import { ApiError } from '@prometheus/contracts';
+import { ApiError, FLAG_ACTION_BY_KEY, isDedicatedFlag } from '@prometheus/contracts';
 import { z } from 'zod';
 import type { EconomicsReadPort } from '../app/ops-ports.js';
 import { AUDIT_LOG_BY_ROLE, TELEMETRY_BY_ROLE, projectBreakers, projectTelemetry } from '../domain/scopes.js';
@@ -9,7 +9,7 @@ export interface EconomicsHandlerDeps {
   readonly economics: EconomicsReadPort;
 }
 
-type EconomicsId = 'BREAKERS_LIST' | 'TELEMETRY_AI' | 'PAYOUTS_LIST' | 'AUDIT_LOG_LIST';
+type EconomicsId = 'BREAKERS_LIST' | 'FLAGS_LIST' | 'TELEMETRY_AI' | 'PAYOUTS_LIST' | 'AUDIT_LOG_LIST';
 
 /** The telemetry window: the spec's economics are 7-day figures. */
 export const AI_TELEMETRY_WINDOW_DAYS = 7;
@@ -29,6 +29,29 @@ export function economicsHandlers(d: EconomicsHandlerDeps): Record<EconomicsId, 
       query: async (tx, ctx) => ({
         result: projectBreakers(TELEMETRY_BY_ROLE[ctx.principal.role], await d.economics.breakers(tx.scope)),
       }),
+    },
+    FLAGS_LIST: {
+      kind: 'READ',
+      query: async (tx, ctx) => {
+        const scope = TELEMETRY_BY_ROLE[ctx.principal.role];
+        // the same scoping as the breaker board: the cost and flag picture is FULL's; a Wiki editor sees the one flag that is theirs (the crawler pause), Student Support none
+        const visible = (await d.economics.flags(tx.scope)).filter(
+          (f) => scope === 'FULL' || (scope === 'WIKI_METRICS' && f.flagKey === 'crawler.paused'),
+        );
+        return {
+          result: {
+            flags: visible.map((f) => ({
+              flag_key: f.flagKey,
+              enabled: f.enabled,
+              source: f.source,
+              reason: f.reason,
+              updated_at: f.updatedAt,
+              // the step-up action a PATCH of this flag needs: the dedicated flag has its own, every other is FLAG_SET
+              step_up_action: isDedicatedFlag(f.flagKey) ? FLAG_ACTION_BY_KEY[f.flagKey] : 'FLAG_SET',
+            })),
+          },
+        };
+      },
     },
     TELEMETRY_AI: {
       kind: 'READ',

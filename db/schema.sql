@@ -1494,6 +1494,33 @@ END $$;
 
 
 --
+-- Name: fn_enrich_feedback(uuid, uuid, boolean, text[], boolean, character varying); Type: FUNCTION; Schema: fb; Owner: -
+--
+
+CREATE FUNCTION fb.fn_enrich_feedback(p_applicant_id uuid, p_event_id uuid, p_set_reasons boolean, p_reason_codes text[], p_set_comment boolean, p_comment character varying) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_created timestamptz;
+  v_comment varchar;
+BEGIN
+  SELECT e.created_at, e.comment_redacted INTO v_created, v_comment
+    FROM fb.ai_feedback_event e
+   WHERE e.id = p_event_id AND e.applicant_id = p_applicant_id AND e.respondent_role = 'APPLICANT'
+     FOR UPDATE;
+  IF NOT FOUND THEN RETURN 'NOT_FOUND'; END IF;
+  IF v_created < pg_catalog.now() - INTERVAL '15 minutes' THEN RETURN 'WINDOW_CLOSED'; END IF;
+  IF p_set_comment AND v_comment = '[REMOVED]' THEN RETURN 'COMMENT_LOCKED'; END IF;
+  UPDATE fb.ai_feedback_event
+     SET reason_codes     = CASE WHEN p_set_reasons THEN p_reason_codes ELSE reason_codes END,
+         comment_redacted = CASE WHEN p_set_comment THEN p_comment ELSE comment_redacted END
+   WHERE id = p_event_id;
+  RETURN 'UPDATED';
+END $$;
+
+
+--
 -- Name: fn_redact_comment(uuid, uuid, character, text); Type: FUNCTION; Schema: fb; Owner: -
 --
 
@@ -9487,6 +9514,14 @@ GRANT ALL ON FUNCTION econ.record_breaker_evaluation(p_breaker text, p_state tex
 
 REVOKE ALL ON FUNCTION econ.wiki_spend_gate() FROM PUBLIC;
 GRANT ALL ON FUNCTION econ.wiki_spend_gate() TO wiki_writer;
+
+
+--
+-- Name: FUNCTION fn_enrich_feedback(p_applicant_id uuid, p_event_id uuid, p_set_reasons boolean, p_reason_codes text[], p_set_comment boolean, p_comment character varying); Type: ACL; Schema: fb; Owner: -
+--
+
+REVOKE ALL ON FUNCTION fb.fn_enrich_feedback(p_applicant_id uuid, p_event_id uuid, p_set_reasons boolean, p_reason_codes text[], p_set_comment boolean, p_comment character varying) FROM PUBLIC;
+GRANT ALL ON FUNCTION fb.fn_enrich_feedback(p_applicant_id uuid, p_event_id uuid, p_set_reasons boolean, p_reason_codes text[], p_set_comment boolean, p_comment character varying) TO app_core;
 
 
 --

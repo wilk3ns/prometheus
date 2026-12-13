@@ -3,6 +3,7 @@ import type { FeedbackSentiment, FeedbackSubjectType } from '@prometheus/contrac
 import { sql } from 'kysely';
 import type {
   FatigueDecision,
+  EnrichOutcome,
   FeedbackStore,
   NewFeedbackEvent,
   ParentTokenInsert,
@@ -118,6 +119,24 @@ export class KyselyFeedbackStore implements FeedbackStore {
           commentRedacted: r.comment_redacted,
           createdAt: r.created_at,
         };
+  }
+
+  async enrichEvent(
+    applicantId: string,
+    id: string,
+    patch: Parameters<FeedbackStore['enrichEvent']>[2],
+  ): Promise<EnrichOutcome> {
+    const setReasons = patch.reasonCodes !== undefined;
+    const setComment = patch.comment !== undefined;
+    const outcome = (
+      await sql<{ outcome: EnrichOutcome }>`
+        SELECT fb.fn_enrich_feedback(${applicantId}::uuid, ${id}::uuid, ${setReasons}, ${sql.val([...(patch.reasonCodes ?? [])])}::text[],
+                                     ${setComment}, ${patch.comment ?? null}::varchar) AS outcome`.execute(
+        this.db,
+      )
+    ).rows[0]?.outcome;
+    if (outcome === undefined) throw new Error('fb.fn_enrich_feedback returned nothing');
+    return outcome;
   }
 
   async insertImplicit(s: Parameters<FeedbackStore['insertImplicit']>[0]): Promise<void> {

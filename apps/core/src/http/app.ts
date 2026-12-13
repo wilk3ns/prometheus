@@ -6,6 +6,7 @@ import {
   commerceRoutes,
   type CheckoutService,
   type PayService,
+  type PublicQuoteService,
   type PostPaymentService,
   type StripeWebhooks,
 } from '../modules/commerce/index.js';
@@ -74,6 +75,7 @@ export interface AppDeps {
   readonly idempotencyStore: IdempotencyStore;
   readonly commerce: {
     readonly checkout: CheckoutService;
+    readonly publicQuote: PublicQuoteService;
     readonly pay: PayService;
     readonly post: PostPaymentService;
     readonly webhooks: StripeWebhooks;
@@ -123,6 +125,7 @@ export function buildApp(deps: AppDeps): BuiltApp {
     ...publicWikiRoutes(deps.publicWiki),
     ...commerceRoutes({
       checkout: deps.commerce.checkout,
+      publicQuote: deps.commerce.publicQuote,
       pay: deps.commerce.pay,
       post: deps.commerce.post,
       webhooks: deps.commerce.webhooks,

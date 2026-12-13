@@ -73,6 +73,7 @@ describe('[T7-M-0.2][0026] the down: guarded, exact, and re-appliable', () => {
     [
       "SELECT 'constraint ' || conname || ' ' || pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'apps.wiki_curator_request'::regclass AND conname IN ('chk_wcr_source', 'wiki_curator_request_kind_check') ORDER BY 1",
       "SELECT 'column ' || attname || ' ' || coalesce(attacl::text, 'NULL') FROM pg_attribute WHERE attrelid = 'apps.application'::regclass AND attnum > 0 AND NOT attisdropped ORDER BY attnum",
+      "SELECT 'function ' || p.oid::regprocedure::text || ' ' || coalesce(p.proacl::text, 'NULL') FROM pg_proc p WHERE p.proname = 'fn_enrich_feedback' AND p.pronamespace = 'fb'::regnamespace ORDER BY 1",
       "SELECT 'capability ' || capability FROM ops.role_permission WHERE capability IN ('EXPERIMENT_WORK', 'CHANNEL_SPEND_WORK') ORDER BY 1",
     ]
       .map(psql)
@@ -150,6 +151,7 @@ describe('[T7-M-0.2][0026] the down: guarded, exact, and re-appliable', () => {
     expect(s0026).toContain('PAID_FLAG_REAUDIT');
     expect(s0026).toContain('resolve_requested_at');
     expect(s0026).toContain('CHANNEL_SPEND_WORK');
+    expect(s0026).toContain('fn_enrich_feedback');
     expect(preflight().status, preflight().out).toBe(0);
     const down = dbmate(MIGRATIONS, 'rollback');
     expect(down.status, down.out).toBe(0);

@@ -10,6 +10,7 @@ export {
 } from './app/feedback-service.js';
 export type {
   CommentModerationPort,
+  EnrichOutcome,
   FatigueDecision,
   FeedbackStore,
   NewFeedbackEvent,

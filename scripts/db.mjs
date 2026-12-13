@@ -678,6 +678,17 @@ function assertT7M02(db) {
     ) !== 't'
   )
     fail('chk_wcr_source does not bind PAID_FLAG_REAUDIT to the breaker');
+  // the feedback enrichment is ONE definer app_core may execute: no UPDATE on the answers, nothing for PUBLIC, a pinned search path
+  if (
+    psql(
+      db,
+      `SELECT p.prosecdef AND p.proconfig @> ARRAY['search_path=pg_catalog, pg_temp']
+              AND has_function_privilege('app_core', p.oid, 'EXECUTE') AND NOT has_function_privilege('public', p.oid, 'EXECUTE')
+              AND NOT has_table_privilege('app_core', 'fb.ai_feedback_event', 'UPDATE')
+         FROM pg_proc p WHERE p.oid = to_regprocedure('fb.fn_enrich_feedback(uuid, uuid, boolean, text[], boolean, varchar)')`,
+    ) !== 't'
+  )
+    fail('fb.fn_enrich_feedback is not a closed definer (or app_core can UPDATE the answers)');
 }
 
 function assertMc2aHardening(db) {

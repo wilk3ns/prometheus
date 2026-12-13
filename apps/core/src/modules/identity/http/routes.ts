@@ -266,6 +266,12 @@ export function identityRoutes(
       },
     },
     {
+      method: 'GET',
+      path: '/api/v1/me',
+      audience: 'app',
+      handler: async (c) => c.json(await profile.me(principal(c).applicantId)),
+    },
+    {
       // ENG-T6 5.2: the analytics switch belongs to the person (and is exempt from the Profile Gate, like the consents)
       method: 'PATCH',
       path: '/api/v1/me/privacy',

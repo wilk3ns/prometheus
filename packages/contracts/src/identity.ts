@@ -140,4 +140,17 @@ export type AccountConsentsRequest = z.infer<typeof AccountConsentsRequest>;
 export const PrivacyPatchRequest = z.strictObject({ analytics_opt_out: z.boolean() });
 export type PrivacyPatchRequest = z.infer<typeof PrivacyPatchRequest>;
 
+/**
+ * `GET /api/v1/me`: the account state the student shell shows on every screen (no profile gate: the deletion banner and the analytics switch belong to
+ * the person). `deletion.pending` is the paused-or-requested erasure `POST /account/delete-cancel` withdraws; `requested_at` starts the GDPR Art. 12(3) clock.
+ */
+export const MeView = z.strictObject({
+  applicant_id: z.uuid(),
+  profile_completed: z.boolean(),
+  /** The stored flag (negative polarity); the Settings toggle shows its negation (`ON` = `analytics_opt_out: false`). */
+  analytics_opt_out: z.boolean(),
+  deletion: z.strictObject({ pending: z.boolean(), requested_at: z.iso.datetime().nullable() }),
+});
+export type MeView = z.infer<typeof MeView>;
+
 export const DeleteAccountRequest = z.strictObject({ confirm: z.literal(true) });

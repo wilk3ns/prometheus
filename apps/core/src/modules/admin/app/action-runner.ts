@@ -17,10 +17,30 @@ export interface ActionRunnerDeps {
   readonly ipHmac: (ip: string | undefined) => string;
 }
 
+/** The post-commit hook of an action: its failure is a log line (the error NAME only), never the request's failure. */
+function runAfterCommit(hook: (() => void) | undefined): void {
+  if (hook === undefined) return;
+  try {
+    hook();
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: 'ADMIN_AFTER_COMMIT_FAILED',
+        error: error instanceof Error ? error.name : 'unknown',
+      }),
+    );
+  }
+}
+
 /** What a mutation's work returns: the response body and the audit entry that must commit with it. */
 export interface ActionOutcome<T> {
   readonly result: T;
   readonly audit: AuditDraft;
+  /**
+   * Told AFTER the transaction committed, never inside it: a fire-and-forget consequence that is not part of the change (the funnel's analytics event). It runs only for the attempt that
+   * committed (a retried transaction discards the earlier attempts' hooks), and a throw is logged by name and never changes the answer, the audit row or the state.
+   */
+  readonly afterCommit?: () => void;
 }
 
 export interface StepUpInput {
@@ -161,22 +181,31 @@ export class AdminActionRunner {
     work: (tx: AdminTx, proof: StepUpProof | undefined) => Promise<ActionOutcome<T>>,
   ): Promise<T> {
     const binding = route.stepUp;
-    return this.d.store.atomically(async (tx) => {
-      const proof =
-        binding === undefined || stepUp === undefined
-          ? undefined
-          : await this.verifyStepUp(tx, principal, resolveAction(binding, ctx.pathParams), stepUp);
-      const { result, audit } = await work(tx, proof);
-      await tx.insertAudit({
-        ...cleanAudit(audit),
-        eventUuid: this.d.ids.next(),
-        adminId: principal.adminId,
-        adminRole: principal.role,
-        stepUpChallengeSha256: proof?.challengeSha256 ?? null,
-        ipHmac: this.d.ipHmac(ctx.ip),
+    let afterCommit: (() => void) | undefined;
+    return this.d.store
+      .atomically(async (tx) => {
+        afterCommit = undefined;
+        const proof =
+          binding === undefined || stepUp === undefined
+            ? undefined
+            : await this.verifyStepUp(tx, principal, resolveAction(binding, ctx.pathParams), stepUp);
+        const outcome = await work(tx, proof);
+        const { result, audit } = outcome;
+        afterCommit = outcome.afterCommit;
+        await tx.insertAudit({
+          ...cleanAudit(audit),
+          eventUuid: this.d.ids.next(),
+          adminId: principal.adminId,
+          adminRole: principal.role,
+          stepUpChallengeSha256: proof?.challengeSha256 ?? null,
+          ipHmac: this.d.ipHmac(ctx.ip),
+        });
+        return result;
+      })
+      .then((result) => {
+        runAfterCommit(afterCommit);
+        return result;
       });
-      return result;
-    });
   }
 
   private async verifyStepUp(

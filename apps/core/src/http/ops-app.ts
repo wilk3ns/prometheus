@@ -1,10 +1,11 @@
 import { Hono } from 'hono';
-import type { RateLimitPort, WebAuthnVerifierPort } from '@prometheus/infra-ports';
+import type { RateLimitPort, ServerEventPort, WebAuthnVerifierPort } from '@prometheus/infra-ports';
 import type { IdGen } from '@prometheus/kernel';
 import {
   AdminActionRunner,
   AdminAuthService,
   Applicant360Service,
+  ApplicantDirectoryService,
   ApplicantMessageService,
   ApplicationOpsService,
   BreakGlassService,
@@ -38,6 +39,7 @@ import {
   type ChannelSpendPort,
   type ExperimentAdminPort,
   type CrawlerAdminReadPort,
+  type DirectoryReadPort,
   type EconomicsReadPort,
   type CrawlerPolicyEnv,
   type CuratorInboxPort,
@@ -73,6 +75,8 @@ export interface OpsAppDeps {
   readonly breakers: BreakerClearPort;
   readonly curatorInbox: CuratorInboxPort;
   readonly crawler: CrawlerAdminReadPort;
+  /** The student / promo / settlement directories (ENG-T7 M-0.2b). */
+  readonly directory: DirectoryReadPort;
   readonly economics: EconomicsReadPort;
   /** M1: the inbox's read and work sides over `ops.discrepancy_ticket`. */
   readonly tickets: TicketReadPort & TicketWorkPort;
@@ -88,6 +92,8 @@ export interface OpsAppDeps {
   readonly grants: BreakGlassPort;
   /** M7 / M8: the Looking Glass and the Observatory readers (K5 and FULL) and the loop actions on a feedback event. */
   readonly intelligence: IntelligencePorts;
+  /** The funnel's server-authoritative steps an operator's action makes true (`portal_submitted` on a recorded submission), told after the commit. */
+  readonly serverEvents: ServerEventPort;
   /** `publicBaseDomain` and the local fixture hosts: the COMM-ARCH-T6-OPTION-B host policy reads both. */
   readonly crawlerPolicy: CrawlerPolicyEnv;
   readonly events: SecurityEventSink;
@@ -153,6 +159,8 @@ export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
       wiki,
       crawler: deps.crawler,
       economics: deps.economics,
+      directory: deps.directory,
+      applicantDirectory: new ApplicantDirectoryService(deps.directory),
       experiments: new ExperimentService(deps.growth.experiments),
       channelSpend: new ChannelSpendService(deps.growth.channelSpend, () => new Date()),
       inbox: new InboxService(deps.tickets, deps.tickets),
@@ -173,7 +181,11 @@ export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
       documentOverride: new DocumentOverrideService(deps.resolution.documents),
       profileCorrection: new ProfileCorrectionService(deps.resolution.profiles),
       applicantMessages: new ApplicantMessageService(deps.resolution.messages),
-      applicationOps: new ApplicationOpsService(deps.resolution.applications, deps.resolution.disputes),
+      applicationOps: new ApplicationOpsService(
+        deps.resolution.applications,
+        deps.resolution.disputes,
+        deps.serverEvents,
+      ),
       lookingGlass: new LookingGlassService(
         deps.intelligence.lookingGlassK5,
         deps.intelligence.lookingGlassFull,

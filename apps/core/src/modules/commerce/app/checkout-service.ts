@@ -8,7 +8,14 @@ import {
 } from '@prometheus/contracts';
 import { PaymentProviderError, type EdgeContext, type PaymentPort } from '@prometheus/infra-ports';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
-import { QUOTE_TTL_MS, PARENT_LINK_TTL_MS, eurAmount, nonEuGate } from '../domain/rules.js';
+import {
+  PROMO_SEASON_CAP_CENTS,
+  QUOTE_TTL_MS,
+  PARENT_LINK_TTL_MS,
+  REWARD_VEST_MS,
+  eurAmount,
+  nonEuGate,
+} from '../domain/rules.js';
 import type { PricedOrder } from '../domain/pricing.js';
 import { assertAttestations, renderParentInvite } from './copy-bound.js';
 import { assertNotDeleting } from './checkout-guards.js';
@@ -497,6 +504,10 @@ export class CheckoutService {
     return this.deps.payments.retrieveClientSecret(o.providerPaymentIntentId);
   }
 
+  referrals(applicantId: string) {
+    return referralLedgerView(this.deps.orders, applicantId);
+  }
+
   async credits(applicantId: string) {
     const heads = await this.deps.orders.credits(applicantId);
     const total = (type: string, status: string) =>
@@ -519,6 +530,24 @@ export class CheckoutService {
       },
     };
   }
+}
+
+/** `GET /account/referrals`: the student's own code and what it earned. The 72 h vest is `earned_at + REWARD_VEST_MS`; the season cap is a code constant (GR-TAX-008). No referee is ever named. */
+export async function referralLedgerView(orders: Pick<OrderStore, 'referralLedger'>, applicantId: string) {
+  const ledger = await orders.referralLedger(applicantId);
+  return {
+    code: ledger.code,
+    season_cap_eur_cents: Number(PROMO_SEASON_CAP_CENTS),
+    rewards: ledger.rewards.map((r) => ({
+      id: r.id,
+      amount_eur_cents: Number(r.amountCents),
+      status: r.status,
+      season_code: r.seasonCode,
+      earned_at: r.earnedAt.toISOString(),
+      vests_at: new Date(r.earnedAt.getTime() + REWARD_VEST_MS).toISOString(),
+      expires_at: r.expiresAt.toISOString(),
+    })),
+  };
 }
 
 export function orderView(o: OrderView) {

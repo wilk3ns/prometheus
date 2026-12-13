@@ -175,7 +175,7 @@ describe('[T6-M-C3][M3] POST /applications/:id/{resolve-ops-review,unlock-disput
       );
 
     it('records the submission once the STUDENT started the guided hand-over: SUBMITTED, the WORM attestation appended in the same transaction, one audit row', async () => {
-      const { app } = ready(true);
+      const { app, s } = ready(true);
       const res = await h.post('OPS_MANAGER', `${base}/${app.id}/mark-submitted`, {
         ...note,
         note_code: 'STUDENT_CONFIRMED_ON_PORTAL',
@@ -188,18 +188,27 @@ describe('[T6-M-C3][M3] POST /applications/:id/{resolve-ops-review,unlock-disput
         'PORTAL-77881',
       );
       expect(attestations(app.orderId)).toBe(1);
+      // [ENG-T7 M-0.2b] funnel step 9 is true for an operator's record too: told ONCE, after the commit (the second call below is a 409 and tells nothing)
+      expect(h.it$.emitted.filter((e) => e.applicantId === s.id)).toEqual([
+        { applicantId: s.id, name: 'portal_submitted' },
+      ]);
       const audit = auditText('APPLICATION_MARKED_SUBMITTED', app.id);
       expect(audit).not.toContain('PORTAL-77881');
       expect(audit).toContain('STUDENT_HANDOVER_STARTED');
       // a second call finds a submitted application: 409, no second attestation
       expect((await h.post('SUPER_ADMIN', `${base}/${app.id}/mark-submitted`, note)).status).toBe(409);
       expect(attestations(app.orderId)).toBe(1);
+      expect(h.it$.emitted.filter((e) => e.applicantId === s.id)).toHaveLength(1);
     });
 
     it("control: without the student's own hand-over (no submission pack was generated) the platform does not submit for them: 409 and nothing written", async () => {
-      const { app } = ready(false);
+      const { app, s } = ready(false);
       const res = await h.post('OPS_MANAGER', `${base}/${app.id}/mark-submitted`, note);
       expect([res.status, res.body['code']]).toEqual([409, 'STATE_CONFLICT']);
+      expect(
+        h.it$.emitted.filter((e) => e.applicantId === s.id),
+        'a refused action tells nobody',
+      ).toEqual([]);
       expect(status(app.id)).toBe('READY_TO_SUBMIT');
       expect(attestations(app.orderId)).toBe(0);
       expect(auditCountOf('APPLICATION_MARKED_SUBMITTED', app.id)).toBe(0);

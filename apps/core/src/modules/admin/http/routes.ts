@@ -9,6 +9,7 @@ import type { AdminRouteHandler } from './admin-route-table.js';
 import { stepUpHandler } from './handler-kit.js';
 import { clearOpsSessionCookie, setOpsSessionCookie } from './session-cookie.js';
 import { controlHandlers, type ControlHandlerDeps } from './routes-control.js';
+import { directoryHandlers, type DirectoryHandlerDeps } from './routes-directory.js';
 import { economicsHandlers, type EconomicsHandlerDeps } from './routes-economics.js';
 import { growthHandlers, type GrowthHandlerDeps } from './routes-growth.js';
 import { inboxHandlers, type InboxHandlerDeps } from './routes-inbox.js';
@@ -20,6 +21,7 @@ import { studioHandlers, type StudioHandlerDeps } from './routes-studio.js';
 export interface AdminHandlerDeps
   extends
     ControlHandlerDeps,
+    DirectoryHandlerDeps,
     EconomicsHandlerDeps,
     GrowthHandlerDeps,
     InboxHandlerDeps,
@@ -44,6 +46,7 @@ export function adminHandlers(
 ): Record<Exclude<AdminRouteId, DenyAllId>, AdminRouteHandler> {
   return {
     ...controlHandlers(d),
+    ...directoryHandlers(d),
     ...economicsHandlers(d),
     ...growthHandlers(d),
     ...inboxHandlers(d),
