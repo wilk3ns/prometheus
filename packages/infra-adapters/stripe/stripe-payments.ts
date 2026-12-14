@@ -17,6 +17,7 @@ import {
 } from '@prometheus/infra-ports';
 import { parseStripeEvent } from './event.js';
 import { refundFacts } from './refund-facts.js';
+import { definiteRefusal } from './create-refusal.js';
 import { mapRefundCreateError, mapRefundLookupError } from './refund-errors.js';
 import { verifyStripeSignature } from './signature.js';
 
@@ -44,26 +45,6 @@ const STATUSES: ReadonlySet<string> = new Set<PaymentIntentStatus>([
 function asStatus(s: string): PaymentIntentStatus {
   if (!STATUSES.has(s)) throw new PaymentProviderError(`unknown PaymentIntent status ${s.slice(0, 40)}`);
   return s as PaymentIntentStatus;
-}
-
-/**
- * A create the vendor DEFINITELY refused: a 4xx that is not a timeout (408), a conflict (409: a concurrent request under the
- * same key) or a rate limit (429), and not an idempotency error. Anything else leaves the outcome unknown (retry, same key).
- */
-const UNDECIDED_CODES: ReadonlySet<string> = new Set([
-  'idempotency_key_in_use',
-  'lock_timeout',
-  'rate_limit',
-]);
-
-export function definiteRefusal(error: unknown): string | undefined {
-  if (!(error instanceof Stripe.errors.StripeError) || error instanceof Stripe.errors.StripeIdempotencyError)
-    return undefined;
-  const status = error.statusCode;
-  if (status === undefined || status < 400 || status >= 500 || [408, 409, 429].includes(status))
-    return undefined;
-  if (error.code !== undefined && UNDECIDED_CODES.has(error.code)) return undefined;
-  return error.code ?? `http_${status}`;
 }
 
 export class StripePayments implements PaymentPort {
