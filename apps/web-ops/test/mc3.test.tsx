@@ -1,4 +1,5 @@
 import {
+  ADMIN_ROLES,
   ChannelSpendInput,
   PROMO_BOUNTY_MAX_CENTS as CONTRACT_BOUNTY,
   PROMO_KINDS as CONTRACT_KINDS,
@@ -12,6 +13,7 @@ import { RouterProvider, createMemoryHistory, createRouter } from '@tanstack/rea
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { firstArea, visibleAreas } from '../src/modules/m6/areas';
+import { CANON_ROLES, canonical } from '../src/modules/m6/governance-data';
 import {
   CHANNEL_SHAPE,
   MAIL_TEMPLATES,
@@ -368,5 +370,72 @@ describe('promo mint and settlement payloads', () => {
       payee_verified_same_as_payer: false,
     });
     expect(STEP_UP_ACTIONS.SETTLEMENT_RESOLVE.payload.safeParse(payload).success).toBe(true);
+  });
+});
+
+describe('roles & permissions', () => {
+  it('the canonical role order is the contracts roles in code-point order, SUPER_ADMIN always in', () => {
+    expect([...CANON_ROLES]).toEqual([...ADMIN_ROLES].sort());
+    expect(canonical(['WIKI_EDITOR', 'FINANCE_ANALYST'])).toEqual([
+      'FINANCE_ANALYST',
+      'SUPER_ADMIN',
+      'WIKI_EDITOR',
+    ]);
+    expect(
+      STEP_UP_ACTIONS.ROLE_PERMISSION_SET.payload.shape.roles.safeParse(canonical(['OPS_MANAGER'])).success,
+    ).toBe(true);
+  });
+
+  it('an edit signs the canonical set and the version it was read at; outside-ceiling roles cannot be picked (control)', async () => {
+    const row = {
+      capability: 'CHANNEL_SPEND_WORK',
+      kind: 'ROUTE',
+      roles: ['FINANCE_ANALYST', 'OPS_MANAGER', 'SUPER_ADMIN'],
+      default_roles: ['FINANCE_ANALYST', 'OPS_MANAGER', 'SUPER_ADMIN'],
+      ceiling: ['FINANCE_ANALYST', 'OPS_MANAGER', 'STUDENT_SUPPORT', 'SUPER_ADMIN'],
+      locks: [],
+      version: 7,
+      updated_at: '2026-12-14T00:00:00Z',
+      updated_by_admin_id: null,
+      routes: ['CHANNEL_SPEND_SET'],
+      disclosure: null,
+    };
+    const calls = stubApi(
+      { role: 'SUPER_ADMIN', capabilities: ['ROLE_PERMISSIONS_READ', 'ROLE_PERMISSION_SET'] },
+      (path, method) => {
+        if (path === '/api/v1/admin/role-permissions')
+          return Response.json({ epoch: 3, capabilities: [row] });
+        if (method === 'PUT')
+          return Response.json({
+            capability: row.capability,
+            roles: ['OPS_MANAGER', 'SUPER_ADMIN'],
+            version: 8,
+          });
+        return undefined;
+      },
+    );
+    mount('/m6/roles');
+    fireEvent.click(within(await screen.findByTestId('roles-table')).getByRole('button', { name: /^Edit…/ }));
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: /WIKI_EDITOR/ }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: /SUPER_ADMIN/ }).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('checkbox', { name: /FINANCE_ANALYST/ }));
+    fireEvent.input(screen.getByLabelText(/MANDATORY AUDIT REASON/), {
+      target: { value: 'ops enters spend' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Review payload →' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Sign with passkey & change/ }));
+    await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true));
+    expect(optionsOf(calls)?.payload).toEqual({
+      capability: 'CHANNEL_SPEND_WORK',
+      roles: ['OPS_MANAGER', 'SUPER_ADMIN'],
+      expected_version: 7,
+      reason: 'ops enters spend',
+    });
+    expect(STEP_UP_ACTIONS.ROLE_PERMISSION_SET.payload.safeParse(optionsOf(calls)?.payload).success).toBe(
+      true,
+    );
+    expect(calls.find((c) => c.method === 'PUT')?.path).toBe(
+      '/api/v1/admin/role-permissions/CHANNEL_SPEND_WORK',
+    );
   });
 });

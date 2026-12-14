@@ -17,8 +17,8 @@ export const M6_AREAS = [
   { id: 'spend', label: 'Channel Spend', opensWith: ['REFUND_LEDGER_READ'], built: true },
   { id: 'pricing', label: 'Pricing', opensWith: ['PRICE_CATALOG_READ'], built: false },
   { id: 'campaigns', label: 'Campaigns', opensWith: ['PRICE_CATALOG_READ'], built: false },
-  { id: 'audit', label: 'Audit Log', opensWith: ['AUDIT_LOG_READ'], built: false },
-  { id: 'roles', label: 'Roles & Permissions', opensWith: ['ROLE_PERMISSIONS_READ'], built: false },
+  { id: 'audit', label: 'Audit Log', opensWith: ['AUDIT_LOG_READ'], built: true },
+  { id: 'roles', label: 'Roles & Permissions', opensWith: ['ROLE_PERMISSIONS_READ'], built: true },
 ] as const;
 
 export type M6Area = (typeof M6_AREAS)[number];

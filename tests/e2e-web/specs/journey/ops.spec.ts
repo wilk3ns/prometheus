@@ -393,6 +393,70 @@ test('SUPER_ADMIN: Module 6 ledger: a promo minted by step-up, a channel spend e
   await expect(page.getByRole('button', { name: 'Campaigns' })).toBeDisabled();
 });
 
+test('SUPER_ADMIN: a permission changed and restored by step-up, its SYSTEM ticket claimed and resolved in M1, both in the audit log', async ({
+  page,
+  axe,
+  expectHttpError,
+}) => {
+  await addAuthenticator(page);
+  await enrolAdmin(page, 'SUPER_ADMIN', 'roles');
+  await signIn(page, expectHttpError);
+  await page.goto(ops('/m6/roles'));
+  const row = page.getByTestId('roles-table').locator('tr[data-capability="CHANNEL_SPEND_WORK"]');
+  await expect(row).toBeVisible();
+  await gates(page, axe);
+  for (const [round, reason] of [
+    [1, 'journey: finance off'],
+    [2, 'journey: finance back'],
+  ] as const) {
+    await row.getByRole('button', { name: /^Edit…/ }).click();
+    const modal = page.getByRole('dialog', { name: 'Change who holds CHANNEL_SPEND_WORK' });
+    await modal.getByRole('checkbox', { name: /FINANCE_ANALYST/ }).click();
+    await page.getByLabel(/MANDATORY AUDIT REASON/).fill(reason);
+    await modal.getByRole('button', { name: 'Review payload →' }).click();
+    await expect(modal.getByTestId('signed-payload')).toContainText('expected_version');
+    if (round === 1) await axe(page);
+    await modal.getByRole('button', { name: /^Sign with passkey & change/ }).click();
+    await expect(modal).toBeHidden();
+    await expect(page.locator('.toast-item').last()).toContainText('PERMISSION CHANGED');
+  }
+  await expect(row).not.toContainText('CHANGED');
+
+  // the change raised a SYSTEM ticket: claim it, then resolve it with a note code
+  await page.getByRole('link', { name: /Command Center/ }).click();
+  const ticket = page
+    .getByTestId('inbox-table')
+    .locator('tr', { hasText: 'ROLE_PERMISSION_CHANGED' })
+    .filter({ hasText: 'OPEN' })
+    .first();
+  await ticket.getByRole('button', { name: /^Open ticket/ }).click();
+  const drawer = page.getByRole('dialog', { name: 'ROLE_PERMISSION_CHANGED' });
+  await drawer.getByRole('button', { name: 'Claim' }).click();
+  await page
+    .getByRole('dialog', { name: /^Claim ticket/ })
+    .getByRole('button', { name: 'Claim ticket →' })
+    .click();
+  await expect(drawer).toContainText('IN_PROGRESS');
+  await drawer.getByRole('button', { name: 'Resolve…' }).click();
+  const resolve = page.getByRole('dialog', { name: /^Resolve ticket/ });
+  await page.getByLabel(/NOTE CODE/).fill('PERMISSION_REVIEWED');
+  await axe(page);
+  await resolve.getByRole('button', { name: 'Resolve ticket →' }).click();
+  await expect(page.locator('.toast-item').last()).toContainText('RESOLVED');
+
+  await page.goto(ops('/m6/audit'));
+  const audit = page.getByTestId('audit-table');
+  await expect(audit.locator('tr', { hasText: 'ROLE_PERMISSION_SET' }).first()).toBeVisible();
+  await expect(audit.locator('tr', { hasText: 'DISCREPANCY_RESOLVE' }).first()).toBeVisible();
+  await audit
+    .locator('tr', { hasText: 'DISCREPANCY_RESOLVE' })
+    .first()
+    .getByRole('button', { name: /^Before\/after/ })
+    .click();
+  await expect(page.getByRole('dialog', { name: 'DISCREPANCY_RESOLVE' })).toContainText('RESOLVED');
+  await gates(page, axe);
+});
+
 test('mockup comparison @1440: header, rail and ribbon bands vs vault mockup/intelligence.html', async ({
   page,
   browser,

@@ -1,6 +1,7 @@
 import { failureView } from '@prometheus/api-client';
 import { problemMessage } from '@prometheus/ui-tokens/problem';
 import type { ComponentChildren } from 'preact';
+import styles from './ops.module.css';
 
 /**
  * The cockpit's quiet states, drawn with the mockup's own `.triage-empty` box (dashed hairline on Parchment) so a panel that has nothing
@@ -65,7 +66,7 @@ export function TableScroll({
   readonly children: ComponentChildren;
 }) {
   return (
-    <div class="table-scroll" tabIndex={0} role="region" aria-label={label}>
+    <div class={`table-scroll ${styles.scroll}`} tabIndex={0} role="region" aria-label={label}>
       {children}
     </div>
   );

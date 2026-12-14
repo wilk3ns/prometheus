@@ -5,6 +5,7 @@ import styles from '../../ui/ops.module.css';
 import { Note } from '../../ui/states';
 import { AREA_NOTE, areaOpen, M6_AREAS, type M6AreaId } from './areas';
 import { Payouts, Promos, Settlement, Spend } from './Ledger';
+import { AuditLog, Roles } from './Governance';
 import { Orders } from './Orders';
 import { Refunds } from './Refunds';
 
@@ -16,6 +17,8 @@ const SCREENS: Readonly<Partial<Record<M6AreaId, () => ComponentChildren>>> = {
   settlement: () => <Settlement />,
   payouts: () => <Payouts />,
   spend: () => <Spend />,
+  audit: () => <AuditLog />,
+  roles: () => <Roles />,
 };
 
 /**
