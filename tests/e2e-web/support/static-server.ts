@@ -98,17 +98,15 @@ createServer((request, response) => {
   // core, so the three carts it asks for are answered from responses recorded from a real core (support/fixtures/price-quote.json,
   // `node --import tsx support/price-quote-record.ts`); any other cart is the core's own 422.
   if (opsSignedOut && path === '/api/v1/admin/me') {
-    response
-      .writeHead(401, { ...headers, 'Content-Type': 'application/problem+json' })
-      .end(
-        JSON.stringify({
-          type: 'urn:prometheus:problem:unauthenticated',
-          title: 'Authentication required',
-          status: 401,
-          code: 'UNAUTHENTICATED',
-          trace_id: 'probe',
-        }),
-      );
+    response.writeHead(401, { ...headers, 'Content-Type': 'application/problem+json' }).end(
+      JSON.stringify({
+        type: 'urn:prometheus:problem:unauthenticated',
+        title: 'Authentication required',
+        status: 401,
+        code: 'UNAUTHENTICATED',
+        trace_id: 'probe',
+      }),
+    );
     return;
   }
   if (appSignedOut && path === '/api/v1/auth/session') {
