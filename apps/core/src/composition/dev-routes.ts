@@ -102,7 +102,7 @@ export function quoteDevRoutes(db: Database): RouteSpec[] {
         if (id === undefined || !z.uuid().safeParse(id).success) throw new ApiError('NOT_FOUND');
         const res = await db
           .updateTable('commerce.quote')
-          .set({ expires_at: new Date(0) })
+          .set({ expires_at: new Date(Date.now() - 1000) })
           .where('id', '=', id)
           .executeTakeFirst();
         if (res.numUpdatedRows === 0n) throw new ApiError('NOT_FOUND');
@@ -156,14 +156,15 @@ export function requirementLineDevRoutes(db: Database): RouteSpec[] {
     handler: async (c) => {
       const id = c.req.param('id');
       if (id === undefined || !z.uuid().safeParse(id).success) throw new ApiError('NOT_FOUND');
-      const line = await db.transaction().execute(async (trx) => {
-        const app = await trx
+      // two idempotent upserts, no transaction: a crash between them leaves an empty slot group, which the retry fills (the dev seed is idempotent)
+      const line = await (async () => {
+        const app = await db
           .selectFrom('apps.application')
           .select(['applicant_id'])
           .where('id', '=', id)
           .executeTakeFirst();
         if (app === undefined) throw new ApiError('NOT_FOUND');
-        const group = await trx
+        const group = await db
           .insertInto('apps.slot_group')
           .values({ id: randomUUID(), applicant_id: app.applicant_id, requirement_code: code })
           .onConflict((oc) =>
@@ -171,7 +172,7 @@ export function requirementLineDevRoutes(db: Database): RouteSpec[] {
           )
           .returning(['id'])
           .executeTakeFirstOrThrow();
-        const item = await trx
+        const item = await db
           .insertInto('apps.checklist_item')
           .values({
             id: randomUUID(),
@@ -187,7 +188,7 @@ export function requirementLineDevRoutes(db: Database): RouteSpec[] {
           .returning(['id', 'requirement_code', 'phase', 'status'])
           .executeTakeFirstOrThrow();
         return { ...item, slot_group_id: group.id };
-      });
+      })();
       return c.json({
         checklist_item_id: line.id,
         slot_group_id: line.slot_group_id,

@@ -41,6 +41,10 @@ describe('[T7-M-R] test-only quote expiry (local profile only)', () => {
     const id = String(stale['quote_id']);
     expect((await expire(true, id)).status).toBe(200);
     expect(adminSql(`SELECT expires_at < now() FROM commerce.quote WHERE id = '${id}'`)).toBe('t');
+    // just past, not the epoch: the settlement sweep deletes quotes expired more than an hour ago, so the quote still exists to answer QUOTE_EXPIRED
+    expect(
+      adminSql(`SELECT expires_at > now() - interval '5 minutes' FROM commerce.quote WHERE id = '${id}'`),
+    ).toBe('t');
     const refused = await c.order(s, id);
     expect([refused.status, refused.body['code']]).toEqual([409, 'QUOTE_EXPIRED']);
     // control: the other quote was not touched and still buys
