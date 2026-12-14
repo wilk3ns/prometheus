@@ -15,7 +15,8 @@
 //                     each signature at most once. The signatures are loglevel's persist / read / clear and livekit's cookieStore feature check (existence only).
 //                     The CDN rule has the one matching exemption: the ElevenLabs SDK's libsamplerate fallback URL (exact, with its version), same conditions.
 //                     The runtime proof that nothing is stored is the voice runtime guard.
-//   livekit-setloglevel  a call to or import of `setLogLevel` in our sources (ADR-S-T7-24: it is the only way the inlined loglevel writes storage)
+//   livekit-setloglevel  a call to `setLogLevel`, ANY import of livekit-client or loglevel (incl. subpaths, static or dynamic) in apps/web-app/src, or an import of @elevenlabs/* outside
+//                        adapters/prod/voice.ts (ADR-S-T7-24: the inlined loglevel persists through setLogLevel, setLogExtension, getLogger().setLevel, enableAll, disableAll)
 //   voice-webrtc-only    apps/web-app/src/adapters/prod/voice.ts passes `connectionType: 'webrtc'` (ADR-S-T7-24: the WebSocket path carries a jsdelivr fallback)
 //   sourcemap-in-prod a source map (or a sourceMappingURL to one) in a deployable build: maps never sit in a served root
 //   release-pending   (release mode only: `--release` or RELEASE_GATE=1) a release-pending marker in a deployable build:
@@ -109,6 +110,20 @@ function stripAllowedStorage(file, text) {
 /** ADR-S-T7-24: `setLogLevel` is the one path that makes livekit's inlined loglevel WRITE `loglevel:*`; no source calls or imports it. */
 const LIVEKIT_SETLOGLEVEL = /\bsetLogLevel\s*\(|\bimport\b[^;]*\bsetLogLevel\b/;
 /**
+ * Every way to pull a module in: `import x from 'm'`, `import 'm'`, `export * from 'm'`, `import('m')`, `require('m')` (single or double quotes, backticks without a placeholder). The three
+ * logging / voice transports are named by package and by any subpath of it. `setLogLevel`, `setLogExtension`, `getLogger().setLevel`, `enableAll` and `disableAll` all persist through the exempted
+ * loglevel code, so the app never imports livekit-client or loglevel at all; the ElevenLabs SDK is imported by the voice adapter only.
+ */
+const importOf = (pkg) =>
+  new RegExp(
+    String.raw`(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)[\x27"\`]${pkg}(?:/[^\x27"\`]*)?[\x27"\`]`,
+  );
+/** Block and line comments removed (a URL's `//` after a quote or colon is kept): prose naming a package is not an import. */
+const withoutComments = (text) =>
+  text.replaceAll(/\/\*[\s\S]*?\*\//g, '').replaceAll(/(^|[^:'"`\\])\/\/[^\n]*/g, '$1');
+const LOGGING_IMPORT = importOf('(?:livekit-client|loglevel)');
+const ELEVENLABS_IMPORT = importOf('@elevenlabs/[a-z-]+');
+/**
  * ADR-S-T7-24 fallback (second extension): the ElevenLabs SDK's libsamplerate fallback URL, used only on its WebSocket path. Our adapter forces
  * WebRTC (a source rule below pins that) and the app. CSP has no jsdelivr origin, so it can never load. The exact URL incl. its version: an SDK
  * bump changes it and fails the gate until re-reviewed. Same conditions as the storage signatures: web-app only, voice chunk only, once.
@@ -156,11 +171,19 @@ export function pendingMarkers(root) {
 export function scan(root, options = {}) {
   const violations = [];
   const flag = (file, rule) => violations.push({ file, rule });
+  const flagOnce = (file, rule) => {
+    if (!violations.some((v) => v.file === file && v.rule === rule)) flag(file, rule);
+  };
   for (const file of listFiles(root, SOURCE_DIRS)) {
     const text = readFileSync(join(root, file), 'utf8');
     if (THIRD_PARTY_FONT.test(text)) flag(file, 'third-party-font');
     if (CDN.test(text)) flag(file, 'cdn');
-    if (LIVEKIT_SETLOGLEVEL.test(text)) flag(file, 'livekit-setloglevel');
+    if (LIVEKIT_SETLOGLEVEL.test(text)) flagOnce(file, 'livekit-setloglevel');
+    if (file.startsWith('apps/web-app/src/')) {
+      const code = withoutComments(text);
+      if (LOGGING_IMPORT.test(code)) flagOnce(file, 'livekit-setloglevel');
+      if (file !== VOICE_ADAPTER && ELEVENLABS_IMPORT.test(code)) flagOnce(file, 'livekit-setloglevel');
+    }
     if (file === VOICE_ADAPTER && !WEBRTC_CONNECTION.test(text)) flag(file, 'voice-webrtc-only');
     if (file.endsWith('.astro')) {
       if (/<style[\s>]/i.test(text)) flag(file, 'astro-style');

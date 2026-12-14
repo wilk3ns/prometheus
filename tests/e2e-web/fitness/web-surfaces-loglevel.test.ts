@@ -159,6 +159,42 @@ describe('web-surfaces: voice-webrtc-only source rule (ADR-S-T7-24)', () => {
   });
 });
 
+describe('web-surfaces: no import of livekit-client / loglevel in web-app; @elevenlabs only in the voice adapter (M-14)', () => {
+  const src = 'apps/web-app/src/adapters/prod/x.ts';
+  it.each([
+    ['static import', "import { Room } from 'livekit-client';"],
+    ['side-effect import', "import 'loglevel';"],
+    ['export from', "export * from 'loglevel';"],
+    ['dynamic import', "const m = await import('livekit-client');"],
+    ['require', "const log = require('loglevel');"],
+    ['subpath', "import log from 'loglevel/lib/loglevel';"],
+    ['livekit subpath', "import { x } from 'livekit-client/e2ee-worker';"],
+    ['double-quoted', 'import log from "loglevel";'],
+    ['template literal', 'const m = await import(`loglevel`);'],
+  ])('flags %s', (_name, line) => {
+    put(src, `${line}\n`);
+    expect(rulesOf()).toEqual([`livekit-setloglevel: ${src}`]);
+  });
+
+  it('flags @elevenlabs imports outside the voice adapter, passes them inside it, and passes unrelated packages and a similarly named one', () => {
+    put('apps/web-app/src/screens/Intake.ts', "import { Conversation } from '@elevenlabs/client';\n");
+    put(
+      'apps/web-app/src/adapters/prod/voice.ts',
+      "import { Conversation } from '@elevenlabs/client';\nconst c = { connectionType: 'webrtc' };\n",
+    );
+    put(
+      'apps/web-app/src/other.ts',
+      "import x from 'loglevel-plugin-prefix-not-ours-but-distinct-name';\nimport y from 'my-loglevel-shim';\n",
+    );
+    expect(rulesOf()).toEqual(['livekit-setloglevel: apps/web-app/src/screens/Intake.ts']);
+  });
+
+  it('does not flag prose that names the packages in a comment', () => {
+    put(src, '// we never import livekit-client or loglevel here\nexport {};\n');
+    expect(rulesOf()).toEqual([]);
+  });
+});
+
 describe('web-surfaces: livekit-setloglevel source rule (ADR-S-T7-24)', () => {
   it('flags a call and an import of setLogLevel in web-app sources, not prose', () => {
     put('apps/web-app/src/adapters/prod/a.ts', "import { Room, setLogLevel } from 'livekit-client';\n");
