@@ -15,12 +15,18 @@ import { MOCKUP_DASHBOARD } from '../../mockup/dashboard-copy';
  */
 export const LOCAL_ADAPTER_MARKER = 'adapters/local/payment-ui';
 
-/** Stripe test cards (docs.stripe.com/testing): success, generic decline, insufficient funds, incorrect CVC (outside the drawer codes). */
+/**
+ * Stripe test cards (docs.stripe.com/testing): success, generic decline, insufficient funds, incorrect CVC (outside the drawer codes), and
+ * Stripe's 3DS2-required card, which this stand-in (no 3DS challenge) answers `unconfirmed`: the outcome Stripe.js gives when the
+ * authentication result never reaches the page (`requires_action` left over). It is what lets a journey drive R4c R-1 (a self payment
+ * whose outcome the page does not know). LOCAL STACK ONLY like the whole module (fitness `local-in-prod`).
+ */
 const TEST_CARDS: Readonly<Record<string, PaymentOutcome>> = {
   '4242424242424242': { kind: 'succeeded' },
   '4000000000000002': { kind: 'declined', code: 'card_declined' },
   '4000000000009995': { kind: 'declined', code: 'insufficient_funds' },
   '4000000000000127': { kind: 'not_completed', reason: 'card_cvc' },
+  '4000000000003220': { kind: 'unconfirmed' },
 };
 const FAKE_SECRET = /^pi_fake_[0-9a-f]{24}_secret_[0-9a-f]+$/;
 const EXPIRY = /^(0[1-9]|1[0-2]) ?\/ ?\d{2}$/;

@@ -521,6 +521,31 @@ test('M-Q R-1 (mirror) + link restore: the cart’s link is restored hidden afte
   await expect(page.locator('#orderPaidPanel')).toBeVisible({ timeout: 45_000 });
 });
 
+test('M-Q R-1 (main case): a self payment whose outcome the page does not know, then Parent: no link can be created; the bank settles and the paid panel shows', async ({
+  page,
+  expectHttpError,
+}) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await signIn(page, seedStudent(), 'en');
+  await toCheckout(page, 'en', 2, expectHttpError);
+  const mints: string[] = [];
+  page.on('request', (r) => {
+    if (new URL(r.url()).pathname === '/api/v1/orders/parent-link') mints.push(r.method());
+  });
+  // the local stand-in answers Stripe's 3DS2 test card `unconfirmed` (the authentication result never reached the page)
+  const created = await paySelf(page, '4000 0000 0000 3220');
+  await expect(page.getByText('We couldn’t confirm the payment status')).toBeVisible();
+  await page.locator('#payerParentBtn').click();
+  await expect(page.locator('#parentLinkBlocked')).toBeVisible();
+  await expect(page.locator('#createParentLinkBtn')).toBeDisabled();
+  await page.locator('#createParentLinkBtn').click({ force: true });
+  // the money did move: the bank settles the first payment while the Parent card is on screen, and the view shows it
+  await settlePaid(created.payment_intent_client_secret);
+  await expect(page.locator('#orderPaidPanel')).toBeVisible({ timeout: 45_000 });
+  expect(mints).toEqual([]);
+});
+
 const MOCKUP_AVAILABLE = VAULT !== undefined && existsSync(join(VAULT, 'mockup', 'dashboard.html'));
 const MOCKUP_PORT = 7197;
 const BANDS = [
