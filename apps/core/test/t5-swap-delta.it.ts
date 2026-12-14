@@ -251,6 +251,36 @@ describe('[T5-G3][S-3] SWAP_DELTA paid upgrades', () => {
     expect(originOrderId).not.toBe(deltaOrder.id);
   });
 
+  it('[ADR-S-T7-23b D-1] the upgrade price N is frozen with the ORIGIN order: its own campaign percent (20, 30) or none, never a hard-coded 30', async () => {
+    const SEED = '5eed0000-0000-4000-8000-00000000be7a';
+    for (const pct of [null, 20, 30] as const) {
+      const s = await c.buyer(`sd-pct-${String(pct)}-${randomUUID().slice(0, 4)}`);
+      const q = await c.quoteOk(s, [cat.t1, cat.t2]);
+      const o = await c.order(s, q['quote_id']);
+      expect(o.status, JSON.stringify(o.body)).toBe(201);
+      const row = await c.orderRow(String(o.body['order_id']));
+      expect(await c.payStatus(row.provider_payment_intent_id ?? '')).toBe('PAID');
+      if (pct !== null)
+        // the freeze trigger is switched off by name for this one setup statement (test database admin SQL; the roles keep it)
+        adminSql(`ALTER TABLE commerce."order" DISABLE TRIGGER trg_order_campaign_freeze;
+          UPDATE commerce."order" SET founding_beta_applied = true, campaign_id = '${SEED}', campaign_pct = ${String(pct)} WHERE id = '${row.id}';
+          ALTER TABLE commerce."order" ENABLE TRIGGER trg_order_campaign_freeze`);
+      const app = await db()
+        .selectFrom('apps.application')
+        .selectAll()
+        .where('applicant_id', '=', s.applicantId)
+        .where('program_id', '=', cat.t1.program_id)
+        .executeTakeFirstOrThrow();
+      const E = BigInt((await itemRow(app.order_item_id)).entitled_value_eur_cents);
+      await c.eligible(s.applicantId, [cat.t3]);
+      const r = await swapCall(s, app.id, cat.t3);
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      const list = 9500n;
+      const N = list - (list * BigInt(pct ?? 0) + 50n) / 100n;
+      expect(r.body['delta_eur_cents'], `origin pct ${String(pct)}`).toBe(Number(N - E));
+    }
+  }, 300_000);
+
   it("multi-leg: upgrade then swap back down trims the legs OLDEST FIRST (72 -> 95 -> 49 shape): legs[0] stays at 0, sum <= E' - Pb', credit = the rest", async () => {
     const { s, app } = await referred('sd-trim');
     await c.eligible(s.applicantId, [cat.t3]);

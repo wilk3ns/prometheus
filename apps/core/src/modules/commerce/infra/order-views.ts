@@ -94,8 +94,9 @@ export function toItemView(r: ItemDb, legs: readonly RefundLegFacts[] = []): Ord
 export function toOrderView(
   o: OrderDb,
   items: readonly ItemDb[],
-  legsByItem: ReadonlyMap<string, readonly RefundLegFacts[]> = new Map(),
-  campaign: OrderCampaignRef | null = null,
+  legsByItem: ReadonlyMap<string, readonly RefundLegFacts[]>,
+  /** Required: an omitted campaign would silently disable the bounty gate and the late seat check (review L-2). */
+  campaign: OrderCampaignRef | null,
 ): OrderView {
   return {
     id: o.id,

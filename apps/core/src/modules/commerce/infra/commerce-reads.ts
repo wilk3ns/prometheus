@@ -169,6 +169,8 @@ export async function loadActiveCampaign(ex: Executor): Promise<ActiveCampaign |
 /**
  * The campaign in force and the seats it holds (ADR-S-T7-23b R3): ONE seat rule, `commerce.campaign_seats_taken()`: paid orders (a refunded one keeps its seat) plus open ones; an expired, cancelled or
  * failed unpaid order frees its seat. Read unlocked for a quote; order-create and the late payment read it again under the campaign lock (`campaign-seats.ts`).
+ * Review L-3 (known, no behaviour change): a quote is priced while the buyer's OWN open order may still hold the last seat, so it can show the bundle price; the order-create closes that order first and re-prices
+ * with the campaign (one `409 PRICE_CHANGED`, cheaper for the buyer), and the seat may be lost in between.
  */
 export async function loadCampaignStanding(ex: Executor): Promise<CampaignStanding> {
   const active = await loadActiveCampaign(ex);

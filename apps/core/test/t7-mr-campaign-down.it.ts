@@ -69,6 +69,9 @@ describe('[ADR-S-T7-23b R2][0032] the campaign schema: backfill, bridge, seed, c
     expect(r.status, `expected a refusal of: ${statement}`).not.toBe(0);
     return `${r.stdout}${r.stderr}`;
   };
+  /** The order-freeze trigger switched off BY NAME for one statement (the scratch database's admin SQL; the roles never can). A refused statement rolls the whole string back, so the trigger is on again. */
+  const unfrozen = (statement: string): string =>
+    `ALTER TABLE commerce."order" DISABLE TRIGGER trg_order_campaign_freeze; ${statement}; ALTER TABLE commerce."order" ENABLE TRIGGER trg_order_campaign_freeze`;
   const migrationsBefore = (bound: string): string => {
     const dir = mkdtempSync(join(tmpdir(), 't7mr-campaign-'));
     for (const f of readdirSync(MIGRATIONS).filter((n) => n.endsWith('.sql') && n < bound))
@@ -221,22 +224,28 @@ describe('[ADR-S-T7-23b R2][0032] the campaign schema: backfill, bridge, seed, c
        VALUES (gen_random_uuid(), 'PRM-2027-AAAAAAAAB1', 's', 'BETA_PRE_VAT', '{}', repeat('f', 64), 'PENDING_PAYMENT', true, 'AZ', 'PRE_STS_BETA', 1, 1, 1, now())`;
     expect(refused(noCampaign)).toContain('chk_order_campaign_bridge');
     expect(
-      refused(`UPDATE commerce."order" SET campaign_id = NULL, campaign_pct = NULL WHERE id = '${PAID}'`),
+      refused(
+        unfrozen(`UPDATE commerce."order" SET campaign_id = NULL, campaign_pct = NULL WHERE id = '${PAID}'`),
+      ),
     ).toContain('chk_order_campaign_bridge');
     expect(
-      refused(`UPDATE commerce."order" SET founding_beta_applied = true WHERE id = '${PLAIN}'`),
+      refused(unfrozen(`UPDATE commerce."order" SET founding_beta_applied = true WHERE id = '${PLAIN}'`)),
     ).toContain('chk_order_campaign_bridge');
-    expect(refused(`UPDATE commerce."order" SET campaign_pct = NULL WHERE id = '${PAID}'`)).toContain(
-      'chk_order_campaign_pair',
-    );
-    expect(refused(`UPDATE commerce."order" SET campaign_pct = 91 WHERE id = '${PAID}'`)).toContain(
+    expect(
+      refused(unfrozen(`UPDATE commerce."order" SET campaign_pct = NULL WHERE id = '${PAID}'`)),
+    ).toContain('chk_order_campaign_pair');
+    expect(refused(unfrozen(`UPDATE commerce."order" SET campaign_pct = 91 WHERE id = '${PAID}'`))).toContain(
       'chk_order_campaign_pct',
     );
-    expect(refused(`UPDATE commerce."order" SET campaign_pct = 0 WHERE id = '${PAID}'`)).toContain(
+    expect(refused(unfrozen(`UPDATE commerce."order" SET campaign_pct = 0 WHERE id = '${PAID}'`))).toContain(
       'chk_order_campaign_pct',
     );
     expect(
-      refused(`UPDATE commerce."order" SET campaign_id = '${OTHER}', campaign_pct = 30 WHERE id = '${PAID}'`),
+      refused(
+        unfrozen(
+          `UPDATE commerce."order" SET campaign_id = '${OTHER}', campaign_pct = 30 WHERE id = '${PAID}'`,
+        ),
+      ),
     ).toContain('violates foreign key');
     expect(untouched().split('\n').length, 'nothing changed').toBe(5);
     expect(psql(`SELECT campaign_id, campaign_pct FROM commerce."order" WHERE id = '${PAID}'`)).toBe(
@@ -290,6 +299,22 @@ describe('[ADR-S-T7-23b R2][0032] the campaign schema: backfill, bridge, seed, c
     expect(refused(`SET ROLE app_core; DELETE FROM commerce.price_campaign`)).toContain('permission denied');
   }, 120_000);
 
+  it('[review M-3] the order freeze: no role can change campaign_id, campaign_pct or founding_beta_applied after the row exists (admin and app_core alike); other columns still update', () => {
+    for (const stmt of [
+      `UPDATE commerce."order" SET campaign_pct = 31 WHERE id = '${PAID}'`,
+      `UPDATE commerce."order" SET campaign_id = NULL, campaign_pct = NULL, founding_beta_applied = false WHERE id = '${PAID}'`,
+      `UPDATE commerce."order" SET founding_beta_applied = true WHERE id = '${PLAIN}'`,
+    ])
+      expect(refused(stmt), stmt).toContain('ORDER_CAMPAIGN_FROZEN');
+    expect(
+      refused(`SET ROLE app_core; UPDATE commerce."order" SET campaign_pct = 90 WHERE id = '${PAID}'`),
+    ).toContain('ORDER_CAMPAIGN_FROZEN');
+    expect(psql(`UPDATE commerce."order" SET promo_code = NULL WHERE id = '${PAID}' RETURNING id`)).toContain(
+      PAID,
+    );
+    expect(psql(`SELECT campaign_pct FROM commerce."order" WHERE id = '${PAID}'`)).toBe('30');
+  }, 120_000);
+
   it('the row is immutable but for the decision: no delete, no change of terms, no skipped status; ending the seed frees the instant for the next campaign (the exclusion follows the end) and removes it from active_campaign()', () => {
     expect(refused(`DELETE FROM commerce.price_campaign`)).toContain('PRICE_CAMPAIGN_IMMUTABLE');
     expect(refused(`UPDATE commerce.price_campaign SET pct = 31`)).toContain('PRICE_CAMPAIGN_IMMUTABLE');
@@ -303,6 +328,18 @@ describe('[ADR-S-T7-23b R2][0032] the campaign schema: backfill, bridge, seed, c
     expect(psql('SELECT count(*) FROM commerce.active_campaign()'), 'an ended campaign is not in force').toBe(
       '0',
     );
+    // [review M-2] an ended campaign is not revived by a later end instant, and nothing is edited within a status
+    expect(refused(`UPDATE commerce.price_campaign SET ended_at = now() + interval '30 days'`)).toContain(
+      'PRICE_CAMPAIGN_IMMUTABLE',
+    );
+    expect(refused(`UPDATE commerce.price_campaign SET closed_at = now()`)).toContain(
+      'PRICE_CAMPAIGN_IMMUTABLE',
+    );
+    expect(
+      refused(
+        `UPDATE commerce.price_campaign SET decided_at = now(), decided_by_admin_id = '88888888-8888-4888-8888-888888888888'`,
+      ),
+    ).toMatch(/PRICE_CAMPAIGN_IMMUTABLE|violates foreign key/);
     psql(
       `INSERT INTO commerce.price_campaign (id, code, label_key, catalog, pct, starts_at, ends_at, status, source, reason_code, payload_sha256)
        VALUES ('${OTHER}', 'SALE_AFTER', 'campaign.sale', 'OPTION_C_VAT_INCLUSIVE', 20, now() + interval '1 hour', now() + interval '2 days', 'SCHEDULED', 'SEED', 'SEASONAL_SALE', repeat('0', 64))`,
@@ -359,12 +396,28 @@ describe('[ADR-S-T7-23b R2][0032] the campaign schema: backfill, bridge, seed, c
       }),
     );
     psql(
-      `UPDATE commerce."order" SET founding_beta_applied = true, campaign_id = '${OTHER}', campaign_pct = 20 WHERE id = '${OPEN}'`,
+      unfrozen(
+        `UPDATE commerce."order" SET founding_beta_applied = true, campaign_id = '${OTHER}', campaign_pct = 20 WHERE id = '${OPEN}'`,
+      ),
     );
     const orders = dbmate(MIGRATIONS, 'rollback');
     expect(orders.status, orders.out).not.toBe(0);
     expect(orders.out).toMatch(/0032_DOWN_BLOCKED_CAMPAIGN_ORDERS/);
     expect(preflight().out).toMatch(/ORDERS_UNDER_OTHER_CAMPAIGNS=1/);
+  }, 600_000);
+
+  it('[review M-4] the down is REFUSED once the seed itself has been ended (re-applying the up would reopen the Founding Beta at 30 %): the down AND the db.mjs preflight; counts only', () => {
+    dbmate(MIGRATIONS, 'drop');
+    expect(dbmate(through0032(), 'up').status).toBe(0);
+    expect(preflight().status, 'the seed as shipped').toBe(0);
+    psql(`UPDATE commerce.price_campaign SET status = 'ENDED', ended_at = now()`);
+    const refusedDown = dbmate(MIGRATIONS, 'rollback');
+    expect(refusedDown.status, refusedDown.out).not.toBe(0);
+    expect(refusedDown.out).toMatch(/0032_DOWN_BLOCKED_SEED_STATE/);
+    const check = preflight();
+    expect(check.status, check.out).toBe(1);
+    expect(check.out).toMatch(/SEED_STATE_MOVED=1/);
+    expect(check.out).not.toContain(SEED);
   }, 600_000);
 
   it('CONTROL: with only the seed on record the down restores 0031 EXACTLY, the seed orders keep founding_beta_applied (their terms need no column), and the up applies again to the same objects', () => {

@@ -1,7 +1,7 @@
 import { sql } from 'kysely';
 import { resolveCampaign, type CampaignContext } from '../domain/campaign.js';
 import { lockCampaignIn } from './campaign-lock.js';
-import { loadCampaignStanding } from './commerce-reads.js';
+import { loadActiveCampaign } from './commerce-reads.js';
 import type { Trx } from './commerce-runner.js';
 
 /**
@@ -10,17 +10,19 @@ import type { Trx } from './commerce-runner.js';
  */
 
 /**
- * Order-create: when the campaign would apply to this order and a seat looks free, take the lock; the pricing that follows re-reads the count under it. A full campaign (or an order it does not apply to)
- * takes no lock, so a sold-out campaign stops serialising checkouts.
+ * Order-create: when the campaign in force would apply to this order but for its seats (right catalogue, switch on, an initial cart), take the lock whatever an unlocked read of the seats says; the pricing that
+ * follows reads the count under it. A seat released between an unlocked "full" read and the pricing therefore can never be taken by two creates (review M-1); the cost is that a sold-out campaign still
+ * serialises initial-order creation, which L0 does already.
  */
-export async function lockCampaignWhileSeatsRemain(
+export async function lockCampaignIfApplicable(
   trx: Trx,
   ctx: Omit<CampaignContext, 'seatsTaken'>,
 ): Promise<void> {
-  const standing = await loadCampaignStanding(trx);
-  if (standing.active === null) return;
-  if (resolveCampaign(standing.active, { ...ctx, seatsTaken: standing.seatsTaken }) === null) return;
-  await lockCampaignIn(trx, standing.active.id);
+  const active = await loadActiveCampaign(trx);
+  if (active === null) return;
+  // seats are deliberately not asked: 0 is "a seat is free"
+  if (resolveCampaign(active, { ...ctx, seatsTaken: 0 }) === null) return;
+  await lockCampaignIn(trx, active.id);
 }
 
 /**

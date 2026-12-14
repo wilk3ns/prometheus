@@ -359,6 +359,9 @@ export interface CommercePaymentAttemptLog {
 
 export interface CommercePriceCampaign {
   catalog: string;
+  close_challenge_sha256: string | null;
+  closed_at: Timestamp | null;
+  closed_by_admin_id: string | null;
   code: string;
   decided_at: Timestamp | null;
   decided_by_admin_id: string | null;

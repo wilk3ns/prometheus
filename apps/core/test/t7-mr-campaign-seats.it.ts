@@ -4,6 +4,7 @@ import { runTx } from '@prometheus/db';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as CampaignLock from '../src/modules/commerce/infra/campaign-lock.js';
 import type * as Locks from '../src/modules/commerce/infra/locks.js';
+import { lockCampaignIfApplicable } from '../src/modules/commerce/infra/campaign-seats.js';
 import { openHarness, type Harness, type Session } from './support/core-it.js';
 import { adminSql, commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
 
@@ -136,16 +137,20 @@ describe('[ADR-S-T7-23b R3] one seat rule, the leaf lock, no refund inside the w
 
   it('CONTROL (the leaf lock is what keeps the count exact once L0 is narrowed): plain transactions without the lock overshoot the cap, with it they do not', async () => {
     const attempt = async (locked: boolean): Promise<number> => {
+      probe.noCampaignLock = !locked;
       await openSeats(3);
       const cap = (await seatsTaken()) + 3;
       const ids = Array.from({ length: 8 }, () => randomUUID());
       await Promise.all(
         ids.map((id, i) =>
           runTx(db(), 'DEFAULT', async (trx) => {
-            if (locked)
-              await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`commerce.price_campaign:${SEED}`}, 0))`.execute(
-                trx,
-              );
+            // the PRODUCTION lock decision (the same function order-create calls); the control removes only the lock itself
+            await lockCampaignIfApplicable(trx, {
+              catalog: 'BETA_PRE_VAT',
+              isAddOn: false,
+              orderKind: 'CART',
+              campaignsEnabled: true,
+            });
             const taken =
               (
                 await sql<{ n: number }>`SELECT commerce.campaign_seats_taken(${SEED}::uuid) AS n`.execute(
@@ -167,7 +172,48 @@ describe('[ADR-S-T7-23b R3] one seat rule, the leaf lock, no refund inside the w
     };
     expect(await attempt(true), 'with the lock: exactly the cap').toBe(0);
     expect(await attempt(false), 'without it: more than the cap').toBeGreaterThan(0);
+    probe.noCampaignLock = false;
   }, 300_000);
+
+  it('[review M-1] CONTROL: with L0 out of the picture (plain transactions) a FULL campaign still serialises creates: a second create waits for the first, so a seat released between an unlocked "full" read and the pricing cannot be taken twice; without the lock it does not wait', async () => {
+    await openSeats(0); // cap = seats held now: the campaign is full
+    expect(await seatsTaken()).toBeGreaterThanOrEqual(1);
+    const ctx = {
+      catalog: 'BETA_PRE_VAT',
+      isAddOn: false,
+      orderKind: 'CART',
+      campaignsEnabled: true,
+    } as const;
+    const waits = async (locked: boolean): Promise<boolean> => {
+      probe.noCampaignLock = !locked;
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((r) => (release = r));
+      let firstHolds: () => void = () => undefined;
+      const holding = new Promise<void>((r) => (firstHolds = r));
+      const first = runTx(db(), 'DEFAULT', async (trx) => {
+        await lockCampaignIfApplicable(trx, ctx);
+        firstHolds();
+        await gate;
+      });
+      await holding;
+      let secondDone = false;
+      const second = runTx(db(), 'DEFAULT', async (trx) => {
+        await lockCampaignIfApplicable(trx, ctx);
+        secondDone = true;
+      });
+      await new Promise((r) => setTimeout(r, 600));
+      const blocked = !secondDone;
+      release();
+      await Promise.all([first, second]);
+      return blocked;
+    };
+    try {
+      expect(await waits(true), 'the full campaign took the lock: the second create waits').toBe(true);
+      expect(await waits(false), 'control: without the lock nothing waits').toBe(false);
+    } finally {
+      probe.noCampaignLock = false;
+    }
+  }, 120_000);
 
   it('an order that holds its seat pays INSIDE its window even when the campaign is full (never refunded for the cap); a later buyer is priced at the bundle', async () => {
     await openSeats(1);
@@ -227,11 +273,14 @@ describe('[ADR-S-T7-23b R3] one seat rule, the leaf lock, no refund inside the w
       await c.payStatus(firstRow.provider_payment_intent_id ?? ''),
       'seat gone: the late payment is refused',
     ).toBe('FAILED');
-    expect((await c.obligations(first.orderId)).some((o) => o.kind === 'FULL_REFUND')).toBe(true);
+    expect(
+      (await c.obligations(first.orderId)).filter((o) => o.kind === 'FULL_REFUND'),
+      'exactly one full refund',
+    ).toHaveLength(1);
     expect(await seatsTaken(), 'a refused late payment takes no seat').toBe(cap);
   }, 600_000);
 
-  it('lock set: the campaign lock is taken AFTER the buyer lock, once, and only while a seat looks free (a full campaign takes none)', async () => {
+  it('lock set: the campaign lock is taken AFTER the buyer lock, once, whenever the campaign applies to the order (a full campaign included)', async () => {
     await openSeats(1);
     const s = await c.buyer(`trace-a-${randomUUID().slice(0, 6)}`);
     const q = await c.quoteOk(s, [cat.t2, cat.t3]);
@@ -246,14 +295,14 @@ describe('[ADR-S-T7-23b R3] one seat rule, the leaf lock, no refund inside the w
     expect(mine.at(-1), 'the campaign lock is the last lock taken').toBe('CAMPAIGN');
     expect(mine.indexOf('L1'), 'after the buyer').toBeGreaterThanOrEqual(0);
 
-    // the campaign is now full: the next order takes no campaign lock
+    // the campaign is now full: the next order STILL takes the campaign lock (review M-1: an unlocked "full" read must never decide to skip it)
     const s2 = await c.buyer(`trace-b-${randomUUID().slice(0, 6)}`);
     const q2 = await c.quoteOk(s2, [cat.t2, cat.t3]);
     probe.trace.length = 0;
     expect((await c.order(s2, q2['quote_id'])).status).toBe(201);
     expect(
       probe.trace.filter((t) => t.what === 'CAMPAIGN'),
-      'a sold-out campaign serialises nobody',
-    ).toEqual([]);
+      'a full campaign still takes the lock, once',
+    ).toHaveLength(1);
   }, 300_000);
 });

@@ -105,10 +105,11 @@ describe('[T4-G5][P5] Founding Beta cap boundary', () => {
 
   /** Puts the seat count back to 47 for the next round (admin SQL: the order rows stay as evidence, minus their campaign). */
   const resetSeats = (withCampaign: readonly string[]): void => {
-    for (const id of withCampaign)
-      adminSql(
-        `UPDATE commerce."order" SET founding_beta_applied = false, campaign_id = NULL, campaign_pct = NULL WHERE id = '${id}'`,
-      );
+    // the freeze trigger refuses every role; a test database's admin SQL switches it off BY NAME for this one statement (it is back on when the statement ends, even if it fails)
+    if (withCampaign.length === 0) return;
+    adminSql(`ALTER TABLE commerce."order" DISABLE TRIGGER trg_order_campaign_freeze;
+      UPDATE commerce."order" SET founding_beta_applied = false, campaign_id = NULL, campaign_pct = NULL WHERE id IN (${withCampaign.map((id) => `'${id}'`).join(',')});
+      ALTER TABLE commerce."order" ENABLE TRIGGER trg_order_campaign_freeze`);
   };
 
   it('47 seats + 10 concurrent: exactly 3 orders take the campaign, 7 are priced at the bundle, all 10 end PAID, never above 50 seats (20 rounds)', async () => {

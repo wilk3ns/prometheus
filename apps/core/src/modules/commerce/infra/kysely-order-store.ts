@@ -51,7 +51,7 @@ import type {
 import type { CloseReason } from '@prometheus/contracts';
 import { requestClose } from '../settlement/close-requests.js';
 import type { CommerceRunner } from './commerce-runner.js';
-import { lockCampaignWhileSeatsRemain } from './campaign-seats.js';
+import { lockCampaignIfApplicable } from './campaign-seats.js';
 import { loadCatalogEntries, loadPricingState, type Executor } from './commerce-reads.js';
 import { reserveAllocationsIn } from './credit-ledger.js';
 import { lockScope } from './lock-scope.js';
@@ -378,9 +378,9 @@ export class KyselyOrderStore implements OrderStore {
               )?.owner_applicant_id ?? null);
         if (!(await this.lockBuyerIn(trx, request.buyer.applicantId, promoOwner)))
           return { kind: 'APPLICANT_GONE' };
-        // ADR-S-T7-23b: the campaign's seat count is exact only under its lock, taken AFTER the buyer's (a leaf: no L1 / L2 follows) and only while a seat looks free;
+        // ADR-S-T7-23b: the campaign's seat count is exact only under its lock, taken AFTER the buyer's (a leaf: no L1 / L2 follows) whenever the campaign applies to this order, whatever an unlocked read of its seats says (review M-1);
         // the pricing below reads the count again under it. A SWAP_DELTA order (the branch above) never takes it.
-        await lockCampaignWhileSeatsRemain(trx, {
+        await lockCampaignIfApplicable(trx, {
           catalog: this.config.catalog,
           isAddOn: request.buyer.status === 'ACTIVE_APPLICANT',
           orderKind: 'CART',

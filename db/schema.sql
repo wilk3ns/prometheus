@@ -243,8 +243,12 @@ CREATE TABLE commerce.price_campaign (
     decided_at timestamp with time zone,
     decision_challenge_sha256 character(64),
     ended_at timestamp with time zone,
+    closed_by_admin_id uuid,
+    closed_at timestamp with time zone,
+    close_challenge_sha256 character(64),
     payload_sha256 character(64) NOT NULL,
     CONSTRAINT chk_pc_bounded CHECK (((ends_at IS NOT NULL) OR (seat_cap IS NOT NULL))),
+    CONSTRAINT chk_pc_closed CHECK (((closed_by_admin_id IS NULL) = (closed_at IS NULL))),
     CONSTRAINT chk_pc_decision CHECK (((decided_by_admin_id IS NULL) = (decided_at IS NULL))),
     CONSTRAINT chk_pc_ended CHECK ((((status = 'ENDED'::text) = (ended_at IS NOT NULL)) AND ((ended_at IS NULL) OR (ended_at >= starts_at)))),
     CONSTRAINT chk_pc_source CHECK (((source = 'SEED'::text) = (proposed_by_admin_id IS NULL))),
@@ -1361,6 +1365,21 @@ END $$;
 
 
 --
+-- Name: order_campaign_freeze(); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.order_campaign_freeze() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF (NEW.campaign_id, NEW.campaign_pct, NEW.founding_beta_applied) IS DISTINCT FROM (OLD.campaign_id, OLD.campaign_pct, OLD.founding_beta_applied) THEN
+    RAISE EXCEPTION 'ORDER_CAMPAIGN_FROZEN' USING ERRCODE = '23514'; END IF;
+  RETURN NEW;
+END $$;
+
+
+--
 -- Name: order_hold_release_item(); Type: FUNCTION; Schema: commerce; Owner: -
 --
 
@@ -1436,9 +1455,20 @@ BEGIN
      IS DISTINCT FROM
      (OLD.id, OLD.code, OLD.label_key, OLD.catalog, OLD.pct, OLD.starts_at, OLD.ends_at, OLD.seat_cap, OLD.source, OLD.reason_code, OLD.proposed_by_admin_id, OLD.proposed_at, OLD.payload_sha256) THEN
     RAISE EXCEPTION 'PRICE_CAMPAIGN_IMMUTABLE' USING ERRCODE = '23514'; END IF;
-  IF NOT (NEW.status = OLD.status
-          OR (OLD.status = 'PROPOSED' AND NEW.status IN ('SCHEDULED', 'WITHDRAWN', 'REJECTED'))
-          OR (OLD.status = 'SCHEDULED' AND NEW.status IN ('CANCELLED', 'ENDED'))) THEN
+  IF NEW.status = OLD.status THEN
+    IF (NEW.decided_by_admin_id, NEW.decided_at, NEW.decision_challenge_sha256, NEW.ended_at, NEW.closed_by_admin_id, NEW.closed_at, NEW.close_challenge_sha256)
+       IS DISTINCT FROM
+       (OLD.decided_by_admin_id, OLD.decided_at, OLD.decision_challenge_sha256, OLD.ended_at, OLD.closed_by_admin_id, OLD.closed_at, OLD.close_challenge_sha256) THEN
+      RAISE EXCEPTION 'PRICE_CAMPAIGN_IMMUTABLE' USING ERRCODE = '23514'; END IF;
+  ELSIF OLD.status = 'PROPOSED' AND NEW.status IN ('SCHEDULED', 'WITHDRAWN', 'REJECTED') THEN
+    -- the decision is written here, and only here
+    IF (NEW.ended_at, NEW.closed_by_admin_id, NEW.closed_at, NEW.close_challenge_sha256) IS DISTINCT FROM (OLD.ended_at, OLD.closed_by_admin_id, OLD.closed_at, OLD.close_challenge_sha256) THEN
+      RAISE EXCEPTION 'PRICE_CAMPAIGN_IMMUTABLE' USING ERRCODE = '23514'; END IF;
+  ELSIF OLD.status = 'SCHEDULED' AND NEW.status IN ('CANCELLED', 'ENDED') THEN
+    -- the close is written here, and only here; the approver and the challenge they signed stay as they were
+    IF (NEW.decided_by_admin_id, NEW.decided_at, NEW.decision_challenge_sha256) IS DISTINCT FROM (OLD.decided_by_admin_id, OLD.decided_at, OLD.decision_challenge_sha256) THEN
+      RAISE EXCEPTION 'PRICE_CAMPAIGN_IMMUTABLE' USING ERRCODE = '23514'; END IF;
+  ELSE
     RAISE EXCEPTION 'PRICE_CAMPAIGN_STATUS_TRANSITION' USING ERRCODE = '23514'; END IF;
   RETURN NEW;
 END $$;
@@ -8389,6 +8419,13 @@ CREATE TRIGGER trg_obligation_ops_res_guard BEFORE UPDATE ON commerce.settlement
 
 
 --
+-- Name: order trg_order_campaign_freeze; Type: TRIGGER; Schema: commerce; Owner: -
+--
+
+CREATE TRIGGER trg_order_campaign_freeze BEFORE UPDATE OF campaign_id, campaign_pct, founding_beta_applied ON commerce."order" FOR EACH ROW EXECUTE FUNCTION commerce.order_campaign_freeze();
+
+
+--
 -- Name: order_item trg_order_hold_release_item; Type: TRIGGER; Schema: commerce; Owner: -
 --
 
@@ -9147,6 +9184,14 @@ ALTER TABLE ONLY commerce.parent_pay_link
 
 ALTER TABLE ONLY commerce.payment_attempt_log
     ADD CONSTRAINT payment_attempt_log_order_id_fkey FOREIGN KEY (order_id) REFERENCES commerce."order"(id);
+
+
+--
+-- Name: price_campaign price_campaign_closed_by_admin_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.price_campaign
+    ADD CONSTRAINT price_campaign_closed_by_admin_id_fkey FOREIGN KEY (closed_by_admin_id) REFERENCES ops.admin_user(id);
 
 
 --
@@ -10167,6 +10212,13 @@ GRANT ALL ON FUNCTION commerce.ops_enqueue_mail(p_source_obligation_id uuid, p_t
 
 REVOKE ALL ON FUNCTION commerce.ops_lock_applicant_for_obligation(p_obligation_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION commerce.ops_lock_applicant_for_obligation(p_obligation_id uuid) TO ops_admin;
+
+
+--
+-- Name: FUNCTION order_campaign_freeze(); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.order_campaign_freeze() FROM PUBLIC;
 
 
 --

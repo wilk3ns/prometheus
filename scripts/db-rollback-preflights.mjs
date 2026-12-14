@@ -309,10 +309,14 @@ function check0030(psql, database) {
 
 /**
  * 0032 (`2026121800032`, T7 M-R2 R2): its `down` drops `commerce.price_campaign` (every proposal, decision and approver of a campaign) and the `campaign_id` / `campaign_pct` terms of every order. It is refused while a
- * back-office campaign exists or an order was priced under a campaign other than the seed (the `down` raises the same conditions). The seed's own orders lose nothing: `founding_beta_applied` still says it. Counts only.
+ * back-office campaign exists, an order was priced under a campaign other than the seed, or the seed itself was decided, ended or closed (re-applying the up would reopen the Founding Beta) (the `down` raises the same conditions). The seed's own orders lose nothing: `founding_beta_applied` still says it. Counts only.
  */
 export const CHECK_0032_QUERIES = [
   ['BACKOFFICE_CAMPAIGNS', "SELECT count(*) FROM commerce.price_campaign WHERE source = 'BACKOFFICE'"],
+  [
+    'SEED_STATE_MOVED',
+    "SELECT count(*) FROM commerce.price_campaign WHERE id = '5eed0000-0000-4000-8000-00000000be7a' AND (status <> 'SCHEDULED' OR ended_at IS NOT NULL OR decided_at IS NOT NULL OR closed_at IS NOT NULL)",
+  ],
   [
     'ORDERS_UNDER_OTHER_CAMPAIGNS',
     'SELECT count(*) FROM commerce."order" WHERE campaign_id IS NOT NULL AND campaign_id <> \'5eed0000-0000-4000-8000-00000000be7a\'',

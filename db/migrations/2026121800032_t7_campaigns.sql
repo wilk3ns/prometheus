@@ -5,6 +5,7 @@
 --      of the Founding Beta under its fixed id. The definers that propose / decide / cancel / end campaigns are NOT here (R5, their own migration): until then a campaign is the seed only.
 --   2  commerce."order".campaign_id + campaign_pct: the terms the order was priced under, frozen at create. Backfilled from founding_beta_applied (seed id, 30). The bridge CHECK keeps the old flag equal to "has a campaign".
 --      priced_sha256, quote_id, provider_payment_intent_id and receipt_snapshot_json are NOT touched (an open order keeps its pi-create idempotency key).
+--      A BEFORE UPDATE trigger refuses any later change of the three columns (0033 re-creates it without founding_beta_applied when it drops that column).
 --   3  commerce.active_campaign() (the campaign in force now) and commerce.campaign_seats_taken(id) (seats = paid or open orders carrying it; refunded keeps its seat; derived, never decremented). The counter is READ by R3, not yet by the code.
 SET LOCAL ROLE migrator;
 
@@ -32,12 +33,17 @@ CREATE TABLE commerce.price_campaign (
   decided_at                timestamptz,
   decision_challenge_sha256 char(64),
   ended_at                  timestamptz,
+  -- who closed a SCHEDULED campaign (cancelled before it starts, or ended while in force), and the step-up challenge they signed: their own columns, so the approver's are never overwritten
+  closed_by_admin_id        uuid        REFERENCES ops.admin_user (id),
+  closed_at                 timestamptz,
+  close_challenge_sha256    char(64),
   payload_sha256            char(64)    NOT NULL,
   CONSTRAINT chk_pc_window  CHECK (ends_at IS NULL OR ends_at > starts_at),
   -- a campaign is bounded by a window, a seat cap or both: never open-ended in both
   CONSTRAINT chk_pc_bounded CHECK (ends_at IS NOT NULL OR seat_cap IS NOT NULL),
   CONSTRAINT chk_pc_source  CHECK ((source = 'SEED') = (proposed_by_admin_id IS NULL)),
   CONSTRAINT chk_pc_decision CHECK ((decided_by_admin_id IS NULL) = (decided_at IS NULL)),
+  CONSTRAINT chk_pc_closed  CHECK ((closed_by_admin_id IS NULL) = (closed_at IS NULL)),
   CONSTRAINT chk_pc_ended   CHECK ((status = 'ENDED') = (ended_at IS NOT NULL) AND (ended_at IS NULL OR ended_at >= starts_at)),
   -- one campaign in force at any instant (the scheduled and the ended ones count; a proposal does not)
   CONSTRAINT ex_pc_one_at_a_time EXCLUDE USING gist (commerce.campaign_period(starts_at, ends_at, ended_at) WITH &&) WHERE (status IN ('SCHEDULED', 'ENDED'))
@@ -47,7 +53,8 @@ CREATE TABLE commerce.price_campaign (
 INSERT INTO commerce.price_campaign (id, code, label_key, catalog, pct, starts_at, ends_at, seat_cap, status, source, reason_code, payload_sha256)
 VALUES ('5eed0000-0000-4000-8000-00000000be7a', 'FOUNDING_BETA', 'campaign.founding_beta', 'BETA_PRE_VAT', 30, '2026-01-01T00:00:00Z', NULL, 50, 'SCHEDULED', 'SEED', 'LAUNCH', repeat('0', 64));
 
--- the table is immutable but for the decision of a proposal, the cancellation of a scheduled campaign and the end of one in force: every other column is fixed at insert, a row is never deleted
+-- the table is immutable but for ONE decision and ONE close: the terms are fixed at insert; the decision columns are written once, by the transition out of PROPOSED; the close columns and the end instant are written
+-- once, by the transition out of SCHEDULED; nothing is edited within a status (an ENDED campaign cannot be revived by a later `ended_at`); a row is never deleted
 CREATE FUNCTION commerce.price_campaign_guard() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
@@ -56,9 +63,20 @@ BEGIN
      IS DISTINCT FROM
      (OLD.id, OLD.code, OLD.label_key, OLD.catalog, OLD.pct, OLD.starts_at, OLD.ends_at, OLD.seat_cap, OLD.source, OLD.reason_code, OLD.proposed_by_admin_id, OLD.proposed_at, OLD.payload_sha256) THEN
     RAISE EXCEPTION 'PRICE_CAMPAIGN_IMMUTABLE' USING ERRCODE = '23514'; END IF;
-  IF NOT (NEW.status = OLD.status
-          OR (OLD.status = 'PROPOSED' AND NEW.status IN ('SCHEDULED', 'WITHDRAWN', 'REJECTED'))
-          OR (OLD.status = 'SCHEDULED' AND NEW.status IN ('CANCELLED', 'ENDED'))) THEN
+  IF NEW.status = OLD.status THEN
+    IF (NEW.decided_by_admin_id, NEW.decided_at, NEW.decision_challenge_sha256, NEW.ended_at, NEW.closed_by_admin_id, NEW.closed_at, NEW.close_challenge_sha256)
+       IS DISTINCT FROM
+       (OLD.decided_by_admin_id, OLD.decided_at, OLD.decision_challenge_sha256, OLD.ended_at, OLD.closed_by_admin_id, OLD.closed_at, OLD.close_challenge_sha256) THEN
+      RAISE EXCEPTION 'PRICE_CAMPAIGN_IMMUTABLE' USING ERRCODE = '23514'; END IF;
+  ELSIF OLD.status = 'PROPOSED' AND NEW.status IN ('SCHEDULED', 'WITHDRAWN', 'REJECTED') THEN
+    -- the decision is written here, and only here
+    IF (NEW.ended_at, NEW.closed_by_admin_id, NEW.closed_at, NEW.close_challenge_sha256) IS DISTINCT FROM (OLD.ended_at, OLD.closed_by_admin_id, OLD.closed_at, OLD.close_challenge_sha256) THEN
+      RAISE EXCEPTION 'PRICE_CAMPAIGN_IMMUTABLE' USING ERRCODE = '23514'; END IF;
+  ELSIF OLD.status = 'SCHEDULED' AND NEW.status IN ('CANCELLED', 'ENDED') THEN
+    -- the close is written here, and only here; the approver and the challenge they signed stay as they were
+    IF (NEW.decided_by_admin_id, NEW.decided_at, NEW.decision_challenge_sha256) IS DISTINCT FROM (OLD.decided_by_admin_id, OLD.decided_at, OLD.decision_challenge_sha256) THEN
+      RAISE EXCEPTION 'PRICE_CAMPAIGN_IMMUTABLE' USING ERRCODE = '23514'; END IF;
+  ELSE
     RAISE EXCEPTION 'PRICE_CAMPAIGN_STATUS_TRANSITION' USING ERRCODE = '23514'; END IF;
   RETURN NEW;
 END $$;
@@ -77,6 +95,15 @@ UPDATE commerce."order" SET campaign_id = '5eed0000-0000-4000-8000-00000000be7a'
 -- the bridge (dropped by 0033): the old flag and the new columns are one fact written in two places; a write that sets only one is refused
 ALTER TABLE commerce."order" ADD CONSTRAINT chk_order_campaign_bridge CHECK (founding_beta_applied = (campaign_id IS NOT NULL));
 CREATE INDEX idx_order_campaign ON commerce."order" (campaign_id) WHERE campaign_id IS NOT NULL;
+-- the terms are frozen with the order: nothing (an app role, an ops tool, a defect) may move a seat or rewrite the percent the swap clawback reads. A test database's admin SQL switches this trigger off by name, never the roles.
+CREATE FUNCTION commerce.order_campaign_freeze() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF (NEW.campaign_id, NEW.campaign_pct, NEW.founding_beta_applied) IS DISTINCT FROM (OLD.campaign_id, OLD.campaign_pct, OLD.founding_beta_applied) THEN
+    RAISE EXCEPTION 'ORDER_CAMPAIGN_FROZEN' USING ERRCODE = '23514'; END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER trg_order_campaign_freeze BEFORE UPDATE OF campaign_id, campaign_pct, founding_beta_applied ON commerce."order" FOR EACH ROW EXECUTE FUNCTION commerce.order_campaign_freeze();
 
 -- 3. ------------------------------------------------------------------------------------------------------------------------------
 -- the campaign in force now (none, or one: the exclusion constraint allows no two)
@@ -92,7 +119,7 @@ CREATE FUNCTION commerce.campaign_seats_taken(p_campaign uuid) RETURNS integer
   SELECT pg_catalog.count(*)::integer FROM commerce."order" o
    WHERE o.campaign_id = p_campaign AND (o.paid_at IS NOT NULL OR o.status IN ('PENDING_PAYMENT', 'PENDING_PARENT')) $$;
 
-REVOKE ALL ON FUNCTION commerce.campaign_period(timestamptz, timestamptz, timestamptz), commerce.price_campaign_guard(), commerce.active_campaign(), commerce.campaign_seats_taken(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION commerce.campaign_period(timestamptz, timestamptz, timestamptz), commerce.price_campaign_guard(), commerce.order_campaign_freeze(), commerce.active_campaign(), commerce.campaign_seats_taken(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION commerce.campaign_period(timestamptz, timestamptz, timestamptz), commerce.active_campaign(), commerce.campaign_seats_taken(uuid) TO app_core, ops_api;
 
 RESET ROLE;
@@ -106,8 +133,13 @@ BEGIN
     RAISE EXCEPTION '0032_DOWN_BLOCKED_CAMPAIGN_HISTORY: back-office campaigns exist' USING ERRCODE = '55000'; END IF;
   IF EXISTS (SELECT 1 FROM commerce."order" WHERE campaign_id IS NOT NULL AND campaign_id <> '5eed0000-0000-4000-8000-00000000be7a') THEN
     RAISE EXCEPTION '0032_DOWN_BLOCKED_CAMPAIGN_ORDERS: orders priced under another campaign exist' USING ERRCODE = '55000'; END IF;
+  -- the up recreates the seed as SCHEDULED and open-ended: a seed that was decided, ended or closed (the Founding Beta ended at the cutover) must not reopen at 30 %
+  IF EXISTS (SELECT 1 FROM commerce.price_campaign WHERE id = '5eed0000-0000-4000-8000-00000000be7a' AND (status <> 'SCHEDULED' OR ended_at IS NOT NULL OR decided_at IS NOT NULL OR closed_at IS NOT NULL)) THEN
+    RAISE EXCEPTION '0032_DOWN_BLOCKED_SEED_STATE: the Founding Beta seed has been ended or decided' USING ERRCODE = '55000'; END IF;
 END $guard$;
 DROP FUNCTION commerce.campaign_seats_taken(uuid), commerce.active_campaign();
+DROP TRIGGER trg_order_campaign_freeze ON commerce."order";
+DROP FUNCTION commerce.order_campaign_freeze();
 DROP INDEX commerce.idx_order_campaign;
 ALTER TABLE commerce."order"
   DROP CONSTRAINT chk_order_campaign_bridge, DROP CONSTRAINT chk_order_campaign_pct, DROP CONSTRAINT chk_order_campaign_pair,
