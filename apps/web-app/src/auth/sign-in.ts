@@ -12,6 +12,15 @@ import { session } from '../session/app-session';
  * passes through to the request body.
  */
 
+/**
+ * R4b N-K: `POST /auth/logout` (cookie only, no body) revokes the family a discarded sign-in answer created, so the next boot's refresh
+ * probe cannot sign the person in after they cancelled. Fail-closed: if the person had meanwhile signed in another way in this tab, the
+ * cookie in the jar is the late answer's anyway, so revoking it at worst asks them to sign in again; never a session they did not choose.
+ */
+function revokeStraySession(): void {
+  session.auth.post(apiPath`/api/v1/auth/logout`).catch(() => undefined);
+}
+
 const live = (signal: AbortSignal): void => {
   if (signal.aborted) throw new VendorStepError('cancelled');
 };
@@ -34,12 +43,24 @@ export async function signInWithProvider(
   const turnstile = await vendors.captcha.token(host, locale, signal);
   live(signal);
   const path = provider === 'GOOGLE' ? apiPath`/api/v1/auth/oauth/google` : apiPath`/api/v1/auth/oauth/apple`;
-  const tokens = await session.auth.post<SessionTokens>(path, {
-    id_token: idToken,
-    turnstile_token: turnstile,
-  });
-  // an answer that arrives after the cancel is not taken: the person chose another way in
-  live(signal);
+  let tokens: SessionTokens;
+  try {
+    tokens = await session.auth.post<SessionTokens>(
+      path,
+      { id_token: idToken, turnstile_token: turnstile },
+      { signal },
+    );
+  } catch (failure) {
+    if (!signal.aborted) throw failure;
+    // R4b N-K: the request was on the wire when the person cancelled; its answer may already have set the refresh cookie
+    revokeStraySession();
+    throw new VendorStepError('cancelled');
+  }
+  if (signal.aborted) {
+    // an answer that arrives after the cancel is not taken (the person chose another way in), and the cookie it set is revoked
+    revokeStraySession();
+    throw new VendorStepError('cancelled');
+  }
   session.signedIn(tokens);
   return tokens;
 }

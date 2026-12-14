@@ -16,6 +16,8 @@ export interface IntakeCopy {
     readonly ended: string;
     readonly error: string;
     readonly chat: string;
+    /** R4b M-17: what a screen reader hears once the call is live (the orb's speaking / listening flips are not announced) */
+    readonly live: string;
   };
   readonly start: string;
   readonly retry: string;
@@ -38,6 +40,10 @@ export interface IntakeCopy {
   readonly portalLink: string;
   readonly startIntake: string;
   readonly invalid: string;
+  /** R4b M-16: the agent-side notice when the server withheld a chat reply (studio draft, data-copy-pending until marketing issues it) */
+  readonly replyWithheld: string;
+  /** R4b N-L: the back link asks before it ends a running voice call (the one free call) */
+  readonly leaveCallConfirm: string;
   /** accessible names the mockup sets in English only (its `aria-label`s) */
   readonly aria: {
     readonly rail: string;
@@ -64,6 +70,7 @@ export const INTAKE_COPY: Readonly<Record<UiLocale, IntakeCopy>> = {
       ended: 'CALL ENDED',
       error: 'NOT CONNECTED',
       chat: 'SILENT CHAT',
+      live: 'Call connected',
     },
     start: 'Start the call',
     retry: 'Try again',
@@ -116,6 +123,9 @@ export const INTAKE_COPY: Readonly<Record<UiLocale, IntakeCopy>> = {
     portalLink: 'Open Student Portal (Stage 2) →',
     startIntake: 'Start your 4-minute intake',
     invalid: 'Check this value.',
+    replyWithheld:
+      "I can't answer that one here. What you've told me so far is saved — please go on, or put it another way.",
+    leaveCallConfirm: 'Leave now? This ends your call.',
     aria: {
       rail: 'Question progress list',
       controls: 'Call controls',
@@ -139,6 +149,7 @@ export const INTAKE_COPY: Readonly<Record<UiLocale, IntakeCopy>> = {
       ended: 'ZƏNG BİTDİ',
       error: 'QOŞULMADI',
       chat: 'SƏSSİZ ÇAT',
+      live: 'Zəng qoşuldu',
     },
     start: 'Zəngə başla',
     retry: 'Yenidən cəhd et',
@@ -190,6 +201,9 @@ export const INTAKE_COPY: Readonly<Record<UiLocale, IntakeCopy>> = {
     portalLink: 'Tələbə Portalını Aç (Mərhələ 2) →',
     startIntake: '4 dəqiqəlik müsahibəyə başla',
     invalid: 'Bu dəyəri yoxla.',
+    replyWithheld:
+      'Buna burada cavab verə bilmirəm. İndiyədək dediklərin yadda saxlanıldı — davam et və ya başqa cür yaz.',
+    leaveCallConfirm: 'İndi çıxırsan? Bu, zəngini bitirəcək.',
     aria: {
       rail: 'Sualların siyahısı',
       controls: 'Zəng idarəsi',
@@ -213,6 +227,7 @@ export const INTAKE_COPY: Readonly<Record<UiLocale, IntakeCopy>> = {
       ended: 'ЗВОНОК ЗАВЕРШЁН',
       error: 'НЕТ СВЯЗИ',
       chat: 'ТИХИЙ ЧАТ',
+      live: 'Звонок подключён',
     },
     start: 'Начать звонок',
     retry: 'Повторить',
@@ -264,6 +279,9 @@ export const INTAKE_COPY: Readonly<Record<UiLocale, IntakeCopy>> = {
     portalLink: 'Открыть портал студента (Этап 2) →',
     startIntake: 'Начать 4-минутное интервью',
     invalid: 'Проверь это значение.',
+    replyWithheld:
+      'На это я здесь ответить не могу. Всё, что ты уже рассказал, сохранено — продолжай или сформулируй иначе.',
+    leaveCallConfirm: 'Выйти сейчас? Звонок завершится.',
     aria: {
       rail: 'Список вопросов',
       controls: 'Управление звонком',

@@ -1,10 +1,11 @@
 import { failureView } from '@prometheus/api-client';
 import type { SlotKey } from '@prometheus/contracts';
-import { signal, type Signal } from '@preact/signals';
+import { computed, signal, type ReadonlySignal, type Signal } from '@preact/signals';
 import type { FailureLike } from '@prometheus/ui-tokens/problem';
 import type { UiLocale } from '@prometheus/ui-tokens/locale';
 import { VendorStepError, type VendorAdapters, type VoiceCall, type VoiceEvent } from '../adapters/types';
 import type * as Api from './api';
+import type { DisclosureKey } from './api';
 import {
   initialState,
   isLive,
@@ -72,7 +73,19 @@ export interface IntakeController {
   readonly silent: Signal<boolean>;
   /** the review is still reading the profile the voice call produced */
   readonly reading: Signal<boolean>;
-  readonly storeAudio: Signal<boolean>;
+  /** The audio-save switch (QA audio, 30 days). Changed only through `setStoreAudio`. */
+  readonly storeAudio: ReadonlySignal<boolean>;
+  /**
+   * R4b M-12: the ONE disclosure decision. The banner on screen and the `startVoice` request (its hash and `store_audio`) both read it, so
+   * they can never name different texts.
+   */
+  readonly disclosureKey: ReadonlySignal<DisclosureKey>;
+  /** The profile's residency: `unknown` until it has loaded (no switch, no voice start); UZ never binds the QA-audio banner. */
+  readonly setResidency: (residency: 'uz' | 'other') => void;
+  /** Flips the switch only before any session, with the residency known and not UZ; otherwise a no-op. */
+  readonly setStoreAudio: (on: boolean) => void;
+  /** Whether the switch may be drawn (residency loaded and not UZ). */
+  readonly audioChoice: ReadonlySignal<boolean>;
   readonly matches: Signal<MatchPreview | null>;
   /** the last refused slot edit */
   readonly slotProblem: Signal<{ readonly key: SlotKey; readonly problem: FailureLike } | null>;
@@ -111,6 +124,15 @@ export function createIntakeController(deps: IntakeDeps, channel: Channel): Inta
   const silent = signal(false);
   const reading = signal(false);
   const storeAudio = signal(false);
+  const residency = signal<'unknown' | 'uz' | 'other'>('unknown');
+  const audioChoice = computed(() => residency.value === 'other');
+  const disclosureKey = computed<DisclosureKey>(() =>
+    state.value.channel === 'chat'
+      ? 'intake.chat.ai_banner'
+      : storeAudio.value && residency.value === 'other'
+        ? 'intake.voice.qa_audio_banner'
+        : 'intake.voice.ai_banner',
+  );
   const matches = signal<MatchPreview | null>(null);
   const slotProblem = signal<{ readonly key: SlotKey; readonly problem: FailureLike } | null>(null);
 
@@ -265,6 +287,8 @@ export function createIntakeController(deps: IntakeDeps, channel: Channel): Inta
   }
 
   async function startVoice(): Promise<void> {
+    // the disclosure depends on the residency (UZ never binds QA audio): no voice session before the profile has loaded
+    if (residency.value === 'unknown') return;
     send({ type: 'START' });
     if (state.value.phase !== 'mic') return;
     if ((await deps.microphone()) === 'blocked') {
@@ -285,7 +309,10 @@ export function createIntakeController(deps: IntakeDeps, channel: Channel): Inta
     try {
       started = await deps.api.startVoice({
         locale: deps.locale(),
-        storeAudio: storeAudio.value,
+        disclosure:
+          disclosureKey.value === 'intake.voice.qa_audio_banner'
+            ? 'intake.voice.qa_audio_banner'
+            : 'intake.voice.ai_banner',
         turnstile: await captcha(),
       });
     } catch (failure) {
@@ -321,6 +348,7 @@ export function createIntakeController(deps: IntakeDeps, channel: Channel): Inta
       send({
         type: 'CHAT_REPLY',
         reply: answer.reply,
+        withheld: answer.reply === null && answer.reply_withheld !== null,
         captured: answer.slot_patches.flatMap((p) => (isSlotKey(p.key) ? [deps.label(p.key)] : [])),
       });
     } catch (failure) {
@@ -362,6 +390,17 @@ export function createIntakeController(deps: IntakeDeps, channel: Channel): Inta
     silent,
     reading,
     storeAudio,
+    disclosureKey,
+    audioChoice,
+    setResidency(next) {
+      residency.value = next;
+      if (next === 'uz') storeAudio.value = false;
+    },
+    setStoreAudio(on) {
+      const s = state.value;
+      if (!audioChoice.value || s.sessionId !== null || s.phase !== 'idle') return;
+      storeAudio.value = on;
+    },
     matches,
     slotProblem,
     start: () => (state.value.channel === 'voice' ? startVoice() : Promise.resolve()),

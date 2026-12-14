@@ -1,6 +1,6 @@
 import type { SlotKey } from '@prometheus/contracts';
 import type { UiLocale } from '@prometheus/ui-tokens/locale';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useId, useRef, useState } from 'preact/hooks';
 import { MOCKUP_CALL } from '../mockup/call-copy';
 import { INTAKE_COPY } from './copy';
 import {
@@ -58,6 +58,7 @@ function InlineEditor(props: {
   const ref = useRef<HTMLInputElement & HTMLSelectElement>(null);
   const [text, setText] = useState(editText(props.value));
   const [invalid, setInvalid] = useState(false);
+  const errorId = useId();
   const settled = useRef(false);
   useEffect(() => {
     ref.current?.focus();
@@ -89,34 +90,47 @@ function InlineEditor(props: {
       props.done(undefined);
     }
   };
+  // R4b N-L: the invalid state is announced and described, not only a title
   const common = {
     class: 'slot-inline-input',
     'aria-label': props.label,
     'aria-invalid': invalid ? true : undefined,
+    'aria-describedby': invalid ? errorId : undefined,
     title: invalid ? INTAKE_COPY[props.locale].invalid : undefined,
     onKeyDown: keys,
     onBlur: commit,
   };
+  const error = (
+    <span id={errorId} class="sr-only" role="alert">
+      {invalid ? INTAKE_COPY[props.locale].invalid : ''}
+    </span>
+  );
   return editor.kind === 'select' ? (
-    <select ref={ref} {...common} value={text} onChange={(e) => setText(e.currentTarget.value)}>
-      {editor.options.map((option) => (
-        <option key={option} value={option}>
-          {INTAKE_COPY[props.locale].values[option] ?? option}
-        </option>
-      ))}
-    </select>
+    <>
+      <select ref={ref} {...common} value={text} onChange={(e) => setText(e.currentTarget.value)}>
+        {editor.options.map((option) => (
+          <option key={option} value={option}>
+            {INTAKE_COPY[props.locale].values[option] ?? option}
+          </option>
+        ))}
+      </select>
+      {error}
+    </>
   ) : (
-    <input
-      ref={ref}
-      {...common}
-      type="text"
-      inputMode={editor.kind === 'number' ? 'decimal' : undefined}
-      value={text}
-      onInput={(e) => {
-        setText(e.currentTarget.value);
-        setInvalid(false);
-      }}
-    />
+    <>
+      <input
+        ref={ref}
+        {...common}
+        type="text"
+        inputMode={editor.kind === 'number' ? 'decimal' : undefined}
+        value={text}
+        onInput={(e) => {
+          setText(e.currentTarget.value);
+          setInvalid(false);
+        }}
+      />
+      {error}
+    </>
   );
 }
 

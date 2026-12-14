@@ -25,7 +25,7 @@ const chatLive = (): IntakeState =>
     initialState('chat'),
     { type: 'CHAT_SEND', text: 'Hi' },
     { type: 'SESSION_STARTED', sessionId: 's-chat', opening: 'Hi Aysel!' },
-    { type: 'CHAT_REPLY', reply: 'Which diploma?', captured: [] },
+    { type: 'CHAT_REPLY', reply: 'Which diploma?', withheld: false, captured: [] },
   );
 
 describe('intake machine: voice', () => {
@@ -154,19 +154,29 @@ describe('intake machine: silent chat', () => {
     expect(reduce(initialState('chat'), { type: 'CHAT_SEND', text: '   ' }).phase).toBe('idle');
   });
 
-  it('thinking -> reply with the captured chip on the student bubble; a withheld reply adds no bubble', () => {
+  it('thinking -> reply with the captured chip on the student bubble; a null reply with no reason adds no bubble', () => {
     let s = chatLive();
     s = reduce(s, { type: 'CHAT_SEND', text: 'Attestat, 11 years' });
     expect(s.phase).toBe('thinking');
     // failing control: no second message while one is in flight
     expect(reduce(s, { type: 'CHAT_SEND', text: 'again' }).messages).toHaveLength(s.messages.length);
-    s = reduce(s, { type: 'CHAT_REPLY', reply: null, captured: ['Diploma'] });
+    s = reduce(s, { type: 'CHAT_REPLY', reply: null, withheld: false, captured: ['Diploma'] });
     expect(s.phase).toBe('live');
     expect(s.messages[s.messages.length - 1]).toEqual({
       sender: 'student',
       text: 'Attestat, 11 years',
       captured: ['Diploma'],
     });
+  });
+
+  it('R4b M-16: a withheld reply becomes a neutral agent-side notice and keeps the captured chip', () => {
+    let s = reduce(chatLive(), { type: 'CHAT_SEND', text: 'Attestat, 11 years' });
+    s = reduce(s, { type: 'CHAT_REPLY', reply: null, withheld: true, captured: ['Diploma'] });
+    expect(s.phase).toBe('live');
+    expect(s.messages.slice(-2)).toEqual([
+      { sender: 'student', text: 'Attestat, 11 years', captured: ['Diploma'] },
+      { sender: 'agent', text: '', withheld: true },
+    ]);
   });
 
   it('a failed turn is an error; the next message continues the same session', () => {

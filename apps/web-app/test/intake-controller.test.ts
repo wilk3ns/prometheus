@@ -23,7 +23,7 @@ function harness(
     end: vi.fn(() => (emit?.({ type: 'ended', by: 'user' }), Promise.resolve())),
   };
   const api = {
-    startVoice: vi.fn(async () => {
+    startVoice: vi.fn(async (_args: { readonly disclosure: string }) => {
       order.push('mint');
       return {
         session_id: 'voice-1',
@@ -130,6 +130,13 @@ function harness(
   return { api, deps, order, stored, track, call, regions, voice: (event: VoiceEvent) => emit?.(event) };
 }
 
+/** A controller whose profile has loaded (non-UZ residency): the voice start waits for it (R4b M-12). */
+function create(deps: IntakeDeps, channel: 'voice' | 'chat') {
+  const c = createIntakeController(deps, channel);
+  c.setResidency('other');
+  return c;
+}
+
 const flush = async (): Promise<void> => {
   for (let i = 0; i < 10; i += 1) await Promise.resolve();
 };
@@ -140,7 +147,7 @@ describe('intake controller: voice', () => {
 
   it('mic -> voice client -> captcha -> mint -> connect, in that order; telemetry once with the mode only', async () => {
     const h = harness();
-    const c = createIntakeController(h.deps, 'voice');
+    const c = create(h.deps, 'voice');
     await c.start();
     expect(h.order).toEqual(['mic', 'voice-client', 'captcha', 'mint', 'connect']);
     expect(c.state.value.phase).toBe('connecting');
@@ -155,9 +162,81 @@ describe('intake controller: voice', () => {
     c.dispose();
   });
 
-  it("connects to the server's voice_region (ADR-S-T7-24), never a default", async () => {
+  it('R4b M-12: the request binds the disclosure the controller renders (default, QA audio on)', async () => {
+    const h = harness();
+    const c = create(h.deps, 'voice');
+    expect(c.disclosureKey.value).toBe('intake.voice.ai_banner');
+    await c.start();
+    expect(h.api.startVoice.mock.calls[0]?.[0]).toMatchObject({ disclosure: 'intake.voice.ai_banner' });
+    c.dispose();
+    const q = harness();
+    const qa = create(q.deps, 'voice');
+    qa.setStoreAudio(true);
+    expect(qa.disclosureKey.value).toBe('intake.voice.qa_audio_banner');
+    await qa.start();
+    expect(q.api.startVoice.mock.calls[0]?.[0]).toMatchObject({ disclosure: 'intake.voice.qa_audio_banner' });
+    // the switch is frozen once a session exists
+    qa.setStoreAudio(false);
+    expect(qa.storeAudio.value).toBe(true);
+    qa.dispose();
+  });
+
+  it('R4b M-12: UZ never binds QA audio, even with the switch flipped before the profile loaded; no start before it loads', async () => {
     const h = harness();
     const c = createIntakeController(h.deps, 'voice');
+    c.setStoreAudio(true); // before the profile: refused (no residency yet)
+    expect(c.storeAudio.value).toBe(false);
+    await c.start(); // no voice session before the residency is known
+    expect(h.api.startVoice).not.toHaveBeenCalled();
+    c.setResidency('uz');
+    c.setStoreAudio(true);
+    expect([c.storeAudio.value, c.disclosureKey.value]).toEqual([false, 'intake.voice.ai_banner']);
+    await c.start();
+    expect(h.api.startVoice.mock.calls[0]?.[0]).toMatchObject({ disclosure: 'intake.voice.ai_banner' });
+    c.dispose();
+    // failing control: a non-UZ residency set after an early flip and a later flip binds QA audio, so the UZ case is not vacuous
+    const o = harness();
+    const other = createIntakeController(o.deps, 'voice');
+    other.setResidency('other');
+    other.setStoreAudio(true);
+    await other.start();
+    expect(o.api.startVoice.mock.calls[0]?.[0]).toMatchObject({ disclosure: 'intake.voice.qa_audio_banner' });
+    // and a residency that turns out UZ after a flip clears the switch
+    const late = createIntakeController(harness().deps, 'voice');
+    late.setResidency('other');
+    late.setStoreAudio(true);
+    late.setResidency('uz');
+    expect([late.storeAudio.value, late.disclosureKey.value]).toEqual([false, 'intake.voice.ai_banner']);
+    other.dispose();
+    late.dispose();
+  });
+
+  it('R4b M-16: a withheld reply is forwarded as withheld (the notice), never dropped', async () => {
+    const h = harness();
+    h.api.chatTurn.mockImplementationOnce(
+      async () =>
+        ({
+          reply: null,
+          reply_withheld: 'CLAIM_GUARD',
+          turn: 1,
+          slot_patches: [],
+          rejected_patches: [],
+          current_slots: [],
+          completeness_pct: 0,
+        }) as never,
+    );
+    const c = create(h.deps, 'chat');
+    await c.start();
+    await c.sendChat('hello');
+    await flush();
+    const last = c.state.value.messages[c.state.value.messages.length - 1];
+    expect(last).toMatchObject({ sender: 'agent', withheld: true });
+    c.dispose();
+  });
+
+  it("connects to the server's voice_region (ADR-S-T7-24), never a default", async () => {
+    const h = harness();
+    const c = create(h.deps, 'voice');
     await c.start();
     expect(h.regions).toEqual(['EU']);
     c.dispose();
@@ -175,7 +254,7 @@ describe('intake controller: voice', () => {
           max_duration_seconds: 480,
         }) as never,
     );
-    const c = createIntakeController(h.deps, 'voice');
+    const c = create(h.deps, 'voice');
     await c.start();
     expect(h.order).not.toContain('connect');
     expect(h.api.startVoice).toHaveBeenCalledTimes(1);
@@ -185,7 +264,7 @@ describe('intake controller: voice', () => {
 
   it('a refused microphone never mints (the free call is not spent); silent chat is offered', async () => {
     const h = harness({ mic: 'blocked' });
-    const c = createIntakeController(h.deps, 'voice');
+    const c = create(h.deps, 'voice');
     await c.start();
     expect(h.api.startVoice).not.toHaveBeenCalled();
     expect(c.state.value.phase).toBe('mic_blocked');
@@ -194,13 +273,13 @@ describe('intake controller: voice', () => {
     expect(c.state.value.channel).toBe('chat');
     // failing control: with the microphone granted the same flow DOES mint
     const g = harness();
-    await createIntakeController(g.deps, 'voice').start();
+    await create(g.deps, 'voice').start();
     expect(g.api.startVoice).toHaveBeenCalledTimes(1);
   });
 
   it('a build without a voice client never mints; it ends in the voice-unavailable refusal (chat offered)', async () => {
     const h = harness({ voice: 'missing' });
-    const c = createIntakeController(h.deps, 'voice');
+    const c = create(h.deps, 'voice');
     await c.start();
     expect(h.api.startVoice).not.toHaveBeenCalled();
     expect(c.state.value.phase).toBe('error');
@@ -219,7 +298,7 @@ describe('intake controller: voice', () => {
         trace_id: '',
       } as never),
     );
-    const c = createIntakeController(h.deps, 'voice');
+    const c = create(h.deps, 'voice');
     await c.start();
     expect(c.state.value.phase).toBe('error');
     expect(c.state.value.problem?.code).toBe('VOICE_QUOTA_EXHAUSTED');
@@ -228,7 +307,7 @@ describe('intake controller: voice', () => {
 
   it('polls the session while live (toast for new slots), then the review keeps reading until the post-call lands', async () => {
     const h = harness();
-    const c = createIntakeController(h.deps, 'voice');
+    const c = create(h.deps, 'voice');
     await c.start();
     h.voice({ type: 'connected' });
     h.stored.push({ key: 'diploma_type', value: 'IB', source: 'STT' });
@@ -253,7 +332,7 @@ describe('intake controller: voice', () => {
 
   it('mute reaches the call; switching to chat mid-call ends the call first and lands in chat', async () => {
     const h = harness();
-    const c = createIntakeController(h.deps, 'voice');
+    const c = create(h.deps, 'voice');
     await c.start();
     h.voice({ type: 'connected' });
     c.toggleMute();
@@ -268,7 +347,7 @@ describe('intake controller: voice', () => {
 
   it('a minted token that cannot connect ends in an error, not a dead orb', async () => {
     const h = harness({ voice: 'refuse-connect' });
-    const c = createIntakeController(h.deps, 'voice');
+    const c = create(h.deps, 'voice');
     await c.start();
     expect(c.state.value.phase).toBe('error');
     expect(c.state.value.problem?.kind).toBe('network');
@@ -278,7 +357,7 @@ describe('intake controller: voice', () => {
 describe('intake controller: silent chat, edits, completion', () => {
   it('the first message starts the session (captcha first), then goes as the first turn; captured slots chip it', async () => {
     const h = harness();
-    const c = createIntakeController(h.deps, 'chat');
+    const c = create(h.deps, 'chat');
     await c.sendChat('I have a 91 GPA');
     expect(h.order).toEqual(['captcha', 'chat-start', 'turn:I have a 91 GPA']);
     const messages = c.state.value.messages;
@@ -293,7 +372,7 @@ describe('intake controller: silent chat, edits, completion', () => {
 
   it('a failed turn is shown as a problem and can be sent again', async () => {
     const h = harness();
-    const c = createIntakeController(h.deps, 'chat');
+    const c = create(h.deps, 'chat');
     await c.sendChat('hello');
     h.api.chatTurn.mockRejectedValueOnce(new TypeError('fetch failed'));
     await c.sendChat('second');
@@ -306,7 +385,7 @@ describe('intake controller: silent chat, edits, completion', () => {
 
   it('edits go to PATCH /slots and the server answer marks the slot edited; a refused edit is reported', async () => {
     const h = harness();
-    const c = createIntakeController(h.deps, 'chat');
+    const c = create(h.deps, 'chat');
     await c.sendChat('hello');
     expect(await c.patch('annual_budget_eur', 9000)).toBe(true);
     expect(h.api.patchSlot).toHaveBeenCalledWith('chat-1', 'annual_budget_eur', 9000);
@@ -318,7 +397,7 @@ describe('intake controller: silent chat, edits, completion', () => {
 
   it('end -> review -> complete -> matches; a refused completion returns to the review with the problem', async () => {
     const h = harness();
-    const c = createIntakeController(h.deps, 'chat');
+    const c = create(h.deps, 'chat');
     await c.sendChat('hello');
     await c.end();
     expect(c.state.value.phase).toBe('review');
@@ -337,7 +416,7 @@ describe('intake controller: silent chat, edits, completion', () => {
 
   it('"Return to call" resumes a chat session', async () => {
     const h = harness();
-    const c = createIntakeController(h.deps, 'chat');
+    const c = create(h.deps, 'chat');
     await c.sendChat('hello');
     await c.end();
     c.resume();

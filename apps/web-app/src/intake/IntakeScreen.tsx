@@ -42,6 +42,13 @@ const formatClock = (seconds: number): string =>
 
 const UZ = 'UZ';
 
+/** R4b M-17: the screen-reader status: start, connection changes, end, errors and mute; never the speaking / listening flips. */
+function announcement(state: IntakeState): string {
+  const intake = INTAKE_COPY[locale.value].status;
+  if (state.channel === 'chat' || !isLive(state)) return statusText(state);
+  return state.muted ? MOCKUP_CALL[locale.value]['live.statusMuted'] : intake.live;
+}
+
 function statusText(state: IntakeState): string {
   const copy = MOCKUP_CALL[locale.value];
   const intake = INTAKE_COPY[locale.value].status;
@@ -153,17 +160,21 @@ export function IntakeScreen(props: { readonly channel: Channel }) {
   const age = p?.dob == null ? null : ageOn(p.dob);
   const minor = age !== null && age < 18;
   const uzbek = p?.citizenship_country === UZ || p?.residence_country === UZ;
+  // R4b M-12: the residency reaches the controller once the profile has loaded (an effect, never state set during render)
+  const residency = p === undefined ? null : uzbek ? 'uz' : 'other';
+  useEffect(() => {
+    if (residency !== null) controller.setResidency(residency);
+  }, [controller, residency]);
   const summary = state.phase === 'review' || state.phase === 'completing' || state.phase === 'completed';
   const voice = state.channel === 'voice';
   const live = isLive(state);
   const running = voice && (state.phase === 'connecting' || live);
   const stage = summary ? 7 : activeStage(slots);
   const problem = state.problem === null ? null : failureText(state.problem);
-  const disclosureKey = voice
-    ? controller.storeAudio.value && !uzbek
-      ? 'intake.voice.qa_audio_banner'
-      : 'intake.voice.ai_banner'
-    : 'intake.chat.ai_banner';
+  // R4b M-12: the controller's one decision; `startVoice` binds the same key's hash
+  const disclosureKey = controller.disclosureKey.value;
+  // R4b N-J: once a session exists its disclosure was bound in one language; the buttons stay as display only
+  const languageLocked = state.sessionId !== null;
   const chatBusy = state.phase === 'starting' || state.phase === 'thinking';
   const canStart =
     voice && (state.phase === 'idle' || state.phase === 'error') && !state.voiceBlocked && p !== undefined;
@@ -255,6 +266,7 @@ export function IntakeScreen(props: { readonly channel: Channel }) {
                   class={`lang-btn${lang === shown ? ' is-active' : ''}`}
                   lang={lang}
                   aria-pressed={lang === shown}
+                  disabled={languageLocked && lang !== shown}
                   onClick={() => setLocale(lang)}
                 >
                   {lang.toUpperCase()}
@@ -262,7 +274,15 @@ export function IntakeScreen(props: { readonly channel: Channel }) {
               </Fragment>
             ))}
           </div>
-          <Link to="/" className="topbar-back-link" activeProps={NO_ACTIVE}>
+          <Link
+            to="/"
+            className="topbar-back-link"
+            activeProps={NO_ACTIVE}
+            onClick={(event: MouseEvent) => {
+              // R4b N-L: leaving ends a running voice call (the one free call): the person confirms first
+              if (running && !window.confirm(intake.leaveCallConfirm)) event.preventDefault();
+            }}
+          >
             <span aria-hidden="true">←</span>
             <span>{copy['topbar.back']}</span>
           </Link>
@@ -368,7 +388,11 @@ export function IntakeScreen(props: { readonly channel: Channel }) {
                     class={`live-pulse-dot${orbOf(state) === 'listening' ? ' is-listening' : orbOf(state) === 'muted' ? ' is-muted' : ''}`}
                     aria-hidden="true"
                   />
-                  <span role="status">{statusText(state)}</span>
+                  {/* R4b M-17: the pill's text follows every orb flip visually; a screen reader hears phase changes only */}
+                  <span aria-hidden="true">{statusText(state)}</span>
+                  <span class="sr-only" role="status">
+                    {announcement(state)}
+                  </span>
                 </div>
                 <div class="orb-arena">
                   <div class="voice-orb-wrap" data-orb-state={orbOf(state)} aria-hidden="true">
@@ -386,12 +410,13 @@ export function IntakeScreen(props: { readonly channel: Channel }) {
                     </div>
                   </div>
                 </div>
-                <div class="captions-stage" aria-live="polite" aria-atomic="true">
+                {/* R4b M-17: captions are visual (the agent is heard already); only the capture toast is announced */}
+                <div class="captions-stage" aria-live="off">
                   <div class={`caption-speaker${state.caption?.speaker === 'student' ? ' is-student' : ''}`}>
                     {state.caption?.speaker === 'student' ? copy['live.speakerYou'] : copy['live.speakerAi']}
                   </div>
                   <p class="caption-current">{state.caption?.text ?? ''}</p>
-                  <div class="capture-toast-slot">
+                  <div class="capture-toast-slot" aria-live="polite">
                     <div class="capture-toast" hidden={controller.toast.value === null}>
                       {controller.toast.value === null
                         ? ''
@@ -406,7 +431,7 @@ export function IntakeScreen(props: { readonly channel: Channel }) {
                     {intake.silenceHint}
                   </p>
                 </div>
-                <div class="voice-dock" id="voiceDock" role="toolbar" aria-label={intake.aria.controls}>
+                <div class="voice-dock" id="voiceDock" role="group" aria-label={intake.aria.controls}>
                   <button
                     type="button"
                     class="dock-btn"
@@ -479,14 +504,21 @@ export function IntakeScreen(props: { readonly channel: Channel }) {
                   role="log"
                   // a11y: a scrollable log is reachable by keyboard (WCAG 2.1.1; axe scrollable-region-focusable)
                   tabIndex={0}
-                  aria-live="polite"
+                  // R4b M-17: the transcript also collects the voice call's lines; it speaks only in chat mode
+                  aria-live={voice ? 'off' : 'polite'}
                   aria-label={intake.aria.transcript}
                   aria-busy={state.phase === 'thinking' ? true : undefined}
                 >
                   {state.messages.map((message, i) => (
                     <div key={i} class={`chat-msg ${message.sender === 'agent' ? 'is-agent' : 'is-student'}`}>
                       {message.sender === 'agent' && <span class="chat-msg-sender">prometheus.</span>}
-                      <div class="chat-bubble">{message.text}</div>
+                      {message.withheld === true ? (
+                        <div class="chat-bubble" data-copy-pending="intake-reply-withheld">
+                          {intake.replyWithheld}
+                        </div>
+                      ) : (
+                        <div class="chat-bubble">{message.text}</div>
+                      )}
                       {message.captured !== undefined && message.captured.length > 0 && (
                         <span class="chat-capture-chip">
                           ✓ {copy['live.savedPrefix']} {message.captured.join(' · ')}
@@ -537,7 +569,7 @@ export function IntakeScreen(props: { readonly channel: Channel }) {
 
               <div class="live-meta-whisper" id="liveMetaWhisper">
                 <span class="meta-art50">{regulated(disclosureKey)}</span>
-                {voice && !uzbek && (
+                {voice && controller.audioChoice.value && (
                   <>
                     <span class="meta-sep" aria-hidden="true">
                       ·
@@ -556,7 +588,7 @@ export function IntakeScreen(props: { readonly channel: Channel }) {
                         aria-labelledby="storeAudioLabel"
                         class="dark-switch"
                         disabled={state.sessionId !== null || state.phase !== 'idle'}
-                        onClick={() => (controller.storeAudio.value = !controller.storeAudio.value)}
+                        onClick={() => controller.setStoreAudio(!controller.storeAudio.value)}
                       >
                         <span class="dark-switch-thumb" aria-hidden="true" />
                       </button>

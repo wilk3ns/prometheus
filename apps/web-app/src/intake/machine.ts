@@ -50,6 +50,11 @@ export interface Message {
   readonly text: string;
   /** slots the server stored from this turn (chat), shown as the mockup's capture chip */
   readonly captured?: readonly string[];
+  /**
+   * R4b M-16: the server withheld the agent's reply (its reply guard). The screen draws a neutral agent-side notice in the person's
+   * language instead of a silent dead turn; the withheld text itself never reaches the client.
+   */
+  readonly withheld?: true;
 }
 
 export interface IntakeState {
@@ -87,7 +92,12 @@ export type IntakeEvent =
   | { readonly type: 'TOGGLE_MUTE' }
   | { readonly type: 'SWITCH_CHANNEL' }
   | { readonly type: 'CHAT_SEND'; readonly text: string }
-  | { readonly type: 'CHAT_REPLY'; readonly reply: string | null; readonly captured: readonly string[] }
+  | {
+      readonly type: 'CHAT_REPLY';
+      readonly reply: string | null;
+      readonly withheld: boolean;
+      readonly captured: readonly string[];
+    }
   | { readonly type: 'CHAT_FAILED'; readonly problem: FailureLike }
   | { readonly type: 'END' }
   | { readonly type: 'PROFILE_READY' }
@@ -243,6 +253,7 @@ export function reduce(state: IntakeState, event: IntakeEvent): IntakeState {
       if (last?.sender === 'student' && event.captured.length > 0)
         messages[messages.length - 1] = { ...last, captured: event.captured };
       if (event.reply !== null) messages.push({ sender: 'agent', text: event.reply });
+      else if (event.withheld) messages.push({ sender: 'agent', text: '', withheld: true });
       return { ...state, phase: 'live', messages };
     }
     case 'CHAT_FAILED':

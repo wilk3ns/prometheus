@@ -236,6 +236,27 @@ test.describe('voice (local VoiceClientPort + signed post-call)', () => {
       await axe(page);
       await page.screenshot({ path: `${SHOTS}/voice-idle-en-${String(width)}.png`, fullPage: true });
 
+      // R4b M-17: every text an announced live region takes during the call (role status / alert, aria-live polite / assertive)
+      await page.evaluate(() => {
+        const seen = new WeakMap<Element, string>();
+        const announced: string[] = [];
+        (window as unknown as { announced: string[] }).announced = announced;
+        new MutationObserver(() => {
+          for (const el of document.querySelectorAll(
+            '[role="status"],[role="alert"],[aria-live="polite"],[aria-live="assertive"]',
+          )) {
+            const text = (el.textContent ?? '').trim();
+            // a live region inside a region switched off or a hidden subtree is never spoken
+            const silenced = el.parentElement?.closest('[aria-live="off"]') ?? null;
+            const quiet =
+              el.closest('[hidden]') !== null || (silenced !== null && el.getAttribute('aria-live') === null);
+            if (text !== '' && !quiet && el.getAttribute('aria-live') !== 'off' && seen.get(el) !== text) {
+              seen.set(el, text);
+              announced.push(text);
+            }
+          }
+        }).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+      });
       const minted = page.waitForResponse(
         (r) => r.url().endsWith('/api/v1/intake/sessions') && r.request().method() === 'POST',
       );
@@ -250,6 +271,17 @@ test.describe('voice (local VoiceClientPort + signed post-call)', () => {
       await expect(page.locator('.voice-orb-wrap')).toHaveAttribute('data-orb-state', 'ai-speaking');
       await expect(page.locator('.live-status-pill')).toContainText('LISTENING', { timeout: 5000 });
       await expect(page.locator('.topbar-timer')).not.toHaveText('00:00 / 08:00', { timeout: 3000 });
+      // the speaking -> listening flip and the agent's spoken line are not announced; the connection is, once
+      const announced = await page.evaluate(() => (window as unknown as { announced: string[] }).announced);
+      expect(
+        announced.filter((t) => /SPEAKING|LISTENING|CAPTURING/.test(t)),
+        'orb flips announced',
+      ).toEqual([]);
+      expect(
+        announced.filter((t) => t.includes('Aysel')),
+        'agent line read over the agent',
+      ).toEqual([]);
+      expect(announced.filter((t) => t === 'Call connected')).toHaveLength(1);
       await expectLayout(page);
       await axe(page);
       await page.screenshot({ path: `${SHOTS}/voice-live-en-${String(width)}.png`, fullPage: true });

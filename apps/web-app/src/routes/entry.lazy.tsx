@@ -1,4 +1,5 @@
 import { createLazyRoute, getRouteApi } from '@tanstack/react-router';
+import { useEffect } from 'preact/hooks';
 import { MagicLinkScreen } from '../auth/MagicLinkScreen';
 import { entryIntake } from '../intake/entry';
 import { SignInScreen } from '../auth/SignInScreen';
@@ -13,7 +14,10 @@ export const SignInRoute = createLazyRoute('/sign-in')({ component: SignInPage }
 
 function SignInPage() {
   // the header's "Sign in" is not an intake entry: after sign-in the portal opens (a new account still passes the gate, then the intake)
-  entryIntake.value = null;
+  // (R4b N-L: an effect, never a signal written during render)
+  useEffect(() => {
+    entryIntake.value = null;
+  }, []);
   return <SignInScreen variant="login" />;
 }
 
@@ -22,6 +26,8 @@ export const StartRoute = createLazyRoute('/start')({ component: StartPage });
 
 function StartPage() {
   const { intake } = start.useSearch();
-  entryIntake.value = intake === 'chat' ? 'chat' : 'voice';
+  useEffect(() => {
+    entryIntake.value = intake === 'chat' ? 'chat' : 'voice';
+  }, [intake]);
   return <SignInScreen variant={intake === 'chat' ? 'chat' : 'voice'} />;
 }

@@ -19,12 +19,15 @@ import type { SlotMap } from './slots';
 /**
  * The `/api/v1/intake/*` calls of the intake (ENG-T3 §4, apps/core modules/intake/http/routes.ts). Answer types are the contracts response
  * schemas the core's intake ITs parse (packages/contracts intake.ts): one definition, imported as types only (no schema code in the
- * chunk). Every mutation carries an Idempotency-Key the server deduplicates; the client never chooses a budget, a quota or a slot's
- * validity.
+ * chunk). Session start, chat turns and completion carry an Idempotency-Key the server deduplicates; the client never chooses a budget, a
+ * quota or a slot's validity.
+ * R4b N-M: `PATCH /slots` and `POST /feedback` carry none on purpose: their routes are not `idempotent: true` server-side, PATCH has set
+ * semantics (replaying the same values leaves the same slots), and the feedback send is busy-guarded and bound to a single-use prompt
+ * token (a replay is refused by the server, never counted twice).
  */
 
-export type DisclosureKey =
-  'intake.chat.ai_banner' | 'intake.voice.ai_banner' | 'intake.voice.qa_audio_banner';
+export type VoiceDisclosureKey = 'intake.voice.ai_banner' | 'intake.voice.qa_audio_banner';
+export type DisclosureKey = 'intake.chat.ai_banner' | VoiceDisclosureKey;
 
 /** The SHA-256 of the COPY-U1 text the person is shown, which the server checks against its own copy of the banner (B3). */
 export function disclosureSha(locale: UiLocale, key: DisclosureKey): string {
@@ -59,20 +62,23 @@ export const toSlotMap = (slots: readonly StoredSlot[]): SlotMap =>
 
 const key = (): string => crypto.randomUUID();
 
+/**
+ * R4b M-12: the request is built from the ONE disclosure decision the screen renders (`controller.disclosureKey`): `store_audio` is true
+ * exactly when the QA-audio banner is the one shown, and the hash is that banner's, so the consent evidence names the text seen.
+ */
 export function startVoice(args: {
   readonly locale: UiLocale;
-  readonly storeAudio: boolean;
+  readonly disclosure: VoiceDisclosureKey;
   readonly turnstile: string;
 }): Promise<StartedVoice> {
-  const banner: DisclosureKey = args.storeAudio ? 'intake.voice.qa_audio_banner' : 'intake.voice.ai_banner';
   return session.api.post<StartedVoice>(
     apiPath`/api/v1/intake/sessions`,
     {
       modality: 'VOICE',
       language: args.locale,
       ai_disclosure_acknowledged: true,
-      disclosure_copy_sha256: disclosureSha(args.locale, banner),
-      store_audio: args.storeAudio,
+      disclosure_copy_sha256: disclosureSha(args.locale, args.disclosure),
+      store_audio: args.disclosure === 'intake.voice.qa_audio_banner',
       turnstile_token: args.turnstile,
     },
     { idempotencyKey: key() },
