@@ -70,9 +70,6 @@ interface AppCopy {
     readonly retry: string;
     readonly nonEu: string;
     readonly minor: string;
-    readonly interimTitle: string;
-    readonly interimBody: string;
-    readonly counselorSoon: string;
     readonly feedbackSoon: string;
     readonly signOut: string;
     readonly aria: {
@@ -175,9 +172,6 @@ export const APP_COPY = {
       retry: 'Try again',
       nonEu: 'Non-EU',
       minor: '<18',
-      interimTitle: 'Opens after your intake',
-      interimBody: 'This part of your portal fills in once your 4-minute intake is done.',
-      counselorSoon: 'The counselor opens after your intake.',
       feedbackSoon: 'Feedback opens with your first results.',
       signOut: 'Sign out',
       aria: {
@@ -278,9 +272,6 @@ export const APP_COPY = {
       retry: 'Yenidən cəhd et',
       nonEu: 'Qeyri-Aİ',
       minor: '<18',
-      interimTitle: 'Müsahibədən sonra açılır',
-      interimBody: 'Portalının bu hissəsi 4 dəqiqəlik müsahibən bitəndən sonra dolur.',
-      counselorSoon: 'Məsləhətçi müsahibədən sonra açılır.',
       feedbackSoon: 'Rəy bildirmək ilk nəticələrinlə açılır.',
       signOut: 'Çıxış',
       aria: {
@@ -381,9 +372,6 @@ export const APP_COPY = {
       retry: 'Повторить',
       nonEu: 'Не ЕС',
       minor: '<18',
-      interimTitle: 'Откроется после интервью',
-      interimBody: 'Этот раздел заполнится после твоего 4-минутного интервью.',
-      counselorSoon: 'Консультант откроется после интервью.',
       feedbackSoon: 'Отзыв можно будет оставить после первых результатов.',
       signOut: 'Выйти',
       aria: {

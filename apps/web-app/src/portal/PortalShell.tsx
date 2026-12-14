@@ -17,11 +17,12 @@ import {
   MenuIcon,
   NAV_ICONS,
   NewChatIcon,
-  SendIcon,
   WordmarkDark,
 } from '../shell/icons';
 import { applyPrivacy } from '../telemetry';
 import { ToastRegion } from './ToastRegion';
+import { CounselorPanel } from '../counselor/CounselorPanel';
+import { clearThread, openRequest, sending } from '../counselor/thread';
 import { cancelDeletion, changeLanguage } from './account';
 import { NO_ACTIVE, PORTAL_LOCALES } from './link';
 
@@ -74,7 +75,8 @@ let languageAppliedFor: string | null = null;
  *  - real data: the rail's name, initials, `<18` chip and residence come from `GET /profile`; numbers the shell cannot know yet
  *    (match count, shortlist count, Applications lock / count, the Refer credit badge) are not drawn until their parts wire them;
  *  - a11y: an off-screen drawer is `inert` (not focusable) until opened, focus moves into an opened drawer and back to its opener;
- *  - the counselor composer and the portal feedback button are disabled until their routes exist (M-B5; feedback is a CONTRACT_GAP);
+ *  - the counselor rail's body and composer are counselor/CounselorPanel (M-B5); the portal feedback button stays disabled (no route for
+ *    free-text portal feedback: CONTRACT_GAP);
  *  - the pending-deletion banner (U-T4-1, COPY-U1 text) sits at the top of the workspace on every view.
  */
 export function PortalShell() {
@@ -137,6 +139,16 @@ export function PortalShell() {
   useEffect(() => {
     if (drawerNav) navClose.current?.focus();
   }, [drawerNav]);
+  // a match card's "Ask AI" (the mockup's askCounselorAboutProgram) opens the counselor drawer where the rail is a drawer
+  useEffect(
+    () =>
+      openRequest.subscribe((n) => {
+        if (n === 0) return;
+        opener.current = document.activeElement as HTMLElement | null;
+        setCounselorOpen(true);
+      }),
+    [],
+  );
   useEffect(() => {
     if (drawerCounselor) counselorClose.current?.focus();
   }, [drawerCounselor]);
@@ -376,7 +388,8 @@ export function PortalShell() {
                   class="icon-btn-light"
                   title={copy.shell.aria.newChat}
                   aria-label={copy.shell.aria.newChat}
-                  disabled
+                  disabled={sending.value}
+                  onClick={clearThread}
                 >
                   <NewChatIcon />
                 </button>
@@ -392,35 +405,7 @@ export function PortalShell() {
               </div>
             </header>
 
-            <div class="counselor-body">
-              <div class="counselor-empty">
-                <h2 class="counselor-empty-title">{mock['counselor.emptyTitle']}</h2>
-                <p class="counselor-empty-sub">{mock['counselor.emptySub']}</p>
-                <div class="counselor-prompts">
-                  <p class="counselor-empty-sub" id="counselorSoon">
-                    {copy.shell.counselorSoon}
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <form class="counselor-composer" onSubmit={(event) => event.preventDefault()}>
-              <label class="sr-only" for="counselorInput">
-                {mock['counselor.inputLabel']}
-              </label>
-              <input
-                type="text"
-                class="counselor-input"
-                id="counselorInput"
-                placeholder={mock['counselor.placeholder']}
-                autoComplete="off"
-                aria-describedby="counselorSoon"
-                disabled
-              />
-              <button type="submit" class="counselor-send-btn" aria-label={copy.shell.aria.send} disabled>
-                <SendIcon />
-              </button>
-            </form>
+            <CounselorPanel />
           </aside>
         </div>
       </div>

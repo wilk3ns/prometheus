@@ -7,6 +7,7 @@ import { regulated } from '../regulated';
 import { locale } from '../locale';
 import { changeLanguage, deleteAccount, erased, revokeSession, setAnalytics } from './account';
 import { PORTAL_LOCALES } from './link';
+import { TelegramSettingsRow } from './TelegramLink';
 
 type Text = { readonly title: string; readonly body: string };
 
@@ -123,6 +124,9 @@ export function SettingsView() {
             <span class="switch-thumb" />
           </button>
         </div>
+
+        {/* STUDIO (T7 M-B5): the Telegram channel the reminders row names (link sheet; no linked-state or unlink route) */}
+        <TelegramSettingsRow />
 
         <div class="settings-row">
           <div>

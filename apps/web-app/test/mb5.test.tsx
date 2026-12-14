@@ -1,0 +1,530 @@
+/* eslint-disable @typescript-eslint/require-await -- the stubs mirror the async API functions they replace */
+import { ApiProblemError } from '@prometheus/api-client';
+import { copyString } from '@prometheus/copy/strings';
+import { QueryClient, QueryClientProvider } from '@tanstack/preact-query';
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/preact';
+import type { ComponentChildren } from 'preact';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// T7 M-B5: Refer & Earn, Profile, the Scenario A preview, Stage 6 (pack, lock warning, COPY-U1 confirmation, mark submitted), reminders
+// and outcome (COPY-U1 mute prompt), Stage 8 archive by user action, the program change (server pricing, verbatim swap_quote_inputs), the
+// counselor thread (COPY-U1 disclosure, text-only replies, feedback only with a signed prompt, Telegram hand-off) and the Telegram link.
+// Failing controls inline.
+
+type Responder = (method: string, path: string, body: unknown) => unknown;
+const calls: { method: string; path: string; body: unknown; options: unknown }[] = [];
+let respond: Responder = () => ({});
+
+const record = (method: string) =>
+  vi.fn(async (path: string, a?: unknown, b?: unknown) => {
+    const body = method === 'GET' || method === 'DELETE' ? undefined : a;
+    const options = method === 'GET' || method === 'DELETE' ? a : b;
+    calls.push({ method, path, body, options });
+    return respond(method, path, body);
+  });
+
+vi.mock('../src/session/app-session', () => ({
+  session: {
+    account: { value: { applicantId: 'a-1' }, subscribe: () => () => undefined },
+    status: { value: 'signed_in', peek: () => 'signed_in', subscribe: () => () => undefined },
+    token: { get: () => null },
+    api: { get: record('GET'), post: record('POST'), put: record('PUT'), patch: record('PATCH') },
+  },
+}));
+vi.mock('@tanstack/react-router', () => ({
+  Link: (props: { readonly children?: ComponentChildren }) => <a>{props.children}</a>,
+  useNavigate: () => vi.fn(),
+}));
+vi.mock('../src/telemetry', () => ({ trackCheckoutStarted: () => undefined, applyPrivacy: () => undefined }));
+vi.mock('../src/adapters/payment', () => ({
+  paymentUi: async () => ({
+    mount: async () => ({
+      setLocale: () => undefined,
+      validate: async () => ({ ok: true }),
+      confirm: async () => ({ kind: 'processing' }),
+      reset: () => undefined,
+      destroy: () => undefined,
+    }),
+  }),
+}));
+
+beforeEach(async () => {
+  calls.length = 0;
+  respond = () => ({});
+  (await import('../src/forget')).forgetAll();
+  (await import('../src/locale')).setLocale('en');
+});
+afterEach(() => cleanup());
+
+function wrap(children: ComponentChildren) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+}
+const $ = (root: ParentNode, selector: string) => root.querySelector<HTMLElement>(selector);
+const posts = (path: string | RegExp) =>
+  calls.filter(
+    (c) => c.method === 'POST' && (typeof path === 'string' ? c.path === path : path.test(c.path)),
+  );
+
+const application = (status: string, extra: Record<string, unknown> = {}) => ({
+  id: 'app-1',
+  status,
+  program_id: 'wut:bsc-cs',
+  admission_season: '2027-FALL',
+  eligibility_verdict: 'ELIGIBLE',
+  eligibility_reasons: [],
+  blueprint: { documents: [{ requirement_code: 'PASSPORT', phase: 'SUBMISSION' }], minor_consents: [] },
+  citations: [],
+  checklist: [
+    {
+      id: 'line-1',
+      slot_group_id: '00000000-0000-4000-8000-000000000001',
+      requirement_code: 'PASSPORT',
+      is_mandatory: true,
+      status: 'VALIDATED',
+      constraints: {},
+      due_at: null,
+      document: {
+        id: 'd-1',
+        mime: 'application/pdf',
+        size_bytes: 10,
+        sha256: null,
+        pades_present: false,
+        download_url: null,
+        download_expires_at: null,
+      },
+    },
+  ],
+  portal_url: 'https://apply.example.edu/portal',
+  sends_email_notifications: false,
+  swap_locked_at: null,
+  portal_reminders_enabled: true,
+  submitted_at: null,
+  official_deadline_at: '2027-07-15T21:59:00.000Z',
+  decision_outcome: null,
+  ...extra,
+});
+
+describe('links', () => {
+  it('only https without credentials becomes a link; a Telegram deep link is exactly t.me/<bot>?start=<token>', async () => {
+    const { safeHttpsHref, telegramDeepLink } = await import('../src/links');
+    expect(safeHttpsHref('https://apply.example.edu/x')).toBe('https://apply.example.edu/x');
+    // failing controls
+    expect(safeHttpsHref('javascript:alert(1)')).toBeNull();
+    expect(safeHttpsHref('http://apply.example.edu/x')).toBeNull();
+    expect(safeHttpsHref('https://u:p@apply.example.edu/')).toBeNull();
+    expect(safeHttpsHref(42)).toBeNull();
+    const token = 'A'.repeat(43);
+    expect(telegramDeepLink(`https://t.me/PrometheusEduBot?start=${token}`)).toContain(
+      't.me/PrometheusEduBot',
+    );
+    expect(telegramDeepLink(`https://evil.example/PrometheusEduBot?start=${token}`)).toBeNull();
+    expect(telegramDeepLink(`https://t.me/PrometheusEduBot?start=bad token`)).toBeNull();
+    expect(telegramDeepLink('https://t.me/PrometheusEduBot')).toBeNull();
+  });
+});
+
+describe('Refer & Earn', () => {
+  it('server figures in the mockup tiles, the own code with Telegram share, the ledger rows; no code is said, not invented', async () => {
+    respond = (_method, path) =>
+      path === '/api/v1/account/referrals'
+        ? {
+            code: 'PRM-ABCDEFGH',
+            season_cap_eur_cents: 15_000,
+            rewards: [
+              {
+                id: 'r-1',
+                amount_eur_cents: 2000,
+                status: 'PENDING_VEST',
+                season_code: '2027-FALL',
+                earned_at: '2026-12-01T00:00:00.000Z',
+                vests_at: '2026-12-04T00:00:00.000Z',
+                expires_at: '2027-12-01T00:00:00.000Z',
+              },
+            ],
+          }
+        : { available: { swap_credit_eur_cents: 0, promo_credit_eur_cents: 2500 } };
+    const { ReferView } = await import('../src/portal/ReferView');
+    const view = render(wrap(<ReferView />));
+    await waitFor(() => expect($(view.container, '#referUrlCode')?.textContent).toBe('PRM-ABCDEFGH'));
+    await waitFor(() => expect($(view.container, '#referAvailable')?.textContent).toBe('€25.00'));
+    expect($(view.container, '#referPending')?.textContent).toBe('€20.00');
+    expect($(view.container, '#referSeasonCap')?.textContent).toBe('€150.00 / season');
+    const share = $(view.container, '#referTelegramBtn') as HTMLAnchorElement;
+    expect(share.href).toMatch(/^https:\/\/t\.me\/share\/url\?/);
+    expect(share.rel).toBe('noopener noreferrer');
+    expect(view.container.textContent?.toLowerCase()).not.toContain('whatsapp');
+    expect(view.container.querySelectorAll('.refer-ledger-row')).toHaveLength(1);
+    cleanup();
+    respond = (_method, path) =>
+      path === '/api/v1/account/referrals'
+        ? { code: null, season_cap_eur_cents: 15_000, rewards: [] }
+        : { available: { swap_credit_eur_cents: 0, promo_credit_eur_cents: 0 } };
+    const none = render(wrap(<ReferView />));
+    await waitFor(() => expect($(none.container, '#referNoCode')?.textContent).not.toBe('Loading…'));
+    expect($(none.container, '#referUrlCode')).toBeNull();
+  });
+});
+
+describe('Profile', () => {
+  it('saves the name with PUT /profile; the minor switch reads the date of birth; academic fields carry no sample values', async () => {
+    respond = (method, path, body) =>
+      method === 'PUT'
+        ? { full_name_latin: (body as { full_name_latin: string }).full_name_latin, dob: '2010-01-01' }
+        : path === '/api/v1/profile'
+          ? { full_name_latin: 'Aysel Mammadova', dob: '2010-01-01', status: 'PROFILE_READY' }
+          : {};
+    const { ProfileView } = await import('../src/portal/ProfileView');
+    const view = render(wrap(<ProfileView />));
+    const name = await waitFor<HTMLInputElement>(() => {
+      const input = $(view.container, '#profNameInput') as HTMLInputElement;
+      expect(input.value).toBe('Aysel Mammadova');
+      return input;
+    });
+    expect($(view.container, '#profMinorSwitch')?.getAttribute('aria-checked')).toBe('true');
+    for (const field of ['degree', 'diploma', 'gpa', 'ielts', 'budget'])
+      expect(($(view.container, `#prof-${field}`) as HTMLInputElement).value).toBe('');
+    fireEvent.input(name, { target: { value: 'Aysel Mammadli' } });
+    fireEvent.submit($(view.container, '#profileEditForm') as HTMLElement);
+    await waitFor(() => expect($(view.container, '#profileSavedStatus')?.textContent).toBe('✓ Saved'));
+    expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({ full_name_latin: 'Aysel Mammadli' });
+  });
+});
+
+describe('Applications: Scenario A preview, Stage 6, outcome, Stage 8', () => {
+  async function renderApps(apps: readonly unknown[], extra: Responder = () => undefined) {
+    respond = (method, path, body) =>
+      extra(method, path, body) ??
+      (path === '/api/v1/applications'
+        ? { applications: apps }
+        : path === '/api/v1/matches'
+          ? { matches: [] }
+          : path.endsWith('/corrections')
+            ? { corrections: [] }
+            : {});
+    const { ApplicationsView } = await import('../src/applications/ApplicationsView');
+    const view = render(wrap(<ApplicationsView />));
+    await waitFor(() => expect($(view.container, '.app-unlocked-card')).not.toBeNull());
+    return view;
+  }
+
+  it('the Scenario A button opens the mockup policy modal as a preview: options disabled, the studio line says where the choice happens', async () => {
+    const view = await renderApps([application('COLLECTING_DOCS')]);
+    const button = $(view.container, '#openScenarioAModalBtn') as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    fireEvent.click(button);
+    const modal = await waitFor(() => {
+      const node = document.getElementById('scenarioAModal');
+      expect(node).not.toBeNull();
+      return node as HTMLElement;
+    });
+    expect(($(modal, '#scenarioASwapBtn') as HTMLButtonElement).disabled).toBe(true);
+    expect(($(modal, '#scenarioARefundBtn') as HTMLButtonElement).disabled).toBe(true);
+    expect($(modal, '#scenarioAStatus')?.hidden).toBe(false);
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(0);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(document.getElementById('scenarioAModal')).toBeNull());
+  });
+
+  it('READY_TO_SUBMIT: the lock warning first; the pack is opened by a click; Mark as submitted needs the COPY-U1 box (never pre-ticked)', async () => {
+    const view = await renderApps([application('READY_TO_SUBMIT')], (method, path) =>
+      method === 'POST' && path.endsWith('/submission-pack')
+        ? {
+            application_id: 'app-1',
+            swap_locked_at: '2027-01-01T00:00:00.000Z',
+            manifest: [
+              {
+                requirement_code: 'PASSPORT',
+                document_id: 'd-1',
+                filename: 'PASSPORT-d-1.pdf',
+                mime: 'application/pdf',
+                size_bytes: 10,
+                sha256: null,
+                pades_present: false,
+                download_url: 'https://blob.example/clean/k?sig=1',
+                download_expires_at: new Date(Date.now() + 300_000).toISOString(),
+              },
+            ],
+          }
+        : method === 'POST' && path.endsWith('/mark-submitted')
+          ? { application_id: 'app-1', status: 'SUBMITTED', submitted_at: '2027-01-02T00:00:00.000Z' }
+          : undefined,
+    );
+    expect($(view.container, '#stage-app-1-lock')).not.toBeNull();
+    expect(posts(/submission-pack$/)).toHaveLength(0);
+    expect($(view.container, '#stage-app-1-confirm-box')).toBeNull(); // no confirmation before the pack is open
+    fireEvent.click($(view.container, '#stage-app-1-pack') as HTMLElement);
+    await waitFor(() => expect(view.container.querySelector('.stage-pack-list a')).not.toBeNull());
+    const download = view.container.querySelector('.stage-pack-list a') as HTMLAnchorElement;
+    expect(download.rel).toBe('noopener noreferrer');
+    expect(($(view.container, '#stage-app-1-portal') as HTMLAnchorElement).href).toBe(
+      'https://apply.example.edu/portal',
+    );
+    const box = $(view.container, '#stage-app-1-confirm-box') as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    expect(view.container.textContent).toContain(copyString('en', 'stage6.pack.confirm_submitted_checkbox'));
+    // failing control: the button does nothing before the box is ticked
+    fireEvent.click($(view.container, '#stage-app-1-submitted') as HTMLElement);
+    expect(posts(/mark-submitted$/)).toHaveLength(0);
+    fireEvent.input($(view.container, '#stage-app-1-ref') as HTMLElement, {
+      target: { value: 'WUT-2027-1' },
+    });
+    fireEvent.click(box);
+    fireEvent.click($(view.container, '#stage-app-1-submitted') as HTMLElement);
+    await waitFor(() => expect(posts(/mark-submitted$/)).toHaveLength(1));
+    expect(posts(/mark-submitted$/)[0]?.body).toEqual({ external_application_ref: 'WUT-2027-1' });
+    expect((posts(/mark-submitted$/)[0]?.options as { idempotencyKey?: string }).idempotencyKey).toMatch(
+      /^[0-9a-f-]{36}$/,
+    );
+  });
+
+  it('SUBMITTED: the COPY-U1 mute prompt reports an outcome or just mutes; an outcome is confirmed before it is sent', async () => {
+    const submitted = application('SUBMITTED', {
+      submitted_at: '2027-01-02T00:00:00.000Z',
+      swap_locked_at: '2027-01-01T00:00:00.000Z',
+    });
+    const view = await renderApps([submitted]);
+    fireEvent.click($(view.container, '#stage-app-1-mute') as HTMLElement);
+    expect(view.container.textContent).toContain(copyString('en', 'msg.portal_mute.prompt'));
+    fireEvent.click($(view.container, '#stage-app-1-just-mute') as HTMLElement);
+    await waitFor(() => expect(calls.filter((c) => c.method === 'PATCH')).toHaveLength(1));
+    expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({ portal_reminders_enabled: false });
+    const waitlisted = view.container.querySelector<HTMLButtonElement>('[data-outcome="WAITLISTED"]');
+    await waitFor(() => expect(waitlisted?.disabled).toBe(false));
+    fireEvent.click(waitlisted as HTMLElement);
+    expect(posts(/decision$/)).toHaveLength(0); // asked first
+    fireEvent.click($(view.container, '#stage-app-1-outcome-yes') as HTMLElement);
+    await waitFor(() => expect(posts(/decision$/)).toHaveLength(1));
+    expect(posts(/decision$/)[0]?.body).toEqual({ decision_outcome: 'WAITLISTED' });
+  });
+
+  it('Stage 8: nothing is requested until the click; the 5-minute link is shown as a link, never fetched', async () => {
+    const decided = application('DECISION_RECEIVED', {
+      decision_outcome: 'ACCEPTED',
+      submitted_at: '2027-01-02T00:00:00.000Z',
+    });
+    const view = await renderApps([decided], (method, path) =>
+      method === 'POST' && path === '/api/v1/handover/archive'
+        ? {
+            export_id: 'e-1',
+            download_url: 'https://blob.example/exports/k?sig=1',
+            expires_in: 300,
+            size_bytes: 1000,
+            entries: 3,
+            archive_expires_at: '2027-01-03T00:00:00.000Z',
+          }
+        : undefined,
+    );
+    expect(posts('/api/v1/handover/archive')).toHaveLength(0);
+    fireEvent.click($(view.container, '#handoverPrepare') as HTMLElement);
+    await waitFor(() => expect($(view.container, '#handoverDownload')).not.toBeNull());
+    expect(($(view.container, '#handoverDownload') as HTMLAnchorElement).href).toBe(
+      'https://blob.example/exports/k?sig=1',
+    );
+    expect(posts('/api/v1/handover/archive')).toHaveLength(1);
+    expect(calls.filter((c) => c.path.includes('blob.example'))).toHaveLength(0);
+  });
+});
+
+describe('program change', () => {
+  it('targets exclude every program already applied to and other seasons', async () => {
+    const { swapTargets } = await import('../src/applications/SwapModal');
+    const row = (program_id: string, admission_season = '2027-FALL') =>
+      ({ match_id: program_id, program_id, admission_season }) as never;
+    const out = swapTargets(
+      [row('a'), row('b'), row('c', '2028-FALL')],
+      [{ program_id: 'a', admission_season: '2027-FALL' }],
+      '2027-FALL',
+    );
+    expect(out.map((r: { program_id: string }) => r.program_id)).toEqual(['b']);
+  });
+
+  it('a paid upgrade posts swap_quote_inputs VERBATIM to /cart/quote and shows the server quote; an instant swap shows the server credit', async () => {
+    const inputs = {
+      kind: 'SWAP_DELTA',
+      application_id: '00000000-0000-4000-8000-0000000000aa',
+      program_ids: ['b'],
+      admission_season: '2027-FALL',
+    };
+    let paid = true;
+    respond = (_method, path, body) => {
+      if (path.endsWith('/swap'))
+        return paid
+          ? { result: 'PAYMENT_REQUIRED', swap_quote_inputs: inputs, delta_eur_cents: 2000 }
+          : {
+              result: 'SWAPPED',
+              swap_kind: 'DOWNGRADE',
+              closed_application_id: 'app-1',
+              application_id: 'app-2',
+              order_item_id: 'i-2',
+              new_price_eur_cents: 4500,
+              swap_credit_eur_cents: 2000,
+            };
+      if (path === '/api/v1/cart/quote')
+        return {
+          quote_id: 'q-swap',
+          gross_eur_cents: 2000,
+          approx_azn: 38,
+          lines: [],
+          tier1_kind: 'NONE',
+          list_subtotal_eur_cents: 2000,
+          tier1_discount_eur_cents: 0,
+          promo_discount_eur_cents: 0,
+          swap_credit_used_eur_cents: 0,
+          promo_credit_used_eur_cents: 0,
+          vat_block_state: null,
+          body,
+        };
+      if (path === '/api/v1/profile') return { dob: '2000-01-01', full_name_latin: 'A B' };
+      return {};
+    };
+    const { SwapModal } = await import('../src/applications/SwapModal');
+    const props = {
+      app: application('COLLECTING_DOCS') as never,
+      applications: [application('COLLECTING_DOCS')] as never,
+      matches: [
+        {
+          match_id: 'm-b',
+          program_id: 'b',
+          admission_season: '2027-FALL',
+          university_name_en: 'Uni B',
+          program_name_en: 'BSc B',
+          country_iso2: 'PL',
+          pricing_tier_code: 'T3',
+        },
+      ] as never,
+      university: 'Uni A',
+      onClose: vi.fn(),
+      returnFocus: null,
+    };
+    render(wrap(<SwapModal {...props} />));
+    const radio = document.querySelector<HTMLInputElement>(
+      'input[type="radio"][value="b"]',
+    ) as HTMLInputElement;
+    fireEvent.click(radio);
+    fireEvent.click(document.getElementById('swap-app-1-title-confirm') as HTMLElement);
+    await waitFor(() => expect(document.getElementById('swapPay')).not.toBeNull());
+    expect(posts('/api/v1/cart/quote')[0]?.body).toEqual(inputs);
+    expect(document.getElementById('checkoutFeeLedger')).not.toBeNull();
+    cleanup();
+    paid = false;
+    calls.length = 0;
+    render(wrap(<SwapModal {...props} />));
+    fireEvent.click(document.querySelector('input[type="radio"][value="b"]') as HTMLElement);
+    fireEvent.click(document.getElementById('swap-app-1-title-confirm') as HTMLElement);
+    await waitFor(() => expect(document.getElementById('swap-app-1-title-done')).not.toBeNull());
+    expect(document.getElementById('swap-app-1-title-done')?.textContent).toContain('€20.00');
+    expect(posts('/api/v1/cart/quote')).toHaveLength(0);
+  });
+});
+
+describe('counselor', () => {
+  it('the COPY-U1 disclosure is on the first paint; a reply is text only; feedback only with a signed prompt; NEED_HUMAN_HELP -> Telegram', async () => {
+    const prompt = 'P'.repeat(60);
+    let withPrompt = true;
+    respond = (_method, path) =>
+      path === '/api/v1/counselor/messages'
+        ? {
+            reply: '<img src=x onerror=alert(1)> Warsaw accepts it.',
+            is_ai_generated: true,
+            claim_validator_result: 'PASS',
+            ai_disclosure: null,
+            human_takeover: false,
+            ...(withPrompt
+              ? {
+                  _feedback_prompt: {
+                    token: prompt,
+                    subject_type: 'COUNSELOR_REPLY',
+                    target_id: 'x',
+                    surface_code: 'COUNSELOR',
+                    expires_at: '2099-01-01T00:00:00.000Z',
+                  },
+                }
+              : {}),
+          }
+        : {};
+    const { CounselorPanel } = await import('../src/counselor/CounselorPanel');
+    const view = render(wrap(<CounselorPanel />));
+    expect($(view.container, '#counselorDisclosure')?.textContent).toBe(
+      copyString('en', 'msg.counselor_ai_disclosure'),
+    );
+    const input = $(view.container, '#counselorInput') as HTMLInputElement;
+    fireEvent.input(input, { target: { value: 'Can I apply?' } });
+    fireEvent.submit($(view.container, '#counselorForm') as HTMLElement);
+    await waitFor(() => expect(view.container.querySelector('.chat-bubble-ai')).not.toBeNull());
+    expect(view.container.querySelector('.chat-bubble-ai img')).toBeNull();
+    expect(view.container.querySelector('.chat-bubble-ai')?.textContent).toContain('<img');
+    const sent = posts('/api/v1/counselor/messages')[0];
+    expect(sent?.body).toEqual({ message: 'Can I apply?' });
+    expect((sent?.options as { idempotencyKey?: string }).idempotencyKey).toMatch(/^[0-9a-f-]{36}$/);
+    // Layer 2: the human chip opens the Telegram card; Send posts DOWN with the codes and the prompt
+    fireEvent.click(view.container.querySelectorAll('.fw-ico-btn')[1] as HTMLElement);
+    fireEvent.click(view.container.querySelector('[data-code="NEED_HUMAN_HELP"]') as HTMLElement);
+    expect(view.container.querySelector('.human-sla-card')?.textContent?.toLowerCase()).not.toContain(
+      'whatsapp',
+    );
+    fireEvent.click(view.container.querySelector('.fw-drawer-amber > .btn-charcoal-xs') as HTMLElement);
+    await waitFor(() => expect(posts('/api/v1/feedback')).toHaveLength(1));
+    expect(posts('/api/v1/feedback')[0]?.body).toEqual({
+      prompt,
+      sentiment: 'DOWN',
+      reason_codes: ['NEED_HUMAN_HELP'],
+    });
+    // failing control: an answer offered without a prompt draws no feedback row
+    withPrompt = false;
+    fireEvent.input(input, { target: { value: 'Again?' } });
+    fireEvent.submit($(view.container, '#counselorForm') as HTMLElement);
+    await waitFor(() => expect(view.container.querySelectorAll('.chat-bubble-ai')).toHaveLength(2));
+    expect(view.container.querySelectorAll('.chat-fb-row')).toHaveLength(1);
+  });
+
+  it('a failed question is retried with the SAME Idempotency-Key (the server answers the stored reply, never a second turn)', async () => {
+    let fail = true;
+    respond = (_method, path) => {
+      if (path !== '/api/v1/counselor/messages') return {};
+      if (fail)
+        throw new ApiProblemError({
+          status: 503,
+          code: 'SERVICE_UNAVAILABLE',
+          type: 'x',
+          title: 'x',
+        } as never);
+      return {
+        reply: 'ok',
+        is_ai_generated: true,
+        claim_validator_result: 'PASS',
+        ai_disclosure: null,
+        human_takeover: false,
+      };
+    };
+    const { ask, thread } = await import('../src/counselor/thread');
+    await act(async () => ask('Question'));
+    const error = thread.value.find((t) => t.role === 'error');
+    expect(error).toBeDefined();
+    fail = false;
+    if (error?.role !== 'error') throw new Error('no error turn');
+    await act(async () => ask(error.question, { id: error.id, key: error.key }));
+    const keys = posts('/api/v1/counselor/messages').map(
+      (c) => (c.options as { idempotencyKey: string }).idempotencyKey,
+    );
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBe(keys[1]);
+    expect(thread.value.some((t) => t.role === 'error')).toBe(false);
+  });
+});
+
+describe('Telegram link', () => {
+  it('the sheet shows a validated t.me link; a link to anywhere else is refused, not shown', async () => {
+    let link = `https://t.me/PrometheusEduBot?start=${'T'.repeat(43)}`;
+    respond = () => ({ deep_link: link, expires_at: new Date(Date.now() + 600_000).toISOString() });
+    const { TelegramLinkModal } = await import('../src/portal/TelegramLink');
+    render(wrap(<TelegramLinkModal onClose={vi.fn()} returnFocus={null} />));
+    await waitFor(() => expect(document.getElementById('telegramOpenLink')).not.toBeNull());
+    expect((document.getElementById('telegramOpenLink') as HTMLAnchorElement).href).toBe(link);
+    cleanup();
+    link = `https://evil.example/PrometheusEduBot?start=${'T'.repeat(43)}`;
+    render(wrap(<TelegramLinkModal onClose={vi.fn()} returnFocus={null} />));
+    await waitFor(() => expect(document.getElementById('telegramLinkError')).not.toBeNull());
+    expect(document.getElementById('telegramOpenLink')).toBeNull();
+  });
+});

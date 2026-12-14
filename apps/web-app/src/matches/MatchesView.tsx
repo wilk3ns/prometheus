@@ -6,6 +6,7 @@ import { Link, useNavigate } from '@tanstack/react-router';
 import { useState } from 'preact/hooks';
 import { m } from '../i18n';
 import { INTAKE_COPY } from '../intake/copy';
+import { askAbout } from '../counselor/thread';
 import { locale } from '../locale';
 import { NO_ACTIVE } from '../portal/link';
 import { failureText } from '../regulated';
@@ -37,7 +38,7 @@ import { eur, initials, longDate, wholeEur } from './format';
  * qualify" rows are the server's eligibility reason codes. Not drawn because no route carries the data (CONTRACT_GAPS, hand-back): the
  * profile chips and the 11/12-year attestat line, the S2b preference banner, the per-card official source / verification badge and the
  * citation facts, the per-card fees of a program that is not in the priced shortlist, the <72 h lock, the flag-a-discrepancy drawer and
- * the S2a whisper (docs/11 subjects), the story card (next part). "Ask AI" waits for the counselor (M-B5), like the rail composer.
+ * the S2a whisper (docs/11 subjects), the story card (next part). "Ask AI" asks the counselor about the card (M-B5, the mockup's askCounselorAboutProgram).
  */
 
 type Tier = 'ALL' | FitTier;
@@ -162,7 +163,12 @@ function MatchCard(props: {
       )}
 
       <div class="match-card-footer">
-        <button type="button" class="ask-ai-link-btn" disabled>
+        <button
+          type="button"
+          class="ask-ai-link-btn"
+          aria-controls="counselorRail"
+          onClick={() => askAbout(locale.value, row.university_name_en, row.program_name_en)}
+        >
           {mock['matches.askAi']}
         </button>
         <button
