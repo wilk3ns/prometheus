@@ -175,19 +175,37 @@ export type DirectoryFilter =
   | { readonly kind: 'ALL'; readonly status: ApplicantStatus | 'ANY' }
   | { readonly kind: 'SEARCH'; readonly q: string };
 
-export function applicantsPath(filter: DirectoryFilter, cursor: string | null): ApiPath {
+/** The GET list (no search term ever travels in a URL: R7 H-2): the status filter and the cursor only. */
+export function applicantsPath(status: ApplicantStatus | 'ANY', cursor: string | null): ApiPath {
   const n = APPLICANT_PAGE;
-  if (filter.kind === 'SEARCH')
-    return cursor === null
-      ? apiPath`/api/v1/admin/applicants?limit=${n}&q=${filter.q}`
-      : apiPath`/api/v1/admin/applicants?limit=${n}&q=${filter.q}&cursor=${cursor}`;
-  if (filter.status === 'ANY')
+  if (status === 'ANY')
     return cursor === null
       ? apiPath`/api/v1/admin/applicants?limit=${n}`
       : apiPath`/api/v1/admin/applicants?limit=${n}&cursor=${cursor}`;
   return cursor === null
-    ? apiPath`/api/v1/admin/applicants?limit=${n}&status=${filter.status}`
-    : apiPath`/api/v1/admin/applicants?limit=${n}&status=${filter.status}&cursor=${cursor}`;
+    ? apiPath`/api/v1/admin/applicants?limit=${n}&status=${status}`
+    : apiPath`/api/v1/admin/applicants?limit=${n}&status=${status}&cursor=${cursor}`;
+}
+
+/**
+ * One page: the masked list by GET, or a SEARCH by `POST /applicants/search` with the typed term in the BODY (393d7c4, R7 H-2: a name or an
+ * e-mail in a URL reaches access logs and proxies). A read, so no Idempotency-Key; the browser adds the exact Origin.
+ */
+export function fetchApplicants(
+  filter: DirectoryFilter,
+  cursor: string | null,
+  signal?: AbortSignal,
+): Promise<ApplicantsPage> {
+  if (filter.kind === 'SEARCH')
+    return api.post<ApplicantsPage>(
+      apiPath`/api/v1/admin/applicants/search`,
+      { q: filter.q, limit: APPLICANT_PAGE, ...(cursor === null ? {} : { cursor }) },
+      signal === undefined ? {} : { signal },
+    );
+  return api.get<ApplicantsPage>(
+    applicantsPath(filter.status, cursor),
+    signal === undefined ? {} : { signal },
+  );
 }
 
 /**
@@ -197,8 +215,7 @@ export function applicantsPath(filter: DirectoryFilter, cursor: string | null): 
 export const applicantsQuery = (filter: DirectoryFilter) =>
   infiniteQueryOptions({
     queryKey: [M3_KEY, 'directory', filter] as const,
-    queryFn: ({ signal, pageParam }) =>
-      api.get<ApplicantsPage>(applicantsPath(filter, pageParam), { signal }),
+    queryFn: ({ signal, pageParam }) => fetchApplicants(filter, pageParam, signal),
     initialPageParam: null as string | null,
     getNextPageParam: (last: ApplicantsPage) => last.next_cursor,
     gcTime: 0,

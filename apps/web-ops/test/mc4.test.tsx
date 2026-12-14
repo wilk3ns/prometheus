@@ -246,7 +246,7 @@ describe('M3 model', () => {
 describe('M3 directory', () => {
   it('a 2-letter name search is refused before any request; a 3-letter one asks the server; the URL never carries it', async () => {
     const calls = stubApi(SUPER, (path) =>
-      path.startsWith('/api/v1/admin/applicants?')
+      path.startsWith('/api/v1/admin/applicants?') || path === '/api/v1/admin/applicants/search'
         ? Response.json({
             applicants: [
               {
@@ -275,7 +275,26 @@ describe('M3 directory', () => {
     expect(calls.filter((c) => c.path.startsWith('/api/v1/admin/applicants?')).length).toBe(before);
     fireEvent.input(screen.getByLabelText('APPLICANT ID, E-MAIL OR NAME'), { target: { value: 'syn' } });
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
-    await waitFor(() => expect(calls.some((c) => c.path.includes('q=syn'))).toBe(true));
+    // R7 H-2: the typed term travels in a POST body only; no request URL ever carries it (control: the body does)
+    await waitFor(() =>
+      expect(
+        calls.find((c) => c.method === 'POST' && c.path === '/api/v1/admin/applicants/search')?.body,
+      ).toEqual({
+        q: 'syn',
+        limit: 25,
+      }),
+    );
+    fireEvent.input(screen.getByLabelText('APPLICANT ID, E-MAIL OR NAME'), {
+      target: { value: 'student@example.test' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    await waitFor(() =>
+      expect(calls.some((c) => (c.body as { q?: string } | undefined)?.q === 'student@example.test')).toBe(
+        true,
+      ),
+    );
+    for (const typed of ['syn', 'student@example.test', 'student%40example.test'])
+      expect(calls.filter((c) => c.path.includes(typed)).map((c) => c.path)).toEqual([]);
     expect(router.state.location.href).toBe('/m3');
     expect((await screen.findByRole('link', { name: /Open 360°/ })).getAttribute('href')).toBe(
       `/m3/${STUDENT}`,

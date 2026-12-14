@@ -48,10 +48,19 @@ test('SUPER_ADMIN: masked directory, keyboard search, 360 masked, passkey break-
   await expect(page.getByTestId('directory-table')).not.toContainText(SEED_NAME);
   await gates(page, axe);
 
+  // R7 H-2: every request URL of this page is recorded; the typed e-mail may travel in a POST body only
+  const urls: string[] = [];
+  page.on('request', (r) => urls.push(r.url()));
+  const searched = page.waitForRequest(
+    (r) => new URL(r.url()).pathname === '/api/v1/admin/applicants/search',
+  );
   // keyboard only: the search field, the exact e-mail, Enter
   await page.getByLabel('APPLICANT ID, E-MAIL OR NAME').focus();
   await page.keyboard.type(student.email);
   await page.keyboard.press('Enter');
+  const search = await searched;
+  expect(search.method()).toBe('POST');
+  expect((search.postDataJSON() as { q: string }).q).toBe(student.email);
   const rows = page.getByTestId('directory-table').locator('tbody tr');
   await expect(rows).toHaveCount(1);
   applicantId = (await rows.first().getAttribute('data-applicant')) ?? '';
@@ -90,6 +99,8 @@ test('SUPER_ADMIN: masked directory, keyboard search, 360 masked, passkey break-
   expect(await page.locator('body').innerText()).not.toContain(SEED_NAME);
   await gates(page, axe);
 
+  for (const typed of [student.email, encodeURIComponent(student.email), student.email.split('@')[0] ?? ''])
+    expect(urls.filter((u) => u.includes(typed))).toEqual([]);
   // sign-out takes the whole session's data with it
   await page.goto(ops(`/m3/${applicantId}`));
   await expect(page.getByTestId('identity')).toContainText(SEED_NAME); // the grant is still live: the server answers unmasked
