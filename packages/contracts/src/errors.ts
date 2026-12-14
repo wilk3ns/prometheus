@@ -63,6 +63,12 @@ export const ErrorCode = z.enum([
   'BREAK_GLASS_REQUIRED',
   /** 409: a payment of this order is processing or already succeeded at the vendor; nothing can be re-signed (the pay. screen shows its processing state, never "the order changed"). */
   'PAYMENT_IN_PROGRESS',
+  /** ENG-T7 M-Q 409: a programme + season of the request is already in a PAID order of the applicant (`program_ids` / `conflicts` name them). */
+  'PROGRAM_ALREADY_PURCHASED',
+  /** ENG-T7 M-Q 409: a programme + season of the request is held by ANOTHER open order of the applicant (not the one the request replaces). */
+  'PROGRAM_IN_OPEN_ORDER',
+  /** ENG-T7 M-Q 429 + Retry-After: the cap of failed payment confirmations in 24 h (ADR-S-T7-21) is reached; no new payment is started until the oldest failure ages out. */
+  'PAYMENT_ATTEMPTS_EXHAUSTED',
 ]);
 export type ErrorCode = z.infer<typeof ErrorCode>;
 
@@ -73,6 +79,15 @@ export const AccountDeleteBlockedReason = z.enum([
   'OPEN_PAYMENT_DISPUTE',
 ]);
 export type AccountDeleteBlockedReason = z.infer<typeof AccountDeleteBlockedReason>;
+
+/** What a purchase refusal names: the programme + season, the applicant's order that holds it and whether that order is open or paid. */
+export const PurchaseConflict = z.strictObject({
+  program_id: z.string(),
+  admission_season: z.string(),
+  state: z.enum(['IN_OPEN_ORDER', 'PURCHASED']),
+  order_id: z.uuid(),
+});
+export type PurchaseConflict = z.infer<typeof PurchaseConflict>;
 
 export const FieldError = z.strictObject({ path: z.string(), message: z.string() });
 export type FieldError = z.infer<typeof FieldError>;
@@ -91,6 +106,9 @@ export const ProblemDetails = z.strictObject({
   /** ENG-T4 409 PRICE_CHANGED: the re-validated totals the payer must re-confirm, and their hash. */
   new_totals: z.record(z.string(), z.unknown()).optional(),
   new_priced_sha256: z.string().optional(),
+  /** ENG-T7 M-Q 409 PROGRAM_ALREADY_PURCHASED / PROGRAM_IN_OPEN_ORDER: the offending programme ids (deduplicated) and, per programme + season, the holding order. */
+  program_ids: z.array(z.string()).optional(),
+  conflicts: z.array(PurchaseConflict).optional(),
   trace_id: z.string(),
 });
 export type ProblemDetails = z.infer<typeof ProblemDetails>;
@@ -144,6 +162,9 @@ export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   REFUND_AWAITING_APPROVAL: 409,
   BREAK_GLASS_REQUIRED: 403,
   PAYMENT_IN_PROGRESS: 409,
+  PROGRAM_ALREADY_PURCHASED: 409,
+  PROGRAM_IN_OPEN_ORDER: 409,
+  PAYMENT_ATTEMPTS_EXHAUSTED: 429,
 };
 
 /** Typed domain/application error carried to the HTTP boundary and rendered as problem+json. */
@@ -163,6 +184,13 @@ export class ApiError extends Error {
         readonly newTotals: Readonly<Record<string, unknown>>;
         readonly newPricedSha256: string;
       };
+      /** 409 PROGRAM_ALREADY_PURCHASED / PROGRAM_IN_OPEN_ORDER: which programmes of the request the applicant already holds, and in which order. */
+      readonly purchaseConflicts?: readonly {
+        readonly programId: string;
+        readonly admissionSeason: string;
+        readonly orderId: string;
+        readonly state: 'IN_OPEN_ORDER' | 'PURCHASED';
+      }[];
       /** Overrides the default status (e.g. 422 VALIDATION_FAILED for an incomplete intake). */
       readonly status?: number;
     } = {},

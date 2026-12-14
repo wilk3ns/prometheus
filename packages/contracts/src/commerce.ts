@@ -37,7 +37,15 @@ export const OrderStatus = z.enum([
 ]);
 export type OrderStatus = z.infer<typeof OrderStatus>;
 
-export const CloseReason = z.enum(['WINDOW_EXPIRED', 'LINK_EXPIRED', 'CART_EDIT', 'PI_CANCELED', 'OPS']);
+export const CloseReason = z.enum([
+  'WINDOW_EXPIRED',
+  'LINK_EXPIRED',
+  'CART_EDIT',
+  'PI_CANCELED',
+  'OPS',
+  /** ENG-T7 M-Q (ADR-S-T7-21): the vendor reported the capped number of failed confirmations of the order's PaymentIntent in 24 h; the intent was cancelled. */
+  'ATTEMPTS_EXHAUSTED',
+]);
 export type CloseReason = z.infer<typeof CloseReason>;
 
 export const CartItem = z.strictObject({ program_id: ProgramId, admission_season: AdmissionSeason });
@@ -103,6 +111,11 @@ export const ParentLinkRequest = z.strictObject({
   /** Optional: the invite (`email.parent_pay_invite.*`) is sent to this address; it is never stored. */
   parent_email: z.email().max(254).optional(),
   locale: Locale.optional(),
+  /**
+   * ENG-T7 M-Q (R4c M-18): without it, a cart that already has a live parent link answers "link exists" (nothing is minted, the link already sent keeps working). With `replace: true` the earlier
+   * open order and its link are closed and a new order and link are minted. A `parent_email` is only used when a link is minted (the mail carries the token the server never keeps).
+   */
+  replace: z.boolean().optional(),
 });
 export type ParentLinkRequest = z.infer<typeof ParentLinkRequest>;
 

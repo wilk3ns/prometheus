@@ -125,3 +125,44 @@ export const MatchResult = z.strictObject({
   llmCostUsd: z.number().min(0),
 });
 export type MatchResult = z.infer<typeof MatchResult>;
+
+/**
+ * ENG-T7 M-Q: what `GET /api/v1/matches` answers per programme. `purchase_state` says whether the applicant already has the programme + season in an open order (`IN_OPEN_ORDER`, with that order's id: a
+ * new cart replaces it) or in a paid one (`PURCHASED`); a purchased programme is never `cart_eligible` and never `is_shortlisted` (the server clears the star when the payment commits, and refuses to set it
+ * again with 409 `PROGRAM_ALREADY_PURCHASED`).
+ */
+export const PURCHASE_STATES = ['NONE', 'IN_OPEN_ORDER', 'PURCHASED'] as const;
+export const PurchaseState = z.enum(PURCHASE_STATES);
+export type PurchaseState = z.infer<typeof PurchaseState>;
+
+export const PersistedMatch = z.strictObject({
+  match_id: z.uuid(),
+  fit_tier: FitTier,
+  match_score: z.int(),
+  l3_boost: z.int(),
+  reasons: z.array(MatchFlag),
+  action_flags: z.array(MatchFlag),
+  is_shortlisted: z.boolean(),
+  program_id: z.string(),
+  program_name_en: z.string(),
+  degree_level: z.string(),
+  instruction_language: z.string(),
+  university_id: z.string(),
+  university_name_en: z.string(),
+  country_iso2: z.string(),
+  city_name_en: z.string().nullable(),
+  pricing_tier_code: z.string(),
+  admission_season: z.string(),
+  tuition_annual_eur: z.int(),
+  app_window_close_at: z.iso.datetime(),
+  purchase_state: PurchaseState,
+  purchase_order_id: z.uuid().nullable(),
+  cart_eligible: z.boolean(),
+});
+export type PersistedMatch = z.infer<typeof PersistedMatch>;
+
+export const PersistedMatchesResponse = z.strictObject({
+  profile_version: z.int(),
+  matches: z.array(PersistedMatch),
+});
+export type PersistedMatchesResponse = z.infer<typeof PersistedMatchesResponse>;
