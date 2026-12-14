@@ -142,9 +142,8 @@ export function Directory() {
             </div>
           </form>
           <p class="slab-hint">
-            Phone numbers and @unimailbox.eu addresses are not searchable yet (the ops-api looks up an id, an
-            exact e-mail or the start of a name). A search is never written to the log in clear: the server
-            keeps a keyed digest of it.
+            The ops-api looks up an id, an exact e-mail or the start of a name. A search is never written to
+            the log in clear: the server keeps a keyed digest of it.
           </p>
         </section>
 

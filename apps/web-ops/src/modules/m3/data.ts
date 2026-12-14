@@ -107,6 +107,8 @@ export interface Document360 {
   readonly mime: string;
   readonly size_bytes: number;
   readonly created_at: string;
+  /** R7 N-7 (builder, pending): a GDPR Art. 9 document; "Decide…" is offered on it only to a role that may view it. */
+  readonly art9?: boolean;
 }
 
 export interface ThreadMessage {
@@ -387,4 +389,33 @@ export function isIsoDate(s: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
   const d = new Date(`${s}T00:00:00Z`);
   return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+}
+
+/**
+ * R7 N-6: the staff reply being drafted, per applicant, for this session only (cleared at session end): leaving the student and coming
+ * back keeps the text and its `client_message_id`; the id belongs to the TRIMMED text (the content sent), so a whitespace edit is the same
+ * message and a retry is never a duplicate.
+ */
+const replyDrafts = new Map<string, { readonly text: string; readonly id: string }>();
+export function replyDraft(
+  applicantId: string,
+  fresh: () => string,
+): { readonly text: string; readonly id: string } {
+  return replyDrafts.get(applicantId) ?? { text: '', id: fresh() };
+}
+export function editReplyDraft(
+  applicantId: string,
+  text: string,
+  fresh: () => string,
+): { readonly text: string; readonly id: string } {
+  const known = replyDraft(applicantId, fresh);
+  const next = { text, id: text.trim() === known.text.trim() ? known.id : fresh() };
+  replyDrafts.set(applicantId, next);
+  return next;
+}
+export function sentReplyDraft(applicantId: string): void {
+  replyDrafts.delete(applicantId);
+}
+export function resetReplyDrafts(): void {
+  replyDrafts.clear();
 }

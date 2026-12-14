@@ -6,6 +6,7 @@ import { QueryClientProvider } from '@tanstack/preact-query';
 import { RouterProvider } from '@tanstack/react-router';
 import { render } from 'preact';
 import { resetM4 } from './modules/m4/data';
+import { resetReplyDrafts } from './modules/m3/data';
 import { resetRevealBoxes } from './modules/m3/reveal-box';
 import { resetCockpitState } from './modules/state';
 import { createAppRouter, createQueryClient } from './router';
@@ -25,6 +26,7 @@ onSessionEnd(() => {
   resetCockpitState();
   resetM4();
   resetRevealBoxes();
+  resetReplyDrafts();
   // a toast names what the previous operator did: it never stays on screen for the next one
   toasts.value = [];
 });

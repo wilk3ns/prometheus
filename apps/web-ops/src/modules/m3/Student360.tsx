@@ -29,6 +29,9 @@ import {
   type ApplicationAction,
   type ChecklistItem,
   type Document360,
+  editReplyDraft,
+  replyDraft,
+  sentReplyDraft,
 } from './data';
 import { DocumentDrawer, OpenDocumentModal } from './documents';
 import { HIDDEN_IDENTITY, armReveal, useRevealBox } from './reveal-box';
@@ -115,14 +118,11 @@ export function Student360({ applicantId }: { readonly applicantId: string }) {
   const [docGrant, setDocGrant] = useState<{ readonly doc: Document360; readonly expiresAt: string } | null>(
     null,
   );
-  const [draft, setDraft] = useState('');
-  // R7 H-3: the staff reply's client_message_id belongs to the DRAFT: a cancel and reopen, or a retry after a lost answer, sends the same
-  // id (the server answers the existing message); a new id only when the text changes or the server acknowledged the send
-  const [draftId, setDraftId] = useState(newId);
-  const editDraft = (v: string) => {
-    if (v !== draft) setDraftId(newId());
-    setDraft(v);
-  };
+  // R7 H-3 / N-6: the staff reply's client_message_id belongs to the DRAFT (its trimmed text), kept per applicant for the session: a cancel
+  // and reopen, a retry after a lost answer, a whitespace edit or a visit to another student and back send the same id (the server answers
+  // the existing message); a new id only when the content changes or the server acknowledged the send
+  const [{ text: draft, id: draftId }, setReply] = useState(() => replyDraft(applicantId, newId));
+  const editDraft = (v: string) => setReply(editReplyDraft(applicantId, v, newId));
 
   const box = useRevealBox(
     applicantId,
@@ -333,8 +333,8 @@ export function Student360({ applicantId }: { readonly applicantId: string }) {
           telegramLinked={message.subject.telegramLinked}
           onClose={message.hide}
           onDone={async () => {
-            setDraft('');
-            setDraftId(newId());
+            sentReplyDraft(applicantId);
+            setReply(replyDraft(applicantId, newId));
             await reload();
           }}
         />
@@ -732,7 +732,10 @@ function DocumentsTab({
                           Open (break-glass)…
                         </button>
                       ) : null}
-                      {canOverride && d.validation_status === 'NEEDS_HUMAN_GLANCE' ? (
+                      {/* R7 N-7: an Art. 9 document is decided only by a role that may view it (the server answers 403 ART9_MEDICAL_LOCK) */}
+                      {canOverride &&
+                      d.validation_status === 'NEEDS_HUMAN_GLANCE' &&
+                      (d.art9 !== true || canOpen) ? (
                         <button type="button" class="link-btn mono" onClick={() => onOverride(d)}>
                           Decide…
                         </button>

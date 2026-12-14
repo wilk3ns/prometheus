@@ -188,8 +188,9 @@ const gets360 = (calls: Call[]) =>
   calls.filter((c) => c.path === apiPath`/api/v1/admin/applicants/${STUDENT}/360`).length;
 
 beforeEach(async () => {
-  // each test is a new operator session (production: onSessionEnd resets the boxes)
+  // each test is a new operator session (production: onSessionEnd resets the boxes and the drafts)
   (await import('../src/modules/m3/reveal-box')).resetRevealBoxes();
+  (await import('../src/modules/m3/data')).resetReplyDrafts();
   const proto = HTMLDialogElement.prototype as unknown as Record<string, unknown>;
   proto['showModal'] ??= function (this: HTMLDialogElement) {
     this.setAttribute('open', '');
@@ -806,6 +807,181 @@ describe('R7 cycle 1 fixes (M3)', () => {
     expect(dlg.hasAttribute('open')).toBe(true);
     release(Response.json({ application_id: APP, status: 'SUBMITTED' }));
     await waitFor(() => expect(dlg.hasAttribute('open')).toBe(false), { timeout: 2000 });
+  });
+
+  /** A fetch that holds the first request to `suffix` until released, then answers 503; records the Idempotency-Key and body of each. */
+  function holdThen503(suffix: string) {
+    let release: () => void = () => undefined;
+    const sent: { key: string | null; body: string }[] = [];
+    const base = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req =
+        input instanceof Request ? input : new Request(new URL(String(input), 'http://localhost'), init);
+      if (!req.url.endsWith(suffix) || req.method !== 'POST') return base(input, init);
+      sent.push({ key: req.headers.get('idempotency-key'), body: await req.clone().text() });
+      if (sent.length === 1) await new Promise<void>((r) => (release = r));
+      return new Response('{"code":"DEPENDENCY_DEGRADED","status":503}', { status: 503 });
+    });
+    return { sent, release: () => release() };
+  }
+
+  /** What Chromium does on a second Escape: the dialog is closed natively (jsdom fires no event of its own). */
+  const nativeClose = (dlg: HTMLElement) => {
+    (dlg as HTMLDialogElement).close();
+    dlg.dispatchEvent(new Event('close'));
+  };
+
+  it('M-16 an M3 reason is rendered text-safe in the review: a bidi override is shown as its code point (control: plain words unchanged)', async () => {
+    stubApi(SUPER, (path) => (path.endsWith('/360') ? Response.json(view()) : undefined));
+    mount(`/m3/${STUDENT}`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Correct profile…' }));
+    const dlg = dialogOf(/Correct the profile/);
+    fireEvent.input(within(dlg).getByLabelText('DATE OF BIRTH (YYYY-MM-DD)'), {
+      target: { value: '2000-02-28' },
+    });
+    fireEvent.input(document.getElementById('pcReason') as HTMLInputElement, {
+      target: { value: 'typo in dob \u202Eelpmaxe' },
+    });
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Review payload →' }));
+    const payload = await within(dlg).findByTestId('signed-payload');
+    expect(payload.textContent).toContain('typo in dob \\u202Eelpmaxe');
+    expect(payload.textContent).not.toContain('\u202E');
+  });
+
+  it('N-6 the reply id belongs to the trimmed text and survives leaving the student: a trailing space or a visit elsewhere and back is the SAME message (control: new content, new id)', async () => {
+    let fail = true;
+    const calls = stubApi(SUPER, (path, method) => {
+      if (path.endsWith('/360'))
+        return Response.json(
+          view({
+            thread: { human_takeover_active: true, takeover_reason_code: 'STUDENT_REQUEST', messages: [] },
+          }),
+        );
+      if (method === 'POST' && path.endsWith('/messages'))
+        return fail
+          ? new Response('{"code":"DEPENDENCY_DEGRADED","status":503}', { status: 503 })
+          : Response.json({ message_id: 'm', replay: true, delivery: null });
+      return undefined;
+    });
+    const ids = () =>
+      calls
+        .filter((c) => c.path.endsWith('/messages'))
+        .map((c) => (c.body as { client_message_id: string }).client_message_id);
+    const send = () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Review & send…' }));
+      fireEvent.click(within(dialogOf(/Send this reply/)).getByRole('button', { name: 'Send reply →' }));
+    };
+    mount(`/m3/${STUDENT}`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Conversation' }));
+    fireEvent.input(screen.getByLabelText(/STAFF REPLY/), { target: { value: 'We are on it.' } });
+    send();
+    await waitFor(() => expect(ids()).toHaveLength(1));
+    fireEvent.click(within(dialogOf(/Send this reply/)).getByRole('button', { name: 'Close' }));
+    // a trailing space: the same content
+    fireEvent.input(screen.getByLabelText(/STAFF REPLY/), { target: { value: 'We are on it. ' } });
+    // to another view and back: the draft and its id are kept for the session
+    cleanup();
+    mount(`/m3/${STUDENT}`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Conversation' }));
+    expect(screen.getByLabelText<HTMLTextAreaElement>(/STAFF REPLY/).value).toBe('We are on it. ');
+    send();
+    await waitFor(() => expect(ids()).toHaveLength(2));
+    expect(ids()[1]).toBe(ids()[0]);
+    fireEvent.click(within(dialogOf(/Send this reply/)).getByRole('button', { name: 'Close' }));
+    // control: different content is a different message
+    fail = false;
+    fireEvent.input(screen.getByLabelText(/STAFF REPLY/), { target: { value: 'Another reply.' } });
+    send();
+    await waitFor(() => expect(ids()).toHaveLength(3));
+    expect(ids()[2]).not.toBe(ids()[0]);
+  });
+
+  it('N-7 "Decide…" is not offered on an Art. 9 document to a role that cannot view it (controls: a non-Art. 9 document; a role that can view)', async () => {
+    const doc = (art9: boolean) => [
+      {
+        id: DOC,
+        document_type: 'MEDICAL_CERTIFICATE',
+        validation_status: 'NEEDS_HUMAN_GLANCE',
+        reason_codes: ['LOW_CONFIDENCE'],
+        mime: 'application/pdf',
+        size_bytes: 2048,
+        created_at: '2026-12-02T00:00:00Z',
+        art9,
+      },
+    ];
+    for (const [caps, art9, offered] of [
+      [SUPPORT, true, false],
+      [SUPPORT, false, true],
+      [SUPER, true, true],
+    ] as const) {
+      stubApi([...caps], (path) =>
+        path.endsWith('/360') ? Response.json(view({ documents: doc(art9) })) : undefined,
+      );
+      mount(`/m3/${STUDENT}`);
+      fireEvent.click(await screen.findByRole('button', { name: 'Documents' }));
+      expect(screen.queryByRole('button', { name: 'Decide…' }) !== null, `${String(art9)}`).toBe(offered);
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('N-5 the directory no longer promises a mailbox search that was dropped', async () => {
+    stubApi(SUPER, () => Response.json({ applicants: [], next_cursor: null }));
+    mount('/m3');
+    await screen.findByTestId('directory-table').catch(() => null);
+    expect(document.body.textContent).not.toContain('unimailbox');
+  });
+
+  it('M-15 ConfirmModal: a native close while the request is in flight re-opens it; the lost answer stays locked and the retry is the SAME key (control: an idle native close closes)', async () => {
+    stubApi(SUPER, (path) => (path.endsWith('/360') ? Response.json(view()) : undefined));
+    const net = holdThen503('/mark-submitted');
+    mount(`/m3/${STUDENT}`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Applications' }));
+    // control: an idle dialog closed natively stays closed
+    fireEvent.click(screen.getByRole('button', { name: 'Record as submitted…' }));
+    const idle = dialogOf(/Record the application as submitted/);
+    nativeClose(idle);
+    await waitFor(() => expect(idle.hasAttribute('open')).toBe(false), { timeout: 2000 });
+    fireEvent.click(screen.getByRole('button', { name: 'Record as submitted…' }));
+    const dlg = dialogOf(/Record the application as submitted/);
+    fireEvent.change(within(dlg).getByLabelText('NOTE CODE'), { target: { value: 'STUDENT_REQUEST' } });
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Record submitted →' }));
+    await waitFor(() => expect(net.sent).toHaveLength(1));
+    nativeClose(dlg);
+    expect(dlg.hasAttribute('open')).toBe(true); // shown again at once
+    net.release();
+    expect(await within(dlg).findByTestId('unknown-outcome')).toBeTruthy();
+    fireEvent.click(within(dlg).getByRole('button', { name: /Retry the same request/ }));
+    await waitFor(() => expect(net.sent).toHaveLength(2));
+    expect(net.sent[1]?.key).toBe(net.sent[0]?.key);
+  });
+
+  it('M-15 StepUpModal: a native close while the signed request is in flight re-opens it with the lock and the SAME signed payload on retry', async () => {
+    stubApi(SUPER, (path) => (path.endsWith('/360') ? Response.json(view()) : undefined));
+    const net = holdThen503('/human-takeover');
+    mount(`/m3/${STUDENT}`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Conversation' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Pause AI for this student…' }));
+    const dlg = dialogOf(/Pause the AI for this student/);
+    fireEvent.change(await within(dlg).findByLabelText('REASON CODE'), {
+      target: { value: 'STUDENT_REQUEST' },
+    });
+    fireEvent.input(within(dlg).getByLabelText(/AUDIT NOTE/), {
+      target: { value: 'student asked for a human' },
+    });
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Review payload →' }));
+    fireEvent.click(await within(dlg).findByRole('button', { name: /Sign with passkey & pause AI/ }));
+    await waitFor(() => expect(net.sent).toHaveLength(1));
+    nativeClose(dlg);
+    expect(dlg.hasAttribute('open')).toBe(true);
+    net.release();
+    expect(await within(dlg).findByTestId('unknown-outcome')).toBeTruthy();
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Retry the same request (passkey)' }));
+    await waitFor(() => expect(net.sent).toHaveLength(2));
+    expect(net.sent[1]?.key).toBe(net.sent[0]?.key);
+    expect((JSON.parse(net.sent[1]?.body ?? '{}') as { payload: unknown }).payload).toEqual(
+      (JSON.parse(net.sent[0]?.body ?? '{}') as { payload: unknown }).payload,
+    );
   });
 
   it('M-3 the profile correction review shows before → after; M-6 a role that cannot view a document is not offered a blind approval', async () => {
