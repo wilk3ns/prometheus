@@ -1,4 +1,3 @@
-import { piCreateKey } from '../domain/stripe-keys.js';
 import { createHash, randomBytes } from 'node:crypto';
 import {
   ApiError,
@@ -24,6 +23,7 @@ import { holdConflicts, purchaseRefusalCode, type HoldConflict } from '../domain
 import type { PricedOrder } from '../domain/pricing.js';
 import { assertAttestations, renderParentInvite } from './copy-bound.js';
 import { assertNotDeleting } from './checkout-guards.js';
+import type { IntentMinter, MintOutcome } from './intent-minter.js';
 import { attemptsView, orderRead, programIdsOfOrder } from './order-read.js';
 import type {
   Buyer,
@@ -73,6 +73,8 @@ export interface CheckoutServiceDeps {
   /** Runs the freshly enqueued settlement obligations now (best effort; the driver is the backstop). */
   readonly settle: (obligationIds: readonly string[]) => Promise<void>;
   readonly payments: PaymentPort;
+  /** The one place an order gets its PaymentIntent (and what an unknown vendor outcome does). */
+  readonly intents: IntentMinter;
   readonly evidence: RejectedEvidencePort;
   readonly mail: InviteMailPort;
   readonly ids: IdGen;
@@ -150,6 +152,14 @@ export function purchaseRefusal(conflicts: readonly HoldConflict[]): ApiError {
   return new ApiError(purchaseRefusalCode(conflicts), undefined, {
     purchaseConflicts: conflicts.map((c) => ({ ...c })),
   });
+}
+
+export type IntentState = 'READY' | 'CONFIRMING' | 'NOT_REQUIRED';
+
+function intentView(out: MintOutcome): { clientSecret: string | null; intentState: IntentState } {
+  return out.kind === 'READY'
+    ? { clientSecret: out.clientSecret, intentState: 'READY' }
+    : { clientSecret: null, intentState: 'CONFIRMING' };
 }
 
 export const tokenSha256 = (token: string): string =>
@@ -364,21 +374,26 @@ export class CheckoutService {
       priced_sha256: order.pricedSha256,
       gross_eur_cents: Number(order.gross),
       payment_intent_client_secret: settled.clientSecret,
+      intent_state: settled.intentState,
       replaced_order_ids: replaced,
     };
   }
 
-  /** A chargeable order gets its PaymentIntent; a 100% credit order (gross 0) has its ORDER_PAID obligation kicked now. */
+  /** A chargeable order gets its PaymentIntent (or is CONFIRMING: the vendor did not answer and the server keeps retrying the same request); a 100% credit order (gross 0) has its ORDER_PAID obligation kicked now. */
   async settleOrder(
     order: OrderView,
     zeroPaidObligationId: string | null,
-  ): Promise<{ readonly status: string; readonly clientSecret: string | null }> {
+  ): Promise<{
+    readonly status: string;
+    readonly clientSecret: string | null;
+    readonly intentState: IntentState;
+  }> {
     if (order.gross === 0n) {
       if (zeroPaidObligationId !== null) await this.deps.settle([zeroPaidObligationId]);
       const after = await this.deps.orders.findOrder(order.id);
-      return { status: after?.status ?? order.status, clientSecret: null };
+      return { status: after?.status ?? order.status, clientSecret: null, intentState: 'NOT_REQUIRED' };
     }
-    return { status: order.status, clientSecret: await this.mintIntent(order) };
+    return { status: order.status, ...intentView(await this.deps.intents.mint(order)) };
   }
 
   private created(outcome: Awaited<ReturnType<OrderStore['createOrder']>>): OrderView {
@@ -395,70 +410,6 @@ export class CheckoutService {
         throw new ApiError('STATE_CONFLICT', 'the account is being deleted');
       case 'CREATED':
         return outcome.order;
-    }
-  }
-
-  /**
-   * PaymentIntent for an open order (never inside a database transaction). A vendor outage closes the order again; an
-   * intent that cannot be attached (closed, re-priced, deleting, or the attach itself failed) is NEVER left payable:
-   * it is cancelled through a durable `CANCEL_INTENT` obligation (M-11), which also refunds it should it win a race.
-   */
-  async mintIntent(order: OrderView): Promise<string> {
-    let minted: { intentId: string; clientSecret: string };
-    try {
-      if (order.providerPaymentIntentId !== null) {
-        // an attached intent is reused as is: its amount is never mutated (M-3)
-        const intentId = order.providerPaymentIntentId;
-        minted = { intentId, clientSecret: await this.deps.payments.retrieveClientSecret(intentId) };
-      } else {
-        // DETERMINISTIC from durable state (never a random nonce): a restart or a lost response retries with the SAME key
-        // and the SAME params, so Stripe replays the one intent. A re-priced order has another hash, and an intent we wrote
-        // off (a CANCEL_INTENT row) bumps the attempt number: neither revives a cancelled intent (review M-3).
-        const attempt = await this.deps.orders.intentAttemptNo(order.id);
-        minted = await this.deps.payments.createPaymentIntent({
-          orderId: order.id,
-          amountCents: order.gross,
-          pricedSha256: order.pricedSha256,
-          idempotencyKey: piCreateKey(order.id, order.pricedSha256, attempt),
-        });
-      }
-    } catch (error) {
-      if (!(error instanceof PaymentProviderError)) throw error;
-      if (order.status === 'PENDING_PAYMENT') {
-        const id = await this.deps.orders.requestClose(order.id, 'OPS');
-        if (id !== undefined) await this.deps.settle([id]);
-      }
-      throw new ApiError('DEPENDENCY_DEGRADED', 'payment provider unavailable');
-    }
-    const attached = await this.deps.orders
-      .attachIntent(order.id, minted.intentId, order.pricedSha256)
-      .catch(async (error: unknown) => {
-        await this.cancelOrphan(order.id, minted.intentId);
-        throw error;
-      });
-    if (!attached) {
-      await this.cancelOrphan(order.id, minted.intentId);
-      throw new ApiError('STATE_CONFLICT', 'order is no longer open');
-    }
-    return minted.clientSecret;
-  }
-
-  /**
-   * Only a failed DURABLE enqueue is a P0 (the intent is then known to no obligation: the orphan sweep is the net). A
-   * failed inline kick is nothing: the obligation exists and the driver runs it.
-   */
-  private async cancelOrphan(orderId: string, intentId: string): Promise<void> {
-    let id: string;
-    try {
-      id = await this.deps.orders.enqueueCancelIntent(orderId, intentId);
-    } catch {
-      this.deps.log({ event: 'CANCEL_INTENT_NOT_ENQUEUED', severity: 'P0', orderId, intentId });
-      return;
-    }
-    try {
-      await this.deps.settle([id]);
-    } catch {
-      this.deps.log({ event: 'CANCEL_INTENT_KICK_FAILED', severity: 'P3', orderId, intentId });
     }
   }
 
@@ -624,17 +575,26 @@ export class CheckoutService {
       throw new ApiError('STATE_CONFLICT', 'the order is not an open card payment');
     }
     if (o.providerPaymentIntentId !== null) {
-      const facts = await this.deps.payments.retrievePaymentFacts(o.providerPaymentIntentId);
+      // a vendor read that fails leaves the order exactly as it is (open, its intent attached): the client asks again
+      const facts = await this.deps.payments
+        .retrievePaymentFacts(o.providerPaymentIntentId)
+        .catch((error: unknown) => {
+          throw error instanceof PaymentProviderError
+            ? new ApiError('DEPENDENCY_DEGRADED', 'payment provider unavailable', { retryAfterSeconds: 5 })
+            : error;
+        });
       if (facts.status === 'processing' || facts.status === 'succeeded') {
         throw new ApiError('PAYMENT_IN_PROGRESS', 'a payment for this order is being processed');
       }
       if (facts.status === 'canceled') throw new ApiError('STATE_CONFLICT', 'the payment was cancelled');
     }
+    const minted = intentView(await this.deps.intents.mint(o));
     return {
       order_id: o.id,
       status: o.status,
       gross_eur_cents: Number(o.gross),
-      payment_intent_client_secret: await this.mintIntent(o),
+      payment_intent_client_secret: minted.clientSecret,
+      intent_state: minted.intentState,
       attempts: attemptsView(failed.filter((f) => f.orderId === o.id).length),
     };
   }

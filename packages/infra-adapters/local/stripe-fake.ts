@@ -2,6 +2,7 @@ import { mapRefundCreateError } from '../stripe/refund-errors.js';
 import { randomBytes } from 'node:crypto';
 import {
   PaymentProviderError,
+  PaymentRefusedError,
   PaymentIdempotencyMismatchError,
   PaymentUnexpectedStateError,
   type DisputeFacts,
@@ -99,6 +100,7 @@ export class StripeFake implements PaymentPort {
   private readonly byKey = new Map<string, unknown>();
   private readonly raceOnCancel = new Set<string>();
   private failCreates = 0;
+  private refuseCreates = 0;
   private lostCreates = 0;
   /** Every createPaymentIntent call (replays and failures included): the key and parameters the core sent. */
   readonly createCalls: IntentRequest[] = [];
@@ -123,6 +125,11 @@ export class StripeFake implements PaymentPort {
     this.failCreates = count;
   }
 
+  /** The next N creates are DEFINITELY refused (a 4xx): nothing is created. */
+  refuseNextCreates(count: number): void {
+    this.refuseCreates = count;
+  }
+
   /** The next N creates reach the vendor and succeed there, but the response is lost (timeout after the action). */
   loseNextCreateResponses(count: number): void {
     this.lostCreates = count;
@@ -138,6 +145,10 @@ export class StripeFake implements PaymentPort {
         new PaymentIdempotencyMismatchError('stripe-fake: idempotency key reused with other parameters'),
       );
     this.paramsByKey.set(r.idempotencyKey, params);
+    if (this.refuseCreates > 0) {
+      this.refuseCreates -= 1;
+      return Promise.reject(new PaymentRefusedError('amount_too_small'));
+    }
     if (this.failCreates > 0) {
       this.failCreates -= 1;
       return Promise.reject(new PaymentProviderError('stripe-fake: simulated outage'));

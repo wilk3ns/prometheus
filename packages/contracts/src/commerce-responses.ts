@@ -75,8 +75,20 @@ export type CartQuoteReplayResponse = z.infer<typeof CartQuoteReplayResponse>;
 const ReplacedOrderIds = z.array(z.uuid());
 
 /**
+ * Where the card step of an order stands (founder directive 2026-12-17, Stripe idempotency point 4):
+ *  READY         the PaymentIntent is attached; `payment_intent_client_secret` is the one to confirm
+ *  CONFIRMING    the payment provider did not answer the create (timeout, 5xx, lost response, conflict, rate limit). The order is STILL OPEN with no secret yet; the server retries the SAME request
+ *                (bounded, backed off, within the payment window and never beyond 24 h) and adopts the intent Stripe may already have made. Ask again with `POST /orders/:id/payment-session` or read
+ *                the order (`payment_state` NOT_STARTED while it has no intent) until a secret arrives; the order is closed only by a definite refusal or by the end of that horizon (`close_reason`)
+ *  NOT_REQUIRED  `gross_eur_cents` is 0: no card, the server settles the order
+ */
+export const INTENT_STATES = ['READY', 'CONFIRMING', 'NOT_REQUIRED'] as const;
+export const IntentState = z.enum(INTENT_STATES);
+export type IntentState = z.infer<typeof IntentState>;
+
+/**
  * `POST /api/v1/orders` 201. `payment_intent_client_secret` is null for an order that needs no card (`gross_eur_cents` 0, fully covered by credits: it is settled by the server, `status` is
- * `PAID` once the settlement ran, or still `PENDING_PAYMENT` for a moment: read the order). A card order's secret is the one to confirm, now and again after a decline: use the same order.
+ * `PAID` once the settlement ran, or still `PENDING_PAYMENT` for a moment: read the order). A card order's secret is the one to confirm (null while `intent_state` is `CONFIRMING`), now and again after a decline: use the same order.
  */
 export const CreateOrderResponse = z.strictObject({
   order_id: z.uuid(),
@@ -85,6 +97,7 @@ export const CreateOrderResponse = z.strictObject({
   priced_sha256: z.string().regex(/^[0-9a-f]{64}$/),
   gross_eur_cents: z.int(),
   payment_intent_client_secret: z.string().nullable(),
+  intent_state: IntentState,
   replaced_order_ids: ReplacedOrderIds,
 });
 export type CreateOrderResponse = z.infer<typeof CreateOrderResponse>;
@@ -227,7 +240,8 @@ export const PaymentSessionResponse = z.strictObject({
   order_id: z.uuid(),
   status: OrderStatus,
   gross_eur_cents: z.int(),
-  payment_intent_client_secret: z.string(),
+  payment_intent_client_secret: z.string().nullable(),
+  intent_state: IntentState,
   attempts: Attempts,
 });
 export type PaymentSessionResponse = z.infer<typeof PaymentSessionResponse>;

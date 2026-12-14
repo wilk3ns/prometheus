@@ -66,7 +66,7 @@ describe('[T4-G5][M-B] CANCEL_INTENT split, reserved lane and orphan-intent swee
     const kick = vi.spyOn(h.runtime.commerce.driver, 'kick').mockRejectedValue(new Error('kick down'));
     const events = captureEvents();
     try {
-      await expect(h.runtime.commerce.checkout.mintIntent(view)).rejects.toMatchObject({
+      await expect(h.runtime.commerce.intents.mint(view)).rejects.toMatchObject({
         code: 'STATE_CONFLICT',
       });
     } finally {
@@ -92,7 +92,7 @@ describe('[T4-G5][M-B] CANCEL_INTENT split, reserved lane and orphan-intent swee
     const kick = vi.spyOn(h.runtime.commerce.driver, 'kick');
     const events = captureEvents();
     try {
-      await expect(h.runtime.commerce.checkout.mintIntent(view)).rejects.toMatchObject({
+      await expect(h.runtime.commerce.intents.mint(view)).rejects.toMatchObject({
         code: 'STATE_CONFLICT',
       });
     } finally {
@@ -264,6 +264,7 @@ describe('[T4-G5][M-B] CANCEL_INTENT split, reserved lane and orphan-intent swee
       log: () => undefined,
       kick: () => Promise.resolve(),
       claimStaleAfterMs: 24 * 3_600_000,
+      intentConfirmation: { run: () => Promise.resolve({ adopted: 0, closed: 0, retrying: 0 }) },
       orphanIntents: { run: () => Promise.resolve({ ordersSwept: 0, cancelsEnqueued: 0 }) },
       healer: { run: () => Promise.resolve({ healed: 0, unexplained: 0 }) },
       refundWatch: { run: () => Promise.resolve({ raised: 0, closed: 0 }) },

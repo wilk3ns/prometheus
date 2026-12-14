@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import {
   piCancelKey,
@@ -27,7 +28,47 @@ const files = (dir: string, out: string[] = []): string[] => {
   return out;
 };
 
-const SDK_WRITE = /this\.stripe\.[A-Za-z]+\.(create|update|cancel|confirm|capture|del)\(/g;
+const SDK_WRITE_METHODS: ReadonlySet<string> = new Set([
+  'create',
+  'update',
+  'cancel',
+  'confirm',
+  'capture',
+  'del',
+  'expire',
+  'attach',
+  'detach',
+]);
+/** Every write the Stripe adapter makes, by resource chain: adding a fourth is a deliberate edit of this list. */
+export const EXPECTED_SDK_WRITES: readonly string[] = [
+  'paymentIntents.cancel',
+  'paymentIntents.create',
+  'refunds.create',
+];
+
+/** `this.stripe.<resource>[.<sub>].<method>(...)` calls found by the TypeScript parser: whitespace, line breaks and any resource depth cannot hide one. */
+export function sdkWrites(text: string): Array<{ chain: string; keyed: boolean }> {
+  const out: Array<{ chain: string; keyed: boolean }> = [];
+  const source = ts.createSourceFile('adapter.ts', text, ts.ScriptTarget.Latest, true);
+  const chainOf = (e: ts.Expression): string[] | undefined => {
+    if (ts.isPropertyAccessExpression(e)) {
+      const inner = chainOf(e.expression);
+      return inner === undefined ? undefined : [...inner, e.name.text];
+    }
+    return e.kind === ts.SyntaxKind.ThisKeyword ? [] : undefined;
+  };
+  const visit = (n: ts.Node): void => {
+    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression)) {
+      const chain = chainOf(n.expression);
+      const method = n.expression.name.text;
+      if (chain !== undefined && chain[0] === 'stripe' && SDK_WRITE_METHODS.has(method))
+        out.push({ chain: chain.slice(1).join('.'), keyed: /\bidempotencyKey\b/.test(n.getText(source)) });
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(source);
+  return out;
+}
 /** The source text of each call from its opening parenthesis to the matching close. */
 export function callBodies(text: string, opener: RegExp): string[] {
   const out: string[] = [];
@@ -45,8 +86,7 @@ export function callBodies(text: string, opener: RegExp): string[] {
   }
   return out;
 }
-export const sdkWritesWithoutKey = (text: string): number =>
-  callBodies(text, SDK_WRITE).filter((b) => !/idempotencyKey/.test(b)).length;
+export const sdkWritesWithoutKey = (text: string): number => sdkWrites(text).filter((w) => !w.keyed).length;
 
 const PORT_WRITE = /\.(createPaymentIntent|cancelPaymentIntent|createRefund)\(/g;
 export const portWritesWithoutDerivedKey = (text: string): number =>
@@ -55,7 +95,11 @@ export const portWritesWithoutDerivedKey = (text: string): number =>
 describe('[T7-M-Q][Stripe idempotency] fitness', () => {
   it('rule 1: every Stripe SDK write in the adapter carries an idempotencyKey', () => {
     const adapter = readFileSync(join(ROOT, 'packages/infra-adapters/stripe/stripe-payments.ts'), 'utf8');
-    expect(callBodies(adapter, SDK_WRITE).length).toBeGreaterThanOrEqual(3); // create PI, cancel PI, create refund
+    expect(
+      sdkWrites(adapter)
+        .map((w) => w.chain)
+        .sort(),
+    ).toEqual(EXPECTED_SDK_WRITES);
     expect(sdkWritesWithoutKey(adapter)).toBe(0);
   });
 
@@ -70,6 +114,13 @@ describe('[T7-M-Q][Stripe idempotency] fitness', () => {
   it('FAILING CONTROLS: an SDK write without a key, a random-nonce key and a literal key are flagged; keyed calls pass', () => {
     expect(sdkWritesWithoutKey('this.stripe.paymentIntents.create({ amount: 1 })')).toBe(1);
     expect(sdkWritesWithoutKey('this.stripe.refunds.create({ a: 1 }, { idempotencyKey: k })')).toBe(0);
+    // formatting cannot hide a write: a multi-line chain, a two-level resource and a method chained after the call
+    expect(sdkWritesWithoutKey('this.stripe.paymentIntents\n  .create({ amount: 1 })\n  .catch(f)')).toBe(1);
+    expect(sdkWritesWithoutKey('this.stripe.checkout.sessions.create({ a: 1 })')).toBe(1);
+    expect(
+      sdkWritesWithoutKey('this.stripe.checkout.sessions\n.create({ a: 1 }, { idempotencyKey: k })'),
+    ).toBe(0);
+    expect(sdkWrites('this.stripe.paymentIntents.retrieve(id)')).toEqual([]);
     expect(portWritesWithoutDerivedKey('x.createPaymentIntent({ idempotencyKey: `pi:${ids.next()}` })')).toBe(
       1,
     );

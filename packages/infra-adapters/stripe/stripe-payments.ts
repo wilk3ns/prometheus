@@ -2,6 +2,7 @@ import Stripe from 'stripe';
 import {
   PaymentIdempotencyMismatchError,
   PaymentProviderError,
+  PaymentRefusedError,
   PaymentUnexpectedStateError,
   type DisputeFacts,
   type IntentRequest,
@@ -45,6 +46,26 @@ function asStatus(s: string): PaymentIntentStatus {
   return s as PaymentIntentStatus;
 }
 
+/**
+ * A create the vendor DEFINITELY refused: a 4xx that is not a timeout (408), a conflict (409: a concurrent request under the
+ * same key) or a rate limit (429), and not an idempotency error. Anything else leaves the outcome unknown (retry, same key).
+ */
+const UNDECIDED_CODES: ReadonlySet<string> = new Set([
+  'idempotency_key_in_use',
+  'lock_timeout',
+  'rate_limit',
+]);
+
+export function definiteRefusal(error: unknown): string | undefined {
+  if (!(error instanceof Stripe.errors.StripeError) || error instanceof Stripe.errors.StripeIdempotencyError)
+    return undefined;
+  const status = error.statusCode;
+  if (status === undefined || status < 400 || status >= 500 || [408, 409, 429].includes(status))
+    return undefined;
+  if (error.code !== undefined && UNDECIDED_CODES.has(error.code)) return undefined;
+  return error.code ?? `http_${status}`;
+}
+
 export class StripePayments implements PaymentPort {
   private readonly stripe: Stripe;
 
@@ -61,6 +82,7 @@ export class StripePayments implements PaymentPort {
     try {
       return await work();
     } catch (error) {
+      if (error instanceof PaymentRefusedError) throw error;
       // same key, other parameters: a bug in our derivation (never retried, never re-keyed)
       if (error instanceof Stripe.errors.StripeIdempotencyError)
         throw new PaymentIdempotencyMismatchError(`${what}: idempotency key reused with other parameters`);
@@ -77,17 +99,22 @@ export class StripePayments implements PaymentPort {
   async createPaymentIntent(r: IntentRequest): Promise<MintedIntent> {
     const metadata = { order_id: r.orderId, priced_sha256: r.pricedSha256 };
     const intent = await this.vendor('PaymentIntent create', () =>
-      this.stripe.paymentIntents.create(
-        {
-          amount: Number(r.amountCents),
-          currency: 'eur',
-          metadata,
-          // ENG-T4 NEW-3: card only (SDK v23 name of payment_method_types); automatic payment methods stay disabled
-          allowed_payment_method_types: ['card'],
-          automatic_payment_methods: { enabled: false },
-        },
-        { idempotencyKey: r.idempotencyKey },
-      ),
+      this.stripe.paymentIntents
+        .create(
+          {
+            amount: Number(r.amountCents),
+            currency: 'eur',
+            metadata,
+            // ENG-T4 NEW-3: card only (SDK v23 name of payment_method_types); automatic payment methods stay disabled
+            allowed_payment_method_types: ['card'],
+            automatic_payment_methods: { enabled: false },
+          },
+          { idempotencyKey: r.idempotencyKey },
+        )
+        .catch((error: unknown) => {
+          const code = definiteRefusal(error);
+          throw code === undefined ? error : new PaymentRefusedError(code);
+        }),
     );
     if (intent.client_secret === null) throw new PaymentProviderError('PaymentIntent without client secret');
     return { intentId: intent.id, clientSecret: intent.client_secret };

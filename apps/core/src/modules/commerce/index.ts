@@ -182,6 +182,13 @@ export {
   DEFAULT_ORPHAN_SWEEP,
   STUCK_AFTER_ATTEMPTS,
 } from './settlement/orphan-intents.js';
+export {
+  IntentConfirmationSweep,
+  CONFIRM_HORIZON_MS,
+  CONFIRM_MAX_ATTEMPTS,
+  confirmBackoffMs,
+} from './settlement/intent-confirmation.js';
+export { IntentMinter, CONFIRM_FIRST_RETRY_MS, type MintOutcome } from './app/intent-minter.js';
 export { ReceiptHandler } from './settlement/receipts.js';
 export { receiptRenderers } from './infra/receipt-renderers.js';
 export { RECEIPT_TEMPLATE_KEYS } from './domain/receipt-source.js';

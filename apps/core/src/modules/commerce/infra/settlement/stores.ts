@@ -3,6 +3,7 @@ import type { IdGen } from '@prometheus/kernel';
 import type {
   AuditStore,
   DeletionAuditStore,
+  IntentConfirmationStore,
   OrphanIntentStore,
   RefundWatchStore,
   ReservationHealStore,
@@ -17,6 +18,7 @@ import { KyselyOrphanIntentStore } from './kysely-orphan-intent-store.js';
 import { KyselyRefundWatchStore } from './kysely-refund-watch-store.js';
 import { KyselyReservationHealStore } from './kysely-reservation-heal-store.js';
 import { KyselyResolutionStore } from './kysely-resolution-store.js';
+import { KyselyIntentConfirmationStore } from './kysely-intent-confirmation-store.js';
 import { KyselyWebhookStore } from './kysely-webhook-store.js';
 
 export interface SettlementStoreDeps {
@@ -30,6 +32,7 @@ export interface SettlementStoreDeps {
 export interface SettlementStores {
   readonly audit: AuditStore;
   readonly deletionAudit: DeletionAuditStore;
+  readonly intentConfirmation: IntentConfirmationStore;
   readonly orphanIntent: OrphanIntentStore;
   readonly reservationHeal: ReservationHealStore;
   readonly refundWatch: RefundWatchStore;
@@ -49,6 +52,7 @@ export function createSettlementStores(d: SettlementStoreDeps): SettlementStores
   return {
     audit: new KyselyAuditStore(d.db, d.writer),
     deletionAudit: new KyselyDeletionAuditStore(d.db),
+    intentConfirmation: new KyselyIntentConfirmationStore(d.db),
     orphanIntent: new KyselyOrphanIntentStore(d.db),
     reservationHeal: new KyselyReservationHealStore(d.db, d.runner, d.ids),
     refundWatch: new KyselyRefundWatchStore(d.db),

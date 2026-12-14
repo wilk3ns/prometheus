@@ -87,13 +87,15 @@ export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
         'gross_eur_cents',
         'replaced_order_ids',
       ),
-      replayHydrate: async (c, view) => ({
-        ...view,
-        payment_intent_client_secret: await d.checkout.replaySecret(
-          principal(c).applicantId,
-          String(view['order_id']),
-        ),
-      }),
+      replayHydrate: async (c, view) => {
+        const secret = await d.checkout.replaySecret(principal(c).applicantId, String(view['order_id']));
+        return {
+          ...view,
+          payment_intent_client_secret: secret,
+          intent_state:
+            secret !== null ? 'READY' : view['gross_eur_cents'] === 0 ? 'NOT_REQUIRED' : 'CONFIRMING',
+        };
+      },
       handler: async (c) =>
         c.json(
           await d.checkout.createOrder(

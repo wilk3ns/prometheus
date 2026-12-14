@@ -268,6 +268,7 @@ export class PayService {
       priced_sha256: ready.pricedSha256,
       gross_eur_cents: Number(ready.gross),
       payment_intent_client_secret: settled.clientSecret,
+      intent_state: settled.intentState,
     };
   }
 

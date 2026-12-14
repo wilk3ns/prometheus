@@ -49,6 +49,7 @@ export {
   PaymentRejectedError,
   PaymentStateChangedError,
   PaymentIdempotencyMismatchError,
+  PaymentRefusedError,
   PaymentUnexpectedStateError,
 } from './payment.js';
 export { type EdgeContextPort, type EdgeContext } from './edge-context.js';

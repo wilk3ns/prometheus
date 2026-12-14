@@ -697,6 +697,27 @@ function assertT7Holds(db) {
     );
 }
 
+/** T7 M-R / 0031: the "being confirmed" queue of unknown PaymentIntent creates exists, keyed by order, and the core may write it. */
+function assertT7IntentConfirmation(db) {
+  const fail = (msg) => {
+    throw new Error(`0031 assertion failed: ${msg}`);
+  };
+  if (
+    psql(
+      db,
+      `SELECT count(*) FROM information_schema.columns WHERE table_schema = 'commerce' AND table_name = 'intent_confirmation' AND column_name IN ('order_id', 'attempts', 'first_unknown_at', 'next_try_at')`,
+    ) !== '4'
+  )
+    fail('commerce.intent_confirmation lacks its columns');
+  if (
+    psql(
+      db,
+      `SELECT has_table_privilege('app_core', 'commerce.intent_confirmation', 'SELECT,INSERT,UPDATE,DELETE')`,
+    ) !== 't'
+  )
+    fail('app_core cannot read and write commerce.intent_confirmation');
+}
+
 /** T7 M-Q / 0030: the Art. 9 consent evidence kind and its two columns exist, a document consent names its upload (and no other kind does), and the ledger stays append-only. */
 function assertT7Art9Consent(db) {
   const fail = (msg) => {
@@ -914,9 +935,11 @@ if (command === 'migrate' || command === 'reset-local') {
     assertT7M02(scratch);
     assertT7Holds(scratch);
     assertT7Art9Consent(scratch);
+    assertT7IntentConfirmation(scratch);
     const first = dumpSchema(scratch);
     // each of the newest migrations in turn: its down alone must leave EXACTLY the schema of the migrations before it (compared with a database migrated only that far)
     for (const [label, before, previous] of [
+      ['0031', '2026121800031', '0030'],
       ['0030', '2026121700030', '0029'],
       ['0029', '2026121700029', '0028'],
       ['0028', '2026121500028', '0027'],
@@ -957,7 +980,7 @@ if (command === 'migrate' || command === 'reset-local') {
       throw new Error(
         'the 0017 down did not restore commerce.credit_before_insert_guard / identity.snapshot_quota_tombstone_before_delete byte-for-byte',
       );
-    for (let i = 14; i < migrationCount(); i += 1) rollbackOne(scratch); // 0030, 0029, 0028, 0027, 0026, 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
+    for (let i = 14; i < migrationCount(); i += 1) rollbackOne(scratch); // 0031, 0030, 0029, 0028, 0027, 0026, 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
     const leftover = psql(
       scratch,
       `SELECT count(*) FROM pg_namespace WHERE nspname IN (${APP_SCHEMAS_SQL}, 'dbos_core') AND nspname <> 'public'`,

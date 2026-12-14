@@ -3214,6 +3214,19 @@ CREATE TABLE commerce.fraud_identity_signal (
 
 
 --
+-- Name: intent_confirmation; Type: TABLE; Schema: commerce; Owner: -
+--
+
+CREATE TABLE commerce.intent_confirmation (
+    order_id uuid NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    first_unknown_at timestamp with time zone NOT NULL,
+    next_try_at timestamp with time zone NOT NULL,
+    CONSTRAINT intent_confirmation_attempts_check CHECK ((attempts >= 0))
+);
+
+
+--
 -- Name: intent_sweep; Type: TABLE; Schema: commerce; Owner: -
 --
 
@@ -6072,6 +6085,14 @@ ALTER TABLE ONLY commerce.fraud_identity_signal
 
 
 --
+-- Name: intent_confirmation intent_confirmation_pkey; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.intent_confirmation
+    ADD CONSTRAINT intent_confirmation_pkey PRIMARY KEY (order_id);
+
+
+--
 -- Name: intent_sweep_claim intent_sweep_claim_pkey; Type: CONSTRAINT; Schema: commerce; Owner: -
 --
 
@@ -7364,6 +7385,13 @@ CREATE INDEX idx_credit_ledger_root ON commerce.credit_ledger USING btree (root_
 --
 
 CREATE INDEX idx_fraud_signal_mrz ON commerce.fraud_identity_signal USING btree (pepper_version, icao_mrz_hmac) WHERE (icao_mrz_hmac IS NOT NULL);
+
+
+--
+-- Name: idx_intent_confirmation_due; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE INDEX idx_intent_confirmation_due ON commerce.intent_confirmation USING btree (next_try_at);
 
 
 --
@@ -10551,6 +10579,13 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE commerce.fraud_identity_signal TO app
 
 
 --
+-- Name: TABLE intent_confirmation; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE commerce.intent_confirmation TO app_core;
+
+
+--
 -- Name: TABLE intent_sweep; Type: ACL; Schema: commerce; Owner: -
 --
 
@@ -11871,3 +11906,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026121500028
 -- 2026121700029
 -- 2026121700030
+-- 2026121800031
