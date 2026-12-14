@@ -457,6 +457,61 @@ test('SUPER_ADMIN: a permission changed and restored by step-up, its SYSTEM tick
   await gates(page, axe);
 });
 
+test('SUPER_ADMIN: pricing proposal validated as typed, approved by step-up, scheduled, then cancelled by step-up', async ({
+  page,
+  axe,
+  expectHttpError,
+}) => {
+  await addAuthenticator(page);
+  await enrolAdmin(page, 'SUPER_ADMIN', 'price');
+  await signIn(page, expectHttpError);
+  await page.goto(ops('/m6/pricing'));
+  await expect(page.getByTestId('price-current')).toBeVisible();
+  await gates(page, axe);
+  // a SUPER_ADMIN's own proposal is approvable only when it starts >= 24 h after the approval: 26 h ahead, whole minute, UTC
+  const start = new Date(Date.now() + 26 * 3_600_000).toISOString().slice(0, 16);
+  await page.getByLabel('T1 (EUR, WHOLE)').fill('50');
+  await page.getByLabel('T2 (EUR, WHOLE)').fill('73');
+  await page.getByLabel('T3 (EUR, WHOLE)').fill('96');
+  await page.getByLabel('STARTS AT (UTC)').fill(start);
+  await page.getByLabel('REASON CODE').selectOption('MARKET_ADJUSTMENT');
+  await expect(page.getByTestId('price-ok')).toBeVisible();
+  await expect(page.getByTestId('price-validation')).toContainText('₼');
+  await gates(page, axe);
+  await page.getByRole('button', { name: 'Propose…' }).click();
+  const propose = page.getByRole('dialog', { name: 'Propose this price list' });
+  await propose.getByRole('button', { name: 'Propose →' }).click();
+  await expect(propose).toBeHidden();
+
+  const queue = page.getByTestId('price-queue');
+  const row = queue
+    .locator('tr', { hasText: '€50.00 / €73.00 / €96.00' })
+    .filter({ hasText: 'PROPOSED' })
+    .first();
+  await row.getByRole('button', { name: 'Approve…' }).click();
+  const approve = page.getByRole('dialog', { name: /^Approve price list/ });
+  const payload = approve.getByTestId('signed-payload');
+  await expect(payload).toContainText('5000 (€50.00)');
+  await expect(payload).toContainText(`${start}:00.000Z`);
+  await axe(page);
+  await approve.getByRole('button', { name: /^Sign with passkey & approve/ }).click();
+  await expect(approve).toBeHidden();
+  const scheduled = queue
+    .locator('tr', { hasText: '€50.00 / €73.00 / €96.00' })
+    .filter({ hasText: 'SCHEDULED' })
+    .first();
+  await expect(scheduled).toBeVisible();
+
+  await scheduled.getByRole('button', { name: 'Cancel…' }).click();
+  const cancel = page.getByRole('dialog', { name: /^Cancel scheduled price list/ });
+  await cancel.getByRole('button', { name: /^Sign with passkey & cancel the list/ }).click();
+  await expect(cancel).toBeHidden();
+  await expect(
+    page.getByTestId('price-history').locator('tr', { hasText: '€50.00 / €73.00 / €96.00' }).first(),
+  ).toContainText('CANCELLED');
+  await gates(page, axe);
+});
+
 test('mockup comparison @1440: header, rail and ribbon bands vs vault mockup/intelligence.html', async ({
   page,
   browser,

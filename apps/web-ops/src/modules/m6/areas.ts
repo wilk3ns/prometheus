@@ -15,7 +15,7 @@ export const M6_AREAS = [
   { id: 'settlement', label: 'Settlement', opensWith: ['REFUND_LEDGER_READ'], built: true },
   { id: 'payouts', label: 'Payouts', opensWith: ['REFUND_LEDGER_READ'], built: true },
   { id: 'spend', label: 'Channel Spend', opensWith: ['REFUND_LEDGER_READ'], built: true },
-  { id: 'pricing', label: 'Pricing', opensWith: ['PRICE_CATALOG_READ'], built: false },
+  { id: 'pricing', label: 'Pricing', opensWith: ['PRICE_CATALOG_READ'], built: true },
   { id: 'campaigns', label: 'Campaigns', opensWith: ['PRICE_CATALOG_READ'], built: false },
   { id: 'audit', label: 'Audit Log', opensWith: ['AUDIT_LOG_READ'], built: true },
   { id: 'roles', label: 'Roles & Permissions', opensWith: ['ROLE_PERMISSIONS_READ'], built: true },
@@ -26,7 +26,7 @@ export type M6AreaId = M6Area['id'];
 
 /** Why a designed slot is disabled, when it is shown before its server side exists. */
 export const AREA_NOTE: Readonly<Partial<Record<M6AreaId, string>>> = {
-  campaigns: 'Campaigns ship once the campaign back-end exists (not built yet).',
+  campaigns: 'Not available yet: campaigns ship once the campaign back-end exists.',
 };
 
 export const isAreaId = (s: string): s is M6AreaId => M6_AREAS.some((a) => a.id === s);

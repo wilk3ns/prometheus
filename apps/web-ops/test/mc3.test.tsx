@@ -1,4 +1,6 @@
 import {
+  PRICE_REASON_CODES as CONTRACT_PRICE_REASONS,
+  PriceInstant,
   ADMIN_ROLES,
   ChannelSpendInput,
   PROMO_BOUNTY_MAX_CENTS as CONTRACT_BOUNTY,
@@ -14,6 +16,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { firstArea, visibleAreas } from '../src/modules/m6/areas';
 import { CANON_ROLES, canonical } from '../src/modules/m6/governance-data';
+import { PRICE_REASON_CODES, instantOfUtcInput, signedInstant } from '../src/modules/m6/pricing-data';
 import {
   CHANNEL_SHAPE,
   MAIL_TEMPLATES,
@@ -437,5 +440,164 @@ describe('roles & permissions', () => {
     expect(calls.find((c) => c.method === 'PUT')?.path).toBe(
       '/api/v1/admin/role-permissions/CHANNEL_SPEND_WORK',
     );
+  });
+});
+
+const OPT = (over: Record<string, unknown> = {}) => ({
+  id: 'f0000000-0000-4000-8000-000000000001',
+  catalog: 'OPTION_C_VAT_INCLUSIVE',
+  t1_eur_cents: 4900,
+  t2_eur_cents: 7200,
+  t3_eur_cents: 9500,
+  effective_from: '2026-11-01T00:00:00+00:00',
+  status: 'SCHEDULED',
+  source: 'SEED',
+  reason_code: 'CORRECTION',
+  based_on_id: null,
+  proposed_by_admin_id: null,
+  proposed_at: '2026-11-01T00:00:00Z',
+  decided_by_admin_id: null,
+  decided_at: null,
+  active: true,
+  ...over,
+});
+const PROPOSAL = OPT({
+  id: 'f0000000-0000-4000-8000-000000000002',
+  t1_eur_cents: 5000,
+  t2_eur_cents: 7300,
+  t3_eur_cents: 9600,
+  effective_from: '2026-12-20T09:00:00+00:00',
+  status: 'PROPOSED',
+  source: 'BACKOFFICE',
+  proposed_by_admin_id: 'a0000000-0000-4000-8000-000000000009',
+  active: false,
+});
+const VALID_OK = {
+  ok: true,
+  violations: [],
+  worst_margin: { bps: 5421, floor_bps: 4850, basket: ['T1'], scenario: 'UA 20% (TIN set), initial' },
+  delta_pct: { T1: 2, T2: 1, T3: 1 },
+  approx_azn: { T1: 95, T2: 138, T3: 181 },
+};
+
+describe('pricing', () => {
+  it('copies and instants match the contracts', () => {
+    expect([...PRICE_REASON_CODES]).toEqual([...CONTRACT_PRICE_REASONS]);
+    const at = instantOfUtcInput('2026-12-20T09:00');
+    expect(at).toBe('2026-12-20T09:00:00.000Z');
+    expect(PriceInstant.safeParse(at).success).toBe(true);
+    expect(instantOfUtcInput('2026-12-20 09:00')).toBeNull();
+    // a stored instant in any ISO form becomes the signed form the SQL hashes
+    expect(signedInstant('2026-12-20T09:00:00+00:00')).toBe('2026-12-20T09:00:00.000Z');
+    expect(PriceInstant.safeParse(signedInstant('2026-12-20T09:00:00+00:00')).success).toBe(true);
+  });
+
+  it('validates as you type (debounced, the server’s figures shown) and proposes only a clean list', async () => {
+    let violations: string[] = ['MARGIN_FLOOR'];
+    const calls = stubApi(
+      { role: 'FINANCE_ANALYST', capabilities: ['PRICE_CATALOG_READ', 'PRICE_CATALOG_WORK'] },
+      (path, method) => {
+        if (path === '/api/v1/admin/pricing/catalogs')
+          return Response.json({ current: [OPT()], scheduled: [], proposals: [] });
+        if (path === '/api/v1/admin/pricing/history') return Response.json({ entries: [OPT()] });
+        if (path.startsWith('/api/v1/admin/pricing/validate?'))
+          return Response.json({ ...VALID_OK, ok: violations.length === 0, violations });
+        if (method === 'POST')
+          return Response.json({ id: 'x', status: 'PROPOSED', created: true }, { status: 201 });
+        return undefined;
+      },
+    );
+    mount('/m6/pricing');
+    fireEvent.input(await screen.findByLabelText('T1 (EUR, WHOLE)'), { target: { value: '38' } });
+    fireEvent.input(screen.getByLabelText('STARTS AT (UTC)'), { target: { value: '2026-12-20T09:00' } });
+    fireEvent.change(screen.getByLabelText('REASON CODE'), { target: { value: 'MARKET_ADJUSTMENT' } });
+    expect((await screen.findByTestId('price-violations', {}, { timeout: 2000 })).textContent).toContain(
+      'margin floor',
+    );
+    const propose = screen.getByRole<HTMLButtonElement>('button', { name: 'Propose…' });
+    expect(propose.disabled).toBe(true); // control: a list that breaks a rule cannot be proposed
+    const asked = calls.filter((c) => c.path.startsWith('/api/v1/admin/pricing/validate?'));
+    expect(asked).toHaveLength(1); // debounced: one ask for the paused input, not one per keystroke
+    expect(asked[0]?.path).toBe(
+      '/api/v1/admin/pricing/validate?catalog=OPTION_C_VAT_INCLUSIVE&t1_eur_cents=3800&t2_eur_cents=7200&t3_eur_cents=9500&effective_from=2026-12-20T09%3A00%3A00.000Z',
+    );
+    expect(screen.getByTestId('price-validation').textContent).toContain('54.21%');
+    violations = [];
+    fireEvent.input(screen.getByLabelText('T1 (EUR, WHOLE)'), { target: { value: '50' } });
+    await screen.findByTestId('price-ok', {}, { timeout: 2000 });
+    expect(screen.getByTestId('price-validation').textContent).toContain('≈95 ₼');
+    fireEvent.click(screen.getByRole('button', { name: 'Propose…' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Propose →' }));
+    await waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true));
+    const body = calls.find((c) => c.method === 'POST')?.body as Record<string, unknown>;
+    expect(body).toMatchObject({
+      catalog: 'OPTION_C_VAT_INCLUSIVE',
+      t1_eur_cents: 5000,
+      t2_eur_cents: 7200,
+      t3_eur_cents: 9500,
+      effective_from: '2026-12-20T09:00:00.000Z',
+      reason_code: 'MARKET_ADJUSTMENT',
+    });
+    expect(String(body['id'])).toMatch(/^[0-9a-f-]{36}$/);
+    // Finance proposes and rejects; it never approves
+    expect(screen.queryByRole('button', { name: 'Approve…' })).toBeNull();
+  });
+
+  it('approve signs the stored row (ms + Z instant); the server’s 24-hour own-proposal rule is shown in words', async () => {
+    const calls = stubApi(
+      {
+        role: 'SUPER_ADMIN',
+        capabilities: ['PRICE_CATALOG_READ', 'PRICE_CATALOG_WORK', 'PRICE_SET_APPROVE', 'PRICE_SET_CANCEL'],
+      },
+      (path, method) => {
+        if (path === '/api/v1/admin/pricing/catalogs')
+          return Response.json({ current: [OPT()], scheduled: [], proposals: [PROPOSAL] });
+        if (path === '/api/v1/admin/pricing/history') return Response.json({ entries: [] });
+        if (path.startsWith('/api/v1/admin/pricing/validate?')) return Response.json(VALID_OK);
+        if (method === 'POST' && path.endsWith('/approve'))
+          return Response.json(
+            {
+              code: 'STATE_CONFLICT',
+              status: 409,
+              title: 'x',
+              detail: 'a proposal you made yourself takes effect at least 24 hours after its approval',
+            },
+            { status: 409 },
+          );
+        return undefined;
+      },
+    );
+    mount('/m6/pricing');
+    fireEvent.click(
+      within(await screen.findByTestId('price-queue')).getByRole('button', { name: 'Approve…' }),
+    );
+    fireEvent.click(await screen.findByRole('button', { name: /Sign with passkey & approve/ }));
+    expect(await screen.findByText(/Own proposal: 24-hour rule/)).toBeTruthy();
+    const options = optionsOf(calls);
+    expect(options?.action_type).toBe('PRICE_SET_APPROVE');
+    expect(options?.payload).toEqual({
+      id: PROPOSAL.id,
+      t1_eur_cents: 5000,
+      t2_eur_cents: 7300,
+      t3_eur_cents: 9600,
+      effective_from: '2026-12-20T09:00:00.000Z',
+    });
+    expect(STEP_UP_ACTIONS.PRICE_SET_APPROVE.payload.safeParse(options?.payload).success).toBe(true);
+    expect((calls.find((c) => c.path.endsWith('/approve'))?.body as { payload: unknown }).payload).toEqual(
+      options?.payload,
+    );
+  });
+
+  it('a read-only role (Ops) sees the lists, no form and no decision (control)', async () => {
+    stubApi({ role: 'OPS_MANAGER', capabilities: ['PRICE_CATALOG_READ'] }, (path) => {
+      if (path === '/api/v1/admin/pricing/catalogs')
+        return Response.json({ current: [OPT()], scheduled: [], proposals: [PROPOSAL] });
+      if (path === '/api/v1/admin/pricing/history') return Response.json({ entries: [] });
+      return undefined;
+    });
+    mount('/m6/pricing');
+    expect(await screen.findByTestId('price-queue')).toBeTruthy();
+    expect(screen.queryByLabelText('T1 (EUR, WHOLE)')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Approve…|Reject…|Withdraw…/ })).toBeNull();
   });
 });
