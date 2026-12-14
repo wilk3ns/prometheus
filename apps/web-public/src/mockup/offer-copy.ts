@@ -1,7 +1,7 @@
 // Founder decision 2026-12-16: the site launches on the FOUNDING BETA catalogue (server default BETA_PRE_VAT). The pricing band keeps the
 // mockup's design (same card, same slots), but NOT the same sizes: the texts differ in length, so the ru card title wraps at 390 px and
 // the band's height shifts between the beta and the BUNDLE_10 wording (flagged for the design review, R4a c3 N-H). The few labels that
-// describe the OFFER follow what the server actually prices (`tier1_kind` of the 3-university cart): Founding Beta wording while the
+// describe the OFFER follow what the server actually prices (its `campaign`, or the legacy `tier1_kind`, of the 3-university cart): Founding Beta wording while the
 // server applies the beta, the mockup's Smart Bundle wording once it applies the 10% bundle. Every figure is a server field filled into a placeholder; nothing here computes money.
 //
 // Placeholders: {azn} = the 3-university cart's `approx_azn`; {t1} {t2} {t3} = `effective_cash_eur_cents` and {u1} {u2} {u3} =

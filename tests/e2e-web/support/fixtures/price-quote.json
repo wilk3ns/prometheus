@@ -2,8 +2,15 @@
   "T1,T2,T3": {
     "catalog": "BETA_PRE_VAT",
     "jurisdiction": "AZ",
-    "tier1_kind": "FOUNDING_BETA",
+    "tier1_kind": "CAMPAIGN",
     "founding_beta_applied": true,
+    "campaign": {
+      "code": "FOUNDING_BETA",
+      "label_key": "campaign.founding_beta",
+      "percent": 30,
+      "ends_at": null,
+      "seat_limited": true
+    },
     "lines": [
       {
         "pricing_tier": "T1",
@@ -38,8 +45,15 @@
   "T2,T2,T3": {
     "catalog": "BETA_PRE_VAT",
     "jurisdiction": "AZ",
-    "tier1_kind": "FOUNDING_BETA",
+    "tier1_kind": "CAMPAIGN",
     "founding_beta_applied": true,
+    "campaign": {
+      "code": "FOUNDING_BETA",
+      "label_key": "campaign.founding_beta",
+      "percent": 30,
+      "ends_at": null,
+      "seat_limited": true
+    },
     "lines": [
       {
         "pricing_tier": "T2",
@@ -74,8 +88,15 @@
   "T2,T2": {
     "catalog": "BETA_PRE_VAT",
     "jurisdiction": "AZ",
-    "tier1_kind": "FOUNDING_BETA",
+    "tier1_kind": "CAMPAIGN",
     "founding_beta_applied": true,
+    "campaign": {
+      "code": "FOUNDING_BETA",
+      "label_key": "campaign.founding_beta",
+      "percent": 30,
+      "ends_at": null,
+      "seat_limited": true
+    },
     "lines": [
       {
         "pricing_tier": "T2",

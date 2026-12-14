@@ -142,6 +142,40 @@ describe('landing price slots and offer labels (GET /public/price-quote)', () =>
     );
   });
 
+  it('ADR-S-T7-23b: a server that sends `campaign` is read by it (new kinds), an older one by the legacy fields; a campaign the page cannot word keeps it prerendered', () => {
+    const withCampaign = (
+      q: LandingQuotes,
+      campaign: PublicPriceQuote['campaign'],
+      tier1_kind?: string,
+    ): LandingQuotes => {
+      const add = (x: PublicPriceQuote | null) =>
+        x === null ? null : { ...x, campaign, ...(tier1_kind === undefined ? {} : { tier1_kind }) };
+      return { units: add(q.units), bundle: add(q.bundle), pair: add(q.pair) };
+    };
+    const beta = { label_key: 'campaign.founding_beta', percent: 30 };
+    // new server: CAMPAIGN + the Founding Beta campaign (founding_beta_applied still sent until R4)
+    expect(offerOf(withCampaign(SEED_BETA_QUOTES, beta, 'CAMPAIGN'))).toBe('FOUNDING_BETA');
+    // new server: no campaign, the bundle
+    expect(offerOf(withCampaign(OPTION_C, null))).toBe('BUNDLE_10');
+    // controls: the page has no wording for a sale, nor for a beta at another percent; the legacy beta flag does not override campaign:null
+    expect(
+      offerOf(withCampaign(SEED_BETA_QUOTES, { label_key: 'campaign.sale', percent: 20 }, 'CAMPAIGN')),
+    ).toBeNull();
+    expect(
+      offerOf(
+        withCampaign(SEED_BETA_QUOTES, { label_key: 'campaign.founding_beta', percent: 25 }, 'CAMPAIGN'),
+      ),
+    ).toBeNull();
+    expect(offerOf(withCampaign(SEED_BETA_QUOTES, null))).toBeNull();
+    mountPage();
+    expect(
+      applyPrices(
+        document,
+        withCampaign(SEED_BETA_QUOTES, { label_key: 'campaign.sale', percent: 20 }, 'CAMPAIGN'),
+      ),
+    ).toBe(0);
+  });
+
   it('mixed or unknown answers rewrite NOTHING (never two catalogues on one page) — failing controls', () => {
     mountPage();
     const before = document.body.innerHTML;

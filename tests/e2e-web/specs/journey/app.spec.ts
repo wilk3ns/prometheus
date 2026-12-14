@@ -261,24 +261,105 @@ for (const locale of LOCALES) {
   }
 }
 
-test('landing price slots come from GET /public/price-quote through the apex edge (same origin, three carts)', async ({
-  page,
-}) => {
-  const asked: string[] = [];
-  page.on('request', (r) => {
-    if (r.url().includes('/api/v1/public/price-quote'))
-      asked.push(decodeURIComponent(new URL(r.url()).search));
+/** One `/public/price-quote` answer, as far as the landing slots read it. */
+interface LandingQuote {
+  readonly tier1_kind: string;
+  readonly founding_beta_applied?: boolean;
+  readonly campaign?: { readonly label_key: string; readonly percent: number } | null;
+  readonly lines: readonly { readonly pricing_tier: string; readonly unit_price_eur_cents: number }[];
+  readonly list_subtotal_eur_cents: number;
+  readonly tier1_discount_eur_cents: number;
+  readonly gross_eur_cents: number;
+}
+
+/** `4500` -> `€45`, `15050` -> `€150.50`: the landing's notation, written out here independently of the page's code. */
+const eurText = (cents: number): string =>
+  cents % 100 === 0 ? `€${String(cents / 100)}` : `€${(cents / 100).toFixed(2)}`;
+
+/** The landing as the server prices it right now: the three carts the page asks for, captured as the page receives them. */
+async function landingWithQuotes(page: Page): Promise<Record<string, LandingQuote>> {
+  const quotes: Record<string, LandingQuote> = {};
+  const asked: Promise<void>[] = [];
+  page.on('response', (r) => {
+    const url = new URL(r.url());
+    if (url.pathname === '/api/v1/public/price-quote')
+      asked.push(
+        r.json().then((body: unknown) => {
+          quotes[url.searchParams.get('tiers') ?? ''] = body as LandingQuote;
+        }),
+      );
   });
   await page.goto(originUrl('public', '/en/'));
-  const slots = page.locator('[data-price]');
-  await expect(slots).toHaveCount(7);
-  // founder decision 2026-12-16: the scratch core prices the Founding Beta catalogue (BETA_PRE_VAT: 45 / 65 / 85 EUR, 30% beta); every
-  // figure and every offer label is rewritten from the server's answer, all at once
+  await expect(page.locator('[data-price]')).toHaveCount(7);
+  await expect.poll(() => Object.keys(quotes).length).toBe(3);
+  await Promise.all(asked);
+  return quotes;
+}
+
+/** The server's offer of a cart: a server that sends `campaign` is read by it, an older one by the legacy fields (ADR-S-T7-23b). */
+const offerOfQuote = (q: LandingQuote): 'beta' | 'campaign' | 'none' =>
+  q.campaign === undefined
+    ? q.tier1_kind === 'FOUNDING_BETA' && q.founding_beta_applied === true
+      ? 'beta'
+      : 'none'
+    : q.campaign === null
+      ? 'none'
+      : q.campaign.label_key === 'campaign.founding_beta' && q.campaign.percent === 30
+        ? 'beta'
+        : 'campaign';
+
+test('landing price slots come from GET /public/price-quote through the apex edge (same origin, three carts): every figure is the server quote, whatever the database has sold', async ({
+  page,
+}) => {
+  const quotes = await landingWithQuotes(page);
+  expect(Object.keys(quotes).sort()).toEqual(['T1,T2,T3', 'T2,T2', 'T2,T2,T3']);
+  const units = quotes['T1,T2,T3'] as LandingQuote;
+  const bundle = quotes['T2,T2,T3'] as LandingQuote;
+  const pair = quotes['T2,T2'] as LandingQuote;
+  const unit = (q: LandingQuote, tier: string) =>
+    q.lines.find((l) => l.pricing_tier === tier)?.unit_price_eur_cents ?? -1;
+  const offers = [offerOfQuote(units), offerOfQuote(bundle), offerOfQuote(pair)];
+  const beta = offers.every((o) => o === 'beta');
+  const smartBundle = bundle.tier1_kind === 'BUNDLE_10' && offers.every((o) => o === 'none');
+  const figures = await page
+    .locator('[data-price]')
+    .evaluateAll((all) =>
+      all.map((el) => [el.getAttribute('data-price'), el.textContent, el.getAttribute('data-price-source')]),
+    );
+  if (beta || smartBundle) {
+    // an offer the page can word: every figure is rewritten from the server's answer, all at once
+    expect(Object.fromEntries(figures.map(([slot, text]) => [slot, text]))).toEqual({
+      'unit:T1': eurText(unit(units, 'T1')),
+      'range:T1:T2': `${eurText(unit(units, 'T1'))}–${eurText(unit(units, 'T2'))}`,
+      'bundle:gross': eurText(bundle.gross_eur_cents),
+      'bundle:line:T3': eurText(unit(bundle, 'T3')),
+      'pair:list': eurText(pair.list_subtotal_eur_cents),
+      'bundle:discount': `−${eurText(bundle.tier1_discount_eur_cents)}`,
+      'unit:T3': eurText(unit(units, 'T3')),
+    });
+    await expect(page.locator('[data-price][data-price-source="server"]')).toHaveCount(7);
+    await expect(page.locator('[data-offer][data-price-source="server"]')).toHaveCount(7);
+    await expect(page.locator('[data-offer="c2Title"]')).toHaveText(beta ? 'Founding Beta' : 'Smart Bundle');
+  } else {
+    // an offer the landing has no wording for (a sale campaign, a mixed answer): nothing is rewritten, never two catalogues on one page
+    await expect(page.locator('[data-price-source="server"]')).toHaveCount(0);
+  }
+});
+
+test('fresh database (the Founding Beta seats unsold): the landing shows the Founding Beta catalogue figures and wording', async ({
+  page,
+}) => {
+  const quotes = await landingWithQuotes(page);
+  test.skip(
+    !Object.values(quotes).every((q) => offerOfQuote(q) === 'beta'),
+    'needs a scratch database whose 50 Founding Beta seats are not sold yet (the server prices the bundle once they are)',
+  );
+  // founder decision 2026-12-16: the scratch core prices the Founding Beta catalogue (BETA_PRE_VAT: 45 / 65 / 85 EUR, 30% beta)
   await expect(page.locator('[data-price][data-price-source="server"]')).toHaveCount(7);
   await expect(page.locator('[data-offer][data-price-source="server"]')).toHaveCount(7);
-  const figures = await slots.evaluateAll((all) =>
-    all.map((el) => [el.getAttribute('data-price'), el.textContent]),
-  );
+  const figures = await page
+    .locator('[data-price]')
+    .evaluateAll((all) => all.map((el) => [el.getAttribute('data-price'), el.textContent]));
   expect(Object.fromEntries(figures)).toEqual({
     'unit:T1': '€45',
     'range:T1:T2': '€45–€65',
@@ -294,7 +375,6 @@ test('landing price slots come from GET /public/price-quote through the apex edg
   const html = await page.content();
   for (const stale of ['€49', '€72', '€95', '€215', '€144']) expect(html, stale).not.toContain(stale);
   await expect(page.locator('.control-desc[data-price-source="server"]')).toHaveCount(1);
-  expect(asked.sort()).toEqual(['?tiers=T1,T2,T3', '?tiers=T2,T2', '?tiers=T2,T2,T3']);
 });
 
 test('EU-27 residence: the polite refusal (COPY-U1), nothing recorded, answers can be changed', async ({

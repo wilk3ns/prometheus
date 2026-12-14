@@ -14,7 +14,9 @@ import { apiPath, createApiClient, type ApiClient } from '@prometheus/api-client
  *   bundle:discount  the discount row              <- tiers=T2,T2,T3 tier1_discount_eur_cents (shown as −€…)
  * Offer labels (`data-offer` with `data-offer-beta` / `data-offer-bundle` templates from mockup/offer-copy.ts; founder decision
  * 2026-12-16): the centre card's title, AZN line and discount row, the section sub-line and the two side feet describe the offer the
- * SERVER applied: FOUNDING_BETA (+ founding_beta_applied) -> the Founding Beta wording; BUNDLE_10 -> the mockup's Smart Bundle wording.
+ * SERVER applied (ADR-S-T7-23b: its `campaign`, or from a server before R1 the legacy tier1_kind FOUNDING_BETA + founding_beta_applied):
+ * the Founding Beta campaign at finance/02's 30% -> the Founding Beta wording; no campaign and BUNDLE_10 -> the mockup's Smart Bundle
+ * wording. Any other campaign (`campaign.sale`: no landing copy in marketing/04 yet, UPSTREAM) or percent keeps the prerendered page.
  *   {azn} <- tiers=T2,T2,T3 approx_azn; {t1} {t2} {t3} <- tiers=T1,T2,T3 lines[*].effective_cash_eur_cents; {u1} {u2} {u3} <- tiers=T1,T2,T3
  *   lines[*].unit_price_eur_cents (the footnote's list prices).
  * All or nothing: the page is rewritten only when the three carts agree on one offer; any failure (offline, 422, 429, an unexpected
@@ -26,7 +28,10 @@ import { apiPath, createApiClient, type ApiClient } from '@prometheus/api-client
 /** The `GET /public/price-quote` answer, as far as the landing reads it (apps/core commerce `PublicPriceQuote`; no contracts schema). */
 export interface PublicPriceQuote {
   readonly tier1_kind: string;
+  /** Legacy (dropped at R4): read only when the server sends no `campaign`. */
   readonly founding_beta_applied?: boolean;
+  /** ADR-S-T7-23b: the campaign discounting this cart (null: none); absent from a server before R1. Never a seat count. */
+  readonly campaign?: { readonly label_key: string; readonly percent: number } | null;
   readonly lines: readonly {
     readonly pricing_tier: 'T1' | 'T2' | 'T3';
     readonly unit_price_eur_cents: number;
@@ -48,6 +53,9 @@ export interface LandingQuotes {
 }
 
 export type OfferKind = 'FOUNDING_BETA' | 'BUNDLE_10';
+
+/** The Founding Beta rate the landing's Beta wording states (finance/02 §3.2). */
+export const BETA_PERCENT = 30;
 
 export const FIGURE_SLOTS = [
   'unit:T1',
@@ -82,12 +90,20 @@ function effective(quote: PublicPriceQuote, tier: 'T1' | 'T2' | 'T3'): number | 
 export function offerOf(quotes: LandingQuotes): OfferKind | null {
   const { units, bundle, pair } = quotes;
   if (units === null || bundle === null || pair === null) return null;
+  // the Founding Beta wording states finance/02's 30%: a beta campaign at another percent is an offer this page cannot word
   const beta = (q: PublicPriceQuote): boolean =>
-    q.tier1_kind === 'FOUNDING_BETA' && q.founding_beta_applied === true;
+    q.campaign === undefined
+      ? q.tier1_kind === 'FOUNDING_BETA' && q.founding_beta_applied === true
+      : q.campaign !== null &&
+        q.campaign.label_key === 'campaign.founding_beta' &&
+        q.campaign.percent === BETA_PERCENT;
   if (beta(units) && beta(bundle) && beta(pair)) return 'FOUNDING_BETA';
-  const noBeta = (q: PublicPriceQuote): boolean =>
-    q.tier1_kind !== 'FOUNDING_BETA' && q.founding_beta_applied !== true;
-  if (bundle.tier1_kind === 'BUNDLE_10' && noBeta(units) && noBeta(pair)) return 'BUNDLE_10';
+  const noCampaign = (q: PublicPriceQuote): boolean =>
+    q.campaign === undefined
+      ? q.tier1_kind !== 'FOUNDING_BETA' && q.tier1_kind !== 'CAMPAIGN' && q.founding_beta_applied !== true
+      : q.campaign === null;
+  if (bundle.tier1_kind === 'BUNDLE_10' && noCampaign(bundle) && noCampaign(units) && noCampaign(pair))
+    return 'BUNDLE_10';
   return null;
 }
 
