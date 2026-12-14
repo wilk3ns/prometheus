@@ -81,6 +81,8 @@ export interface Applicant360Facts {
     readonly mime: string;
     readonly sizeBytes: number;
     readonly createdAt: Date;
+    /** GDPR Art. 9 health data (decided by the requirements registry): only the roles of the Art. 9 row policy may act on it. */
+    readonly art9: boolean;
   }>;
   readonly thread: {
     readonly humanTakeoverActive: boolean;

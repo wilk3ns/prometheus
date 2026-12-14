@@ -1,3 +1,4 @@
+import { isHealthHandling, registryHandlingOf } from '../../requirements/index.js';
 import { toKysely, type TxScope } from '@prometheus/db';
 import type { Applicant360Facts, Applicant360ReadPort } from '../app/resolution-ports.js';
 
@@ -142,6 +143,7 @@ export class KyselyApplicant360Reader implements Applicant360ReadPort {
         mime: d.mime,
         sizeBytes: Number(d.size_bytes),
         createdAt: d.created_at,
+        art9: isHealthHandling(registryHandlingOf(d.document_type)),
       })),
       thread:
         thread === undefined

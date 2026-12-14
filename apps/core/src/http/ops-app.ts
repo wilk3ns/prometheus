@@ -179,7 +179,7 @@ export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
       promos: new PromoMintService(deps.money.promos),
       orderOps: new OrderOpsService(deps.money.orders, deps.money.mail),
       settlements: new SettlementResolveService(deps.money.settlements),
-      applicant360: new Applicant360Service(deps.resolution.view),
+      applicant360: new Applicant360Service(deps.resolution.view, () => new Date()),
       breakGlass: new BreakGlassService(deps.grants, deps.ids),
       documentView: new DocumentBreakGlassService(
         deps.resolution.documents,
