@@ -9,9 +9,21 @@ import { describe, expect, it } from 'vitest';
  * The campaign CODE `'FOUNDING_BETA'` and its label key `campaign.founding_beta` are data, not identifiers, and stay allowed.
  */
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
-/** The server-side roots; the web apps join this list once their fallbacks are removed (vanta's tranche). */
-const ROOTS = ['apps/core', 'packages/contracts/src', 'packages/config/src', 'packages/db/src', 'scripts'];
-const SKIP_DIRS = new Set(['node_modules', 'dist', 'dist-probe', 'test-results', '.turbo']);
+/** Every place that could name the old representation: the server, the contracts, and the web apps and their clients and journeys (swept in R4). */
+const ROOTS = [
+  'apps/core',
+  'apps/web-app',
+  'apps/web-ops',
+  'apps/web-public',
+  'packages/contracts/src',
+  'packages/config/src',
+  'packages/db/src',
+  'packages/api-client',
+  'packages/ui-tokens',
+  'scripts',
+  'tests/e2e-web',
+];
+const SKIP_DIRS = new Set(['node_modules', 'dist', 'dist-probe', 'test-results', '.turbo', '.astro']);
 const FORBIDDEN =
   /founding_beta_applied|foundingBeta\w*|FOUNDING_BETA_(?:PCT|ORDER_LIMIT)|BETA_SEAT_CAP|BLOCKED_BY_FOUNDING_BETA|paidBetaOrdersCount|settledBetaSeats|idx_order_beta_active/;
 /** The tooling and tests that PROVE the old representation is gone (they name it to refuse, drop or migrate it). */
@@ -24,6 +36,8 @@ const ALLOWED = new Set([
   'apps/core/test/pricing-waterfall.test.ts',
   // maps the new spelling to the one the golden file was recorded under (R0, before the refactor), so the parity compares like with like
   'apps/core/test/fixtures/price-parity-normal.ts',
+  // the generator of that golden: its comment names the pre-campaign parameters it must be run against
+  'apps/core/test/fixtures/gen-price-parity-golden.mts',
   'apps/core/test/public-quote-campaign.test.ts',
   'apps/core/test/fitness/t7-campaign-identifiers.test.ts',
 ]);
@@ -33,7 +47,7 @@ const walk = (dir: string, out: string[] = []): string[] => {
     if (SKIP_DIRS.has(name)) continue;
     const p = join(dir, name);
     if (statSync(p).isDirectory()) walk(p, out);
-    else if (/\.(ts|tsx|mjs|js|json)$/.test(name)) out.push(p);
+    else if (/\.(ts|tsx|mts|mjs|js|json|astro)$/.test(name)) out.push(p);
   }
   return out;
 };
