@@ -7,9 +7,9 @@
 //     states) next to one still resolving (its studio waiting state, polled); axe, no overflow, no Ember, under the auto-guard (zero storage,
 //     only the session cookie, nothing off-origin, no undeclared CSP report);
 //   - keyboard-only upload: Tab to a row's picker, Enter opens the chooser; a wrong type is refused client-side with the COPY-U1 text and
-//     nothing is sent; a synthetic PDF takes the real `POST /documents/upload-url` (201, slot / size / mime asserted); the PUT to the
-//     presigned object-store URL is refused by the LOCAL edge CSP (its app. matrix has no upload origin: declared, the builder flag), the
-//     row says so and offers Retry (keyboard);
+//     nothing is sent; a synthetic PDF takes the real pipeline (R4c M-26): `POST /documents/upload-url` (201, slot / size / mime asserted),
+//     the browser PUT to the presigned local object store, `POST /documents/:id/confirm` (202, the hash), the doc-sandbox verdict
+//     (REJECTED: the bytes are not a PDF) with its COPY-U1 issue text;
 //   - `#t=` deep link: the fragment is gone from the address bar on load, the token is redeemed exactly once with the real route (an unknown
 //     token -> NOT_FOUND -> the studio notice), a signed-out entry keeps the token through the e-mail sign-in and lands on its page;
 //   - mockup comparison (1440 / 390): bands, pixel diff and interaction parity of the Applications view, kept as app-applications-* pairs.
@@ -42,7 +42,7 @@ const HERE = import.meta.dirname;
 const ROOT = join(HERE, '../../../..');
 const FONT_ASSETS = join(ROOT, 'apps/web-public/dist/client/_astro');
 const SHOTS = 'test-results/applications-journey';
-/** The local object store the presigned URLs name (scripts/env.mjs S3_ENDPOINT); never reached from the browser here. */
+/** The local object store the presigned URLs name (scripts/env.mjs S3_ENDPOINT); the browser PUTs to it (local CSP + MinIO CORS). */
 const BLOB = /^http:\/\/localhost:9000\//;
 
 test.use({ appSession: HOST.app });
@@ -130,9 +130,8 @@ for (const locale of LOCALES) {
     test(`workspace ${locale} @ ${String(width)}: timeline, phases, COPY-U1 health line, resolving card, keyboard upload to the boundary`, async ({
       page,
       axe,
-      expectCspViolation,
     }) => {
-      test.setTimeout(180_000);
+      test.setTimeout(240_000);
       await page.setViewportSize({ width, height: 900 });
       const student = await seedPaidStudent({ locale, programs: 2, resolved: 1 });
       const resolved = student.applications.find((a) => a['status'] === 'COLLECTING_DOCS');
@@ -175,8 +174,13 @@ for (const locale of LOCALES) {
         copyString(locale, 'doc.issue.invalid_format_or_corrupt'),
       );
 
-      // a synthetic PDF: the real upload-url, then the PUT refused at the LOCAL edge's CSP (declared: no upload origin in its matrix)
-      expectCspViolation('connect-src', BLOB);
+      // R4c M-26: a synthetic PDF through the REAL pipeline (the local edge's app. CSP and MinIO CORS name the local object store, builder
+      // c24483b): upload-url -> the browser PUT to the presigned URL -> confirm (same hash) -> the doc-sandbox verdict, read until it lands.
+      // The bytes are not a real PDF: the sandbox rejects them, and the row says why in the COPY-U1 text. No CSP refusal is declared.
+      const put = page.waitForResponse((r) => BLOB.test(r.url()) && r.request().method() === 'PUT');
+      const confirmed = page.waitForResponse((r) =>
+        /\/api\/v1\/documents\/[^/]+\/confirm$/.test(new URL(r.url()).pathname),
+      );
       const slotted = page.waitForResponse(
         (r) => new URL(r.url()).pathname === '/api/v1/documents/upload-url',
       );
@@ -195,8 +199,16 @@ for (const locale of LOCALES) {
       const slot = (await answer.json()) as { upload_url: string; method: string };
       expect(slot.method).toBe('PUT');
       expect(slot.upload_url).toMatch(BLOB);
-      await expect(row.locator('.app-issue.is-crimson')).toBeVisible({ timeout: 15_000 });
-      await expect(row.locator('.app-issue .text-action-btn')).toBeVisible();
+      expect((await put).status()).toBeLessThan(300);
+      const confirm = await confirmed;
+      expect(confirm.status()).toBe(202);
+      expect(JSON.parse(confirm.request().postData() ?? '{}')).toEqual({
+        sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+      });
+      await expect(row.locator('.app-issue.is-crimson')).toContainText(
+        copyString(locale, 'doc.issue.invalid_format_or_corrupt'),
+        { timeout: 90_000 },
+      );
       await page.screenshot({ path: `${SHOTS}/upload-boundary-${locale}-${String(width)}.png` });
     });
   }

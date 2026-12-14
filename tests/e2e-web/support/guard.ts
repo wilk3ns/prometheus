@@ -5,6 +5,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import { test as base, expect, type Frame, type Page } from '@playwright/test';
 import { NO_CLIENT_STATE, installStorageTrap, unloadAndReadClientState } from './client-state.ts';
+import { DOMAIN, LOCAL_BLOB_ORIGIN } from '../../../deploy/edge/matrix.mjs';
 import {
   judgeAppSessionCookies,
   judgeCookies,
@@ -117,6 +118,9 @@ export function watchRequests(
       frame = frame.parentFrame()
     )
       chain.push(frame.url());
+    // R4c M-26: the ONE off-origin call the student app makes on the local stack, the document PUT to the local object store's quarantine
+    // bucket (deploy/edge LOCAL_BLOB_ORIGIN, the local app. CSP's only extra connect-src); any other method, path or page still fails
+    if (localUploadPut(origin, target, request.method(), chain)) return;
     if (!offOriginAllowed(vendorProfile, target, chain)) problems.push(`off-origin request: ${target}`);
   });
   return {
@@ -272,3 +276,20 @@ export const test = base.extend<
 });
 
 export { expect };
+
+/** The local stack's document PUT (and its CORS preflight) from the app. page's main frame to the local object store's quarantine. */
+export function localUploadPut(
+  pageOrigin: string | undefined,
+  target: string,
+  method: string,
+  frameChain: readonly string[],
+): boolean {
+  if (pageOrigin === undefined || frameChain.length > 0) return false;
+  if (new URL(pageOrigin).hostname !== `app.${DOMAIN.local}`) return false;
+  const url = new URL(target);
+  return (
+    url.origin === LOCAL_BLOB_ORIGIN &&
+    url.pathname.startsWith('/quarantine/') &&
+    (method === 'PUT' || method === 'OPTIONS')
+  );
+}
