@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { Database } from '@prometheus/db';
 import { ApiError } from '@prometheus/contracts';
@@ -106,6 +107,95 @@ export function quoteDevRoutes(db: Database): RouteSpec[] {
           .executeTakeFirst();
         if (res.numUpdatedRows === 0n) throw new ApiError('NOT_FOUND');
         return c.json({ expired: true });
+      },
+    },
+  ];
+}
+
+/** A HEALTH_ART9 slot of the requirement registry that a local journey can upload to (pre-arrival). */
+const HEALTH_LINE_CODE = 'MEDICAL_CERTIFICATE';
+
+const FailNextCreates = z.strictObject({
+  count: z.number().int().min(1).max(10),
+  /** `unknown`: the vendor never answers usefully (5xx / timeout): the order stays open CONFIRMING. `refused`: a definite 4xx: the order closes. */
+  kind: z.enum(['unknown', 'refused']),
+});
+
+/**
+ * LOCAL ONLY (same registration gate; wired by `server.ts`, never imported by the production composition): scripts the stripe-fake's NEXT PaymentIntent creates from an out-of-process
+ * journey (`POST /api/v1/dev/stripe/fail-next-creates {count, kind}`), so a browser can walk the unknown-outcome ("being confirmed") and the definite-refusal paths. Nothing is
+ * skipped: the order service, the minter and the confirmation sweep run exactly as in production, only the vendor's answer is scripted.
+ */
+export function stripeFaultDevRoutes(fake: StripeFake): RouteSpec[] {
+  return [
+    {
+      method: 'POST',
+      path: '/api/v1/dev/stripe/fail-next-creates',
+      audience: 'public',
+      handler: async (c) => {
+        const body = await readBody(c, FailNextCreates);
+        if (body.kind === 'unknown') fake.failNextCreates(body.count);
+        else fake.refuseNextCreates(body.count);
+        return c.json({ scripted: body.count, kind: body.kind });
+      },
+    },
+  ];
+}
+
+/**
+ * LOCAL ONLY (same registration gate): no golden fixture has a PRE-ARRIVAL health line (WUT's `OCCUPATIONAL_MEDICAL_EXAM` is presented on arrival, so it is IN_PERSON and takes no upload), so
+ * the GDPR Art. 9 consent upload could not be walked in a browser. `POST /api/v1/dev/applications/:id/health-line` adds a `MEDICAL_CERTIFICATE` line (a HEALTH_ART9 slot of the requirement
+ * registry, phase SUBMISSION, mandatory) to ONE application of a local database, through the ordinary tables the blueprint writes: the upload gate, the consent binding and the
+ * health handling then run unchanged. It is idempotent (a second call returns the same line) and touches no vault fixture.
+ */
+export function healthLineDevRoutes(db: Database): RouteSpec[] {
+  return [
+    {
+      method: 'POST',
+      path: '/api/v1/dev/applications/:id/health-line',
+      audience: 'public',
+      handler: async (c) => {
+        const id = c.req.param('id');
+        if (id === undefined || !z.uuid().safeParse(id).success) throw new ApiError('NOT_FOUND');
+        const line = await db.transaction().execute(async (trx) => {
+          const app = await trx
+            .selectFrom('apps.application')
+            .select(['applicant_id'])
+            .where('id', '=', id)
+            .executeTakeFirst();
+          if (app === undefined) throw new ApiError('NOT_FOUND');
+          const group = await trx
+            .insertInto('apps.slot_group')
+            .values({ id: randomUUID(), applicant_id: app.applicant_id, requirement_code: HEALTH_LINE_CODE })
+            .onConflict((oc) =>
+              oc.columns(['applicant_id', 'requirement_code']).doUpdateSet({ updated_at: new Date() }),
+            )
+            .returning(['id'])
+            .executeTakeFirstOrThrow();
+          const item = await trx
+            .insertInto('apps.checklist_item')
+            .values({
+              id: randomUUID(),
+              application_id: id,
+              slot_group_id: group.id,
+              requirement_code: HEALTH_LINE_CODE,
+              is_mandatory: true,
+              phase: 'SUBMISSION',
+            })
+            .onConflict((oc) =>
+              oc.columns(['application_id', 'requirement_code']).doUpdateSet({ updated_at: new Date() }),
+            )
+            .returning(['id', 'requirement_code', 'phase', 'status'])
+            .executeTakeFirstOrThrow();
+          return { ...item, slot_group_id: group.id };
+        });
+        return c.json({
+          checklist_item_id: line.id,
+          slot_group_id: line.slot_group_id,
+          requirement_code: line.requirement_code,
+          phase: line.phase,
+          status: line.status,
+        });
       },
     },
   ];
