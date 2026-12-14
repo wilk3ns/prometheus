@@ -9,7 +9,8 @@ const NONE: ReadonlySet<string> = new Set();
  * ops-api decides what is allowed, on every request.
  */
 export function useMe(): { readonly me: MeView | undefined; readonly caps: ReadonlySet<string> } {
-  const { data } = useQuery(meQuery);
+  // read-only: the shell is the one observer that fetches GET /me (a header on the public enrolment page must not ask for a session)
+  const { data } = useQuery({ ...meQuery, enabled: false });
   const caps = useMemo(() => (data === undefined ? NONE : new Set(data.capabilities)), [data]);
   return { me: data, caps };
 }

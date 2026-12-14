@@ -1,0 +1,297 @@
+// ENG-T7 M-C1: the back-office (ops.) through the REAL local stack: the Caddy edge serving apps/web-ops/dist, the built ops-api
+// (apps/core/dist/ops-server.js) on a scratch database, admins and passkeys created ONLY by the provisioning CLI (support/ops-stack.ts), the
+// passkey made in Chromium's CDP virtual authenticator by the app's own enrolment page, and every sign-in a real WebAuthn ceremony.
+//   per role (the five docs/08 roles, default capability sets): enrol -> sign in -> the role's rail -> a route its role lacks (the page's 403
+//   or the server's 403) -> the module it lands on, axe, 1440/1024, no overflow, <= 1 Ember per viewport -> sign out; under the auto-guard
+//   (zero storage, only __Host-ops_session, nothing off-origin, no CSP report);
+//   SUPER_ADMIN also: a safe-slot experiment started through the audit modal; a session that ends server-side returns to the sign-in card;
+//   keyboard: the waterfall drawer opens and closes by keyboard and gives focus back;
+//   mockup comparison @ 1440: header, rail and ribbon bands and pixels vs vault mockup/intelligence.html, kept as ops-* pairs.
+//   needs: playwright.journey.config.ts project ops-journey (its header), JOURNEY_PG_DATABASE=<scratch *_it>, PROMETHEUS_VAULT_DIR.
+import type { Page } from '@playwright/test';
+import { join } from 'node:path';
+import { HOST, originUrl } from '../../support/edge.ts';
+import { expect, test } from '../../support/guard.ts';
+import { countPrimaryCtasPerViewport, overflowX } from '../../support/layout.ts';
+import {
+  OUT,
+  keep,
+  mockupPage,
+  pixelDiff,
+  serveMockup,
+  settle,
+  unionBox,
+} from '../../support/mockup-compare.ts';
+import { createAdmin, enrollStart } from '../../support/ops-stack.ts';
+
+const ROOT = join(import.meta.dirname, '../../../..');
+const VAULT = process.env['PROMETHEUS_VAULT_DIR'];
+const ops = (path: string): string => originUrl('ops', path);
+const RUN = Date.now().toString(36);
+
+type Role = 'SUPER_ADMIN' | 'OPS_MANAGER' | 'WIKI_EDITOR' | 'STUDENT_SUPPORT' | 'FINANCE_ANALYST';
+
+/** What each role's rail offers (docs/08 section 2 defaults as seeded by ops.role_permission), the module `/` lands on, and one refusal. */
+const ROLES: Readonly<
+  Record<
+    Role,
+    {
+      readonly rail: readonly string[];
+      readonly lands: '/m7' | '/m8';
+      readonly forbiddenPage?: '/m8';
+      readonly forbiddenApi: string;
+    }
+  >
+> = {
+  SUPER_ADMIN: {
+    rail: ['01', '02', '03', '04', '05', '06', '07', '08'],
+    lands: '/m7',
+    forbiddenApi: '/api/v1/admin/observatory/export-raw',
+  },
+  OPS_MANAGER: {
+    rail: ['01', '02', '03', '04', '05', '06', '07', '08'],
+    lands: '/m7',
+    forbiddenApi: '/api/v1/admin/role-permissions',
+  },
+  WIKI_EDITOR: {
+    rail: ['01', '02', '04', '07'],
+    lands: '/m7',
+    forbiddenPage: '/m8',
+    forbiddenApi: '/api/v1/admin/observatory/waterfall?days=14',
+  },
+  STUDENT_SUPPORT: {
+    rail: ['01', '02', '03', '05', '07', '08'],
+    lands: '/m7',
+    forbiddenApi: '/api/v1/admin/role-permissions',
+  },
+  FINANCE_ANALYST: { rail: ['02', '06', '07', '08'], lands: '/m7', forbiddenApi: '/api/v1/admin/applicants' },
+};
+
+test.use({ appSession: HOST.ops });
+test.describe.configure({ mode: 'serial' });
+// one client address per test: the ops-api throttles the login ceremony per IP (CLIENT_IP_HEADER=cf-connecting-ip on the local stack)
+test.beforeEach(async ({ context }) => {
+  const octet = (): string => String(1 + Math.floor(Math.random() * 254));
+  await context.setExtraHTTPHeaders({ 'cf-connecting-ip': `10.${octet()}.${octet()}.${octet()}` });
+});
+
+/** A CDP virtual authenticator (internal, resident keys, user verification): the operator's platform passkey. */
+async function addAuthenticator(page: Page): Promise<void> {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  await cdp.send('WebAuthn.addVirtualAuthenticator', {
+    options: {
+      protocol: 'ctap2',
+      transport: 'internal',
+      hasResidentKey: true,
+      hasUserVerification: true,
+      isUserVerified: true,
+      automaticPresenceSimulation: true,
+    },
+  });
+}
+
+/** Seeds an admin of `role` with the CLI and enrols its passkey through the app's /enrol page. */
+async function enrolAdmin(page: Page, role: Role, tag = 'nav'): Promise<void> {
+  const email = `journey-${role.toLowerCase()}-${tag}-${RUN}@ops.example.test`;
+  createAdmin(email, role);
+  const start = enrollStart(email);
+  await page.goto(ops('/enrol'));
+  await page.getByLabel('CREATION OPTIONS (STATE FILE)').fill(start.text);
+  await page.getByRole('button', { name: 'Create passkey →' }).click();
+  const response = page.getByLabel('REGISTRATION RESPONSE (FOR enroll-finish)');
+  await expect(response).toBeVisible();
+  start.finish(await response.inputValue());
+}
+
+/** Before a session the shell's first GET /me is the 401 that shows the sign-in card: declared, not swallowed. */
+async function signIn(page: Page, expectHttpError: (status: number, target: RegExp) => void): Promise<void> {
+  expectHttpError(401, /\/api\/v1\/admin\/me$/);
+  await page.goto(ops('/'));
+  await page.getByRole('button', { name: 'Sign in with passkey →' }).click();
+  await expect(page.getByRole('complementary', { name: 'Backoffice Modules' })).toBeVisible();
+}
+
+async function railNumbers(page: Page): Promise<string[]> {
+  return page.getByRole('complementary', { name: 'Backoffice Modules' }).locator('.rail-num').allInnerTexts();
+}
+
+async function gates(page: Page, axe: (page: Page) => Promise<void>): Promise<void> {
+  for (const width of [1440, 1024]) {
+    await page.setViewportSize({ width, height: 900 });
+    expect(await overflowX(page), `no horizontal overflow @${String(width)}`).toBeLessThanOrEqual(0);
+    expect(
+      Math.max(...(await countPrimaryCtasPerViewport(page))),
+      `<= 1 Ember @${String(width)}`,
+    ).toBeLessThanOrEqual(1);
+    await axe(page);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+}
+
+for (const role of Object.keys(ROLES) as Role[]) {
+  test(`${role}: enrol, passkey sign-in, role rail, refusal, module gates, sign out`, async ({
+    page,
+    axe,
+    expectHttpError,
+  }) => {
+    const expected = ROLES[role];
+    await addAuthenticator(page);
+    await enrolAdmin(page, role);
+    await signIn(page, expectHttpError);
+    await expect(page).toHaveURL(ops(expected.lands));
+    await expect(page.locator('.studio-header')).toContainText(`${role} · WEBAUTHN`);
+    expect(await railNumbers(page)).toEqual(expected.rail);
+    // the Looking Glass with the role's own disclosure: FULL roles see the stream, every other role is told it is restricted (lock L8)
+    await expect(page.getByRole('heading', { level: 1, name: 'Experience Looking Glass' })).toBeVisible();
+    const full = role === 'SUPER_ADMIN' || role === 'OPS_MANAGER';
+    await expect(page.locator('.meta-pill').first()).toContainText(full ? 'FULL' : 'K5');
+    if (full) await expect(page.locator('#m7TriageList')).toBeVisible();
+    else await expect(page.getByTestId('restricted')).toBeVisible();
+    await gates(page, axe);
+
+    // the server is the authority: a route outside the role is refused whatever the client offers
+    const refused = await page.request.get(ops(expected.forbiddenApi));
+    expect(refused.status()).toBe(403);
+    if (expected.forbiddenPage !== undefined) {
+      await page.goto(ops(expected.forbiddenPage));
+      await expect(page.getByTestId('forbidden')).toBeVisible();
+      await axe(page);
+    } else if (expected.rail.includes('08')) {
+      await page.getByRole('link', { name: /Attention Observatory/ }).click();
+      await expect(page.getByRole('heading', { level: 1, name: 'Attention Observatory' })).toBeVisible();
+      await expect(page.locator('#waterfallList .wf-row')).toHaveCount(9);
+      await gates(page, axe);
+    }
+
+    // a stub module of the rail says where it stands (the mockup's context toast), it opens no empty page
+    if (expected.rail.includes('02')) {
+      await page.getByRole('button', { name: /AI Telemetry/ }).click();
+      await expect(page.locator('.toast-item')).toContainText('ships in a later part');
+    }
+
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    await expect(page.getByRole('button', { name: 'Sign in with passkey →' })).toBeVisible();
+    await expect(page.getByText('You are signed out.')).toBeVisible();
+    expect((await page.context().cookies()).filter((c) => c.name === '__Host-ops_session')).toEqual([]);
+  });
+}
+
+test('SUPER_ADMIN: an experiment started through the audit modal, keyboard drawer, a session that ends server-side', async ({
+  page,
+  axe,
+  expectHttpError,
+}) => {
+  await addAuthenticator(page);
+  await enrolAdmin(page, 'SUPER_ADMIN', 'exp');
+  await signIn(page, expectHttpError);
+  // a DRAFT experiment through the real route (the mockup draws no create form; its Zone 5 card and audit modal start it)
+  const key = `journey_${RUN}`;
+  const created = await page.request.post(ops('/api/v1/admin/observatory/experiments'), {
+    headers: { origin: ops('').replace(/\/$/, '') },
+    data: {
+      experiment_key: key,
+      slot_key: 'landing.journey_hero',
+      variants: ['control', 'b'],
+      traffic_pct: 0,
+    },
+  });
+  expect(created.status()).toBe(201);
+  await page.getByRole('link', { name: /Attention Observatory/ }).click();
+  const card = page.locator('.exp-card', { hasText: key });
+  await expect(card).toContainText('DRAFT');
+  await card.getByRole('button', { name: 'Start…' }).click();
+  const modal = page.getByRole('dialog', { name: `Start ${key}` });
+  await expect(modal).toBeVisible();
+  await expect(page.getByLabel('TRAFFIC % (0–100)')).toBeFocused();
+  await axe(page);
+  await page.getByLabel('TRAFFIC % (0–100)').fill('20');
+  await modal.getByRole('button', { name: 'Confirm & Apply →' }).click();
+  await expect(card).toContainText('RUNNING · 20% TRAFFIC');
+  await expect(modal).toBeHidden();
+  // focus returns to the card's control, which now reads Change / Stop with the server's answer
+  await expect(card.getByRole('button', { name: 'Change / Stop…' })).toBeFocused();
+  await expect(page.locator('.toast-item')).toContainText('admin_audit_log');
+  // the rail badge counts the RUNNING experiments the server lists (the scratch database may hold earlier runs' too)
+  const running = await page.locator('.exp-card', { hasText: 'RUNNING ·' }).count();
+  await expect(page.locator('.rail-badge')).toHaveText(`${String(running)} EXP`);
+
+  // keyboard: the first waterfall step opens its drawer with Enter, Escape closes it and focus returns to the row
+  const firstRow = page.locator('#waterfallList .wf-row').first();
+  await firstRow.focus();
+  await page.keyboard.press('Enter');
+  const drawer = page.getByRole('dialog', { name: 'Landed >10s (engaged)' });
+  await expect(drawer).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Close drawer (Escape)' })).toBeFocused();
+  await axe(page);
+  await page.keyboard.press('Escape');
+  await expect(drawer).toBeHidden();
+  await expect(firstRow).toBeFocused();
+
+  // the session ends on the server's side (as after 30 idle minutes): the next read is a 401 and the card says why
+  // the 30-day window asks three reads at once: each is refused, the first one ends the session view
+  for (const read of [/waterfall\?days=60$/, /killers\?days=30$/, /dual-buyer\?days=30$/])
+    expectHttpError(401, read);
+  await page.context().clearCookies();
+  await page.getByRole('button', { name: '30d' }).click();
+  await expect(page.getByRole('button', { name: 'Sign in with passkey →' })).toBeVisible();
+  await expect(page.getByText(/Your session ended/)).toBeVisible();
+});
+
+test('mockup comparison @1440: header, rail and ribbon bands vs vault mockup/intelligence.html', async ({
+  page,
+  browser,
+  expectHttpError,
+}) => {
+  test.skip(VAULT === undefined, 'needs PROMETHEUS_VAULT_DIR');
+  await addAuthenticator(page);
+  await enrolAdmin(page, 'SUPER_ADMIN', 'cmp');
+  await signIn(page, expectHttpError);
+  await page.getByRole('link', { name: /Attention Observatory/ }).click();
+  await expect(page.locator('#waterfallList .wf-row')).toHaveCount(9);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await settle(page);
+
+  const server = await serveMockup(7191, join(ROOT, 'apps/web-public/dist/client/_astro'), [
+    ['/mockup/', join(VAULT ?? '', 'mockup')],
+  ]);
+  try {
+    const mock = await mockupPage(browser, 1440, 'http://127.0.0.1:7191/__fonts.css');
+    await mock.goto('http://127.0.0.1:7191/mockup/intelligence.html');
+    await settle(mock);
+    const bands = [
+      '.studio-header',
+      '.cockpit-rail',
+      '.filter-ribbon',
+      '.module-head',
+      '.pulse-slab',
+    ] as const;
+    const report: Record<string, { build: number | null; mockup: number | null }> = {};
+    for (const sel of bands) {
+      const [a, b] = [await unionBox(page, [sel]), await unionBox(mock, [sel])];
+      report[sel] = { build: a?.height ?? null, mockup: b?.height ?? null };
+    }
+    const rail = await Promise.all(
+      [page, mock].map((p) => p.locator('.cockpit-rail').evaluate((el) => el.getBoundingClientRect().width)),
+    );
+    test
+      .info()
+      .annotations.push({ type: 'bands', description: JSON.stringify({ ...report, railWidth: rail }) });
+    expect(report['.studio-header']?.build).toBe(report['.studio-header']?.mockup);
+    expect(report['.filter-ribbon']?.build).toBe(report['.filter-ribbon']?.mockup);
+    expect(rail[0]).toBe(rail[1]);
+
+    // the header band, pixel for pixel (the mode switcher and language group are the documented differences)
+    const clip = { x: 0, y: 0, width: 1440, height: report['.studio-header']?.build ?? 57 };
+    const [a, b] = [await page.screenshot({ clip }), await mock.screenshot({ clip })];
+    const diff = await pixelDiff(browser, a, b);
+    test.info().annotations.push({ type: 'header pixel diff %', description: String(diff.percent) });
+    const shot = async (p: Page, name: string) => p.screenshot({ path: join(OUT, name), fullPage: false });
+    await shot(page, 'ops-m8-build-1440.png');
+    await shot(mock, 'ops-m8-mockup-1440.png');
+    keep('ops', 'ops-m8-build-1440.png', 'ops-m8-mockup-1440.png');
+    await mock.context().close();
+  } finally {
+    server.close();
+  }
+});

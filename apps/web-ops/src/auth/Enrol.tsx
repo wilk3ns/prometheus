@@ -1,4 +1,8 @@
-import { startRegistration, type PublicKeyCredentialCreationOptionsJSON } from '@simplewebauthn/browser';
+import {
+  startRegistration,
+  type PublicKeyCredentialCreationOptionsJSON,
+  type RegistrationResponseJSON,
+} from '@simplewebauthn/browser';
 import { useState } from 'preact/hooks';
 import styles from './auth.module.css';
 import { isCeremonyAbort } from './webauthn';
@@ -31,6 +35,28 @@ export function parseCreationOptions(text: string): PublicKeyCredentialCreationO
   return candidate as PublicKeyCredentialCreationOptionsJSON;
 }
 
+/**
+ * The registration response in the exact shape `enroll-finish` accepts (`@prometheus/contracts` WebAuthnRegistration, a strict object):
+ * the browser library adds convenience members (`publicKey`, `publicKeyAlgorithm`, `authenticatorData`) the contract does not take, and the
+ * server derives them from the attestation itself.
+ */
+export function registrationForCli(r: RegistrationResponseJSON): Record<string, unknown> {
+  return {
+    id: r.id,
+    rawId: r.rawId,
+    type: r.type,
+    response: {
+      clientDataJSON: r.response.clientDataJSON,
+      attestationObject: r.response.attestationObject,
+      ...(r.response.transports === undefined ? {} : { transports: r.response.transports }),
+    },
+    ...(r.authenticatorAttachment === undefined
+      ? {}
+      : { authenticatorAttachment: r.authenticatorAttachment }),
+    clientExtensionResults: r.clientExtensionResults,
+  };
+}
+
 export function Enrol() {
   const [input, setInput] = useState('');
   const [output, setOutput] = useState<string | null>(null);
@@ -51,7 +77,7 @@ export function Enrol() {
     setBusy(true);
     try {
       const response = await startRegistration({ optionsJSON: options });
-      setOutput(JSON.stringify(response, null, 2));
+      setOutput(JSON.stringify(registrationForCli(response), null, 2));
       setInput('');
     } catch (e) {
       setError(

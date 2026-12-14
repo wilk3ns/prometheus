@@ -32,7 +32,9 @@ function useModalDialog(open: boolean, onClose: () => void, initialFocus: () => 
       dialog.close();
       const back = opener.current;
       opener.current = null;
+      // the opener may be gone (its card re-rendered with the server's answer): focus lands on the workspace, never on <body>
       if (back instanceof HTMLElement && back.isConnected) back.focus();
+      else document.getElementById('app-main')?.focus();
     }, CLOSE_MS);
     return () => clearTimeout(timer);
     // initialFocus is read once at opening

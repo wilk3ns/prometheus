@@ -2699,3 +2699,53 @@ dialog.modal-backdrop::backdrop {
 .lang-btn:disabled {
   cursor: progress;
 }
+
+/* a11y (WCAG 1.4.3, axe in the ops journey): Warm Stone Muted #7A736B is 4.41:1 on Parchment and 4.04:1 on Stone-100, below 4.5:1 for
+   the small text that wears it; every rule of the sheet that sets it as a text colour takes Warm Stone #57514A instead (the brand book's own
+   rule, quoted in the portal mockup: "Never #7A736B on #F2EEE8 (Stone 100) — use #57514A"). Borders keep the muted tone. */
+.muted-xs,
+.studio-tag,
+.font-indicator,
+.rail-group-label,
+.rail-item--stub,
+.rail-num,
+.rail-meta-row,
+.filter-label,
+.module-kicker,
+.slab-kicker,
+.slab-hint,
+.pulse-label,
+.wf-step-num,
+.wf-count,
+.leak-pill--clean,
+.wf-chevron,
+.hist-label,
+.rail-node-step,
+.rail-node-drop,
+.swiss-table th,
+.hook-sub,
+.cohort-cell--masked,
+.exp-slot,
+.heatmap-legend,
+.heatmap-table th,
+.triage-count-line,
+.triage-empty,
+.drawer-kicker,
+.drawer-kpi-label,
+.drawer-section-title,
+.vlm-pii-blur,
+.form-label {
+  color: var(--color-ink-secondary);
+}
+
+/* real routing: the rail's live modules and the brand lockup are links (the mockup drew buttons that switched a view) */
+a.rail-item,
+a.brand-lockup {
+  text-decoration: none;
+}
+
+/* a11y (WCAG 1.4.3): the active rail number is Ember Dot #D44B0D on Alabaster (4.36:1 at 11px); it takes Accessible Ember #C94408, the
+   brand's AA text ember */
+.rail-item.is-active .rail-num {
+  color: var(--color-ember-cta);
+}

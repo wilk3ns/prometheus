@@ -477,7 +477,7 @@ describe('web-ops: ported intelligence sheet (T7 M-C1)', () => {
   );
 
   it.skipIf(VAULT === undefined)('the wordmark path is the one mockup/intelligence.html draws', async () => {
-    const { WORDMARK_PATH } = await import('../../../apps/web-ops/src/mockup/icons.tsx');
+    const { WORDMARK_PATH } = await import('../../../apps/web-ops/src/mockup/wordmark.ts');
     expect(vaultFile('intelligence.html')).toContain(`<path d="${WORDMARK_PATH}" fill="#161412"/>`);
   });
 });

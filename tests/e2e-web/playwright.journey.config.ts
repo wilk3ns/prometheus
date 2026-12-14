@@ -46,5 +46,10 @@ export default defineConfig({
     { name: 'applications-journey', testMatch: /applications\.spec\.ts$/ },
     // T7 M-B5: Refer & Earn, Profile, Scenario A preview, program change, Telegram link, counselor disclosure + mockup comparison
     { name: 'mb5-journey', testMatch: /portal-mb5\.spec\.ts$/ },
+    // T7 M-C1: the back-office (ops.) through the edge and the BUILT ops-api on a scratch database (no public core needed):
+    //   1. pnpm db:reset + db:dev-roles on a prometheus_*_it name; 2. apps/core/dist/ops-server.js with support/ops-stack.ts opsApiEnv('18788')
+    //   (PUBLIC_BASE_DOMAIN=prometheusedu.localhost, OPS_ORIGIN = the edge ops. origin); 3. OPS_API_HTTP_PORT=18788 pnpm edge:up (web-ops dist);
+    //   4. JOURNEY_PG_DATABASE=<scratch> PROMETHEUS_VAULT_DIR=<vault> playwright test -c playwright.journey.config.ts --project ops-journey
+    { name: 'ops-journey', testMatch: /ops\.spec\.ts$/ },
   ],
 });

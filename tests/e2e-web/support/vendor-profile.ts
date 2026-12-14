@@ -31,14 +31,21 @@ export interface GuardCookie {
  * (signed-in journeys only) accepts exactly this cookie, exactly once, on exactly the app host; anything else is still judged as usual.
  */
 export const APP_SESSION_COOKIE = '__Host-prom_rt';
+/** ADR-S-T7-08: the ops. session cookie (the only cookie a signed-in ops journey may hold). */
+export const OPS_SESSION_COOKIE = '__Host-ops_session';
+
+/** The session cookie a signed-in journey on `host` may hold: ops. has its own (ADR-S-T7-08), every other host the app's (ADR-S-T7-07). */
+export const sessionCookieOf = (host: string): string =>
+  host.startsWith('ops.') ? OPS_SESSION_COOKIE : APP_SESSION_COOKIE;
 
 export function judgeAppSessionCookies(
   cookies: readonly GuardCookie[],
   appHost: string,
 ): { readonly rest: readonly GuardCookie[]; readonly problems: readonly string[] } {
-  const session = cookies.filter((c) => c.name === APP_SESSION_COOKIE);
+  const cookieName = sessionCookieOf(appHost);
+  const session = cookies.filter((c) => c.name === cookieName);
   const problems: string[] = [];
-  if (session.length > 1) problems.push(`${APP_SESSION_COOKIE} appears ${String(session.length)} times`);
+  if (session.length > 1) problems.push(`${cookieName} appears ${String(session.length)} times`);
   for (const c of session) {
     const wrong = [
       c.domain !== appHost && `domain ${c.domain} (host-only ${appHost} expected)`,
@@ -47,9 +54,9 @@ export function judgeAppSessionCookies(
       c.secure !== true && 'not Secure',
       c.sameSite !== 'Strict' && `SameSite=${c.sameSite ?? '?'}`,
     ].filter((x): x is string => typeof x === 'string');
-    if (wrong.length > 0) problems.push(`${APP_SESSION_COOKIE}: ${wrong.join(', ')}`);
+    if (wrong.length > 0) problems.push(`${cookieName}: ${wrong.join(', ')}`);
   }
-  return { rest: cookies.filter((c) => c.name !== APP_SESSION_COOKIE), problems };
+  return { rest: cookies.filter((c) => c.name !== cookieName), problems };
 }
 
 export const STRIPE_EXEMPT_COOKIE = {

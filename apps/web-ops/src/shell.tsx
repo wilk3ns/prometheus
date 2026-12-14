@@ -99,7 +99,7 @@ function Header({ signedIn }: { readonly signedIn: boolean }) {
   return (
     <header class="studio-header" role="banner">
       <div class="studio-header-left">
-        <Link to="/" class="brand-lockup" aria-label="Prometheus back-office cockpit">
+        <Link to="/" className="brand-lockup" aria-label="Prometheus back-office cockpit">
           <Wordmark />
         </Link>
         <span class="header-divider" aria-hidden="true" />
@@ -211,7 +211,7 @@ function RailItem({ entry, badge }: { readonly entry: ModuleEntry; readonly badg
   return (
     <Link
       to={entry.id === 'm7' ? '/m7' : '/m8'}
-      class={`rail-item rail-item--intel${active ? ' is-active' : ''}`}
+      className={`rail-item rail-item--intel${active ? ' is-active' : ''}`}
       aria-current={active ? 'page' : undefined}
     >
       <span class="rail-num mono">{entry.num}</span>
