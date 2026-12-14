@@ -19,6 +19,7 @@ export * from './telemetry.js';
 export * from './admin.js';
 export * from './admin-actions.js';
 export * from './admin-reads.js';
+export * from './admin-campaigns.js';
 export * from './admin-intelligence-actions.js';
 export * from './admin-money-actions.js';
 export * from './admin-pricing-actions.js';
