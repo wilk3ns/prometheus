@@ -272,6 +272,8 @@ export async function openCoreRuntime(
     clock,
     appPublicOrigin: config.appPublicOrigin,
     events: telemetry.serverEvents,
+    log,
+    counter: adapters.counter,
   });
   // durable voice workflows are registered before DBOS launches (DBOS requirement)
   const meter = new VoiceMeter(intakeStore, adapters.voice, log);

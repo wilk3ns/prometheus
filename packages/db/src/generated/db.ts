@@ -668,9 +668,11 @@ export interface IdentityAuthSession {
   created_at: Generated<Timestamp>;
   expires_at: Timestamp;
   family_id: string;
+  grace_used_at: Timestamp | null;
   id: string;
   ip_hash: string | null;
   refresh_token_sha256: string;
+  replaced_at: Timestamp | null;
   replaced_by_session_id: string | null;
   revoke_reason: string | null;
   revoked_at: Timestamp | null;

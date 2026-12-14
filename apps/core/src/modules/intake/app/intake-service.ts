@@ -275,6 +275,7 @@ export class IntakeService {
         conversation_token: token,
         voice_agent_profile: acquired.storedProfile,
         slot_expires_at: acquired.slotExpiresAt.toISOString(),
+        voice_region: this.deps.voice.voiceRegion,
       },
     };
   }

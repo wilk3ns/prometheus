@@ -1,4 +1,5 @@
 import type { ConsentKind, Locale, OidcProvider } from '@prometheus/contracts';
+import type { ReuseCause } from '../domain/refresh-grace.js';
 import type { TxScope } from '@prometheus/db';
 import type { ConsentToRecord } from '../domain/profile-completion.js';
 
@@ -47,6 +48,12 @@ export interface OtpChallenge {
   readonly expiresAt: Date;
 }
 
+/** The client facts a grace compares against the family head. */
+export interface ClientFingerprint {
+  readonly ipHash: string | null;
+  readonly userAgentSummary: string | null;
+}
+
 export interface NewSession {
   readonly id: string;
   readonly applicantId: string;
@@ -57,9 +64,21 @@ export interface NewSession {
   readonly expiresAt: Date;
 }
 
+/** A rotation that was a grace (ADR-S-T7-24): the ids and the delay, never a token or a hash. */
+export interface GraceUse {
+  readonly predecessorId: string;
+  readonly supersededHeadId: string;
+  readonly deltaMs: number;
+}
+
 export type RotateOutcome =
-  | { readonly kind: 'ROTATED'; readonly applicantId: string }
-  | { readonly kind: 'REUSE_DETECTED' }
+  | {
+      readonly kind: 'ROTATED';
+      readonly applicantId: string;
+      readonly familyId: string;
+      readonly grace?: GraceUse;
+    }
+  | { readonly kind: 'REUSE_DETECTED'; readonly familyId: string; readonly cause: ReuseCause }
   | { readonly kind: 'INVALID' };
 
 export interface SessionSummary {
@@ -144,9 +163,9 @@ export interface IdentityStore {
   rotateSession(
     refreshTokenSha256: string,
     next: Omit<NewSession, 'applicantId' | 'familyId'>,
-  ): Promise<RotateOutcome & { readonly familyId?: string }>;
-  /** Read-only: is this refresh token the CURRENT, unrevoked, unexpired token of a session whose applicant exists (what a refresh would rotate)? Never revokes, even for a reused token. */
-  hasLiveSession(refreshTokenSha256: string): Promise<boolean>;
+  ): Promise<RotateOutcome>;
+  /** Read-only: is this refresh token what a refresh would rotate: the CURRENT unrevoked unexpired token, or a grace-eligible predecessor of it (for the same client)? Never revokes, even for a reused token. */
+  hasLiveSession(refreshTokenSha256: string, client: ClientFingerprint): Promise<boolean>;
   revokeFamilyByRefreshToken(refreshTokenSha256: string, reason: string): Promise<void>;
   revokeFamily(applicantId: string, sessionId: string, reason: string): Promise<boolean>;
   listActiveSessions(applicantId: string): Promise<SessionSummary[]>;

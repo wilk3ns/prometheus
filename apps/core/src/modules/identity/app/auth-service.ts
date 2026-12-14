@@ -6,7 +6,7 @@ import {
   type IdentityProviderPort,
   type RateLimitPort,
 } from '@prometheus/infra-ports';
-import type { ServerEventPort } from '@prometheus/infra-ports';
+import type { CounterPort, ServerEventPort } from '@prometheus/infra-ports';
 import { MailDeliveryError, type MailTransportPort } from '@prometheus/infra-ports/mail';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
 import { canonicalEmail } from '../domain/email.js';
@@ -46,6 +46,10 @@ export interface AuthServiceDeps {
   readonly ids: IdGen;
   readonly clock: ClockPort;
   readonly appPublicOrigin: string;
+  /** Structured sink of the session events (`auth.refresh.grace_used`, `auth.refresh.reuse_detected`): ids and numbers only, never a token or a hash. */
+  readonly log?: (event: Readonly<Record<string, unknown>>) => void;
+  /** Daily counters of the same two events (`auth:refresh:<event>:<yyyymmdd>`), for the alert on a rising reuse rate. */
+  readonly counter?: CounterPort;
   /** Funnel step 2 (`account_registered`): told AFTER the applicant row is committed. Absent in compositions that run no analytics. */
   readonly events?: ServerEventPort;
 }
@@ -352,7 +356,19 @@ export class AuthService {
       userAgentSummary: uaSummary(ctx.userAgent),
       expiresAt: refreshExpiresAt,
     });
+    if (outcome.kind === 'REUSE_DETECTED') {
+      await this.note('auth.refresh.reuse_detected', { family_id: outcome.familyId, cause: outcome.cause });
+    }
     if (outcome.kind !== 'ROTATED') throw new ApiError('UNAUTHENTICATED');
+    if (outcome.grace !== undefined) {
+      await this.note('auth.refresh.grace_used', {
+        family_id: outcome.familyId,
+        predecessor_session_id: outcome.grace.predecessorId,
+        superseded_session_id: outcome.grace.supersededHeadId,
+        new_session_id: sessionId,
+        delta_ms: outcome.grace.deltaMs,
+      });
+    }
     const applicant = await this.deps.store.findApplicant(outcome.applicantId);
     if (applicant === undefined) throw new ApiError('UNAUTHENTICATED');
     return {
@@ -363,9 +379,27 @@ export class AuthService {
   }
 
   /** The boot probe: a pure read of the same liveness a refresh would require. No rotation, no revocation (a reused token is `false`, and the family is left for a real refresh to revoke). */
-  async isSignedIn(refreshToken: string | undefined): Promise<boolean> {
+  async isSignedIn(refreshToken: string | undefined, ctx: RequestContext): Promise<boolean> {
     if (refreshToken === undefined || refreshToken === '') return false;
-    return this.deps.store.hasLiveSession(sha256Hex(refreshToken));
+    return this.deps.store.hasLiveSession(sha256Hex(refreshToken), {
+      ipHash: ctx.ip === undefined ? null : this.deps.crypto.ipHash(ctx.ip),
+      userAgentSummary: uaSummary(ctx.userAgent),
+    });
+  }
+
+  /** The session events are best effort observability: a failed sink never fails the sign-in path. */
+  private async note(event: string, fields: Readonly<Record<string, string | number>>): Promise<void> {
+    this.deps.log?.({ event, ...fields });
+    const day = this.deps.clock.now().toISOString().slice(0, 10).replaceAll('-', '');
+    try {
+      await this.deps.counter?.incrBy(
+        `auth:refresh:${event.slice('auth.refresh.'.length)}:${day}`,
+        1,
+        8 * 24 * 3600,
+      );
+    } catch {
+      // the counter is a signal, not a gate
+    }
   }
 
   async logout(refreshToken: string | undefined): Promise<void> {

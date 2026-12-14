@@ -292,7 +292,9 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
         ),
       ),
     ).toBeGreaterThan(20);
-    adminSql(`UPDATE msg.outbox SET next_attempt_at = now() WHERE idempotency_key = '${req.idempotencyKey}'`);
+    adminSql(
+      `UPDATE msg.outbox SET next_attempt_at = now() - interval '1 minute' WHERE idempotency_key = '${req.idempotencyKey}'`,
+    );
     await drain();
     expect(status(req.idempotencyKey)).toBe('SENT');
     const b = applicant('gone@example.test');
@@ -1332,7 +1334,9 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
       expect([status(m.key), field(m.key, 'last_error_code')]).toEqual(['QUEUED', 'SEND_TRANSIENT']);
       tgBehaviour = 'OK';
       tgSent.length = 0;
-      adminSql(`UPDATE msg.outbox SET next_attempt_at = now() WHERE idempotency_key = '${m.key}'`);
+      adminSql(
+        `UPDATE msg.outbox SET next_attempt_at = now() - interval '1 minute' WHERE idempotency_key = '${m.key}'`,
+      );
       await drain();
       expect(status(m.key)).toBe('SENT');
       expect(tgSent.map((t) => t.text)).toContain('retry me');

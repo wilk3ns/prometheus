@@ -131,8 +131,9 @@ describe('[T6-M-C3][fold-in] settlement resolve route: throttle before gather, n
     );
     expect(abort.status, JSON.stringify(abort.body)).toBe(200);
 
-    const mine = (body: Record<string, unknown>): string[] =>
-      (body['entries'] as { action: string; target_id: string }[])
+    type Entry = { id: number; action: string; target_id: string };
+    const mine = (entries: readonly Entry[]): string[] =>
+      entries
         .filter((e) => [claimed, settled, aborted].includes(e.target_id))
         .map((e) => `${e.action}:${e.target_id}`)
         .sort();
@@ -143,11 +144,37 @@ describe('[T6-M-C3][fold-in] settlement resolve route: throttle before gather, n
       `SETTLEMENT_SETTLE:${settled}`,
       `SETTLEMENT_ABORT_CLAIM:${aborted}`,
     ].sort();
-    const finance = await h.get('FINANCE_ANALYST', `${base}/audit-log?limit=200`);
-    expect(finance.status).toBe(200);
-    expect(mine(finance.body)).toEqual(expected);
-    // control: the full-scope roles read the same rows, so the finance filter is not what is missing them
-    expect(mine((await h.get('OPS_MANAGER', `${base}/audit-log?limit=200`)).body)).toEqual(expected);
-    expect(JSON.stringify(finance.body)).not.toContain('SETTLEMENT_RESOLVE');
+    // the integration files share ONE database and write audit rows beside this one: read newest-first page by page (keyset on the row id) until this file's rows are all
+    // found, never assume they sit in the first page. `floor` makes the narrower role read the SAME id range the full-scope control did.
+    const pages = async (
+      role: Parameters<typeof h.get>[0],
+      stop: (entries: Entry[]) => boolean,
+      floor = 0,
+    ) => {
+      const entries: Entry[] = [];
+      let before: number | undefined;
+      for (let page = 0; page < 200; page += 1) {
+        const res = await h.get(
+          role,
+          `${base}/audit-log?limit=200${before === undefined ? '' : `&before_id=${String(before)}`}`,
+        );
+        expect(res.status).toBe(200);
+        entries.push(...(res.body['entries'] as Entry[]));
+        before = (res.body['next_before_id'] as number | null) ?? undefined;
+        if (before === undefined || before <= floor || stop(entries)) break;
+      }
+      return entries;
+    };
+    // control first: the full-scope roles read the rows, so the finance filter is not what is missing them
+    const full = await pages('OPS_MANAGER', (e) => mine(e).length >= expected.length);
+    expect(mine(full)).toEqual(expected);
+    const floor = Math.min(
+      ...full.filter((e) => [claimed, settled, aborted].includes(e.target_id)).map((e) => e.id),
+    );
+    const finance = await pages('FINANCE_ANALYST', () => false, floor - 1);
+    expect(mine(finance)).toEqual(expected);
+    expect(
+      JSON.stringify(finance.filter((e) => [claimed, settled, aborted].includes(e.target_id))),
+    ).not.toContain('SETTLEMENT_RESOLVE');
   });
 });

@@ -28,7 +28,7 @@ export function intakeRoutes(intake: IntakeService, webhooks: VoiceWebhooks): Ro
       path: '/api/v1/intake/sessions',
       audience: 'app',
       idempotent: true,
-      replayView: replayPick('session_id', 'voice_agent_profile', 'slot_expires_at'),
+      replayView: replayPick('session_id', 'voice_agent_profile', 'slot_expires_at', 'voice_region'),
       handler: async (c) => {
         const body = await readBody(c, StartSessionRequest);
         const out = await intake.startSession(principal(c).applicantId, body, c.get('clientIp'));

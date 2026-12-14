@@ -3733,7 +3733,9 @@ CREATE TABLE identity.auth_session (
     expires_at timestamp with time zone NOT NULL,
     revoked_at timestamp with time zone,
     revoke_reason text,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    replaced_at timestamp with time zone,
+    grace_used_at timestamp with time zone
 );
 
 
@@ -7295,6 +7297,13 @@ CREATE INDEX idx_auth_session_applicant ON identity.auth_session USING btree (ap
 --
 
 CREATE INDEX idx_auth_session_family ON identity.auth_session USING btree (family_id);
+
+
+--
+-- Name: idx_auth_session_family_grace; Type: INDEX; Schema: identity; Owner: -
+--
+
+CREATE INDEX idx_auth_session_family_grace ON identity.auth_session USING btree (family_id, grace_used_at) WHERE (grace_used_at IS NOT NULL);
 
 
 --
@@ -11321,3 +11330,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026121200024
 -- 2026121400025
 -- 2026121400026
+-- 2026121500027

@@ -192,7 +192,9 @@ export function identityRoutes(
         else if (cookie !== undefined && c.req.header('sec-fetch-site') !== 'same-origin')
           throw new ApiError('FORBIDDEN', 'ORIGIN_NOT_ALLOWED');
         c.header('cache-control', 'no-store');
-        return c.json({ signed_in: await auth.isSignedIn(c.req.header('x-refresh-token') ?? cookie) });
+        return c.json({
+          signed_in: await auth.isSignedIn(c.req.header('x-refresh-token') ?? cookie, requestContext(c)),
+        });
       },
     },
     {

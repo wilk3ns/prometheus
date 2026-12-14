@@ -309,7 +309,7 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
     }
     // the mail is back: the outbox delivers on its next attempt, once, and the DELIVERED webhook stamps VÕS § 55
     adminSql(
-      `UPDATE msg.outbox SET next_attempt_at = now() WHERE order_id = '${orderId}' AND status = 'QUEUED'`,
+      `UPDATE msg.outbox SET next_attempt_at = now() - interval '1 minute' WHERE order_id = '${orderId}' AND status = 'QUEUED'`,
     );
     await c.flushMail();
     await c.until(async () => (await c.orderRow(orderId)).vos_55_email_delivered_at ?? undefined);

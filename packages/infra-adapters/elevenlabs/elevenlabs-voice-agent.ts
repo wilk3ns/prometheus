@@ -8,6 +8,7 @@ import {
   type VoiceAgentPolicy,
   type VoiceAgentProfileName,
   type VoiceCallVariant,
+  type VoiceRegionName,
 } from '@prometheus/infra-ports';
 import { assertAgentPolicy } from './agent-policy.js';
 import { CONVERSATION_NOT_FOUND, bodyPath, parseConversationFacts } from './conversation-body.js';
@@ -47,12 +48,24 @@ export interface ElevenLabsOptions {
 const VARIANTS: readonly VoiceCallVariant[] = ['FREE', 'RETRY', 'BONUS'];
 const PAGE_SIZE = 100;
 
+/** The two workspaces the edge CSP and the browser know (ADR-S-T7-24); any other host is a configuration error, never a guess. */
+export function voiceRegionOf(baseUrl: string): VoiceRegionName {
+  const host = new URL(baseUrl).hostname;
+  if (host === 'api.elevenlabs.io') return 'GLOBAL';
+  if (host === 'api.eu.residency.elevenlabs.io') return 'EU';
+  throw new RangeError(
+    `ELEVENLABS_BASE_URL host ${host} is neither the GLOBAL nor the EU residency workspace`,
+  );
+}
+
 export class ElevenLabsVoiceAgent implements VoiceAgentPort {
   readonly ledgerProvider = 'elevenlabs';
   readonly ledgerFamily = 'elevenlabs' as const;
+  readonly voiceRegion: VoiceRegionName;
 
   constructor(private readonly options: ElevenLabsOptions) {
     if (!options.baseUrl.startsWith('https://')) throw new RangeError('ElevenLabs base URL must be https');
+    this.voiceRegion = voiceRegionOf(options.baseUrl);
   }
 
   private async call(method: 'GET' | 'DELETE', route: string): Promise<Response> {

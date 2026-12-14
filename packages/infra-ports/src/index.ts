@@ -24,6 +24,7 @@ export {
   type VoiceAgentProfileName,
   type VoiceCallVariant,
   type VoiceAgentPolicy,
+  type VoiceRegionName,
   type MintRequest,
   type MintedConversation,
   type ConversationFacts,

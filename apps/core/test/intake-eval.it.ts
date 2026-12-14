@@ -1,3 +1,4 @@
+import { ChatTurnResponse } from '@prometheus/contracts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { copySha256 } from '@prometheus/copy';
 import { PASS, call, completedAccount, openHarness, type Harness } from './support/core-it.js';
@@ -49,6 +50,7 @@ describe('[T4-G8][Q6][HARNESS_ONLY_REPLAY] intake chat eval (30 cases, replay)',
         },
       );
       expect(turn.status, `${c.id}: ${JSON.stringify(turn.body)}`).toBe(200);
+      ChatTurnResponse.parse(turn.body);
       const patches = new Map(
         (turn.body['slot_patches'] as Array<{ key: string; value: unknown }>).map((x) => [x.key, x.value]),
       );

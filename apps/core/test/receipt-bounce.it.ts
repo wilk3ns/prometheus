@@ -106,7 +106,7 @@ describe('[T4-G6][TC-26] VOS55 receipt bounce handling on the outbox', () => {
     expect(await r.stampOf()).toBeNull();
     // the mail is back: the row falls due and goes out once
     adminSql(
-      `UPDATE msg.outbox SET next_attempt_at = now() WHERE idempotency_key LIKE 'receipt:${r.orderId}:%' AND status = 'QUEUED'`,
+      `UPDATE msg.outbox SET next_attempt_at = now() - interval '1 minute' WHERE idempotency_key LIKE 'receipt:${r.orderId}:%' AND status = 'QUEUED'`,
     );
     await c.flushMail();
     await c.until(async () => (await r.stampOf()) ?? undefined);
