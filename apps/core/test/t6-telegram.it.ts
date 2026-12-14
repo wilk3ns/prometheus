@@ -297,9 +297,10 @@ describe('[T6-M-A2] Telegram bot channel', () => {
       ];
       const [ta, tb, tc] = [await linkToken(a), await linkToken(b), await linkToken(c)];
       const chatA = 5_000_000_000 + newChat();
-      // a probe index that only rows with a chat id above 5e9 can violate: the second redemption collides on IT, not on telegram_chat_id
+      // a probe index that only rows of THIS test can violate: the second redemption collides on IT, not on telegram_chat_id. Its predicate is the exact range this test draws from (5e9 + newChat(), so [6e9, 7e9)); other files
+      // link chats from 7e9 up (t6-mc3-p4-resolution) and 8e9 up (t6-msg-outbox) and leave their rows in the shared database, which a bare `>= 5e9` predicate would have swept in
       adminSql(
-        `CREATE UNIQUE INDEX probe_tg_other_unique ON identity.applicant ((telegram_link_token_sha256 IS NULL)) WHERE telegram_chat_id >= 5000000000`,
+        `CREATE UNIQUE INDEX probe_tg_other_unique ON identity.applicant ((telegram_link_token_sha256 IS NULL)) WHERE telegram_chat_id >= 6000000000 AND telegram_chat_id < 7000000000`,
       );
       try {
         expect(await accounts.redeemLinkToken(sha(ta), BigInt(chatA))).toMatchObject({
