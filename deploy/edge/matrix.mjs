@@ -47,6 +47,27 @@ const CSP_BASE = {
   'form-action': ["'self'"],
 };
 
+/**
+ * ADR-S-T7-24: the browser's voice client talks to ONE ElevenLabs residency, chosen by the server (`voice_region` of `POST /intake/sessions`, derived from
+ * ELEVENLABS_BASE_URL), so the app. CSP carries exactly one of these sets: the LiveKit signalling host plus the API pair. [ASSUMPTION: the EU residency hosts are
+ * ElevenLabs' documented ones; verified live in T8.] No jsdelivr / CDN origin exists in any set (the SDK's libsamplerate fallback can never load).
+ * @type {Readonly<Record<'GLOBAL' | 'EU', string[]>>}
+ */
+export const VOICE_CONNECT = {
+  GLOBAL: [
+    'https://livekit.rtc.elevenlabs.io',
+    'wss://livekit.rtc.elevenlabs.io',
+    'https://api.elevenlabs.io',
+    'wss://api.elevenlabs.io',
+  ],
+  EU: [
+    'https://livekit.rtc.eu.residency.elevenlabs.io',
+    'wss://livekit.rtc.eu.residency.elevenlabs.io',
+    'https://api.eu.residency.elevenlabs.io',
+    'wss://api.eu.residency.elevenlabs.io',
+  ],
+};
+
 const STRIPE = {
   'script-src': ['https://js.stripe.com'],
   'frame-src': ['https://js.stripe.com', 'https://hooks.stripe.com'],
@@ -56,14 +77,18 @@ const STRIPE = {
 /**
  * Vendor additions, prod profile only [ASSUMPTION: origins per each vendor's published CSP guidance; the exact list is re-verified in T8].
  * `blob` is the presigned-upload host and comes from the render options (it is an infrastructure name, not a constant).
- * @type {Record<OriginKey, (opts: { blobOrigin?: string }) => Record<string, string[]>>}
+ * @type {Record<OriginKey, (opts: { blobOrigin?: string, voiceRegion?: string }) => Record<string, string[]>>}
  */
 const VENDOR = {
   public: () => ({}),
   pay: () => STRIPE,
-  app: ({ blobOrigin }) => {
+  app: ({ blobOrigin, voiceRegion }) => {
     if (blobOrigin === undefined)
       throw new Error("profile 'prod' needs blobOrigin for the app. CSP (presigned upload host)");
+    if (voiceRegion === undefined || !Object.hasOwn(VOICE_CONNECT, voiceRegion))
+      throw new Error(
+        "profile 'prod' needs voiceRegion GLOBAL or EU for the app. CSP (ElevenLabs residency, ADR-S-T7-24)",
+      );
     return {
       'script-src': [
         ...STRIPE['script-src'],
@@ -78,8 +103,7 @@ const VENDOR = {
       ],
       'connect-src': [
         ...STRIPE['connect-src'],
-        'https://api.elevenlabs.io',
-        'wss://api.elevenlabs.io',
+        ...VOICE_CONNECT[voiceRegion],
         'https://accounts.google.com/gsi/',
         'https://appleid.apple.com',
         blobOrigin,
@@ -197,7 +221,7 @@ export const MATRIX = {
 /**
  * @param {OriginKey} origin
  * @param {Profile} profile
- * @param {{ blobOrigin?: string }} opts
+ * @param {{ blobOrigin?: string, voiceRegion?: string }} opts
  * @param {{ 'script-src': string[], 'style-src': string[] }} hashes
  * @returns {Array<[string, string[]]>} the CSP directives of one origin, in emission order
  */
@@ -243,7 +267,7 @@ export function permissionsPolicyFor(origin, profile) {
 /**
  * @param {OriginKey} origin
  * @param {Profile} profile
- * @param {{ blobOrigin?: string, hashes?: { 'script-src': string[], 'style-src': string[] } }} [opts]
+ * @param {{ blobOrigin?: string, voiceRegion?: string, hashes?: { 'script-src': string[], 'style-src': string[] } }} [opts]
  * @returns {string} the Content-Security-Policy header value
  */
 export function cspFor(origin, profile, opts = {}) {

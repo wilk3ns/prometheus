@@ -12,8 +12,11 @@
 //                     never on pay./apex. The runtime proof that scroll restoration stays off is the P-1 failing control.
 //                     The second exemption (ADR-S-T7-24 fallback) is the three persistence functions (persist / read / clear) of the
 //                     `loglevel` copy livekit-client inlines: apps/web-app only, only in a chunk that also holds the LiveKit host,
-//                     each signature at most once. The runtime proof that nothing is stored is the voice runtime guard.
+//                     each signature at most once. The signatures are loglevel's persist / read / clear and livekit's cookieStore feature check (existence only).
+//                     The CDN rule has the one matching exemption: the ElevenLabs SDK's libsamplerate fallback URL (exact, with its version), same conditions.
+//                     The runtime proof that nothing is stored is the voice runtime guard.
 //   livekit-setloglevel  a call to or import of `setLogLevel` in our sources (ADR-S-T7-24: it is the only way the inlined loglevel writes storage)
+//   voice-webrtc-only    apps/web-app/src/adapters/prod/voice.ts passes `connectionType: 'webrtc'` (ADR-S-T7-24: the WebSocket path carries a jsdelivr fallback)
 //   sourcemap-in-prod a source map (or a sourceMappingURL to one) in a deployable build: maps never sit in a served root
 //   release-pending   (release mode only: `--release` or RELEASE_GATE=1) a release-pending marker in a deployable build:
 //                     `data-legal-pending` (legal text not issued yet) or `data-copy-pending` (landing copy the owning team must
@@ -64,7 +67,9 @@ const TANSTACK_SCROLL_PROBE =
  */
 const LIVEKIT_HOST = 'livekit.rtc.elevenlabs.io';
 const ID = String.raw`[\w$]+`;
-const LOGLEVEL_SIGNATURES = [
+const VOICE_STORAGE_SIGNATURES = [
+  // livekit-client's feature check: only tests that the cookieStore API EXISTS (never reads or writes a cookie)
+  new RegExp(String.raw`return ${ID}===void 0\?!!globalThis\.cookieStore:${ID}>0`, 'g'),
   // persist: localStorage assignment, session-cookie fallback
   new RegExp(
     String.raw`try\{window\.localStorage\[${ID}\]=${ID};return\}catch\{\}try\{window\.document\.cookie=encodeURIComponent\(${ID}\)\+\`=\`\+${ID}\+\`;\`\}catch\{\}`,
@@ -93,7 +98,7 @@ function stripAllowedStorage(file, text) {
     out = out.replace(TANSTACK_SCROLL_PROBE, '');
   }
   if (file.startsWith('apps/web-app/') && text.includes(LIVEKIT_HOST)) {
-    for (const signature of LOGLEVEL_SIGNATURES) {
+    for (const signature of VOICE_STORAGE_SIGNATURES) {
       if ((text.match(signature) ?? []).length > 1) ok = false;
       out = out.replace(signature, '');
     }
@@ -103,6 +108,24 @@ function stripAllowedStorage(file, text) {
 
 /** ADR-S-T7-24: `setLogLevel` is the one path that makes livekit's inlined loglevel WRITE `loglevel:*`; no source calls or imports it. */
 const LIVEKIT_SETLOGLEVEL = /\bsetLogLevel\s*\(|\bimport\b[^;]*\bsetLogLevel\b/;
+/**
+ * ADR-S-T7-24 fallback (second extension): the ElevenLabs SDK's libsamplerate fallback URL, used only on its WebSocket path. Our adapter forces
+ * WebRTC (a source rule below pins that) and the app. CSP has no jsdelivr origin, so it can never load. The exact URL incl. its version: an SDK
+ * bump changes it and fails the gate until re-reviewed. Same conditions as the storage signatures: web-app only, voice chunk only, once.
+ */
+const LIBSAMPLERATE_URL =
+  'https://cdn.jsdelivr.net/npm/@alexanderolsen/libsamplerate-js@2.1.2/dist/libsamplerate.worklet.js';
+
+/** @returns {{ text: string, ok: boolean }} */
+function stripAllowedCdn(file, text) {
+  if (!file.startsWith('apps/web-app/') || !text.includes(LIVEKIT_HOST)) return { text, ok: true };
+  return { text: text.replaceAll(LIBSAMPLERATE_URL, ''), ok: text.split(LIBSAMPLERATE_URL).length - 1 <= 1 };
+}
+
+/** ADR-S-T7-24: the voice adapter must select the WebRTC connection (the WebSocket path is where the libsamplerate fallback lives). */
+const VOICE_ADAPTER = 'apps/web-app/src/adapters/prod/voice.ts';
+const WEBRTC_CONNECTION = /connectionType\s*:\s*['"]webrtc['"]/;
+
 const SOURCEMAP = /\.map$|sourceMappingURL=/;
 /** the release-pending markers (R3b M-2): an attribute in built HTML (`data-x-pending="id"`) or in a built island (`"data-x-pending":"id"`) */
 const PENDING_MARKER = /\bdata-(legal|copy)-pending"?\s*[=:]\s*"([^"]*)"/g;
@@ -138,6 +161,7 @@ export function scan(root, options = {}) {
     if (THIRD_PARTY_FONT.test(text)) flag(file, 'third-party-font');
     if (CDN.test(text)) flag(file, 'cdn');
     if (LIVEKIT_SETLOGLEVEL.test(text)) flag(file, 'livekit-setloglevel');
+    if (file === VOICE_ADAPTER && !WEBRTC_CONNECTION.test(text)) flag(file, 'voice-webrtc-only');
     if (file.endsWith('.astro')) {
       if (/<style[\s>]/i.test(text)) flag(file, 'astro-style');
       if (/\bis:inline\b/.test(text)) flag(file, 'astro-is-inline');
@@ -155,7 +179,8 @@ export function scan(root, options = {}) {
   for (const file of listFiles(root, DIST_DIRS)) {
     const text = readFileSync(join(root, file), 'utf8');
     if (THIRD_PARTY_FONT.test(text)) flag(file, 'third-party-font');
-    if (CDN.test(text)) flag(file, 'cdn');
+    const cdn = stripAllowedCdn(file, text);
+    if (!cdn.ok || CDN.test(cdn.text)) flag(file, 'cdn');
     if (LOCAL_IN_PROD.test(text)) flag(file, 'local-in-prod');
     if (file.startsWith('apps/web-public/') && PROBE.test(text)) flag(file, 'probe-in-prod');
     if (SOURCEMAP.test(file) || SOURCEMAP.test(text)) flag(file, 'sourcemap-in-prod');

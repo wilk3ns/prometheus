@@ -25,7 +25,13 @@ const READ =
 const CLEAR =
   'try{window.localStorage.removeItem(f)}catch{}try{window.document.cookie=encodeURIComponent(f)+`=; expires=Thu,';
 const HOST = '"wss://livekit.rtc.elevenlabs.io"';
-const VOICE_CHUNK = `${HOST};${PERSIST};${READ};${CLEAR} 01 Jan 1970 00:00:00 UTC\`}catch{}`;
+// livekit-client's feature check (existence of the API only) and the ElevenLabs SDK's WebSocket-path libsamplerate fallback (the exact URL, version included)
+const COOKIE_STORE_CHECK = 'return t===void 0?!!globalThis.cookieStore:t>0';
+const LIBSAMPLERATE = [
+  'https://cdn.',
+  'jsdelivr.net/npm/@alexanderolsen/libsamplerate-js@2.1.2/dist/libsamplerate.worklet.js',
+].join('');
+const VOICE_CHUNK = `${HOST};${PERSIST};${READ};${CLEAR} 01 Jan 1970 00:00:00 UTC\`}catch{};${COOKIE_STORE_CHECK};"${LIBSAMPLERATE}"`;
 const rename = (s: string): string => s.replaceAll(/\b[fnetri]\b/g, (m) => `$${m}${m}`);
 
 describe('web-surfaces: livekit loglevel exemption (ADR-S-T7-24 fallback)', () => {
@@ -43,6 +49,8 @@ describe('web-surfaces: livekit loglevel exemption (ADR-S-T7-24 fallback)', () =
     put('apps/web-public/dist/client/_astro/voice.js', VOICE_CHUNK);
     put('apps/web-ops/dist/assets/voice.js', VOICE_CHUNK);
     expect(rulesOf().sort()).toEqual([
+      'cdn: apps/web-ops/dist/assets/voice.js',
+      'cdn: apps/web-public/dist/client/_astro/voice.js',
       'client-storage: apps/web-ops/dist/assets/voice.js',
       'client-storage: apps/web-public/dist/client/_astro/voice.js',
     ]);
@@ -82,6 +90,72 @@ describe('web-surfaces: livekit loglevel exemption (ADR-S-T7-24 fallback)', () =
     expect(rulesOf()).toEqual([]);
     put('apps/web-app/dist/assets/voice2.js', `${HOST};try{window.localStorage[f]=n;return}catch{}`);
     expect(rulesOf()).toEqual(['client-storage: apps/web-app/dist/assets/voice2.js']);
+  });
+});
+describe('web-surfaces: the cookieStore feature check and the libsamplerate URL (ADR-S-T7-24 fallback, extended)', () => {
+  it('passes both in the voice chunk of web-app (the cookieStore check with any minified identifier)', () => {
+    put('apps/web-app/dist/assets/voice.js', VOICE_CHUNK);
+    put(
+      'apps/web-app/dist/assets/voice-b.js',
+      `${HOST};return q===void 0?!!globalThis.cookieStore:q>0;\"${LIBSAMPLERATE}\"`,
+    );
+    expect(rulesOf()).toEqual([]);
+  });
+
+  it.each([
+    ['web-public', 'apps/web-public/dist/client/_astro/voice.js'],
+    ['web-ops', 'apps/web-ops/dist/assets/voice.js'],
+  ])('CONTROL: the same strings in %s are refused (storage and cdn)', (_name, file) => {
+    put(file, `${HOST};${COOKIE_STORE_CHECK};"${LIBSAMPLERATE}"`);
+    expect(rulesOf().sort()).toEqual([`cdn: ${file}`, `client-storage: ${file}`]);
+  });
+
+  it('CONTROL: without the LiveKit host in the chunk both are refused', () => {
+    put('apps/web-app/dist/assets/other.js', `${COOKIE_STORE_CHECK};"${LIBSAMPLERATE}"`);
+    expect(rulesOf().sort()).toEqual([
+      'cdn: apps/web-app/dist/assets/other.js',
+      'client-storage: apps/web-app/dist/assets/other.js',
+    ]);
+  });
+
+  it('CONTROL: a second copy of either is refused', () => {
+    put('apps/web-app/dist/assets/a.js', `${VOICE_CHUNK};${COOKIE_STORE_CHECK}`);
+    put('apps/web-app/dist/assets/b.js', `${VOICE_CHUNK};"${LIBSAMPLERATE}"`);
+    expect(rulesOf().sort()).toEqual([
+      'cdn: apps/web-app/dist/assets/b.js',
+      'client-storage: apps/web-app/dist/assets/a.js',
+    ]);
+  });
+
+  it('CONTROL: any other CDN host or another libsamplerate version in the voice chunk is refused (an SDK bump fails until re-reviewed)', () => {
+    put('apps/web-app/dist/assets/a.js', `${VOICE_CHUNK};"https://unpkg.com/x.js"`);
+    put('apps/web-app/dist/assets/b.js', `${HOST};"${LIBSAMPLERATE.replace('2.1.2', '2.2.0')}"`);
+    expect(rulesOf().sort()).toEqual([
+      'cdn: apps/web-app/dist/assets/a.js',
+      'cdn: apps/web-app/dist/assets/b.js',
+    ]);
+  });
+
+  it('CONTROL: cookieStore.set / .get next to the feature check are refused', () => {
+    put('apps/web-app/dist/assets/a.js', `${VOICE_CHUNK};cookieStore.set("a","b")`);
+    put('apps/web-app/dist/assets/b.js', `${VOICE_CHUNK};globalThis.cookieStore.get("a")`);
+    expect(rulesOf().sort()).toEqual([
+      'client-storage: apps/web-app/dist/assets/a.js',
+      'client-storage: apps/web-app/dist/assets/b.js',
+    ]);
+  });
+});
+
+describe('web-surfaces: voice-webrtc-only source rule (ADR-S-T7-24)', () => {
+  const adapter = 'apps/web-app/src/adapters/prod/voice.ts';
+  it('flags a voice adapter that does not select the WebRTC connection', () => {
+    put(adapter, "const session = await Conversation.startSession({ connectionType: 'websocket' });\n");
+    expect(rulesOf()).toEqual([`voice-webrtc-only: ${adapter}`]);
+    put(
+      adapter,
+      "const session = await Conversation.startSession({ conversationToken, connectionType: 'webrtc' });\n",
+    );
+    expect(rulesOf()).toEqual([]);
   });
 });
 

@@ -6,6 +6,7 @@ import {
   LOG_REDACT,
   MATRIX,
   ORIGIN_KEYS,
+  VOICE_CONNECT,
   cspFor,
   permissionsPolicyFor,
   readInlineHashes,
@@ -85,6 +86,7 @@ describe('CSP matrix (ADR-S-T7-09)', () => {
     const prod = renderCaddyfile({
       profile: 'prod',
       blobOrigin: 'https://blob.example.eu',
+      voiceRegion: 'GLOBAL',
       countryHeader: 'Cf-Ipcountry',
     });
     expect(prod).toContain('payment=(self \\"https://js.stripe.com\\")');
@@ -103,8 +105,26 @@ describe('CSP matrix (ADR-S-T7-09)', () => {
       );
   });
 
+  it('[ADR-S-T7-24] the app. CSP carries exactly ONE residency set, and no jsdelivr / cdn. origin in either profile or region', () => {
+    const base = { blobOrigin: 'https://blob.example.eu' };
+    const global = cspFor('app', 'prod', { ...base, voiceRegion: 'GLOBAL' });
+    const eu = cspFor('app', 'prod', { ...base, voiceRegion: 'EU' });
+    for (const host of VOICE_CONNECT.GLOBAL) expect(global, host).toContain(host);
+    for (const host of VOICE_CONNECT.EU) expect(eu, host).toContain(host);
+    // exactly one set: the EU policy names no global host and the global policy no residency host
+    expect(eu).not.toMatch(/livekit\.rtc\.elevenlabs\.io|\/\/api\.elevenlabs\.io/);
+    expect(global).not.toContain('residency');
+    for (const [name, csp] of [
+      ['prod GLOBAL', global],
+      ['prod EU', eu],
+      ['local', cspFor('app', 'local')],
+    ] as const) {
+      expect(csp, name).not.toMatch(/jsdelivr|cdn\./i);
+    }
+  });
+
   it('prod profile: vendor origins appear only where ADR-09 names them; ops. has none', () => {
-    const opts = { blobOrigin: 'https://blob.example.eu' };
+    const opts = { blobOrigin: 'https://blob.example.eu', voiceRegion: 'GLOBAL' };
     expect(cspFor('pay', 'prod', opts)).toContain('https://js.stripe.com');
     expect(cspFor('pay', 'prod', opts)).not.toContain('turnstile');
     const app = cspFor('app', 'prod', opts);
@@ -112,6 +132,7 @@ describe('CSP matrix (ADR-S-T7-09)', () => {
       'https://js.stripe.com',
       'https://challenges.cloudflare.com',
       'https://api.elevenlabs.io',
+      'wss://livekit.rtc.elevenlabs.io',
       'accounts.google.com',
       'appleid',
       'https://blob.example.eu',
@@ -120,6 +141,8 @@ describe('CSP matrix (ADR-S-T7-09)', () => {
     expect(cspFor('ops', 'prod', opts)).toBe(cspFor('ops', 'local').concat('; upgrade-insecure-requests'));
     expect(cspFor('public', 'prod', opts)).not.toMatch(/https?:/);
     expect(() => cspFor('app', 'prod')).toThrow(/blobOrigin/);
+    expect(() => cspFor('app', 'prod', { blobOrigin: opts.blobOrigin })).toThrow(/voiceRegion/);
+    expect(() => cspFor('app', 'prod', { ...opts, voiceRegion: 'US' })).toThrow(/voiceRegion/);
   });
 });
 
@@ -178,6 +201,7 @@ describe('rendered sites: isolation of the four origins (ADR-S-T7-10, -03)', () 
     const prod = renderCaddyfile({
       profile: 'prod',
       blobOrigin: 'https://blob.example.eu',
+      voiceRegion: 'GLOBAL',
       countryHeader: 'Cf-Ipcountry',
     });
     expect(prod).not.toContain('/__guard');
@@ -232,6 +256,7 @@ describe('localized entry (ADR-S-T7-22)', () => {
     renderCaddyfile({
       profile: 'prod',
       blobOrigin: 'https://blob.example.eu',
+      voiceRegion: 'GLOBAL',
       countryHeader: 'Cf-Ipcountry',
     });
   const handler = (file: string): string =>
@@ -336,6 +361,7 @@ describe('localized entry (ADR-S-T7-22)', () => {
       renderCaddyfile({
         profile: 'prod',
         blobOrigin: 'https://blob.example.eu',
+        voiceRegion: 'GLOBAL',
         countryHeader: 'bad header',
       }),
     ).toThrow(/countryHeader/);

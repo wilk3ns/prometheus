@@ -278,7 +278,7 @@ function siteBlock(key, profile, opts) {
 }
 
 /**
- * @param {{ profile?: import('./matrix.mjs').Profile, blobOrigin?: string, countryHeader?: string, hashes?: { 'script-src': string[], 'style-src': string[] } }} [options]
+ * @param {{ profile?: import('./matrix.mjs').Profile, blobOrigin?: string, voiceRegion?: string, countryHeader?: string, hashes?: { 'script-src': string[], 'style-src': string[] } }} [options]
  * @returns {string} the whole Caddyfile
  */
 export function renderCaddyfile(options = {}) {
@@ -286,6 +286,7 @@ export function renderCaddyfile(options = {}) {
   const opts = {
     hashes: options.hashes ?? readInlineHashes(),
     ...(options.blobOrigin === undefined ? {} : { blobOrigin: options.blobOrigin }),
+    ...(options.voiceRegion === undefined ? {} : { voiceRegion: options.voiceRegion }),
     countryHeader: countryHeaderOf(profile, options),
   };
   const out = [
