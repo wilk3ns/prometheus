@@ -94,17 +94,33 @@ function MockOidcForm(props: {
 export function localVendors(): VendorAdapters {
   return {
     oidc: {
-      idToken: (provider, nonce, host, locale) =>
+      // R4a c3 M-11: the stand-in form lives in its own child of the shared host and leaves with its step (settled or aborted)
+      idToken: (provider, nonce, host, locale, signal) =>
         new Promise<string>((resolve, reject) => {
+          if (signal.aborted) {
+            reject(new VendorStepError('cancelled'));
+            return;
+          }
+          const own = document.createElement('div');
+          host.append(own);
           const done = (token: string | null): void => {
-            render(null, host);
+            signal.removeEventListener('abort', abort);
+            render(null, own);
+            own.remove();
             if (token === null) reject(new VendorStepError('cancelled'));
             else resolve(token);
           };
-          render(<MockOidcForm provider={provider} nonce={nonce} locale={locale} done={done} />, host);
+          const abort = (): void => done(null);
+          signal.addEventListener('abort', abort, { once: true });
+          render(<MockOidcForm provider={provider} nonce={nonce} locale={locale} done={done} />, own);
         }),
     },
-    captcha: { token: () => Promise.resolve(TURNSTILE_TEST_PASS_TOKEN) },
+    captcha: {
+      token: (_host, _locale, signal) =>
+        signal?.aborted === true
+          ? Promise.reject(new VendorStepError('cancelled'))
+          : Promise.resolve(TURNSTILE_TEST_PASS_TOKEN),
+    },
     voice: () => import('./voice').then((m) => m.localVoice),
   };
 }

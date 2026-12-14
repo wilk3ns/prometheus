@@ -1,7 +1,7 @@
 import { apiPath } from '@prometheus/api-client';
 import type { SessionTokens } from '@prometheus/contracts';
 import { vendorAdapters } from '../adapters/ports';
-import type { OidcProviderName } from '../adapters/types';
+import { VendorStepError, type OidcProviderName } from '../adapters/types';
 import type { Locale } from '../locale';
 import { session } from '../session/app-session';
 
@@ -12,21 +12,34 @@ import { session } from '../session/app-session';
  * passes through to the request body.
  */
 
-/** Google / Apple: server nonce -> provider ID token (OidcPort) -> bot check (CaptchaPort) -> `POST /auth/oauth/{provider}`. */
+const live = (signal: AbortSignal): void => {
+  if (signal.aborted) throw new VendorStepError('cancelled');
+};
+
+/**
+ * Google / Apple: server nonce -> provider ID token (OidcPort) -> bot check (CaptchaPort) -> `POST /auth/oauth/{provider}`. R4a c3 M-11:
+ * `signal` aborts the whole step: after it aborts, no vendor step continues, no `POST /auth/oauth/*` is sent and no session is taken.
+ */
 export async function signInWithProvider(
   provider: OidcProviderName,
   host: HTMLElement,
   locale: Locale,
+  signal: AbortSignal,
 ): Promise<SessionTokens> {
   const { nonce } = await session.auth.post<{ nonce: string }>(apiPath`/api/v1/auth/nonce`, { provider });
+  live(signal);
   const vendors = await vendorAdapters();
-  const idToken = await vendors.oidc.idToken(provider, nonce, host, locale);
-  const turnstile = await vendors.captcha.token(host, locale);
+  const idToken = await vendors.oidc.idToken(provider, nonce, host, locale, signal);
+  live(signal);
+  const turnstile = await vendors.captcha.token(host, locale, signal);
+  live(signal);
   const path = provider === 'GOOGLE' ? apiPath`/api/v1/auth/oauth/google` : apiPath`/api/v1/auth/oauth/apple`;
   const tokens = await session.auth.post<SessionTokens>(path, {
     id_token: idToken,
     turnstile_token: turnstile,
   });
+  // an answer that arrives after the cancel is not taken: the person chose another way in
+  live(signal);
   session.signedIn(tokens);
   return tokens;
 }

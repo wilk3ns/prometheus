@@ -7,6 +7,8 @@
  * tests/e2e-web/fitness/public-figures.test.ts scans the BUILT HTML of every public page in every locale and fails on any figure that is
  * neither (failing control: the old "€95 flat fee").
  */
+import { SEED_BETA_QUOTES, priceTexts } from '../scripts/prices';
+
 export interface AllowedFigure {
   /** the figure exactly as the figure pattern below matches it */
   readonly figure: string;
@@ -22,16 +24,72 @@ export const ALLOWED_FIGURES: readonly AllowedFigure[] = [
   { figure: '€7,072', why: 'published grant' },
 ];
 
-/** A currency figure: €12 / € 1,200.50 / €0–€150 / 3,000–4,000 AZN / 500 EUR / 300 ₼. */
+/**
+ * A currency figure: €12 / € 1,200.50 / €0–€150 / 3,000–4,000 AZN / 500 EUR / EUR 45 / 49 € / 49 евро / 300 ₼ / 300 manat (R4a c3 M-10:
+ * suffix euro and the word forms the ru/az number formats and copy use; entity-encoded euros are decoded before the scan).
+ */
 export const FIGURE =
-  /€\s?\d[\d,.]*(?:\s?[–-]\s?€?\d[\d,.]*)?|\d[\d,.]*(?:\s?[–-]\s?\d[\d,.]*)?\s?(?:AZN|EUR|₼)/g;
+  /(?:€|\bEUR)\s?\d[\d,.]*(?:\s?[–-]\s?(?:€|EUR\s?)?\d[\d,.]*)?|\d[\d,.]*(?:\s?[–-]\s?\d[\d,.]*)?\s?(?:AZN|EUR|₼|€|евро|avro|manat|манат)/giu;
 
-/** Server-driven elements (their figures come from the quote): removed before the scan. */
-const SLOT = /<(\w+)\b[^>]*\sdata-(?:price|offer|price-tpl|price-tpl-exploring)=[^>]*>[^<]*<\/\1>/g;
+/** The recorded-quote figures the prerendered slots may carry (formatted exactly as the slots render them). */
+export function recordedFigures(): ReadonlySet<string> {
+  const texts = priceTexts(SEED_BETA_QUOTES);
+  const out = new Set<string>();
+  for (const value of Object.values(texts.figures)) if (value !== null) out.add(value.replace(/^−/, ''));
+  for (const [key, value] of Object.entries(texts.values)) {
+    if (value === undefined) continue;
+    out.add(key === 'azn' ? `${value} AZN` : value);
+  }
+  return out;
+}
 
-/** The figures of a built page that are neither in a server slot nor on the allow-list. */
-export function unclassifiedFigures(html: string): string[] {
-  const rest = html.replace(SLOT, '');
+const decode = (html: string): string =>
+  html
+    .replace(/&euro;|&#8364;|&#x20ac;/gi, '€')
+    .replace(/&#8381;|&nbsp;|&#160;/gi, (m) => (m === '&#8381;' ? '₽' : ' '));
+
+/** Server-driven elements (their figures come from the quote): checked against the recorded quotes, then removed before the scan. */
+const SLOT = /<(\w+)\b([^>]*\sdata-(?:price|offer|price-tpl|price-tpl-exploring)=[^>]*)>([^<]*)<\/\1>/g;
+/** A slot's template attributes: once their `{…}` placeholders are removed, no figure may remain (a template never hard-codes a price). */
+const TEMPLATE_ATTR = /\sdata-(?:offer-[\w-]+|price-tpl[\w-]*)="([^"]*)"/g;
+const JSON_LD = /<script\b[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi;
+
+const figuresIn = (text: string): string[] => [...text.matchAll(FIGURE)].map((m) => m[0].trim());
+
+export interface ScanOptions {
+  /** the figures a prerendered slot may show (default: the recorded quotes, `recordedFigures()`) */
+  readonly recorded?: ReadonlySet<string>;
+  /** structured-data prices are allowed only where the page is about a third party's price (the wiki's tuition) */
+  readonly allowJsonLdPrices?: boolean;
+}
+
+/**
+ * The figures of a built page that are neither a recorded-quote figure inside a server slot nor on the allow-list. Offenders inside a
+ * slot are reported as `slot:<figure>`, in a slot template as `template:<figure>`, a structured-data price as `json-ld:priceCurrency`.
+ */
+export function unclassifiedFigures(html: string, options: ScanOptions = {}): string[] {
+  const recorded = options.recorded ?? recordedFigures();
   const allowed = new Set(ALLOWED_FIGURES.map((a) => a.figure));
-  return [...rest.matchAll(FIGURE)].map((m) => m[0].trim()).filter((figure) => !allowed.has(figure));
+  // a slot figure is a recorded-quote figure, a range of two of them (`€31.50–€45.50`), or an allow-listed non-price figure
+  const fromQuote = (figure: string): boolean =>
+    allowed.has(figure) ||
+    figure
+      .replace(/^−/, '')
+      .replace(/[.,]$/, '')
+      .split(/\s?[–-]\s?/)
+      .every((part) => recorded.has(part));
+  const offenders: string[] = [];
+  let rest = decode(html).replace(JSON_LD, (_block, body: string) => {
+    if (options.allowJsonLdPrices !== true && /"price(?:Currency|Specification)?"\s*:/.test(body))
+      offenders.push('json-ld:priceCurrency');
+    return '';
+  });
+  rest = rest.replace(SLOT, (_element, _tag, attrs: string, text: string) => {
+    for (const figure of figuresIn(text)) if (!fromQuote(figure)) offenders.push(`slot:${figure}`);
+    for (const [, template = ''] of attrs.matchAll(TEMPLATE_ATTR))
+      for (const figure of figuresIn(template.replace(/\{[a-z0-9_]+\}/g, '')))
+        if (!allowed.has(figure)) offenders.push(`template:${figure}`);
+    return '';
+  });
+  return [...offenders, ...figuresIn(rest).filter((figure) => !allowed.has(figure))];
 }

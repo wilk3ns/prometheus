@@ -19,13 +19,25 @@ export interface OidcPort {
   /**
    * Runs the provider's sign-in for the server nonce (`POST /auth/nonce`) and resolves the provider's ID token, which the app posts to
    * `/auth/oauth/{google,apple}` and never keeps. Rejects with `VendorStepError`.
+   *
+   * R4a c3 M-11: the step renders into ITS OWN child of `host` (never `host` itself, which other steps share) and removes only that
+   * child when it settles; `signal` aborts it: the timer is cleared, the widget removed, and it rejects `cancelled` at once.
    */
-  idToken(provider: OidcProviderName, nonce: string, host: HTMLElement, locale: UiLocale): Promise<string>;
+  idToken(
+    provider: OidcProviderName,
+    nonce: string,
+    host: HTMLElement,
+    locale: UiLocale,
+    signal: AbortSignal,
+  ): Promise<string>;
 }
 
 export interface CaptchaPort {
-  /** A fresh single-use bot-check token (Turnstile) for one sign-in request. `host` is where a visible challenge may render. */
-  token(host: HTMLElement, locale: UiLocale): Promise<string>;
+  /**
+   * A fresh single-use bot-check token (Turnstile) for one request. A visible challenge renders into its own child of `host`, removed
+   * when the step settles (R4a c3 M-11); `signal` aborts the step (`cancelled`).
+   */
+  token(host: HTMLElement, locale: UiLocale, signal?: AbortSignal): Promise<string>;
 }
 
 export interface VendorAdapters {

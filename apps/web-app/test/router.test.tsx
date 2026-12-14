@@ -18,15 +18,40 @@ import type * as ScrubModule from '../src/boot/scrub';
 
 // the vendor ports (ADR-S-T7-12) are browser SDKs: a unit test supplies a captcha token and an ID token itself
 // R4a c2 M-9: a test may hold the provider step open (a popup the person never answers)
-const oidc = vi.hoisted(() => ({ hang: false }));
+// R4a c3 M-11: the held steps touch the vendor host like the real SDKs (each renders its own node) and honour the abort signal
+const oidc = vi.hoisted(() => ({ hang: false, captchaHang: null as null | (() => void), sawAbort: false }));
 vi.mock('../src/adapters/ports', () => ({
   vendorAdapters: () =>
     Promise.resolve({
       oidc: {
-        idToken: () =>
-          oidc.hang ? new Promise<string>(() => undefined) : Promise.resolve('id-token-from-the-provider'),
+        idToken: (_p: string, _n: string, host: HTMLElement, _l: string, signal: AbortSignal) => {
+          if (!oidc.hang) return Promise.resolve('id-token-from-the-provider');
+          const own = document.createElement('div');
+          own.dataset['vendor'] = 'google';
+          host.append(own);
+          return new Promise<string>((_, reject) =>
+            signal.addEventListener('abort', () => {
+              oidc.sawAbort = true;
+              own.remove();
+              reject(new Error('cancelled'));
+            }),
+          );
+        },
       },
-      captcha: { token: () => Promise.resolve('turnstile-token') },
+      captcha: {
+        token: (host: HTMLElement) => {
+          if (oidc.captchaHang === null) return Promise.resolve('turnstile-token');
+          const own = document.createElement('div');
+          own.dataset['vendor'] = 'turnstile';
+          host.append(own);
+          return new Promise<string>((resolve) => {
+            oidc.captchaHang = () => {
+              own.remove();
+              resolve('turnstile-token');
+            };
+          });
+        },
+      },
     }),
 }));
 
@@ -616,6 +641,44 @@ describe('R4a M-2 / N-C: magic link and an unreachable boot', () => {
       expect(document.querySelector('.pm-error, [role="alert"]')).toBeNull();
     } finally {
       oidc.hang = false;
+    }
+  });
+
+  it('R4a c3 M-11: Google -> e-mail submit -> Cancel: the step is aborted, the Turnstile widget and the e-mail step survive', async () => {
+    oidc.hang = true;
+    oidc.sawAbort = false;
+    oidc.captchaHang = () => undefined;
+    try {
+      stubApi({
+        'POST /api/v1/auth/refresh': () => problem(401, 'UNAUTHENTICATED'),
+        'POST /api/v1/auth/nonce': () => json(200, { nonce: 'n'.repeat(43) }),
+        'POST /api/v1/auth/email/start': () => json(202, {}),
+      });
+      renderAt('/sign-in');
+      fireEvent.click(await screen.findByRole('button', { name: MOCKUP_SIGNIN.en.authGoogle }));
+      await waitFor(() => expect(document.querySelectorAll('[data-vendor="google"]')).toHaveLength(1));
+      fireEvent.input(screen.getByLabelText(APP_COPY.en.signIn.emailLabel), {
+        target: { value: 'aysel@example.test' },
+      });
+      fireEvent.submit(document.querySelector('.pm-email-form') as HTMLFormElement);
+      await waitFor(() => expect(document.querySelectorAll('[data-vendor="turnstile"]')).toHaveLength(1));
+      fireEvent.click(screen.getByRole('button', { name: APP_COPY.en.signIn.cancelProvider }));
+      // aborted, not raced: the step heard the abort and took only its own node
+      await waitFor(() => expect(oidc.sawAbort).toBe(true));
+      expect(document.querySelectorAll('[data-vendor="google"]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-vendor="turnstile"]')).toHaveLength(1);
+      expect(document.querySelector('.pm-error, [role="alert"]')).toBeNull();
+      // Google can be tried again at once
+      expect(
+        screen.getByRole<HTMLButtonElement>('button', { name: MOCKUP_SIGNIN.en.authGoogle }).disabled,
+      ).toBe(true); // the e-mail step is running: the card keeps one sign-in in flight
+      // the challenge answers: the e-mail step completes as if the Google step had never existed
+      oidc.captchaHang();
+      expect(await screen.findByLabelText(APP_COPY.en.signIn.codeLabel)).toBeTruthy();
+      expect(document.querySelectorAll('[data-vendor="turnstile"]')).toHaveLength(0);
+    } finally {
+      oidc.hang = false;
+      oidc.captchaHang = null;
     }
   });
 });

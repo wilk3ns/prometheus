@@ -84,28 +84,34 @@ export function SignInScreen(props: { readonly variant: SignInVariant; readonly 
   const provider = (name: OidcProviderName) => (): void => {
     if (vendor !== null || host.current === null) return;
     const vendorHost = host.current;
+    // R4a c3 M-11: Cancel ABORTS the step (its timer, its own widget node, and any sign-in it could still complete), never races it
+    const step = new AbortController();
     setVendor(name);
     setError(null);
-    const cancelled = new Promise<never>((_, reject) => {
-      cancelVendor.current = () => {
-        vendorHost.replaceChildren();
-        reject(new VendorStepError('cancelled'));
-      };
-    });
+    cancelVendor.current = () => {
+      step.abort();
+      // the card is free at once: a new attempt gets a fresh step (and a fresh Google button)
+      cancelVendor.current = null;
+      setVendor(null);
+    };
     void (async () => {
       try {
-        afterSignIn(await Promise.race([signInWithProvider(name, vendorHost, locale.value), cancelled]));
+        afterSignIn(await signInWithProvider(name, vendorHost, locale.value, step.signal));
       } catch (failure) {
         // the person's own cancel (here or in the provider's window) shows nothing
-        if (!(failure instanceof VendorStepError && failure.reason === 'cancelled'))
-          setError(
-            await signInFailureText(
-              failure instanceof VendorStepError ? { kind: 'network' } : failureView(failure),
-            ),
-          );
+        if (step.signal.aborted || (failure instanceof VendorStepError && failure.reason === 'cancelled'))
+          return;
+        setError(
+          await signInFailureText(
+            failure instanceof VendorStepError ? { kind: 'network' } : failureView(failure),
+          ),
+        );
       } finally {
-        cancelVendor.current = null;
-        setVendor(null);
+        // a cancelled step already freed the card; it must not reset a newer step's state
+        if (!step.signal.aborted) {
+          cancelVendor.current = null;
+          setVendor(null);
+        }
       }
     })();
   };

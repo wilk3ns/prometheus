@@ -17,14 +17,21 @@ const pages = (dir: string): string[] =>
   );
 
 describe('public site: no unclassified price figure (R4a c2 H-2)', () => {
-  it.skipIf(!existsSync(join(DIST, 'en/index.html')))(
-    'every built page in every locale: figures are server slots or allow-listed',
+  // R4a c3 M-10: in CI the build always precedes this test (ci.yml), so a missing dist FAILS there instead of skipping
+  it.skipIf(!existsSync(join(DIST, 'en/index.html')) && process.env['CI'] === undefined)(
+    'every built page in every locale: figures are recorded-quote server slots or allow-listed',
     () => {
+      expect(existsSync(join(DIST, 'en/index.html')), 'apps/web-public must be built before this scan').toBe(
+        true,
+      );
       const files = pages(DIST);
       expect(files.length).toBeGreaterThan(20);
       const offenders: Record<string, string[]> = {};
       for (const file of files) {
-        const found = unclassifiedFigures(readFileSync(file, 'utf8'));
+        // only the wiki's pages may carry structured-data prices (the universities' tuition); none is prerendered today
+        const found = unclassifiedFigures(readFileSync(file, 'utf8'), {
+          allowJsonLdPrices: /[\\/]wiki[\\/]/.test(file),
+        });
         if (found.length > 0) offenders[file] = found;
       }
       expect(offenders).toEqual({});
@@ -47,5 +54,41 @@ describe('public site: no unclassified price figure (R4a c2 H-2)', () => {
       [],
     );
     expect(unclassifiedFigures('<h3>No 4,000 AZN retainers</h3>')).toEqual([]);
+  });
+
+  it('R4a c3 M-10 controls: a slot is not trusted blindly; other notations, entities and JSON-LD are caught', () => {
+    // a slot's content must be a recorded-quote figure: the old list price inside a slot is caught
+    expect(unclassifiedFigures('<span data-offer="sub">from €49</span>')).toEqual(['slot:€49']);
+    expect(unclassifiedFigures('<span data-price="unit:T1">€45</span>')).toEqual([]);
+    expect(unclassifiedFigures('<span data-price="range:T1:T2">€45–€65</span>')).toEqual([]);
+    expect(unclassifiedFigures('<span data-price="range:T1:T2">€49–€65</span>')).toEqual(['slot:€49–€65']);
+    expect(unclassifiedFigures('<span data-price="bundle:discount">−€64.50</span>')).toEqual([]);
+    // a template attribute may carry placeholders only
+    expect(
+      unclassifiedFigures('<span data-offer="c2R3" data-offer-bundle="from €49 per university">x</span>'),
+    ).toEqual(['template:€49']);
+    expect(
+      unclassifiedFigures(
+        '<span data-offer="c2Azn" data-offer-beta="≈{azn} AZN" data-offer-bundle="≈{azn} AZN">x</span>',
+      ),
+    ).toEqual([]);
+    // suffix euro (the ru/az Intl output), word forms, entity-encoded euros, prefix EUR
+    expect(unclassifiedFigures('<p>от 49 €</p>')).toEqual(['49 €']);
+    expect(unclassifiedFigures('<p>от 49\u00a0€</p>')).toEqual(['49\u00a0€']);
+    expect(unclassifiedFigures('<p>всего 49 евро</p>')).toEqual(['49 евро']);
+    expect(unclassifiedFigures('<p>cəmi 95 manat</p>')).toEqual(['95 manat']);
+    expect(unclassifiedFigures('<p>всего 95 манат</p>')).toEqual(['95 манат']);
+    expect(unclassifiedFigures('<p>yalnız 49 avro</p>')).toEqual(['49 avro']);
+    expect(unclassifiedFigures('<p>from &euro;49</p>')).toEqual(['€49']);
+    expect(unclassifiedFigures('<p>from &#8364;49</p>')).toEqual(['€49']);
+    expect(unclassifiedFigures('<p>only EUR 45</p>')).toEqual(['EUR 45']);
+    // structured data with a price is an offender outside the wiki
+    const ld =
+      '<script type="application/ld+json">{"@type":"Offer","price":"45","priceCurrency":"EUR"}</script>';
+    expect(unclassifiedFigures(ld)).toEqual(['json-ld:priceCurrency']);
+    expect(unclassifiedFigures(ld, { allowJsonLdPrices: true })).toEqual([]);
+    expect(unclassifiedFigures('<script type="application/ld+json">{"@type":"WebSite"}</script>')).toEqual(
+      [],
+    );
   });
 });

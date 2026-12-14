@@ -15,8 +15,10 @@ import { VendorStepError, type OidcProviderName, type VendorAdapters } from '../
  *
  * T8 PROD-ADAPTER CHECKLIST (execute on the real origin before the live gate):
  *  1. Google: the rendered button appears in the card, the ID token carries the server nonce, FedCM on Chrome; while the step runs only
- *     the Google button is busy, the e-mail form stays usable, and the card's Cancel settles the step at once (a closed popup that never
- *     answers times out to `unavailable` after VENDOR_STEP_MS).
+ *     the Google button is busy, the e-mail form stays usable, and the card's Cancel ABORTS the step at once (R4a c3 M-11: its timer is
+ *     cleared, its own button node removed, no `POST /auth/oauth/*` follows; a new Google attempt within 120 s gets a fresh button, and a
+ *     Turnstile widget rendered meanwhile for the e-mail form survives the cancel); a closed popup that never answers times out to
+ *     `unavailable` after VENDOR_STEP_MS.
  *  2. Apple: popup sign-in on Safari/iOS, cancel -> `cancelled`, the nonce round-trip.
  *  3. Turnstile: interaction-only challenge, `expired-callback` and `timeout-callback` reached, a fresh token per sign-in request.
  *  4. The CSP of app. (deploy/edge/matrix.mjs) allows exactly these SDK origins; no console CSP violation.
@@ -31,15 +33,31 @@ const SDK = {
 /** The longest a vendor step may stay unanswered before it settles as `unavailable` (R4a M-3). */
 export const VENDOR_STEP_MS = 120_000;
 
-function bounded<T>(work: Promise<T>, cleanup: () => void): Promise<T> {
+/**
+ * Bounds a vendor step (R4a M-3) and makes it abortable (R4a c3 M-11): it settles `unavailable` after VENDOR_STEP_MS, `cancelled` the
+ * moment `signal` aborts, and in every case clears its own timer and runs its own cleanup exactly once (removing only its own node).
+ */
+export function bounded<T>(work: Promise<T>, cleanup: () => void, signal?: AbortSignal): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
+  let onAbort: (() => void) | undefined;
+  const stop = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new VendorStepError('unavailable')), VENDOR_STEP_MS);
+    onAbort = () => reject(new VendorStepError('cancelled'));
+    if (signal?.aborted === true) onAbort();
+    else signal?.addEventListener('abort', onAbort, { once: true });
   });
-  return Promise.race([work, timeout]).finally(() => {
+  return Promise.race([work, stop]).finally(() => {
     clearTimeout(timer);
+    if (onAbort !== undefined) signal?.removeEventListener('abort', onAbort);
     cleanup();
   });
+}
+
+/** The step's own container inside the shared vendor host (R4a c3 M-11: a step never clears another step's widget). */
+function ownNode(host: HTMLElement): HTMLElement {
+  const node = document.createElement('div');
+  host.append(node);
+  return node;
 }
 
 const scripts = new Map<string, Promise<void>>();
@@ -115,9 +133,16 @@ const vendorGlobal = <T>(name: string): T => {
   return value as T;
 };
 
-async function googleIdToken(nonce: string, host: HTMLElement, locale: UiLocale): Promise<string> {
+async function googleIdToken(
+  nonce: string,
+  host: HTMLElement,
+  locale: UiLocale,
+  signal: AbortSignal,
+): Promise<string> {
   if (GOOGLE_CLIENT_ID === '') throw new VendorStepError('unavailable');
   await loadScript(SDK.google);
+  if (signal.aborted) throw new VendorStepError('cancelled');
+  const own = ownNode(host);
   const google = vendorGlobal<GoogleIdentity>('google');
   const answer = new Promise<string>((resolve, reject) => {
     google.accounts.id.initialize({
@@ -130,7 +155,7 @@ async function googleIdToken(nonce: string, host: HTMLElement, locale: UiLocale)
           : resolve(response.credential),
     });
     // the person's own click on Google's button starts the flow (a user gesture; no One Tap cool-down)
-    google.accounts.id.renderButton(host, {
+    google.accounts.id.renderButton(own, {
       type: 'standard',
       theme: 'outline',
       size: 'large',
@@ -138,12 +163,13 @@ async function googleIdToken(nonce: string, host: HTMLElement, locale: UiLocale)
       locale,
     });
   });
-  return bounded(answer, () => host.replaceChildren());
+  return bounded(answer, () => own.remove(), signal);
 }
 
-async function appleIdToken(nonce: string): Promise<string> {
+async function appleIdToken(nonce: string, signal: AbortSignal): Promise<string> {
   if (APPLE_CLIENT_ID === '') throw new VendorStepError('unavailable');
   await loadScript(SDK.apple);
+  if (signal.aborted) throw new VendorStepError('cancelled');
   const apple = vendorGlobal<AppleIdentity>('AppleID');
   apple.auth.init({
     clientId: APPLE_CLIENT_ID,
@@ -153,7 +179,7 @@ async function appleIdToken(nonce: string): Promise<string> {
     nonce,
   });
   try {
-    const answer = await bounded(apple.auth.signIn(), () => undefined);
+    const answer = await bounded(apple.auth.signIn(), () => undefined, signal);
     const token = answer.authorization?.id_token;
     if (token === undefined) throw new VendorStepError('cancelled');
     return token;
@@ -165,18 +191,25 @@ async function appleIdToken(nonce: string): Promise<string> {
 export function prodVendors(): VendorAdapters {
   return {
     oidc: {
-      idToken: (provider: OidcProviderName, nonce: string, host: HTMLElement, locale: UiLocale) =>
-        provider === 'GOOGLE' ? googleIdToken(nonce, host, locale) : appleIdToken(nonce),
+      idToken: (
+        provider: OidcProviderName,
+        nonce: string,
+        host: HTMLElement,
+        locale: UiLocale,
+        signal: AbortSignal,
+      ) => (provider === 'GOOGLE' ? googleIdToken(nonce, host, locale, signal) : appleIdToken(nonce, signal)),
     },
     captcha: {
-      async token(host: HTMLElement, locale: UiLocale) {
+      async token(host: HTMLElement, locale: UiLocale, signal?: AbortSignal) {
         if (TURNSTILE_SITE_KEY === '') throw new VendorStepError('unavailable');
         await loadScript(SDK.turnstile);
+        if (signal?.aborted === true) throw new VendorStepError('cancelled');
         const turnstile = vendorGlobal<Turnstile>('turnstile');
+        const own = ownNode(host);
         let widget: string | undefined;
         const answer = new Promise<string>((resolve, reject) => {
           const fail = (): void => reject(new VendorStepError('unavailable'));
-          widget = turnstile.render(host, {
+          widget = turnstile.render(own, {
             sitekey: TURNSTILE_SITE_KEY,
             language: locale,
             appearance: 'interaction-only',
@@ -186,9 +219,14 @@ export function prodVendors(): VendorAdapters {
             'timeout-callback': fail,
           });
         });
-        return bounded(answer, () => {
-          if (widget !== undefined) turnstile.remove(widget);
-        });
+        return bounded(
+          answer,
+          () => {
+            if (widget !== undefined) turnstile.remove(widget);
+            own.remove();
+          },
+          signal,
+        );
       },
     },
     // WIRING HELD (M-B2 hand-back, UPSTREAM): ./voice.ts wraps @elevenlabs/client, whose bundled livekit-client inlines `loglevel` with
