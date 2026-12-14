@@ -1554,9 +1554,13 @@ function settleOrderKey(id: string): void {
   keys.delete(id);
 }
 
-/** No definite answer to an order create: a transport failure, a 5xx, or a 503 that left the order open (Retry-After). */
+/**
+ * No definite answer to an order create: a transport failure, a 5xx, a 503 that left the order open (Retry-After), or a 409 saying the
+ * same key is still being processed (M-B5 N-AL: the create may yet land; the next Pay asks with the SAME key).
+ */
 export function isUnknownCreate(error: unknown): boolean {
   if (!(error instanceof ApiProblemError)) return true;
+  if (error.code === 'IDEMPOTENCY_IN_PROGRESS') return true;
   if (degradedKind(error) === 'retry') return true;
   return error.status >= 500 && degradedKind(error) !== 'closed';
 }

@@ -501,6 +501,17 @@ describe('M-R: an unknown PaymentIntent create outcome keeps the SAME order open
     expect(asks).toBe(1);
   });
 
+  it('N-AL: a 409 IDEMPOTENCY_IN_PROGRESS on the create is not a definite answer (the key is kept); a 409 STATE_CONFLICT is (controls)', async () => {
+    const { ApiProblemError } = await import('@prometheus/api-client');
+    const { isUnknownCreate } = await import('../src/checkout/CheckoutView');
+    const p = (status: number, code: string) =>
+      new ApiProblemError({ status, code, type: 'x', title: 'x' } as never);
+    expect(isUnknownCreate(p(409, 'IDEMPOTENCY_IN_PROGRESS'))).toBe(true);
+    expect(isUnknownCreate(p(409, 'STATE_CONFLICT'))).toBe(false);
+    expect(isUnknownCreate(p(422, 'VALIDATION_FAILED'))).toBe(false);
+    expect(isUnknownCreate(new TypeError('Failed to fetch'))).toBe(true);
+  });
+
   it('N-AJ: an order create with no definite answer (503 + Retry-After) is retried with the SAME key; a definite 4xx ends it (control)', async () => {
     const { ApiProblemError } = await import('@prometheus/api-client');
     let creates = 0;
