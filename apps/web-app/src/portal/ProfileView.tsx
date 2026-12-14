@@ -10,6 +10,7 @@ import { failureText } from '../regulated';
 import { session } from '../session/app-session';
 import { STUDIO_COPY } from './studio-copy';
 import './mb5.css';
+import { sessionEpoch, stillCurrent } from '../forget';
 
 /** The academic fields of the mockup form, in its order (`profile.degree` ... `profile.budget`). */
 const ACADEMIC = ['degree', 'diploma', 'gpa', 'ielts', 'budget'] as const;
@@ -44,12 +45,16 @@ export function ProfileView() {
     const next = name.trim();
     setError(null);
     setState('saving');
+    // M-B5 M-40: the answer belongs to the session that saved; never written into the next account's cache
+    const epoch = sessionEpoch();
     try {
       const saved = await session.api.put<ProfileData>(apiPath`/api/v1/profile`, { full_name_latin: next });
+      if (!stillCurrent(epoch)) return;
       queryClient.setQueryData(profileQuery().queryKey, saved);
       setDraft(null);
       setState('saved');
     } catch (failure) {
+      if (!stillCurrent(epoch)) return;
       const text = failureText(failureView(failure));
       setError(text === null ? copy.failed : `${text.title}. ${text.body}`);
       setState('idle');

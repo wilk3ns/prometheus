@@ -16,6 +16,7 @@ import { locale, type Locale } from '../locale';
 import { session } from '../session/app-session';
 import { intakeSearch } from '../intake/entry';
 import { countryOptions, isEu27 } from './countries';
+import { sessionEpoch, stillCurrent } from '../forget';
 
 /**
  * The 15 s Profile Gate (ENG-T7 M-B item 1; ENG-T3 §3.3 `PUT /profile/completion`), a screen no mockup draws, built from the founder's
@@ -170,6 +171,8 @@ export function ProfileGate() {
   }
 
   async function finish(): Promise<void> {
+    // M-B5 M-40: the completion belongs to the session that filled the gate; an answer after a sign-out completes nobody's profile
+    const epoch = sessionEpoch();
     const next: Record<string, string> = {};
     if (!given.terms) next['terms'] = copy.consentMeta;
     if (!given.nonEu) next['nonEu'] = copy.consentMeta;
@@ -177,7 +180,9 @@ export function ProfileGate() {
     if (Object.keys(next).length > 0 || busy) return;
     const data = form.data;
     // the binding is re-proved at the moment of consent, over exactly the text on screen (the early check only warns sooner)
-    if (data === undefined || !(await hashesMatch(data, shown).catch(() => false))) {
+    const proved = data !== undefined && (await hashesMatch(data, shown).catch(() => false));
+    if (!stillCurrent(epoch)) return;
+    if (data === undefined || !proved) {
       setHashes('drift');
       setProblem({ title: copy.consentTitle, body: copy.hashDrift });
       return;
@@ -209,8 +214,10 @@ export function ProfileGate() {
     setProblem(null);
     try {
       await session.api.put(apiPath`/api/v1/profile/completion`, body);
+      if (!stillCurrent(epoch)) return;
       done();
     } catch (failure) {
+      if (!stillCurrent(epoch)) return;
       const view = failureView(failure);
       if (view.code === 'EU_RESIDENCY_NOT_SUPPORTED') setStep('eu');
       else if (view.code === 'MINOR_NOTICE_ACK_REQUIRED') {

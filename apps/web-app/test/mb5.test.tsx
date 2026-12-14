@@ -173,6 +173,64 @@ describe('Refer & Earn', () => {
 });
 
 describe('Profile', () => {
+  it('M-40: a name save answered after sign-out writes nothing into the cache or the view (control: answered in the session, it is saved)', async () => {
+    const { forgetAll } = await import('../src/forget');
+    const { ProfileView } = await import('../src/portal/ProfileView');
+    for (const signOutFirst of [false, true]) {
+      forgetAll();
+      calls.length = 0;
+      let finish: () => void = () => undefined;
+      respond = (method, path) =>
+        method === 'PUT'
+          ? new Promise((r) => {
+              finish = () => r({ full_name_latin: 'Name From The Old Session', dob: '2000-01-01' });
+            })
+          : path === '/api/v1/profile'
+            ? { full_name_latin: 'Aysel Mammadova', dob: '2000-01-01', status: 'PROFILE_READY' }
+            : {};
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const view = render(
+        <QueryClientProvider client={client}>
+          <ProfileView />
+        </QueryClientProvider>,
+      );
+      const name = await waitFor<HTMLInputElement>(() => {
+        const input = $(view.container, '#profNameInput') as HTMLInputElement;
+        expect(input.value).toBe('Aysel Mammadova');
+        return input;
+      });
+      fireEvent.input(name, { target: { value: 'Name From The Old Session' } });
+      fireEvent.submit($(view.container, '#profileEditForm') as HTMLElement);
+      await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true));
+      if (signOutFirst) forgetAll();
+      await act(async () => {
+        finish();
+        await Promise.resolve();
+      });
+      const cached = JSON.stringify(
+        client
+          .getQueryCache()
+          .getAll()
+          .map((q) => q.state.data),
+      );
+      if (signOutFirst) {
+        expect(cached).not.toContain('Name From The Old Session');
+        expect($(view.container, '#profileSavedStatus')?.textContent ?? '').not.toContain('Saved');
+      } else
+        await waitFor(() =>
+          expect(
+            JSON.stringify(
+              client
+                .getQueryCache()
+                .getAll()
+                .map((q) => q.state.data),
+            ),
+          ).toContain('Name From The Old Session'),
+        );
+      view.unmount();
+    }
+  });
+
   it('saves the name with PUT /profile; the minor switch reads the date of birth; academic fields carry no sample values', async () => {
     respond = (method, path, body) =>
       method === 'PUT'
@@ -871,6 +929,47 @@ describe('M-B5 H-7 / M-37 / M-38 (counselor across sessions, order, takeover fla
       const text = view.container.querySelector('#counselorThread')?.textContent ?? '';
       expect(text.indexOf('Earlier answer.')).toBeLessThan(text.indexOf('Is it accepted?'));
       expect(text.indexOf('Is it accepted?')).toBeLessThan(text.indexOf('Team: yes, accepted.'));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('M-39: a takeover that starts after the page was read (takeover.active false) starts the polling when the answer says so (control: an AI answer does not)', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      for (const takeover of [false, true]) {
+        (await import('../src/forget')).forgetAll();
+        calls.length = 0;
+        respond = (method, path) => {
+          if (method === 'GET' && path.startsWith('/api/v1/counselor/messages'))
+            return { messages: [], next_before: null, takeover: { active: false } };
+          if (method === 'POST' && path === '/api/v1/counselor/messages')
+            return {
+              reply: takeover ? null : 'An AI answer.',
+              is_ai_generated: !takeover,
+              claim_validator_result: 'PASS',
+              ai_disclosure: null,
+              human_takeover: takeover,
+            };
+          return {};
+        };
+        const gets = () =>
+          calls.filter((c) => c.method === 'GET' && c.path.startsWith('/api/v1/counselor/messages')).length;
+        const { CounselorPanel } = await import('../src/counselor/CounselorPanel');
+        const view = render(wrap(<CounselorPanel />));
+        await waitFor(() => expect(gets()).toBe(1));
+        fireEvent.input($(view.container, '#counselorInput') as HTMLInputElement, {
+          target: { value: 'A person, please.' },
+        });
+        fireEvent.submit($(view.container, '#counselorForm') as HTMLElement);
+        await waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true));
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(17_000);
+        });
+        if (takeover) expect(gets()).toBeGreaterThanOrEqual(3);
+        else expect(gets()).toBe(1);
+        view.unmount();
+      }
     } finally {
       vi.useRealTimers();
     }

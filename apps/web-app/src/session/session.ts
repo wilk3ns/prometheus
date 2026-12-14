@@ -112,6 +112,15 @@ export function createSession(
   let booting: Promise<RefreshOutcome> | null = null;
 
   const adopt = (tokens: SessionTokens): void => {
+    // M-B5 M-41: tokens of ANOTHER applicant while this tab is signed in (a rotation after a sign-in elsewhere on the shared cookie): the
+    // previous session ends first, through the same path as a sign-out (the router clears the cache and runs forgetAll on signed_out)
+    const previous = account.value?.applicantId;
+    if (status.value === 'signed_in' && previous !== undefined && previous !== tokens.applicant_id) {
+      generation += 1;
+      token.set(null);
+      account.value = null;
+      status.value = 'signed_out';
+    }
     token.set(tokens.access_token);
     account.value = { applicantId: tokens.applicant_id, profileCompleted: tokens.profile_completed };
     status.value = 'signed_in';

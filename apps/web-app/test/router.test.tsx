@@ -388,6 +388,40 @@ describe('Profile Gate (COPY-U1 verbatim, hash-bound)', () => {
     await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true));
   });
 
+  it("M-40: a gate completion answered after sign-out completes nobody's profile (control: answered in the session, it does)", async () => {
+    const { forgetAll } = await import('../src/forget');
+    for (const signOutFirst of [false, true]) {
+      signedInGate();
+      const stubbed = globalThis.fetch;
+      let release: () => void = () => undefined;
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(input instanceof Request ? input.url : String(input), location.origin);
+        if ((init?.method ?? 'GET').toUpperCase() === 'PUT' && url.pathname === '/api/v1/profile/completion')
+          await new Promise<void>((r) => (release = r));
+        return stubbed(input, init);
+      });
+      const completed = vi.spyOn(session, 'profileCompleted');
+      renderAt('/welcome');
+      await gateToConsents('2000-01-01');
+      fireEvent.click(await screen.findByLabelText(copyString('en', 'auth.signup.terms')));
+      fireEvent.click(screen.getByLabelText(copyString('en', 'auth.signup.non_eu_confirm')));
+      const finish = screen.getByRole('button', { name: new RegExp(APP_COPY.en.gate.finish) });
+      await waitFor(() => expect((finish as HTMLButtonElement).disabled).toBe(false));
+      fireEvent.click(finish);
+      await act(async () => new Promise((r) => setTimeout(r, 300)));
+      if (signOutFirst) forgetAll();
+      await act(async () => {
+        release();
+        await new Promise((r) => setTimeout(r, 50));
+      });
+      if (signOutFirst) expect(completed).not.toHaveBeenCalled();
+      else await waitFor(() => expect(completed).toHaveBeenCalledTimes(1));
+      completed.mockRestore();
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('EU-27 residence stops at the polite refusal (COPY-U1) and nothing is sent', async () => {
     const calls = signedInGate();
     renderAt('/welcome');

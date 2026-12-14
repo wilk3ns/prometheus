@@ -202,6 +202,39 @@ describe('M-B5 H-7 sweep: a token rotation that outlives the session', () => {
   });
 });
 
+describe('M-B5 M-41: tokens of another applicant end the previous session first', () => {
+  const free = { request: <T>(_name: string, work: () => Promise<T>) => work() };
+  beforeAll(() => {
+    Object.defineProperty(navigator, 'locks', { value: free, configurable: true });
+  });
+  afterAll(() => {
+    Object.defineProperty(navigator, 'locks', { value: undefined, configurable: true });
+  });
+
+  it('a rotation that answers ANOTHER applicant passes through signed_out (the session-end path) before adopting it (control: the same applicant does not)', async () => {
+    let next: Record<string, unknown> = { ...TOKENS };
+    const fetch = vi.fn<typeof globalThis.fetch>(() => Promise.resolve(json(200, next)));
+    const s = createSession({ fetch, channel: false });
+    s.signedIn({ ...TOKENS });
+    const seen: string[] = [];
+    const stop = s.status.subscribe((v) => {
+      seen.push(String(v));
+    });
+    seen.length = 0;
+    // control: the same applicant, a plain rotation
+    await s.refresh();
+    expect(seen).not.toContain('signed_out');
+    // another applicant on the shared cookie
+    next = { ...TOKENS, access_token: 'access-B', applicant_id: '00000000-0000-4000-8000-00000000000b' };
+    await s.refresh();
+    expect(seen).toContain('signed_out');
+    expect(seen.at(-1)).toBe('signed_in');
+    expect(s.account.value?.applicantId).toBe('00000000-0000-4000-8000-00000000000b');
+    stop();
+    s.forget();
+  });
+});
+
 describe('dictionaries (ADR-S-T7-17 parity)', () => {
   const shape = (value: unknown): unknown =>
     typeof value === 'object' && value !== null
