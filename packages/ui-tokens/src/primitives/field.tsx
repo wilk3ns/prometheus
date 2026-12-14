@@ -4,7 +4,7 @@ import type {
   PartialInputHTMLAttributes,
   TextareaHTMLAttributes,
 } from 'preact';
-import { useId, useState } from 'preact/hooks';
+import { useId, useLayoutEffect, useState } from 'preact/hooks';
 import { cx } from './cx.js';
 import styles from './field.module.css';
 
@@ -223,6 +223,10 @@ export function ConsentCheckbox({
   ...rest
 }: ConsentCheckboxProps) {
   const [checked, setChecked] = useState(false);
+  // H-5: the answer dies with the box instance: every mount reports `false` before the first paint, so a parent can never count a tick
+  // given on an earlier instance (a language round trip remounts the box unticked)
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- once per instance
+  useLayoutEffect(() => onChange(false), []);
   return (
     <Checkbox
       {...rest}

@@ -289,6 +289,29 @@ describe('Applications: Scenario A preview, Stage 6, outcome, Stage 8', () => {
     );
   });
 
+  it('H-5 Stage 6 language round trip: ticked in en -> az -> en, the box is unticked and Mark sends nothing (control: a fresh tick sends)', async () => {
+    const { setLocale } = await import('../src/locale');
+    const view = await renderApps([application('READY_TO_SUBMIT')], (method, path) =>
+      method === 'POST' && path.endsWith('/submission-pack')
+        ? { application_id: 'app-1', swap_locked_at: '2027-01-01T00:00:00.000Z', manifest: [] }
+        : method === 'POST' && path.endsWith('/mark-submitted')
+          ? { application_id: 'app-1', status: 'SUBMITTED', submitted_at: '2027-01-02T00:00:00.000Z' }
+          : undefined,
+    );
+    fireEvent.click($(view.container, '#stage-app-1-pack') as HTMLElement);
+    await waitFor(() => expect($(view.container, '#stage-app-1-confirm-box')).not.toBeNull());
+    fireEvent.click($(view.container, '#stage-app-1-confirm-box') as HTMLElement);
+    await act(async () => setLocale('az'));
+    await act(async () => setLocale('en'));
+    expect(($(view.container, '#stage-app-1-confirm-box') as HTMLInputElement).checked).toBe(false);
+    fireEvent.click($(view.container, '#stage-app-1-submitted') as HTMLElement);
+    await act(async () => Promise.resolve());
+    expect(posts(/mark-submitted$/)).toHaveLength(0);
+    fireEvent.click($(view.container, '#stage-app-1-confirm-box') as HTMLElement);
+    fireEvent.click($(view.container, '#stage-app-1-submitted') as HTMLElement);
+    await waitFor(() => expect(posts(/mark-submitted$/)).toHaveLength(1));
+  });
+
   it('SUBMITTED: the COPY-U1 mute prompt reports an outcome or just mutes; an outcome is confirmed before it is sent', async () => {
     const submitted = application('SUBMITTED', {
       submitted_at: '2027-01-02T00:00:00.000Z',

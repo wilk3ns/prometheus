@@ -528,4 +528,28 @@ describe('M-R: an unknown PaymentIntent create outcome keeps the SAME order open
     expect(posts('/api/v1/orders')).toHaveLength(1);
     expect(posts('/api/v1/orders/o-self/payment-session')).toHaveLength(0);
   });
+
+  describe('H-5 language round trip (checkout waivers)', () => {
+    it('waivers ticked in en -> az -> en are unticked and Pay sends nothing (control: fresh ticks pay)', async () => {
+      const { setLocale } = await import('../src/locale');
+      const view = await mountCheckout();
+      const boxes = () => [
+        ...view.container.querySelectorAll<HTMLInputElement>('#checkoutLegalStack input[type="checkbox"]'),
+      ];
+      for (const box of boxes()) fireEvent.click(box);
+      await act(async () => setLocale('az'));
+      await act(async () => setLocale('en'));
+      for (const box of boxes()) expect(box.checked).toBe(false);
+      const pay = q(view.container, '#paySecurelyBtn') as HTMLElement;
+      await act(async () => {
+        fireEvent.click(pay);
+      });
+      expect(posts('/api/v1/orders')).toHaveLength(0);
+      for (const box of boxes()) fireEvent.click(box);
+      await act(async () => {
+        fireEvent.click(pay);
+      });
+      await waitFor(() => expect(posts('/api/v1/orders')).toHaveLength(1));
+    });
+  });
 });

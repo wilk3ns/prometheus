@@ -258,6 +258,32 @@ describe('<PayApp />', () => {
     expect(checkout).not.toHaveBeenCalled();
   });
 
+  it('H-5 language round trip: waivers ticked in en -> ru -> en are unticked and Pay sends nothing (control: fresh ticks pay)', async () => {
+    const checkout = vi.fn(() => Promise.resolve({ payment_intent_client_secret: 'pi_fake_secret' }));
+    mountApp({
+      resolve: () => Promise.resolve(order()),
+      checkout,
+      parentSession: () => Promise.resolve(null),
+      status: () => Promise.resolve({ state: 'OPEN', order_ref: null }),
+    });
+    await screen.findByText(copyString('en', 'checkout.waiver.service_scope'));
+    await tickAll();
+    fireEvent.click(document.querySelector('button[data-lang="ru"]') as HTMLElement);
+    await screen.findByText(copyString('ru', 'checkout.waiver.service_scope'));
+    fireEvent.click(document.querySelector('button[data-lang="en"]') as HTMLElement);
+    await screen.findByText(copyString('en', 'checkout.waiver.service_scope'));
+    for (const box of document.querySelectorAll<HTMLInputElement>('input[data-consent]'))
+      expect(box.checked).toBe(false);
+    const pay = screen.getByRole('button', { name: /Pay securely/ });
+    await waitFor(() => expect(pay.getAttribute('aria-disabled')).toBeNull());
+    fireEvent.click(pay);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(checkout).not.toHaveBeenCalled();
+    await tickAll();
+    fireEvent.click(pay);
+    await waitFor(() => expect(checkout).toHaveBeenCalledTimes(1));
+  });
+
   it('pays with both attestations, the server hash and a fresh idempotency key, then shows the paid screen', async () => {
     const bodies: PayCheckoutBody[] = [];
     const api: PayApi = {

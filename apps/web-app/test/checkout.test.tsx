@@ -130,13 +130,15 @@ describe('ConsentRow (never pre-ticked; re-consent by remount)', () => {
     expect(box()?.getAttribute('autocomplete')).toBe('off');
     fireEvent.click(box() as HTMLInputElement);
     expect(box()?.checked).toBe(true);
-    expect(seen).toEqual([true]);
+    // H-5: the mount itself reports `false` (the parent forgets any earlier instance), then the person's tick
+    expect(seen).toEqual([false, true]);
     // the same key keeps the tick (control) ...
     rerender(view('az:q1'));
     expect(box()?.checked).toBe(true);
     // ... a new language or quote remounts it unticked
     rerender(view('en:q1'));
     expect(box()?.checked).toBe(false);
+    expect(seen).toEqual([false, true, false]); // the new instance reports unticked
   });
 });
 

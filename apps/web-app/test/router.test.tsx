@@ -1,7 +1,7 @@
 import { copyString, type CopyKey } from '@prometheus/copy/strings';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/preact-query';
 import { Link, RouterProvider, createMemoryHistory, createRouter } from '@tanstack/react-router';
-import { cleanup, configure, fireEvent, render, screen, waitFor } from '@testing-library/preact';
+import { act, cleanup, configure, fireEvent, render, screen, waitFor } from '@testing-library/preact';
 import { createHash, webcrypto } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { APP_COPY } from '../src/copy';
@@ -361,6 +361,31 @@ describe('Profile Gate (COPY-U1 verbatim, hash-bound)', () => {
     // T7 M-B2: a new profile goes on to the Stage 1 intake (the call, unless the entry asked for silent chat)
     expect(await screen.findByRole('button', { name: new RegExp(INTAKE_COPY.en.start) })).toBeTruthy();
     expect(screen.getByText(copyString('en', 'intake.voice.ai_banner'))).toBeTruthy();
+  });
+
+  it('H-5 language round trip: terms and non-EU ticked in en -> az -> en are unticked and the submit sends nothing (control: fresh ticks send)', async () => {
+    const calls = signedInGate();
+    renderAt('/welcome');
+    await gateToConsents('2000-01-01');
+    fireEvent.click(await screen.findByLabelText(copyString('en', 'auth.signup.terms')));
+    fireEvent.click(screen.getByLabelText(copyString('en', 'auth.signup.non_eu_confirm')));
+    await act(() => {
+      setLocale('az');
+    });
+    await act(() => {
+      setLocale('en');
+    });
+    for (const box of screen.getAllByRole('checkbox')) expect((box as HTMLInputElement).checked).toBe(false);
+    const finish = screen.getByRole('button', { name: new RegExp(APP_COPY.en.gate.finish) });
+    await waitFor(() => expect((finish as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(finish);
+    // the submit re-proves the hashes asynchronously before it PUTs: give it the time to (not) send
+    await act(async () => new Promise((r) => setTimeout(r, 300)));
+    expect(calls.some((c) => c.method === 'PUT')).toBe(false);
+    fireEvent.click(screen.getByLabelText(copyString('en', 'auth.signup.terms')));
+    fireEvent.click(screen.getByLabelText(copyString('en', 'auth.signup.non_eu_confirm')));
+    fireEvent.click(finish);
+    await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true));
   });
 
   it('EU-27 residence stops at the polite refusal (COPY-U1) and nothing is sent', async () => {

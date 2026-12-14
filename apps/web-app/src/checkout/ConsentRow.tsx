@@ -2,7 +2,7 @@ import { ENTRIES, type CopyKey } from '@prometheus/copy/strings';
 import type { Attestation } from '@prometheus/contracts';
 import type { UiLocale } from '@prometheus/ui-tokens/locale';
 import type { ComponentChildren } from 'preact';
-import { useState } from 'preact/hooks';
+import { useLayoutEffect, useState } from 'preact/hooks';
 
 /**
  * The mockup's consent row (vault mockup/dashboard.html `label.consent-row` > `.consent-tap-box` (hidden native checkbox + drawn
@@ -13,7 +13,9 @@ import { useState } from 'preact/hooks';
  *  - `autocomplete="off"` keeps the browser from restoring a tick on reload or back/forward;
  *  - `data-consent` is what the first-paint check (tests/e2e-web/support/consent.ts) watches;
  *  - re-consent = remount with a new `key` (the surface keys every row by language + quote, so a language switch or a new price asks
- *    again, and clears its own copy of the answer in the same render).
+ *    again);
+ *  - R7/M-B4 H-5: the answer dies with the box instance: every mount reports `onChange(false)` before the first paint, so whatever the
+ *    parent remembered for an earlier instance (a tick given in az, then ru, then az again) is cleared and only a tick on THIS box counts.
  * The text is the COPY-U1 string, verbatim, passed as children by the caller.
  */
 export function ConsentRow(props: {
@@ -28,6 +30,8 @@ export function ConsentRow(props: {
   readonly defaultChecked?: never;
 }) {
   const [checked, setChecked] = useState(false);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- once per instance: the parent forgets any earlier box's answer
+  useLayoutEffect(() => props.onChange(false), []);
   const variant =
     props.variant === 'tinted'
       ? ' consent-row-tinted'

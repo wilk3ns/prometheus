@@ -116,8 +116,14 @@ export function ProfileGate() {
     consents.locale === shown
       ? consents
       : { locale: shown, terms: false, nonEu: false, telegram: false, email: false };
+  // functional: every box reports at mount (H-5), several in one commit; each update builds on the latest state, never a stale `given`
   const tick = (field: Exclude<keyof Consents, 'locale'>) => (checked: boolean) =>
-    setConsents({ ...given, [field]: checked });
+    setConsents((current) => ({
+      ...(current.locale === shown
+        ? current
+        : { locale: shown, terms: false, nonEu: false, telegram: false, email: false }),
+      [field]: checked,
+    }));
 
   const prefill = form.data?.prefill.full_name_latin ?? null;
   useEffect(() => {

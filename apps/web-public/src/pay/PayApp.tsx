@@ -5,7 +5,7 @@ import { parentPulseApi } from '@prometheus/feedback-whisper/pulse-core';
 import type { UiLocale } from '@prometheus/ui-tokens/primitives';
 import { problemMessage, type FailureLike } from '@prometheus/ui-tokens/problem';
 import type { ComponentChildren } from 'preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { SUPPORT_EMAIL } from '../config';
 import { PAY_TEXT } from '../mockup/pay-founder-copy';
 import type { PayApi, PayOrder } from './api';
@@ -741,6 +741,9 @@ function ConsentCard(props: {
   readonly children: ComponentChildren;
 }) {
   const [checked, setChecked] = useState(false);
+  // H-5 (same contract as web-app ConsentRow): the answer dies with the box instance; every mount reports `false` before the first paint
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- once per instance
+  useLayoutEffect(() => props.onChange(false), []);
   const variant =
     props.variant === 'tinted'
       ? ' consent-card-tinted'

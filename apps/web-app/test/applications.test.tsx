@@ -384,6 +384,23 @@ describe('rendered workspace', () => {
     return view;
   }
 
+  it('H-5 Art. 9 language round trip: ticked in en -> az -> en, the box is unticked and the picker disabled again (control: a fresh tick enables it)', async () => {
+    const { setLocale } = await import('../src/locale');
+    const view = await renderView(
+      application([line('MEDICAL_CERTIFICATE')], { MEDICAL_CERTIFICATE: 'SUBMISSION' }),
+    );
+    const boxNow = () => view.container.querySelector<HTMLInputElement>('input[data-consent]');
+    const pick = () => view.container.querySelector<HTMLButtonElement>('button[id$="-pick"]');
+    fireEvent.click(boxNow() as HTMLInputElement);
+    await waitFor(() => expect(pick()?.disabled).toBe(false));
+    await act(async () => setLocale('az'));
+    await act(async () => setLocale('en'));
+    expect(boxNow()?.checked).toBe(false);
+    expect(pick()?.disabled).toBe(true);
+    fireEvent.click(boxNow() as HTMLInputElement);
+    await waitFor(() => expect(pick()?.disabled).toBe(false));
+  });
+
   it('Art. 9: the COPY-U1 consent is unticked on first paint, the picker is disabled until it is ticked, nothing is sent before', async () => {
     respond = (method, path) => {
       if (method === 'POST' && path === '/api/v1/documents/upload-url')
