@@ -17,6 +17,7 @@ import type { CommerceRunner } from '../infra/commerce-runner.js';
 import type { PaidCommitter } from '../infra/paid-commit.js';
 import type { Claimed, ObligationWriter } from '../infra/obligation-store.js';
 import type { CommitResult, SettlementStore } from '../infra/settlement-store.js';
+import { piCancelKey, refundCreateKey } from '../domain/stripe-keys.js';
 import type { HandlerOutcome } from './outcome.js';
 import type { ReceiptHandler } from './receipts.js';
 
@@ -157,7 +158,7 @@ export class SettlementHandlers {
         case 'requires_capture': {
           if (!(await this.fenceHolds(claimed))) return { kind: 'FENCE_LOST' };
           try {
-            await d.vendor.cancelPaymentIntent(pi, `close:${orderId}:${claimed.mine}`);
+            await d.vendor.cancelPaymentIntent(pi, piCancelKey(pi));
           } catch (error) {
             if (error instanceof PaymentUnexpectedStateError) return { kind: 'RETIME', ms: SHORT_RETIME_MS };
             throw error;
@@ -196,7 +197,7 @@ export class SettlementHandlers {
     if (facts.status === 'processing') return { kind: 'RETIME', ms: PROCESSING_REARM_MS };
     if (!(await this.fenceHolds(claimed))) return { kind: 'FENCE_LOST' };
     try {
-      await d.vendor.cancelPaymentIntent(pi, `cancel:${pi}`);
+      await d.vendor.cancelPaymentIntent(pi, piCancelKey(pi));
     } catch (error) {
       if (error instanceof PaymentUnexpectedStateError) return { kind: 'RETIME', ms: SHORT_RETIME_MS };
       throw error;
@@ -244,7 +245,7 @@ export class SettlementHandlers {
           paymentIntentId: pi,
           amountCents: ob.kind === 'FULL_REFUND' ? undefined : requested,
           obligationId: ob.id,
-          idempotencyKey: `refund:${ob.id}:a0`,
+          idempotencyKey: refundCreateKey(ob.id),
         });
       } catch (error) {
         if (error instanceof PaymentRejectedError) {

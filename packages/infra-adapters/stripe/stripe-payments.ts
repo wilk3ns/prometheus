@@ -1,5 +1,6 @@
 import Stripe from 'stripe';
 import {
+  PaymentIdempotencyMismatchError,
   PaymentProviderError,
   PaymentUnexpectedStateError,
   type DisputeFacts,
@@ -60,6 +61,9 @@ export class StripePayments implements PaymentPort {
     try {
       return await work();
     } catch (error) {
+      // same key, other parameters: a bug in our derivation (never retried, never re-keyed)
+      if (error instanceof Stripe.errors.StripeIdempotencyError)
+        throw new PaymentIdempotencyMismatchError(`${what}: idempotency key reused with other parameters`);
       if (
         error instanceof Stripe.errors.StripeInvalidRequestError &&
         error.code === 'payment_intent_unexpected_state'

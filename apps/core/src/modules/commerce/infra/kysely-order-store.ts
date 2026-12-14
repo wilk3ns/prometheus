@@ -551,6 +551,16 @@ export class KyselyOrderStore implements OrderStore {
     return this.runner.http(undefined, (trx) => requestClose(trx, this.writer, orderId, reason));
   }
 
+  async intentAttemptNo(orderId: string): Promise<number> {
+    const r = await this.db
+      .selectFrom('commerce.settlement_obligation')
+      .select((eb) => eb.fn.countAll<string>().as('n'))
+      .where('order_id', '=', orderId)
+      .where('kind', '=', 'CANCEL_INTENT')
+      .executeTakeFirstOrThrow();
+    return Number(r.n);
+  }
+
   enqueueCancelIntent(orderId: string, intentId: string): Promise<string> {
     return this.runner.reserved(async (trx) => {
       const r = await this.writer.enqueueIn(trx, {

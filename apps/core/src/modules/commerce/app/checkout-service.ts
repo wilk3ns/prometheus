@@ -1,3 +1,4 @@
+import { piCreateKey } from '../domain/stripe-keys.js';
 import { createHash, randomBytes } from 'node:crypto';
 import {
   ApiError,
@@ -409,14 +410,18 @@ export class CheckoutService {
         // an attached intent is reused as is: its amount is never mutated (M-3)
         const intentId = order.providerPaymentIntentId;
         minted = { intentId, clientSecret: await this.deps.payments.retrieveClientSecret(intentId) };
-      } else
+      } else {
+        // DETERMINISTIC from durable state (never a random nonce): a restart or a lost response retries with the SAME key
+        // and the SAME params, so Stripe replays the one intent. A re-priced order has another hash, and an intent we wrote
+        // off (a CANCEL_INTENT row) bumps the attempt number: neither revives a cancelled intent (review M-3).
+        const attempt = await this.deps.orders.intentAttemptNo(order.id);
         minted = await this.deps.payments.createPaymentIntent({
           orderId: order.id,
           amountCents: order.gross,
           pricedSha256: order.pricedSha256,
-          // a fresh intent per attempt: a re-priced order never revives a cancelled intent (review M-3)
-          idempotencyKey: `pi:${order.id}:${order.pricedSha256}:${this.deps.ids.next()}`,
+          idempotencyKey: piCreateKey(order.id, order.pricedSha256, attempt),
         });
+      }
     } catch (error) {
       if (!(error instanceof PaymentProviderError)) throw error;
       if (order.status === 'PENDING_PAYMENT') {

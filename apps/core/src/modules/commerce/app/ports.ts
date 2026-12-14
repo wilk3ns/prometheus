@@ -249,6 +249,11 @@ export interface OrderStore {
   attachIntent(orderId: string, intentId: string, pricedSha256: string): Promise<boolean>;
   /** Enqueues (and returns the id of) the order's single `CLOSE_ORDER` obligation; `undefined` when not open. */
   requestClose(orderId: string, reason: CloseReason): Promise<string | undefined>;
+  /**
+   * The attempt number of the order's next PaymentIntent create: how many intents of this order were already
+   * written off through a `CANCEL_INTENT` obligation (a durable row). It feeds the create's idempotency key, so a restart re-derives the SAME key.
+   */
+  intentAttemptNo(orderId: string): Promise<number>;
   /** Enqueues `CANCEL_INTENT` for a PaymentIntent that must never be paid (an orphan of a failed attach). */
   enqueueCancelIntent(orderId: string, intentId: string): Promise<string>;
   findOrder(orderId: string): Promise<OrderView | undefined>;

@@ -2,6 +2,7 @@ import { mapRefundCreateError } from '../stripe/refund-errors.js';
 import { randomBytes } from 'node:crypto';
 import {
   PaymentProviderError,
+  PaymentIdempotencyMismatchError,
   PaymentUnexpectedStateError,
   type DisputeFacts,
   type IntentRequest,
@@ -98,6 +99,10 @@ export class StripeFake implements PaymentPort {
   private readonly byKey = new Map<string, unknown>();
   private readonly raceOnCancel = new Set<string>();
   private failCreates = 0;
+  private lostCreates = 0;
+  /** Every createPaymentIntent call (replays and failures included): the key and parameters the core sent. */
+  readonly createCalls: IntentRequest[] = [];
+  private readonly paramsByKey = new Map<string, string>();
 
   constructor(private readonly webhookSecret: string) {}
 
@@ -118,31 +123,48 @@ export class StripeFake implements PaymentPort {
     this.failCreates = count;
   }
 
+  /** The next N creates reach the vendor and succeed there, but the response is lost (timeout after the action). */
+  loseNextCreateResponses(count: number): void {
+    this.lostCreates = count;
+  }
+
   createPaymentIntent(r: IntentRequest): Promise<MintedIntent> {
+    this.createCalls.push(r);
+    // Stripe: the same key with other parameters is an error (idempotency_error), never a second intent
+    const params = `${r.orderId}|${r.amountCents}|${r.pricedSha256}`;
+    const seen = this.paramsByKey.get(r.idempotencyKey);
+    if (seen !== undefined && seen !== params)
+      return Promise.reject(
+        new PaymentIdempotencyMismatchError('stripe-fake: idempotency key reused with other parameters'),
+      );
+    this.paramsByKey.set(r.idempotencyKey, params);
     if (this.failCreates > 0) {
       this.failCreates -= 1;
       return Promise.reject(new PaymentProviderError('stripe-fake: simulated outage'));
     }
     try {
-      return Promise.resolve(
-        this.once(`create:${r.idempotencyKey}`, () => {
-          const id = `pi_fake_${hex(12)}`;
-          const created: FakeIntent = {
-            id,
-            clientSecret: `${id}_secret_${hex(12)}`,
-            amount: r.amountCents,
-            metadata: { order_id: r.orderId, priced_sha256: r.pricedSha256 },
-            status: 'requires_payment_method',
-            card: undefined,
-            payerEmail: undefined,
-            declineCode: undefined,
-            refunded: 0n,
-            paymentMethodType: undefined,
-          };
-          this.intents.set(id, created);
-          return { intentId: id, clientSecret: created.clientSecret };
-        }),
-      );
+      const minted = this.once(`create:${r.idempotencyKey}`, () => {
+        const id = `pi_fake_${hex(12)}`;
+        const created: FakeIntent = {
+          id,
+          clientSecret: `${id}_secret_${hex(12)}`,
+          amount: r.amountCents,
+          metadata: { order_id: r.orderId, priced_sha256: r.pricedSha256 },
+          status: 'requires_payment_method',
+          card: undefined,
+          payerEmail: undefined,
+          declineCode: undefined,
+          refunded: 0n,
+          paymentMethodType: undefined,
+        };
+        this.intents.set(id, created);
+        return { intentId: id, clientSecret: created.clientSecret };
+      });
+      if (this.lostCreates > 0) {
+        this.lostCreates -= 1;
+        return Promise.reject(new PaymentProviderError('stripe-fake: response lost after the vendor acted'));
+      }
+      return Promise.resolve(minted);
     } catch (error) {
       return Promise.reject(error instanceof Error ? error : new PaymentProviderError('stripe-fake'));
     }

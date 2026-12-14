@@ -132,6 +132,14 @@ export class PaymentStateChangedError extends Error {
   }
 }
 
+/**
+ * Stripe refused a request because its idempotency key was already used with DIFFERENT parameters. It is a bug alarm in
+ * our key derivation, never a transient fault: it is not retried and never answered with a new key.
+ */
+export class PaymentIdempotencyMismatchError extends Error {
+  override readonly name = 'PaymentIdempotencyMismatchError';
+}
+
 /** The intent is in a state that refuses the operation (e.g. cancel after it just succeeded). */
 export class PaymentUnexpectedStateError extends Error {
   override readonly name = 'PaymentUnexpectedStateError';
