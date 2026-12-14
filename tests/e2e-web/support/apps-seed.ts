@@ -14,6 +14,8 @@ export interface PaidStudent {
   readonly email: string;
   readonly token: string;
   readonly applications: readonly Record<string, unknown>[];
+  /** The paid order (its reference and id, as `POST /orders` answered). */
+  readonly order: { readonly id: string; readonly ref: string };
 }
 
 export async function seedPaidStudent(opts: {
@@ -89,6 +91,7 @@ export async function seedPaidStudent(opts: {
         email: student.email,
         token: student.token,
         applications: list,
+        order: { id: String(order['order_id']), ref: String(order['order_ref']) },
       };
     if (Date.now() > deadline)
       throw new Error(`applications still resolving: ${JSON.stringify(list.map((a) => a['status']))}`);

@@ -264,29 +264,19 @@ test('SUPER_ADMIN: Module 6 refund queue, and a manual refund request signed wit
   await expect(page.getByTestId('refunds-table').or(page.getByTestId('refunds-empty'))).toBeVisible();
   await gates(page, axe);
 
-  // no order exists on the scratch database (the Stripe fake is not part of this stack): the request is signed and the server's 404 shown
+  // C-12 (closes R6 M-10): an action is offered only on an order the server SHOWS; this stack has no student core, so the order looked up
+  // is unknown: the server's empty answer is said in words and no action can open (the signed refund on a real order: ops-mc4)
   await page.getByRole('link', { name: 'Order Actions' }).click();
   await gates(page, axe);
   const order = '0190a0a0-0000-7000-8000-00000000c0de';
-  await page.getByLabel('ORDER ID', { exact: true }).fill(order);
-  // R6 M-10 interim guard: the id's last 4 characters typed again before any order action
-  await page.getByLabel(/RETYPE THE LAST 4/).fill(order.slice(-4));
   const open = page.getByRole('button', { name: 'Request refund…' });
-  await open.click();
-  const modal = page.getByRole('dialog', { name: /^Request a refund on order/ });
-  await page.getByLabel('AMOUNT (EUR)').fill('49');
-  await page.getByLabel('REASON CODE').selectOption('DUPLICATE_CHARGE');
-  await modal.getByRole('button', { name: 'Review payload →' }).click();
-  const payload = modal.getByTestId('signed-payload');
-  await expect(payload).toContainText(order);
-  await expect(payload).toContainText('4900 (€49.00)');
+  await page.getByLabel('ORDER ID OR REFERENCE').fill(order);
+  await expect(open).toBeDisabled(); // typed, not shown
+  await page.getByRole('button', { name: 'Look up order' }).click();
+  await expect(page.getByText('No order has this id.')).toBeVisible();
+  await expect(open).toBeDisabled();
+  await expect(page.getByTestId('order-shown')).toHaveCount(0);
   await axe(page);
-  expectHttpError(404, /\/api\/v1\/admin\/orders\/[^/]+\/refund$/);
-  await modal.getByRole('button', { name: /^Sign with passkey & request refund/ }).click();
-  await expect(modal.getByTestId('problem')).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(modal).toBeHidden();
-  await expect(open).toBeFocused();
 });
 
 test('SUPER_ADMIN: Module 6 ledger: a promo minted by step-up, a channel spend entered, settlement and payouts read', async ({

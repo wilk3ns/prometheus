@@ -221,3 +221,40 @@ test('per role: Student Support masked only; Wiki Editor and Finance refused M3 
     await remove();
   }
 });
+
+test('C-12 SUPER_ADMIN M6: the paid order is looked up by its reference and SHOWN; the refund request signs that order (control: an edited reference disables the actions)', async ({
+  page,
+  axe,
+  expectHttpError,
+}) => {
+  await addAuthenticator(page);
+  await enrolAdmin(page, 'SUPER_ADMIN', 'c12');
+  await signIn(page, expectHttpError);
+  await page.goto(ops('/m6/orders'));
+  const open = page.getByRole('button', { name: 'Request refund…' });
+  const input = page.getByLabel('ORDER ID OR REFERENCE');
+  await input.fill(student.order.ref);
+  await expect(open).toBeDisabled();
+  await page.getByRole('button', { name: 'Look up order' }).click();
+  const shown = page.getByTestId('order-shown');
+  await expect(shown).toContainText(student.order.ref);
+  await expect(shown).toContainText(student.order.id);
+  await expect(shown).toContainText('PAID');
+  await expect(open).toBeEnabled();
+  await gates(page, axe);
+  await input.fill(`${student.order.ref}X`);
+  await expect(open).toBeDisabled(); // a different reference is a different order until looked up
+  await input.fill(student.order.ref);
+  await page.getByRole('button', { name: 'Look up order' }).click();
+  await expect(shown).toContainText(student.order.ref);
+  await open.click();
+  const modal = page.getByRole('dialog', { name: /^Request a refund on order/ });
+  await page.getByLabel('AMOUNT (EUR)').fill('1');
+  await page.getByLabel('REASON CODE').selectOption('DUPLICATE_CHARGE');
+  await modal.getByRole('button', { name: 'Review payload →' }).click();
+  await expect(modal.getByTestId('signed-payload')).toContainText(student.order.id);
+  await axe(page);
+  await modal.getByRole('button', { name: /^Sign with passkey & request refund/ }).click();
+  await expect(modal).toBeHidden();
+  await expect(page.getByTestId('refund-answer')).toBeVisible();
+});
