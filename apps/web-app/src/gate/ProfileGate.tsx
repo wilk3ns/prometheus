@@ -182,6 +182,8 @@ export function ProfileGate() {
       setProblem({ title: copy.consentTitle, body: copy.hashDrift });
       return;
     }
+    // M-B5 N-AK: the language changed while the texts were re-proved: the boxes on screen are unticked again, so nothing is sent
+    if (locale.peek() !== shown) return;
     const entry = (list: readonly ConsentDescriptor[], kind: ConsentEntry['kind'], key: string) => {
       const d = descriptor(list, kind, key);
       if (d === undefined) throw new Error(`no descriptor for ${kind}`);

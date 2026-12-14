@@ -933,6 +933,7 @@ export function SelfPay(props: {
   const pay = async (): Promise<void> => {
     // M-B5 H-7: the order memory belongs to the session that paid; an answer that outlives its sign-out is never written
     const epoch = sessionEpoch();
+    let orderKeyHeld: string | null = null;
     if (phase !== 'idle' || settling || linkGate) return;
     setHelper(null);
     const missing = firstMissing();
@@ -952,12 +953,20 @@ export function SelfPay(props: {
         setPhase('idle');
         return;
       }
+      // M-B5 N-AK: the language changed while the card was checked: the boxes on screen are unticked again, so nothing is sent
+      if (locale.peek() !== shown) {
+        setPhase('idle');
+        return;
+      }
       props.onStarted();
       let open = openOrders.get(memo);
       if (open === undefined) {
         const guardianBody: Guardian | undefined = guardian
           ? { name: guardianName.trim(), email: guardianEmail.trim() }
           : undefined;
+        // M-B5 N-AJ: one Idempotency-Key per quote and language until the server answers definitely: a retry after an unknown outcome
+        // (no answer, 5xx, 503 with Retry-After) is the SAME create, never a second order
+        orderKeyHeld = `order:${q.quote_id}:${shown}`;
         const order = await createOrder(
           {
             quote_id: q.quote_id,
@@ -965,8 +974,9 @@ export function SelfPay(props: {
             attestations: attestationsFor(shown, keys),
             ...(guardianBody === undefined ? {} : { guardian: guardianBody }),
           },
-          crypto.randomUUID(),
+          keyFor(orderKeyHeld),
         );
+        settleOrderKey(orderKeyHeld);
         open = {
           orderId: order.order_id,
           secret: order.payment_intent_client_secret,
@@ -1022,6 +1032,8 @@ export function SelfPay(props: {
       else props.onNotice(noticeOf(outcome));
     } catch (error) {
       setPhase('idle');
+      // a definite answer (a 4xx refusal, or a 503 that closed the order) ends the key; an unknown outcome keeps it for the retry
+      if (orderKeyHeld !== null && !isUnknownCreate(error)) settleOrderKey(orderKeyHeld);
       const why = requoteNotice(error);
       if (why !== null) {
         // a re-validated offer: a fresh quote, its figures shown, every confirmation asked again
@@ -1530,6 +1542,18 @@ export function ParentPath(props: {
       )}
     </div>
   );
+}
+
+/** The create's key is done with: the next create of this quote and language is a new request. */
+function settleOrderKey(id: string): void {
+  keys.delete(id);
+}
+
+/** No definite answer to an order create: a transport failure, a 5xx, or a 503 that left the order open (Retry-After). */
+export function isUnknownCreate(error: unknown): boolean {
+  if (!(error instanceof ApiProblemError)) return true;
+  if (degradedKind(error) === 'retry') return true;
+  return error.status >= 500 && degradedKind(error) !== 'closed';
 }
 
 function keyFor(quoteId: string): string {

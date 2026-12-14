@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // and quote; N-T in-memory payment capabilities are dropped on sign-out. Failing controls inline.
 
 type Responder = (method: string, path: string, body: unknown) => unknown;
-const calls: { method: string; path: string; body: unknown }[] = [];
+const calls: { method: string; path: string; body: unknown; options?: unknown }[] = [];
 let respond: Responder = () => ({});
 let orderStatus: Record<string, string> = {};
 let ordersList: unknown = { current_open_order_id: null, orders: [] };
@@ -25,8 +25,8 @@ vi.mock('../src/session/app-session', () => ({
         calls.push({ method: 'GET', path, body: undefined });
         return respond('GET', path, undefined);
       }),
-      post: vi.fn(async (path: string, body: unknown) => {
-        calls.push({ method: 'POST', path, body });
+      post: vi.fn(async (path: string, body: unknown, options?: unknown) => {
+        calls.push({ method: 'POST', path, body, options });
         return respond('POST', path, body);
       }),
     },
@@ -499,6 +499,49 @@ describe('M-R: an unknown PaymentIntent create outcome keeps the SAME order open
     };
     await expect(awaitIntent('o-self', async () => undefined)).rejects.toThrow('DEPENDENCY_DEGRADED');
     expect(asks).toBe(1);
+  });
+
+  it('N-AJ: an order create with no definite answer (503 + Retry-After) is retried with the SAME key; a definite 4xx ends it (control)', async () => {
+    const { ApiProblemError } = await import('@prometheus/api-client');
+    let creates = 0;
+    let answer: 'unknown' | 'refused' = 'unknown';
+    respond = (method, path) => {
+      if (method === 'POST' && path === '/api/v1/orders') {
+        creates += 1;
+        if (creates <= 2)
+          throw answer === 'unknown'
+            ? new ApiProblemError(
+                { status: 503, code: 'DEPENDENCY_DEGRADED', type: 'x', title: 'x' } as never,
+                5,
+              )
+            : new ApiProblemError({ status: 422, code: 'VALIDATION_FAILED', type: 'x', title: 'x' } as never);
+      }
+      return server(method, path);
+    };
+    const keyOf = (i: number) =>
+      (posts('/api/v1/orders')[i]?.options as { idempotencyKey?: string } | undefined)?.idempotencyKey;
+    const view = await mountCheckout();
+    for (const box of view.container.querySelectorAll<HTMLInputElement>(
+      '#checkoutLegalStack input[type="checkbox"]',
+    ))
+      fireEvent.click(box);
+    const pay = q(view.container, '#paySecurelyBtn') as HTMLElement;
+    await waitFor(() => expect(pay.getAttribute('aria-disabled')).toBeNull());
+    await act(async () => {
+      fireEvent.click(pay);
+    });
+    await waitFor(() => expect(posts('/api/v1/orders')).toHaveLength(1));
+    answer = 'refused';
+    await act(async () => {
+      fireEvent.click(pay);
+    });
+    await waitFor(() => expect(posts('/api/v1/orders')).toHaveLength(2));
+    expect(keyOf(1)).toBe(keyOf(0)); // the unknown create is asked again, never a second order
+    await act(async () => {
+      fireEvent.click(pay);
+    });
+    await waitFor(() => expect(posts('/api/v1/orders')).toHaveLength(3));
+    expect(keyOf(2)).not.toBe(keyOf(1)); // control: after a definite refusal the next create is a new request
   });
 
   it('Pay: a definite refusal (503 without Retry-After) shows the order not completed; nothing confirms and no second order is opened by itself', async () => {
