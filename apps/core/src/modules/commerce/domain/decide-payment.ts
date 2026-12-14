@@ -41,6 +41,8 @@ export interface DecideInput {
   readonly settledBetaSeats: number;
   /** Rule 12 / 11: whether the CANCELLED order's credit reservation can be re-made. */
   readonly lateFundingPossible: boolean;
+  /** Rule 12 (R1b M-27): whether the CANCELLED order's programme holds can be re-made (no other open or paid order of the applicant holds them now). */
+  readonly lateHoldsPossible: boolean;
 }
 
 export type FailReason =
@@ -50,6 +52,8 @@ export type FailReason =
   | 'APPLICANT_ERASED'
   | 'BETA_CAP_EXCEEDED'
   | 'LATE_UNFUNDED'
+  /** Rule 12: the programmes of a CANCELLED order were bought or taken by another order while it was closed; the late payment is refunded. */
+  | 'HELD_ELSEWHERE'
   /** Rule 10: the application a SWAP_DELTA upgrades was locked / swapped / disputed while the order was open. */
   | 'SWAP_STALE';
 
@@ -142,6 +146,7 @@ export function decidePayment(i: DecideInput): Decision {
   // 11 / 12: the window closed before the payment landed
   if (order.status === 'CANCELLED') {
     if (!i.lateFundingPossible) return { kind: 'FAIL', reason: 'LATE_UNFUNDED', evidence };
+    if (!i.lateHoldsPossible) return { kind: 'FAIL', reason: 'HELD_ELSEWHERE', evidence };
     return { kind: 'PAY', late: true, evidence };
   }
   // 13

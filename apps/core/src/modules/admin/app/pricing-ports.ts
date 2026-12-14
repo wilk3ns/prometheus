@@ -47,7 +47,13 @@ export interface PriceValidation {
 
 /** What the database refuses beyond the structural CHECKs: the caller maps each to a status. */
 export type PriceRefusal =
-  'ID_CONFLICT' | 'STATE' | 'SELF_APPROVAL_TOO_SOON' | 'EFFECTIVE_TOO_SOON' | 'MAX_STEP_25' | 'ROLE';
+  | 'ID_CONFLICT'
+  | 'SCHEDULE_CONFLICT'
+  | 'STATE'
+  | 'SELF_APPROVAL_TOO_SOON'
+  | 'EFFECTIVE_TOO_SOON'
+  | 'MAX_STEP_25'
+  | 'ROLE';
 
 export type PriceWrite =
   | { readonly kind: 'OK'; readonly created: boolean }

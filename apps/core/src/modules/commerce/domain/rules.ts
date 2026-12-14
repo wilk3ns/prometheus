@@ -26,6 +26,8 @@ export const PROMO_SEASON_CAP_CENTS = 15000n;
 /** ADR-S-T7-21: failed card confirmations an applicant may have in a 24 h window before the order closes (ATTEMPTS_EXHAUSTED) and new attempts are refused. */
 export const FAILED_CONFIRM_CAP = 10;
 export const FAILED_CONFIRM_WINDOW_MS = 24 * 3_600_000;
+/** R1b M-29: calls per applicant and minute to the routes that fan out to the payment vendor (order creation; payment-session makes two vendor reads per call). */
+export const PAYMENT_ROUTE_BUDGET_PER_MIN = 20;
 /** `GET /orders`: how many settled orders follow the open ones. */
 export const SETTLED_ORDERS_IN_LIST = 10;
 

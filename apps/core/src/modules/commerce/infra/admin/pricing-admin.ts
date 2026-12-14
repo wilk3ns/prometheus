@@ -1,7 +1,7 @@
 import { pgErrorCode, toKysely, type TxScope } from '@prometheus/db';
 import { sql } from 'kysely';
 import { approxAzn, type PriceTable } from '../../domain/pricing.js';
-import { validatePriceSet } from '../../domain/price-policy.js';
+import { validatePriceSet, worstMargin } from '../../domain/price-policy.js';
 
 /**
  * The commerce side of the back-office price lists (ADR-S-T7-23, migration 0028): reads of `commerce.price_set`, the pure proof (`validatePriceSet`: bounds, 25% step, margin
@@ -30,9 +30,16 @@ interface SetRow {
 }
 
 type Refusal =
-  'ID_CONFLICT' | 'STATE' | 'SELF_APPROVAL_TOO_SOON' | 'EFFECTIVE_TOO_SOON' | 'MAX_STEP_25' | 'ROLE';
+  | 'ID_CONFLICT'
+  | 'SCHEDULE_CONFLICT'
+  | 'STATE'
+  | 'SELF_APPROVAL_TOO_SOON'
+  | 'EFFECTIVE_TOO_SOON'
+  | 'MAX_STEP_25'
+  | 'ROLE';
 const REFUSALS: ReadonlyArray<readonly [RegExp, Refusal]> = [
   [/PRICE_SET_ID_CONFLICT/, 'ID_CONFLICT'],
+  [/uq_price_set_scheduled/, 'SCHEDULE_CONFLICT'],
   [/PRICE_SET_STATE/, 'STATE'],
   [/PRICE_SET_SELF_APPROVAL_TOO_SOON/, 'SELF_APPROVAL_TOO_SOON'],
   [/PRICE_SET_EFFECTIVE_TOO_SOON/, 'EFFECTIVE_TOO_SOON'],
@@ -148,7 +155,29 @@ export class KyselyPricingAdmin {
     });
   }
 
-  approve(tx: TxScope, adminId: string, challengeSha256: string, id: string) {
+  /**
+   * The margin floor is proven again on the STORED row (R1b M-31): constants may have moved since the proposal, and a proposal written past the application (a compromised
+   * ops-api process) never passed the proof at all. A list below its floor is returned as a violation and never reaches the definer (so its step-up is not consumed).
+   */
+  async approve(tx: TxScope, adminId: string, challengeSha256: string, id: string) {
+    const stored = await this.setById(tx, id);
+    if (stored?.status === 'PROPOSED' && stored.catalog === 'OPTION_C_VAT_INCLUSIVE') {
+      const margin = worstMargin({
+        T1: BigInt(stored.t1EurCents),
+        T2: BigInt(stored.t2EurCents),
+        T3: BigInt(stored.t3EurCents),
+      });
+      if (margin !== null && margin.bps < margin.floorBps) {
+        const validation = await this.validate(tx, {
+          catalog: stored.catalog,
+          t1EurCents: stored.t1EurCents,
+          t2EurCents: stored.t2EurCents,
+          t3EurCents: stored.t3EurCents,
+          effectiveFrom: new Date(stored.effectiveFrom),
+        });
+        return { kind: 'VIOLATIONS' as const, validation: { ...validation, violations: ['MARGIN_FLOOR'] } };
+      }
+    }
     return this.call(async () => {
       await sql`SELECT commerce.price_set_approve(${adminId}::uuid, ${challengeSha256}::bpchar, ${id}::uuid)`.execute(
         toKysely(tx),

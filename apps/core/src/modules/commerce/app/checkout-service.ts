@@ -7,11 +7,17 @@ import {
   type ParentLinkRequest,
   type QuoteRequest,
 } from '@prometheus/contracts';
-import { PaymentProviderError, type EdgeContext, type PaymentPort } from '@prometheus/infra-ports';
+import {
+  PaymentProviderError,
+  type EdgeContext,
+  type PaymentPort,
+  type RateLimitPort,
+} from '@prometheus/infra-ports';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
 import {
   FAILED_CONFIRM_CAP,
   FAILED_CONFIRM_WINDOW_MS,
+  PAYMENT_ROUTE_BUDGET_PER_MIN,
   PROMO_SEASON_CAP_CENTS,
   QUOTE_TTL_MS,
   PARENT_LINK_TTL_MS,
@@ -73,6 +79,8 @@ export interface CheckoutServiceDeps {
   /** Runs the freshly enqueued settlement obligations now (best effort; the driver is the backstop). */
   readonly settle: (obligationIds: readonly string[]) => Promise<void>;
   readonly payments: PaymentPort;
+  /** Per-applicant budget on the routes that reach the payment vendor (R1b M-29). */
+  readonly rateLimit: RateLimitPort;
   /** The one place an order gets its PaymentIntent (and what an unknown vendor outcome does). */
   readonly intents: IntentMinter;
   readonly evidence: RejectedEvidencePort;
@@ -340,7 +348,19 @@ export class CheckoutService {
     };
   }
 
+  /** 429 RATE_LIMITED + Retry-After once an applicant exceeds the per-minute budget of a vendor-facing route. */
+  private async budget(applicantId: string, route: 'order' | 'payment-session'): Promise<void> {
+    const rate = await this.deps.rateLimit.hit(
+      `app-${route}:${applicantId}`,
+      PAYMENT_ROUTE_BUDGET_PER_MIN,
+      60,
+    );
+    if (!rate.allowed)
+      throw new ApiError('RATE_LIMITED', undefined, { retryAfterSeconds: rate.retryAfterSeconds });
+  }
+
   async createOrder(applicantId: string, body: CreateOrderRequest, facts: RequestFacts) {
+    await this.budget(applicantId, 'order');
     const buyer = await this.buyer(applicantId);
     const quote = await this.deps.orders.findQuote(body.quote_id, applicantId);
     if (quote === undefined) throw new ApiError('NOT_FOUND');
@@ -566,6 +586,7 @@ export class CheckoutService {
    * of it is processing, and once the applicant is at the cap of failed confirmations.
    */
   async paymentSession(applicantId: string, orderId: string) {
+    await this.budget(applicantId, 'payment-session');
     const o = await this.deps.orders.findOrder(orderId);
     if (o === undefined || o.applicantId !== applicantId) throw new ApiError('NOT_FOUND');
     // the cap answers first: an order that was closed BY the cap says so (429 + Retry-After), not a generic conflict

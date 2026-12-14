@@ -44,6 +44,7 @@ import {
   seasonPromoRootsIn,
 } from './credit-ledger.js';
 import { lockScope } from './lock-scope.js';
+import { insertHoldsIn, readHoldsIn } from './order-holds.js';
 import { baselineColumnsIn } from './material-baseline.js';
 import { lineageRefsOf } from './lineage.js';
 import { loadOrder, pricedFacts } from './order-views.js';
@@ -79,6 +80,7 @@ const FAIL_ALERT = {
   APPLICANT_ERASED: 'PAYMENT_APPLICANT_ERASED',
   BETA_CAP_EXCEEDED: 'PAYMENT_BETA_CAP_EXCEEDED',
   LATE_UNFUNDED: 'PAYMENT_LATE_UNFUNDED',
+  HELD_ELSEWHERE: 'PAYMENT_HELD_ELSEWHERE',
   SWAP_STALE: 'PAYMENT_SWAP_STALE',
 } as const satisfies Record<FailReason, string>;
 
@@ -160,6 +162,7 @@ export class PaidCommitter {
       checkoutIpCountry: order === undefined ? null : await acceptedCheckoutIpCountryIn(trx, order.id),
       settledBetaSeats: order?.foundingBetaApplied === true ? await countPaidFoundingBeta(trx) : 0,
       lateFundingPossible: plan !== undefined,
+      lateHoldsPossible: !late || order === undefined || (await this.holdsFreeIn(trx, order)),
     });
     let subject: SwapSubject | undefined;
     let decision = decided;
@@ -229,6 +232,18 @@ export class PaidCommitter {
       .where('id', '=', candidate)
       .executeTakeFirst();
     return r?.id;
+  }
+
+  /** True when no OTHER order of the applicant holds a programme this CANCELLED order wants back (its own holds were released when it closed). */
+  private async holdsFreeIn(trx: Trx, order: OrderView): Promise<boolean> {
+    if (order.applicantId === null) return true;
+    const held = await readHoldsIn(trx, order.applicantId);
+    return !order.inputs.items.some((i) =>
+      held.some(
+        (h) =>
+          h.orderId !== order.id && h.programId === i.program_id && h.admissionSeason === i.admission_season,
+      ),
+    );
   }
 
   /** The re-reservation of a CANCELLED order's credits (rule 12), or `undefined` when it can no longer be funded. */
@@ -368,6 +383,9 @@ export class PaidCommitter {
         if (d.late) {
           if (plan === undefined) throw new Error('late payment without a funding plan');
           await reserveAllocationsIn(trx, this.deps.ids, order.id, plan);
+          // the close released this order's programme holds (trigger): a PAID order keeps them again (the decision checked they are free)
+          if (order.applicantId !== null)
+            await insertHoldsIn(trx, order.id, order.applicantId, order.inputs.items);
           log({ event: 'PAYMENT_LATE_SUCCESS', severity: 'P1', orderId: order.id });
         }
         const started = await this.commitPaid(trx, order, facts, subject);

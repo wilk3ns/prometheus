@@ -211,6 +211,7 @@ export async function wireCommerce(deps: {
     reads,
     settle: kick,
     payments,
+    rateLimit: adapters.rateLimit,
     intents,
     evidence: {
       appendRejected: async (e): Promise<RejectedWrite> => {

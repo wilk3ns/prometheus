@@ -168,6 +168,34 @@ describe('[T7-M-P][ADR-23] price sets: propose, validate, approve, cancel', () =
     expect(activeId(), 'not in force before its instant').not.toBe(String(b.id));
   });
 
+  it('[R1b M-31] approve proves the margin floor again on the STORED row: a list written past the application (below its floor) is refused 422 MARGIN_FLOOR and stays PROPOSED; the in-floor list of the previous test schedules (control)', async () => {
+    const low = body({
+      t1_eur_cents: 3_900,
+      t2_eur_cents: 5_600,
+      t3_eur_cents: 7_400,
+      effective_from: inFuture(hours(30)),
+    });
+    // premise: the application refuses it at propose
+    const refused = await h.post('FINANCE_ANALYST', `${base}/proposals`, low);
+    expect(refused.status, JSON.stringify(refused.body)).toBe(422);
+    // written past the application: the definer only checks the structural rules (bounds, 25% step, four-eyes)
+    q(
+      `SELECT created FROM commerce.price_set_propose('${h.admin('FINANCE_ANALYST').id}'::uuid, '${String(low.id)}'::uuid, 3900, 5600, 7400, '${String(low.effective_from)}'::timestamptz, 'MARKET_ADJUSTMENT')`,
+    );
+    mine.push(String(low.id));
+    expect(status(String(low.id))).toBe('PROPOSED');
+    const second = await h.another('SUPER_ADMIN');
+    const res = await h.signed(
+      second,
+      'POST',
+      `${base}/proposals/${String(low.id)}/approve`,
+      'PRICE_SET_APPROVE',
+      approvePayload(low),
+    );
+    expect(res.status, JSON.stringify(res.body)).toBe(422);
+    expect(status(String(low.id))).toBe('PROPOSED');
+  });
+
   it('four-eyes: a proposer never approves its own list sooner than 24 h after the approval; an approver other than the proposer needs only 5 minutes (controls on both sides of both limits)', async () => {
     const solo = h.admin('SUPER_ADMIN');
     expect(solo.id).toBeDefined();

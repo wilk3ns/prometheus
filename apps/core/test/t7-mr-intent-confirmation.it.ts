@@ -187,6 +187,24 @@ describe('[T7-M-R][Stripe idempotency] an unknown create outcome keeps the order
     expect((await c.orderRow(orderId)).status).toBe('PENDING_PAYMENT');
   });
 
+  it('[M-29] payment-session is throttled per applicant (20/min): the 21st call is 429 RATE_LIMITED with Retry-After and reaches no vendor read; another applicant is unaffected (control)', async () => {
+    const s = await c.buyer('mr-throttle');
+    const other = await c.buyer('mr-throttle-2');
+    const placed = await c.placeOrder(s, [cat.t1, cat.t2]);
+    const otherOrder = await c.placeOrder(other, [cat.t1, cat.t2]);
+    const session = (id: string, token: string) =>
+      call(h, 'POST', `/api/v1/orders/${id}/payment-session`, { token });
+    for (let i = 0; i < 20; i += 1)
+      expect((await session(placed.orderId, s.accessToken)).status, `call ${i + 1}`).toBe(200);
+    const facts = vi.spyOn(fake(), 'retrievePaymentFacts');
+    const limited = await session(placed.orderId, s.accessToken);
+    expect(limited.status).toBe(429);
+    expect(limited.body['code']).toBe('RATE_LIMITED');
+    expect(facts).not.toHaveBeenCalled();
+    facts.mockRestore();
+    expect((await session(otherOrder.orderId, other.accessToken)).status).toBe(200);
+  });
+
   it('a DEFINITE refusal (4xx) CLOSES the order (nothing was created) and keeps no confirmation row; the answer is 503 DEPENDENCY_DEGRADED', async () => {
     const s = await c.buyer('mr-refused');
     const q = await c.quoteOk(s, [cat.t1, cat.t2]);

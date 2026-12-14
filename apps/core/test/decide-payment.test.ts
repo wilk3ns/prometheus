@@ -38,6 +38,7 @@ const input = (i: Partial<DecideInput> = {}): DecideInput => ({
   checkoutIpCountry: 'AZ',
   settledBetaSeats: 0,
   lateFundingPossible: true,
+  lateHoldsPossible: true,
   ...i,
 });
 
@@ -151,6 +152,13 @@ describe('[T4-G5][T4-G6] decidePayment (pure, rules 0..13)', () => {
       kind: 'FAIL',
       reason: 'LATE_UNFUNDED',
     });
+    // [R1b M-27] the programmes were bought elsewhere while the order was closed: the late payment is refunded, never a second PAID order
+    expect(decidePayment(input({ order: cancelled, lateHoldsPossible: false }))).toMatchObject({
+      kind: 'FAIL',
+      reason: 'HELD_ELSEWHERE',
+    });
+    // control: a live (on-time) order is never judged on holds
+    expect(decidePayment(input({ lateHoldsPossible: false })).kind).toBe('PAY');
   });
 
   it('13: the happy path pays on time with ACCEPTED evidence', () => {

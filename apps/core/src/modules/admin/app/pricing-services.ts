@@ -50,6 +50,8 @@ export const priceValidationView = (v: PriceValidation) => ({
 
 const REFUSAL_STATUS: Readonly<Record<PriceRefusal, () => ApiError>> = {
   ID_CONFLICT: () => new ApiError('DUPLICATE_REQUEST'),
+  SCHEDULE_CONFLICT: () =>
+    new ApiError('STATE_CONFLICT', 'another price list is already scheduled to take effect at that instant'),
   STATE: () => new ApiError('STATE_CONFLICT', 'the price set is not in a state that allows this'),
   SELF_APPROVAL_TOO_SOON: () =>
     new ApiError(

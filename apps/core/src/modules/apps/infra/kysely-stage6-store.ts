@@ -113,6 +113,18 @@ export class KyselyStage6Store implements Stage6Store, PortalCheckPort {
       applicantId,
       items.map((i) => i.slot_group_id),
     );
+    // R1b N-Z: a slot group spans applications, and the upload gate (`slotProfile`) judges it over EVERY checklist item bound to it: the read does the same, never over this application's lines alone
+    const slotPhases = new Map<string, string[]>();
+    const slotIds = [...new Set(items.map((i) => i.slot_group_id))];
+    if (slotIds.length > 0) {
+      const bound = await this.db
+        .selectFrom('apps.checklist_item')
+        .select(['slot_group_id', 'phase'])
+        .where('slot_group_id', 'in', slotIds)
+        .execute();
+      for (const b of bound)
+        slotPhases.set(b.slot_group_id, [...(slotPhases.get(b.slot_group_id) ?? []), b.phase]);
+    }
     const spec = await this.db
       .selectFrom('wiki.program_season_spec')
       .select('citations_json')
@@ -148,10 +160,7 @@ export class KyselyStage6Store implements Stage6Store, PortalCheckPort {
         due_at: i.due_at?.toISOString() ?? null,
         phase: i.phase,
         // the class is decided over EVERY line of the slot (a health slot is in-person only when all of its items are ON_ARRIVAL), exactly as the upload gate decides it
-        handling: lineHandlingClass(
-          i.requirement_code,
-          items.filter((x) => x.slot_group_id === i.slot_group_id).map((x) => x.phase),
-        ),
+        handling: lineHandlingClass(i.requirement_code, slotPhases.get(i.slot_group_id) ?? []),
         latest_document: latest.get(i.slot_group_id) ?? null,
         document:
           i.document_id === null

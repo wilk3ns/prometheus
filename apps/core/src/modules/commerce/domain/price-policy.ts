@@ -73,6 +73,9 @@ export function tierMultisets(minSize: number, maxSize: number): PricingTier[][]
   return out;
 }
 
+/** Stands for a basket whose net is not positive (no margin exists): below every floor. */
+export const NO_MARGIN_BPS = -1_000_000n;
+
 const CODE: PromoCodeInput = { code: 'PROOF', kind: 'AMBASSADOR', active: true, ownerApplicantId: null };
 
 interface TaxScenario {
@@ -124,7 +127,16 @@ export function worstMargin(prices: PriceTable): WorstMargin | null {
           });
           if (!r.ok) continue;
           const bps = contributionMarginBps(r.priced.totals, r.priced.promoCode !== null);
-          if (bps === null) continue;
+          // net <= 0 has no margin: it is the worst case there is, never a skipped basket (R1b M-31)
+          if (bps === null) {
+            worst = {
+              bps: NO_MARGIN_BPS,
+              floorBps: s.floor,
+              basket,
+              scenario: `${s.name}${addOn ? ', add-on' : ', initial'}${withCode ? ', code' : ''}: net <= 0`,
+            };
+            continue;
+          }
           // the worst is the smallest HEADROOM over the scenario's own floor, so the UA floor (48.5%) is not compared against the AZ one
           const headroom = bps - s.floor;
           if (worst === null || headroom < worst.bps - worst.floorBps)
