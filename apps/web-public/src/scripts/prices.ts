@@ -3,32 +3,39 @@ import { apiPath, createApiClient, type ApiClient } from '@prometheus/api-client
 /**
  * ENG-T7 M-A item 1 / founder directive 2026-12-14 ("prices shown must come from the server"): the landing's price figures, in the
  * mockup's own slots, from `GET /api/v1/public/price-quote` (the cart's own pricing waterfall over the catalogue price table).
- * Progressive enhancement: the prerendered page carries the mockup's figures; each slot is replaced only by a number the server
- * stated, and every failure (offline, 422 MIN_CART_2_APPS_115_EUR, 429 throttle, an unexpected shape) leaves the prerendered figure.
- * No money maths here: every figure is one server field, formatted (cents -> "€49" / "€215.10"); a sum the page needs is a request
- * for that cart (two T2 lines = `tiers=T2,T2`). Slots (`data-price` on the element whose text is the figure):
+ * No money maths here: every figure is one server field, formatted (cents -> "€45" / "€150.50"); a sum the page needs is a request
+ * for that cart (two T2 lines = `tiers=T2,T2`). Figure slots (`data-price` on the element whose text is the figure):
  *   unit:T1          T1 list price                 <- tiers=T1,T2,T3 lines[T1].unit_price_eur_cents   (stat "starting per application")
  *   range:T1:T2      "T1–T2" list price range      <- tiers=T1,T2,T3 lines[T1], lines[T2]             (left card pill)
  *   unit:T3          T3 list price                 <- tiers=T1,T2,T3 lines[T3]                        (right card pill)
- *   bundle:gross     Smart Bundle total            <- tiers=T2,T2,T3 gross_eur_cents                  (centre card big figure)
+ *   bundle:gross     centre card total             <- tiers=T2,T2,T3 gross_eur_cents                  (centre card big figure)
  *   bundle:line:T3   "1× Top EU Public" row        <- tiers=T2,T2,T3 lines[T3].unit_price_eur_cents
  *   pair:list        "2× Direct Public" row        <- tiers=T2,T2 list_subtotal_eur_cents
- *   bundle:discount  "10% Smart Bundle" row        <- tiers=T2,T2,T3 tier1_discount_eur_cents (shown as −€…)
- * The centre card's labels describe the 10% Smart Bundle: its four figures are replaced together, and only when the server priced
- * that cart as `BUNDLE_10` (during the Founding Beta the same cart is priced FOUNDING_BETA, which the labels do not say: the card
- * keeps its prerendered example and the mismatch is flagged upstream, never relabelled here).
+ *   bundle:discount  the discount row              <- tiers=T2,T2,T3 tier1_discount_eur_cents (shown as −€…)
+ * Offer labels (`data-offer` with `data-offer-beta` / `data-offer-bundle` templates from mockup/offer-copy.ts; founder decision
+ * 2026-12-16): the centre card's title, AZN line and discount row, the section sub-line and the two side feet describe the offer the
+ * SERVER applied: FOUNDING_BETA (+ founding_beta_applied) -> the Founding Beta wording; BUNDLE_10 -> the mockup's Smart Bundle wording.
+ *   {azn} <- tiers=T2,T2,T3 approx_azn; {t1} {t2} {t3} <- tiers=T1,T2,T3 lines[*].effective_cash_eur_cents; {u1} {u2} {u3} <- tiers=T1,T2,T3
+ *   lines[*].unit_price_eur_cents (the footnote's list prices).
+ * All or nothing: the page is rewritten only when the three carts agree on one offer; any failure (offline, 422, 429, an unexpected
+ * shape or kind) keeps the whole prerendered state, which is itself rendered from SEED_BETA_QUOTES (the Founding Beta catalogue the site
+ * launches on), so the page never mixes two catalogues. Every price slot carries `data-copy-pending="pricing"` until marketing and
+ * finance confirm the copy (the release gate refuses it).
  */
 
 /** The `GET /public/price-quote` answer, as far as the landing reads it (apps/core commerce `PublicPriceQuote`; no contracts schema). */
 export interface PublicPriceQuote {
   readonly tier1_kind: string;
+  readonly founding_beta_applied?: boolean;
   readonly lines: readonly {
     readonly pricing_tier: 'T1' | 'T2' | 'T3';
     readonly unit_price_eur_cents: number;
+    readonly effective_cash_eur_cents?: number;
   }[];
   readonly list_subtotal_eur_cents: number;
   readonly tier1_discount_eur_cents: number;
   readonly gross_eur_cents: number;
+  readonly approx_azn?: number;
 }
 
 export interface LandingQuotes {
@@ -40,59 +47,202 @@ export interface LandingQuotes {
   readonly pair: PublicPriceQuote | null;
 }
 
+export type OfferKind = 'FOUNDING_BETA' | 'BUNDLE_10';
+
+export const FIGURE_SLOTS = [
+  'unit:T1',
+  'range:T1:T2',
+  'unit:T3',
+  'bundle:gross',
+  'bundle:line:T3',
+  'pair:list',
+  'bundle:discount',
+] as const;
+
 const isCents = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 
-/** `4900` -> `€49`, `21510` -> `€215.10` (the mockup's own notation; the euro sign before the figure in every locale). */
+/** `4500` -> `€45`, `15050` -> `€150.50` (the mockup's own notation; the euro sign before the figure in every locale). */
 export function formatEur(cents: number): string {
   const whole = Math.trunc(cents / 100);
   const rest = cents % 100;
   return rest === 0 ? `€${String(whole)}` : `€${String(whole)}.${String(rest).padStart(2, '0')}`;
 }
 
-function unit(quote: PublicPriceQuote | null, tier: 'T1' | 'T2' | 'T3'): number | null {
-  const line = quote?.lines.find((l) => l.pricing_tier === tier);
+function unit(quote: PublicPriceQuote, tier: 'T1' | 'T2' | 'T3'): number | null {
+  const line = quote.lines.find((l) => l.pricing_tier === tier);
   return line !== undefined && isCents(line.unit_price_eur_cents) ? line.unit_price_eur_cents : null;
 }
 
-/** Each slot's server text, or `null` to keep the prerendered figure. */
-export function priceTexts(quotes: LandingQuotes): Readonly<Record<string, string | null>> {
-  const t1 = unit(quotes.units, 'T1');
-  const t2 = unit(quotes.units, 'T2');
-  const t3 = unit(quotes.units, 'T3');
-  const bundle = quotes.bundle;
-  const pair = quotes.pair;
-  const bundleOk =
-    bundle !== null &&
-    bundle.tier1_kind === 'BUNDLE_10' &&
-    isCents(bundle.gross_eur_cents) &&
-    isCents(bundle.tier1_discount_eur_cents) &&
-    unit(bundle, 'T3') !== null &&
-    pair !== null &&
-    isCents(pair.list_subtotal_eur_cents);
+function effective(quote: PublicPriceQuote, tier: 'T1' | 'T2' | 'T3'): number | null {
+  const cents = quote.lines.find((l) => l.pricing_tier === tier)?.effective_cash_eur_cents;
+  return isCents(cents) ? cents : null;
+}
+
+/** The offer the server applied, when the three carts agree on it; otherwise `null` (keep the prerendered page). */
+export function offerOf(quotes: LandingQuotes): OfferKind | null {
+  const { units, bundle, pair } = quotes;
+  if (units === null || bundle === null || pair === null) return null;
+  const beta = (q: PublicPriceQuote): boolean =>
+    q.tier1_kind === 'FOUNDING_BETA' && q.founding_beta_applied === true;
+  if (beta(units) && beta(bundle) && beta(pair)) return 'FOUNDING_BETA';
+  const noBeta = (q: PublicPriceQuote): boolean =>
+    q.tier1_kind !== 'FOUNDING_BETA' && q.founding_beta_applied !== true;
+  if (bundle.tier1_kind === 'BUNDLE_10' && noBeta(units) && noBeta(pair)) return 'BUNDLE_10';
+  return null;
+}
+
+export interface LandingTexts {
+  readonly offer: OfferKind | null;
+  /** Figure slot -> text (`null`: keep the prerendered figure). */
+  readonly figures: Readonly<Record<string, string | null>>;
+  /** Offer-label placeholder values (server fields, formatted). */
+  readonly values: Readonly<Record<string, string | undefined>>;
+}
+
+const NONE: LandingTexts = {
+  offer: null,
+  figures: Object.fromEntries(FIGURE_SLOTS.map((slot) => [slot, null])),
+  values: {},
+};
+
+/** Every slot's server text and the offer-label values, all or nothing. */
+export function priceTexts(quotes: LandingQuotes): LandingTexts {
+  const offer = offerOf(quotes);
+  const { units, bundle, pair } = quotes;
+  if (offer === null || units === null || bundle === null || pair === null) return NONE;
+  const t1 = unit(units, 'T1');
+  const t2 = unit(units, 'T2');
+  const t3 = unit(units, 'T3');
+  const line3 = unit(bundle, 'T3');
+  const e1 = effective(units, 'T1');
+  const e2 = effective(units, 'T2');
+  const e3 = effective(units, 'T3');
+  const azn = bundle.approx_azn;
+  if (
+    t1 === null ||
+    t2 === null ||
+    t3 === null ||
+    line3 === null ||
+    e1 === null ||
+    e2 === null ||
+    e3 === null ||
+    !isCents(bundle.gross_eur_cents) ||
+    !isCents(bundle.tier1_discount_eur_cents) ||
+    !isCents(pair.list_subtotal_eur_cents) ||
+    !isCents(azn)
+  )
+    return NONE;
   return {
-    'unit:T1': t1 === null ? null : formatEur(t1),
-    'range:T1:T2': t1 === null || t2 === null ? null : `${formatEur(t1)}–${formatEur(t2)}`,
-    'unit:T3': t3 === null ? null : formatEur(t3),
-    'bundle:gross': bundleOk ? formatEur(bundle.gross_eur_cents) : null,
-    'bundle:line:T3': bundleOk ? formatEur(unit(bundle, 'T3') ?? 0) : null,
-    'pair:list': bundleOk ? formatEur(pair.list_subtotal_eur_cents) : null,
-    'bundle:discount': bundleOk ? `−${formatEur(bundle.tier1_discount_eur_cents)}` : null,
+    offer,
+    figures: {
+      'unit:T1': formatEur(t1),
+      'range:T1:T2': `${formatEur(t1)}–${formatEur(t2)}`,
+      'unit:T3': formatEur(t3),
+      'bundle:gross': formatEur(bundle.gross_eur_cents),
+      'bundle:line:T3': formatEur(line3),
+      'pair:list': formatEur(pair.list_subtotal_eur_cents),
+      'bundle:discount': `−${formatEur(bundle.tier1_discount_eur_cents)}`,
+    },
+    values: {
+      azn: new Intl.NumberFormat('en-US').format(azn),
+      t1: formatEur(e1),
+      t2: formatEur(e2),
+      t3: formatEur(e3),
+      u1: formatEur(t1),
+      u2: formatEur(t2),
+      u3: formatEur(t3),
+    },
   };
 }
 
-/** Writes the server figures into the page's `[data-price]` slots; a slot without a server figure keeps its prerendered text. */
+const PLACEHOLDER = /\{(azn|t1|t2|t3|u1|u2|u3)\}/g;
+
+/** Fills an offer template from server-derived values; a missing value leaves the label untouched (`null`). */
+export function fillOffer(
+  template: string,
+  values: Readonly<Record<string, string | undefined>>,
+): string | null {
+  let missing = false;
+  const out = template.replace(PLACEHOLDER, (_, key: string) => {
+    const value = values[key];
+    if (value === undefined) missing = true;
+    return value ?? '';
+  });
+  return missing ? null : out;
+}
+
+/**
+ * Writes the server figures and the offer labels into the page; returns how many elements it rewrote (0: the prerendered page stays, as
+ * a whole). An offer label without a template for the server's offer, or with a value missing, aborts the whole rewrite.
+ */
 export function applyPrices(root: ParentNode, quotes: LandingQuotes): number {
   const texts = priceTexts(quotes);
-  let written = 0;
+  if (texts.offer === null) return 0;
+  const writes: [HTMLElement, string][] = [];
   for (const slot of root.querySelectorAll<HTMLElement>('[data-price]')) {
-    const text = texts[slot.dataset['price'] ?? ''];
-    if (text === null || text === undefined) continue;
-    slot.textContent = text;
-    slot.dataset['priceSource'] = 'server';
-    written += 1;
+    const text = texts.figures[slot.dataset['price'] ?? ''];
+    if (text === null || text === undefined) return 0;
+    writes.push([slot, text]);
   }
-  return written;
+  const key = texts.offer === 'FOUNDING_BETA' ? 'offerBeta' : 'offerBundle';
+  for (const label of root.querySelectorAll<HTMLElement>('[data-offer]')) {
+    const template = label.dataset[key];
+    const text = template === undefined ? null : fillOffer(template, texts.values);
+    if (text === null) return 0;
+    writes.push([label, text]);
+  }
+  for (const [element, text] of writes) {
+    element.textContent = text;
+    element.dataset['priceSource'] = 'server';
+  }
+  return writes.length;
 }
+
+/**
+ * The prerendered state: the three carts as apps/core prices them on the Founding Beta catalogue the site launches on (BETA_PRE_VAT,
+ * the migration 0005 seed: €45 / €65 / €85 list, 30% Founding Beta), recorded from a local core on 2026-12-16 (`GET
+ * /api/v1/public/price-quote`). Read at build time only, so a visitor without JavaScript, or a failed quote, sees one consistent catalogue.
+ */
+export const SEED_BETA_QUOTES: LandingQuotes = {
+  units: {
+    tier1_kind: 'FOUNDING_BETA',
+    founding_beta_applied: true,
+    lines: [
+      { pricing_tier: 'T1', unit_price_eur_cents: 4500, effective_cash_eur_cents: 3150 },
+      { pricing_tier: 'T2', unit_price_eur_cents: 6500, effective_cash_eur_cents: 4550 },
+      { pricing_tier: 'T3', unit_price_eur_cents: 8500, effective_cash_eur_cents: 5950 },
+    ],
+    list_subtotal_eur_cents: 19500,
+    tier1_discount_eur_cents: 5850,
+    gross_eur_cents: 13650,
+    approx_azn: 257,
+  },
+  bundle: {
+    tier1_kind: 'FOUNDING_BETA',
+    founding_beta_applied: true,
+    lines: [
+      { pricing_tier: 'T2', unit_price_eur_cents: 6500, effective_cash_eur_cents: 4550 },
+      { pricing_tier: 'T2', unit_price_eur_cents: 6500, effective_cash_eur_cents: 4550 },
+      { pricing_tier: 'T3', unit_price_eur_cents: 8500, effective_cash_eur_cents: 5950 },
+    ],
+    list_subtotal_eur_cents: 21500,
+    tier1_discount_eur_cents: 6450,
+    gross_eur_cents: 15050,
+    approx_azn: 283,
+  },
+  pair: {
+    tier1_kind: 'FOUNDING_BETA',
+    founding_beta_applied: true,
+    lines: [
+      { pricing_tier: 'T2', unit_price_eur_cents: 6500, effective_cash_eur_cents: 4550 },
+      { pricing_tier: 'T2', unit_price_eur_cents: 6500, effective_cash_eur_cents: 4550 },
+    ],
+    list_subtotal_eur_cents: 13000,
+    tier1_discount_eur_cents: 3900,
+    gross_eur_cents: 9100,
+    approx_azn: 172,
+  },
+};
 
 async function quote(
   client: ApiClient,
@@ -101,12 +251,12 @@ async function quote(
   try {
     return await client.get<PublicPriceQuote>(apiPath`/api/v1/public/price-quote?tiers=${tiers}`);
   } catch {
-    // 422 / 429 / offline: the prerendered figure stays (progressive enhancement)
+    // 422 / 429 / offline: the prerendered state stays (progressive enhancement)
     return null;
   }
 }
 
-/** Requests the three carts the landing shows and fills the slots. */
+/** Requests the three carts the landing shows and fills the slots and the offer labels. */
 export async function wirePrices(
   root: ParentNode = document,
   client: ApiClient = createApiClient(),

@@ -158,7 +158,9 @@ describe('release gate: release-pending markers', () => {
       const markers = pendingMarkers(ROOT).filter((m) =>
         m.startsWith('apps/web-public/dist/client/en/index.html'),
       );
+      // R4a M-4: the price slots and offer labels are release-pending until marketing / finance confirm the pricing copy
       expect(markers.map((m) => m.split(' ')[1])).toEqual([
+        'data-copy-pending=pricing',
         'data-copy-pending=refund',
         'data-copy-pending=testimonials',
       ]);

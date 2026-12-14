@@ -1,112 +1,178 @@
 import { createApiClient } from '@prometheus/api-client';
 import { describe, expect, it } from 'vitest';
-import { applyPrices, formatEur, priceTexts, wirePrices, type PublicPriceQuote } from '../src/scripts/prices';
+import { offerLabels } from '../src/mockup/offer-copy';
+import {
+  SEED_BETA_QUOTES,
+  applyPrices,
+  fillOffer,
+  formatEur,
+  offerOf,
+  priceTexts,
+  wirePrices,
+  type LandingQuotes,
+  type PublicPriceQuote,
+} from '../src/scripts/prices';
 
-// The landing's price slots (founder directive 2026-12-14: prices from the server; progressive enhancement over the mockup figures).
+// The landing's price slots (founder directive 2026-12-14: prices from the server) and offer labels (founder decision 2026-12-16: the
+// site launches on the Founding Beta catalogue; the card describes what the server actually prices). All or nothing, never mixed.
 
-const line = (pricing_tier: 'T1' | 'T2' | 'T3', unit_price_eur_cents: number) => ({
+const line = (
+  pricing_tier: 'T1' | 'T2' | 'T3',
+  unit_price_eur_cents: number,
+  effective_cash_eur_cents: number,
+) => ({
   pricing_tier,
   unit_price_eur_cents,
+  effective_cash_eur_cents,
 });
-/** Option C (VAT inclusive) catalogue, as apps/core answers it (49 / 72 / 95 EUR; 10% Smart Bundle from 3 applications). */
-const UNITS: PublicPriceQuote = {
-  tier1_kind: 'BUNDLE_10',
-  lines: [line('T1', 4900), line('T2', 7200), line('T3', 9500)],
-  list_subtotal_eur_cents: 21600,
-  tier1_discount_eur_cents: 2160,
-  gross_eur_cents: 19440,
-};
-const BUNDLE: PublicPriceQuote = {
-  tier1_kind: 'BUNDLE_10',
-  lines: [line('T2', 7200), line('T2', 7200), line('T3', 9500)],
-  list_subtotal_eur_cents: 23900,
-  tier1_discount_eur_cents: 2390,
-  gross_eur_cents: 21510,
-};
-const PAIR: PublicPriceQuote = {
-  tier1_kind: 'NONE',
-  lines: [line('T2', 7200), line('T2', 7200)],
-  list_subtotal_eur_cents: 14400,
-  tier1_discount_eur_cents: 0,
-  gross_eur_cents: 14400,
+/** Option C (VAT inclusive) catalogue, as apps/core answers it after the beta (49 / 72 / 95 EUR; 10% Smart Bundle from 3 apps). */
+const OPTION_C: LandingQuotes = {
+  units: {
+    tier1_kind: 'BUNDLE_10',
+    founding_beta_applied: false,
+    lines: [line('T1', 4900, 4410), line('T2', 7200, 6480), line('T3', 9500, 8550)],
+    list_subtotal_eur_cents: 21600,
+    tier1_discount_eur_cents: 2160,
+    gross_eur_cents: 19440,
+    approx_azn: 366,
+  },
+  bundle: {
+    tier1_kind: 'BUNDLE_10',
+    founding_beta_applied: false,
+    lines: [line('T2', 7200, 6480), line('T2', 7200, 6480), line('T3', 9500, 8550)],
+    list_subtotal_eur_cents: 23900,
+    tier1_discount_eur_cents: 2390,
+    gross_eur_cents: 21510,
+    approx_azn: 405,
+  },
+  pair: {
+    tier1_kind: 'NONE',
+    founding_beta_applied: false,
+    lines: [line('T2', 7200, 7200), line('T2', 7200, 7200)],
+    list_subtotal_eur_cents: 14400,
+    tier1_discount_eur_cents: 0,
+    gross_eur_cents: 14400,
+    approx_azn: 271,
+  },
 };
 
-/** The landing's seven slots with their prerendered mockup figures. */
-const PRERENDERED: readonly (readonly [string, string])[] = [
-  ['unit:T1', '€49'],
-  ['range:T1:T2', '€49–€72'],
-  ['unit:T3', '€95'],
-  ['bundle:gross', '€215'],
-  ['bundle:line:T3', '€95'],
-  ['pair:list', '€144'],
-  ['bundle:discount', '−€24'],
-];
-
-function mountSlots(): void {
-  document.body.replaceChildren(
-    ...PRERENDERED.map(([slot, figure]) => {
-      const element = document.createElement('strong');
-      element.dataset['price'] = slot;
-      element.textContent = figure;
+/** A landing fragment as index.astro renders it: the seven figure slots and the offer labels, prerendered from the beta seed. */
+function mountPage(): void {
+  const seed = priceTexts(SEED_BETA_QUOTES);
+  const beta = offerLabels('en', 'FOUNDING_BETA');
+  const bundle = offerLabels('en', 'BUNDLE_10');
+  const figures = Object.entries(seed.figures).map(([slot, figure]) => {
+    const element = document.createElement('strong');
+    element.dataset['price'] = slot;
+    element.textContent = figure;
+    return element;
+  });
+  const labels = (['sub', 'c2Title', 'c2Azn', 'c2R3', 'c1FootR', 'c3FootR', 'footnote'] as const).map(
+    (key) => {
+      const element = document.createElement('span');
+      element.dataset['offer'] = key;
+      element.dataset['offerBeta'] = beta[key];
+      element.dataset['offerBundle'] = bundle[key];
+      element.textContent = fillOffer(beta[key], seed.values);
       return element;
-    }),
+    },
   );
+  document.body.replaceChildren(...figures, ...labels);
 }
 
-const text = (root: ParentNode, slot: string): string | null | undefined =>
-  root.querySelector(`[data-price="${slot}"]`)?.textContent;
+const text = (selector: string): string | null | undefined => document.querySelector(selector)?.textContent;
 
-describe('landing price slots (GET /public/price-quote)', () => {
+describe('landing price slots and offer labels (GET /public/price-quote)', () => {
   it('formats server cents in the mockup notation, never rounding a figure away', () => {
-    expect(formatEur(4900)).toBe('€49');
-    expect(formatEur(21510)).toBe('€215.10');
+    expect(formatEur(4500)).toBe('€45');
+    expect(formatEur(15050)).toBe('€150.50');
     expect(formatEur(2390)).toBe('€23.90');
     expect(formatEur(5)).toBe('€0.05');
   });
 
-  it('maps every slot to one server field', () => {
-    expect(priceTexts({ units: UNITS, bundle: BUNDLE, pair: PAIR })).toEqual({
-      'unit:T1': '€49',
-      'range:T1:T2': '€49–€72',
-      'unit:T3': '€95',
-      'bundle:gross': '€215.10',
-      'bundle:line:T3': '€95',
-      'pair:list': '€144',
-      'bundle:discount': '−€23.90',
+  it('the prerendered state is the Founding Beta catalogue: every figure one recorded server field', () => {
+    const seed = priceTexts(SEED_BETA_QUOTES);
+    expect(seed.offer).toBe('FOUNDING_BETA');
+    expect(seed.figures).toEqual({
+      'unit:T1': '€45',
+      'range:T1:T2': '€45–€65',
+      'unit:T3': '€85',
+      'bundle:gross': '€150.50',
+      'bundle:line:T3': '€85',
+      'pair:list': '€130',
+      'bundle:discount': '−€64.50',
     });
+    expect(seed.values).toEqual({
+      azn: '283',
+      t1: '€31.50',
+      t2: '€45.50',
+      t3: '€59.50',
+      u1: '€45',
+      u2: '€65',
+      u3: '€85',
+    });
+    // no Option C figure anywhere in the prerendered state
+    expect(JSON.stringify(seed)).not.toMatch(/€(49|72|95|215|144)\b/);
   });
 
-  it('keeps the whole Smart Bundle card prerendered when the server did not price it as the 10% bundle (Founding Beta)', () => {
-    const beta = {
-      ...BUNDLE,
-      tier1_kind: 'FOUNDING_BETA',
-      tier1_discount_eur_cents: 6450,
-      gross_eur_cents: 15050,
-    };
-    const texts = priceTexts({ units: { ...UNITS, tier1_kind: 'FOUNDING_BETA' }, bundle: beta, pair: PAIR });
-    expect([
-      texts['bundle:gross'],
-      texts['bundle:line:T3'],
-      texts['pair:list'],
-      texts['bundle:discount'],
-    ]).toEqual([null, null, null, null]);
-    expect(texts['unit:T1']).toBe('€49');
-  });
-
-  it('a failed quote leaves the prerendered figures; a partial answer fills only its own slots', () => {
-    mountSlots();
-    expect(applyPrices(document, { units: null, bundle: null, pair: null })).toBe(0);
-    expect(text(document, 'bundle:gross')).toBe('€215');
-    expect(applyPrices(document, { units: UNITS, bundle: null, pair: PAIR })).toBe(3);
-    expect(text(document, 'unit:T3')).toBe('€95');
-    expect(text(document, 'bundle:gross')).toBe('€215');
-    expect(document.querySelector('[data-price="unit:T1"]')?.getAttribute('data-price-source')).toBe(
-      'server',
+  it('Founding Beta wording while the server applies the beta; the mockup Smart Bundle wording once it applies BUNDLE_10', () => {
+    expect(offerOf(SEED_BETA_QUOTES)).toBe('FOUNDING_BETA');
+    expect(offerOf(OPTION_C)).toBe('BUNDLE_10');
+    mountPage();
+    expect(text('[data-offer="c2R3"]')).toBe('30% Founding Beta discount');
+    expect(text('[data-offer="c2Azn"]')).toBe('≈ 283 AZN · 3-uni example (30% off)');
+    expect(applyPrices(document, OPTION_C)).toBe(14);
+    expect(text('[data-price="bundle:gross"]')).toBe('€215.10');
+    expect(text('[data-price="bundle:discount"]')).toBe('−€23.90');
+    expect(text('[data-offer="c2Title"]')).toBe('Smart Bundle');
+    expect(text('[data-offer="c2R3"]')).toBe('10% Smart Bundle discount');
+    expect(text('[data-offer="c2Azn"]')).toBe('≈ 405 AZN · 3-uni example (10% off)');
+    expect(text('[data-offer="sub"]')).toBe(
+      'Bundle 3+ applications for 10% off — or send a 1-tap checkout link straight to your parent.',
+    );
+    // and back: a beta answer restores the beta wording with the server's own figures
+    expect(applyPrices(document, SEED_BETA_QUOTES)).toBe(14);
+    expect(text('[data-offer="c2Title"]')).toBe('Founding Beta');
+    expect(text('[data-offer="c1FootR"]')).toBe('Beta: €31.50–€45.50');
+    expect(text('[data-offer="c3FootR"]')).toBe('Beta: €59.50');
+    expect(text('[data-offer="footnote"]')).toBe(
+      'Turkey €45 · Poland & Hungary €65 · Italy & Germany €85 · Official university portal fees are always paid directly to the university.',
     );
   });
 
-  it('requests exactly the three carts, same-origin, and keeps the fallback on 422 / 429 (no client sums)', async () => {
-    mountSlots();
+  it('mixed or unknown answers rewrite NOTHING (never two catalogues on one page) — failing controls', () => {
+    mountPage();
+    const before = document.body.innerHTML;
+    const mixed: LandingQuotes = { ...OPTION_C, bundle: SEED_BETA_QUOTES.bundle };
+    expect(offerOf(mixed)).toBeNull();
+    expect(applyPrices(document, mixed)).toBe(0);
+    const unknown: LandingQuotes = {
+      ...OPTION_C,
+      bundle: { ...(OPTION_C.bundle as PublicPriceQuote), tier1_kind: 'BUNDLE_15' },
+    };
+    expect(applyPrices(document, unknown)).toBe(0);
+    // beta kind without the server's founding_beta_applied flag is not the beta
+    const unflagged: LandingQuotes = {
+      ...SEED_BETA_QUOTES,
+      pair: { ...(SEED_BETA_QUOTES.pair as PublicPriceQuote), founding_beta_applied: false },
+    };
+    expect(applyPrices(document, unflagged)).toBe(0);
+    expect(applyPrices(document, { units: null, bundle: null, pair: null })).toBe(0);
+    expect(document.body.innerHTML).toBe(before);
+  });
+
+  it('a label whose template needs a value the server did not send aborts the whole rewrite', () => {
+    mountPage();
+    const before = document.body.innerHTML;
+    const { approx_azn: _dropped, ...bundleWithoutAzn } = SEED_BETA_QUOTES.bundle as PublicPriceQuote;
+    const noAzn: LandingQuotes = { ...SEED_BETA_QUOTES, bundle: bundleWithoutAzn };
+    expect(applyPrices(document, noAzn)).toBe(0);
+    expect(document.body.innerHTML).toBe(before);
+    expect(fillOffer('≈ {azn} AZN', {})).toBeNull();
+  });
+
+  it('requests exactly the three carts, same-origin; a throttled cart keeps the prerendered page as a whole', async () => {
+    mountPage();
     const asked: string[] = [];
     const client = createApiClient({
       origin: 'http://localhost:3000',
@@ -121,7 +187,7 @@ describe('landing price slots (GET /public/price-quote)', () => {
             headers: { 'content-type': 'application/problem+json' },
           });
         if (tiers === 'T2,T2') return Promise.resolve(problem(429, 'RATE_LIMITED'));
-        const body = tiers === 'T1,T2,T3' ? UNITS : BUNDLE;
+        const body = tiers === 'T1,T2,T3' ? OPTION_C.units : OPTION_C.bundle;
         return Promise.resolve(
           new Response(JSON.stringify(body), {
             status: 200,
@@ -130,14 +196,24 @@ describe('landing price slots (GET /public/price-quote)', () => {
         );
       },
     });
-    expect(await wirePrices(document, client)).toBe(3);
+    expect(await wirePrices(document, client)).toBe(0);
     expect(asked.sort()).toEqual([
       '/api/v1/public/price-quote?tiers=T1,T2,T3',
       '/api/v1/public/price-quote?tiers=T2,T2',
       '/api/v1/public/price-quote?tiers=T2,T2,T3',
     ]);
-    // the pair cart was throttled: the bundle card stays the prerendered example as a whole
-    expect(text(document, 'bundle:gross')).toBe('€215');
-    expect(text(document, 'range:T1:T2')).toBe('€49–€72');
+    expect(text('[data-price="unit:T1"]')).toBe('€45');
+    expect(text('[data-offer="c2Title"]')).toBe('Founding Beta');
+  });
+
+  it('every locale has both wordings; the bundle wording is the mockup text with only its AZN sample made a placeholder', () => {
+    for (const locale of ['az', 'ru', 'en'] as const) {
+      const beta = offerLabels(locale, 'FOUNDING_BETA');
+      const bundle = offerLabels(locale, 'BUNDLE_10');
+      expect(Object.keys(beta).sort()).toEqual(Object.keys(bundle).sort());
+      expect(bundle.c2Azn).toContain('{azn}');
+      expect(beta.c2Azn).toContain('{azn}');
+      for (const text of Object.values(beta)) expect(text).not.toMatch(/WhatsApp/i);
+    }
   });
 });

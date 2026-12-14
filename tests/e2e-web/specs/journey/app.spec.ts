@@ -269,20 +269,27 @@ test('landing price slots come from GET /public/price-quote through the apex edg
   await page.goto(originUrl('public', '/en/'));
   const slots = page.locator('[data-price]');
   await expect(slots).toHaveCount(7);
+  // founder decision 2026-12-16: the scratch core prices the Founding Beta catalogue (BETA_PRE_VAT: 45 / 65 / 85 EUR, 30% beta); every
+  // figure and every offer label is rewritten from the server's answer, all at once
   await expect(page.locator('[data-price][data-price-source="server"]')).toHaveCount(7);
-  // the scratch core prices the Option C catalogue (49 / 72 / 95 EUR, 10% Smart Bundle): the server's own cents, formatted
+  await expect(page.locator('[data-offer][data-price-source="server"]')).toHaveCount(7);
   const figures = await slots.evaluateAll((all) =>
     all.map((el) => [el.getAttribute('data-price'), el.textContent]),
   );
   expect(Object.fromEntries(figures)).toEqual({
-    'unit:T1': '€49',
-    'range:T1:T2': '€49–€72',
-    'bundle:gross': '€215.10',
-    'bundle:line:T3': '€95',
-    'pair:list': '€144',
-    'bundle:discount': '−€23.90',
-    'unit:T3': '€95',
+    'unit:T1': '€45',
+    'range:T1:T2': '€45–€65',
+    'bundle:gross': '€150.50',
+    'bundle:line:T3': '€85',
+    'pair:list': '€130',
+    'bundle:discount': '−€64.50',
+    'unit:T3': '€85',
   });
+  await expect(page.locator('[data-offer="c2Title"]')).toHaveText('Founding Beta');
+  await expect(page.locator('[data-offer="c2R3"]')).toHaveText('30% Founding Beta discount');
+  // no figure of another catalogue anywhere on the page
+  await expect(page.locator('#pricing')).not.toContainText('€49');
+  await expect(page.locator('#pricing')).not.toContainText('€95');
   expect(asked.sort()).toEqual(['?tiers=T1,T2,T3', '?tiers=T2,T2', '?tiers=T2,T2,T3']);
 });
 

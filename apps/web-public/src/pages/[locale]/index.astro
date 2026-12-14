@@ -15,6 +15,8 @@ import { CAMPUS_PHOTO, EUROPE_PHOTO, HERO_PHOTO, uniLogo } from '../../mockup/as
 import Beacon from '../../mockup/Beacon.astro';
 import { landingChat, landingDemo, landingText } from '../../mockup/content';
 import { DEMO_RAIL_TITLE } from '../../mockup/founder-copy';
+import { offerLabels, type OfferLabels } from '../../mockup/offer-copy';
+import { SEED_BETA_QUOTES, fillOffer, priceTexts } from '../../scripts/prices';
 import StepDemo from '../../mockup/StepDemo.astro';
 import LandingDrawer from '../../mockup/LandingDrawer.astro';
 import LandingFooter from '../../mockup/LandingFooter.astro';
@@ -86,8 +88,9 @@ const stepIndexes = [0, 1, 2, 3] as const;
  * ruling FO-T6-1 does not grant (legal), and the proof band's sample testimonials and outcomes (marketing). UPSTREAM 2026-12-14 (R3a).
  * R3b c2 NIT-B: each marker is bound to its copy SLOT (the id below travels with the text it marks), never to a position in a list.
  */
-// R4a M-4: every price slot is release-pending until finance/marketing settle the launch catalogue and the Smart Bundle copy (the
-// prerendered figures are the mockup's layout example; the server swap is all-or-nothing, scripts/prices.ts)
+// R4a M-4: every price slot is release-pending until finance/marketing confirm the pricing copy. Founder decision 2026-12-16: the site
+// launches on the Founding Beta catalogue; the prerendered figures and offer labels are the recorded beta quotes (scripts/prices.ts
+// SEED_BETA_QUOTES), and the client rewrites them, all or nothing, from what the server actually prices.
 const COPY_PENDING = { refund: 'refund', testimonials: 'testimonials', pricing: 'pricing' } as const;
 const PENDING_SLOTS: Readonly<Record<string, string>> = {
   'control.c4Desc': COPY_PENDING.refund,
@@ -95,6 +98,16 @@ const PENDING_SLOTS: Readonly<Record<string, string>> = {
   'faq.a6': COPY_PENDING.refund,
 };
 const pendingFor = (slot: string): string | undefined => PENDING_SLOTS[slot];
+
+const seedPrices = priceTexts(SEED_BETA_QUOTES);
+const figure = (slot: string): string => seedPrices.figures[slot] ?? '';
+const betaLabels = offerLabels(locale, 'FOUNDING_BETA');
+const bundleLabels = offerLabels(locale, 'BUNDLE_10');
+/** An offer label: the prerendered Founding Beta text plus both templates the price script picks from. */
+const offer = (key: keyof OfferLabels) => ({
+  text: fillOffer(betaLabels[key], seedPrices.values) ?? '',
+  attrs: { 'data-offer': key, 'data-offer-beta': betaLabels[key], 'data-offer-bundle': bundleLabels[key] },
+});
 
 const control = [
   { title: t.control.c1Title, desc: t.control.c1Desc, pending: pendingFor('control.c1Desc') },
@@ -657,7 +670,7 @@ const faqs = [
 
           <div class="stats-row">
             <div class="stat-block">
-              <p class="stat-num" data-price="unit:T1" data-copy-pending={COPY_PENDING.pricing}>€49</p>
+              <p class="stat-num" data-price="unit:T1" data-copy-pending={COPY_PENDING.pricing}>{figure('unit:T1')}</p>
               <p class="stat-label">{t.proof.stat1}</p>
             </div>
             <div class="stat-block">
@@ -672,7 +685,7 @@ const faqs = [
         </div>
       </section>
 
-      {/* BAND 6 — SIMPLE FLAT PRICING (SCROLL-DEALT 3-CARD DECK). Prices are the mockup's figures (static: no public quote route yet). */}
+      {/* BAND 6 — SIMPLE FLAT PRICING (SCROLL-DEALT 3-CARD DECK). Figures and offer labels from the server (scripts/prices.ts). */}
       <section class="band band-espresso" id="pricing">
         <div class="container pricing-wrap">
           <p class="pricing-eyebrow">{t.pricing.eyebrow}</p>
@@ -680,14 +693,14 @@ const faqs = [
             <span class="pricing-line-1">{t.pricing.line1}</span>
             <span class="pricing-line-2">{t.pricing.line2}</span>
           </h2>
-          <p class="pricing-sub">{t.pricing.sub}</p>
+          <p class="pricing-sub" {...offer('sub').attrs}>{offer('sub').text}</p>
 
           <div class="pricing-cluster" id="pricingCluster">
             <article class="price-card price-card-left">
               <div>
                 <div class="price-card-top">
                   <span class="price-kicker">{t.pricing.c1Kicker}</span>
-                  <span class="price-pill-dark" data-price="range:T1:T2" data-copy-pending={COPY_PENDING.pricing}>€49–€72</span>
+                  <span class="price-pill-dark" data-price="range:T1:T2" data-copy-pending={COPY_PENDING.pricing}>{figure('range:T1:T2')}</span>
                 </div>
 
                 <h3 class="price-country">{t.pricing.c1Title}</h3>
@@ -721,7 +734,7 @@ const faqs = [
 
               <div class="price-card-foot">
                 <span>{t.pricing.c1FootL}</span>
-                <strong>{t.pricing.c1FootR}</strong>
+                <strong {...offer('c1FootR').attrs} data-copy-pending={COPY_PENDING.pricing}>{offer('c1FootR').text}</strong>
               </div>
             </article>
 
@@ -732,15 +745,15 @@ const faqs = [
                     <span class="mini-beacon" aria-hidden="true">
                       <Beacon size={18} />
                     </span>
-                    <h3 class="price-bundle-title">{t.pricing.c2Title}</h3>
+                    <h3 class="price-bundle-title" {...offer('c2Title').attrs}>{offer('c2Title').text}</h3>
                   </div>
                   <span class="price-pill-mint">{t.pricing.c2Badge}</span>
                 </div>
 
                 <div class="price-hero-figure">
-                  <span class="price-big-num" data-price="bundle:gross" data-copy-pending={COPY_PENDING.pricing}>€215</span>
+                  <span class="price-big-num" data-price="bundle:gross" data-copy-pending={COPY_PENDING.pricing}>{figure('bundle:gross')}</span>
                   <div class="price-big-meta">
-                    <span class="price-big-azn">{t.pricing.c2Azn}</span>
+                    <span class="price-big-azn" {...offer('c2Azn').attrs} data-copy-pending={COPY_PENDING.pricing}>{offer('c2Azn').text}</span>
                     <span class="price-big-vs">{t.pricing.c2Vs}</span>
                   </div>
                 </div>
@@ -748,15 +761,15 @@ const faqs = [
                 <div class="price-breakdown">
                   <div class="price-row">
                     <span>{t.pricing.c2R1}</span>
-                    <strong data-price="bundle:line:T3" data-copy-pending={COPY_PENDING.pricing}>€95</strong>
+                    <strong data-price="bundle:line:T3" data-copy-pending={COPY_PENDING.pricing}>{figure('bundle:line:T3')}</strong>
                   </div>
                   <div class="price-row">
                     <span>{t.pricing.c2R2}</span>
-                    <strong data-price="pair:list" data-copy-pending={COPY_PENDING.pricing}>€144</strong>
+                    <strong data-price="pair:list" data-copy-pending={COPY_PENDING.pricing}>{figure('pair:list')}</strong>
                   </div>
                   <div class="price-row is-discount">
-                    <span>{t.pricing.c2R3}</span>
-                    <strong data-price="bundle:discount" data-copy-pending={COPY_PENDING.pricing}>−€24</strong>
+                    <span {...offer('c2R3').attrs}>{offer('c2R3').text}</span>
+                    <strong data-price="bundle:discount" data-copy-pending={COPY_PENDING.pricing}>{figure('bundle:discount')}</strong>
                   </div>
                 </div>
 
@@ -790,7 +803,7 @@ const faqs = [
               <div>
                 <div class="price-card-top">
                   <span class="price-kicker">{t.pricing.c3Kicker}</span>
-                  <span class="price-pill-dark" data-price="unit:T3" data-copy-pending={COPY_PENDING.pricing}>€95</span>
+                  <span class="price-pill-dark" data-price="unit:T3" data-copy-pending={COPY_PENDING.pricing}>{figure('unit:T3')}</span>
                 </div>
 
                 <h3 class="price-country">{t.pricing.c3Title}</h3>
@@ -830,12 +843,12 @@ const faqs = [
 
               <div class="price-card-foot">
                 <span>{t.pricing.c3FootL}</span>
-                <strong>{t.pricing.c3FootR}</strong>
+                <strong {...offer('c3FootR').attrs} data-copy-pending={COPY_PENDING.pricing}>{offer('c3FootR').text}</strong>
               </div>
             </article>
           </div>
 
-          <p class="pricing-footnote">{t.pricing.footnote}</p>
+          <p class="pricing-footnote" {...offer('footnote').attrs} data-copy-pending={COPY_PENDING.pricing}>{offer('footnote').text}</p>
         </div>
       </section>
 
