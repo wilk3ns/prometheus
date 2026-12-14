@@ -51,6 +51,14 @@ export class KyselyCounselorStore implements CounselorStore, CounselorHistoryRea
     private readonly ids: IdGen,
   ) {}
 
+  async takeoverActive(applicantId: string): Promise<boolean> {
+    const { rows } = await sql<{ active: boolean }>`
+      SELECT human_takeover_active AS active FROM msg.conversation_thread WHERE applicant_id = ${applicantId}::uuid`.execute(
+      this.db,
+    );
+    return rows[0]?.active === true;
+  }
+
   async readHistory(
     applicantId: string,
     limit: number,

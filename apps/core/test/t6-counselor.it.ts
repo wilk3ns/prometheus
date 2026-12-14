@@ -152,6 +152,16 @@ describe('[T6-M-B1] counselor over real persistence', () => {
     expect((messages[0]?.['sources'] as unknown[]).length).toBeGreaterThan(0);
     expect(messages[1]).toMatchObject({ text: 'What documents do I need?', sources: [] });
     expect(all.body['next_before']).toBeNull();
+    // M-38: the takeover flag follows the thread (CONTROL: off until a takeover is set, and it is the applicant's own thread)
+    expect(all.body['takeover']).toEqual({ active: false });
+    adminSql(
+      `UPDATE msg.conversation_thread SET human_takeover_active = true, takeover_started_at = now() WHERE applicant_id = '${s.applicantId}'`,
+    );
+    expect((await history(s)).body['takeover']).toEqual({ active: true });
+    expect((await history(other)).body['takeover']).toEqual({ active: false });
+    adminSql(
+      `UPDATE msg.conversation_thread SET human_takeover_active = false, takeover_started_at = NULL WHERE applicant_id = '${s.applicantId}'`,
+    );
     // paging: one per page, the cursor continues with the older message
     const first = await history(s, '?limit=1');
     expect((first.body['messages'] as unknown[]).length).toBe(1);

@@ -164,5 +164,7 @@ export const CounselorHistoryMessage = z.strictObject({
 export const CounselorHistoryResponse = z.strictObject({
   messages: z.array(CounselorHistoryMessage),
   next_before: z.uuid().nullable(),
+  /** M-38: whether a human takeover of the thread is active now, so a client reloading mid-takeover knows to keep polling for the staff reply. */
+  takeover: z.strictObject({ active: z.boolean() }),
 });
 export type CounselorHistoryResponse = z.infer<typeof CounselorHistoryResponse>;

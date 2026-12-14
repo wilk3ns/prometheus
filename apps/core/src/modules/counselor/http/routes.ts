@@ -53,12 +53,17 @@ export function counselorRoutes(deps: {
             fieldErrors: parsed.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })),
           });
         const { limit, before } = parsed.data;
-        const rows = await deps.history.readHistory(principal(c).applicantId, limit + 1, before);
+        const applicantId = principal(c).applicantId;
+        const [rows, takeover] = await Promise.all([
+          deps.history.readHistory(applicantId, limit + 1, before),
+          deps.history.takeoverActive(applicantId),
+        ]);
         const page = rows.slice(0, limit);
         return c.json(
           CounselorHistoryResponse.parse({
             messages: page.map(historyMessage),
             next_before: rows.length > limit ? (page.at(-1)?.id ?? null) : null,
+            takeover: { active: takeover },
           }),
         );
       },

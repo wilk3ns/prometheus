@@ -102,6 +102,8 @@ export interface CounselorStore {
 /** The applicant's own messages, newest first (`id` is a UUID v7: the cursor is the last id of a page). */
 export interface CounselorHistoryReader {
   readHistory(applicantId: string, limit: number, before: string | undefined): Promise<readonly HistoryRow[]>;
+  /** Whether a human takeover of the applicant's thread is active now (the student's poll after a reload). */
+  takeoverActive(applicantId: string): Promise<boolean>;
 }
 
 export interface HistoryRow {

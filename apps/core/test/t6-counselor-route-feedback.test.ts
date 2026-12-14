@@ -32,7 +32,7 @@ function appWith(turn: TurnResult, feedback?: CounselorFeedbackPort) {
   });
   const spec = counselorRoutes({
     service: { answerTurn: () => Promise.resolve(turn) } as unknown as CounselorService,
-    history: { readHistory: () => Promise.resolve([]) },
+    history: { readHistory: () => Promise.resolve([]), takeoverActive: () => Promise.resolve(false) },
     facts: { language: () => Promise.resolve('en' as const) },
     scrub: (t) => t,
     ...(feedback === undefined ? {} : { feedback }),
