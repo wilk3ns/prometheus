@@ -145,7 +145,7 @@ describe('landing price slots and offer labels (GET /public/price-quote)', () =>
   it('ADR-S-T7-23b: a server that sends `campaign` is read by it (new kinds), an older one by the legacy fields; a campaign the page cannot word keeps it prerendered', () => {
     const withCampaign = (
       q: LandingQuotes,
-      campaign: PublicPriceQuote['campaign'],
+      campaign: { readonly label_key: string; readonly percent: number } | null,
       tier1_kind?: string,
     ): LandingQuotes => {
       const add = (x: PublicPriceQuote | null) =>
