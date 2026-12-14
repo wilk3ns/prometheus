@@ -148,3 +148,36 @@ export async function microphoneAccess(): Promise<'granted' | 'blocked'> {
 /** Instagram / TikTok / Facebook in-app browsers restrict the microphone (the mockup's own detection, call.js). */
 export const inAppBrowser = (): boolean =>
   /Instagram|FBAN|FBAV|Musical_ly|BytedanceWebview|TikTok/i.test(navigator.userAgent || '');
+
+/**
+ * docs/11 feedback on the intake (subject `VOICE_INTAKE`, the session as target; the mockup's summary footer). The prompt is offered
+ * only when `POST /feedback/eligibility` answers `eligible` with a signed token (U-3); the answer carries codes, a scrubbed route and the
+ * person's own note, nothing else.
+ */
+export async function feedbackPrompt(sessionId: string, signal: AbortSignal): Promise<string | null> {
+  const answer = await session.api.post<unknown>(
+    apiPath`/api/v1/feedback/eligibility`,
+    { subject_type: 'VOICE_INTAKE', target_id: sessionId, surface_code: 'intake.summary' },
+    { signal },
+  );
+  const record = typeof answer === 'object' && answer !== null ? (answer as Record<string, unknown>) : {};
+  const prompt = record['prompt'];
+  const token =
+    typeof prompt === 'object' && prompt !== null ? (prompt as Record<string, unknown>)['token'] : undefined;
+  return record['eligible'] === true &&
+    typeof token === 'string' &&
+    token.length >= 40 &&
+    token.length <= 1024
+    ? token
+    : null;
+}
+
+export async function sendFeedback(body: {
+  readonly prompt: string;
+  readonly sentiment: 'UP' | 'DOWN';
+  readonly reason_codes?: readonly string[];
+  readonly comment?: string;
+  readonly route: string;
+}): Promise<void> {
+  await session.api.post(apiPath`/api/v1/feedback`, body);
+}

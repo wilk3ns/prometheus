@@ -4,6 +4,7 @@ import { useQueryClient } from '@tanstack/preact-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useRef, useState } from 'preact/hooks';
 import { VendorStepError, type OidcProviderName } from '../adapters/types';
+import { entryIntake, intakeSearch } from '../intake/entry';
 import { ms, t } from '../i18n';
 import { locale } from '../locale';
 import { AppleIcon, Beacon, GoogleIcon, LockSmallIcon } from '../shell/icons';
@@ -16,13 +17,19 @@ export type SignInVariant = 'login' | 'voice' | 'chat';
 type Busy = 'email' | 'code' | null;
 type Text = { readonly title: string; readonly body: string } | null;
 
-/** Where a fresh session goes: the Profile Gate until it is passed, then the portal. */
+/**
+ * Where a fresh session goes: the Profile Gate until it is passed; then the intake the landing's entry asked for (`/start`), or the
+ * portal (`/sign-in`).
+ */
 export function useAfterSignIn(): (tokens: SessionTokens) => void {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   return (tokens) => {
     queryClient.clear();
-    void navigate({ to: tokens.profile_completed ? '/' : '/welcome', replace: true });
+    if (!tokens.profile_completed) void navigate({ to: '/welcome', replace: true });
+    else if (entryIntake.value !== null)
+      void navigate({ to: '/intake', search: intakeSearch(), replace: true });
+    else void navigate({ to: '/', replace: true });
   };
 }
 

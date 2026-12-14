@@ -38,6 +38,19 @@ export interface IntakeCopy {
   readonly portalLink: string;
   readonly startIntake: string;
   readonly invalid: string;
+  /** accessible names the mockup sets in English only (its `aria-label`s) */
+  readonly aria: {
+    readonly rail: string;
+    readonly controls: string;
+    readonly transcript: string;
+    readonly language: string;
+    readonly live: string;
+    readonly ledger: string;
+    readonly feedback: string;
+    readonly rating: string;
+    readonly reasons: string;
+  };
+  readonly feedbackFailed: string;
 }
 
 export const INTAKE_COPY: Readonly<Record<UiLocale, IntakeCopy>> = {
@@ -103,6 +116,18 @@ export const INTAKE_COPY: Readonly<Record<UiLocale, IntakeCopy>> = {
     portalLink: 'Open Student Portal (Stage 2) →',
     startIntake: 'Start your 4-minute intake',
     invalid: 'Check this value.',
+    aria: {
+      rail: 'Question progress list',
+      controls: 'Call controls',
+      transcript: 'Silent chat transcript',
+      language: 'Language switcher',
+      live: 'Live admissions interview',
+      ledger: 'Verified profile summary',
+      feedback: 'Profile accuracy feedback',
+      rating: 'Accuracy rating',
+      reasons: 'Diagnostic reasons',
+    },
+    feedbackFailed: 'Not sent — please try again.',
   },
   az: {
     status: {
@@ -165,6 +190,18 @@ export const INTAKE_COPY: Readonly<Record<UiLocale, IntakeCopy>> = {
     portalLink: 'Tələbə Portalını Aç (Mərhələ 2) →',
     startIntake: '4 dəqiqəlik müsahibəyə başla',
     invalid: 'Bu dəyəri yoxla.',
+    aria: {
+      rail: 'Sualların siyahısı',
+      controls: 'Zəng idarəsi',
+      transcript: 'Səssiz çat yazışması',
+      language: 'Dil seçimi',
+      live: 'Canlı qəbul müsahibəsi',
+      ledger: 'Profil xülasəsi',
+      feedback: 'Profilin dəqiqliyi barədə rəy',
+      rating: 'Dəqiqlik qiyməti',
+      reasons: 'Səbəblər',
+    },
+    feedbackFailed: 'Göndərilmədi — yenidən cəhd et.',
   },
   ru: {
     status: {
@@ -227,5 +264,17 @@ export const INTAKE_COPY: Readonly<Record<UiLocale, IntakeCopy>> = {
     portalLink: 'Открыть портал студента (Этап 2) →',
     startIntake: 'Начать 4-минутное интервью',
     invalid: 'Проверь это значение.',
+    aria: {
+      rail: 'Список вопросов',
+      controls: 'Управление звонком',
+      transcript: 'Переписка в тихом чате',
+      language: 'Выбор языка',
+      live: 'Живое интервью',
+      ledger: 'Сводка профиля',
+      feedback: 'Отзыв о точности профиля',
+      rating: 'Оценка точности',
+      reasons: 'Причины',
+    },
+    feedbackFailed: 'Не отправлено — попробуй ещё раз.',
   },
 };

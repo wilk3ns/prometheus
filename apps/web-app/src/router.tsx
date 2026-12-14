@@ -32,10 +32,10 @@ const signedIn = (): boolean => session.status.value === 'signed_in';
 const gatePassed = (): boolean => session.account.value?.profileCompleted === true;
 
 /** A guard's way out: TanStack Router's redirect is a control-flow object thrown from `beforeLoad` by design (not an Error). */
-function go(to: '/' | '/welcome' | '/sign-in'): never | void {
+function go(to: '/' | '/welcome' | '/sign-in' | '/intake', search?: EntrySearch): never | void {
   if (unreachable()) return;
   // eslint-disable-next-line @typescript-eslint/only-throw-error -- the router's redirect protocol
-  throw redirect({ to, replace: true });
+  throw redirect({ to, replace: true, ...(search === undefined ? {} : { search }) });
 }
 
 /** Session changes from elsewhere (another tab signed out or in, an erased account) re-run the guards of the current page. */
@@ -84,6 +84,11 @@ const leaveIfSignedIn = (): void => {
   if (signedIn()) go(gatePassed() ? '/' : '/welcome');
 };
 
+/** The landing's intake entry: a signed-in person goes straight to the intake they chose (or the gate first). */
+const enterIntake = ({ search }: { readonly search: EntrySearch }): void => {
+  if (signedIn()) go(gatePassed() ? '/intake' : '/welcome', search);
+};
+
 // Route components are code-split through the router's `.lazy()` API (P-1), never `lazyRouteComponent`: its chunk-error recovery
 // writes a sessionStorage flag, and this origin stores nothing (the web-surfaces fitness refuses it in the bundle).
 const entry = () => import('./routes/entry.lazy');
@@ -100,8 +105,19 @@ const startRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/start',
   validateSearch: entrySearch,
-  beforeLoad: leaveIfSignedIn,
+  beforeLoad: enterIntake,
 }).lazy(() => entry().then((m) => m.StartRoute));
+
+/** `/intake` (T7 M-B2): the Stage 1 call or silent chat; full screen, outside the portal shell (the founder's call.html). */
+const intakeRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/intake',
+  validateSearch: entrySearch,
+  beforeLoad: () => {
+    if (!signedIn()) go('/sign-in');
+    if (!gatePassed()) go('/welcome');
+  },
+}).lazy(() => import('./routes/intake.lazy').then((m) => m.IntakeRoute));
 
 const magicRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -150,6 +166,7 @@ export const routeTree = rootRoute.addChildren([
   startRoute,
   magicRoute,
   welcomeRoute,
+  intakeRoute,
   portalRoute.addChildren([
     matchesRoute,
     checkoutRoute,

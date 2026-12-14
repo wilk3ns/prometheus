@@ -159,7 +159,10 @@ async function finishGate(page: Page, locale: Locale): Promise<void> {
   }
   await page.getByRole('button', { name: GATE[locale].finish }).focus();
   await page.keyboard.press('Enter');
-  await expect(page).toHaveURL(app('/'));
+  // T7 M-B2: a new profile goes on to the Stage 1 intake; the portal is one step away
+  await expect(page).toHaveURL(app('/intake'));
+  await expect(page.locator('.pm-call')).toBeVisible();
+  await page.goto(app('/'));
   await expect(page.locator('.left-rail .student-name')).toHaveText('Aysel Mammadova');
 }
 

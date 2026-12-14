@@ -2761,4 +2761,34 @@
   .fw-char-counter {
     position: static;
   }
+
+  /* inline style -> class (CSP): the mockup's portal link in the match panel sets these four declarations inline (call.js
+     renderMatchReadyPanel) */
+  .match-portal-link {
+    margin-top: 12px;
+    display: inline-flex;
+    text-decoration: none;
+  }
+
+  /* real-data validation (typed slot editors): the mockup marks an invalid field with an inline crimson border (call.js
+     buildSummaryRowEditor, #C81E1E = --color-crimson-600); the build keeps the colour on aria-invalid and names the problem in text */
+  .ledger-field-input[aria-invalid='true'],
+  .ledger-field-select[aria-invalid='true'],
+  .slot-inline-input[aria-invalid='true'] {
+    border-color: var(--color-crimson-600);
+  }
+  .ledger-field-error {
+    margin-top: 4px;
+    color: var(--color-crimson-600);
+  }
+
+  /* the Turnstile host of the intake (CaptchaPort): an interaction-only challenge renders here, centred under the stage */
+  .intake-vendor-host:empty {
+    display: none;
+  }
+  .intake-vendor-host {
+    margin-top: 14px;
+    display: flex;
+    justify-content: center;
+  }
 }

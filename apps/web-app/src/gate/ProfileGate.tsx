@@ -14,6 +14,7 @@ import { t } from '../i18n';
 import { failureText, regulated } from '../regulated';
 import { locale, type Locale } from '../locale';
 import { session } from '../session/app-session';
+import { intakeSearch } from '../intake/entry';
 import { countryOptions, isEu27 } from './countries';
 
 /**
@@ -221,7 +222,8 @@ export function ProfileGate() {
   function done(): void {
     session.profileCompleted();
     void queryClient.invalidateQueries();
-    void navigate({ to: '/', replace: true });
+    // a new profile goes on to the Stage 1 intake (T7 M-B2), in the mode the landing's entry chose
+    void navigate({ to: '/intake', search: intakeSearch(), replace: true });
   }
 
   const total = 3;

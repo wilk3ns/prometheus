@@ -5,6 +5,8 @@ import { cleanup, configure, fireEvent, render, screen, waitFor } from '@testing
 import { createHash, webcrypto } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { APP_COPY } from '../src/copy';
+import { INTAKE_COPY } from '../src/intake/copy';
+import { entryIntake } from '../src/intake/entry';
 import { setLocale } from '../src/locale';
 import { MOCKUP_DASHBOARD } from '../src/mockup/dashboard-copy';
 import { MOCKUP_SIGNIN } from '../src/mockup/signin-copy';
@@ -182,6 +184,8 @@ configure({ asyncUtilTimeout: 8000 });
 
 beforeEach(() => {
   setLocale('en');
+  // the landing's intake entry is page memory; every test starts like a fresh page
+  entryIntake.value = null;
 });
 afterEach(() => {
   // no auto-cleanup without vitest globals: an app left mounted would react to the next test's session changes
@@ -354,7 +358,9 @@ describe('Profile Gate (COPY-U1 verbatim, hash-bound)', () => {
       minor_notice_ack: { copy_sha256: form.minor_notice_copy_sha256 },
       marketing_opt_in: { telegram: true, whatsapp: false, email: false },
     });
-    expect(await screen.findByRole('heading', { name: MOCKUP_DASHBOARD.en['matches.title'] })).toBeTruthy();
+    // T7 M-B2: a new profile goes on to the Stage 1 intake (the call, unless the entry asked for silent chat)
+    expect(await screen.findByRole('button', { name: new RegExp(INTAKE_COPY.en.start) })).toBeTruthy();
+    expect(screen.getByText(copyString('en', 'intake.voice.ai_banner'))).toBeTruthy();
   });
 
   it('EU-27 residence stops at the polite refusal (COPY-U1) and nothing is sent', async () => {

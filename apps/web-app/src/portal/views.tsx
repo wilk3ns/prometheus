@@ -1,6 +1,8 @@
 import { Link } from '@tanstack/react-router';
 import type { ComponentChildren } from 'preact';
 import { m, t } from '../i18n';
+import { INTAKE_COPY } from '../intake/copy';
+import { locale } from '../locale';
 import { NO_ACTIVE } from './link';
 
 /**
@@ -30,12 +32,17 @@ function Pane(props: {
   );
 }
 
-function Interim() {
+function Interim(props: { readonly intake?: boolean }) {
   const copy = t.value.shell;
   return (
     <div class="empty-surface" data-interim="">
       <h2>{copy.interimTitle}</h2>
       <p>{copy.interimBody}</p>
+      {props.intake === true && (
+        <Link to="/intake" className="btn-charcoal-md" activeProps={NO_ACTIVE}>
+          {INTAKE_COPY[locale.value].startIntake}
+        </Link>
+      )}
     </div>
   );
 }
@@ -44,7 +51,7 @@ export function MatchesView() {
   const mock = m.value;
   return (
     <Pane id="viewMatches" kicker={mock['matches.kicker']} title={mock['matches.title']}>
-      <Interim />
+      <Interim intake />
     </Pane>
   );
 }
