@@ -59,11 +59,11 @@ export type SwapPlan =
 export const SWAP_DELTA_MIN_CENTS = 50n;
 
 /**
- * The Tier-1 percentage frozen with the ORIGIN order (`F4`): 30% for a Founding Beta order, otherwise 15% for
+ * The Tier-1 percentage frozen with the ORIGIN order (`F4`): the percent of the campaign it was priced under (`order.campaign_pct`, whatever it was: ADR-S-T7-23b), otherwise 15% for
  * an order that was created with >= 5 applications, 10% for >= 3, else 0%.
  */
-export function swapTier1Pct(foundingBetaApplied: boolean, originItemCount: number): bigint {
-  if (foundingBetaApplied) return 30n;
+export function swapTier1Pct(originCampaignPct: number | null, originItemCount: number): bigint {
+  if (originCampaignPct !== null) return BigInt(originCampaignPct);
   return originItemCount >= 5 ? 15n : originItemCount >= 3 ? 10n : 0n;
 }
 

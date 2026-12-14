@@ -167,30 +167,16 @@ export async function loadActiveCampaign(ex: Executor): Promise<ActiveCampaign |
 }
 
 /**
- * The campaign in force and the seats it holds. R2 (ADR-S-T7-23b): the campaign comes from the database; the seat count is still the PAID orders carrying it (what the old Beta count was, equal for the seed by the
- * bridge CHECK). R3 swaps it for `commerce.campaign_seats_taken()` (paid or open) together with the order-create lock and the deletion of rule 10b; no other caller changes.
+ * The campaign in force and the seats it holds (ADR-S-T7-23b R3): ONE seat rule, `commerce.campaign_seats_taken()`: paid orders (a refunded one keeps its seat) plus open ones; an expired, cancelled or
+ * failed unpaid order frees its seat. Read unlocked for a quote; order-create and the late payment read it again under the campaign lock (`campaign-seats.ts`).
  */
 export async function loadCampaignStanding(ex: Executor): Promise<CampaignStanding> {
   const active = await loadActiveCampaign(ex);
   if (active === null) return { active: null, seatsTaken: 0 };
-  const r = await ex
-    .selectFrom('commerce.order')
-    .select((eb) => eb.fn.countAll<string>().as('n'))
-    .where('campaign_id', '=', active.id)
-    .where('paid_at', 'is not', null)
-    .executeTakeFirstOrThrow();
-  return { active, seatsTaken: Number(r.n) };
-}
-
-/** Founding Beta seats taken: orders that were ever paid with the 30% beta discount. */
-export async function countPaidFoundingBeta(ex: Executor): Promise<number> {
-  const r = await ex
-    .selectFrom('commerce.order')
-    .select((eb) => eb.fn.countAll<string>().as('n'))
-    .where('founding_beta_applied', '=', true)
-    .where('paid_at', 'is not', null)
-    .executeTakeFirstOrThrow();
-  return Number(r.n);
+  const r = await sql<{
+    taken: number;
+  }>`SELECT commerce.campaign_seats_taken(${active.id}::uuid) AS taken`.execute(ex);
+  return { active, seatsTaken: r.rows[0]?.taken ?? 0 };
 }
 
 /**

@@ -231,10 +231,7 @@ export async function priceSwapIn(
     },
     newTier,
     prices,
-    tier1Pct: swapTier1Pct(
-      origin.founding_beta_applied,
-      inputsFromJson(origin.priced_inputs_json).items.length,
-    ),
+    tier1Pct: swapTier1Pct(origin.campaign_pct, inputsFromJson(origin.priced_inputs_json).items.length),
   });
   return {
     entry,

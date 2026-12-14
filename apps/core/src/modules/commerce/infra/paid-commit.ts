@@ -35,7 +35,8 @@ import {
 import { largestRemainderSplit, type CreditAllocation } from '../domain/pricing.js';
 import type { Trx } from './commerce-runner.js';
 import { catalogKey } from '../domain/cart-pricing.js';
-import { countPaidFoundingBeta, loadCatalogEntries, loadPromo, loadUsableHeads } from './commerce-reads.js';
+import { lateSeatPossibleIn } from './campaign-seats.js';
+import { loadCatalogEntries, loadPromo, loadUsableHeads } from './commerce-reads.js';
 import {
   consumeForOrderIn,
   creditEarnIn,
@@ -156,13 +157,14 @@ export class PaidCommitter {
               applicantId: order.applicantId,
               grossCents: order.gross,
               pricedSha256: order.pricedSha256,
-              foundingBetaApplied: order.foundingBetaApplied,
             },
       fullRefundExists,
       checkoutIpCountry: order === undefined ? null : await acceptedCheckoutIpCountryIn(trx, order.id),
-      settledBetaSeats: order?.foundingBetaApplied === true ? await countPaidFoundingBeta(trx) : 0,
       lateFundingPossible: plan !== undefined,
       lateHoldsPossible: !late || order === undefined || (await this.holdsFreeIn(trx, order)),
+      // ADR-S-T7-23b rule 12: a late payment re-acquires the campaign seat its expiry released, under the campaign lock (a leaf: after L1 / L2 above, before any later write)
+      lateSeatPossible:
+        !late || order === undefined || (await lateSeatPossibleIn(trx, order.campaign?.id ?? null)),
     });
     let subject: SwapSubject | undefined;
     let decision = decided;
@@ -506,7 +508,7 @@ export class PaidCommitter {
           ...(snapshot === undefined ? {} : { matchedProfileSnapshot: snapshot }),
         })),
       );
-      if (order.promoCode !== null && !order.foundingBetaApplied) {
+      if (order.promoCode !== null && order.campaign === null) {
         await this.rewardIn(
           trx,
           order.id,

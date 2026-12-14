@@ -5,13 +5,15 @@ import { describe, expect, it } from 'vitest';
 
 /**
  * [review F-5][ADR-S-T7-23b 2.1] Architecture fitness: the waterfall no longer re-checks the catalogue, the seats or the kill switch, so the terms it is handed must come from `resolveCampaign`
- * (`domain/campaign.ts`) and from nowhere else. No production file builds `{ id, pct }` terms by hand, and none names `resolveCampaign` outside its three callers.
+ * (`domain/campaign.ts`) and from nowhere else. No production file builds `{ id, pct }` terms by hand, and none calls `resolveCampaign` outside its three callers.
  */
 const SRC = fileURLToPath(new URL('../../src/', import.meta.url));
 const OWNER = 'modules/commerce/domain/campaign.ts';
 const CALLERS = new Set([
   'modules/commerce/domain/cart-pricing.ts',
   'modules/commerce/app/public-quote-service.ts',
+  // decides only whether order-create takes the campaign lock; never prices
+  'modules/commerce/infra/campaign-seats.ts',
 ]);
 
 function sources(dir: string): string[] {
@@ -35,7 +37,7 @@ describe('[review F-5] one producer of campaign terms', () => {
     expect(hand.test(files.find((f) => f.path === OWNER)?.text ?? '')).toBe(true); // the control: the rule sees the real producer
   });
 
-  it('only the cart assembly and the public quote call resolveCampaign', () => {
+  it('only the cart assembly, the public quote and the order-create seat lock call resolveCampaign', () => {
     const using = files
       .filter((f) => f.path !== OWNER && /\bresolveCampaign\s*\(/.test(f.text))
       .map((f) => f.path);

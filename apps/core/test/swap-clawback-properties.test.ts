@@ -206,20 +206,29 @@ describe('[T4-G7][F4] equal tier and the frozen Tier-1 price', () => {
     );
   });
 
-  it('Tier-1 rate: Beta 30%, else 15% for >= 5, 10% for >= 3, 0% below; N <= list, monotone in tier, exact at 0%', () => {
-    expect(swapTier1Pct(true, 2)).toBe(30n);
-    expect(swapTier1Pct(true, 9)).toBe(30n);
-    expect([1, 2, 3, 4, 5, 8].map((n) => swapTier1Pct(false, n))).toEqual([0n, 0n, 10n, 10n, 15n, 15n]);
+  it('Tier-1 rate: the origin order frozen campaign percent (whatever it was), else 15% for >= 5, 10% for >= 3, 0% below; N <= list, monotone in tier, exact at 0%', () => {
+    expect(swapTier1Pct(30, 2)).toBe(30n);
+    expect(swapTier1Pct(30, 9)).toBe(30n);
+    // [ADR-S-T7-23b D-1] CONTROL: a campaign that is not 30 % freezes ITS percent, never the Founding Beta's
+    expect(swapTier1Pct(20, 2)).toBe(20n);
+    expect(swapTier1Pct(45, 9)).toBe(45n);
+    expect(swapTier1Pct(1, 1)).toBe(1n);
+    expect([1, 2, 3, 4, 5, 8].map((n) => swapTier1Pct(null, n))).toEqual([0n, 0n, 10n, 10n, 15n, 15n]);
     fc.assert(
-      fc.property(catalogArb, fc.boolean(), fc.integer({ min: 1, max: 8 }), (catalog, beta, items) => {
-        const prices = PRICES[catalog];
-        const pct = swapTier1Pct(beta, items);
-        const [n1, n2, n3] = TIERS.map((t) => swapNewPrice(prices, t, pct));
-        expect(n1).toBeLessThanOrEqual(prices.T1);
-        expect(n1 ?? 0n).toBeLessThanOrEqual(n2 ?? 0n);
-        expect(n2 ?? 0n).toBeLessThanOrEqual(n3 ?? 0n);
-        if (pct === 0n) expect([n1, n2, n3]).toEqual([prices.T1, prices.T2, prices.T3]);
-      }),
+      fc.property(
+        catalogArb,
+        fc.option(fc.integer({ min: 1, max: 90 }), { nil: null }),
+        fc.integer({ min: 1, max: 8 }),
+        (catalog, campaignPct, items) => {
+          const prices = PRICES[catalog];
+          const pct = swapTier1Pct(campaignPct, items);
+          const [n1, n2, n3] = TIERS.map((t) => swapNewPrice(prices, t, pct));
+          expect(n1).toBeLessThanOrEqual(prices.T1);
+          expect(n1 ?? 0n).toBeLessThanOrEqual(n2 ?? 0n);
+          expect(n2 ?? 0n).toBeLessThanOrEqual(n3 ?? 0n);
+          if (pct === 0n) expect([n1, n2, n3]).toEqual([prices.T1, prices.T2, prices.T3]);
+        },
+      ),
       { numRuns: 500 },
     );
   });
