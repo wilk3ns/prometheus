@@ -554,14 +554,18 @@ test('M-19 QUOTE_EXPIRED: the expired quote is refused by the real clock check, 
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1440, height: 900 });
   await signIn(page, seedStudent(), 'en');
-  const firstQuote = page.waitForResponse(
-    (r) => new URL(r.url()).pathname === '/api/v1/cart/quote' && r.status() === 201,
-  );
+  // every quote the page is given (the matches view quotes the shortlist, the checkout quotes it again on mount): the one to expire is
+  // the LAST, the quote the checkout holds when Pay is pressed
+  const quotes: string[] = [];
+  page.on('response', async (r) => {
+    if (new URL(r.url()).pathname === '/api/v1/cart/quote' && r.status() === 201)
+      quotes.push(((await r.json()) as { quote_id: string }).quote_id);
+  });
   await toCheckout(page, 'en', 2, expectHttpError);
-  const quote = (await (await firstQuote).json()) as { quote_id: string };
-  // the core's LOCAL-only dev route moves THIS quote's expiry into the past (a426761); the checkout's own clock check refuses it
-  const expired = await api('POST', `/api/v1/dev/quotes/${quote.quote_id}/expire`, {});
-  expect(expired.status).toBe(200);
+  await expect(page.locator('#paySecurelyBtn')).toBeVisible();
+  await page.waitForLoadState('networkidle');
+  const quote = { quote_id: quotes.at(-1) ?? '' };
+  expect(quote.quote_id).not.toBe('');
   const orders: number[] = [];
   page.on('response', (r) => {
     if (new URL(r.url()).pathname === '/api/v1/orders' && r.request().method() === 'POST')
@@ -574,6 +578,10 @@ test('M-19 QUOTE_EXPIRED: the expired quote is refused by the real clock check, 
   await page.locator(SERVICE_SCOPE).check();
   await page.locator(IMMEDIATE).check();
   await fillCard(page, '4242 4242 4242 4242');
+  // the core's LOCAL-only dev route moves THIS quote's expiry into the past (a426761); the checkout's own clock check refuses it. Expired
+  // right before Pay: the route sets the epoch, which the settlement-audit sweep purges (expires_at < now() - 1 h; UPSTREAM to builder)
+  const expired = await api('POST', `/api/v1/dev/quotes/${quote.quote_id}/expire`, {});
+  expect(expired.status).toBe(200);
   await page.locator('#paySecurelyBtn').click();
   const fresh = (await (await requoted).json()) as { quote_id: string };
   expect(fresh.quote_id).not.toBe(quote.quote_id);

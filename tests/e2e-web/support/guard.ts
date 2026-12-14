@@ -270,7 +270,16 @@ export const test = base.extend<
       const results = await new AxeBuilder({ page })
         .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
         .analyze();
-      expect(results.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
+      // the rule, then the first offending elements (their selectors), so a failure says WHERE without a trace
+      expect(
+        results.violations.map(
+          (v) =>
+            `${v.id}: ${v.help} @ ${v.nodes
+              .slice(0, 3)
+              .map((n) => n.target.join(' '))
+              .join(' | ')}`,
+        ),
+      ).toEqual([]);
     });
   },
 });

@@ -18,7 +18,7 @@
 import type { Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { copyString } from '@prometheus/copy/strings';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { api } from '../../../e2e/support/smoke-kit.ts';
 import { seedPaidStudent, type AppsLocale } from '../../support/apps-seed.ts';
@@ -353,6 +353,91 @@ test('R4c H-3 HEALTH upload (GDPR Art. 9): a pre-arrival MEDICAL_CERTIFICATE lin
   });
   // the consent is spent by this run: the box is unticked again for the next upload
   await expect(box).not.toBeChecked({ timeout: 30_000 });
+});
+
+/** Seeds a COLLECTING_DOCS application with a MOTIVATION_LETTER line (the core's LOCAL-only `essay-line` route, cbc45b1) and signs in. */
+async function essayLine(page: Page): Promise<{ readonly base: string }> {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const student = await seedPaidStudent({ locale: 'en', programs: 2, resolved: 1 });
+  const resolved = student.applications.find((a) => a['status'] === 'COLLECTING_DOCS');
+  const appId = String(resolved?.['id']);
+  const added = await api('POST', `/api/v1/dev/applications/${appId}/essay-line`, {});
+  expect(added.status).toBe(200);
+  const line = added.body as { checklist_item_id: string; requirement_code: string };
+  expect(line.requirement_code).toBe('MOTIVATION_LETTER');
+  await signIn(page, student.email, 'en');
+  await openApplications(page);
+  return { base: `item-${appId}-${line.checklist_item_id}` };
+}
+
+/** The smoke suite's real letter (tests/e2e/fixtures/smoke-t5, manifest: MOTIVATION_LETTER) through the browser's file chooser. */
+async function uploadLetter(page: Page, base: string): Promise<void> {
+  const chooser = page.waitForEvent('filechooser');
+  await page.locator(`#${base}`).locator('button[id$="-pick"]').click();
+  await (
+    await chooser
+  ).setFiles({
+    name: 'letter.pdf',
+    mimeType: 'application/pdf',
+    buffer: readFileSync(join(ROOT, 'tests/e2e/fixtures/smoke-t5/letter.pdf')),
+  });
+}
+
+test('VALIDATED verdict: a real letter on a MOTIVATION_LETTER line goes through the pipeline to VALIDATED (tag, review offered); the review sheet draws a server refusal as the problem text with Retry, never a blank sheet', async ({
+  page,
+  axe,
+  expectHttpError,
+}) => {
+  test.setTimeout(240_000);
+  const { base } = await essayLine(page);
+  const review = page.locator(`#${base}-essay`);
+  await expect(review).toHaveCount(0); // control: no review before a VALIDATED draft
+  await uploadLetter(page, base);
+  // the real pipeline (upload-url -> the store -> confirm -> the sandbox + replayed vision): the view polls to the server's verdict
+  await expect(review).toBeVisible({ timeout: 120_000 });
+  await expect(page.locator(`#${base} .mono-tag-emerald`)).toBeVisible();
+  await axe(page);
+  // the local core has no replay cassette for a review of this programme (UPSTREAM to builder): the route answers 503; the sheet says so
+  expectHttpError(503, /\/api\/v1\/documents\/[^/]+\/essay-review$/);
+  const first = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/essay-review'));
+  await review.click();
+  expect((await first).status()).toBe(503);
+  const sheet = page.locator('.modal-panel.modal-essay');
+  await expect(sheet).toBeVisible();
+  await expect(sheet.getByRole('alert')).toBeVisible();
+  await expect(sheet.getByRole('alert').getByRole('button')).toBeVisible(); // Retry
+  await expect(sheet.locator('.essay-comment')).toHaveCount(0);
+  await axe(page);
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
+  await expect(review).toBeFocused();
+});
+
+// needs builder's replay cassette for the essay review of the seeded programme (the local model answers UNAVAILABLE without one)
+test.fixme('essay review 201: the server comments drawn as text; the same draft again answered from the stored review (200, same key)', async ({
+  page,
+}) => {
+  test.setTimeout(240_000);
+  const { base } = await essayLine(page);
+  await uploadLetter(page, base);
+  const review = page.locator(`#${base}-essay`);
+  await expect(review).toBeVisible({ timeout: 120_000 });
+  const first = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/essay-review'));
+  await review.click();
+  expect((await first).status()).toBe(201);
+  const sheet = page.locator('.modal-panel.modal-essay');
+  await expect(sheet.locator('.essay-comment').first()).toBeVisible({ timeout: 30_000 });
+  expect(await sheet.locator('.essay-comments img, .essay-comments script, .essay-comments a').count()).toBe(
+    0,
+  );
+  await page.keyboard.press('Escape');
+  const again = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/essay-review'));
+  await review.click();
+  const second = await again;
+  expect(second.status()).toBe(200);
+  expect(second.request().headers()['idempotency-key']).toBe(
+    (await first).request().headers()['idempotency-key'],
+  );
 });
 
 const MOCKUP_AVAILABLE = VAULT !== undefined && existsSync(join(VAULT, 'mockup', 'dashboard.html'));

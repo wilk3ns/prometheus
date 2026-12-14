@@ -4,7 +4,8 @@
 //   - per locale x width (az/ru/en x 390/768/1440): Refer & Earn (server figures, the own code, Telegram share, never WhatsApp), Academic
 //     profile (name from the server, minor switch from the date of birth, no sample values), Applications' Scenario A preview (keyboard
 //     open, options disabled, Escape returns focus), the program-change sheet on a resolved application, Settings' Telegram link sheet
-//     (a t.me deep link, not followed), the counselor rail's COPY-U1 AI disclosure; axe, no overflow, <= 1 Ember, under the auto-guard
+//     (a t.me deep link, not followed), the counselor rail's COPY-U1 AI disclosure; no WhatsApp anywhere in the document on any view or
+//     open sheet (N-AF); axe, no overflow, <= 1 Ember, under the auto-guard
 //     (zero storage, only the session cookie, nothing off-origin, no CSP report);
 //   - en @ 1440: the profile name saved through PUT /profile and read back after a reload (cookie-only session);
 //   - mockup comparison (1440 / 390): Refer and Profile bands, pixel diff and grammar, kept as app-refer-* / app-profile-* pairs.
@@ -78,6 +79,19 @@ async function signIn(page: Page, email: string, locale: AppsLocale): Promise<vo
   await expect(page.locator('html')).toHaveAttribute('lang', locale);
 }
 
+/** M-B5 N-AF: no WhatsApp anywhere in the document as drawn (text, link targets, accessible names), whatever view or sheet is open. */
+async function expectNoWhatsApp(page: Page, where: string): Promise<void> {
+  const drawn = await page.evaluate(() =>
+    [
+      document.body.innerText,
+      ...[...document.querySelectorAll('[href],[aria-label],[title],[alt]')].flatMap((el) =>
+        ['href', 'aria-label', 'title', 'alt'].map((name) => el.getAttribute(name) ?? ''),
+      ),
+    ].join('\n'),
+  );
+  expect(drawn.toLowerCase(), `WhatsApp drawn on ${where}`).not.toMatch(/whats\s?app|wa\.me/);
+}
+
 async function go(page: Page, path: '/refer' | '/profile' | '/applications' | '/settings'): Promise<void> {
   const narrow = (page.viewportSize()?.width ?? 1440) <= 820;
   if (narrow) await page.locator('.mobile-topbar .icon-btn-dark').click();
@@ -116,7 +130,7 @@ for (const locale of LOCALES) {
         await expect(telegram).toHaveAttribute('href', /^https:\/\/t\.me\/share\/url\?/);
         await expect(telegram).toHaveAttribute('rel', 'noopener noreferrer');
       } else await expect(page.locator('#referNoCode')).toBeVisible();
-      expect((await page.locator('#viewRefer').innerText()).toLowerCase()).not.toContain('whatsapp');
+      await expectNoWhatsApp(page, 'Refer & Earn');
       await expectLayout(page);
       await axe(page);
 
@@ -126,6 +140,7 @@ for (const locale of LOCALES) {
       await expect(page.locator('#profMinorSwitch')).toHaveAttribute('aria-checked', 'false');
       for (const field of ['degree', 'diploma', 'gpa', 'ielts', 'budget'])
         await expect(page.locator(`#prof-${field}`)).toHaveValue('');
+      await expectNoWhatsApp(page, 'Profile');
       await expectLayout(page);
       await axe(page);
 
@@ -139,6 +154,7 @@ for (const locale of LOCALES) {
       await expect(modal.locator('#scenarioASwapBtn')).toBeDisabled();
       await expect(modal.locator('#scenarioARefundBtn')).toBeDisabled();
       await expect(modal.locator('#scenarioAStatus')).toBeVisible();
+      await expectNoWhatsApp(page, 'Applications + Scenario A');
       await axe(page);
       await page.keyboard.press('Escape');
       await expect(modal).toHaveCount(0);
@@ -150,6 +166,7 @@ for (const locale of LOCALES) {
       await swap.click();
       const sheet = page.locator('.modal-panel.modal-swap');
       await expect(sheet).toBeVisible();
+      await expectNoWhatsApp(page, 'the program change sheet');
       await axe(page);
       await page.keyboard.press('Escape');
       await expect(sheet).toHaveCount(0);
@@ -161,6 +178,7 @@ for (const locale of LOCALES) {
         'href',
         /^https:\/\/t\.me\/[A-Za-z0-9_]+\?start=/,
       );
+      await expectNoWhatsApp(page, 'Settings + the Telegram sheet');
       await axe(page);
       await page.keyboard.press('Escape');
 
@@ -172,6 +190,7 @@ for (const locale of LOCALES) {
         copyString(locale, 'msg.counselor_ai_disclosure'),
       );
       await expect(page.locator('#counselorInput')).toBeEnabled();
+      await expectNoWhatsApp(page, 'the counselor');
       if (width < 1180) await page.keyboard.press('Escape');
     });
   }
