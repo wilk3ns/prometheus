@@ -728,14 +728,9 @@ function SpendModal({ open, onClose }: { readonly open: boolean; readonly onClos
   const [utm, setUtm] = useState('');
   const [amount, setAmount] = useState('');
   const micros = parseUsdToMicros(amount);
-  const valid =
-    /^\d{4}-\d{2}-\d{2}$/.test(day) &&
-    CHANNEL_SHAPE.test(channel) &&
-    channel.length >= 2 &&
-    channel.length <= 16 &&
-    UTM_SHAPE.test(utm) &&
-    utm.length <= 32 &&
-    micros !== null;
+  // R6 M-8: every reason Save is disabled is said next to its field (shown once something was typed there)
+  const errors = spendErrors({ day, channel, utm, amount, micros });
+  const valid = Object.keys(errors).length === 0;
   return (
     <ConfirmModal
       open={open}
@@ -773,19 +768,21 @@ function SpendModal({ open, onClose }: { readonly open: boolean; readonly onClos
         admin_audit_log.
       </p>
       <div class={styles.form}>
-        <Field id="spendDay" label="DAY (UTC)">
+        <Field id="spendDay" label="DAY (UTC)" error={day === '' ? undefined : errors.day}>
           <input
             ref={dayRef}
             id="spendDay"
+            {...describedBy('spendDay', day === '' ? undefined : errors.day)}
             type="date"
             class={`filter-select ${styles.input}`}
             value={day}
             onInput={(e) => setDay(e.currentTarget.value)}
           />
         </Field>
-        <Field id="spendAmount" label="SPEND (USD)">
+        <Field id="spendAmount" label="SPEND (USD)" error={amount === '' ? undefined : errors.amount}>
           <input
             id="spendAmount"
+            {...describedBy('spendAmount', amount === '' ? undefined : errors.amount)}
             class={`filter-select ${styles.input}`}
             inputMode="decimal"
             autoComplete="off"
@@ -793,9 +790,14 @@ function SpendModal({ open, onClose }: { readonly open: boolean; readonly onClos
             onInput={(e) => setAmount(e.currentTarget.value)}
           />
         </Field>
-        <Field id="spendChannel" label="CHANNEL (a–z, 0–9, _)">
+        <Field
+          id="spendChannel"
+          label="CHANNEL (a–z, 0–9, _)"
+          error={channel === '' ? undefined : errors.channel}
+        >
           <input
             id="spendChannel"
+            {...describedBy('spendChannel', channel === '' ? undefined : errors.channel)}
             class={`filter-select ${styles.input}`}
             autoComplete="off"
             maxLength={16}
@@ -803,9 +805,10 @@ function SpendModal({ open, onClose }: { readonly open: boolean; readonly onClos
             onInput={(e) => setChannel(e.currentTarget.value.toLowerCase())}
           />
         </Field>
-        <Field id="spendUtm" label="UTM SOURCE">
+        <Field id="spendUtm" label="UTM SOURCE" error={utm === '' ? undefined : errors.utm}>
           <input
             id="spendUtm"
+            {...describedBy('spendUtm', utm === '' ? undefined : errors.utm)}
             class={`filter-select ${styles.input}`}
             autoComplete="off"
             maxLength={32}
@@ -814,6 +817,51 @@ function SpendModal({ open, onClose }: { readonly open: boolean; readonly onClos
           />
         </Field>
       </div>
+      {valid ? null : (
+        <p class="slab-hint" data-testid="spend-needed" role="status">
+          Save stays disabled until every field is valid:{' '}
+          {(['day', 'amount', 'channel', 'utm'] as const)
+            .filter((k) => errors[k] !== undefined)
+            .map((k) => ({ day: 'day', amount: 'spend', channel: 'channel', utm: 'UTM source' })[k])
+            .join(', ')}
+          .
+        </p>
+      )}
+      {valid && micros !== null ? (
+        <div class="grad-summary-strip mono" data-testid="spend-preview">
+          <span>
+            WILL RECORD {usdMicros(micros)} ({String(micros)} µUSD)
+          </span>
+          <span>
+            {day} · {channel} · {utm}
+          </span>
+        </div>
+      ) : null}
     </ConfirmModal>
   );
+}
+
+/** The channel-spend form's rules (the contract's `ChannelSpendInput`), each in words. */
+export function spendErrors(f: {
+  readonly day: string;
+  readonly channel: string;
+  readonly utm: string;
+  readonly amount: string;
+  readonly micros: number | null;
+}): Partial<Record<'day' | 'channel' | 'utm' | 'amount', string>> {
+  return {
+    ...(/^\d{4}-\d{2}-\d{2}$/.test(f.day) ? {} : { day: 'Choose the day (YYYY-MM-DD).' }),
+    ...(CHANNEL_SHAPE.test(f.channel) && f.channel.length >= 2 && f.channel.length <= 16
+      ? {}
+      : { channel: 'A channel is 2–16 characters: a–z, 0–9 and _, starting with a letter.' }),
+    ...(UTM_SHAPE.test(f.utm) && f.utm.length <= 32
+      ? {}
+      : { utm: 'A UTM source is up to 32 characters: a–z, 0–9, _ . and -.' }),
+    ...(f.micros !== null
+      ? {}
+      : {
+          amount:
+            'Type dollars with a dot for cents (e.g. 750.00): digits only, no comma, sign or exponent, at most 6 decimals.',
+        }),
+  };
 }

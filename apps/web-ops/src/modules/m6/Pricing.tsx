@@ -175,7 +175,11 @@ export function Pricing() {
                             Withdraw…
                           </button>
                         ) : null}
-                        {s.status === 'PROPOSED' && canWork && s.proposed_by_admin_id !== myId ? (
+                        {/* R6 N-5: the database lets only a PRICE_SET_APPROVE holder reject another's proposal */}
+                        {s.status === 'PROPOSED' &&
+                        canWork &&
+                        caps.has('PRICE_SET_APPROVE') &&
+                        s.proposed_by_admin_id !== myId ? (
                           <button
                             type="button"
                             class="btn-neutral btn-xs"

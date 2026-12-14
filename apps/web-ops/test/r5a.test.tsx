@@ -86,7 +86,8 @@ describe('H-2: the step-up shows, hashes, signs and sends ONE frozen object (red
         dt.nextElementSibling?.textContent ?? '',
       ]),
     );
-    const sha = screen.getByTitle(/^[0-9a-f]{64}$/).getAttribute('title');
+    // R6 N-8: the whole digest is shown as text
+    const sha = /[0-9a-f]{64}/.exec(screen.getByTestId('payload-sha256').textContent ?? '')?.[0];
     fireEvent.click(screen.getByRole('button', { name: /Sign with passkey/ }));
     await waitFor(() => expect(calls).toHaveLength(2));
     const [options, route] = calls;

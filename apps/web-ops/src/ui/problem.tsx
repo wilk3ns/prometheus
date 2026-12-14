@@ -4,7 +4,7 @@ import { ProblemNote } from './states';
 /**
  * The ops-api's refusals in the back-office's own words. The server names WHY with a machine reason in the problem's `detail`
  * (`TICKET_HELD_BY_ANOTHER_ADMIN`, the refund gate's `CAP_EXCEEDED`, a settlement rule's `PAYEE_NOT_VERIFIED`, ...) or, for a price list, a
- * fixed sentence of `pricing-services.ts`. Only a detail this table knows is turned into words; an unknown machine token is shown as the
+ * stable refusal code in `field_errors` (`pricing-services.ts`). Only a detail this table knows is turned into words; an unknown machine token is shown as the
  * code it is; free server text is never rendered (it is developer English and may echo input). Everything else falls back to the shared
  * presenter (`ProblemNote`).
  */
@@ -115,23 +115,39 @@ const BY_REASON: Readonly<Record<string, OpsMessage>> = {
   },
 };
 
-/** The fixed sentences of `apps/core/src/modules/admin/app/pricing-services.ts` (REFUSAL_STATUS), matched exactly. */
-const BY_PRICING_DETAIL: Readonly<Record<string, OpsMessage>> = {
-  'the price set is not in a state that allows this': {
+/**
+ * The price-list refusals of `apps/core/src/modules/admin/app/pricing-services.ts` (REFUSAL_STATUS): the server names each by its stable code in
+ * `field_errors[{ path: 'refusal', message: <code> }]` (C-14 closed by builder); the sentence in `detail` is never matched. `test/r6.test.tsx`
+ * pins this table to the server's codes, both ways.
+ */
+export const BY_PRICING_CODE: Readonly<Record<string, OpsMessage>> = {
+  ID_CONFLICT: {
+    title: 'A proposal with this id already exists',
+    body: 'It was recorded with different details. Reload the price lists before proposing again.',
+  },
+  SCHEDULE_CONFLICT: {
+    title: 'Another list at that instant',
+    body: 'Another price list is already scheduled to take effect at that instant. Choose another time or cancel that list first.',
+  },
+  STATE: {
     title: 'Price list changed state',
     body: 'This price list is no longer in a state that allows this action (it was decided, withdrawn or has taken effect). Reload.',
   },
-  'a proposal you made yourself takes effect at least 24 hours after its approval': {
+  SELF_APPROVAL_TOO_SOON: {
     title: 'Own proposal: 24-hour rule',
     body: 'A SUPER_ADMIN may approve their own proposal only when it takes effect at least 24 hours after the approval.',
   },
-  'effective_from is too soon': {
+  EFFECTIVE_TOO_SOON: {
     title: 'Takes effect too soon',
     body: 'A price list takes effect at least 5 minutes after its approval (24 hours for your own proposal), and can be cancelled until 60 seconds before.',
   },
-  'a tier moves at most 25% per edit': {
+  MAX_STEP_25: {
     title: 'Step too large',
     body: 'A tier moves at most 25% against the list in force, per edit.',
+  },
+  ROLE: {
+    title: 'Not part of your role',
+    body: 'The database refused this price-list decision for your role.',
   },
 };
 
@@ -149,8 +165,8 @@ const BY_CODE: Readonly<Record<string, OpsMessage>> = {
     body: 'The roles you chose are the ones the capability already has.',
   },
   DUPLICATE_REQUEST: {
-    title: 'Id already used',
-    body: 'This request id was already used with a different payload. Start the action again for a new id.',
+    title: 'A request with this id already exists',
+    body: 'It was recorded with different details. Check its queue (for a refund, the approval queue) and the audit log before opening another request.',
   },
   STEP_UP_REQUIRED: {
     title: 'Passkey confirmation required',
@@ -163,9 +179,14 @@ const TOKEN = /^[A-Z][A-Z0-9_]{2,63}$/;
 /** The words for a failure, or `null` when the shared presenter should speak. */
 export function opsMessage(error: unknown): (OpsMessage & { readonly code?: string }) | null {
   if (!(error instanceof ApiProblemError)) return null;
+  const priceCode = error.problem.field_errors?.find((f) => f.path === 'refusal')?.message;
+  if (priceCode !== undefined) {
+    const known = BY_PRICING_CODE[priceCode];
+    if (known !== undefined) return known;
+  }
   const detail = error.problem.detail;
   if (detail !== undefined) {
-    const known = BY_REASON[detail] ?? BY_PRICING_DETAIL[detail];
+    const known = BY_REASON[detail];
     if (known !== undefined) return known;
   }
   const byCode = BY_CODE[error.problem.code];

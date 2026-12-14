@@ -1,4 +1,4 @@
-import type { DeepReadonly } from '@prometheus/api-client';
+import { ApiProblemError, type DeepReadonly } from '@prometheus/api-client';
 import type { STEP_UP_ACTIONS, StepUpActionName } from '@prometheus/contracts';
 import type { z } from 'zod';
 import { Fragment, type ComponentChildren } from 'preact';
@@ -30,6 +30,15 @@ export type StepUpPayloadOf<A extends StepUpActionName> = z.output<(typeof STEP_
 
 /** One renderer per payload key: the review shows every key the passkey signs, and nothing else. */
 export type PayloadRenderers<P> = { readonly [K in keyof P]-?: (value: P[K]) => ComponentChildren };
+
+/**
+ * R6 M-7: a send that got no server answer (the connection dropped, a timeout, or a 5xx from the edge or the server) may have been APPLIED.
+ * Such an outcome locks the frozen payload: the operator may only retry the SAME request (same payload, same Idempotency-Key, same client
+ * id) or close; an Edit that would sign a different request under the same id, or a new id for the same intent, is not offered.
+ */
+export function isUnknownOutcome(error: unknown): boolean {
+  return !(error instanceof ApiProblemError) || error.problem.status >= 500;
+}
 
 interface Frozen<P> {
   readonly payload: DeepReadonly<P>;
@@ -69,6 +78,8 @@ export function StepUpModal<A extends StepUpActionName, R>(props: StepUpModalPro
   const [error, setError] = useState<unknown>(null);
   const [aborted, setAborted] = useState(false);
   const [busy, setBusy] = useState(false);
+  // R6 M-7: the request was sent and no server answer says what happened to it
+  const [unknown, setUnknown] = useState(false);
 
   const review = async () => {
     setError(null);
@@ -86,6 +97,7 @@ export function StepUpModal<A extends StepUpActionName, R>(props: StepUpModalPro
       setFrozen(null);
       setError(null);
       setAborted(false);
+      setUnknown(false);
     }
     // review reads the props of this render
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -95,13 +107,19 @@ export function StepUpModal<A extends StepUpActionName, R>(props: StepUpModalPro
     setBusy(true);
     setError(null);
     setAborted(false);
+    let sent = false;
     try {
       const envelope = await signStepUp(action, f.payload);
+      sent = true;
       const result = await send(envelope, f.key);
+      setUnknown(false);
       await onDone(result, f.payload);
     } catch (e) {
       if (isCeremonyAbort(e)) setAborted(true);
-      else setError(e);
+      else {
+        setError(e);
+        if (sent && isUnknownOutcome(e)) setUnknown(true);
+      }
     } finally {
       setBusy(false);
     }
@@ -122,9 +140,9 @@ export function StepUpModal<A extends StepUpActionName, R>(props: StepUpModalPro
             type="button"
             class="btn-neutral"
             disabled={busy}
-            onClick={() => (frozen === null || form === undefined ? onClose() : setFrozen(null))}
+            onClick={() => (frozen === null || form === undefined || unknown ? onClose() : setFrozen(null))}
           >
-            {frozen === null || form === undefined ? 'Cancel' : 'Edit'}
+            {unknown ? 'Close' : frozen === null || form === undefined ? 'Cancel' : 'Edit'}
           </button>
           {frozen === null ? (
             form === undefined ? null : (
@@ -140,7 +158,11 @@ export function StepUpModal<A extends StepUpActionName, R>(props: StepUpModalPro
               disabled={busy}
               onClick={() => void sign(frozen)}
             >
-              {busy ? 'Waiting for passkey…' : `Sign with passkey & ${verb}`}
+              {busy
+                ? 'Waiting for passkey…'
+                : unknown
+                  ? 'Retry the same request (passkey)'
+                  : `Sign with passkey & ${verb}`}
             </button>
           )}
         </>
@@ -155,7 +177,10 @@ export function StepUpModal<A extends StepUpActionName, R>(props: StepUpModalPro
           </p>
           <div class="grad-summary-strip mono">
             <span>ACTION: {action}</span>
-            <span title={frozen.sha256}>SHA-256: {frozen.sha256.slice(0, 16)}…</span>
+            {/* R6 N-8: the whole digest, readable and selectable (no hover-only title) */}
+            <span class={styles.wrap} data-testid="payload-sha256">
+              SHA-256: {frozen.sha256}
+            </span>
           </div>
           <div class="locked-surfaces-box">
             <div class="locked-box-head mono">
@@ -172,6 +197,13 @@ export function StepUpModal<A extends StepUpActionName, R>(props: StepUpModalPro
           </div>
         </>
       )}
+      {unknown ? (
+        <div class="form-error mono" role="alert" data-testid="unknown-outcome">
+          No answer reached the back-office: this request may already have been applied. Retry the same
+          request (it carries the same id, so it cannot apply twice), or close and check the queue and the
+          audit log first.
+        </div>
+      ) : null}
       {aborted ? (
         <div class="form-error mono" role="alert">
           The passkey check was cancelled or timed out. Nothing was changed.

@@ -47,8 +47,8 @@ const ticket = (over: Partial<Ticket> = {}): Ticket => ({
 });
 
 describe('M1 model', () => {
-  it('offers claim on OPEN only, close to the assignee or an unassigned ticket, nothing without INBOX_WORK', () => {
-    expect(ticketMoves(ticket(), ME, true)).toEqual(['claim', 'resolve', 'dismiss']);
+  it('offers only the claim on OPEN (R6 N-6: the server closes a claimed ticket only), close to the assignee, nothing without INBOX_WORK', () => {
+    expect(ticketMoves(ticket(), ME, true)).toEqual(['claim']);
     expect(ticketMoves(ticket({ status: 'IN_PROGRESS', assignee_admin_id: ME }), ME, true)).toEqual([
       'resolve',
       'dismiss',
@@ -232,7 +232,8 @@ describe('M1 through the router', () => {
       { role: 'OPS_MANAGER', capabilities: ['INBOX_READ', 'INBOX_WORK'] },
       (path, method) => {
         if (path === '/api/v1/admin/overview') return Response.json(OVERVIEW);
-        if (path.startsWith('/api/v1/admin/discrepancies?')) return Response.json({ tickets: [ticket()] });
+        if (path.startsWith('/api/v1/admin/discrepancies?'))
+          return Response.json({ tickets: [ticket({ status: 'IN_PROGRESS', assignee_admin_id: ME })] });
         if (method === 'POST') return Response.json({ ticket_id: TICKET, status: 'RESOLVED' });
         return undefined;
       },

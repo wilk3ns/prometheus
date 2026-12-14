@@ -561,6 +561,8 @@ describe('pricing', () => {
               status: 409,
               title: 'x',
               detail: 'a proposal you made yourself takes effect at least 24 hours after its approval',
+              // C-14: the stable code the server sends next to the sentence (the client switches on it)
+              field_errors: [{ path: 'refusal', message: 'SELF_APPROVAL_TOO_SOON' }],
             },
             { status: 409 },
           );

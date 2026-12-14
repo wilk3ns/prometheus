@@ -99,10 +99,9 @@ export function ticketMoves(t: Ticket, me: string, canWork: boolean): readonly T
   if (!canWork) return [];
   if (t.status === 'RESOLVED' || t.status === 'DISMISSED') return [];
   const mineOrFree = t.assignee_admin_id === null || t.assignee_admin_id === me;
-  const moves: TicketMove[] = [];
-  if (t.status === 'OPEN') moves.push('claim');
-  if (mineOrFree) moves.push('resolve', 'dismiss');
-  return moves;
+  // R6 N-6: the server closes only a claimed ticket (TICKET_OPEN otherwise): an OPEN ticket offers the claim alone
+  if (t.status === 'OPEN') return ['claim'];
+  return mineOrFree ? ['resolve', 'dismiss'] : [];
 }
 
 /** The deadline column's words and tone: days left to the official university deadline (docs/08 M1: "prominently"). */

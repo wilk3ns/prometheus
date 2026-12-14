@@ -220,7 +220,7 @@ export function Roles() {
                 <th scope="col">CAPABILITY</th>
                 {CANON_ROLES.map((r) => (
                   <th key={r} scope="col">
-                    {r.replace('_', ' ')}
+                    {r.replaceAll('_', ' ')}
                   </th>
                 ))}
                 <th scope="col">LOCKS</th>
