@@ -45,7 +45,8 @@ describe('[T7-M-P][ADR-23] price sets: propose, validate, approve, cancel', () =
   /** a test moves a SCHEDULED list's instant with the triggers off (the instant is immutable to everyone else): ONLY to observe the derived flip */
   const makeEffectiveAt = (id: string, sqlInstant: string): void => {
     q(
-      `SET session_replication_role = replica; UPDATE commerce.price_set SET effective_from = ${sqlInstant} WHERE id = '${id}'`,
+      // one multi-statement query is one implicit transaction: the trigger is back on whatever happens, and no session-wide setting is left on the pooled superuser connection
+      `ALTER TABLE commerce.price_set DISABLE TRIGGER trg_price_set_guard; UPDATE commerce.price_set SET effective_from = ${sqlInstant} WHERE id = '${id}'; ALTER TABLE commerce.price_set ENABLE TRIGGER trg_price_set_guard`,
     );
   };
 

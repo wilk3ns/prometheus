@@ -86,9 +86,11 @@ describe('[T3-G5] voice-slot-race: 50-way race, global cap, mint compensation', 
     // V1: the confirmed response shape only; no dynamic variables / session_ref ever reach the client
     expect(Object.keys(winner?.body ?? {}).sort()).toEqual([
       'conversation_token',
+      'max_duration_seconds',
       'session_id',
       'slot_expires_at',
       'voice_agent_profile',
+      'voice_region',
     ]);
     expect(typeof winner?.body['slot_expires_at']).toBe('string');
   });

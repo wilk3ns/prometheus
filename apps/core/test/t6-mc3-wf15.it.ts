@@ -84,9 +84,9 @@ describe('[T6-M-C3][WF-15] breakers over the real database', () => {
     const items = o.items ?? 1;
     const gross = o.grossCents ?? 5000 * items;
     const statements = [
-      `INSERT INTO commerce."order" (id, order_ref, applicant_id, season_code, catalog_used, priced_inputs_json, priced_sha256, status, tax_jurisdiction,
+      `INSERT INTO commerce."order" (id, order_ref, applicant_id, season_code, catalog_used, price_set_id, priced_inputs_json, priced_sha256, status, tax_jurisdiction,
           az_vat_regime, list_subtotal_eur_cents, gross_eur_cents, net_eur_cents, payment_window_expires_at, paid_at)
-        VALUES ('${orderId}', '${tag}-${orderId.slice(0, 8)}', '${o.applicant}', '2027', 'BETA_PRE_VAT', '{}', '${hex(64)}', '${o.status ?? 'PAID'}',
+        VALUES ('${orderId}', '${tag}-${orderId.slice(0, 8)}', '${o.applicant}', '2027', 'BETA_PRE_VAT', (SELECT id FROM commerce.price_set WHERE catalog = 'BETA_PRE_VAT' AND source = 'SEED'), '{}', '${hex(64)}', '${o.status ?? 'PAID'}',
           '${o.market ?? 'AZ'}', 'PRE_STS_BETA', ${gross}, ${gross}, ${gross}, now() + interval '1 day',
           ${o.status === 'PENDING_PAYMENT' ? 'NULL' : `now() - interval '${o.paidDaysAgo ?? 0} days'`})`,
     ];

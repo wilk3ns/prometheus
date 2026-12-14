@@ -84,9 +84,9 @@ describe('[T7-M-0.1][CB-04 paid-flag] fb WRONG_WIKI_RULE -> program_season_spec 
       const orderId = randomUUID();
       created.orders.push(orderId);
       statements.push(
-        `INSERT INTO commerce."order" (id, order_ref, applicant_id, season_code, catalog_used, priced_inputs_json, priced_sha256, status, tax_jurisdiction,
+        `INSERT INTO commerce."order" (id, order_ref, applicant_id, season_code, catalog_used, price_set_id, priced_inputs_json, priced_sha256, status, tax_jurisdiction,
             az_vat_regime, list_subtotal_eur_cents, gross_eur_cents, net_eur_cents, payment_window_expires_at, paid_at)
-          VALUES ('${orderId}', '${tag}-${orderId.slice(0, 8)}', '${id}', '2027', 'BETA_PRE_VAT', '{}', '${hex(64)}', 'PAID', 'AZ', 'PRE_STS_BETA',
+          VALUES ('${orderId}', '${tag}-${orderId.slice(0, 8)}', '${id}', '2027', 'BETA_PRE_VAT', (SELECT id FROM commerce.price_set WHERE catalog = 'BETA_PRE_VAT' AND source = 'SEED'), '{}', '${hex(64)}', 'PAID', 'AZ', 'PRE_STS_BETA',
                   5000, 5000, 5000, now() + interval '1 day', now())`,
       );
     }
@@ -113,9 +113,9 @@ describe('[T7-M-0.1][CB-04 paid-flag] fb WRONG_WIKI_RULE -> program_season_spec 
     const appId = randomUUID();
     created.orders.push(orderId);
     adminCleanupTx([
-      `INSERT INTO commerce."order" (id, order_ref, applicant_id, season_code, catalog_used, priced_inputs_json, priced_sha256, status, tax_jurisdiction,
+      `INSERT INTO commerce."order" (id, order_ref, applicant_id, season_code, catalog_used, price_set_id, priced_inputs_json, priced_sha256, status, tax_jurisdiction,
           az_vat_regime, list_subtotal_eur_cents, gross_eur_cents, net_eur_cents, payment_window_expires_at, paid_at)
-        VALUES ('${orderId}', '${tag}-${orderId.slice(0, 8)}', '${applicantId}', '2027', 'BETA_PRE_VAT', '{}', '${hex(64)}', 'PAID', 'AZ', 'PRE_STS_BETA',
+        VALUES ('${orderId}', '${tag}-${orderId.slice(0, 8)}', '${applicantId}', '2027', 'BETA_PRE_VAT', (SELECT id FROM commerce.price_set WHERE catalog = 'BETA_PRE_VAT' AND source = 'SEED'), '{}', '${hex(64)}', 'PAID', 'AZ', 'PRE_STS_BETA',
                 5000, 5000, 5000, now() + interval '1 day', now())`,
       `INSERT INTO commerce.order_item (id, order_id, program_id, program_season_spec_id, admission_season, pricing_tier_code, unit_price_eur_cents,
           effective_cash_eur_cents, entitled_value_eur_cents)

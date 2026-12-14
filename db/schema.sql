@@ -1381,7 +1381,7 @@ CREATE FUNCTION commerce.price_set_guard() RETURNS trigger
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 BEGIN
-  IF TG_OP IN ('DELETE', 'TRUNCATE') THEN RAISE EXCEPTION 'PRICE_SET_IMMUTABLE' USING ERRCODE = '23514'; END IF;
+  IF TG_OP = 'DELETE' THEN RAISE EXCEPTION 'PRICE_SET_IMMUTABLE' USING ERRCODE = '23514'; END IF;
   IF (NEW.id, NEW.catalog, NEW.t1_eur_cents, NEW.t2_eur_cents, NEW.t3_eur_cents, NEW.effective_from, NEW.source, NEW.reason_code, NEW.based_on_id,
       NEW.proposed_by_admin_id, NEW.proposed_at, NEW.payload_sha256)
      IS DISTINCT FROM
@@ -8186,13 +8186,6 @@ CREATE TRIGGER trg_order_receipt_source BEFORE UPDATE OF order_ref, gross_eur_ce
 --
 
 CREATE TRIGGER trg_price_set_guard BEFORE DELETE OR UPDATE ON commerce.price_set FOR EACH ROW EXECUTE FUNCTION commerce.price_set_guard();
-
-
---
--- Name: price_set trg_price_set_no_trunc; Type: TRIGGER; Schema: commerce; Owner: -
---
-
-CREATE TRIGGER trg_price_set_no_trunc BEFORE TRUNCATE ON commerce.price_set FOR EACH STATEMENT EXECUTE FUNCTION commerce.price_set_guard();
 
 
 --

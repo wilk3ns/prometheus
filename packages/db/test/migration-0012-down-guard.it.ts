@@ -18,7 +18,7 @@ const H = 'a'.repeat(64);
 const CREATED = '2026-12-01 10:00:00+00';
 
 /** An order priced at `matched_profile_version = 3`, created at {@link CREATED} (every NOT NULL / CHECK column; FKs are bypassed). */
-const ORDER = `INSERT INTO commerce."order" (id, order_ref, season_code, catalog_used, priced_inputs_json, priced_sha256, status, tax_jurisdiction, az_vat_regime, list_subtotal_eur_cents, gross_eur_cents, net_eur_cents, payment_window_expires_at, created_at) VALUES ('${O}', 'PRM-2026-AAAAAAAAAA', 's', 'BETA_PRE_VAT', '{"matched_profile_version": 3}', '${H}', 'PENDING_PAYMENT', 'EE', 'PRE_STS_BETA', 100, 100, 100, now(), '${CREATED}')`;
+const ORDER = `INSERT INTO commerce."order" (id, order_ref, season_code, catalog_used, price_set_id, priced_inputs_json, priced_sha256, status, tax_jurisdiction, az_vat_regime, list_subtotal_eur_cents, gross_eur_cents, net_eur_cents, payment_window_expires_at, created_at) VALUES ('${O}', 'PRM-2026-AAAAAAAAAA', 's', 'BETA_PRE_VAT', (SELECT id FROM commerce.price_set WHERE catalog = 'BETA_PRE_VAT' AND source = 'SEED'), '{"matched_profile_version": 3}', '${H}', 'PENDING_PAYMENT', 'EE', 'PRE_STS_BETA', 100, 100, 100, now(), '${CREATED}')`;
 const app = (version: number, at: string, order: string) =>
   `INSERT INTO apps.application (id, applicant_id, order_id, order_item_id, program_id, program_season_spec_id, admission_season, priced_profile_version, priced_at) VALUES ('${A}', '${A}', '${order}', '${A}', 'p', '${A}', 's', ${version}, '${at}')`;
 

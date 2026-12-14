@@ -285,7 +285,10 @@ describe('[T6-M-C1] ops-api', () => {
     PRICING_HISTORY: readProbe(200),
     PRICING_VALIDATE: readProbe(400),
     PRICE_SET_PROPOSE: stepUpProbe('POST'),
-    PRICE_SET_WITHDRAW: { call: (_a, token, path) => it$.request('POST', path, { token, body: {} }), ok: () => 409 },
+    PRICE_SET_WITHDRAW: {
+      call: (_a, token, path) => it$.request('POST', path, { token, body: {} }),
+      ok: () => 409,
+    },
     PRICE_SET_REJECT: {
       call: (_a, token, path) => it$.request('POST', path, { token, body: {} }),
       ok: (role) => (role === 'SUPER_ADMIN' ? 409 : 403),
