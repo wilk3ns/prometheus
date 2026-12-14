@@ -279,6 +279,15 @@ export interface AuditLogRow {
   readonly createdAt: string;
 }
 
+/** The audit-log search (C-13): exact codes and ids only, never free text, so no personal selector can ride a URL. Every field narrows; the caller's role scope applies on top. */
+export interface AuditLogFilter {
+  readonly action?: string | undefined;
+  readonly targetType?: string | undefined;
+  readonly adminUserId?: string | undefined;
+  readonly from?: Date | undefined;
+  readonly to?: Date | undefined;
+}
+
 /**
  * The read side of M2/M6 (ENG-T6 section 6): the breakers, the AI spend, the partner payouts and the admin audit log. Reads only, on the ops-api pool; none of it holds a
  * student's name, address or document (the audit log is zero-PII by construction, `cleanAudit`).
@@ -297,5 +306,6 @@ export interface EconomicsReadPort {
     limit: number,
     beforeId: number | undefined,
     actions: 'ALL' | readonly string[],
+    filter?: AuditLogFilter,
   ): Promise<readonly AuditLogRow[]>;
 }

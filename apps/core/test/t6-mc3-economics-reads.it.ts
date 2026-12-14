@@ -126,6 +126,54 @@ describe('[T6-M-C3][M2/M6] GET /breakers, /telemetry/ai, /payouts, /audit-log', 
     expect((await get('STUDENT_SUPPORT', '/api/v1/admin/audit-log')).status).toBe(403);
   });
 
+  it('[C-13] GET /audit-log searches by exact action, target type, admin id and time window; every filter narrows, a free-text or malformed filter is 400, the address hash is still never returned', async () => {
+    const a = await it$.admin('SUPER_ADMIN');
+    const token = await it$.login(a);
+    const get$ = (q: string) => it$.request('GET', `/api/v1/admin/audit-log?${q}`, { token });
+    const all = (await get$('limit=200')).body['entries'] as {
+      action: string;
+      target_type: string;
+      admin_user_id: string | null;
+      created_at: string;
+    }[];
+    expect(all.length).toBeGreaterThan(1);
+    const sample = all[0]!;
+    const onlyAction = (await get$(`limit=200&action=${sample.action}`)).body['entries'] as {
+      action: string;
+    }[];
+    expect(onlyAction.length).toBeGreaterThan(0);
+    expect(onlyAction.every((e) => e.action === sample.action)).toBe(true);
+    const onlyType = (await get$(`limit=200&target_type=${sample.target_type}`)).body['entries'] as {
+      target_type: string;
+    }[];
+    expect(onlyType.every((e) => e.target_type === sample.target_type)).toBe(true);
+    // control: an action that never happened finds nothing; a window in the future finds nothing; a window around now finds the row
+    expect(((await get$('action=NO_SUCH_ACTION_AT_ALL')).body['entries'] as unknown[]).length).toBe(0);
+    expect(((await get$('from=2999-01-01T00:00:00Z')).body['entries'] as unknown[]).length).toBe(0);
+    expect(
+      (
+        (await get$(`limit=200&from=2000-01-01T00:00:00Z&to=2999-01-01T00:00:00Z`)).body[
+          'entries'
+        ] as unknown[]
+      ).length,
+    ).toBeGreaterThan(0);
+    if (sample.admin_user_id !== null) {
+      const mine = (await get$(`limit=200&admin_user_id=${sample.admin_user_id}`)).body['entries'] as {
+        admin_user_id: string;
+      }[];
+      expect(mine.every((e) => e.admin_user_id === sample.admin_user_id)).toBe(true);
+    }
+    for (const bad of [
+      'action=lower',
+      'action=A',
+      'admin_user_id=nope',
+      'from=yesterday',
+      'q=ada@example.com',
+    ])
+      expect((await get$(bad)).status, bad).toBe(400);
+    expect(JSON.stringify((await get$('limit=5')).body)).not.toContain('ip_hmac');
+  });
+
   // ---- H-1: what each role sees of the audit log, the AI telemetry and the breakers (docs/08 section 2; RBAC-MATRIX 2c AUDIT_LOG_BY_ROLE / TELEMETRY_BY_ROLE) ----------------------
   const auditRow = (n: number, action: string, reason: string): string =>
     `INSERT INTO ops.admin_audit_log (event_uuid, admin_role, action, target_type, target_id, reason, ip_hmac)

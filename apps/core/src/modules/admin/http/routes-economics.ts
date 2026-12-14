@@ -19,6 +19,18 @@ export const AUDIT_LOG_MAX_PAGE = 200;
 const AuditLogQuery = z.strictObject({
   limit: z.coerce.number().int().min(1).max(AUDIT_LOG_MAX_PAGE).default(50),
   before_id: z.coerce.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
+  // C-13 search: exact action / target-type codes, one admin id, a time window; no free text
+  action: z
+    .string()
+    .regex(/^[A-Z][A-Z0-9_]{2,63}$/)
+    .optional(),
+  target_type: z
+    .string()
+    .regex(/^[A-Z][A-Z0-9_]{2,63}$/)
+    .optional(),
+  admin_user_id: z.uuid().optional(),
+  from: z.iso.datetime().optional(),
+  to: z.iso.datetime().optional(),
 });
 
 /** M2/M6 reads (ENG-T6 section 6): `GET /breakers`, `/telemetry/ai`, `/payouts`, `/audit-log`. Role gates are the table's rows; a handler never checks a role. */
@@ -89,6 +101,13 @@ export function economicsHandlers(d: EconomicsHandlerDeps): Record<EconomicsId, 
           parsed.data.limit,
           parsed.data.before_id,
           AUDIT_LOG_BY_ROLE[ctx.principal.role],
+          {
+            action: parsed.data.action,
+            targetType: parsed.data.target_type,
+            adminUserId: parsed.data.admin_user_id,
+            from: parsed.data.from === undefined ? undefined : new Date(parsed.data.from),
+            to: parsed.data.to === undefined ? undefined : new Date(parsed.data.to),
+          },
         );
         return {
           result: {
