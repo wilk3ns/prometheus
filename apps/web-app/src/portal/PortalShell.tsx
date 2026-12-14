@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/preact-query';
 import { Link, Outlet, useRouterState } from '@tanstack/react-router';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { ageOn } from '../age';
 import { SITE_ORIGIN } from '../config';
 import { meQuery, profileQuery } from '../data';
@@ -152,7 +152,7 @@ export function PortalShell() {
   useEffect(() => {
     if (drawerCounselor) counselorClose.current?.focus();
   }, [drawerCounselor]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') closeDrawers();
     };

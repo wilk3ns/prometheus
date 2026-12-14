@@ -1,6 +1,6 @@
 import type { SlotKey } from '@prometheus/contracts';
 import type { UiLocale } from '@prometheus/ui-tokens/locale';
-import { useEffect, useId, useRef, useState } from 'preact/hooks';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { MOCKUP_CALL } from '../mockup/call-copy';
 import { INTAKE_COPY } from './copy';
 import {
@@ -139,7 +139,7 @@ function Checklist(props: RailProps & { readonly idPrefix: string }) {
   const [expanded, setExpanded] = useState<StageId | null>(null);
   const [editing, setEditing] = useState<SlotKey | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
       if (event.key === 'Escape' && editing === null) setExpanded(null);
     };
@@ -285,7 +285,7 @@ export function MobileRail(props: RailProps & { readonly label: string }) {
     setOpen(false);
     trigger.current?.focus();
   };
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') close();

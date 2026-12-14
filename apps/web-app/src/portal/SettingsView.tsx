@@ -1,6 +1,6 @@
 import { createPortal } from 'preact/compat';
 import { useQuery, useQueryClient } from '@tanstack/preact-query';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { meQuery, sessionsQuery } from '../data';
 import { m, t } from '../i18n';
 import { regulated } from '../regulated';
@@ -238,7 +238,7 @@ function DeleteDialog(props: {
   const busyRef = useRef(false);
   const copy = t.value.settings;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     // R4a M-5: the dialog is modal: the app behind it is inert while it is open (it renders into <body>, outside #app)
     const app = document.getElementById('app');
     if (app !== null) app.inert = true;

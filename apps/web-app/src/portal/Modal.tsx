@@ -1,6 +1,6 @@
 import type { ComponentChildren } from 'preact';
 import { createPortal } from 'preact/compat';
-import { useEffect, useRef } from 'preact/hooks';
+import { useLayoutEffect, useRef } from 'preact/hooks';
 
 /**
  * PORT of the mockup's modal grammar (vault mockup/dashboard.html `.modal-backdrop[role=dialog][aria-modal]` > `.modal-panel`; its
@@ -20,7 +20,7 @@ export function Modal(props: {
   const onClose = useRef(props.onClose);
   onClose.current = props.onClose;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const app = document.getElementById('app');
     if (app !== null) app.inert = true;
     const opener = props.returnFocus ?? (document.activeElement as HTMLElement | null);

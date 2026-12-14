@@ -792,7 +792,7 @@ function DeclineSheet(props: {
   const onClose = useRef(props.onClose);
   onClose.current = props.onClose;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     close.current?.focus();
     const keydown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
