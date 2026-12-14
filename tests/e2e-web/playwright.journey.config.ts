@@ -39,5 +39,8 @@ export default defineConfig({
     // T7 M-B3: the matches view (and next the checkout) on the same stack; each locale seeds its own `student-matched` applicant through
     // `pnpm e2e:seed` (INFRA_PROFILE=local, PG_DATABASE = the scratch database, CORE_HTTP_PORT, PROMETHEUS_VAULT_DIR in the environment)
     { name: 'matches-journey', testMatch: /matches\.spec\.ts$/ },
+    // T7 M-B3 part 2: Shortlist & Pay on the same stack, plus the local-adapter web-public build (pay.) for the parent path:
+    //   EDGE_WEB_PUBLIC_DIST=<abs>/apps/web-public/dist/local-edge/client and core PAY_PUBLIC_ORIGIN=http://pay.prometheusedu.localhost:7080
+    { name: 'checkout-journey', testMatch: /checkout\.spec\.ts$/ },
   ],
 });

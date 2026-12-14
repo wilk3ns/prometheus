@@ -3316,3 +3316,15 @@ a.mobile-pill-btn {
     flex-wrap: wrap;
   }
 }
+
+/* mockup defect fix (M-B3 checkout, as on pay.): a `1fr` track's minimum is the input's intrinsic width, so the card fields push the payment
+   card past a 390 px viewport; the fields shrink with their column */
+.card-fields-grid > .field-group,
+.card-fields-grid .field-input {
+  min-width: 0;
+}
+
+/* the paid panel's heading takes focus when the server says PAID (a programmatic target, not a control): no focus ring on it */
+#paidTitle:focus:not(:focus-visible) {
+  outline: none;
+}

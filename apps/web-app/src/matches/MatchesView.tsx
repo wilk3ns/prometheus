@@ -19,6 +19,7 @@ import {
   type MatchList,
   type MatchRow,
 } from './api';
+import { StoryModal } from '../checkout/StoryModal';
 import { MATCHES_COPY } from './copy';
 import { eur, initials, longDate, wholeEur } from './format';
 
@@ -257,6 +258,7 @@ export function MatchesView() {
   const [tier, setTier] = useState<Tier>('ALL');
   const [scholarshipOnly, setScholarshipOnly] = useState(false);
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
+  const [story, setStory] = useState(false);
 
   const matches = useQuery({ queryKey: MATCHES_KEY, queryFn: listMatches, retry: false });
   const rows = matches.data?.matches ?? [];
@@ -333,8 +335,36 @@ export function MatchesView() {
               {mock['matches.title']}
             </h1>
           </div>
+          {rows.length > 0 && (
+            <div class="view-header-actions">
+              <button
+                type="button"
+                class="btn-outline-sm"
+                id="openStoryModalBtn"
+                aria-haspopup="dialog"
+                onClick={() => setStory(true)}
+              >
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <rect x="4" y="1.8" width="8" height="12.4" rx="1.6" />
+                  <path d="M6.8 11.8h2.4" />
+                </svg>
+                <span>{mock['matches.storyBtn']}</span>
+              </button>
+            </div>
+          )}
         </div>
       </header>
+      {story && <StoryModal rows={rows} onClose={() => setStory(false)} />}
 
       {matches.isPending && (
         <div class="empty-surface" role="status" data-copy-pending="matches-state">

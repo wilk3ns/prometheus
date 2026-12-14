@@ -38,6 +38,17 @@ export function applyPrivacy(me: Pick<MeView, 'applicant_id' | 'analytics_opt_ou
   telemetry.setOptOut(me.analytics_opt_out);
 }
 
+/**
+ * Funnel step 6 `checkout_started` (docs/12, contracts FUNNEL_STEPS, CLIENT authority), no props: the student pressed Pay with every
+ * confirmation ticked and the card form valid, right before the order is created (the same moment as pay.'s parent checkout). Flushed at
+ * once: the page may leave for a bank authentication next.
+ */
+export function trackCheckoutStarted(): boolean {
+  const queued = telemetry.track('checkout_started');
+  if (queued) telemetry.flush();
+  return queued;
+}
+
 /** ENG-T7 M-B item 2: `intake_started`, a client attention event (no props beyond the mode; never transcript text). */
 export function trackIntakeStarted(mode: 'voice' | 'chat'): boolean {
   return telemetry.track('intake_started', { mode });

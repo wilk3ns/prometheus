@@ -47,26 +47,6 @@ function Interim(props: { readonly intake?: boolean }) {
   );
 }
 
-export function CheckoutView() {
-  const mock = m.value;
-  return (
-    <Pane
-      id="viewCheckout"
-      kicker={mock['checkout.kicker']}
-      title={mock['checkout.title']}
-      sub={mock['checkout.sub']}
-    >
-      <div class="empty-surface">
-        <h2>{mock['checkout.emptyTitle']}</h2>
-        <p>{mock['checkout.emptyDesc']}</p>
-        <Link to="/" className="btn-charcoal-md" activeProps={NO_ACTIVE}>
-          {mock['checkout.backToMatches']}
-        </Link>
-      </div>
-    </Pane>
-  );
-}
-
 export function ApplicationsView() {
   const mock = m.value;
   return (
