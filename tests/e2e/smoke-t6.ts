@@ -25,6 +25,7 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { copySha256, copyText, renderCopy } from '@prometheus/copy';
+import { submitConfirmation } from '../../apps/core/test/support/submit-confirmation.js';
 import { ownCounselorCalls } from '../../apps/core/test/support/counselor-keys.js';
 import { signSvix } from '../../apps/core/src/modules/msg/domain/svix.js';
 import { makeCanaryApplicant, scanDbosCore } from '../../packages/db/test/dbos-canary.js';
@@ -850,7 +851,7 @@ async function stageS3(): Promise<void> {
           await api('POST', `/api/v1/applications/${appId}/mark-submitted`, {
             token: student.token,
             idem: true,
-            body: {},
+            body: { confirmation: submitConfirmation() },
           }),
           200,
           'mark-submitted',

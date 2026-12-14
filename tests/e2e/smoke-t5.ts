@@ -19,6 +19,7 @@ import {
   type CanaryApplicant,
 } from '../../packages/db/test/dbos-canary.js';
 import { computeVatCreditNoteReduction } from '../../apps/core/src/modules/commerce/domain/vat-credit-note.js';
+import { submitConfirmation } from '../../apps/core/test/support/submit-confirmation.js';
 import { GOLDEN_FILES, goldenPath, seedPath } from './test/support/golden.js';
 import {
   ROOT,
@@ -877,7 +878,7 @@ async function main(): Promise<void> {
           await api('POST', `/api/v1/applications/${targetApp}/mark-submitted`, {
             token: a.token,
             idem: true,
-            body: { external_application_ref: ref },
+            body: { external_application_ref: ref, confirmation: submitConfirmation() },
           }),
           200,
           'mark-submitted',
