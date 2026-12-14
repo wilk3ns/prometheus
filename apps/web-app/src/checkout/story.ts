@@ -39,6 +39,8 @@ export interface StoryText {
   readonly kickerLine: string;
   readonly headline: string;
   readonly highlights: readonly string[];
+  /** The preview's foot line: the site's host and the claim (`.story-card-foot`). */
+  readonly foot: string;
 }
 
 /** The mockup's canvas size. */
@@ -115,6 +117,9 @@ export async function drawStory(
     ctx.font = `600 40px ${sans}`;
     ctx.fillText(line, 140, y + 78, 800);
   });
+  ctx.fillStyle = color('--color-dark-ink');
+  ctx.font = 'bold 34px "JetBrains Mono"';
+  ctx.fillText(text.foot, 96, 1800, 888);
   return new Promise<Blob>((resolve, reject) => {
     canvas.toBlob((blob) => (blob === null ? reject(new Error('no PNG')) : resolve(blob)), 'image/png');
   });

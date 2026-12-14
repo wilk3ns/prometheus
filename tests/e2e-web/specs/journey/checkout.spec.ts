@@ -271,7 +271,7 @@ for (const locale of LOCALES) {
       await page.screenshot({ path: `${SHOTS}/paid-${locale}-${String(width)}.png`, fullPage: true });
       // funnel step 6 went out (the seeded account has analytics on) — once
       await page.evaluate(() => new Promise((r) => setTimeout(r, 300)));
-      expect(sent.join('\n').match(/"checkout_started"/g)?.length ?? 0).toBeLessThanOrEqual(1);
+      expect(sent.join('\n').match(/"checkout_started"/g)?.length ?? 0).toBe(1);
     });
   }
 }
@@ -288,9 +288,13 @@ test('AZ bank soft-decline: the verbatim drawer, keyboard trap + Escape, another
   await page.locator(SERVICE_SCOPE).check();
   await page.locator(IMMEDIATE).check();
   await fillCard(page, '4000 0000 0000 0002');
+  const orderPosts: string[] = [];
+  page.on('request', (r) => {
+    if (new URL(r.url()).pathname === '/api/v1/orders' && r.method() === 'POST') orderPosts.push(r.url());
+  });
   const ordered = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/orders');
   await page.locator('#paySecurelyBtn').click();
-  await ordered;
+  const created = (await (await ordered).json()) as { payment_intent_client_secret: string };
   const modal = page.locator('#azDeclineModal');
   await expect(modal).toBeVisible();
   await expect(modal.locator('#azDeclineTitle')).toHaveText(copyString('en', 'parent.pay.decline_title'));
@@ -306,17 +310,17 @@ test('AZ bank soft-decline: the verbatim drawer, keyboard trap + Escape, another
   await expect(modal).toHaveCount(0);
   await expect(page.locator('#paySecurelyBtn')).toBeFocused();
 
-  // again, then "Use another card": the fields are cleared and the next card pays (the declined order is superseded server-side)
-  const again = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/orders');
+  // again, then "Use another card": the fields are cleared and the next card pays. R4c H-1 / M-21: every retry confirms the SAME order's
+  // PaymentIntent — one POST /orders for the whole attempt, so a retry can never open a second charge
   await page.locator('#paySecurelyBtn').click();
-  await again;
+  await expect(modal).toBeVisible();
   await page.locator('#declineUseOtherCardBtn').click();
   await expect(modal).toHaveCount(0);
   await expect(page.locator('#cardNumberInput')).toHaveValue('');
   await fillCard(page, '4242 4242 4242 4242');
-  const third = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/orders');
   await page.locator('#paySecurelyBtn').click();
-  const created = (await (await third).json()) as { payment_intent_client_secret: string };
+  await expect(page.locator('#checkoutSettling')).toBeVisible();
+  expect(orderPosts).toHaveLength(1);
   await settlePaid(created.payment_intent_client_secret);
   await expect(page.locator('#orderPaidPanel')).toBeVisible({ timeout: 30_000 });
 });
@@ -365,9 +369,17 @@ for (const [locale, width] of [
     await page.setViewportSize({ width, height: 900 });
     await signIn(page, seedStudent(), locale);
     await toCheckout(page, locale, 2, expectHttpError);
-    const minted = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/orders/parent-link');
+    // R4c M-18: selecting the parent path mints nothing; the explicit action does
+    const mintCalls: string[] = [];
+    page.on('request', (r) => {
+      if (new URL(r.url()).pathname === '/api/v1/orders/parent-link') mintCalls.push(r.method());
+    });
     await page.locator('#payerParentBtn').click();
     await expect(page.locator('#payerParentBtn')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('#createParentLinkBtn')).toBeVisible();
+    expect(mintCalls).toEqual([]);
+    const minted = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/orders/parent-link');
+    await page.locator('#createParentLinkBtn').click();
     const link = (await (await minted).json()) as { share_url: string; order_id: string };
     expect(link.share_url).toMatch(
       new RegExp(`^http://${HOST.pay.replaceAll('.', '\\.')}:\\d+/p/#[A-Za-z0-9_-]{43}$`),
@@ -379,6 +391,12 @@ for (const [locale, width] of [
       `https://t.me/share/url?url=${encodeURIComponent(link.share_url)}&text=${encodeURIComponent(`Prometheus: ${link.share_url}`)}`,
     );
     await expect(page.locator('#viewCheckout')).not.toContainText(/whatsapp/i);
+    // R4c H-2: Parent -> Pay Myself -> Parent shows the same link, without a second request (and without a crash)
+    await page.locator('#payerSelfBtn').click();
+    await expect(page.locator('#paySecurelyBtn')).toBeVisible();
+    await page.locator('#payerParentBtn').click();
+    await expect(page.locator('#parentLinkDisplay')).toHaveText(link.share_url);
+    expect(mintCalls).toEqual(['POST']);
     // no Pay Myself Ember on this path: zero or one
     await expectLayout(page);
     await axe(page);
@@ -513,9 +531,8 @@ test.describe('checkout vs founder mockup', () => {
         await p.locator('#payerSelfBtn').click();
         return state;
       };
-      const minted = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/orders/parent-link');
+      // R4c M-18: the switch alone mints nothing (the parent link is an explicit action)
       summary['payer'] = { build: await payer(page), mockup: await payer(mock) };
-      await minted;
 
       // the decline modal: the build's opens on a real decline, the mockup's on its QA link
       await page.locator(SERVICE_SCOPE).check();

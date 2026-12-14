@@ -21,7 +21,7 @@ import {
   WordmarkDark,
 } from '../shell/icons';
 import { applyPrivacy } from '../telemetry';
-import { toast, toastUndo, undoToast } from '../toast';
+import { ToastRegion } from './ToastRegion';
 import { cancelDeletion, changeLanguage } from './account';
 import { NO_ACTIVE, PORTAL_LOCALES } from './link';
 
@@ -425,18 +425,7 @@ export function PortalShell() {
         </div>
       </div>
 
-      {/* the visible pill appears with its text; the always-present live region is what a screen reader hears */}
-      <div class="sr-only" role="status" aria-live="polite">
-        {toast.value ?? ''}
-      </div>
-      <div class="portal-toast" hidden={toast.value === null}>
-        <span aria-hidden="true">{toast.value}</span>
-        {toastUndo.value !== null && (
-          <button type="button" class="toast-undo-btn" onClick={undoToast}>
-            {m.value['toast.undo']}
-          </button>
-        )}
-      </div>
+      <ToastRegion />
     </>
   );
 }

@@ -63,6 +63,11 @@ export interface CheckoutCopy {
   readonly linkReplace: string;
   readonly linkReplaced: string;
   readonly linkExpired: string;
+  readonly linkCreate: string;
+  readonly linkCreateNote: string;
+  readonly linkHidden: string;
+  readonly quoteExpired: string;
+  readonly unconfirmedRetry: string;
   readonly ttlLabel: string;
   readonly paidByParent: string;
   readonly referCopied: string;
@@ -131,6 +136,13 @@ export const CHECKOUT_COPY: Readonly<Record<UiLocale, CheckoutCopy>> = {
     linkReplace: 'Make a new link (the old one stops working)',
     linkReplaced: 'New link ready ✓ — the old one no longer works',
     linkExpired: 'This payment link has expired. Make a new one to send to your parent.',
+    linkCreate: 'Create payment link',
+    linkCreateNote: 'Creating a link closes any earlier payment link you sent: the old link stops working.',
+    linkHidden:
+      'A payment link for this shortlist already exists. For your security it can’t be shown again — make a new link to send it.',
+    quoteExpired: 'Your quote expired, so the figures were refreshed. Please review them and confirm again.',
+    unconfirmedRetry:
+      'Pressing Pay again continues this same order — it never starts a second payment. We keep checking its status.',
     ttlLabel: 'Link valid for',
     paidByParent: 'Paid by your parent',
     referCopied: 'Invite code copied ✓',
@@ -138,9 +150,9 @@ export const CHECKOUT_COPY: Readonly<Record<UiLocale, CheckoutCopy>> = {
       n === 1 ? '1 European university matched ✓' : `${String(n)} European universities matched ✓`,
     storyScholarships: (n) => (n === 1 ? '1 scholarship path' : `${String(n)} scholarship paths`),
     storyZeroTuition: (n) => (n === 1 ? '1 €0-tuition option' : `${String(n)} €0-tuition options`),
-    storyCountries: (n) => (n === 1 ? 'Verified in 1 country' : `Verified in ${String(n)} countries`),
+    storyCountries: (n) => (n === 1 ? 'Matches in 1 country' : `Matches in ${String(n)} countries`),
     storyCaption: (season, host) =>
-      `My ${season} public European university matches are verified — 0% agency commission. ${host}`,
+      `My ${season} public European university matches — 0% agency commission. ${host}`,
     storyShare: 'Share image…',
     storyFailed: 'The image could not be created. Try again.',
     storyAlt: 'Preview of your 9:16 eligibility story',
@@ -194,15 +206,23 @@ export const CHECKOUT_COPY: Readonly<Record<UiLocale, CheckoutCopy>> = {
     linkReplace: 'Yeni link yarat (köhnəsi işləməyəcək)',
     linkReplaced: 'Yeni link hazırdır ✓ — köhnəsi artıq işləmir',
     linkExpired: 'Bu ödəniş linkinin vaxtı bitib. Valideyninə göndərmək üçün yenisini yarat.',
+    linkCreate: 'Ödəniş linki yarat',
+    linkCreateNote: 'Yeni link əvvəl göndərdiyin ödəniş linkini bağlayır: köhnə link işləməyəcək.',
+    linkHidden:
+      'Bu siyahı üçün ödəniş linki artıq var. Təhlükəsizlik üçün onu yenidən göstərə bilmirik — göndərmək üçün yeni link yarat.',
+    quoteExpired:
+      'Qiymət təklifinin vaxtı bitdi, rəqəmlər yeniləndi. Zəhmət olmasa yoxla və yenidən təsdiqlə.',
+    unconfirmedRetry:
+      'Yenidən «Ödə» düyməsini bassan, eyni sifariş davam edəcək — ikinci ödəniş başlamır. Statusu yoxlamağa davam edirik.',
     ttlLabel: 'Linkin qalan müddəti',
     paidByParent: 'Valideynin ödədi',
     referCopied: 'Dəvət kodu kopyalandı ✓',
     storyMatched: (n) => `${String(n)} Avropa universiteti uyğun gəldi ✓`,
     storyScholarships: (n) => `${String(n)} təqaüd yolu`,
     storyZeroTuition: (n) => `${String(n)} €0 təhsil haqqı seçimi`,
-    storyCountries: (n) => `${String(n)} ölkədə təsdiqlənib`,
+    storyCountries: (n) => `${String(n)} ölkədə uyğunluq`,
     storyCaption: (season, host) =>
-      `${season} üçün dövlət Avropa universitetlərinə uyğunluğum təsdiqləndi — 0% agentlik komissiyası. ${host}`,
+      `${season} üçün dövlət Avropa universitetlərinə uyğunluqlarım — 0% agentlik komissiyası. ${host}`,
     storyShare: 'Şəkli paylaş…',
     storyFailed: 'Şəkil yaradılmadı. Yenidən cəhd et.',
     storyAlt: '9:16 uyğunluq hekayənin önizləməsi',
@@ -257,6 +277,13 @@ export const CHECKOUT_COPY: Readonly<Record<UiLocale, CheckoutCopy>> = {
     linkReplace: 'Создать новую ссылку (старая перестанет работать)',
     linkReplaced: 'Новая ссылка готова ✓ — старая больше не работает',
     linkExpired: 'Срок действия ссылки истёк. Создай новую, чтобы отправить родителю.',
+    linkCreate: 'Создать платёжную ссылку',
+    linkCreateNote: 'Новая ссылка закрывает ранее отправленную: старая ссылка перестанет работать.',
+    linkHidden:
+      'Платёжная ссылка для этого списка уже существует. В целях безопасности её нельзя показать снова — создай новую, чтобы отправить.',
+    quoteExpired: 'Срок действия расчёта истёк, цифры обновлены. Пожалуйста, проверь их и подтверди ещё раз.',
+    unconfirmedRetry:
+      'Повторное нажатие «Оплатить» продолжит этот же заказ — второй платёж не создаётся. Мы продолжаем проверять его статус.',
     ttlLabel: 'Ссылка действует ещё',
     paidByParent: 'Оплачено родителем',
     referCopied: 'Код приглашения скопирован ✓',
@@ -279,9 +306,8 @@ export const CHECKOUT_COPY: Readonly<Record<UiLocale, CheckoutCopy>> = {
         few: '{n} варианта с обучением за €0',
         other: '{n} вариантов с обучением за €0',
       }),
-    storyCountries: (n) =>
-      plural('ru', n, { one: 'Проверено в {n} стране', other: 'Проверено в {n} странах' }),
-    storyCaption: (season, host) => `Мои вузы ЕС на ${season} проверены — 0% агентской комиссии. ${host}`,
+    storyCountries: (n) => plural('ru', n, { one: 'Вузы в {n} стране', other: 'Вузы в {n} странах' }),
+    storyCaption: (season, host) => `Мои вузы ЕС на ${season} — 0% агентской комиссии. ${host}`,
     storyShare: 'Поделиться изображением…',
     storyFailed: 'Не удалось создать изображение. Попробуй ещё раз.',
     storyAlt: 'Превью твоей 9:16 истории',

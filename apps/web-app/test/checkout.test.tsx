@@ -173,7 +173,7 @@ describe('story card', () => {
       },
       font: '',
       fillRect: () => order.push('fillRect'),
-      fillText: () => order.push('fillText'),
+      fillText: (t: string) => order.push(`fillText ${t}`),
       measureText: (t: string) => ({ width: t.length * 10 }),
     };
     const canvas = {
@@ -192,7 +192,7 @@ describe('story card', () => {
       }),
     };
     const blob = await drawStory(
-      { brand: 'prometheus.', kickerLine: 'K', headline: 'H', highlights: ['a', 'b'] },
+      { brand: 'prometheus.', kickerLine: 'K', headline: 'H', highlights: ['a', 'b'], foot: 'host · claim' },
       { multilingual: false, token: (name) => `token(${name})`, fonts, canvas },
     );
     expect(blob.type).toBe('image/png');
@@ -202,6 +202,9 @@ describe('story card', () => {
     expect(order.slice(0, firstDraw).every((s) => s.startsWith('load '))).toBe(true);
     expect(fonts.load).toHaveBeenCalledWith('700 64px "Plus Jakarta Sans"');
     expect(fonts.load).toHaveBeenCalledWith('700 34px "JetBrains Mono"');
+    // R4c N-P: the PNG states what the preview states: the kicker given, the highlights once, and the preview's foot line (host + claim)
+    const texts = order.filter((o) => o.startsWith('fillText ')).map((o) => o.slice(9));
+    expect(texts).toEqual(['prometheus.', 'K', 'H', 'a', 'b', 'host · claim']);
     // failing control: a raw colour would not come from token()
     expect(fills.every((f) => f.startsWith('token(--color-'))).toBe(true);
   });

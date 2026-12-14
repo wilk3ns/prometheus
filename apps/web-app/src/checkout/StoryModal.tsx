@@ -26,13 +26,14 @@ export function StoryModal(props: { readonly rows: readonly MatchRow[]; readonly
     ...(facts.scholarships > 0 ? [copy.storyScholarships(facts.scholarships)] : []),
     ...(facts.zeroTuition > 0 ? [copy.storyZeroTuition(facts.zeroTuition)] : []),
     copy.storyCountries(facts.countries),
-    copy.storyFootClaim,
   ];
   const text: StoryText = {
     brand: 'prometheus.',
-    kickerLine: `${facts.season} · ${copy.storyFootClaim.toUpperCase()}`,
+    kickerLine: copy.storyKicker,
     headline: facts.eligible > 0 ? copy.storyHeadline(facts.eligible) : copy.storyMatched(facts.universities),
     highlights,
+    // R4c N-P: the PNG carries the preview's foot (the site's host and the claim line), as .story-card-foot draws it
+    foot: `${host} · ${copy.storyFootClaim}`,
   };
   const [busy, setBusy] = useState(false);
   const [shareable, setShareable] = useState(false);

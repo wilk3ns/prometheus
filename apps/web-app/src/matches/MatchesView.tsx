@@ -55,10 +55,11 @@ function tierLabel(tier: FitTier): string {
       : mock['matches.tierLabels.REACH'];
 }
 
-function RuleRows(props: { readonly flags: readonly MatchFlag[] }) {
+/** R4c N-R: "meets every rule" is said of an ELIGIBLE_NOW card only; a REACH / CONDITIONAL card without flags says nothing. */
+export function RuleRows(props: { readonly flags: readonly MatchFlag[]; readonly tier: FitTier }) {
   const copy = MATCHES_COPY[locale.value];
   if (props.flags.length === 0)
-    return (
+    return props.tier !== 'ELIGIBLE_NOW' ? null : (
       <div class="rule-row">
         <span class="rule-ico rule-pass">✓</span>
         <span data-copy-pending="matches-reason">{copy.noFlags}</span>
@@ -154,7 +155,7 @@ function MatchCard(props: {
       </div>
       {expanded && (
         <div class="qualify-rules-panel" id={rulesId}>
-          <RuleRows flags={flags} />
+          <RuleRows flags={flags} tier={row.fit_tier} />
         </div>
       )}
 

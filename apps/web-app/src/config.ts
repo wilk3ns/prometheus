@@ -15,6 +15,12 @@ if (!/^https?:\/\/[a-z0-9.-]+(:\d+)?$/.test(siteOrigin))
 /** The apex origin: the landing and the legal pages. */
 export const SITE_ORIGIN: string = siteOrigin;
 
+/**
+ * The parent pay origin, `pay.` under the apex (the 4-origin layout, ENG-T7 1.1 item 4): a parent link the server answers is shown, copied
+ * or shared only when it is `{PAY_ORIGIN}/p/#<token>` (R4c H-2).
+ */
+export const PAY_ORIGIN: string = ((apex: URL) => `${apex.protocol}//pay.${apex.host}`)(new URL(siteOrigin));
+
 export const VENDOR_ADAPTERS: 'prod' | 'local' =
   import.meta.env.VITE_VENDOR_ADAPTERS === 'local' ? 'local' : 'prod';
 

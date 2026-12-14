@@ -9,21 +9,42 @@ export const toast = signal<string | null>(null);
 export const toastUndo = signal<(() => void) | null>(null);
 
 let timer: ReturnType<typeof setTimeout> | undefined;
+let held = false;
 
-export function showToast(message: string, undo?: () => void): void {
+/** 5 s for a plain message; a reversible one (Undo) stays 10 s (R4c N-Q, WCAG 2.2.1), and focus or hover holds either. */
+const lifetime = (): number => (toastUndo.value === null ? 5000 : 10_000);
+
+function arm(): void {
   clearTimeout(timer);
-  toast.value = message;
-  toastUndo.value = undo ?? null;
+  if (held) return;
   timer = setTimeout(() => {
     toast.value = null;
     toastUndo.value = null;
-  }, 5000);
+  }, lifetime());
+}
+
+export function showToast(message: string, undo?: () => void): void {
+  toast.value = message;
+  toastUndo.value = undo ?? null;
+  arm();
+}
+
+/** Pointer or keyboard focus is on the toast: it stays until released. */
+export function holdToast(): void {
+  held = true;
+  clearTimeout(timer);
+}
+
+export function releaseToast(): void {
+  held = false;
+  if (toast.value !== null) arm();
 }
 
 /** The Undo button: runs the reversal once and closes the toast. */
 export function undoToast(): void {
   const undo = toastUndo.value;
   clearTimeout(timer);
+  held = false;
   toast.value = null;
   toastUndo.value = null;
   undo?.();
