@@ -588,6 +588,79 @@ test('M-19 QUOTE_EXPIRED: the expired quote is refused by the real clock check, 
   await expect(page.locator('#orderPaidPanel')).toHaveCount(0);
 });
 
+test('M-R unknown create outcome: "being confirmed", the SAME order asked again, its secret arrives, one confirm, one order, one PaymentIntent, paid', async ({
+  page,
+  expectHttpError,
+}) => {
+  test.setTimeout(240_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await signIn(page, seedStudent(), 'en');
+  await toCheckout(page, 'en', 2, expectHttpError);
+  // the stripe-fake's next creates get no useful answer (LOCAL-only dev route, f011dcf): the create and the asks of one Pay
+  const scripted = await api('POST', '/api/v1/dev/stripe/fail-next-creates', {
+    body: { count: 5, kind: 'unknown' },
+  });
+  expect(scripted.status).toBe(200);
+  const orders: string[] = [];
+  const secrets = new Set<string>();
+  const sessions: string[] = [];
+  page.on('response', async (r) => {
+    const path = new URL(r.url()).pathname;
+    if (r.request().method() !== 'POST') return;
+    if (path === '/api/v1/orders') orders.push(String(((await r.json()) as { order_id: string }).order_id));
+    const m = /^\/api\/v1\/orders\/([^/]+)\/payment-session$/.exec(path);
+    if (m !== null && r.ok()) {
+      sessions.push(m[1] ?? '');
+      const secret = ((await r.json()) as { payment_intent_client_secret: string | null })
+        .payment_intent_client_secret;
+      if (secret !== null) secrets.add(secret);
+    }
+  });
+  await page.locator(SERVICE_SCOPE).check();
+  await page.locator(IMMEDIATE).check();
+  await fillCard(page, '4242 4242 4242 4242');
+  await page.locator('#paySecurelyBtn').click();
+  await expect(page.getByText('Your payment is being confirmed').first()).toBeVisible({ timeout: 30_000 });
+  // the next Pay asks the SAME order again until its secret arrives (the server retries the same create key meanwhile)
+  for (let i = 0; i < 6 && secrets.size === 0; i += 1) {
+    await page.locator('#paySecurelyBtn').click();
+    await page.waitForTimeout(4000);
+  }
+  expect(secrets.size).toBe(1);
+  expect(orders).toHaveLength(1);
+  expect(new Set(sessions)).toEqual(new Set(orders));
+  await settlePaid([...secrets][0] ?? '');
+  await expect(page.locator('#orderPaidPanel')).toBeVisible({ timeout: 45_000 });
+});
+
+test('M-R definite refusal of the create: the order is closed by the server and shown "not completed"; nothing retries it into a new order', async ({
+  page,
+  expectHttpError,
+}) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await signIn(page, seedStudent(), 'en');
+  await toCheckout(page, 'en', 2, expectHttpError);
+  const scripted = await api('POST', '/api/v1/dev/stripe/fail-next-creates', {
+    body: { count: 1, kind: 'refused' },
+  });
+  expect(scripted.status).toBe(200);
+  const orders: number[] = [];
+  page.on('response', (r) => {
+    if (new URL(r.url()).pathname === '/api/v1/orders' && r.request().method() === 'POST')
+      orders.push(r.status());
+  });
+  expectHttpError(503, '/api/v1/orders');
+  await page.locator(SERVICE_SCOPE).check();
+  await page.locator(IMMEDIATE).check();
+  await fillCard(page, '4242 4242 4242 4242');
+  await page.locator('#paySecurelyBtn').click();
+  await expect(page.getByText('The payment was not completed').first()).toBeVisible({ timeout: 30_000 });
+  await page.waitForTimeout(5000);
+  expect(orders).toEqual([503]);
+  await expect(page.locator('#orderPaidPanel')).toHaveCount(0);
+});
+
 const MOCKUP_AVAILABLE = VAULT !== undefined && existsSync(join(VAULT, 'mockup', 'dashboard.html'));
 const MOCKUP_PORT = 7197;
 const BANDS = [

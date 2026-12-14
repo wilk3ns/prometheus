@@ -20,6 +20,7 @@ import { execFileSync } from 'node:child_process';
 import { copyString } from '@prometheus/copy/strings';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { api } from '../../../e2e/support/smoke-kit.ts';
 import { seedPaidStudent, type AppsLocale } from '../../support/apps-seed.ts';
 import { HOST, originUrl } from '../../support/edge.ts';
 import { expect, test } from '../../support/guard.ts';
@@ -301,6 +302,57 @@ test('#t= real token (R4c M-26): redeemed once by the real route (done notice), 
   await expect(notice).toHaveClass(/forgiving-helper/);
   expect((await notice.innerText()).trim()).not.toBe(done);
   expect(statuses).toEqual([200, 410]);
+});
+
+test('R4c H-3 HEALTH upload (GDPR Art. 9): a pre-arrival MEDICAL_CERTIFICATE line asks for the verbatim consent before any byte; the server refuses an upload without it (422 ART9_CONSENT_REQUIRED)', async ({
+  page,
+  axe,
+}) => {
+  test.setTimeout(240_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const student = await seedPaidStudent({ locale: 'en', programs: 2, resolved: 1 });
+  const resolved = student.applications.find((a) => a['status'] === 'COLLECTING_DOCS');
+  const appId = String(resolved?.['id']);
+  // the core's LOCAL-only dev route adds an uploadable pre-arrival health line through the blueprint's own tables (f011dcf)
+  const added = await api('POST', `/api/v1/dev/applications/${appId}/health-line`, {});
+  expect(added.status).toBe(200);
+  const line = added.body as { checklist_item_id: string; slot_group_id: string; requirement_code: string };
+  expect(line.requirement_code).toBe('MEDICAL_CERTIFICATE');
+  // the server's own refusal of a health upload without the consent (the client never sends one: control below)
+  const bare = await api('POST', '/api/v1/documents/upload-url', {
+    token: student.token,
+    body: { slot_group_id: line.slot_group_id, mime: 'application/pdf', size_bytes: SYNTHETIC_PDF.length },
+  });
+  expect(bare.status).toBe(422);
+  expect((bare.body as { code: string }).code).toBe('ART9_CONSENT_REQUIRED');
+
+  await signIn(page, student.email, 'en');
+  await openApplications(page);
+  const base = `item-${appId}-${line.checklist_item_id}`;
+  const row = page.locator(`#${base}`);
+  const box = page.locator(`#${base}-art9-box`);
+  await expect(page.locator(`#${base}-art9`)).toContainText(
+    copyString('en', 'vault.consent.art9_health_upload'),
+  );
+  await expect(box).not.toBeChecked();
+  await axe(page);
+  await box.check();
+  const slotted = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/documents/upload-url');
+  const chooser = page.waitForEvent('filechooser');
+  await row.locator('button[id$="-pick"]').click();
+  await (
+    await chooser
+  ).setFiles({ name: 'certificate.pdf', mimeType: 'application/pdf', buffer: SYNTHETIC_PDF });
+  const answer = await slotted;
+  expect(answer.status()).toBe(201);
+  const sent = JSON.parse(answer.request().postData() ?? '{}') as { art9_consent?: Record<string, unknown> };
+  expect(sent.art9_consent).toEqual({
+    copy_key: 'vault.consent.art9_health_upload',
+    copy_sha256: expect.stringMatching(/^[0-9a-f]{64}$/) as unknown,
+    locale: 'en',
+  });
+  // the consent is spent by this run: the box is unticked again for the next upload
+  await expect(box).not.toBeChecked({ timeout: 30_000 });
 });
 
 const MOCKUP_AVAILABLE = VAULT !== undefined && existsSync(join(VAULT, 'mockup', 'dashboard.html'));
