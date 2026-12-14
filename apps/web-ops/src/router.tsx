@@ -18,6 +18,15 @@ const m1Route = createRoute({ getParentRoute: () => rootRoute, path: '/m1' }).la
 const m2Route = createRoute({ getParentRoute: () => rootRoute, path: '/m2' }).lazy(() =>
   import('./routes/m2.lazy').then((m) => m.Route),
 );
+const m3Route = createRoute({ getParentRoute: () => rootRoute, path: '/m3' }).lazy(() =>
+  import('./routes/m3.lazy').then((m) => m.IndexRoute),
+);
+const m3StudentRoute = createRoute({ getParentRoute: () => rootRoute, path: '/m3/$applicantId' }).lazy(() =>
+  import('./routes/m3.lazy').then((m) => m.StudentRoute),
+);
+const m5Route = createRoute({ getParentRoute: () => rootRoute, path: '/m5' }).lazy(() =>
+  import('./routes/m5.lazy').then((m) => m.Route),
+);
 const m6Route = createRoute({ getParentRoute: () => rootRoute, path: '/m6' }).lazy(() =>
   import('./routes/m6.lazy').then((m) => m.IndexRoute),
 );
@@ -38,6 +47,9 @@ export const routeTree = rootRoute.addChildren([
   homeRoute,
   m1Route,
   m2Route,
+  m3Route,
+  m3StudentRoute,
+  m5Route,
   m6Route,
   m6AreaRoute,
   m7Route,

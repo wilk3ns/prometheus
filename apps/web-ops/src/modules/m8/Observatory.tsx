@@ -541,7 +541,12 @@ function DualBuyerLens({ days }: { readonly days: number }) {
               <h3 class="sub-block-title">6-Block Checkout Reach / Dwell / Expand / Exit Strip</h3>
               <span class="mono muted-xs">PTN ZERO-PII COUNTERS</span>
             </div>
-            <div class="parent-blocks-table-wrap table-scroll">
+            <div
+              class="parent-blocks-table-wrap table-scroll"
+              tabIndex={0}
+              role="region"
+              aria-label="6-block checkout strip"
+            >
               <table class="swiss-table swiss-table--compact" data-testid="parent-blocks">
                 <thead>
                   <tr>
@@ -576,7 +581,12 @@ function DualBuyerLens({ days }: { readonly days: number }) {
                 Pre-CB-02 NOT MEASURED
               </span>
             </div>
-            <div class="bank-table-wrap table-scroll">
+            <div
+              class="bank-table-wrap table-scroll"
+              tabIndex={0}
+              role="region"
+              aria-label="AZ issuer bank recovery"
+            >
               <table class="swiss-table swiss-table--compact" data-testid="az-banks">
                 <thead>
                   <tr>
@@ -623,7 +633,7 @@ function DualBuyerLens({ days }: { readonly days: number }) {
         ) : killers.data.killers.length === 0 ? (
           <Note>No step lost actors in this window.</Note>
         ) : (
-          <div class="table-scroll">
+          <div class="table-scroll" tabIndex={0} role="region" aria-label="Top 6 conversion killers">
             <table class="swiss-table swiss-table--compact">
               <thead>
                 <tr>
@@ -733,7 +743,7 @@ function ZoneFour() {
         aria-labelledby="z4TabMatrix"
         hidden={tab !== 'matrix'}
       >
-        <div class="table-scroll">
+        <div class="table-scroll" tabIndex={0} role="region" aria-label="Hook-to-revenue matrix">
           <table class="swiss-table" data-testid="hook-matrix">
             <thead>
               <tr>
@@ -768,7 +778,7 @@ function ZoneFour() {
             actors are masked at query level (GDPR Recital 26).
           </span>
         </div>
-        <div class="table-scroll">
+        <div class="table-scroll" tabIndex={0} role="region" aria-label="Weekly retention cohorts">
           <table class="swiss-table cohort-table" data-testid="cohort-table">
             <thead>
               <tr>

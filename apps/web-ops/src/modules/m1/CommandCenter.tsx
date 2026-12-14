@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/preact-query';
+import { Link } from '@tanstack/react-router';
 import { useRef, useState } from 'preact/hooks';
 import { useMe } from '../../caps';
 import { showToast } from '../../toast';
@@ -329,7 +330,9 @@ export function CommandCenter() {
           )
         }
       >
-        {opened === undefined ? null : <TicketDetail ticket={opened} myId={myId} now={now} />}
+        {opened === undefined ? null : (
+          <TicketDetail ticket={opened} myId={myId} now={now} can360={caps.has('APPLICANT_360_READ')} />
+        )}
       </Drawer>
 
       {move.subject === null ? null : (
@@ -351,10 +354,12 @@ function TicketDetail({
   ticket: t,
   myId,
   now,
+  can360,
 }: {
   readonly ticket: Ticket;
   readonly myId: string;
   readonly now: Date;
+  readonly can360: boolean;
 }) {
   const d = deadlineCell(daysUntil(t.official_deadline_at, now));
   return (
@@ -417,10 +422,16 @@ function TicketDetail({
         </div>
         <pre class="json-pane mono">{JSON.stringify(t.summary, null, 2)}</pre>
       </div>
-      <p class="slab-hint">
-        Student 360° and the Wiki quarantine diff open from here once Modules 03 and 04 ship; until then the
-        ids above name the record.
-      </p>
+      {t.applicant_id !== null && can360 ? (
+        <Link
+          to="/m3/$applicantId"
+          params={{ applicantId: t.applicant_id }}
+          className="btn-ink btn-xs"
+          data-testid="ticket-360"
+        >
+          Open Student 360° →
+        </Link>
+      ) : null}
     </>
   );
 }

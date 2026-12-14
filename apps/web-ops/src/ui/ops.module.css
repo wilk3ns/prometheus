@@ -133,3 +133,53 @@
 .scroll {
   position: relative;
 }
+
+/* M3/M4 (T7 M-C4/M-C5): a search form row: the field, then its buttons on the field's baseline */
+.searchRow {
+  display: grid;
+  grid-template-columns: minmax(0, 28rem) auto;
+  gap: 12px 16px;
+  align-items: end;
+}
+
+@media (max-width: 720px) {
+  .searchRow {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* a facts table's key column keeps its words on one line */
+.factKey {
+  width: 34%;
+  white-space: nowrap;
+}
+
+/* the staff reply composer under a conversation: the text area, then its count and send button */
+.composer {
+  display: grid;
+  gap: 8px;
+}
+
+.composerFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* a message of the thread: who and when above, the scrubbed text below, its line breaks kept */
+.turnHead {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.5px;
+  color: var(--color-dark-muted);
+  margin-bottom: 4px;
+}
+
+.turnText {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

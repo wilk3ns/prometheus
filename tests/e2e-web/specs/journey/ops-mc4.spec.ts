@@ -1,0 +1,199 @@
+// ENG-T7 M-C4: Module 3 (Student 360) and Module 5 (portal health) of the back-office through the REAL local stack: the Caddy edge serving
+// apps/web-ops/dist, the built ops-api AND a built public core on ONE scratch database (the core only to seed a student through the real
+// student surfaces: support/apps-seed.ts), admins and passkeys made only by the provisioning CLI and the app's /enrol page, every sign-in and
+// every step-up a real WebAuthn ceremony in Chromium's CDP virtual authenticator, under the auto-guard (zero storage, only
+// __Host-ops_session, nothing off-origin, no CSP report):
+//   SUPER_ADMIN: directory (masked) -> keyboard search by exact e-mail -> 360 masked -> break-glass reveal signed with the passkey -> the
+//     identity unmasked; navigation to M5 leaves none of it in the page; sign-out likewise; M5 board; gates at 1440/1024 + axe;
+//   OPS_MANAGER: deep link to the 360, a checklist item waived (confirmed), record-as-submitted refused by the server in words, AI paused
+//     by passkey, a staff reply sent and read back in the thread, the AI handed back, a profile correction signed;
+//   per role: Student Support masked only (no reveal), Wiki Editor and Finance refused M3/M5 by the page and by the server.
+//   needs: the playwright.journey.config.ts header stack for ops-journey PLUS a public core on the same scratch database
+//   (CORE_HTTP_PORT, PG_DATABASE, INFRA_PROFILE=local, `pnpm e2e:seed` done) and PROMETHEUS_VAULT_DIR.
+import { seedPaidStudent, type PaidStudent } from '../../support/apps-seed.ts';
+import { HOST } from '../../support/edge.ts';
+import { expect, test } from '../../support/guard.ts';
+import { addAuthenticator, enrolAdmin, gates, ops, signIn } from '../../support/ops-journey.ts';
+
+test.use({ appSession: HOST.ops });
+test.describe.configure({ mode: 'serial' });
+test.beforeEach(async ({ context }) => {
+  const octet = (): string => String(1 + Math.floor(Math.random() * 254));
+  await context.setExtraHTTPHeaders({ 'cf-connecting-ip': `10.${octet()}.${octet()}.${octet()}` });
+});
+
+/** The seed's synthetic student (apps-seed.ts): never a real person. */
+const SEED_NAME = 'Aysel Mammadova';
+let student: PaidStudent;
+let applicantId = '';
+
+test.beforeAll(async () => {
+  student = await seedPaidStudent({ locale: 'en', programs: 2, resolved: 1 });
+});
+
+const reasonOf = (what: string) => `journey ${what}: verify the student file for the ticket`;
+
+test('SUPER_ADMIN: masked directory, keyboard search, 360 masked, passkey break-glass reveal, cleared by navigation and sign-out; M5', async ({
+  page,
+  axe,
+  expectHttpError,
+}) => {
+  await addAuthenticator(page);
+  await enrolAdmin(page, 'SUPER_ADMIN', 'm3');
+  await signIn(page, expectHttpError);
+
+  await page.getByRole('link', { name: /Student 360/ }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Student 360°' })).toBeVisible();
+  await expect(page.getByTestId('directory-table')).toBeVisible();
+  await expect(page.getByTestId('directory-table')).not.toContainText(SEED_NAME);
+  await gates(page, axe);
+
+  // keyboard only: the search field, the exact e-mail, Enter
+  await page.getByLabel('APPLICANT ID, E-MAIL OR NAME').focus();
+  await page.keyboard.type(student.email);
+  await page.keyboard.press('Enter');
+  const rows = page.getByTestId('directory-table').locator('tbody tr');
+  await expect(rows).toHaveCount(1);
+  applicantId = (await rows.first().getAttribute('data-applicant')) ?? '';
+  expect(applicantId).toMatch(/^[0-9a-f-]{36}$/);
+  const row = page.locator(`[data-applicant="${applicantId}"]`);
+  await expect(row).toContainText('A****');
+  await expect(page).toHaveURL(ops('/m3'));
+  const open = row.getByRole('link', { name: /Open 360°/ });
+  await open.focus();
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(ops(`/m3/${applicantId}`));
+  await expect(page.getByTestId('pii-state')).toHaveText('PII MASKED');
+  await expect(page.getByTestId('identity')).not.toContainText(SEED_NAME);
+  await gates(page, axe);
+
+  // break-glass: the reason, the exact payload and its hash, a real passkey assertion
+  const reveal = page.getByRole('button', { name: 'Reveal PII (break-glass)…' });
+  await reveal.click();
+  const modal = page.getByRole('dialog', { name: /Reveal the PII of student/ });
+  await page.getByLabel(/BREAK-GLASS REASON/).fill(reasonOf('reveal'));
+  await modal.getByRole('button', { name: 'Review payload →' }).click();
+  await expect(modal.getByTestId('signed-payload')).toContainText(applicantId);
+  await expect(modal.getByTestId('payload-sha256')).toHaveText(/SHA-256: [0-9a-f]{64}/);
+  await axe(page);
+  await modal.getByRole('button', { name: /^Sign with passkey & reveal/ }).click();
+  await expect(modal).toBeHidden();
+  await expect(page.getByTestId('identity')).toContainText(SEED_NAME);
+  await expect(page.getByTestId('identity')).toHaveAttribute('data-pii', 'revealed');
+  await expect(page.getByTestId('pii-state')).toContainText('PII REVEALED');
+  await gates(page, axe);
+
+  // navigation: nothing of the revealed file stays in the page
+  await page.getByRole('link', { name: /Portal Adapters/ }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Portal Adapter Health Board' })).toBeVisible();
+  await expect(page.getByTestId('portals-table').or(page.getByTestId('portals-empty'))).toBeVisible();
+  expect(await page.locator('body').innerText()).not.toContain(SEED_NAME);
+  await gates(page, axe);
+
+  // sign-out takes the whole session's data with it
+  await page.goto(ops(`/m3/${applicantId}`));
+  await expect(page.getByTestId('identity')).toContainText(SEED_NAME); // the grant is still live: the server answers unmasked
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page.getByRole('button', { name: 'Sign in with passkey →' })).toBeVisible();
+  expect(await page.locator('body').innerText()).not.toContain(SEED_NAME);
+});
+
+test('OPS_MANAGER: waive an item, a refusal in words, AI paused by passkey, a staff reply in the thread, AI handed back, profile corrected', async ({
+  page,
+  axe,
+  expectHttpError,
+}) => {
+  await addAuthenticator(page);
+  await enrolAdmin(page, 'OPS_MANAGER', 'm3');
+  await signIn(page, expectHttpError);
+  await page.goto(ops(`/m3/${applicantId}`));
+  await expect(page.getByTestId('pii-state')).toHaveText('PII MASKED');
+
+  await page.getByRole('button', { name: 'Applications', exact: true }).click();
+  const waive = page.getByRole('button', { name: /^Waive… / }).first();
+  await waive.click();
+  const waiveModal = page.getByRole('dialog', { name: /^Waive / });
+  await page.getByLabel('WAIVER REASON').selectOption('PROVIDED_OFFLINE');
+  await waiveModal.getByRole('button', { name: 'Waive item →' }).click();
+  await expect(waiveModal).toBeHidden();
+  await expect(page.locator('.toast-item').last()).toContainText('ITEM WAIVED');
+  await expect(page.locator('.swiss-table').getByText('WAIVED', { exact: true }).first()).toBeVisible();
+
+  await page.getByRole('button', { name: 'Record as submitted…' }).first().click();
+  const submit = page.getByRole('dialog', { name: /Record the application as submitted/ });
+  await page.getByLabel('NOTE CODE').selectOption('STUDENT_CONFIRMED_ON_PORTAL');
+  expectHttpError(409, /\/api\/v1\/admin\/applications\/[^/]+\/mark-submitted$/);
+  await submit.getByRole('button', { name: 'Record submitted →' }).click();
+  await expect(submit.getByTestId('problem')).toContainText('has not started the hand-over');
+  await axe(page);
+  await page.keyboard.press('Escape');
+  await expect(submit).toBeHidden();
+
+  await page.getByRole('button', { name: 'Conversation', exact: true }).click();
+  await expect(page.getByTestId('reply-needs-takeover')).toBeVisible();
+  await page.getByRole('button', { name: 'Pause AI for this student…' }).click();
+  const takeover = page.getByRole('dialog', { name: 'Pause the AI for this student' });
+  await page.getByLabel('REASON CODE').selectOption('STUDENT_REQUEST');
+  await page.getByLabel(/AUDIT NOTE/).fill('journey takeover');
+  await takeover.getByRole('button', { name: 'Review payload →' }).click();
+  await takeover.getByRole('button', { name: /^Sign with passkey & pause AI/ }).click();
+  await expect(takeover).toBeHidden();
+  await expect(page.getByTestId('takeover-state')).toContainText('HUMAN TAKEOVER');
+  const text = `Journey reply ${Date.now().toString(36)}: we are checking your documents.`;
+  await page.getByLabel(/STAFF REPLY/).fill(text);
+  await page.getByRole('button', { name: 'Review & send…' }).click();
+  const send = page.getByRole('dialog', { name: 'Send this reply to the student' });
+  await expect(send.getByTestId('reply-preview')).toHaveText(text);
+  await send.getByRole('button', { name: 'Send reply →' }).click();
+  await expect(send).toBeHidden();
+  await expect(page.getByTestId('thread')).toContainText(text);
+  await gates(page, axe);
+  await page.getByRole('button', { name: 'Hand back to the AI…' }).click();
+  const back = page.getByRole('dialog', { name: 'Hand the conversation back to the AI' });
+  await page.getByLabel('REASON CODE').selectOption('STUDENT_REQUEST');
+  await page.getByLabel(/AUDIT NOTE/).fill('journey hand back');
+  await back.getByRole('button', { name: 'Review payload →' }).click();
+  await back.getByRole('button', { name: /^Sign with passkey & hand back/ }).click();
+  await expect(page.getByTestId('takeover-state')).toContainText('AI COUNSELOR ACTIVE');
+
+  await page.getByRole('button', { name: 'Correct profile…' }).click();
+  const correct = page.getByRole('dialog', { name: /Correct the profile of student/ });
+  await page.getByLabel('DATE OF BIRTH (YYYY-MM-DD)').fill('2000-01-02');
+  await correct.getByLabel(/MANDATORY AUDIT REASON/).fill('journey dob typo');
+  await correct.getByRole('button', { name: 'Review payload →' }).click();
+  await expect(correct.getByTestId('signed-payload')).toContainText('2000-01-02');
+  await correct.getByRole('button', { name: /^Sign with passkey & correct profile/ }).click();
+  await expect(correct).toBeHidden();
+  await expect(page.locator('.toast-item').last()).toContainText('PROFILE CORRECTED');
+});
+
+test('per role: Student Support masked only; Wiki Editor and Finance refused M3 / M5 by the page and the server', async ({
+  page,
+  axe,
+  expectHttpError,
+}) => {
+  await addAuthenticator(page);
+  await enrolAdmin(page, 'STUDENT_SUPPORT', 'm3');
+  await signIn(page, expectHttpError);
+  await page.goto(ops(`/m3/${applicantId}`));
+  await expect(page.getByTestId('pii-state')).toHaveText('PII MASKED');
+  await expect(page.getByText('MASKED ONLY FOR YOUR ROLE')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Reveal PII (break-glass)…' })).toHaveCount(0);
+  await gates(page, axe);
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page.getByRole('button', { name: 'Sign in with passkey →' })).toBeVisible();
+
+  for (const [role, path, api] of [
+    ['WIKI_EDITOR', '/m3', '/api/v1/admin/applicants'],
+    ['FINANCE_ANALYST', '/m5', '/api/v1/admin/portals/health'],
+  ] as const) {
+    await enrolAdmin(page, role, 'm3');
+    await signIn(page, expectHttpError);
+    await page.goto(ops(path));
+    await expect(page.getByTestId('forbidden')).toBeVisible();
+    await axe(page);
+    expect((await page.request.get(ops(api))).status()).toBe(403);
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    await expect(page.getByRole('button', { name: 'Sign in with passkey →' })).toBeVisible();
+  }
+});

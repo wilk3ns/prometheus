@@ -39,6 +39,12 @@ export function daysUntil(iso: string | null, now: Date = new Date()): number | 
   return Math.floor((t - now.getTime()) / 86_400_000);
 }
 
+/**
+ * The LAST 8 characters of an id: the server's ids are UUIDv7, whose first characters are a timestamp, so two rows made in the same instant
+ * share their prefix (an applicant and its applications do); the tail tells them apart.
+ */
+export const idTail = (id: string | null | undefined): string => (id == null ? '—' : `…${id.slice(-8)}`);
+
 /** The first 8 characters of an id, for a table cell (the full id is in the row's title and its drawer). */
 export const shortId = (id: string | null | undefined): string => (id == null ? '—' : id.slice(0, 8));
 

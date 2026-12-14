@@ -108,7 +108,60 @@ const BY_REASON: Readonly<Record<string, OpsMessage>> = {
     title: 'Arguments invalid',
     body: 'This combination of action, resolution and references is not accepted.',
   },
-  // break-glass, Art. 9 (shown if a module of this app ever reaches them)
+  // M3 application controls (apps `application-ops.ts`, commerce dispute unlock): compare-and-swap refusals
+  STUDENT_HANDOVER_NOT_STARTED: {
+    title: 'The student has not started the hand-over',
+    body: 'An application is recorded as submitted only for a student who generated the submission pack (the platform never submits for a student who did not ask).',
+  },
+  OPEN_SWAP_DELTA: {
+    title: 'A programme swap is still open',
+    body: 'This application has an unsettled swap; settle it before recording the submission.',
+  },
+  CHECKLIST_OPEN: {
+    title: 'Checklist still open',
+    body: 'A mandatory checklist item is not validated or waived yet.',
+  },
+  RECEIPT_NOT_FOUND: {
+    title: 'No submission receipt',
+    body: 'The Stage 6 receipt this record needs was not found.',
+  },
+  ITEM_ALREADY_FINAL: {
+    title: 'Item already final',
+    body: 'This checklist item is already validated or waived.',
+  },
+  APPLICATION_NOT_OPEN: {
+    title: 'Application not open',
+    body: 'Items are waived only while the application collects documents or is ready to submit.',
+  },
+  NOTHING_TO_UNLOCK: {
+    title: 'Nothing to unlock',
+    body: 'No won dispute holds a swap lock on this application’s lineage.',
+  },
+  DISPUTE_STILL_OPEN: {
+    title: 'A dispute is still open',
+    body: 'Another dispute of this lineage is still open; the lock stays until it is decided.',
+  },
+  STILL_RESOLVING: {
+    title: 'Still resolving',
+    body: 'A requirement-resolution run may still be working on this application. Try again later.',
+  },
+  WIKI_NOT_ACTIVE: {
+    title: 'Wiki not servable',
+    body: 'The programme’s Wiki entry is not servable yet, so the requirements cannot be resolved again.',
+  },
+  TAKEOVER_NOT_ACTIVE: {
+    title: 'AI not paused',
+    body: 'A staff reply is possible only while the human takeover is active. Pause the AI first.',
+  },
+  DOCUMENT_OVERRIDE_STATE: {
+    title: 'Document no longer waits for a human',
+    body: 'Only a document in NEEDS_HUMAN_GLANCE can be decided. Reload the student file.',
+  },
+  DOCUMENT_OVERRIDE_NO_CLEAN_OBJECT: {
+    title: 'No sanitised copy',
+    body: 'The document kept no sanitised copy, so it cannot be approved.',
+  },
+  // break-glass, Art. 9 (lock L3)
   ART9_MEDICAL_LOCK: {
     title: 'Art. 9 lock',
     body: 'Health documents are for SUPER_ADMIN and OPS_MANAGER only (lock L3).',
@@ -168,6 +221,10 @@ const BY_CODE: Readonly<Record<string, OpsMessage>> = {
     title: 'A request with this id already exists',
     body: 'It was recorded with different details. Check its queue (for a refund, the approval queue) and the audit log before opening another request.',
   },
+  BREAK_GLASS_REQUIRED: {
+    title: 'Break-glass grant needed',
+    body: 'Your 5-minute grant on this record has ended or was never opened. Open it again with a reason.',
+  },
   STEP_UP_REQUIRED: {
     title: 'Passkey confirmation required',
     body: 'The server needs a fresh passkey confirmation of this exact action. Sign it again.',
@@ -188,6 +245,23 @@ export function opsMessage(error: unknown): (OpsMessage & { readonly code?: stri
   if (detail !== undefined) {
     const known = BY_REASON[detail];
     if (known !== undefined) return known;
+  }
+  // prefixed reasons: the application's current status, or the profile constraint that refused a correction
+  if (detail !== undefined) {
+    const status = /^APPLICATION_IS_([A-Z_]{3,40})$/.exec(detail)?.[1];
+    if (status !== undefined)
+      return {
+        title: 'Not in this status',
+        body: 'The application is now in a status this action does not apply to:',
+        code: status,
+      };
+    const constraint = /^PROFILE_CONSTRAINT_([A-Z0-9_]{3,63})$/.exec(detail)?.[1];
+    if (constraint !== undefined)
+      return {
+        title: 'The profile refused this correction',
+        body: 'A rule of the profile refused it (for instance an EU citizenship or residence, or a minor without the notice). Nothing was changed. Rule:',
+        code: constraint,
+      };
   }
   const byCode = BY_CODE[error.problem.code];
   if (byCode !== undefined) return byCode;

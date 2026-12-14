@@ -40,7 +40,7 @@ export const MODULES: readonly ModuleEntry[] = [
     label: 'Student 360°',
     group: 'operations',
     opensWith: ['APPLICANT_360_READ'],
-    built: false,
+    built: true,
   },
   {
     id: 'm4',
@@ -56,7 +56,7 @@ export const MODULES: readonly ModuleEntry[] = [
     label: 'Portal Adapters',
     group: 'operations',
     opensWith: ['PORTALS_HEALTH_READ'],
-    built: false,
+    built: true,
   },
   {
     id: 'm6',
@@ -94,7 +94,15 @@ export const MODULES: readonly ModuleEntry[] = [
 ];
 
 /** The route of each BUILT module (a module not built yet has none: its rail item is the mockup's context stub). */
-export const MODULE_PATH = { m1: '/m1', m2: '/m2', m6: '/m6', m7: '/m7', m8: '/m8' } as const;
+export const MODULE_PATH = {
+  m1: '/m1',
+  m2: '/m2',
+  m3: '/m3',
+  m5: '/m5',
+  m6: '/m6',
+  m7: '/m7',
+  m8: '/m8',
+} as const;
 export type BuiltModuleId = keyof typeof MODULE_PATH;
 export const isBuilt = (id: ModuleId): id is BuiltModuleId => Object.hasOwn(MODULE_PATH, id);
 

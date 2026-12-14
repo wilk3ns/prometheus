@@ -156,7 +156,7 @@ export function LookingGlass() {
               clear.
             </p>
             {/* the stage × signal-axis friction rates are not served (the overview counts subject × surface sentiment, a different measure): every cell says so (H-3R, C-5) */}
-            <div class="heatmap-scroll">
+            <div class="heatmap-scroll" tabIndex={0} role="region" aria-label="Per-stage friction heatmap">
               <table class="heatmap-table" id="m7HeatmapTable" data-testid="heatmap">
                 <thead>
                   <tr>

@@ -51,5 +51,8 @@ export default defineConfig({
     //   (PUBLIC_BASE_DOMAIN=prometheusedu.localhost, OPS_ORIGIN = the edge ops. origin); 3. OPS_API_HTTP_PORT=18788 pnpm edge:up (web-ops dist);
     //   4. JOURNEY_PG_DATABASE=<scratch> PROMETHEUS_VAULT_DIR=<vault> playwright test -c playwright.journey.config.ts --project ops-journey
     { name: 'ops-journey', testMatch: /ops\.spec\.ts$/ },
+    // T7 M-C4: Modules 3 and 5 on the ops-journey stack PLUS a public core on the SAME scratch database (it seeds the student through the
+    // real student routes: CORE_HTTP_PORT, PG_DATABASE, INFRA_PROFILE=local, after `pnpm e2e:seed`)
+    { name: 'ops-mc4-journey', testMatch: /ops-mc4\.spec\.ts$/ },
   ],
 });

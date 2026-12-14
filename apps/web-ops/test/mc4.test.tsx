@@ -1,0 +1,594 @@
+import { apiPath } from '@prometheus/api-client';
+import {
+  APPLICANT_MESSAGE_MAX_CHARS as CONTRACT_MESSAGE_MAX,
+  APPLICATION_NOTE_CODES as CONTRACT_NOTES,
+  BREAK_GLASS_TTL_SECONDS as CONTRACT_TTL,
+  STEP_UP_ACTIONS,
+  TAKEOVER_REASON_CODES as CONTRACT_TAKEOVER,
+  WAIVER_REASON_CODES as CONTRACT_WAIVERS,
+} from '@prometheus/contracts';
+import { QueryClientProvider } from '@tanstack/preact-query';
+import { RouterProvider, createMemoryHistory, createRouter } from '@tanstack/react-router';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  APPLICANT_MESSAGE_MAX_CHARS,
+  APPLICATION_NOTE_CODES,
+  BREAK_GLASS_TTL_SECONDS,
+  TAKEOVER_REASON_CODES,
+  WAIVER_REASON_CODES,
+  applicationActions,
+  breakGlassReasonError,
+  canWaive,
+  searchError,
+} from '../src/modules/m3/data';
+import { safeDocumentUrl } from '../src/modules/m3/documents';
+import { resetCockpitState } from '../src/modules/state';
+import { createQueryClient, routeTree } from '../src/router';
+import { sessionState } from '../src/session';
+
+/** T7 M-C4: Module 3 (Student 360) and Module 5 (portal health) at the network boundary, each rule with its failing control. */
+
+const startAuthentication = vi.fn();
+vi.mock('@simplewebauthn/browser', () => ({
+  startAuthentication: (...args: unknown[]) => startAuthentication(...args) as unknown,
+  startRegistration: vi.fn(),
+}));
+
+const ME = 'a0000000-0000-4000-8000-000000000001';
+const STUDENT = 'b0000000-0000-4000-8000-000000000001';
+const APP = 'c0000000-0000-4000-8000-000000000001';
+const DOC = 'd0000000-0000-4000-8000-000000000001';
+const ASSERTION = { id: 'c', rawId: 'c', type: 'public-key', response: {}, clientExtensionResults: {} };
+const SUPER = [
+  'APPLICANT_360_READ',
+  'BREAK_GLASS_APPLICANT_PII',
+  'BREAK_GLASS_DOCUMENT',
+  'DOCUMENT_BREAK_GLASS_READ',
+  'DOC_OVERRIDE',
+  'PROFILE_CORRECTION',
+  'HUMAN_TAKEOVER',
+  'APPLICANT_MESSAGE_SEND',
+  'APPLICATION_OPS_WORK',
+  'PORTALS_HEALTH_READ',
+];
+const SUPPORT = [
+  'APPLICANT_360_READ',
+  'HUMAN_TAKEOVER',
+  'APPLICANT_MESSAGE_SEND',
+  'DOC_OVERRIDE',
+  'PORTALS_HEALTH_READ',
+];
+
+type Call = { path: string; method: string; body: unknown; key: string | null };
+
+const view = (over: Record<string, unknown> = {}) => ({
+  applicant_id: STUDENT,
+  masked: true,
+  identity: {
+    full_name: 'S*** T*****',
+    email: 's***@e******.test',
+    phone: null,
+    date_of_birth: '2000-**-**',
+  },
+  profile: {
+    status: 'ACTIVE_APPLICANT',
+    citizenship_country: 'AZ',
+    residence_country: 'AZ',
+    preferred_language: 'en',
+    preferred_channel: 'EMAIL',
+    profile_version: 3,
+    created_at: '2026-12-01T00:00:00Z',
+  },
+  applications: [
+    {
+      id: APP,
+      program_id: 'p0000000-0000-4000-8000-000000000001',
+      admission_season: '2027-FALL',
+      status: 'COLLECTING_DOCS',
+      official_deadline_at: '2027-03-01T00:00:00Z',
+      submitted_at: null,
+      checklist: [
+        {
+          id: 'i1',
+          requirement_code: 'PASSPORT',
+          is_mandatory: true,
+          status: 'MISSING',
+          linked_document_id: null,
+        },
+        {
+          id: 'i2',
+          requirement_code: 'IELTS',
+          is_mandatory: true,
+          status: 'VALIDATED',
+          linked_document_id: DOC,
+        },
+      ],
+    },
+  ],
+  documents: [
+    {
+      id: DOC,
+      document_type: 'IELTS_TRF',
+      validation_status: 'NEEDS_HUMAN_GLANCE',
+      reason_codes: ['LOW_CONFIDENCE'],
+      mime: 'application/pdf',
+      size_bytes: 2048,
+      created_at: '2026-12-02T00:00:00Z',
+    },
+  ],
+  thread: { human_takeover_active: false, takeover_reason_code: null, messages: [] },
+  ...over,
+});
+const REVEALED = {
+  full_name: 'Synthetic Tester',
+  email: 'synthetic@example.test',
+  phone: '+10000000000',
+  date_of_birth: '2000-01-01',
+};
+
+function stubApi(caps: string[], answer: (path: string, method: string) => Response | undefined) {
+  const calls: Call[] = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req =
+        input instanceof Request ? input : new Request(new URL(String(input), 'http://localhost'), init);
+      const url = new URL(req.url);
+      const text = req.method === 'GET' ? '' : await req.clone().text();
+      calls.push({
+        path: url.pathname + url.search,
+        method: req.method,
+        body: text === '' ? undefined : JSON.parse(text),
+        key: req.headers.get('idempotency-key'),
+      });
+      if (url.pathname === '/api/v1/admin/me')
+        return Response.json({ admin_id: ME, role: 'SUPER_ADMIN', amr: ['webauthn'], capabilities: caps });
+      if (url.pathname === '/api/v1/admin/step-up/options') return Response.json({ challenge: 'c' });
+      return (
+        answer(url.pathname + url.search, req.method) ??
+        new Response('{"code":"FORBIDDEN","status":403}', { status: 403 })
+      );
+    }),
+  );
+  return calls;
+}
+
+function mount(path: string) {
+  const queryClient = createQueryClient();
+  const router = createRouter({
+    routeTree,
+    context: { queryClient },
+    history: createMemoryHistory({ initialEntries: [path] }),
+  });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  return { router, queryClient };
+}
+
+const optionsOf = (calls: Call[]) =>
+  calls
+    .filter((c) => c.path === '/api/v1/admin/step-up/options')
+    .map((c) => c.body as { action_type: string; payload: unknown });
+/** The dialog titled `title` (a closed one stays mounted for its slide-out, so the title picks the right one). */
+const dialogOf = (title: RegExp): HTMLElement => {
+  const found = [...document.querySelectorAll<HTMLElement>('dialog')].find((d) =>
+    title.test(d.querySelector('h2')?.textContent ?? ''),
+  );
+  if (found === undefined) throw new Error(`no dialog ${String(title)}`);
+  return found;
+};
+const gets360 = (calls: Call[]) =>
+  calls.filter((c) => c.path === apiPath`/api/v1/admin/applicants/${STUDENT}/360`).length;
+
+beforeEach(() => {
+  const proto = HTMLDialogElement.prototype as unknown as Record<string, unknown>;
+  proto['showModal'] ??= function (this: HTMLDialogElement) {
+    this.setAttribute('open', '');
+  };
+  proto['close'] ??= function (this: HTMLDialogElement) {
+    this.removeAttribute('open');
+  };
+  startAuthentication.mockResolvedValue(ASSERTION);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  resetCockpitState();
+  sessionState.value = 'unknown';
+  startAuthentication.mockReset();
+});
+
+describe('M3 model', () => {
+  it('the bundle copies of the M3 closed lists are the contracts', () => {
+    expect([...TAKEOVER_REASON_CODES]).toEqual([...CONTRACT_TAKEOVER]);
+    expect([...APPLICATION_NOTE_CODES]).toEqual([...CONTRACT_NOTES]);
+    expect([...WAIVER_REASON_CODES]).toEqual([...CONTRACT_WAIVERS]);
+    expect(APPLICANT_MESSAGE_MAX_CHARS).toBe(CONTRACT_MESSAGE_MAX);
+    expect(BREAK_GLASS_TTL_SECONDS).toBe(CONTRACT_TTL);
+  });
+
+  it('search, reason and action rules mirror the server (each with its refusal)', () => {
+    expect(searchError('al')).toMatch(/at least 3/);
+    expect(searchError('ali')).toBeNull();
+    expect(searchError('a@b.test')).toBeNull();
+    expect(breakGlassReasonError('too short')).toMatch(/20 characters/);
+    expect(breakGlassReasonError('ticket OPS-12: verify the passport name')).toBeNull();
+    expect(applicationActions('OPS_REVIEW_REQ')).toEqual([
+      'resolve-ops-review',
+      're-resolve',
+      'unlock-dispute-swap',
+    ]);
+    expect(applicationActions('CANCELLED_INELIGIBLE')).toEqual([]);
+    expect(canWaive('COLLECTING_DOCS', 'MISSING')).toBe(true);
+    expect(canWaive('COLLECTING_DOCS', 'VALIDATED')).toBe(false);
+    expect(canWaive('SUBMITTED', 'MISSING')).toBe(false);
+  });
+
+  it('a document link is https (or http on loopback) only', () => {
+    expect(safeDocumentUrl('https://blob.example/x?sig=1')).toBe('https://blob.example/x?sig=1');
+    expect(safeDocumentUrl('http://localhost:9000/x')).toBe('http://localhost:9000/x');
+    expect(safeDocumentUrl('http://evil.example/x')).toBeNull();
+    expect(safeDocumentUrl('javascript:alert(1)')).toBeNull();
+    expect(safeDocumentUrl(null)).toBeNull();
+  });
+});
+
+describe('M3 directory', () => {
+  it('a 2-letter name search is refused before any request; a 3-letter one asks the server; the URL never carries it', async () => {
+    const calls = stubApi(SUPER, (path) =>
+      path.startsWith('/api/v1/admin/applicants?')
+        ? Response.json({
+            applicants: [
+              {
+                applicant_id: STUDENT,
+                name: 'S*** T*****',
+                email: 's***@e******.test',
+                status: 'ACTIVE_APPLICANT',
+                citizenship_country: 'AZ',
+                residence_country: 'AZ',
+                preferred_language: 'en',
+                profile_completed: true,
+                applications_count: 1,
+                created_at: '2026-12-01T00:00:00Z',
+              },
+            ],
+            next_cursor: null,
+          })
+        : undefined,
+    );
+    const { router } = mount('/m3');
+    expect(await screen.findByTestId('directory-table')).toBeTruthy();
+    const before = calls.filter((c) => c.path.startsWith('/api/v1/admin/applicants?')).length;
+    fireEvent.input(screen.getByLabelText('APPLICANT ID, E-MAIL OR NAME'), { target: { value: 'sy' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    expect(await screen.findByText(/at least 3 characters/)).toBeTruthy();
+    expect(calls.filter((c) => c.path.startsWith('/api/v1/admin/applicants?')).length).toBe(before);
+    fireEvent.input(screen.getByLabelText('APPLICANT ID, E-MAIL OR NAME'), { target: { value: 'syn' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    await waitFor(() => expect(calls.some((c) => c.path.includes('q=syn'))).toBe(true));
+    expect(router.state.location.href).toBe('/m3');
+    expect((await screen.findByRole('link', { name: /Open 360°/ })).getAttribute('href')).toBe(
+      `/m3/${STUDENT}`,
+    );
+  });
+});
+
+describe('M3 360: PII masked by default, revealed by a signed grant, gone with the view', () => {
+  it('reveal signs {applicant_id, reason} (20+), the view re-reads unmasked, and navigation drops it from memory', async () => {
+    let revealed = false;
+    const calls = stubApi(SUPER, (path, method) => {
+      if (path === apiPath`/api/v1/admin/applicants/${STUDENT}/360`)
+        return Response.json(
+          revealed
+            ? view({
+                masked: false,
+                grant_expires_at: new Date(Date.now() + 300_000).toISOString(),
+                identity: REVEALED,
+              })
+            : view(),
+        );
+      if (method === 'POST' && path.endsWith('/pii-reveal')) {
+        revealed = true;
+        return Response.json(
+          { grant_id: 'g', expires_at: new Date().toISOString(), ttl_seconds: 300 },
+          { status: 201 },
+        );
+      }
+      if (path.startsWith('/api/v1/admin/applicants?'))
+        return Response.json({ applicants: [], next_cursor: null });
+      return undefined;
+    });
+    const { router, queryClient } = mount(`/m3/${STUDENT}`);
+    expect((await screen.findByTestId('identity')).dataset['pii']).toBe('masked');
+    fireEvent.click(screen.getByRole('button', { name: 'Reveal PII (break-glass)…' }));
+    fireEvent.input(await screen.findByLabelText(/BREAK-GLASS REASON/), { target: { value: 'too short' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Review payload →' }));
+    expect(await screen.findByText(/at least 20 characters/)).toBeTruthy();
+    expect(optionsOf(calls)).toHaveLength(0); // control: nothing is signed with a short reason
+    fireEvent.input(screen.getByLabelText(/BREAK-GLASS REASON/), {
+      target: { value: 'OPS-41: confirm the passport name for the school' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Review payload →' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Sign with passkey & reveal/ }));
+    await waitFor(() => expect(screen.getByTestId('identity').dataset['pii']).toBe('revealed'));
+    expect(screen.getByTestId('identity').textContent).toContain('synthetic@example.test');
+    expect(screen.getByTestId('pii-state').textContent).toMatch(/PII REVEALED · [45]:\d\d LEFT/);
+    const [signed] = optionsOf(calls);
+    expect(signed?.action_type).toBe('BREAK_GLASS_APPLICANT_PII');
+    expect(signed?.payload).toEqual({
+      applicant_id: STUDENT,
+      reason: 'OPS-41: confirm the passport name for the school',
+    });
+    expect(STEP_UP_ACTIONS.BREAK_GLASS_APPLICANT_PII.payload.safeParse(signed?.payload).success).toBe(true);
+    // navigation: the revealed answer leaves memory with the view
+    await router.navigate({ to: '/m3' });
+    await screen.findByText('Find a student');
+    await waitFor(() => expect(queryClient.getQueryData(['m3', '360', STUDENT])).toBeUndefined());
+    expect(document.body.textContent).not.toContain('synthetic@example.test');
+  });
+
+  it('a grant that has ended is never shown: the view re-reads and is masked again', async () => {
+    let reads = 0;
+    const calls = stubApi(SUPER, (path) => {
+      if (path !== apiPath`/api/v1/admin/applicants/${STUDENT}/360`) return undefined;
+      reads += 1;
+      return Response.json(
+        reads === 1
+          ? view({
+              masked: false,
+              grant_expires_at: new Date(Date.now() - 1000).toISOString(),
+              identity: REVEALED,
+            })
+          : view(),
+      );
+    });
+    mount(`/m3/${STUDENT}`);
+    await waitFor(() => expect(gets360(calls)).toBe(2));
+    await waitFor(() => expect(screen.getByTestId('identity').dataset['pii']).toBe('masked'));
+    expect(document.body.textContent).not.toContain('synthetic@example.test');
+  });
+
+  it('Student Support is masked only: no reveal, no document opening, no application controls (control: Ops has them)', async () => {
+    stubApi(SUPPORT, (path) => (path.endsWith('/360') ? Response.json(view()) : undefined));
+    mount(`/m3/${STUDENT}`);
+    expect(await screen.findByText('MASKED ONLY FOR YOUR ROLE')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Reveal PII (break-glass)…' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Correct profile…' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Documents' }));
+    expect(screen.queryByRole('button', { name: 'Open (break-glass)…' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Decide…' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Applications' }));
+    expect(screen.getByText('APPLICATION CONTROLS ARE NOT PART OF YOUR ROLE')).toBeTruthy();
+  });
+});
+
+describe('M3 steering', () => {
+  it('takeover signs its contract payload; a reply is offered only during a takeover and carries a stable client id', async () => {
+    let human = false;
+    const calls = stubApi(SUPER, (path, method) => {
+      if (path.endsWith('/360'))
+        return Response.json(
+          view({
+            thread: {
+              human_takeover_active: human,
+              takeover_reason_code: human ? 'STUDENT_REQUEST' : null,
+              messages: [
+                {
+                  id: 'm1',
+                  direction: 'INBOUND',
+                  channel: 'TELEGRAM',
+                  content: 'hello',
+                  created_at: '2026-12-02T00:00:00Z',
+                },
+              ],
+            },
+          }),
+        );
+      if (method === 'POST' && path.endsWith('/human-takeover')) {
+        human = true;
+        return Response.json({ active: true, changed: true });
+      }
+      if (method === 'POST' && path.endsWith('/messages'))
+        return Response.json(
+          { message_id: 'm2', replay: false, delivery: 'TELEGRAM_QUEUED' },
+          { status: 201 },
+        );
+      return undefined;
+    });
+    mount(`/m3/${STUDENT}`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Conversation' }));
+    expect(screen.getByTestId('reply-needs-takeover')).toBeTruthy(); // control: no composer without a takeover
+    fireEvent.click(screen.getByRole('button', { name: 'Pause AI for this student…' }));
+    fireEvent.change(await screen.findByLabelText('REASON CODE'), { target: { value: 'STUDENT_REQUEST' } });
+    fireEvent.input(screen.getByLabelText(/AUDIT NOTE/), { target: { value: 'student asked for a human' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Review payload →' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Sign with passkey & pause AI/ }));
+    const reply = await screen.findByLabelText(/STAFF REPLY/);
+    const signed = optionsOf(calls)[0];
+    expect(signed?.payload).toEqual({
+      applicant_id: STUDENT,
+      active: true,
+      reason_code: 'STUDENT_REQUEST',
+      reason: 'student asked for a human',
+    });
+    expect(STEP_UP_ACTIONS.HUMAN_TAKEOVER.payload.safeParse(signed?.payload).success).toBe(true);
+    fireEvent.input(reply, { target: { value: 'Hello, I am Aysel from the team.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Review & send…' }));
+    expect((await screen.findByTestId('reply-preview')).textContent).toBe('Hello, I am Aysel from the team.');
+    fireEvent.click(screen.getByRole('button', { name: 'Send reply →' }));
+    await waitFor(() => expect(calls.some((c) => c.path.endsWith('/messages'))).toBe(true));
+    const body = calls.find((c) => c.path.endsWith('/messages'))?.body as {
+      client_message_id: string;
+      content: string;
+    };
+    expect(body.content).toBe('Hello, I am Aysel from the team.');
+    expect(body.client_message_id).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it('record-as-submitted sends a note code (ref omitted when empty); the server’s hand-over refusal is in words', async () => {
+    const calls = stubApi(SUPER, (path, method) => {
+      if (path.endsWith('/360')) return Response.json(view());
+      if (method === 'POST' && path.endsWith('/mark-submitted'))
+        return Response.json(
+          { code: 'STATE_CONFLICT', status: 409, title: 'x', detail: 'STUDENT_HANDOVER_NOT_STARTED' },
+          { status: 409 },
+        );
+      return undefined;
+    });
+    mount(`/m3/${STUDENT}`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Applications' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Record as submitted…' }));
+    const commit = await screen.findByRole<HTMLButtonElement>('button', { name: 'Record submitted →' });
+    expect(commit.disabled).toBe(true); // control: no note code yet
+    fireEvent.change(screen.getByLabelText('NOTE CODE'), {
+      target: { value: 'STUDENT_CONFIRMED_ON_PORTAL' },
+    });
+    fireEvent.click(commit);
+    expect(await screen.findByText(/has not started the hand-over/)).toBeTruthy();
+    const post = calls.find((c) => c.path.endsWith('/mark-submitted'));
+    expect(post?.path).toBe(apiPath`/api/v1/admin/applications/${APP}/mark-submitted`);
+    expect(post?.body).toEqual({ note_code: 'STUDENT_CONFIRMED_ON_PORTAL' });
+    expect(post?.key).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it('a document decision signs {document_id, decision, reason}; the profile correction signs null minor-notice fields', async () => {
+    const calls = stubApi(SUPER, (path, method) => {
+      if (path.endsWith('/360')) return Response.json(view());
+      if (method === 'POST' && path.endsWith('/override'))
+        return Response.json({ document_id: DOC, status: 'VALIDATED', checklist_validated: 1 });
+      if (method === 'POST' && path.endsWith('/profile-correction'))
+        return Response.json({ applicant_id: STUDENT, profile_version: 4 });
+      return undefined;
+    });
+    mount(`/m3/${STUDENT}`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Documents' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Decide…' }));
+    fireEvent.change(await screen.findByLabelText('DECISION'), { target: { value: 'APPROVE' } });
+    fireEvent.input(screen.getByLabelText(/MANDATORY AUDIT REASON/), { target: { value: 'stamp is valid' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Review payload →' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Sign with passkey & record decision/ }));
+    await waitFor(() => expect(calls.some((c) => c.path.endsWith('/override'))).toBe(true));
+    expect(optionsOf(calls)[0]?.payload).toEqual({
+      document_id: DOC,
+      decision: 'APPROVE',
+      reason: 'stamp is valid',
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Correct profile…' }));
+    fireEvent.input(await screen.findByLabelText('DATE OF BIRTH (YYYY-MM-DD)'), {
+      target: { value: '2000-02-30' },
+    });
+    fireEvent.input(document.getElementById('pcReason') as HTMLInputElement, {
+      target: { value: 'typo in dob' },
+    });
+    fireEvent.click(
+      within(dialogOf(/Correct the profile/)).getByRole('button', { name: 'Review payload →' }),
+    );
+    expect(await screen.findByText(/must exist/)).toBeTruthy(); // control: an impossible date is not signed
+    fireEvent.input(screen.getByLabelText('DATE OF BIRTH (YYYY-MM-DD)'), { target: { value: '2000-02-28' } });
+    fireEvent.click(
+      within(dialogOf(/Correct the profile/)).getByRole('button', { name: 'Review payload →' }),
+    );
+    fireEvent.click(await screen.findByRole('button', { name: /Sign with passkey & correct profile/ }));
+    await waitFor(() => expect(calls.some((c) => c.path.endsWith('/profile-correction'))).toBe(true));
+    const payload = optionsOf(calls)[1]?.payload;
+    expect(payload).toEqual({
+      applicant_id: STUDENT,
+      dob: '2000-02-28',
+      citizenship_country: 'AZ',
+      residence_country: 'AZ',
+      minor_notice_ack_at: null,
+      minor_notice_copy_sha256: null,
+      reason: 'typo in dob',
+    });
+    expect(STEP_UP_ACTIONS.PROFILE_CORRECTION.payload.safeParse(payload).success).toBe(true);
+  });
+
+  it('document break-glass: a signed grant opens the drawer with a safe link only (control: an unsafe link is not rendered)', async () => {
+    let url = 'javascript:alert(1)';
+    const calls = stubApi(SUPER, (path, method) => {
+      if (path.endsWith('/360')) return Response.json(view());
+      if (method === 'POST' && path.endsWith('/break-glass'))
+        return Response.json(
+          { grant_id: 'g', expires_at: new Date(Date.now() + 300_000).toISOString(), ttl_seconds: 300 },
+          { status: 201 },
+        );
+      if (method === 'GET' && path.endsWith('/break-glass'))
+        return Response.json({
+          document_id: DOC,
+          applicant_id: STUDENT,
+          document_type: 'IELTS_TRF',
+          validation_status: 'NEEDS_HUMAN_GLANCE',
+          reason_codes: [],
+          mime: 'application/pdf',
+          size_bytes: 2048,
+          pades_present: false,
+          art9: false,
+          grant_expires_at: new Date(Date.now() + 300_000).toISOString(),
+          download_url: url,
+        });
+      return undefined;
+    });
+    mount(`/m3/${STUDENT}`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Documents' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open (break-glass)…' }));
+    fireEvent.input(await screen.findByLabelText(/BREAK-GLASS REASON/), {
+      target: { value: 'OPS-77: check the stamp the VLM flagged' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Review payload →' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Sign with passkey & open for 5 minutes/ }));
+    expect(await screen.findByTestId('no-link')).toBeTruthy();
+    expect(screen.queryByTestId('document-link')).toBeNull();
+    expect(optionsOf(calls)[0]?.payload).toEqual({
+      document_id: DOC,
+      reason: 'OPS-77: check the stamp the VLM flagged',
+    });
+    url = 'https://blob.example/doc?sig=1';
+    cleanup();
+    mount(`/m3/${STUDENT}`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Documents' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open (break-glass)…' }));
+    fireEvent.input(await screen.findByLabelText(/BREAK-GLASS REASON/), {
+      target: { value: 'OPS-77: check the stamp the VLM flagged' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Review payload →' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Sign with passkey & open for 5 minutes/ }));
+    const link = await screen.findByTestId('document-link');
+    expect(link.getAttribute('href')).toBe('https://blob.example/doc?sig=1');
+    expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+  });
+});
+
+describe('M5 portal health', () => {
+  it('shows the server counts and the unserved columns as not measured; a role without the read gets the 403 page', async () => {
+    stubApi(['PORTALS_HEALTH_READ'], (path) =>
+      path === '/api/v1/admin/portals/health'
+        ? Response.json({
+            portals: [
+              {
+                portal_type: 'UNI_ASSIST',
+                universities: 3,
+                active_applications: 5,
+                ready_to_submit: 1,
+                submitted: 2,
+                open_tickets: 1,
+              },
+            ],
+          })
+        : undefined,
+    );
+    mount('/m5');
+    const table = await screen.findByTestId('portals-table');
+    expect(within(table).getByText('UNI_ASSIST')).toBeTruthy();
+    expect(within(table).getAllByText('not measured')).toHaveLength(3);
+    cleanup();
+    vi.unstubAllGlobals();
+    stubApi(['TELEMETRY_READ'], () => undefined);
+    mount('/m5');
+    expect(await screen.findByTestId('forbidden')).toBeTruthy();
+  });
+});
