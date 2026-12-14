@@ -92,10 +92,13 @@ export const quoteCart = (rows: readonly MatchRow[]): Promise<CartQuote> =>
     { idempotencyKey: crypto.randomUUID() },
   );
 
+/** R4c N-U 4: an allow-list (contracts `ProfileView.status`): an unknown future status asks nothing until it is listed here. */
+const WITH_MATCHES: ReadonlySet<string> = new Set(['PROFILE_READY', 'ACTIVE_APPLICANT']);
+
 /**
  * Whether the applicant has matches to ask for: the server answers `GET /matches` 404 until a Stage 1 intake completed (profile status
  * PROFILE_READY or later). The views ask only then, so a student who has not done the intake causes no failing request (the guard of the
  * journeys counts every one); until then they show the designed "no matches yet" state.
  */
 export const hasMatches = (status: string | undefined): boolean =>
-  status !== undefined && status !== 'PROFILE_INCOMPLETE' && status !== 'INTAKE_IN_PROGRESS';
+  status !== undefined && WITH_MATCHES.has(status);

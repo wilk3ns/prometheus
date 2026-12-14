@@ -32,7 +32,7 @@ import {
 import { APPS_COPY, requirementName } from './copy';
 import { EssayReview } from './EssayReview';
 import { redeemNotice, startRedeem } from './redeem';
-import { abortableSleep, runUpload, xhrPut, type UploadDeps, type UploadState } from './upload';
+import { abortableSleep, resumeUpload, runUpload, xhrPut, type UploadDeps, type UploadState } from './upload';
 import './applications.css';
 
 /**
@@ -345,6 +345,10 @@ function ChecklistItem(props: {
   const pickButton = useRef<HTMLButtonElement>(null);
   const essayButton = useRef<HTMLButtonElement>(null);
   const baseId = `item-${app.id}-${line.id}`;
+  // R4c M-23: every run spends the consent it was given (the box remounts unticked under a new key after each run)
+  const [runs, setRuns] = useState(0);
+  // R4c N-U 2: focus goes back to the picker once it is rendered again (it is not in the DOM while the run is busy)
+  const refocus = useRef(false);
 
   useEffect(() => () => run.current?.abort(), []);
 
@@ -357,6 +361,11 @@ function ChecklistItem(props: {
   const done = line.status === 'VALIDATED' || line.status === 'WAIVED';
   const canUpload = !props.frozen && gate !== 'IN_PERSON' && line.status !== 'WAIVED';
   const gated = gate === 'ART9_CONSENT' && !consented;
+  useEffect(() => {
+    if (!refocus.current || upload.kind !== 'idle') return;
+    refocus.current = false;
+    pickButton.current?.focus();
+  }, [upload.kind]);
 
   const start = (file: File): void => {
     setRefusal(null);
@@ -367,15 +376,22 @@ function ChecklistItem(props: {
     }
     if (gated || busy || !canUpload) return;
     lastFile.current = file;
+    // R4c M-23: the consent is spent by this run; the next upload of the line asks for it again (gate state and box are one source)
+    if (gate === 'ART9_CONSENT') {
+      setConsentedIn(null);
+      setRuns((n) => n + 1);
+    }
+    follow((signal) =>
+      runUpload({ file, mime: check.mime, slotGroupId: line.slot_group_id }, uploadDeps, setUpload, signal),
+    );
+  };
+
+  /** Runs one upload (or its resumed second half) and re-reads the checklist on a verdict. */
+  const follow = (go: (signal: AbortSignal) => Promise<UploadState>): void => {
     run.current?.abort();
     const controller = new AbortController();
     run.current = controller;
-    void runUpload(
-      { file, mime: check.mime, slotGroupId: line.slot_group_id },
-      uploadDeps,
-      setUpload,
-      controller.signal,
-    ).then((final) => {
+    void go(controller.signal).then((final) => {
       if (controller.signal.aborted) {
         setUpload({ kind: 'idle' });
         return;
@@ -385,10 +401,21 @@ function ChecklistItem(props: {
     });
   };
 
+  /** R4c M-25: a failure after the PUT resumes that document (same confirm key / keep reading); before it, the file is sent again. */
+  const retry = (): void => {
+    if (upload.kind !== 'failed') return;
+    const resume = upload.resume;
+    if (resume !== undefined) {
+      follow((signal) => resumeUpload(resume, uploadDeps, setUpload, signal));
+      return;
+    }
+    if (lastFile.current !== null) start(lastFile.current);
+  };
+
   const cancel = (): void => {
     run.current?.abort();
+    refocus.current = true;
     setUpload({ kind: 'idle' });
-    pickButton.current?.focus();
   };
 
   const verdict = upload.kind === 'verdict' ? upload.document : null;
@@ -448,10 +475,10 @@ function ChecklistItem(props: {
       {/* live states of this upload */}
       <div class="app-check-live" role="status" aria-live="polite">
         {upload.kind === 'preparing' && <span data-copy-pending="apps-state">{copy.preparing}</span>}
+        {/* R4c N-U 1: the live line speaks in quarter steps; the bar below shows every percent without announcing it */}
         {upload.kind === 'uploading' && (
-          <span class="app-upload-progress" data-copy-pending="apps-state">
-            <span>{copy.uploadingPct(upload.percent)}</span>
-            <progress max={100} value={upload.percent} aria-label={name} />
+          <span data-copy-pending="apps-state">
+            {copy.uploadingPct(Math.floor(upload.percent / 25) * 25)}
           </span>
         )}
         {upload.kind === 'confirming' && <span data-copy-pending="apps-state">{copy.confirming}</span>}
@@ -488,17 +515,17 @@ function ChecklistItem(props: {
           )}
         </div>
       )}
+      {upload.kind === 'uploading' && (
+        <span class="app-upload-progress" aria-hidden="true">
+          <progress max={100} value={upload.percent} />
+        </span>
+      )}
+
       {failed !== null && upload.kind === 'failed' && (
         <div class="app-issue is-crimson" role="alert" data-copy-pending="apps-state">
           <strong>{copy.failedStep[upload.step]}</strong> {failed.body}{' '}
-          {lastFile.current !== null && (
-            <button
-              type="button"
-              class="text-action-btn"
-              onClick={() => {
-                if (lastFile.current !== null) start(lastFile.current);
-              }}
-            >
+          {(upload.resume !== undefined || lastFile.current !== null) && (
+            <button type="button" class="text-action-btn" id={`${baseId}-retry`} onClick={retry}>
               {copy.retry}
             </button>
           )}
@@ -515,13 +542,14 @@ function ChecklistItem(props: {
       )}
 
       {/* GDPR Art. 9: health data before arrival needs the explicit, never pre-ticked COPY-U1 consent before any byte is sent */}
-      {canUpload && gate === 'ART9_CONSENT' && !declined && !busy && line.status !== 'VALIDATED' && (
+      {/* R4c M-23: shown wherever the picker is (a validated health document is replaced through the same consent) */}
+      {canUpload && gate === 'ART9_CONSENT' && !declined && !busy && (
         <div class="app-art9" id={`${baseId}-art9`}>
           <p class="app-art9-title" data-copy-pending="apps-state">
             {copy.art9Title}
           </p>
           <ConsentRow
-            key={`${shown}:${line.id}`}
+            key={`${shown}:${line.id}:${String(runs)}`}
             rowId={`${baseId}-art9-row`}
             id={`${baseId}-art9-box`}
             variant="tinted"

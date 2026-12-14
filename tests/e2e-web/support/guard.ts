@@ -182,7 +182,9 @@ export const test = base.extend<
     };
     page.on('console', (message) => {
       if (message.type() !== 'error') return;
-      // the console line of a declared CSP refusal (the violation itself is matched, and consumed, below)
+      // the console line of a declared CSP refusal: EVERY console line naming a declared URL is swallowed, not just one (R4c N-U 3). That
+      // is deliberate and safe: the violation event itself is matched and consumed once per declaration below, and an unused declaration
+      // fails the test, so a console line can never stand in for a violation that did not happen
       if (declaredCsp(message.text())) return;
       const status = Number(HTTP_ERROR.exec(message.text())?.[1]);
       const resource = message.location().url;

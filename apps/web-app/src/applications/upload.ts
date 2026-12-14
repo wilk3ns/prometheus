@@ -1,5 +1,6 @@
 import { failureView } from '@prometheus/api-client';
 import type { FailureLike } from '@prometheus/ui-tokens/problem';
+import { VAULT_UPLOAD_ORIGIN } from '../config';
 import type { DocumentMime, DocumentView, UploadUrlResponse } from './api';
 
 /**
@@ -22,7 +23,24 @@ export type UploadState =
   | { readonly kind: 'confirming' }
   | { readonly kind: 'validating'; readonly documentId: string; readonly long: boolean }
   | { readonly kind: 'verdict'; readonly document: DocumentView }
-  | { readonly kind: 'failed'; readonly step: UploadStep; readonly failure: FailureLike };
+  | {
+      readonly kind: 'failed';
+      readonly step: UploadStep;
+      readonly failure: FailureLike;
+      /** Where a Retry resumes (R4c M-25): absent before the server owns a document (a full restart is then the retry). */
+      readonly resume?: Resume;
+    };
+
+/**
+ * A run that failed after its PUT: the document exists server-side. A Retry re-sends the SAME confirm (same document, hash and
+ * Idempotency-Key, so a confirm whose answer was lost is not repeated as a new one) or keeps reading its status; it never uploads again.
+ */
+export interface Resume {
+  readonly documentId: string;
+  readonly sha256: string;
+  readonly confirmKey: string;
+  readonly confirmed: boolean;
+}
 
 export interface UploadDeps {
   readonly requestUploadUrl: (
@@ -80,28 +98,78 @@ export async function runUpload(
     emit({ kind: 'uploading', percent: 0 });
     await deps.put(target, input.file, (percent) => emit({ kind: 'uploading', percent }), signal);
     if (signal.aborted) return { kind: 'idle' };
-    // from here on the server owns the document: the run is no longer cancellable
-    step = 'confirm';
-    emit({ kind: 'confirming' });
-    await deps.confirm(target.document_id, sha256, deps.newKey());
-    step = 'status';
-    const started = Date.now();
-    for (let read = 0; ; read += 1) {
-      const long = Date.now() - started > LONG_AFTER_MS;
-      emit({ kind: 'validating', documentId: target.document_id, long });
-      await deps.sleep(READS_MS[read] ?? 15_000, signal);
-      const document = await deps.read(target.document_id, signal);
-      if (!OPEN.has(document.validation_status)) return done({ kind: 'verdict', document });
-    }
+    // from here on the server owns the document: the run is no longer cancellable, and a retry resumes it (never a new upload)
+    return await resumeUpload(
+      { documentId: target.document_id, sha256, confirmKey: deps.newKey(), confirmed: false },
+      deps,
+      emit,
+      signal,
+    );
   } catch (error) {
     if (signal.aborted) return { kind: 'idle' };
     return done({ kind: 'failed', step, failure: asFailure(error) });
   }
 }
 
+/** Confirm (unless already confirmed) and read until the verdict: the second half of a run, and what a Retry after the PUT runs. */
+export async function resumeUpload(
+  resume: Resume,
+  deps: UploadDeps,
+  emit: (state: UploadState) => void,
+  signal: AbortSignal,
+): Promise<UploadState> {
+  const done = (state: UploadState): UploadState => {
+    if (!signal.aborted) emit(state);
+    return state;
+  };
+  let at = resume;
+  try {
+    if (!at.confirmed) {
+      emit({ kind: 'confirming' });
+      await deps.confirm(at.documentId, at.sha256, at.confirmKey);
+      at = { ...at, confirmed: true };
+    }
+    const started = Date.now();
+    for (let read = 0; ; read += 1) {
+      const long = Date.now() - started > LONG_AFTER_MS;
+      emit({ kind: 'validating', documentId: at.documentId, long });
+      await deps.sleep(READS_MS[read] ?? 15_000, signal);
+      const document = await deps.read(at.documentId, signal);
+      if (!OPEN.has(document.validation_status)) return done({ kind: 'verdict', document });
+    }
+  } catch (error) {
+    if (signal.aborted) return { kind: 'idle' };
+    return done({
+      kind: 'failed',
+      step: at.confirmed ? 'status' : 'confirm',
+      failure: asFailure(error),
+      resume: at,
+    });
+  }
+}
+
 /**
- * The browser PUT: XMLHttpRequest for upload progress, to the presigned URL only when it is an absolute http(s) URL, with exactly the
- * headers the server named, no credentials, abortable. A 2xx is success; anything else is an `UploadPutError`.
+ * R4c M-24: the presigned PUT goes only to the configured object-store origin, only as a `PUT`, and only over `https` (plain http only in
+ * the local-adapter build, whose configured origin is the local MinIO). Anything else is refused before a byte leaves.
+ */
+export function uploadTargetOk(
+  target: Pick<UploadUrlResponse, 'upload_url' | 'method'>,
+  origin: string | null,
+): URL | null {
+  if (origin === null || target.method !== 'PUT') return null;
+  let url: URL;
+  try {
+    url = new URL(target.upload_url);
+  } catch {
+    return null;
+  }
+  if (url.username !== '' || url.password !== '') return null;
+  return url.origin === origin && (url.protocol === 'https:' || origin.startsWith('http://')) ? url : null;
+}
+
+/**
+ * The browser PUT: XMLHttpRequest for upload progress, to the presigned URL only on the configured upload origin (`uploadTargetOk`), with
+ * exactly the headers the server named, no credentials, abortable. A 2xx is success; anything else is an `UploadPutError`.
  */
 export function xhrPut(
   target: UploadUrlResponse,
@@ -110,19 +178,13 @@ export function xhrPut(
   signal: AbortSignal,
 ): Promise<void> {
   return new Promise((resolve, reject) => {
-    let url: URL;
-    try {
-      url = new URL(target.upload_url);
-    } catch {
-      reject(new UploadPutError(0));
-      return;
-    }
-    if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    const url = uploadTargetOk(target, VAULT_UPLOAD_ORIGIN);
+    if (url === null) {
       reject(new UploadPutError(0));
       return;
     }
     const xhr = new XMLHttpRequest();
-    xhr.open(target.method, url.href);
+    xhr.open('PUT', url.href);
     xhr.withCredentials = false;
     for (const [name, value] of Object.entries(target.headers)) xhr.setRequestHeader(name, value);
     xhr.upload.onprogress = (event) => {

@@ -261,6 +261,74 @@ describe('upload protocol (runUpload over injected ports)', () => {
       ),
     ).rejects.toBeInstanceOf(UploadPutError);
   });
+  it('R4c M-24: the PUT goes only to the configured upload origin, only as PUT, https unless the build is local', async () => {
+    const { uploadTargetOk } = await import('../src/applications/upload');
+    const { uploadOriginOf } = await import('../src/config');
+    const origin = 'https://blob.example';
+    expect(uploadTargetOk(target, origin)?.href).toBe(target.upload_url);
+    // failing controls: a foreign host, a look-alike host, plain http against an https origin, another method, credentials, no origin
+    expect(uploadTargetOk({ ...target, upload_url: 'https://evil.example/q?sig=1' }, origin)).toBeNull();
+    expect(uploadTargetOk({ ...target, upload_url: 'https://blob.example.evil/q' }, origin)).toBeNull();
+    expect(uploadTargetOk({ ...target, upload_url: 'http://blob.example/q' }, origin)).toBeNull();
+    expect(uploadTargetOk({ ...target, method: 'POST' as never }, origin)).toBeNull();
+    expect(uploadTargetOk({ ...target, upload_url: 'https://u:p@blob.example/q' }, origin)).toBeNull();
+    expect(uploadTargetOk(target, null)).toBeNull();
+    // the configured origin: https in a deployable (prod) build, the local MinIO only in the local-adapter build
+    expect(uploadOriginOf('https://vault.example.eu', 'prod')).toBe('https://vault.example.eu');
+    expect(uploadOriginOf('http://vault.example.eu', 'prod')).toBeNull();
+    expect(uploadOriginOf(undefined, 'prod')).toBeNull();
+    expect(uploadOriginOf('https://vault.example.eu/path', 'prod')).toBeNull();
+    expect(uploadOriginOf(undefined, 'local')).toBe('http://localhost:9000');
+    expect(uploadOriginOf('http://localhost:9000', 'local')).toBe('http://localhost:9000');
+  });
+
+  it('R4c M-25: a failure after the PUT resumes that document (same confirm key; status keeps reading), never a new upload', async () => {
+    const { runUpload, resumeUpload } = await import('../src/applications/upload');
+    const input = { file: new Blob(['x']), mime: 'image/png' as const, slotGroupId: 's' };
+    let confirmFails = true;
+    const keys: string[] = [];
+    const lost = deps({
+      newKey: vi.fn(() => `idem-${String(keys.length + 1)}`),
+      confirm: vi.fn(async (_id: string, _sha: string, key: string) => {
+        keys.push(key);
+        if (confirmFails) throw new Error('network');
+      }),
+    });
+    const failed = await runUpload(input, lost.d, () => undefined, new AbortController().signal);
+    expect(failed).toMatchObject({
+      kind: 'failed',
+      step: 'confirm',
+      resume: { documentId: 'doc-1', confirmed: false },
+    });
+    if (failed.kind !== 'failed' || failed.resume === undefined) throw new Error('no resume point');
+    confirmFails = false;
+    const resumed = await resumeUpload(failed.resume, lost.d, () => undefined, new AbortController().signal);
+    expect(resumed.kind).toBe('verdict');
+    expect(lost.d.requestUploadUrl).toHaveBeenCalledOnce();
+    expect(lost.d.put).toHaveBeenCalledOnce();
+    expect(keys).toEqual(['idem-1', 'idem-1']); // the SAME Idempotency-Key on the re-sent confirm
+
+    // a status read that fails resumes reading only: no confirm, no upload
+    let readFails = true;
+    const reading = deps({
+      read: vi.fn(async () => {
+        if (readFails) throw new Error('network');
+        return view('VALIDATED');
+      }),
+    });
+    const atStatus = await runUpload(input, reading.d, () => undefined, new AbortController().signal);
+    expect(atStatus).toMatchObject({ kind: 'failed', step: 'status', resume: { confirmed: true } });
+    if (atStatus.kind !== 'failed' || atStatus.resume === undefined) throw new Error('no resume point');
+    readFails = false;
+    await resumeUpload(atStatus.resume, reading.d, () => undefined, new AbortController().signal);
+    expect(reading.d.confirm).toHaveBeenCalledOnce();
+    expect(reading.d.requestUploadUrl).toHaveBeenCalledOnce();
+    // control: a failure before the PUT carries no resume point (a Retry sends the file again)
+    const early = deps({ requestUploadUrl: vi.fn(async () => Promise.reject(new Error('network'))) });
+    const none = await runUpload(input, early.d, () => undefined, new AbortController().signal);
+    expect(none).toMatchObject({ kind: 'failed', step: 'url' });
+    expect((none as { resume?: unknown }).resume).toBeUndefined();
+  });
 });
 
 describe('#t= redeem', () => {
@@ -346,6 +414,32 @@ describe('rendered workspace', () => {
       mime: 'application/pdf',
     });
     await waitFor(() => expect(view.container.querySelector('.app-issue.is-crimson')).not.toBeNull());
+    // R4c M-23: the consent was spent by that run: the box is unticked again AND the picker is disabled again (one source)
+    const again = view.container.querySelector<HTMLInputElement>('input[data-consent]');
+    expect(again?.checked).toBe(false);
+    expect(view.container.querySelector<HTMLButtonElement>('button[id$="-pick"]')?.disabled).toBe(true);
+  });
+
+  it('R4c M-23: a validated health document is replaced through the same consent (Replace reachable, disabled until ticked)', async () => {
+    const validated = line('MEDICAL_CERTIFICATE', {
+      status: 'VALIDATED',
+      document: {
+        id: 'd-9',
+        mime: 'application/pdf',
+        size_bytes: 10,
+        sha256: null,
+        pades_present: false,
+        download_url: null,
+        download_expires_at: null,
+      },
+    });
+    const view = await renderView(application([validated], { MEDICAL_CERTIFICATE: 'SUBMISSION' }));
+    const box = view.container.querySelector<HTMLInputElement>('input[data-consent]');
+    const pick = view.container.querySelector<HTMLButtonElement>('button[id$="-pick"]');
+    expect(box).not.toBeNull();
+    expect(pick?.disabled).toBe(true);
+    fireEvent.click(box as HTMLInputElement);
+    await waitFor(() => expect(pick?.disabled).toBe(false));
   });
 
   it('health data on arrival: the COPY-U1 line and no upload control at all', async () => {
