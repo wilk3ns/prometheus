@@ -35,6 +35,7 @@ import {
   settle,
   unionBox,
 } from '../../support/mockup-compare.ts';
+import { api } from '../../../e2e/support/smoke-kit.ts';
 import { settlePaid } from '../../support/pay-seed.ts';
 
 type Locale = 'az' | 'ru' | 'en';
@@ -544,6 +545,47 @@ test('M-Q R-1 (main case): a self payment whose outcome the page does not know, 
   await settlePaid(created.payment_intent_client_secret);
   await expect(page.locator('#orderPaidPanel')).toBeVisible({ timeout: 45_000 });
   expect(mints).toEqual([]);
+});
+
+test('M-19 QUOTE_EXPIRED: the expired quote is refused by the real clock check, said as an expiry (not a price change), re-quoted with every confirmation asked again; no order, nothing confirmed', async ({
+  page,
+  expectHttpError,
+}) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await signIn(page, seedStudent(), 'en');
+  const firstQuote = page.waitForResponse(
+    (r) => new URL(r.url()).pathname === '/api/v1/cart/quote' && r.status() === 201,
+  );
+  await toCheckout(page, 'en', 2, expectHttpError);
+  const quote = (await (await firstQuote).json()) as { quote_id: string };
+  // the core's LOCAL-only dev route moves THIS quote's expiry into the past (a426761); the checkout's own clock check refuses it
+  const expired = await api('POST', `/api/v1/dev/quotes/${quote.quote_id}/expire`, {});
+  expect(expired.status).toBe(200);
+  const orders: number[] = [];
+  page.on('response', (r) => {
+    if (new URL(r.url()).pathname === '/api/v1/orders' && r.request().method() === 'POST')
+      orders.push(r.status());
+  });
+  const requoted = page.waitForResponse(
+    (r) => new URL(r.url()).pathname === '/api/v1/cart/quote' && r.status() === 201,
+  );
+  expectHttpError(409, '/api/v1/orders');
+  await page.locator(SERVICE_SCOPE).check();
+  await page.locator(IMMEDIATE).check();
+  await fillCard(page, '4242 4242 4242 4242');
+  await page.locator('#paySecurelyBtn').click();
+  const fresh = (await (await requoted).json()) as { quote_id: string };
+  expect(fresh.quote_id).not.toBe(quote.quote_id);
+  // said as an expiry, never as a price change, and never paid silently: every confirmation is asked again
+  await expect(
+    page.getByText('Your quote expired, so the figures were refreshed.', { exact: false }).first(),
+  ).toBeVisible();
+  await expect(page.getByText('The price of your shortlist has changed.', { exact: false })).toHaveCount(0);
+  await expect(page.locator(SERVICE_SCOPE)).not.toBeChecked();
+  await expect(page.locator(IMMEDIATE)).not.toBeChecked();
+  expect(orders).toEqual([409]);
+  await expect(page.locator('#orderPaidPanel')).toHaveCount(0);
 });
 
 const MOCKUP_AVAILABLE = VAULT !== undefined && existsSync(join(VAULT, 'mockup', 'dashboard.html'));
