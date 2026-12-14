@@ -10,6 +10,8 @@
  *    app. CSP `connect-src` blob entry). `https` in every deployable build; the local-adapter build defaults to the local MinIO.
  *  - `VITE_GOOGLE_CLIENT_ID`, `VITE_APPLE_CLIENT_ID`, `VITE_TURNSTILE_SITE_KEY`: public identifiers of the prod adapters.
  */
+import { uploadOriginOf } from './upload-origin';
+
 const siteOrigin = import.meta.env.VITE_PUBLIC_SITE_ORIGIN ?? 'https://prometheusedu.eu';
 if (!/^https?:\/\/[a-z0-9.-]+(:\d+)?$/.test(siteOrigin))
   throw new Error(`VITE_PUBLIC_SITE_ORIGIN must be a bare http(s) origin, got ${siteOrigin}`);
@@ -25,14 +27,6 @@ export const PAY_ORIGIN: string = ((apex: URL) => `${apex.protocol}//pay.${apex.
 
 export const VENDOR_ADAPTERS: 'prod' | 'local' =
   import.meta.env.VITE_VENDOR_ADAPTERS === 'local' ? 'local' : 'prod';
-
-/** R4c M-24: a bare origin, `https` unless the build is the local-adapter one; anything else (or nothing) is `null` and refuses every PUT. */
-export function uploadOriginOf(value: string | undefined, adapters: 'prod' | 'local'): string | null {
-  const raw = value ?? (adapters === 'local' ? 'http://localhost:9000' : undefined);
-  if (raw === undefined || !/^https?:\/\/[a-z0-9.-]+(:\d+)?$/.test(raw)) return null;
-  if (!raw.startsWith('https://') && adapters !== 'local') return null;
-  return raw;
-}
 
 /** The only origin an upload PUT may reach (`null`: none; uploads then fail closed as a transport refusal). */
 export const VAULT_UPLOAD_ORIGIN: string | null = uploadOriginOf(

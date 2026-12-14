@@ -263,7 +263,7 @@ describe('upload protocol (runUpload over injected ports)', () => {
   });
   it('R4c M-24: the PUT goes only to the configured upload origin, only as PUT, https unless the build is local', async () => {
     const { uploadTargetOk } = await import('../src/applications/upload');
-    const { uploadOriginOf } = await import('../src/config');
+    const { uploadOriginOf } = await import('../src/upload-origin');
     const origin = 'https://blob.example';
     expect(uploadTargetOk(target, origin)?.href).toBe(target.upload_url);
     // failing controls: a foreign host, a look-alike host, plain http against an https origin, another method, credentials, no origin
