@@ -6,7 +6,7 @@ import { StepUpModal, useDialogSubject } from '../../ui/actions';
 import { age, eur, int, shortId } from '../../ui/format';
 import styles from '../../ui/ops.module.css';
 import { OpsProblem } from '../../ui/problem';
-import { Loading, Note } from '../../ui/states';
+import { Loading, Note, TableScroll } from '../../ui/states';
 import { api } from '../../api';
 import { pendingRefundsQuery, type PendingRefund, type RefundApproved } from './money';
 
@@ -47,7 +47,7 @@ export function Refunds() {
       ) : queue.data.requests.length === 0 ? (
         <Note testId="refunds-empty">No refund waits for approval.</Note>
       ) : (
-        <div class="table-scroll">
+        <TableScroll label="Refund requests waiting for approval">
           <table class="swiss-table" data-testid="refunds-table">
             <caption class={styles.srOnly}>Refund requests waiting for approval</caption>
             <thead>
@@ -91,7 +91,7 @@ export function Refunds() {
               ))}
             </tbody>
           </table>
-        </div>
+        </TableScroll>
       )}
       {approve.subject === null ? null : (
         <ApproveModal

@@ -52,3 +52,21 @@ export function ProblemNote({ error, onRetry }: { readonly error: unknown; reado
     </div>
   );
 }
+
+/**
+ * The mockup's `.table-scroll` wrapper for a wide Swiss table: a keyboard user can scroll it (focusable, named region; axe
+ * scrollable-region-focusable) when the columns outgrow a 1024px canvas.
+ */
+export function TableScroll({
+  label,
+  children,
+}: {
+  readonly label: string;
+  readonly children: ComponentChildren;
+}) {
+  return (
+    <div class="table-scroll" tabIndex={0} role="region" aria-label={label}>
+      {children}
+    </div>
+  );
+}

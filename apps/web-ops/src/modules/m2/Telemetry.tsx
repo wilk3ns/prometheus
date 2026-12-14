@@ -9,7 +9,7 @@ import { int, usd, utc } from '../../ui/format';
 import styles from '../../ui/ops.module.css';
 import { Bar } from '../../ui/overlays';
 import { OpsProblem } from '../../ui/problem';
-import { Loading, Note, NotMeasured } from '../../ui/states';
+import { Loading, Note, NotMeasured, TableScroll } from '../../ui/states';
 import {
   BREAKER_NAMES,
   breakerBoardQuery,
@@ -168,7 +168,7 @@ function SubsystemTable({ answer }: { readonly answer: TelemetryAnswer }) {
   const statusOnly = answer.subsystems.some((s) => s.status !== undefined);
   const outcomeKeys = [...new Set(answer.subsystems.flatMap((s) => Object.keys(s.outcomes ?? {})))].sort();
   return (
-    <div class="table-scroll">
+    <TableScroll label="AI subsystems over the window">
       <table class="swiss-table swiss-table--compact" data-testid="subsystem-table">
         <caption class={styles.srOnly}>AI subsystems over the window</caption>
         <thead>
@@ -221,7 +221,7 @@ function SubsystemTable({ answer }: { readonly answer: TelemetryAnswer }) {
           ))}
         </tbody>
       </table>
-    </div>
+    </TableScroll>
   );
 }
 
@@ -259,7 +259,7 @@ function BreakerTable({
   const full = rows.some((b) => b.state !== undefined);
   return (
     <>
-      <div class="table-scroll">
+      <TableScroll label="Circuit breakers">
         <table class="swiss-table" data-testid="breaker-table">
           <caption class={styles.srOnly}>Circuit breakers</caption>
           <thead>
@@ -313,7 +313,7 @@ function BreakerTable({
             })}
           </tbody>
         </table>
-      </div>
+      </TableScroll>
       {clear.subject === null ? null : (
         <BreakerClearModal key={clear.key} open={clear.open} breaker={clear.subject} onClose={clear.hide} />
       )}
@@ -424,7 +424,7 @@ function FlagTable({
   const change = useDialogSubject<FlagRow>();
   return (
     <>
-      <div class="table-scroll">
+      <TableScroll label="Feature flags">
         <table class="swiss-table" data-testid="flag-table">
           <caption class={styles.srOnly}>Feature flags</caption>
           <thead>
@@ -464,7 +464,7 @@ function FlagTable({
             ))}
           </tbody>
         </table>
-      </div>
+      </TableScroll>
       {change.subject === null ? null : (
         <FlagModal key={change.key} open={change.open} flag={change.subject} onClose={change.hide} />
       )}

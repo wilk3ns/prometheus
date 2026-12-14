@@ -341,6 +341,58 @@ test('SUPER_ADMIN: Module 6 refund queue, and a manual refund request signed wit
   await expect(open).toBeFocused();
 });
 
+test('SUPER_ADMIN: Module 6 ledger: a promo minted by step-up, a channel spend entered, settlement and payouts read', async ({
+  page,
+  axe,
+  expectHttpError,
+}) => {
+  await addAuthenticator(page);
+  await enrolAdmin(page, 'SUPER_ADMIN', 'ledger');
+  await signIn(page, expectHttpError);
+  await page.goto(ops('/m6/promos'));
+  const code = `JRN-${RUN.toUpperCase()}`;
+  const mint = page.getByRole('button', { name: 'Mint code…' });
+  await mint.click();
+  const modal = page.getByRole('dialog', { name: 'Mint a promo code' });
+  await page.getByLabel('CODE (A–Z, 0–9, -)').fill(code);
+  await page.getByLabel(/BENEFICIARY REF/).fill('journey.partner');
+  await page.getByLabel('PARTNER BOUNTY (CENTS, OPTIONAL)').fill('1500');
+  await page.getByLabel(/MANDATORY AUDIT REASON/).fill('journey partner code');
+  await modal.getByRole('button', { name: 'Review payload →' }).click();
+  await expect(modal.getByTestId('signed-payload')).toContainText('1500 (€15.00)');
+  await modal.getByRole('button', { name: /^Sign with passkey & mint/ }).click();
+  await expect(modal).toBeHidden();
+  const row = page.getByTestId('promos-table').locator('tr', { hasText: code });
+  await expect(row).toContainText('IELTS_PARTNER');
+  await expect(row).toContainText('€15.00');
+  await gates(page, axe);
+
+  await page.getByRole('link', { name: 'Channel Spend' }).click();
+  await page.getByRole('button', { name: 'Enter spend…' }).click();
+  const spend = page.getByRole('dialog', { name: "Enter a day's channel spend" });
+  const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+  await page.getByLabel('DAY (UTC)').fill(yesterday);
+  await page.getByLabel('SPEND (USD)').fill('42.50');
+  await page.getByLabel(/CHANNEL/).fill('meta');
+  await page.getByLabel('UTM SOURCE').fill(`jrn${RUN}`);
+  await spend.getByRole('button', { name: 'Save spend →' }).click();
+  await expect(spend).toBeHidden();
+  await expect(page.getByTestId('spend-table').locator('tr', { hasText: `jrn${RUN}` })).toContainText(
+    '$42.50',
+  );
+  await gates(page, axe);
+
+  for (const [tab, ready] of [
+    ['Settlement', /settlement-(table|empty)/],
+    ['Payouts', /payouts-(table|empty)/],
+  ] as const) {
+    await page.getByRole('link', { name: tab }).click();
+    await expect(page.getByTestId(ready)).toBeVisible();
+    await gates(page, axe);
+  }
+  await expect(page.getByRole('button', { name: 'Campaigns' })).toBeDisabled();
+});
+
 test('mockup comparison @1440: header, rail and ribbon bands vs vault mockup/intelligence.html', async ({
   page,
   browser,

@@ -7,7 +7,7 @@ import { showToast } from '../../toast';
 import { Field, StepUpModal, describedBy, useDialogSubject } from '../../ui/actions';
 import { eur, isUuid, newId, parseEurToCents, shortId } from '../../ui/format';
 import styles from '../../ui/ops.module.css';
-import { Note } from '../../ui/states';
+import { Note, TableScroll } from '../../ui/states';
 import { staffReasonError } from '../m2/data';
 import {
   MANUAL_REFUND_REASON_CODES,
@@ -96,7 +96,7 @@ export function Orders() {
       {mine.length === 0 ? (
         <Note>No order action is part of your role.</Note>
       ) : (
-        <div class="table-scroll">
+        <TableScroll label="Actions on the order">
           <table class="swiss-table">
             <caption class={styles.srOnly}>Actions on the order</caption>
             <tbody>
@@ -117,7 +117,7 @@ export function Orders() {
               ))}
             </tbody>
           </table>
-        </div>
+        </TableScroll>
       )}
       {last === null ? null : (
         <div class="cohort-note-bar" role="status" data-testid="refund-answer">

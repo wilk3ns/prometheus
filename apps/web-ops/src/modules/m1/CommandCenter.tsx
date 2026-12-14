@@ -7,7 +7,7 @@ import { age, daysUntil, int, shortId, utc } from '../../ui/format';
 import styles from '../../ui/ops.module.css';
 import { Drawer } from '../../ui/overlays';
 import { OpsProblem } from '../../ui/problem';
-import { Loading, Note, NotMeasured } from '../../ui/states';
+import { Loading, Note, NotMeasured, TableScroll } from '../../ui/states';
 import {
   NOTE_CODE,
   TICKET_PRIORITIES,
@@ -222,7 +222,7 @@ export function CommandCenter() {
               {priority === 'ALL' ? '' : ` of priority ${priority}`} in your role&rsquo;s scope.
             </Note>
           ) : (
-            <div class="table-scroll">
+            <TableScroll label="Discrepancy tickets, most urgent first">
               <table class="swiss-table" data-testid="inbox-table">
                 <caption class={styles.srOnly}>Discrepancy tickets, most urgent first</caption>
                 <thead>
@@ -285,7 +285,7 @@ export function CommandCenter() {
                   })}
                 </tbody>
               </table>
-            </div>
+            </TableScroll>
           )}
         </section>
 
@@ -377,7 +377,7 @@ function TicketDetail({
           <div class="drawer-kpi-val mono">{int(t.roll_count)}</div>
         </div>
       </div>
-      <div class="table-scroll">
+      <TableScroll label="Ticket facts">
         <table class="swiss-table swiss-table--compact">
           <caption class={styles.srOnly}>Ticket facts</caption>
           <tbody>
@@ -410,7 +410,7 @@ function TicketDetail({
             ))}
           </tbody>
         </table>
-      </div>
+      </TableScroll>
       <div class="vlm-doc-preview">
         <div class="sub-block-head">
           <span class="mono muted-xs">TICKET SUMMARY &middot; IDS, COUNTS, REASON CODES ONLY</span>

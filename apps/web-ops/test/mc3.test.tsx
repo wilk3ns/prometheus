@@ -1,4 +1,9 @@
 import {
+  ChannelSpendInput,
+  PROMO_BOUNTY_MAX_CENTS as CONTRACT_BOUNTY,
+  PROMO_KINDS as CONTRACT_KINDS,
+  PromoCodeShape,
+  STEP_UP_ACTIONS,
   MANUAL_REFUND_MAX_CENTS as CONTRACT_MAX,
   MANUAL_REFUND_REASON_CODES as CONTRACT_CODES,
 } from '@prometheus/contracts';
@@ -7,6 +12,17 @@ import { RouterProvider, createMemoryHistory, createRouter } from '@tanstack/rea
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { firstArea, visibleAreas } from '../src/modules/m6/areas';
+import {
+  CHANNEL_SHAPE,
+  MAIL_TEMPLATES,
+  PROMO_BOUNTY_MAX_CENTS,
+  PROMO_CODE_SHAPE,
+  PROMO_KINDS,
+  SETTLEMENT_ACTIONS,
+  SETTLEMENT_NOTE_CODES,
+  SETTLEMENT_RESOLUTIONS,
+  UTM_SHAPE,
+} from '../src/modules/m6/ledger-data';
 import {
   MANUAL_REFUND_MAX_CENTS,
   MANUAL_REFUND_REASON_CODES,
@@ -101,6 +117,31 @@ describe('M6 model', () => {
   it('the bundle copies of the money caps are the contracts', () => {
     expect(MANUAL_REFUND_MAX_CENTS).toBe(CONTRACT_MAX);
     expect([...MANUAL_REFUND_REASON_CODES]).toEqual([...CONTRACT_CODES]);
+  });
+
+  it('the bundle copies of the ledger rules are the contracts', () => {
+    expect([...PROMO_KINDS]).toEqual([...CONTRACT_KINDS]);
+    expect(PROMO_BOUNTY_MAX_CENTS).toBe(CONTRACT_BOUNTY);
+    expect(PROMO_CODE_SHAPE.source).toBe(PromoCodeShape.source);
+    const settle = STEP_UP_ACTIONS.SETTLEMENT_RESOLVE.payload.shape;
+    expect([...SETTLEMENT_ACTIONS]).toEqual(settle.action.options);
+    expect([...SETTLEMENT_NOTE_CODES]).toEqual(settle.note_code.options);
+    expect([...SETTLEMENT_RESOLUTIONS]).toEqual(settle.resolution.unwrap().options);
+    expect([...MAIL_TEMPLATES]).toEqual(STEP_UP_ACTIONS.OPS_MAIL_RESEND.payload.shape.template.options);
+    for (const [channel, utm, ok] of [
+      ['meta', 'ig.story', true],
+      ['Meta', 'ig', false],
+      ['m', 'ig', false],
+    ] as const) {
+      const parsed = ChannelSpendInput.safeParse({
+        day: '2026-12-01',
+        channel,
+        utm_source: utm,
+        spend_usd_micros: 1,
+      }).success;
+      expect(parsed).toBe(ok);
+      expect(CHANNEL_SHAPE.test(channel) && channel.length >= 2 && UTM_SHAPE.test(utm)).toBe(ok);
+    }
   });
 
   it('the refund amount rule: 1..100000 cents', () => {
@@ -249,5 +290,83 @@ describe('order actions', () => {
     expect(screen.queryByRole('button', { name: 'Release sibling hold…' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Redact order PII…' })).toBeNull();
     expect(screen.queryByRole('link', { name: 'Refund Approvals' })).toBeNull();
+  });
+});
+
+describe('promo mint and settlement payloads', () => {
+  it('an empty bounty is OMITTED from the signed payload, never sent as null', async () => {
+    const calls = stubApi(
+      { role: 'OPS_MANAGER', capabilities: ['REFUND_LEDGER_READ', 'PROMO_MINT'] },
+      (path, method) => {
+        if (path.startsWith('/api/v1/admin/promos?')) return Response.json({ promos: [] });
+        if (method === 'POST')
+          return Response.json({ code: 'IELTS-BAKU-1', kind: 'IELTS_PARTNER' }, { status: 201 });
+        return undefined;
+      },
+    );
+    mount('/m6/promos');
+    fireEvent.click(await screen.findByRole('button', { name: 'Mint code…' }));
+    fireEvent.input(screen.getByLabelText('CODE (A–Z, 0–9, -)'), { target: { value: 'ielts-baku-1' } });
+    fireEvent.input(screen.getByLabelText(/BENEFICIARY REF/), { target: { value: 'partner.baku01' } });
+    fireEvent.input(screen.getByLabelText(/MANDATORY AUDIT REASON/), { target: { value: 'new partner' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Review payload →' }));
+    expect((await screen.findByTestId('signed-payload')).textContent).not.toContain('partner_bounty_cents');
+    fireEvent.click(screen.getByRole('button', { name: /Sign with passkey & mint/ }));
+    await waitFor(() =>
+      expect(calls.some((c) => c.method === 'POST' && c.path === '/api/v1/admin/promos')).toBe(true),
+    );
+    expect(optionsOf(calls)?.payload).toEqual({
+      code: 'IELTS-BAKU-1',
+      kind: 'IELTS_PARTNER',
+      beneficiary_ref: 'partner.baku01',
+      reason: 'new partner',
+    });
+    expect(STEP_UP_ACTIONS.PROMO_MINT.payload.safeParse(optionsOf(calls)?.payload).success).toBe(true);
+  });
+
+  it('a settlement claim sends nulls for the empty references and passes the contract schema', async () => {
+    const OB = 'e0000000-0000-4000-8000-000000000001';
+    const row = {
+      id: OB,
+      kind: 'MANUAL_PAYOUT',
+      status: 'NEEDS_HUMAN',
+      order_id: null,
+      amount_eur_cents: 4900,
+      reason_code: 'REFUND_FAILED',
+      attempts: 3,
+      ops_resolution: null,
+      dispute_status: null,
+      last_error: null,
+      created_at: '2026-12-14T00:00:00Z',
+      updated_at: '2026-12-14T00:00:00Z',
+    };
+    const calls = stubApi(
+      { role: 'OPS_MANAGER', capabilities: ['REFUND_LEDGER_READ', 'SETTLEMENT_RESOLVE'] },
+      (path, method) => {
+        if (path.startsWith('/api/v1/admin/settlement-obligations?'))
+          return Response.json({ scope: 'NEEDS_HUMAN', obligations: [row] });
+        if (method === 'POST')
+          return Response.json({ obligation_id: OB, action: 'CLAIM', credits_released: false });
+        return undefined;
+      },
+    );
+    mount('/m6/settlement');
+    fireEvent.click(
+      within(await screen.findByTestId('settlement-table')).getByRole('button', { name: /^Resolve…/ }),
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Review payload →' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Sign with passkey & resolve/ }));
+    await waitFor(() => expect(calls.some((c) => c.path.endsWith('/resolve'))).toBe(true));
+    const payload = optionsOf(calls)?.payload;
+    expect(payload).toEqual({
+      obligation_id: OB,
+      action: 'CLAIM',
+      resolution: null,
+      external_ref: null,
+      note_code: 'CLAIM_FOR_WIRE_EXECUTION',
+      ticket_ref: null,
+      payee_verified_same_as_payer: false,
+    });
+    expect(STEP_UP_ACTIONS.SETTLEMENT_RESOLVE.payload.safeParse(payload).success).toBe(true);
   });
 });
