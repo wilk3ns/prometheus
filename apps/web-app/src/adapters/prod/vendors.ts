@@ -229,12 +229,10 @@ export function prodVendors(): VendorAdapters {
         );
       },
     },
-    // WIRING HELD (M-B2 hand-back, UPSTREAM): ./voice.ts wraps @elevenlabs/client, whose bundled livekit-client inlines `loglevel` with
-    // localStorage / document.cookie persistence code. At runtime the SDK only READS it (the write path needs setLogLevel, which the
-    // ElevenLabs SDK never calls), but the zero-storage gate (scripts/fitness/web-surfaces.mjs `client-storage`, builder's lane) refuses
-    // the code in a production bundle. Until that is ruled (allow-list the vendor chunk by signature, or another route), a production
-    // build has no voice: the intake treats it as voice unavailable and offers silent chat (the designed fallback). Once ruled:
-    //   voice: () => import('./voice').then((m) => m.prodVoice),
-    voice: () => Promise.reject(new VendorStepError('unavailable')),
+    // ADR-S-T7-24 (fallback, builder e8e6b52 + cd29a0a): the web-surfaces gate exempts, in the voice chunk only and once each, livekit's
+    // inlined loglevel persist/read/clear, its cookieStore existence check and the SDK's pinned libsamplerate URL (never fetched on the
+    // WebRTC path). No code here calls setLogLevel; the runtime guard (tests/e2e-web/specs/probes/voice-storage.spec.ts) proves the
+    // origin's storage and cookies stay unchanged with the real adapter loaded, with a failing control.
+    voice: () => import('./voice').then((m) => m.prodVoice),
   };
 }

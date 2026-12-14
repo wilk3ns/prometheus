@@ -4,7 +4,17 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { FIGURE, unclassifiedFigures } from '../../../apps/web-public/src/mockup/figures.ts';
+import {
+  FIGURE,
+  recordedFigures,
+  unclassifiedFigures as scan,
+  type ScanOptions,
+} from '../../../apps/web-public/src/mockup/figures.ts';
+import { SEED_BETA_QUOTES, priceTexts } from '../../../apps/web-public/src/scripts/prices.ts';
+
+const RECORDED = recordedFigures(priceTexts(SEED_BETA_QUOTES));
+const unclassifiedFigures = (html: string, options: Partial<ScanOptions> = {}): string[] =>
+  scan(html, { recorded: RECORDED, ...options });
 
 const DIST = join(import.meta.dirname, '../../../apps/web-public/dist/client');
 const pages = (dir: string): string[] =>
