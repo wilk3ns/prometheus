@@ -149,7 +149,7 @@ export class KyselyEconomicsReader implements EconomicsReadPort {
          FROM ops.admin_audit_log
         WHERE ${beforeId === undefined ? sql`true` : sql`id < ${beforeId}`}
           AND ${actions === 'ALL' ? sql`true` : sql`action = ANY (${[...actions]}::text[])`}
-        ORDER BY id DESC LIMIT ${limit}`.execute(toKysely(tx));
+        ORDER BY ops.admin_audit_log.id DESC LIMIT ${limit}`.execute(toKysely(tx));
     return rows.map((r) => ({
       id: Number(r.id),
       eventUuid: r.event_uuid,

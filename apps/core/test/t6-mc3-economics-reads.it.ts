@@ -179,6 +179,24 @@ describe('[T6-M-C3][M2/M6] GET /breakers, /telemetry/ai, /payouts, /audit-log', 
   const lowestId = (body: Record<string, unknown>): number =>
     Math.min(...(body['entries'] as { id: number }[]).map((e) => e.id));
 
+  it('[ORDER] GET /audit-log is newest-first by the NUMERIC id: a log whose ids cross a digit boundary (999 -> 1000, the full-run state) still lists the highest id first (control: a text sort would put 9... first)', async () => {
+    // two rows whose ids differ in digit count, far above the sequence: a lexicographic ORDER BY (the output column `id::text` shadowing the bigint) lists 9000000000 BEFORE 10000000001
+    const low = 9_000_000_000;
+    const high = 10_000_000_001;
+    const row = (id: number): string =>
+      `INSERT INTO ops.admin_audit_log (id, event_uuid, admin_role, action, target_type, target_id, reason, ip_hmac)
+        VALUES (${id}, '${randomUUID()}', 'OPS_MANAGER', 'PROMO_MINT', 'APPLICANT', '${tag}-order-${id}', 'order control', '${'b'.repeat(64)}')`;
+    adminCleanupTx([row(low), row(high)]);
+    try {
+      const res = await get('OPS_MANAGER', '/api/v1/admin/audit-log?limit=5');
+      const ids = (res.body['entries'] as { id: number }[]).map((e) => e.id);
+      expect(ids.slice(0, 2)).toEqual([high, low]);
+      expect(ids).toEqual([...ids].sort((a, b) => b - a));
+    } finally {
+      adminCleanupTx([`DELETE FROM ops.admin_audit_log WHERE id IN (${low}, ${high})`]);
+    }
+  });
+
   it('[H-1] GET /audit-log: FINANCE_ANALYST reads the money actions and NOTHING else (the settlement steps are proved through the real route in t6-mc3-finance-audit-scope.it) (a break-glass row and its reason are absent), SUPER_ADMIN and OPS_MANAGER read all; a Wiki editor or Student Support who is granted the capability reads no row', async () => {
     const secret = `${tag} break glass reason`;
     adminCleanupTx([
