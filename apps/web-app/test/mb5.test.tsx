@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/require-await -- the stubs mirror the async API functions they replace */
 import { ApiProblemError } from '@prometheus/api-client';
-import { copyString } from '@prometheus/copy/strings';
+import { ENTRIES, copyString } from '@prometheus/copy/strings';
 import { QueryClient, QueryClientProvider } from '@tanstack/preact-query';
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/preact';
 import type { ComponentChildren } from 'preact';
@@ -272,7 +272,18 @@ describe('Applications: Scenario A preview, Stage 6, outcome, Stage 8', () => {
     fireEvent.click(box);
     fireEvent.click($(view.container, '#stage-app-1-submitted') as HTMLElement);
     await waitFor(() => expect(posts(/mark-submitted$/)).toHaveLength(1));
-    expect(posts(/mark-submitted$/)[0]?.body).toEqual({ external_application_ref: 'WUT-2027-1' });
+    // ENG-T7 M-Q 6b: the ticked statement travels bound to the text shown (control: its hash is of THAT language's text)
+    expect(posts(/mark-submitted$/)[0]?.body).toEqual({
+      confirmation: {
+        copy_key: 'stage6.pack.confirm_submitted_checkbox',
+        copy_sha256: ENTRIES['stage6.pack.confirm_submitted_checkbox']?.sha256.en,
+        locale: 'en',
+      },
+      external_application_ref: 'WUT-2027-1',
+    });
+    expect(ENTRIES['stage6.pack.confirm_submitted_checkbox']?.sha256.en).not.toBe(
+      ENTRIES['stage6.pack.confirm_submitted_checkbox']?.sha256.az,
+    );
     expect((posts(/mark-submitted$/)[0]?.options as { idempotencyKey?: string }).idempotencyKey).toMatch(
       /^[0-9a-f-]{36}$/,
     );

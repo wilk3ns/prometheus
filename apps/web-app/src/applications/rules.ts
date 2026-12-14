@@ -1,37 +1,10 @@
 import type { CopyKey } from '@prometheus/copy/strings';
 
 /**
- * The two server decisions the workspace mirrors (no imports beyond a type: tests/e2e-web/fitness/vault-client-parity.test.ts loads this
- * file next to apps/core and proves the twins agree).
+ * The server decision the workspace mirrors (no imports beyond a type: tests/e2e-web/fitness/vault-client-parity.test.ts loads this
+ * file next to apps/core and proves the twins agree). The Art. 9 classification is NOT mirrored any more: each checklist line carries
+ * the server's own `handling` (ENG-T7 M-Q B).
  */
-
-/**
- * Health data under GDPR Art. 9, as the server's requirement registry classifies it (apps/core `requirements/registry.ts` HEALTH_ART9 rows,
- * and an unknown code carrying a health token). CONTRACT_GAP: the checklist answer does not say how a line is handled, so the client keeps
- * this mirror (a fitness test pins it to the registry); it errs toward asking for consent.
- */
-const HEALTH_CODES: ReadonlySet<string> = new Set([
-  'OCCUPATIONAL_MEDICAL_EXAM',
-  'MEDICAL_CERTIFICATE',
-  'VACCINATION_RECORD',
-  'DISABILITY_CERT',
-]);
-export const HEALTH_TOKENS: readonly string[] = [
-  'MEDICAL',
-  'HEALTH',
-  'VACCINATION',
-  'VACCINE',
-  'HIV',
-  'TB',
-  'TUBERCULOSIS',
-  'DISABILITY',
-];
-
-export function isHealthLike(code: string): boolean {
-  return HEALTH_CODES.has(code) || code.split('_').some((token) => HEALTH_TOKENS.includes(token));
-}
-
-export const healthCodes = (): readonly string[] => [...HEALTH_CODES];
 
 /**
  * The COPY-U1 `doc.issue.*` text of a vault reason code: exactly the document pairs of apps/core `reason-label.ts` (what the e-mail /

@@ -17,8 +17,11 @@ import {
   requestUploadUrl,
   type Application,
   type ChecklistLine,
+  type LatestDocument,
+  type ValidationStatus,
 } from './api';
 import {
+  art9ConsentFor,
   byPhase,
   checkFile,
   isEssay,
@@ -236,8 +239,9 @@ function ApplicationCard(props: {
   const copy = APPS_COPY[shown];
   const app = props.app;
   const titleId = `app-${app.id}-title`;
-  const university = props.match?.university_name_en ?? app.program_id;
-  const program = props.match?.program_name_en ?? null;
+  // the names the server returns with the application (ENG-T7 M-Q B), not a match row the student may no longer have
+  const university = app.university_name;
+  const program: string | null = app.program_name;
   const deadline = app.official_deadline_at ?? props.match?.app_window_close_at ?? null;
   const resolving = RESOLVING.has(app.status);
   const frozen = FROZEN.has(app.status) || app.swap_locked_at !== null;
@@ -368,7 +372,17 @@ function tagOf(
   line: ChecklistLine,
   upload: UploadState,
   inPerson: boolean,
+  restored: LatestDocument | null,
 ): { readonly cls: string; readonly text: string } {
+  // after a reload the server's latest document of the line speaks for a run this tab no longer holds (ENG-T7 M-Q B)
+  if (
+    restored !== null &&
+    (restored.validation_status === 'PENDING' || restored.validation_status === 'VALIDATING')
+  )
+    return { cls: 'mono-tag-cobalt', text: copy.tag.checking };
+  if (restored?.validation_status === 'REJECTED') return { cls: 'mono-tag-crimson', text: copy.tag.rejected };
+  if (restored?.validation_status === 'NEEDS_HUMAN_GLANCE')
+    return { cls: 'mono-tag-amber', text: copy.tag.glance };
   if (upload.kind === 'preparing' || upload.kind === 'uploading')
     return { cls: 'mono-tag-cobalt', text: copy.tag.uploading };
   if (upload.kind === 'confirming' || upload.kind === 'validating')
@@ -397,7 +411,7 @@ function ChecklistItem(props: {
   const queryClient = useQueryClient();
   const { app, line } = props;
   const name = requirementName(shown, line.requirement_code);
-  const gate = uploadGateOf(app, line);
+  const gate = uploadGateOf(line);
   const [upload, setUpload] = useState<UploadState>({ kind: 'idle' });
   const [refusal, setRefusal] = useState<'TYPE' | 'SIZE' | 'EMPTY' | null>(null);
   // the language the Art. 9 consent was given in: the consent binds the text shown, so a language switch asks again (the row remounts
@@ -449,8 +463,21 @@ function ChecklistItem(props: {
       setConsentedIn(null);
       setRuns((n) => n + 1);
     }
+    // R4c H-3: a HEALTH line's upload-url carries the consent ticked for the text shown, in the language shown (the server refuses
+    // a HEALTH upload without it, and a hash that is not of that text)
+    const art9Consent = gate === 'ART9_CONSENT' ? art9ConsentFor(shown) : undefined;
     follow((signal) =>
-      runUpload({ file, mime: check.mime, slotGroupId: line.slot_group_id }, uploadDeps, setUpload, signal),
+      runUpload(
+        {
+          file,
+          mime: check.mime,
+          slotGroupId: line.slot_group_id,
+          ...(art9Consent === undefined ? {} : { art9Consent }),
+        },
+        uploadDeps,
+        setUpload,
+        signal,
+      ),
     );
   };
 
@@ -486,12 +513,21 @@ function ChecklistItem(props: {
     setUpload({ kind: 'idle' });
   };
 
-  const verdict = upload.kind === 'verdict' ? upload.document : null;
+  // the verdict of this tab's run, else (idle, line not yet done) the server's latest document of the line: a rejected or pending
+  // document survives a reload (ENG-T7 M-Q B `latest_document`)
+  const restored =
+    upload.kind === 'idle' && line.status !== 'VALIDATED' && line.status !== 'WAIVED'
+      ? line.latest_document
+      : null;
+  const verdict: {
+    readonly validation_status: ValidationStatus;
+    readonly reason_codes: readonly string[];
+  } | null = upload.kind === 'verdict' ? upload.document : restored;
   const issues = verdict?.validation_status === 'REJECTED' ? issueKeys(verdict.reason_codes) : null;
   const glanceKeys =
     verdict?.validation_status === 'NEEDS_HUMAN_GLANCE' ? issueKeys(verdict.reason_codes).keys : [];
   const failed = upload.kind === 'failed' ? failureText(upload.failure) : null;
-  const tag = tagOf(copy, line, upload, gate === 'IN_PERSON');
+  const tag = tagOf(copy, line, upload, gate === 'IN_PERSON', restored);
   const essayDocument =
     isEssay(line.requirement_code) && line.status === 'VALIDATED' && line.document !== null
       ? line.document

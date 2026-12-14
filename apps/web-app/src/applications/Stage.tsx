@@ -17,6 +17,7 @@ import {
   declineCorrection,
   listCorrections,
   markSubmitted,
+  submitConfirmationFor,
   openCorrection,
   reportDecision,
   setPortalReminders,
@@ -161,9 +162,11 @@ function Ready(props: { readonly app: Application; readonly onSwap: (() => void)
     setMarking(true);
     setError(null);
     const ref = reference.trim();
+    // the statement ticked in the language shown travels with the request (ENG-T7 M-Q 6b): the server records exactly that text
+    const confirmation = submitConfirmationFor(shown);
     markSubmitted(
       app.id,
-      ref === '' ? {} : { external_application_ref: ref },
+      ref === '' ? { confirmation } : { confirmation, external_application_ref: ref },
       keyFor(`${app.id}:submitted`),
     ).then(
       () => void queryClient.invalidateQueries({ queryKey: APPS() }),

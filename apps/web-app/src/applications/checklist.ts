@@ -1,8 +1,9 @@
-import type { CopyKey } from '@prometheus/copy/strings';
-import type { Application, ChecklistLine, DocumentMime, DocumentPhase } from './api';
-import { isHealthLike, issueKeyOf } from './rules';
+import { ENTRIES, type CopyKey } from '@prometheus/copy/strings';
+import type { UiLocale } from '@prometheus/ui-tokens/locale';
+import type { Application, Art9Consent, ChecklistLine, DocumentMime, DocumentPhase } from './api';
+import { issueKeyOf } from './rules';
 
-export { HEALTH_TOKENS, isHealthLike, issueKeyOf } from './rules';
+export { issueKeyOf } from './rules';
 
 /**
  * Pure rules of the workspace (no I/O): which phase a checklist line belongs to, which lines are health data (the Art. 9 gate), how a
@@ -16,17 +17,6 @@ export const UPLOAD_MIMES: readonly DocumentMime[] = ['application/pdf', 'image/
 
 export const PHASES: readonly DocumentPhase[] = ['SUBMISSION', 'POST_ADMISSION', 'ON_ARRIVAL'];
 
-/**
- * The phase of a line, from the compiled blueprint the server returned with the application: the program's documents first, then the
- * minor consent forms (the order `checklistFor` builds the checklist in). A code the blueprint does not name is SUBMISSION (it fails
- * closed: shown with the documents that gate submission). CONTRACT_GAP: the line's own `phase` column is not in the answer.
- */
-export function phaseOf(app: Pick<Application, 'blueprint'>, code: string): DocumentPhase {
-  const doc = app.blueprint?.documents?.find((d) => d.requirement_code === code);
-  if (doc !== undefined) return doc.phase;
-  return app.blueprint?.minor_consents?.find((c) => c.code === code)?.phase ?? 'SUBMISSION';
-}
-
 /** How a line's upload is offered. */
 export type UploadGate =
   /** health data presented in person on arrival: never uploaded (`vault.health.on_arrival_no_upload`, the server refuses it too) */
@@ -35,12 +25,13 @@ export type UploadGate =
   | 'ART9_CONSENT'
   | 'OPEN';
 
-export function uploadGateOf(
-  app: Pick<Application, 'blueprint'>,
-  line: Pick<ChecklistLine, 'requirement_code'>,
-): UploadGate {
-  if (!isHealthLike(line.requirement_code)) return 'OPEN';
-  return phaseOf(app, line.requirement_code) === 'ON_ARRIVAL' ? 'IN_PERSON' : 'ART9_CONSENT';
+/**
+ * The gate of a line from the SERVER's classification (`handling`, ENG-T7 M-Q B / R4c H-3): the client keeps no health mirror. HEALTH asks
+ * for the un-prechecked Art. 9 consent, which the upload-url request then carries (the server refuses a HEALTH upload without it).
+ */
+export function uploadGateOf(line: Pick<ChecklistLine, 'handling'>): UploadGate {
+  if (line.handling === 'IN_PERSON') return 'IN_PERSON';
+  return line.handling === 'HEALTH' ? 'ART9_CONSENT' : 'OPEN';
 }
 
 /** The distinct COPY-U1 issue texts of a verdict, in the server's order. */
@@ -76,15 +67,13 @@ export function byPhase(
 ): ReadonlyArray<{ readonly phase: DocumentPhase; readonly lines: readonly ChecklistLine[] }> {
   return PHASES.map((phase) => ({
     phase,
-    lines: app.checklist.filter((l) => phaseOf(app, l.requirement_code) === phase),
+    lines: app.checklist.filter((l) => l.phase === phase),
   })).filter((g) => g.lines.length > 0);
 }
 
 /** Counts the header states: how many mandatory SUBMISSION lines are done (validated or waived) of how many. */
 export function submissionProgress(app: Application): { readonly done: number; readonly total: number } {
-  const gating = app.checklist.filter(
-    (l) => l.is_mandatory && phaseOf(app, l.requirement_code) === 'SUBMISSION',
-  );
+  const gating = app.checklist.filter((l) => l.is_mandatory && l.phase === 'SUBMISSION');
   return {
     done: gating.filter((l) => l.status === 'VALIDATED' || l.status === 'WAIVED').length,
     total: gating.length,
@@ -115,4 +104,15 @@ export function timelineIndex(status: string): number {
 export async function sha256Hex(file: Blob): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * The Art. 9 consent of a HEALTH upload (R4c H-3): the COPY-U1 key, the SHA-256 of its text in the language it was shown and ticked in,
+ * and that language; the server re-derives the hash from `@prometheus/copy` and refuses a mismatch (422 CONSENT_INVALID).
+ */
+export function art9ConsentFor(shown: UiLocale): Art9Consent {
+  const key = 'vault.consent.art9_health_upload';
+  const entry = ENTRIES[key];
+  if (entry === undefined) throw new Error(`unknown copy key ${key}`);
+  return { copy_key: key, copy_sha256: entry.sha256[shown], locale: shown };
 }

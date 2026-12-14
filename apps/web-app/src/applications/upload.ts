@@ -1,7 +1,7 @@
 import { failureView } from '@prometheus/api-client';
 import type { FailureLike } from '@prometheus/ui-tokens/problem';
 import { VAULT_UPLOAD_ORIGIN } from '../config';
-import type { DocumentMime, DocumentView, UploadUrlResponse } from './api';
+import type { Art9Consent, DocumentMime, DocumentView, UploadUrlResponse } from './api';
 
 /**
  * One upload of one picked file into one checklist slot, exactly the vault protocol (apps/core `DocumentService`, ENG-T5 5.2):
@@ -44,7 +44,12 @@ export interface Resume {
 
 export interface UploadDeps {
   readonly requestUploadUrl: (
-    body: { readonly slot_group_id: string; readonly size_bytes: number; readonly mime: DocumentMime },
+    body: {
+      readonly slot_group_id: string;
+      readonly size_bytes: number;
+      readonly mime: DocumentMime;
+      readonly art9_consent?: Art9Consent;
+    },
     signal: AbortSignal,
   ) => Promise<UploadUrlResponse>;
   readonly hash: (file: Blob) => Promise<string>;
@@ -77,7 +82,13 @@ const asFailure = (error: unknown): FailureLike =>
   error instanceof UploadPutError ? { kind: 'network' } : failureView(error);
 
 export async function runUpload(
-  input: { readonly file: Blob; readonly mime: DocumentMime; readonly slotGroupId: string },
+  input: {
+    readonly file: Blob;
+    readonly mime: DocumentMime;
+    readonly slotGroupId: string;
+    /** Only for a HEALTH line (R4c H-3). */
+    readonly art9Consent?: Art9Consent;
+  },
   deps: UploadDeps,
   emit: (state: UploadState) => void,
   signal: AbortSignal,
@@ -90,7 +101,12 @@ export async function runUpload(
   try {
     emit({ kind: 'preparing' });
     const target = await deps.requestUploadUrl(
-      { slot_group_id: input.slotGroupId, size_bytes: input.file.size, mime: input.mime },
+      {
+        slot_group_id: input.slotGroupId,
+        size_bytes: input.file.size,
+        mime: input.mime,
+        ...(input.art9Consent === undefined ? {} : { art9_consent: input.art9Consent }),
+      },
       signal,
     );
     const sha256 = await deps.hash(input.file);

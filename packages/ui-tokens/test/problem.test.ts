@@ -54,9 +54,17 @@ const CODES: readonly ErrorCode[] = [
   'STALE_SNAPSHOT',
   'REFUND_AWAITING_APPROVAL',
   'BREAK_GLASS_REQUIRED',
+  'ART9_CONSENT_REQUIRED',
+  'SUBMISSION_CONFIRMATION_REQUIRED',
 ];
 
 describe('RFC 9457 -> localized message', () => {
+  it('ENG-T7 M-Q: a missing Art. 9 consent or submission confirmation reads as a missing step, not by its 422 status (control)', () => {
+    for (const code of ['ART9_CONSENT_REQUIRED', 'SUBMISSION_CONFIRMATION_REQUIRED'] as const)
+      expect(problemMessage({ status: 422, code }, 'en')?.kind).toBe('incomplete');
+    expect(problemMessage({ status: 422 }, 'en')?.kind).not.toBe('incomplete');
+  });
+
   it.each(UI_LOCALES)(
     'has a non-empty title and body for every kind in %s (regulated bodies come from copy)',
     (locale) => {

@@ -56,6 +56,9 @@ const BY_CODE: Readonly<Partial<Record<ErrorCode, ProblemKind>>> = {
   EU_RESIDENCY_NOT_SUPPORTED: 'regulated',
   MINOR_NOTICE_ACK_REQUIRED: 'regulated',
   CONSENT_INVALID: 'incomplete',
+  // ENG-T7 M-Q: the Art. 9 consent of a health upload and the Stage 6 submission confirmation are required steps of the page
+  ART9_CONSENT_REQUIRED: 'incomplete',
+  SUBMISSION_CONFIRMATION_REQUIRED: 'incomplete',
   AI_DISCLOSURE_REQUIRED: 'incomplete',
   STATE_CONFLICT: 'conflict',
   NOT_FOUND: 'not_found',

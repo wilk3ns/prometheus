@@ -1,7 +1,11 @@
 import { apiPath } from '@prometheus/api-client';
+import { ENTRIES } from '@prometheus/copy/strings';
+import type { UiLocale } from '@prometheus/ui-tokens/locale';
 import type {
   CorrectionFlagCode,
   DecisionOutcome,
+  MarkSubmittedRequest,
+  SubmitConfirmation,
   SwapPaymentRequiredResponse,
   SwapQuoteInputs,
 } from '@prometheus/contracts';
@@ -55,9 +59,21 @@ export interface MarkedSubmitted {
 }
 
 /** `POST /applications/:id/mark-submitted`: the student's statement that they submitted on the university's portal (WORM record). */
+/**
+ * ENG-T7 M-Q 6b: the ticked COPY-U1 statement "I submitted on the official portal myself", bound to the text shown (key, its SHA-256 in that
+ * language, the language); the server re-derives the hash, refuses without it (422 SUBMISSION_CONFIRMATION_REQUIRED) and records it with the
+ * WORM attestation.
+ */
+export function submitConfirmationFor(shown: UiLocale): SubmitConfirmation {
+  const key = 'stage6.pack.confirm_submitted_checkbox';
+  const entry = ENTRIES[key];
+  if (entry === undefined) throw new Error(`unknown copy key ${key}`);
+  return { copy_key: key, copy_sha256: entry.sha256[shown], locale: shown };
+}
+
 export const markSubmitted = (
   applicationId: string,
-  body: { readonly external_application_ref?: string },
+  body: MarkSubmittedRequest,
   idempotencyKey: string,
 ): Promise<MarkedSubmitted> =>
   session.api.post<MarkedSubmitted>(apiPath`/api/v1/applications/${applicationId}/mark-submitted`, body, {

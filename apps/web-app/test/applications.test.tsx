@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/require-await -- the stubs mirror the async API functions they replace */
 import { ApiProblemError } from '@prometheus/api-client';
-import { copyString } from '@prometheus/copy/strings';
+import { ENTRIES, copyString } from '@prometheus/copy/strings';
 import { QueryClient, QueryClientProvider } from '@tanstack/preact-query';
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -46,13 +46,27 @@ const line = (code: string, extra: Record<string, unknown> = {}) => ({
   constraints: {},
   due_at: null,
   document: null,
+  latest_document: null,
   ...extra,
 });
+
+/** What the server answers per line since ENG-T7 M-Q B: its phase, and its handling (the fixture's health codes stand in for the registry). */
+const FIXTURE_HEALTH = new Set(['OCCUPATIONAL_MEDICAL_EXAM', 'MEDICAL_CERTIFICATE', 'VACCINATION_RECORD']);
+const served = (l: Record<string, unknown>, phases: Record<string, string>) => {
+  const code = String(l['requirement_code']);
+  const phase = (l['phase'] as string | undefined) ?? phases[code] ?? 'SUBMISSION';
+  const handling =
+    (l['handling'] as string | undefined) ??
+    (FIXTURE_HEALTH.has(code) ? (phase === 'ON_ARRIVAL' ? 'IN_PERSON' : 'HEALTH') : 'NORMAL');
+  return { ...l, phase, handling };
+};
 
 const application = (lines: readonly Record<string, unknown>[], phases: Record<string, string>) => ({
   id: 'app-1',
   status: 'COLLECTING_DOCS',
   program_id: 'wut:bsc-cs',
+  program_name: 'BSc Computer Science',
+  university_name: 'Warsaw University of Technology',
   admission_season: '2027-FALL',
   eligibility_verdict: 'ELIGIBLE',
   eligibility_reasons: [],
@@ -61,7 +75,7 @@ const application = (lines: readonly Record<string, unknown>[], phases: Record<s
     minor_consents: [],
   },
   citations: [],
-  checklist: lines,
+  checklist: lines.map((l) => served(l, phases)),
   portal_url: null,
   sends_email_notifications: false,
   swap_locked_at: null,
@@ -72,34 +86,24 @@ const application = (lines: readonly Record<string, unknown>[], phases: Record<s
 });
 
 describe('workspace rules', () => {
-  it('phase from the blueprint (documents, then minor consents); unknown code fails closed to SUBMISSION', async () => {
-    const { phaseOf } = await import('../src/applications/checklist');
-    const app = {
-      blueprint: {
-        documents: [{ requirement_code: 'PASSPORT', phase: 'SUBMISSION' as const }],
-        minor_consents: [{ code: 'NFZ_PARENT_CONSENT', phase: 'ON_ARRIVAL' as const }],
-      },
-    };
-    expect(phaseOf(app, 'PASSPORT')).toBe('SUBMISSION');
-    expect(phaseOf(app, 'NFZ_PARENT_CONSENT')).toBe('ON_ARRIVAL');
-    expect(phaseOf(app, 'ZZ_UNKNOWN')).toBe('SUBMISSION');
-    expect(phaseOf({ blueprint: null }, 'PASSPORT')).toBe('SUBMISSION');
+  it("the gate is the server's handling: IN_PERSON never uploads, HEALTH asks for the Art. 9 consent, NORMAL is open", async () => {
+    const { uploadGateOf } = await import('../src/applications/checklist');
+    expect(uploadGateOf({ handling: 'IN_PERSON' })).toBe('IN_PERSON');
+    expect(uploadGateOf({ handling: 'HEALTH' })).toBe('ART9_CONSENT');
+    // failing control: whatever the code looks like, a NORMAL line is open (the client no longer classifies)
+    expect(uploadGateOf({ handling: 'NORMAL' })).toBe('OPEN');
   });
 
-  it('health data on arrival is never uploaded; before arrival it needs the Art. 9 consent; other documents are open', async () => {
-    const { uploadGateOf } = await import('../src/applications/checklist');
-    const app = (phase: 'SUBMISSION' | 'ON_ARRIVAL') => ({
-      blueprint: { documents: [{ requirement_code: 'OCCUPATIONAL_MEDICAL_EXAM', phase }] },
+  it('the Art. 9 consent binds the COPY-U1 text of the language shown', async () => {
+    const { art9ConsentFor } = await import('../src/applications/checklist');
+    const { ENTRIES } = await import('@prometheus/copy/strings');
+    const az = art9ConsentFor('az');
+    expect(az).toEqual({
+      copy_key: 'vault.consent.art9_health_upload',
+      copy_sha256: ENTRIES['vault.consent.art9_health_upload']?.sha256.az,
+      locale: 'az',
     });
-    expect(uploadGateOf(app('ON_ARRIVAL'), { requirement_code: 'OCCUPATIONAL_MEDICAL_EXAM' })).toBe(
-      'IN_PERSON',
-    );
-    expect(uploadGateOf(app('SUBMISSION'), { requirement_code: 'OCCUPATIONAL_MEDICAL_EXAM' })).toBe(
-      'ART9_CONSENT',
-    );
-    expect(uploadGateOf(app('SUBMISSION'), { requirement_code: 'ZZ_VACCINE_CARD' })).toBe('ART9_CONSENT');
-    // failing control: a non-health on-arrival document stays open (the server decides; only health is in person)
-    expect(uploadGateOf(app('SUBMISSION'), { requirement_code: 'ALL_ORIGINAL_DOCS_AND_VISA' })).toBe('OPEN');
+    expect(art9ConsentFor('ru').copy_sha256).not.toBe(az.copy_sha256);
   });
 
   it('courtesy file check: PDF/JPEG/PNG, not empty, at most 15 MiB; content never read', async () => {
@@ -408,16 +412,92 @@ describe('rendered workspace', () => {
     Object.defineProperty(fileInput, 'files', { value: [file], configurable: true });
     fireEvent.change(fileInput);
     await waitFor(() => expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1));
+    // R4c H-3: the HEALTH line's upload-url carries the consent of the text shown (key, its SHA-256 in that language, the language)
     expect(calls.find((c) => c.method === 'POST')?.body).toEqual({
       slot_group_id: line('MEDICAL_CERTIFICATE').slot_group_id,
       size_bytes: file.size,
       mime: 'application/pdf',
+      art9_consent: {
+        copy_key: 'vault.consent.art9_health_upload',
+        copy_sha256: ENTRIES['vault.consent.art9_health_upload']?.sha256.en,
+        locale: 'en',
+      },
     });
     await waitFor(() => expect(view.container.querySelector('.app-issue.is-crimson')).not.toBeNull());
     // R4c M-23: the consent was spent by that run: the box is unticked again AND the picker is disabled again (one source)
     const again = view.container.querySelector<HTMLInputElement>('input[data-consent]');
     expect(again?.checked).toBe(false);
     expect(view.container.querySelector<HTMLButtonElement>('button[id$="-pick"]')?.disabled).toBe(true);
+  });
+
+  it('R4c H-3: a NORMAL line sends no consent (control), and a 422 ART9_CONSENT_REQUIRED reads as the missing step', async () => {
+    let refuse = false;
+    // an earlier test resets the module graph: the error class the view's modules know is the one imported now
+    const { ApiProblemError: Problem } = await import('@prometheus/api-client');
+    respond = (method, path) => {
+      if (method === 'POST' && path === '/api/v1/documents/upload-url')
+        throw new Problem({
+          status: refuse ? 422 : 429,
+          code: refuse ? 'ART9_CONSENT_REQUIRED' : 'RATE_LIMITED',
+          type: 'x',
+          title: 'x',
+        } as never);
+      return {};
+    };
+    const view = await renderView(application([line('PASSPORT')], { PASSPORT: 'SUBMISSION' }));
+    const fileInput = view.container.querySelector<HTMLInputElement>(
+      'input[type="file"]',
+    ) as HTMLInputElement;
+    const file = new File(['%PDF'], 'scan.pdf', { type: 'application/pdf' });
+    Object.defineProperty(fileInput, 'files', { value: [file], configurable: true });
+    fireEvent.change(fileInput);
+    await waitFor(() => expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1));
+    expect(calls.find((c) => c.method === 'POST')?.body).not.toHaveProperty('art9_consent');
+    cleanup();
+    calls.length = 0;
+    refuse = true;
+    const health = await renderView(
+      application([line('MEDICAL_CERTIFICATE')], { MEDICAL_CERTIFICATE: 'SUBMISSION' }),
+    );
+    fireEvent.click(
+      health.container.querySelector<HTMLInputElement>('input[data-consent]') as HTMLInputElement,
+    );
+    await waitFor(() =>
+      expect(health.container.querySelector<HTMLButtonElement>('button[id$="-pick"]')?.disabled).toBe(false),
+    );
+    const input = health.container.querySelector<HTMLInputElement>('input[type="file"]') as HTMLInputElement;
+    Object.defineProperty(input, 'files', { value: [file], configurable: true });
+    fireEvent.change(input);
+    await waitFor(() => expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1));
+    // the refusal reads as the missing required step, and the consent is asked again (unticked) for the next try
+    await waitFor(() =>
+      expect(health.container.textContent).toContain('Complete the required step on this page'),
+    );
+    expect(health.container.querySelector<HTMLInputElement>('input[data-consent]')?.checked).toBe(false);
+  });
+
+  it("a rejected document survives a reload: the server's latest_document shows its verdict and COPY-U1 issue text", async () => {
+    const view = await renderView(
+      application(
+        [
+          line('PASSPORT', {
+            status: 'NEEDS_REVISION',
+            latest_document: {
+              id: '00000000-0000-4000-8000-0000000000d1',
+              validation_status: 'REJECTED',
+              reason_codes: ['MRZ_UNREADABLE'],
+              mime: 'application/pdf',
+              size_bytes: 10,
+              created_at: '2026-12-14T00:00:00.000Z',
+            },
+          }),
+        ],
+        { PASSPORT: 'SUBMISSION' },
+      ),
+    );
+    expect(view.container.querySelector('.app-issue.is-crimson')?.textContent).toContain(
+      copyString('en', 'doc.issue.unreadable_or_low_resolution'),
+    );
   });
 
   it('R4c M-23: a validated health document is replaced through the same consent (Replace reachable, disabled until ticked)', async () => {
