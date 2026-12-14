@@ -10,6 +10,10 @@
 //                     The one exemption is TanStack router-core's module-level `try { return sessionStorage } catch {}` probe on
 //                     app./ops. (a read that only feeds scroll restoration, which both routers keep off), at most once per chunk;
 //                     never on pay./apex. The runtime proof that scroll restoration stays off is the P-1 failing control.
+//                     The second exemption (ADR-S-T7-24 fallback) is the three persistence functions (persist / read / clear) of the
+//                     `loglevel` copy livekit-client inlines: apps/web-app only, only in a chunk that also holds the LiveKit host,
+//                     each signature at most once. The runtime proof that nothing is stored is the voice runtime guard.
+//   livekit-setloglevel  a call to or import of `setLogLevel` in our sources (ADR-S-T7-24: it is the only way the inlined loglevel writes storage)
 //   sourcemap-in-prod a source map (or a sourceMappingURL to one) in a deployable build: maps never sit in a served root
 //   release-pending   (release mode only: `--release` or RELEASE_GATE=1) a release-pending marker in a deployable build:
 //                     `data-legal-pending` (legal text not issued yet) or `data-copy-pending` (landing copy the owning team must
@@ -53,6 +57,52 @@ const CLIENT_STORAGE =
 /** TanStack router-core's guarded sessionStorage probe (scroll-restoration.ts), exactly as Vite minifies it; app./ops. only. */
 const TANSTACK_SCROLL_PROBE =
   /function [\w$]+\(\)\{try\{return sessionStorage\}catch\{return\}\}var [\w$]+=`tsr-scroll-restoration-v1_3`/g;
+/**
+ * ADR-S-T7-24 fallback: the persistence functions of the `loglevel` copy that livekit-client inlines (the build probe
+ * showed no alias can remove them), as Vite minifies them: identifiers vary, the shape does not. The LiveKit host marks
+ * the voice chunk; the signatures are persist / read / clear of the level key. Each at most once, apps/web-app only.
+ */
+const LIVEKIT_HOST = 'livekit.rtc.elevenlabs.io';
+const ID = String.raw`[\w$]+`;
+const LOGLEVEL_SIGNATURES = [
+  // persist: localStorage assignment, session-cookie fallback
+  new RegExp(
+    String.raw`try\{window\.localStorage\[${ID}\]=${ID};return\}catch\{\}try\{window\.document\.cookie=encodeURIComponent\(${ID}\)\+\`=\`\+${ID}\+\`;\`\}catch\{\}`,
+    'g',
+  ),
+  // read: localStorage read, cookie lookup fallback
+  new RegExp(
+    String.raw`try\{${ID}=window\.localStorage\[${ID}\]\}catch\{\}if\(typeof ${ID}===${ID}\)try\{var ${ID}=window\.document\.cookie,${ID}=encodeURIComponent\(${ID}\),${ID}=${ID}\.indexOf\(${ID}\+\`=\`\)`,
+    'g',
+  ),
+  // clear: localStorage removal, cookie expiry
+  new RegExp(
+    String.raw`try\{window\.localStorage\.removeItem\(${ID}\)\}catch\{\}try\{window\.document\.cookie=encodeURIComponent\(${ID}\)\+\`=; expires=Thu,`,
+    'g',
+  ),
+];
+
+/** @returns {{ text: string, ok: boolean }} `text` without the allowed vendor storage code; `ok` false when an exemption was used more than once */
+function stripAllowedStorage(file, text) {
+  const spa = file.startsWith('apps/web-app/') || file.startsWith('apps/web-ops/');
+  let out = text;
+  let ok = true;
+  if (spa) {
+    // NIT-B: the exemption strips at most ONE probe per chunk; a second copy is not the router-core module any more
+    if ((text.match(TANSTACK_SCROLL_PROBE) ?? []).length > 1) ok = false;
+    out = out.replace(TANSTACK_SCROLL_PROBE, '');
+  }
+  if (file.startsWith('apps/web-app/') && text.includes(LIVEKIT_HOST)) {
+    for (const signature of LOGLEVEL_SIGNATURES) {
+      if ((text.match(signature) ?? []).length > 1) ok = false;
+      out = out.replace(signature, '');
+    }
+  }
+  return { text: out, ok };
+}
+
+/** ADR-S-T7-24: `setLogLevel` is the one path that makes livekit's inlined loglevel WRITE `loglevel:*`; no source calls or imports it. */
+const LIVEKIT_SETLOGLEVEL = /\bsetLogLevel\s*\(|\bimport\b[^;]*\bsetLogLevel\b/;
 const SOURCEMAP = /\.map$|sourceMappingURL=/;
 /** the release-pending markers (R3b M-2): an attribute in built HTML (`data-x-pending="id"`) or in a built island (`"data-x-pending":"id"`) */
 const PENDING_MARKER = /\bdata-(legal|copy)-pending"?\s*[=:]\s*"([^"]*)"/g;
@@ -87,6 +137,7 @@ export function scan(root, options = {}) {
     const text = readFileSync(join(root, file), 'utf8');
     if (THIRD_PARTY_FONT.test(text)) flag(file, 'third-party-font');
     if (CDN.test(text)) flag(file, 'cdn');
+    if (LIVEKIT_SETLOGLEVEL.test(text)) flag(file, 'livekit-setloglevel');
     if (file.endsWith('.astro')) {
       if (/<style[\s>]/i.test(text)) flag(file, 'astro-style');
       if (/\bis:inline\b/.test(text)) flag(file, 'astro-is-inline');
@@ -109,11 +160,8 @@ export function scan(root, options = {}) {
     if (file.startsWith('apps/web-public/') && PROBE.test(text)) flag(file, 'probe-in-prod');
     if (SOURCEMAP.test(file) || SOURCEMAP.test(text)) flag(file, 'sourcemap-in-prod');
     if (!file.endsWith('.map')) {
-      const spa = file.startsWith('apps/web-app/') || file.startsWith('apps/web-ops/');
-      // NIT-B: the exemption strips at most ONE probe per chunk; a second copy is not the router-core module any more
-      const probes = spa ? (text.match(TANSTACK_SCROLL_PROBE) ?? []).length : 0;
-      if (probes > 1 || CLIENT_STORAGE.test(spa ? text.replace(TANSTACK_SCROLL_PROBE, '') : text))
-        flag(file, 'client-storage');
+      const stripped = stripAllowedStorage(file, text);
+      if (!stripped.ok || CLIENT_STORAGE.test(stripped.text)) flag(file, 'client-storage');
     }
   }
   if (options.release === true)
