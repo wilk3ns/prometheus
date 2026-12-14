@@ -147,7 +147,7 @@ describe('[T5-G3][S-3] SWAP_DELTA paid upgrades', () => {
     expect(q.status, JSON.stringify(q.body)).toBe(201);
     expect(q.body).toMatchObject({
       gross_eur_cents: Number(delta),
-      founding_beta_applied: false,
+      campaign: null,
       promo_code: null,
       swap_credit_used_eur_cents: 0,
       promo_credit_used_eur_cents: 0,

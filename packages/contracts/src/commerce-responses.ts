@@ -33,11 +33,10 @@ export const CartQuoteResponse = z.strictObject({
   quote_id: z.uuid(),
   catalog: PricingCatalog,
   lines: z.array(QuoteLine),
-  /** ADR-S-T7-23b: 'CAMPAIGN' is what the server sends; 'FOUNDING_BETA' is accepted until R4 removes it with `founding_beta_applied`. */
-  tier1_kind: z.enum(['CAMPAIGN', 'FOUNDING_BETA', 'BUNDLE_10', 'BUNDLE_15', 'NONE']),
-  founding_beta_applied: z.boolean(),
-  /** The campaign discounting this quote (null: none applies to this cart). Optional only until R4 makes it required. */
-  campaign: PublicCampaign.nullable().optional(),
+  /** ADR-S-T7-23b: 'CAMPAIGN' when a campaign discounts Tier 1 (the terms are in `campaign`). */
+  tier1_kind: z.enum(['CAMPAIGN', 'BUNDLE_10', 'BUNDLE_15', 'NONE']),
+  /** The campaign discounting this quote (null: none applies to this cart). */
+  campaign: PublicCampaign.nullable(),
   promo_code: z.string().nullable(),
   promo_status: z.enum([
     'NONE',
@@ -46,7 +45,6 @@ export const CartQuoteResponse = z.strictObject({
     'INACTIVE',
     'SELF_REFERRAL',
     'BLOCKED_BY_CAMPAIGN',
-    'BLOCKED_BY_FOUNDING_BETA',
     'NOT_ELIGIBLE',
   ]),
   credits_preview: z.strictObject({
@@ -212,9 +210,8 @@ export const OrderRead = z.strictObject({
   payment_state: OrderPaymentState,
   paid_by_role: z.enum(['STUDENT', 'PARENT']).nullable(),
   catalog: PricingCatalog,
-  founding_beta_applied: z.boolean(),
-  /** The campaign terms this order was priced under, frozen (null: none). No availability fields. Optional only until R4 makes it required. */
-  campaign: OrderCampaign.nullable().optional(),
+  /** The campaign terms this order was priced under, frozen (null: none). No availability fields. */
+  campaign: OrderCampaign.nullable(),
   promo_code: z.string().nullable(),
   priced_sha256: z.string().regex(/^[0-9a-f]{64}$/),
   ...OrderTotals.shape,

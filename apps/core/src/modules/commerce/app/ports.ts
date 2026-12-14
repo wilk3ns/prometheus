@@ -70,7 +70,7 @@ export type OpenOrderScope =
 export interface CommerceConfig {
   readonly catalog: PricingCatalog;
   readonly azVatRegime: AzVatRegime;
-  /** `FOUNDING_BETA_ENABLED` until the env flag is renamed (ADR-S-T7-23b R4): the operator's campaign kill switch. */
+  /** `CAMPAIGNS_ENABLED`: the operator's campaign kill switch. */
   readonly campaignsEnabled: boolean;
   readonly vatTin: Readonly<Partial<Record<'AZ' | 'KZ' | 'GE' | 'UZ' | 'UA', string>>>;
   readonly seasonCode: string;
@@ -103,7 +103,6 @@ export interface OrderView {
   readonly paidByRole: 'STUDENT' | 'PARENT' | null;
   readonly seasonCode: string;
   readonly catalogUsed: PricingCatalog;
-  readonly foundingBetaApplied: boolean;
   /** The campaign the order was priced under, with its terms frozen at create (null: none). */
   readonly campaign: OrderCampaignRef | null;
   readonly promoCode: string | null;

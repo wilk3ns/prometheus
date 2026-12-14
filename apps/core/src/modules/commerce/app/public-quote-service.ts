@@ -29,7 +29,6 @@ export interface PublicPriceQuote {
   /** The price set the figures come from (experiments segment by it). */
   readonly price_set_id: string;
   readonly tier1_kind: string;
-  readonly founding_beta_applied: boolean;
   readonly campaign: PublicCampaign | null;
   readonly lines: readonly {
     readonly pricing_tier: PricingTier;
@@ -113,7 +112,6 @@ export class PublicQuoteService {
       price_set_id: list.priceSetId,
       jurisdiction: p.taxJurisdiction,
       tier1_kind: p.tier1Kind,
-      founding_beta_applied: p.campaign !== null,
       campaign: campaign === null || standing.active === null ? null : publicCampaignView(standing.active),
       lines: p.lines.map((l) => ({
         pricing_tier: l.tier,

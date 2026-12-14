@@ -99,7 +99,6 @@ export function orderRead(o: OrderView, ctx: OrderReadContext) {
     payment_state: paymentStateOf(o, ctx.failedConfirms),
     paid_by_role: o.paidByRole,
     catalog: o.catalogUsed,
-    founding_beta_applied: o.foundingBetaApplied,
     campaign: o.campaign === null ? null : orderCampaignView(o.campaign),
     promo_code: o.promoCode,
     priced_sha256: o.pricedSha256,

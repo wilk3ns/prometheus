@@ -298,7 +298,6 @@ describe('[T7-M-0.2b] student and public gap routes', () => {
         'approx_azn',
         'campaign',
         'catalog',
-        'founding_beta_applied',
         'gross_eur_cents',
         'jurisdiction',
         'lines',

@@ -95,7 +95,6 @@ const baseOrder = (over: Partial<OrderView> = {}): OrderView => ({
   paidByRole: 'STUDENT',
   seasonCode: '2027-FALL',
   catalogUsed: 'OPTION_C_VAT_INCLUSIVE',
-  foundingBetaApplied: false,
   campaign: null,
   promoCode: null,
   inputs: { kind: 'CART', items: [], promoCode: null, seasonCode: '2027-FALL' },

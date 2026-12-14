@@ -106,7 +106,6 @@ export function toOrderView(
     paidByRole: o.paid_by_role as OrderView['paidByRole'],
     seasonCode: o.season_code,
     catalogUsed: o.catalog_used as PricingCatalog,
-    foundingBetaApplied: o.founding_beta_applied,
     campaign,
     promoCode: o.promo_code,
     inputs: inputsFromJson(o.priced_inputs_json),

@@ -282,7 +282,6 @@ export class CheckoutService {
       catalog: cart.priced.catalog,
       lines: linesView(cart),
       tier1_kind: cart.priced.tier1Kind,
-      founding_beta_applied: cart.priced.campaign !== null,
       campaign: cart.appliedCampaign === null ? null : publicCampaignView(cart.appliedCampaign),
       promo_code: inputs.promoCode,
       promo_status: cart.priced.promoStatus,

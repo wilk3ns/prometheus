@@ -36,7 +36,7 @@ describe('[review F-3] PublicQuoteService campaign wiring', () => {
   it('seat 49 of 50: 30 % off, the campaign view carries code, label, percent, end and seat_limited only', async () => {
     const { quote: q } = await quote(service(49));
     expect(q.tier1_kind).toBe('CAMPAIGN');
-    expect(q.founding_beta_applied).toBe(true);
+    expect(q).not.toHaveProperty('founding_beta_applied');
     expect(q.tier1_discount_eur_cents).toBe(1950 + 2550);
     expect(q.campaign).toEqual({
       code: 'FOUNDING_BETA',
@@ -55,7 +55,7 @@ describe('[review F-3] PublicQuoteService campaign wiring', () => {
   ])('CONTROL: %s -> no campaign, no 30 %% on the card', async (_n, s) => {
     const { quote: q } = await quote(s);
     expect(q.campaign).toBeNull();
-    expect(q.founding_beta_applied).toBe(false);
+    expect(q).not.toHaveProperty('founding_beta_applied');
     expect(q.tier1_kind).not.toBe('CAMPAIGN');
     expect(q.tier1_discount_eur_cents).toBe(0);
   });
