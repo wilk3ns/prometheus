@@ -268,7 +268,9 @@ test('SUPER_ADMIN: Module 6 refund queue, and a manual refund request signed wit
   await page.getByRole('link', { name: 'Order Actions' }).click();
   await gates(page, axe);
   const order = '0190a0a0-0000-7000-8000-00000000c0de';
-  await page.getByLabel('ORDER ID').fill(order);
+  await page.getByLabel('ORDER ID', { exact: true }).fill(order);
+  // R6 M-10 interim guard: the id's last 4 characters typed again before any order action
+  await page.getByLabel(/RETYPE THE LAST 4/).fill(order.slice(-4));
   const open = page.getByRole('button', { name: 'Request refund…' });
   await open.click();
   const modal = page.getByRole('dialog', { name: /^Request a refund on order/ });

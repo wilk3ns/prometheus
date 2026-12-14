@@ -179,6 +179,15 @@ test('per role: Student Support masked only; Wiki Editor and Finance refused M3 
   await expect(page.getByTestId('pii-state')).toHaveText('PII MASKED');
   await expect(page.getByText('MASKED ONLY FOR YOUR ROLE')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Reveal PII (break-glass)…' })).toHaveCount(0);
+  // R7 M-7: the server refuses the action itself, whatever the client offers (the role gate answers before any body is read)
+  const reveal = await page.request.post(ops(`/api/v1/admin/applicants/${applicantId}/pii-reveal`), {
+    headers: { origin: ops('').replace(/\/$/, '') },
+    data: {
+      payload: { applicant_id: applicantId, reason: 'journey refusal control for the role' },
+      assertion: {},
+    },
+  });
+  expect(reveal.status()).toBe(403);
   await gates(page, axe);
   await page.getByRole('button', { name: 'Sign out' }).click();
   await expect(page.getByRole('button', { name: 'Sign in with passkey →' })).toBeVisible();

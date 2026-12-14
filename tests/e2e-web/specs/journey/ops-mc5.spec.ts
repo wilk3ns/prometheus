@@ -82,6 +82,12 @@ test('WIKI_EDITOR: a node, its history, a field edit signed with the passkey and
   }
   // a Wiki Editor never changes the allowlist nor triggers a crawl (L9; docs/08 matrix)
   await expect(page.getByRole('button', { name: 'Add host…' })).toHaveCount(0);
+  // R7 M-7: the server refuses a Wiki Editor's allowlist upsert itself (lock L9), whatever the client offers
+  const upsert = await page.request.post(ops('/api/v1/admin/wiki/allowlist'), {
+    headers: { origin: ops('').replace(/\/$/, '') },
+    data: { payload: { kind: 'ALLOWLIST_UPSERT' }, assertion: {} },
+  });
+  expect(upsert.status()).toBe(403);
   await expect(page.getByRole('button', { name: /^Crawl now…/ })).toHaveCount(0);
 });
 

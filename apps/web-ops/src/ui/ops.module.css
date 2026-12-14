@@ -226,3 +226,20 @@
   border-left-color: var(--color-ink-muted);
   opacity: 0.5;
 }
+
+/* a drawn row of pills that may wrap rather than widen its column */
+.wrapRow {
+  flex-wrap: wrap;
+  min-width: 0;
+  row-gap: 4px;
+}
+
+/* a grid column that may shrink below its content's width (a long server code wraps instead) */
+.shrink {
+  min-width: 0;
+}
+
+.pillWrap {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

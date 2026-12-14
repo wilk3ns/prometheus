@@ -7,6 +7,7 @@ import { useMe } from '../../caps';
 import { replayQuery, streamPagesQuery, type FeedbackEvent } from '../../data';
 import { showToast } from '../../toast';
 import { ConfirmModal, useDialogSubject } from '../../ui/actions';
+import styles from '../../ui/ops.module.css';
 import { Drawer } from '../../ui/overlays';
 import { RedactModal } from './RedactModal';
 import { Loading, NotMeasured, Note, ProblemNote } from '../../ui/states';
@@ -188,7 +189,7 @@ export function LookingGlass() {
             </div>
           </article>
 
-          <article class="editorial-slab m7-stream-slab">
+          <article class={`editorial-slab m7-stream-slab ${styles.shrink}`}>
             <div class="slab-header slab-header--compact">
               <div>
                 <div class="slab-kicker mono">ZONE 03 &middot; SQL-VERIFIED CLUSTERS &amp; LIVE STREAM</div>
@@ -316,8 +317,9 @@ function TriageCard({
   const step = STEP_OF_SUBJECT[event.subject_type];
   return (
     <article class={`triage-card${resolved ? ' triage-card--resolved' : ''}`}>
-      <div class="triage-card-head">
-        <div class="triage-meta-left">
+      {/* the drawn head now carries the not-measured slots: it wraps in the 40% column instead of widening the page (1024 px) */}
+      <div class={`triage-card-head ${styles.wrapRow}`}>
+        <div class={`triage-meta-left ${styles.wrapRow}`}>
           {/* the server assigns a feedback event no severity: the only dot drawn is the loop the server closed (R5a H-3) */}
           {resolved ? <span class="sev-dot sev-dot--resolved" aria-hidden="true" /> : null}
           {/* the drawn pill is the severity (P1/P2): the server assigns a feedback event none (H-3R) */}
@@ -326,7 +328,7 @@ function TriageCard({
           ) : (
             <span class="semantic-pill semantic-pill--neutral mono">SEVERITY NOT MEASURED</span>
           )}
-          <span class="semantic-pill semantic-pill--neutral mono">
+          <span class={`semantic-pill semantic-pill--neutral mono ${styles.pillWrap}`}>
             {event.subject_type} &middot; {event.surface_code}
           </span>
         </div>
