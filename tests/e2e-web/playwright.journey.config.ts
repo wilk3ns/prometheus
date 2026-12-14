@@ -44,5 +44,7 @@ export default defineConfig({
     { name: 'checkout-journey', testMatch: /checkout\.spec\.ts$/ },
     // T7 M-B4: Applications + the Telegram upload deep link on the same stack (seeds PAID applications through the real checkout routes)
     { name: 'applications-journey', testMatch: /applications\.spec\.ts$/ },
+    // T7 M-B5: Refer & Earn, Profile, Scenario A preview, program change, Telegram link, counselor disclosure + mockup comparison
+    { name: 'mb5-journey', testMatch: /portal-mb5\.spec\.ts$/ },
   ],
 });
