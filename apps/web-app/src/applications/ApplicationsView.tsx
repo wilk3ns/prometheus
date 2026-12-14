@@ -690,7 +690,7 @@ function ChecklistItem(props: {
 
       {showPicker && (
         <div
-          class={`app-drop${dragging ? ' is-dragging' : ''}${gated ? ' is-gated' : ''}`}
+          class={`app-drop${dragging ? ' is-dragging' : ''}`}
           onDragOver={(event) => {
             if (gated) return;
             event.preventDefault();
