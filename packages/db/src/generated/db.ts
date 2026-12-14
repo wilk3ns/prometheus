@@ -288,6 +288,14 @@ export interface CommerceOrder {
   vos_55_email_delivered_at: Timestamp | null;
 }
 
+export interface CommerceOrderHold {
+  admission_season: string;
+  applicant_id: string;
+  created_at: Generated<Timestamp>;
+  order_id: string;
+  program_id: string;
+}
+
 export interface CommerceOrderItem {
   admission_season: string;
   baseline_annual_budget_eur: number | null;
@@ -1693,6 +1701,7 @@ export interface DB {
   "commerce.intent_sweep_claim": CommerceIntentSweepClaim;
   "commerce.quote": CommerceQuote;
   "commerce.order": CommerceOrder;
+  "commerce.order_hold": CommerceOrderHold;
   "commerce.order_item": CommerceOrderItem;
   "commerce.orphan_intent_alert": CommerceOrphanIntentAlert;
   "commerce.parent_pay_link": CommerceParentPayLink;

@@ -1286,6 +1286,35 @@ END $$;
 
 
 --
+-- Name: order_hold_release_item(); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.order_hold_release_item() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  DELETE FROM commerce.order_hold
+   WHERE order_id = NEW.order_id AND program_id = NEW.program_id AND admission_season = NEW.admission_season;
+  RETURN NULL;
+END $$;
+
+
+--
+-- Name: order_hold_release_order(); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.order_hold_release_order() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  DELETE FROM commerce.order_hold WHERE order_id = NEW.id;
+  RETURN NULL;
+END $$;
+
+
+--
 -- Name: order_pin_price_set(); Type: FUNCTION; Schema: commerce; Owner: -
 --
 
@@ -3266,7 +3295,7 @@ CREATE TABLE commerce."order" (
     CONSTRAINT order_check CHECK ((gross_eur_cents = (vat_eur_cents + net_eur_cents))),
     CONSTRAINT order_check1 CHECK (((NOT founding_beta_applied) OR (promo_discount_eur_cents = 0))),
     CONSTRAINT order_check2 CHECK (((status <> 'PAID'::text) OR (NOT requires_guardian) OR (applicant_id IS NULL) OR ((guardian_name IS NOT NULL) AND (guardian_email IS NOT NULL)))),
-    CONSTRAINT order_close_reason_check CHECK ((close_reason = ANY (ARRAY['WINDOW_EXPIRED'::text, 'LINK_EXPIRED'::text, 'CART_EDIT'::text, 'PI_CANCELED'::text, 'OPS'::text]))),
+    CONSTRAINT order_close_reason_check CHECK ((close_reason = ANY (ARRAY['WINDOW_EXPIRED'::text, 'LINK_EXPIRED'::text, 'CART_EDIT'::text, 'PI_CANCELED'::text, 'OPS'::text, 'ATTEMPTS_EXHAUSTED'::text]))),
     CONSTRAINT order_currency_check CHECK ((currency = 'EUR'::bpchar)),
     CONSTRAINT order_gross_eur_cents_check CHECK ((gross_eur_cents >= 0)),
     CONSTRAINT order_list_subtotal_eur_cents_check CHECK ((list_subtotal_eur_cents >= 0)),
@@ -3281,6 +3310,19 @@ CREATE TABLE commerce."order" (
     CONSTRAINT order_tier1_discount_eur_cents_check CHECK ((tier1_discount_eur_cents >= 0)),
     CONSTRAINT order_vat_credit_note_eur_cents_check CHECK ((vat_credit_note_eur_cents >= 0)),
     CONSTRAINT order_vat_eur_cents_check CHECK ((vat_eur_cents >= 0))
+);
+
+
+--
+-- Name: order_hold; Type: TABLE; Schema: commerce; Owner: -
+--
+
+CREATE TABLE commerce.order_hold (
+    order_id uuid NOT NULL,
+    applicant_id uuid NOT NULL,
+    program_id text NOT NULL,
+    admission_season character varying(32) NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 
@@ -6043,6 +6085,14 @@ ALTER TABLE ONLY commerce.intent_sweep
 
 
 --
+-- Name: order_hold order_hold_pkey; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.order_hold
+    ADD CONSTRAINT order_hold_pkey PRIMARY KEY (order_id, program_id, admission_season);
+
+
+--
 -- Name: order_item order_item_pkey; Type: CONSTRAINT; Schema: commerce; Owner: -
 --
 
@@ -7461,6 +7511,13 @@ CREATE INDEX idx_settlement_res_audit_ob ON commerce.settlement_resolution_audit
 
 
 --
+-- Name: idx_stripe_event_failed_by_intent; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE INDEX idx_stripe_event_failed_by_intent ON commerce.stripe_event USING btree (((payload_allowlisted ->> 'payment_intent'::text)), received_at) WHERE (event_type = 'payment_intent.payment_failed'::text);
+
+
+--
 -- Name: ix_credit_ledger_restoration_item; Type: INDEX; Schema: commerce; Owner: -
 --
 
@@ -7486,6 +7543,13 @@ CREATE INDEX ix_rar_queue ON commerce.refund_approval_request USING btree (creat
 --
 
 CREATE INDEX ix_so_refund_approval ON commerce.settlement_obligation USING btree (refund_approval_request_id) WHERE (refund_approval_request_id IS NOT NULL);
+
+
+--
+-- Name: uq_order_hold_applicant_program; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE UNIQUE INDEX uq_order_hold_applicant_program ON commerce.order_hold USING btree (applicant_id, program_id, admission_season);
 
 
 --
@@ -8161,6 +8225,20 @@ CREATE TRIGGER trg_obligation_ops_res_guard BEFORE UPDATE ON commerce.settlement
 
 
 --
+-- Name: order_item trg_order_hold_release_item; Type: TRIGGER; Schema: commerce; Owner: -
+--
+
+CREATE TRIGGER trg_order_hold_release_item AFTER UPDATE OF item_status ON commerce.order_item FOR EACH ROW WHEN (((new.item_status = ANY (ARRAY['SWAPPED_PRE_PREFILL'::text, 'CREDITED_INELIGIBLE'::text, 'REFUNDED'::text])) AND (old.item_status IS DISTINCT FROM new.item_status))) EXECUTE FUNCTION commerce.order_hold_release_item();
+
+
+--
+-- Name: order trg_order_hold_release_order; Type: TRIGGER; Schema: commerce; Owner: -
+--
+
+CREATE TRIGGER trg_order_hold_release_order AFTER UPDATE OF status ON commerce."order" FOR EACH ROW WHEN (((new.status = ANY (ARRAY['FAILED'::text, 'CANCELLED'::text, 'REFUNDED'::text])) AND (old.status IS DISTINCT FROM new.status))) EXECUTE FUNCTION commerce.order_hold_release_order();
+
+
+--
 -- Name: order_item trg_order_item_baseline_frozen; Type: TRIGGER; Schema: commerce; Owner: -
 --
 
@@ -8794,6 +8872,22 @@ ALTER TABLE ONLY commerce.fraud_identity_signal
 
 ALTER TABLE ONLY commerce."order"
     ADD CONSTRAINT order_applicant_id_fkey FOREIGN KEY (applicant_id) REFERENCES identity.applicant(id) ON DELETE SET NULL;
+
+
+--
+-- Name: order_hold order_hold_applicant_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.order_hold
+    ADD CONSTRAINT order_hold_applicant_id_fkey FOREIGN KEY (applicant_id) REFERENCES identity.applicant(id) ON DELETE CASCADE;
+
+
+--
+-- Name: order_hold order_hold_order_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.order_hold
+    ADD CONSTRAINT order_hold_order_id_fkey FOREIGN KEY (order_id) REFERENCES commerce."order"(id) ON DELETE CASCADE;
 
 
 --
@@ -9847,6 +9941,20 @@ GRANT ALL ON FUNCTION commerce.ops_lock_applicant_for_obligation(p_obligation_id
 
 
 --
+-- Name: FUNCTION order_hold_release_item(); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.order_hold_release_item() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION order_hold_release_order(); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.order_hold_release_order() FROM PUBLIC;
+
+
+--
 -- Name: FUNCTION order_pin_price_set(); Type: ACL; Schema: commerce; Owner: -
 --
 
@@ -10459,6 +10567,13 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE commerce.intent_sweep_claim TO app_co
 
 GRANT SELECT,INSERT,UPDATE ON TABLE commerce."order" TO app_core;
 GRANT SELECT,UPDATE ON TABLE commerce."order" TO ops_admin;
+
+
+--
+-- Name: TABLE order_hold; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT,INSERT ON TABLE commerce.order_hold TO app_core;
 
 
 --
@@ -11751,3 +11866,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026121400026
 -- 2026121500027
 -- 2026121500028
+-- 2026121700029

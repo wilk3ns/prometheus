@@ -263,6 +263,28 @@ function check0028(psql, database) {
   };
 }
 
+/**
+ * 0029 (`2026121700029`, T7 M-Q): its `down` restores the narrower `close_reason` CHECK, which has no home for `ATTEMPTS_EXHAUSTED`. It is refused while an order was closed for exhausted payment attempts (the
+ * `down` raises the same condition). The purchase holds are derived from the orders and rebuilt by the up, so dropping them is not a loss. Counts only.
+ */
+export const CHECK_0029_QUERIES = [
+  [
+    'ATTEMPTS_EXHAUSTED_ORDERS',
+    'SELECT count(*) FROM commerce."order" WHERE close_reason = \'ATTEMPTS_EXHAUSTED\'',
+  ],
+];
+
+function check0029(psql, database) {
+  const hits = CHECK_0029_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0029_ATTEMPTS_EXHAUSTED_ORDERS_EXIST',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
 /** Migration version (the filename prefix) -> check. */
 export const PREFLIGHTS = {
   2026120700016: check0016,
@@ -275,6 +297,7 @@ export const PREFLIGHTS = {
   2026121400025: check0025,
   2026121400026: check0026,
   2026121500028: check0028,
+  2026121700029: check0029,
 };
 
 /** `undefined` when the rollback of `version` may proceed (no check registered, or the check passed). */

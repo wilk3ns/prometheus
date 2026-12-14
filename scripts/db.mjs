@@ -662,6 +662,41 @@ function assertT7Deltas(db) {
     fail('created_by_admin_id must be INSERT-only for app_core and the ceiling function closed to PUBLIC');
 }
 
+/** T7 M-Q / 0029: the purchase holds are unique per applicant and programme, released by their two triggers, written (never edited) by app_core, and the cap's event index exists. */
+function assertT7Holds(db) {
+  const fail = (msg) => {
+    throw new Error(`0029 assertion failed: ${msg}`);
+  };
+  if (
+    psql(
+      db,
+      `SELECT count(*) FROM pg_indexes WHERE schemaname = 'commerce' AND indexname IN ('uq_order_hold_applicant_program', 'idx_stripe_event_failed_by_intent')`,
+    ) !== '2'
+  )
+    fail('the hold unique index or the failed-confirmation index is missing');
+  if (
+    psql(
+      db,
+      `SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND tgname IN ('trg_order_hold_release_order', 'trg_order_hold_release_item')`,
+    ) !== '2'
+  )
+    fail('a hold release trigger is missing');
+  if (
+    psql(
+      db,
+      `SELECT has_table_privilege('app_core', 'commerce.order_hold', 'INSERT')
+          AND has_table_privilege('app_core', 'commerce.order_hold', 'SELECT')
+          AND NOT has_table_privilege('app_core', 'commerce.order_hold', 'UPDATE')
+          AND NOT has_table_privilege('app_core', 'commerce.order_hold', 'DELETE')
+          AND NOT has_function_privilege('public', 'commerce.order_hold_release_order()'::regprocedure, 'EXECUTE')
+          AND NOT has_function_privilege('public', 'commerce.order_hold_release_item()'::regprocedure, 'EXECUTE')`,
+    ) !== 't'
+  )
+    fail(
+      'app_core may only SELECT and INSERT order_hold (the triggers release); the release functions are closed to PUBLIC',
+    );
+}
+
 /** T7 M-0.2 / 0026: the curator inbox admits the system re-audit kind only from the breaker, the two route capabilities are seeded, and re-resolve has its instant column. */
 function assertT7M02(db) {
   const fail = (msg) => {
@@ -849,9 +884,11 @@ if (command === 'migrate' || command === 'reset-local') {
     assertMc3ManualResolution(scratch);
     assertT7Deltas(scratch);
     assertT7M02(scratch);
+    assertT7Holds(scratch);
     const first = dumpSchema(scratch);
     // each of the newest migrations in turn: its down alone must leave EXACTLY the schema of the migrations before it (compared with a database migrated only that far)
     for (const [label, before, previous] of [
+      ['0029', '2026121700029', '0028'],
       ['0028', '2026121500028', '0027'],
       ['0027', '2026121500027', '0026'],
       ['0026', '2026121400026', '0025'],
@@ -890,7 +927,7 @@ if (command === 'migrate' || command === 'reset-local') {
       throw new Error(
         'the 0017 down did not restore commerce.credit_before_insert_guard / identity.snapshot_quota_tombstone_before_delete byte-for-byte',
       );
-    for (let i = 12; i < migrationCount(); i += 1) rollbackOne(scratch); // 0028, 0027, 0026, 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
+    for (let i = 13; i < migrationCount(); i += 1) rollbackOne(scratch); // 0029, 0028, 0027, 0026, 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
     const leftover = psql(
       scratch,
       `SELECT count(*) FROM pg_namespace WHERE nspname IN (${APP_SCHEMAS_SQL}, 'dbos_core') AND nspname <> 'public'`,
