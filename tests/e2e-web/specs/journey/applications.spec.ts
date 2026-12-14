@@ -383,10 +383,9 @@ async function uploadLetter(page: Page, base: string): Promise<void> {
   });
 }
 
-test('VALIDATED verdict: a real letter on a MOTIVATION_LETTER line goes through the pipeline to VALIDATED (tag, review offered); the review sheet draws a server refusal as the problem text with Retry, never a blank sheet', async ({
+test('VALIDATED verdict: a real letter on a MOTIVATION_LETTER line goes through the pipeline to VALIDATED (tag, review offered)', async ({
   page,
   axe,
-  expectHttpError,
 }) => {
   test.setTimeout(240_000);
   const { base } = await essayLine(page);
@@ -397,24 +396,9 @@ test('VALIDATED verdict: a real letter on a MOTIVATION_LETTER line goes through 
   await expect(review).toBeVisible({ timeout: 120_000 });
   await expect(page.locator(`#${base} .mono-tag-emerald`)).toBeVisible();
   await axe(page);
-  // the local core has no replay cassette for a review of this programme (UPSTREAM to builder): the route answers 503; the sheet says so
-  expectHttpError(503, /\/api\/v1\/documents\/[^/]+\/essay-review$/);
-  const first = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/essay-review'));
-  await review.click();
-  expect((await first).status()).toBe(503);
-  const sheet = page.locator('.modal-panel.modal-essay');
-  await expect(sheet).toBeVisible();
-  await expect(sheet.getByRole('alert')).toBeVisible();
-  await expect(sheet.getByRole('alert').getByRole('button')).toBeVisible(); // Retry
-  await expect(sheet.locator('.essay-comment')).toHaveCount(0);
-  await axe(page);
-  await page.keyboard.press('Escape');
-  await expect(sheet).toHaveCount(0);
-  await expect(review).toBeFocused();
 });
 
-// needs builder's replay cassette for the essay review of the seeded programme (the local model answers UNAVAILABLE without one)
-test.fixme('essay review 201: the server comments drawn as text; the same draft again answered from the stored review (200, same key)', async ({
+test('essay review 201: the server comments drawn as text; reopening the sheet asks again with the SAME key and gets the SAME stored review (no second review)', async ({
   page,
 }) => {
   test.setTimeout(240_000);
@@ -434,7 +418,11 @@ test.fixme('essay review 201: the server comments drawn as text; the same draft 
   const again = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/essay-review'));
   await review.click();
   const second = await again;
-  expect(second.status()).toBe(200);
+  // the same Idempotency-Key replays the stored answer (its 201), the same review: no second model call, no second charge
+  expect([200, 201]).toContain(second.status());
+  expect(((await second.json()) as { id: string }).id).toBe(
+    ((await (await first).json()) as { id: string }).id,
+  );
   expect(second.request().headers()['idempotency-key']).toBe(
     (await first).request().headers()['idempotency-key'],
   );
