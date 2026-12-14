@@ -6,10 +6,74 @@ import { onForget } from '../forget';
 import { session } from '../session/app-session';
 
 /**
- * The counselor thread of this tab (`POST /api/v1/counselor/messages`, T6 M-B1): held in memory only (no storage; there is no history route,
- * so a reload starts a fresh thread, CONTRACT_GAP), and dropped on sign-out. The reply is model text that passed the server's claim
- * validator: rendered as text only. Each question carries its own Idempotency-Key, so a retry of the same question returns the stored reply.
+ * The counselor conversation (docs/05 unified web / Telegram thread):
+ *  - HISTORY: `GET /api/v1/counselor/messages` (builder 6240441; STUDENT / AI / STAFF / SYSTEM, sources, cursor) loads the newest page on
+ *    mount, so the thread survives a reload, and is re-read while a human takeover is active (M-B5 H-6: a staff reply delivered WEB_ONLY to a
+ *    student without Telegram exists only here);
+ *  - LIVE: this tab's questions and answers (`POST /api/v1/counselor/messages`), each with its own Idempotency-Key, so a retry returns the
+ *    stored reply; the feedback prompt arrives with the POST answer only.
+ * Everything is held in memory only (no storage) and dropped on sign-out. Every text (model, staff, sources) is rendered as text, never HTML.
  */
+export interface HistoryMessage {
+  readonly id: string;
+  readonly role: 'STUDENT' | 'AI' | 'STAFF' | 'SYSTEM';
+  readonly channel: 'WEB' | 'TELEGRAM' | 'OPS_CONSOLE';
+  readonly text: string;
+  readonly is_ai_generated: boolean;
+  readonly claim_validator_result: string;
+  readonly sources: readonly { readonly kind: string; readonly node_id: string; readonly version: number }[];
+  readonly created_at: string;
+}
+interface HistoryPage {
+  readonly messages: readonly HistoryMessage[];
+  readonly next_before: string | null;
+}
+
+/** The server's conversation, oldest first (the route answers newest first). */
+export const history = signal<readonly HistoryMessage[]>([]);
+export const historyState = signal<'idle' | 'loading' | 'ready' | 'failed'>('idle');
+/** Ids present when this tab's live turns began: a later WEB student/AI message is this tab's own (already drawn live). */
+let seenAtLoad = new Set<string>();
+export const HISTORY_PAGE = 50;
+/** How often the thread is re-read while a human takeover is active. */
+export const TAKEOVER_POLL_MS = 8000;
+
+/** Loads the newest page (first call), or merges new messages (a poll): a later WEB STUDENT/AI message is this tab's live turn, not added twice. */
+export async function refreshHistory(): Promise<void> {
+  const first = historyState.value === 'idle' || historyState.value === 'failed';
+  if (first) historyState.value = 'loading';
+  try {
+    const page = await session.api.get<HistoryPage>(
+      apiPath`/api/v1/counselor/messages?limit=${HISTORY_PAGE}`,
+    );
+    const fresh = [...page.messages].reverse();
+    if (first) {
+      history.value = fresh;
+      seenAtLoad = new Set(fresh.map((m) => m.id));
+      historyState.value = 'ready';
+      return;
+    }
+    const known = new Set(history.value.map((m) => m.id));
+    const added = fresh.filter(
+      (m) =>
+        !known.has(m.id) &&
+        !seenAtLoad.has(m.id) &&
+        // this tab's own web question and its answer are already on screen as live turns
+        !((m.role === 'STUDENT' || m.role === 'AI') && m.channel === 'WEB'),
+    );
+    if (added.length > 0) history.value = [...history.value, ...added];
+  } catch {
+    if (first) historyState.value = 'failed';
+  }
+}
+
+/** Is a human takeover active (the latest live answer said so, or the newest message of the conversation is the team's)? */
+export function takeoverActive(): boolean {
+  const live = [...thread.value].reverse().find((t) => t.role === 'ai');
+  if (live?.role === 'ai' && live.takeover) return true;
+  const last = history.value.at(-1);
+  return last?.role === 'STAFF';
+}
 
 /** The answer of `POST /counselor/messages` (no contracts response schema: CONTRACT_GAP; mirrors counselor/http/routes.ts). */
 export interface CounselorReply {
@@ -39,6 +103,8 @@ export type Turn =
       readonly feedback: 'idle' | 'layer2' | 'sending' | 'saved';
       readonly chips: readonly string[];
       readonly human: boolean;
+      /** The server's flag: a model wrote it (a takeover answer carries none). */
+      readonly ai: boolean;
     }
   | {
       readonly id: string;
@@ -59,6 +125,9 @@ export const MAX_QUESTION_CHARS = 1000;
 onForget(() => {
   thread.value = [];
   sending.value = false;
+  history.value = [];
+  historyState.value = 'idle';
+  seenAtLoad = new Set();
 });
 
 let seq = 0;
@@ -103,6 +172,7 @@ export async function ask(
         feedback: 'idle',
         chips: [],
         human: false,
+        ai: answer.is_ai_generated,
       },
     ];
   } catch (failure) {

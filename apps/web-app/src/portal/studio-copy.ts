@@ -131,7 +131,14 @@ export interface StudioCopy {
     readonly report: string;
     readonly you: string;
     readonly assistant: string;
-    readonly withheld: string;
+    /** H-6: the label of a model-written message (next to the COPY-U1 disclosure at the top). */
+    readonly aiTag: string;
+    /** H-6: the label of a human team member's message. */
+    readonly staffTag: string;
+    /** H-6: the heading of the official records an answer was grounded on. */
+    readonly sources: string;
+    /** M-35: the empty state's promise, true to what is drawn. */
+    readonly emptySub: string;
   };
   readonly telegram: {
     readonly title: string;
@@ -295,7 +302,11 @@ const en: StudioCopy = {
     report: 'Report an issue with this answer',
     you: 'You',
     assistant: 'Counselor',
-    withheld: 'This answer could not be shown. Your question was passed to the team.',
+    aiTag: 'AI answer',
+    staffTag: 'Prometheus team (a person)',
+    sources: 'Based on these official records',
+    emptySub:
+      'Ask about your programmes. When an answer is based on official records, they are listed under it.',
   },
   telegram: {
     title: 'Telegram',
@@ -457,7 +468,11 @@ const az: StudioCopy = {
     report: 'Bu cavabla bağlı problem bildir',
     you: 'Sən',
     assistant: 'Məsləhətçi',
-    withheld: 'Bu cavabı göstərmək mümkün olmadı. Sualın komandaya ötürüldü.',
+    aiTag: 'Süni intellekt cavabı',
+    staffTag: 'Prometheus komandası (insan)',
+    sources: 'Bu rəsmi qeydlərə əsaslanır',
+    emptySub:
+      'Proqramların barədə soruş. Cavab rəsmi qeydlərə əsaslananda, onlar cavabın altında göstərilir.',
   },
   telegram: {
     title: 'Telegram',
@@ -617,7 +632,10 @@ const ru: StudioCopy = {
     report: 'Сообщить о проблеме с ответом',
     you: 'Ты',
     assistant: 'Консультант',
-    withheld: 'Этот ответ нельзя показать. Вопрос передан команде.',
+    aiTag: 'Ответ ИИ',
+    staffTag: 'Команда Prometheus (человек)',
+    sources: 'Основано на этих официальных данных',
+    emptySub: 'Спрашивай о своих программах. Если ответ основан на официальных данных, они указаны под ним.',
   },
   telegram: {
     title: 'Telegram',

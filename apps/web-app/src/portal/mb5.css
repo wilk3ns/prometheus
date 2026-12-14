@@ -247,3 +247,37 @@
   gap: 8px;
   margin-top: 12px;
 }
+
+/* M-B5 H-6: who wrote a counselor message, said in place; a team member's bubble is set apart; an answer's records as plain text */
+.chat-role-tag {
+  display: block;
+  margin-bottom: 4px;
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--color-ink-secondary);
+}
+
+.chat-bubble-staff {
+  border-left: 3px solid var(--color-ink-primary);
+}
+
+.chat-sources {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--color-hairline);
+  font-size: 0.75rem;
+  color: var(--color-ink-secondary);
+}
+
+.chat-sources ul {
+  margin: 4px 0 0;
+  padding-left: 16px;
+}
+
+.chat-sources-title {
+  font-family: var(--font-mono);
+  font-weight: 700;
+}

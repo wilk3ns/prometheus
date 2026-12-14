@@ -547,6 +547,113 @@ describe('counselor', () => {
   });
 });
 
+describe('counselor history (M-B5 H-6)', () => {
+  const msg = (id: string, role: string, text: string, extra: Record<string, unknown> = {}) => ({
+    id: `00000000-0000-4000-8000-${id.padStart(12, '0')}`,
+    role,
+    channel: role === 'STAFF' ? 'OPS_CONSOLE' : 'WEB',
+    text,
+    is_ai_generated: role === 'AI',
+    claim_validator_result: 'PASS',
+    sources: [],
+    created_at: '2026-12-14T10:00:00.000Z',
+    ...extra,
+  });
+
+  it('loads the conversation on mount (it survives a remount), labels each role and lists sources as text', async () => {
+    (await import('../src/forget')).forgetAll();
+    respond = (method, path) =>
+      method === 'GET' && path.startsWith('/api/v1/counselor/messages')
+        ? {
+            // newest first, as the route answers
+            messages: [
+              msg('3', 'STAFF', 'Hi, this is Aysel from the team.'),
+              msg('2', 'AI', '<b>Warsaw</b> accepts the attestat.', {
+                sources: [{ kind: 'PROGRAM_SPEC', node_id: 'wut:bsc-cs:2027', version: 4 }],
+              }),
+              msg('1', 'STUDENT', 'Can I apply?'),
+            ],
+            next_before: null,
+          }
+        : {};
+    const { CounselorPanel } = await import('../src/counselor/CounselorPanel');
+    const view = render(wrap(<CounselorPanel />));
+    await waitFor(() => expect(view.container.querySelectorAll('[data-message]')).toHaveLength(3));
+    const ids = [...view.container.querySelectorAll('[data-message]')].map((e) =>
+      e.getAttribute('data-message'),
+    );
+    expect(ids[0]?.endsWith('1')).toBe(true); // oldest first on screen
+    const staff = view.container.querySelector('.chat-bubble-staff');
+    expect(staff?.querySelector('[data-role="STAFF"]')).not.toBeNull();
+    expect(staff?.querySelector('[data-role="AI"]')).toBeNull(); // control: the team is never tagged as AI
+    const ai = view.container.querySelector('[data-message$="2"]');
+    expect(ai?.querySelector('[data-role="AI"]')).not.toBeNull();
+    expect(ai?.querySelector('b')).toBeNull(); // text only
+    expect(ai?.querySelector('[data-testid="chat-sources"]')?.textContent).toContain('wut:bsc-cs:2027 · v4');
+    expect(view.container.querySelector('#counselorEmpty')).toBeNull();
+    cleanup();
+    (await import('../src/forget')).forgetAll();
+    const again = render(wrap(<CounselorPanel />));
+    await waitFor(() => expect(again.container.querySelectorAll('[data-message]')).toHaveLength(3));
+  });
+
+  it('during a takeover the thread is re-read and a staff reply delivered to the web thread appears (control: no takeover, no re-read)', async () => {
+    (await import('../src/forget')).forgetAll();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let staffReplied = false;
+      let takeover = false;
+      respond = (method, path) => {
+        if (method === 'GET' && path.startsWith('/api/v1/counselor/messages'))
+          return {
+            messages: staffReplied ? [msg('9', 'STAFF', 'We checked: your attestat is accepted.')] : [],
+            next_before: null,
+          };
+        if (method === 'POST' && path === '/api/v1/counselor/messages')
+          return {
+            reply: takeover ? null : 'An AI answer.',
+            is_ai_generated: !takeover,
+            claim_validator_result: 'PASS',
+            ai_disclosure: null,
+            human_takeover: takeover,
+          };
+        return {};
+      };
+      const gets = () =>
+        calls.filter((c) => c.method === 'GET' && c.path.startsWith('/api/v1/counselor/messages')).length;
+      const { CounselorPanel } = await import('../src/counselor/CounselorPanel');
+      const view = render(wrap(<CounselorPanel />));
+      await waitFor(() => expect(gets()).toBe(1));
+      const input = $(view.container, '#counselorInput') as HTMLInputElement;
+      fireEvent.input(input, { target: { value: 'Is it accepted?' } });
+      fireEvent.submit($(view.container, '#counselorForm') as HTMLElement);
+      await waitFor(() => expect(view.container.querySelector('.chat-bubble-ai')).not.toBeNull());
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_000);
+      });
+      expect(gets()).toBe(1); // control: an AI conversation is not polled
+      takeover = true;
+      fireEvent.input(input, { target: { value: 'Please check by hand.' } });
+      fireEvent.submit($(view.container, '#counselorForm') as HTMLElement);
+      await waitFor(() =>
+        expect(view.container.textContent).toContain(
+          copyString('en', 'counselor.human_takeover_active_banner'),
+        ),
+      );
+      staffReplied = true;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(9000);
+      });
+      await waitFor(() =>
+        expect(view.container.textContent).toContain('We checked: your attestat is accepted.'),
+      );
+      expect(view.container.querySelector('.chat-bubble-staff [data-role="STAFF"]')).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('Telegram link', () => {
   it('the sheet shows a validated t.me link; a link to anywhere else is refused, not shown', async () => {
     let link = `https://t.me/PrometheusEduBot?start=${'T'.repeat(43)}`;

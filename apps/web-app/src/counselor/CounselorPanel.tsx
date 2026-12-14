@@ -8,7 +8,12 @@ import { failureText, regulated } from '../regulated';
 import { SendIcon } from '../shell/icons';
 import {
   MAX_QUESTION_CHARS,
+  TAKEOVER_POLL_MS,
   ask,
+  history,
+  refreshHistory,
+  takeoverActive,
+  type HistoryMessage,
   isTooLong,
   sendFeedback,
   sending,
@@ -78,8 +83,8 @@ function ThumbDown() {
  *  - real data: `POST /counselor/messages`; the reply is the server's validated text (text only, never HTML);
  *  - COPY-U1: `msg.counselor_ai_disclosure` stands at the top of the rail before any question (EU AI Act Art. 50(1)); a human takeover
  *    shows `counselor.human_takeover_active_banner`;
- *  - the mockup's per-answer "official source" link is drawn only when the answer names one: the route returns no citation today
- *    (CONTRACT_GAP), so no link is drawn (never a sample URL);
+ *  - H-6: the conversation is the server's history (`GET /counselor/messages`), polled while a person of the team is answering; each
+ *    message says who wrote it (AI answer / the team) and an answer's sources are listed as text (no link: the route serves no URL);
  *  - the feedback row is drawn only when the server offered a signed prompt with the answer (`_feedback_prompt`), and sends codes only;
  *  - TELEGRAM-ONLY: the mockup's "Message Baku Team on WhatsApp" card is the Telegram link sheet (STUDIO desc + button);
  *  - STUDIO states: thinking, a refused or failed question with Retry (same Idempotency-Key), the 1,000-character limit.
@@ -89,15 +94,26 @@ export function CounselorPanel() {
   const shown = locale.value;
   const copy = STUDIO_COPY[shown];
   const turns = thread.value;
+  const past = history.value;
   const busy = sending.value;
+  const polling = takeoverActive();
   const [draft, setDraft] = useState('');
   const [telegram, setTelegram] = useState<HTMLElement | null>(null);
   const body = useRef<HTMLDivElement>(null);
   const tooLong = [...draft.trim()].length > MAX_QUESTION_CHARS;
 
+  // H-6: the conversation is the server's (it survives a reload) and is re-read while a person of the team is answering
+  useEffect(() => {
+    void refreshHistory();
+  }, []);
+  useEffect(() => {
+    if (!polling) return undefined;
+    const timer = setInterval(() => void refreshHistory(), TAKEOVER_POLL_MS);
+    return () => clearInterval(timer);
+  }, [polling]);
   useEffect(() => {
     if (body.current !== null) body.current.scrollTop = body.current.scrollHeight;
-  }, [turns.length, busy]);
+  }, [turns.length, past.length, busy]);
 
   const submit = (event: Event): void => {
     event.preventDefault();
@@ -113,10 +129,13 @@ export function CounselorPanel() {
         <p class="counselor-disclosure" id="counselorDisclosure">
           {regulated('msg.counselor_ai_disclosure')}
         </p>
-        {turns.length === 0 && (
+        {turns.length === 0 && past.length === 0 && (
           <div class="counselor-empty" id="counselorEmpty">
             <h2 class="counselor-empty-title">{mock['counselor.emptyTitle']}</h2>
-            <p class="counselor-empty-sub">{mock['counselor.emptySub']}</p>
+            {/* M-35: the mockup's "every answer cites official rules" is replaced by what is true of what is drawn (STUDIO, pending) */}
+            <p class="counselor-empty-sub" data-copy-pending="mb5-state">
+              {copy.counselor.emptySub}
+            </p>
             <div class="counselor-prompts" id="counselorPrompts">
               {PROMPTS.map((key) => (
                 <button
@@ -137,8 +156,11 @@ export function CounselorPanel() {
           id="counselorThread"
           role="log"
           aria-live="polite"
-          hidden={turns.length === 0}
+          hidden={turns.length === 0 && past.length === 0}
         >
+          {past.map((message) => (
+            <HistoryView key={message.id} message={message} />
+          ))}
           {turns.map((turn) => (
             <TurnView key={turn.id} turn={turn} onTelegram={setTelegram} />
           ))}
@@ -224,9 +246,10 @@ function TurnView(props: { readonly turn: Turn; readonly onTelegram: (opener: HT
           <span data-copy-pending="mb5-state">{copy.counselor.takeover}</span>
         </div>
       )}
-      {!turn.takeover && (
+      {!turn.takeover && turn.text !== null && (
         <div class="chat-bubble-ai">
-          <div>{turn.text ?? <span data-copy-pending="mb5-state">{copy.counselor.withheld}</span>}</div>
+          {turn.ai ? <AiTag /> : null}
+          <div>{turn.text}</div>
         </div>
       )}
       {turn.prompt !== null && (
@@ -304,6 +327,64 @@ function TurnView(props: { readonly turn: Turn; readonly onTelegram: (opener: HT
             </button>
           </div>
         )}
+    </div>
+  );
+}
+
+/** H-6: who wrote a message, said in place: a model answer is tagged as AI; a person of the team is tagged as a person. */
+function AiTag() {
+  const copy = STUDIO_COPY[locale.value];
+  return (
+    <span class="chat-role-tag" data-role="AI" data-copy-pending="mb5-state">
+      {copy.counselor.aiTag}
+    </span>
+  );
+}
+
+/** One message of the server's conversation (docs/05): roles drawn distinctly, every text and source as text. */
+function HistoryView(props: { readonly message: HistoryMessage }) {
+  const copy = STUDIO_COPY[locale.value];
+  const msg = props.message;
+  if (msg.role === 'STUDENT')
+    return (
+      <div class="chat-msg chat-msg-student" data-message={msg.id}>
+        <div class="chat-bubble-student">{msg.text}</div>
+      </div>
+    );
+  if (msg.role === 'SYSTEM')
+    return (
+      <div class="chat-msg chat-msg-ai" data-message={msg.id}>
+        <p class="counselor-state" role="note" data-role="SYSTEM">
+          {msg.text}
+        </p>
+      </div>
+    );
+  return (
+    <div class="chat-msg chat-msg-ai" data-message={msg.id}>
+      <div class={msg.role === 'STAFF' ? 'chat-bubble-ai chat-bubble-staff' : 'chat-bubble-ai'}>
+        {msg.role === 'STAFF' ? (
+          <span class="chat-role-tag" data-role="STAFF" data-copy-pending="mb5-state">
+            {copy.counselor.staffTag}
+          </span>
+        ) : msg.is_ai_generated ? (
+          <AiTag />
+        ) : null}
+        <div>{msg.text}</div>
+        {msg.sources.length > 0 && (
+          <div class="chat-sources" data-testid="chat-sources">
+            <span class="chat-sources-title" data-copy-pending="mb5-state">
+              {copy.counselor.sources}
+            </span>
+            <ul>
+              {msg.sources.map((source) => (
+                <li key={`${source.node_id}@${String(source.version)}`}>
+                  {source.kind} · {source.node_id} · v{String(source.version)}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
