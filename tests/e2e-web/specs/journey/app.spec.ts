@@ -264,8 +264,7 @@ for (const locale of LOCALES) {
 /** One `/public/price-quote` answer, as far as the landing slots read it. */
 interface LandingQuote {
   readonly tier1_kind: string;
-  readonly founding_beta_applied?: boolean;
-  readonly campaign?: { readonly label_key: string; readonly percent: number } | null;
+  readonly campaign: { readonly label_key: string; readonly percent: number } | null;
   readonly lines: readonly { readonly pricing_tier: string; readonly unit_price_eur_cents: number }[];
   readonly list_subtotal_eur_cents: number;
   readonly tier1_discount_eur_cents: number;
@@ -296,17 +295,13 @@ async function landingWithQuotes(page: Page): Promise<Record<string, LandingQuot
   return quotes;
 }
 
-/** The server's offer of a cart: a server that sends `campaign` is read by it, an older one by the legacy fields (ADR-S-T7-23b). */
+/** The server's offer of a cart: a campaign is applied iff `campaign !== null` (ADR-S-T7-23b). */
 const offerOfQuote = (q: LandingQuote): 'beta' | 'campaign' | 'none' =>
-  q.campaign === undefined
-    ? q.tier1_kind === 'FOUNDING_BETA' && q.founding_beta_applied === true
+  q.campaign === null
+    ? 'none'
+    : q.campaign.label_key === 'campaign.founding_beta' && q.campaign.percent === 30
       ? 'beta'
-      : 'none'
-    : q.campaign === null
-      ? 'none'
-      : q.campaign.label_key === 'campaign.founding_beta' && q.campaign.percent === 30
-        ? 'beta'
-        : 'campaign';
+      : 'campaign';
 
 test('landing price slots come from GET /public/price-quote through the apex edge (same origin, three carts): every figure is the server quote, whatever the database has sold', async ({
   page,

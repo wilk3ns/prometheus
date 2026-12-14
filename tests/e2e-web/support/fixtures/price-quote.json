@@ -3,7 +3,6 @@
     "catalog": "BETA_PRE_VAT",
     "jurisdiction": "AZ",
     "tier1_kind": "CAMPAIGN",
-    "founding_beta_applied": true,
     "campaign": {
       "code": "FOUNDING_BETA",
       "label_key": "campaign.founding_beta",
@@ -46,7 +45,6 @@
     "catalog": "BETA_PRE_VAT",
     "jurisdiction": "AZ",
     "tier1_kind": "CAMPAIGN",
-    "founding_beta_applied": true,
     "campaign": {
       "code": "FOUNDING_BETA",
       "label_key": "campaign.founding_beta",
@@ -89,7 +87,6 @@
     "catalog": "BETA_PRE_VAT",
     "jurisdiction": "AZ",
     "tier1_kind": "CAMPAIGN",
-    "founding_beta_applied": true,
     "campaign": {
       "code": "FOUNDING_BETA",
       "label_key": "campaign.founding_beta",

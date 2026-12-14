@@ -206,18 +206,14 @@ for (const locale of LOCALES) {
           gross_eur_cents: number;
           approx_azn: number;
           tier1_kind: string;
-          founding_beta_applied?: boolean;
-          campaign?: { label_key: string; percent: number } | null;
+          campaign: { label_key: string; percent: number } | null;
         };
         expect(quote.lines).toHaveLength(2);
         const euros = (quote.gross_eur_cents / 100).toFixed(2);
         await expect(page.locator('.cart-bar-eur')).toHaveText(`€${euros}`);
         await expect(page.locator('.cart-bar-azn')).toHaveText(`≈ ${String(quote.approx_azn)} AZN`);
-        // ADR-S-T7-23b: the pill says the server's offer: the Founding Beta campaign (new server) or the legacy beta flag (old server)
-        const beta =
-          quote.campaign === undefined
-            ? quote.tier1_kind === 'FOUNDING_BETA'
-            : quote.campaign?.label_key === 'campaign.founding_beta';
+        // ADR-S-T7-23b: the pill says the server's offer (a campaign is applied iff campaign !== null)
+        const beta = quote.campaign?.label_key === 'campaign.founding_beta';
         if (beta) await expect(page.locator('.cart-bar-bundle')).toHaveText('FOUNDING BETA');
         else if (quote.campaign?.label_key === 'campaign.sale')
           await expect(page.locator('.cart-bar-bundle')).toHaveText(`−${String(quote.campaign.percent)}%`);
