@@ -948,7 +948,7 @@ describe('R7 cycle 1 fixes (M3)', () => {
     fireEvent.click(within(dlg).getByRole('button', { name: 'Record submitted →' }));
     await waitFor(() => expect(net.sent).toHaveLength(1));
     nativeClose(dlg);
-    expect(dlg.hasAttribute('open')).toBe(true); // shown again at once
+    await waitFor(() => expect(dlg.hasAttribute('open')).toBe(true)); // shown again once the platform's close is done
     net.release();
     expect(await within(dlg).findByTestId('unknown-outcome')).toBeTruthy();
     fireEvent.click(within(dlg).getByRole('button', { name: /Retry the same request/ }));
@@ -973,7 +973,7 @@ describe('R7 cycle 1 fixes (M3)', () => {
     fireEvent.click(await within(dlg).findByRole('button', { name: /Sign with passkey & pause AI/ }));
     await waitFor(() => expect(net.sent).toHaveLength(1));
     nativeClose(dlg);
-    expect(dlg.hasAttribute('open')).toBe(true);
+    await waitFor(() => expect(dlg.hasAttribute('open')).toBe(true));
     net.release();
     expect(await within(dlg).findByTestId('unknown-outcome')).toBeTruthy();
     fireEvent.click(within(dlg).getByRole('button', { name: 'Retry the same request (passkey)' }));

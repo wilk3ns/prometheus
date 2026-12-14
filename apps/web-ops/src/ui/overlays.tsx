@@ -15,6 +15,10 @@ function useModalDialog(open: boolean, onClose: () => void, initialFocus: () => 
   const [shown, setShown] = useState(false);
   const wanted = useRef(open);
   wanted.current = open;
+  // the CURRENT close policy, read at the event (a busy modal passes a no-op): an effect re-subscribing after the render would leave a
+  // window in which an Escape right after Send runs the previous, closing handler (seen in Chromium)
+  const closeNow = useRef(onClose);
+  closeNow.current = onClose;
 
   useLayoutEffect(() => {
     const dialog = ref.current;
@@ -49,15 +53,18 @@ function useModalDialog(open: boolean, onClose: () => void, initialFocus: () => 
     // Escape: the slide-out runs first (the platform would close the dialog at once)
     const cancel = (event: Event) => {
       event.preventDefault();
-      onClose();
+      closeNow.current();
     };
     // R7 cycle-2 M-15: a second Escape (a close watcher's cancel that is not cancelable) or any other native close shuts the dialog behind
     // the view's back. While the view still wants it open it is shown again at once, with the same state (a request in flight, a lost
     // answer and its key); the close is routed through onClose, which a busy or locked modal ignores and an idle one honours
     const closed = () => {
       if (!wanted.current) return;
-      if (!dialog.open) dialog.showModal();
-      onClose();
+      closeNow.current();
+      // after the platform has finished closing (its close watcher's processing of this key press): shown again if still wanted
+      setTimeout(() => {
+        if (wanted.current && !dialog.open && dialog.isConnected) dialog.showModal();
+      }, 0);
     };
     dialog.addEventListener('cancel', cancel);
     dialog.addEventListener('close', closed);
@@ -65,7 +72,7 @@ function useModalDialog(open: boolean, onClose: () => void, initialFocus: () => 
       dialog.removeEventListener('cancel', cancel);
       dialog.removeEventListener('close', closed);
     };
-  }, [onClose]);
+  }, []);
 
   return { ref, shown };
 }

@@ -18,6 +18,7 @@ import type { Page, Request } from '@playwright/test';
 import { copySha256 } from '@prometheus/copy';
 import { copyString } from '@prometheus/copy/strings';
 import { execFileSync } from 'node:child_process';
+import { api } from '../../../e2e/support/smoke-kit.ts';
 import { seedPaidStudent, type PaidStudent } from '../../support/apps-seed.ts';
 import { HOST, originUrl } from '../../support/edge.ts';
 import { expect, test } from '../../support/guard.ts';
@@ -70,14 +71,14 @@ async function otpFor(email: string, after: number): Promise<string> {
   throw new Error(`no sign-in code for ${email} in Mailpit`);
 }
 
-async function studentSignIn(page: Page): Promise<void> {
+async function studentSignIn(page: Page, email = student.email, navigate = true): Promise<void> {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto(app('/sign-in?lang=en'));
+  if (navigate) await page.goto(app('/sign-in?lang=en'));
   const after = Date.now() - 1000;
-  await page.locator('#signInEmail').fill(student.email);
+  await page.locator('#signInEmail').fill(email);
   await page.locator('.pm-email-form button[type="submit"]').click();
   await expect(page.locator('#signInCode')).toBeVisible();
-  await page.locator('#signInCode').fill(await otpFor(student.email, after));
+  await page.locator('#signInCode').fill(await otpFor(email, after));
   await page.locator('.pm-email-form button[type="submit"]').click();
   await expect(page.locator('#viewMatches, #viewApplications').first()).toBeVisible({ timeout: 15_000 });
   await setLanguage(page, 'en');
@@ -270,5 +271,61 @@ test.describe('student, the team answers in the web thread', () => {
       timeout: 15_000,
     });
     await expect(page.locator('#counselorThread')).toContainText('Can a person check my documents, please?');
+  });
+});
+
+test.describe('student, one tab, two accounts (M-B5 H-7)', () => {
+  test.use({ appSession: HOST.app });
+
+  test("H-7: A signs out while A's history request is still in flight; B signs in in the same tab and never sees A's conversation", async ({
+    page,
+  }) => {
+    test.setTimeout(240_000);
+    const a = await seedPaidStudent({ locale: 'en', programs: 2, resolved: 1 });
+    const b = await seedPaidStudent({ locale: 'en', programs: 2, resolved: 1 });
+    const A_TEXT = `A private question ${Date.now().toString(36)}: my GPA is 4.1`;
+    const B_TEXT = `B question ${Date.now().toString(36)}`;
+    for (const [who, text] of [
+      [a, A_TEXT],
+      [b, B_TEXT],
+    ] as const)
+      expect(
+        (
+          await api('POST', '/api/v1/counselor/messages', {
+            token: who.token,
+            idem: true,
+            body: { message: text },
+          })
+        ).status,
+      ).toBe(200);
+
+    // hold the FIRST history read of this tab (A's) until after A has signed out and B has signed in
+    let held: { continue(): Promise<void> } | null = null;
+    let release: () => void = () => undefined;
+    const released = new Promise<void>((r) => (release = r));
+    await page.route('**/api/v1/counselor/messages?**', async (route) => {
+      if (held !== null || route.request().method() !== 'GET') return route.continue();
+      held = route;
+      await released;
+      // the client aborted it at sign-out; the browser may no longer take the answer
+      await route.continue().catch(() => undefined);
+    });
+    await studentSignIn(page, a.email);
+    await expect.poll(() => held !== null).toBe(true);
+    // sign-out inside the app (no reload): the shell, and the request, are still alive
+    await page.locator('a.nav-item[href="/settings"]').click();
+    await page
+      .locator('.settings-session-list .settings-row')
+      .filter({ has: page.locator('.settings-current-tag') })
+      .getByRole('button')
+      .click();
+    await expect(page).toHaveURL(app('/sign-in'));
+    // B signs in in the same tab, without a reload
+    await studentSignIn(page, b.email, false);
+    await expect(page.locator('#counselorThread')).toContainText(B_TEXT, { timeout: 15_000 });
+    release();
+    await page.waitForTimeout(2000);
+    expect(await page.locator('body').innerText()).not.toContain(A_TEXT);
+    await expect(page.locator('#counselorThread')).toContainText(B_TEXT);
   });
 });

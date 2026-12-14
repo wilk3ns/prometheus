@@ -258,3 +258,74 @@ test('C-12 SUPER_ADMIN M6: the paid order is looked up by its reference and SHOW
   await expect(modal).toBeHidden();
   await expect(page.getByTestId('refund-answer')).toBeVisible();
 });
+
+test('M-15 a second Escape while a request is in flight keeps the dialog: ConfirmModal and StepUpModal stay open, the lost answer is locked and the retry is the SAME key', async ({
+  page,
+  axe,
+  expectHttpError,
+}) => {
+  await addAuthenticator(page);
+  await enrolAdmin(page, 'OPS_MANAGER', 'm15');
+  await signIn(page, expectHttpError);
+  await page.goto(ops(`/m3/${student.applicantId}`));
+  // a held request that is then answered 503 (no definite answer), recording each Idempotency-Key
+  const hold = async (suffix: string) => {
+    const keys: (string | null)[] = [];
+    let release: () => void = () => undefined;
+    const released = new Promise<void>((r) => (release = r));
+    await page.route(`**/api/v1/admin/**${suffix}`, async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      keys.push(route.request().headers()['idempotency-key'] ?? null);
+      if (keys.length > 1) return route.continue(); // the retry reaches the real server
+      await released;
+      await route.fulfill({
+        status: 503,
+        contentType: 'application/problem+json',
+        body: '{"type":"about:blank","title":"x","status":503,"code":"DEPENDENCY_DEGRADED"}',
+      });
+    });
+    return { keys, release: () => release() };
+  };
+
+  // StepUpModal: pause the AI
+  const takeoverNet = await hold('/human-takeover');
+  await page.getByRole('button', { name: 'Conversation', exact: true }).click();
+  await page.getByRole('button', { name: 'Pause AI for this student…' }).click();
+  const takeover = page.getByRole('dialog', { name: 'Pause the AI for this student' });
+  await page.getByLabel('REASON CODE').selectOption('STUDENT_REQUEST');
+  await page.getByLabel(/AUDIT NOTE/).fill('journey m15 takeover');
+  await takeover.getByRole('button', { name: 'Review payload →' }).click();
+  await takeover.getByRole('button', { name: /^Sign with passkey & pause AI/ }).click();
+  await expect.poll(() => takeoverNet.keys.length).toBe(1);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape'); // Chromium: the second cancel is not cancelable and closes the dialog natively
+  await page.waitForTimeout(400);
+  await expect(takeover).toBeVisible();
+  expectHttpError(503, /\/api\/v1\/admin\/applicants\/[^/]+\/human-takeover$/);
+  takeoverNet.release();
+  await expect(takeover.getByTestId('unknown-outcome')).toBeVisible();
+  await axe(page);
+  await takeover.getByRole('button', { name: 'Retry the same request (passkey)' }).click();
+  await expect(takeover).toBeHidden();
+  expect(takeoverNet.keys[1]).toBe(takeoverNet.keys[0]);
+  await expect(page.getByTestId('takeover-state')).toContainText('HUMAN TAKEOVER');
+
+  // ConfirmModal: the staff reply
+  const replyNet = await hold('/messages');
+  await page.getByLabel(/STAFF REPLY/).fill('Journey reply after the second Escape.');
+  await page.getByRole('button', { name: 'Review & send…' }).click();
+  const send = page.getByRole('dialog', { name: 'Send this reply to the student' });
+  await send.getByRole('button', { name: 'Send reply →' }).click();
+  await expect.poll(() => replyNet.keys.length).toBe(1);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(400);
+  await expect(send).toBeVisible();
+  expectHttpError(503, /\/api\/v1\/admin\/applicants\/[^/]+\/messages$/);
+  replyNet.release();
+  await expect(send.getByTestId('unknown-outcome')).toBeVisible();
+  await send.getByRole('button', { name: /Retry the same request/ }).click();
+  await expect(send).toBeHidden();
+  expect(replyNet.keys[1]).toBe(replyNet.keys[0]);
+  await expect(page.getByTestId('thread')).toContainText('Journey reply after the second Escape.');
+});
