@@ -1,0 +1,286 @@
+/* eslint-disable @typescript-eslint/require-await -- the stubs mirror the async API functions they replace */
+import { QueryClient, QueryClientProvider } from '@tanstack/preact-query';
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/preact';
+import type { ComponentChildren } from 'preact';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// T7 R4c cycle 2 (reviewer CHANGES_REQUIRED on 0729018): R-1 both orders of a quote are watched by the checkout view whichever payer card is
+// shown, and no parent link is minted while this tab holds a confirmed self order; M-22 a server-closed path is shown closed (the link is
+// not shown as live, an order never confirmed clears silently, Pay states that it closes an open parent link); N-S ticks keyed by language
+// and quote; N-T in-memory payment capabilities are dropped on sign-out. Failing controls inline.
+
+type Responder = (method: string, path: string, body: unknown) => unknown;
+const calls: { method: string; path: string; body: unknown }[] = [];
+let respond: Responder = () => ({});
+let orderStatus: Record<string, string> = {};
+
+vi.mock('../src/session/app-session', () => ({
+  session: {
+    account: { value: { applicantId: 'a-1' }, subscribe: () => () => undefined },
+    status: { value: 'signed_in', peek: () => 'signed_in', subscribe: () => () => undefined },
+    token: { get: () => null },
+    api: {
+      get: vi.fn(async (path: string) => {
+        calls.push({ method: 'GET', path, body: undefined });
+        return respond('GET', path, undefined);
+      }),
+      post: vi.fn(async (path: string, body: unknown) => {
+        calls.push({ method: 'POST', path, body });
+        return respond('POST', path, body);
+      }),
+    },
+  },
+}));
+
+vi.mock('@tanstack/react-router', () => ({
+  Link: (props: { readonly children?: ComponentChildren; readonly id?: string }) => (
+    <a id={props.id}>{props.children}</a>
+  ),
+  useNavigate: () => vi.fn(),
+}));
+
+const confirms: string[] = [];
+let outcome: { kind: string; reason?: string } = { kind: 'unconfirmed' };
+vi.mock('../src/adapters/payment', () => ({
+  paymentUi: async () => ({
+    mount: async () => ({
+      setLocale: () => undefined,
+      validate: async () => ({ ok: true }),
+      confirm: async (secret: string) => {
+        confirms.push(secret);
+        return outcome;
+      },
+      reset: () => undefined,
+      destroy: () => undefined,
+    }),
+  }),
+}));
+
+vi.mock('../src/telemetry', () => ({ trackCheckoutStarted: () => undefined, applyPrivacy: () => undefined }));
+
+const QUOTE = {
+  quote_id: 'q-r1',
+  gross_eur_cents: 13_000,
+  approx_azn: 260,
+  lines: [],
+  tier1_kind: 'NONE',
+  list_subtotal_eur_cents: 13_000,
+  tier1_discount_eur_cents: 0,
+  promo_discount_eur_cents: 0,
+  swap_credit_used_eur_cents: 0,
+  promo_credit_used_eur_cents: 0,
+  vat_eur_cents: 0,
+  net_eur_cents: 13_000,
+  vat_block_state: null,
+  official_portal_fees: { paid_separately: true, known_total_eur_cents: 0, programs_without_fee_data: 0 },
+  priced_sha256: 'x'.repeat(64),
+  expires_at: '2099-01-01T00:00:00.000Z',
+};
+const TOKEN = 'B'.repeat(43);
+
+function server(method: string, path: string): unknown {
+  if (method === 'GET' && path === '/api/v1/profile')
+    return { status: 'PROFILE_READY', dob: '2000-01-01', full_name_latin: 'Aysel Mammadova' };
+  if (method === 'GET' && path === '/api/v1/matches')
+    return {
+      profile_version: 1,
+      matches: [
+        {
+          match_id: 'm-1',
+          is_shortlisted: true,
+          program_id: 'p-1',
+          admission_season: '2027-FALL',
+          university_name_en: 'University A',
+          program_name_en: 'BSc A',
+          country_iso2: 'PL',
+          pricing_tier_code: 'T1',
+        },
+      ],
+    };
+  if (method === 'POST' && path === '/api/v1/cart/quote') return QUOTE;
+  if (method === 'POST' && path === '/api/v1/orders')
+    return {
+      order_id: 'o-self',
+      order_ref: 'PRM-1',
+      status: 'PENDING_PAYMENT',
+      priced_sha256: 'x',
+      gross_eur_cents: 13_000,
+      payment_intent_client_secret: 'pi_secret_self',
+    };
+  if (method === 'POST' && path === '/api/v1/orders/parent-link')
+    return {
+      order_id: 'o-parent',
+      share_url: `${PAY_ORIGIN_REF.value}/p/#${TOKEN}`,
+      expires_at: '2099-01-01T00:00:00.000Z',
+    };
+  const read = /^\/api\/v1\/orders\/([^/]+)$/.exec(path);
+  if (method === 'GET' && read !== null)
+    return {
+      order_id: read[1],
+      order_ref: 'PRM-1',
+      items: [],
+      status: orderStatus[read[1] ?? ''] ?? 'PENDING_PAYMENT',
+    };
+  return {};
+}
+const PAY_ORIGIN_REF = { value: '' };
+
+beforeEach(async () => {
+  calls.length = 0;
+  confirms.length = 0;
+  orderStatus = {};
+  outcome = { kind: 'unconfirmed' };
+  respond = server;
+  PAY_ORIGIN_REF.value = (await import('../src/config')).PAY_ORIGIN;
+  // each test starts from a signed-out-and-in tab: nothing held from the previous one (N-T is what makes this possible)
+  (await import('../src/forget')).forgetAll();
+});
+afterEach(() => {
+  cleanup();
+});
+
+function wrap(children: ComponentChildren) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+}
+
+const posts = (path: string) => calls.filter((c) => c.method === 'POST' && c.path === path);
+const q = (root: ParentNode, selector: string) => root.querySelector<HTMLElement>(selector);
+
+async function mountCheckout() {
+  const { CheckoutView } = await import('../src/checkout/CheckoutView');
+  const view = render(wrap(<CheckoutView />));
+  await waitFor(() => expect(q(view.container, '#paySecurelyBtn')).not.toBeNull());
+  return view;
+}
+
+async function payOnce(root: ParentNode) {
+  for (const box of root.querySelectorAll<HTMLInputElement>('#checkoutLegalStack input[type="checkbox"]'))
+    fireEvent.click(box);
+  const pay = q(root, '#paySecurelyBtn') as HTMLElement;
+  await waitFor(() => expect(pay.getAttribute('aria-disabled')).toBeNull());
+  await act(async () => {
+    fireEvent.click(pay);
+  });
+  await waitFor(() => expect(confirms).toHaveLength(1));
+}
+
+describe('R-1: both orders are watched by the view, whichever payer card is shown', () => {
+  it('self "unconfirmed" that actually charged -> switch to Parent: no link can be minted, the watch shows the paid panel', async () => {
+    const view = await mountCheckout();
+    await payOnce(view.container);
+    fireEvent.click(q(view.container, '#payerParentBtn') as HTMLElement);
+    const create = q(view.container, '#createParentLinkBtn') as HTMLButtonElement;
+    expect(create.disabled).toBe(true);
+    expect(q(view.container, '#parentLinkBlocked')).not.toBeNull();
+    fireEvent.click(create);
+    // the bank settles the first payment while the Parent card is on screen
+    orderStatus['o-self'] = 'PAID';
+    await waitFor(() => expect(q(view.container, '#openStage4Btn')).not.toBeNull(), { timeout: 6000 });
+    expect(posts('/api/v1/orders/parent-link')).toHaveLength(0);
+    expect(posts('/api/v1/orders')).toHaveLength(1);
+  }, 10_000);
+
+  it('a parent PAID while the student sits on Pay Myself shows the paid panel (mirror case)', async () => {
+    const view = await mountCheckout();
+    fireEvent.click(q(view.container, '#payerParentBtn') as HTMLElement);
+    fireEvent.click(q(view.container, '#createParentLinkBtn') as HTMLElement);
+    await waitFor(() => expect(q(view.container, '#parentLinkDisplay')).not.toBeNull());
+    fireEvent.click(q(view.container, '#payerSelfBtn') as HTMLElement);
+    orderStatus['o-parent'] = 'PAID';
+    await waitFor(() => expect(q(view.container, '#openStage4Btn')).not.toBeNull(), { timeout: 6000 });
+    expect(posts('/api/v1/orders')).toHaveLength(0);
+  }, 10_000);
+
+  it('control: an order the self path never confirmed does not block the parent link', async () => {
+    const view = await mountCheckout();
+    fireEvent.click(q(view.container, '#payerParentBtn') as HTMLElement);
+    const create = q(view.container, '#createParentLinkBtn') as HTMLButtonElement;
+    expect(create.disabled).toBe(false);
+    expect(q(view.container, '#parentLinkBlocked')).toBeNull();
+  });
+});
+
+describe('M-22: a path the server closed is shown closed', () => {
+  it('with an open parent link, Pay first says it closes the link; the closed link is then not shown as live', async () => {
+    const view = await mountCheckout();
+    fireEvent.click(q(view.container, '#payerParentBtn') as HTMLElement);
+    fireEvent.click(q(view.container, '#createParentLinkBtn') as HTMLElement);
+    await waitFor(() => expect(q(view.container, '#parentLinkDisplay')).not.toBeNull());
+    fireEvent.click(q(view.container, '#payerSelfBtn') as HTMLElement);
+    for (const box of view.container.querySelectorAll<HTMLInputElement>(
+      '#checkoutLegalStack input[type="checkbox"]',
+    ))
+      fireEvent.click(box);
+    const pay = q(view.container, '#paySecurelyBtn') as HTMLElement;
+    await waitFor(() => expect(q(view.container, '#payClosesLinkNote')).not.toBeNull());
+    expect(pay.getAttribute('aria-disabled')).toBe('true');
+    await act(async () => {
+      fireEvent.click(pay);
+    });
+    expect(posts('/api/v1/orders')).toHaveLength(0); // failing control: Pay does nothing before the student agreed
+    fireEvent.click(q(view.container, '#payClosesLinkAckBtn') as HTMLElement);
+    await waitFor(() => expect(pay.getAttribute('aria-disabled')).toBeNull());
+    await act(async () => {
+      fireEvent.click(pay);
+    });
+    await waitFor(() => expect(posts('/api/v1/orders')).toHaveLength(1));
+    // the server closed the parent order when the student's own order opened (CART_EDIT)
+    orderStatus['o-parent'] = 'CANCELLED';
+    fireEvent.click(q(view.container, '#payerParentBtn') as HTMLElement);
+    await waitFor(() => expect(q(view.container, '#parentLinkClosed')).not.toBeNull(), { timeout: 6000 });
+    expect(q(view.container, '#parentLinkDisplay')).toBeNull();
+    expect(q(view.container, '#copyParentLinkBtn')).toBeNull();
+  }, 10_000);
+});
+
+describe('N-S / N-T', () => {
+  it('ticks count only for the language and quote they were given to', async () => {
+    const { consentTicks } = await import('../src/checkout/CheckoutView');
+    const given = { lang: 'en' as const, quoteId: 'q-1', ticks: { a: true } };
+    expect(consentTicks(given, 'en', 'q-1')).toEqual({ a: true });
+    // failing controls: another language, another quote
+    expect(consentTicks(given, 'az', 'q-1')).toEqual({});
+    expect(consentTicks(given, 'en', 'q-2')).toEqual({});
+  });
+
+  it('a language switch after ticking asks again: Pay refuses until the boxes are ticked in the new language', async () => {
+    const { setLocale } = await import('../src/locale');
+    setLocale('en');
+    const view = await mountCheckout();
+    for (const box of view.container.querySelectorAll<HTMLInputElement>(
+      '#checkoutLegalStack input[type="checkbox"]',
+    ))
+      fireEvent.click(box);
+    void act(() => setLocale('az'));
+    const boxes = [
+      ...view.container.querySelectorAll<HTMLInputElement>('#checkoutLegalStack input[type="checkbox"]'),
+    ];
+    expect(boxes.every((b) => !b.checked)).toBe(true);
+    await act(async () => {
+      fireEvent.click(q(view.container, '#paySecurelyBtn') as HTMLElement);
+    });
+    expect(posts('/api/v1/orders')).toHaveLength(0);
+    expect(q(view.container, '#checkoutForgivingHelper')?.hidden).toBe(false);
+    void act(() => setLocale('en'));
+  });
+
+  it('sign-out drops the held order and link: the next mount opens nothing from memory', async () => {
+    const view = await mountCheckout();
+    await payOnce(view.container);
+    fireEvent.click(q(view.container, '#payerParentBtn') as HTMLElement);
+    expect((q(view.container, '#createParentLinkBtn') as HTMLButtonElement).disabled).toBe(true);
+    cleanup();
+    (await import('../src/forget')).forgetAll();
+    const again = await mountCheckout();
+    fireEvent.click(q(again.container, '#payerParentBtn') as HTMLElement);
+    expect((q(again.container, '#createParentLinkBtn') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('sign-out drops a held #t= upload token', async () => {
+    const scrub = await import('../src/boot/scrub');
+    expect(typeof scrub.dropCaptured).toBe('function');
+    scrub.dropCaptured();
+    expect(scrub.holdsCaptured('vaultToken')).toBe(false);
+  });
+});

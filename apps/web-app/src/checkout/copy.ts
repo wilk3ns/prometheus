@@ -65,6 +65,10 @@ export interface CheckoutCopy {
   readonly linkExpired: string;
   readonly linkCreate: string;
   readonly linkCreateNote: string;
+  readonly linkClosed: string;
+  readonly linkBlockedBySelf: string;
+  readonly payClosesLink: string;
+  readonly payClosesLinkAck: string;
   readonly linkHidden: string;
   readonly quoteExpired: string;
   readonly unconfirmedRetry: string;
@@ -137,6 +141,13 @@ export const CHECKOUT_COPY: Readonly<Record<UiLocale, CheckoutCopy>> = {
     linkReplaced: 'New link ready ✓ — the old one no longer works',
     linkExpired: 'This payment link has expired. Make a new one to send to your parent.',
     linkCreate: 'Create payment link',
+    linkClosed:
+      'The payment link you created no longer works: the order behind it was closed. Create a new link if your parent should pay.',
+    linkBlockedBySelf:
+      'Your card payment from this page is still being confirmed. A parent link can be created only once that payment is settled, so nothing is paid twice.',
+    payClosesLink:
+      'You created a payment link for your parent. Paying here yourself closes that link: it stops working for your parent.',
+    payClosesLinkAck: 'Pay myself instead',
     linkCreateNote: 'Creating a link closes any earlier payment link you sent: the old link stops working.',
     linkHidden:
       'A payment link for this shortlist already exists. For your security it can’t be shown again — make a new link to send it.',
@@ -207,6 +218,13 @@ export const CHECKOUT_COPY: Readonly<Record<UiLocale, CheckoutCopy>> = {
     linkReplaced: 'Yeni link hazırdır ✓ — köhnəsi artıq işləmir',
     linkExpired: 'Bu ödəniş linkinin vaxtı bitib. Valideyninə göndərmək üçün yenisini yarat.',
     linkCreate: 'Ödəniş linki yarat',
+    linkClosed:
+      'Yaratdığın ödəniş linki artıq işləmir: onun sifarişi bağlanıb. Valideynin ödəməlidirsə, yeni link yarat.',
+    linkBlockedBySelf:
+      'Bu səhifədən kartla ödənişin hələ təsdiqlənir. Heç nə iki dəfə ödənilməsin deyə, valideyn linki yalnız bu ödəniş yekunlaşandan sonra yaradıla bilər.',
+    payClosesLink:
+      'Valideynin üçün ödəniş linki yaratmısan. Burada özün ödəsən, həmin link bağlanacaq və valideynin üçün işləməyəcək.',
+    payClosesLinkAck: 'Bunun əvəzinə özüm ödəyim',
     linkCreateNote: 'Yeni link əvvəl göndərdiyin ödəniş linkini bağlayır: köhnə link işləməyəcək.',
     linkHidden:
       'Bu siyahı üçün ödəniş linki artıq var. Təhlükəsizlik üçün onu yenidən göstərə bilmirik — göndərmək üçün yeni link yarat.',
@@ -278,6 +296,13 @@ export const CHECKOUT_COPY: Readonly<Record<UiLocale, CheckoutCopy>> = {
     linkReplaced: 'Новая ссылка готова ✓ — старая больше не работает',
     linkExpired: 'Срок действия ссылки истёк. Создай новую, чтобы отправить родителю.',
     linkCreate: 'Создать платёжную ссылку',
+    linkClosed:
+      'Созданная ссылка на оплату больше не работает: её заказ закрыт. Если платить будет родитель, создай новую ссылку.',
+    linkBlockedBySelf:
+      'Оплата картой с этой страницы ещё подтверждается. Ссылку для родителя можно создать только после её завершения, чтобы ничего не оплатить дважды.',
+    payClosesLink:
+      'Ты создал(а) ссылку на оплату для родителя. Если оплатить здесь самому, эта ссылка закроется и перестанет работать.',
+    payClosesLinkAck: 'Оплатить самому',
     linkCreateNote: 'Новая ссылка закрывает ранее отправленную: старая ссылка перестанет работать.',
     linkHidden:
       'Платёжная ссылка для этого списка уже существует. В целях безопасности её нельзя показать снова — создай новую, чтобы отправить.',

@@ -128,7 +128,14 @@ describe('parent link (R4c H-2, M-18, M-19, N-O)', () => {
         ? { order_id: 'o-9', order_ref: 'PRM-9', expires_at: '2099-01-01T00:00:00.000Z' }
         : { order_id: 'o-9', status: 'PENDING_PARENT' };
     const q = quote('q-parent');
-    const props = { quote: q, notice: null, onRequote: vi.fn(), onPaid: vi.fn() };
+    const props = {
+      quote: q,
+      notice: null,
+      onRequote: vi.fn(),
+      selfHeld: false,
+      closed: false,
+      onChanged: vi.fn(),
+    };
     const first = render(wrap(<ParentPath {...props} />));
     expect(calls.filter((c) => c.method === 'POST')).toHaveLength(0);
     fireEvent.click(first.container.querySelector('#createParentLinkBtn') as HTMLElement);
@@ -160,7 +167,16 @@ describe('parent link (R4c H-2, M-18, M-19, N-O)', () => {
     });
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
     const view = render(
-      wrap(<ParentPath quote={quote('q-replace')} notice={null} onRequote={vi.fn()} onPaid={vi.fn()} />),
+      wrap(
+        <ParentPath
+          quote={quote('q-replace')}
+          notice={null}
+          onRequote={vi.fn()}
+          selfHeld={false}
+          closed={false}
+          onChanged={vi.fn()}
+        />,
+      ),
     );
     fireEvent.click(view.container.querySelector('#createParentLinkBtn') as HTMLElement);
     await waitFor(() => expect(view.container.querySelector('#replaceParentLinkBtn')).not.toBeNull());
@@ -217,7 +233,9 @@ describe('Pay Myself (R4c H-1, M-20, M-21, N-N)', () => {
       onNotice: vi.fn(),
       onRequote: vi.fn(),
       onStarted: started,
-      onPaid: vi.fn(),
+      selfStatus: undefined,
+      parentOpen: false,
+      onOrderChanged: vi.fn(),
     };
     const view = render(wrap(<SelfPay {...props} />));
     for (const box of view.container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'))

@@ -1,6 +1,7 @@
 import { failureView } from '@prometheus/api-client';
 import type { FailureLike } from '@prometheus/ui-tokens/problem';
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { onForget } from '../forget';
 import { locale } from '../locale';
 import { Modal } from '../portal/Modal';
 import { failureText } from '../regulated';
@@ -9,6 +10,7 @@ import { APPS_COPY } from './copy';
 
 /** One Idempotency-Key per document and application for this tab: a reopened sheet or a retry never spends a second review. */
 const keys = new Map<string, string>();
+onForget(() => keys.clear());
 const keyFor = (documentId: string, applicationId: string): string => {
   const id = `${documentId}:${applicationId}`;
   let key = keys.get(id);

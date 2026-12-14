@@ -58,6 +58,14 @@ export function takeCaptured(key: keyof Captured): string | null {
   return value;
 }
 
+/**
+ * R4c N-T: a sign-out drops a still-held upload link (the next person on this tab never redeems the previous one's). The magic-link token
+ * is not dropped: its screen takes it before the "sign out and continue" it offers.
+ */
+export function dropCaptured(): void {
+  held.vaultToken = null;
+}
+
 /** Whether a capability is still held (it is not handed over): the sign-in screen routes a held `#t=` back to its upload page. */
 export function holdsCaptured(key: keyof Captured): boolean {
   return held[key] !== null;

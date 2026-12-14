@@ -1,11 +1,13 @@
 import { ApiProblemError, failureView, priceChangeOf } from '@prometheus/api-client';
 import { renderCopyString, type CopyKey } from '@prometheus/copy/strings';
 import type { Guardian } from '@prometheus/contracts';
+import type { UiLocale } from '@prometheus/ui-tokens/locale';
 import type { FailureLike } from '@prometheus/ui-tokens/problem';
 import type { PaymentOutcome, PaymentUiPort, PaymentUiSession } from '@prometheus/ui-tokens/payment-ui';
 import { useQuery, useQueryClient } from '@tanstack/preact-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { onForget } from '../forget';
 import { paymentUi } from '../adapters/payment';
 import { ageOn } from '../age';
 import { PAY_ORIGIN, SITE_ORIGIN } from '../config';
@@ -86,6 +88,11 @@ interface OpenOrder {
   readonly orderId: string;
   /** `null` for a fully credited order (nothing to confirm). Held in memory only, never stored or logged. */
   readonly secret: string | null;
+  /**
+   * A confirmation was sent for it (or it is a credit order, settled server-side): money may be moving, so no parent link may be created
+   * for the quote until the server says how it ended (R4c R-1). An order never confirmed carries no money: the server may close it.
+   */
+  readonly confirmed: boolean;
 }
 
 /** What the parent path knows of the link of a quote: shown (a validated share URL) or existing but not displayable (R4c H-2). */
@@ -100,6 +107,19 @@ export type LinkState =
 const openOrders = new Map<string, OpenOrder>();
 const parentLinks = new Map<string, LinkState>();
 const memoKey = (quoteId: string): string => `${owner()}:${quoteId}`;
+/** One parent-link Idempotency-Key per quote and language (`keyFor`). */
+const keys = new Map<string, string>();
+// R4c N-T: the PaymentIntent secrets and parent pay capabilities held here go with the session (sign-out empties them)
+onForget(() => {
+  openOrders.clear();
+  parentLinks.clear();
+  keys.clear();
+});
+
+/** The order behind a parent link state. */
+const linkOrderId = (state: LinkState): string =>
+  state.kind === 'shown' ? state.link.order_id : state.orderId;
+const CLOSED: ReadonlySet<string> = new Set(['FAILED', 'CANCELLED']);
 
 const SHARE_TOKEN = /^[A-Za-z0-9_-]{43}$/;
 
@@ -210,6 +230,53 @@ export function CheckoutView() {
     setNotice(why);
     setVersion((v) => v + 1);
   };
+
+  // R4c R-1 / M-22: both orders of the quote (the self-pay order this tab opened, the parent link's order) are watched HERE, whichever
+  // payer card is on screen: a PAID on either path shows the paid panel, and a path the server closed is shown closed.
+  const [, setMemoTick] = useState(0);
+  const memoChanged = (): void => setMemoTick((n) => n + 1);
+  const [linkClosed, setLinkClosed] = useState(false);
+  const memo = q === undefined ? null : memoKey(q.quote_id);
+  const selfOpen = memo === null ? undefined : openOrders.get(memo);
+  const parentState = memo === null ? undefined : parentLinks.get(memo);
+  const parentOrderId = parentState === undefined ? null : linkOrderId(parentState);
+  const selfWatch = useOrderWatch(selfOpen?.orderId ?? null, paid === null);
+  const parentWatch = useOrderWatch(parentOrderId, paid === null);
+  const selfStatus = selfWatch.data?.order_id === selfOpen?.orderId ? selfWatch.data?.status : undefined;
+  const parentStatus = parentWatch.data?.order_id === parentOrderId ? parentWatch.data?.status : undefined;
+  const paidBy = (orderId: string, by: Payer): void => {
+    setPaid({ orderId, by });
+    void queryClient.invalidateQueries({ queryKey: MATCHES_KEY });
+  };
+  useEffect(() => {
+    if (memo === null || selfOpen === undefined || selfStatus === undefined) return;
+    if (selfStatus === 'PAID') {
+      openOrders.delete(memo);
+      paidBy(selfOpen.orderId, 'self');
+    } else if (CLOSED.has(selfStatus)) {
+      // the server closed it without a payment: only now may a new one open. An order this tab never confirmed (closed because a parent
+      // link was created) carries no failed payment: it clears silently (M-22)
+      openOrders.delete(memo);
+      if (selfOpen.confirmed) setNotice('failed');
+      memoChanged();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reacts to the server's status only
+  }, [selfStatus, selfOpen?.orderId]);
+  useEffect(() => {
+    if (memo === null || parentOrderId === null || parentStatus === undefined) return;
+    if (parentStatus === 'PAID') {
+      parentLinks.delete(memo);
+      paidBy(parentOrderId, 'parent');
+    } else if (CLOSED.has(parentStatus)) {
+      // M-22: the link's order was closed (the student paid here, or it lapsed): the link is not shown as live any more
+      parentLinks.delete(memo);
+      setLinkClosed(true);
+      memoChanged();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reacts to the server's status only
+  }, [parentStatus, parentOrderId]);
+  /** A parent link whose order is open: paying here would close it, so Pay asks first (R4c R-1 / M-22). */
+  const parentOpen = parentOrderId !== null && (parentStatus === undefined || !SETTLED.has(parentStatus));
 
   async function remove(row: MatchRow, undoable = true): Promise<void> {
     if (busy.has(row.match_id)) return;
@@ -399,10 +466,9 @@ export function CheckoutView() {
                       onNotice={setNotice}
                       onRequote={requote}
                       onStarted={onStarted}
-                      onPaid={(orderId) => {
-                        setPaid({ orderId, by: 'self' });
-                        void queryClient.invalidateQueries({ queryKey: MATCHES_KEY });
-                      }}
+                      selfStatus={selfStatus}
+                      parentOpen={parentOpen}
+                      onOrderChanged={memoChanged}
                     />
                   )}
                 </div>
@@ -413,9 +479,11 @@ export function CheckoutView() {
                     quote={q}
                     notice={notice}
                     onRequote={requote}
-                    onPaid={(orderId) => {
-                      setPaid({ orderId, by: 'parent' });
-                      void queryClient.invalidateQueries({ queryKey: MATCHES_KEY });
+                    selfHeld={selfOpen?.confirmed === true}
+                    closed={linkClosed}
+                    onChanged={() => {
+                      setLinkClosed(false);
+                      memoChanged();
                     }}
                   />
                 )}
@@ -551,6 +619,21 @@ export function noticeOf(
   return outcome.reason.startsWith('card_') ? 'refused' : 'failed';
 }
 
+export interface ConsentGiven {
+  readonly lang: UiLocale;
+  readonly quoteId: string;
+  readonly ticks: Readonly<Record<string, boolean>>;
+}
+
+/** The ticks that count for `shown` and `quoteId`: only those given to that text for that price (R4c N-S; no reset effect to race). */
+export function consentTicks(
+  given: ConsentGiven,
+  shown: UiLocale,
+  quoteId: string,
+): Readonly<Record<string, boolean>> {
+  return given.lang === shown && given.quoteId === quoteId ? given.ticks : {};
+}
+
 const boxId = (key: string): string => `checkout-${key.replaceAll('.', '-')}`;
 
 export function SelfPay(props: {
@@ -561,7 +644,12 @@ export function SelfPay(props: {
   readonly onNotice: (notice: Notice | null) => void;
   readonly onRequote: (why: Notice) => void;
   readonly onStarted: () => void;
-  readonly onPaid: (orderId: string) => void;
+  /** The server status of this quote's self-pay order, watched by the view (R4c R-1). */
+  readonly selfStatus: string | undefined;
+  /** A parent link of this quote is open: paying here closes it, so Pay asks first (R4c R-1 / M-22). */
+  readonly parentOpen: boolean;
+  /** The quote's order memory changed (an order opened or was confirmed): the view re-reads it and watches. */
+  readonly onOrderChanged: () => void;
 }) {
   const mock = m.value;
   const shown = locale.value;
@@ -570,7 +658,12 @@ export function SelfPay(props: {
   const memo = memoKey(q.quote_id);
   /** A fully credited quote (gross 0): no card form, the order settles server-side (R4c M-20). */
   const free = q.gross_eur_cents === 0;
-  const [ticks, setTicks] = useState<Readonly<Record<string, boolean>>>({});
+  // R4c N-S: the confirmations bind the text in the language shown, for this quote: each tick is kept with the language and quote it was
+  // given for (the same parts as the rows' key), so a switch asks again and a tick given before any effect ran is never wiped
+  const [given, setGiven] = useState<ConsentGiven>({ lang: shown, quoteId: q.quote_id, ticks: {} });
+  const ticks = consentTicks(given, shown, q.quote_id);
+  const [closeLinkAck, setCloseLinkAck] = useState(false);
+  const linkGate = props.parentOpen && !closeLinkAck;
   const [guardianName, setGuardianName] = useState('');
   const [guardianEmail, setGuardianEmail] = useState('');
   const [needGuardian, setNeedGuardian] = useState(false);
@@ -579,8 +672,6 @@ export function SelfPay(props: {
   const [failure, setFailure] = useState<FailureLike | null>(null);
   const [decline, setDecline] = useState(false);
   const [paymentUiState, setPaymentUiState] = useState<'mounting' | 'ready' | 'unavailable'>('mounting');
-  // the order this tab opened for this quote (if any) is watched from the first render: a remount resumes it, it never opens another
-  const [watchId, setWatchId] = useState<string | null>(() => openOrders.get(memo)?.orderId ?? null);
   const [settling, setSettling] = useState(false);
   const slot = useRef<HTMLDivElement>(null);
   const payButton = useRef<HTMLButtonElement>(null);
@@ -590,11 +681,6 @@ export function SelfPay(props: {
   const keys: readonly CopyKey[] = guardian ? [...WAIVERS, GUARDIAN] : WAIVERS;
   const nameOk = guardianName.trim().length >= 2;
   const emailOk = EMAIL.test(guardianEmail.trim());
-
-  // the confirmations bind the text in the language shown: a language switch asks for them again (the rows remount unticked)
-  useEffect(() => {
-    setTicks({});
-  }, [shown]);
 
   useEffect(() => {
     let live = true;
@@ -632,21 +718,10 @@ export function SelfPay(props: {
     payment.current?.setLocale(shown);
   }, [shown]);
 
-  const watch = useOrderWatch(watchId, watchId !== null);
+  // the view watches the order (whichever payer card is shown); a server close ends "being confirmed" and frees the form
   useEffect(() => {
-    const status = watch.data?.status;
-    if (status === 'PAID' && watch.data !== undefined) {
-      openOrders.delete(memo);
-      props.onPaid(watch.data.order_id);
-    } else if (status === 'FAILED' || status === 'CANCELLED') {
-      // the server closed the order without a payment (the bank refused after all, or it was superseded): only now may a new one open
-      openOrders.delete(memo);
-      setWatchId(null);
-      setSettling(false);
-      props.onNotice('failed');
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- reacts to the server's status only
-  }, [watch.data?.status]);
+    if (props.selfStatus !== undefined && CLOSED.has(props.selfStatus)) setSettling(false);
+  }, [props.selfStatus]);
 
   /** The mockup's `attemptCheckoutPayment` order: box 1, box 2, then (a minor) name, email, the guardian box. */
   const firstMissing = (): {
@@ -682,7 +757,7 @@ export function SelfPay(props: {
   };
 
   const pay = async (): Promise<void> => {
-    if (phase !== 'idle' || settling) return;
+    if (phase !== 'idle' || settling || linkGate) return;
     setHelper(null);
     const missing = firstMissing();
     if (missing !== null) {
@@ -716,9 +791,15 @@ export function SelfPay(props: {
           },
           crypto.randomUUID(),
         );
-        open = { orderId: order.order_id, secret: order.payment_intent_client_secret };
+        open = { orderId: order.order_id, secret: order.payment_intent_client_secret, confirmed: false };
         openOrders.set(memo, open);
-        setWatchId(open.orderId);
+        props.onOrderChanged();
+      }
+      if (!open.confirmed) {
+        // from here money may move (a confirmation, or a credit order settling server-side): no parent link until the server answers
+        open = { ...open, confirmed: true };
+        openOrders.set(memo, open);
+        props.onOrderChanged();
       }
       if (open.secret === null || form === null) {
         // a 100% credit order: settled server-side; the paid panel follows the server's status
@@ -768,7 +849,11 @@ export function SelfPay(props: {
     ...(text === null ? [] : [[text.title, text.body] as const]),
   ];
   const tick = (key: CopyKey) => (checked: boolean) => {
-    setTicks((current) => ({ ...current, [key]: checked }));
+    setGiven((current) => ({
+      lang: shown,
+      quoteId: q.quote_id,
+      ticks: { ...consentTicks(current, shown, q.quote_id), [key]: checked },
+    }));
     if (checked) setHelper(null);
   };
   const rowKey = (key: string): string => `${shown}:${q.quote_id}:${key}`;
@@ -865,7 +950,7 @@ export function SelfPay(props: {
         {helper}
       </div>
 
-      {settling && watch.data?.status !== 'PAID' && (
+      {settling && props.selfStatus !== 'PAID' && (
         <div class="forgiving-helper" role="status" id="checkoutSettling" data-copy-pending="checkout-state">
           <strong>{copy.settlingTitle}</strong> {copy.settlingBody}
         </div>
@@ -875,6 +960,28 @@ export function SelfPay(props: {
           of the mockup's sample card fields; its sample Apple/Google Pay buttons and divider are not built (wallets are in the Element) */}
       <div class="surface-card payment-exec-card">
         <div ref={slot} hidden={free} aria-busy={paymentUiState === 'mounting' ? true : undefined} />
+        {linkGate && (
+          <div
+            class="forgiving-helper"
+            role="status"
+            id="payClosesLinkNote"
+            data-copy-pending="checkout-state"
+          >
+            {copy.payClosesLink}{' '}
+            <button
+              type="button"
+              class="text-action-btn"
+              id="payClosesLinkAckBtn"
+              data-copy-pending="checkout-state"
+              onClick={() => {
+                setCloseLinkAck(true);
+                payButton.current?.focus();
+              }}
+            >
+              {copy.payClosesLinkAck}
+            </button>
+          </div>
+        )}
         {lines.map(([title, body]) => (
           <div key={title} class="forgiving-helper" role="alert" data-copy-pending="checkout-state">
             <strong>{title}</strong> {body}
@@ -889,7 +996,7 @@ export function SelfPay(props: {
           id="paySecurelyBtn"
           data-cta="primary"
           aria-busy={busy ? true : undefined}
-          aria-disabled={paymentUiState !== 'ready' || busy ? true : undefined}
+          aria-disabled={paymentUiState !== 'ready' || busy || linkGate ? true : undefined}
           aria-describedby="checkoutForgivingHelper"
           onClick={() => void pay()}
         >
@@ -939,13 +1046,20 @@ export function ParentPath(props: {
   readonly quote: CartQuote;
   readonly notice: Notice | null;
   readonly onRequote: (why: Notice) => void;
-  readonly onPaid: (orderId: string) => void;
+  /** This tab holds a confirmed, unsettled self-pay order for the quote: no link may be created (R4c R-1). */
+  readonly selfHeld: boolean;
+  /** The server closed the link's order (M-22): it is said, and a new link may be created. */
+  readonly closed: boolean;
+  /** The quote's link memory changed: the view re-reads it and watches the order (the PAID / closed outcome is the view's). */
+  readonly onChanged: () => void;
 }) {
   const mock = m.value;
   const shown = locale.value;
   const copy = CHECKOUT_COPY[shown];
   const memo = memoKey(props.quote.quote_id);
-  const [state, setStateRaw] = useState<LinkState | null>(() => parentLinks.get(memo) ?? null);
+  // the link of the quote lives in the view's memory (parentLinks), so a server close the view saw is reflected here at once
+  const state = parentLinks.get(memo) ?? null;
+  const [, rerender] = useState(0);
   const [minting, setMinting] = useState(false);
   const [failure, setFailure] = useState<FailureLike | null>(null);
   const [copied, setCopied] = useState(false);
@@ -953,7 +1067,8 @@ export function ParentPath(props: {
 
   const setState = (next: LinkState): void => {
     parentLinks.set(memo, next);
-    setStateRaw(next);
+    rerender((n) => n + 1);
+    props.onChanged();
   };
 
   const fail = (error: unknown): void => {
@@ -972,7 +1087,7 @@ export function ParentPath(props: {
   };
 
   const mint = (): void => {
-    if (minting || state !== null) return;
+    if (minting || state !== null || props.selfHeld) return;
     setMinting(true);
     setFailure(null);
     // one Idempotency-Key per quote and language: a double tap or a retry of the same request can never mint a second order
@@ -989,15 +1104,7 @@ export function ParentPath(props: {
     return () => clearInterval(timer);
   }, []);
 
-  const orderId = state === null ? null : state.kind === 'shown' ? state.link.order_id : state.orderId;
-  const watch = useOrderWatch(orderId, orderId !== null);
-  useEffect(() => {
-    if (watch.data?.status === 'PAID') {
-      parentLinks.delete(memo);
-      props.onPaid(watch.data.order_id);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- reacts to the server's status only
-  }, [watch.data?.status]);
+  const orderId = state === null ? null : linkOrderId(state);
 
   const link = state?.kind === 'shown' ? state.link : null;
   const left = link === null ? 0 : Math.floor((Date.parse(link.expires_at) - now) / 1000);
@@ -1049,6 +1156,16 @@ export function ParentPath(props: {
         </div>
       )}
 
+      {state === null && props.closed && (
+        <div class="forgiving-helper" role="status" id="parentLinkClosed" data-copy-pending="checkout-state">
+          {copy.linkClosed}
+        </div>
+      )}
+      {state === null && props.selfHeld && (
+        <div class="forgiving-helper" role="status" id="parentLinkBlocked" data-copy-pending="checkout-state">
+          {copy.linkBlockedBySelf}
+        </div>
+      )}
       {state === null && (
         <>
           <p class="parent-link-desc" data-copy-pending="checkout-state">
@@ -1061,7 +1178,7 @@ export function ParentPath(props: {
               id="createParentLinkBtn"
               data-copy-pending="checkout-state"
               aria-busy={minting ? true : undefined}
-              disabled={minting}
+              disabled={minting || props.selfHeld}
               onClick={mint}
             >
               {minting ? copy.linkMinting : copy.linkCreate}
@@ -1179,7 +1296,6 @@ export function ParentPath(props: {
   );
 }
 
-const keys = new Map<string, string>();
 function keyFor(quoteId: string): string {
   let key = keys.get(quoteId);
   if (key === undefined) {

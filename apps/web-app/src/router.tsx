@@ -10,6 +10,8 @@ import {
 } from '@tanstack/react-router';
 import { useEffect } from 'preact/hooks';
 import { Suspense, lazy } from 'preact/compat';
+import { dropCaptured } from './boot/scrub';
+import { forgetAll } from './forget';
 import { session } from './session/app-session';
 
 export interface RouterContext {
@@ -50,7 +52,12 @@ function Root() {
       // the boot refresh (unknown -> known) is what the guards already waited for: only a later change re-runs them
       if (status === from || status === 'unknown' || from === 'unknown') return;
       if (status === 'unreachable') return;
-      if (status === 'signed_out') queryClient.clear();
+      if (status === 'signed_out') {
+        queryClient.clear();
+        // R4c N-T: in-memory capabilities (payment secrets, parent links, held tokens, keys) go with the session
+        forgetAll();
+        dropCaptured();
+      }
       void router.invalidate();
     });
   }, [router, queryClient]);
