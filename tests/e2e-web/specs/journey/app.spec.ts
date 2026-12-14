@@ -400,6 +400,34 @@ test('three tabs: a sign-in in one keeps all signed in; reloading all at once ke
   for (const other of others) await other.close();
 });
 
+// ADR-S-T7-24 item 7: a reload WHILE a refresh rotation is in flight. No browser lock survives a navigation, so the new page presents the
+// cookie the aborted request had already rotated; only builder's server-side 10 s single-use grace keeps the family alive. DEPENDENT on
+// that backend part: run with JOURNEY_REFRESH_GRACE=1 once it is on the branch (without it this case fails 3/3 by design, M-B2 hand-back).
+test('reload during a refresh keeps the tab signed in (needs the server-side grace, ADR-S-T7-24)', async ({
+  page,
+  context,
+}) => {
+  test.skip(
+    process.env['JOURNEY_REFRESH_GRACE'] !== '1',
+    'depends on the refresh grace (builder, ADR-S-T7-24)',
+  );
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(app('/sign-in?lang=en'));
+  await signInByEmail(page, journeyEmail());
+  await gateToConsents(page, { dob: '2000-01-01', residence: 'AZ', minor: false }, 'en');
+  await finishGate(page, 'en');
+  const others = [await context.newPage(), await context.newPage()];
+  const all = [page, ...others];
+  // load and reload at once, without waiting for each boot's refresh to settle
+  await Promise.all(all.map((tab) => tab.goto(app('/settings'), { waitUntil: 'commit' })));
+  await Promise.all(all.map((tab) => tab.reload()));
+  for (const tab of all) {
+    await expect(tab).toHaveURL(app('/settings'));
+    await expect(tab.getByRole('heading', { name: 'Settings' })).toBeVisible();
+  }
+  for (const other of others) await other.close();
+});
+
 // R4a M-5: an open drawer is modal: everything outside it is inert; Escape closes it and returns focus to its opener
 test('390: an open drawer makes the rest of the portal inert (R4a M-5)', async ({ page, axe }) => {
   await page.setViewportSize({ width: 390, height: 900 });

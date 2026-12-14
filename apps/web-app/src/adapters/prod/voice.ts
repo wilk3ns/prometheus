@@ -14,7 +14,19 @@ import { VendorStepError, type VoiceCall, type VoiceClientPort, type VoiceEvent 
  * `wss://livekit.rtc.elevenlabs.io` and `https://livekit.rtc.elevenlabs.io` (LiveKit signalling + its validate fallback), alongside the
  * listed `https://api.elevenlabs.io` / `wss://api.elevenlabs.io`; the `*.eu.residency.elevenlabs.io` pair instead if the workspace is EU
  * residency (then `serverLocation` below must match the server's ELEVENLABS_BASE_URL; the start response does not say which: CONTRACT_GAP).
- * [ASSUMPTION, not runnable in T7: needs a live agent and token; the local build uses adapters/local/voice.tsx.]
+ * [ASSUMPTION, not runnable in T7: needs a live agent and token; the local build uses adapters/local/voice.ts.]
+ *
+ * ADR-S-T7-24 (zero storage): livekit-client ships `loglevel` INLINED in its dist (no `import 'loglevel'`), so a resolve.alias to a RAM
+ * shim cannot reach it; the M-B2 probe confirmed it (alias added -> identical chunk, `client-storage` still flagged). Wiring stays held
+ * in adapters/prod/vendors.ts until builder's exact-signature exemption lands. This module never imports or calls `setLogLevel` (the
+ * only path that writes `loglevel:*` to localStorage / document.cookie). `voice_region` (GLOBAL | EU, builder's next part) is not on the
+ * branch yet: until it is, the SDK's default (global) LiveKit / API hosts apply; it will be mapped to constants here, never a URL from
+ * the server.
+ *
+ * T8 PROD-ADAPTER CHECKLIST (voice): (1) builder exemption or another route clears `client-storage`, then enable the one-line switch;
+ * (2) runtime guard on the real app. origin with this adapter: localStorage / sessionStorage / cookies / IndexedDB unchanged after a call,
+ * failing control with an injected `loglevel:livekit` key; (3) mic prompt -> connect -> speak -> end on Chrome, Safari iOS, Android;
+ * (4) CSP: no violation with the connect-src set of the chosen voice_region; (5) NO_AUDIO calls leave no recording (post-call check).
  */
 export const prodVoice: VoiceClientPort = {
   async start(conversationToken, onEvent) {
