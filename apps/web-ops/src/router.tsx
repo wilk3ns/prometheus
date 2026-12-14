@@ -18,6 +18,12 @@ const m1Route = createRoute({ getParentRoute: () => rootRoute, path: '/m1' }).la
 const m2Route = createRoute({ getParentRoute: () => rootRoute, path: '/m2' }).lazy(() =>
   import('./routes/m2.lazy').then((m) => m.Route),
 );
+const m6Route = createRoute({ getParentRoute: () => rootRoute, path: '/m6' }).lazy(() =>
+  import('./routes/m6.lazy').then((m) => m.IndexRoute),
+);
+const m6AreaRoute = createRoute({ getParentRoute: () => rootRoute, path: '/m6/$area' }).lazy(() =>
+  import('./routes/m6.lazy').then((m) => m.AreaRoute),
+);
 const m7Route = createRoute({ getParentRoute: () => rootRoute, path: '/m7' }).lazy(() =>
   import('./routes/m7.lazy').then((m) => m.Route),
 );
@@ -28,7 +34,16 @@ const enrolRoute = createRoute({ getParentRoute: () => rootRoute, path: '/enrol'
   import('./routes/enrol.lazy').then((m) => m.Route),
 );
 
-export const routeTree = rootRoute.addChildren([homeRoute, m1Route, m2Route, m7Route, m8Route, enrolRoute]);
+export const routeTree = rootRoute.addChildren([
+  homeRoute,
+  m1Route,
+  m2Route,
+  m6Route,
+  m6AreaRoute,
+  m7Route,
+  m8Route,
+  enrolRoute,
+]);
 
 /**
  * ADR-S-T7-04/10: api-client already retries an idempotent GET (network, timeout, 502/503/504) and never a mutation, so TanStack Query

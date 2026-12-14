@@ -63,8 +63,17 @@ export const MODULES: readonly ModuleEntry[] = [
     num: '06',
     label: 'Billing & Audit',
     group: 'operations',
-    opensWith: ['REFUND_LEDGER_READ', 'PRICE_CATALOG_READ', 'AUDIT_LOG_READ', 'ROLE_PERMISSIONS_READ'],
-    built: false,
+    // the reads of its sub-areas, and the refund REQUEST Student Support holds without the ledger (docs/08: "Request Only")
+    opensWith: [
+      'REFUND_LEDGER_READ',
+      'PRICE_CATALOG_READ',
+      'AUDIT_LOG_READ',
+      'ROLE_PERMISSIONS_READ',
+      'MANUAL_REFUND_REQUEST',
+      'SIBLING_CARD_OVERRIDE',
+      'ORDER_PII_REDACT',
+    ],
+    built: true,
   },
   {
     id: 'm7',
@@ -85,7 +94,7 @@ export const MODULES: readonly ModuleEntry[] = [
 ];
 
 /** The route of each BUILT module (a module not built yet has none: its rail item is the mockup's context stub). */
-export const MODULE_PATH = { m1: '/m1', m2: '/m2', m7: '/m7', m8: '/m8' } as const;
+export const MODULE_PATH = { m1: '/m1', m2: '/m2', m6: '/m6', m7: '/m7', m8: '/m8' } as const;
 export type BuiltModuleId = keyof typeof MODULE_PATH;
 export const isBuilt = (id: ModuleId): id is BuiltModuleId => Object.hasOwn(MODULE_PATH, id);
 

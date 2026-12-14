@@ -60,7 +60,8 @@ const ROLES: Readonly<
     forbiddenApi: '/api/v1/admin/observatory/waterfall?days=14',
   },
   STUDENT_SUPPORT: {
-    rail: ['01', '02', '03', '05', '07', '08'],
+    // 06 for the refund REQUEST Student Support holds (docs/08 "Request Only"): its Module 6 shows the order actions only
+    rail: ['01', '02', '03', '05', '06', '07', '08'],
     lands: '/m1',
     forbiddenApi: '/api/v1/admin/role-permissions',
   },
@@ -301,6 +302,43 @@ test('SUPER_ADMIN: a feature flag changed by the FLAG_SET step-up (real passkey)
     await expect(page.locator('.toast-item').last()).toContainText('admin_audit_log');
     await expect(row.locator('.semantic-pill')).toHaveText(was === 'ON' ? 'OFF' : 'ON');
   }
+});
+
+test('SUPER_ADMIN: Module 6 refund queue, and a manual refund request signed with the passkey (server answer shown)', async ({
+  page,
+  axe,
+  expectHttpError,
+}) => {
+  await addAuthenticator(page);
+  await enrolAdmin(page, 'SUPER_ADMIN', 'm6');
+  await signIn(page, expectHttpError);
+  await page.getByRole('link', { name: /Billing & Audit/ }).click();
+  await expect(page).toHaveURL(ops('/m6/refunds'));
+  await expect(page.getByRole('heading', { level: 1, name: 'Commercial Controls' })).toBeVisible();
+  await expect(page.getByTestId('refunds-table').or(page.getByTestId('refunds-empty'))).toBeVisible();
+  await gates(page, axe);
+
+  // no order exists on the scratch database (the Stripe fake is not part of this stack): the request is signed and the server's 404 shown
+  await page.getByRole('link', { name: 'Order Actions' }).click();
+  await gates(page, axe);
+  const order = '0190a0a0-0000-7000-8000-00000000c0de';
+  await page.getByLabel('ORDER ID').fill(order);
+  const open = page.getByRole('button', { name: 'Request refund…' });
+  await open.click();
+  const modal = page.getByRole('dialog', { name: /^Request a refund on order/ });
+  await page.getByLabel('AMOUNT (EUR)').fill('49');
+  await page.getByLabel('REASON CODE').selectOption('DUPLICATE_CHARGE');
+  await modal.getByRole('button', { name: 'Review payload →' }).click();
+  const payload = modal.getByTestId('signed-payload');
+  await expect(payload).toContainText(order);
+  await expect(payload).toContainText('4900 (€49.00)');
+  await axe(page);
+  expectHttpError(404, /\/api\/v1\/admin\/orders\/[^/]+\/refund$/);
+  await modal.getByRole('button', { name: /^Sign with passkey & request refund/ }).click();
+  await expect(modal.getByTestId('problem')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(modal).toBeHidden();
+  await expect(open).toBeFocused();
 });
 
 test('mockup comparison @1440: header, rail and ribbon bands vs vault mockup/intelligence.html', async ({
