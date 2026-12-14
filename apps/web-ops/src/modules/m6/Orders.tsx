@@ -5,7 +5,7 @@ import { useRef, useState } from 'preact/hooks';
 import { api } from '../../api';
 import { useMe } from '../../caps';
 import { showToast } from '../../toast';
-import { Field, StepUpModal, describedBy, useDialogSubject } from '../../ui/actions';
+import { describedBy, Field, SignedText, StepUpModal, useDialogSubject, visibleText } from '../../ui/actions';
 import { eur, isUuid, newId, parseEurToCents, shortId } from '../../ui/format';
 import styles from '../../ui/ops.module.css';
 import { Loading, Note, ProblemNote, TableScroll } from '../../ui/states';
@@ -366,10 +366,10 @@ function RefundModal({
         `Opens refund request ${shortId(p.request_id)} of ${eur(p.amount_eur_cents)} on order ${shortId(p.order_id)} (${p.reason_code}). If your role holds REFUND_APPROVE and the amount is within your ceiling, your passkey also approves it and the money is released; otherwise it waits for an approver. Written to admin_audit_log.`
       }
       renderers={{
-        request_id: (v) => <span class="mono">{v}</span>,
-        order_id: (v) => <span class="mono">{v}</span>,
+        request_id: (v) => <span class="mono">{visibleText(v)}</span>,
+        order_id: (v) => <span class="mono">{visibleText(v)}</span>,
         amount_eur_cents: (v) => `${String(v)} (${eur(v)})`,
-        reason_code: (v) => <span class="mono">{v}</span>,
+        reason_code: (v) => <span class="mono">{visibleText(v)}</span>,
       }}
       send={(envelope, key) =>
         api.post<ManualRefundResult>(apiPath`/api/v1/admin/orders/${orderId}/refund`, envelope, {
@@ -464,7 +464,10 @@ function SiblingModal({
       effect={() =>
         'The order is released from the sibling-card hold (HELD_SIBLING_REVIEW). The override counts toward this card’s limit per season and is written to admin_audit_log.'
       }
-      renderers={{ order_id: (v) => <span class="mono">{v}</span>, reason: (v) => v }}
+      renderers={{
+        order_id: (v) => <span class="mono">{visibleText(v)}</span>,
+        reason: (v) => <SignedText value={v} />,
+      }}
       send={(envelope, key) =>
         api.post<{ order_id: string; released: number }>(
           apiPath`/api/v1/admin/orders/${orderId}/resolve-sibling-hold`,
@@ -524,7 +527,10 @@ function RedactOrderModal({
       effect={() =>
         'The personal data held on this order is removed for good. The redaction and your reason are written to admin_audit_log.'
       }
-      renderers={{ order_id: (v) => <span class="mono">{v}</span>, reason: (v) => v }}
+      renderers={{
+        order_id: (v) => <span class="mono">{visibleText(v)}</span>,
+        reason: (v) => <SignedText value={v} />,
+      }}
       send={(envelope, key) =>
         api.post<{ order_id: string; redacted: number }>(
           apiPath`/api/v1/admin/orders/${orderId}/pii-redact`,

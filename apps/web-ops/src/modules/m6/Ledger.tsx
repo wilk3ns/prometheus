@@ -4,7 +4,15 @@ import { useRef, useState } from 'preact/hooks';
 import { api } from '../../api';
 import { useMe } from '../../caps';
 import { showToast } from '../../toast';
-import { ConfirmModal, Field, StepUpModal, describedBy, useDialogSubject } from '../../ui/actions';
+import {
+  ConfirmModal,
+  describedBy,
+  Field,
+  SignedText,
+  StepUpModal,
+  useDialogSubject,
+  visibleText,
+} from '../../ui/actions';
 import { eur, int, parseUsdToMicros, shortId, usdMicros, utc } from '../../ui/format';
 import styles from '../../ui/ops.module.css';
 import { OpsProblem } from '../../ui/problem';
@@ -230,11 +238,11 @@ function MintModal({ open, onClose }: { readonly open: boolean; readonly onClose
         `Creates the ${p.kind} code ${p.code} for ${p.beneficiary_ref}. Its discount is fixed by the database; ${p.partner_bounty_cents === undefined ? 'no partner bounty' : `a partner bounty of ${eur(p.partner_bounty_cents)}`}. Written to admin_audit_log.`
       }
       renderers={{
-        code: (v) => <span class="mono">{v}</span>,
-        kind: (v) => <span class="mono">{v}</span>,
-        beneficiary_ref: (v) => <span class="mono">{v}</span>,
+        code: (v) => <span class="mono">{visibleText(v)}</span>,
+        kind: (v) => <span class="mono">{visibleText(v)}</span>,
+        beneficiary_ref: (v) => <span class="mono">{visibleText(v)}</span>,
         partner_bounty_cents: (v) => (v === undefined ? 'absent' : `${String(v)} (${eur(v)})`),
-        reason: (v) => v,
+        reason: (v) => <SignedText value={v} />,
       }}
       send={(envelope, key) =>
         api.post<{ code: string; kind: string }>(apiPath`/api/v1/admin/promos`, envelope, {
@@ -410,8 +418,8 @@ function MailModal({
         `Queues the ${p.template} mail of this obligation to the customer again (once). Written to admin_audit_log.`
       }
       renderers={{
-        source_obligation_id: (v) => <span class="mono">{v}</span>,
-        template: (v) => <span class="mono">{v}</span>,
+        source_obligation_id: (v) => <span class="mono">{visibleText(v)}</span>,
+        template: (v) => <span class="mono">{visibleText(v)}</span>,
       }}
       send={(envelope, key) =>
         api.post<{ obligation_id: string; enqueued: boolean }>(
@@ -562,11 +570,11 @@ function ResolveModal({
             : `Releases your claim on obligation ${shortId(p.obligation_id)}. Written to admin_audit_log.`
       }
       renderers={{
-        obligation_id: (v) => <span class="mono">{v}</span>,
-        action: (v) => <span class="mono">{v}</span>,
+        obligation_id: (v) => <span class="mono">{visibleText(v)}</span>,
+        action: (v) => <span class="mono">{visibleText(v)}</span>,
         resolution: (v) => <span class="mono">{v ?? 'null'}</span>,
         external_ref: (v) => <span class="mono">{v ?? 'null'}</span>,
-        note_code: (v) => <span class="mono">{v}</span>,
+        note_code: (v) => <span class="mono">{visibleText(v)}</span>,
         ticket_ref: (v) => <span class="mono">{v ?? 'null'}</span>,
         payee_verified_same_as_payer: (v) => (v ? 'true' : 'false'),
       }}

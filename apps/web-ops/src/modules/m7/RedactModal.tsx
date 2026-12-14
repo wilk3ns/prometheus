@@ -1,7 +1,7 @@
 import { apiPath } from '@prometheus/api-client';
 import { useRef, useState } from 'preact/hooks';
 import { api } from '../../api';
-import { Field, StepUpModal, describedBy } from '../../ui/actions';
+import { describedBy, Field, SignedText, StepUpModal, visibleText } from '../../ui/actions';
 import styles from '../../ui/ops.module.css';
 
 export const REDACT_REASON_MIN = 3;
@@ -68,8 +68,8 @@ export function RedactModal({
         'The comment is replaced by [REMOVED] everywhere it is shown, for good. The reason is written to admin_audit_log.'
       }
       renderers={{
-        event_id: (v) => <span class="mono">{v}</span>,
-        reason: (v) => v,
+        event_id: (v) => <span class="mono">{visibleText(v)}</span>,
+        reason: (v) => <SignedText value={v} />,
       }}
       send={(envelope, key) =>
         api.post(apiPath`/api/v1/admin/looking-glass/events/${eventId}/redact-comment`, envelope, {

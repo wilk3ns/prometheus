@@ -2,7 +2,7 @@ import { apiPath } from '@prometheus/api-client';
 import { useQuery, useQueryClient } from '@tanstack/preact-query';
 import { useMe } from '../../caps';
 import { showToast } from '../../toast';
-import { StepUpModal, useDialogSubject } from '../../ui/actions';
+import { StepUpModal, useDialogSubject, visibleText } from '../../ui/actions';
 import { age, eur, int, shortId } from '../../ui/format';
 import styles from '../../ui/ops.module.css';
 import { OpsProblem } from '../../ui/problem';
@@ -131,8 +131,8 @@ function ApproveModal({
         `Releases ${p.amount_eur_cents === null ? 'the full refundable amount' : eur(p.amount_eur_cents)} of ${request.category} (${String(request.legs)} leg${request.legs === 1 ? '' : 's'}) to the payment provider. A refund cannot be taken back. The database checks your role, your ceiling and that you did not create the request; the approval is written to admin_audit_log.`
       }
       renderers={{
-        request_id: (v) => <span class="mono">{v}</span>,
-        group_key: (v) => <span class="mono">{v}</span>,
+        request_id: (v) => <span class="mono">{visibleText(v)}</span>,
+        group_key: (v) => <span class="mono">{visibleText(v)}</span>,
         amount_eur_cents: (v) =>
           v === null ? 'null (the full refundable amount)' : `${String(v)} (${eur(v)})`,
       }}

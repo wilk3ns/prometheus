@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'preact/hooks';
 import { api } from '../../api';
 import { useMe } from '../../caps';
 import { showToast } from '../../toast';
-import { ConfirmModal, Field, StepUpModal, useDialogSubject } from '../../ui/actions';
+import { ConfirmModal, Field, StepUpModal, useDialogSubject, visibleText } from '../../ui/actions';
 import { eur, newId, parseEurToCents, shortId, utc } from '../../ui/format';
 import styles from '../../ui/ops.module.css';
 import { OpsProblem } from '../../ui/problem';
@@ -573,11 +573,11 @@ function ApproveModal({
         `From ${utc(p.effective_from)} every new quote uses T1 ${eur(p.t1_eur_cents)}, T2 ${eur(p.t2_eur_cents)}, T3 ${eur(p.t3_eur_cents)} (Option C, VAT-inclusive). The database recomputes this payload from the stored proposal and checks the four-eyes and timing rules; the approval is written to admin_audit_log.`
       }
       renderers={{
-        id: (v) => <span class="mono">{v}</span>,
+        id: (v) => <span class="mono">{visibleText(v)}</span>,
         t1_eur_cents: (v) => `${String(v)} (${eur(v)})`,
         t2_eur_cents: (v) => `${String(v)} (${eur(v)})`,
         t3_eur_cents: (v) => `${String(v)} (${eur(v)})`,
-        effective_from: (v) => <span class="mono">{v}</span>,
+        effective_from: (v) => <span class="mono">{visibleText(v)}</span>,
       }}
       send={(envelope, key) =>
         api.post<{ id: string; status: 'SCHEDULED' }>(
@@ -618,7 +618,7 @@ function CancelModal({
       effect={() =>
         `The list ${tiersOf(set)} scheduled for ${utc(set.effective_from)} never takes effect; the list in force stays. A cancellation is final (possible until 60 seconds before the start) and written to admin_audit_log.`
       }
-      renderers={{ id: (v) => <span class="mono">{v}</span> }}
+      renderers={{ id: (v) => <span class="mono">{visibleText(v)}</span> }}
       send={(envelope, key) =>
         api.post<{ id: string; status: 'CANCELLED' }>(
           apiPath`/api/v1/admin/pricing/sets/${set.id}/cancel`,

@@ -4,7 +4,7 @@ import { useRef, useState } from 'preact/hooks';
 import { api } from '../../api';
 import { useMe } from '../../caps';
 import { showToast } from '../../toast';
-import { Field, StepUpModal, describedBy, useDialogSubject } from '../../ui/actions';
+import { describedBy, Field, SignedText, StepUpModal, useDialogSubject, visibleText } from '../../ui/actions';
 import { int, usd, utc } from '../../ui/format';
 import styles from '../../ui/ops.module.css';
 import { Bar } from '../../ui/overlays';
@@ -390,7 +390,10 @@ function BreakerClearModal({
       effect={(p) =>
         `${p.breaker_id} returns to GREEN and whatever it held back resumes. The breaker re-trips by itself if its condition still holds. The clear and your reason are written to admin_audit_log.`
       }
-      renderers={{ breaker_id: (v) => <span class="mono">{v}</span>, reason: (v) => v }}
+      renderers={{
+        breaker_id: (v) => <span class="mono">{visibleText(v)}</span>,
+        reason: (v) => <SignedText value={v} />,
+      }}
       send={(envelope, key) =>
         api.post<{ breaker_id: string; cleared: boolean }>(
           apiPath`/api/v1/admin/breakers/${id}/clear`,
@@ -536,9 +539,9 @@ function FlagModal({
         return r === null ? null : { flag_key: 'crawler.paused' as const, enabled: next, reason: r };
       }}
       renderers={{
-        flag_key: (v) => <span class="mono">{v}</span>,
+        flag_key: (v) => <span class="mono">{visibleText(v)}</span>,
         enabled: (v) => (v ? 'true (ON)' : 'false (OFF)'),
-        reason: (v) => v,
+        reason: (v) => <SignedText value={v} />,
       }}
       send={send}
     />
@@ -551,9 +554,9 @@ function FlagModal({
         return r === null ? null : { flag_key: flag.flag_key, enabled: next, reason: r };
       }}
       renderers={{
-        flag_key: (v) => <span class="mono">{v}</span>,
+        flag_key: (v) => <span class="mono">{visibleText(v)}</span>,
         enabled: (v) => (v ? 'true (ON)' : 'false (OFF)'),
-        reason: (v) => v,
+        reason: (v) => <SignedText value={v} />,
       }}
       send={send}
     />

@@ -12,6 +12,7 @@ import {
 import { QueryClientProvider } from '@tanstack/preact-query';
 import { RouterProvider, createMemoryHistory, createRouter } from '@tanstack/react-router';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
+import type { VNode } from 'preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CRAWL_MODES,
@@ -326,6 +327,49 @@ describe('R7 cycle 1 fixes (M4)', () => {
     expect(shown(null)).toBe('nullnull');
     expect(shown('')).toBe('string""');
     expect(shown('a​b')).toBe('string"a\\u200Bb"');
+  });
+
+  it('M-16 every invisible / bidi / format character is shown as its code point, by Unicode property (controls: plain text, newline, tab, an emoji)', async () => {
+    const { visibleText } = await import('../src/ui/actions');
+    const cases: readonly (readonly [string, string])[] = [
+      ['\u061C', '\\u061C'], // ARABIC LETTER MARK (bidi)
+      ['\u00AD', '\\u00AD'], // soft hyphen
+      ['\u180E', '\\u180E'], // Mongolian vowel separator
+      ['\u{E0041}', '\\u{E0041}'], // TAG LATIN CAPITAL LETTER A (ASCII smuggling)
+      ['\u{E007F}', '\\u{E007F}'], // CANCEL TAG
+      ['\uFE0F', '\\uFE0F'], // variation selector 16
+      ['\u{E0100}', '\\u{E0100}'], // variation selector 17
+      ['\u034F', '\\u034F'], // combining grapheme joiner
+      ['\u115F', '\\u115F'], // Hangul choseong filler
+      ['\u3164', '\\u3164'], // Hangul filler
+      ['\u2028', '\\u2028'], // line separator
+      ['\u00A0', '\\u00A0'], // no-break space
+      ['\u202F', '\\u202F'], // narrow no-break space
+      ['\u202E', '\\u202E'], // right-to-left override
+      ['\uD800', '\\uD800'], // lone surrogate
+      ['\u0007', '\\u0007'], // a control character
+      ['\u{F0000}', '\\u{F0000}'], // private use
+    ];
+    for (const [raw, shown] of cases) expect(visibleText(`a${raw}b`), shown).toBe(`a${shown}b`);
+    for (const plain of ['Fee: 3,900 EUR.', 'line one\nline two', 'a\tb', 'Bakı — Bakу', 'ok 👍'])
+      expect(visibleText(plain)).toBe(plain);
+  });
+
+  it('M-16 a text not in NFC and an integer beyond 2^53 − 1 are flagged beside the signed value (controls: NFC text, a safe integer)', async () => {
+    const { JsonValue, SignedText } = await import('../src/ui/actions');
+    const warnings = (node: VNode) => {
+      const { container, unmount } = render(node);
+      const out = [...container.querySelectorAll('[data-testid="signed-warning"]')].map(
+        (e) => e.textContent ?? '',
+      );
+      unmount();
+      return out;
+    };
+    expect(warnings(<SignedText value={'Cafe\u0301'} />).join()).toContain('NOT NFC');
+    expect(warnings(<SignedText value={'Caf\u00E9'} />)).toEqual([]);
+    expect(warnings(<JsonValue value={{ fee: 2 ** 53 + 2 }} />).join()).toContain('INTEGER BEYOND');
+    expect(warnings(<JsonValue value={{ fee: 3900 }} />)).toEqual([]);
+    expect(warnings(<JsonValue value={['ok', 'e\u0301']} />).join()).toContain('NOT NFC');
   });
 
   const editTo = async (value: string) => {

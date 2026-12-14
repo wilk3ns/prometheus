@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/preact-query';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { api } from '../../api';
 import { showToast } from '../../toast';
-import { Field, StepUpModal, describedBy } from '../../ui/actions';
+import { describedBy, Field, SignedText, StepUpModal, visibleText } from '../../ui/actions';
 import { int, idTail, utc } from '../../ui/format';
 import styles from '../../ui/ops.module.css';
 import { Drawer } from '../../ui/overlays';
@@ -77,7 +77,10 @@ export function OpenDocumentModal({
       effect={() =>
         'Opens a 300-second break-glass grant on this one document for you alone; its read link never outlives the grant.'
       }
-      renderers={{ document_id: (v) => <span class="mono">{v}</span>, reason: (v) => v }}
+      renderers={{
+        document_id: (v) => <span class="mono">{visibleText(v)}</span>,
+        reason: (v) => <SignedText value={v} />,
+      }}
       send={(envelope, key) =>
         api.post<GrantAnswer>(apiPath`/api/v1/admin/documents/${doc.id}/break-glass`, envelope, {
           idempotencyKey: key,

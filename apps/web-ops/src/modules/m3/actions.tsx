@@ -2,7 +2,7 @@ import { apiPath } from '@prometheus/api-client';
 import { useRef, useState } from 'preact/hooks';
 import { api } from '../../api';
 import { showToast } from '../../toast';
-import { ConfirmModal, Field, StepUpModal, describedBy } from '../../ui/actions';
+import { ConfirmModal, describedBy, Field, SignedText, StepUpModal, visibleText } from '../../ui/actions';
 import { idTail } from '../../ui/format';
 import styles from '../../ui/ops.module.css';
 import { staffReasonError } from '../m2/data';
@@ -35,7 +35,7 @@ import {
  */
 
 const mono = (v: string | boolean | number | null) => (
-  <span class="mono">{v === null ? 'null' : String(v)}</span>
+  <span class="mono">{v === null ? 'null' : typeof v === 'string' ? visibleText(v) : String(v)}</span>
 );
 
 function ReasonField({
@@ -118,7 +118,7 @@ export function RevealModal({
       effect={() =>
         'Opens a 300-second break-glass grant on this student for you alone. The 360 view then shows the identity unmasked until the grant ends; it is masked again at once after.'
       }
-      renderers={{ applicant_id: mono, reason: (v) => v }}
+      renderers={{ applicant_id: mono, reason: (v) => <SignedText value={v} /> }}
       send={(envelope, key) =>
         api.post<GrantAnswer>(apiPath`/api/v1/admin/applicants/${applicantId}/pii-reveal`, envelope, {
           idempotencyKey: key,
@@ -204,7 +204,12 @@ export function TakeoverModal({
           ? 'The AI counselor stops answering this student before its next turn; you reply from this console. Written to admin_audit_log.'
           : 'The AI counselor answers this student again from its next turn. Written to admin_audit_log.'
       }
-      renderers={{ applicant_id: mono, active: mono, reason_code: mono, reason: (v) => v }}
+      renderers={{
+        applicant_id: mono,
+        active: mono,
+        reason_code: mono,
+        reason: (v) => <SignedText value={v} />,
+      }}
       send={(envelope, key) =>
         api.post<{ active: boolean; changed: boolean }>(
           apiPath`/api/v1/admin/applicants/${applicantId}/human-takeover`,
@@ -345,7 +350,7 @@ export function ProfileCorrectionModal({
         residence_country: mono,
         minor_notice_ack_at: mono,
         minor_notice_copy_sha256: mono,
-        reason: (v) => v,
+        reason: (v) => <SignedText value={v} />,
       }}
       send={(envelope, key) =>
         api.post<{ applicant_id: string; profile_version: number }>(
@@ -441,7 +446,7 @@ export function DocOverrideModal({
           ? 'The document becomes VALIDATED and is linked to the checklist items of its slot. Written to admin_audit_log.'
           : 'The document becomes REJECTED; the student is asked for a new upload. Written to admin_audit_log.'
       }
-      renderers={{ document_id: mono, decision: mono, reason: (v) => v }}
+      renderers={{ document_id: mono, decision: mono, reason: (v) => <SignedText value={v} /> }}
       send={(envelope, key) =>
         api.post<{ document_id: string; status: string; checklist_validated: number }>(
           apiPath`/api/v1/admin/documents/${doc.id}/override`,

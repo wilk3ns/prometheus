@@ -4,7 +4,7 @@ import { useRef, useState } from 'preact/hooks';
 import { api } from '../../api';
 import { useMe } from '../../caps';
 import { showToast } from '../../toast';
-import { Field, StepUpModal, describedBy, useDialogSubject } from '../../ui/actions';
+import { describedBy, Field, SignedText, StepUpModal, useDialogSubject, visibleText } from '../../ui/actions';
 import { shortId, utc } from '../../ui/format';
 import styles from '../../ui/ops.module.css';
 import { Drawer } from '../../ui/overlays';
@@ -385,10 +385,10 @@ function RoleEditModal({
         `${p.capability} is held by ${p.roles.join(', ')} from the next request of each role (version ${String(p.expected_version)} → ${String(p.expected_version + 1)}). A SYSTEM ticket and an admin_audit_log row record the change.`
       }
       renderers={{
-        capability: (v) => <span class="mono">{v}</span>,
+        capability: (v) => <span class="mono">{visibleText(v)}</span>,
         roles: (v) => <span class="mono">{v.join(', ')}</span>,
         expected_version: (v) => <span class="mono">{String(v)}</span>,
-        reason: (v) => v,
+        reason: (v) => <SignedText value={v} />,
       }}
       send={(envelope, key) =>
         api.put<{ capability: string; roles: readonly string[]; version: number }>(
@@ -440,7 +440,10 @@ function ResetModal({
       effect={(p) =>
         `Every capability returns to the roles of the docs/08 seed (table epoch ${String(p.expected_epoch)}). Each changed capability raises a SYSTEM ticket; the reset is written to admin_audit_log.`
       }
-      renderers={{ expected_epoch: (v) => <span class="mono">{String(v)}</span>, reason: (v) => v }}
+      renderers={{
+        expected_epoch: (v) => <span class="mono">{String(v)}</span>,
+        reason: (v) => <SignedText value={v} />,
+      }}
       send={(envelope, key) =>
         api.post<{ epoch: number; changed: readonly { capability: string }[] }>(
           apiPath`/api/v1/admin/role-permissions/reset`,

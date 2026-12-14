@@ -379,12 +379,58 @@ export function useDialogSubject<T>() {
   };
 }
 
-/** R7 H-4: invisible and bidi control characters made visible (`\u200B`) in a signed text, so what is read is what is signed. */
-export const visibleText = (s: string): string =>
-  s.replace(
-    /[\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/g,
-    (c) => `\\u${(c.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0')}`,
+/**
+ * R7 H-4 / cycle-2 M-16: every character that can render as nothing, as a space, or reorder what is read is shown as its code point, so
+ * what is read is what is signed. By Unicode property, not a hand list: format characters (Cf: bidi marks incl. U+061C, U+00AD, U+180E,
+ * the TAG block U+E0000-E007F used for "ASCII smuggling"), line / paragraph separators, private-use and unassigned code points, lone
+ * surrogates, control characters other than tab / newline, every non-ASCII space, the invisible fillers and the variation selectors.
+ */
+const INVISIBLE =
+  /[\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000\u115F\u1160\u3164\uFFA0]|\p{Variation_Selector}|\u034F|\p{Cs}|(?![\t\n\r])\p{Cc}/gu;
+
+const codePoint = (c: string): string => {
+  const n = c.codePointAt(0) ?? 0;
+  return n > 0xffff
+    ? `\\u{${n.toString(16).toUpperCase()}}`
+    : `\\u${n.toString(16).toUpperCase().padStart(4, '0')}`;
+};
+
+export const visibleText = (s: string): string => s.replace(INVISIBLE, codePoint);
+
+/** The warnings a signed value needs beside it: a text not in NFC (looks identical, other bytes), an integer the review cannot show exactly. */
+export function signedWarnings(value: unknown): string[] {
+  const out = new Set<string>();
+  const walk = (v: unknown): void => {
+    if (typeof v === 'string') {
+      if (v !== v.normalize('NFC'))
+        out.add('NOT NFC: looks the same as another text but is signed as different bytes');
+    } else if (typeof v === 'number') {
+      if (Number.isInteger(v) && !Number.isSafeInteger(v))
+        out.add('INTEGER BEYOND 2^53 − 1: the typed digits may have been rounded; this is the value signed');
+    } else if (Array.isArray(v)) v.forEach(walk);
+    else if (typeof v === 'object' && v !== null) Object.values(v).forEach(walk);
+  };
+  walk(value);
+  return [...out];
+}
+
+function Warnings({ value }: { readonly value: unknown }) {
+  const list = signedWarnings(value);
+  return list.length === 0 ? null : (
+    <>
+      {list.map((w) => (
+        <span
+          key={w}
+          class="semantic-pill semantic-pill--amber mono"
+          role="note"
+          data-testid="signed-warning"
+        >
+          {w}
+        </span>
+      ))}
+    </>
   );
+}
 
 export const jsonType = (v: unknown): string =>
   v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v === 'object' ? 'object' : typeof v;
@@ -394,10 +440,16 @@ export function JsonValue({ value }: { readonly value: unknown }) {
   return (
     <span data-testid="json-value">
       <span class={styles.typeLabel}>{jsonType(value)}</span>
+      <Warnings value={value} />
       <pre class={styles.json}>{visibleText(JSON.stringify(value, null, 2))}</pre>
     </span>
   );
 }
 
-/** A signed free text, its line breaks kept and its invisible characters shown. */
-export const SignedText = ({ value }: { readonly value: string }) => <span>{visibleText(value)}</span>;
+/** A signed free text, its line breaks kept, its invisible characters shown, and a warning when it is not NFC. */
+export const SignedText = ({ value }: { readonly value: string }) => (
+  <span>
+    <Warnings value={value} />
+    {visibleText(value)}
+  </span>
+);
