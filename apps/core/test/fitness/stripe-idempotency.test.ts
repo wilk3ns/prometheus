@@ -46,23 +46,93 @@ export const EXPECTED_SDK_WRITES: readonly string[] = [
   'refunds.create',
 ];
 
-/** `this.stripe.<resource>[.<sub>].<method>(...)` calls found by the TypeScript parser: whitespace, line breaks and any resource depth cannot hide one. */
+/** Where the request options sit in the SDK's argument list: `create(params, options)`, every other write `method(id, params, options)`; `rawRequest(method, path, params, options)`. */
+const OPTIONS_POSITION = (method: string): number =>
+  method === 'create' ? 1 : method === 'rawRequest' ? 3 : 2;
+
+/**
+ * The Stripe SDK writes of a source file, found by the TypeScript parser, so formatting, aliases and helpers cannot hide one (R1b M-30R):
+ *  - a call is an SDK call when its receiver chain is rooted in `this.stripe`, a variable or parameter named `stripe` / `client`, or a LOCAL ALIAS of such a chain
+ *    (`const pi = this.stripe.paymentIntents`, `const { refunds } = this.stripe`);
+ *  - `rawRequest` is a write unless its first argument is the literal 'GET'; `<write>.call / .apply / .bind` is a write whose key cannot be proven;
+ *  - `keyed` means the OPTIONS ARGUMENT (by position) is an object literal that sets `idempotencyKey`: the word in a params object, a comment or a spread is not a key.
+ */
 export function sdkWrites(text: string): Array<{ chain: string; keyed: boolean }> {
   const out: Array<{ chain: string; keyed: boolean }> = [];
   const source = ts.createSourceFile('adapter.ts', text, ts.ScriptTarget.Latest, true);
-  const chainOf = (e: ts.Expression): string[] | undefined => {
+  const aliases = new Map<string, string[]>();
+  const ROOTS = new Set(['stripe', 'client']);
+  const unwrap = (e: ts.Expression): ts.Expression =>
+    ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isAsExpression(e)
+      ? unwrap(e.expression)
+      : e;
+  /** The resource path below the SDK client (`[]` for the client itself), or undefined when the expression is not rooted in one. */
+  const rootOf = (raw: ts.Expression): string[] | undefined => {
+    const e = unwrap(raw);
+    if (ts.isIdentifier(e)) return aliases.get(e.text) ?? (ROOTS.has(e.text) ? [] : undefined);
     if (ts.isPropertyAccessExpression(e)) {
-      const inner = chainOf(e.expression);
+      if (e.expression.kind === ts.SyntaxKind.ThisKeyword) return ROOTS.has(e.name.text) ? [] : undefined;
+      const inner = rootOf(e.expression);
       return inner === undefined ? undefined : [...inner, e.name.text];
     }
-    return e.kind === ts.SyntaxKind.ThisKeyword ? [] : undefined;
+    if (ts.isElementAccessExpression(e) && ts.isStringLiteralLike(e.argumentExpression)) {
+      const inner = rootOf(e.expression);
+      return inner === undefined ? undefined : [...inner, e.argumentExpression.text];
+    }
+    return undefined;
+  };
+  // pass 1: aliases (repeated until stable, so an alias of an alias is found)
+  for (let pass = 0; pass < 3; pass += 1) {
+    const collect = (n: ts.Node): void => {
+      if (ts.isVariableDeclaration(n) && n.initializer !== undefined) {
+        const base = rootOf(n.initializer);
+        if (base !== undefined) {
+          if (ts.isIdentifier(n.name)) aliases.set(n.name.text, base);
+          else if (ts.isObjectBindingPattern(n.name))
+            for (const el of n.name.elements)
+              if (ts.isIdentifier(el.name))
+                aliases.set(el.name.text, [...base, (el.propertyName ?? el.name).getText(source)]);
+        }
+      }
+      ts.forEachChild(n, collect);
+    };
+    collect(source);
+  }
+  const keyedAt = (args: readonly ts.Expression[], position: number): boolean => {
+    const options = args[position];
+    if (options === undefined) return false;
+    const o = unwrap(options);
+    return (
+      ts.isObjectLiteralExpression(o) &&
+      o.properties.some(
+        (p) =>
+          (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) &&
+          p.name.getText(source) === 'idempotencyKey',
+      )
+    );
   };
   const visit = (n: ts.Node): void => {
     if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression)) {
-      const chain = chainOf(n.expression);
       const method = n.expression.name.text;
-      if (chain !== undefined && chain[0] === 'stripe' && SDK_WRITE_METHODS.has(method))
-        out.push({ chain: chain.slice(1).join('.'), keyed: /\bidempotencyKey\b/.test(n.getText(source)) });
+      const receiver = rootOf(n.expression.expression);
+      if (receiver !== undefined && SDK_WRITE_METHODS.has(method))
+        out.push({
+          chain: [...receiver, method].join('.'),
+          keyed: keyedAt(n.arguments, OPTIONS_POSITION(method)),
+        });
+      else if (receiver !== undefined && method === 'rawRequest') {
+        const verb = n.arguments[0];
+        const isGet = verb !== undefined && ts.isStringLiteralLike(verb) && verb.text.toUpperCase() === 'GET';
+        if (!isGet) out.push({ chain: 'rawRequest', keyed: keyedAt(n.arguments, OPTIONS_POSITION(method)) });
+      } else if (
+        ['call', 'apply', 'bind'].includes(method) &&
+        ts.isPropertyAccessExpression(n.expression.expression)
+      ) {
+        const inner = n.expression.expression;
+        const innerReceiver = rootOf(inner.expression);
+        if (innerReceiver !== undefined && SDK_WRITE_METHODS.has(inner.name.text))
+          out.push({ chain: [...innerReceiver, inner.name.text].join('.'), keyed: false });
+      }
     }
     ts.forEachChild(n, visit);
   };
@@ -93,14 +163,19 @@ export const portWritesWithoutDerivedKey = (text: string): number =>
   callBodies(text, PORT_WRITE).filter((b) => !/(piCreateKey|piCancelKey|refundCreateKey)\(/.test(b)).length;
 
 describe('[T7-M-Q][Stripe idempotency] fitness', () => {
-  it('rule 1: every Stripe SDK write in the adapter carries an idempotencyKey', () => {
-    const adapter = readFileSync(join(ROOT, 'packages/infra-adapters/stripe/stripe-payments.ts'), 'utf8');
+  it('rule 1: every Stripe SDK write in the three files that may import the SDK carries an idempotencyKey in its OPTIONS argument', () => {
+    const owners = [
+      'packages/infra-adapters/stripe/stripe-payments.ts',
+      'packages/infra-adapters/stripe/stripe-read-payments.ts',
+      'packages/infra-adapters/stripe/refund-facts.ts',
+    ].map((f) => readFileSync(join(ROOT, f), 'utf8'));
     expect(
-      sdkWrites(adapter)
+      owners
+        .flatMap(sdkWrites)
         .map((w) => w.chain)
         .sort(),
     ).toEqual(EXPECTED_SDK_WRITES);
-    expect(sdkWritesWithoutKey(adapter)).toBe(0);
+    expect(owners.reduce((n, t) => n + sdkWritesWithoutKey(t), 0)).toBe(0);
   });
 
   it('rule 2: every core call of a money-moving port method names a derived key', () => {
@@ -120,6 +195,26 @@ describe('[T7-M-Q][Stripe idempotency] fitness', () => {
     expect(
       sdkWritesWithoutKey('this.stripe.checkout.sessions\n.create({ a: 1 }, { idempotencyKey: k })'),
     ).toBe(0);
+    // M-30R blind spots: an alias, a destructured resource, a helper taking the client, rawRequest, `.call`, a key in the WRONG argument or inside params, and a spread
+    expect(sdkWritesWithoutKey('const pi = this.stripe.paymentIntents; pi.create({ amount: 1 });')).toBe(1);
+    expect(sdkWritesWithoutKey('const { refunds } = this.stripe; refunds.create({ a: 1 });')).toBe(1);
+    expect(sdkWritesWithoutKey('function h(stripe: S) { return stripe.paymentIntents.cancel(id); }')).toBe(1);
+    expect(sdkWritesWithoutKey("this.stripe.rawRequest('POST', '/v1/refunds', { a: 1 });")).toBe(1);
+    expect(
+      sdkWritesWithoutKey("this.stripe.rawRequest('POST', '/v1/refunds', { a: 1 }, { idempotencyKey: k });"),
+    ).toBe(0);
+    expect(sdkWrites("this.stripe.rawRequest('GET', '/v1/refunds')")).toEqual([]);
+    expect(
+      sdkWritesWithoutKey(
+        'this.stripe.refunds.create.call(this.stripe.refunds, { a: 1 }, { idempotencyKey: k });',
+      ),
+    ).toBe(1);
+    expect(sdkWritesWithoutKey('this.stripe.refunds.create({ idempotencyKey: k })')).toBe(1); // in the PARAMS position: not a key
+    expect(sdkWritesWithoutKey('this.stripe.paymentIntents.cancel(id, { idempotencyKey: k })')).toBe(1); // cancel(id, params, OPTIONS): second argument is params
+    expect(sdkWritesWithoutKey('this.stripe.paymentIntents.cancel(id, {}, { idempotencyKey: k })')).toBe(0);
+    expect(sdkWritesWithoutKey('this.stripe.refunds.create({ a: 1 }, { ...opts })')).toBe(1);
+    expect(sdkWritesWithoutKey('this.stripe.refunds.create({ a: 1 }) // idempotencyKey')).toBe(1);
+    expect(sdkWritesWithoutKey('this.stripe.refunds.create({ a: 1 }, { idempotencyKey })')).toBe(0);
     expect(sdkWrites('this.stripe.paymentIntents.retrieve(id)')).toEqual([]);
     expect(portWritesWithoutDerivedKey('x.createPaymentIntent({ idempotencyKey: `pi:${ids.next()}` })')).toBe(
       1,

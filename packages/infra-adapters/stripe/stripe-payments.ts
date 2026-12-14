@@ -165,8 +165,8 @@ export class StripePayments implements PaymentPort {
     } catch (error) {
       throw mapRefundCreateError(
         error instanceof Stripe.errors.StripeError
-          ? { type: error.type, code: error.code }
-          : { type: 'api_connection_error' },
+          ? { type: error.type, rawType: error.rawType, code: error.code, statusCode: error.statusCode }
+          : { rawType: 'api_connection_error' },
       );
     }
     return refundFacts(refund, r.paymentIntentId);

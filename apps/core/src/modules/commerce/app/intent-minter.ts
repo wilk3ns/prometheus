@@ -71,12 +71,23 @@ export class IntentMinter {
       }
       throw error;
     }
-    const attached = await this.d.orders
-      .attachIntent(order.id, minted.intentId, order.pricedSha256)
-      .catch(async (error: unknown) => {
-        await this.cancelOrphan(order.id, minted.intentId);
+    let attached: boolean;
+    try {
+      attached = await this.d.orders.attachIntent(order.id, minted.intentId, order.pricedSha256);
+    } catch (error) {
+      // R1b M-33 (founder: ONE PaymentIntent per order): a THROWN attach (a database blip) says nothing about the order, so the intent is NOT cancelled (another tab may be
+      // confirming it) and no new key is minted: the order stays open CONFIRMING and the sweep replays the SAME key, which returns this very intent. Only a DEFINITE `false`
+      // (the order is not open or was re-priced) writes the intent off below.
+      this.d.log({
+        event: 'PAYMENT_INTENT_ATTACH_FAILED',
+        severity: 'P2',
+        orderId: order.id,
+        intentId: minted.intentId,
+      });
+      return this.unconfirmed(order).catch(() => {
         throw error;
       });
+    }
     if (!attached) {
       await this.cancelOrphan(order.id, minted.intentId);
       throw new ApiError('STATE_CONFLICT', 'order is no longer open');

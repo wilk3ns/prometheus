@@ -187,6 +187,35 @@ describe('[T7-M-R][Stripe idempotency] an unknown create outcome keeps the order
     expect((await c.orderRow(orderId)).status).toBe('PENDING_PAYMENT');
   });
 
+  it('[R1b M-33] a THROWN attach (a database blip after Stripe made the intent): ONE key, ONE intent, nothing cancelled, the order stays open CONFIRMING and the sweep attaches that very intent; a DEFINITE false is the only write-off (control)', async () => {
+    const s = await c.buyer('mr-attach');
+    const orders = h.runtime.commerce.orders;
+    const spy = vi.spyOn(orders, 'attachIntent').mockRejectedValueOnce(new Error('connection terminated'));
+    const placed = await c.placeOrder(s, [cat.t1, cat.t2]);
+    spy.mockRestore();
+    expect(placed.body['intent_state']).toBe('CONFIRMING');
+    const [made] = await fake().listIntentsForOrder(placed.orderId);
+    expect(made?.intentId).toMatch(/^pi_fake_/); // Stripe made it; the order does not know it
+    expect((await c.orderRow(placed.orderId)).status).toBe('PENDING_PAYMENT');
+    expect((await c.obligations(placed.orderId)).filter((o) => o.kind === 'CANCEL_INTENT')).toEqual([]);
+    expect(fake().cancels.filter((x) => x.intentId === made?.intentId)).toEqual([]);
+    expect(confirmRow(placed.orderId)).toBe('0|true');
+    expect(await sweep(16_000)).toMatchObject({ adopted: 1 });
+    expect((await c.orderRow(placed.orderId)).provider_payment_intent_id).toBe(made?.intentId);
+    expect(new Set(keysOf(placed.orderId)).size).toBe(1);
+    expect(await fake().listIntentsForOrder(placed.orderId)).toHaveLength(1);
+    // CONTROL: a definite `false` (the order is no longer open) DOES write the intent off and answers 409
+    const t = await c.buyer('mr-attach-false');
+    const falseSpy = vi.spyOn(orders, 'attachIntent').mockResolvedValueOnce(false);
+    // the route answers 409 STATE_CONFLICT (the helper's 201 assertion throws): the write-off is what matters here
+    await c.placeOrder(t, [cat.t1, cat.t2]).catch(() => undefined);
+    falseSpy.mockRestore();
+    const orderId = adminSql(
+      `SELECT id FROM commerce."order" WHERE applicant_id = '${t.applicantId}' ORDER BY created_at DESC LIMIT 1`,
+    );
+    expect((await c.obligations(orderId)).filter((o) => o.kind === 'CANCEL_INTENT')).toHaveLength(1);
+  });
+
   it('[M-29] payment-session is throttled per applicant (20/min): the 21st call is 429 RATE_LIMITED with Retry-After and reaches no vendor read; another applicant is unaffected (control)', async () => {
     const s = await c.buyer('mr-throttle');
     const other = await c.buyer('mr-throttle-2');
