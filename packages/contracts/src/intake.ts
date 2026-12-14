@@ -127,6 +127,8 @@ export const StartVoiceSessionResponse = z.strictObject({
   voice_agent_profile: VoiceAgentProfile,
   slot_expires_at: z.iso.datetime(),
   voice_region: VoiceRegion,
+  /** The cap of the fixed-duration vendor agent this call runs on (480 FREE / 435 RETRY / 465 BONUS). */
+  max_duration_seconds: z.int().min(60).max(900),
 });
 export const StartVoiceSessionReplay = StartVoiceSessionResponse.omit({ conversation_token: true });
 export const StartSessionResponse = z.union([StartVoiceSessionResponse, StartChatSessionResponse]);

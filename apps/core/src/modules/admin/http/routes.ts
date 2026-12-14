@@ -15,6 +15,7 @@ import { growthHandlers, type GrowthHandlerDeps } from './routes-growth.js';
 import { inboxHandlers, type InboxHandlerDeps } from './routes-inbox.js';
 import { intelligenceHandlers, type IntelligenceHandlerDeps } from './routes-intelligence.js';
 import { moneyHandlers, type MoneyHandlerDeps } from './routes-money.js';
+import { pricingHandlers, type PricingHandlerDeps } from './routes-pricing.js';
 import { resolutionHandlers, type ResolutionHandlerDeps } from './routes-resolution.js';
 import { studioHandlers, type StudioHandlerDeps } from './routes-studio.js';
 
@@ -27,6 +28,7 @@ export interface AdminHandlerDeps
     InboxHandlerDeps,
     IntelligenceHandlerDeps,
     MoneyHandlerDeps,
+    PricingHandlerDeps,
     ResolutionHandlerDeps,
     StudioHandlerDeps {
   readonly auth: AdminAuthService;
@@ -52,6 +54,7 @@ export function adminHandlers(
     ...inboxHandlers(d),
     ...intelligenceHandlers(d),
     ...moneyHandlers(d),
+    ...pricingHandlers(d),
     ...resolutionHandlers(d),
     ...studioHandlers(d),
     AUTH_LOGIN_OPTIONS: {

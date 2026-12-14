@@ -27,6 +27,7 @@ const ctx: PricingContext = {
   vatTin: {},
 };
 const state = (): PricingState => ({
+  priceSetId: '00000000-0000-7000-8000-0000000000aa',
   entries: new Map([
     [
       'p|2027-FALL',

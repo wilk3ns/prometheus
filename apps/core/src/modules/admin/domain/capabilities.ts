@@ -31,6 +31,7 @@ export const LOCKS = {
   L7: 'the Wiki actions are for SUPER_ADMIN, OPS_MANAGER and WIKI_EDITOR (the receipt CHECK)',
   L8: 'the Looking Glass full reads (no k>=5 view) are for SUPER_ADMIN and OPS_MANAGER',
   L9: 'the crawler allow-list is SUPER_ADMIN only (SSRF and phishing boundary)',
+  L10: 'approving or cancelling a price list is SUPER_ADMIN only (the price of the product)',
 } as const;
 export type LockId = keyof typeof LOCKS;
 
@@ -83,6 +84,8 @@ const LOCKS_OF_ACTION: Readonly<Record<string, readonly LockId[]>> = {
   BREAK_GLASS_DOCUMENT: ['L3'],
   ROLE_PERMISSION_SET: ['L6'],
   ROLE_PERMISSIONS_RESET: ['L6'],
+  PRICE_SET_APPROVE: ['L10'],
+  PRICE_SET_CANCEL: ['L10'],
 };
 
 const DEFINED_ACTIONS: readonly CapabilityEntry[] = (Object.keys(STEP_UP_ACTIONS) as StepUpActionName[]).map(
@@ -126,6 +129,9 @@ export const ROUTE_CAPABILITIES: readonly CapabilityEntry[] = [
   // T7 M-0.2 (migration 0026): the safe-slot experiments of the Observatory (M8 zone 5) and the daily channel spend CB-03 reads (M6)
   entry('EXPERIMENT_WORK', 'ROUTE', SUPER_OPS),
   entry('CHANNEL_SPEND_WORK', 'ROUTE', ['FINANCE_ANALYST', 'OPS_MANAGER', 'SUPER_ADMIN']),
+  // T7 M-P (migration 0028, ADR-S-T7-23): the price lists. Finance proposes (PRICE_CATALOG_WORK), reads are shared with Ops; approving and cancelling are step-up actions of SUPER_ADMIN only
+  entry('PRICE_CATALOG_READ', 'ROUTE', ['FINANCE_ANALYST', 'OPS_MANAGER', 'SUPER_ADMIN']),
+  entry('PRICE_CATALOG_WORK', 'ROUTE', ['FINANCE_ANALYST', 'SUPER_ADMIN']),
 ];
 
 /**

@@ -13,6 +13,7 @@ import {
   BreakerClearService,
   ChannelSpendService,
   ExperimentService,
+  PricingAdminService,
   DocumentBreakGlassService,
   DocumentOverrideService,
   ProfileCorrectionService,
@@ -39,6 +40,7 @@ import {
   type BreakerClearPort,
   type ChannelSpendPort,
   type ExperimentAdminPort,
+  type PricingAdminPort,
   type CrawlerAdminReadPort,
   type DirectoryReadPort,
   type EconomicsReadPort,
@@ -89,6 +91,8 @@ export interface OpsAppDeps {
   readonly resolution: ResolutionPorts;
   /** M8 zone 5 / M6: the safe-slot experiments (owned by `tel`) and the channel spend (owned by `econ`). */
   readonly growth: { readonly experiments: ExperimentAdminPort; readonly channelSpend: ChannelSpendPort };
+  /** M6: the price lists (ADR-S-T7-23), implemented by the commerce module that owns `commerce.price_set`. */
+  readonly pricing: PricingAdminPort;
   /** M3: the break-glass grants (`ops.break_glass_grant`, owned by the admin plane). */
   readonly grants: BreakGlassPort;
   /** M7 / M8: the Looking Glass and the Observatory readers (K5 and FULL) and the loop actions on a feedback event. */
@@ -166,6 +170,7 @@ export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
       applicantDirectory: new ApplicantDirectoryService(deps.directory, deps.directorySearch),
       experiments: new ExperimentService(deps.growth.experiments),
       channelSpend: new ChannelSpendService(deps.growth.channelSpend, () => new Date()),
+      pricing: new PricingAdminService(deps.pricing),
       inbox: new InboxService(deps.tickets, deps.tickets),
       studio: deps.studio,
       portals: deps.studio,

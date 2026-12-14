@@ -4,19 +4,26 @@ import {
   type PricingTier,
   type PublicPriceQuoteQuery,
 } from '@prometheus/contracts';
-import { priceCart, type PriceTable } from '../domain/pricing.js';
+import { approxAzn, priceCart, type PriceTable } from '../domain/pricing.js';
 import type { CommerceConfig } from './ports.js';
 import { totalsView } from './checkout-service.js';
 
 /** What the anonymous quote reads: the catalog's price table and how many Founding Beta orders are paid (a count, never a person). */
 export interface PublicPricingPort {
-  priceTable(catalog: PricingCatalog): Promise<PriceTable>;
+  /** The list in force (ADR-S-T7-23) and the seconds until the next SCHEDULED list takes effect (`null`: none is scheduled). */
+  priceList(catalog: PricingCatalog): Promise<{
+    readonly priceSetId: string;
+    readonly prices: PriceTable;
+    readonly secondsToNextChange: number | null;
+  }>;
   paidFoundingBetaOrders(): Promise<number>;
 }
 
 export interface PublicPriceQuote {
   readonly catalog: PricingCatalog;
   readonly jurisdiction: string;
+  /** The price set the figures come from (experiments segment by it). */
+  readonly price_set_id: string;
   readonly tier1_kind: string;
   readonly founding_beta_applied: boolean;
   readonly lines: readonly {
@@ -24,6 +31,8 @@ export interface PublicPriceQuote {
     readonly unit_price_eur_cents: number;
     readonly tier1_discount_eur_cents: number;
     readonly effective_cash_eur_cents: number;
+    /** `approx_azn` of THIS line's effective cash (the per-card AZN figure comes from the server, never from the browser). */
+    readonly approx_azn: number;
   }[];
   readonly list_subtotal_eur_cents: number;
   readonly tier1_discount_eur_cents: number;
@@ -54,13 +63,17 @@ export class PublicQuoteService {
     },
   ) {}
 
-  async quote(query: PublicPriceQuoteQuery): Promise<PublicPriceQuote> {
+  /** The quote and how long a cache may keep it: a minute at most, and never past the moment the next price list takes effect. */
+  async quote(
+    query: PublicPriceQuoteQuery,
+  ): Promise<{ readonly quote: PublicPriceQuote; readonly maxAgeSeconds: number }> {
     const tiers = (query.tiers.split(',') as PricingTier[]).sort((a, b) => TIER_ORDER[a] - TIER_ORDER[b]);
     const residence = query.residence ?? DEFAULT_RESIDENCE;
     const { catalog } = this.d.config;
+    const list = await this.d.pricing.priceList(catalog);
     const result = priceCart({
       catalog,
-      prices: await this.d.pricing.priceTable(catalog),
+      prices: list.prices,
       lines: tiers.map((tier, i) => ({
         programId: `public-${String(i)}`,
         admissionSeason: this.d.config.seasonCode,
@@ -82,8 +95,10 @@ export class PublicQuoteService {
     }
     const p = result.priced;
     const totals = totalsView(p.totals);
-    return {
+    const maxAgeSeconds = Math.max(0, Math.min(60, list.secondsToNextChange ?? 60));
+    const quote: PublicPriceQuote = {
       catalog: p.catalog,
+      price_set_id: list.priceSetId,
       jurisdiction: p.taxJurisdiction,
       tier1_kind: p.tier1Kind,
       founding_beta_applied: p.foundingBetaApplied,
@@ -92,6 +107,7 @@ export class PublicQuoteService {
         unit_price_eur_cents: Number(l.unitPrice),
         tier1_discount_eur_cents: Number(l.tier1Discount),
         effective_cash_eur_cents: Number(l.effectiveCash),
+        approx_azn: Number(approxAzn(l.effectiveCash)),
       })),
       list_subtotal_eur_cents: totals.list_subtotal_eur_cents,
       tier1_discount_eur_cents: totals.tier1_discount_eur_cents,
@@ -102,5 +118,6 @@ export class PublicQuoteService {
       vat_block_state: totals.vat_block_state,
       official_portal_fees: { paid_separately: true },
     };
+    return { quote, maxAgeSeconds };
   }
 }

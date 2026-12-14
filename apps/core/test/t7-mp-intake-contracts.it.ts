@@ -44,6 +44,7 @@ describe('[T7-M-P] intake response contracts', () => {
     expect(first.status, JSON.stringify(first.body)).toBe(201);
     const parsed = StartVoiceSessionResponse.parse(first.body);
     expect(parsed.voice_region).toBe('GLOBAL');
+    expect(parsed.max_duration_seconds, 'a first call runs on the 480 s agent').toBe(480);
     const replay = await call(h, 'POST', '/api/v1/intake/sessions', {
       token: s.accessToken,
       idem: key,

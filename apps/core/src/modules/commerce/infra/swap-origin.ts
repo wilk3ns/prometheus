@@ -6,7 +6,7 @@ import { catalogKey, type CatalogEntry } from '../domain/cart-pricing.js';
 import { checkCartItem, isPricingTier } from '../domain/rules.js';
 import { planSwap, swapTier1Pct, type PaymentLeg, type SwapPlan } from '../domain/swap.js';
 import { parseLegs } from '../domain/swap-legs.js';
-import { loadCatalogEntries, loadEligibility, loadPrices } from './commerce-reads.js';
+import { loadCatalogEntries, loadEligibility, loadPriceListOfSet } from './commerce-reads.js';
 import { lineageDisputedIn, lineageRefsOf, type LineageRefs } from './lineage.js';
 import { lockItem } from './locks.js';
 import { inputsFromJson } from './order-views.js';
@@ -205,7 +205,8 @@ export async function priceSwapIn(
           .where('id', '=', originId)
           .executeTakeFirstOrThrow();
   const originCatalog = origin.catalog_used as PricingCatalog;
-  const prices = await loadPrices(ex, originCatalog);
+  // ADR-S-T7-23 (finding F4): the origin order's own price list, however far the list in force has moved since
+  const { prices } = await loadPriceListOfSet(ex, origin.price_set_id);
   const plan = planSwap({
     origin: {
       tier: s.item.pricing_tier_code as PricingTier,

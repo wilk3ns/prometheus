@@ -127,6 +127,16 @@ export { KyselyManualRefund } from './infra/admin/manual-refund.js';
 export { KyselyDisputeUnlock } from './infra/admin/dispute-unlock.js';
 export { KyselySiblingHold } from './infra/admin/sibling-hold.js';
 export { KyselyPromoMint } from './infra/admin/promo-mint.js';
+export { KyselyPricingAdmin } from './infra/admin/pricing-admin.js';
+export {
+  validatePriceSet,
+  worstMargin,
+  tierMultisets,
+  PRICE_MIN_CENTS,
+  PRICE_MAX_CENTS,
+  PRICE_MAX_STEP_PCT,
+  type PriceSetViolation,
+} from './domain/price-policy.js';
 export { KyselyOrderOps } from './infra/admin/order-ops.js';
 export { KyselySettlementAdmin } from './infra/admin/settlement-admin.js';
 export { KyselyRefundApprover } from './infra/refund-approver.js';

@@ -240,6 +240,29 @@ function check0026(psql, database) {
   };
 }
 
+/**
+ * 0028 (`2026121500028`, T7 M-P): its `down` drops `commerce.price_set` (every proposal, decision and approver of a price list), the `price_set_id` pin of every order and the four price capabilities. It is refused while a
+ * back-office price set exists or the founder has ever changed one of the four capabilities (the `down` raises the same conditions). Counts only.
+ */
+export const CHECK_0028_QUERIES = [
+  ['BACKOFFICE_PRICE_SETS', "SELECT count(*) FROM commerce.price_set WHERE source = 'BACKOFFICE'"],
+  [
+    'CAPABILITY_HISTORY',
+    "SELECT count(*) FROM ops.role_permission_change WHERE capability IN ('PRICE_CATALOG_READ', 'PRICE_CATALOG_WORK', 'PRICE_SET_APPROVE', 'PRICE_SET_CANCEL')",
+  ],
+];
+
+function check0028(psql, database) {
+  const hits = CHECK_0028_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0028_PRICE_SET_STATE_EXISTS',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
 /** Migration version (the filename prefix) -> check. */
 export const PREFLIGHTS = {
   2026120700016: check0016,
@@ -251,6 +274,7 @@ export const PREFLIGHTS = {
   2026121200024: check0024,
   2026121400025: check0025,
   2026121400026: check0026,
+  2026121500028: check0028,
 };
 
 /** `undefined` when the rollback of `version` may proceed (no check registered, or the check passed). */

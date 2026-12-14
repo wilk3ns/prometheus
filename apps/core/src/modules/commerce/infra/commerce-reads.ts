@@ -2,7 +2,7 @@ import type { CartItem, CreditType, PricingCatalog } from '@prometheus/contracts
 import type { Database, DB } from '@prometheus/db';
 import { sql, type Transaction } from 'kysely';
 import { catalogKey, type CatalogEntry, type PricingState } from '../domain/cart-pricing.js';
-import type { PromoKind } from '../domain/pricing.js';
+import type { PriceTable, PromoKind } from '../domain/pricing.js';
 
 /**
  * Reads behind the pure waterfall, taking the caller's executor so a re-price inside a `commerceTx` (L0 held) sees
@@ -71,21 +71,41 @@ export async function loadCatalogEntries(
   return entries;
 }
 
-export async function loadPrices(
-  ex: Executor,
-  catalog: PricingCatalog,
-): Promise<{ T1: bigint; T2: bigint; T3: bigint }> {
-  const rows = await ex
-    .selectFrom('commerce.catalog_price')
-    .selectAll()
-    .where('catalog', '=', catalog)
-    .execute();
-  const price = (tier: string) => {
-    const r = rows.find((x) => x.tier === tier);
-    if (r === undefined) throw new Error(`commerce.catalog_price has no ${catalog}/${tier} row`);
-    return BigInt(r.price_eur_cents);
-  };
-  return { T1: price('T1'), T2: price('T2'), T3: price('T3') };
+/** One price list: the id every order priced from it is pinned to, and its three tier prices (ADR-S-T7-23). */
+export interface PriceList {
+  readonly priceSetId: string;
+  readonly prices: PriceTable;
+}
+
+const listOf = (r: {
+  id: string;
+  t1_eur_cents: string;
+  t2_eur_cents: string;
+  t3_eur_cents: string;
+}): PriceList => ({
+  priceSetId: r.id,
+  prices: { T1: BigInt(r.t1_eur_cents), T2: BigInt(r.t2_eur_cents), T3: BigInt(r.t3_eur_cents) },
+});
+
+/** The list of `catalog` in force now: the SCHEDULED price set with the greatest `effective_from <= now()` (derived in the database, no flip job). */
+export async function loadActivePriceList(ex: Executor, catalog: PricingCatalog): Promise<PriceList> {
+  const r = await sql<{ id: string; t1_eur_cents: string; t2_eur_cents: string; t3_eur_cents: string }>`
+    SELECT id, t1_eur_cents, t2_eur_cents, t3_eur_cents FROM commerce.active_price_set(${catalog})`.execute(
+    ex,
+  );
+  const row = r.rows[0];
+  if (row === undefined || row.id === null) throw new Error(`no price set in force for ${catalog}`);
+  return listOf(row);
+}
+
+/** The list an existing order was priced from (re-pricing an order never reads today's list). */
+export async function loadPriceListOfSet(ex: Executor, priceSetId: string): Promise<PriceList> {
+  const r = await ex
+    .selectFrom('commerce.price_set')
+    .select(['id', 't1_eur_cents', 't2_eur_cents', 't3_eur_cents'])
+    .where('id', '=', priceSetId)
+    .executeTakeFirstOrThrow();
+  return listOf(r);
 }
 
 export interface PromoRow {
@@ -214,7 +234,7 @@ export async function loadPricingState(
   const promo = args.promoCode === null ? undefined : await loadPromo(ex, args.promoCode);
   return {
     entries: await loadCatalogEntries(ex, args.items),
-    prices: await loadPrices(ex, args.catalog),
+    ...(await loadActivePriceList(ex, args.catalog)),
     promo:
       promo === undefined
         ? undefined

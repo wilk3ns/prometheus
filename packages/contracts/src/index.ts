@@ -19,6 +19,7 @@ export * from './admin.js';
 export * from './admin-actions.js';
 export * from './admin-intelligence-actions.js';
 export * from './admin-money-actions.js';
+export * from './admin-pricing-actions.js';
 export * from './money-caps.js';
 export * from './admin-ops-actions.js';
 export * from './admin-resolution-actions.js';

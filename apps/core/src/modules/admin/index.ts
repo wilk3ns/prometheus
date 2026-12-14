@@ -54,6 +54,16 @@ export {
   type ResolutionPorts,
 } from './app/resolution-ports.js';
 export { ChannelSpendService, ExperimentService } from './app/growth-services.js';
+export { PricingAdminService } from './app/pricing-services.js';
+export type {
+  PriceCandidate,
+  PriceRefusal,
+  PriceSetRecord,
+  PriceSetStatus,
+  PriceValidation,
+  PriceWrite,
+  PricingAdminPort,
+} from './app/pricing-ports.js';
 export type {
   ChannelSpendPort,
   ChannelSpendRecord,

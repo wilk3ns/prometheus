@@ -56,9 +56,12 @@ export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
       audience: 'public',
       handler: async (c) => {
         await d.throttle.enforce(c, 'priceQuote');
-        const quote = await d.publicQuote.quote(readQuery(c, PublicPriceQuoteQuery));
-        // the same tiers always cost the same until the catalog or the Founding Beta count moves: a minute at the edge is safe and spares the database
-        c.header('cache-control', 'public, max-age=60, s-maxage=60');
+        const { quote, maxAgeSeconds } = await d.publicQuote.quote(readQuery(c, PublicPriceQuoteQuery));
+        // the same tiers cost the same until the price list or the Founding Beta count moves: a minute at the edge is safe, but never past the instant the next scheduled list takes effect
+        c.header(
+          'cache-control',
+          `public, max-age=${String(maxAgeSeconds)}, s-maxage=${String(maxAgeSeconds)}`,
+        );
         return c.json(quote);
       },
     },

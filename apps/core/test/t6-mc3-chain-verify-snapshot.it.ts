@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -61,6 +62,7 @@ describe('[T6-M-C3][M-9] chain-verify reads the head and the rows from one snaps
         applicant_id: null,
         season_code: '2027-FALL',
         catalog_used: 'OPTION_C_VAT_INCLUSIVE',
+        price_set_id: sql<string>`(SELECT id FROM commerce.active_price_set('OPTION_C_VAT_INCLUSIVE'))`,
         priced_inputs_json: '{}',
         priced_sha256: '0'.repeat(64),
         status: 'PENDING_PAYMENT',

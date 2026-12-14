@@ -279,6 +279,19 @@ describe('[T6-M-C1] ops-api', () => {
     CHANNEL_SPEND_LIST: readProbe(200),
     CHANNEL_SPEND_SET: stepUpProbe('POST'),
     APPLICATION_RE_RESOLVE: stepUpProbe('POST'),
+    // T7 M-P (ADR-S-T7-23): the price lists. A validate without a candidate is the strict-query 400; a withdraw of a set that does not exist is the database's STATE refusal (409);
+    // a rejection is for a holder of PRICE_SET_APPROVE only (the definer re-checks the live role set: Finance reaches the handler and is 403); approve / cancel are step-up rows (400 without an envelope).
+    PRICING_CATALOGS: readProbe(200),
+    PRICING_HISTORY: readProbe(200),
+    PRICING_VALIDATE: readProbe(400),
+    PRICE_SET_PROPOSE: stepUpProbe('POST'),
+    PRICE_SET_WITHDRAW: { call: (_a, token, path) => it$.request('POST', path, { token, body: {} }), ok: () => 409 },
+    PRICE_SET_REJECT: {
+      call: (_a, token, path) => it$.request('POST', path, { token, body: {} }),
+      ok: (role) => (role === 'SUPER_ADMIN' ? 409 : 403),
+    },
+    PRICE_SET_APPROVE: stepUpProbe('POST'),
+    PRICE_SET_CANCEL: stepUpProbe('POST'),
   };
 
   describe('the canonical permission table', () => {

@@ -36,6 +36,8 @@ export const catalogKey = (programId: string, admissionSeason: string): string =
 
 export interface PricingState {
   readonly entries: ReadonlyMap<string, CatalogEntry>;
+  /** The price list in force and its price-set id (ADR-S-T7-23): the order created from this state is pinned to it. */
+  readonly priceSetId: string;
   readonly prices: PriceTable;
   readonly promo: PromoCodeInput | undefined;
   readonly promoUnknown: boolean;
@@ -65,6 +67,8 @@ export interface PricingContext {
 
 export interface PricedCart {
   readonly priced: PricedOrder;
+  /** The price set the cart was priced from; the order pins it. */
+  readonly priceSetId: string;
   readonly pricedSha256: string;
   /** The profile version every line was matched under (frozen into `order.priced_inputs_json`). */
   readonly matchedProfileVersion: number;
@@ -180,6 +184,7 @@ export function priceFromState(
     ok: true,
     cart: {
       priced: result.priced,
+      priceSetId: state.priceSetId,
       pricedSha256: pricedSha256(result.priced),
       matchedProfileVersion: facts.profileVersion,
       lines: facts.lines.map(describe),
@@ -272,6 +277,7 @@ export function priceSwapDelta(args: {
     ok: true,
     cart: {
       priced,
+      priceSetId: state.priceSetId,
       pricedSha256: pricedSha256(priced),
       matchedProfileVersion: looked.profileVersion,
       lines: [describe(entry)],

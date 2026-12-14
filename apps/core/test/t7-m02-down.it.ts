@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 /**
- * [T7 M-0.2][migration 0026][guardrails: migrations reversible without loss of audit history] on a SCRATCH database: migrate through 0026 (the newest), then the real `down` REFUSES (its DO guard, and the `db.mjs rollback-check` preflight) while a CB-04 paid-flag
+ * [T7 M-0.2][migration 0026][guardrails: migrations reversible without loss of audit history] on a SCRATCH database: migrate through 0026 (its own newest), then the real `down` REFUSES (its DO guard, and the `db.mjs rollback-check` preflight) while a CB-04 paid-flag
  * re-audit request or a founder change of one of its two route capabilities exists, runs once there is none and leaves EXACTLY the 0025 objects and privileges, and the up applies again to the same
  * objects (up -> down -> up).
  */
@@ -67,6 +67,9 @@ describe('[T7-M-0.2][0026] the down: guarded, exact, and re-appliable', () => {
     return dir;
   };
   const through0025 = (): string => migrationsBefore('2026121400026');
+  // this file's own newest migration is 0026: later ones (0027 grace, 0028 price sets) must not be the ones `rollback` undoes here
+  let ownDir: string | undefined;
+  const own = (): string => (ownDir ??= migrationsBefore('2026121500027'));
 
   /** Everything 0026 adds, re-bodies or constrains, in one deterministic text. */
   const snapshot = (): string =>
@@ -104,12 +107,12 @@ describe('[T7-M-0.2][0026] the down: guarded, exact, and re-appliable', () => {
     );
 
   it('refuses while a paid-flag re-audit request exists, and while a founder change of a new capability exists (the down AND the db.mjs preflight); changes nothing; counts only', () => {
-    const up = dbmate(MIGRATIONS, 'up');
+    const up = dbmate(own(), 'up');
     expect(up.status, up.out).toBe(0);
     const s0026 = snapshot();
     expect(preflight().status, 'nothing stands yet').toBe(0);
     stageReaudit();
-    const refused = dbmate(MIGRATIONS, 'rollback');
+    const refused = dbmate(own(), 'rollback');
     expect(refused.status, refused.out).not.toBe(0);
     expect(refused.out).toMatch(/0026_DOWN_BLOCKED_PAID_FLAG_REAUDIT_REQUESTS/);
     const check = preflight();
@@ -130,7 +133,7 @@ describe('[T7-M-0.2][0026] the down: guarded, exact, and re-appliable', () => {
        INSERT INTO ops.role_permission_change (capability, change_kind, before_roles, after_roles, version_after, admin_user_id, step_up_challenge_sha256, reason)
          VALUES ('CHANNEL_SPEND_WORK', 'SET', '{FINANCE_ANALYST,OPS_MANAGER,SUPER_ADMIN}', '{OPS_MANAGER,SUPER_ADMIN}', 2, '${admin}', repeat('b', 64), 'down it fixture')`,
     );
-    const history = dbmate(MIGRATIONS, 'rollback');
+    const history = dbmate(own(), 'rollback');
     expect(history.status, history.out).not.toBe(0);
     expect(history.out).toMatch(/0026_DOWN_BLOCKED_RBAC_HISTORY/);
     const check2 = preflight();
@@ -144,7 +147,7 @@ describe('[T7-M-0.2][0026] the down: guarded, exact, and re-appliable', () => {
     const up0025 = dbmate(through0025(), 'up');
     expect(up0025.status, up0025.out).toBe(0);
     const s0025 = snapshot();
-    const up0026 = dbmate(MIGRATIONS, 'up');
+    const up0026 = dbmate(own(), 'up');
     expect(up0026.status, up0026.out).toBe(0);
     const s0026 = snapshot();
     expect(s0026).not.toBe(s0025);
@@ -153,11 +156,11 @@ describe('[T7-M-0.2][0026] the down: guarded, exact, and re-appliable', () => {
     expect(s0026).toContain('CHANNEL_SPEND_WORK');
     expect(s0026).toContain('fn_enrich_feedback');
     expect(preflight().status, preflight().out).toBe(0);
-    const down = dbmate(MIGRATIONS, 'rollback');
+    const down = dbmate(own(), 'rollback');
     expect(down.status, down.out).toBe(0);
     expect(snapshot()).toBe(s0025);
     expect(psql("SELECT count(*) FROM schema_migrations WHERE version = '2026121400026'")).toBe('0');
-    const again = dbmate(MIGRATIONS, 'up');
+    const again = dbmate(own(), 'up');
     expect(again.status, again.out).toBe(0);
     expect(snapshot()).toBe(s0026);
   }, 400_000);

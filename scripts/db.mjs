@@ -766,9 +766,9 @@ function assertMc2aHardening(db) {
     ) !== 'f'
   )
     fail('ops_api_server can EXECUTE ops.fn_advance_credential_counter');
-  // the 45 of 0021 plus the two route capabilities 0026 seeds (EXPERIMENT_WORK, CHANNEL_SPEND_WORK; asserted by assertT7M02)
-  if (psql(db, 'SELECT count(*) FROM ops.role_permission') !== '47')
-    fail('ops.role_permission is not the 47-row seed');
+  // the 45 of 0021, the two route capabilities 0026 seeds (EXPERIMENT_WORK, CHANNEL_SPEND_WORK; asserted by assertT7M02) and the four of 0028 (the price lists)
+  if (psql(db, 'SELECT count(*) FROM ops.role_permission') !== '51')
+    fail('ops.role_permission is not the 51-row seed');
 }
 
 /**
@@ -852,6 +852,7 @@ if (command === 'migrate' || command === 'reset-local') {
     const first = dumpSchema(scratch);
     // each of the newest migrations in turn: its down alone must leave EXACTLY the schema of the migrations before it (compared with a database migrated only that far)
     for (const [label, before, previous] of [
+      ['0028', '2026121500028', '0027'],
       ['0027', '2026121500027', '0026'],
       ['0026', '2026121400026', '0025'],
       ['0025', '2026121400025', '0024'],
@@ -889,7 +890,7 @@ if (command === 'migrate' || command === 'reset-local') {
       throw new Error(
         'the 0017 down did not restore commerce.credit_before_insert_guard / identity.snapshot_quota_tombstone_before_delete byte-for-byte',
       );
-    for (let i = 11; i < migrationCount(); i += 1) rollbackOne(scratch); // 0027, 0026, 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
+    for (let i = 12; i < migrationCount(); i += 1) rollbackOne(scratch); // 0028, 0027, 0026, 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
     const leftover = psql(
       scratch,
       `SELECT count(*) FROM pg_namespace WHERE nspname IN (${APP_SCHEMAS_SQL}, 'dbos_core') AND nspname <> 'public'`,

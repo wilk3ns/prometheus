@@ -23,6 +23,7 @@ import {
   type SlotMap,
 } from '../domain/slots.js';
 import {
+  AGENT_VARIANT_SECONDS,
   SLOT_TTL_SECONDS,
   coldTrafficBlocksVoice,
   decideDisclosure,
@@ -276,6 +277,8 @@ export class IntakeService {
         voice_agent_profile: acquired.storedProfile,
         slot_expires_at: acquired.slotExpiresAt.toISOString(),
         voice_region: this.deps.voice.voiceRegion,
+        // the cap of the fixed-duration agent this call runs on (480 / 435 / 465 s): the browser's timer never assumes 480
+        max_duration_seconds: AGENT_VARIANT_SECONDS[acquired.callKind],
       },
     };
   }

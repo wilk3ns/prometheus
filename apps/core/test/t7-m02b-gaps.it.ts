@@ -250,7 +250,7 @@ describe('[T7-M-0.2b] student and public gap routes', () => {
     const priceTable = (catalog: string): Record<string, number> =>
       Object.fromEntries(
         q(
-          `SELECT tier || '=' || price_eur_cents FROM commerce.catalog_price WHERE catalog = '${catalog}' ORDER BY tier`,
+          `SELECT 'T1=' || t1_eur_cents || E'\nT2=' || t2_eur_cents || E'\nT3=' || t3_eur_cents FROM commerce.active_price_set('${catalog}')`,
         )
           .split('\n')
           .map((l) => l.split('=') as [string, string])
@@ -304,6 +304,7 @@ describe('[T7-M-0.2b] student and public gap routes', () => {
         'list_subtotal_eur_cents',
         'net_eur_cents',
         'official_portal_fees',
+        'price_set_id',
         'tier1_discount_eur_cents',
         'tier1_kind',
         'vat_block_state',

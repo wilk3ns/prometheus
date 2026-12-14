@@ -406,6 +406,7 @@ export class KyselyOrderStore implements OrderStore {
           order_ref: orderRef(this.config.seasonCode),
           applicant_id: request.buyer.applicantId,
           quote_id: request.quote.id,
+          price_set_id: priced.cart.priceSetId,
           season_code: this.config.seasonCode,
           priced_inputs_json: inputsToJson(frozenInputs, priced.cart.matchedProfileVersion),
           status: parent ? 'PENDING_PARENT' : 'PENDING_PAYMENT',

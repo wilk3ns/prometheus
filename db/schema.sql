@@ -217,6 +217,57 @@ BEGIN
 END $$;
 
 
+SET default_tablespace = '';
+
+SET default_table_access_method = heap;
+
+--
+-- Name: price_set; Type: TABLE; Schema: commerce; Owner: -
+--
+
+CREATE TABLE commerce.price_set (
+    id uuid NOT NULL,
+    catalog text NOT NULL,
+    t1_eur_cents bigint NOT NULL,
+    t2_eur_cents bigint NOT NULL,
+    t3_eur_cents bigint NOT NULL,
+    effective_from timestamp with time zone NOT NULL,
+    status text NOT NULL,
+    source text NOT NULL,
+    reason_code text NOT NULL,
+    based_on_id uuid,
+    proposed_by_admin_id uuid,
+    proposed_at timestamp with time zone DEFAULT now() NOT NULL,
+    decided_by_admin_id uuid,
+    decided_at timestamp with time zone,
+    decision_challenge_sha256 character(64),
+    payload_sha256 character(64) NOT NULL,
+    CONSTRAINT chk_ps_bounds CHECK (((t1_eur_cents >= 2000) AND (t3_eur_cents <= 20000))),
+    CONSTRAINT chk_ps_decision CHECK (((decided_by_admin_id IS NULL) = (decided_at IS NULL))),
+    CONSTRAINT chk_ps_min_cart CHECK (((2 * t3_eur_cents) >= 11500)),
+    CONSTRAINT chk_ps_order CHECK (((t1_eur_cents < t2_eur_cents) AND (t2_eur_cents < t3_eur_cents))),
+    CONSTRAINT chk_ps_source CHECK (((source = 'SEED'::text) = (proposed_by_admin_id IS NULL))),
+    CONSTRAINT chk_ps_whole_euros CHECK ((((t1_eur_cents % (100)::bigint) = 0) AND ((t2_eur_cents % (100)::bigint) = 0) AND ((t3_eur_cents % (100)::bigint) = 0))),
+    CONSTRAINT price_set_catalog_check CHECK ((catalog = ANY (ARRAY['BETA_PRE_VAT'::text, 'OPTION_C_VAT_INCLUSIVE'::text]))),
+    CONSTRAINT price_set_reason_code_check CHECK ((reason_code ~ '^[A-Z][A-Z0-9_]{2,63}$'::text)),
+    CONSTRAINT price_set_source_check CHECK ((source = ANY (ARRAY['SEED'::text, 'BACKOFFICE'::text]))),
+    CONSTRAINT price_set_status_check CHECK ((status = ANY (ARRAY['PROPOSED'::text, 'SCHEDULED'::text, 'WITHDRAWN'::text, 'REJECTED'::text, 'CANCELLED'::text])))
+);
+
+
+--
+-- Name: active_price_set(text); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.active_price_set(p_catalog text) RETURNS commerce.price_set
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT s.* FROM commerce.price_set s
+   WHERE s.catalog = p_catalog AND s.status = 'SCHEDULED' AND s.effective_from <= pg_catalog.now()
+   ORDER BY s.effective_from DESC LIMIT 1 $$;
+
+
 --
 -- Name: api_enqueue_mail(uuid, character, uuid, text); Type: FUNCTION; Schema: commerce; Owner: -
 --
@@ -1231,6 +1282,208 @@ BEGIN
   IF v_app IS NULL THEN RETURN NULL; END IF;
   PERFORM 1 FROM identity.applicant a WHERE a.id = v_app FOR NO KEY UPDATE;
   RETURN v_app;
+END $$;
+
+
+--
+-- Name: order_pin_price_set(); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.order_pin_price_set() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NEW.price_set_id IS NULL THEN
+    SELECT s.id INTO NEW.price_set_id FROM commerce.active_price_set(NEW.catalog_used) s;
+  END IF;
+  RETURN NEW;
+END $$;
+
+
+--
+-- Name: price_admin_role(uuid, text); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.price_admin_role(p_admin uuid, p_capability text) RETURNS text
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_role text;
+BEGIN
+  SELECT u.role INTO v_role FROM ops.admin_user u WHERE u.id = p_admin AND u.status = 'ACTIVE';
+  IF v_role IS NULL OR NOT ops.role_may(v_role, p_capability) THEN
+    RAISE EXCEPTION 'PRICE_ADMIN_ROLE' USING ERRCODE = '42501'; END IF;
+  RETURN v_role;
+END $$;
+
+
+--
+-- Name: price_set_approve(uuid, character, uuid); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.price_set_approve(p_admin uuid, p_challenge_sha character, p_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_role text; v_set commerce.price_set;
+BEGIN
+  v_role := commerce.price_admin_role(p_admin, 'PRICE_SET_APPROVE');
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('commerce.price_set', 0));
+  SELECT * INTO v_set FROM commerce.price_set s WHERE s.id = p_id FOR UPDATE;
+  IF NOT FOUND OR v_set.status <> 'PROPOSED' THEN RAISE EXCEPTION 'PRICE_SET_STATE' USING ERRCODE = '42501'; END IF;
+  -- the signature is over exactly this row: the hash is recomputed from the stored prices and instant, never taken from the caller
+  IF NOT EXISTS (SELECT 1 FROM ops.admin_webauthn_challenge c
+                  WHERE c.challenge_sha256 = p_challenge_sha AND c.admin_user_id = p_admin AND c.purpose = 'STEP_UP' AND c.action_type = 'PRICE_SET_APPROVE'
+                    AND c.payload_sha256 = commerce.price_set_payload_sha(v_set.id, v_set.t1_eur_cents, v_set.t2_eur_cents, v_set.t3_eur_cents, v_set.effective_from)
+                    AND c.consumed_at = pg_catalog.now()) THEN
+    RAISE EXCEPTION 'PRICE_SET_STEP_UP_MISSING' USING ERRCODE = '42501'; END IF;
+  -- four-eyes: the decider is not the proposer, except a SUPER_ADMIN's own proposal that takes effect at least 24 h after the approval (the solo-founder case); otherwise 5 min of lead
+  IF v_set.proposed_by_admin_id = p_admin THEN
+    IF v_role <> 'SUPER_ADMIN' OR v_set.effective_from < pg_catalog.now() + INTERVAL '24 hours' THEN
+      RAISE EXCEPTION 'PRICE_SET_SELF_APPROVAL_TOO_SOON' USING ERRCODE = '42501'; END IF;
+  ELSIF v_set.effective_from < pg_catalog.now() + INTERVAL '5 minutes' THEN
+    RAISE EXCEPTION 'PRICE_SET_EFFECTIVE_TOO_SOON' USING ERRCODE = '22023'; END IF;
+  UPDATE commerce.price_set SET status = 'SCHEDULED', decided_by_admin_id = p_admin, decided_at = pg_catalog.now(), decision_challenge_sha256 = p_challenge_sha
+   WHERE id = p_id;
+END $$;
+
+
+--
+-- Name: price_set_cancel(uuid, character, uuid); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.price_set_cancel(p_admin uuid, p_challenge_sha character, p_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_set commerce.price_set;
+BEGIN
+  PERFORM commerce.price_admin_role(p_admin, 'PRICE_SET_CANCEL');
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('commerce.price_set', 0));
+  SELECT * INTO v_set FROM commerce.price_set s WHERE s.id = p_id FOR UPDATE;
+  IF NOT FOUND OR v_set.status <> 'SCHEDULED' OR v_set.source <> 'BACKOFFICE' OR v_set.effective_from <= pg_catalog.now() + INTERVAL '60 seconds' THEN
+    RAISE EXCEPTION 'PRICE_SET_STATE' USING ERRCODE = '42501'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM ops.admin_webauthn_challenge c
+                  WHERE c.challenge_sha256 = p_challenge_sha AND c.admin_user_id = p_admin AND c.purpose = 'STEP_UP' AND c.action_type = 'PRICE_SET_CANCEL'
+                    AND c.payload_sha256 = commerce.price_set_id_payload_sha(p_id) AND c.consumed_at = pg_catalog.now()) THEN
+    RAISE EXCEPTION 'PRICE_SET_STEP_UP_MISSING' USING ERRCODE = '42501'; END IF;
+  UPDATE commerce.price_set SET status = 'CANCELLED', decided_by_admin_id = p_admin, decided_at = pg_catalog.now(), decision_challenge_sha256 = p_challenge_sha WHERE id = p_id;
+END $$;
+
+
+--
+-- Name: price_set_guard(); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.price_set_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF TG_OP IN ('DELETE', 'TRUNCATE') THEN RAISE EXCEPTION 'PRICE_SET_IMMUTABLE' USING ERRCODE = '23514'; END IF;
+  IF (NEW.id, NEW.catalog, NEW.t1_eur_cents, NEW.t2_eur_cents, NEW.t3_eur_cents, NEW.effective_from, NEW.source, NEW.reason_code, NEW.based_on_id,
+      NEW.proposed_by_admin_id, NEW.proposed_at, NEW.payload_sha256)
+     IS DISTINCT FROM
+     (OLD.id, OLD.catalog, OLD.t1_eur_cents, OLD.t2_eur_cents, OLD.t3_eur_cents, OLD.effective_from, OLD.source, OLD.reason_code, OLD.based_on_id,
+      OLD.proposed_by_admin_id, OLD.proposed_at, OLD.payload_sha256) THEN
+    RAISE EXCEPTION 'PRICE_SET_IMMUTABLE' USING ERRCODE = '23514'; END IF;
+  IF NOT (NEW.status = OLD.status
+          OR (OLD.status = 'PROPOSED' AND NEW.status IN ('SCHEDULED', 'WITHDRAWN', 'REJECTED'))
+          OR (OLD.status = 'SCHEDULED' AND NEW.status = 'CANCELLED')) THEN
+    RAISE EXCEPTION 'PRICE_SET_STATUS_TRANSITION' USING ERRCODE = '23514'; END IF;
+  RETURN NEW;
+END $$;
+
+
+--
+-- Name: price_set_id_payload_sha(uuid); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.price_set_id_payload_sha(p_id uuid) RETURNS character
+    LANGUAGE sql IMMUTABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.format('{"id":%s}', pg_catalog.to_json(p_id::text)::text), 'UTF8')), 'hex')::char(64) $$;
+
+
+--
+-- Name: price_set_payload_sha(uuid, bigint, bigint, bigint, timestamp with time zone); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.price_set_payload_sha(p_id uuid, p_t1 bigint, p_t2 bigint, p_t3 bigint, p_effective_from timestamp with time zone) RETURNS character
+    LANGUAGE sql IMMUTABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.format(
+    '{"effective_from":%s,"id":%s,"t1_eur_cents":%s,"t2_eur_cents":%s,"t3_eur_cents":%s}',
+    pg_catalog.to_json(pg_catalog.to_char(p_effective_from AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))::text,
+    pg_catalog.to_json(p_id::text)::text, p_t1::text, p_t2::text, p_t3::text), 'UTF8')), 'hex')::char(64) $$;
+
+
+--
+-- Name: price_set_propose(uuid, uuid, bigint, bigint, bigint, timestamp with time zone, text); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.price_set_propose(p_admin uuid, p_id uuid, p_t1 bigint, p_t2 bigint, p_t3 bigint, p_effective_from timestamp with time zone, p_reason_code text) RETURNS TABLE(set_id uuid, created boolean)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_sha char(64); v_active commerce.price_set; v_existing commerce.price_set;
+BEGIN
+  PERFORM commerce.price_admin_role(p_admin, 'PRICE_CATALOG_WORK');
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('commerce.price_set', 0));
+  v_sha := commerce.price_set_payload_sha(p_id, p_t1, p_t2, p_t3, p_effective_from);
+  SELECT * INTO v_existing FROM commerce.price_set s WHERE s.id = p_id;
+  IF FOUND THEN
+    IF v_existing.payload_sha256 = v_sha AND v_existing.proposed_by_admin_id = p_admin THEN RETURN QUERY SELECT p_id, false; RETURN; END IF;
+    RAISE EXCEPTION 'PRICE_SET_ID_CONFLICT' USING ERRCODE = '23505'; END IF;
+  IF p_effective_from <> pg_catalog.date_trunc('milliseconds', p_effective_from) THEN
+    RAISE EXCEPTION 'PRICE_SET_INSTANT_PRECISION' USING ERRCODE = '22023'; END IF;
+  IF p_effective_from <= pg_catalog.now() THEN RAISE EXCEPTION 'PRICE_SET_EFFECTIVE_TOO_SOON' USING ERRCODE = '22023'; END IF;
+  SELECT * INTO v_active FROM commerce.active_price_set('OPTION_C_VAT_INCLUSIVE');
+  -- at most 25% per tier per edit against the list in force [ASSUMPTION: finance confirms]
+  IF pg_catalog.abs(p_t1 - v_active.t1_eur_cents) * 4 > v_active.t1_eur_cents
+     OR pg_catalog.abs(p_t2 - v_active.t2_eur_cents) * 4 > v_active.t2_eur_cents
+     OR pg_catalog.abs(p_t3 - v_active.t3_eur_cents) * 4 > v_active.t3_eur_cents THEN
+    RAISE EXCEPTION 'PRICE_SET_MAX_STEP_25' USING ERRCODE = '22023'; END IF;
+  INSERT INTO commerce.price_set (id, catalog, t1_eur_cents, t2_eur_cents, t3_eur_cents, effective_from, status, source, reason_code, based_on_id, proposed_by_admin_id, payload_sha256)
+  VALUES (p_id, 'OPTION_C_VAT_INCLUSIVE', p_t1, p_t2, p_t3, p_effective_from, 'PROPOSED', 'BACKOFFICE', p_reason_code, v_active.id, p_admin, v_sha);
+  RETURN QUERY SELECT p_id, true;
+END $$;
+
+
+--
+-- Name: price_set_reject(uuid, uuid); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.price_set_reject(p_admin uuid, p_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM commerce.price_admin_role(p_admin, 'PRICE_SET_APPROVE');
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('commerce.price_set', 0));
+  UPDATE commerce.price_set SET status = 'REJECTED', decided_by_admin_id = p_admin, decided_at = pg_catalog.now()
+   WHERE id = p_id AND status = 'PROPOSED';
+  IF NOT FOUND THEN RAISE EXCEPTION 'PRICE_SET_STATE' USING ERRCODE = '42501'; END IF;
+END $$;
+
+
+--
+-- Name: price_set_withdraw(uuid, uuid); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.price_set_withdraw(p_admin uuid, p_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM commerce.price_admin_role(p_admin, 'PRICE_CATALOG_WORK');
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('commerce.price_set', 0));
+  UPDATE commerce.price_set SET status = 'WITHDRAWN', decided_by_admin_id = p_admin, decided_at = pg_catalog.now()
+   WHERE id = p_id AND status = 'PROPOSED' AND proposed_by_admin_id = p_admin;
+  IF NOT FOUND THEN RAISE EXCEPTION 'PRICE_SET_STATE' USING ERRCODE = '42501'; END IF;
 END $$;
 
 
@@ -2620,10 +2873,6 @@ BEGIN
 END $$;
 
 
-SET default_tablespace = '';
-
-SET default_table_access_method = heap;
-
 --
 -- Name: application; Type: TABLE; Schema: apps; Owner: -
 --
@@ -3009,6 +3258,7 @@ CREATE TABLE commerce."order" (
     swap_from_order_item_id uuid,
     swap_target_application_id uuid,
     vat_credit_note_eur_cents bigint DEFAULT 0 NOT NULL,
+    price_set_id uuid NOT NULL,
     CONSTRAINT chk_order_swap_delta_shape CHECK ((((order_kind = 'CART'::text) AND (swap_from_order_item_id IS NULL) AND (swap_target_application_id IS NULL)) OR ((order_kind = 'SWAP_DELTA'::text) AND (swap_from_order_item_id IS NOT NULL) AND (NOT founding_beta_applied) AND (promo_code IS NULL)))),
     CONSTRAINT chk_order_vat_credit_note_le_vat CHECK ((vat_credit_note_eur_cents <= vat_eur_cents)),
     CONSTRAINT order_az_vat_regime_check CHECK ((az_vat_regime = ANY (ARRAY['PRE_STS_BETA'::text, 'POST_STS_INCLUSIVE'::text]))),
@@ -4456,6 +4706,7 @@ CREATE TABLE ops.role_permission (
     CONSTRAINT chk_rp_lock_allowlist CHECK (((capability <> 'WIKI_ALLOWLIST_UPSERT'::text) OR (ceiling = '{SUPER_ADMIN}'::text[]))),
     CONSTRAINT chk_rp_lock_break_glass CHECK (((capability <> ALL (ARRAY['BREAK_GLASS_APPLICANT_PII'::text, 'BREAK_GLASS_DOCUMENT'::text, 'DOCUMENT_BREAK_GLASS_READ'::text])) OR (ceiling <@ '{OPS_MANAGER,SUPER_ADMIN}'::text[]))),
     CONSTRAINT chk_rp_lock_lg_full CHECK (((capability <> 'LG_FULL_READ'::text) OR (ceiling <@ '{OPS_MANAGER,SUPER_ADMIN}'::text[]))),
+    CONSTRAINT chk_rp_lock_price_decision CHECK (((capability <> ALL (ARRAY['PRICE_SET_APPROVE'::text, 'PRICE_SET_CANCEL'::text])) OR (ceiling = '{SUPER_ADMIN}'::text[]))),
     CONSTRAINT chk_rp_lock_role_admin CHECK (((capability <> ALL (ARRAY['ROLE_PERMISSION_SET'::text, 'ROLE_PERMISSIONS_RESET'::text])) OR (ceiling = '{SUPER_ADMIN}'::text[]))),
     CONSTRAINT chk_rp_lock_wiki_writers CHECK (((capability <> ALL (ARRAY['WIKI_HUMAN_EDIT'::text, 'WIKI_UNQUARANTINE'::text, 'WIKI_SCHEMA_DECISION'::text, 'WIKI_DISPLAY_NAMES_EDIT'::text, 'WIKI_MANUAL_QUARANTINE'::text, 'WIKI_ALLOWLIST_UPSERT'::text, 'WIKI_CRAWL_TARGET_UPSERT'::text, 'WIKI_CRAWL_TRIGGER'::text, 'WIKI_SEASONAL_BUILD'::text])) OR (ceiling <@ '{OPS_MANAGER,SUPER_ADMIN,WIKI_EDITOR}'::text[]))),
     CONSTRAINT chk_rp_super_floor CHECK ((('SUPER_ADMIN'::text = ANY (roles)) AND ('SUPER_ADMIN'::text = ANY (default_roles)))),
@@ -5864,6 +6115,14 @@ ALTER TABLE ONLY commerce.payment_attempt_log
 
 
 --
+-- Name: price_set price_set_pkey; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.price_set
+    ADD CONSTRAINT price_set_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: promo_code promo_code_pkey; Type: CONSTRAINT; Schema: commerce; Owner: -
 --
 
@@ -7083,6 +7342,13 @@ CREATE INDEX idx_order_item_origin ON commerce.order_item USING btree (origin_or
 
 
 --
+-- Name: idx_order_price_set; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE INDEX idx_order_price_set ON commerce."order" USING btree (price_set_id);
+
+
+--
 -- Name: idx_order_promo_code; Type: INDEX; Schema: commerce; Owner: -
 --
 
@@ -7122,6 +7388,13 @@ CREATE UNIQUE INDEX idx_parent_link_one_active ON commerce.parent_pay_link USING
 --
 
 CREATE INDEX idx_parent_pay_link_order ON commerce.parent_pay_link USING btree (order_id);
+
+
+--
+-- Name: idx_price_set_catalog_time; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE INDEX idx_price_set_catalog_time ON commerce.price_set USING btree (catalog, effective_from DESC);
 
 
 --
@@ -7220,6 +7493,13 @@ CREATE INDEX ix_so_refund_approval ON commerce.settlement_obligation USING btree
 --
 
 CREATE UNIQUE INDEX uq_order_open_swap_delta_item ON commerce."order" USING btree (swap_from_order_item_id) WHERE ((order_kind = 'SWAP_DELTA'::text) AND (status = ANY (ARRAY['PENDING_PAYMENT'::text, 'PENDING_PARENT'::text])));
+
+
+--
+-- Name: uq_price_set_scheduled; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE UNIQUE INDEX uq_price_set_scheduled ON commerce.price_set USING btree (catalog, effective_from) WHERE (status = 'SCHEDULED'::text);
 
 
 --
@@ -7888,10 +8168,31 @@ CREATE TRIGGER trg_order_item_baseline_frozen BEFORE UPDATE ON commerce.order_it
 
 
 --
+-- Name: order trg_order_pin_price_set; Type: TRIGGER; Schema: commerce; Owner: -
+--
+
+CREATE TRIGGER trg_order_pin_price_set BEFORE INSERT ON commerce."order" FOR EACH ROW EXECUTE FUNCTION commerce.order_pin_price_set();
+
+
+--
 -- Name: order trg_order_receipt_source; Type: TRIGGER; Schema: commerce; Owner: -
 --
 
 CREATE TRIGGER trg_order_receipt_source BEFORE UPDATE OF order_ref, gross_eur_cents, receipt_snapshot_json ON commerce."order" FOR EACH ROW EXECUTE FUNCTION commerce.guard_order_receipt_source();
+
+
+--
+-- Name: price_set trg_price_set_guard; Type: TRIGGER; Schema: commerce; Owner: -
+--
+
+CREATE TRIGGER trg_price_set_guard BEFORE DELETE OR UPDATE ON commerce.price_set FOR EACH ROW EXECUTE FUNCTION commerce.price_set_guard();
+
+
+--
+-- Name: price_set trg_price_set_no_trunc; Type: TRIGGER; Schema: commerce; Owner: -
+--
+
+CREATE TRIGGER trg_price_set_no_trunc BEFORE TRUNCATE ON commerce.price_set FOR EACH STATEMENT EXECUTE FUNCTION commerce.price_set_guard();
 
 
 --
@@ -8527,6 +8828,14 @@ ALTER TABLE ONLY commerce.order_item
 
 
 --
+-- Name: order order_price_set_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce."order"
+    ADD CONSTRAINT order_price_set_id_fkey FOREIGN KEY (price_set_id) REFERENCES commerce.price_set(id);
+
+
+--
 -- Name: order order_promo_code_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
 --
 
@@ -8572,6 +8881,30 @@ ALTER TABLE ONLY commerce.parent_pay_link
 
 ALTER TABLE ONLY commerce.payment_attempt_log
     ADD CONSTRAINT payment_attempt_log_order_id_fkey FOREIGN KEY (order_id) REFERENCES commerce."order"(id);
+
+
+--
+-- Name: price_set price_set_based_on_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.price_set
+    ADD CONSTRAINT price_set_based_on_id_fkey FOREIGN KEY (based_on_id) REFERENCES commerce.price_set(id);
+
+
+--
+-- Name: price_set price_set_decided_by_admin_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.price_set
+    ADD CONSTRAINT price_set_decided_by_admin_id_fkey FOREIGN KEY (decided_by_admin_id) REFERENCES ops.admin_user(id);
+
+
+--
+-- Name: price_set price_set_proposed_by_admin_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.price_set
+    ADD CONSTRAINT price_set_proposed_by_admin_id_fkey FOREIGN KEY (proposed_by_admin_id) REFERENCES ops.admin_user(id);
 
 
 --
@@ -9325,6 +9658,22 @@ REVOKE ALL ON FUNCTION apps.stamp_application_closed_at() FROM PUBLIC;
 
 
 --
+-- Name: TABLE price_set; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT ON TABLE commerce.price_set TO app_core;
+
+
+--
+-- Name: FUNCTION active_price_set(p_catalog text); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.active_price_set(p_catalog text) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.active_price_set(p_catalog text) TO app_core;
+GRANT ALL ON FUNCTION commerce.active_price_set(p_catalog text) TO ops_api;
+
+
+--
 -- Name: FUNCTION api_enqueue_mail(p_admin_id uuid, p_challenge_sha character, p_source_obligation_id uuid, p_template text); Type: ACL; Schema: commerce; Owner: -
 --
 
@@ -9502,6 +9851,83 @@ GRANT ALL ON FUNCTION commerce.ops_enqueue_mail(p_source_obligation_id uuid, p_t
 
 REVOKE ALL ON FUNCTION commerce.ops_lock_applicant_for_obligation(p_obligation_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION commerce.ops_lock_applicant_for_obligation(p_obligation_id uuid) TO ops_admin;
+
+
+--
+-- Name: FUNCTION order_pin_price_set(); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.order_pin_price_set() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION price_admin_role(p_admin uuid, p_capability text); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.price_admin_role(p_admin uuid, p_capability text) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION price_set_approve(p_admin uuid, p_challenge_sha character, p_id uuid); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.price_set_approve(p_admin uuid, p_challenge_sha character, p_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.price_set_approve(p_admin uuid, p_challenge_sha character, p_id uuid) TO ops_api;
+
+
+--
+-- Name: FUNCTION price_set_cancel(p_admin uuid, p_challenge_sha character, p_id uuid); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.price_set_cancel(p_admin uuid, p_challenge_sha character, p_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.price_set_cancel(p_admin uuid, p_challenge_sha character, p_id uuid) TO ops_api;
+
+
+--
+-- Name: FUNCTION price_set_guard(); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.price_set_guard() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION price_set_id_payload_sha(p_id uuid); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.price_set_id_payload_sha(p_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.price_set_id_payload_sha(p_id uuid) TO ops_api;
+
+
+--
+-- Name: FUNCTION price_set_payload_sha(p_id uuid, p_t1 bigint, p_t2 bigint, p_t3 bigint, p_effective_from timestamp with time zone); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.price_set_payload_sha(p_id uuid, p_t1 bigint, p_t2 bigint, p_t3 bigint, p_effective_from timestamp with time zone) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.price_set_payload_sha(p_id uuid, p_t1 bigint, p_t2 bigint, p_t3 bigint, p_effective_from timestamp with time zone) TO ops_api;
+
+
+--
+-- Name: FUNCTION price_set_propose(p_admin uuid, p_id uuid, p_t1 bigint, p_t2 bigint, p_t3 bigint, p_effective_from timestamp with time zone, p_reason_code text); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.price_set_propose(p_admin uuid, p_id uuid, p_t1 bigint, p_t2 bigint, p_t3 bigint, p_effective_from timestamp with time zone, p_reason_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.price_set_propose(p_admin uuid, p_id uuid, p_t1 bigint, p_t2 bigint, p_t3 bigint, p_effective_from timestamp with time zone, p_reason_code text) TO ops_api;
+
+
+--
+-- Name: FUNCTION price_set_reject(p_admin uuid, p_id uuid); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.price_set_reject(p_admin uuid, p_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.price_set_reject(p_admin uuid, p_id uuid) TO ops_api;
+
+
+--
+-- Name: FUNCTION price_set_withdraw(p_admin uuid, p_id uuid); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.price_set_withdraw(p_admin uuid, p_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.price_set_withdraw(p_admin uuid, p_id uuid) TO ops_api;
 
 
 --
@@ -9994,7 +10420,7 @@ GRANT UPDATE(status) ON TABLE commerce.cac_payout TO app_core;
 -- Name: TABLE catalog_price; Type: ACL; Schema: commerce; Owner: -
 --
 
-GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE commerce.catalog_price TO app_core;
+GRANT SELECT ON TABLE commerce.catalog_price TO app_core;
 
 
 --
@@ -11331,3 +11757,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026121400025
 -- 2026121400026
 -- 2026121500027
+-- 2026121500028

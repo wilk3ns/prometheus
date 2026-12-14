@@ -266,6 +266,7 @@ export interface CommerceOrder {
   paid_by_role: string | null;
   payer_email: string | null;
   payment_window_expires_at: Timestamp;
+  price_set_id: string;
   priced_inputs_json: Json;
   priced_sha256: string;
   processing_rearm_count: Generated<number>;
@@ -337,6 +338,25 @@ export interface CommercePaymentAttemptLog {
   order_id: string;
   outcome: string;
   stripe_event_id: string;
+}
+
+export interface CommercePriceSet {
+  based_on_id: string | null;
+  catalog: string;
+  decided_at: Timestamp | null;
+  decided_by_admin_id: string | null;
+  decision_challenge_sha256: string | null;
+  effective_from: Timestamp;
+  id: string;
+  payload_sha256: string;
+  proposed_at: Generated<Timestamp>;
+  proposed_by_admin_id: string | null;
+  reason_code: string;
+  source: string;
+  status: string;
+  t1_eur_cents: Int8;
+  t2_eur_cents: Int8;
+  t3_eur_cents: Int8;
 }
 
 export interface CommercePromoCode {
@@ -1677,6 +1697,7 @@ export interface DB {
   "commerce.orphan_intent_alert": CommerceOrphanIntentAlert;
   "commerce.parent_pay_link": CommerceParentPayLink;
   "commerce.payment_attempt_log": CommercePaymentAttemptLog;
+  "commerce.price_set": CommercePriceSet;
   "commerce.promo_code": CommercePromoCode;
   "commerce.refund_approval_request": CommerceRefundApprovalRequest;
   "commerce.settlement_mutex": CommerceSettlementMutex;

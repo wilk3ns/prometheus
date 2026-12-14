@@ -1,0 +1,209 @@
+import { pgErrorCode, toKysely, type TxScope } from '@prometheus/db';
+import { sql } from 'kysely';
+import { approxAzn, type PriceTable } from '../../domain/pricing.js';
+import { validatePriceSet } from '../../domain/price-policy.js';
+
+/**
+ * The commerce side of the back-office price lists (ADR-S-T7-23, migration 0028): reads of `commerce.price_set`, the pure proof (`validatePriceSet`: bounds, 25% step, margin
+ * across every tier multiset) and the writes through the definers, which re-check the structural rules, the live role set, the step-up payload and four-eyes inside the
+ * database. A proposal reaches its definer only after the domain proof passed; a violation is returned, never thrown (the form shows every one of them).
+ */
+type Catalog = 'BETA_PRE_VAT' | 'OPTION_C_VAT_INCLUSIVE';
+type Status = 'PROPOSED' | 'SCHEDULED' | 'WITHDRAWN' | 'REJECTED' | 'CANCELLED';
+
+interface SetRow {
+  id: string;
+  catalog: Catalog;
+  t1: string;
+  t2: string;
+  t3: string;
+  effective_from: Date;
+  status: Status;
+  source: 'SEED' | 'BACKOFFICE';
+  reason_code: string;
+  based_on_id: string | null;
+  proposed_by_admin_id: string | null;
+  proposed_at: Date;
+  decided_by_admin_id: string | null;
+  decided_at: Date | null;
+  active: boolean;
+}
+
+type Refusal =
+  'ID_CONFLICT' | 'STATE' | 'SELF_APPROVAL_TOO_SOON' | 'EFFECTIVE_TOO_SOON' | 'MAX_STEP_25' | 'ROLE';
+const REFUSALS: ReadonlyArray<readonly [RegExp, Refusal]> = [
+  [/PRICE_SET_ID_CONFLICT/, 'ID_CONFLICT'],
+  [/PRICE_SET_STATE/, 'STATE'],
+  [/PRICE_SET_SELF_APPROVAL_TOO_SOON/, 'SELF_APPROVAL_TOO_SOON'],
+  [/PRICE_SET_EFFECTIVE_TOO_SOON/, 'EFFECTIVE_TOO_SOON'],
+  [/PRICE_SET_MAX_STEP_25/, 'MAX_STEP_25'],
+  [/PRICE_ADMIN_ROLE/, 'ROLE'],
+];
+
+export interface PriceCandidateInput {
+  readonly catalog: string;
+  readonly t1EurCents: number;
+  readonly t2EurCents: number;
+  readonly t3EurCents: number;
+  readonly effectiveFrom: Date;
+}
+
+export class KyselyPricingAdmin {
+  constructor(private readonly now: () => Date = () => new Date()) {}
+
+  async sets(tx: TxScope, limit: number) {
+    const { rows } = await sql<SetRow>`
+      SELECT s.id, s.catalog, s.t1_eur_cents::text AS t1, s.t2_eur_cents::text AS t2, s.t3_eur_cents::text AS t3, s.effective_from, s.status, s.source, s.reason_code,
+             s.based_on_id, s.proposed_by_admin_id, s.proposed_at, s.decided_by_admin_id, s.decided_at,
+             (s.id = (SELECT a.id FROM commerce.active_price_set(s.catalog) a)) AS active
+        FROM commerce.price_set s ORDER BY s.effective_from DESC, s.proposed_at DESC LIMIT ${limit}::integer`.execute(
+      toKysely(tx),
+    );
+    return rows.map(toRecord);
+  }
+
+  async setById(tx: TxScope, id: string) {
+    const { rows } = await sql<SetRow>`
+      SELECT s.id, s.catalog, s.t1_eur_cents::text AS t1, s.t2_eur_cents::text AS t2, s.t3_eur_cents::text AS t3, s.effective_from, s.status, s.source, s.reason_code,
+             s.based_on_id, s.proposed_by_admin_id, s.proposed_at, s.decided_by_admin_id, s.decided_at,
+             (s.id = (SELECT a.id FROM commerce.active_price_set(s.catalog) a)) AS active
+        FROM commerce.price_set s WHERE s.id = ${id}::uuid`.execute(toKysely(tx));
+    const row = rows[0];
+    return row === undefined ? undefined : toRecord(row);
+  }
+
+  async validate(tx: TxScope, c: PriceCandidateInput) {
+    const { rows } = await sql<{ t1: string; t2: string; t3: string }>`
+      SELECT t1_eur_cents::text AS t1, t2_eur_cents::text AS t2, t3_eur_cents::text AS t3 FROM commerce.active_price_set('OPTION_C_VAT_INCLUSIVE')`.execute(
+      toKysely(tx),
+    );
+    const active = rows[0];
+    if (active === undefined) throw new Error('no OPTION_C price set in force');
+    const prices: PriceTable = {
+      T1: BigInt(c.t1EurCents),
+      T2: BigInt(c.t2EurCents),
+      T3: BigInt(c.t3EurCents),
+    };
+    const v = validatePriceSet(
+      {
+        catalog: c.catalog === 'BETA_PRE_VAT' ? 'BETA_PRE_VAT' : 'OPTION_C_VAT_INCLUSIVE',
+        prices,
+        effectiveFrom: c.effectiveFrom,
+      },
+      { active: { T1: BigInt(active.t1), T2: BigInt(active.t2), T3: BigInt(active.t3) }, now: this.now() },
+    );
+    return {
+      violations: v.violations,
+      worstMargin:
+        v.worstMargin === null
+          ? null
+          : {
+              bps: Number(v.worstMargin.bps),
+              floorBps: Number(v.worstMargin.floorBps),
+              basket: v.worstMargin.basket,
+              scenario: v.worstMargin.scenario,
+            },
+      deltaPct: v.deltaPct,
+      approxAzn: {
+        T1: Number(approxAzn(prices.T1)),
+        T2: Number(approxAzn(prices.T2)),
+        T3: Number(approxAzn(prices.T3)),
+      },
+    };
+  }
+
+  async propose(
+    tx: TxScope,
+    input: {
+      readonly adminId: string;
+      readonly id: string;
+      readonly reasonCode: string;
+      readonly candidate: PriceCandidateInput;
+    },
+  ) {
+    const validation = await this.validate(tx, input.candidate);
+    if (validation.violations.length > 0) return { kind: 'VIOLATIONS' as const, validation };
+    const c = input.candidate;
+    return this.call(async () => {
+      const { rows } = await sql<{ created: boolean }>`
+        SELECT created FROM commerce.price_set_propose(${input.adminId}::uuid, ${input.id}::uuid, ${c.t1EurCents}::bigint, ${c.t2EurCents}::bigint, ${c.t3EurCents}::bigint,
+                                                       ${c.effectiveFrom}::timestamptz, ${input.reasonCode})`.execute(
+        toKysely(tx),
+      );
+      return rows[0]?.created === true;
+    });
+  }
+
+  withdraw(tx: TxScope, adminId: string, id: string) {
+    return this.call(async () => {
+      await sql`SELECT commerce.price_set_withdraw(${adminId}::uuid, ${id}::uuid)`.execute(toKysely(tx));
+      return false;
+    });
+  }
+
+  reject(tx: TxScope, adminId: string, id: string) {
+    return this.call(async () => {
+      await sql`SELECT commerce.price_set_reject(${adminId}::uuid, ${id}::uuid)`.execute(toKysely(tx));
+      return false;
+    });
+  }
+
+  approve(tx: TxScope, adminId: string, challengeSha256: string, id: string) {
+    return this.call(async () => {
+      await sql`SELECT commerce.price_set_approve(${adminId}::uuid, ${challengeSha256}::bpchar, ${id}::uuid)`.execute(
+        toKysely(tx),
+      );
+      return false;
+    });
+  }
+
+  cancel(tx: TxScope, adminId: string, challengeSha256: string, id: string) {
+    return this.call(async () => {
+      await sql`SELECT commerce.price_set_cancel(${adminId}::uuid, ${challengeSha256}::bpchar, ${id}::uuid)`.execute(
+        toKysely(tx),
+      );
+      return false;
+    });
+  }
+
+  /**
+   * The definers state their refusals as named exceptions; an ordinary refusal is an answer, anything else (including a lost step-up proof, which the runner treats as the
+   * step-up refusal it is) propagates.
+   */
+  private async call(work: () => Promise<boolean>) {
+    try {
+      return { kind: 'OK' as const, created: await work() };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      if (/PRICE_SET_STEP_UP_MISSING/.test(message)) throw error;
+      for (const [pattern, refusal] of REFUSALS) {
+        if (
+          pattern.test(message) &&
+          (pgErrorCode(error) === '42501' || pgErrorCode(error) === '22023' || pgErrorCode(error) === '23505')
+        )
+          return { kind: 'REFUSED' as const, refusal };
+      }
+      throw error;
+    }
+  }
+}
+
+function toRecord(r: SetRow) {
+  return {
+    id: r.id,
+    catalog: r.catalog,
+    t1EurCents: Number(r.t1),
+    t2EurCents: Number(r.t2),
+    t3EurCents: Number(r.t3),
+    effectiveFrom: r.effective_from.toISOString(),
+    status: r.status,
+    source: r.source,
+    reasonCode: r.reason_code,
+    basedOnId: r.based_on_id,
+    proposedByAdminId: r.proposed_by_admin_id,
+    proposedAt: r.proposed_at.toISOString(),
+    decidedByAdminId: r.decided_by_admin_id,
+    decidedAt: r.decided_at === null ? null : r.decided_at.toISOString(),
+    active: r.active === true,
+  };
+}

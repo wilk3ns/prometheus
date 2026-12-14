@@ -1,3 +1,4 @@
+import { KyselyPricingAdmin } from '../../src/modules/commerce/index.js';
 import { execFileSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
@@ -187,6 +188,7 @@ export async function openOpsApiIt(
     directory: new KyselyDirectoryReader(),
     economics: new KyselyEconomicsReader(),
     growth: { experiments: new KyselyExperimentAdmin(), channelSpend: new KyselyChannelSpend() },
+    pricing: new KyselyPricingAdmin(),
     tickets: new KyselyTicketStore(),
     studio: new KyselyStudioReader(),
     intelligence: composeIntelligence(),

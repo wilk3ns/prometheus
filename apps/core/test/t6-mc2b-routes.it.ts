@@ -277,13 +277,13 @@ describe('[T6-M-C2b] flags, permission table and crawler controls over HTTP', ()
       return { version: Number(version), roles: roles.split(',') };
     };
 
-    it('GET /role-permissions: SUPER_ADMIN reads all 47 capabilities with locks, ceilings and the routes that name them; OPS_MANAGER is 403', async () => {
+    it('GET /role-permissions: SUPER_ADMIN reads all 51 capabilities with locks, ceilings and the routes that name them; OPS_MANAGER is 403', async () => {
       const res = await it$.request('GET', '/api/v1/admin/role-permissions', {
         token: tokenOf('SUPER_ADMIN'),
       });
       expect(res.status).toBe(200);
       const caps = res.body['capabilities'] as Array<Record<string, unknown>>;
-      expect(caps).toHaveLength(47);
+      expect(caps).toHaveLength(51);
       expect(caps.find((c) => c['capability'] === 'WIKI_ALLOWLIST_UPSERT')).toMatchObject({
         roles: ['SUPER_ADMIN'],
         ceiling: ['SUPER_ADMIN'],
