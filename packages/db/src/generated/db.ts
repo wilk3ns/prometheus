@@ -253,6 +253,8 @@ export interface CommerceQuote {
 export interface CommerceOrder {
   applicant_id: string | null;
   az_vat_regime: string;
+  campaign_id: string | null;
+  campaign_pct: number | null;
   card_bin_country: string | null;
   catalog_used: string;
   close_reason: string | null;
@@ -353,6 +355,27 @@ export interface CommercePaymentAttemptLog {
   order_id: string;
   outcome: string;
   stripe_event_id: string;
+}
+
+export interface CommercePriceCampaign {
+  catalog: string;
+  code: string;
+  decided_at: Timestamp | null;
+  decided_by_admin_id: string | null;
+  decision_challenge_sha256: string | null;
+  ended_at: Timestamp | null;
+  ends_at: Timestamp | null;
+  id: string;
+  label_key: string;
+  payload_sha256: string;
+  pct: number;
+  proposed_at: Generated<Timestamp>;
+  proposed_by_admin_id: string | null;
+  reason_code: string;
+  seat_cap: number | null;
+  source: string;
+  starts_at: Timestamp;
+  status: string;
 }
 
 export interface CommercePriceSet {
@@ -1716,6 +1739,7 @@ export interface DB {
   "commerce.orphan_intent_alert": CommerceOrphanIntentAlert;
   "commerce.parent_pay_link": CommerceParentPayLink;
   "commerce.payment_attempt_log": CommercePaymentAttemptLog;
+  "commerce.price_campaign": CommercePriceCampaign;
   "commerce.price_set": CommercePriceSet;
   "commerce.promo_code": CommercePromoCode;
   "commerce.refund_approval_request": CommerceRefundApprovalRequest;

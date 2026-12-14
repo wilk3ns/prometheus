@@ -4,8 +4,8 @@ import {
   type PricingContext,
   type PricingState,
 } from '../src/modules/commerce/domain/cart-pricing.js';
+import { FOUNDING_BETA_SEED } from './fixtures/campaign-seed.js';
 import {
-  FOUNDING_BETA_SEED,
   hasFreeSeat,
   resolveCampaign,
   type CampaignContext,
@@ -37,6 +37,20 @@ describe('[ADR-S-T7-23b] resolveCampaign', () => {
     ['more seats than the cap', FOUNDING_BETA_SEED, ctx({ seatsTaken: 51 })],
   ])('CONTROL: %s -> no campaign', (_n, active, c) => {
     expect(resolveCampaign(active, c)).toBeNull();
+  });
+
+  it.each([0, 91, 1.5, -5, Number.NaN, Number.POSITIVE_INFINITY])(
+    '[review F-2] CONTROL: a campaign percent of %s is outside the whole 1..90 and never prices',
+    (pct) => {
+      expect(resolveCampaign({ ...FOUNDING_BETA_SEED, pct }, ctx())).toBeNull();
+    },
+  );
+
+  it.each([1, 30, 90])('[review F-2] the ends of the range price: %s %%', (pct) => {
+    expect(resolveCampaign({ ...FOUNDING_BETA_SEED, pct }, ctx())).toEqual({
+      id: FOUNDING_BETA_SEED.id,
+      pct,
+    });
   });
 
   it('an uncapped campaign never runs out of seats; a capped one runs out exactly at its cap', () => {

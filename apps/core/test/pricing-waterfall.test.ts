@@ -1,4 +1,5 @@
 import fc from 'fast-check';
+import { canonicalJson, sha256Hex } from '@prometheus/kernel';
 import { describe, expect, it } from 'vitest';
 import type { AzVatRegime, PricingCatalog, PricingTier } from '@prometheus/contracts';
 import {
@@ -7,6 +8,7 @@ import {
   largestRemainderSplit,
   priceCart,
   pricedSha256,
+  pricedView,
   type CreditHeadInput,
   type PriceTable,
   type WaterfallInput,
@@ -139,6 +141,52 @@ describe('[T4-G3] pricing waterfall: non-stacking, conservation, VAT and Stripe 
       tax: { jurisdiction: 'AZ', azVatRegime: 'POST_STS_INCLUSIVE', vatTin: {} },
     });
     expect(r.ok && r.priced.totals.tier1Discount).toBe(980n + 1440n);
+  });
+
+  it.each([0, 91, 1.5])(
+    '[review F-2] CONTROL: terms of %s %% handed to the waterfall throw, never price',
+    (pct) => {
+      const input: WaterfallInput = {
+        catalog: 'BETA_PRE_VAT',
+        prices: PRICES.BETA_PRE_VAT,
+        lines: [
+          { programId: 'a', admissionSeason: '2027-FALL', tier: 'T3' },
+          { programId: 'b', admissionSeason: '2027-FALL', tier: 'T2' },
+        ],
+        applicantId: ME,
+        isAddOn: false,
+        campaign: { id: CAMPAIGN_ID, pct },
+        promo: undefined,
+        promoUnknown: false,
+        credits: [],
+        tax: { jurisdiction: 'AZ', azVatRegime: 'PRE_STS_BETA', vatTin: {} },
+      };
+      expect(() => priceCart(input)).toThrow('CAMPAIGN_PCT_OUT_OF_RANGE');
+    },
+  );
+
+  it('[review F-1] a quote hashed in the pre-R1 view shape never equals the new hash for the same money: the order-create compare answers PRICE_CHANGED (a string inequality, no parse of the old shape)', () => {
+    const r = priceCart({
+      catalog: 'BETA_PRE_VAT',
+      prices: PRICES.BETA_PRE_VAT,
+      lines: [
+        { programId: 'a', admissionSeason: '2027-FALL', tier: 'T3' },
+        { programId: 'b', admissionSeason: '2027-FALL', tier: 'T2' },
+      ],
+      applicantId: ME,
+      isAddOn: false,
+      campaign: { id: CAMPAIGN_ID, pct: 30 },
+      promo: undefined,
+      promoUnknown: false,
+      credits: [],
+      tax: { jurisdiction: 'AZ', azVatRegime: 'PRE_STS_BETA', vatTin: {} },
+    });
+    if (!r.ok) throw new Error(r.error);
+    const { campaign_id: _id, campaign_pct: _pct, tier1_kind: _kind, ...rest } = pricedView(r.priced);
+    const oldShape = { ...rest, tier1_kind: 'FOUNDING_BETA', founding_beta_applied: true };
+    const oldHash = sha256Hex(canonicalJson(oldShape));
+    expect(oldHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(oldHash).not.toBe(pricedSha256(r.priced));
   });
 
   it('[ADR-S-T7-23b] the campaign terms are bound into the priced hash: the same money under another id or percent hashes differently', () => {

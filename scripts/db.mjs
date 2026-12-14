@@ -718,6 +718,43 @@ function assertT7IntentConfirmation(db) {
     fail('app_core cannot read and write commerce.intent_confirmation');
 }
 
+/** T7 M-R2 R2 / 0032: the campaign table holds exactly the seed under its fixed id, one campaign is in force, the orders carry the frozen terms and the core may read but not write them. */
+function assertT7Campaigns(db) {
+  const fail = (msg) => {
+    throw new Error(`0032 assertion failed: ${msg}`);
+  };
+  if (
+    psql(
+      db,
+      `SELECT id || '/' || code || '/' || catalog || '/' || pct || '/' || seat_cap || '/' || status || '/' || source FROM commerce.price_campaign`,
+    ) !== '5eed0000-0000-4000-8000-00000000be7a/FOUNDING_BETA/BETA_PRE_VAT/30/50/SCHEDULED/SEED'
+  )
+    fail('commerce.price_campaign is not exactly the Founding Beta seed');
+  if (psql(db, `SELECT count(*) FROM commerce.active_campaign()`) !== '1')
+    fail('commerce.active_campaign() does not return the seed');
+  if (
+    psql(
+      db,
+      `SELECT has_table_privilege('app_core', 'commerce.price_campaign', 'SELECT'), has_table_privilege('app_core', 'commerce.price_campaign', 'INSERT,UPDATE,DELETE')`,
+    ) !== 't|f'
+  )
+    fail('app_core must only SELECT commerce.price_campaign');
+  if (
+    psql(
+      db,
+      `SELECT count(*) FROM information_schema.columns WHERE table_schema = 'commerce' AND table_name = 'order' AND column_name IN ('campaign_id', 'campaign_pct')`,
+    ) !== '2'
+  )
+    fail('commerce.order lacks campaign_id / campaign_pct');
+  if (
+    psql(
+      db,
+      `SELECT count(*) FROM pg_constraint WHERE conname IN ('chk_order_campaign_pair', 'chk_order_campaign_pct', 'chk_order_campaign_bridge', 'ex_pc_one_at_a_time')`,
+    ) !== '4'
+  )
+    fail('a campaign constraint is missing');
+}
+
 /** T7 M-Q / 0030: the Art. 9 consent evidence kind and its two columns exist, a document consent names its upload (and no other kind does), and the ledger stays append-only. */
 function assertT7Art9Consent(db) {
   const fail = (msg) => {
@@ -936,9 +973,11 @@ if (command === 'migrate' || command === 'reset-local') {
     assertT7Holds(scratch);
     assertT7Art9Consent(scratch);
     assertT7IntentConfirmation(scratch);
+    assertT7Campaigns(scratch);
     const first = dumpSchema(scratch);
     // each of the newest migrations in turn: its down alone must leave EXACTLY the schema of the migrations before it (compared with a database migrated only that far)
     for (const [label, before, previous] of [
+      ['0032', '2026121800032', '0031'],
       ['0031', '2026121800031', '0030'],
       ['0030', '2026121700030', '0029'],
       ['0029', '2026121700029', '0028'],
@@ -980,7 +1019,7 @@ if (command === 'migrate' || command === 'reset-local') {
       throw new Error(
         'the 0017 down did not restore commerce.credit_before_insert_guard / identity.snapshot_quota_tombstone_before_delete byte-for-byte',
       );
-    for (let i = 15; i < migrationCount(); i += 1) rollbackOne(scratch); // 0031, 0030, 0029, 0028, 0027, 0026, 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
+    for (let i = 16; i < migrationCount(); i += 1) rollbackOne(scratch); // 0032, 0031, 0030, 0029, 0028, 0027, 0026, 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
     const leftover = psql(
       scratch,
       `SELECT count(*) FROM pg_namespace WHERE nspname IN (${APP_SCHEMAS_SQL}, 'dbos_core') AND nspname <> 'public'`,

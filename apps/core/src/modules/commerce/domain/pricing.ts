@@ -1,6 +1,6 @@
 import type { AzVatRegime, CreditType, PricingCatalog, PricingTier } from '@prometheus/contracts';
 import { canonicalJson, sha256Hex } from '@prometheus/kernel';
-import type { CampaignTerms } from './campaign.js';
+import { isValidCampaignPct, type CampaignTerms } from './campaign.js';
 
 /**
  * ENG-T4 §3: the pure, deterministic 3-tier NON-STACKING promo waterfall + VAT split. Zero I/O; money is `bigint`
@@ -181,6 +181,8 @@ export function largestRemainderSplit(amount: bigint, weights: readonly bigint[]
 
 function tier1(input: WaterfallInput, bases: readonly bigint[]): { kind: Tier1Kind; discounts: bigint[] } {
   if (input.campaign !== null && !input.isAddOn) {
+    // resolveCampaign never hands over a percent outside 1..90; reaching here with one is a programming error and must not price
+    if (!isValidCampaignPct(input.campaign.pct)) throw new RangeError('CAMPAIGN_PCT_OUT_OF_RANGE');
     const pct = BigInt(input.campaign.pct);
     return { kind: 'CAMPAIGN', discounts: bases.map((b) => pctHalfUp(b, pct)) };
   }

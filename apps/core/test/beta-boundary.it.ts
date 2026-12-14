@@ -85,7 +85,9 @@ describe('[T4-G5][P5] Founding Beta cap boundary', () => {
   /** Puts the settled count back to 47 for the next round (admin SQL: the order rows stay as evidence). */
   const resetSeats = (paid: readonly string[]): void => {
     for (const id of paid)
-      adminSql(`UPDATE commerce."order" SET founding_beta_applied = false WHERE id = '${id}'`);
+      adminSql(
+        `UPDATE commerce."order" SET founding_beta_applied = false, campaign_id = NULL, campaign_pct = NULL WHERE id = '${id}'`,
+      );
   };
 
   it('47 settled + 10 concurrent: exactly 3 PAID, 7 FAILED each with a FULL_REFUND, never above 50 (20 rounds)', async () => {

@@ -294,6 +294,9 @@ export class KyselyOrderStore implements OrderStore {
     return {
       catalog_used: cart.priced.catalog,
       founding_beta_applied: cart.priced.campaign !== null,
+      // the terms the order was priced under, frozen (ADR-S-T7-23b R2); the bridge CHECK refuses a write that sets one representation and not the other
+      campaign_id: cart.priced.campaign?.id ?? null,
+      campaign_pct: cart.priced.campaign?.pct ?? null,
       promo_code: cart.priced.promoCode,
       priced_sha256: cart.pricedSha256,
       tax_jurisdiction: cart.priced.taxJurisdiction,

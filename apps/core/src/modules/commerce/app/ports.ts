@@ -1,6 +1,7 @@
 import type {
   Attestation,
   AzVatRegime,
+  CampaignLabelKey,
   CartItem,
   CloseReason,
   CreditType,
@@ -86,6 +87,14 @@ export interface QuoteRow {
   readonly expiresAt: Date;
 }
 
+/** What an order remembers of its campaign: which one, and the percent it was priced at. */
+export interface OrderCampaignRef {
+  readonly id: string;
+  readonly code: string;
+  readonly labelKey: CampaignLabelKey;
+  readonly pct: number;
+}
+
 export interface OrderView {
   readonly id: string;
   readonly orderRef: string;
@@ -95,6 +104,8 @@ export interface OrderView {
   readonly seasonCode: string;
   readonly catalogUsed: PricingCatalog;
   readonly foundingBetaApplied: boolean;
+  /** The campaign the order was priced under, with its terms frozen at create (null: none). */
+  readonly campaign: OrderCampaignRef | null;
   readonly promoCode: string | null;
   readonly inputs: QuoteInputs;
   readonly pricedSha256: string;

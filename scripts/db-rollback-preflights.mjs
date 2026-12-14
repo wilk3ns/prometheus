@@ -307,6 +307,29 @@ function check0030(psql, database) {
   };
 }
 
+/**
+ * 0032 (`2026121800032`, T7 M-R2 R2): its `down` drops `commerce.price_campaign` (every proposal, decision and approver of a campaign) and the `campaign_id` / `campaign_pct` terms of every order. It is refused while a
+ * back-office campaign exists or an order was priced under a campaign other than the seed (the `down` raises the same conditions). The seed's own orders lose nothing: `founding_beta_applied` still says it. Counts only.
+ */
+export const CHECK_0032_QUERIES = [
+  ['BACKOFFICE_CAMPAIGNS', "SELECT count(*) FROM commerce.price_campaign WHERE source = 'BACKOFFICE'"],
+  [
+    'ORDERS_UNDER_OTHER_CAMPAIGNS',
+    'SELECT count(*) FROM commerce."order" WHERE campaign_id IS NOT NULL AND campaign_id <> \'5eed0000-0000-4000-8000-00000000be7a\'',
+  ],
+];
+
+function check0032(psql, database) {
+  const hits = CHECK_0032_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0032_CAMPAIGN_STATE_EXISTS',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
 /** Migration version (the filename prefix) -> check. */
 export const PREFLIGHTS = {
   2026120700016: check0016,
@@ -321,6 +344,7 @@ export const PREFLIGHTS = {
   2026121500028: check0028,
   2026121700029: check0029,
   2026121700030: check0030,
+  2026121800032: check0032,
 };
 
 /** `undefined` when the rollback of `version` may proceed (no check registered, or the check passed). */

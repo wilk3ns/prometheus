@@ -1,7 +1,8 @@
-import type { CartItem, CreditType, PricingCatalog } from '@prometheus/contracts';
+import { CampaignLabelKey, PricingCatalog } from '@prometheus/contracts';
+import type { CartItem, CreditType } from '@prometheus/contracts';
 import type { Database, DB } from '@prometheus/db';
 import { sql, type Transaction } from 'kysely';
-import { FOUNDING_BETA_SEED, type CampaignStanding } from '../domain/campaign.js';
+import type { ActiveCampaign, CampaignStanding } from '../domain/campaign.js';
 import { catalogKey, type CatalogEntry, type PricingState } from '../domain/cart-pricing.js';
 import type { PriceTable, PromoKind } from '../domain/pricing.js';
 
@@ -136,12 +137,49 @@ export async function loadPromo(ex: Executor, code: string): Promise<PromoRow | 
       };
 }
 
+interface ActiveCampaignRow {
+  readonly id: string;
+  readonly code: string;
+  readonly label_key: string;
+  readonly catalog: string;
+  readonly pct: number;
+  readonly ends_at: Date | null;
+  readonly seat_cap: number | null;
+}
+
+/** The campaign in force now (`commerce.active_campaign()`: none, or one), validated at this boundary. */
+export async function loadActiveCampaign(ex: Executor): Promise<ActiveCampaign | null> {
+  const r =
+    await sql<ActiveCampaignRow>`SELECT id, code, label_key, catalog, pct, ends_at, seat_cap FROM commerce.active_campaign()`.execute(
+      ex,
+    );
+  const row = r.rows[0];
+  if (row === undefined) return null;
+  return {
+    id: row.id,
+    code: row.code,
+    labelKey: CampaignLabelKey.parse(row.label_key),
+    catalog: PricingCatalog.parse(row.catalog),
+    pct: row.pct,
+    seatCap: row.seat_cap,
+    endsAt: row.ends_at,
+  };
+}
+
 /**
- * The campaign in force and the seats it holds. R1 (ADR-S-T7-23b): the only campaign is the Founding Beta, in code, counted by the existing paid-order count; migration 0032 (R2) reads
- * `commerce.active_campaign()` here and R3 swaps the count for `campaign_seats_taken()`, with no other caller changing.
+ * The campaign in force and the seats it holds. R2 (ADR-S-T7-23b): the campaign comes from the database; the seat count is still the PAID orders carrying it (what the old Beta count was, equal for the seed by the
+ * bridge CHECK). R3 swaps it for `commerce.campaign_seats_taken()` (paid or open) together with the order-create lock and the deletion of rule 10b; no other caller changes.
  */
 export async function loadCampaignStanding(ex: Executor): Promise<CampaignStanding> {
-  return { active: FOUNDING_BETA_SEED, seatsTaken: await countPaidFoundingBeta(ex) };
+  const active = await loadActiveCampaign(ex);
+  if (active === null) return { active: null, seatsTaken: 0 };
+  const r = await ex
+    .selectFrom('commerce.order')
+    .select((eb) => eb.fn.countAll<string>().as('n'))
+    .where('campaign_id', '=', active.id)
+    .where('paid_at', 'is not', null)
+    .executeTakeFirstOrThrow();
+  return { active, seatsTaken: Number(r.n) };
 }
 
 /** Founding Beta seats taken: orders that were ever paid with the 30% beta discount. */

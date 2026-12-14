@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { FOUNDING_BETA_SEED, resolveCampaign } from '../src/modules/commerce/domain/campaign.js';
+import { resolveCampaign } from '../src/modules/commerce/domain/campaign.js';
+import { FOUNDING_BETA_SEED } from './fixtures/campaign-seed.js';
 import { priceCart, pricedView } from '../src/modules/commerce/domain/pricing.js';
 import { parityForm } from './fixtures/price-parity-normal.js';
 import { PRICES, SCENARIOS, cartMultisets, type ParityScenario } from './fixtures/price-parity-scenarios.js';

@@ -3,7 +3,8 @@
 // alter a price must change the golden in its own reviewed commit. Not part of any suite.
 //   GENERATED_FROM_COMMIT=$(git rev-parse HEAD) node --conditions=@prometheus/source --import tsx apps/core/test/fixtures/gen-price-parity-golden.mts
 import { writeFileSync } from 'node:fs';
-import { FOUNDING_BETA_SEED, resolveCampaign } from '../../src/modules/commerce/domain/campaign.js';
+import { resolveCampaign } from '../../src/modules/commerce/domain/campaign.js';
+import { FOUNDING_BETA_SEED } from './campaign-seed.js';
 import { priceCart, pricedView } from '../../src/modules/commerce/domain/pricing.js';
 import { parityForm } from './price-parity-normal.js';
 import { PRICES, SCENARIOS, cartMultisets } from './price-parity-scenarios.js';

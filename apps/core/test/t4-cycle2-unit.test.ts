@@ -6,7 +6,7 @@ import {
   TxRetriesExhaustedError,
   type Database,
 } from '@prometheus/db';
-import { FOUNDING_BETA_SEED } from '../src/modules/commerce/domain/campaign.js';
+import { FOUNDING_BETA_SEED } from './fixtures/campaign-seed.js';
 import { apiErrorOf } from '../src/http/problem.js';
 import { CommerceRunner } from '../src/modules/commerce/infra/commerce-runner.js';
 import {

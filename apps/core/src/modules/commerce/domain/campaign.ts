@@ -1,4 +1,9 @@
-import type { CampaignLabelKey, PricingCatalog } from '@prometheus/contracts';
+import {
+  CAMPAIGN_PCT_MAX,
+  CAMPAIGN_PCT_MIN,
+  type CampaignLabelKey,
+  type PricingCatalog,
+} from '@prometheus/contracts';
 
 /**
  * ADR-S-T7-23b section 2.1: the ONE place that decides whether a price campaign applies to an order. The waterfall (`pricing.ts`) knows only the terms it is handed; the catalogue rule, the
@@ -11,7 +16,11 @@ export interface CampaignTerms {
   readonly pct: number;
 }
 
-/** A campaign in force now, as the database (R2) or the temporary in-code seed (R1) states it. */
+/** The hard range of a campaign percent: a whole number 1..90 (founder decision 2026-12-16). The database CHECK is the authority; this is the second layer at the money boundary. */
+export const isValidCampaignPct = (pct: number): boolean =>
+  Number.isInteger(pct) && pct >= CAMPAIGN_PCT_MIN && pct <= CAMPAIGN_PCT_MAX;
+
+/** A campaign in force now, as `commerce.active_campaign()` states it. */
 export interface ActiveCampaign extends CampaignTerms {
   readonly code: string;
   readonly labelKey: CampaignLabelKey;
@@ -20,18 +29,6 @@ export interface ActiveCampaign extends CampaignTerms {
   readonly seatCap: number | null;
   readonly endsAt: Date | null;
 }
-
-/** The first campaign: the Founding Beta, 30 % off the pre-VAT list for the first 50 students (finance/02 section 3.2). Its id is fixed so the seed row of migration 0032 and the R1 in-code seed agree. */
-export const FOUNDING_BETA_SEED_ID = '5eed0000-0000-4000-8000-00000000be7a';
-export const FOUNDING_BETA_SEED: ActiveCampaign = {
-  id: FOUNDING_BETA_SEED_ID,
-  pct: 30,
-  code: 'FOUNDING_BETA',
-  labelKey: 'campaign.founding_beta',
-  catalog: 'BETA_PRE_VAT',
-  seatCap: 50,
-  endsAt: null,
-};
 
 /** What a pricing read hands the pure layer: the campaign in force (null: none) and the seats it holds now. */
 export interface CampaignStanding {
@@ -60,5 +57,7 @@ export function resolveCampaign(active: ActiveCampaign | null, ctx: CampaignCont
   if (ctx.orderKind !== 'CART' || ctx.isAddOn) return null;
   if (active.catalog !== ctx.catalog) return null;
   if (!hasFreeSeat(active, ctx.seatsTaken)) return null;
+  // a row outside the hard range never prices: no discount is the safe side of a bad percent
+  if (!isValidCampaignPct(active.pct)) return null;
   return { id: active.id, pct: active.pct };
 }

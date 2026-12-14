@@ -222,6 +222,58 @@ SET default_tablespace = '';
 SET default_table_access_method = heap;
 
 --
+-- Name: price_campaign; Type: TABLE; Schema: commerce; Owner: -
+--
+
+CREATE TABLE commerce.price_campaign (
+    id uuid NOT NULL,
+    code text NOT NULL,
+    label_key text NOT NULL,
+    catalog text NOT NULL,
+    pct smallint NOT NULL,
+    starts_at timestamp with time zone NOT NULL,
+    ends_at timestamp with time zone,
+    seat_cap integer,
+    status text NOT NULL,
+    source text NOT NULL,
+    reason_code text NOT NULL,
+    proposed_by_admin_id uuid,
+    proposed_at timestamp with time zone DEFAULT now() NOT NULL,
+    decided_by_admin_id uuid,
+    decided_at timestamp with time zone,
+    decision_challenge_sha256 character(64),
+    ended_at timestamp with time zone,
+    payload_sha256 character(64) NOT NULL,
+    CONSTRAINT chk_pc_bounded CHECK (((ends_at IS NOT NULL) OR (seat_cap IS NOT NULL))),
+    CONSTRAINT chk_pc_decision CHECK (((decided_by_admin_id IS NULL) = (decided_at IS NULL))),
+    CONSTRAINT chk_pc_ended CHECK ((((status = 'ENDED'::text) = (ended_at IS NOT NULL)) AND ((ended_at IS NULL) OR (ended_at >= starts_at)))),
+    CONSTRAINT chk_pc_source CHECK (((source = 'SEED'::text) = (proposed_by_admin_id IS NULL))),
+    CONSTRAINT chk_pc_window CHECK (((ends_at IS NULL) OR (ends_at > starts_at))),
+    CONSTRAINT price_campaign_catalog_check CHECK ((catalog = ANY (ARRAY['BETA_PRE_VAT'::text, 'OPTION_C_VAT_INCLUSIVE'::text]))),
+    CONSTRAINT price_campaign_code_check CHECK ((code ~ '^[A-Z][A-Z0-9_]{2,31}$'::text)),
+    CONSTRAINT price_campaign_label_key_check CHECK ((label_key = ANY (ARRAY['campaign.founding_beta'::text, 'campaign.sale'::text]))),
+    CONSTRAINT price_campaign_pct_check CHECK (((pct >= 1) AND (pct <= 90))),
+    CONSTRAINT price_campaign_reason_code_check CHECK ((reason_code ~ '^[A-Z][A-Z0-9_]{2,63}$'::text)),
+    CONSTRAINT price_campaign_seat_cap_check CHECK (((seat_cap >= 1) AND (seat_cap <= 100000))),
+    CONSTRAINT price_campaign_source_check CHECK ((source = ANY (ARRAY['SEED'::text, 'BACKOFFICE'::text]))),
+    CONSTRAINT price_campaign_status_check CHECK ((status = ANY (ARRAY['PROPOSED'::text, 'SCHEDULED'::text, 'WITHDRAWN'::text, 'REJECTED'::text, 'CANCELLED'::text, 'ENDED'::text])))
+);
+
+
+--
+-- Name: active_campaign(); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.active_campaign() RETURNS SETOF commerce.price_campaign
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT c.* FROM commerce.price_campaign c
+   WHERE c.status IN ('SCHEDULED', 'ENDED') AND commerce.campaign_period(c.starts_at, c.ends_at, c.ended_at) @> pg_catalog.now()
+   LIMIT 1 $$;
+
+
+--
 -- Name: price_set; Type: TABLE; Schema: commerce; Owner: -
 --
 
@@ -533,6 +585,29 @@ BEGIN
   END IF;
   RETURN NEW;
 END $$;
+
+
+--
+-- Name: campaign_period(timestamp with time zone, timestamp with time zone, timestamp with time zone); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.campaign_period(p_starts timestamp with time zone, p_ends timestamp with time zone, p_ended timestamp with time zone) RETURNS tstzrange
+    LANGUAGE sql IMMUTABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT pg_catalog.tstzrange(p_starts, COALESCE(LEAST(p_ends, p_ended), 'infinity'::timestamptz), '[)') $$;
+
+
+--
+-- Name: campaign_seats_taken(uuid); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.campaign_seats_taken(p_campaign uuid) RETURNS integer
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT pg_catalog.count(*)::integer FROM commerce."order" o
+   WHERE o.campaign_id = p_campaign AND (o.paid_at IS NOT NULL OR o.status IN ('PENDING_PAYMENT', 'PENDING_PARENT')) $$;
 
 
 --
@@ -1344,6 +1419,28 @@ BEGIN
   IF v_role IS NULL OR NOT ops.role_may(v_role, p_capability) THEN
     RAISE EXCEPTION 'PRICE_ADMIN_ROLE' USING ERRCODE = '42501'; END IF;
   RETURN v_role;
+END $$;
+
+
+--
+-- Name: price_campaign_guard(); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.price_campaign_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN RAISE EXCEPTION 'PRICE_CAMPAIGN_IMMUTABLE' USING ERRCODE = '23514'; END IF;
+  IF (NEW.id, NEW.code, NEW.label_key, NEW.catalog, NEW.pct, NEW.starts_at, NEW.ends_at, NEW.seat_cap, NEW.source, NEW.reason_code, NEW.proposed_by_admin_id, NEW.proposed_at, NEW.payload_sha256)
+     IS DISTINCT FROM
+     (OLD.id, OLD.code, OLD.label_key, OLD.catalog, OLD.pct, OLD.starts_at, OLD.ends_at, OLD.seat_cap, OLD.source, OLD.reason_code, OLD.proposed_by_admin_id, OLD.proposed_at, OLD.payload_sha256) THEN
+    RAISE EXCEPTION 'PRICE_CAMPAIGN_IMMUTABLE' USING ERRCODE = '23514'; END IF;
+  IF NOT (NEW.status = OLD.status
+          OR (OLD.status = 'PROPOSED' AND NEW.status IN ('SCHEDULED', 'WITHDRAWN', 'REJECTED'))
+          OR (OLD.status = 'SCHEDULED' AND NEW.status IN ('CANCELLED', 'ENDED'))) THEN
+    RAISE EXCEPTION 'PRICE_CAMPAIGN_STATUS_TRANSITION' USING ERRCODE = '23514'; END IF;
+  RETURN NEW;
 END $$;
 
 
@@ -3301,6 +3398,11 @@ CREATE TABLE commerce."order" (
     swap_target_application_id uuid,
     vat_credit_note_eur_cents bigint DEFAULT 0 NOT NULL,
     price_set_id uuid NOT NULL,
+    campaign_id uuid,
+    campaign_pct smallint,
+    CONSTRAINT chk_order_campaign_bridge CHECK ((founding_beta_applied = (campaign_id IS NOT NULL))),
+    CONSTRAINT chk_order_campaign_pair CHECK (((campaign_id IS NULL) = (campaign_pct IS NULL))),
+    CONSTRAINT chk_order_campaign_pct CHECK (((campaign_pct IS NULL) OR ((campaign_pct >= 1) AND (campaign_pct <= 90)))),
     CONSTRAINT chk_order_swap_delta_shape CHECK ((((order_kind = 'CART'::text) AND (swap_from_order_item_id IS NULL) AND (swap_target_application_id IS NULL)) OR ((order_kind = 'SWAP_DELTA'::text) AND (swap_from_order_item_id IS NOT NULL) AND (NOT founding_beta_applied) AND (promo_code IS NULL)))),
     CONSTRAINT chk_order_vat_credit_note_le_vat CHECK ((vat_credit_note_eur_cents <= vat_eur_cents)),
     CONSTRAINT order_az_vat_regime_check CHECK ((az_vat_regime = ANY (ARRAY['PRE_STS_BETA'::text, 'POST_STS_INCLUSIVE'::text]))),
@@ -6077,6 +6179,14 @@ ALTER TABLE ONLY commerce.credit_ledger
 
 
 --
+-- Name: price_campaign ex_pc_one_at_a_time; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.price_campaign
+    ADD CONSTRAINT ex_pc_one_at_a_time EXCLUDE USING gist (commerce.campaign_period(starts_at, ends_at, ended_at) WITH &&) WHERE ((status = ANY (ARRAY['SCHEDULED'::text, 'ENDED'::text])));
+
+
+--
 -- Name: fraud_identity_signal fraud_identity_signal_pkey; Type: CONSTRAINT; Schema: commerce; Owner: -
 --
 
@@ -6186,6 +6296,22 @@ ALTER TABLE ONLY commerce.payment_attempt_log
 
 ALTER TABLE ONLY commerce.payment_attempt_log
     ADD CONSTRAINT payment_attempt_log_stripe_event_id_key UNIQUE (stripe_event_id);
+
+
+--
+-- Name: price_campaign price_campaign_code_key; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.price_campaign
+    ADD CONSTRAINT price_campaign_code_key UNIQUE (code);
+
+
+--
+-- Name: price_campaign price_campaign_pkey; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.price_campaign
+    ADD CONSTRAINT price_campaign_pkey PRIMARY KEY (id);
 
 
 --
@@ -7409,6 +7535,13 @@ CREATE INDEX idx_order_beta_active ON commerce."order" USING btree (status) WHER
 
 
 --
+-- Name: idx_order_campaign; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE INDEX idx_order_campaign ON commerce."order" USING btree (campaign_id) WHERE (campaign_id IS NOT NULL);
+
+
+--
 -- Name: idx_order_item_order; Type: INDEX; Schema: commerce; Owner: -
 --
 
@@ -8291,6 +8424,13 @@ CREATE TRIGGER trg_order_receipt_source BEFORE UPDATE OF order_ref, gross_eur_ce
 
 
 --
+-- Name: price_campaign trg_price_campaign_guard; Type: TRIGGER; Schema: commerce; Owner: -
+--
+
+CREATE TRIGGER trg_price_campaign_guard BEFORE DELETE OR UPDATE ON commerce.price_campaign FOR EACH ROW EXECUTE FUNCTION commerce.price_campaign_guard();
+
+
+--
 -- Name: price_set trg_price_set_guard; Type: TRIGGER; Schema: commerce; Owner: -
 --
 
@@ -8906,6 +9046,14 @@ ALTER TABLE ONLY commerce."order"
 
 
 --
+-- Name: order order_campaign_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce."order"
+    ADD CONSTRAINT order_campaign_id_fkey FOREIGN KEY (campaign_id) REFERENCES commerce.price_campaign(id);
+
+
+--
 -- Name: order_hold order_hold_applicant_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
 --
 
@@ -8999,6 +9147,22 @@ ALTER TABLE ONLY commerce.parent_pay_link
 
 ALTER TABLE ONLY commerce.payment_attempt_log
     ADD CONSTRAINT payment_attempt_log_order_id_fkey FOREIGN KEY (order_id) REFERENCES commerce."order"(id);
+
+
+--
+-- Name: price_campaign price_campaign_decided_by_admin_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.price_campaign
+    ADD CONSTRAINT price_campaign_decided_by_admin_id_fkey FOREIGN KEY (decided_by_admin_id) REFERENCES ops.admin_user(id);
+
+
+--
+-- Name: price_campaign price_campaign_proposed_by_admin_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.price_campaign
+    ADD CONSTRAINT price_campaign_proposed_by_admin_id_fkey FOREIGN KEY (proposed_by_admin_id) REFERENCES ops.admin_user(id);
 
 
 --
@@ -9776,6 +9940,22 @@ REVOKE ALL ON FUNCTION apps.stamp_application_closed_at() FROM PUBLIC;
 
 
 --
+-- Name: TABLE price_campaign; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT ON TABLE commerce.price_campaign TO app_core;
+
+
+--
+-- Name: FUNCTION active_campaign(); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.active_campaign() FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.active_campaign() TO app_core;
+GRANT ALL ON FUNCTION commerce.active_campaign() TO ops_api;
+
+
+--
 -- Name: TABLE price_set; Type: ACL; Schema: commerce; Owner: -
 --
 
@@ -9829,6 +10009,24 @@ GRANT ALL ON FUNCTION commerce.api_self_approve_manual_refund(p_request_id uuid,
 
 REVOKE ALL ON FUNCTION commerce.approve_refund_request(p_request_id uuid, p_admin_user_id uuid, p_step_up_challenge_sha256 character) FROM PUBLIC;
 GRANT ALL ON FUNCTION commerce.approve_refund_request(p_request_id uuid, p_admin_user_id uuid, p_step_up_challenge_sha256 character) TO ops_api;
+
+
+--
+-- Name: FUNCTION campaign_period(p_starts timestamp with time zone, p_ends timestamp with time zone, p_ended timestamp with time zone); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.campaign_period(p_starts timestamp with time zone, p_ends timestamp with time zone, p_ended timestamp with time zone) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.campaign_period(p_starts timestamp with time zone, p_ends timestamp with time zone, p_ended timestamp with time zone) TO app_core;
+GRANT ALL ON FUNCTION commerce.campaign_period(p_starts timestamp with time zone, p_ends timestamp with time zone, p_ended timestamp with time zone) TO ops_api;
+
+
+--
+-- Name: FUNCTION campaign_seats_taken(p_campaign uuid); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.campaign_seats_taken(p_campaign uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.campaign_seats_taken(p_campaign uuid) TO app_core;
+GRANT ALL ON FUNCTION commerce.campaign_seats_taken(p_campaign uuid) TO ops_api;
 
 
 --
@@ -9997,6 +10195,13 @@ REVOKE ALL ON FUNCTION commerce.order_pin_price_set() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION commerce.price_admin_role(p_admin uuid, p_capability text) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION price_campaign_guard(); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.price_campaign_guard() FROM PUBLIC;
 
 
 --
@@ -11907,3 +12112,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026121700029
 -- 2026121700030
 -- 2026121800031
+-- 2026121800032

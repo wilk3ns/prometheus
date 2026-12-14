@@ -1,6 +1,5 @@
 import type { OrderPaymentState, OrderTotals } from '@prometheus/contracts';
 import { FAILED_CONFIRM_CAP, OPEN_ORDER_STATUSES, eurAmount } from '../domain/rules.js';
-import { FOUNDING_BETA_SEED } from '../domain/campaign.js';
 import { orderCampaignView } from './campaign-view.js';
 import type { OrderLinkRow, OrderView, ProgramFacts } from './ports.js';
 
@@ -101,7 +100,7 @@ export function orderRead(o: OrderView, ctx: OrderReadContext) {
     paid_by_role: o.paidByRole,
     catalog: o.catalogUsed,
     founding_beta_applied: o.foundingBetaApplied,
-    campaign: o.foundingBetaApplied ? orderCampaignView(FOUNDING_BETA_SEED) : null,
+    campaign: o.campaign === null ? null : orderCampaignView(o.campaign),
     promo_code: o.promoCode,
     priced_sha256: o.pricedSha256,
     ...orderTotalsView(o, vatBlockStateOf(o)),
