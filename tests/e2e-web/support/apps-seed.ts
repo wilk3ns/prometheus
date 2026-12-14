@@ -10,6 +10,7 @@ import { settlePaid, signIn } from './pay-seed.ts';
 export type AppsLocale = 'az' | 'ru' | 'en';
 
 export interface PaidStudent {
+  readonly applicantId: string;
   readonly email: string;
   readonly token: string;
   readonly applications: readonly Record<string, unknown>[];
@@ -83,7 +84,12 @@ export async function seedPaidStudent(opts: {
     ).body['applications'] as Record<string, unknown>[];
     const resolved = list.filter((a) => a['status'] !== 'PAID_RESOLVING_REQ').length;
     if (list.length === programs.length && resolved >= (opts.resolved ?? programs.length))
-      return { email: student.email, token: student.token, applications: list };
+      return {
+        applicantId: student.applicantId,
+        email: student.email,
+        token: student.token,
+        applications: list,
+      };
     if (Date.now() > deadline)
       throw new Error(`applications still resolving: ${JSON.stringify(list.map((a) => a['status']))}`);
     await new Promise((r) => setTimeout(r, 300));

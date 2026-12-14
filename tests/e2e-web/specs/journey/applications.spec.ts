@@ -16,6 +16,7 @@
 //   needs: the playwright.journey.config.ts header stack, plus INFRA_PROFILE=local PG_DATABASE=<scratch> CORE_HTTP_PORT=<core> and
 //   PROMETHEUS_VAULT_DIR (the seed's catalogue fixtures and the mockup).
 import type { Page } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
 import { copyString } from '@prometheus/copy/strings';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -253,6 +254,53 @@ test('#t= deep link: scrubbed on load, redeemed once with the real route, the no
   await expect(page.locator('.app-unlocked-card').first()).toBeVisible();
   await expect(notice).toHaveCount(0);
   expect(redeems).toHaveLength(1);
+});
+
+/** A REAL vault upload deep-link token minted on the scratch database by the core's test-only CLI (apps/core/test/support/mint-vault-token.ts). */
+function mintToken(applicantId: string): string {
+  return execFileSync(
+    process.execPath,
+    [
+      // the local compose defaults (admin role of the scratch database), as `pnpm e2e:seed` runs
+      'scripts/with-local-env.mjs',
+      'node',
+      '--conditions=@prometheus/source',
+      '--import',
+      'tsx',
+      'apps/core/test/support/mint-vault-token.ts',
+      applicantId,
+    ],
+    { cwd: ROOT, encoding: 'utf8', env: process.env },
+  ).trim();
+}
+
+test('#t= real token (R4c M-26): redeemed once by the real route (done notice), the same link again is spent (gone notice)', async ({
+  page,
+  axe,
+  expectHttpError,
+}) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const student = await seedPaidStudent({ locale: 'en', programs: 2, resolved: 1 });
+  const token = mintToken(student.applicantId);
+  expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  await signIn(page, student.email, 'en');
+  const statuses: number[] = [];
+  page.on('response', (r) => {
+    if (new URL(r.url()).pathname === '/api/v1/vault/upload-links/redeem') statuses.push(r.status());
+  });
+  await page.goto(app(`/vault/upload#t=${token}`));
+  const notice = page.locator('#vaultLinkNotice');
+  await expect(notice).toHaveClass(/app-notice/);
+  const done = (await notice.innerText()).trim();
+  expect(new URL(page.url()).hash).toBe('');
+  await axe(page);
+  // single use: the same link again is the caller's own spent token
+  expectHttpError(410, '/api/v1/vault/upload-links/redeem');
+  await page.goto(app(`/vault/upload#t=${token}`));
+  await expect(notice).toHaveClass(/forgiving-helper/);
+  expect((await notice.innerText()).trim()).not.toBe(done);
+  expect(statuses).toEqual([200, 410]);
 });
 
 const MOCKUP_AVAILABLE = VAULT !== undefined && existsSync(join(VAULT, 'mockup', 'dashboard.html'));
