@@ -545,7 +545,13 @@ function SelfPay(props: {
 
   const watch = useOrderWatch(settling, settling !== null);
   useEffect(() => {
-    if (watch.data?.status === 'PAID') props.onPaid(watch.data.order_id);
+    const status = watch.data?.status;
+    if (status === 'PAID' && watch.data !== undefined) props.onPaid(watch.data.order_id);
+    else if (status === 'FAILED' || status === 'CANCELLED') {
+      // the server closed the order without a payment (the bank refused after all, or it was superseded): the form is usable again
+      setSettling(null);
+      props.onNotice('failed');
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reacts to the server's status only
   }, [watch.data?.status]);
 
