@@ -40,7 +40,8 @@ for (const locale of LOCALES) {
           if (route.id === 'unsubscribe' || route.id === 'mute') {
             // the island hydrated and scrubbed the capability from the address bar
             await expect(page.getByRole('button').first()).toBeVisible();
-            expect(new URL(page.url()).hash).toBe('');
+            // the first visible button may be the prerendered header's: wait for the island's scrub itself (fails if it never happens)
+            await expect.poll(() => new URL(page.url()).hash, { timeout: 10_000 }).toBe('');
           }
           await page.evaluate(() => document.fonts.ready);
 
