@@ -94,7 +94,17 @@ export function endSession(reason: 'expired' | 'signed-out'): void {
   if (wasActive) peers()?.postMessage({ kind: 'end', reason } satisfies PeerEvent);
 }
 
+/** M-B5 H-7 sweep: the session generation; an answer to a request sent in an earlier one is dropped (`stillSession`). */
+let generation = 0;
+export function sessionGeneration(): number {
+  return generation;
+}
+export function stillSession(seen: number): boolean {
+  return seen === generation;
+}
+
 function endLocally(reason: 'expired' | 'signed-out'): void {
+  generation += 1;
   clearTimers();
   idleWarning.value = false;
   const wasActive = sessionState.value === 'active';

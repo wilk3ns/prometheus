@@ -5,6 +5,7 @@ import { Fragment, type ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { freezePayload, isCeremonyAbort, signStepUp, type StepUpEnvelope } from '../auth/webauthn';
 import { newId } from './format';
+import { sessionGeneration, stillSession } from '../session';
 import { AuditModal } from './overlays';
 import styles from './ops.module.css';
 import { OpsProblem } from './problem';
@@ -112,13 +113,17 @@ export function StepUpModal<A extends StepUpActionName, R>(props: StepUpModalPro
     setError(null);
     setAborted(false);
     let sent = false;
+    // M-B5 H-7 sweep: an answer that outlives the session (sign-out, expiry) is dropped: nothing of it reaches the next operator
+    const generation = sessionGeneration();
     try {
       const envelope = await signStepUp(action, f.payload);
       sent = true;
       const result = await send(envelope, f.key);
+      if (!stillSession(generation)) return;
       setUnknown(false);
       await onDone(result, f.payload);
     } catch (e) {
+      if (!stillSession(generation)) return;
       if (isCeremonyAbort(e)) setAborted(true);
       else {
         setError(e);
@@ -267,11 +272,14 @@ export function ConfirmModal<R>(props: ConfirmModalProps<R>) {
   const confirm = async () => {
     setBusy(true);
     setError(null);
+    const generation = sessionGeneration();
     try {
       const result = await run(key);
+      if (!stillSession(generation)) return; // M-B5 H-7 sweep
       setUnknown(false);
       await onDone(result);
     } catch (e) {
+      if (!stillSession(generation)) return;
       setError(e);
       if (isUnknownOutcome(e)) setUnknown(true);
     } finally {

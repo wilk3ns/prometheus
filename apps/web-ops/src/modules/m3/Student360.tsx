@@ -31,7 +31,7 @@ import {
   type Document360,
 } from './data';
 import { DocumentDrawer, OpenDocumentModal } from './documents';
-import { HIDDEN_IDENTITY, useRevealBox } from './reveal-box';
+import { HIDDEN_IDENTITY, armReveal, useRevealBox } from './reveal-box';
 
 type Tab = 'profile' | 'applications' | 'documents' | 'conversation';
 const TABS: readonly { readonly id: Tab; readonly label: string }[] = [
@@ -124,7 +124,18 @@ export function Student360({ applicantId }: { readonly applicantId: string }) {
     setDraft(v);
   };
 
-  const box = useRevealBox(view.data, () => void view.refetch());
+  const box = useRevealBox(
+    applicantId,
+    view.data,
+    () => {
+      queryClient.setQueryData<Applicant360>([M3_KEY, '360', applicantId], (d) => {
+        if (d === undefined || d.masked) return d;
+        const { grant_expires_at: _expires, grant_remaining_ms: _left, ...rest } = d;
+        return { ...rest, masked: true, identity: HIDDEN_IDENTITY };
+      });
+    },
+    () => void view.refetch(),
+  );
   // R7 H-1: what is rendered: the server's answer while the client's time box is open, the locally masked face after it
   const data: Applicant360 | undefined =
     view.data === undefined || view.data.masked || box.revealed
@@ -249,8 +260,8 @@ export function Student360({ applicantId }: { readonly applicantId: string }) {
           applicantId={reveal.subject}
           onClose={reveal.hide}
           onDone={async () => {
+            armReveal(applicantId);
             await reload();
-            box.rearm();
           }}
         />
       )}

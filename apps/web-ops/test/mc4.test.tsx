@@ -187,7 +187,9 @@ const dialogOf = (title: RegExp): HTMLElement => {
 const gets360 = (calls: Call[]) =>
   calls.filter((c) => c.path === apiPath`/api/v1/admin/applicants/${STUDENT}/360`).length;
 
-beforeEach(() => {
+beforeEach(async () => {
+  // each test is a new operator session (production: onSessionEnd resets the boxes)
+  (await import('../src/modules/m3/reveal-box')).resetRevealBoxes();
   const proto = HTMLDialogElement.prototype as unknown as Record<string, unknown>;
   proto['showModal'] ??= function (this: HTMLDialogElement) {
     this.setAttribute('open', '');
@@ -660,9 +662,50 @@ describe('R7 cycle 1 fixes (M3)', () => {
     expect(document.body.textContent).not.toContain('synthetic@example.test');
     cleanup();
     vi.unstubAllGlobals();
+    // control: a NEW grant after a signed reveal (M-14: only a signed reveal opens a box for another grant)
+    (await import('../src/modules/m3/reveal-box')).armReveal(STUDENT);
     stubApi(SUPER, (path) => (path.endsWith('/360') ? Response.json(unmaskedFor(120_000)) : undefined));
     mount(`/m3/${STUDENT}`);
     await waitFor(() => expect(screen.getByTestId('identity').dataset['pii']).toBe('revealed'));
+  });
+
+  it('M-14: a remount at +290 s with a clock 10 min behind keeps the FIRST box (masked by +300 s); a re-reveal of the running grant does not reopen 300 s; the unmasked answer leaves the cache', async () => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'setInterval', 'Date', 'performance'],
+      shouldAdvanceTime: true,
+    });
+    try {
+      // the server's grant is fixed (never extended); this clock is 10 minutes behind the DB, so its own estimate is ~15 min
+      const grant = view({
+        masked: false,
+        grant_expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
+        identity: REVEALED,
+      });
+      stubApi(SUPER, (path) => (path.endsWith('/360') ? Response.json(grant) : undefined));
+      mount(`/m3/${STUDENT}`);
+      await waitFor(() => expect(screen.getByTestId('identity').dataset['pii']).toBe('revealed'));
+      await vi.advanceTimersByTimeAsync(290_000);
+      cleanup(); // to another module ...
+      mount(`/m3/${STUDENT}`); // ... and back: the server still answers unmasked
+      await waitFor(() => expect(screen.getByTestId('pii-state').textContent).toMatch(/0:\d\d LEFT/)); // not 5:00 again
+      // a signed re-reveal while the same grant runs: the server answers the same expiry, the box keeps its deadline
+      (await import('../src/modules/m3/reveal-box')).armReveal(STUDENT);
+      await vi.advanceTimersByTimeAsync(12_000);
+      await waitFor(() => expect(screen.getByTestId('identity').dataset['pii']).toBe('masked'));
+      expect(document.body.textContent).not.toContain('synthetic@example.test');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('M-14: when the 360 read carries grant_remaining_ms (DB clock), the box takes the smaller remainder (control: without it, the 300 s cap)', async () => {
+    const { grantRemainingMs, TTL_MS } = await import('../src/modules/m3/reveal-box');
+    const far = new Date(Date.now() + 20 * 60_000).toISOString();
+    expect(grantRemainingMs(far, Date.now())).toBe(TTL_MS);
+    expect(grantRemainingMs(far, Date.now(), 42_000)).toBe(42_000);
+    expect(
+      grantRemainingMs(new Date(Date.now() + 10_000).toISOString(), Date.now(), 90_000),
+    ).toBeLessThanOrEqual(10_000);
   });
 
   it('R7 M-2 the reply review states the channel from telegram_linked (control: unlinked says web thread only)', async () => {

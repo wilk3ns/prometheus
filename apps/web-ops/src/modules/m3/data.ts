@@ -123,6 +123,8 @@ export interface Applicant360 {
   readonly masked: boolean;
   /** Present exactly when unmasked: the end of the caller's live grant (database clock). */
   readonly grant_expires_at?: string;
+  /** M-14 (builder, pending): the grant's remaining time on the DB clock; the client takes min(its own estimate, this) when present. */
+  readonly grant_remaining_ms?: number;
   readonly identity: {
     readonly full_name: string | null;
     readonly email: string | null;
