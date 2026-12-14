@@ -181,6 +181,10 @@ export interface IdentityStore {
   /** Latest consent record of `kind` (append-only history; the newest decides). */
   latestConsent(applicantId: string, kind: ConsentKind): Promise<{ readonly granted: boolean } | undefined>;
   setTelegramLink(applicantId: string, tokenSha256: string, expiresAt: Date): Promise<void>;
+  /** When the account's Telegram chat was linked; null when it is not (undefined: no such account). */
+  telegramLinkedAt(applicantId: string): Promise<Date | null | undefined>;
+  /** Unlinks the chat and voids any unredeemed link token; true when a chat was linked. */
+  clearTelegramLink(applicantId: string): Promise<boolean>;
 
   // ---- U-2 ----
   /**

@@ -1,5 +1,6 @@
 import {
   ApiError,
+  TelegramLinkState,
   type AccountConsentsRequest,
   type Locale,
   type MeView,
@@ -225,6 +226,19 @@ export class ProfileService {
     const expiresAt = new Date(this.deps.clock.now().getTime() + TELEGRAM_LINK_TTL_MS);
     await this.deps.store.setTelegramLink(applicantId, sha256Hex(token), expiresAt);
     return { deep_link: `${this.deps.telegramBotUrl}?start=${token}`, expires_at: expiresAt.toISOString() };
+  }
+
+  /** Whether the account has a Telegram chat linked (the read behind the Settings row); the chat id itself never leaves. */
+  async telegramLinkState(applicantId: string) {
+    const linkedAt = await this.deps.store.telegramLinkedAt(applicantId);
+    if (linkedAt === undefined) throw new ApiError('UNAUTHENTICATED');
+    return TelegramLinkState.parse({ linked: linkedAt !== null, linked_at: linkedAt?.toISOString() ?? null });
+  }
+
+  /** Unlink the chat: idempotent (an account with no chat answers the same), the staff reply path then falls back to the web at send time. */
+  async telegramUnlink(applicantId: string) {
+    await this.deps.store.clearTelegramLink(applicantId);
+    return TelegramLinkState.parse({ linked: false, linked_at: null });
   }
 
   /**

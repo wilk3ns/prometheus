@@ -620,6 +620,27 @@ export class KyselyIdentityStore implements IdentityStore {
       .execute();
   }
 
+  async telegramLinkedAt(applicantId: string): Promise<Date | null | undefined> {
+    const r = await this.db
+      .selectFrom('identity.applicant')
+      .select('telegram_linked_at')
+      .where('id', '=', applicantId)
+      .executeTakeFirst();
+    return r === undefined ? undefined : r.telegram_linked_at;
+  }
+
+  async clearTelegramLink(applicantId: string): Promise<boolean> {
+    // one statement: the previous value is read from the row the UPDATE locks, so two unlinks never both report a chat
+    const r = await sql<{ was_linked: boolean }>`
+      WITH prior AS (SELECT telegram_chat_id IS NOT NULL AS was_linked FROM identity.applicant WHERE id = ${applicantId}::uuid FOR UPDATE)
+      UPDATE identity.applicant a
+         SET telegram_chat_id = NULL, telegram_linked_at = NULL, telegram_link_token_sha256 = NULL, telegram_link_expires_at = NULL
+        FROM prior
+       WHERE a.id = ${applicantId}::uuid
+      RETURNING prior.was_linked`.execute(this.db);
+    return r.rows[0]?.was_linked === true;
+  }
+
   async eraseIn(tx: TxScope, applicantId: string): Promise<boolean> {
     const trx = toKysely(tx);
     await sql`

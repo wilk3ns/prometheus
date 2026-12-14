@@ -312,6 +312,18 @@ export function identityRoutes(
       handler: async (c) => c.json(await profile.telegramLink(principal(c).applicantId), 201),
     },
     {
+      method: 'GET',
+      path: '/api/v1/account/telegram-link',
+      audience: 'app',
+      handler: async (c) => c.json(await profile.telegramLinkState(principal(c).applicantId)),
+    },
+    {
+      method: 'DELETE',
+      path: '/api/v1/account/telegram-link',
+      audience: 'app',
+      handler: async (c) => c.json(await profile.telegramUnlink(principal(c).applicantId)),
+    },
+    {
       // U-T4-1: a paused deletion request can be withdrawn in one tap (Idempotency-Key honoured, safe to repeat)
       method: 'POST',
       path: '/api/v1/account/delete-cancel',

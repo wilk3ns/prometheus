@@ -160,6 +160,13 @@ export const MeView = z.strictObject({
 });
 export type MeView = z.infer<typeof MeView>;
 
+/** ENG-T7 M-B5 (4) `GET|DELETE /api/v1/account/telegram-link`: whether the account has a Telegram chat linked, and since when. The chat id never leaves the server. */
+export const TelegramLinkState = z.strictObject({
+  linked: z.boolean(),
+  linked_at: z.iso.datetime().nullable(),
+});
+export type TelegramLinkState = z.infer<typeof TelegramLinkState>;
+
 /** `GET|PUT /api/v1/profile`, `PUT /profile/completion`: the applicant's own profile (the response of every profile read and write). */
 export const ProfileView = z.strictObject({
   id: z.uuid(),
