@@ -5,7 +5,7 @@ import type { WaterfallCell } from '../../data';
  * number here is derived from the ops-api's daily waterfall cells and nothing else:
  *
  *  - a window figure is a SUM of daily distinct actors (the server's own convention for the conversion killers, `domain/observatory.ts`
- *    topKillers): "actor-days", stated as Σ daily in the UI, never sold as unique people;
+ *    topKillers): "actor-days", and the UI says so next to every such count ("n=… actor-days"), never sold as unique people;
  *  - a ratio between two steps counts only days on which BOTH cells are exposed (a k<5 cell carries no number and feeds no figure), and
  *    says `partial` when it skipped one;
  *  - no money is computed anywhere (ADR-S-T7-04).

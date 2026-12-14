@@ -13,6 +13,7 @@ import {
 } from '../../data';
 import { LockIcon, Sparkline } from '../../mockup/icons';
 import { showToast } from '../../toast';
+import styles from '../../ui/ops.module.css';
 import { AuditModal, Bar, Drawer } from '../../ui/overlays';
 import { Loading, NotMeasured, Note, ProblemNote } from '../../ui/states';
 import { OBS_WINDOWS, SUBJECT_OF_STEP, m7Cohort, m8Compare, m8Highlight, m8Window } from '../state';
@@ -400,6 +401,8 @@ function WaterfallRow({
       <div class="wf-bar-track">
         <div class="wf-bar-bg">
           <Bar class="wf-bar-fill" pct={pct} />
+          {/* R5a M-13: the drawn target marker keeps its place; no step target is served, so it is drawn muted and says so below */}
+          <div class={`wf-target-marker ${styles.targetUnmeasured}`} aria-hidden="true" />
         </div>
         {compare ? (
           <div class="wf-compare-bg">
@@ -409,8 +412,11 @@ function WaterfallRow({
       </div>
       <div class="wf-metrics mono">
         <span class="wf-pct">{step.pctOfFirst === null ? '—' : `${step.pctOfFirst.toFixed(1)}%`}</span>
+        <span class="wf-count" data-testid="wf-target">
+          target: not measured
+        </span>
         <span class="wf-count">
-          {!step.measured ? 'NOT MEASURED' : allSuppressed ? 'k<5' : `n=${nf.format(step.actors)}`}
+          {!step.measured ? 'NOT MEASURED' : allSuppressed ? 'k<5' : `n=${nf.format(step.actors)} actor-days`}
         </span>
       </div>
       <div class="wf-leak-col">
@@ -437,7 +443,7 @@ function StepDecomposition({ step }: { readonly step: StepSummary | undefined })
   const retention =
     step === undefined || !step.measured || step.pctOfFirst === null
       ? 'NOT MEASURED'
-      : `${step.pctOfFirst.toFixed(1)}% (n=${nf.format(step.actors)})`;
+      : `${step.pctOfFirst.toFixed(1)}% (n=${nf.format(step.actors)} actor-days)`;
   return (
     <>
       <div class="drawer-kpi-row">
@@ -510,7 +516,15 @@ function DualBuyerLens({ days }: { readonly days: number }) {
           <div class="sub-block">
             <div class="sub-block-head">
               <h3 class="sub-block-title">Stage 5 Vault Document-Stall Walls (Median Pending Hours)</h3>
-              <span class="mono muted-xs">Click bar &rarr; M7</span>
+              {/* R5a N-11: the drawn words, presented as inert (no bars are measured to click; pending founder ruling) */}
+              <span
+                class="mono muted-xs"
+                aria-disabled="true"
+                title="Inert: the bars are not measured yet"
+                data-testid="inert-hint"
+              >
+                Click bar &rarr; M7
+              </span>
             </div>
             <NotMeasured what="Median pending hours per document type" />
           </div>
@@ -845,7 +859,10 @@ function Experiments({ canWork }: { readonly canWork: boolean }) {
                 </span>
               </div>
               <div>
-                <h3 class="exp-title">No title recorded</h3>
+                {/* R5a N-12: the drawn title slot; the server records no experiment title */}
+                <h3 class="exp-title" data-testid="exp-title">
+                  <span class="muted-xs mono">TITLE NOT MEASURED</span>
+                </h3>
                 <div class="exp-slot mono">{e.slot_key}</div>
               </div>
               <div class="exp-bars mono">
@@ -1069,7 +1086,8 @@ export function ExperimentModal({
         <textarea
           ref={justificationRef}
           id="gradJustification"
-          class="filter-select"
+          class="whisper-textarea filter-select"
+          placeholder="e.g., 98.4% confidence over 14d (n=642), SRM OK, M7 CSAT +1.2pp, ElevenLabs burn down 19% on IG WebView."
           rows={3}
           maxLength={500}
           value={justification}

@@ -111,6 +111,7 @@ describe('M-7: a send without a server answer locks the reviewed request', () =>
     );
     mount('/m6/orders');
     fireEvent.input(await screen.findByLabelText('ORDER ID'), { target: { value: ORDER } });
+    fireEvent.input(screen.getByLabelText(/RETYPE THE LAST 4/), { target: { value: ORDER.slice(-4) } });
     fireEvent.click(screen.getByRole('button', { name: 'Request refund…' }));
     fireEvent.input(await screen.findByLabelText('AMOUNT (EUR)'), { target: { value: '500' } });
     fireEvent.change(screen.getByLabelText('REASON CODE'), { target: { value: 'DUPLICATE_CHARGE' } });
@@ -135,6 +136,7 @@ describe('M-7: a send without a server answer locks the reviewed request', () =>
     );
     mount('/m6/orders');
     fireEvent.input(await screen.findByLabelText('ORDER ID'), { target: { value: ORDER } });
+    fireEvent.input(screen.getByLabelText(/RETYPE THE LAST 4/), { target: { value: ORDER.slice(-4) } });
     fireEvent.click(screen.getByRole('button', { name: 'Request refund…' }));
     fireEvent.input(await screen.findByLabelText('AMOUNT (EUR)'), { target: { value: '5' } });
     fireEvent.change(screen.getByLabelText('REASON CODE'), { target: { value: 'DUPLICATE_CHARGE' } });
@@ -202,6 +204,7 @@ const CASES: readonly Case[] = [
         : undefined,
     open: async () => {
       fireEvent.input(await screen.findByLabelText('ORDER ID'), { target: { value: ORDER } });
+      fireEvent.input(screen.getByLabelText(/RETYPE THE LAST 4/), { target: { value: ORDER.slice(-4) } });
       fireEvent.click(screen.getByRole('button', { name: 'Release sibling hold…' }));
       await fill(/MANDATORY AUDIT REASON/, '  siblings verified by passport scan  ');
       fireEvent.click(screen.getByRole('button', { name: 'Review payload →' }));
@@ -218,6 +221,7 @@ const CASES: readonly Case[] = [
       m === 'POST' && p.endsWith('/pii-redact') ? Response.json({ order_id: ORDER, redacted: 1 }) : undefined,
     open: async () => {
       fireEvent.input(await screen.findByLabelText('ORDER ID'), { target: { value: ORDER } });
+      fireEvent.input(screen.getByLabelText(/RETYPE THE LAST 4/), { target: { value: ORDER.slice(-4) } });
       fireEvent.click(screen.getByRole('button', { name: 'Redact order PII…' }));
       await fill(/MANDATORY AUDIT REASON/, 'erasure request');
       fireEvent.click(screen.getByRole('button', { name: 'Review payload →' }));
@@ -405,5 +409,24 @@ describe('M-11: price refusals are matched by the server’s stable codes, both 
     const serverCodes = [...block.matchAll(/^\s{2}([A-Z][A-Z0-9_]+):/gm)].map((m) => m[1]).sort();
     expect(serverCodes.length).toBeGreaterThan(5);
     expect(Object.keys(BY_PRICING_CODE).sort()).toEqual(serverCodes);
+  });
+});
+
+describe('R5a cycle-3 batch', () => {
+  it('M-10 interim: an order action stays disabled until the last 4 characters of the typed id are typed again (control: a wrong tail keeps it disabled)', async () => {
+    stubApi({ role: 'SUPER_ADMIN', capabilities: ['ORDER_PII_REDACT'] }, () => undefined);
+    mount('/m6/orders');
+    fireEvent.input(await screen.findByLabelText('ORDER ID'), { target: { value: ORDER } });
+    const redact = screen.getByRole<HTMLButtonElement>('button', { name: 'Redact order PII…' });
+    expect(redact.disabled).toBe(true);
+    fireEvent.input(screen.getByLabelText(/RETYPE THE LAST 4/), { target: { value: '0000' } });
+    expect(redact.disabled).toBe(true);
+    fireEvent.input(screen.getByLabelText(/RETYPE THE LAST 4/), { target: { value: ORDER.slice(-4) } });
+    expect(redact.disabled).toBe(false);
+  });
+
+  it('the experiment change stays disabled until the auto-halt exists (coordinator ruling)', async () => {
+    const { EXPERIMENT_PATCH_TAKES_REASON } = await import('../src/modules/m8/Observatory');
+    expect(EXPERIMENT_PATCH_TAKES_REASON).toBe(false);
   });
 });

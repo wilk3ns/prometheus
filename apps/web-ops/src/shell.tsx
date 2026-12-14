@@ -184,7 +184,8 @@ function Cockpit() {
                           : // the mockup's open-P1 badge: no route counts P1 friction pins yet, so the slot says so (R5a H-3)
                             {
                               text: '— P1',
-                              tone: 'crimson',
+                              // R5a: a figure that is not measured carries no alarm colour
+                              tone: 'ink',
                               title: 'Open P1 friction pins: not measured yet',
                             }
                       }

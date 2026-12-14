@@ -411,6 +411,31 @@ describe('the build renders every drawn label (R5a H-3R)', () => {
   });
 });
 
+describe('R5a cycle-3 batch: units and inert slots said in place', () => {
+  it('M-12 actor-days, M-13 target marker, N-11 inert hint, N-12 title slot, N-13 drawn textarea, the neutral P1 badge', async () => {
+    stubApi();
+    mount('/m8');
+    const row = (await screen.findByText('Landed >10s (AET ≥15s)')).closest('.wf-row') as HTMLElement;
+    expect(row.textContent).toContain('n=10 actor-days');
+    expect(row.querySelector('.wf-target-marker')).not.toBeNull();
+    expect(row.textContent).toContain('target: not measured');
+    expect(screen.getByText('Click bar → M7').getAttribute('aria-disabled')).toBe('true');
+    expect((await screen.findByTestId('exp-title')).textContent).toBe('TITLE NOT MEASURED');
+    const rail = screen.getByRole('complementary', { name: 'Backoffice Modules' });
+    const p1 = [...rail.querySelectorAll('.rail-badge')].find((b) => b.textContent === '— P1');
+    expect(p1?.classList.contains('rail-badge--ink')).toBe(true);
+    expect(p1?.classList.contains('rail-badge--crimson')).toBe(false);
+    fireEvent.click(row);
+    expect((await screen.findByText('VELOCITY (p50 / p90)')).closest('dialog')?.textContent).toContain(
+      'actor-days',
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Change / Stop…' }));
+    const area = await screen.findByLabelText('MANDATORY AUDIT JUSTIFICATION (MIN 12 CHARS)');
+    expect(area.classList.contains('whisper-textarea')).toBe(true);
+    expect(area.getAttribute('placeholder')).toMatch(/^e\.g\., 98\.4% confidence/);
+  });
+});
+
 /** HTML text of the mockup with its entities decoded (the subset it uses). */
 function decode(html: string): string {
   const named: Record<string, string> = {

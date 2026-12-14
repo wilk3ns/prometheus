@@ -33,7 +33,11 @@ export function Orders() {
   const action = useDialogSubject<{ readonly order: string; readonly kind: OrderAction }>();
   const [last, setLast] = useState<ManualRefundResult | null>(null);
   const orderId = orderText.trim().toLowerCase();
+  const [tail, setTail] = useState('');
   const valid = isUuid(orderId);
+  // R5a/R6 M-10 interim guard (until the builder's order read, C-12, shows the order itself): an action on a TYPED order id needs its last
+  // four characters typed again, so an id pasted from the wrong ticket is caught before anything is reviewed
+  const confirmed = valid && tail.trim().toLowerCase() === orderId.slice(-4);
   const orderError = touched && !valid ? 'An order id is a UUID (8-4-4-4-12 hexadecimal).' : null;
   const offers: readonly {
     readonly kind: OrderAction;
@@ -85,6 +89,17 @@ export function Orders() {
             {...describedBy('orderId', orderError)}
           />
         </Field>
+        <Field id="orderTail" label="RETYPE THE LAST 4 CHARACTERS OF THE ORDER ID">
+          <input
+            id="orderTail"
+            class={`filter-select ${styles.input}`}
+            autoComplete="off"
+            spellcheck={false}
+            maxLength={4}
+            value={tail}
+            onInput={(e) => setTail(e.currentTarget.value)}
+          />
+        </Field>
         <div class="form-field">
           <span class="mono form-label">ORDER LOOKUP</span>
           <span class="slab-hint">
@@ -106,7 +121,7 @@ export function Orders() {
                     <button
                       type="button"
                       class="btn-neutral btn-xs"
-                      disabled={!valid}
+                      disabled={!confirmed}
                       onClick={() => action.show({ order: orderId, kind: o.kind })}
                     >
                       {o.label}

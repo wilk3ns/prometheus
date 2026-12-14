@@ -250,6 +250,7 @@ describe('order actions', () => {
     const request = await screen.findByRole<HTMLButtonElement>('button', { name: 'Request refund…' });
     expect(request.disabled).toBe(true); // control: no order id yet
     fireEvent.input(screen.getByLabelText('ORDER ID'), { target: { value: ORDER } });
+    fireEvent.input(screen.getByLabelText(/RETYPE THE LAST 4/), { target: { value: ORDER.slice(-4) } });
     fireEvent.click(request);
     fireEvent.input(await screen.findByLabelText('AMOUNT (EUR)'), { target: { value: '1000.01' } });
     fireEvent.change(screen.getByLabelText('REASON CODE'), { target: { value: 'DUPLICATE_CHARGE' } });

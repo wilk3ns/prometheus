@@ -151,7 +151,13 @@ export function LookingGlass() {
                 </span>
               </div>
             </div>
-            <p class="slab-hint">
+            {/* the drawn words, presented as inert: no cell is measured to click (pending founder ruling) */}
+            <p
+              class="slab-hint"
+              aria-disabled="true"
+              title="Inert: the cells are not measured yet"
+              data-testid="inert-hint"
+            >
               Click any cell to cross-filter Cluster Triage Cards &amp; Live Stream (`150ms`). Click again to
               clear.
             </p>
