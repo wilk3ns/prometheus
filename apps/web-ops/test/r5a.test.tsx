@@ -215,7 +215,7 @@ describe('H-1 / H-4: the experiment modal', () => {
 });
 
 describe('H-3: the mockup cells keep their labels; unserved figures say so', () => {
-  it('Zone 1 is the mockup five, two of them without a span', () => {
+  it('Zone 1 is the mockup five, three of them without a span (step 6 is not measured)', () => {
     expect(PULSE_CELLS.map((c) => c.label)).toEqual([
       'ENGAGED LANDING → CALL',
       'CALL COMPLETION',
@@ -224,6 +224,7 @@ describe('H-3: the mockup cells keep their labels; unserved figures say so', () 
       'MEDIAN TIME-TO-SUBMIT',
     ]);
     expect(PULSE_CELLS.filter((c) => c.span === null).map((c) => c.label)).toEqual([
+      'MATCH → CART',
       'PARENT OPEN → PAY',
       'MEDIAN TIME-TO-SUBMIT',
     ]);

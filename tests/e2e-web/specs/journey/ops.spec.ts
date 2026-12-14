@@ -171,7 +171,9 @@ for (const role of Object.keys(ROLES) as Role[]) {
     await page.getByRole('link', { name: /Experience Looking Glass/ }).click();
     await expect(page.getByRole('heading', { level: 1, name: 'Experience Looking Glass' })).toBeVisible();
     const full = role === 'SUPER_ADMIN' || role === 'OPS_MANAGER';
-    await expect(page.locator('.meta-pill').first()).toContainText(full ? 'FULL' : 'K5');
+    // the drawn head pill (R5a H-3R); the role's disclosure shows as the stream or its restriction
+    await expect(page.getByTestId('m7-head-pill')).toContainText('ZERO AUDIO DEFAULT');
+    await expect(page.getByTestId('pre-breakers')).toContainText('Pre-CB-04 not measured');
     if (full) await expect(page.locator('#m7TriageList')).toBeVisible();
     else await expect(page.getByTestId('restricted')).toBeVisible();
     await expect(page.getByTestId('health-not-measured')).toHaveCount(4);
@@ -246,7 +248,7 @@ test('SUPER_ADMIN: the experiment audit modal (justification, change held), keyb
   const firstRow = page.locator('#waterfallList .wf-row').first();
   await firstRow.focus();
   await page.keyboard.press('Enter');
-  const drawer = page.getByRole('dialog', { name: 'Landed >10s (engaged)' });
+  const drawer = page.getByRole('dialog', { name: 'Landed >10s (AET ≥15s)' });
   await expect(drawer).toBeVisible();
   await expect(page.getByRole('button', { name: 'Close drawer (Escape)' })).toBeFocused();
   await axe(page);

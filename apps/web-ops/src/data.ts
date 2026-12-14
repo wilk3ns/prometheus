@@ -48,19 +48,6 @@ export interface WaterfallAnswer extends WindowAnswer {
   readonly cells: readonly WaterfallCell[];
 }
 
-export interface DualBuyerCell {
-  readonly day: string;
-  readonly paid_by_role: string;
-  readonly suppressed: boolean;
-  readonly paid_orders: number | null;
-  readonly gross_eur_cents: number | null;
-}
-
-export interface DualBuyerAnswer extends WindowAnswer {
-  readonly view: 'dual-buyer';
-  readonly cells: readonly DualBuyerCell[];
-}
-
 export interface Killer {
   readonly from_step: number;
   readonly to_step: number;
@@ -85,21 +72,6 @@ export interface Experiment {
   readonly created_at: string;
   readonly started_at: string | null;
   readonly stopped_at: string | null;
-}
-
-export interface FeedbackCell {
-  readonly day: string;
-  readonly subject_type: string;
-  readonly surface_code: string;
-  readonly suppressed: boolean;
-  readonly respondents: number | null;
-  readonly up_count: number | null;
-  readonly down_count: number | null;
-  readonly neutral_count: number | null;
-}
-
-export interface LookingGlassOverview extends WindowAnswer {
-  readonly cells: readonly FeedbackCell[];
 }
 
 export interface FeedbackEvent {
@@ -134,17 +106,6 @@ export interface ReplayAnswer {
   }[];
 }
 
-/** `GET /breakers`: FULL and WIKI_METRICS roles read `state`, STATUS_ONLY roles read `status` (domain/scopes.ts projectBreakers). */
-export interface BreakerRow {
-  readonly breaker_id: string;
-  readonly state?: 'GREEN' | 'YELLOW' | 'RED';
-  readonly status?: 'GREEN' | 'DEGRADED' | 'DOWN';
-}
-
-export interface BreakersAnswer {
-  readonly breakers: readonly BreakerRow[];
-}
-
 export const meQuery = queryOptions({
   queryKey: ['me'] as const,
   queryFn: ({ signal }) => api.get<MeView>(apiPath`/api/v1/admin/me`, { signal }),
@@ -156,13 +117,6 @@ export const waterfallQuery = (days: number) =>
     queryKey: ['observatory', 'waterfall', days] as const,
     queryFn: ({ signal }) =>
       api.get<WaterfallAnswer>(apiPath`/api/v1/admin/observatory/waterfall?days=${days}`, { signal }),
-  });
-
-export const dualBuyerQuery = (days: number) =>
-  queryOptions({
-    queryKey: ['observatory', 'dual-buyer', days] as const,
-    queryFn: ({ signal }) =>
-      api.get<DualBuyerAnswer>(apiPath`/api/v1/admin/observatory/dual-buyer?days=${days}`, { signal }),
   });
 
 export const killersQuery = (days: number) =>
@@ -179,13 +133,6 @@ export const experimentsQuery = queryOptions({
       signal,
     }),
 });
-
-export const lookingGlassOverviewQuery = (days: number) =>
-  queryOptions({
-    queryKey: ['looking-glass', 'overview', days] as const,
-    queryFn: ({ signal }) =>
-      api.get<LookingGlassOverview>(apiPath`/api/v1/admin/looking-glass/overview?days=${days}`, { signal }),
-  });
 
 export const STREAM_PAGE = 50;
 export type StreamCursor = StreamAnswer['next_before'];
@@ -221,8 +168,3 @@ export const replayQuery = (eventId: string) =>
     queryFn: ({ signal }) =>
       api.get<ReplayAnswer>(apiPath`/api/v1/admin/looking-glass/events/${eventId}/replay`, { signal }),
   });
-
-export const breakersQuery = queryOptions({
-  queryKey: ['breakers'] as const,
-  queryFn: ({ signal }) => api.get<BreakersAnswer>(apiPath`/api/v1/admin/breakers`, { signal }),
-});

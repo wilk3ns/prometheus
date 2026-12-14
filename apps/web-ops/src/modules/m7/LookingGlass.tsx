@@ -1,54 +1,46 @@
 import { apiPath } from '@prometheus/api-client';
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/preact-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/preact-query';
 import { useNavigate } from '@tanstack/react-router';
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { api } from '../../api';
 import { useMe } from '../../caps';
-import {
-  breakersQuery,
-  lookingGlassOverviewQuery,
-  replayQuery,
-  streamPagesQuery,
-  type BreakerRow,
-  type FeedbackEvent,
-} from '../../data';
+import { replayQuery, streamPagesQuery, type FeedbackEvent } from '../../data';
 import { showToast } from '../../toast';
+import { ConfirmModal, useDialogSubject } from '../../ui/actions';
 import { Drawer } from '../../ui/overlays';
 import { RedactModal } from './RedactModal';
-import { Loading, Note, ProblemNote } from '../../ui/states';
-import { STEP_OF_SUBJECT, m7Cell, m7Cohort, m8Highlight } from '../state';
+import { Loading, NotMeasured, Note, ProblemNote } from '../../ui/states';
+import { STEP_OF_SUBJECT, m7Cohort, m8Highlight } from '../state';
 import { stepNum } from '../m8/model';
-import { LOOP_NOTE_CODES, heatTone, heatmap, offsetStamp, subjectLabel } from './model';
+import { LOOP_NOTE_CODES, offsetStamp } from './model';
 
-const LG_WINDOW_DAYS = 30;
+/** docs/11 L229 / mockup `.m7-cb-cell`: three LEADING indicators that warn before a breaker trips. No route computes one (C-17). */
+export const PRE_BREAKERS = ['Pre-CB-01', 'Pre-CB-04', 'Pre-CB-06'] as const;
 
-function breakerPill(b: BreakerRow): { readonly tone: string; readonly mark: string } {
-  const s = b.state ?? b.status;
-  if (s === 'GREEN') return { tone: 'emerald', mark: '✓' };
-  if (s === 'YELLOW' || s === 'DEGRADED') return { tone: 'amber', mark: '⚑' };
-  return { tone: 'crimson', mark: '✕' };
-}
+/** The drawn heatmap (mockup HEATMAP_ROWS / HEATMAP_AXES, docs/11 L230): six AI stages by five signal axes. */
+export const HEATMAP_STAGES = [
+  'S1 Voice / Chat Intake',
+  'S2 Match & Triage',
+  'S4 Deep Wiki & Citations',
+  'S5 VLM Document Vault',
+  'S6 Chrome Co-Pilot',
+  'S7 AI Counselor & Inbox',
+] as const;
+export const HEATMAP_AXES = ['Accuracy', 'AZ/RU Lang', 'Latency', 'UX Clarity', 'Trust/Legal'] as const;
 
 /**
- * Module 7 — Experience Looking Glass (docs/08 Module 7, docs/11), PORT of mockup `#viewModule7` on the ops-api: the health strip and the
- * friction heatmap from `GET /looking-glass/overview` (k>=5 unless the role reads FULL), the leading breakers from `GET /breakers`, the
- * triage stream and the replay drawer from `GET /looking-glass/stream` and `/events/:id/replay` (FULL roles only, lock L8), and the loop
- * actions: escalate, close the loop, redact a comment (WebAuthn step-up).
+ * Module 7 — Experience Looking Glass (docs/08 Module 7, docs/11), PORT of mockup `#viewModule7` on the ops-api. The health strip (four KPI
+ * cells and the three leading Pre-CB indicators) and the 6 x 5 friction heatmap are drawn as the mockup draws them and say "not measured":
+ * no route serves those measures (C-5, C-17). The triage stream and the replay drawer come from `GET /looking-glass/stream` and
+ * `/events/:id/replay` (FULL roles only, lock L8), with the loop actions: escalate, close the loop, redact a comment (WebAuthn step-up).
  */
 export function LookingGlass() {
   const { caps } = useMe();
   const navigate = useNavigate();
-  const overview = useQuery(lookingGlassOverviewQuery(LG_WINDOW_DAYS));
-  const breakers = useQuery({ ...breakersQuery, enabled: caps.has('TELEMETRY_READ') });
   const cohort = m7Cohort.value;
-  const cell = m7Cell.value;
   const canStream = caps.has('LG_FULL_READ');
   const canM8 = caps.has('OBS_CORE_READ');
-  const subject = cell?.subject ?? cohort?.subject ?? null;
-  const map = useMemo(
-    () => (overview.data === undefined ? undefined : heatmap(overview.data.cells)),
-    [overview.data],
-  );
+  const subject = cohort?.subject ?? null;
   const [replayOpen, setReplayOpen] = useState(false);
   const [replayId, setReplayId] = useState<string | null>(null);
 
@@ -88,9 +80,9 @@ export function LookingGlass() {
             <h1 class="module-title">Experience Looking Glass</h1>
           </div>
           <div class="module-head-meta">
-            <span class="meta-pill mono">
-              SCRUBBED-ONLY &middot; {overview.data?.disclosure ?? '…'} &middot; k&ge;
-              {overview.data?.k_min ?? 5} &middot; {LG_WINDOW_DAYS}D
+            {/* as drawn (H-3R): the monthly cost is not served, so its value says so */}
+            <span class="meta-pill mono" data-testid="m7-head-pill">
+              SCRUBBED-ONLY &middot; ZERO AUDIO DEFAULT &middot; $/mo NOT MEASURED
             </span>
             {canM8 ? (
               <button
@@ -107,61 +99,41 @@ export function LookingGlass() {
         </div>
 
         <section class="pulse-slab m7-health-slab" aria-label="AI Health and Sentiment Strip">
-          {overview.isPending ? (
-            <Loading what="the feedback health strip" />
-          ) : overview.isError ? (
-            <ProblemNote error={overview.error} onRetry={() => void overview.refetch()} />
-          ) : (
-            <div class="m7-health-grid">
-              {/* the mockup's four instrument cells (docs/11 L229): no route serves any of them yet, so each says so in its place (R5a H-3) */}
-              {[
-                'AI TRUST INDEX',
-                'OPEN P1 FRICTION PINS',
-                'VLM INLINE EDIT RATE',
-                'FRICTION-CORRELATED LATENCY',
-              ].map((label) => (
-                <div key={label} class="pulse-cell" data-testid="health-not-measured">
-                  <div class="pulse-label mono">{label}</div>
-                  <div class="pulse-val-row">
-                    <span class="pulse-val mono">—</span>
-                    <span class="delta-chip delta-chip--neutral mono">NOT MEASURED</span>
-                  </div>
-                </div>
-              ))}
-              <div class="pulse-cell m7-cb-cell">
-                <div class="pulse-label mono">LEADING CIRCUIT BREAKERS</div>
-                <div class="cb-badges-row">
-                  {!caps.has('TELEMETRY_READ') ? (
-                    <span class="semantic-pill semantic-pill--neutral mono">not in this role</span>
-                  ) : breakers.isPending ? (
-                    <span class="semantic-pill semantic-pill--neutral mono">loading…</span>
-                  ) : breakers.isError ? (
-                    <span class="semantic-pill semantic-pill--neutral mono">unavailable</span>
-                  ) : breakers.data.breakers.length === 0 ? (
-                    <span class="semantic-pill semantic-pill--neutral mono">none evaluated</span>
-                  ) : (
-                    breakers.data.breakers.map((b) => {
-                      const p = breakerPill(b);
-                      return (
-                        <span key={b.breaker_id} class={`semantic-pill semantic-pill--${p.tone} mono`}>
-                          {b.breaker_id} {p.mark}
-                        </span>
-                      );
-                    })
-                  )}
+          <div class="m7-health-grid">
+            {/* the mockup's four instrument cells (docs/11 L229): no route serves any of them yet, so each says so in its place (R5a H-3) */}
+            {[
+              'AI TRUST INDEX',
+              'OPEN P1 FRICTION PINS',
+              'VLM INLINE EDIT RATE',
+              'FRICTION-CORRELATED LATENCY',
+            ].map((label) => (
+              <div key={label} class="pulse-cell" data-testid="health-not-measured">
+                <div class="pulse-label mono">{label}</div>
+                <div class="pulse-val-row">
+                  <span class="pulse-val mono">—</span>
+                  <span class="delta-chip delta-chip--neutral mono">NOT MEASURED</span>
                 </div>
               </div>
+            ))}
+            <div class="pulse-cell m7-cb-cell">
+              <div class="pulse-label mono">LEADING CIRCUIT BREAKERS</div>
+              {/* the leading (pre-trip) indicators; the live breaker states are Module 2's board, never this cell (R5a H-3R) */}
+              <div class="cb-badges-row" data-testid="pre-breakers">
+                {PRE_BREAKERS.map((b) => (
+                  <span key={b} class="semantic-pill semantic-pill--neutral mono">
+                    {b} not measured
+                  </span>
+                ))}
+              </div>
             </div>
-          )}
+          </div>
         </section>
 
         <section class="m7-split-grid" aria-label="Friction Heatmap and Triage Stream">
           <article class="editorial-slab">
             <div class="slab-header slab-header--compact">
               <div>
-                <div class="slab-kicker mono">
-                  ZONE 02 &middot; AI SUBJECTS &times; SURFACES &middot; NEGATIVE SHARE
-                </div>
+                <div class="slab-kicker mono">ZONE 02 &middot; 6 AI STAGES &times; 5 SIGNAL AXES</div>
                 <h2 class="slab-title">Per-Stage Friction Heatmap</h2>
               </div>
               <div class="heatmap-legend mono">
@@ -180,85 +152,40 @@ export function LookingGlass() {
               </div>
             </div>
             <p class="slab-hint">
-              Click any cell to cross-filter the Triage Queue by that subject and surface. Click again to
+              Click any cell to cross-filter Cluster Triage Cards &amp; Live Stream (`150ms`). Click again to
               clear.
             </p>
-            {map === undefined ? (
-              overview.isError ? null : (
-                <Loading what="the heatmap" />
-              )
-            ) : map.subjects.length === 0 ? (
-              <Note>No feedback answered in the last {LG_WINDOW_DAYS} days.</Note>
-            ) : (
-              <div class="heatmap-scroll">
-                <table class="heatmap-table" id="m7HeatmapTable">
-                  <thead>
-                    <tr>
-                      <th>AI Subject</th>
-                      {map.surfaces.map((s) => (
-                        <th key={s}>{s}</th>
+            {/* the stage × signal-axis friction rates are not served (the overview counts subject × surface sentiment, a different measure): every cell says so (H-3R, C-5) */}
+            <div class="heatmap-scroll">
+              <table class="heatmap-table" id="m7HeatmapTable" data-testid="heatmap">
+                <thead>
+                  <tr>
+                    <th>AI Stage</th>
+                    {HEATMAP_AXES.map((a) => (
+                      <th key={a}>{a}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {HEATMAP_STAGES.map((stage) => (
+                    <tr key={stage}>
+                      <td class="heatmap-stage-cell">{stage}</td>
+                      {HEATMAP_AXES.map((a) => (
+                        <td key={a} class="cohort-cell--masked" title={`${stage} × ${a}: not measured`}>
+                          not measured
+                        </td>
                       ))}
                     </tr>
-                  </thead>
-                  <tbody>
-                    {map.subjects.map((sub) => (
-                      <tr key={sub}>
-                        <td class="heatmap-stage-cell">{subjectLabel(sub)}</td>
-                        {map.surfaces.map((surface) => {
-                          const c = map.cell(sub, surface);
-                          if (c === undefined)
-                            return (
-                              <td key={surface} class="muted-xs">
-                                —
-                              </td>
-                            );
-                          const selected = cell !== null && cell.subject === sub && cell.surface === surface;
-                          const label = `${subjectLabel(sub)} × ${surface}`;
-                          return (
-                            <td key={surface}>
-                              <button
-                                type="button"
-                                class={`hm-cell-btn${c.negativePct === null ? '' : heatTone(c.negativePct)}${selected ? ' is-selected' : ''}`}
-                                aria-pressed={selected}
-                                aria-label={`${label}: ${c.negativePct === null ? 'suppressed (k<5)' : `${c.negativePct.toFixed(1)}% negative`}`}
-                                onClick={() => {
-                                  m7Cell.value = selected ? null : { subject: sub, surface, label };
-                                }}
-                              >
-                                {c.negativePct === null ? 'k<5' : `${c.negativePct.toFixed(1)}%`}
-                              </button>
-                            </td>
-                          );
-                        })}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-            {cell === null ? null : (
-              <div class="heatmap-active-bar" id="heatmapActiveBar">
-                <span class="mono" id="heatmapActiveLabel">
-                  Active Heatmap Filter: {cell.label}
-                </span>
-                <button
-                  type="button"
-                  class="link-btn mono"
-                  id="clearHeatmapFilterBtn"
-                  onClick={() => {
-                    m7Cell.value = null;
-                  }}
-                >
-                  Clear cell filter &times;
-                </button>
-              </div>
-            )}
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </article>
 
           <article class="editorial-slab m7-stream-slab">
             <div class="slab-header slab-header--compact">
               <div>
-                <div class="slab-kicker mono">ZONE 03 &middot; LIVE FEEDBACK STREAM (FULL ROLES)</div>
+                <div class="slab-kicker mono">ZONE 03 &middot; SQL-VERIFIED CLUSTERS &amp; LIVE STREAM</div>
                 <h2 class="slab-title">Triage Queue</h2>
               </div>
               {canStream ? (
@@ -294,7 +221,6 @@ export function LookingGlass() {
             {canStream ? (
               <TriageStream
                 subject={subject}
-                surface={cell?.surface ?? null}
                 canM8={canM8}
                 onReplay={(id) => {
                   setReplayId(id);
@@ -305,7 +231,7 @@ export function LookingGlass() {
             ) : (
               <Note testId="restricted">
                 The event stream names applicants and shows their comments: it is open to roles with full
-                Looking Glass access only (lock L8). The aggregates on this page are k&ge;5.
+                Looking Glass access only (lock L8).
               </Note>
             )}
           </article>
@@ -325,13 +251,11 @@ export function LookingGlass() {
 
 function TriageStream({
   subject,
-  surface,
   canM8,
   onReplay,
   onFunnel,
 }: {
   readonly subject: string | null;
-  readonly surface: string | null;
   readonly canM8: boolean;
   readonly onReplay: (id: string) => void;
   readonly onFunnel: (step: number) => void;
@@ -340,16 +264,16 @@ function TriageStream({
   if (stream.isPending) return <Loading what="the feedback stream" />;
   if (stream.isError) return <ProblemNote error={stream.error} onRetry={() => void stream.refetch()} />;
   const all = stream.data.pages.flatMap((p) => p.events);
-  const shown = surface === null ? all : all.filter((e) => e.surface_code === surface);
+  const shown = all;
   return (
     <>
       <div class="triage-count-line mono" id="m7StreamCount" aria-live="polite">
-        Showing {shown.length} of {all.length} loaded items
+        Showing {shown.length} of {all.length} items
       </div>
       <div class="triage-list" id="m7TriageList">
         {shown.length === 0 ? (
           <div class="triage-empty">
-            No feedback event matches the current cell/cohort filter. Clear a filter to see more.
+            No friction items match the current cell/cohort filter. Clear filter.
           </div>
         ) : (
           shown.map((e) => (
@@ -390,24 +314,17 @@ function TriageCard({
         <div class="triage-meta-left">
           {/* the server assigns a feedback event no severity: the only dot drawn is the loop the server closed (R5a H-3) */}
           {resolved ? <span class="sev-dot sev-dot--resolved" aria-hidden="true" /> : null}
+          {/* the drawn pill is the severity (P1/P2): the server assigns a feedback event none (H-3R) */}
           {resolved ? (
             <span class="semantic-pill semantic-pill--emerald mono">RESOLVED ✓</span>
           ) : (
-            <span
-              class={`semantic-pill semantic-pill--${event.sentiment === 'DOWN' ? 'crimson' : event.sentiment === 'NEUTRAL' ? 'amber' : 'emerald'} mono`}
-            >
-              {event.sentiment === 'DOWN'
-                ? 'NEGATIVE'
-                : event.sentiment === 'NEUTRAL'
-                  ? 'NEUTRAL'
-                  : 'POSITIVE'}
-            </span>
+            <span class="semantic-pill semantic-pill--neutral mono">SEVERITY NOT MEASURED</span>
           )}
           <span class="semantic-pill semantic-pill--neutral mono">
             {event.subject_type} &middot; {event.surface_code}
           </span>
         </div>
-        <span class="mono muted-xs">{event.created_at.slice(0, 16).replace('T', ' ')}</span>
+        <span class="mono muted-xs">— paid affected (not measured)</span>
       </div>
       <h3 class="triage-title">
         {event.reason_codes.length === 0 ? 'No reason code given' : event.reason_codes.join(' · ')}
@@ -446,39 +363,15 @@ function ReplayDrawer({
 }) {
   const queryClient = useQueryClient();
   const replay = useQuery({ ...replayQuery(eventId ?? ''), enabled: eventId !== null });
-  const [note, setNote] = useState<string>(LOOP_NOTE_CODES[0]);
   const [redactOpen, setRedactOpen] = useState(false);
+  const loop = useDialogSubject<string>();
   const refresh = async () => {
     await queryClient.invalidateQueries({ queryKey: ['looking-glass'] });
   };
-  const escalate = useMutation({
-    mutationFn: (id: string) => api.post(apiPath`/api/v1/admin/looking-glass/events/${id}/escalate`, {}),
-    onSuccess: async () => {
-      await refresh();
-      showToast(
-        'ESCALATED (admin_audit_log)',
-        'A P1 ticket is open in the Discrepancy Inbox for this feedback event.',
-      );
-    },
-  });
-  const resolve = useMutation({
-    mutationFn: (id: string) =>
-      api.post(apiPath`/api/v1/admin/looking-glass/events/${id}/resolve-loop`, { note_code: note }),
-    onSuccess: async () => {
-      await refresh();
-      onClose();
-      showToast('LOOP CLOSED (admin_audit_log)', `Marked fixed with ${note}.`);
-    },
-  });
-  const { reset: resetEscalate } = escalate;
-  const { reset: resetResolve } = resolve;
-  // R5a H-1: a choice, an open modal or an answer of one event never carries over to the next event the drawer shows
+  // R5a H-1: an open modal of one event never carries over to the next event the drawer shows
   useEffect(() => {
-    setNote(LOOP_NOTE_CODES[0]);
     setRedactOpen(false);
-    resetEscalate();
-    resetResolve();
-  }, [eventId, resetEscalate, resetResolve]);
+  }, [eventId]);
   const ev = replay.data?.event;
   const resolved = ev?.loop_resolved_at !== null && ev?.loop_resolved_at !== undefined;
   const redactable = ev !== undefined && ev.comment !== null && ev.comment !== '[REMOVED]';
@@ -503,7 +396,7 @@ function ReplayDrawer({
         kicker={
           ev === undefined
             ? 'FEEDBACK EVENT REPLAY'
-            : `${ev.id.slice(0, 8)} · ${ev.subject_type} · ${ev.surface_code}`
+            : `${ev.id.slice(0, 8)} · ${ev.subject_type} · PAID AFFECTED NOT MEASURED`
         }
         title={
           ev === undefined
@@ -520,6 +413,14 @@ function ReplayDrawer({
                   type="button"
                   class="btn-neutral btn-xs"
                   disabled
+                  title="Not available yet: the replay names no Wiki rule"
+                >
+                  Open Wiki Rule
+                </button>
+                <button
+                  type="button"
+                  class="btn-neutral btn-xs"
+                  disabled
                   title="Not available yet: the ops-api has no eval-case export"
                 >
                   Export Eval Case
@@ -529,46 +430,13 @@ function ReplayDrawer({
                     Redact Comment…
                   </button>
                 ) : null}
-                {canLoop && !resolved ? (
-                  <button
-                    type="button"
-                    class="btn-neutral btn-xs"
-                    disabled={escalate.isPending}
-                    onClick={() => escalate.mutate(ev.id)}
-                  >
-                    {escalate.isPending ? 'Escalating…' : 'Escalate (P1)'}
-                  </button>
-                ) : null}
               </div>
               {resolved ? (
                 <span class="semantic-pill semantic-pill--emerald mono">RESOLVED &middot; LOOP CLOSED ✓</span>
               ) : canLoop ? (
-                <div class="drawer-footer-left">
-                  <label class="mono muted-xs" for="loopNote">
-                    NOTE
-                  </label>
-                  <select
-                    id="loopNote"
-                    class="filter-select"
-                    value={note}
-                    onChange={(e) => setNote(e.currentTarget.value)}
-                  >
-                    {LOOP_NOTE_CODES.map((c) => (
-                      <option key={c} value={c}>
-                        {c}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    class="btn-ember"
-                    data-cta="primary"
-                    disabled={resolve.isPending}
-                    onClick={() => resolve.mutate(ev.id)}
-                  >
-                    {resolve.isPending ? 'Closing…' : 'Mark Fixed →'}
-                  </button>
-                </div>
+                <button type="button" class="btn-ember" data-cta="primary" onClick={() => loop.show(ev.id)}>
+                  Escalate / Mark Fixed &rarr;
+                </button>
               ) : null}
             </>
           )
@@ -583,6 +451,7 @@ function ReplayDrawer({
             {replay.data.event.comment === null ? null : (
               <div class="triage-quote">&ldquo;{replay.data.event.comment}&rdquo;</div>
             )}
+            <NotMeasured what="The replay artifact (voice transcript, document crop, co-pilot fields or Wiki diff)" />
             <div class="vlm-doc-preview">
               <div class="sub-block-head">
                 <span class="mono muted-xs">EVENT PROVENANCE &middot; SCRUBBED &middot; ZERO RAW VAULT</span>
@@ -594,7 +463,10 @@ function ReplayDrawer({
             </div>
             <details class="trail-details">
               <summary class="mono">
-                <span>Pre-Friction Behavior Trail ({replay.data.signals.length} structural events)</span>
+                <span>
+                  Pre-Friction Behavior Trail (Module 8 &middot; {replay.data.signals.length} structural
+                  events)
+                </span>
                 <span>Toggle &#9662;</span>
               </summary>
               <div class="trail-events-list">
@@ -613,11 +485,28 @@ function ReplayDrawer({
                 )}
               </div>
             </details>
-            {escalate.isError ? <ProblemNote error={escalate.error} /> : null}
-            {resolve.isError ? <ProblemNote error={resolve.error} /> : null}
           </>
         )}
       </Drawer>
+      {loop.subject === null ? null : (
+        <LoopModal
+          key={loop.key}
+          open={loop.open}
+          eventId={loop.subject}
+          onClose={loop.hide}
+          onDone={async (move, note) => {
+            loop.hide();
+            await refresh();
+            if (move === 'resolve') onClose();
+            showToast(
+              move === 'escalate' ? 'ESCALATED (admin_audit_log)' : 'LOOP CLOSED (admin_audit_log)',
+              move === 'escalate'
+                ? 'A P1 ticket is open in the Discrepancy Inbox for this feedback event.'
+                : `Marked fixed with ${note}.`,
+            );
+          }}
+        />
+      )}
       {ev === undefined ? null : (
         <RedactModal
           key={ev.id}
@@ -635,5 +524,88 @@ function ReplayDrawer({
         />
       )}
     </>
+  );
+}
+
+type LoopMove = 'escalate' | 'resolve';
+
+/** docs/11 "Escalate / Mark Fixed →": one confirmed decision, either a P1 escalation or the loop closed with a note CODE. */
+function LoopModal({
+  open,
+  eventId,
+  onClose,
+  onDone,
+}: {
+  readonly open: boolean;
+  readonly eventId: string;
+  readonly onClose: () => void;
+  readonly onDone: (move: LoopMove, note: string) => Promise<void>;
+}) {
+  const [move, setMove] = useState<LoopMove | null>(null);
+  const [note, setNote] = useState<string>(LOOP_NOTE_CODES[0]);
+  return (
+    <ConfirmModal
+      open={open}
+      onClose={onClose}
+      kicker="AUDIT-LOGGED · LOOKING GLASS LOOP"
+      title="Escalate / Mark Fixed"
+      confirmLabel={move === 'resolve' ? 'Mark fixed →' : 'Escalate →'}
+      ready={move !== null}
+      run={(key) =>
+        move === 'resolve'
+          ? api.post(
+              apiPath`/api/v1/admin/looking-glass/events/${eventId}/resolve-loop`,
+              { note_code: note },
+              { idempotencyKey: key },
+            )
+          : api.post(
+              apiPath`/api/v1/admin/looking-glass/events/${eventId}/escalate`,
+              {},
+              { idempotencyKey: key },
+            )
+      }
+      onDone={() => onDone(move ?? 'escalate', note)}
+    >
+      <fieldset class="form-field">
+        <legend class="mono form-label">DECISION</legend>
+        <label>
+          <input
+            type="radio"
+            name="loopMove"
+            checked={move === 'escalate'}
+            onChange={() => setMove('escalate')}
+          />{' '}
+          Escalate: open a P1 ticket in the Discrepancy Inbox
+        </label>
+        <label>
+          <input
+            type="radio"
+            name="loopMove"
+            checked={move === 'resolve'}
+            onChange={() => setMove('resolve')}
+          />{' '}
+          Mark fixed: close the loop with a note code (written to admin_audit_log)
+        </label>
+      </fieldset>
+      {move === 'resolve' ? (
+        <div class="form-field">
+          <label class="mono form-label" for="loopNote">
+            NOTE CODE
+          </label>
+          <select
+            id="loopNote"
+            class="filter-select"
+            value={note}
+            onChange={(e) => setNote(e.currentTarget.value)}
+          >
+            {LOOP_NOTE_CODES.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
+        </div>
+      ) : null}
+    </ConfirmModal>
   );
 }

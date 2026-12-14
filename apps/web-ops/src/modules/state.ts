@@ -14,12 +14,6 @@ export const m8Highlight = signal<readonly [number, number] | null>(null);
 
 /** M8 -> M7 bridge: the Looking Glass narrowed to one feedback subject, with the words of where it came from. */
 export const m7Cohort = signal<{ readonly subject: string; readonly label: string } | null>(null);
-/** The heatmap cell filter: one subject x surface. */
-export const m7Cell = signal<{
-  readonly subject: string;
-  readonly surface: string;
-  readonly label: string;
-} | null>(null);
 
 /**
  * Which feedback subject (docs/11 `subject_type`) speaks for a waterfall step, and back. A step no subject speaks for (landing, account,
@@ -48,5 +42,4 @@ export function resetCockpitState(): void {
   m8Compare.value = false;
   m8Highlight.value = null;
   m7Cohort.value = null;
-  m7Cell.value = null;
 }

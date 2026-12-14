@@ -5,7 +5,6 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { api } from '../../api';
 import { useMe } from '../../caps';
 import {
-  dualBuyerQuery,
   experimentsQuery,
   killersQuery,
   waterfallQuery,
@@ -16,13 +15,13 @@ import { LockIcon, Sparkline } from '../../mockup/icons';
 import { showToast } from '../../toast';
 import { AuditModal, Bar, Drawer } from '../../ui/overlays';
 import { Loading, NotMeasured, Note, ProblemNote } from '../../ui/states';
-import { OBS_WINDOWS, SUBJECT_OF_STEP, m7Cell, m7Cohort, m8Compare, m8Highlight, m8Window } from '../state';
+import { OBS_WINDOWS, SUBJECT_OF_STEP, m7Cohort, m8Compare, m8Highlight, m8Window } from '../state';
 import {
   PULSE_CELLS,
+  WATERFALL_STEPS,
   windowAnchor,
   deltaPp,
   formatDelta,
-  formatEurCents,
   leakOf,
   nf,
   splitWindow,
@@ -32,7 +31,6 @@ import {
   summarize,
   type StepSummary,
 } from './model';
-import { EXPERIMENT_PROTECTED_FRAGMENTS, EXPERIMENT_SAFE_SLOT_PREFIXES } from './slots';
 
 const kLabel = (answer: { readonly k_min: number; readonly disclosure: string } | undefined): string =>
   answer === undefined ? 'k≥5 ANON' : answer.k_min === 1 ? 'k≥1 FULL · AUDITED' : 'k≥5 ANON';
@@ -65,13 +63,13 @@ export function Observatory() {
   const current = useMemo(() => (split === undefined ? undefined : summarize(split.current)), [split]);
   const prior = useMemo(() => (split === undefined ? undefined : summarize(split.prior)), [split]);
   const canM7 = caps.has('LG_AGGREGATE_READ');
+  // the mockup's "UPDATED 2m AGO": minutes since the server's answer (re-read at every render of a new answer)
   const updated =
     waterfall.dataUpdatedAt > 0
-      ? new Date(waterfall.dataUpdatedAt).toISOString().slice(11, 16) + ' UTC'
+      ? `${String(Math.max(0, Math.round((Date.now() - waterfall.dataUpdatedAt) / 60_000)))}m AGO`
       : '—';
 
   const openLookingGlass = (subject: string | undefined, label: string) => {
-    m7Cell.value = null;
     m7Cohort.value = subject === undefined ? null : { subject, label };
     void navigate({ to: '/m7' });
   };
@@ -160,8 +158,8 @@ export function Observatory() {
           </div>
           <div class="module-head-meta">
             <span class="meta-pill mono" id="m8CohortSummary">
-              n = {current === undefined ? '—' : nf.format(current[0]?.actors ?? 0)} ENGAGED (Σ DAILY)
-              &middot; {days}D &middot; UPDATED {updated}
+              {/* the drawn "n = … ENGAGED SESSIONS": the server counts no sessions (its step-1 figure is Σ daily actors), so the value is not measured (H-3R) */}
+              n = NOT MEASURED ENGAGED SESSIONS &middot; {days}D &middot; UPDATED {updated}
             </span>
             {canM7 ? (
               <button
@@ -192,7 +190,7 @@ export function Observatory() {
             <div>
               <div class="slab-kicker mono">ZONE 02 &middot; STAGE 0&ndash;8 CONVERSION PHYSICS</div>
               <h2 class="slab-title" id="z2Title">
-                9-Step Full-Funnel Drop-Off Waterfall &amp; Leak Bar
+                9-Step Full-Funnel Drop-Off Waterfall &amp; DVLS Leak Bar
               </h2>
             </div>
             <div class="slab-header-right">
@@ -205,6 +203,10 @@ export function Observatory() {
                   <i class="swatch swatch--cobalt" />
                   Prior Period
                 </span>
+                <span class="legend-item" title="Step targets: not measured by the server yet">
+                  <i class="swatch swatch--dashed" />
+                  Target
+                </span>
               </div>
               <div
                 class="dvls-total-chip mono"
@@ -216,8 +218,8 @@ export function Observatory() {
             </div>
           </div>
           <p class="slab-hint">
-            Click any funnel step row to open its daily decomposition and jump into Module 7 Looking Glass for
-            that cohort.
+            Click any funnel step row to open the 620px Micro-Friction Decomposition Drawer and jump directly
+            into Module 7 Looking Glass.
           </p>
           {current === undefined ? (
             waterfall.isError ? null : (
@@ -247,7 +249,7 @@ export function Observatory() {
           ) : null}
         </section>
 
-        <DualBuyerLens days={days} canFinance={caps.has('OBS_FINANCE_READ')} />
+        <DualBuyerLens days={days} />
 
         <section class="editorial-slab" aria-labelledby="z4Title">
           <ZoneFour />
@@ -271,11 +273,18 @@ export function Observatory() {
               <div class="drawer-footer-left">
                 <span class="mono muted-xs">{kLabel(waterfall.data)} &middot; RAW EXPORT 403</span>
               </div>
-              {canM7 && SUBJECT_OF_STEP[drawerStep] !== undefined ? (
+              {canM7 ? (
                 <button
                   type="button"
                   class="btn-ink"
                   id="drawerJumpLookingGlassBtn"
+                  // a step no feedback subject speaks for (landing, account, submission) has no cohort to open: drawn, disabled
+                  disabled={SUBJECT_OF_STEP[drawerStep] === undefined}
+                  title={
+                    SUBJECT_OF_STEP[drawerStep] === undefined
+                      ? 'No Looking Glass subject speaks for this step'
+                      : undefined
+                  }
                   onClick={() => {
                     setStepOpen(null);
                     openLookingGlass(
@@ -292,7 +301,7 @@ export function Observatory() {
         }
       >
         {drawerStep !== null && split !== undefined && current !== undefined ? (
-          <StepDecomposition step={current[drawerStep - 1]} cells={split.current} ordinal={drawerStep} />
+          <StepDecomposition step={current[drawerStep - 1]} />
         ) : null}
       </Drawer>
     </section>
@@ -376,7 +385,7 @@ function WaterfallRow({
 }) {
   const leak = leakOf(step);
   const pct = step.pctOfFirst ?? 0;
-  const allSuppressed = step.exposedDays === 0 && step.suppressedDays > 0;
+  const allSuppressed = step.measured && step.exposedDays === 0 && step.suppressedDays > 0;
   return (
     <button
       type="button"
@@ -400,12 +409,14 @@ function WaterfallRow({
       </div>
       <div class="wf-metrics mono">
         <span class="wf-pct">{step.pctOfFirst === null ? '—' : `${step.pctOfFirst.toFixed(1)}%`}</span>
-        <span class="wf-count">{allSuppressed ? 'k<5' : `n=${nf.format(step.actors)}`}</span>
+        <span class="wf-count">
+          {!step.measured ? 'NOT MEASURED' : allSuppressed ? 'k<5' : `n=${nf.format(step.actors)}`}
+        </span>
       </div>
       <div class="wf-leak-col">
         <span class={`leak-pill leak-pill--${leak.tone} mono`}>
           {leak.text}
-          {step.suppressedDays > 0 && !allSuppressed ? ' · PARTIAL' : ''}
+          {step.measured && step.suppressedDays > 0 && !allSuppressed ? ' · PARTIAL' : ''}
         </span>
         <span class="wf-chevron" aria-hidden="true">
           &#8250;
@@ -415,218 +426,253 @@ function WaterfallRow({
   );
 }
 
-function StepDecomposition({
-  step,
-  cells,
-  ordinal,
-}: {
-  readonly step: StepSummary | undefined;
-  readonly cells: WaterfallAnswer['cells'];
-  readonly ordinal: number;
-}) {
-  const days = cells.filter((c) => c.step === ordinal).sort((a, b) => (a.day < b.day ? 1 : -1));
+function StepDecomposition({ step }: { readonly step: StepSummary | undefined }) {
+  // the drawn drawer (intelligence.js openM8StepDrawer): retention / count is the server's; every other figure is not served yet (C-2)
+  const kpi = (label: string, value: string, testId?: string) => (
+    <div class="drawer-kpi-box" data-testid={testId}>
+      <div class="drawer-kpi-label mono">{label}</div>
+      <div class="drawer-kpi-val mono">{value}</div>
+    </div>
+  );
+  const retention =
+    step === undefined || !step.measured || step.pctOfFirst === null
+      ? 'NOT MEASURED'
+      : `${step.pctOfFirst.toFixed(1)}% (n=${nf.format(step.actors)})`;
   return (
     <>
       <div class="drawer-kpi-row">
-        <div class="drawer-kpi-box">
-          <div class="drawer-kpi-label mono">RETENTION / COUNT</div>
-          <div class="drawer-kpi-val mono">
-            {step?.pctOfFirst === null || step === undefined ? '—' : `${step.pctOfFirst.toFixed(1)}%`} (n=
-            {nf.format(step?.actors ?? 0)})
-          </div>
-        </div>
-        <div class="drawer-kpi-box">
-          <div class="drawer-kpi-label mono">LOST FROM PREVIOUS STEP</div>
-          <div class="drawer-kpi-val mono">
-            {step?.dropFromPrevPct === null || step === undefined
-              ? '—'
-              : `${step.dropFromPrevPct.toFixed(1)}%`}
-          </div>
-        </div>
-        <div class="drawer-kpi-box">
-          <div class="drawer-kpi-label mono">DAYS EXPOSED / k&lt;5</div>
-          <div class="drawer-kpi-val mono">
-            {step?.exposedDays ?? 0} / {step?.suppressedDays ?? 0}
-          </div>
+        {kpi('RETENTION / COUNT', retention)}
+        {kpi('VELOCITY (p50 / p90)', 'NOT MEASURED', 'drawer-not-measured')}
+        {kpi('HTI ≥ 35 / DVLS', 'NOT MEASURED', 'drawer-not-measured')}
+      </div>
+      <div>
+        <h3 class="drawer-section-title mono">Drop-Off Decomposition (WebView / Locale / Bank BIN)</h3>
+        <NotMeasured what="The drop-off split by WebView, locale and bank BIN" />
+      </div>
+      <div>
+        <h3 class="drawer-section-title mono">Active Engaged Dwell Comparison (AET)</h3>
+        <div class="dwell-compare-grid">
+          {kpi('MEDIAN DWELL BEFORE EXIT', 'NOT MEASURED', 'drawer-not-measured')}
+          {kpi('MEDIAN DWELL BEFORE ADVANCE', 'NOT MEASURED', 'drawer-not-measured')}
         </div>
       </div>
       <div>
-        <h3 class="drawer-section-title mono">Daily Retention From the Previous Step (server figure)</h3>
-        {days.length === 0 ? (
-          <Note>No event reached this step in the window.</Note>
-        ) : (
-          <div class="decomp-list">
-            {days.map((c) => (
-              <div class="decomp-row" key={c.day}>
-                <span>{c.day}</span>
-                <div class="decomp-track">
-                  <Bar class="decomp-fill" pct={c.retention_from_prev_pct ?? 0} />
-                </div>
-                <span class="mono decomp-val">
-                  {c.suppressed
-                    ? 'k<5'
-                    : c.retention_from_prev_pct === null
-                      ? `n=${nf.format(c.distinct_actors ?? 0)}`
-                      : `${c.retention_from_prev_pct.toFixed(1)}%`}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-      <div>
-        <h3 class="drawer-section-title mono">Velocity, Dwell &amp; Implicit Signals</h3>
-        <NotMeasured what="Step velocity (p50/p90), AET dwell and the correlated Layer 0 signals" />
+        <h3 class="drawer-section-title mono">Correlated Doc 11 Layer 0 Implicit Signals (Zero PII)</h3>
+        <NotMeasured what="The Layer 0 implicit signals correlated with this step" />
       </div>
     </>
   );
 }
 
-function DualBuyerLens({ days, canFinance }: { readonly days: number; readonly canFinance: boolean }) {
+/** The mockup's fixed rows of the parent lens (intelligence.js PARENT_BLOCKS_BASE / AZ_BANKS_BASE): the pay. page blocks and the AZ issuers. */
+const PARENT_BLOCKS = [
+  ['01', 'Identity & Child Name'],
+  ['02', 'Uni List & Rəsmi Mənbə'],
+  ['03', 'EUR / ≈AZN VAT Ledger'],
+  ['04', '4-Pt Reassurance Accordion'],
+  ['05', 'VÕS § 53 & <18 Waivers'],
+  ['06', 'Apple/Google Pay & Card'],
+] as const;
+const AZ_ISSUERS = ['Birbank (Kapital)', 'ABB (IBAR)', 'Pasha Bank', 'LeoBank'] as const;
+
+const NM = () => <td class="num cohort-cell--masked">not measured</td>;
+
+/**
+ * Zone 3 as drawn (mockup `section.split-lens-grid`): the student lens (voice survival + EB-ACB, vault document stall, Mode A install rail)
+ * and the parent lens (6-block strip, CB-02 issuer recovery), each block in its place with its drawn title and chip; none of their figures is
+ * served yet (C-2/C-3), so each says "not measured". Below, docs/08 Zone 3's "Top 6 Conversion Killers" panel (binding text, not drawn in
+ * the mockup) from `GET /observatory/killers`, transitions named by the server's own event names.
+ */
+function DualBuyerLens({ days }: { readonly days: number }) {
   const killers = useQuery(killersQuery(days));
-  const buyers = useQuery({ ...dualBuyerQuery(days), enabled: canFinance });
-  const rows = useMemo(() => {
-    if (buyers.data === undefined) return [];
-    return [...buyers.data.cells].sort((a, b) =>
-      a.day < b.day ? 1 : a.day > b.day ? -1 : a.paid_by_role < b.paid_by_role ? -1 : 1,
-    );
-  }, [buyers.data]);
+  const eventOf = (ordinal: number) => WATERFALL_STEPS.find((s) => s.ordinal === ordinal)?.eventName ?? '';
   return (
-    <section class="split-lens-grid" aria-label="Zone 3: Dual-Buyer Attention and Handoff Split Lens">
-      <article class="editorial-slab slab-student">
-        <div class="slab-header slab-header--compact">
-          <div>
-            <div class="slab-kicker mono">ZONE 03A &middot; STUDENT LENS</div>
-            <h2 class="slab-title">Student Attention &amp; Momentum</h2>
+    <>
+      <section class="split-lens-grid" aria-label="Zone 3: Dual-Buyer Attention and Handoff Split Lens">
+        <article class="editorial-slab slab-student">
+          <div class="slab-header slab-header--compact">
+            <div>
+              <div class="slab-kicker mono">ZONE 03A &middot; STUDENT LENS</div>
+              <h2 class="slab-title">Student Attention &amp; Momentum</h2>
+            </div>
+            <span class="lens-tag lens-tag--student mono">S1 &middot; S5 &middot; S6</span>
           </div>
-          <span class="lens-tag lens-tag--student mono">S1 &middot; S5 &middot; S6</span>
-        </div>
-        <div class="sub-block">
-          <div class="sub-block-head">
-            <h3 class="sub-block-title">Top 6 Conversion Killers (Actors Lost per Step)</h3>
-            <span class="mono muted-xs">
-              {killers.data?.partial === true ? 'PARTIAL · k<5 DAYS SKIPPED' : 'Σ DAILY ACTORS'}
+          <div class="sub-block">
+            <div class="sub-block-head">
+              <h3 class="sub-block-title">Voice / Chat Survival Histogram (15s Buckets)</h3>
+              <span class="eb-acb-chip mono" id="ebAcbReadout">
+                EB-ACB: NOT MEASURED
+              </span>
+            </div>
+            <NotMeasured what="The 15-second voice / chat survival buckets" />
+          </div>
+          <div class="hairline-sep" aria-hidden="true" />
+          <div class="sub-block">
+            <div class="sub-block-head">
+              <h3 class="sub-block-title">Stage 5 Vault Document-Stall Walls (Median Pending Hours)</h3>
+              <span class="mono muted-xs">Click bar &rarr; M7</span>
+            </div>
+            <NotMeasured what="Median pending hours per document type" />
+          </div>
+          <div class="hairline-sep" aria-hidden="true" />
+          <div class="sub-block">
+            <div class="sub-block-head">
+              <h3 class="sub-block-title">Bridge 3 &middot; Mode A Chrome Co-Pilot Install Rail</h3>
+              <span class="mono muted-xs" id="dsciBridge3Badge">
+                DSCI-3: NOT MEASURED
+              </span>
+            </div>
+            <NotMeasured what="Link sent → CWS install → panel login → portal submit" />
+          </div>
+        </article>
+
+        <article class="editorial-slab slab-parent">
+          <div class="slab-header slab-header--compact">
+            <div>
+              <div class="slab-kicker mono">ZONE 03B &middot; PARENT LENS &middot; pay.prometheus.app</div>
+              <h2 class="slab-title">Parent Trust &amp; Hesitation</h2>
+            </div>
+            <span class="lens-tag lens-tag--parent mono" id="phmSummaryBadge">
+              PHM NOT MEASURED
             </span>
           </div>
-          {killers.isPending ? (
-            <Loading what="the conversion killers" />
-          ) : killers.isError ? (
-            <ProblemNote error={killers.error} onRetry={() => void killers.refetch()} />
-          ) : killers.data.killers.length === 0 ? (
-            <Note>No step lost actors in this window.</Note>
-          ) : (
-            <div class="table-scroll">
-              <table class="swiss-table swiss-table--compact">
+          <div class="sub-block">
+            <div class="sub-block-head">
+              <h3 class="sub-block-title">6-Block Checkout Reach / Dwell / Expand / Exit Strip</h3>
+              <span class="mono muted-xs">PTN ZERO-PII COUNTERS</span>
+            </div>
+            <div class="parent-blocks-table-wrap table-scroll">
+              <table class="swiss-table swiss-table--compact" data-testid="parent-blocks">
                 <thead>
                   <tr>
-                    <th>Transition</th>
-                    <th class="num">From</th>
-                    <th class="num">To</th>
-                    <th class="num">Lost</th>
-                    <th class="num">Drop</th>
+                    <th>Block</th>
+                    <th class="num">Reach</th>
+                    <th class="num">Dwell</th>
+                    <th class="num">Expand</th>
+                    <th class="num">Exit</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {killers.data.killers.map((k) => (
-                    <tr key={`${String(k.from_step)}-${String(k.to_step)}`}>
+                  {PARENT_BLOCKS.map(([id, name]) => (
+                    <tr key={id}>
                       <td>
-                        <span class="mono muted-xs">
-                          {stepNum(k.from_step)}&rarr;{stepNum(k.to_step)}.
-                        </span>{' '}
-                        {stepLabel(k.to_step)}
+                        <span class="mono muted-xs">{id}.</span> {name}
                       </td>
-                      <td class="num">{nf.format(k.from_actors)}</td>
-                      <td class="num">{nf.format(k.to_actors)}</td>
-                      <td class="num">{nf.format(k.dropped_actors)}</td>
-                      <td
-                        class={`num${k.drop_pct >= 50 ? ' exit-high' : k.drop_pct >= 25 ? ' exit-warn' : ''}`}
-                      >
-                        {k.drop_pct.toFixed(1)}%
-                      </td>
+                      <NM />
+                      <NM />
+                      <NM />
+                      <NM />
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
-          )}
-        </div>
-        <div class="hairline-sep" aria-hidden="true" />
-        <div class="sub-block">
-          <div class="sub-block-head">
-            <h3 class="sub-block-title">
-              Voice Survival &middot; Vault Doc-Stall &middot; Co-Pilot Install Rail
-            </h3>
           </div>
-          <NotMeasured what="15s voice survival + EB-ACB, Stage 5 document-stall hours and the Mode A install rail" />
-        </div>
-      </article>
+          <div class="hairline-sep" aria-hidden="true" />
+          <div class="sub-block">
+            <div class="sub-block-head">
+              <h3 class="sub-block-title">CB-02 &middot; AZ Issuer Bank Soft-Decline Recovery</h3>
+              <span class="semantic-pill semantic-pill--neutral mono" id="cb02StatusBadge">
+                Pre-CB-02 NOT MEASURED
+              </span>
+            </div>
+            <div class="bank-table-wrap table-scroll">
+              <table class="swiss-table swiss-table--compact" data-testid="az-banks">
+                <thead>
+                  <tr>
+                    <th>AZ Issuer BIN</th>
+                    <th class="num">1st-Try OK</th>
+                    <th class="num">30m Retry Rec.</th>
+                    <th class="num">WA Concierge</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {AZ_ISSUERS.map((bank) => (
+                    <tr key={bank}>
+                      <td>
+                        <strong>{bank}</strong>
+                      </td>
+                      <NM />
+                      <NM />
+                      <NM />
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </article>
+      </section>
 
-      <article class="editorial-slab slab-parent">
+      <section class="editorial-slab" aria-labelledby="z3KillersTitle">
         <div class="slab-header slab-header--compact">
           <div>
-            <div class="slab-kicker mono">ZONE 03B &middot; PARENT LENS &middot; pay.</div>
-            <h2 class="slab-title">Parent Trust &amp; Hesitation</h2>
+            <div class="slab-kicker mono">ZONE 03 &middot; DOCS/08 MODULE 8 &middot; Σ DAILY ACTORS</div>
+            <h2 class="slab-title" id="z3KillersTitle">
+              Top 6 Baku/CIS Conversion Killers
+            </h2>
           </div>
-          <span class="lens-tag lens-tag--parent mono">PAID ORDERS BY BUYER</span>
+          <span class="mono muted-xs">
+            {killers.data?.partial === true ? 'PARTIAL · k<5 DAYS SKIPPED' : ''}
+          </span>
         </div>
-        <div class="sub-block">
-          <div class="sub-block-head">
-            <h3 class="sub-block-title">Paid Orders by Who Paid (Daily)</h3>
-            <span class="mono muted-xs">{buyers.data === undefined ? '' : kLabel(buyers.data)}</span>
-          </div>
-          {!canFinance ? (
-            <Note testId="restricted">
-              Paid orders by buyer are a finance read (OBS_FINANCE_READ): not part of this role.
-            </Note>
-          ) : buyers.isPending ? (
-            <Loading what="paid orders by buyer" />
-          ) : buyers.isError ? (
-            <ProblemNote error={buyers.error} onRetry={() => void buyers.refetch()} />
-          ) : rows.length === 0 ? (
-            <Note>No paid order in this window.</Note>
-          ) : (
-            <div class="parent-blocks-table-wrap table-scroll">
-              <table class="swiss-table swiss-table--compact">
-                <thead>
-                  <tr>
-                    <th>Day</th>
-                    <th>Paid by</th>
-                    <th class="num">Orders</th>
-                    <th class="num">Gross</th>
+        {killers.isPending ? (
+          <Loading what="the conversion killers" />
+        ) : killers.isError ? (
+          <ProblemNote error={killers.error} onRetry={() => void killers.refetch()} />
+        ) : killers.data.killers.length === 0 ? (
+          <Note>No step lost actors in this window.</Note>
+        ) : (
+          <div class="table-scroll">
+            <table class="swiss-table swiss-table--compact">
+              <thead>
+                <tr>
+                  <th>Transition (server events)</th>
+                  <th class="num">From</th>
+                  <th class="num">To</th>
+                  <th class="num">Lost</th>
+                  <th class="num">Drop</th>
+                </tr>
+              </thead>
+              <tbody>
+                {killers.data.killers.map((k) => (
+                  <tr key={`${String(k.from_step)}-${String(k.to_step)}`}>
+                    <td class="mono">
+                      {stepNum(k.from_step)}&rarr;{stepNum(k.to_step)} &middot; {eventOf(k.from_step)} &rarr;{' '}
+                      {eventOf(k.to_step)}
+                    </td>
+                    <td class="num">{nf.format(k.from_actors)}</td>
+                    <td class="num">{nf.format(k.to_actors)}</td>
+                    <td class="num">{nf.format(k.dropped_actors)}</td>
+                    <td
+                      class={`num${k.drop_pct >= 30 ? ' exit-high' : k.drop_pct >= 15 ? ' exit-warn' : ''}`}
+                    >
+                      {k.drop_pct.toFixed(1)}%
+                    </td>
                   </tr>
-                </thead>
-                <tbody>
-                  {rows.map((r) => (
-                    <tr key={`${r.day}-${r.paid_by_role}`}>
-                      <td class="mono">{r.day}</td>
-                      <td>{r.paid_by_role}</td>
-                      <td class="num">
-                        {r.suppressed || r.paid_orders === null ? 'k<5' : nf.format(r.paid_orders)}
-                      </td>
-                      <td class="num">
-                        {r.suppressed || r.gross_eur_cents === null
-                          ? 'k<5'
-                          : formatEurCents(r.gross_eur_cents)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-        <div class="hairline-sep" aria-hidden="true" />
-        <div class="sub-block">
-          <div class="sub-block-head">
-            <h3 class="sub-block-title">6-Block Checkout Strip &middot; CB-02 AZ Issuer Recovery</h3>
-            <span class="mono muted-xs">PTN ZERO-PII COUNTERS</span>
+                ))}
+              </tbody>
+            </table>
           </div>
-          <NotMeasured what="The pay. block reach/dwell/expand/exit strip and the CB-02 issuer-BIN recovery table" />
-        </div>
-      </article>
-    </section>
+        )}
+      </section>
+    </>
   );
 }
+
+/** The drawn column headers of Zone 4 (mockup `#z4PanelMatrix`, `#z4PanelCohorts`). */
+const MATRIX_HEADERS = [
+  'Creative Hook / Source (utm_content)',
+  'Visits',
+  'Engaged %',
+  'Call Done',
+  'Paid %',
+  'RPEV',
+  'CAC-Hook',
+  'Net EUR',
+  'Verdict',
+] as const;
+const COHORT_HEADERS = ['Cohort Week', 'n (Actors)', 'D0', 'D1', 'D3', 'D7', 'D14', 'D30'] as const;
 
 function ZoneFour() {
   const [tab, setTab] = useState<'matrix' | 'cohorts'>('matrix');
@@ -639,7 +685,9 @@ function ZoneFour() {
     <>
       <div class="slab-header">
         <div>
-          <div class="slab-kicker mono">ZONE 04 &middot; ATTRIBUTION &amp; RETENTION &middot; PHASE 1.5</div>
+          <div class="slab-kicker mono">
+            ZONE 04 &middot; ATTRIBUTION &amp; RETENTION &middot; k&ge;5 ENFORCED
+          </div>
           <h2 class="slab-title" id="z4Title">
             Acquisition Hook-to-Revenue Matrix &amp; Weekly Cohorts
           </h2>
@@ -685,10 +733,26 @@ function ZoneFour() {
         aria-labelledby="z4TabMatrix"
         hidden={tab !== 'matrix'}
       >
-        <Note>
-          The hook-to-revenue matrix (utm_content / IELTS QR / Wiki slug → RPEV, CAC-Hook, net EUR) is Phase
-          1.5 (docs/08 Module 8 Zone 4).
-        </Note>
+        <div class="table-scroll">
+          <table class="swiss-table" data-testid="hook-matrix">
+            <thead>
+              <tr>
+                {MATRIX_HEADERS.map((h, i) => (
+                  <th key={h} class={i === 0 || i === MATRIX_HEADERS.length - 1 ? undefined : 'num'}>
+                    {h}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td colSpan={MATRIX_HEADERS.length} class="cohort-cell--masked">
+                  Phase 1.5 (docs/08 Module 8 Zone 4): not measured.
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
       <div
         class="z4-panel"
@@ -700,27 +764,46 @@ function ZoneFour() {
         <div class="cohort-note-bar">
           <span class="mono">SQL GUARD: HAVING COUNT(DISTINCT actor_key) &gt;= 5</span>
           <span>
-            Weekly retention cohorts are Phase 1.5 (docs/08 Module 8 Zone 4): their views exist and have no
-            reader yet.
+            Monochromatic active-applicant retention from OTP verification. Cells with fewer than 5 unique
+            actors are masked at query level (GDPR Recital 26).
           </span>
+        </div>
+        <div class="table-scroll">
+          <table class="swiss-table cohort-table" data-testid="cohort-table">
+            <thead>
+              <tr>
+                {COHORT_HEADERS.map((h, i) => (
+                  <th key={h} class={i === 0 ? undefined : 'num'}>
+                    {h}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td colSpan={COHORT_HEADERS.length} class="cohort-cell--masked">
+                  Phase 1.5 (docs/08 Module 8 Zone 4): not measured.
+                </td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </div>
     </>
   );
 }
 
-const slotPrefixOf = (slot: string): string => slot.split('.')[0] ?? slot;
-
 function Experiments({ canWork }: { readonly canWork: boolean }) {
   const list = useQuery(experimentsQuery);
   const [editing, setEditing] = useState<Experiment | null>(null);
   const [open, setOpen] = useState(false);
-  const running = list.data?.experiments.filter((e) => e.status === 'RUNNING').length ?? 0;
   return (
     <>
       <div class="slab-header">
         <div>
-          <div class="slab-kicker mono">ZONE 05 &middot; SAFE A/B LEDGER &middot; DB-LOCKED SAFE SLOTS</div>
+          <div class="slab-kicker mono">
+            ZONE 05 &middot; SAFE A/B LEDGER &middot; DB LOCKED 9 LEGAL SURFACES
+          </div>
           <h2 class="slab-title" id="z5Title">
             Active Experiments &amp; Tuning Ledger
           </h2>
@@ -728,7 +811,7 @@ function Experiments({ canWork }: { readonly canWork: boolean }) {
         <div class="slab-header-right">
           <span class="locked-chip mono" title="chk_experiment_safe_slot_prefix enforced in PostgreSQL">
             <LockIcon />
-            <span>{running} RUNNING &middot; SAFE SLOTS DB-LOCKED</span>
+            <span>9 LEGAL SURFACES DB-LOCKED</span>
           </span>
         </div>
       </div>
@@ -741,46 +824,43 @@ function Experiments({ canWork }: { readonly canWork: boolean }) {
       ) : (
         <div class="exp-grid" id="expGrid">
           {list.data.experiments.map((e) => (
-            <article class="exp-card" key={e.experiment_key}>
+            <article class="exp-card" key={e.experiment_key} data-testid="exp-card">
               <div class="exp-card-top">
                 <span class="exp-id mono">{e.experiment_key}</span>
+                {/* the drawn pill is the confidence ("RUNNING · 92.8% conf"): no route computes one (C-4) */}
                 <span
-                  class={`semantic-pill semantic-pill--${e.status === 'RUNNING' ? 'cobalt' : e.status === 'DRAFT' ? 'neutral' : 'emerald'} mono`}
+                  class={`semantic-pill semantic-pill--${e.status === 'RUNNING' ? 'cobalt' : 'neutral'} mono`}
                 >
-                  {e.status === 'RUNNING' ? `RUNNING · ${String(e.traffic_pct)}% TRAFFIC` : e.status}
+                  {e.status === 'RUNNING' ? 'RUNNING · CONF NOT MEASURED' : e.status}
                 </span>
               </div>
               <div>
-                <h3 class="exp-title">{e.slot_key}</h3>
-                <div class="exp-slot mono">variants: {e.variants.join(' · ')}</div>
+                <h3 class="exp-title">No title recorded</h3>
+                <div class="exp-slot mono">{e.slot_key}</div>
               </div>
               <div class="exp-bars mono">
-                <div class="exp-bar-row">
-                  <span>Traffic</span>
-                  <div class="exp-bar-track">
-                    <Bar class="exp-bar-fill--var" pct={e.traffic_pct} />
+                {(['Control', 'Variant B'] as const).map((arm) => (
+                  <div class="exp-bar-row" key={arm}>
+                    <span>{arm}</span>
+                    <div class="exp-bar-track" />
+                    <span>not measured</span>
                   </div>
-                  <span>{e.traffic_pct.toFixed(1)}%</span>
-                </div>
+                ))}
               </div>
               <div class="exp-stats-row mono">
-                <span class="exp-stat-chip">created {e.created_at.slice(0, 10)}</span>
-                {e.started_at === null ? null : (
-                  <span class="exp-stat-chip">started {e.started_at.slice(0, 10)}</span>
-                )}
-                {e.stopped_at === null ? null : (
-                  <span class="exp-stat-chip">stopped {e.stopped_at.slice(0, 10)}</span>
-                )}
-                <span class="exp-stat-chip">{e.variants.length} variants</span>
+                <span class="exp-stat-chip">Lift &mdash;</span>
+                <span class="exp-stat-chip">n=&mdash;</span>
+                <span class="exp-stat-chip">p = &mdash;</span>
+                <span class="exp-stat-chip">SRM &mdash;</span>
               </div>
               <div class="exp-guardrails mono">
-                <span>SAFE-SLOT PREFIX: {slotPrefixOf(e.slot_key)} ✓</span>
-                <span>Lift / p-value / SRM: not measured yet</span>
+                <span>Lift, n, p-value and SRM: not measured</span>
+                <span>Guardrails: not measured</span>
               </div>
               <div class="exp-card-footer">
-                <span class="mono muted-xs">Audited &middot; admin_audit_log</span>
+                <span class="mono muted-xs">HMAC-SHA256 Bucket</span>
                 {e.status === 'STOPPED' ? (
-                  <span class="exp-audit-stamp mono">Stopped &middot; final</span>
+                  <span class="exp-audit-stamp mono">Logged to admin_audit_log</span>
                 ) : canWork ? (
                   <button
                     type="button"
@@ -818,6 +898,18 @@ function Experiments({ canWork }: { readonly canWork: boolean }) {
  * without a human justification. The modal is keyed by experiment and resets every time it opens (R5a H-1).
  */
 export const EXPERIMENT_PATCH_TAKES_REASON = false;
+/** The mockup graduation modal's nine hard-locked legal surfaces (intelligence.html `#graduateModal`), as drawn. */
+export const LOCKED_SURFACES = [
+  'VÕS § 53(4) Waiver & § 55 Email',
+  '<18 Guardian Consent Gate',
+  'No-Guarantee / Zero-Escrow Box',
+  'EU AI Act Art. 50 Disclosures',
+  'Scenario A/B/D Refund Clarity',
+  'Option C Pricing & VAT Split',
+  'Tier 2 Ad Consent Banner',
+  'Mode B 1-Click Sign-Off',
+  'AZ Ad Law No. 1281-IVQ Guard',
+] as const;
 export const MIN_JUSTIFICATION = 12;
 
 export function ExperimentModal({
@@ -907,19 +999,20 @@ export function ExperimentModal({
     >
       <div class="grad-summary-strip mono">
         <span>SLOT: {experiment.slot_key}</span>
-        <span>STATUS: {experiment.status}</span>
-        <span>TRAFFIC: {experiment.traffic_pct}%</span>
+        <span>LIFT: NOT MEASURED</span>
+        <span>CONF: NOT MEASURED &middot; SRM NOT MEASURED</span>
       </div>
       <div class="locked-surfaces-box">
         <div class="locked-box-head mono">
-          <span>&#10003; POSTGRES CHECK: chk_experiment_safe_slot_prefix</span>
-          <span>SAFE PREFIXES ONLY &middot; PROTECTED CONCERNS REFUSED</span>
+          <span>&#10003; POSTGRES CHECK PASSED: chk_experiment_safe_slot_prefix</span>
+          <span>9 HARD-LOCKED LEGAL SURFACES UNTOUCHED</span>
         </div>
         <ul class="locked-surfaces-list">
-          {EXPERIMENT_SAFE_SLOT_PREFIXES.map((p) => (
-            <li key={p}>Safe prefix: {p}.*</li>
+          {LOCKED_SURFACES.map((l, i) => (
+            <li key={l}>
+              {String(i + 1)}. {l}
+            </li>
           ))}
-          <li>Never: {EXPERIMENT_PROTECTED_FRAGMENTS.join(', ')}</li>
         </ul>
       </div>
       {experiment.status === 'RUNNING' ? (

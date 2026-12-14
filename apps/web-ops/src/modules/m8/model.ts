@@ -11,21 +11,30 @@ import type { WaterfallCell } from '../../data';
  *  - no money is computed anywhere (ADR-S-T7-04).
  */
 
-/** The nine steps of docs/12 Zone 2, in order: the names the server counts by (`@prometheus/contracts` FUNNEL_STEPS) and their labels. */
+/**
+ * The nine steps of docs/12 Zone 2, in order: the event the server counts (`@prometheus/contracts` FUNNEL_STEPS) and the mockup's step name
+ * (intelligence.js WATERFALL_BASE), which is the label shown (R5a H-3R: the drawn label stays). Where the server's event does not mean what
+ * the drawn step means, the step is `measured: false` and shows "not measured" in its place instead of a substitute count:
+ *   6 "Parent Pay Link Opened" (the server counts `checkout_started`, the student's checkout) and 8 "Vault Docs Validated (Stage 5)" (the
+ *   server counts `stage6_pack_ready`). [ASSUMPTION: the other seven events mean the drawn steps; product to confirm (UPSTREAM).]
+ */
 export const WATERFALL_STEPS = [
-  { ordinal: 1, eventName: 'landing_engaged_10s', label: 'Landed >10s (engaged)' },
-  { ordinal: 2, eventName: 'account_registered', label: 'Account registered' },
-  { ordinal: 3, eventName: 'intake_started', label: 'Voice / Chat intake started' },
-  { ordinal: 4, eventName: 'intake_completed', label: 'Intake completed' },
-  { ordinal: 5, eventName: 'match_shortlisted', label: 'Match shortlisted' },
-  { ordinal: 6, eventName: 'checkout_started', label: 'Checkout started' },
-  { ordinal: 7, eventName: 'order_paid', label: 'Order paid' },
-  { ordinal: 8, eventName: 'stage6_pack_ready', label: 'Stage 6 pack ready' },
-  { ordinal: 9, eventName: 'portal_submitted', label: 'Official portal submitted' },
+  { ordinal: 1, eventName: 'landing_engaged_10s', label: 'Landed >10s (AET ≥15s)', measured: true },
+  { ordinal: 2, eventName: 'account_registered', label: 'OTP Verified & 3-Tap Routed', measured: true },
+  { ordinal: 3, eventName: 'intake_started', label: 'Voice / Chat Connected', measured: true },
+  { ordinal: 4, eventName: 'intake_completed', label: 'Intake Completed (≥90% slots)', measured: true },
+  { ordinal: 5, eventName: 'match_shortlisted', label: 'Match Shortlist → Cart', measured: true },
+  { ordinal: 6, eventName: 'checkout_started', label: 'Parent Pay Link Opened', measured: false },
+  { ordinal: 7, eventName: 'order_paid', label: 'Order Paid (Net ex-VAT)', measured: true },
+  { ordinal: 8, eventName: 'stage6_pack_ready', label: 'Vault Docs Validated (Stage 5)', measured: false },
+  { ordinal: 9, eventName: 'portal_submitted', label: 'Official Portal Submitted', measured: true },
 ] as const;
 
 export const stepLabel = (ordinal: number): string =>
   WATERFALL_STEPS.find((s) => s.ordinal === ordinal)?.label ?? `Step ${String(ordinal)}`;
+
+export const isMeasured = (ordinal: number): boolean =>
+  WATERFALL_STEPS.find((s) => s.ordinal === ordinal)?.measured ?? false;
 
 export const stepNum = (ordinal: number): string => String(ordinal).padStart(2, '0');
 
@@ -52,6 +61,8 @@ export function splitWindow(
 export interface StepSummary {
   readonly ordinal: number;
   readonly label: string;
+  /** `false`: the server counts no event meaning this step; every figure of it is "not measured". */
+  readonly measured: boolean;
   /** Σ daily distinct actors over the exposed days. */
   readonly actors: number;
   /** Days whose cell was suppressed (k<5): they add nothing to `actors`. */
@@ -71,23 +82,30 @@ export function summarize(cells: readonly WaterfallCell[]): readonly StepSummary
     let suppressedDays = 0;
     let exposedDays = 0;
     for (const c of cells) {
-      if (c.step !== step.ordinal) continue;
+      if (c.step !== step.ordinal || !step.measured) continue;
       if (c.suppressed || c.distinct_actors === null) suppressedDays += 1;
       else {
         actors += c.distinct_actors;
         exposedDays += 1;
       }
     }
-    return { ordinal: step.ordinal, label: step.label, actors, suppressedDays, exposedDays };
+    return {
+      ordinal: step.ordinal,
+      label: step.label,
+      measured: step.measured,
+      actors,
+      suppressedDays,
+      exposedDays,
+    };
   });
   const first = base[0]?.actors ?? 0;
   return base.map((s, idx) => {
     const prev = idx === 0 ? undefined : base[idx - 1];
     return {
       ...s,
-      pctOfFirst: first > 0 ? round1((s.actors * 100) / first) : null,
+      pctOfFirst: s.measured && first > 0 ? round1((s.actors * 100) / first) : null,
       dropFromPrevPct:
-        prev === undefined || prev.actors === 0
+        !s.measured || prev === undefined || !prev.measured || prev.actors === 0
           ? null
           : round1(((prev.actors - s.actors) * 100) / prev.actors),
     };
@@ -134,8 +152,8 @@ export function stepRatio(cells: readonly WaterfallCell[], from: number, to: num
 /** Zone 1's five pulse figures: step-to-step conversions of the waterfall (docs/08 Module 8 Zone 1), each with its waterfall span. */
 /**
  * Zone 1's five cells, in the mockup's order and with its labels (intelligence.js renderModule8 pulseItems). A cell whose figure no route
- * serves has no span: it keeps its place and says "not measured" (R5a H-3: never a substitute metric). PARENT OPEN -> PAY needs the parent's
- * pay-link open event, which is not a waterfall step; MEDIAN TIME-TO-SUBMIT needs per-applicant durations (CONTRACT_GAP C-2/C-3).
+ * serves has no span: it keeps its place and says "not measured" (R5a H-3: never a substitute metric). MATCH -> CART and PARENT OPEN -> PAY
+ * need the parent's pay-link open (step 6), which the server does not count; MEDIAN TIME-TO-SUBMIT needs per-applicant durations (C-2/C-3).
  */
 export interface PulseCellDef {
   readonly label: string;
@@ -146,7 +164,8 @@ export interface PulseCellDef {
 export const PULSE_CELLS: readonly PulseCellDef[] = [
   { label: 'ENGAGED LANDING → CALL', span: [1, 3] },
   { label: 'CALL COMPLETION', span: [3, 4] },
-  { label: 'MATCH → CART', span: [5, 6] },
+  // its span ends on step 6, which the server does not measure (see WATERFALL_STEPS)
+  { label: 'MATCH → CART', span: null },
   { label: 'PARENT OPEN → PAY', span: null },
   { label: 'MEDIAN TIME-TO-SUBMIT', span: null },
 ];
@@ -170,18 +189,22 @@ export function deltaPp(current: number | null, prior: number | null): number | 
 export const formatDelta = (pp: number): string =>
   `${pp > 0 ? '+' : pp < 0 ? '−' : '±'}${Math.abs(pp).toFixed(1)}pp`;
 
-/** The leak pill of a step: how much of the previous step it lost. [ASSUMPTION: studio thresholds, >= 50% crimson, >= 25% amber.] */
+/**
+ * The leak pill of a step, in the mockup's form (`⚑ −21% · <cause> · $<DVLS>/mo`) with the docs/12 Zone 2 thresholds (`▲ ≥30%` crimson,
+ * `⚑ 15–29%` amber). The drop is the server's figure; the cause and the DVLS are not served, so they say so (C-2).
+ */
 export function leakOf(summary: StepSummary): {
   readonly tone: 'crimson' | 'amber' | 'clean';
   readonly text: string;
 } {
-  if (summary.ordinal === 1) return { tone: 'clean', text: 'BASE' };
-  if (summary.dropFromPrevPct === null) return { tone: 'clean', text: 'NO PRIOR ACTORS' };
+  if (summary.ordinal === 1) return { tone: 'clean', text: 'Baseline Cohort' };
+  if (summary.dropFromPrevPct === null) return { tone: 'clean', text: 'NOT MEASURED' };
   const drop = summary.dropFromPrevPct;
-  const tone = drop >= 50 ? 'crimson' : drop >= 25 ? 'amber' : 'clean';
+  const tone = drop >= 30 ? 'crimson' : drop >= 15 ? 'amber' : 'clean';
+  const glyph = tone === 'crimson' ? '▲ ' : tone === 'amber' ? '⚑ ' : '';
   return {
     tone,
-    text: `${drop > 0 ? '−' : '+'}${Math.abs(drop).toFixed(1)}% VS STEP ${stepNum(summary.ordinal - 1)}`,
+    text: `${glyph}${drop > 0 ? '−' : '+'}${Math.abs(drop).toFixed(1)}% · DVLS NOT MEASURED`,
   };
 }
 

@@ -5,13 +5,13 @@ import {
 } from '@prometheus/contracts';
 import { QueryClientProvider } from '@tanstack/preact-query';
 import { RouterProvider, createMemoryHistory, createRouter } from '@tanstack/react-router';
-import { cleanup, render, screen, waitFor } from '@testing-library/preact';
+import { cleanup, render, screen } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { observingFetch } from '../src/api';
 import { parseEnrolmentFile } from '../src/auth/Enrol';
-import type { FeedbackCell, WaterfallCell } from '../src/data';
+import type { WaterfallCell } from '../src/data';
 import { streamPath } from '../src/data';
-import { heatTone, heatmap, offsetStamp } from '../src/modules/m7/model';
+import { offsetStamp } from '../src/modules/m7/model';
 import { WATERFALL_STEPS, leakOf, splitWindow, stepRatio, summarize } from '../src/modules/m8/model';
 import { EXPERIMENT_PROTECTED_FRAGMENTS, EXPERIMENT_SAFE_SLOT_PREFIXES } from '../src/modules/m8/slots';
 import { resetCockpitState } from '../src/modules/state';
@@ -53,8 +53,8 @@ describe('M8 model: every figure from the server cells', () => {
     const s = summarize(cells);
     expect(s[0]).toMatchObject({ actors: 150, exposedDays: 2, suppressedDays: 0, pctOfFirst: 100 });
     expect(s[1]).toMatchObject({ actors: 30, suppressedDays: 1, pctOfFirst: 20, dropFromPrevPct: 80 });
-    expect(leakOf(s[1]!)).toEqual({ tone: 'crimson', text: '−80.0% VS STEP 01' });
-    expect(leakOf(s[0]!).text).toBe('BASE');
+    expect(leakOf(s[1]!)).toEqual({ tone: 'crimson', text: '▲ −80.0% · DVLS NOT MEASURED' });
+    expect(leakOf(s[0]!).text).toBe('Baseline Cohort');
   });
 
   it('a ratio skips a day with a suppressed side and flags it partial (control: none skipped without one)', () => {
@@ -85,41 +85,7 @@ describe('M8 model: every figure from the server cells', () => {
   });
 });
 
-const fb = (
-  subject: string,
-  surface: string,
-  up: number,
-  down: number,
-  suppressed = false,
-): FeedbackCell => ({
-  day: '2026-12-10',
-  subject_type: subject,
-  surface_code: surface,
-  suppressed,
-  respondents: suppressed ? null : up + down,
-  up_count: suppressed ? null : up,
-  down_count: suppressed ? null : down,
-  neutral_count: suppressed ? null : 0,
-});
-
 describe('M7 model', () => {
-  it('the heatmap orders subjects by journey and marks an all-suppressed cell null', () => {
-    const map = heatmap([
-      fb('DOC_VERDICT', 'web', 47, 3),
-      fb('VOICE_INTAKE', 'web', 9, 1),
-      fb('VOICE_INTAKE', 'tg', 0, 0, true),
-    ]);
-    expect(map.subjects).toEqual(['VOICE_INTAKE', 'DOC_VERDICT']);
-    expect(map.cell('VOICE_INTAKE', 'web')?.negativePct).toBe(10);
-    expect(map.cell('VOICE_INTAKE', 'tg')?.negativePct).toBeNull();
-    expect(map.cell('DOC_VERDICT', 'tg')).toBeUndefined();
-    expect([heatTone(1.9), heatTone(2), heatTone(6)]).toEqual([
-      '',
-      ' hm-cell-btn--amber',
-      ' hm-cell-btn--crimson',
-    ]);
-  });
-
   it('trail stamps are offsets from the event', () => {
     expect(offsetStamp('2026-12-10T10:00:00Z', '2026-12-10T10:03:10Z')).toBe('−03:10');
   });
@@ -302,21 +268,13 @@ describe('shell through the router (fetch stubbed at the network boundary)', () 
     const fetchMock = vi.fn((input: RequestInfo | URL) => {
       const url = String(input instanceof Request ? input.url : input);
       if (url.includes('/admin/me')) return Promise.resolve(Response.json(me));
-      return Promise.resolve(
-        Response.json({
-          disclosure: 'K5',
-          k_min: 5,
-          window_days: 30,
-          cells: [fb('VOICE_INTAKE', 'web', 9, 1)],
-        }),
-      );
+      return Promise.resolve(new Response('{"code":"FORBIDDEN","status":403}', { status: 403 }));
     });
     vi.stubGlobal('fetch', fetchMock);
     mount('/m7');
     expect(await screen.findByTestId('restricted')).toBeTruthy();
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: /Voice \/ Chat Intake × web: 10.0% negative/ })).toBeTruthy(),
-    );
+    // the drawn heatmap keeps its six stages and five axes, every cell not measured (H-3R)
+    expect(screen.getByTestId('heatmap').textContent).toContain('S5 VLM Document Vault');
     const urls = fetchMock.mock.calls.map(([u]) => (u instanceof Request ? u.url : u.toString()));
     expect(urls.some((u) => u.includes('/admin/me'))).toBe(true);
     expect(urls.some((u) => u.includes('/stream'))).toBe(false);

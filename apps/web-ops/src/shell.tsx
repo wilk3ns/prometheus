@@ -203,8 +203,8 @@ function Cockpit() {
                 <span class="mono rail-meta-val rail-meta-val--lock">HTTP 403 BANNED</span>
               </div>
               <div class="rail-meta-row">
-                <span class="mono">SESSION</span>
-                <span class="mono rail-meta-val">30-MIN IDLE</span>
+                <span class="mono">CADENCE</span>
+                <span class="mono rail-meta-val">MON 10:00 BAKU</span>
               </div>
             </div>
           </aside>
