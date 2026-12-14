@@ -57,6 +57,11 @@ export interface RequestOptions<T> {
   readonly headers?: Readonly<Record<string, string>>;
   /** Validates and narrows the decoded body (e.g. a contracts schema's `parse`). Without it the body is trusted as `T`. */
   readonly parse?: (data: unknown) => T;
+  /**
+   * `fetch` keepalive: the request outlives a navigation of the page (a reload during a cookie rotation still lets the browser store the
+   * response's Set-Cookie). Body-less or tiny requests only (the browser caps keepalive bodies at 64 KB).
+   */
+  readonly keepalive?: boolean;
 }
 
 export interface ApiClient {
@@ -270,6 +275,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
         redirect: 'error',
         referrerPolicy: 'no-referrer',
       };
+      if (req.keepalive === true) init.keepalive = true;
       if (body !== undefined) {
         headers['content-type'] = 'application/json';
         init.body = JSON.stringify(body);

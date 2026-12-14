@@ -7,6 +7,18 @@ import { VendorStepError, type OidcProviderName, type VendorAdapters } from '../
  * CSP lists (deploy/edge/matrix.mjs `VENDOR.app`), never inlined, never before the person asks to sign in. The ID token and the Turnstile
  * token only pass through to the API body; nothing is stored. [ASSUMPTION, not runnable in T7: needs the real client ids / site key
  * and a TLS origin the vendors accept; the local build uses adapters/local instead.]
+ *
+ * R4a M-3: Google runs the user-gesture button flow (`renderButton` into the card's vendor host), never One Tap `prompt()` (its
+ * exponential cool-down after one dismissal made the button silently do nothing). Every vendor step is bounded by VENDOR_STEP_MS and
+ * settles as `unavailable` when it neither answers nor fails, so the card never spins forever; Turnstile's expiry and timeout callbacks
+ * settle it too.
+ *
+ * T8 PROD-ADAPTER CHECKLIST (execute on the real origin before the live gate):
+ *  1. Google: the rendered button appears in the card, the ID token carries the server nonce, FedCM on Chrome, a closed popup times out
+ *     to `unavailable` and the e-mail form stays usable.
+ *  2. Apple: popup sign-in on Safari/iOS, cancel -> `cancelled`, the nonce round-trip.
+ *  3. Turnstile: interaction-only challenge, `expired-callback` and `timeout-callback` reached, a fresh token per sign-in request.
+ *  4. The CSP of app. (deploy/edge/matrix.mjs) allows exactly these SDK origins; no console CSP violation.
  */
 
 const SDK = {
@@ -14,6 +26,20 @@ const SDK = {
   apple: 'https://appleid.cdn-apple.com/appleauth/static/jsapi/appleid/1/en_US/appleid.auth.js',
   turnstile: 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit',
 } as const;
+
+/** The longest a vendor step may stay unanswered before it settles as `unavailable` (R4a M-3). */
+export const VENDOR_STEP_MS = 120_000;
+
+function bounded<T>(work: Promise<T>, cleanup: () => void): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new VendorStepError('unavailable')), VENDOR_STEP_MS);
+  });
+  return Promise.race([work, timeout]).finally(() => {
+    clearTimeout(timer);
+    cleanup();
+  });
+}
 
 const scripts = new Map<string, Promise<void>>();
 
@@ -43,10 +69,12 @@ interface GoogleIdentity {
         client_id: string;
         nonce: string;
         callback: (response: { credential?: string }) => void;
-        use_fedcm_for_prompt: boolean;
-        cancel_on_tap_outside: boolean;
+        use_fedcm_for_button: boolean;
       }): void;
-      prompt(listener?: (moment: { isNotDisplayed(): boolean; isSkippedMoment(): boolean }) => void): void;
+      renderButton(
+        parent: HTMLElement,
+        options: { type: 'standard'; theme: 'outline'; size: 'large'; text: 'continue_with'; locale: string },
+      ): void;
     };
   };
 }
@@ -73,6 +101,8 @@ interface Turnstile {
       appearance: 'interaction-only';
       callback: (token: string) => void;
       'error-callback': () => void;
+      'expired-callback': () => void;
+      'timeout-callback': () => void;
     },
   ): string;
   remove(widget: string): void;
@@ -84,26 +114,30 @@ const vendorGlobal = <T>(name: string): T => {
   return value as T;
 };
 
-async function googleIdToken(nonce: string): Promise<string> {
+async function googleIdToken(nonce: string, host: HTMLElement, locale: UiLocale): Promise<string> {
   if (GOOGLE_CLIENT_ID === '') throw new VendorStepError('unavailable');
   await loadScript(SDK.google);
   const google = vendorGlobal<GoogleIdentity>('google');
-  return new Promise<string>((resolve, reject) => {
+  const answer = new Promise<string>((resolve, reject) => {
     google.accounts.id.initialize({
       client_id: GOOGLE_CLIENT_ID,
       nonce,
-      use_fedcm_for_prompt: true,
-      cancel_on_tap_outside: true,
+      use_fedcm_for_button: true,
       callback: (response) =>
         response.credential === undefined
           ? reject(new VendorStepError('cancelled'))
           : resolve(response.credential),
     });
-    google.accounts.id.prompt((moment) => {
-      if (moment.isNotDisplayed()) reject(new VendorStepError('unavailable'));
-      else if (moment.isSkippedMoment()) reject(new VendorStepError('cancelled'));
+    // the person's own click on Google's button starts the flow (a user gesture; no One Tap cool-down)
+    google.accounts.id.renderButton(host, {
+      type: 'standard',
+      theme: 'outline',
+      size: 'large',
+      text: 'continue_with',
+      locale,
     });
   });
+  return bounded(answer, () => host.replaceChildren());
 }
 
 async function appleIdToken(nonce: string): Promise<string> {
@@ -118,7 +152,7 @@ async function appleIdToken(nonce: string): Promise<string> {
     nonce,
   });
   try {
-    const answer = await apple.auth.signIn();
+    const answer = await bounded(apple.auth.signIn(), () => undefined);
     const token = answer.authorization?.id_token;
     if (token === undefined) throw new VendorStepError('cancelled');
     return token;
@@ -130,28 +164,29 @@ async function appleIdToken(nonce: string): Promise<string> {
 export function prodVendors(): VendorAdapters {
   return {
     oidc: {
-      idToken: (provider: OidcProviderName, nonce: string) =>
-        provider === 'GOOGLE' ? googleIdToken(nonce) : appleIdToken(nonce),
+      idToken: (provider: OidcProviderName, nonce: string, host: HTMLElement, locale: UiLocale) =>
+        provider === 'GOOGLE' ? googleIdToken(nonce, host, locale) : appleIdToken(nonce),
     },
     captcha: {
       async token(host: HTMLElement, locale: UiLocale) {
         if (TURNSTILE_SITE_KEY === '') throw new VendorStepError('unavailable');
         await loadScript(SDK.turnstile);
         const turnstile = vendorGlobal<Turnstile>('turnstile');
-        return new Promise<string>((resolve, reject) => {
-          const widget = turnstile.render(host, {
+        let widget: string | undefined;
+        const answer = new Promise<string>((resolve, reject) => {
+          const fail = (): void => reject(new VendorStepError('unavailable'));
+          widget = turnstile.render(host, {
             sitekey: TURNSTILE_SITE_KEY,
             language: locale,
             appearance: 'interaction-only',
-            callback: (token) => {
-              turnstile.remove(widget);
-              resolve(token);
-            },
-            'error-callback': () => {
-              turnstile.remove(widget);
-              reject(new VendorStepError('unavailable'));
-            },
+            callback: resolve,
+            'error-callback': fail,
+            'expired-callback': fail,
+            'timeout-callback': fail,
           });
+        });
+        return bounded(answer, () => {
+          if (widget !== undefined) turnstile.remove(widget);
         });
       },
     },

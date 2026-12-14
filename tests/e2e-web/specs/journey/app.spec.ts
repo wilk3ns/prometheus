@@ -363,6 +363,56 @@ test('cross-tab sign-out: signing out in one tab signs the other out', async ({ 
   await second.close();
 });
 
+// R4a H-1: three tabs share the one rotating refresh cookie. A sign-in in one tab must not make the others present a replaced cookie
+// (the server would revoke the whole family as theft), and a simultaneous reload of all three must keep every tab signed in.
+test('three tabs: a sign-in in one keeps all signed in; reloading all at once keeps them signed in (R4a H-1)', async ({
+  page,
+  context,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const others = [await context.newPage(), await context.newPage()];
+  for (const other of others) {
+    await other.setViewportSize({ width: 1440, height: 900 });
+    await other.goto(app('/sign-in?lang=en'));
+    await expect(other.locator('#signInTitle')).toBeVisible();
+  }
+  await page.goto(app('/sign-in?lang=en'));
+  await signInByEmail(page, journeyEmail());
+  await gateToConsents(page, { dob: '2000-01-01', residence: 'AZ', minor: false }, 'en');
+  await finishGate(page, 'en');
+  // the other tabs heard the sign-in, probed, took their own token under the lock and left the sign-in page
+  for (const other of others) await expect(other.locator('#signInTitle')).toBeHidden();
+  const all = [page, ...others];
+  await Promise.all(all.map((tab) => tab.goto(app('/settings'))));
+  for (const tab of all) await expect(tab.getByRole('heading', { name: 'Settings' })).toBeVisible();
+  await Promise.all(all.map((tab) => tab.reload()));
+  for (const tab of all) {
+    await expect(tab).toHaveURL(app('/settings'));
+    await expect(tab.getByRole('heading', { name: 'Settings' })).toBeVisible();
+  }
+  for (const other of others) await other.close();
+});
+
+// R4a M-5: an open drawer is modal: everything outside it is inert; Escape closes it and returns focus to its opener
+test('390: an open drawer makes the rest of the portal inert (R4a M-5)', async ({ page, axe }) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  await page.goto(app('/sign-in?lang=en'));
+  await signInByEmail(page, journeyEmail());
+  await gateToConsents(page, { dob: '2000-01-01', residence: 'AZ', minor: false }, 'en');
+  await finishGate(page, 'en');
+  const opener = page.locator('.mobile-topbar .icon-btn-dark').first();
+  await opener.click();
+  await expect(page.locator('#centerCanvas')).toHaveAttribute('inert', '');
+  await expect(page.locator('.mobile-topbar')).toHaveAttribute('inert', '');
+  await expect(page.locator('#counselorRail')).toHaveAttribute('inert', '');
+  await expect(page.locator('#leftNavRail')).not.toHaveAttribute('inert', '');
+  await quiet(page);
+  await axe(page);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#centerCanvas')).not.toHaveAttribute('inert', '');
+  await expect(opener).toBeFocused();
+});
+
 test('pending deletion: the COPY-U1 banner on every view, one-tap cancel; deletion confirm dialog', async ({
   page,
   axe,

@@ -16,11 +16,16 @@ import type { SessionProbeResponse, SessionTokens } from '@prometheus/contracts'
  *  - the refresh credential is the server's `__Host-prom_rt` cookie (HttpOnly, Secure, SameSite=Strict, Path=/), out of reach of script;
  *    `POST /auth/refresh` and `POST /auth/logout` go with NO body and `credentials: 'same-origin'`, so the browser sends the cookie and
  *    its exact `Origin`, and the server answers without a refresh token in JSON;
- *  - one refresh at a time: the boot refresh and every 401 replay of the API client share the same in-flight call (single-flight);
- *  - logout in one tab signs every tab of the origin out (`BroadcastChannel`, a message bus, not storage).
+ *  - one refresh at a time, ACROSS TABS (R4a H-1): every tab shares the one rotating cookie and the server treats a replaced token as
+ *    theft (REUSE_DETECTED revokes the whole family). Within a tab the boot refresh and every 401 replay share one in-flight call; across
+ *    tabs the call runs under the Web Locks API (`navigator.locks`, a lock, not storage), so a waiting tab sends the cookie the previous
+ *    holder's Set-Cookie already rotated. Without Web Locks a tab waits a random 150-900 ms and re-probes `GET /auth/session` first;
+ *  - logout in one tab signs every tab of the origin out (`BroadcastChannel`, a message bus, not storage). A sign-in elsewhere makes the
+ *    other tabs re-probe (side-effect free) and only then refresh, under the lock.
  */
 
-export type SessionStatus = 'unknown' | 'signed_out' | 'signed_in';
+/** `unreachable`: the boot check could not reach the server (offline); the app offers a retry, never a second sign-in (R4a N-C). */
+export type SessionStatus = 'unknown' | 'unreachable' | 'signed_out' | 'signed_in';
 
 export interface SessionAccount {
   readonly applicantId: string;
@@ -28,6 +33,19 @@ export interface SessionAccount {
 }
 
 export type RefreshOutcome = 'signed_in' | 'signed_out' | 'failed';
+
+/** The slice of the Web Locks API the session uses (injectable for tests). */
+export interface LockManagerLike {
+  request<T>(name: string, callback: () => Promise<T>): Promise<T>;
+}
+
+/** The slice of a BroadcastChannel the session uses (injectable for tests). */
+export interface BusLike {
+  postMessage(message: unknown): void;
+  addEventListener(type: 'message', listener: (event: MessageEvent) => void): void;
+}
+
+export const REFRESH_LOCK = 'prometheus-app-refresh';
 
 export interface Session {
   readonly status: ReturnType<typeof signal<SessionStatus>>;
@@ -37,7 +55,7 @@ export interface Session {
   /** The client for the auth routes themselves (no bearer, no refresh loop). */
   readonly auth: ApiClient;
   readonly token: AccessTokenHolder;
-  /** Mints a new access token from the cookie. Shared by every caller while one is in flight. */
+  /** Mints a new access token from the cookie. Shared by every caller of the tab while one is in flight; serialised across tabs. */
   refresh(): Promise<RefreshOutcome>;
   /**
    * The page's first session check: `GET /auth/session` (side-effect free, a 200 either way, so a signed-out visitor costs no 401 and
@@ -56,18 +74,35 @@ export interface Session {
 const CHANNEL = 'prometheus-app-session';
 type Message = { readonly kind: 'signed_out' } | { readonly kind: 'signed_in' };
 
+function defaultLocks(): LockManagerLike | null {
+  const locks = (globalThis.navigator as { locks?: LockManagerLike | null } | undefined)?.locks;
+  return locks !== undefined && locks !== null && typeof locks.request === 'function' ? locks : null;
+}
+
 export function createSession(
-  options: { readonly fetch?: typeof fetch; readonly channel?: boolean } = {},
+  options: {
+    readonly fetch?: typeof fetch;
+    /** `false`: no cross-tab bus; a `BusLike`: that bus (tests); default: the origin's BroadcastChannel. */
+    readonly channel?: boolean | BusLike;
+    /** `null`: no Web Locks (the jittered fallback); default: `navigator.locks` when present. */
+    readonly locks?: LockManagerLike | null;
+    /** The fallback's wait before it re-probes (tests make it 0). */
+    readonly jitterMs?: () => number;
+  } = {},
 ): Session {
   const status = signal<SessionStatus>('unknown');
   const account = signal<SessionAccount | null>(null);
   const token = createAccessTokenHolder();
   const fetchOption = options.fetch === undefined ? {} : { fetch: options.fetch };
   const auth = createApiClient(fetchOption);
-  const bus =
-    options.channel !== false && typeof BroadcastChannel !== 'undefined'
-      ? new BroadcastChannel(CHANNEL)
-      : null;
+  const bus: BusLike | null =
+    typeof options.channel === 'object'
+      ? options.channel
+      : options.channel !== false && typeof BroadcastChannel !== 'undefined'
+        ? new BroadcastChannel(CHANNEL)
+        : null;
+  const locks = options.locks === undefined ? defaultLocks() : options.locks;
+  const jitter = options.jitterMs ?? ((): number => 150 + Math.floor(Math.random() * 750));
   const tell = (message: Message): void => bus?.postMessage(message);
 
   let inFlight: Promise<RefreshOutcome> | null = null;
@@ -85,9 +120,11 @@ export function createSession(
     status.value = 'signed_out';
   };
 
-  function refresh(): Promise<RefreshOutcome> {
-    inFlight ??= auth
-      .post<SessionTokens>(apiPath`/api/v1/auth/refresh`)
+  /** The one POST /auth/refresh of this tab (called only while this tab holds the cross-tab lock, or in the fallback). */
+  const rotate = (): Promise<RefreshOutcome> =>
+    auth
+      // keepalive: a reload while the rotation is in flight still lets the browser store the rotated cookie
+      .post<SessionTokens>(apiPath`/api/v1/auth/refresh`, undefined, { keepalive: true })
       .then((tokens): RefreshOutcome => {
         adopt(tokens);
         return 'signed_in';
@@ -98,12 +135,32 @@ export function createSession(
           clear();
           return 'signed_out';
         }
-        if (status.value === 'unknown') status.value = 'signed_out';
         return 'failed';
-      })
-      .finally(() => {
-        inFlight = null;
       });
+
+  /** Side-effect free: does the cookie name a live session? `null` when the probe itself failed. */
+  const probe = (): Promise<boolean | null> =>
+    auth.get<SessionProbeResponse | undefined>(apiPath`/api/v1/auth/session`).then(
+      (answer) => (typeof answer?.signed_in === 'boolean' ? answer.signed_in : null),
+      () => null,
+    );
+
+  async function serialised(): Promise<RefreshOutcome> {
+    if (locks !== null) return locks.request(REFRESH_LOCK, rotate);
+    // no Web Locks: spread the tabs out and look before rotating, so two tabs rarely present the same cookie
+    await new Promise((done) => setTimeout(done, jitter()));
+    const live = await probe();
+    if (live === false) {
+      clear();
+      return 'signed_out';
+    }
+    return rotate();
+  }
+
+  function refresh(): Promise<RefreshOutcome> {
+    inFlight ??= serialised().finally(() => {
+      inFlight = null;
+    });
     return inFlight;
   }
 
@@ -115,7 +172,11 @@ export function createSession(
 
   bus?.addEventListener('message', (event: MessageEvent<Message>) => {
     if (event.data.kind === 'signed_out' && status.value !== 'signed_out') clear();
-    if (event.data.kind === 'signed_in' && status.value !== 'signed_in') void refresh();
+    // another tab signed in: look first (no rotation), then take a token of our own under the lock only if a session exists
+    if (event.data.kind === 'signed_in' && status.value !== 'signed_in')
+      void probe().then((live) => {
+        if (live === true && status.value !== 'signed_in') void refresh();
+      });
   });
 
   return {
@@ -127,16 +188,14 @@ export function createSession(
     refresh,
     boot() {
       booting ??= (async (): Promise<RefreshOutcome> => {
-        try {
-          const probe = await auth.get<SessionProbeResponse>(apiPath`/api/v1/auth/session`);
-          if (!probe.signed_in) {
-            clear();
-            return 'signed_out';
-          }
-        } catch {
-          // the probe is only an optimisation: without it the refresh itself answers
+        // the probe is only an optimisation: when it fails the refresh itself answers
+        if ((await probe()) === false) {
+          clear();
+          return 'signed_out';
         }
-        return refresh();
+        const outcome = await refresh();
+        if (outcome === 'failed' && status.value !== 'signed_in') status.value = 'unreachable';
+        return outcome;
       })().finally(() => {
         booting = null;
       });

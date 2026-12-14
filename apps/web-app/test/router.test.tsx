@@ -11,6 +11,7 @@ import { MOCKUP_SIGNIN } from '../src/mockup/signin-copy';
 import { createAppRouter, createQueryClient, routeTree } from '../src/router';
 import { deviceLabel } from '../src/portal/SettingsView';
 import { session } from '../src/session/app-session';
+import type * as ScrubModule from '../src/boot/scrub';
 
 // T7 M-B1 part 2: the route tree, its guards (ADR-S-T7-07 boot refresh), the sign-in entries, the Profile Gate's binding of the COPY-U1
 // text it shows (hash cross-check, EU-27 stop, <18 notice) and the portal shell + Settings against a stubbed same-origin API.
@@ -27,8 +28,23 @@ vi.mock('../src/adapters/ports', () => ({
 // Node's BroadcastChannel crosses vitest worker threads: session.test.ts's cross-tab messages must not reach this file's session
 vi.mock('../src/session/app-session', async () => {
   const { createSession } = await import('../src/session/session');
-  return { session: createSession({ channel: false }) };
+  // one tab: an always-free lock (the cross-tab lock itself is session.test.ts's)
+  return {
+    session: createSession({ channel: false, locks: { request: (_name, work) => work() } }),
+  };
 });
+
+// the address-bar scrub runs at import; a test hands the magic-link page a token the way the scrub would (once)
+const magic = vi.hoisted(() => ({ next: null as string | null }));
+vi.mock('../src/boot/scrub', async (original) => ({
+  ...(await original<typeof ScrubModule>()),
+  takeCaptured: (key: string) => {
+    if (key !== 'magicToken') return null;
+    const value = magic.next;
+    magic.next = null;
+    return value;
+  },
+}));
 
 const APPLICANT = '6f1c1f1e-0d7c-4c5e-9f4b-2f8f1d2a3b4c';
 const tokens = (profileCompleted: boolean) => ({
@@ -484,5 +500,86 @@ describe('portal shell and Settings', () => {
     expect(await screen.findByText(APP_COPY.en.settings.deleted)).toBeTruthy();
     expect(router.state.location.pathname).toBe('/sign-in');
     expect(session.token.get()).toBeNull();
+  });
+
+  it('R4a M-5: while the DELETE is in flight the dialog keeps focus (Tab stays on it) and Escape / backdrop do not close it', async () => {
+    let answer: (r: Response) => void = () => undefined;
+    signedInPortal(ME, {
+      'DELETE /api/v1/account': () =>
+        new Promise<Response>((resolve) => {
+          answer = resolve;
+        }) as unknown as Response,
+    });
+    renderAt('/settings');
+    fireEvent.click(await screen.findByRole('button', { name: copyString('en', 'account.delete.button') }));
+    const dialog = await screen.findByRole('alertdialog');
+    // idle: Tab cycles inside the dialog
+    const buttons = dialog.querySelectorAll('button');
+    const keep = buttons[0] as HTMLElement;
+    const confirm = buttons[1] as HTMLElement;
+    confirm.focus();
+    fireEvent.keyDown(document, { key: 'Tab' });
+    expect(document.activeElement).toBe(keep);
+    fireEvent.click(confirm);
+    await waitFor(() => expect(dialog.getAttribute('aria-busy')).toBe('true'));
+    expect(document.activeElement).toBe(dialog);
+    fireEvent.keyDown(document, { key: 'Tab' });
+    expect(document.activeElement).toBe(dialog);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.click(dialog.parentElement as HTMLElement);
+    expect(screen.getByRole('alertdialog')).toBe(dialog);
+    answer(new Response(null, { status: 204 }));
+    expect(await screen.findByText(APP_COPY.en.settings.deleted)).toBeTruthy();
+  });
+
+  it('R4a N-D: the profile item draws no "verified" check (no verification state exists yet)', async () => {
+    signedInPortal();
+    renderAt('/');
+    await screen.findByText('Leyla Mammadova');
+    expect(document.querySelector('.nav-dot-emerald')).toBeNull();
+  });
+});
+
+describe('R4a M-2 / N-C: magic link and an unreachable boot', () => {
+  it('a magic link opened while signed in redeems nothing until the person signs out and continues', async () => {
+    magic.next = 'm'.repeat(43);
+    const calls = stubApi({
+      'POST /api/v1/auth/refresh': () => json(200, tokens(true)),
+      'GET /api/v1/me': () => json(200, ME),
+      'GET /api/v1/profile': () => json(200, PROFILE),
+      'POST /api/v1/auth/logout': () => new Response(null, { status: 204 }),
+      'POST /api/v1/auth/email/verify': () => json(200, tokens(true)),
+    });
+    const router = renderAt('/auth/magic');
+    const button = await screen.findByRole('button', { name: new RegExp(APP_COPY.en.signIn.magicSwitch) });
+    expect(screen.getByText(APP_COPY.en.signIn.magicSignedInMeta)).toBeTruthy();
+    expect(calls.some((c) => c.path === '/api/v1/auth/email/verify')).toBe(false);
+    fireEvent.click(button);
+    await waitFor(() => expect(router.state.location.pathname).toBe('/'));
+    const order = calls.map((c) => `${c.method} ${c.path}`);
+    expect(order.indexOf('POST /api/v1/auth/logout')).toBeGreaterThan(-1);
+    expect(order.indexOf('POST /api/v1/auth/logout')).toBeLessThan(
+      order.indexOf('POST /api/v1/auth/email/verify'),
+    );
+    expect(calls.find((c) => c.path === '/api/v1/auth/email/verify')?.body).toEqual({
+      magic_token: 'm'.repeat(43),
+    });
+  });
+
+  it('a boot that cannot reach the server shows the retry card, not the sign-in form; retry recovers', async () => {
+    let online = false;
+    vi.stubGlobal('fetch', (input: RequestInfo | URL) => {
+      if (!online) return Promise.reject(new TypeError('offline'));
+      const path = new URL(input instanceof Request ? input.url : input, location.origin).pathname;
+      return Promise.resolve(
+        path === '/api/v1/auth/session' ? json(200, { signed_in: false }) : problem(404, 'NOT_FOUND'),
+      );
+    });
+    renderAt('/settings');
+    expect(await screen.findByRole('heading', { name: APP_COPY.en.signIn.offlineTitle })).toBeTruthy();
+    expect(screen.queryByLabelText(APP_COPY.en.signIn.emailLabel)).toBeNull();
+    online = true;
+    fireEvent.click(screen.getByRole('button', { name: APP_COPY.en.signIn.offlineRetry }));
+    expect(await screen.findByLabelText(APP_COPY.en.signIn.emailLabel)).toBeTruthy();
   });
 });

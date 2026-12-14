@@ -1,5 +1,5 @@
 import { apiPath } from '@prometheus/api-client';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { scrubUrl } from '../src/boot/scrub';
 import { APP_COPY } from '../src/copy';
 import { ageOn } from '../src/age';
@@ -66,6 +66,14 @@ describe('address-bar scrub (ADR-S-T7-13)', () => {
 });
 
 describe('session (ADR-S-T7-07)', () => {
+  // one tab: navigator.locks granted at once (happy-dom has no Web Locks; the cross-tab lock has its own tests below)
+  const free = { request: <T>(_name: string, work: () => Promise<T>) => work() };
+  beforeAll(() => {
+    Object.defineProperty(navigator, 'locks', { value: free, configurable: true });
+  });
+  afterAll(() => {
+    Object.defineProperty(navigator, 'locks', { value: undefined, configurable: true });
+  });
   const sessions: { forget(): void }[] = [];
   afterEach(() => {
     for (const s of sessions.splice(0)) s.forget();
@@ -90,6 +98,8 @@ describe('session (ADR-S-T7-07)', () => {
     expect(init?.method).toBe('POST');
     expect(init?.body).toBeUndefined();
     expect(init?.credentials).toBe('same-origin');
+    // R4a H-1: the rotation outlives a reload of the page, so the browser still stores the rotated cookie
+    expect(init?.keepalive).toBe(true);
     expect(s.token.get()).toBe('access-1');
     expect(s.status.value).toBe('signed_in');
     expect(s.account.value).toEqual({ applicantId: TOKENS.applicant_id, profileCompleted: false });
@@ -175,5 +185,139 @@ describe('age (the <18 chip only; the server decides every rule)', () => {
     expect(ageOn('2008-02-29', on)).toBe(17);
     expect(ageOn('2008-03-01', on)).toBe(17);
     expect(ageOn('not-a-date', on)).toBeNull();
+  });
+});
+
+// R4a H-1: every tab shares the one rotating refresh cookie, and the server revokes the whole family when a replaced cookie comes back.
+// A fake server with exactly that rule, one cookie jar for all "tabs", a FIFO lock standing in for navigator.locks, and an in-memory bus.
+describe('cross-tab refresh (R4a H-1): no two tabs ever present the same cookie', () => {
+  function fakeServer() {
+    const state = { valid: 'c0', cookie: 'c0', next: 0, reuse: 0, revoked: false, refreshes: 0 };
+    const replaced = new Set<string>();
+    const tokensFor = (n: number) => ({ ...TOKENS, access_token: `access-${String(n)}` });
+    const fetch: typeof globalThis.fetch = async (target, init) => {
+      const path = new URL(urlOf(target)).pathname;
+      const sent = state.cookie; // the jar's cookie as the request leaves
+      await new Promise((done) => setTimeout(done, 5));
+      if (path === '/api/v1/auth/session')
+        return json(200, { signed_in: !state.revoked && sent === state.valid });
+      if (path === '/api/v1/auth/refresh' && init?.method === 'POST') {
+        state.refreshes += 1;
+        if (state.revoked) return problem(401, 'UNAUTHENTICATED');
+        if (replaced.has(sent)) {
+          state.reuse += 1;
+          state.revoked = true; // REUSE_DETECTED: the whole family goes
+          return problem(401, 'UNAUTHENTICATED');
+        }
+        if (sent !== state.valid) return problem(401, 'UNAUTHENTICATED');
+        replaced.add(sent);
+        state.next += 1;
+        state.valid = `c${String(state.next)}`;
+        state.cookie = state.valid; // Set-Cookie lands before the response resolves
+        return json(200, tokensFor(state.next));
+      }
+      return problem(404, 'NOT_FOUND');
+    };
+    return { state, fetch };
+  }
+
+  /** navigator.locks semantics for one name: FIFO, the next holder starts only after the previous callback settled. */
+  function fifoLock() {
+    let tail: Promise<unknown> = Promise.resolve();
+    return {
+      request<T>(_name: string, work: () => Promise<T>): Promise<T> {
+        const run = tail.then(work, work);
+        tail = run.catch(() => undefined);
+        return run;
+      },
+    };
+  }
+
+  function hub() {
+    const members: ((event: MessageEvent) => void)[][] = [];
+    return () => {
+      const mine: ((event: MessageEvent) => void)[] = [];
+      members.push(mine);
+      return {
+        postMessage(message: unknown) {
+          for (const other of members)
+            if (other !== mine)
+              for (const listener of other)
+                queueMicrotask(() => listener(new MessageEvent('message', { data: message })));
+        },
+        addEventListener(_type: 'message', listener: (event: MessageEvent) => void) {
+          mine.push(listener);
+        },
+      };
+    };
+  }
+
+  it('three tabs booting at once under the shared lock: all signed in, zero reuse, the family intact', async () => {
+    const server = fakeServer();
+    const lock = fifoLock();
+    const join = hub();
+    const tabs = [1, 2, 3].map(() => createSession({ fetch: server.fetch, channel: join(), locks: lock }));
+    expect(await Promise.all(tabs.map((tab) => tab.boot()))).toEqual(['signed_in', 'signed_in', 'signed_in']);
+    expect(server.state.reuse).toBe(0);
+    expect(server.state.revoked).toBe(false);
+    expect(server.state.refreshes).toBe(3);
+  });
+
+  it('failing control: the same boot WITHOUT a shared lock trips reuse detection and revokes everyone', async () => {
+    const server = fakeServer();
+    const join = hub();
+    const tabs = [1, 2, 3].map(() =>
+      createSession({ fetch: server.fetch, channel: join(), locks: { request: (_n, work) => work() } }),
+    );
+    await Promise.all(tabs.map((tab) => tab.boot()));
+    expect(server.state.reuse).toBeGreaterThan(0);
+    expect(server.state.revoked).toBe(true);
+  });
+
+  it('a sign-in in one tab: the others re-probe, then refresh one at a time; nobody is signed out', async () => {
+    const server = fakeServer();
+    const lock = fifoLock();
+    const join = hub();
+    const [a, b, c] = [1, 2, 3].map(() =>
+      createSession({ fetch: server.fetch, channel: join(), locks: lock }),
+    ) as [
+      ReturnType<typeof createSession>,
+      ReturnType<typeof createSession>,
+      ReturnType<typeof createSession>,
+    ];
+    // tabs B and C are signed out; tab A completes a sign-in (the server set a fresh cookie for the new family)
+    for (const tab of [b, c]) expect(await tab.boot()).toBe('signed_in');
+    b.forget();
+    await vi.waitFor(() => expect(c.status.value).toBe('signed_out'));
+    server.state.valid = 'fresh';
+    server.state.cookie = 'fresh';
+    a.signedIn(TOKENS);
+    await vi.waitFor(() => {
+      expect(b.status.value).toBe('signed_in');
+      expect(c.status.value).toBe('signed_in');
+    });
+    expect(server.state.reuse).toBe(0);
+    expect(a.status.value).toBe('signed_in');
+  });
+
+  it('no Web Locks: each tab waits its own jitter and re-probes before rotating; zero reuse', async () => {
+    const server = fakeServer();
+    const join = hub();
+    const waits = [0, 60, 120];
+    const tabs = waits.map((ms) =>
+      createSession({ fetch: server.fetch, channel: join(), locks: null, jitterMs: () => ms }),
+    );
+    expect(await Promise.all(tabs.map((tab) => tab.boot()))).toEqual(['signed_in', 'signed_in', 'signed_in']);
+    expect(server.state.reuse).toBe(0);
+  });
+
+  it('a boot that cannot reach the server is "unreachable" (a retry state), never signed out (R4a N-C)', async () => {
+    const offline = createSession({
+      fetch: () => Promise.reject(new TypeError('offline')),
+      channel: false,
+      locks: fifoLock(),
+    });
+    expect(await offline.boot()).toBe('failed');
+    expect(offline.status.value).toBe('unreachable');
   });
 });

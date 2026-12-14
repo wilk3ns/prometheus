@@ -86,7 +86,9 @@ const stepIndexes = [0, 1, 2, 3] as const;
  * ruling FO-T6-1 does not grant (legal), and the proof band's sample testimonials and outcomes (marketing). UPSTREAM 2026-12-14 (R3a).
  * R3b c2 NIT-B: each marker is bound to its copy SLOT (the id below travels with the text it marks), never to a position in a list.
  */
-const COPY_PENDING = { refund: 'refund', testimonials: 'testimonials' } as const;
+// R4a M-4: every price slot is release-pending until finance/marketing settle the launch catalogue and the Smart Bundle copy (the
+// prerendered figures are the mockup's layout example; the server swap is all-or-nothing, scripts/prices.ts)
+const COPY_PENDING = { refund: 'refund', testimonials: 'testimonials', pricing: 'pricing' } as const;
 const PENDING_SLOTS: Readonly<Record<string, string>> = {
   'control.c4Desc': COPY_PENDING.refund,
   'pricing.c2B3': COPY_PENDING.refund,
@@ -655,7 +657,7 @@ const faqs = [
 
           <div class="stats-row">
             <div class="stat-block">
-              <p class="stat-num" data-price="unit:T1">€49</p>
+              <p class="stat-num" data-price="unit:T1" data-copy-pending={COPY_PENDING.pricing}>€49</p>
               <p class="stat-label">{t.proof.stat1}</p>
             </div>
             <div class="stat-block">
@@ -685,7 +687,7 @@ const faqs = [
               <div>
                 <div class="price-card-top">
                   <span class="price-kicker">{t.pricing.c1Kicker}</span>
-                  <span class="price-pill-dark" data-price="range:T1:T2">€49–€72</span>
+                  <span class="price-pill-dark" data-price="range:T1:T2" data-copy-pending={COPY_PENDING.pricing}>€49–€72</span>
                 </div>
 
                 <h3 class="price-country">{t.pricing.c1Title}</h3>
@@ -736,7 +738,7 @@ const faqs = [
                 </div>
 
                 <div class="price-hero-figure">
-                  <span class="price-big-num" data-price="bundle:gross">€215</span>
+                  <span class="price-big-num" data-price="bundle:gross" data-copy-pending={COPY_PENDING.pricing}>€215</span>
                   <div class="price-big-meta">
                     <span class="price-big-azn">{t.pricing.c2Azn}</span>
                     <span class="price-big-vs">{t.pricing.c2Vs}</span>
@@ -746,15 +748,15 @@ const faqs = [
                 <div class="price-breakdown">
                   <div class="price-row">
                     <span>{t.pricing.c2R1}</span>
-                    <strong data-price="bundle:line:T3">€95</strong>
+                    <strong data-price="bundle:line:T3" data-copy-pending={COPY_PENDING.pricing}>€95</strong>
                   </div>
                   <div class="price-row">
                     <span>{t.pricing.c2R2}</span>
-                    <strong data-price="pair:list">€144</strong>
+                    <strong data-price="pair:list" data-copy-pending={COPY_PENDING.pricing}>€144</strong>
                   </div>
                   <div class="price-row is-discount">
                     <span>{t.pricing.c2R3}</span>
-                    <strong data-price="bundle:discount">−€24</strong>
+                    <strong data-price="bundle:discount" data-copy-pending={COPY_PENDING.pricing}>−€24</strong>
                   </div>
                 </div>
 
@@ -788,7 +790,7 @@ const faqs = [
               <div>
                 <div class="price-card-top">
                   <span class="price-kicker">{t.pricing.c3Kicker}</span>
-                  <span class="price-pill-dark" data-price="unit:T3">€95</span>
+                  <span class="price-pill-dark" data-price="unit:T3" data-copy-pending={COPY_PENDING.pricing}>€95</span>
                 </div>
 
                 <h3 class="price-country">{t.pricing.c3Title}</h3>

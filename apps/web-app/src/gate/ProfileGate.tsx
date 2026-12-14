@@ -140,7 +140,9 @@ export function ProfileGate() {
   useEffect(() => heading.current?.focus(), [step]);
 
   const age = DATE.test(dob) ? ageOn(dob) : null;
-  const minor = age !== null && age < 18;
+  // R4a N-A: the server decides; when it says the notice is owed (a skewed device clock), the gate follows it for this date of birth
+  const [serverMinorFor, setServerMinorFor] = useState<string | null>(null);
+  const minor = (age !== null && age < 18) || serverMinorFor === dob;
   const countries = countryOptions(shown);
 
   function goStep1(): void {
@@ -202,7 +204,11 @@ export function ProfileGate() {
     } catch (failure) {
       const view = failureView(failure);
       if (view.code === 'EU_RESIDENCY_NOT_SUPPORTED') setStep('eu');
-      else if (view.code === 'STATE_CONFLICT') done();
+      else if (view.code === 'MINOR_NOTICE_ACK_REQUIRED') {
+        // show the notice the server requires; finishing again sends its acknowledgement
+        setServerMinorFor(dob);
+        setProblem(failureText(view));
+      } else if (view.code === 'STATE_CONFLICT') done();
       else if (view.code === 'CONSENT_INVALID') {
         setHashes('drift');
         setProblem({ title: copy.consentTitle, body: copy.hashDrift });

@@ -20,7 +20,7 @@ import {
   SendIcon,
   WordmarkDark,
 } from '../shell/icons';
-import { telemetry } from '../telemetry';
+import { applyPrivacy } from '../telemetry';
 import { toast } from '../toast';
 import { cancelDeletion, changeLanguage } from './account';
 import { NO_ACTIVE, PORTAL_LOCALES } from './link';
@@ -95,10 +95,10 @@ export function PortalShell() {
   const mock = m.value;
 
   // telemetry is off until the account's own switch is known (telemetry.ts); /me is the only thing that turns it on
-  const optOut = me.data?.analytics_opt_out;
+  const meData = me.data;
   useEffect(() => {
-    if (optOut !== undefined) telemetry.setOptOut(optOut);
-  }, [optOut]);
+    if (meData !== undefined) applyPrivacy(meData);
+  }, [meData]);
 
   const preferred = profile.data?.preferred_language;
   const applicant = session.account.value?.applicantId ?? null;
@@ -122,11 +122,12 @@ export function PortalShell() {
     [],
   );
 
+  // focus returns to the opener once the drawer has closed and the page is no longer inert (an inert element cannot take focus)
+  const returnFocus = useRef(false);
   const closeDrawers = (): void => {
-    const wasOpen = navOpen || counselorOpen;
+    if (navOpen || counselorOpen) returnFocus.current = true;
     setNavOpen(false);
     setCounselorOpen(false);
-    if (wasOpen) opener.current?.focus();
   };
   // switchView closes the drawers (mockup dashboard.js)
   useEffect(() => {
@@ -159,11 +160,19 @@ export function PortalShell() {
   const deletion = me.data?.deletion.pending === true;
   const railHidden = mobile && !drawerNav;
   const counselorHidden = tablet && !drawerCounselor;
+  // R4a M-5: an open drawer is modal: everything outside it is inert (not focusable, not in the accessibility tree)
+  const drawerOpen = drawerNav || drawerCounselor;
+  useEffect(() => {
+    if (drawerOpen || !returnFocus.current) return;
+    returnFocus.current = false;
+    opener.current?.focus();
+  }, [drawerOpen]);
 
   return (
     <>
       <a
         class="skip-link"
+        inert={drawerOpen}
         href="#centerCanvas"
         onClick={(event) => {
           event.preventDefault();
@@ -173,7 +182,7 @@ export function PortalShell() {
         {mock.skip}
       </a>
 
-      <header class="mobile-topbar">
+      <header class="mobile-topbar" inert={drawerOpen}>
         <div class="mobile-topbar-left">
           <button
             type="button"
@@ -215,7 +224,12 @@ export function PortalShell() {
       <div class="drawer-backdrop" hidden={!(drawerNav || drawerCounselor)} onClick={closeDrawers} />
 
       <div class="portal-shell">
-        <aside class="left-rail" id="leftNavRail" aria-label={copy.shell.aria.railNav} inert={railHidden}>
+        <aside
+          class="left-rail"
+          id="leftNavRail"
+          aria-label={copy.shell.aria.railNav}
+          inert={railHidden || drawerCounselor}
+        >
           <div class="rail-top">
             <a
               href={`${SITE_ORIGIN}/${locale.value}/`}
@@ -263,11 +277,6 @@ export function PortalShell() {
                 >
                   {NAV_ICONS[key]}
                   <span class="nav-label">{mock[NAV_LABEL(key)]}</span>
-                  {key === 'profile' && (
-                    <span class="nav-dot-emerald" title={copy.shell.verified} aria-hidden="true">
-                      ✓
-                    </span>
-                  )}
                 </Link>
               );
             })}
@@ -315,7 +324,7 @@ export function PortalShell() {
         </aside>
 
         <div class="light-workspace">
-          <main class="center-canvas" id="centerCanvas" tabIndex={-1} ref={canvas}>
+          <main class="center-canvas" id="centerCanvas" tabIndex={-1} ref={canvas} inert={drawerOpen}>
             <div class="tablet-utility-bar">
               <span class="tablet-season-tag">{copy.shell.portal}</span>
               <button
@@ -346,7 +355,7 @@ export function PortalShell() {
             class="counselor-rail"
             id="counselorRail"
             aria-label={copy.shell.aria.counselorRail}
-            inert={counselorHidden}
+            inert={counselorHidden || drawerNav}
           >
             <header class="counselor-head">
               <div class="counselor-identity">

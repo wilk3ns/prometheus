@@ -1,3 +1,4 @@
+import { createPortal } from 'preact/compat';
 import { useQuery, useQueryClient } from '@tanstack/preact-query';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { meQuery, sessionsQuery } from '../data';
@@ -168,7 +169,7 @@ export function SettingsView() {
                 class="btn-outline-sm"
                 onClick={() => void revokeSession(queryClient, row.id, row.current)}
               >
-                {row.current ? copy.signOutAll : copy.revoke}
+                {row.current ? copy.signOutHere : copy.revoke}
               </button>
             </li>
           ))}
@@ -202,10 +203,7 @@ export function SettingsView() {
 
       {confirming && (
         <DeleteDialog
-          onCancel={() => {
-            setConfirming(false);
-            deleteButton.current?.focus();
-          }}
+          onCancel={() => setConfirming(false)}
           onConfirm={async () => {
             const refused = await deleteAccount(queryClient);
             if (refused === null) {
@@ -214,8 +212,8 @@ export function SettingsView() {
             }
             setConfirming(false);
             setRefusal(refused);
-            deleteButton.current?.focus();
           }}
+          returnFocus={deleteButton}
         />
       )}
     </section>
@@ -223,27 +221,42 @@ export function SettingsView() {
 }
 
 /** The deletion confirmation: the mockup's modal grammar (`.modal-backdrop` > `.modal-panel`, `.modal-head`, `.modal-actions-row`). */
-function DeleteDialog(props: { readonly onCancel: () => void; readonly onConfirm: () => Promise<void> }) {
+function DeleteDialog(props: {
+  readonly onCancel: () => void;
+  readonly onConfirm: () => Promise<void>;
+  /** Where focus goes when the dialog closes (after #app is interactive again: an inert element cannot take focus). */
+  readonly returnFocus: { readonly current: HTMLElement | null };
+}) {
   const panel = useRef<HTMLDivElement>(null);
   const keep = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
+  // read by the key handler bound once for the dialog's life
+  const busyRef = useRef(false);
   const copy = t.value.settings;
 
   useEffect(() => {
+    // R4a M-5: the dialog is modal: the app behind it is inert while it is open (it renders into <body>, outside #app)
+    const app = document.getElementById('app');
+    if (app !== null) app.inert = true;
     keep.current?.focus();
     const onKey = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
         event.stopPropagation();
-        props.onCancel();
+        // never while the DELETE is in flight: the outcome is shown in this dialog's context
+        if (!busyRef.current) props.onCancel();
         return;
       }
       if (event.key !== 'Tab' || panel.current === null) return;
-      // focus stays inside the dialog
+      // focus stays inside the dialog; while busy (both buttons disabled) it stays on the panel itself
       const focusable = [...panel.current.querySelectorAll<HTMLElement>('button:not([disabled])')];
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
-      if (first === undefined || last === undefined) return;
-      if (event.shiftKey && document.activeElement === first) {
+      if (first === undefined || last === undefined) {
+        event.preventDefault();
+        panel.current.focus();
+        return;
+      }
+      if (event.shiftKey && (document.activeElement === first || document.activeElement === panel.current)) {
         event.preventDefault();
         last.focus();
       } else if (!event.shiftKey && document.activeElement === last) {
@@ -252,15 +265,19 @@ function DeleteDialog(props: { readonly onCancel: () => void; readonly onConfirm
       }
     };
     document.addEventListener('keydown', onKey, true);
-    return () => document.removeEventListener('keydown', onKey, true);
+    return () => {
+      document.removeEventListener('keydown', onKey, true);
+      if (app !== null) app.inert = false;
+      props.returnFocus.current?.focus();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- bound once for the dialog's life
   }, []);
 
-  return (
+  return createPortal(
     <div
       class="modal-backdrop"
       onClick={(event) => {
-        if (event.target === event.currentTarget && !busy) props.onCancel();
+        if (event.target === event.currentTarget && !busyRef.current) props.onCancel();
       }}
     >
       <div
@@ -269,6 +286,8 @@ function DeleteDialog(props: { readonly onCancel: () => void; readonly onConfirm
         aria-modal="true"
         aria-labelledby="deleteDialogTitle"
         aria-describedby="deleteDialogBody"
+        aria-busy={busy}
+        tabIndex={-1}
         ref={panel}
       >
         <div class="modal-head">
@@ -288,14 +307,20 @@ function DeleteDialog(props: { readonly onCancel: () => void; readonly onConfirm
             class="btn-charcoal-md settings-danger-confirm"
             disabled={busy}
             onClick={() => {
+              busyRef.current = true;
               setBusy(true);
-              void props.onConfirm().finally(() => setBusy(false));
+              panel.current?.focus();
+              void props.onConfirm().finally(() => {
+                busyRef.current = false;
+                setBusy(false);
+              });
             }}
           >
             {regulated('account.delete.button')}
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

@@ -9,6 +9,7 @@ import {
   useRouter,
 } from '@tanstack/react-router';
 import { useEffect } from 'preact/hooks';
+import { Suspense, lazy } from 'preact/compat';
 import { session } from './session/app-session';
 
 export interface RouterContext {
@@ -21,14 +22,18 @@ export interface RouterContext {
  * the HttpOnly `__Host-prom_rt` cookie alone; nothing is stored.
  */
 async function knownSession(): Promise<void> {
-  if (session.status.value === 'unknown') await session.boot();
+  if (session.status.value === 'unknown' || session.status.value === 'unreachable') await session.boot();
 }
+
+/** The boot check could not reach the server: the guards wait (no redirect to sign-in, which would start a second session family). */
+const unreachable = (): boolean => session.status.value === 'unreachable';
 
 const signedIn = (): boolean => session.status.value === 'signed_in';
 const gatePassed = (): boolean => session.account.value?.profileCompleted === true;
 
 /** A guard's way out: TanStack Router's redirect is a control-flow object thrown from `beforeLoad` by design (not an Error). */
-function go(to: '/' | '/welcome' | '/sign-in'): never {
+function go(to: '/' | '/welcome' | '/sign-in'): never | void {
+  if (unreachable()) return;
   // eslint-disable-next-line @typescript-eslint/only-throw-error -- the router's redirect protocol
   throw redirect({ to, replace: true });
 }
@@ -44,12 +49,22 @@ function Root() {
       previous = status;
       // the boot refresh (unknown -> known) is what the guards already waited for: only a later change re-runs them
       if (status === from || status === 'unknown' || from === 'unknown') return;
+      if (status === 'unreachable') return;
       if (status === 'signed_out') queryClient.clear();
       void router.invalidate();
     });
   }, [router, queryClient]);
+  if (session.status.value === 'unreachable')
+    return (
+      <Suspense fallback={null}>
+        <Unreachable onRetry={() => void session.boot().then(() => router.invalidate())} />
+      </Suspense>
+    );
   return <Outlet />;
 }
+
+/** R4a N-C: the retry card (auth/Offline.tsx) is its own chunk, fetched only when a boot could not reach the server. */
+const Unreachable = lazy(() => import('./auth/Offline').then((m) => ({ default: m.Offline })));
 
 const rootRoute = createRootRouteWithContext<RouterContext>()({
   component: Root,

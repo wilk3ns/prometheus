@@ -6,7 +6,7 @@ import { meQuery, profileQuery, sessionsQuery } from '../data';
 import { t } from '../i18n';
 import { setLocale, type Locale } from '../locale';
 import { session } from '../session/app-session';
-import { telemetry } from '../telemetry';
+import { applyPrivacy } from '../telemetry';
 import { flash, showToast } from '../toast';
 
 /**
@@ -37,7 +37,10 @@ export async function setAnalytics(queryClient: QueryClient, on: boolean): Promi
     const answer = await session.api.patch<{ analytics_opt_out: boolean }>(apiPath`/api/v1/me/privacy`, {
       analytics_opt_out: !on,
     });
-    telemetry.setOptOut(answer.analytics_opt_out);
+    applyPrivacy({
+      applicant_id: session.account.value?.applicantId ?? '',
+      analytics_opt_out: answer.analytics_opt_out,
+    });
     queryClient.setQueryData<MeView>(meQuery().queryKey, (me) =>
       me === undefined ? me : { ...me, analytics_opt_out: answer.analytics_opt_out },
     );

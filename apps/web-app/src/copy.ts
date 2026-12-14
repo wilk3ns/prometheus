@@ -25,6 +25,13 @@ interface AppCopy {
     readonly magicMeta: string;
     readonly magicFailed: string;
     readonly backToSignIn: string;
+    readonly magicConfirmMeta: string;
+    readonly magicContinue: string;
+    readonly magicSignedInMeta: string;
+    readonly magicSwitch: string;
+    readonly offlineTitle: string;
+    readonly offlineBody: string;
+    readonly offlineRetry: string;
   };
   readonly gate: {
     readonly step: (current: number, total: number) => string;
@@ -60,7 +67,6 @@ interface AppCopy {
     readonly loading: string;
     readonly loadFailed: string;
     readonly retry: string;
-    readonly verified: string;
     readonly nonEu: string;
     readonly minor: string;
     readonly interimTitle: string;
@@ -93,7 +99,7 @@ interface AppCopy {
     readonly unknownDevice: string;
     readonly since: (date: string) => string;
     readonly revoke: string;
-    readonly signOutAll: string;
+    readonly signOutHere: string;
     readonly deleteTitle: string;
     readonly deleteDesc: string;
     readonly keep: string;
@@ -123,6 +129,13 @@ export const APP_COPY = {
       magicMeta: 'One moment — we are checking your sign-in link.',
       magicFailed: 'This sign-in link has expired or was already used. Ask for a new code below.',
       backToSignIn: 'Back to sign-in',
+      magicConfirmMeta: 'Continue only if you asked for this sign-in link yourself.',
+      magicContinue: 'Continue signing in',
+      magicSignedInMeta: 'You are already signed in on this device. To use this link, sign out first.',
+      magicSwitch: 'Sign out and continue',
+      offlineTitle: 'We could not reach Prometheus',
+      offlineBody: 'Check your connection and try again.',
+      offlineRetry: 'Try again',
     },
     gate: {
       step: (current, total) => `${String(current).padStart(2, '0')} / ${String(total).padStart(2, '0')}`,
@@ -158,7 +171,6 @@ export const APP_COPY = {
       loading: 'Loading your portal…',
       loadFailed: 'We could not load your portal.',
       retry: 'Try again',
-      verified: 'Verified',
       nonEu: 'Non-EU',
       minor: '<18',
       interimTitle: 'Opens after your intake',
@@ -191,7 +203,7 @@ export const APP_COPY = {
       unknownDevice: 'Unknown device',
       since: (date) => `Signed in ${date}`,
       revoke: 'Sign out',
-      signOutAll: 'Sign out here',
+      signOutHere: 'Sign out here',
       deleteTitle: 'Delete account',
       deleteDesc: 'Permanently erase your profile and documents.',
       keep: 'Keep my account',
@@ -219,6 +231,13 @@ export const APP_COPY = {
       magicMeta: 'Bir an — giriş linkini yoxlayırıq.',
       magicFailed: 'Bu giriş linkinin vaxtı bitib və ya artıq istifadə olunub. Aşağıdan yeni kod istə.',
       backToSignIn: 'Girişə qayıt',
+      magicConfirmMeta: 'Yalnız bu giriş linkini özün istəmisənsə davam et.',
+      magicContinue: 'Girişə davam et',
+      magicSignedInMeta: 'Bu cihazda artıq daxil olmusan. Bu linkdən istifadə etmək üçün əvvəlcə çıxış et.',
+      magicSwitch: 'Çıxış et və davam et',
+      offlineTitle: 'Prometheus-a qoşulmaq alınmadı',
+      offlineBody: 'İnternet bağlantını yoxla və yenidən cəhd et.',
+      offlineRetry: 'Yenidən cəhd et',
     },
     gate: {
       step: (current, total) => `${String(current).padStart(2, '0')} / ${String(total).padStart(2, '0')}`,
@@ -254,7 +273,6 @@ export const APP_COPY = {
       loading: 'Portalın yüklənir…',
       loadFailed: 'Portalını yükləyə bilmədik.',
       retry: 'Yenidən cəhd et',
-      verified: 'Təsdiqlənib',
       nonEu: 'Qeyri-Aİ',
       minor: '<18',
       interimTitle: 'Müsahibədən sonra açılır',
@@ -287,7 +305,7 @@ export const APP_COPY = {
       unknownDevice: 'Naməlum cihaz',
       since: (date) => `Giriş: ${date}`,
       revoke: 'Çıxış et',
-      signOutAll: 'Burada çıxış et',
+      signOutHere: 'Burada çıxış et',
       deleteTitle: 'Hesabı sil',
       deleteDesc: 'Profilini və sənədlərini həmişəlik sil.',
       keep: 'Hesabımı saxla',
@@ -315,6 +333,13 @@ export const APP_COPY = {
       magicMeta: 'Секунду — проверяем ссылку для входа.',
       magicFailed: 'Срок действия ссылки истёк, или она уже использована. Запроси новый код ниже.',
       backToSignIn: 'Назад ко входу',
+      magicConfirmMeta: 'Продолжай, только если ты сам(а) запрашивал(а) эту ссылку для входа.',
+      magicContinue: 'Продолжить вход',
+      magicSignedInMeta: 'Ты уже вошёл(ла) на этом устройстве. Чтобы использовать ссылку, сначала выйди.',
+      magicSwitch: 'Выйти и продолжить',
+      offlineTitle: 'Не удалось связаться с Prometheus',
+      offlineBody: 'Проверь подключение и попробуй снова.',
+      offlineRetry: 'Повторить',
     },
     gate: {
       step: (current, total) => `${String(current).padStart(2, '0')} / ${String(total).padStart(2, '0')}`,
@@ -350,7 +375,6 @@ export const APP_COPY = {
       loading: 'Загружаем портал…',
       loadFailed: 'Не удалось загрузить портал.',
       retry: 'Повторить',
-      verified: 'Подтверждено',
       nonEu: 'Не ЕС',
       minor: '<18',
       interimTitle: 'Откроется после интервью',
@@ -383,7 +407,7 @@ export const APP_COPY = {
       unknownDevice: 'Неизвестное устройство',
       since: (date) => `Вход: ${date}`,
       revoke: 'Выйти',
-      signOutAll: 'Выйти здесь',
+      signOutHere: 'Выйти здесь',
       deleteTitle: 'Удалить аккаунт',
       deleteDesc: 'Безвозвратно удалить профиль и документы.',
       keep: 'Оставить аккаунт',
