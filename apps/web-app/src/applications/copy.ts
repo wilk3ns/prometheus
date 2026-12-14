@@ -63,8 +63,6 @@ export interface AppsCopy {
   readonly expand: (name: string) => string;
   readonly portal: string;
   readonly sources: string;
-  readonly stage6Title: string;
-  readonly stage6Body: string;
   readonly essayReview: string;
   readonly essayReviewing: string;
   readonly essayTitle: string;
@@ -165,9 +163,6 @@ const en: AppsCopy = {
   expand: (name) => `Checklist of ${name}`,
   portal: 'Official application portal',
   sources: 'Official sources',
-  stage6Title: 'Submission pack',
-  stage6Body:
-    'When every document for submission is accepted, your counselor guides you through the university’s own website step by step. You submit the application yourself.',
   essayReview: 'Get AI feedback',
   essayReviewing: 'Reading your draft…',
   essayTitle: 'Feedback on your draft',
@@ -274,9 +269,6 @@ const az: AppsCopy = {
   expand: (name) => `${name} — sənəd siyahısı`,
   portal: 'Rəsmi müraciət portalı',
   sources: 'Rəsmi mənbələr',
-  stage6Title: 'Təqdim paketi',
-  stage6Body:
-    'Təqdim üçün bütün sənədlər qəbul edildikdə məsləhətçin səni universitetin öz saytında addım-addım yönləndirəcək. Müraciəti özün təqdim edirsən.',
   essayReview: 'AI rəyi al',
   essayReviewing: 'Qaralaman oxunur…',
   essayTitle: 'Qaralaman haqqında rəy',
@@ -384,9 +376,6 @@ const ru: AppsCopy = {
   expand: (name) => `Чек-лист: ${name}`,
   portal: 'Официальный портал подачи',
   sources: 'Официальные источники',
-  stage6Title: 'Пакет для подачи',
-  stage6Body:
-    'Когда все документы для подачи будут приняты, твой консультант шаг за шагом проведёт тебя по сайту вуза. Заявку ты подаёшь сам(а).',
   essayReview: 'Получить отзыв ИИ',
   essayReviewing: 'Читаем черновик…',
   essayTitle: 'Отзыв о черновике',

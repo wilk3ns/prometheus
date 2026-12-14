@@ -235,26 +235,6 @@
   color: var(--color-ink-primary);
 }
 
-/* the Stage 6 interim: the mockup's stone band */
-.app-stage6 {
-  margin-top: 16px;
-  padding: 12px 14px;
-  border-radius: var(--radius-md);
-  background: var(--color-stone-100);
-  font-size: 0.8125rem;
-  color: var(--color-ink-secondary);
-}
-
-.app-stage6 strong {
-  display: block;
-  margin-bottom: 4px;
-  color: var(--color-ink-primary);
-}
-
-.app-stage6 p {
-  margin: 0;
-}
-
 /* a calm notice (the redeemed upload link): the alabaster note in the helper's shape */
 .app-notice {
   padding: 10px 13px;

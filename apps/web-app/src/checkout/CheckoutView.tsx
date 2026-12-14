@@ -183,6 +183,46 @@ function useOrderWatch(orderId: string | null, enabled: boolean) {
   });
 }
 
+/**
+ * T7 M-B5 (the paid program change, SWAP_DELTA): the same order memory and watch as the checkout view, for one quote paid by the student
+ * on another screen. `onPaid` runs once when the server says PAID; a server close ends the order (a confirmed one says "not completed").
+ */
+export function useSelfPayOrder(
+  quoteId: string,
+  onPaid: (orderId: string) => void,
+): {
+  readonly selfStatus: string | undefined;
+  readonly onOrderChanged: () => void;
+  readonly failed: boolean;
+} {
+  const [, setTick] = useState(0);
+  const [failed, setFailed] = useState(false);
+  const memo = memoKey(quoteId);
+  const open = openOrders.get(memo);
+  const watch = useOrderWatch(open?.orderId ?? null, true);
+  const status = watch.data?.order_id === open?.orderId ? watch.data?.status : undefined;
+  useEffect(() => {
+    if (open === undefined || status === undefined) return;
+    if (status === 'PAID') {
+      openOrders.delete(memo);
+      onPaid(open.orderId);
+    } else if (CLOSED.has(status)) {
+      openOrders.delete(memo);
+      if (open.confirmed) setFailed(true);
+      setTick((n) => n + 1);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reacts to the server's status only
+  }, [status, open?.orderId]);
+  return {
+    selfStatus: status,
+    failed,
+    onOrderChanged: () => {
+      setFailed(false);
+      setTick((n) => n + 1);
+    },
+  };
+}
+
 export function CheckoutView() {
   const mock = m.value;
   const shown = locale.value;
@@ -515,7 +555,7 @@ function OfferPill(props: { readonly quote: CartQuote | undefined }) {
 }
 
 /** The mockup's "radical fee separation" ledger, every figure a field of the server's quote. */
-function Ledger(props: { readonly quote: CartQuote }) {
+export function Ledger(props: { readonly quote: CartQuote }) {
   const mock = m.value;
   const copy = CHECKOUT_COPY[locale.value];
   const q = props.quote;
@@ -582,7 +622,7 @@ function Ledger(props: { readonly quote: CartQuote }) {
  * The 2-phase AZ VAT block: the server decides the state (`vat_block_state`), the text is COPY-U1 verbatim (one string per state; the
  * mockup's second line has no COPY-U1 key, UPSTREAM as on pay.). `VAT_INCLUDED` (non-AZ with VAT) has no COPY-U1 string: no block.
  */
-function VatBlock(props: { readonly quote: CartQuote }) {
+export function VatBlock(props: { readonly quote: CartQuote }) {
   const state = props.quote.vat_block_state;
   if (state !== 'BETA_BANK_WITHHOLDING_NOTICE' && state !== 'VAT_18_INCLUDED_BADGE') return null;
   const included = state === 'VAT_18_INCLUDED_BADGE';

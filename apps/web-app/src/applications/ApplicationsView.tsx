@@ -31,6 +31,10 @@ import {
 } from './checklist';
 import { APPS_COPY, requirementName } from './copy';
 import { EssayReview } from './EssayReview';
+import { ScenarioAModal } from './ScenarioAModal';
+import { HandoverCard, StageSection, useOpenCorrections } from './Stage';
+import { SwapModal } from './SwapModal';
+import { STUDIO_COPY } from '../portal/studio-copy';
 import { redeemNotice, startRedeem } from './redeem';
 import { abortableSleep, resumeUpload, runUpload, xhrPut, type UploadDeps, type UploadState } from './upload';
 import './applications.css';
@@ -45,7 +49,7 @@ import './applications.css';
  *    (SUBMISSION / POST_ADMISSION / ON_ARRIVAL), per-row upload (pick or drop, client courtesy check, progress, cancel, retry), scan and
  *    verdict states with COPY-U1 `doc.issue.*` texts, the Art. 9 gate (COPY-U1 `vault.consent.art9_health_upload`, never pre-ticked) and
  *    the in-person health line (COPY-U1 `vault.health.on_arrival_no_upload`), the essay review sheet, and the Stage 6 interim card (M-B5);
- *  - the Scenario A preview button is drawn and disabled until its modal lands (M-B5).
+ *  - the Scenario A preview button opens the mockup's policy modal (M-B5, ScenarioAModal).
  * No storage: the file, the upload URL and the hash live in memory for one upload.
  */
 
@@ -114,6 +118,8 @@ export function ApplicationsView() {
   });
   const notice = redeemNotice.value;
   const noticeRef = useRef<HTMLDivElement>(null);
+  const [scenarioA, setScenarioA] = useState(false);
+  const scenarioButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (notice !== null && notice !== 'working') noticeRef.current?.focus();
   }, [notice]);
@@ -130,13 +136,14 @@ export function ApplicationsView() {
               {mock['apps.title']}
             </h1>
           </div>
-          {/* the mockup's Scenario A preview; its modal and actions are M-B5 (Scenario A / swap) */}
+          {/* the mockup's Scenario A policy preview (T7 M-B5) */}
           <button
             type="button"
             class="btn-outline-sm"
             id="openScenarioAModalBtn"
-            disabled
-            data-pending="m-b5"
+            ref={scenarioButton}
+            aria-haspopup="dialog"
+            onClick={() => setScenarioA(true)}
           >
             {mock['apps.scenarioABtn']}
           </button>
@@ -193,8 +200,21 @@ export function ApplicationsView() {
       )}
 
       {list.map((app) => (
-        <ApplicationCard key={app.id} app={app} match={matchOf(matches.data?.matches, app)} />
+        <ApplicationCard
+          key={app.id}
+          app={app}
+          match={matchOf(matches.data?.matches, app)}
+          applications={list}
+          matches={matches.data?.matches ?? []}
+        />
       ))}
+
+      {/* Stage 8: the clean handover ZIP, once an application has been submitted */}
+      {list.some((a) => FROZEN.has(a.status)) && <HandoverCard />}
+
+      {scenarioA && (
+        <ScenarioAModal onClose={() => setScenarioA(false)} returnFocus={scenarioButton.current} />
+      )}
     </section>
   );
 }
@@ -202,7 +222,15 @@ export function ApplicationsView() {
 const matchOf = (rows: readonly MatchRow[] | undefined, app: Application): MatchRow | undefined =>
   rows?.find((r) => r.program_id === app.program_id && r.admission_season === app.admission_season);
 
-function ApplicationCard(props: { readonly app: Application; readonly match: MatchRow | undefined }) {
+/** Before the submission pack locks it, a paid program can be changed (OPS_REVIEW_REQ: the self-swap option of the tranche). */
+const SWAPPABLE: ReadonlySet<string> = new Set(['OPS_REVIEW_REQ', 'COLLECTING_DOCS', 'READY_TO_SUBMIT']);
+
+function ApplicationCard(props: {
+  readonly app: Application;
+  readonly match: MatchRow | undefined;
+  readonly applications: readonly Application[];
+  readonly matches: readonly MatchRow[];
+}) {
   const mock = m.value;
   const shown = locale.value;
   const copy = APPS_COPY[shown];
@@ -215,6 +243,16 @@ function ApplicationCard(props: { readonly app: Application; readonly match: Mat
   const frozen = FROZEN.has(app.status) || app.swap_locked_at !== null;
   const progress = submissionProgress(app);
   const step = timelineIndex(app.status);
+  const corrections = useOpenCorrections(app);
+  const [swapping, setSwapping] = useState(false);
+  const swapOpener = useRef<HTMLElement | null>(null);
+  const canSwap = SWAPPABLE.has(app.status) && app.swap_locked_at === null;
+  const openSwap = canSwap
+    ? (): void => {
+        swapOpener.current = document.activeElement as HTMLElement | null;
+        setSwapping(true);
+      }
+    : undefined;
   let n = 0;
 
   return (
@@ -255,7 +293,22 @@ function ApplicationCard(props: { readonly app: Application; readonly match: Mat
           <span class="app-spinner" aria-hidden="true" />
           {app.status === 'OPS_REVIEW_REQ' ? copy.opsReviewBody : copy.resolvingBody}
         </p>
-      ) : (
+      ) : null}
+      {resolving && openSwap !== undefined && (
+        <div class="stage-actions">
+          <button
+            type="button"
+            class="btn-outline-sm"
+            data-swap=""
+            data-copy-pending="mb5-state"
+            aria-haspopup="dialog"
+            onClick={openSwap}
+          >
+            {STUDIO_COPY[shown].swap.button}
+          </button>
+        </div>
+      )}
+      {resolving ? null : (
         <>
           <div class="app-status-row" data-copy-pending="apps-state">
             <span class="mono-tag-stone">{copy.status[app.status] ?? app.status}</span>
@@ -279,17 +332,32 @@ function ApplicationCard(props: { readonly app: Application; readonly match: Mat
               <ul class="apps-checklist-ul">
                 {group.lines.map((line) => {
                   n += 1;
-                  return <ChecklistItem key={line.id} index={n} app={app} line={line} frozen={frozen} />;
+                  // a submitted document with an open correction takes its corrected file (FO-T6-2; the server decides)
+                  return (
+                    <ChecklistItem
+                      key={line.id}
+                      index={n}
+                      app={app}
+                      line={line}
+                      frozen={frozen && !corrections.has(line.id)}
+                    />
+                  );
                 })}
               </ul>
             </section>
           ))}
-          {/* Stage 6 guided pack: M-B5; until then its designed interim card */}
-          <div class="app-stage6" data-copy-pending="apps-state" data-pending="m-b5">
-            <strong>{copy.stage6Title}</strong>
-            <p>{copy.stage6Body}</p>
-          </div>
+          <StageSection app={app} onSwap={openSwap} />
         </>
+      )}
+      {swapping && (
+        <SwapModal
+          app={app}
+          applications={props.applications}
+          matches={props.matches}
+          university={[university, program].filter((x) => x !== null).join(' — ')}
+          onClose={() => setSwapping(false)}
+          returnFocus={swapOpener.current}
+        />
       )}
     </article>
   );

@@ -3,7 +3,8 @@ import { PortalShell } from '../portal/PortalShell';
 import { SettingsView } from '../portal/SettingsView';
 import { MatchesView } from '../matches/MatchesView';
 import { CheckoutView } from '../checkout/CheckoutView';
-import { ProfileView, ReferView } from '../portal/views';
+import { ProfileView } from '../portal/ProfileView';
+import { ReferView } from '../portal/ReferView';
 import { ApplicationsView, VaultUploadView } from '../applications/ApplicationsView';
 
 // The portal shell and its views: one chunk (they always load together after the gate). Route code-splitting goes through the router's

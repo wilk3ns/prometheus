@@ -92,7 +92,7 @@ describe('no markup or style injection (ENG-T7 1.1, ADR-S-T7-05)', () => {
     'bans `%s` on a web surface',
     async (jsx) => {
       // linted as the text of a real web-app source file (the TS project service needs an existing path)
-      const ids = await ruleIds(`export const C = () => ${jsx};\n`, 'apps/web-app/src/portal/views.tsx');
+      const ids = await ruleIds(`export const C = () => ${jsx};\n`, 'apps/web-app/src/portal/ReferView.tsx');
       expect(ids).toContain('no-restricted-syntax');
     },
   );
