@@ -1,0 +1,17 @@
+{
+  "key": "9ee6dea83829d1884aaa805aae53ec24027e97129ba8f5a80e911979be466fb5",
+  "material": {
+    "route": "RTE-essay.review",
+    "promptHash": "c78b164834c87c0e899878d846d52fe74edccb030f31357738d760b48f25008b",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "bfb6481bc22598844cd82af83fe5768e7ab85ef14095827962b311095c4b066f"
+  },
+  "note": "journey essay.review: Power Engineering (2027-FALL)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"comments\":[{\"start\":0,\"end\":24,\"quote\":\"I am applying to study c\",\"category\":\"SPECIFICITY\",\"comment\":\"Which network did you build first, and what did it connect?\"}],\"overall\":[\"A concrete opening.\"]}",
+    "inputTokens": 900,
+    "outputTokens": 420
+  }
+}

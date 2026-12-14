@@ -1,0 +1,17 @@
+{
+  "key": "fb67a8f311c763e8982b6e6d92fed5aeacf13a3242795014f9ff5581cd3fd28e",
+  "material": {
+    "route": "RTE-essay.review",
+    "promptHash": "c78b164834c87c0e899878d846d52fe74edccb030f31357738d760b48f25008b",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "d8655f437fc94f9b46e5a16907ca1d857a939bdb5477028a605ae5fdf8c342fe"
+  },
+  "note": "journey essay.review: CS & Information Systems — MiNI (2027-FALL)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"comments\":[{\"start\":0,\"end\":24,\"quote\":\"I am applying to study c\",\"category\":\"SPECIFICITY\",\"comment\":\"Which network did you build first, and what did it connect?\"}],\"overall\":[\"A concrete opening.\"]}",
+    "inputTokens": 900,
+    "outputTokens": 420
+  }
+}

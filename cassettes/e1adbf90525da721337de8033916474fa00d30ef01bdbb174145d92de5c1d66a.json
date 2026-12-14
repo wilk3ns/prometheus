@@ -1,0 +1,17 @@
+{
+  "key": "e1adbf90525da721337de8033916474fa00d30ef01bdbb174145d92de5c1d66a",
+  "material": {
+    "route": "RTE-essay.review",
+    "promptHash": "c78b164834c87c0e899878d846d52fe74edccb030f31357738d760b48f25008b",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "f6e8009607a164cbe7de875710f9be986be94ad9c96dce82868fd78c30fe897b"
+  },
+  "note": "journey essay.review: Computer Science (specialisation: Computer Systems and Networks) (2027-FALL)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"comments\":[{\"start\":0,\"end\":24,\"quote\":\"I am applying to study c\",\"category\":\"SPECIFICITY\",\"comment\":\"Which network did you build first, and what did it connect?\"}],\"overall\":[\"A concrete opening.\"]}",
+    "inputTokens": 900,
+    "outputTokens": 420
+  }
+}
