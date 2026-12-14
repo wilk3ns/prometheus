@@ -8,8 +8,12 @@ import { api } from '../../api';
 import { showToast } from '../../toast';
 import {
   Field,
+  JsonValue,
+  SignedText,
   StepUpModal,
   describedBy,
+  jsonType as jsonTypeOf,
+  visibleText,
   type PayloadRenderers,
   type StepUpPayloadOf,
 } from '../../ui/actions';
@@ -29,7 +33,9 @@ import {
   SEED_URL,
   TARGET_KEY,
   WIKI_LAYERS,
+  draftRequestId,
   fileRequest,
+  settleDraft,
   parseFieldValue,
   valueAt,
   wikiReasonError,
@@ -48,8 +54,10 @@ import {
  * Optional keys are OMITTED, never null (the payloads hash with JCS). Each `request_id` is minted once per opening (a retry is the same request).
  */
 
-const mono = (v: unknown) => <span class="mono">{typeof v === 'string' ? v : JSON.stringify(v)}</span>;
-const text = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v));
+/** R7 H-4: a key is rendered as what is signed: a string as its (visible) text, anything else as typed JSON. */
+const mono = (v: unknown) =>
+  typeof v === 'string' ? <span class="mono">{visibleText(v)}</span> : <JsonValue value={v} />;
+const text = (v: unknown) => (typeof v === 'string' ? <SignedText value={v} /> : <JsonValue value={v} />);
 
 interface WikiModalProps<A extends StepUpActionName> {
   readonly open: boolean;
@@ -59,7 +67,7 @@ interface WikiModalProps<A extends StepUpActionName> {
   readonly verb: string;
   readonly form: ComponentChildren;
   readonly build: () => StepUpPayloadOf<A> | null;
-  readonly effect: (p: StepUpPayloadOf<A>) => string;
+  readonly effect: (p: StepUpPayloadOf<A>) => ComponentChildren;
   readonly renderers: PayloadRenderers<StepUpPayloadOf<A>>;
   readonly path: ApiPath;
   readonly kind: string;
@@ -77,14 +85,36 @@ function WikiModal<A extends StepUpActionName>(p: WikiModalProps<A>) {
       title={p.title}
       verb={p.verb}
       form={p.form}
-      build={p.build}
-      effect={(payload) =>
-        `${p.effect(payload as StepUpPayloadOf<A>)} This is a REQUEST: the wiki-curator, the only writer of the Wiki, re-verifies your signature and decides. Written to admin_audit_log.`
-      }
+      build={() => {
+        const built = p.build();
+        if (built === null) return null;
+        // the id of this drafted request: the same content signs the same request_id (R7 H-3)
+        const { request_id: fresh, ...content } = built as { request_id: string } & Record<string, unknown>;
+        return { ...built, request_id: draftRequestId(`${p.kind}:${JSON.stringify(content)}`, fresh) };
+      }}
+      onUnknown={(payload) => {
+        // R7 M-4: no answer: the request may exist; it is listed with its id so its outcome can be checked
+        fileRequest(
+          { request_id: (payload as { request_id: string }).request_id, status: 'OUTCOME UNKNOWN' },
+          p.kind,
+          p.subject,
+        );
+      }}
+      effect={(payload) => (
+        <>
+          {p.effect(payload as StepUpPayloadOf<A>)} This is a REQUEST: the wiki-curator, the only writer of
+          the Wiki, re-verifies your signature and decides. Written to admin_audit_log.
+        </>
+      )}
       renderers={p.renderers}
       {...(p.initialFocus === undefined ? {} : { initialFocus: p.initialFocus })}
       send={(envelope, key) => api.post<RequestAnswer>(p.path, envelope, { idempotencyKey: key })}
-      onDone={async (r) => {
+      onDone={async (r, payload) => {
+        const { request_id: _settled, ...content } = payload as { request_id: string } & Record<
+          string,
+          unknown
+        >;
+        settleDraft(`${p.kind}:${JSON.stringify(content)}`);
         fileRequest(r, p.kind, p.subject);
         await queryClient.invalidateQueries({ queryKey: [M4_KEY] });
         p.onClose();
@@ -295,9 +325,21 @@ export function HumanEditModal({
           lock: true as const,
         };
       }}
-      effect={(p) =>
-        `Asks the curator to set ${p.field_path} of ${p.node_key} (version ${String(p.expected_version)}) and pin it LOCKED_BY_HUMAN, so later automated runs flag a diff instead of overwriting it. A newer version refuses it (REJECTED_STALE_VERSION).`
-      }
+      effect={(p) => {
+        const before = valueAt(node.fields, p.field_path);
+        return (
+          <>
+            Asks the curator to set {p.field_path} of {p.node_key} (version {String(p.expected_version)}) and
+            pin it LOCKED_BY_HUMAN, so later automated runs flag a diff instead of overwriting it. A newer
+            version refuses it (REJECTED_STALE_VERSION).
+            <span class={styles.diff} data-testid="edit-diff">
+              before:{' '}
+              {before === undefined ? '(no such field)' : `${jsonTypeOf(before)} ${JSON.stringify(before)}`}
+              {'\n'}after: {jsonTypeOf(p.value)} {visibleText(JSON.stringify(p.value))}
+            </span>
+          </>
+        );
+      }}
       renderers={{
         request_id: mono,
         layer: mono,
@@ -307,7 +349,7 @@ export function HumanEditModal({
         kind: mono,
         expected_version: mono,
         field_path: mono,
-        value: mono,
+        value: (v) => <JsonValue value={v} />,
         source_url: mono,
         verbatim_quote: text,
         lock: mono,

@@ -198,6 +198,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   resetCockpitState();
   sessionState.value = 'unknown';
   startAuthentication.mockReset();
@@ -229,12 +230,16 @@ describe('M3 model', () => {
     expect(canWaive('SUBMITTED', 'MISSING')).toBe(false);
   });
 
-  it('a document link is https (or http on loopback) only', () => {
-    expect(safeDocumentUrl('https://blob.example/x?sig=1')).toBe('https://blob.example/x?sig=1');
-    expect(safeDocumentUrl('http://localhost:9000/x')).toBe('http://localhost:9000/x');
-    expect(safeDocumentUrl('http://evil.example/x')).toBeNull();
-    expect(safeDocumentUrl('javascript:alert(1)')).toBeNull();
-    expect(safeDocumentUrl(null)).toBeNull();
+  it('a document link is on the configured blob origin only, never with userinfo (R7 N-1)', () => {
+    const allowed = ['https://blob.example', 'http://localhost:9000'];
+    expect(safeDocumentUrl('https://blob.example/x?sig=1', allowed)).toBe('https://blob.example/x?sig=1');
+    expect(safeDocumentUrl('http://localhost:9000/x', allowed)).toBe('http://localhost:9000/x');
+    expect(safeDocumentUrl('https://other.example/x', allowed)).toBeNull();
+    expect(safeDocumentUrl('https://user:pw@blob.example/x', allowed)).toBeNull();
+    expect(safeDocumentUrl('javascript:alert(1)', allowed)).toBeNull();
+    expect(safeDocumentUrl(null, allowed)).toBeNull();
+    // control: without a configured origin nothing is linked (fail closed)
+    expect(safeDocumentUrl('https://blob.example/x', [])).toBeNull();
   });
 });
 
@@ -548,6 +553,7 @@ describe('M3 steering', () => {
       reason: 'OPS-77: check the stamp the VLM flagged',
     });
     url = 'https://blob.example/doc?sig=1';
+    vi.stubEnv('VITE_DOC_ORIGIN', 'https://blob.example');
     cleanup();
     mount(`/m3/${STUDENT}`);
     fireEvent.click(await screen.findByRole('button', { name: 'Documents' }));
@@ -584,11 +590,156 @@ describe('M5 portal health', () => {
     mount('/m5');
     const table = await screen.findByTestId('portals-table');
     expect(within(table).getByText('UNI_ASSIST')).toBeTruthy();
-    expect(within(table).getAllByText('not measured')).toHaveLength(3);
+    // R7 M-5: the ENG-T7 M5 instruments in place, not measured; the dropped mode switcher is not offered (control)
+    expect(screen.getByText('Stage 6 completion velocity')).toBeTruthy();
+    expect(screen.getByText('Broken official source_url flags')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Switch mode/ })).toBeNull();
     cleanup();
     vi.unstubAllGlobals();
     stubApi(['TELEMETRY_READ'], () => undefined);
     mount('/m5');
     expect(await screen.findByTestId('forbidden')).toBeTruthy();
+  });
+});
+
+describe('R7 cycle 1 fixes (M3)', () => {
+  const unmaskedFor = (msFromNow: number) =>
+    view({
+      masked: false,
+      grant_expires_at: new Date(Date.now() + msFromNow).toISOString(),
+      identity: REVEALED,
+    });
+
+  it('H-1 clock behind: the server keeps answering unmasked with a far expiry; the client masks at 300 s of its own monotonic time', async () => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'setInterval', 'Date', 'performance'],
+      shouldAdvanceTime: true,
+    });
+    try {
+      stubApi(SUPER, (path) => (path.endsWith('/360') ? Response.json(unmaskedFor(20 * 60_000)) : undefined));
+      mount(`/m3/${STUDENT}`);
+      await waitFor(() => expect(screen.getByTestId('identity').dataset['pii']).toBe('revealed'));
+      expect(screen.getByTestId('pii-state').textContent).toMatch(/[45]:\d\d LEFT/); // capped: never 19:59
+      await vi.advanceTimersByTimeAsync(301_000);
+      await waitFor(() => expect(screen.getByTestId('identity').dataset['pii']).toBe('masked'));
+      // the re-reads still answer unmasked: never shown again
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(document.body.textContent).not.toContain('synthetic@example.test');
+      expect(screen.getByTestId('pii-state').textContent).toBe('PII MASKED');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('H-1 clock ahead: an answer whose grant already ended by this clock is never rendered unmasked (control: a live one is)', async () => {
+    stubApi(SUPER, (path) => (path.endsWith('/360') ? Response.json(unmaskedFor(-1000)) : undefined));
+    mount(`/m3/${STUDENT}`);
+    expect((await screen.findByTestId('identity')).dataset['pii']).toBe('masked');
+    expect(document.body.textContent).not.toContain('synthetic@example.test');
+    cleanup();
+    vi.unstubAllGlobals();
+    stubApi(SUPER, (path) => (path.endsWith('/360') ? Response.json(unmaskedFor(120_000)) : undefined));
+    mount(`/m3/${STUDENT}`);
+    await waitFor(() => expect(screen.getByTestId('identity').dataset['pii']).toBe('revealed'));
+  });
+
+  it('H-3 a lost reply answer: Close and reopen sends the SAME client_message_id; a changed text gets a new one (control)', async () => {
+    let fail = true;
+    const calls = stubApi(SUPER, (path, method) => {
+      if (path.endsWith('/360'))
+        return Response.json(
+          view({
+            thread: { human_takeover_active: true, takeover_reason_code: 'STUDENT_REQUEST', messages: [] },
+          }),
+        );
+      if (method === 'POST' && path.endsWith('/messages'))
+        return fail
+          ? new Response('{"code":"DEPENDENCY_DEGRADED","status":503}', { status: 503 })
+          : Response.json({ message_id: 'm', replay: true, delivery: null });
+      return undefined;
+    });
+    mount(`/m3/${STUDENT}`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Conversation' }));
+    fireEvent.input(screen.getByLabelText(/STAFF REPLY/), { target: { value: 'We are on it.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Review & send…' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Send reply →' }));
+    expect(await screen.findByTestId('unknown-outcome')).toBeTruthy();
+    expect(screen.getByTestId<HTMLFieldSetElement>('confirm-form').disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    fail = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Review & send…' }));
+    fireEvent.click(within(dialogOf(/Send this reply/)).getByRole('button', { name: 'Send reply →' }));
+    await waitFor(() => expect(calls.filter((c) => c.path.endsWith('/messages'))).toHaveLength(2));
+    const ids = calls
+      .filter((c) => c.path.endsWith('/messages'))
+      .map((c) => (c.body as { client_message_id: string }).client_message_id);
+    expect(ids[1]).toBe(ids[0]);
+    // control: a new text is a new draft
+    fireEvent.input(screen.getByLabelText(/STAFF REPLY/), { target: { value: 'Another reply.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Review & send…' }));
+    fireEvent.click(within(dialogOf(/Send this reply/)).getByRole('button', { name: 'Send reply →' }));
+    await waitFor(() => expect(calls.filter((c) => c.path.endsWith('/messages'))).toHaveLength(3));
+    const third = (
+      calls.filter((c) => c.path.endsWith('/messages'))[2]?.body as { client_message_id: string }
+    ).client_message_id;
+    expect(third).not.toBe(ids[0]);
+  });
+
+  it('H-3 Escape does not close a dialog while its request is in flight (control: it does when idle)', async () => {
+    let release: (r: Response) => void = () => undefined;
+    stubApi(SUPER, (path, method) => {
+      if (path.endsWith('/360')) return Response.json(view());
+      if (method === 'POST' && path.endsWith('/mark-submitted')) return undefined;
+      return undefined;
+    });
+    const base = globalThis.fetch;
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input instanceof Request ? input.url : input).endsWith('/mark-submitted')
+        ? new Promise<Response>((r) => {
+            release = r;
+          })
+        : base(input, init),
+    );
+    mount(`/m3/${STUDENT}`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Applications' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Record as submitted…' }));
+    const dlg = dialogOf(/Record the application as submitted/);
+    fireEvent.change(within(dlg).getByLabelText('NOTE CODE'), { target: { value: 'STUDENT_REQUEST' } });
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Record submitted →' }));
+    await waitFor(() => expect(within(dlg).getByRole('button', { name: 'Working…' })).toBeTruthy());
+    dlg.dispatchEvent(new Event('cancel', { cancelable: true }));
+    await new Promise((r) => setTimeout(r, 300));
+    expect(dlg.hasAttribute('open')).toBe(true);
+    release(Response.json({ application_id: APP, status: 'SUBMITTED' }));
+    await waitFor(() => expect(dlg.hasAttribute('open')).toBe(false), { timeout: 2000 });
+  });
+
+  it('M-3 the profile correction review shows before → after; M-6 a role that cannot view a document is not offered a blind approval', async () => {
+    stubApi(SUPER, (path, method) => {
+      if (path.endsWith('/360')) return Response.json(view());
+      if (method === 'POST') return Response.json({ applicant_id: STUDENT, profile_version: 4 });
+      return undefined;
+    });
+    mount(`/m3/${STUDENT}`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Correct profile…' }));
+    const dlg = dialogOf(/Correct the profile/);
+    fireEvent.input(within(dlg).getByLabelText('DATE OF BIRTH (YYYY-MM-DD)'), {
+      target: { value: '2000-02-28' },
+    });
+    fireEvent.input(within(dlg).getByLabelText('RESIDENCE (ISO 3166 ALPHA-2)'), { target: { value: 'GE' } });
+    fireEvent.input(dlg.querySelector<HTMLInputElement>('#pcReason') as HTMLInputElement, {
+      target: { value: 'typo' },
+    });
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Review payload →' }));
+    expect((await within(dlg).findByTestId('correction-diff')).textContent).toContain('residence: AZ → GE');
+    cleanup();
+    vi.unstubAllGlobals();
+    stubApi(SUPPORT, (path) => (path.endsWith('/360') ? Response.json(view()) : undefined));
+    mount(`/m3/${STUDENT}`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Documents' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Decide…' }));
+    expect(await screen.findByTestId('cannot-view')).toBeTruthy();
+    expect(screen.getByRole<HTMLOptionElement>('option', { name: /APPROVE/ }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLOptionElement>('option', { name: /REJECT/ }).disabled).toBe(false);
   });
 });

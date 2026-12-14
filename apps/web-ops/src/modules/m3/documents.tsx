@@ -92,14 +92,27 @@ export function OpenDocumentModal({
   );
 }
 
-/** A link the back-office may hand to the browser: https, or http on a loopback host (the local MinIO); never a script or data URL. */
-export function safeDocumentUrl(raw: string | null): string | null {
+/**
+ * The origins a document read link may point at (R7 N-1): the configured blob store, given at build time (`VITE_DOC_ORIGIN`, comma
+ * separated; the local journey build names the local object store). Without one, no link is shown at all (fail closed).
+ */
+export const docOrigins = (): readonly string[] =>
+  ((import.meta.env['VITE_DOC_ORIGIN'] as string | undefined) ?? '')
+    .split(',')
+    .map((o) => o.trim())
+    .filter((o) => o !== '');
+
+/** A link the back-office may hand to the browser: on a configured blob origin, no user name or password in it; anything else is dropped. */
+export function safeDocumentUrl(
+  raw: string | null,
+  allowed: readonly string[] = docOrigins(),
+): string | null {
   if (raw === null) return null;
   try {
     const u = new URL(raw);
-    if (u.protocol === 'https:') return u.href;
-    if (u.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname)) return u.href;
-    return null;
+    if (u.username !== '' || u.password !== '') return null;
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+    return allowed.includes(u.origin) ? u.href : null;
   } catch {
     return null;
   }

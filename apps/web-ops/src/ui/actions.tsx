@@ -36,6 +36,8 @@ export type PayloadRenderers<P> = { readonly [K in keyof P]-?: (value: P[K]) => 
  * Such an outcome locks the frozen payload: the operator may only retry the SAME request (same payload, same Idempotency-Key, same client
  * id) or close; an Edit that would sign a different request under the same id, or a new id for the same intent, is not offered.
  */
+const ignore = (): void => undefined;
+
 export function isUnknownOutcome(error: unknown): boolean {
   return !(error instanceof ApiProblemError) || error.problem.status >= 500;
 }
@@ -68,6 +70,8 @@ export interface StepUpModalProps<
   /** The commit button's words after "Sign with passkey & " (e.g. `approve →`). */
   readonly verb: string;
   readonly initialFocus?: () => HTMLElement | null;
+  /** R7 M-4: told when a send got no server answer (the request may exist): e.g. a Wiki request is listed with its id as outcome unknown. */
+  readonly onUnknown?: (payload: DeepReadonly<P>) => void;
 }
 
 export function StepUpModal<A extends StepUpActionName, R>(props: StepUpModalProps<A, R>) {
@@ -118,7 +122,10 @@ export function StepUpModal<A extends StepUpActionName, R>(props: StepUpModalPro
       if (isCeremonyAbort(e)) setAborted(true);
       else {
         setError(e);
-        if (sent && isUnknownOutcome(e)) setUnknown(true);
+        if (sent && isUnknownOutcome(e)) {
+          setUnknown(true);
+          props.onUnknown?.(f.payload);
+        }
       }
     } finally {
       setBusy(false);
@@ -130,7 +137,8 @@ export function StepUpModal<A extends StepUpActionName, R>(props: StepUpModalPro
   return (
     <AuditModal
       open={open}
-      onClose={onClose}
+      // R7 H-3: Escape and the backdrop do nothing while the request is in flight
+      onClose={busy ? ignore : onClose}
       kicker={`STEP-UP · WEBAUTHN · ${action}`}
       title={title}
       {...(initialFocus === undefined ? {} : { initialFocus })}
@@ -246,19 +254,26 @@ export function ConfirmModal<R>(props: ConfirmModalProps<R>) {
   const [key, setKey] = useState(newId);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  // R7 H-3 (the R6 M-7 lock, for confirmations too): sent, and no server answer says what happened
+  const [unknown, setUnknown] = useState(false);
   useEffect(() => {
-    if (open) {
+    if (open && !unknown) {
       setKey(newId());
       setError(null);
     }
+    // a lost answer keeps its key and its frozen form for the retry
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
   const confirm = async () => {
     setBusy(true);
     setError(null);
     try {
-      await onDone(await run(key));
+      const result = await run(key);
+      setUnknown(false);
+      await onDone(result);
     } catch (e) {
       setError(e);
+      if (isUnknownOutcome(e)) setUnknown(true);
     } finally {
       setBusy(false);
     }
@@ -266,14 +281,14 @@ export function ConfirmModal<R>(props: ConfirmModalProps<R>) {
   return (
     <AuditModal
       open={open}
-      onClose={onClose}
+      onClose={busy ? ignore : onClose}
       kicker={kicker}
       title={title}
       {...(initialFocus === undefined ? {} : { initialFocus })}
       footer={
         <>
           <button type="button" class="btn-neutral" disabled={busy} onClick={onClose}>
-            Cancel
+            {unknown ? 'Close' : 'Cancel'}
           </button>
           <button
             type="button"
@@ -282,12 +297,21 @@ export function ConfirmModal<R>(props: ConfirmModalProps<R>) {
             disabled={busy || !ready}
             onClick={() => void confirm()}
           >
-            {busy ? 'Working…' : confirmLabel}
+            {busy ? 'Working…' : unknown ? 'Retry the same request' : confirmLabel}
           </button>
         </>
       }
     >
-      {children}
+      {/* after a lost answer the form is frozen: the retry sends exactly what was sent */}
+      <fieldset class={styles.frozen} disabled={unknown} data-testid="confirm-form">
+        {children}
+      </fieldset>
+      {unknown ? (
+        <div class="form-error mono" role="alert" data-testid="unknown-outcome">
+          No answer reached the back-office: this request may already have been applied. Retry the same
+          request (it carries the same key and id, so it cannot apply twice), or close and check first.
+        </div>
+      ) : null}
       {error === null ? null : <OpsProblem error={error} />}
     </AuditModal>
   );
@@ -346,3 +370,26 @@ export function useDialogSubject<T>() {
     hide: () => setOpen(false),
   };
 }
+
+/** R7 H-4: invisible and bidi control characters made visible (`\u200B`) in a signed text, so what is read is what is signed. */
+export const visibleText = (s: string): string =>
+  s.replace(
+    /[\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/g,
+    (c) => `\\u${(c.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0')}`,
+  );
+
+export const jsonType = (v: unknown): string =>
+  v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v === 'object' ? 'object' : typeof v;
+
+/** A signed JSON value as JSON, with its type: `"30"` (string) never reads like `30` (number); lines and spaces kept. */
+export function JsonValue({ value }: { readonly value: unknown }) {
+  return (
+    <span data-testid="json-value">
+      <span class={styles.typeLabel}>{jsonType(value)}</span>
+      <pre class={styles.json}>{visibleText(JSON.stringify(value, null, 2))}</pre>
+    </span>
+  );
+}
+
+/** A signed free text, its line breaks kept and its invisible characters shown. */
+export const SignedText = ({ value }: { readonly value: string }) => <span>{visibleText(value)}</span>;

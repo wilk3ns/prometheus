@@ -308,3 +308,74 @@ describe('M4 roles and the crawler', () => {
     );
   });
 });
+
+describe('R7 cycle 1 fixes (M4)', () => {
+  it('H-4 the signed value renders as typed JSON: "30" ≠ 30, "true" ≠ true, "null" ≠ null, "" is shown', async () => {
+    const { JsonValue } = await import('../src/ui/actions');
+    const shown = (v: unknown) => {
+      const { container, unmount } = render(<JsonValue value={v} />);
+      const text = container.textContent ?? '';
+      unmount();
+      return text;
+    };
+    expect(shown('30')).toBe('string"30"');
+    expect(shown(30)).toBe('number30');
+    expect(shown('true')).toBe('string"true"');
+    expect(shown(true)).toBe('booleantrue');
+    expect(shown('null')).toBe('string"null"');
+    expect(shown(null)).toBe('nullnull');
+    expect(shown('')).toBe('string""');
+    expect(shown('a​b')).toBe('string"a\\u200Bb"');
+  });
+
+  const editTo = async (value: string) => {
+    fireEvent.click(await screen.findByRole('button', { name: /^Open / }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit a field…' }));
+    fireEvent.input(await screen.findByLabelText(/FIELD PATH/), { target: { value: 'tuition_eur' } });
+    fireEvent.input(screen.getByLabelText('NEW VALUE (JSON)'), { target: { value } });
+    fireEvent.input(screen.getByLabelText(/OFFICIAL SOURCE URL/), {
+      target: { value: 'https://www.polimi.it/fees' },
+    });
+    fireEvent.input(screen.getByLabelText(/VERBATIM QUOTE/), { target: { value: 'Fee: 3,900 EUR.' } });
+    fireEvent.input(screen.getByLabelText(/MANDATORY REASON/), { target: { value: 'official fee' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Review payload →' }));
+  };
+
+  it('M-3 the edit review shows before → after with types; M-4 a lost answer is listed with its id as OUTCOME UNKNOWN; H-3 the same draft re-signs the same request_id', async () => {
+    let lose = true;
+    const calls = stubApi(WIKI_EDITOR, (path, method) => {
+      if (path.startsWith('/api/v1/admin/wiki/nodes?'))
+        return Response.json({ nodes: [ROW], next_cursor: null });
+      if (method === 'GET' && path.includes('/wiki/nodes/')) return Response.json(NODE);
+      if (method === 'POST' && path.endsWith('/edits'))
+        return lose
+          ? new Response('{"code":"INTERNAL","status":502}', { status: 502 })
+          : Response.json({ request_id: 'x', status: 'QUEUED' }, { status: 202 });
+      return undefined;
+    });
+    mount('/m4/nodes');
+    await editTo('"3900"');
+    const diff = await screen.findByTestId('edit-diff');
+    expect(diff.textContent).toContain('before: number 3900');
+    expect(diff.textContent).toContain('after: string "3900"');
+    fireEvent.click(screen.getByRole('button', { name: /Sign with passkey & request edit/ }));
+    expect(await screen.findByTestId('unknown-outcome')).toBeTruthy();
+    const first = optionsOf(calls)[0]?.payload['request_id'];
+    expect(filedRequests.value[0]).toMatchObject({ request_id: first, status: 'OUTCOME UNKNOWN' });
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    lose = false;
+    // the same drafted request reopened: the same request_id is signed again
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit a field…' }));
+    fireEvent.input(await screen.findByLabelText(/FIELD PATH/), { target: { value: 'tuition_eur' } });
+    fireEvent.input(screen.getByLabelText('NEW VALUE (JSON)'), { target: { value: '"3900"' } });
+    fireEvent.input(screen.getByLabelText(/OFFICIAL SOURCE URL/), {
+      target: { value: 'https://www.polimi.it/fees' },
+    });
+    fireEvent.input(screen.getByLabelText(/VERBATIM QUOTE/), { target: { value: 'Fee: 3,900 EUR.' } });
+    fireEvent.input(screen.getByLabelText(/MANDATORY REASON/), { target: { value: 'official fee' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Review payload →' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Sign with passkey & request edit/ }));
+    await waitFor(() => expect(optionsOf(calls)).toHaveLength(2));
+    expect(optionsOf(calls)[1]?.payload['request_id']).toBe(first);
+  });
+});

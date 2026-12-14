@@ -285,8 +285,25 @@ export function updateRequest(s: RequestStatus): void {
   );
 }
 
+/**
+ * R7 H-3: a Wiki request's `request_id` belongs to the DRAFTED request (its content), not to one opening of its dialog: a close and reopen
+ * after a lost answer signs the same id again (the curator inbox answers the existing request). A new id only once the server acknowledged
+ * the request or when the content differs. Memory only.
+ */
+const draftIds = new Map<string, string>();
+export function draftRequestId(contentKey: string, fresh: string): string {
+  const known = draftIds.get(contentKey);
+  if (known !== undefined) return known;
+  draftIds.set(contentKey, fresh);
+  return fresh;
+}
+export function settleDraft(contentKey: string): void {
+  draftIds.delete(contentKey);
+}
+
 export function resetM4(): void {
   filedRequests.value = [];
+  draftIds.clear();
 }
 
 /** A typed JSON value for a field (the edit's `value`): parsed, at most 16 KB serialised, or the reason it is not one. */
@@ -300,7 +317,8 @@ export function parseFieldValue(
     };
   try {
     const value: unknown = JSON.parse(text);
-    if (JSON.stringify(value).length > MAX_VALUE_BYTES)
+    // R7 N-2: the limit is in BYTES of the serialised value (a Cyrillic letter is two)
+    if (new TextEncoder().encode(JSON.stringify(value)).length > MAX_VALUE_BYTES)
       return { ok: false, error: 'The value is at most 16 KB.' };
     if (JSON.stringify(value).includes('\\u0000'))
       return { ok: false, error: 'The value cannot contain U+0000.' };

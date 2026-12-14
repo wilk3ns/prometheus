@@ -25,9 +25,10 @@ export const portalsQuery = queryOptions({
 });
 
 /**
- * Module 5 — Portal Adapter Health Board (docs/08 Module 5), designed in the mockup's language. The ops-api serves the counts per portal
- * type; the board's other columns (submission mode, 7-day straight-through rate, last success, DOM error screenshots) and the mode switcher
- * have no server side yet: they keep their place as "not measured" / disabled, never an invented figure.
+ * Module 5 — Portal health (docs/08 Module 5 as narrowed by ENG-T7 §1.1/§2: guided submission & official URL health), designed in the
+ * mockup's language. The ops-api serves the counts per portal type; Stage 6 completion velocity and broken official source_url flags have
+ * no server side yet and say "not measured" (C-20). The co-pilot era's mode switcher, pre-fill rates and DOM errors were dropped and are
+ * not offered.
  */
 export function Portals() {
   const q = useQuery(portalsQuery);
@@ -102,9 +103,6 @@ export function Portals() {
                     <th scope="col" class="num">
                       OPEN P0/P1
                     </th>
-                    <th scope="col">MODE</th>
-                    <th scope="col">7D STRAIGHT-THROUGH</th>
-                    <th scope="col">LAST SUCCESS</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -122,9 +120,6 @@ export function Portals() {
                           {int(p.open_tickets)}
                         </span>
                       </td>
-                      <td class="cohort-cell--masked">not measured</td>
-                      <td class="cohort-cell--masked">not measured</td>
-                      <td class="cohort-cell--masked">not measured</td>
                     </tr>
                   ))}
                 </tbody>
@@ -133,36 +128,30 @@ export function Portals() {
           )}
         </section>
 
+        {/* ENG-T7 §2 Module 5 (guided submission & official URL health); the Mode A/B/C switcher, pre-fill rates and DOM errors were dropped
+            with the co-pilot (ENG-T7 §1.1) and are not offered */}
         <div class={styles.split}>
-          <section class="editorial-slab" aria-labelledby="m5ModeTitle">
+          <section class="editorial-slab" aria-labelledby="m5VelocityTitle">
             <div class="slab-header slab-header--compact">
               <div>
-                <div class="slab-kicker mono">OPS_MANAGER / SUPER_ADMIN &middot; MODE A / B / C</div>
-                <h2 class="slab-title" id="m5ModeTitle">
-                  Mode switcher
+                <div class="slab-kicker mono">ENG-T7 §2 MODULE 5 &middot; GUIDED SUBMISSION</div>
+                <h2 class="slab-title" id="m5VelocityTitle">
+                  Stage 6 completion velocity
                 </h2>
               </div>
-              <button
-                type="button"
-                class="btn-neutral btn-xs"
-                disabled
-                title="Not available yet: the ops-api has no portal mode route."
-              >
-                Switch mode…
-              </button>
             </div>
-            <NotMeasured what="The active submission mode of each portal" />
+            <NotMeasured what="The time from the submission pack to the recorded submission, per portal" />
           </section>
-          <section class="editorial-slab" aria-labelledby="m5ErrorsTitle">
+          <section class="editorial-slab" aria-labelledby="m5UrlTitle">
             <div class="slab-header slab-header--compact">
               <div>
-                <div class="slab-kicker mono">RECENT DOM ERRORS &middot; FIELD EDIT HEATMAP</div>
-                <h2 class="slab-title" id="m5ErrorsTitle">
-                  Adapter errors
+                <div class="slab-kicker mono">ENG-T7 §2 MODULE 5 &middot; OFFICIAL URL HEALTH</div>
+                <h2 class="slab-title" id="m5UrlTitle">
+                  Broken official source_url flags
                 </h2>
               </div>
             </div>
-            <NotMeasured what="Recent DOM error screenshots and the field edit heatmap" />
+            <NotMeasured what="Official source links that no longer answer" />
           </section>
         </div>
       </div>

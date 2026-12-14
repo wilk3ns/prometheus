@@ -3,7 +3,7 @@ import { useRef, useState } from 'preact/hooks';
 import { api } from '../../api';
 import { showToast } from '../../toast';
 import { ConfirmModal, Field, StepUpModal, describedBy } from '../../ui/actions';
-import { newId, idTail } from '../../ui/format';
+import { idTail } from '../../ui/format';
 import styles from '../../ui/ops.module.css';
 import { staffReasonError } from '../m2/data';
 import {
@@ -236,7 +236,7 @@ export function ProfileCorrectionModal({
   onDone,
 }: {
   readonly open: boolean;
-  readonly data: Applicant360;
+  readonly data: Pick<Applicant360, 'applicant_id' | 'profile'>;
   readonly onClose: () => void;
   readonly onDone: () => Promise<void>;
 }) {
@@ -329,9 +329,15 @@ export function ProfileCorrectionModal({
           reason: t,
         };
       }}
-      effect={(p) =>
-        `The profile of student ${idTail(p.applicant_id)} is rewritten (date of birth, citizenship ${p.citizenship_country}, residence ${p.residence_country}) and its version goes up by one. Written to admin_audit_log.`
-      }
+      effect={(p) => (
+        <>
+          The profile of student {idTail(p.applicant_id)} (version {String(data.profile.profile_version)}) is
+          rewritten and its version goes up by one. Written to admin_audit_log.
+          <span class={styles.diff} data-testid="correction-diff">
+            {`date of birth: (masked) → ${p.dob}\ncitizenship: ${data.profile.citizenship_country ?? '—'} → ${p.citizenship_country}\nresidence: ${data.profile.residence_country ?? '—'} → ${p.residence_country}`}
+          </span>
+        </>
+      )}
       renderers={{
         applicant_id: mono,
         dob: mono,
@@ -361,11 +367,14 @@ export function ProfileCorrectionModal({
 export function DocOverrideModal({
   open,
   doc,
+  canView,
   onClose,
   onDone,
 }: {
   readonly open: boolean;
   readonly doc: Document360;
+  /** R7 M-6: may this role open the document (break-glass)? A role that cannot see it is not offered a blind approval. */
+  readonly canView: boolean;
   readonly onClose: () => void;
   readonly onDone: () => Promise<void>;
 }) {
@@ -383,6 +392,13 @@ export function DocOverrideModal({
       initialFocus={() => ref.current}
       form={
         <div class={styles.form}>
+          {canView ? null : (
+            <p class={`slab-hint ${styles.wide}`} data-testid="cannot-view">
+              You cannot view this document (opening it is a break-glass action of SUPER_ADMIN and
+              OPS_MANAGER). Approving a document you have not seen is held until product rules on it; you may
+              reject it, or leave it for a supervisor.
+            </p>
+          )}
           <Field id="ovDecision" label="DECISION" error={errors.decision}>
             <select
               ref={ref}
@@ -393,7 +409,9 @@ export function DocOverrideModal({
               {...describedBy('ovDecision', errors.decision)}
             >
               <option value="">Choose…</option>
-              <option value="APPROVE">APPROVE — approve manually (override the AI)</option>
+              <option value="APPROVE" disabled={!canView}>
+                APPROVE — approve manually (override the AI)
+              </option>
               <option value="REJECT">REJECT — refuse; the student re-uploads</option>
             </select>
           </Field>
@@ -415,7 +433,7 @@ export function DocOverrideModal({
           ...(staffReasonError(t) === null ? {} : { reason: staffReasonError(t) ?? '' }),
         };
         setErrors(next);
-        if (decision === '' || next.reason !== undefined) return null;
+        if (decision === '' || next.reason !== undefined || (decision === 'APPROVE' && !canView)) return null;
         return { document_id: doc.id, decision, reason: t };
       }}
       effect={(p) =>
@@ -611,16 +629,18 @@ export function MessageModal({
   open,
   applicantId,
   content,
+  clientId,
   onClose,
   onDone,
 }: {
   readonly open: boolean;
   readonly applicantId: string;
   readonly content: string;
+  /** The draft's id (owned by the view, R7 H-3). */
+  readonly clientId: string;
   readonly onClose: () => void;
   readonly onDone: () => Promise<void>;
 }) {
-  const [clientId] = useState(newId);
   return (
     <ConfirmModal
       open={open}
@@ -642,9 +662,10 @@ export function MessageModal({
         );
       }}
     >
-      <p class="slab-hint">
-        Delivered to the student&rsquo;s linked Telegram chat when there is one, otherwise shown in the web
-        thread only.
+      {/* R7 M-2: the 360 read does not say whether a Telegram chat is linked (C-18): the channel is not guessed */}
+      <p class="slab-hint" data-testid="reply-channel">
+        The server decides the channel (the student&rsquo;s linked Telegram chat, or the web thread only); it
+        is shown after sending.
       </p>
       <div class="locked-surfaces-box">
         <div class="locked-box-head mono">

@@ -3,7 +3,7 @@ import { Link } from '@tanstack/react-router';
 import { useEffect, useState } from 'preact/hooks';
 import { useMe } from '../../caps';
 import { useDialogSubject } from '../../ui/actions';
-import { daysUntil, int, idTail, utc } from '../../ui/format';
+import { daysUntil, idTail, int, newId, utc } from '../../ui/format';
 import styles from '../../ui/ops.module.css';
 import { OpsProblem } from '../../ui/problem';
 import { Loading, Note, NotMeasured, TableScroll } from '../../ui/states';
@@ -24,7 +24,6 @@ import {
   applicant360Query,
   applicationActions,
   canWaive,
-  secondsLeft,
   type Applicant360,
   type Application360,
   type ApplicationAction,
@@ -32,6 +31,7 @@ import {
   type Document360,
 } from './data';
 import { DocumentDrawer, OpenDocumentModal } from './documents';
+import { HIDDEN_IDENTITY, useRevealBox } from './reveal-box';
 
 type Tab = 'profile' | 'applications' | 'documents' | 'conversation';
 const TABS: readonly { readonly id: Tab; readonly label: string }[] = [
@@ -43,7 +43,6 @@ const TABS: readonly { readonly id: Tab; readonly label: string }[] = [
 /** docs/08 Module 3 tabs the ops-api serves nothing for yet (CONTRACT_GAP): shown in place, disabled. */
 const GAP_TABS: readonly { readonly label: string; readonly note: string }[] = [
   { label: 'Orders', note: 'Not available yet: the 360 view carries no order of the student.' },
-  { label: 'Managed Mailbox', note: 'Not available yet: the ops-api serves no managed-mailbox read.' },
 ];
 
 export const APP_TONE: Readonly<Record<string, string>> = {
@@ -105,7 +104,8 @@ export function Student360({ applicantId }: { readonly applicantId: string }) {
   const [tab, setTab] = useState<Tab>('profile');
   const reveal = useDialogSubject<string>();
   const takeover = useDialogSubject<boolean>();
-  const correct = useDialogSubject<Applicant360>();
+  // R7 M-1: the correction dialog holds the profile only, never the (possibly unmasked) identity
+  const correct = useDialogSubject<Pick<Applicant360, 'applicant_id' | 'profile'>>();
   const appAction = useDialogSubject<{ readonly app: Application360; readonly action: ApplicationAction }>();
   const waive = useDialogSubject<{ readonly app: Application360; readonly item: ChecklistItem }>();
   const openDoc = useDialogSubject<Document360>();
@@ -115,11 +115,22 @@ export function Student360({ applicantId }: { readonly applicantId: string }) {
     null,
   );
   const [draft, setDraft] = useState('');
+  // R7 H-3: the staff reply's client_message_id belongs to the DRAFT: a cancel and reopen, or a retry after a lost answer, sends the same
+  // id (the server answers the existing message); a new id only when the text changes or the server acknowledged the send
+  const [draftId, setDraftId] = useState(newId);
+  const editDraft = (v: string) => {
+    if (v !== draft) setDraftId(newId());
+    setDraft(v);
+  };
 
-  const data = view.data;
-  const unmaskedUntil = data !== undefined && !data.masked ? (data.grant_expires_at ?? null) : null;
-  const now = useNow(unmaskedUntil !== null);
-  const left = unmaskedUntil === null ? 0 : secondsLeft(unmaskedUntil, now);
+  const box = useRevealBox(view.data, () => void view.refetch());
+  // R7 H-1: what is rendered: the server's answer while the client's time box is open, the locally masked face after it
+  const data: Applicant360 | undefined =
+    view.data === undefined || view.data.masked || box.revealed
+      ? view.data
+      : { ...view.data, masked: true, identity: HIDDEN_IDENTITY };
+  const left = box.left;
+  const now = useNow(false);
 
   // the revealed answer leaves with the view: nothing of it outlives this screen (navigation to another student or module)
   useEffect(
@@ -128,12 +139,6 @@ export function Student360({ applicantId }: { readonly applicantId: string }) {
     },
     [queryClient, applicantId],
   );
-  // the grant ended: the server masks again, so the view is re-read (one audited read), never shown unmasked past its grant
-  useEffect(() => {
-    if (unmaskedUntil !== null && left === 0) void view.refetch();
-    // refetch is stable for this query
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [unmaskedUntil, left === 0]);
 
   const reload = () => queryClient.invalidateQueries({ queryKey: [M3_KEY, '360', applicantId] });
 
@@ -171,20 +176,20 @@ export function Student360({ applicantId }: { readonly applicantId: string }) {
           </div>
         </div>
 
-        {view.isPending ? (
-          <Loading what="the student file" />
-        ) : view.isError ? (
+        {view.isError ? (
           <OpsProblem error={view.error} onRetry={() => void view.refetch()} />
+        ) : data === undefined ? (
+          <Loading what="the student file" />
         ) : (
           <>
             <ActionBar
-              data={view.data}
+              data={data}
               caps={caps}
               onReveal={() => reveal.show(applicantId)}
               onTakeover={(active) => takeover.show(active)}
-              onCorrect={() => correct.show(view.data)}
+              onCorrect={() => correct.show({ applicant_id: data.applicant_id, profile: data.profile })}
             />
-            <WhatsNext data={view.data} now={now} />
+            <WhatsNext data={data} now={now} />
             <div class={`inner-tabs ${styles.tabs}`} role="group" aria-label="Student 360 sections">
               {TABS.map((t) => (
                 <button
@@ -204,10 +209,10 @@ export function Student360({ applicantId }: { readonly applicantId: string }) {
               ))}
             </div>
             {tab === 'profile' ? (
-              <ProfileTab data={view.data} />
+              <ProfileTab data={data} />
             ) : tab === 'applications' ? (
               <ApplicationsTab
-                data={view.data}
+                data={data}
                 now={now}
                 canWork={caps.has('APPLICATION_OPS_WORK')}
                 onAction={(app, action) => appAction.show({ app, action })}
@@ -215,7 +220,7 @@ export function Student360({ applicantId }: { readonly applicantId: string }) {
               />
             ) : tab === 'documents' ? (
               <DocumentsTab
-                docs={view.data.documents}
+                docs={data.documents}
                 canOpen={caps.has('BREAK_GLASS_DOCUMENT')}
                 canOverride={caps.has('DOC_OVERRIDE')}
                 onOpen={(d) => openDoc.show(d)}
@@ -223,10 +228,10 @@ export function Student360({ applicantId }: { readonly applicantId: string }) {
               />
             ) : (
               <ConversationTab
-                data={view.data}
+                data={data}
                 canSend={caps.has('APPLICANT_MESSAGE_SEND')}
                 draft={draft}
-                onDraft={setDraft}
+                onDraft={editDraft}
                 onSend={() => message.show(draft.trim())}
               />
             )}
@@ -240,7 +245,10 @@ export function Student360({ applicantId }: { readonly applicantId: string }) {
           open={reveal.open}
           applicantId={reveal.subject}
           onClose={reveal.hide}
-          onDone={reload}
+          onDone={async () => {
+            await reload();
+            box.rearm();
+          }}
         />
       )}
       {takeover.subject === null ? null : (
@@ -296,6 +304,7 @@ export function Student360({ applicantId }: { readonly applicantId: string }) {
           key={override.key}
           open={override.open}
           doc={override.subject}
+          canView={caps.has('BREAK_GLASS_DOCUMENT')}
           onClose={override.hide}
           onDone={reload}
         />
@@ -306,9 +315,11 @@ export function Student360({ applicantId }: { readonly applicantId: string }) {
           open={message.open}
           applicantId={applicantId}
           content={message.subject}
+          clientId={draftId}
           onClose={message.hide}
           onDone={async () => {
             setDraft('');
+            setDraftId(newId());
             await reload();
           }}
         />
@@ -370,7 +381,8 @@ function ActionBar({
             Correct profile…
           </button>
         ) : null}
-        {['Re-run portal pre-fill', 'Resend sign-off link', 'View as student'].map((label) => (
+        {/* R7 M-5: the pre-fill controls were dropped with the co-pilot (ENG-T7 §1.1), so they are not offered at all */}
+        {['Resend sign-off link', 'View as student'].map((label) => (
           <button
             key={label}
             type="button"
@@ -630,17 +642,6 @@ function ApplicationsTab({
           </section>
         );
       })}
-      <section class="editorial-slab" aria-labelledby="m3PrefillTitle">
-        <div class="slab-header slab-header--compact">
-          <div>
-            <div class="slab-kicker mono">DOCS/08 MODULE 3 TAB 2</div>
-            <h2 class="slab-title" id="m3PrefillTitle">
-              Pre-fill snapshots
-            </h2>
-          </div>
-        </div>
-        <NotMeasured what="Pre-fill snapshot screenshots and fields" />
-      </section>
     </>
   );
 }
@@ -793,7 +794,7 @@ function ConversationTab({
           human ? (
             <div class={styles.composer}>
               <label for="m3Reply" class="mono form-label">
-                STAFF REPLY (DELIVERED TO THE STUDENT&rsquo;S TELEGRAM WHEN LINKED, ELSE THE WEB THREAD)
+                STAFF REPLY (THE SERVER CHOOSES THE CHANNEL; SHOWN AFTER SENDING)
               </label>
               <textarea
                 id="m3Reply"

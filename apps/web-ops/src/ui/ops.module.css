@@ -20,6 +20,7 @@
 .payload dd {
   margin: 0;
   overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 /* a form inside the audit modal or a slab: two columns from tablet width, one below */
@@ -182,4 +183,39 @@
   margin: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* R7 M-3 / H-4: a before → after diff and a typed JSON value in a review: every line and every space as signed */
+.diff {
+  display: block;
+  margin-top: 8px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  color: var(--color-ink-primary);
+}
+
+.typeLabel {
+  display: inline-block;
+  margin-right: 6px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--color-ink-secondary);
+}
+
+.json {
+  margin: 0;
+  font-family: var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* a confirmation's form as a plain group (frozen after a lost answer) */
+.frozen {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
 }
