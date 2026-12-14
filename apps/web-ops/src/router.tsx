@@ -8,12 +8,21 @@ export interface RouterContext {
 
 const rootRoute = createRootRouteWithContext<RouterContext>()({ component: Shell });
 
-// Every module screen (M1-M8) is a code-split (`.lazy`) route; the shell and loaders stay in the main chunk.
+// Every module screen is a code-split (`.lazy`) route; the shell, the session and the sign-in stay in the main chunk.
 const homeRoute = createRoute({ getParentRoute: () => rootRoute, path: '/' }).lazy(() =>
   import('./routes/home.lazy').then((m) => m.Route),
 );
+const m7Route = createRoute({ getParentRoute: () => rootRoute, path: '/m7' }).lazy(() =>
+  import('./routes/m7.lazy').then((m) => m.Route),
+);
+const m8Route = createRoute({ getParentRoute: () => rootRoute, path: '/m8' }).lazy(() =>
+  import('./routes/m8.lazy').then((m) => m.Route),
+);
+const enrolRoute = createRoute({ getParentRoute: () => rootRoute, path: '/enrol' }).lazy(() =>
+  import('./routes/enrol.lazy').then((m) => m.Route),
+);
 
-export const routeTree = rootRoute.addChildren([homeRoute]);
+export const routeTree = rootRoute.addChildren([homeRoute, m7Route, m8Route, enrolRoute]);
 
 /**
  * ADR-S-T7-04/10: api-client already retries an idempotent GET (network, timeout, 502/503/504) and never a mutation, so TanStack Query

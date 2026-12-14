@@ -1,13 +1,26 @@
 import '@prometheus/ui-tokens/css';
 import '@prometheus/ui-tokens/fonts';
+// the founder's back-office mockup sheet, ported rule for rule (vault mockup/intelligence.css minus the customer Lab blocks)
+import './mockup/intelligence.css';
 import { QueryClientProvider } from '@tanstack/preact-query';
 import { RouterProvider } from '@tanstack/react-router';
 import { render } from 'preact';
+import { resetCockpitState } from './modules/state';
 import { createAppRouter, createQueryClient } from './router';
+import { onSessionEnd } from './session';
+
+// ADR-S-T7-17: ops. renders English only
+document.documentElement.lang = 'en';
 
 // ADR-S-T7-04: server state lives only in TanStack Query; the router reaches the same client through its context (loaders prefetch).
 const queryClient = createQueryClient();
 const router = createAppRouter(queryClient);
+
+// a session that ends (sign-out, 401, 30 idle minutes) takes every answer it read with it: the next role starts from nothing
+onSessionEnd(() => {
+  queryClient.clear();
+  resetCockpitState();
+});
 
 const root = document.getElementById('app');
 if (root === null) throw new Error('web-ops: #app mount point missing from index.html');

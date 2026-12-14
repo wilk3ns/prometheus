@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/preact-query';
 import { Link, RouterProvider, createMemoryHistory, createRouter } from '@tanstack/react-router';
 import { render, screen } from '@testing-library/preact';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createAppRouter, createQueryClient, routeTree } from '../src/router';
 
 describe('web-ops router', () => {
@@ -11,19 +11,25 @@ describe('web-ops router', () => {
     expect(unknown).toBeTruthy();
   });
 
-  it('renders the code-split home route inside the shell', async () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('renders the code-split enrolment route inside the shell without a session', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.reject(new Error('no request expected'))),
+    );
     const queryClient = new QueryClient();
     const router = createRouter({
       routeTree,
       context: { queryClient },
-      history: createMemoryHistory({ initialEntries: ['/'] }),
+      history: createMemoryHistory({ initialEntries: ['/enrol'] }),
     });
     render(
       <QueryClientProvider client={queryClient}>
         <RouterProvider router={router} />
       </QueryClientProvider>,
     );
-    expect((await screen.findByRole('main')).dataset['route']).toBe('home');
+    expect((await screen.findByRole('main')).dataset['route']).toBe('enrol');
   });
   it('keeps the origin storage-free and the retry layer single (R2 cycle 1 HIGH-1, NIT-3)', () => {
     const queryClient = createQueryClient();

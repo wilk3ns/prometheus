@@ -62,28 +62,6 @@ export function LockIcon() {
   );
 }
 
-/** `.mode-tab` backoffice glyph (the header's cockpit mark). */
-export function CockpitIcon() {
-  return (
-    <svg
-      width="15"
-      height="15"
-      viewBox="0 0 20 20"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="1.5"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      aria-hidden="true"
-    >
-      <rect x="2.5" y="3" width="15" height="14" rx="2" vector-effect="non-scaling-stroke" />
-      <line x1="7.5" y1="3" x2="7.5" y2="17" vector-effect="non-scaling-stroke" />
-      <line x1="10.5" y1="8" x2="14.5" y2="8" vector-effect="non-scaling-stroke" />
-      <line x1="10.5" y1="12" x2="13.5" y2="12" vector-effect="non-scaling-stroke" />
-    </svg>
-  );
-}
-
 /**
  * PORT of `makeSparklineSvg(points, strokeColor)`: a 48x14 polyline over the series' own min..max. The stroke colour is a tone class
  * (PORT ADAPTATIONS) instead of the mockup's `stroke="#..."` attribute.

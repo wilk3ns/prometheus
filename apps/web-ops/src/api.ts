@@ -28,7 +28,7 @@ export function observingFetch(base: typeof fetch): typeof fetch {
  * ADR-S-T7-08/10: same-origin `/api/v1/admin/*` only, cookie transport (`credentials: 'same-origin'` in the client), no Authorization header,
  * no token in memory either: the ops session has no bearer at all. The browser adds the exact `Origin` to every non-GET itself.
  */
-export function createOpsApi(base: typeof fetch = globalThis.fetch.bind(globalThis)): ApiClient {
+export function createOpsApi(base: typeof fetch = (input, init) => globalThis.fetch(input, init)): ApiClient {
   return createApiClient({ fetch: observingFetch(base) });
 }
 
