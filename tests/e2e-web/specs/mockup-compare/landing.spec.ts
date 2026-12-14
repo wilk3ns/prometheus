@@ -47,6 +47,16 @@ const TYPES: Record<string, string> = {
   '.woff2': 'font/woff2',
 };
 
+/** The T2 unit price of the recorded `T1,T2,T3` quote as the landing prints a whole-euro figure (`€65`). */
+function recordedT2Figure(): string {
+  const recorded = JSON.parse(
+    readFileSync(join(HERE, '../../support/fixtures/price-quote.json'), 'utf8'),
+  ) as Record<string, { lines: { pricing_tier: string; unit_price_eur_cents: number }[] }>;
+  const line = recorded['T1,T2,T3']?.lines.find((l) => l.pricing_tier === 'T2');
+  if (line === undefined) throw new Error('recorded quote T1,T2,T3 has no T2 line');
+  return `€${String(line.unit_price_eur_cents / 100)}`;
+}
+
 /** The ui-tokens @font-face rules, pointed at the build's hashed woff2 files (served same-origin under /__fonts/). */
 function fontsCss(): string {
   const built = readdirSync(BUILD_ASSETS).filter((name) => name.endsWith('.woff2'));
@@ -235,8 +245,14 @@ async function behaviour(page: Page, width: number, shot: (name: string) => Prom
   state['dual'] = await page.evaluate(() => ({
     title: document.querySelector('.dual-h2')?.textContent?.trim(),
     degree: document.querySelector('.match-degree')?.textContent?.trim(),
-    // inline-flex: the whitespace between its two spans never renders
-    fee: document.querySelector('.match-fee')?.textContent?.replace(/\s+/g, ''),
+    // inline-flex: the whitespace between its two spans never renders. The DESIGN is compared (same slot, same words around the
+    // figure); the figure itself is a server price slot (R4a c2 H-2) and legitimately differs from the mockup's sample (€72 Option C
+    // vs the recorded Founding Beta quote), so it is read out separately and pinned to the recorded quote by the test
+    fee: document
+      .querySelector('.match-fee')
+      ?.textContent?.replace(/\s+/g, '')
+      .replace(/€\d[\d.,]*/g, '€#'),
+    feeFigure: /€\d[\d.,]*/.exec(document.querySelector('.match-fee')?.textContent ?? '')?.[0] ?? null,
     seal: document.querySelector('.match-uni-logo')?.classList.contains('is-seal'),
     selected: document
       .querySelector('[data-dual-state][aria-selected="true"]')
@@ -314,6 +330,13 @@ for (const width of [1440, 390] as const) {
     console.log(
       `behaviour at ${String(width)} px:\n mockup ${JSON.stringify(a)}\n build  ${JSON.stringify(b)}`,
     );
+    // the hero "ready" fee is the T2 unit price of the recorded quote (the static server replays support/fixtures/price-quote.json)
+    const dualA = a['dual'] as { feeFigure?: string | null };
+    const dualB = b['dual'] as { feeFigure?: string | null };
+    expect(dualA.feeFigure).toMatch(/^€\d+$/);
+    expect(dualB.feeFigure).toBe(recordedT2Figure());
+    delete dualA.feeFigure;
+    delete dualB.feeFigure;
     expect(b).toEqual(a);
     await mockup.context().close();
   });

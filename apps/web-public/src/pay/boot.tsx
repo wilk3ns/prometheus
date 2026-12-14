@@ -6,7 +6,7 @@ import { localePath } from '../routing';
 import { payApi } from './api';
 import type { PayCapability } from './capability';
 import { PayApp } from './PayApp';
-import type { PaymentUiPort } from './payment-ui-port';
+import type { PaymentUiPort } from '@prometheus/ui-tokens/payment-ui';
 
 /**
  * Boots the pay. shell after the entry scrubbed the capability (ADR-S-T7-13). The token stays in this closure: the API client, the

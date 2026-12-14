@@ -27,6 +27,11 @@
       "types": "./dist/locale.d.ts",
       "default": "./dist/locale.js"
     },
+    "./payment-ui": {
+      "@prometheus/source": "./src/payment-ui/index.ts",
+      "types": "./dist/payment-ui/index.d.ts",
+      "default": "./dist/payment-ui/index.js"
+    },
     "./font-preloads": {
       "@prometheus/source": "./src/font-preloads.ts",
       "types": "./dist/font-preloads.d.ts",

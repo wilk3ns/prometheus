@@ -67,6 +67,11 @@ export interface IntakeController {
   readonly completeness: Signal<number>;
   /** seconds since the voice call connected (the topbar timer) */
   readonly elapsed: Signal<number>;
+  /**
+   * The call's cap as the server minted it (`max_duration_seconds`: 480 FREE / 435 RETRY / 465 BONUS); `null` before a voice session
+   * has started. The timer's limit and the wrap-up warning (`wrapUpAt`) follow it; nothing assumes 480.
+   */
+  readonly maxDuration: Signal<number | null>;
   /** the ephemeral capture toast (voice) */
   readonly toast: Signal<string | null>;
   /** the 12 s silence hint (voice, listening) */
@@ -101,6 +106,14 @@ export interface IntakeController {
   readonly dispose: () => void;
 }
 
+/** The mockup's wrap-up warning ("Under 90 seconds left") opens this many seconds before the call's cap. */
+export const WRAP_UP_LEAD_SECONDS = 90;
+
+/** When the wrap-up warning opens for a call capped at `maxDuration` seconds; never for an unknown cap. */
+export function wrapUpAt(maxDuration: number | null): number {
+  return maxDuration === null ? Number.POSITIVE_INFINITY : Math.max(0, maxDuration - WRAP_UP_LEAD_SECONDS);
+}
+
 const POLL_MS = 3000;
 const REVIEW_POLL_MS = 90_000;
 const SILENCE_MS = 12_000;
@@ -120,6 +133,7 @@ export function createIntakeController(deps: IntakeDeps, channel: Channel): Inta
   const edited = signal<ReadonlySet<SlotKey>>(new Set());
   const completeness = signal(0);
   const elapsed = signal(0);
+  const maxDuration = signal<number | null>(null);
   const toast = signal<string | null>(null);
   const silent = signal(false);
   const reading = signal(false);
@@ -322,6 +336,7 @@ export function createIntakeController(deps: IntakeDeps, channel: Channel): Inta
     }
     if (disposed) return;
     send({ type: 'SESSION_STARTED', sessionId: started.session_id });
+    maxDuration.value = started.max_duration_seconds;
     trackOnce(started.session_id, 'voice');
     // an idempotent replay answers without the single-use token: nothing to connect with, the call is over (never re-minted here)
     if (!('conversation_token' in started)) {
@@ -386,6 +401,7 @@ export function createIntakeController(deps: IntakeDeps, channel: Channel): Inta
     edited,
     completeness,
     elapsed,
+    maxDuration,
     toast,
     silent,
     reading,

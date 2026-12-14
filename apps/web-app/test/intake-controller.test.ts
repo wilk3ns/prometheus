@@ -3,7 +3,7 @@ import { ApiProblemError } from '@prometheus/api-client';
 import type { SlotKey } from '@prometheus/contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VendorStepError, type VendorAdapters, type VoiceEvent } from '../src/adapters/types';
-import { createIntakeController, type IntakeApi, type IntakeDeps } from '../src/intake/controller';
+import { createIntakeController, wrapUpAt, type IntakeApi, type IntakeDeps } from '../src/intake/controller';
 
 // T7 M-B2: the intake controller's side effects around the machine (mic before mint, voice client before mint, captcha, session start,
 // chat turns, polling, PATCH /slots, /complete + matches, telemetry once per session), each with a failing control.
@@ -31,7 +31,6 @@ function harness(
         voice_agent_profile: 'NO_AUDIO' as const,
         slot_expires_at: '2026-12-14T10:00:00Z',
         voice_region: 'EU' as const,
-        // builder's next contracts part adds the agent's cap; an extra field is harmless before it lands
         max_duration_seconds: 480,
       };
     }),
@@ -239,6 +238,30 @@ describe('intake controller: voice', () => {
     const c = create(h.deps, 'voice');
     await c.start();
     expect(h.regions).toEqual(['EU']);
+    c.dispose();
+  });
+
+  it("the timer's limit and the wrap-up warning follow the server's max_duration_seconds (no 480 assumption)", async () => {
+    const h = harness();
+    h.api.startVoice.mockImplementationOnce(async () => ({
+      session_id: 'voice-1',
+      conversation_token: 'fake-token.0123456789abcdef0123456789abcdef',
+      voice_agent_profile: 'NO_AUDIO' as const,
+      slot_expires_at: '2026-12-14T10:00:00Z',
+      voice_region: 'EU' as const,
+      max_duration_seconds: 435,
+    }));
+    const c = create(h.deps, 'voice');
+    expect(c.maxDuration.value).toBeNull();
+    expect(wrapUpAt(c.maxDuration.value)).toBe(Number.POSITIVE_INFINITY);
+    await c.start();
+    expect(c.maxDuration.value).toBe(435);
+    // RETRY cap 435 s: the warning opens at 345 s, not at the FREE call's 390 s
+    expect(wrapUpAt(c.maxDuration.value)).toBe(345);
+    expect(wrapUpAt(480)).toBe(390);
+    expect(wrapUpAt(465)).toBe(375);
+    // failing control: a different minted cap moves the warning
+    expect(wrapUpAt(480)).not.toBe(wrapUpAt(435));
     c.dispose();
   });
 

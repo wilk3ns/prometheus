@@ -3,7 +3,7 @@
 // (card only, Link off, the server's cents), the return URL and the outcome table. The real Element runs in specs/stripe/pay-stripe.spec.ts.
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as Adapter from '../src/pay/adapters/prod/payment-ui.js';
-import { PaymentUiUnavailableError, type PaymentOutcome } from '../src/pay/payment-ui-port.js';
+import { PaymentUiUnavailableError, type PaymentOutcome } from '@prometheus/ui-tokens/payment-ui';
 
 const stripe = vi.hoisted(() => {
   const calls: string[] = [];
@@ -121,13 +121,12 @@ describe('confirm', () => {
   });
 });
 
-/** The vendor result type, read off the adapter (the Stripe SDK itself is confined to the adapter, lint:deps vendor-sdk-confined). */
+/** The result shape the outcome table reads, off the adapter (the shared structural `ConfirmResultLike`; the SDK stays in adapters/prod). */
 type PaymentIntentResult = Parameters<typeof Adapter.outcomeOf>[0];
 
 const error = (fields: Record<string, string>): PaymentIntentResult =>
   ({ error: { message: 'Stripe text that is never shown', ...fields } }) as unknown as PaymentIntentResult;
-const intent = (status: string): PaymentIntentResult =>
-  ({ paymentIntent: { status } }) as unknown as PaymentIntentResult;
+const intent = (status: string): PaymentIntentResult => ({ paymentIntent: { status } });
 
 describe('outcome table (ADR-S-T7-21)', () => {
   it.each<[string, PaymentIntentResult, PaymentOutcome]>([

@@ -2,7 +2,7 @@ import type { UiLocale } from '@prometheus/ui-tokens/primitives';
 import { render } from 'preact';
 import { useState } from 'preact/hooks';
 import { PAY_TEXT } from '../../../mockup/pay-founder-copy';
-import type { PaymentOutcome, PaymentUiPort, PaymentUiSession } from '../../payment-ui-port';
+import type { PaymentOutcome, PaymentUiPort, PaymentUiSession } from '@prometheus/ui-tokens/payment-ui';
 
 /**
  * LOCAL STACK ONLY (ADR-S-T7-12): the stand-in for the Stripe Payment Element in a `PUBLIC_PAYMENT_UI=local` build, which only the local

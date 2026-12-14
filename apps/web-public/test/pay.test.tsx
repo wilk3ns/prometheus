@@ -14,7 +14,7 @@ import { SCRUBBED_PATH, takePayCapability } from '../src/pay/capability.js';
 import { clock, eur, eurAmount, secondsLeft } from '../src/pay/format.js';
 import { PAY_UI } from '../src/pay/copy.js';
 import { PayApp, attestationsFor } from '../src/pay/PayApp.js';
-import type { PaymentOutcome, PaymentUiPort } from '../src/pay/payment-ui-port.js';
+import type { PaymentOutcome, PaymentUiPort } from '@prometheus/ui-tokens/payment-ui';
 
 const TOKEN = 'a'.repeat(21) + '_' + 'B'.repeat(21);
 

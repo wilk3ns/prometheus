@@ -17,7 +17,7 @@ import { failureText, regulated } from '../regulated';
 import { applyPrivacy, trackIntakeStarted } from '../telemetry';
 import * as api from './api';
 import { INTAKE_COPY } from './copy';
-import { createIntakeController, type IntakeController } from './controller';
+import { createIntakeController, wrapUpAt, type IntakeController } from './controller';
 import { FloatingRail, MobileRail } from './IntakeRail';
 import { IntakeSummary } from './IntakeSummary';
 import { isLive, orbOf, type Channel, type IntakeState } from './machine';
@@ -198,6 +198,9 @@ export function IntakeScreen(props: { readonly channel: Channel }) {
   };
 
   const elapsed = controller.elapsed.value;
+  // the cap the server minted for this call (480 / 435 / 465 s); before a session the timer shows no limit
+  const maxDuration = controller.maxDuration.value;
+  const wrapUp = elapsed >= wrapUpAt(maxDuration);
   const slotProblem = controller.slotProblem.value;
 
   return (
@@ -236,8 +239,9 @@ export function IntakeScreen(props: { readonly channel: Channel }) {
         <div class="topbar-right">
           <div class="topbar-live-controls" id="topbarLiveControls">
             {voice && (
-              <span class={`topbar-timer${elapsed >= 390 ? ' is-warn' : ''}`} aria-live="off">
-                {formatClock(elapsed)} / 08:00
+              <span class={`topbar-timer${wrapUp ? ' is-warn' : ''}`} aria-live="off">
+                {formatClock(elapsed)}
+                {maxDuration !== null && ` / ${formatClock(maxDuration)}`}
               </span>
             )}
             {!(voice ? false : state.voiceBlocked) && (
@@ -376,7 +380,7 @@ export function IntakeScreen(props: { readonly channel: Channel }) {
                 </div>
               )}
 
-              {voice && running && elapsed >= 390 && (
+              {voice && running && wrapUp && (
                 <div class="live-timer-banner" role="status">
                   {copy['live.warnWrapUp']}
                 </div>

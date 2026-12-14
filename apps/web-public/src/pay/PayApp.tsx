@@ -15,7 +15,7 @@ import { PAY_UI } from './copy';
 import { clock, eur, eurAmount, secondsLeft } from './format';
 import { OrderSummary } from './OrderSummary';
 import { PayHeader } from './PayHeader';
-import type { PaymentOutcome, PaymentUiPort, PaymentUiSession } from './payment-ui-port';
+import type { PaymentOutcome, PaymentUiPort, PaymentUiSession } from '@prometheus/ui-tokens/payment-ui';
 import { Pulse } from './Pulse';
 
 /**
