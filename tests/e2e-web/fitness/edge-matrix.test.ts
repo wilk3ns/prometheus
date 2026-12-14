@@ -10,6 +10,7 @@ import {
   cspFor,
   permissionsPolicyFor,
   readInlineHashes,
+  LOCAL_BLOB_ORIGIN,
   ENTRY,
   entryLocale,
 } from '../../../deploy/edge/matrix.mjs';
@@ -63,7 +64,11 @@ describe('CSP matrix (ADR-S-T7-09)', () => {
 
   it('local profile: no vendor origin, no wildcard, no scheme source, self-only connect/frame-ancestors none', () => {
     for (const origin of ORIGIN_KEYS) {
-      const csp = cspFor(origin, 'local');
+      // the one local exception is the app. origin's MinIO upload host (T7 M-Q C, pinned in upload-origin.test.ts)
+      const csp = cspFor(origin, 'local').replace(
+        `connect-src 'self' ${LOCAL_BLOB_ORIGIN}`,
+        "connect-src 'self'",
+      );
       expect(csp, origin).not.toMatch(/https?:|wss?:|\*|data:|blob:/);
       expect(csp).toContain("frame-ancestors 'none'");
       expect(csp).toContain("connect-src 'self'");

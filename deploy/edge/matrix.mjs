@@ -68,6 +68,13 @@ export const VOICE_CONNECT = {
   ],
 };
 
+/**
+ * The local profile's blob origin: the MinIO API the host-run core presigns against (compose publishes it on 127.0.0.1:9000, `MINIO_PORT`). The local app. CSP carries it so the browser upload pipeline
+ * (PUT of a presigned URL) runs in the journeys; MinIO's CORS answers for the local app. origin only (deploy/compose/compose.yaml `MINIO_API_CORS_ALLOW_ORIGIN`). The prod profile never carries it: its blob
+ * origin is the `blobOrigin` render option and nothing else.
+ */
+export const LOCAL_BLOB_ORIGIN = 'http://localhost:9000';
+
 const STRIPE = {
   'script-src': ['https://js.stripe.com'],
   'frame-src': ['https://js.stripe.com', 'https://hooks.stripe.com'],
@@ -240,6 +247,8 @@ function directives(origin, profile, opts, hashes) {
       ];
     }
     merged['upgrade-insecure-requests'] = [];
+  } else if (origin === 'app') {
+    merged['connect-src'] = [...(merged['connect-src'] ?? []), LOCAL_BLOB_ORIGIN];
   }
   return Object.entries(merged);
 }

@@ -35,6 +35,8 @@ export const ORIGIN_KEYS: readonly OriginKey[];
 export const DOMAIN: Record<Profile, string>;
 export const INLINE_HASHES_FILE: URL;
 export const MATRIX: Record<OriginKey, OriginEntry>;
+/** The local profile's MinIO upload origin carried by the local app. CSP (never by prod). */
+export const LOCAL_BLOB_ORIGIN: string;
 export const VOICE_CONNECT: Readonly<Record<'GLOBAL' | 'EU', string[]>>;
 export const LOG_REDACT: { pattern: string; replacement: string };
 export function readInlineHashes(): InlineHashes;

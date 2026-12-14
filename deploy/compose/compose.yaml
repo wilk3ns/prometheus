@@ -41,6 +41,8 @@ services:
       # `pnpm secrets:init-local` writes deploy/compose/.env with random values.
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:?run pnpm secrets:init-local}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?run pnpm secrets:init-local}
+      # the browser PUTs a presigned URL straight to this host from the LOCAL student app. origin only (the local edge, `EDGE_PORT`); prod's blob host answers its own CORS (T8)
+      MINIO_API_CORS_ALLOW_ORIGIN: http://app.prometheusedu.localhost:${EDGE_PORT:-7080}
     ports:
       - '127.0.0.1:${MINIO_PORT:-9000}:9000'
       - '127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001'
