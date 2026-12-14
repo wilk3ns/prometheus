@@ -132,13 +132,34 @@ export function stepRatio(cells: readonly WaterfallCell[], from: number, to: num
 }
 
 /** Zone 1's five pulse figures: step-to-step conversions of the waterfall (docs/08 Module 8 Zone 1), each with its waterfall span. */
-export const PULSE_SPANS = [
-  { label: 'ENGAGED LANDING → INTAKE', from: 1, to: 3 },
-  { label: 'INTAKE COMPLETION', from: 3, to: 4 },
-  { label: 'MATCH → CHECKOUT', from: 5, to: 6 },
-  { label: 'CHECKOUT → PAID', from: 6, to: 7 },
-  { label: 'PAID → PORTAL SUBMITTED', from: 7, to: 9 },
-] as const;
+/**
+ * Zone 1's five cells, in the mockup's order and with its labels (intelligence.js renderModule8 pulseItems). A cell whose figure no route
+ * serves has no span: it keeps its place and says "not measured" (R5a H-3: never a substitute metric). PARENT OPEN -> PAY needs the parent's
+ * pay-link open event, which is not a waterfall step; MEDIAN TIME-TO-SUBMIT needs per-applicant durations (CONTRACT_GAP C-2/C-3).
+ */
+export interface PulseCellDef {
+  readonly label: string;
+  /** The waterfall steps the ratio runs between, or `null` when the server serves no such figure. */
+  readonly span: readonly [number, number] | null;
+}
+
+export const PULSE_CELLS: readonly PulseCellDef[] = [
+  { label: 'ENGAGED LANDING → CALL', span: [1, 3] },
+  { label: 'CALL COMPLETION', span: [3, 4] },
+  { label: 'MATCH → CART', span: [5, 6] },
+  { label: 'PARENT OPEN → PAY', span: null },
+  { label: 'MEDIAN TIME-TO-SUBMIT', span: null },
+];
+
+/**
+ * The day the server's window ends on (R5a M-5): the latest day of the answer, so the current/prior split never moves with the operator's
+ * clock. `null` for an answer without cells (there is nothing to split).
+ */
+export function windowAnchor(cells: readonly WaterfallCell[]): Date | null {
+  let latest = '';
+  for (const c of cells) if (c.day > latest) latest = c.day;
+  return latest === '' ? null : new Date(`${latest}T12:00:00Z`);
+}
 
 /** Change in percentage points, one decimal, signed; `null` if either side is unknown. */
 export function deltaPp(current: number | null, prior: number | null): number | null {

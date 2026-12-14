@@ -80,21 +80,35 @@ export function Shell() {
   );
 }
 
+/**
+ * R5a M-1: the session is ended on this side only when the server ended it (2xx) or already had (401). Any other answer leaves the cookie
+ * possibly valid, so the header says sign-out failed and offers it again instead of claiming the operator is signed out.
+ */
+export async function signOutOutcome(): Promise<'signed-out' | 'failed'> {
+  try {
+    await logout();
+    return 'signed-out';
+  } catch (e) {
+    return isApiFailure(e) && failureView(e).status === 401 ? 'signed-out' : 'failed';
+  }
+}
+
 function Header({ signedIn }: { readonly signedIn: boolean }) {
   const { me } = useMe();
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
   const signOut = async () => {
     setBusy(true);
-    try {
-      await logout();
-    } catch {
-      // the session is ended on this side whatever the server answered (a 401 means it already was)
-    } finally {
-      setBusy(false);
-      endSession('signed-out');
-      queryClient.clear();
+    setFailed(false);
+    const outcome = await signOutOutcome();
+    setBusy(false);
+    if (outcome === 'failed') {
+      setFailed(true);
+      return;
     }
+    endSession('signed-out');
+    queryClient.clear();
   };
   return (
     <header class="studio-header" role="banner">
@@ -107,12 +121,17 @@ function Header({ signedIn }: { readonly signedIn: boolean }) {
       </div>
       {signedIn && me !== undefined ? (
         <div class="studio-header-right">
+          {failed ? (
+            <span class="form-error mono" role="alert" data-testid="sign-out-failed">
+              Sign-out did not reach the server. Retry, or close the browser.
+            </span>
+          ) : null}
           <span class="font-indicator mono" title="Your role (GET /me)">
             {me.role} &middot; WEBAUTHN
           </span>
           <div class="lang-switch" role="group" aria-label="Session">
             <button type="button" class="lang-btn" disabled={busy} onClick={() => void signOut()}>
-              Sign out
+              {failed ? 'Retry sign out' : 'Sign out'}
             </button>
           </div>
         </div>
@@ -157,7 +176,18 @@ function Cockpit() {
                     <RailItem
                       key={m.id}
                       entry={m}
-                      badge={m.id === 'm8' && running !== undefined ? `${String(running)} EXP` : undefined}
+                      badge={
+                        m.id === 'm8'
+                          ? running === undefined
+                            ? undefined
+                            : { text: `${String(running)} EXP`, tone: 'ink' }
+                          : // the mockup's open-P1 badge: no route counts P1 friction pins yet, so the slot says so (R5a H-3)
+                            {
+                              text: '— P1',
+                              tone: 'crimson',
+                              title: 'Open P1 friction pins: not measured yet',
+                            }
+                      }
                     />
                   ))}
                 </nav>
@@ -188,7 +218,13 @@ function Cockpit() {
   );
 }
 
-function RailItem({ entry, badge }: { readonly entry: ModuleEntry; readonly badge?: string | undefined }) {
+interface RailBadge {
+  readonly text: string;
+  readonly tone: 'ink' | 'crimson';
+  readonly title?: string;
+}
+
+function RailItem({ entry, badge }: { readonly entry: ModuleEntry; readonly badge?: RailBadge | undefined }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   if (!entry.built)
     // the mockup's context item (`rail-item--stub`): it says where the module stands instead of opening an empty page
@@ -216,7 +252,11 @@ function RailItem({ entry, badge }: { readonly entry: ModuleEntry; readonly badg
     >
       <span class="rail-num mono">{entry.num}</span>
       <span class="rail-text">{entry.label}</span>
-      {badge === undefined ? null : <span class="rail-badge rail-badge--ink mono">{badge}</span>}
+      {badge === undefined ? null : (
+        <span class={`rail-badge rail-badge--${badge.tone} mono`} title={badge.title}>
+          {badge.text}
+        </span>
+      )}
     </Link>
   );
 }

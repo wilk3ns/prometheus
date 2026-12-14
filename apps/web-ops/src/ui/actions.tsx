@@ -1,0 +1,296 @@
+import type { DeepReadonly } from '@prometheus/api-client';
+import type { STEP_UP_ACTIONS, StepUpActionName } from '@prometheus/contracts';
+import type { z } from 'zod';
+import { Fragment, type ComponentChildren } from 'preact';
+import { useEffect, useState } from 'preact/hooks';
+import { freezePayload, isCeremonyAbort, signStepUp, type StepUpEnvelope } from '../auth/webauthn';
+import { newId } from './format';
+import { AuditModal } from './overlays';
+import styles from './ops.module.css';
+import { OpsProblem } from './problem';
+
+/**
+ * The two ways a back-office mutation is confirmed, both drawn in the mockup's audit-modal language (head, body, footer; the one Ember
+ * button is the commit):
+ *
+ *  - `StepUpModal`: ADR-S-T7-14 WYSIWYS, exactly as M-C1's redaction modal. The payload the operator built is frozen ONCE; that frozen
+ *    object is rendered key by key (an exhaustive renderer map: a payload key without a renderer is a type error), hashed (SHA-256 of its
+ *    canonical JSON, shown), sent to `/step-up/options` and then, with the assertion, to the action's route. Nothing re-builds it between.
+ *  - `ConfirmModal`: a mutation without a step-up states its effect and runs once on the operator's click.
+ *
+ * Both send an `Idempotency-Key` minted when the operator reviews the action (a retry of the SAME reviewed action reuses it), keep the
+ * modal open with the server's refusal in the back-office's words, and give focus back to the opener on close (the dialog does).
+ */
+
+/**
+ * The payload of a step-up action, typed from THE contracts catalogue (`STEP_UP_ACTIONS[A].payload`, type-only: no zod reaches the bundle).
+ * A key the contract adds is a key the renderer map below must render, or the app does not compile (ADR-S-T7-14, R5a H-2).
+ */
+export type StepUpPayloadOf<A extends StepUpActionName> = z.output<(typeof STEP_UP_ACTIONS)[A]['payload']>;
+
+/** One renderer per payload key: the review shows every key the passkey signs, and nothing else. */
+export type PayloadRenderers<P> = { readonly [K in keyof P]-?: (value: P[K]) => ComponentChildren };
+
+interface Frozen<P> {
+  readonly payload: DeepReadonly<P>;
+  readonly sha256: string;
+  readonly key: string;
+}
+
+export interface StepUpModalProps<
+  A extends StepUpActionName,
+  R,
+  P extends StepUpPayloadOf<A> = StepUpPayloadOf<A>,
+> {
+  readonly open: boolean;
+  readonly onClose: () => void;
+  /** The step-up action (`STEP_UP_ACTIONS` key) the route requires. */
+  readonly action: A;
+  readonly title: string;
+  /** The fields the operator fills; absent for an action whose payload is fully known when the modal opens. */
+  readonly form?: ComponentChildren;
+  /** Builds the payload from the form, or returns `null` (the form shows its own errors). Called at review time. */
+  readonly build: () => P | null;
+  /** The sentence that states what signing will do, from the frozen payload. */
+  readonly effect: (payload: DeepReadonly<P>) => ComponentChildren;
+  readonly renderers: PayloadRenderers<P>;
+  readonly send: (envelope: StepUpEnvelope<P>, idempotencyKey: string) => Promise<R>;
+  readonly onDone: (result: R, payload: DeepReadonly<P>) => void | Promise<void>;
+  /** The commit button's words after "Sign with passkey & " (e.g. `approve →`). */
+  readonly verb: string;
+  readonly initialFocus?: () => HTMLElement | null;
+}
+
+export function StepUpModal<A extends StepUpActionName, R>(props: StepUpModalProps<A, R>) {
+  type P = StepUpPayloadOf<A>;
+  const { open, onClose, action, title, form, build, effect, renderers, send, onDone, verb, initialFocus } =
+    props;
+  const [frozen, setFrozen] = useState<Frozen<P> | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [aborted, setAborted] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const review = async () => {
+    setError(null);
+    setAborted(false);
+    const payload = build();
+    if (payload === null) return;
+    const f = await freezePayload(payload);
+    setFrozen({ payload: f.payload, sha256: f.sha256, key: newId() });
+  };
+
+  // an action without a form is reviewed the moment it opens
+  useEffect(() => {
+    if (open && form === undefined && frozen === null) void review();
+    if (!open) {
+      setFrozen(null);
+      setError(null);
+      setAborted(false);
+    }
+    // review reads the props of this render
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  const sign = async (f: Frozen<P>) => {
+    setBusy(true);
+    setError(null);
+    setAborted(false);
+    try {
+      const envelope = await signStepUp(action, f.payload);
+      const result = await send(envelope, f.key);
+      await onDone(result, f.payload);
+    } catch (e) {
+      if (isCeremonyAbort(e)) setAborted(true);
+      else setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // the keys of the FROZEN object (what is signed and sent), each through its renderer: an unrendered key cannot be signed unseen
+  const keys = frozen === null ? [] : (Object.keys(frozen.payload) as (keyof P & string)[]);
+  return (
+    <AuditModal
+      open={open}
+      onClose={onClose}
+      kicker={`STEP-UP · WEBAUTHN · ${action}`}
+      title={title}
+      {...(initialFocus === undefined ? {} : { initialFocus })}
+      footer={
+        <>
+          <button
+            type="button"
+            class="btn-neutral"
+            disabled={busy}
+            onClick={() => (frozen === null || form === undefined ? onClose() : setFrozen(null))}
+          >
+            {frozen === null || form === undefined ? 'Cancel' : 'Edit'}
+          </button>
+          {frozen === null ? (
+            form === undefined ? null : (
+              <button type="button" class="btn-ink" onClick={() => void review()}>
+                Review payload →
+              </button>
+            )
+          ) : (
+            <button
+              type="button"
+              class="btn-ember"
+              data-cta="primary"
+              disabled={busy}
+              onClick={() => void sign(frozen)}
+            >
+              {busy ? 'Waiting for passkey…' : `Sign with passkey & ${verb}`}
+            </button>
+          )}
+        </>
+      }
+    >
+      {frozen === null ? (
+        (form ?? null)
+      ) : (
+        <>
+          <p class="slab-hint" data-testid="step-up-effect">
+            {effect(frozen.payload)}
+          </p>
+          <div class="grad-summary-strip mono">
+            <span>ACTION: {action}</span>
+            <span title={frozen.sha256}>SHA-256: {frozen.sha256.slice(0, 16)}…</span>
+          </div>
+          <div class="locked-surfaces-box">
+            <div class="locked-box-head mono">
+              <span>THE EXACT PAYLOAD YOUR PASSKEY SIGNS</span>
+            </div>
+            <dl class={styles.payload} data-testid="signed-payload">
+              {keys.map((k) => (
+                <Fragment key={k}>
+                  <dt class="mono">{k}</dt>
+                  <dd>{renderers[k]((frozen.payload as P)[k])}</dd>
+                </Fragment>
+              ))}
+            </dl>
+          </div>
+        </>
+      )}
+      {aborted ? (
+        <div class="form-error mono" role="alert">
+          The passkey check was cancelled or timed out. Nothing was changed.
+        </div>
+      ) : error === null ? null : (
+        <OpsProblem error={error} />
+      )}
+    </AuditModal>
+  );
+}
+
+export interface ConfirmModalProps<R> {
+  readonly open: boolean;
+  readonly onClose: () => void;
+  readonly kicker: string;
+  readonly title: string;
+  /** What the click does, in words, and the audit-relevant fields. */
+  readonly children: ComponentChildren;
+  readonly confirmLabel: string;
+  readonly run: (idempotencyKey: string) => Promise<R>;
+  readonly onDone: (result: R) => void | Promise<void>;
+  /** `false` keeps the commit disabled (a form inside the modal is not valid yet). */
+  readonly ready?: boolean;
+  readonly initialFocus?: () => HTMLElement | null;
+}
+
+export function ConfirmModal<R>(props: ConfirmModalProps<R>) {
+  const {
+    open,
+    onClose,
+    kicker,
+    title,
+    children,
+    confirmLabel,
+    run,
+    onDone,
+    ready = true,
+    initialFocus,
+  } = props;
+  const [key, setKey] = useState(newId);
+  const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (open) {
+      setKey(newId());
+      setError(null);
+    }
+  }, [open]);
+  const confirm = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await onDone(await run(key));
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <AuditModal
+      open={open}
+      onClose={onClose}
+      kicker={kicker}
+      title={title}
+      {...(initialFocus === undefined ? {} : { initialFocus })}
+      footer={
+        <>
+          <button type="button" class="btn-neutral" disabled={busy} onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            class="btn-ember"
+            data-cta="primary"
+            disabled={busy || !ready}
+            onClick={() => void confirm()}
+          >
+            {busy ? 'Working…' : confirmLabel}
+          </button>
+        </>
+      }
+    >
+      {children}
+      {error === null ? null : <OpsProblem error={error} />}
+    </AuditModal>
+  );
+}
+
+/** A labelled text input in the audit-modal's form style (`.form-field`), with its error tied by `aria-describedby`. */
+export function Field({
+  id,
+  label,
+  error,
+  children,
+}: {
+  readonly id: string;
+  readonly label: string;
+  readonly error?: string | null | undefined;
+  readonly children: ComponentChildren;
+}) {
+  return (
+    <div class="form-field">
+      <label for={id} class="mono form-label">
+        {label}
+      </label>
+      {children}
+      {error == null ? null : (
+        <div class="form-error mono" id={`${id}-error`} role="alert">
+          {error}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Props for an input inside a `Field`: the error id when there is one. */
+export const describedBy = (
+  id: string,
+  error: string | null | undefined,
+): { 'aria-describedby'?: string; 'aria-invalid'?: true } =>
+  error == null ? {} : { 'aria-describedby': `${id}-error`, 'aria-invalid': true };

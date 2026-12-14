@@ -86,6 +86,11 @@ export function createAdmin(email: string, role: string): void {
   ]);
 }
 
+/** `ops:admin suspend`: suspends the admin and revokes every live session of it on the server (a real session end, R5a N-2). */
+export function suspendAdmin(email: string): void {
+  cli(['suspend', '--email', email, '--reason', 'T7 ops journey: a session ended server-side']);
+}
+
 /** `ops:admin enroll-start`: the state file's text (the page reads only its `options`). */
 export function enrollStart(email: string): {
   readonly text: string;

@@ -7,7 +7,7 @@ import { RouterProvider } from '@tanstack/react-router';
 import { render } from 'preact';
 import { resetCockpitState } from './modules/state';
 import { createAppRouter, createQueryClient } from './router';
-import { onSessionEnd } from './session';
+import { joinPeers, onSessionEnd } from './session';
 
 // ADR-S-T7-17: ops. renders English only
 document.documentElement.lang = 'en';
@@ -21,6 +21,8 @@ onSessionEnd(() => {
   queryClient.clear();
   resetCockpitState();
 });
+// the other tabs of this back-office: their activity, sign-out and expiry reach this one (R5a M-2)
+joinPeers();
 
 const root = document.getElementById('app');
 if (root === null) throw new Error('web-ops: #app mount point missing from index.html');

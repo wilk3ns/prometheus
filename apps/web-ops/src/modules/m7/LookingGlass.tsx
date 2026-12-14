@@ -1,34 +1,26 @@
 import { apiPath } from '@prometheus/api-client';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/preact-query';
 import { useNavigate } from '@tanstack/react-router';
-import { useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import { api } from '../../api';
-import { freezePayload, isCeremonyAbort, signStepUp } from '../../auth/webauthn';
 import { useMe } from '../../caps';
 import {
   breakersQuery,
   lookingGlassOverviewQuery,
   replayQuery,
   streamPagesQuery,
-  STREAM_FILTERS,
   type BreakerRow,
   type FeedbackEvent,
-  type StreamFilter,
 } from '../../data';
 import { showToast } from '../../toast';
-import { AuditModal, Drawer } from '../../ui/overlays';
+import { Drawer } from '../../ui/overlays';
+import { RedactModal } from './RedactModal';
 import { Loading, Note, ProblemNote } from '../../ui/states';
-import { STEP_OF_SUBJECT, m7Cell, m7Cohort, m7StreamFilter, m8Highlight } from '../state';
+import { STEP_OF_SUBJECT, m7Cell, m7Cohort, m8Highlight } from '../state';
 import { stepNum } from '../m8/model';
-import { LOOP_NOTE_CODES, heatTone, heatmap, offsetStamp, sharePct, subjectLabel, totals } from './model';
+import { LOOP_NOTE_CODES, heatTone, heatmap, offsetStamp, subjectLabel } from './model';
 
 const LG_WINDOW_DAYS = 30;
-
-const STREAM_LABEL: Readonly<Record<StreamFilter, string>> = {
-  all: 'All',
-  down: 'Negative',
-  unresolved: 'Unresolved',
-};
 
 function breakerPill(b: BreakerRow): { readonly tone: string; readonly mark: string } {
   const s = b.state ?? b.status;
@@ -50,14 +42,9 @@ export function LookingGlass() {
   const breakers = useQuery({ ...breakersQuery, enabled: caps.has('TELEMETRY_READ') });
   const cohort = m7Cohort.value;
   const cell = m7Cell.value;
-  const filter = m7StreamFilter.value;
   const canStream = caps.has('LG_FULL_READ');
   const canM8 = caps.has('OBS_CORE_READ');
   const subject = cell?.subject ?? cohort?.subject ?? null;
-  const t = useMemo(
-    () => (overview.data === undefined ? undefined : totals(overview.data.cells)),
-    [overview.data],
-  );
   const map = useMemo(
     () => (overview.data === undefined ? undefined : heatmap(overview.data.cells)),
     [overview.data],
@@ -126,32 +113,21 @@ export function LookingGlass() {
             <ProblemNote error={overview.error} onRetry={() => void overview.refetch()} />
           ) : (
             <div class="m7-health-grid">
-              <HealthCell
-                label="FEEDBACK RESPONDENTS"
-                value={t?.respondents ?? 0}
-                chip={`${String(LG_WINDOW_DAYS)}D`}
-                tone="neutral"
-              />
-              <HealthCell
-                label="POSITIVE ANSWERS"
-                value={t?.up ?? 0}
-                chip={t === undefined || sharePct(t.up, t) === null ? '—' : `${String(sharePct(t.up, t))}%`}
-                tone="emerald"
-              />
-              <HealthCell
-                label="NEGATIVE ANSWERS"
-                value={t?.down ?? 0}
-                chip={
-                  t === undefined || sharePct(t.down, t) === null ? '—' : `${String(sharePct(t.down, t))}%`
-                }
-                tone="crimson"
-              />
-              <HealthCell
-                label="SUPPRESSED CELLS (k<5)"
-                value={t?.suppressedCells ?? 0}
-                chip={`of ${String(t?.cells ?? 0)}`}
-                tone="neutral"
-              />
+              {/* the mockup's four instrument cells (docs/11 L229): no route serves any of them yet, so each says so in its place (R5a H-3) */}
+              {[
+                'AI TRUST INDEX',
+                'OPEN P1 FRICTION PINS',
+                'VLM INLINE EDIT RATE',
+                'FRICTION-CORRELATED LATENCY',
+              ].map((label) => (
+                <div key={label} class="pulse-cell" data-testid="health-not-measured">
+                  <div class="pulse-label mono">{label}</div>
+                  <div class="pulse-val-row">
+                    <span class="pulse-val mono">—</span>
+                    <span class="delta-chip delta-chip--neutral mono">NOT MEASURED</span>
+                  </div>
+                </div>
+              ))}
               <div class="pulse-cell m7-cb-cell">
                 <div class="pulse-label mono">LEADING CIRCUIT BREAKERS</div>
                 <div class="cb-badges-row">
@@ -292,25 +268,31 @@ export function LookingGlass() {
                   role="group"
                   aria-label="Stream filter"
                 >
-                  {STREAM_FILTERS.map((f) => (
-                    <button
-                      key={f}
-                      type="button"
-                      class={`seg-btn${filter === f ? ' is-active' : ''}`}
-                      aria-pressed={filter === f}
-                      onClick={() => {
-                        m7StreamFilter.value = f;
-                      }}
-                    >
-                      {STREAM_LABEL[f]}
-                    </button>
-                  ))}
+                  <button type="button" class="seg-btn is-active" aria-pressed="true">
+                    All
+                  </button>
+                  {/* the mockup's P1 and Lab Live cuts: the server assigns no severity to a feedback event and runs no Lab, so they show, disabled */}
+                  <button
+                    type="button"
+                    class="seg-btn"
+                    disabled
+                    title="Not available yet: feedback events carry no P1 severity"
+                  >
+                    P1
+                  </button>
+                  <button
+                    type="button"
+                    class="seg-btn"
+                    disabled
+                    title="Not available yet: there is no live Lab feed"
+                  >
+                    Lab Live
+                  </button>
                 </div>
               ) : null}
             </div>
             {canStream ? (
               <TriageStream
-                filter={filter}
                 subject={subject}
                 surface={cell?.surface ?? null}
                 canM8={canM8}
@@ -341,44 +323,20 @@ export function LookingGlass() {
   );
 }
 
-function HealthCell({
-  label,
-  value,
-  chip,
-  tone,
-}: {
-  readonly label: string;
-  readonly value: number;
-  readonly chip: string;
-  readonly tone: 'emerald' | 'crimson' | 'neutral';
-}) {
-  return (
-    <div class="pulse-cell">
-      <div class="pulse-label mono">{label}</div>
-      <div class="pulse-val-row">
-        <span class="pulse-val mono">{new Intl.NumberFormat('en-US').format(value)}</span>
-        <span class={`delta-chip delta-chip--${tone} mono`}>{chip}</span>
-      </div>
-    </div>
-  );
-}
-
 function TriageStream({
-  filter,
   subject,
   surface,
   canM8,
   onReplay,
   onFunnel,
 }: {
-  readonly filter: StreamFilter;
   readonly subject: string | null;
   readonly surface: string | null;
   readonly canM8: boolean;
   readonly onReplay: (id: string) => void;
   readonly onFunnel: (step: number) => void;
 }) {
-  const stream = useInfiniteQuery(streamPagesQuery(filter, subject));
+  const stream = useInfiniteQuery(streamPagesQuery(subject));
   if (stream.isPending) return <Loading what="the feedback stream" />;
   if (stream.isError) return <ProblemNote error={stream.error} onRetry={() => void stream.refetch()} />;
   const all = stream.data.pages.flatMap((p) => p.events);
@@ -425,13 +383,13 @@ function TriageCard({
   readonly onFunnel: (step: number) => void;
 }) {
   const resolved = event.loop_resolved_at !== null;
-  const dot = resolved ? 'resolved' : event.sentiment === 'DOWN' ? 'p1' : 'p2';
   const step = STEP_OF_SUBJECT[event.subject_type];
   return (
     <article class={`triage-card${resolved ? ' triage-card--resolved' : ''}`}>
       <div class="triage-card-head">
         <div class="triage-meta-left">
-          <span class={`sev-dot sev-dot--${dot}`} aria-hidden="true" />
+          {/* the server assigns a feedback event no severity: the only dot drawn is the loop the server closed (R5a H-3) */}
+          {resolved ? <span class="sev-dot sev-dot--resolved" aria-hidden="true" /> : null}
           {resolved ? (
             <span class="semantic-pill semantic-pill--emerald mono">RESOLVED ✓</span>
           ) : (
@@ -512,6 +470,15 @@ function ReplayDrawer({
       showToast('LOOP CLOSED (admin_audit_log)', `Marked fixed with ${note}.`);
     },
   });
+  const { reset: resetEscalate } = escalate;
+  const { reset: resetResolve } = resolve;
+  // R5a H-1: a choice, an open modal or an answer of one event never carries over to the next event the drawer shows
+  useEffect(() => {
+    setNote(LOOP_NOTE_CODES[0]);
+    setRedactOpen(false);
+    resetEscalate();
+    resetResolve();
+  }, [eventId, resetEscalate, resetResolve]);
   const ev = replay.data?.event;
   const resolved = ev?.loop_resolved_at !== null && ev?.loop_resolved_at !== undefined;
   const redactable = ev !== undefined && ev.comment !== null && ev.comment !== '[REMOVED]';
@@ -549,6 +516,14 @@ function ReplayDrawer({
           ev === undefined ? null : (
             <>
               <div class="drawer-footer-left">
+                <button
+                  type="button"
+                  class="btn-neutral btn-xs"
+                  disabled
+                  title="Not available yet: the ops-api has no eval-case export"
+                >
+                  Export Eval Case
+                </button>
                 {canRedact && redactable ? (
                   <button type="button" class="btn-neutral btn-xs" onClick={() => setRedactOpen(true)}>
                     Redact Comment…
@@ -645,6 +620,7 @@ function ReplayDrawer({
       </Drawer>
       {ev === undefined ? null : (
         <RedactModal
+          key={ev.id}
           open={redactOpen}
           eventId={ev.id}
           onClose={() => setRedactOpen(false)}
@@ -659,142 +635,5 @@ function ReplayDrawer({
         />
       )}
     </>
-  );
-}
-
-/**
- * The `FEEDBACK_COMMENT_REDACT` step-up (designed in the audit-modal language): the operator types the reason, reviews the exact payload
- * that will be signed (every key rendered, plus its SHA-256), and signs it with the passkey. The same frozen object is shown, hashed, sent
- * to `/step-up/options` and to the route (ADR-S-T7-14).
- */
-function RedactModal({
-  open,
-  eventId,
-  onClose,
-  onDone,
-}: {
-  readonly open: boolean;
-  readonly eventId: string;
-  readonly onClose: () => void;
-  readonly onDone: () => Promise<void>;
-}) {
-  const reasonRef = useRef<HTMLTextAreaElement>(null);
-  const [reason, setReason] = useState('');
-  const [frozen, setFrozen] = useState<{
-    payload: { event_id: string; reason: string };
-    sha256: string;
-  } | null>(null);
-  const [error, setError] = useState<unknown>(null);
-  const [aborted, setAborted] = useState(false);
-  const sign = useMutation({
-    mutationFn: async (payload: { readonly event_id: string; readonly reason: string }) => {
-      const envelope = await signStepUp('FEEDBACK_COMMENT_REDACT', payload);
-      return api.post(apiPath`/api/v1/admin/looking-glass/events/${eventId}/redact-comment`, envelope);
-    },
-    onSuccess: async () => {
-      setFrozen(null);
-      setReason('');
-      await onDone();
-    },
-    onError: (e) => {
-      if (isCeremonyAbort(e)) setAborted(true);
-      else setError(e);
-    },
-  });
-  const review = async () => {
-    setError(null);
-    setAborted(false);
-    if (reason.trim().length < 3) {
-      setError('short');
-      return;
-    }
-    const f = await freezePayload({ event_id: eventId, reason: reason.trim() });
-    setFrozen({ payload: { event_id: f.payload.event_id, reason: f.payload.reason }, sha256: f.sha256 });
-  };
-  return (
-    <AuditModal
-      open={open}
-      onClose={() => {
-        setFrozen(null);
-        onClose();
-      }}
-      kicker="STEP-UP · WEBAUTHN · FEEDBACK_COMMENT_REDACT"
-      title="Redact this feedback comment"
-      initialFocus={() => reasonRef.current}
-      footer={
-        <>
-          <button
-            type="button"
-            class="btn-neutral"
-            onClick={() => (frozen === null ? onClose() : setFrozen(null))}
-          >
-            {frozen === null ? 'Cancel' : 'Edit reason'}
-          </button>
-          {frozen === null ? (
-            <button type="button" class="btn-ink" onClick={() => void review()}>
-              Review payload →
-            </button>
-          ) : (
-            <button
-              type="button"
-              class="btn-ember"
-              data-cta="primary"
-              disabled={sign.isPending}
-              onClick={() => sign.mutate(frozen.payload)}
-            >
-              {sign.isPending ? 'Waiting for passkey…' : 'Sign with passkey & redact →'}
-            </button>
-          )}
-        </>
-      }
-    >
-      {frozen === null ? (
-        <div class="form-field">
-          <label for="redactReason" class="mono form-label">
-            MANDATORY AUDIT REASON (MIN 3 CHARS)
-          </label>
-          <textarea
-            ref={reasonRef}
-            id="redactReason"
-            class="filter-select"
-            rows={3}
-            maxLength={500}
-            value={reason}
-            onInput={(e) => setReason(e.currentTarget.value)}
-            aria-describedby={error === 'short' ? 'redactError' : undefined}
-          />
-          {error === 'short' ? (
-            <div class="form-error mono" id="redactError" role="alert">
-              Please enter at least 3 characters of audit reason.
-            </div>
-          ) : null}
-        </div>
-      ) : (
-        <>
-          <div class="grad-summary-strip mono">
-            <span>ACTION: FEEDBACK_COMMENT_REDACT</span>
-            <span>SHA-256: {frozen.sha256.slice(0, 16)}…</span>
-          </div>
-          <div class="locked-surfaces-box">
-            <div class="locked-box-head mono">
-              <span>THE EXACT PAYLOAD YOUR PASSKEY SIGNS</span>
-            </div>
-            <ul class="locked-surfaces-list" data-testid="signed-payload">
-              <li>
-                event_id: <span class="mono">{frozen.payload.event_id}</span>
-              </li>
-              <li>reason: {frozen.payload.reason}</li>
-            </ul>
-          </div>
-        </>
-      )}
-      {aborted ? (
-        <div class="form-error mono" role="alert">
-          The passkey check was cancelled or timed out. Nothing was changed.
-        </div>
-      ) : error !== null && error !== 'short' ? (
-        <ProblemNote error={error} />
-      ) : null}
-    </AuditModal>
   );
 }

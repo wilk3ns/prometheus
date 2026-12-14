@@ -22,7 +22,7 @@ import {
   settle,
   unionBox,
 } from '../../support/mockup-compare.ts';
-import { createAdmin, enrollStart } from '../../support/ops-stack.ts';
+import { createAdmin, enrollStart, suspendAdmin } from '../../support/ops-stack.ts';
 
 const ROOT = join(import.meta.dirname, '../../../..');
 const VAULT = process.env['PROMETHEUS_VAULT_DIR'];
@@ -91,17 +91,23 @@ async function addAuthenticator(page: Page): Promise<void> {
   });
 }
 
-/** Seeds an admin of `role` with the CLI and enrols its passkey through the app's /enrol page. */
-async function enrolAdmin(page: Page, role: Role, tag = 'nav'): Promise<void> {
+/** Seeds an admin of `role` with the CLI and enrols its passkey through the app's /enrol page; returns its e-mail. */
+async function enrolAdmin(page: Page, role: Role, tag = 'nav'): Promise<string> {
   const email = `journey-${role.toLowerCase()}-${tag}-${RUN}@ops.example.test`;
   createAdmin(email, role);
   const start = enrollStart(email);
   await page.goto(ops('/enrol'));
   await page.getByLabel('CREATION OPTIONS (STATE FILE)').fill(start.text);
-  await page.getByRole('button', { name: 'Create passkey →' }).click();
+  // R5a M-4: the page names the account the passkey is for and waits for the operator's confirmation
+  const create = page.getByRole('button', { name: 'Create passkey →' });
+  await expect(page.getByTestId('enrol-summary')).toContainText(email);
+  await expect(create).toBeDisabled();
+  await page.getByLabel(/THIS IS MY ACCOUNT/).check();
+  await create.click();
   const response = page.getByLabel('REGISTRATION RESPONSE (FOR enroll-finish)');
   await expect(response).toBeVisible();
   start.finish(await response.inputValue());
+  return email;
 }
 
 /** Before a session the shell's first GET /me is the 401 that shows the sign-in card: declared, not swallowed. */
@@ -177,13 +183,13 @@ for (const role of Object.keys(ROLES) as Role[]) {
   });
 }
 
-test('SUPER_ADMIN: an experiment started through the audit modal, keyboard drawer, a session that ends server-side', async ({
+test('SUPER_ADMIN: the experiment audit modal (justification, change held), keyboard drawer, a session revoked server-side', async ({
   page,
   axe,
   expectHttpError,
 }) => {
   await addAuthenticator(page);
-  await enrolAdmin(page, 'SUPER_ADMIN', 'exp');
+  const email = await enrolAdmin(page, 'SUPER_ADMIN', 'exp');
   await signIn(page, expectHttpError);
   // a DRAFT experiment through the real route (the mockup draws no create form; its Zone 5 card and audit modal start it)
   const key = `journey_${RUN}`;
@@ -200,21 +206,19 @@ test('SUPER_ADMIN: an experiment started through the audit modal, keyboard drawe
   await page.getByRole('link', { name: /Attention Observatory/ }).click();
   const card = page.locator('.exp-card', { hasText: key });
   await expect(card).toContainText('DRAFT');
-  await card.getByRole('button', { name: 'Start…' }).click();
+  const start = card.getByRole('button', { name: 'Start…' });
+  await start.click();
   const modal = page.getByRole('dialog', { name: `Start ${key}` });
   await expect(modal).toBeVisible();
-  await expect(page.getByLabel('TRAFFIC % (0–100)')).toBeFocused();
+  // the mockup's mandatory justification is back; the change is held until the server records it (R5a H-4)
+  await expect(page.getByLabel('MANDATORY AUDIT JUSTIFICATION (MIN 12 CHARS)')).toBeFocused();
+  await expect(modal.getByRole('button', { name: 'Confirm & Apply →' })).toBeDisabled();
+  await expect(modal.getByTestId('exp-unavailable')).toContainText('Not available yet');
   await axe(page);
-  await page.getByLabel('TRAFFIC % (0–100)').fill('20');
-  await modal.getByRole('button', { name: 'Confirm & Apply →' }).click();
-  await expect(card).toContainText('RUNNING · 20% TRAFFIC');
+  await page.keyboard.press('Escape');
   await expect(modal).toBeHidden();
-  // focus returns to the card's control, which now reads Change / Stop with the server's answer
-  await expect(card.getByRole('button', { name: 'Change / Stop…' })).toBeFocused();
-  await expect(page.locator('.toast-item')).toContainText('admin_audit_log');
-  // the rail badge counts the RUNNING experiments the server lists (the scratch database may hold earlier runs' too)
-  const running = await page.locator('.exp-card', { hasText: 'RUNNING ·' }).count();
-  await expect(page.locator('.rail-badge')).toHaveText(`${String(running)} EXP`);
+  await expect(start).toBeFocused();
+  await expect(card).toContainText('DRAFT');
 
   // keyboard: the first waterfall step opens its drawer with Enter, Escape closes it and focus returns to the row
   const firstRow = page.locator('#waterfallList .wf-row').first();
@@ -228,11 +232,11 @@ test('SUPER_ADMIN: an experiment started through the audit modal, keyboard drawe
   await expect(drawer).toBeHidden();
   await expect(firstRow).toBeFocused();
 
-  // the session ends on the server's side (as after 30 idle minutes): the next read is a 401 and the card says why
+  // the session ends on the server's side (ops:admin suspend revokes every live session): the next read is a 401 and the card says why
   // the 30-day window asks three reads at once: each is refused, the first one ends the session view
   for (const read of [/waterfall\?days=60$/, /killers\?days=30$/, /dual-buyer\?days=30$/])
     expectHttpError(401, read);
-  await page.context().clearCookies();
+  suspendAdmin(email);
   await page.getByRole('button', { name: '30d' }).click();
   await expect(page.getByRole('button', { name: 'Sign in with passkey →' })).toBeVisible();
   await expect(page.getByText(/Your session ended/)).toBeVisible();

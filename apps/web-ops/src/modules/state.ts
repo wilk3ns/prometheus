@@ -1,5 +1,4 @@
 import { signal } from '@preact/signals';
-import type { StreamFilter } from '../data';
 
 /**
  * The cockpit's ephemeral UI state (ADR-S-T7-04: Signals, memory only), the port of the mockup's `state` object: it survives a jump between
@@ -21,7 +20,6 @@ export const m7Cell = signal<{
   readonly surface: string;
   readonly label: string;
 } | null>(null);
-export const m7StreamFilter = signal<StreamFilter>('all');
 
 /**
  * Which feedback subject (docs/11 `subject_type`) speaks for a waterfall step, and back. A step no subject speaks for (landing, account,
@@ -51,5 +49,4 @@ export function resetCockpitState(): void {
   m8Highlight.value = null;
   m7Cohort.value = null;
   m7Cell.value = null;
-  m7StreamFilter.value = 'all';
 }

@@ -24,6 +24,33 @@ export const idleWarning = signal(false);
 /** A one-shot notice for the sign-in screen (why it is showing), held in memory only. */
 export const signInNotice = signal<'expired' | 'signed-out' | null>(null);
 
+/**
+ * R5a M-2: the tabs of one browser share one server session, so they share its events over a same-origin `BroadcastChannel` (a message bus,
+ * not storage: nothing outlives the tabs). Activity in any tab restarts every tab's idle mirror; a sign-out or an expiry in one tab ends the
+ * session view (and drops the cached data) in all of them. A message never echoes back: a peer's event is applied locally only.
+ */
+type PeerEvent =
+  { readonly kind: 'activity' } | { readonly kind: 'end'; readonly reason: 'expired' | 'signed-out' };
+const CHANNEL_NAME = 'prometheus-ops-session';
+let channel: BroadcastChannel | null = null;
+
+function peers(): BroadcastChannel | null {
+  if (channel === null && typeof BroadcastChannel === 'function') {
+    channel = new BroadcastChannel(CHANNEL_NAME);
+    channel.onmessage = (event: MessageEvent<PeerEvent>) => {
+      const e = event.data;
+      if (e.kind === 'activity') restartIdle();
+      else if (e.kind === 'end') endLocally(e.reason);
+    };
+  }
+  return channel;
+}
+
+/** Opens the channel (the app calls it once at start, so a tab that has not made a request yet still hears its peers). */
+export function joinPeers(): void {
+  peers();
+}
+
 let warnTimer: ReturnType<typeof setTimeout> | undefined;
 let expireTimer: ReturnType<typeof setTimeout> | undefined;
 const listeners = new Set<() => void>();
@@ -35,8 +62,14 @@ function clearTimers(): void {
   expireTimer = undefined;
 }
 
-/** Called after every authenticated answer of the ops-api: the server's idle window restarted, so does the mirror. */
+/** Called after every authenticated answer of the ops-api: the server's idle window restarted, so does the mirror (here and in every peer tab). */
 export function touchSession(): void {
+  if (sessionState.value !== 'active') return;
+  restartIdle();
+  peers()?.postMessage({ kind: 'activity' } satisfies PeerEvent);
+}
+
+function restartIdle(): void {
   if (sessionState.value !== 'active') return;
   idleWarning.value = false;
   clearTimers();
@@ -54,8 +87,14 @@ export function startSession(): void {
   touchSession();
 }
 
-/** Ends the session view: timers stop and every subscriber (the query cache) drops what it held for the old session. */
+/** Ends the session view: timers stop and every subscriber (the query cache) drops what it held for the old session; peer tabs do the same. */
 export function endSession(reason: 'expired' | 'signed-out'): void {
+  const wasActive = sessionState.value === 'active';
+  endLocally(reason);
+  if (wasActive) peers()?.postMessage({ kind: 'end', reason } satisfies PeerEvent);
+}
+
+function endLocally(reason: 'expired' | 'signed-out'): void {
   clearTimers();
   idleWarning.value = false;
   const wasActive = sessionState.value === 'active';

@@ -145,9 +145,6 @@ export interface BreakersAnswer {
   readonly breakers: readonly BreakerRow[];
 }
 
-export const STREAM_FILTERS = ['all', 'down', 'unresolved'] as const;
-export type StreamFilter = (typeof STREAM_FILTERS)[number];
-
 export const meQuery = queryOptions({
   queryKey: ['me'] as const,
   queryFn: ({ signal }) => api.get<MeView>(apiPath`/api/v1/admin/me`, { signal }),
@@ -194,47 +191,27 @@ export const STREAM_PAGE = 50;
 export type StreamCursor = StreamAnswer['next_before'];
 
 /**
- * One page of the stream: `sentiment=DOWN` / `unresolved=true` / `subject_type` narrow it ON THE SERVER, and an older page carries the same
- * filters with the server's cursor. The server refuses an empty value, so a filter that is off is left out: one `apiPath` per combination
- * (every value encoded by it).
+ * One page of the stream, optionally narrowed ON THE SERVER to one feedback subject; an older page carries the same subject with the
+ * server's cursor. The server refuses an empty value, so an absent subject is left out (one `apiPath` per combination, every value encoded).
  */
-export function streamPath(filter: StreamFilter, subject: string | null, cursor: StreamCursor): ApiPath {
-  const s = subject ?? '';
+export function streamPath(subject: string | null, cursor: StreamCursor): ApiPath {
   const n = STREAM_PAGE;
-  if (cursor === null) {
-    if (filter === 'down')
-      return s === ''
-        ? apiPath`/api/v1/admin/looking-glass/stream?limit=${n}&sentiment=${'DOWN'}`
-        : apiPath`/api/v1/admin/looking-glass/stream?limit=${n}&sentiment=${'DOWN'}&subject_type=${s}`;
-    if (filter === 'unresolved')
-      return s === ''
-        ? apiPath`/api/v1/admin/looking-glass/stream?limit=${n}&unresolved=${'true'}`
-        : apiPath`/api/v1/admin/looking-glass/stream?limit=${n}&unresolved=${'true'}&subject_type=${s}`;
-    return s === ''
+  if (cursor === null)
+    return subject === null
       ? apiPath`/api/v1/admin/looking-glass/stream?limit=${n}`
-      : apiPath`/api/v1/admin/looking-glass/stream?limit=${n}&subject_type=${s}`;
-  }
+      : apiPath`/api/v1/admin/looking-glass/stream?limit=${n}&subject_type=${subject}`;
   const at = cursor.before_created_at;
   const id = cursor.before_id;
-  if (filter === 'down')
-    return s === ''
-      ? apiPath`/api/v1/admin/looking-glass/stream?limit=${n}&sentiment=${'DOWN'}&before_created_at=${at}&before_id=${id}`
-      : apiPath`/api/v1/admin/looking-glass/stream?limit=${n}&sentiment=${'DOWN'}&subject_type=${s}&before_created_at=${at}&before_id=${id}`;
-  if (filter === 'unresolved')
-    return s === ''
-      ? apiPath`/api/v1/admin/looking-glass/stream?limit=${n}&unresolved=${'true'}&before_created_at=${at}&before_id=${id}`
-      : apiPath`/api/v1/admin/looking-glass/stream?limit=${n}&unresolved=${'true'}&subject_type=${s}&before_created_at=${at}&before_id=${id}`;
-  return s === ''
+  return subject === null
     ? apiPath`/api/v1/admin/looking-glass/stream?limit=${n}&before_created_at=${at}&before_id=${id}`
-    : apiPath`/api/v1/admin/looking-glass/stream?limit=${n}&subject_type=${s}&before_created_at=${at}&before_id=${id}`;
+    : apiPath`/api/v1/admin/looking-glass/stream?limit=${n}&subject_type=${subject}&before_created_at=${at}&before_id=${id}`;
 }
 
-export const streamPagesQuery = (filter: StreamFilter, subject: string | null) =>
+export const streamPagesQuery = (subject: string | null) =>
   infiniteQueryOptions({
-    queryKey: ['looking-glass', 'stream', filter, subject] as const,
+    queryKey: ['looking-glass', 'stream', subject] as const,
     initialPageParam: null as StreamCursor,
-    queryFn: ({ pageParam, signal }) =>
-      api.get<StreamAnswer>(streamPath(filter, subject, pageParam), { signal }),
+    queryFn: ({ pageParam, signal }) => api.get<StreamAnswer>(streamPath(subject, pageParam), { signal }),
     getNextPageParam: (last) => last.next_before,
   });
 

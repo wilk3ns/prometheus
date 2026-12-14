@@ -31,40 +31,6 @@ export const SUBJECT_LABEL: Readonly<Record<string, string>> = {
 
 export const subjectLabel = (s: string): string => SUBJECT_LABEL[s] ?? s;
 
-export interface Totals {
-  readonly respondents: number;
-  readonly up: number;
-  readonly down: number;
-  readonly neutral: number;
-  readonly suppressedCells: number;
-  readonly cells: number;
-}
-
-export function totals(cells: readonly FeedbackCell[]): Totals {
-  let respondents = 0;
-  let up = 0;
-  let down = 0;
-  let neutral = 0;
-  let suppressedCells = 0;
-  for (const c of cells) {
-    if (c.suppressed || c.respondents === null) {
-      suppressedCells += 1;
-      continue;
-    }
-    respondents += c.respondents;
-    up += c.up_count ?? 0;
-    down += c.down_count ?? 0;
-    neutral += c.neutral_count ?? 0;
-  }
-  return { respondents, up, down, neutral, suppressedCells, cells: cells.length };
-}
-
-/** `part` of all sentiments, one decimal; `null` with none. */
-export function sharePct(part: number, t: Totals): number | null {
-  const all = t.up + t.down + t.neutral;
-  return all === 0 ? null : Math.round((part * 1000) / all) / 10;
-}
-
 export interface HeatCell {
   readonly subject: string;
   readonly surface: string;

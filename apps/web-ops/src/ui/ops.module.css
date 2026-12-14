@@ -1,0 +1,105 @@
+/* Designed new (T7 M-C2/M-C3) in the back-office mockup's language: layout only for the modules the mockup does not draw (M1, M2, M6).
+   Every visible surface is a ported class (slabs, Swiss tables, pills, the audit modal, the filter ribbon); this file only places them and
+   sizes form fields. Tokens only, no new colour. */
+
+/* the signed payload, one key per row (the audit modal's locked box holds it) */
+.payload {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 14px;
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-ink-secondary);
+}
+
+.payload dt {
+  font-weight: 700;
+  color: var(--color-ink-primary);
+}
+
+.payload dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* a form inside the audit modal or a slab: two columns from tablet width, one below */
+.form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+}
+
+.wide {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 720px) {
+  .form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* the text inputs reuse .filter-select's box; these give them the width and the height of a typed field */
+.input {
+  width: 100%;
+  height: 32px;
+  padding: 0 9px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.textarea {
+  width: 100%;
+  height: auto;
+  min-height: 64px;
+  padding: 8px 9px;
+  resize: vertical;
+}
+
+.check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--color-ink-primary);
+}
+
+/* a row of actions under a slab header or in a table cell */
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* two slabs side by side from desktop width */
+.split {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 1100px) {
+  .split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* a wrapped cell (a code list, a JSON excerpt) never widens its table */
+.wrap {
+  max-width: 340px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.nowrap {
+  white-space: nowrap;
+}
+
+/* the pricing tier grid of a price list: three tiers side by side */
+.tiers {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}

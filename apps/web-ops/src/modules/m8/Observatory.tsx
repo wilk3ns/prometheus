@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/preact-query';
 import { useNavigate } from '@tanstack/react-router';
 import { apiPath } from '@prometheus/api-client';
-import { useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { api } from '../../api';
 import { useMe } from '../../caps';
 import {
@@ -18,7 +18,8 @@ import { AuditModal, Bar, Drawer } from '../../ui/overlays';
 import { Loading, NotMeasured, Note, ProblemNote } from '../../ui/states';
 import { OBS_WINDOWS, SUBJECT_OF_STEP, m7Cell, m7Cohort, m8Compare, m8Highlight, m8Window } from '../state';
 import {
-  PULSE_SPANS,
+  PULSE_CELLS,
+  windowAnchor,
   deltaPp,
   formatDelta,
   formatEurCents,
@@ -52,7 +53,11 @@ export function Observatory() {
   const [stepOpen, setStepOpen] = useState<number | null>(null);
   const [drawerStep, setDrawerStep] = useState<number | null>(null);
 
-  const now = useMemo(() => new Date(waterfall.dataUpdatedAt || Date.now()), [waterfall.dataUpdatedAt]);
+  // R5a M-5: the split is anchored on the server's window (its latest day), never on this browser's clock
+  const now = useMemo(
+    () => (waterfall.data === undefined ? new Date(0) : (windowAnchor(waterfall.data.cells) ?? new Date(0))),
+    [waterfall.data],
+  );
   const split = useMemo(
     () => (waterfall.data === undefined ? undefined : splitWindow(waterfall.data.cells, days, now)),
     [waterfall.data, days, now],
@@ -308,24 +313,38 @@ function PulseGrid({
   const { current, prior } = splitWindow(answer.cells, days, now);
   return (
     <div class="pulse-grid" id="m8PulseGrid">
-      {PULSE_SPANS.map((span) => {
-        const cur = stepRatio(current, span.from, span.to);
-        const before = stepRatio(prior, span.from, span.to);
+      {PULSE_CELLS.map((cell) => {
+        const span = cell.span;
+        if (span === null)
+          return (
+            <div key={cell.label} class="pulse-cell" data-testid="pulse-not-measured">
+              <span class="pulse-label mono">{cell.label}</span>
+              <div class="pulse-val-row">
+                <div class="pulse-val-left">
+                  <span class="pulse-val mono">—</span>
+                  <span class="delta-chip delta-chip--neutral mono">NOT MEASURED</span>
+                </div>
+              </div>
+            </div>
+          );
+        const [from, to] = span;
+        const cur = stepRatio(current, from, to);
+        const before = stepRatio(prior, from, to);
         const delta = deltaPp(cur.pct, before.pct);
         const tone = delta === null ? 'neutral' : delta >= 0 ? 'emerald' : 'crimson';
-        const isHi = highlight !== null && highlight[0] === span.from && highlight[1] === span.to;
+        const isHi = highlight !== null && highlight[0] === from && highlight[1] === to;
         return (
           <button
-            key={span.label}
+            key={cell.label}
             type="button"
             class={`pulse-cell${isHi ? ' is-highlighted' : ''}`}
             aria-pressed={isHi}
-            title={`Steps ${stepNum(span.from)} → ${stepNum(span.to)}: Σ daily actors over days on which both steps are exposed${cur.partial ? ' (some k<5 days skipped)' : ''}. Click to highlight them in Zone 2.`}
+            title={`Steps ${stepNum(from)} → ${stepNum(to)}: Σ daily actors over days on which both steps are exposed${cur.partial ? ' (some k<5 days skipped)' : ''}. Click to highlight them in Zone 2.`}
             onClick={() => {
-              m8Highlight.value = isHi ? null : [span.from, span.to];
+              m8Highlight.value = isHi ? null : [from, to];
             }}
           >
-            <span class="pulse-label mono">{span.label}</span>
+            <span class="pulse-label mono">{cell.label}</span>
             <div class="pulse-val-row">
               <div class="pulse-val-left">
                 <span class="pulse-val mono">{cur.pct === null ? '—' : `${cur.pct.toFixed(1)}%`}</span>
@@ -780,13 +799,28 @@ function Experiments({ canWork }: { readonly canWork: boolean }) {
         </div>
       )}
       {editing === null ? null : (
-        <ExperimentModal experiment={editing} open={open} onClose={() => setOpen(false)} />
+        // R5a H-1: one modal instance per experiment (a choice made for A never reaches B), and it resets at every opening
+        <ExperimentModal
+          key={editing.experiment_key}
+          experiment={editing}
+          open={open}
+          onClose={() => setOpen(false)}
+        />
       )}
     </>
   );
 }
 
-function ExperimentModal({
+/**
+ * The audit-logged experiment change (mockup graduation modal, `#graduateModalBackdrop`): the safe-slot box, the change, and the MANDATORY
+ * audit justification (min 12 characters) the mockup draws. `PATCH /observatory/experiments/:key` takes no reason yet (CONTRACT_GAP C-4,
+ * routed to builder): until it records one, the change stays disabled and says why (R5a H-4 option b) rather than writing an audit row
+ * without a human justification. The modal is keyed by experiment and resets every time it opens (R5a H-1).
+ */
+export const EXPERIMENT_PATCH_TAKES_REASON = false;
+export const MIN_JUSTIFICATION = 12;
+
+export function ExperimentModal({
   experiment,
   open,
   onClose,
@@ -796,11 +830,11 @@ function ExperimentModal({
   readonly onClose: () => void;
 }) {
   const queryClient = useQueryClient();
-  const traffic = useRef<HTMLInputElement>(null);
+  const justificationRef = useRef<HTMLTextAreaElement>(null);
+  const initialAction = experiment.status === 'DRAFT' ? 'RUNNING' : 'TRAFFIC';
   const [pct, setPct] = useState(String(experiment.traffic_pct));
-  const [action, setAction] = useState<'RUNNING' | 'STOPPED' | 'TRAFFIC'>(
-    experiment.status === 'DRAFT' ? 'RUNNING' : 'TRAFFIC',
-  );
+  const [action, setAction] = useState<'RUNNING' | 'STOPPED' | 'TRAFFIC'>(initialAction);
+  const [justification, setJustification] = useState('');
   const [error, setError] = useState<string | null>(null);
   const mutation = useMutation({
     mutationFn: (body: { status?: 'RUNNING' | 'STOPPED'; traffic_pct?: number }) =>
@@ -816,8 +850,23 @@ function ExperimentModal({
       );
     },
   });
+  const { reset } = mutation;
+  // every opening starts from this experiment's own state: never a choice, a figure or an error of an earlier opening
+  useEffect(() => {
+    if (!open) return;
+    setPct(String(experiment.traffic_pct));
+    setAction(initialAction);
+    setJustification('');
+    setError(null);
+    reset();
+  }, [open, experiment.traffic_pct, initialAction, reset]);
   const submit = () => {
+    if (!EXPERIMENT_PATCH_TAKES_REASON) return;
     const n = Number(pct);
+    if (justification.trim().length < MIN_JUSTIFICATION) {
+      setError(`Please enter at least ${String(MIN_JUSTIFICATION)} characters of audit justification.`);
+      return;
+    }
     if (action !== 'STOPPED' && (!/^\d{1,3}$/.test(pct) || n < 0 || n > 100)) {
       setError('Traffic is a whole percent from 0 to 100.');
       return;
@@ -837,7 +886,7 @@ function ExperimentModal({
       onClose={onClose}
       kicker="AUDIT-LOGGED CHANGE · admin_audit_log"
       title={`${experiment.status === 'DRAFT' ? 'Start' : 'Update'} ${experiment.experiment_key}`}
-      initialFocus={() => traffic.current}
+      initialFocus={() => justificationRef.current}
       footer={
         <>
           <button type="button" class="btn-neutral" onClick={onClose}>
@@ -847,7 +896,8 @@ function ExperimentModal({
             type="button"
             class="btn-ember"
             data-cta="primary"
-            disabled={mutation.isPending}
+            disabled={!EXPERIMENT_PATCH_TAKES_REASON || mutation.isPending}
+            aria-describedby="expUnavailable"
             onClick={submit}
           >
             {mutation.isPending ? 'Applying…' : 'Confirm & Apply →'}
@@ -878,7 +928,7 @@ function ExperimentModal({
           <label>
             <input
               type="radio"
-              name="exp-action"
+              name={`exp-action-${experiment.experiment_key}`}
               checked={action === 'TRAFFIC'}
               onChange={() => setAction('TRAFFIC')}
             />{' '}
@@ -887,7 +937,7 @@ function ExperimentModal({
           <label>
             <input
               type="radio"
-              name="exp-action"
+              name={`exp-action-${experiment.experiment_key}`}
               checked={action === 'STOPPED'}
               onChange={() => setAction('STOPPED')}
             />{' '}
@@ -901,18 +951,35 @@ function ExperimentModal({
             TRAFFIC % (0–100)
           </label>
           <input
-            ref={traffic}
             id="expTraffic"
             class="filter-select"
             inputMode="numeric"
             value={pct}
             onInput={(e) => setPct(e.currentTarget.value)}
-            aria-describedby={error === null ? undefined : 'expError'}
           />
         </div>
       )}
+      <div class="form-field">
+        <label for="gradJustification" class="mono form-label">
+          MANDATORY AUDIT JUSTIFICATION (MIN 12 CHARS)
+        </label>
+        <textarea
+          ref={justificationRef}
+          id="gradJustification"
+          class="filter-select"
+          rows={3}
+          maxLength={500}
+          value={justification}
+          onInput={(e) => setJustification(e.currentTarget.value)}
+          aria-describedby={error === null ? undefined : 'gradError'}
+        />
+      </div>
+      <div class="triage-empty" id="expUnavailable" data-testid="exp-unavailable">
+        Not available yet: the ops-api does not record an audit justification with an experiment change, so
+        changes stay disabled until it does.
+      </div>
       {error !== null ? (
-        <div class="form-error mono" id="expError" role="alert">
+        <div class="form-error mono" id="gradError" role="alert">
           {error}
         </div>
       ) : mutation.isError ? (

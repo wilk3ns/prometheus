@@ -8,10 +8,10 @@ import { RouterProvider, createMemoryHistory, createRouter } from '@tanstack/rea
 import { cleanup, render, screen, waitFor } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { observingFetch } from '../src/api';
-import { parseCreationOptions } from '../src/auth/Enrol';
+import { parseEnrolmentFile } from '../src/auth/Enrol';
 import type { FeedbackCell, WaterfallCell } from '../src/data';
 import { streamPath } from '../src/data';
-import { heatTone, heatmap, offsetStamp, sharePct, totals } from '../src/modules/m7/model';
+import { heatTone, heatmap, offsetStamp } from '../src/modules/m7/model';
 import { WATERFALL_STEPS, leakOf, splitWindow, stepRatio, summarize } from '../src/modules/m8/model';
 import { EXPERIMENT_PROTECTED_FRAGMENTS, EXPERIMENT_SAFE_SLOT_PREFIXES } from '../src/modules/m8/slots';
 import { resetCockpitState } from '../src/modules/state';
@@ -103,12 +103,6 @@ const fb = (
 });
 
 describe('M7 model', () => {
-  it('totals and shares exclude suppressed cells', () => {
-    const t = totals([fb('VOICE_INTAKE', 'web', 90, 10), fb('CHECKOUT', 'web', 0, 0, true)]);
-    expect(t).toEqual({ respondents: 100, up: 90, down: 10, neutral: 0, suppressedCells: 1, cells: 2 });
-    expect(sharePct(t.down, t)).toBe(10);
-  });
-
   it('the heatmap orders subjects by journey and marks an all-suppressed cell null', () => {
     const map = heatmap([
       fb('DOC_VERDICT', 'web', 47, 3),
@@ -130,18 +124,15 @@ describe('M7 model', () => {
     expect(offsetStamp('2026-12-10T10:00:00Z', '2026-12-10T10:03:10Z')).toBe('−03:10');
   });
 
-  it('every stream path keeps its filters on older pages (control: the first page has no cursor)', () => {
+  it('every stream path keeps its subject on older pages (control: the first page has no cursor)', () => {
     const cursor = {
       before_created_at: '2026-12-10T10:00:00.123Z',
       before_id: '0190a0a0-0000-7000-8000-000000000001',
     };
-    expect(streamPath('down', 'CHECKOUT', cursor)).toBe(
-      '/api/v1/admin/looking-glass/stream?limit=50&sentiment=DOWN&subject_type=CHECKOUT&before_created_at=2026-12-10T10%3A00%3A00.123Z&before_id=0190a0a0-0000-7000-8000-000000000001',
+    expect(streamPath('CHECKOUT', cursor)).toBe(
+      '/api/v1/admin/looking-glass/stream?limit=50&subject_type=CHECKOUT&before_created_at=2026-12-10T10%3A00%3A00.123Z&before_id=0190a0a0-0000-7000-8000-000000000001',
     );
-    expect(streamPath('unresolved', null, null)).toBe(
-      '/api/v1/admin/looking-glass/stream?limit=50&unresolved=true',
-    );
-    expect(streamPath('all', null, null)).toBe('/api/v1/admin/looking-glass/stream?limit=50');
+    expect(streamPath(null, null)).toBe('/api/v1/admin/looking-glass/stream?limit=50');
   });
 });
 
@@ -197,18 +188,44 @@ describe('session: idle mirror and 401 observer', () => {
   });
 });
 
-describe('enrolment page', () => {
-  it('reads only the options of an enroll-start state file (and refuses anything else)', () => {
-    const options = {
-      challenge: 'abc',
-      rp: { name: 'Prometheus', id: 'ops.x' },
-      user: { id: 'u', name: 'n', displayName: 'n' },
-      pubKeyCredParams: [],
-    };
-    expect(parseCreationOptions(JSON.stringify({ version: 1, email: 'a@b', options }))).toEqual(options);
-    expect(parseCreationOptions(JSON.stringify(options))).toEqual(options);
-    expect(parseCreationOptions('{"version":1}')).toBeNull();
-    expect(parseCreationOptions('not json')).toBeNull();
+describe('enrolment page (R5a M-4)', () => {
+  const HOST = 'ops.prometheusedu.localhost';
+  const now = new Date('2026-12-14T10:05:00Z');
+  const file = (over: Record<string, unknown> = {}, rpId = HOST) =>
+    JSON.stringify({
+      version: 1,
+      email: 'a@b',
+      createdAt: '2026-12-14T10:00:00.000Z',
+      options: {
+        challenge: 'abc',
+        rp: { name: 'Prometheus', id: rpId },
+        user: { id: 'u', name: 'ops@example.test', displayName: 'Ops Person' },
+        pubKeyCredParams: [],
+        extensions: { credProps: true },
+        ...over,
+      },
+    });
+
+  it('accepts a whole, unexpired state file for this host, shows its account and drops extensions', () => {
+    const r = parseEnrolmentFile(file(), HOST, now);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.file.userName).toBe('ops@example.test');
+    expect(r.file.displayName).toBe('Ops Person');
+    expect(r.file.expiresAt.toISOString()).toBe('2026-12-14T10:10:00.000Z');
+    expect('extensions' in r.file.options).toBe(false);
+  });
+
+  it('refuses another relying party, an expired file, bare options and junk', () => {
+    expect(parseEnrolmentFile(file({}, 'evil.example'), HOST, now)).toEqual({ ok: false, reason: 'rp' });
+    expect(parseEnrolmentFile(file(), HOST, new Date('2026-12-14T10:10:00Z'))).toEqual({
+      ok: false,
+      reason: 'expired',
+    });
+    expect(
+      parseEnrolmentFile(JSON.stringify((JSON.parse(file()) as { options: unknown }).options), HOST, now),
+    ).toEqual({ ok: false, reason: 'shape' });
+    expect(parseEnrolmentFile('not json', HOST, now)).toEqual({ ok: false, reason: 'shape' });
   });
 });
 
