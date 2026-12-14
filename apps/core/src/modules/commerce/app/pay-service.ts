@@ -9,14 +9,8 @@ import {
 import type { PaymentPort, RateLimitPort } from '@prometheus/infra-ports';
 import type { ClockPort } from '@prometheus/kernel';
 import { assertAttestations, declineHelp } from './copy-bound.js';
-import {
-  orderTotalsView,
-  vatBlockStateOf,
-  tokenSha256,
-  pricingError,
-  type CheckoutService,
-  type RequestFacts,
-} from './checkout-service.js';
+import { orderTotalsView, vatBlockStateOf } from './order-read.js';
+import { tokenSha256, pricingError, type CheckoutService, type RequestFacts } from './checkout-service.js';
 import type { OrderStore, OrderView, ProgramFacts } from './ports.js';
 
 /**
@@ -234,6 +228,8 @@ export class PayService {
     const buyer =
       order.applicantId === null ? undefined : await this.deps.orders.readBuyer(order.applicantId);
     if (buyer === undefined) throw new ApiError('LINK_GONE');
+    // ADR-S-T7-21: at the cap of failed confirmations (counted over the applicant's orders) no new attempt starts
+    await this.deps.checkout.assertAttemptsLeft(order.applicantId ?? '');
     // an attached intent that is already in flight must not be paid / signed over again
     const prior =
       order.providerPaymentIntentId === null

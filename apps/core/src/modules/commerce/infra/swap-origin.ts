@@ -3,9 +3,11 @@ import type { DB } from '@prometheus/db';
 import { type Kysely, type Selectable, type Transaction } from 'kysely';
 import { SWAPPABLE_STATUSES, lockApplicationIn, type ApplicationRow } from '../../apps/index.js';
 import { catalogKey, type CatalogEntry } from '../domain/cart-pricing.js';
+import { holdConflicts } from '../domain/purchase-holds.js';
 import { checkCartItem, isPricingTier } from '../domain/rules.js';
 import { planSwap, swapTier1Pct, type PaymentLeg, type SwapPlan } from '../domain/swap.js';
 import { parseLegs } from '../domain/swap-legs.js';
+import { readHoldsIn } from './order-holds.js';
 import { loadCatalogEntries, loadEligibility, loadPriceListOfSet } from './commerce-reads.js';
 import { lineageDisputedIn, lineageRefsOf, type LineageRefs } from './lineage.js';
 import { lockItem } from './locks.js';
@@ -169,6 +171,8 @@ export async function priceSwapIn(
   applicantId: string,
   target: CartItem,
   nowUtc: Date,
+  /** The open orders the request replaces: the holds they keep are free again (a paid upgrade quote re-quoted for the same application). */
+  replacedOrderIds: readonly string[],
 ): Promise<SwapPricing | SwapRefusal> {
   if (target.program_id === s.app.programId && target.admission_season === s.app.admissionSeason)
     return { kind: 'STATE_CONFLICT', detail: 'the application already targets this programme' };
@@ -183,6 +187,14 @@ export async function priceSwapIn(
     .executeTakeFirst();
   if (held !== undefined)
     return { kind: 'STATE_CONFLICT', detail: 'an application for this programme already exists' };
+  // ENG-T7 M-Q: a programme another order of the applicant keeps (bought, or in another open order) is not bought a second time
+  const conflicts = holdConflicts(await readHoldsIn(ex, applicantId), [target], new Set(replacedOrderIds));
+  if (conflicts.length > 0) {
+    return {
+      kind: 'STATE_CONFLICT',
+      detail: 'a programme of the order is already purchased or in an open order',
+    };
+  }
   // Q9: the replacement must be matched for the applicant's CURRENT profile and still sellable
   const key = catalogKey(target.program_id, target.admission_season);
   const eligibility = await loadEligibility(ex, applicantId, [target]);

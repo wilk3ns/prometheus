@@ -23,6 +23,12 @@ export const REFERRAL_REWARD_CENTS = 2000n;
 export const REFERRAL_REWARD_3PLUS_CENTS = 2500n;
 export const PROMO_SEASON_CAP_CENTS = 15000n;
 
+/** ADR-S-T7-21: failed card confirmations an applicant may have in a 24 h window before the order closes (ATTEMPTS_EXHAUSTED) and new attempts are refused. */
+export const FAILED_CONFIRM_CAP = 10;
+export const FAILED_CONFIRM_WINDOW_MS = 24 * 3_600_000;
+/** `GET /orders`: how many settled orders follow the open ones. */
+export const SETTLED_ORDERS_IN_LIST = 10;
+
 export const OPEN_ORDER_STATUSES: readonly OrderStatus[] = ['PENDING_PAYMENT', 'PENDING_PARENT'];
 
 export interface CatalogFacts {

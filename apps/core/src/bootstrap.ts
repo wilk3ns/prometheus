@@ -12,6 +12,7 @@ import { assertOpsAdminSealedIn, connectAs, type Database } from '@prometheus/db
 import { createUuidV7Generator, systemClock, type ClockPort } from '@prometheus/kernel';
 import type { CoreAdapters } from './composition/adapters.js';
 import { wireApps } from './composition/apps.js';
+import { KyselyPurchaseHolds } from './modules/commerce/index.js';
 import { wireCommerce, type CommerceWiring } from './composition/commerce.js';
 import { wireMsg, type MsgWiring } from './composition/msg.js';
 import { wireOps } from './composition/ops.js';
@@ -485,7 +486,11 @@ export async function openCoreRuntime(
     profile,
     intake,
     webhooks,
-    matches: new PersistedMatchesService(new KyselyPersistedMatches(db), telemetry.serverEvents),
+    matches: new PersistedMatchesService(
+      new KyselyPersistedMatches(db),
+      new KyselyPurchaseHolds(db),
+      telemetry.serverEvents,
+    ),
     tokens,
     identityStore,
     idempotencyStore,

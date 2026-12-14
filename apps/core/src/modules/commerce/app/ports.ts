@@ -13,6 +13,7 @@ import type {
 } from '@prometheus/contracts';
 import type { TxScope } from '@prometheus/db';
 import type { PricedCart, PricingFailure, PricingOutcome } from '../domain/cart-pricing.js';
+import type { HoldConflict, ProgramHold } from '../domain/purchase-holds.js';
 import type { RefundState } from '../domain/refund-state.js';
 
 export type { PricedCart, PricingFailure, PricingOutcome };
@@ -173,6 +174,8 @@ export type NewOrderOutcome =
       readonly obligationId: string | null;
     }
   | { readonly kind: 'QUOTE_EXPIRED' }
+  /** ENG-T7 M-Q: a programme of the quote is already held by a paid order, or by an open order the new one does not replace (re-checked in the order's transaction after the buyer lock). */
+  | { readonly kind: 'PROGRAM_HELD'; readonly conflicts: readonly HoldConflict[] }
   /** The buyer is mid-deletion (U-2): no new order. */
   | { readonly kind: 'APPLICANT_GONE' }
   | { readonly kind: 'PRICE_CHANGED'; readonly cart: PricedCart }
@@ -410,4 +413,29 @@ export interface InviteMailPort {
     readonly language: Locale;
     readonly idempotencyKey: string;
   }): Promise<void>;
+}
+
+/** The newest parent link of an order, as a read (the token hash never leaves the store). */
+export interface OrderLinkRow {
+  readonly orderId: string;
+  readonly status: PayLinkView['status'];
+  readonly createdAt: Date;
+  readonly expiresAt: Date;
+}
+
+/** One `payment_intent.payment_failed` the vendor reported for a PaymentIntent of the applicant's orders. */
+export interface FailedConfirm {
+  readonly orderId: string;
+  readonly receivedAt: Date;
+}
+
+/** The student's read side (ENG-T7 M-Q): plain reads outside the L0 unit of work, always scoped by the applicant. */
+export interface OrderReadPort {
+  /** Every programme an open or paid order of the applicant keeps (`commerce.order_hold`). */
+  holds(applicantId: string): Promise<ProgramHold[]>;
+  /** All open orders (newest first) and the `settledLimit` most recent settled ones. */
+  listOrders(applicantId: string, settledLimit: number): Promise<OrderView[]>;
+  latestLinks(orderIds: readonly string[]): Promise<ReadonlyMap<string, OrderLinkRow>>;
+  /** Failed confirmations of the applicant's orders since `since` (oldest first). */
+  failedConfirms(applicantId: string, since: Date): Promise<FailedConfirm[]>;
 }

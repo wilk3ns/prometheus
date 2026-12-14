@@ -10,6 +10,7 @@ import { legsJson } from '../domain/swap-legs.js';
 import type { CommerceRunner } from './commerce-runner.js';
 import { creditEarnIn, scheduleCreditExpiryIn } from './credit-ledger.js';
 import { lockScope } from './lock-scope.js';
+import { insertHoldsIn } from './order-holds.js';
 import { baselineColumnsIn } from './material-baseline.js';
 import { closeItemForSwapIn } from './swap-guards.js';
 import type { ObligationWriter } from './obligation-store.js';
@@ -80,7 +81,7 @@ export class KyselySwapStore implements SwapStore {
     if (isRefusal(subject)) return subject;
     const refused = await swapRefusalIn(trx, subject);
     if (refused !== undefined) return refused;
-    const priced = await priceSwapIn(trx, subject, applicantId, target, this.clock.now());
+    const priced = await priceSwapIn(trx, subject, applicantId, target, this.clock.now(), []);
     if (!isPricing(priced)) return priced;
     const { plan, entry } = priced;
     if (plan.kind === 'UPGRADE_PAID') {
@@ -97,6 +98,7 @@ export class KyselySwapStore implements SwapStore {
     }
     const { app, item: old, order } = subject;
     const newItemId = await this.insertItemIn(trx, order.id, applicantId, entry, plan.item);
+    await insertHoldsIn(trx, order.id, applicantId, [target]);
     // the CAS owners of "one swap per application": each close moves exactly the row it read (a second swap that lost
     // every lock finds 0 rows, rolls back and answers SWAP_LOCKED)
     if (!(await closeItemForSwapIn(trx, old.id)) || !(await closeApplicationForSwapIn(trx, app.id)))

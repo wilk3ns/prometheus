@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import {
   ApiError,
+  type CartItem,
   type CreateOrderRequest,
   type OrderTotals,
   type ParentLinkRequest,
@@ -9,27 +10,34 @@ import {
 import { PaymentProviderError, type EdgeContext, type PaymentPort } from '@prometheus/infra-ports';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
 import {
+  FAILED_CONFIRM_CAP,
+  FAILED_CONFIRM_WINDOW_MS,
   PROMO_SEASON_CAP_CENTS,
   QUOTE_TTL_MS,
   PARENT_LINK_TTL_MS,
   REWARD_VEST_MS,
-  eurAmount,
+  SETTLED_ORDERS_IN_LIST,
   nonEuGate,
 } from '../domain/rules.js';
+import { holdConflicts, purchaseRefusalCode, type HoldConflict } from '../domain/purchase-holds.js';
 import type { PricedOrder } from '../domain/pricing.js';
 import { assertAttestations, renderParentInvite } from './copy-bound.js';
 import { assertNotDeleting } from './checkout-guards.js';
+import { attemptsView, orderRead, programIdsOfOrder } from './order-read.js';
 import type {
   Buyer,
   CheckoutLogs,
   InviteMailPort,
   CommerceConfig,
+  FailedConfirm,
+  OrderReadPort,
   OrderStore,
   OpenOrderScope,
   OrderView,
   PricedCart,
   PricingFailure,
   QuoteInputs,
+  QuoteRow,
 } from './ports.js';
 
 /**
@@ -59,6 +67,8 @@ export interface RejectedEvidencePort {
 
 export interface CheckoutServiceDeps {
   readonly orders: OrderStore;
+  /** The student's read side: holds, the order list, parent link state and the failed confirmations. */
+  readonly reads: OrderReadPort;
   /** Runs the freshly enqueued settlement obligations now (best effort; the driver is the backstop). */
   readonly settle: (obligationIds: readonly string[]) => Promise<void>;
   readonly payments: PaymentPort;
@@ -89,29 +99,6 @@ export function totalsView(t: PricedOrder['totals']): OrderTotals {
     approx_azn: Number(t.approxAzn),
     vat_block_state: t.vatBlockState,
   };
-}
-
-export function orderTotalsView(o: OrderView, vatBlockState: OrderTotals['vat_block_state']): OrderTotals {
-  return {
-    list_subtotal_eur_cents: Number(o.listSubtotal),
-    tier1_discount_eur_cents: Number(o.tier1Discount),
-    promo_discount_eur_cents: Number(o.promoDiscount),
-    swap_credit_used_eur_cents: Number(o.swapCreditUsed),
-    promo_credit_used_eur_cents: Number(o.promoCreditUsed),
-    gross_eur_cents: Number(o.gross),
-    vat_eur_cents: Number(o.vat),
-    net_eur_cents: Number(o.net),
-    approx_azn: Number((o.gross * 188n + 9_999n) / 10_000n),
-    vat_block_state: vatBlockState,
-  };
-}
-
-/** The VAT block state of a stored order (same rule as the waterfall's split). */
-export function vatBlockStateOf(o: OrderView): OrderTotals['vat_block_state'] {
-  if (o.taxJurisdiction === 'AZ') {
-    return o.azVatRegime === 'PRE_STS_BETA' ? 'BETA_BANK_WITHHOLDING_NOTICE' : 'VAT_18_INCLUDED_BADGE';
-  }
-  return o.vat > 0n ? 'VAT_INCLUDED' : null;
 }
 
 export function pricingError(failure: PricingFailure): ApiError {
@@ -157,6 +144,13 @@ export function linesView(cart: PricedCart) {
   }));
 }
 
+/** The stable 409 of a held programme (`PROGRAM_ALREADY_PURCHASED` wins over `PROGRAM_IN_OPEN_ORDER`), naming every offending programme. */
+export function purchaseRefusal(conflicts: readonly HoldConflict[]): ApiError {
+  return new ApiError(purchaseRefusalCode(conflicts), undefined, {
+    purchaseConflicts: conflicts.map((c) => ({ ...c })),
+  });
+}
+
 export const tokenSha256 = (token: string): string =>
   createHash('sha256').update(token, 'utf8').digest('hex');
 
@@ -175,18 +169,53 @@ export class CheckoutService {
    * Cart edits supersede earlier unpaid orders: they are closed (CART_EDIT) before the new order reserves credits. A CART
    * closes open CARTs only; a SWAP_DELTA closes only the open SWAP_DELTA of the SAME application (ENG-T5 section 3.1).
    */
-  private async closeOpenOrders(applicantId: string, scope: OpenOrderScope): Promise<void> {
+  private async closeOpenOrders(applicantId: string, scope: OpenOrderScope): Promise<string[]> {
     const requested: string[] = [];
-    for (const id of await this.deps.orders.openOrderIds(applicantId, scope)) {
+    const replaced = await this.deps.orders.openOrderIds(applicantId, scope);
+    for (const id of replaced) {
       const obligationId = await this.deps.orders.requestClose(id, 'CART_EDIT');
       if (obligationId !== undefined) requested.push(obligationId);
     }
-    if (requested.length === 0) return;
+    if (requested.length === 0) return replaced;
     await this.deps.settle(requested);
     // a close that could not finish yet (a payment is processing) keeps its order open: the cart cannot change now
     if ((await this.deps.orders.openOrderIds(applicantId, scope)).length > 0) {
-      throw new ApiError('STATE_CONFLICT', 'a previous payment is still being processed');
+      throw new ApiError('PAYMENT_IN_PROGRESS', 'a previous payment is still being processed');
     }
+    return replaced;
+  }
+
+  /**
+   * ENG-T7 M-Q (R4c H-1): a programme + season the applicant already bought, or has in another open order this request does not replace, is not bought twice. 409 with a stable code and the
+   * offending programme ids; the store re-checks it inside the order's transaction (the unique hold index is the backstop for two concurrent orders).
+   */
+  private async assertNotHeld(
+    applicantId: string,
+    items: readonly CartItem[],
+    replaced: readonly string[],
+  ): Promise<void> {
+    const conflicts = holdConflicts(await this.deps.reads.holds(applicantId), items, new Set(replaced));
+    if (conflicts.length > 0) throw purchaseRefusal(conflicts);
+  }
+
+  /** ADR-S-T7-21: at the cap of failed confirmations in 24 h (counted over all the applicant's orders) no new card attempt starts; `Retry-After` is when the oldest relevant failure ages out. */
+  private async failedWithin24h(applicantId: string) {
+    const now = this.deps.clock.now();
+    return this.deps.reads.failedConfirms(applicantId, new Date(now.getTime() - FAILED_CONFIRM_WINDOW_MS));
+  }
+
+  async assertAttemptsLeft(applicantId: string): Promise<void> {
+    this.assertBelowCap(await this.failedWithin24h(applicantId));
+  }
+
+  private assertBelowCap(failed: readonly FailedConfirm[]): void {
+    if (failed.length < FAILED_CONFIRM_CAP) return;
+    const pivot = failed[failed.length - FAILED_CONFIRM_CAP]?.receivedAt ?? this.deps.clock.now();
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil((pivot.getTime() + FAILED_CONFIRM_WINDOW_MS - this.deps.clock.now().getTime()) / 1000),
+    );
+    throw new ApiError('PAYMENT_ATTEMPTS_EXHAUSTED', undefined, { retryAfterSeconds });
   }
 
   async quote(applicantId: string, request: QuoteRequest) {
@@ -207,11 +236,9 @@ export class CheckoutService {
             seasonCode: this.deps.config.seasonCode,
           };
     // credits reserved by the applicant's own unpaid orders of the same kind count: a new order closes those first
-    const outcome = await this.deps.orders.price(
-      buyer,
-      inputs,
-      await this.deps.orders.openOrderIds(applicantId, this.scopeOf(inputs)),
-    );
+    const reserved = await this.deps.orders.openOrderIds(applicantId, this.scopeOf(inputs));
+    await this.assertNotHeld(applicantId, inputs.items, reserved);
+    const outcome = await this.deps.orders.price(buyer, inputs, reserved);
     if (!outcome.ok) throw pricingError(outcome.failure);
     return this.persistQuote(applicantId, inputs, outcome.cart);
   }
@@ -312,7 +339,13 @@ export class CheckoutService {
     const locale = body.locale ?? buyer.preferredLanguage;
     const minor = buyer.dob !== null && this.deps.isMinor(buyer.dob, this.deps.clock.now());
     assertAttestations(locale, body.attestations, minor, body.guardian);
-    await this.closeOpenOrders(applicantId, this.scopeOf(quote.inputs));
+    await this.assertAttemptsLeft(applicantId);
+    await this.assertNotHeld(
+      applicantId,
+      quote.inputs.items,
+      await this.deps.orders.openOrderIds(applicantId, this.scopeOf(quote.inputs)),
+    );
+    const replaced = await this.closeOpenOrders(applicantId, this.scopeOf(quote.inputs));
     const created = await this.deps.orders.createOrder({
       buyer,
       quote,
@@ -330,6 +363,7 @@ export class CheckoutService {
       priced_sha256: order.pricedSha256,
       gross_eur_cents: Number(order.gross),
       payment_intent_client_secret: settled.clientSecret,
+      replaced_order_ids: replaced,
     };
   }
 
@@ -350,6 +384,8 @@ export class CheckoutService {
     switch (outcome.kind) {
       case 'QUOTE_EXPIRED':
         throw new ApiError('QUOTE_EXPIRED');
+      case 'PROGRAM_HELD':
+        throw purchaseRefusal(outcome.conflicts);
       case 'PRICE_CHANGED':
         throw priceChanged(outcome.cart);
       case 'PRICING_FAILED':
@@ -421,13 +457,52 @@ export class CheckoutService {
     }
   }
 
+  /**
+   * M-18: the same cart asking for a parent link again is answered by the open parent order it already has, while its link is live (nothing is minted, so no token exists to return). Only a different
+   * cart (another price hash), or an explicit `replace`, closes that order and mints a new link.
+   */
+  private async reusableParentOrder(applicantId: string, quote: QuoteRow): Promise<OrderView | undefined> {
+    if (quote.inputs.kind !== 'CART') return undefined;
+    const open: OrderView[] = [];
+    for (const id of await this.deps.orders.openOrderIds(applicantId, { kind: 'CART' })) {
+      const o = await this.deps.orders.findOrder(id);
+      if (o !== undefined && o.status === 'PENDING_PARENT' && o.pricedSha256 === quote.pricedSha256)
+        open.push(o);
+    }
+    const links = await this.deps.reads.latestLinks(open.map((o) => o.id));
+    const now = this.deps.clock.now().getTime();
+    return open.find((o) => {
+      const link = links.get(o.id);
+      return link?.status === 'ACTIVE' && link.expiresAt.getTime() > now;
+    });
+  }
+
   async createParentLink(applicantId: string, body: ParentLinkRequest) {
     const buyer = await this.buyer(applicantId);
     const quote = await this.deps.orders.findQuote(body.quote_id, applicantId);
     if (quote === undefined) throw new ApiError('NOT_FOUND');
     if (quote.expiresAt.getTime() <= this.deps.clock.now().getTime()) throw new ApiError('QUOTE_EXPIRED');
     assertNotDeleting(buyer);
-    await this.closeOpenOrders(applicantId, this.scopeOf(quote.inputs));
+    if (body.replace !== true) {
+      const existing = await this.reusableParentOrder(applicantId, quote);
+      if (existing !== undefined) {
+        return {
+          order_id: existing.id,
+          order_ref: existing.orderRef,
+          expires_at: existing.paymentWindowExpiresAt.toISOString(),
+          link_state: 'EXISTS' as const,
+          share_url: null,
+          replaced_order_ids: [] as string[],
+        };
+      }
+    }
+    await this.assertAttemptsLeft(applicantId);
+    await this.assertNotHeld(
+      applicantId,
+      quote.inputs.items,
+      await this.deps.orders.openOrderIds(applicantId, this.scopeOf(quote.inputs)),
+    );
+    const replaced = await this.closeOpenOrders(applicantId, this.scopeOf(quote.inputs));
     const token = randomBytes(32).toString('base64url');
     const order = this.created(
       await this.deps.orders.createOrder({
@@ -445,8 +520,10 @@ export class CheckoutService {
     return {
       order_id: order.id,
       order_ref: order.orderRef,
-      share_url: shareUrl,
       expires_at: order.paymentWindowExpiresAt.toISOString(),
+      link_state: 'CREATED' as const,
+      share_url: shareUrl,
+      replaced_order_ids: replaced,
     };
   }
 
@@ -491,10 +568,70 @@ export class CheckoutService {
     };
   }
 
+  /** The order read of one order of the applicant: the programme names, the parent link's state (never its token) and the failed confirmations of the last 24 h. */
+  private async readOf(orders: readonly OrderView[], applicantId: string) {
+    const since = new Date(this.deps.clock.now().getTime() - FAILED_CONFIRM_WINDOW_MS);
+    const [failed, links, names] = await Promise.all([
+      this.deps.reads.failedConfirms(applicantId, since),
+      this.deps.reads.latestLinks(orders.filter((o) => o.paidByRole === 'PARENT').map((o) => o.id)),
+      this.deps.orders.programFacts([...new Set(orders.flatMap(programIdsOfOrder))]),
+    ]);
+    const now = this.deps.clock.now();
+    return orders.map((o) =>
+      orderRead(o, {
+        names,
+        link: links.get(o.id),
+        failedConfirms: failed.filter((f) => f.orderId === o.id).length,
+        now,
+      }),
+    );
+  }
+
   async order(applicantId: string, orderId: string) {
     const o = await this.deps.orders.findOrder(orderId);
     if (o === undefined || o.applicantId !== applicantId) throw new ApiError('NOT_FOUND');
-    return orderView(o);
+    const [read] = await this.readOf([o], applicantId);
+    if (read === undefined) throw new ApiError('NOT_FOUND');
+    return read;
+  }
+
+  /** `GET /orders`: every open order, then the latest settled ones. The current open order is the newest open CART order (a cart edit closes the earlier ones, so there is at most one). */
+  async listOrders(applicantId: string) {
+    const list = await this.deps.reads.listOrders(applicantId, SETTLED_ORDERS_IN_LIST);
+    const orders = await this.readOf(list, applicantId);
+    return {
+      current_open_order_id: orders.find((o) => o.is_open && o.kind === 'CART')?.order_id ?? null,
+      orders,
+    };
+  }
+
+  /**
+   * M-21: the card payment of an OPEN self-pay order again (after a decline or a reload) on the SAME order and PaymentIntent. Refused for an order that is not an open self-pay order, while a payment
+   * of it is processing, and once the applicant is at the cap of failed confirmations.
+   */
+  async paymentSession(applicantId: string, orderId: string) {
+    const o = await this.deps.orders.findOrder(orderId);
+    if (o === undefined || o.applicantId !== applicantId) throw new ApiError('NOT_FOUND');
+    // the cap answers first: an order that was closed BY the cap says so (429 + Retry-After), not a generic conflict
+    const failed = await this.failedWithin24h(applicantId);
+    this.assertBelowCap(failed);
+    if (o.status !== 'PENDING_PAYMENT' || o.paidByRole !== 'STUDENT' || o.gross === 0n) {
+      throw new ApiError('STATE_CONFLICT', 'the order is not an open card payment');
+    }
+    if (o.providerPaymentIntentId !== null) {
+      const facts = await this.deps.payments.retrievePaymentFacts(o.providerPaymentIntentId);
+      if (facts.status === 'processing' || facts.status === 'succeeded') {
+        throw new ApiError('PAYMENT_IN_PROGRESS', 'a payment for this order is being processed');
+      }
+      if (facts.status === 'canceled') throw new ApiError('STATE_CONFLICT', 'the payment was cancelled');
+    }
+    return {
+      order_id: o.id,
+      status: o.status,
+      gross_eur_cents: Number(o.gross),
+      payment_intent_client_secret: await this.mintIntent(o),
+      attempts: attemptsView(failed.filter((f) => f.orderId === o.id).length),
+    };
   }
 
   /** Q7 replay: the client secret is re-read from the provider, never stored. */
@@ -546,38 +683,6 @@ export async function referralLedgerView(orders: Pick<OrderStore, 'referralLedge
       earned_at: r.earnedAt.toISOString(),
       vests_at: new Date(r.earnedAt.getTime() + REWARD_VEST_MS).toISOString(),
       expires_at: r.expiresAt.toISOString(),
-    })),
-  };
-}
-
-export function orderView(o: OrderView) {
-  return {
-    order_id: o.id,
-    order_ref: o.orderRef,
-    status: o.status,
-    paid_by_role: o.paidByRole,
-    catalog: o.catalogUsed,
-    founding_beta_applied: o.foundingBetaApplied,
-    promo_code: o.promoCode,
-    priced_sha256: o.pricedSha256,
-    ...orderTotalsView(o, vatBlockStateOf(o)),
-    total_eur: eurAmount(o.gross),
-    requires_guardian: o.requiresGuardian,
-    payment_window_expires_at: o.paymentWindowExpiresAt.toISOString(),
-    paid_at: o.paidAt?.toISOString() ?? null,
-    close_reason: o.closeReason,
-    items: o.items.map((i) => ({
-      item_id: i.id,
-      program_id: i.programId,
-      admission_season: i.admissionSeason,
-      pricing_tier: i.pricingTier,
-      unit_price_eur_cents: Number(i.unitPrice),
-      discount_eur_cents: Number(i.discount),
-      effective_cash_eur_cents: Number(i.effectiveCash),
-      refunded_eur_cents: Number(i.refunded),
-      item_status: i.itemStatus,
-      scenario_a_choice_pending: i.scenarioAChoicePending,
-      refund_state: i.refundState,
     })),
   };
 }

@@ -21,6 +21,7 @@ import {
   KyselyErasureStore,
   KyselyMaterialBaselineReader,
   KyselyMrzReferralReconciler,
+  KyselyOrderReads,
   KyselyOrderStore,
   KyselyPostPaymentStore,
   KyselyResolutionEvents,
@@ -189,8 +190,10 @@ export async function wireCommerce(deps: {
 
   const orders = new KyselyOrderStore(db, runner, writer, ids, clock, config, digester, log);
   const postStore = new KyselyPostPaymentStore(runner, ids, clock, deps.incidents, log);
+  const reads = new KyselyOrderReads(db);
   const checkout = new CheckoutService({
     orders,
+    reads,
     settle: kick,
     payments,
     evidence: {

@@ -13,6 +13,7 @@ import {
 } from '../../apps/index.js';
 import { acceptedCheckoutIpCountryIn } from '../../compliance/index.js';
 import { markActiveApplicantIn } from '../../identity/index.js';
+import { clearShortlistedIn } from '../../matching/index.js';
 import { grantPaidVoiceBonusIn } from '../../intake/index.js';
 import type { CommerceConfig, OrderView } from '../app/ports.js';
 import {
@@ -447,6 +448,16 @@ export class PaidCommitter {
     await cancelTimersIn(trx, order.id, ['ORDER_PAYMENT_WINDOW']);
     for (const l of links) await cancelTimersIn(trx, l.id, ['PARENT_LINK_EXPIRY']);
     await markActiveApplicantIn(trx, applicantId);
+    // ENG-T7 M-Q: the programmes just paid for leave the applicant's shortlist, in this same transaction
+    await clearShortlistedIn(
+      trx,
+      applicantId,
+      (swapDelta ? order.inputs.items.slice(0, 1) : order.items).map((i) =>
+        'program_id' in i
+          ? { programId: i.program_id, admissionSeason: i.admission_season }
+          : { programId: i.programId, admissionSeason: i.admissionSeason },
+      ),
+    );
     if (!swapDelta) await grantPaidVoiceBonusIn(trx, applicantId);
     await this.upsertFraudSignalIn(trx, applicantId, facts?.cardFingerprint ?? null);
     let started: string[];

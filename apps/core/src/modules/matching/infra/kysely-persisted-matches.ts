@@ -42,6 +42,26 @@ export async function insertEligibilityMatches(
   return args.matches.length;
 }
 
+/**
+ * ENG-T7 M-Q: a payment commits the programmes of its order out of the applicant's shortlist, in the payment's own transaction (every profile version of the match: a later re-match
+ * is a new row and is not touched here, the read model hides the star of a purchased programme either way).
+ */
+export async function clearShortlistedIn(
+  trx: Transaction<DB>,
+  applicantId: string,
+  programs: readonly { readonly programId: string; readonly admissionSeason: string }[],
+): Promise<void> {
+  for (const p of programs) {
+    await sql`UPDATE matching.eligibility_match m SET is_shortlisted = false
+               WHERE m.applicant_id = ${applicantId}::uuid AND m.is_shortlisted
+                 AND m.program_season_spec_id IN (
+                   SELECT s.id FROM wiki.program_season_spec s
+                    WHERE s.program_id = ${p.programId} AND s.admission_season = ${p.admissionSeason})`.execute(
+      trx,
+    );
+  }
+}
+
 export class KyselyPersistedMatches implements PersistedMatchesPort {
   constructor(private readonly db: Database) {}
 
@@ -123,6 +143,20 @@ export class KyselyPersistedMatches implements PersistedMatchesPort {
       tuitionAnnualEur: r.tuition_annual_eur,
       appWindowCloseAt: r.app_window_close_at.toISOString(),
     }));
+  }
+
+  async programOf(
+    applicantId: string,
+    matchId: string,
+  ): Promise<{ programId: string; admissionSeason: string } | undefined> {
+    const r = await this.db
+      .selectFrom('matching.eligibility_match as m')
+      .innerJoin('wiki.program_season_spec as s', 's.id', 'm.program_season_spec_id')
+      .select(['s.program_id', 's.admission_season'])
+      .where('m.id', '=', matchId)
+      .where('m.applicant_id', '=', applicantId)
+      .executeTakeFirst();
+    return r === undefined ? undefined : { programId: r.program_id, admissionSeason: r.admission_season };
   }
 
   async setShortlisted(applicantId: string, matchId: string, on: boolean): Promise<boolean> {

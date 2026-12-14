@@ -10,6 +10,8 @@ import {
 import type { ClockPort, IdGen } from '@prometheus/kernel';
 import { sql, type Transaction } from 'kysely';
 import { cancelTimersIn, scheduleTimerIn } from '../../apps/index.js';
+import { holdConflicts } from '../domain/purchase-holds.js';
+import { insertHoldsIn, readHoldsIn } from './order-holds.js';
 import { baselineColumnsIn } from './material-baseline.js';
 import { appendAttestationIn, appendVatEvidenceIn, type FieldDigester } from '../../compliance/index.js';
 import {
@@ -151,7 +153,7 @@ export class KyselyOrderStore implements OrderStore {
     if (isRefusal(subject)) return refuse(subject.kind, 'detail' in subject ? subject.detail : undefined);
     const refused = await swapRefusalIn(ex, subject);
     if (refused !== undefined) return refuse(refused.kind, 'detail' in refused ? refused.detail : undefined);
-    const priced = await priceSwapIn(ex, subject, buyer.applicantId, target, this.clock.now());
+    const priced = await priceSwapIn(ex, subject, buyer.applicantId, target, this.clock.now(), reservedFor);
     if (!isPricing(priced)) return refuse(priced.kind, 'detail' in priced ? priced.detail : undefined);
     if (priced.plan.kind !== 'UPGRADE_PAID') return refuse('STATE_CONFLICT', 'not a paid upgrade');
     const facts: SwapFacts = {
@@ -373,6 +375,9 @@ export class KyselyOrderStore implements OrderStore {
         if (!(await this.lockBuyerIn(trx, request.buyer.applicantId, promoOwner)))
           return { kind: 'APPLICANT_GONE' };
       }
+      // ENG-T7 M-Q: re-check the holds under the buyer's lock (the service's pre-check ran outside it); the replaced open orders were closed before this transaction, which released their holds
+      const held = holdConflicts(await readHoldsIn(trx, request.buyer.applicantId), inputs.items, new Set());
+      if (held.length > 0) return { kind: 'PROGRAM_HELD', conflicts: held };
       await sql`UPDATE identity.applicant SET first_deletion_requested_at = NULL
                  WHERE id = ${request.buyer.applicantId}::uuid AND first_deletion_requested_at IS NOT NULL`.execute(
         trx,
@@ -428,6 +433,7 @@ export class KyselyOrderStore implements OrderStore {
         .execute();
       // a SWAP_DELTA order has no items: the new item and application are created when it is PAID (T-PAID rule 10)
       if (swap === undefined) await this.insertItemsIn(trx, orderId, request.buyer.applicantId, priced.cart);
+      await insertHoldsIn(trx, orderId, request.buyer.applicantId, inputs.items);
       await reserveAllocationsIn(trx, this.ids, orderId, priced.cart.priced.allocations);
       if (parent) {
         if (request.linkTokenSha256 === null) throw new Error('a parent order needs a link token hash');

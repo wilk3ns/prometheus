@@ -37,8 +37,14 @@ export {
   PersistedMatchesService,
   toEligibilityRow,
   type PersistedMatchesPort,
+  type PurchaseHoldView,
+  type PurchaseStatePort,
   type PersistedMatchView,
   type MatchListFilter,
 } from './app/persisted-matches.js';
-export { insertEligibilityMatches, KyselyPersistedMatches } from './infra/kysely-persisted-matches.js';
+export {
+  clearShortlistedIn,
+  insertEligibilityMatches,
+  KyselyPersistedMatches,
+} from './infra/kysely-persisted-matches.js';
 export { matchingRoutes } from './http/routes.js';

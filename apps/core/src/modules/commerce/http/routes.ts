@@ -24,7 +24,7 @@ import type { PostPaymentService } from '../app/post-payment-service.js';
 /**
  * Commerce HTTP surface (ENG-T4 §4):
  *   student (`aud=app`, profile-gated): POST /cart/quote, POST /orders, POST /orders/parent-link,
- *     POST /orders/:id/share-link/regenerate, GET /orders/:id, GET /credits, POST /applications/:id/swap,
+ *     POST /orders/:id/share-link/regenerate, GET /orders, GET /orders/:id, POST /orders/:id/payment-session, GET /credits, POST /applications/:id/swap,
  *     POST /orders/:id/items/:itemId/scenario-a-choice
  *   parent (`aud=pay`, capability token in the body): POST /pay/resolve, /pay/checkout, /pay/decline-help
  *   vendor: POST /webhooks/stripe (raw-body signature)
@@ -79,7 +79,14 @@ export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
       path: '/api/v1/orders',
       audience: 'app',
       idempotent: true,
-      replayView: replayPick('order_id', 'order_ref', 'status', 'priced_sha256'),
+      replayView: replayPick(
+        'order_id',
+        'order_ref',
+        'status',
+        'priced_sha256',
+        'gross_eur_cents',
+        'replaced_order_ids',
+      ),
       replayHydrate: async (c, view) => ({
         ...view,
         payment_intent_client_secret: await d.checkout.replaySecret(
@@ -102,8 +109,12 @@ export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
       path: '/api/v1/orders/parent-link',
       audience: 'app',
       idempotent: true,
-      // the share URL carries the capability token: only the order id and expiry are replayable
-      replayView: replayPick('order_id', 'order_ref', 'expires_at'),
+      // the share URL carries the capability token: only the order id and expiry are replayable, and the replay says the link EXISTS (it is not shown again)
+      replayView: (body) => ({
+        ...replayPick('order_id', 'order_ref', 'expires_at', 'replaced_order_ids')(body),
+        link_state: 'EXISTS',
+        share_url: null,
+      }),
       handler: async (c) =>
         c.json(
           await d.checkout.createParentLink(principal(c).applicantId, await readBody(c, ParentLinkRequest)),
@@ -115,15 +126,38 @@ export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
       path: '/api/v1/orders/:id/share-link/regenerate',
       audience: 'app',
       idempotent: true,
-      replayView: replayPick('order_id', 'expires_at'),
+      replayView: (body) => ({ ...replayPick('order_id', 'expires_at')(body), share_url: null }),
       handler: async (c) =>
         c.json(await d.checkout.regenerateLink(principal(c).applicantId, pathId(c, 'id')), 201),
+    },
+    {
+      // ENG-T7 M-Q: the applicant's open orders and recent settled ones (a reload restores `current_open_order_id`); never carries a link token
+      method: 'GET',
+      path: '/api/v1/orders',
+      audience: 'app',
+      handler: async (c) => {
+        c.header('cache-control', 'no-store');
+        return c.json(await d.checkout.listOrders(principal(c).applicantId));
+      },
     },
     {
       method: 'GET',
       path: '/api/v1/orders/:id',
       audience: 'app',
-      handler: async (c) => c.json(await d.checkout.order(principal(c).applicantId, pathId(c, 'id'))),
+      handler: async (c) => {
+        c.header('cache-control', 'no-store');
+        return c.json(await d.checkout.order(principal(c).applicantId, pathId(c, 'id')));
+      },
+    },
+    {
+      // M-21: the same order's card payment again (a decline, a reload): the SAME PaymentIntent's secret, refused at the failed-confirmation cap. Never idempotent-replayed: the secret is re-read each time.
+      method: 'POST',
+      path: '/api/v1/orders/:id/payment-session',
+      audience: 'app',
+      handler: async (c) => {
+        c.header('cache-control', 'no-store');
+        return c.json(await d.checkout.paymentSession(principal(c).applicantId, pathId(c, 'id')));
+      },
     },
     {
       method: 'GET',
