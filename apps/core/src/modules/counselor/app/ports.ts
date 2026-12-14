@@ -99,6 +99,22 @@ export interface CounselorStore {
   markDisclosureShown(applicantId: string): Promise<void>;
 }
 
+/** The applicant's own messages, newest first (`id` is a UUID v7: the cursor is the last id of a page). */
+export interface CounselorHistoryReader {
+  readHistory(applicantId: string, limit: number, before: string | undefined): Promise<readonly HistoryRow[]>;
+}
+
+export interface HistoryRow {
+  readonly id: string;
+  readonly direction: string;
+  readonly channel: string;
+  readonly text: string;
+  readonly isAiGenerated: boolean;
+  readonly claimValidatorResult: string;
+  readonly grounded: unknown;
+  readonly createdAt: Date;
+}
+
 /** The read-only tools over the student's own account. The applicant id binds from the authenticated principal, never from a model or a body. */
 export interface CounselorFactsPort {
   accountFacts(applicantId: string): Promise<AccountFacts>;

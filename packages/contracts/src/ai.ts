@@ -142,3 +142,27 @@ export type CounselorAnswer = z.infer<typeof CounselorAnswer>;
  */
 export const CounselorMessageRequest = z.strictObject({ message: z.string().trim().min(1).max(8_000) });
 export type CounselorMessageRequest = z.infer<typeof CounselorMessageRequest>;
+
+/** `GET /api/v1/counselor/messages` (docs/05): the applicant's own conversation across web and Telegram, newest first, in pages. `next_before` is the cursor of the next (older) page, null on the last. */
+export const COUNSELOR_HISTORY_PAGE = 50;
+export const CounselorHistoryQuery = z.strictObject({
+  before: z.uuid().optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(COUNSELOR_HISTORY_PAGE),
+});
+export type CounselorHistoryQuery = z.infer<typeof CounselorHistoryQuery>;
+export const CounselorHistoryMessage = z.strictObject({
+  id: z.uuid(),
+  role: z.enum(['STUDENT', 'AI', 'STAFF', 'SYSTEM']),
+  channel: z.enum(['WEB', 'TELEGRAM', 'OPS_CONSOLE']),
+  text: z.string(),
+  is_ai_generated: z.boolean(),
+  claim_validator_result: z.string(),
+  /** The Wiki nodes an AI reply was grounded on (kind, node id, version); empty for any other message. */
+  sources: z.array(z.strictObject({ kind: z.string(), node_id: z.string(), version: z.number().int() })),
+  created_at: z.iso.datetime(),
+});
+export const CounselorHistoryResponse = z.strictObject({
+  messages: z.array(CounselorHistoryMessage),
+  next_before: z.uuid().nullable(),
+});
+export type CounselorHistoryResponse = z.infer<typeof CounselorHistoryResponse>;

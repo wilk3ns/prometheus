@@ -137,6 +137,36 @@ describe('[T6-M-B1] counselor over real persistence', () => {
     ).toBe('docs');
   });
 
+  it("[M-R / docs/05] GET /counselor/messages is the applicant's OWN conversation, newest first, with the grounded sources of an AI reply, paged by a cursor; another student sees none of it; anonymous is 401", async () => {
+    const s = await student('ctr-history');
+    const other = await student('ctr-history-other');
+    primary.queue = [said('You need your passport and a transcript of records.')];
+    expect((await ask(s, 'What documents do I need?')).status).toBe(200);
+    const history = (who: Session, q = '') =>
+      call(h, 'GET', `/api/v1/counselor/messages${q}`, { token: who.accessToken });
+    const all = await history(s);
+    expect(all.status, JSON.stringify(all.body)).toBe(200);
+    const messages = all.body['messages'] as Array<Record<string, unknown>>;
+    expect(messages.map((m) => m['role'])).toEqual(['AI', 'STUDENT']);
+    expect(messages[0]).toMatchObject({ is_ai_generated: true, claim_validator_result: 'PASSED' });
+    expect((messages[0]?.['sources'] as unknown[]).length).toBeGreaterThan(0);
+    expect(messages[1]).toMatchObject({ text: 'What documents do I need?', sources: [] });
+    expect(all.body['next_before']).toBeNull();
+    // paging: one per page, the cursor continues with the older message
+    const first = await history(s, '?limit=1');
+    expect((first.body['messages'] as unknown[]).length).toBe(1);
+    const cursor = String(first.body['next_before']);
+    const second = await history(s, `?limit=1&before=${cursor}`);
+    expect((second.body['messages'] as Array<Record<string, unknown>>).map((m) => m['role'])).toEqual([
+      'STUDENT',
+    ]);
+    expect(second.body['next_before']).toBeNull();
+    // controls: another student's history is empty, a bad query is 422, anonymous is 401
+    expect((await history(other)).body['messages']).toEqual([]);
+    expect((await history(s, '?limit=0')).status).toBe(422);
+    expect((await call(h, 'GET', '/api/v1/counselor/messages')).status).toBe(401);
+  });
+
   it('a retry with the same Idempotency-Key returns the stored reply: 0 model calls, 0 new ledger rows, 1 quota turn', async () => {
     const s = await student('ctr-retry');
     const key = randomUUID();

@@ -210,6 +210,8 @@ describe('[T7-M-P][ADR-23] price sets: propose, validate, approve, cancel', () =
       approvePayload(soon.b),
     );
     expect(refused.status, JSON.stringify(refused.body)).toBe(409);
+    // [C-14] the refusal is a stable code, never a sentence the client must match
+    expect(refused.body['field_errors']).toEqual([{ path: 'refusal', message: 'SELF_APPROVAL_TOO_SOON' }]);
     expect(status(String(soon.b.id))).toBe('PROPOSED');
     const later = await propose('SUPER_ADMIN', { effective_from: inFuture(hours(25)) });
     const allowed = await h.signed(

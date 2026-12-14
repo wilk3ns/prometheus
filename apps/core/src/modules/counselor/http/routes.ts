@@ -1,9 +1,19 @@
 import { randomUUID } from 'node:crypto';
-import { ApiError, CounselorMessageRequest } from '@prometheus/contracts';
+import {
+  ApiError,
+  CounselorHistoryQuery,
+  CounselorHistoryResponse,
+  CounselorMessageRequest,
+} from '@prometheus/contracts';
 import { readBody } from '../../../http/body.js';
 import { principal, type RouteSpec } from '../../../http/context.js';
 import type { CounselorService } from '../app/counselor-service.js';
-import type { CounselorFactsPort, CounselorFeedbackPort } from '../app/ports.js';
+import type {
+  CounselorFactsPort,
+  CounselorFeedbackPort,
+  CounselorHistoryReader,
+  HistoryRow,
+} from '../app/ports.js';
 import { MAX_QUESTION_CHARS } from '../domain/turn-input.js';
 
 const THROTTLE_DETAIL = {
@@ -21,6 +31,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  */
 export function counselorRoutes(deps: {
   readonly service: CounselorService;
+  readonly history: CounselorHistoryReader;
   readonly facts: Pick<CounselorFactsPort, 'language'>;
   /** The PII scrubber (the msg module's), applied before the database and before anything that could reach a model. */
   readonly scrub: (text: string) => string;
@@ -28,6 +39,30 @@ export function counselorRoutes(deps: {
   readonly feedback?: CounselorFeedbackPort;
 }): RouteSpec[] {
   return [
+    {
+      // docs/05: the unified web / Telegram conversation, the applicant's own, newest first; the role of a message is derived from its direction, a static-copy message is SYSTEM
+      method: 'GET',
+      path: '/api/v1/counselor/messages',
+      audience: 'app',
+      handler: async (c) => {
+        c.header('cache-control', 'no-store');
+        const parsed = CounselorHistoryQuery.safeParse(c.req.query());
+        if (!parsed.success)
+          throw new ApiError('VALIDATION_FAILED', 'bad query', {
+            status: 422,
+            fieldErrors: parsed.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })),
+          });
+        const { limit, before } = parsed.data;
+        const rows = await deps.history.readHistory(principal(c).applicantId, limit + 1, before);
+        const page = rows.slice(0, limit);
+        return c.json(
+          CounselorHistoryResponse.parse({
+            messages: page.map(historyMessage),
+            next_before: rows.length > limit ? (page.at(-1)?.id ?? null) : null,
+          }),
+        );
+      },
+    },
     {
       method: 'POST',
       path: '/api/v1/counselor/messages',
@@ -95,4 +130,29 @@ export function counselorRoutes(deps: {
       },
     },
   ];
+}
+
+const ROLE_OF_DIRECTION: Readonly<Record<string, 'STUDENT' | 'AI' | 'STAFF' | 'SYSTEM'>> = {
+  INBOUND: 'STUDENT',
+  OUTBOUND_AI: 'AI',
+  OUTBOUND_HUMAN: 'STAFF',
+};
+
+function historyMessage(r: HistoryRow) {
+  const grounded = Array.isArray(r.grounded) ? (r.grounded as unknown[]) : [];
+  return {
+    id: r.id,
+    role: ROLE_OF_DIRECTION[r.direction] ?? 'SYSTEM',
+    channel: r.channel,
+    text: r.text,
+    is_ai_generated: r.isAiGenerated,
+    claim_validator_result: r.claimValidatorResult,
+    sources: grounded.flatMap((g) => {
+      const s = g as { kind?: unknown; nodeId?: unknown; version?: unknown };
+      return typeof s.kind === 'string' && typeof s.nodeId === 'string' && typeof s.version === 'number'
+        ? [{ kind: s.kind, node_id: s.nodeId, version: s.version }]
+        : [];
+    }),
+    created_at: r.createdAt.toISOString(),
+  };
 }

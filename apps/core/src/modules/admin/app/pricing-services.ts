@@ -48,20 +48,46 @@ export const priceValidationView = (v: PriceValidation) => ({
   approx_azn: v.approxAzn,
 });
 
+/** Every refusal answers with its stable code in `field_errors[{ path: 'refusal', message: <PRICE_REFUSAL_CODE> }]` (the sentence in `detail` is a hint only; clients switch on the code). */
 const REFUSAL_STATUS: Readonly<Record<PriceRefusal, () => ApiError>> = {
-  ID_CONFLICT: () => new ApiError('DUPLICATE_REQUEST'),
+  ID_CONFLICT: () => refusal(new ApiError('DUPLICATE_REQUEST'), 'ID_CONFLICT'),
   SCHEDULE_CONFLICT: () =>
-    new ApiError('STATE_CONFLICT', 'another price list is already scheduled to take effect at that instant'),
-  STATE: () => new ApiError('STATE_CONFLICT', 'the price set is not in a state that allows this'),
-  SELF_APPROVAL_TOO_SOON: () =>
-    new ApiError(
-      'STATE_CONFLICT',
-      'a proposal you made yourself takes effect at least 24 hours after its approval',
+    refusal(
+      new ApiError(
+        'STATE_CONFLICT',
+        'another price list is already scheduled to take effect at that instant',
+      ),
+      'SCHEDULE_CONFLICT',
     ),
-  EFFECTIVE_TOO_SOON: () => new ApiError('VALIDATION_FAILED', 'effective_from is too soon', { status: 422 }),
-  MAX_STEP_25: () => new ApiError('VALIDATION_FAILED', 'a tier moves at most 25% per edit', { status: 422 }),
-  ROLE: () => new ApiError('FORBIDDEN'),
+  STATE: () =>
+    refusal(new ApiError('STATE_CONFLICT', 'the price set is not in a state that allows this'), 'STATE'),
+  SELF_APPROVAL_TOO_SOON: () =>
+    refusal(
+      new ApiError(
+        'STATE_CONFLICT',
+        'a proposal you made yourself takes effect at least 24 hours after its approval',
+      ),
+      'SELF_APPROVAL_TOO_SOON',
+    ),
+  EFFECTIVE_TOO_SOON: () =>
+    refusal(
+      new ApiError('VALIDATION_FAILED', 'effective_from is too soon', { status: 422 }),
+      'EFFECTIVE_TOO_SOON',
+    ),
+  MAX_STEP_25: () =>
+    refusal(
+      new ApiError('VALIDATION_FAILED', 'a tier moves at most 25% per edit', { status: 422 }),
+      'MAX_STEP_25',
+    ),
+  ROLE: () => refusal(new ApiError('FORBIDDEN'), 'ROLE'),
 };
+
+function refusal(error: ApiError, code: PriceRefusal): ApiError {
+  return new ApiError(error.code, error.detail, {
+    ...error.extras,
+    fieldErrors: [{ path: 'refusal', message: code }],
+  });
+}
 
 /** A write the database refused or the domain blocked becomes the route's error; `OK` is returned to the caller. */
 function expectOk(w: PriceWrite): { readonly created: boolean } {

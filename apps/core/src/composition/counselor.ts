@@ -59,8 +59,9 @@ export async function wireCounselor(deps: {
     deps.economics.legPrice(COUNSELOR_RATE_SKUS.hedge.provider, COUNSELOR_RATE_SKUS.hedge.sku),
   ]);
   const facts = new KyselyCounselorFacts(db);
+  const store = new KyselyCounselorStore(db, ids);
   const service = new CounselorService({
-    store: new KyselyCounselorStore(db, ids),
+    store,
     facts,
     cards: new KyselySliceCards(db, log),
     model: new RouterCounselorModel(deps.router, { primary, hedge }),
@@ -75,6 +76,12 @@ export async function wireCounselor(deps: {
     service,
     telegramTurns: new TelegramCounselor(service, adapters.telegram, log),
     routes: () =>
-      counselorRoutes({ service, facts, scrub: (text) => scrubText(text).text, feedback: deps.feedback }),
+      counselorRoutes({
+        service,
+        history: store,
+        facts,
+        scrub: (text) => scrubText(text).text,
+        feedback: deps.feedback,
+      }),
   };
 }

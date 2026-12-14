@@ -262,5 +262,8 @@ export const STEP_UP_ACTIONS = {
 
 export type StepUpActionName = keyof typeof STEP_UP_ACTIONS;
 
+/** C-7: the payload an admin signs for action `A`, typed from the catalogue (the object a WYSIWYS modal renders, hashes and sends). A client renderer map is `{ [A in StepUpActionName]: (p: StepUpPayloadOf<A>) => ... }`. */
+export type StepUpPayloadOf<A extends StepUpActionName> = z.output<(typeof STEP_UP_ACTIONS)[A]['payload']>;
+
 export const isStepUpAction = (name: string): name is StepUpActionName =>
   Object.hasOwn(STEP_UP_ACTIONS, name);
