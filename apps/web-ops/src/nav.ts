@@ -24,7 +24,7 @@ export const MODULES: readonly ModuleEntry[] = [
     label: 'Command Center',
     group: 'operations',
     opensWith: ['INBOX_READ'],
-    built: false,
+    built: true,
   },
   {
     id: 'm2',
@@ -32,7 +32,7 @@ export const MODULES: readonly ModuleEntry[] = [
     label: 'AI Telemetry & Burn',
     group: 'operations',
     opensWith: ['TELEMETRY_READ'],
-    built: false,
+    built: true,
   },
   {
     id: 'm3',
@@ -84,6 +84,11 @@ export const MODULES: readonly ModuleEntry[] = [
   },
 ];
 
+/** The route of each BUILT module (a module not built yet has none: its rail item is the mockup's context stub). */
+export const MODULE_PATH = { m1: '/m1', m2: '/m2', m7: '/m7', m8: '/m8' } as const;
+export type BuiltModuleId = keyof typeof MODULE_PATH;
+export const isBuilt = (id: ModuleId): id is BuiltModuleId => Object.hasOwn(MODULE_PATH, id);
+
 export const canOpen = (entry: ModuleEntry, capabilities: ReadonlySet<string>): boolean =>
   entry.opensWith.some((c) => capabilities.has(c));
 
@@ -91,9 +96,10 @@ export const canOpen = (entry: ModuleEntry, capabilities: ReadonlySet<string>): 
 export const visibleModules = (capabilities: ReadonlySet<string>): readonly ModuleEntry[] =>
   MODULES.filter((m) => canOpen(m, capabilities));
 
-/** Where `/` lands: the first BUILT module the caller may open (docs/08 makes M1 home once it is built), else nowhere. */
-export function landingModule(capabilities: ReadonlySet<string>): ModuleId | null {
-  return MODULES.find((m) => m.built && canOpen(m, capabilities))?.id ?? null;
+/** Where `/` lands: the first BUILT module the caller may open (docs/08 makes M1 home: every role with the inbox lands there), else nowhere. */
+export function landingModule(capabilities: ReadonlySet<string>): BuiltModuleId | null {
+  const id = MODULES.find((m) => m.built && canOpen(m, capabilities))?.id;
+  return id !== undefined && isBuilt(id) ? id : null;
 }
 
 export const moduleById = (id: ModuleId): ModuleEntry => {

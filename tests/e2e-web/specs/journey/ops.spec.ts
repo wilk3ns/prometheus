@@ -37,7 +37,7 @@ const ROLES: Readonly<
     Role,
     {
       readonly rail: readonly string[];
-      readonly lands: '/m7' | '/m8';
+      readonly lands: '/m1' | '/m2';
       readonly forbiddenPage?: '/m8';
       readonly forbiddenApi: string;
     }
@@ -45,26 +45,26 @@ const ROLES: Readonly<
 > = {
   SUPER_ADMIN: {
     rail: ['01', '02', '03', '04', '05', '06', '07', '08'],
-    lands: '/m7',
+    lands: '/m1',
     forbiddenApi: '/api/v1/admin/observatory/export-raw',
   },
   OPS_MANAGER: {
     rail: ['01', '02', '03', '04', '05', '06', '07', '08'],
-    lands: '/m7',
+    lands: '/m1',
     forbiddenApi: '/api/v1/admin/role-permissions',
   },
   WIKI_EDITOR: {
     rail: ['01', '02', '04', '07'],
-    lands: '/m7',
+    lands: '/m1',
     forbiddenPage: '/m8',
     forbiddenApi: '/api/v1/admin/observatory/waterfall?days=14',
   },
   STUDENT_SUPPORT: {
     rail: ['01', '02', '03', '05', '07', '08'],
-    lands: '/m7',
+    lands: '/m1',
     forbiddenApi: '/api/v1/admin/role-permissions',
   },
-  FINANCE_ANALYST: { rail: ['02', '06', '07', '08'], lands: '/m7', forbiddenApi: '/api/v1/admin/applicants' },
+  FINANCE_ANALYST: { rail: ['02', '06', '07', '08'], lands: '/m2', forbiddenApi: '/api/v1/admin/applicants' },
 };
 
 test.use({ appSession: HOST.ops });
@@ -148,12 +148,32 @@ for (const role of Object.keys(ROLES) as Role[]) {
     await expect(page).toHaveURL(ops(expected.lands));
     await expect(page.locator('.studio-header')).toContainText(`${role} · WEBAUTHN`);
     expect(await railNumbers(page)).toEqual(expected.rail);
+
+    // M1 is home for every role with the inbox (docs/08): the server's counts and its role-scoped inbox
+    if (expected.lands === '/m1') {
+      await expect(
+        page.getByRole('heading', { level: 1, name: 'Command Center & Discrepancy Inbox' }),
+      ).toBeVisible();
+      await expect(page.getByTestId('inbox-pulse')).toBeVisible();
+      await expect(page.getByTestId('inbox-table').or(page.getByTestId('inbox-empty'))).toBeVisible();
+      await gates(page, axe);
+      await page.getByRole('link', { name: /AI Telemetry/ }).click();
+    }
+    // M2 with the role's own projection: STATUS_ONLY reads no cost, FULL roles read the daily burn
+    await expect(page.getByRole('heading', { level: 1, name: 'AI Telemetry & Burn' })).toBeVisible();
+    await expect(page.getByTestId('breaker-table').or(page.getByText(/No breaker is part/))).toBeVisible();
+    if (role === 'STUDENT_SUPPORT' || role === 'WIKI_EDITOR')
+      await expect(page.getByTestId('cost-restricted')).toBeVisible();
+    await gates(page, axe);
+
     // the Looking Glass with the role's own disclosure: FULL roles see the stream, every other role is told it is restricted (lock L8)
+    await page.getByRole('link', { name: /Experience Looking Glass/ }).click();
     await expect(page.getByRole('heading', { level: 1, name: 'Experience Looking Glass' })).toBeVisible();
     const full = role === 'SUPER_ADMIN' || role === 'OPS_MANAGER';
     await expect(page.locator('.meta-pill').first()).toContainText(full ? 'FULL' : 'K5');
     if (full) await expect(page.locator('#m7TriageList')).toBeVisible();
     else await expect(page.getByTestId('restricted')).toBeVisible();
+    await expect(page.getByTestId('health-not-measured')).toHaveCount(4);
     await gates(page, axe);
 
     // the server is the authority: a route outside the role is refused whatever the client offers
@@ -171,8 +191,9 @@ for (const role of Object.keys(ROLES) as Role[]) {
     }
 
     // a stub module of the rail says where it stands (the mockup's context toast), it opens no empty page
-    if (expected.rail.includes('02')) {
-      await page.getByRole('button', { name: /AI Telemetry/ }).click();
+    const stub = page.locator('.rail-item--stub').first();
+    if ((await stub.count()) > 0) {
+      await stub.click();
       await expect(page.locator('.toast-item')).toContainText('ships in a later part');
     }
 
@@ -240,6 +261,46 @@ test('SUPER_ADMIN: the experiment audit modal (justification, change held), keyb
   await page.getByRole('button', { name: '30d' }).click();
   await expect(page.getByRole('button', { name: 'Sign in with passkey →' })).toBeVisible();
   await expect(page.getByText(/Your session ended/)).toBeVisible();
+});
+
+test('SUPER_ADMIN: a feature flag changed by the FLAG_SET step-up (real passkey), then changed back', async ({
+  page,
+  axe,
+  expectHttpError,
+}) => {
+  await addAuthenticator(page);
+  await enrolAdmin(page, 'SUPER_ADMIN', 'flag');
+  await signIn(page, expectHttpError);
+  await page.getByRole('link', { name: /AI Telemetry/ }).click();
+  const table = page.getByTestId('flag-table');
+  await expect(table).toBeVisible();
+  const row = table
+    .locator('tr[data-flag]')
+    .filter({ has: page.getByRole('button', { name: /^Turn (on|off)… / }) })
+    .first();
+  const key = (await row.getAttribute('data-flag')) ?? '';
+  for (const round of [1, 2]) {
+    const was = (await row.locator('.semantic-pill').innerText()).trim();
+    const button = row.getByRole('button', { name: /^Turn (on|off)… / });
+    await button.click();
+    const modal = page.getByRole('dialog', {
+      name: new RegExp(`^Turn ${key.replace('.', '\\.')} (on|off)$`),
+    });
+    await expect(modal).toBeVisible();
+    await page.getByLabel('MANDATORY AUDIT REASON (MIN 3 CHARS)').fill(`journey flag round ${String(round)}`);
+    await modal.getByRole('button', { name: 'Review payload →' }).click();
+    // WYSIWYS: the exact payload, every key, and its hash, before the passkey signs it
+    const payload = modal.getByTestId('signed-payload');
+    await expect(payload).toContainText('flag_key');
+    await expect(payload).toContainText(key);
+    await expect(payload).toContainText(`journey flag round ${String(round)}`);
+    await expect(modal.getByText(/SHA-256: [0-9a-f]{16}…/)).toBeVisible();
+    if (round === 1) await axe(page);
+    await modal.getByRole('button', { name: /^Sign with passkey & turn (on|off) →$/ }).click();
+    await expect(modal).toBeHidden();
+    await expect(page.locator('.toast-item').last()).toContainText('admin_audit_log');
+    await expect(row.locator('.semantic-pill')).toHaveText(was === 'ON' ? 'OFF' : 'ON');
+  }
 });
 
 test('mockup comparison @1440: header, rail and ribbon bands vs vault mockup/intelligence.html', async ({

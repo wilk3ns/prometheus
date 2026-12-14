@@ -294,3 +294,23 @@ export const describedBy = (
   error: string | null | undefined,
 ): { 'aria-describedby'?: string; 'aria-invalid'?: true } =>
   error == null ? {} : { 'aria-describedby': `${id}-error`, 'aria-invalid': true };
+
+/**
+ * The subject of a dialog (the ticket, the breaker, the request it acts on) and whether it is open (R5a H-1). Each `show` mints a new `key`:
+ * the caller keys its modal with it, so nothing typed, chosen or answered for one subject (or one opening) survives into the next, while a
+ * closing dialog stays mounted long enough to slide out and give focus back to its opener.
+ */
+export function useDialogSubject<T>() {
+  const [state, setState] = useState<{ readonly subject: T; readonly n: number } | null>(null);
+  const [open, setOpen] = useState(false);
+  return {
+    subject: state?.subject ?? null,
+    open,
+    key: state === null ? 'none' : String(state.n),
+    show: (subject: T) => {
+      setState((s) => ({ subject, n: (s?.n ?? 0) + 1 }));
+      setOpen(true);
+    },
+    hide: () => setOpen(false),
+  };
+}

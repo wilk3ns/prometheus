@@ -9,7 +9,7 @@ import styles from './auth/auth.module.css';
 import { useMe } from './caps';
 import { experimentsQuery, meQuery } from './data';
 import { Wordmark } from './mockup/icons';
-import { visibleModules, type ModuleEntry } from './nav';
+import { MODULE_PATH, isBuilt, visibleModules, type ModuleEntry } from './nav';
 import { endSession, idleWarning, sessionState, startSession } from './session';
 import { showToast, toasts } from './toast';
 import { Loading, ProblemNote } from './ui/states';
@@ -226,7 +226,7 @@ interface RailBadge {
 
 function RailItem({ entry, badge }: { readonly entry: ModuleEntry; readonly badge?: RailBadge | undefined }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  if (!entry.built)
+  if (!isBuilt(entry.id))
     // the mockup's context item (`rail-item--stub`): it says where the module stands instead of opening an empty page
     return (
       <button
@@ -235,7 +235,7 @@ function RailItem({ entry, badge }: { readonly entry: ModuleEntry; readonly badg
         onClick={() =>
           showToast(
             'BACKOFFICE CONTEXT',
-            `${entry.num}. ${entry.label} ships in a later part of this back-office. Modules 07 & 08 are live.`,
+            `${entry.num}. ${entry.label} ships in a later part of this back-office.`,
           )
         }
       >
@@ -243,10 +243,11 @@ function RailItem({ entry, badge }: { readonly entry: ModuleEntry; readonly badg
         <span class="rail-text">{entry.label}</span>
       </button>
     );
-  const active = pathname === `/${entry.id}`;
+  const path = MODULE_PATH[entry.id];
+  const active = pathname === path || pathname.startsWith(`${path}/`);
   return (
     <Link
-      to={entry.id === 'm7' ? '/m7' : '/m8'}
+      to={path}
       className={`rail-item rail-item--intel${active ? ' is-active' : ''}`}
       aria-current={active ? 'page' : undefined}
     >

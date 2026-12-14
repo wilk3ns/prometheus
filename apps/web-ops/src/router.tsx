@@ -12,6 +12,12 @@ const rootRoute = createRootRouteWithContext<RouterContext>()({ component: Shell
 const homeRoute = createRoute({ getParentRoute: () => rootRoute, path: '/' }).lazy(() =>
   import('./routes/home.lazy').then((m) => m.Route),
 );
+const m1Route = createRoute({ getParentRoute: () => rootRoute, path: '/m1' }).lazy(() =>
+  import('./routes/m1.lazy').then((m) => m.Route),
+);
+const m2Route = createRoute({ getParentRoute: () => rootRoute, path: '/m2' }).lazy(() =>
+  import('./routes/m2.lazy').then((m) => m.Route),
+);
 const m7Route = createRoute({ getParentRoute: () => rootRoute, path: '/m7' }).lazy(() =>
   import('./routes/m7.lazy').then((m) => m.Route),
 );
@@ -22,7 +28,7 @@ const enrolRoute = createRoute({ getParentRoute: () => rootRoute, path: '/enrol'
   import('./routes/enrol.lazy').then((m) => m.Route),
 );
 
-export const routeTree = rootRoute.addChildren([homeRoute, m7Route, m8Route, enrolRoute]);
+export const routeTree = rootRoute.addChildren([homeRoute, m1Route, m2Route, m7Route, m8Route, enrolRoute]);
 
 /**
  * ADR-S-T7-04/10: api-client already retries an idempotent GET (network, timeout, 502/503/504) and never a mutation, so TanStack Query

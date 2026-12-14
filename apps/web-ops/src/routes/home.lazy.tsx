@@ -1,6 +1,6 @@
 import { Navigate, createLazyRoute } from '@tanstack/react-router';
 import { useMe } from '../caps';
-import { landingModule } from '../nav';
+import { MODULE_PATH, landingModule } from '../nav';
 import { Note } from '../ui/states';
 
 export const Route = createLazyRoute('/')({ component: Home });
@@ -9,13 +9,11 @@ export const Route = createLazyRoute('/')({ component: Home });
 function Home() {
   const { caps } = useMe();
   const target = landingModule(caps);
-  if (target === 'm7') return <Navigate to="/m7" replace />;
-  if (target === 'm8') return <Navigate to="/m8" replace />;
+  if (target !== null) return <Navigate to={MODULE_PATH[target]} replace />;
   return (
     <div class="workspace-pad" data-route="home">
       <Note testId="no-module">
-        None of the live back-office modules (07 Looking Glass, 08 Observatory) is part of your role yet. The
-        other modules ship in later parts.
+        None of the live back-office modules is part of your role yet. The other modules ship in later parts.
       </Note>
     </div>
   );

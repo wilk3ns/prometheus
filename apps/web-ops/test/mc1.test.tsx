@@ -142,9 +142,12 @@ describe('role-aware navigation (capabilities of GET /me)', () => {
     // WIKI_EDITOR's defaults: LG_AGGREGATE_READ, TELEMETRY_READ, INBOX_*, WIKI_*; no OBS_CORE_READ
     const wiki = caps('LG_AGGREGATE_READ', 'TELEMETRY_READ', 'INBOX_READ', 'WIKI_STUDIO_READ');
     expect(visibleModules(wiki).map((m) => m.id)).toEqual(['m1', 'm2', 'm4', 'm7']);
-    expect(landingModule(wiki)).toBe('m7');
+    // docs/08: M1 is home for every role with the inbox (M-C2)
+    expect(landingModule(wiki)).toBe('m1');
     expect(canOpen(MODULES[7]!, wiki)).toBe(false);
     expect(landingModule(caps('OBS_CORE_READ', 'LG_AGGREGATE_READ'))).toBe('m7');
+    // FINANCE_ANALYST has no inbox: its first built module is Telemetry
+    expect(landingModule(caps('TELEMETRY_READ', 'LG_AGGREGATE_READ', 'OBS_CORE_READ'))).toBe('m2');
     expect(landingModule(caps('OBS_CORE_READ'))).toBe('m8');
     expect(landingModule(caps())).toBeNull();
   });
