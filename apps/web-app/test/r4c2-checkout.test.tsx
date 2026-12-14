@@ -463,4 +463,69 @@ describe('M-R: an unknown PaymentIntent create outcome keeps the SAME order open
       vi.useRealTimers();
     }
   }, 20_000);
+
+  it('503 DEPENDENCY_DEGRADED with Retry-After is one more wait on the SAME order; without it (a definite refusal) it is not retried (control)', async () => {
+    const { ApiProblemError } = await import('@prometheus/api-client');
+    const { awaitIntent, degradedKind } = await import('../src/checkout/CheckoutView');
+    const degraded = (retry?: number) =>
+      new ApiProblemError(
+        { status: 503, code: 'DEPENDENCY_DEGRADED', type: 'x', title: 'x' } as never,
+        retry,
+      );
+    expect(degradedKind(degraded(5))).toBe('retry');
+    expect(degradedKind(degraded())).toBe('closed');
+    let asks = 0;
+    respond = (method, path) => {
+      if (method === 'POST' && path === '/api/v1/orders/o-self/payment-session') {
+        asks += 1;
+        if (asks === 1) throw degraded(5);
+        return confirming('pi_secret_after_503', 'READY');
+      }
+      return server(method, path);
+    };
+    const paused: number[] = [];
+    expect(await awaitIntent('o-self', async (ms) => void paused.push(ms))).toEqual({
+      secret: 'pi_secret_after_503',
+      state: 'READY',
+    });
+    expect(paused).toEqual([5000]); // the server's Retry-After, not the shorter local wait
+    asks = 0;
+    respond = (method, path) => {
+      if (method === 'POST' && path === '/api/v1/orders/o-self/payment-session') {
+        asks += 1;
+        throw degraded();
+      }
+      return server(method, path);
+    };
+    await expect(awaitIntent('o-self', async () => undefined)).rejects.toThrow('DEPENDENCY_DEGRADED');
+    expect(asks).toBe(1);
+  });
+
+  it('Pay: a definite refusal (503 without Retry-After) shows the order not completed; nothing confirms and no second order is opened by itself', async () => {
+    const { ApiProblemError } = await import('@prometheus/api-client');
+    respond = (method, path) => {
+      if (method === 'POST' && path === '/api/v1/orders')
+        throw new ApiProblemError({
+          status: 503,
+          code: 'DEPENDENCY_DEGRADED',
+          type: 'x',
+          title: 'x',
+        } as never);
+      return server(method, path);
+    };
+    const view = await mountCheckout();
+    for (const box of view.container.querySelectorAll<HTMLInputElement>(
+      '#checkoutLegalStack input[type="checkbox"]',
+    ))
+      fireEvent.click(box);
+    const pay = q(view.container, '#paySecurelyBtn') as HTMLElement;
+    await waitFor(() => expect(pay.getAttribute('aria-disabled')).toBeNull());
+    await act(async () => {
+      fireEvent.click(pay);
+    });
+    await waitFor(() => expect(view.container.textContent).toContain('The payment was not completed'));
+    expect(confirms).toHaveLength(0);
+    expect(posts('/api/v1/orders')).toHaveLength(1);
+    expect(posts('/api/v1/orders/o-self/payment-session')).toHaveLength(0);
+  });
 });

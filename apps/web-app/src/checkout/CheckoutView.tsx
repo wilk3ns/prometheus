@@ -109,18 +109,47 @@ interface OpenOrder {
 export const INTENT_WAITS_MS = [1500, 3000, 6000] as const;
 const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * `503 DEPENDENCY_DEGRADED` of the payment routes (apps/core `intent-minter.ts`, `checkout-service.ts`) means one of two things:
+ *  - WITH `Retry-After`: a vendor read of an attached intent failed; the order is untouched and open: ask again, same order;
+ *  - WITHOUT it: the provider DEFINITELY refused the create; the server CLOSED the order: it is shown closed ("not completed"), and only
+ *    the payer's next Pay may open a new one (never a silent retry into a new order).
+ */
+export const degradedKind = (error: unknown): 'retry' | 'closed' | null =>
+  error instanceof ApiProblemError && error.code === 'DEPENDENCY_DEGRADED'
+    ? error.retryAfterSeconds === undefined
+      ? 'closed'
+      : 'retry'
+    : null;
+const RETRY_AFTER_CAP_MS = 10_000;
+
 /** Asks the SAME order's PaymentIntent secret until the server has one (READY), needs none (NOT_REQUIRED) or the waits run out (CONFIRMING). */
 export async function awaitIntent(
   orderId: string,
   pause: (ms: number) => Promise<void> = wait,
 ): Promise<{ readonly secret: string | null; readonly state: 'READY' | 'CONFIRMING' | 'NOT_REQUIRED' }> {
-  let s = await paymentSession(orderId);
+  // a retryable 503 (an attached intent the vendor could not read) is one more CONFIRMING answer, waited out by the server's Retry-After
+  const ask = async (): Promise<{
+    readonly secret: string | null;
+    readonly state: 'READY' | 'CONFIRMING' | 'NOT_REQUIRED';
+    readonly retryMs?: number;
+  }> => {
+    try {
+      const s = await paymentSession(orderId);
+      return { secret: s.payment_intent_client_secret, state: s.intent_state };
+    } catch (error) {
+      if (degradedKind(error) !== 'retry') throw error;
+      const after = (error as ApiProblemError).retryAfterSeconds ?? 5;
+      return { secret: null, state: 'CONFIRMING', retryMs: Math.min(after * 1000, RETRY_AFTER_CAP_MS) };
+    }
+  };
+  let s = await ask();
   for (const ms of INTENT_WAITS_MS) {
-    if (s.intent_state !== 'CONFIRMING') break;
-    await pause(ms);
-    s = await paymentSession(orderId);
+    if (s.state !== 'CONFIRMING') break;
+    await pause(Math.max(ms, s.retryMs ?? 0));
+    s = await ask();
   }
-  return { secret: s.payment_intent_client_secret, state: s.intent_state };
+  return { secret: s.secret, state: s.state };
 }
 
 /** What the parent path knows of the link of a quote: shown (a validated share URL) or existing but not displayable (R4c H-2). */
@@ -989,6 +1018,21 @@ export function SelfPay(props: {
       if (why !== null) {
         // a re-validated offer: a fresh quote, its figures shown, every confirmation asked again
         props.onRequote(why);
+        return;
+      }
+      const degraded = degradedKind(error);
+      if (degraded === 'closed') {
+        // the provider refused the PaymentIntent: the server closed this order; it is shown as not completed, and nothing retries it
+        if (memo !== null && openOrders.has(memo)) {
+          openOrders.delete(memo);
+          props.onOrderChanged();
+        }
+        props.onNotice('failed');
+        return;
+      }
+      if (degraded === 'retry') {
+        // an attached intent the vendor could not read: the order is open and unchanged; the next Pay asks again (same order)
+        props.onNotice('confirming');
         return;
       }
       if (error instanceof ApiProblemError && error.code === 'GUARDIAN_REQUIRED') setNeedGuardian(true);
