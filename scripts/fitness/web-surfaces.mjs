@@ -142,8 +142,8 @@ const VOICE_ADAPTER = 'apps/web-app/src/adapters/prod/voice.ts';
 const WEBRTC_CONNECTION = /connectionType\s*:\s*['"]webrtc['"]/;
 
 const SOURCEMAP = /\.map$|sourceMappingURL=/;
-/** the release-pending markers (R3b M-2): an attribute in built HTML (`data-x-pending="id"`) or in a built island (`"data-x-pending":"id"`) */
-const PENDING_MARKER = /\bdata-(legal|copy)-pending"?\s*[=:]\s*"([^"]*)"/g;
+/** the release-pending markers (R3b M-2): an attribute in built HTML (`data-x-pending="id"`) or in a built island (`"data-x-pending":"id"`, the value in double quotes, single quotes or backticks as the minifier chose) */
+const PENDING_MARKER = /\bdata-(legal|copy)-pending["']?\s*[=:]\s*(["'`])([^"'`]*)\2/g;
 
 /** @returns {string[]} posix paths (relative to root) of every scannable file under `entries` */
 function listFiles(root, entries) {
@@ -163,7 +163,7 @@ export function pendingMarkers(root) {
   for (const file of listFiles(root, DIST_DIRS))
     if (/\.(html|js)$/.test(file))
       for (const m of readFileSync(join(root, file), 'utf8').matchAll(PENDING_MARKER))
-        found.add(`${file} data-${m[1]}-pending=${m[2]}`);
+        found.add(`${file} data-${m[1]}-pending=${m[3]}`);
   return [...found].sort();
 }
 

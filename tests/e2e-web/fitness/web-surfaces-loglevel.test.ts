@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import { scan } from '../../../scripts/fitness/web-surfaces.mjs';
+import { pendingMarkers, scan } from '../../../scripts/fitness/web-surfaces.mjs';
 
 const scratch = mkdtempSync(join(tmpdir(), 'web-fitness-loglevel-'));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
@@ -97,7 +97,7 @@ describe('web-surfaces: the cookieStore feature check and the libsamplerate URL 
     put('apps/web-app/dist/assets/voice.js', VOICE_CHUNK);
     put(
       'apps/web-app/dist/assets/voice-b.js',
-      `${HOST};return q===void 0?!!globalThis.cookieStore:q>0;\"${LIBSAMPLERATE}\"`,
+      `${HOST};return q===void 0?!!globalThis.cookieStore:q>0;"${LIBSAMPLERATE}"`,
     );
     expect(rulesOf()).toEqual([]);
   });
@@ -207,5 +207,25 @@ describe('web-surfaces: livekit-setloglevel source rule (ADR-S-T7-24)', () => {
       'livekit-setloglevel: apps/web-app/src/adapters/prod/a.ts',
       'livekit-setloglevel: apps/web-app/src/adapters/prod/b.ts',
     ]);
+  });
+});
+
+describe('web-surfaces: release-pending markers in every minified form', () => {
+  it('counts the attribute, the double-quoted, single-quoted and backtick-quoted island forms, in web-app as in web-public', () => {
+    put('apps/web-public/dist/client/index.html', '<p data-copy-pending="hero-x">1</p>');
+    put('apps/web-app/dist/assets/a.js', 'h("p",{"data-copy-pending":`web-app-a`})');
+    put('apps/web-app/dist/assets/b.js', "h('p',{'data-legal-pending':'web-app-b'})");
+    put('apps/web-ops/dist/assets/c.js', 'h("p",{"data-legal-pending":"ops-c"})');
+    expect(pendingMarkers(scratch)).toEqual([
+      'apps/web-app/dist/assets/a.js data-copy-pending=web-app-a',
+      'apps/web-app/dist/assets/b.js data-legal-pending=web-app-b',
+      'apps/web-ops/dist/assets/c.js data-legal-pending=ops-c',
+      'apps/web-public/dist/client/index.html data-copy-pending=hero-x',
+    ]);
+  });
+
+  it('CONTROL: a marker word with no value, or a value left open, counts nothing', () => {
+    put('apps/web-app/dist/assets/a.js', 'const x = "data-copy-pending"; h("p",{"data-copy-pending":`open})');
+    expect(pendingMarkers(scratch)).toEqual([]);
   });
 });
