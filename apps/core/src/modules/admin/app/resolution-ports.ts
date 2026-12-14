@@ -51,6 +51,11 @@ export interface Applicant360Facts {
     readonly preferredLanguage: string;
     readonly preferredChannel: string;
     readonly profileVersion: number;
+    /** The guardian/minor notice acknowledgement the profile holds: a correction of a minor's profile re-sends both (the 0020 definer refuses a minor without them). */
+    readonly minorNoticeAckAt: Date | null;
+    readonly minorNoticeCopySha256: string | null;
+    /** The student has a linked Telegram chat (a staff reply can be queued there); the chat id itself is never read. */
+    readonly telegramLinked: boolean;
     readonly createdAt: Date;
   };
   readonly applications: ReadonlyArray<{

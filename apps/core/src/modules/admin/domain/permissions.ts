@@ -78,6 +78,11 @@ export interface AdminRouteDef {
   readonly capability?: string;
   readonly kind: RouteKind;
   readonly stepUp?: StepUpBinding;
+  /**
+   * A READ whose selector is PERSONAL (a name, an e-mail) travels in a POST BODY, never in a URL: request URIs reach access logs and proxies (R7 H-2). Only a READ may say so, and only on a POST;
+   * the route is read-only, audited like any read and `no-store`.
+   */
+  readonly readBody?: true;
   /** Required on a READ. */
   readonly readAudit?: 'NEVER' | 'FULL_ONLY' | 'ALWAYS';
   /** Keys set-equal to the capability's ceiling when present (the disclosure of a role is fixed in code: the founder decides who may call, the code what each role sees). */
@@ -401,6 +406,17 @@ export const ADMIN_ROUTES = [
     readAudit: 'ALWAYS',
   },
   {
+    // R7 H-2: the search by NAME PREFIX or E-MAIL is a POST body (a URL is logged); the GET list above takes no search term
+    id: 'APPLICANTS_SEARCH',
+    method: 'POST',
+    path: '/api/v1/admin/applicants/search',
+    access: 'SESSION',
+    capability: 'APPLICANT_360_READ',
+    kind: 'READ',
+    readBody: true,
+    readAudit: 'ALWAYS',
+  },
+  {
     id: 'PROMOS_LIST',
     method: 'GET',
     path: '/api/v1/admin/promos',
@@ -417,6 +433,16 @@ export const ADMIN_ROUTES = [
     capability: 'REFUND_LEDGER_READ',
     kind: 'READ',
     readAudit: 'NEVER',
+  },
+  {
+    // ENG-T7 M-R C-12: the order read/search the back-office shows BEFORE an order action (refund, sibling hold, PII redact); the audit row names the query KIND and the row count, never the order or the person
+    id: 'ORDERS_LIST',
+    method: 'GET',
+    path: '/api/v1/admin/orders',
+    access: 'SESSION',
+    capability: 'REFUND_LEDGER_READ',
+    kind: 'READ',
+    readAudit: 'ALWAYS',
   },
   {
     id: 'FLAGS_LIST',
@@ -972,7 +998,10 @@ export function tableViolations(table: readonly AdminRouteDef[]): string[] {
     if (CEREMONY_IDS.includes(def.id) && def.kind !== 'CEREMONY')
       problems.push(`${key}: ${def.id} is a ceremony row`);
     if (def.kind === 'MUTATION' && def.method === 'GET') problems.push(`${key}: a mutation is never a GET`);
-    if (def.kind === 'READ' && def.method !== 'GET') problems.push(`${key}: a read is a GET`);
+    if (def.kind === 'READ' && def.method !== 'GET' && !(def.readBody === true && def.method === 'POST'))
+      problems.push(`${key}: a read is a GET`);
+    if (def.readBody === true && (def.kind !== 'READ' || def.method !== 'POST'))
+      problems.push(`${key}: only a READ on a POST may carry its selector in a body`);
     if (def.stepUp !== undefined && def.kind !== 'MUTATION')
       problems.push(`${key}: a step-up route is a mutation`);
     if (def.kind === 'READ' && def.readAudit === undefined)

@@ -47,8 +47,10 @@ export interface GatherCtx {
 export interface ReadCtx {
   readonly principal: AdminPrincipal;
   readonly pathParams: Readonly<Record<string, string>>;
-  /** The URL query (a handler validates it against its own strict schema). */
+  /** The URL query (a handler validates it against its own strict schema). Never a personal selector: that is `body`. */
   readonly query: Readonly<Record<string, string>>;
+  /** The parsed body of a row with `readBody` (validated by the handler's `input` schema); `undefined` on every other read. */
+  readonly body: unknown;
   readonly disclosure: Disclosure;
   /** The caller's live break-glass grant on the path's target, present only on a row that declares a `grant` (and, for `REQUIRED`, always: the registration refused otherwise). */
   readonly grant: LiveGrant | undefined;
@@ -66,6 +68,8 @@ export type AdminRouteHandler =
     }
   | {
       readonly kind: 'READ';
+      /** The body schema of a `readBody` row (a POST read); a GET read has none. */
+      readonly input?: z.ZodType;
       query(
         tx: AdminReadTx,
         ctx: ReadCtx,
@@ -268,11 +272,12 @@ async function respond(
     case 'READ': {
       const principal = principalOf(c);
       const disclosure = def.disclosure?.[principal.role] ?? 'FULL';
+      const body = def.readBody === true ? await readBody(c, handler.input as z.ZodType) : undefined;
       return c.json(
         await runner.read(principal, def, { ip, disclosure }, async (tx) => {
           const grant = await liveGrantOf(deps, def, tx.scope, principal, pathParams);
           await enforceRowPolicy(deps, def, tx.scope, principal, pathParams);
-          return handler.query(tx, { principal, pathParams, query: c.req.query(), disclosure, grant });
+          return handler.query(tx, { principal, pathParams, query: c.req.query(), body, disclosure, grant });
         }),
       );
     }

@@ -1,11 +1,14 @@
-import { ApiError } from '@prometheus/contracts';
-import { z } from 'zod';
 import {
-  APPLICANT_LIST_DEFAULT_PAGE,
-  APPLICANT_LIST_MAX_PAGE,
-  type ApplicantDirectoryService,
-} from '../app/directory-service.js';
-import type { DirectoryReadPort } from '../app/directory-ports.js';
+  AdminApplicantsListQuery,
+  AdminApplicantsSearchBody,
+  AdminOrdersQuery,
+  AdminOrdersResponse,
+  ApiError,
+} from '@prometheus/contracts';
+import { z } from 'zod';
+import { type ApplicantDirectoryService } from '../app/directory-service.js';
+import type { DirectoryReadPort, OrderSearch, OrderRow } from '../app/directory-ports.js';
+import { auditState } from '../domain/audit.js';
 import type { AdminHandlerPart } from './handler-kit.js';
 
 export interface DirectoryHandlerDeps {
@@ -13,19 +16,11 @@ export interface DirectoryHandlerDeps {
   readonly directory: DirectoryReadPort;
 }
 
-type DirectoryId = 'APPLICANTS_LIST' | 'PROMOS_LIST' | 'SETTLEMENT_OBLIGATIONS_LIST';
+type DirectoryId =
+  'ORDERS_LIST' | 'APPLICANTS_LIST' | 'APPLICANTS_SEARCH' | 'PROMOS_LIST' | 'SETTLEMENT_OBLIGATIONS_LIST';
 
 export const DIRECTORY_MAX_PAGE = 200;
 
-const ApplicantsQuery = z.strictObject({
-  q: z.string().trim().min(3).max(64).optional(),
-  status: z
-    .string()
-    .regex(/^[A-Z][A-Z_]{2,39}$/)
-    .optional(),
-  limit: z.coerce.number().int().min(1).max(APPLICANT_LIST_MAX_PAGE).default(APPLICANT_LIST_DEFAULT_PAGE),
-  cursor: z.string().min(10).max(256).optional(),
-});
 const PromosQuery = z.strictObject({
   limit: z.coerce.number().int().min(1).max(DIRECTORY_MAX_PAGE).default(100),
 });
@@ -46,9 +41,33 @@ function parsed<S extends z.ZodType>(schema: S, query: Readonly<Record<string, s
  */
 export function directoryHandlers(d: DirectoryHandlerDeps): AdminHandlerPart<DirectoryId> {
   return {
+    ORDERS_LIST: {
+      kind: 'READ',
+      query: async (tx, ctx) => {
+        const q = parsed(AdminOrdersQuery, ctx.query);
+        const search = orderSearch(q);
+        const rows = await d.directory.orders(tx.scope, search, q.limit);
+        return {
+          result: AdminOrdersResponse.parse({ orders: rows.map(orderView) }),
+          // the KIND of the selector and the count, never an order, an applicant or a reference
+          audit: {
+            action: 'ORDER_DIRECTORY_SEARCHED',
+            targetType: 'ORDER_DIRECTORY',
+            targetId: 'VIEW:orders.search',
+            after: auditState({ query_kind: search.kind, result_count: rows.length }),
+            reason: 'order read (money and state, no payer or guardian detail)',
+          },
+        };
+      },
+    },
     APPLICANTS_LIST: {
       kind: 'READ',
-      query: (tx, ctx) => d.applicantDirectory.list(tx.scope, parsed(ApplicantsQuery, ctx.query)),
+      query: (tx, ctx) => d.applicantDirectory.list(tx.scope, parsed(AdminApplicantsListQuery, ctx.query)),
+    },
+    APPLICANTS_SEARCH: {
+      kind: 'READ',
+      input: AdminApplicantsSearchBody,
+      query: (tx, ctx) => d.applicantDirectory.list(tx.scope, ctx.body as AdminApplicantsSearchBody),
     },
     PROMOS_LIST: {
       kind: 'READ',
@@ -92,5 +111,50 @@ export function directoryHandlers(d: DirectoryHandlerDeps): AdminHandlerPart<Dir
         };
       },
     },
+  };
+}
+
+function orderSearch(q: AdminOrdersQuery): OrderSearch {
+  if (q.id !== undefined) return { kind: 'ID', id: q.id };
+  if (q.ref !== undefined) return { kind: 'REF', ref: q.ref };
+  if (q.applicant_id !== undefined) return { kind: 'APPLICANT', applicantId: q.applicant_id };
+  return { kind: 'STATUS', status: q.status ?? '' };
+}
+
+const iso = (d: Date | null): string | null => (d === null ? null : d.toISOString());
+
+function orderView(o: OrderRow) {
+  return {
+    id: o.id,
+    order_ref: o.orderRef,
+    applicant_id: o.applicantId,
+    status: o.status,
+    order_kind: o.orderKind,
+    paid_by_role: o.paidByRole,
+    catalog_used: o.catalogUsed,
+    promo_code: o.promoCode,
+    list_subtotal_eur_cents: o.listSubtotalEurCents,
+    promo_discount_eur_cents: o.promoDiscountEurCents,
+    gross_eur_cents: o.grossEurCents,
+    vat_eur_cents: o.vatEurCents,
+    net_eur_cents: o.netEurCents,
+    has_payment_intent: o.hasPaymentIntent,
+    close_reason: o.closeReason,
+    created_at: o.createdAt.toISOString(),
+    paid_at: iso(o.paidAt),
+    closed_at: iso(o.closedAt),
+    payment_window_expires_at: o.paymentWindowExpiresAt.toISOString(),
+    items: o.items.map((i) => ({
+      id: i.id,
+      program_id: i.programId,
+      admission_season: i.admissionSeason,
+      pricing_tier_code: i.pricingTierCode,
+      unit_price_eur_cents: i.unitPriceEurCents,
+      discount_eur_cents: i.discountEurCents,
+      effective_cash_eur_cents: i.effectiveCashEurCents,
+      refunded_eur_cents: i.refundedEurCents,
+      entitled_value_eur_cents: i.entitledValueEurCents,
+      item_status: i.itemStatus,
+    })),
   };
 }

@@ -65,7 +65,52 @@ export interface SettlementListRow {
   readonly updatedAt: Date;
 }
 
+/** What the order search looks up: one order by id or by its reference, the orders of one applicant, or the latest orders in a status. Exactly one selector (the route enforces it). */
+export type OrderSearch =
+  | { readonly kind: 'ID'; readonly id: string }
+  | { readonly kind: 'REF'; readonly ref: string }
+  | { readonly kind: 'APPLICANT'; readonly applicantId: string }
+  | { readonly kind: 'STATUS'; readonly status: string };
+
+export interface OrderItemRow {
+  readonly id: string;
+  readonly programId: string;
+  readonly admissionSeason: string;
+  readonly pricingTierCode: string;
+  readonly unitPriceEurCents: number;
+  readonly discountEurCents: number;
+  readonly effectiveCashEurCents: number;
+  readonly refundedEurCents: number;
+  readonly entitledValueEurCents: number;
+  readonly itemStatus: string;
+}
+
+/** An order as the ops console reads it: money, state and items. No payer e-mail, no guardian name or e-mail, no card detail: those are PII and stay behind the break-glass reads. */
+export interface OrderRow {
+  readonly id: string;
+  readonly orderRef: string;
+  readonly applicantId: string | null;
+  readonly status: string;
+  readonly orderKind: string;
+  readonly paidByRole: string | null;
+  readonly catalogUsed: string;
+  readonly promoCode: string | null;
+  readonly listSubtotalEurCents: number;
+  readonly promoDiscountEurCents: number;
+  readonly grossEurCents: number;
+  readonly vatEurCents: number;
+  readonly netEurCents: number;
+  readonly hasPaymentIntent: boolean;
+  readonly closeReason: string | null;
+  readonly createdAt: Date;
+  readonly paidAt: Date | null;
+  readonly closedAt: Date | null;
+  readonly paymentWindowExpiresAt: Date;
+  readonly items: readonly OrderItemRow[];
+}
+
 export interface DirectoryReadPort {
+  orders(tx: TxScope, search: OrderSearch, limit: number): Promise<readonly OrderRow[]>;
   applicants(tx: TxScope, query: ApplicantListQuery): Promise<readonly ApplicantListRow[]>;
   promos(tx: TxScope, limit: number): Promise<readonly PromoListRow[]>;
   settlementObligations(

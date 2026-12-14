@@ -11,7 +11,7 @@
 		format filter {
 			wrap json
 			fields {
-				request>uri regexp "^(/p/|/api/v1/public/unsubscribe/).*" "$1[REDACTED]"
+				request>uri regexp "^((?:/p/|/api/v1/public/unsubscribe/)|(?:/api/v1/admin/[^?]*[?])).*" "$1[REDACTED]"
 				request>headers>Referer delete
 				request>headers>X-Edge-Country delete
 				request>headers>Cookie delete

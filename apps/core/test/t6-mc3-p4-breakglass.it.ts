@@ -88,6 +88,27 @@ describe('[T6-M-C3][M3] GET /applicants/:id/360, POST /applicants/:id/pii-reveal
       expect(auditCountOf('APPLICANT_360_VIEWED', s.id)).toBe(3);
     });
 
+    it('[C-18 / R7 M-2] the MASKED profile carries the minor-notice acknowledgement (so a minor correction can be re-sent) and telegram_linked, never the chat id', async () => {
+      const s = fx.student();
+      const before = (await view('STUDENT_SUPPORT', s.id)).body['profile'] as Record<string, unknown>;
+      expect(before).toMatchObject({
+        minor_notice_ack_at: null,
+        minor_notice_copy_sha256: null,
+        telegram_linked: false,
+      });
+      q(
+        `UPDATE identity.applicant SET minor_notice_ack_at = '2026-12-01T10:00:00Z', minor_notice_copy_sha256 = repeat('c', 64), telegram_chat_id = 424242, telegram_linked_at = now() WHERE id = '${s.id}'`,
+      );
+      const res = await view('STUDENT_SUPPORT', s.id);
+      expect(res.body['masked']).toBe(true);
+      expect(res.body['profile']).toMatchObject({
+        minor_notice_ack_at: '2026-12-01T10:00:00.000Z',
+        minor_notice_copy_sha256: 'c'.repeat(64),
+        telegram_linked: true,
+      });
+      expect(JSON.stringify(res.body)).not.toContain('424242');
+    });
+
     it('WIKI_EDITOR and FINANCE_ANALYST are 403 with no audit row; an unknown applicant is 404', async () => {
       const s = fx.student();
       for (const role of ['WIKI_EDITOR', 'FINANCE_ANALYST'] as const) {

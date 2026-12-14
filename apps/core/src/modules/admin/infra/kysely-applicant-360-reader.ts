@@ -27,6 +27,9 @@ export class KyselyApplicant360Reader implements Applicant360ReadPort {
         'preferred_language',
         'preferred_channel',
         'profile_version',
+        'minor_notice_ack_at',
+        'minor_notice_copy_sha256',
+        'telegram_linked_at',
         'created_at',
       ])
       .where('id', '=', applicantId)
@@ -109,6 +112,9 @@ export class KyselyApplicant360Reader implements Applicant360ReadPort {
         preferredLanguage: a.preferred_language,
         preferredChannel: a.preferred_channel,
         profileVersion: a.profile_version,
+        minorNoticeAckAt: a.minor_notice_ack_at,
+        minorNoticeCopySha256: a.minor_notice_copy_sha256,
+        telegramLinked: a.telegram_linked_at !== null,
         createdAt: a.created_at,
       },
       applications: apps.map((x) => ({

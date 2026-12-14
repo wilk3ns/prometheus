@@ -142,6 +142,9 @@ export class Applicant360Service {
           preferred_language: facts.profile.preferredLanguage,
           preferred_channel: facts.profile.preferredChannel,
           profile_version: facts.profile.profileVersion,
+          minor_notice_ack_at: facts.profile.minorNoticeAckAt?.toISOString() ?? null,
+          minor_notice_copy_sha256: facts.profile.minorNoticeCopySha256,
+          telegram_linked: facts.profile.telegramLinked,
           created_at: facts.profile.createdAt.toISOString(),
         },
         applications: facts.applications.map((a) => ({

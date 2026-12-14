@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { adminCleanupTx, adminSql } from '@prometheus/db/testing';
+import type { AdminRole } from '@prometheus/contracts';
 import { openRouteHarness, type RouteHarness } from './support/admin-route-it.js';
 import { itEmailHmac } from './support/ops-api-it.js';
 
@@ -42,12 +43,16 @@ describe('[T7-M-0.2b] back-office directory reads', () => {
     await h?.close();
   });
 
-  describe('GET /applicants', () => {
+  /** R7 H-2: the search term travels in a POST body (a URL is logged); the GET list takes none. */
+  const find = (role: AdminRole, query: string, extra: Record<string, unknown> = {}) =>
+    h.post(role, `${base}/applicants/search`, { q: query, ...extra });
+
+  describe('GET /applicants and POST /applicants/search', () => {
     it('lists MASKED identities, finds them by id, by the EXACT e-mail and by a name PREFIX, filters by status, pages by keyset; the audit row holds the query KIND, the count and a keyed digest, never the text', async () => {
       const a = student(`${tag} Elvin`, `elvin.${tag}@example.test`);
       const b = student(`${tag} Leyla`, `leyla.${tag}@example.test`, 'ACTIVE_APPLICANT');
       const c = student(`${tag} Murad`, `murad.${tag}@example.test`);
-      const byId = await h.get('STUDENT_SUPPORT', `${base}/applicants?q=${a}`);
+      const byId = await find('STUDENT_SUPPORT', a);
       expect(byId.status, JSON.stringify(byId.body)).toBe(200);
       const [one] = byId.body['applicants'] as Record<string, unknown>[];
       expect(one).toMatchObject({
@@ -61,35 +66,26 @@ describe('[T7-M-0.2b] back-office directory reads', () => {
       expect(JSON.stringify(byId.body)).not.toContain(`elvin.${tag}`);
       expect(JSON.stringify(byId.body)).not.toContain('Elvin');
       // the exact address finds exactly its owner (case and surrounding blanks are not part of the address)
-      const byMail = await h.get(
-        'STUDENT_SUPPORT',
-        `${base}/applicants?q=${encodeURIComponent(` ELVIN.${tag}@Example.test `)}`,
-      );
+      const byMail = await find('STUDENT_SUPPORT', ` ELVIN.${tag}@Example.test `);
       expect((byMail.body['applicants'] as { applicant_id: string }[]).map((x) => x.applicant_id)).toEqual([
         a,
       ]);
-      const byText = await h.get('OPS_MANAGER', `${base}/applicants?q=${tag}&limit=2`);
+      const byText = await find('OPS_MANAGER', tag, { limit: 2 });
       const page1 = byText.body['applicants'] as { applicant_id: string }[];
       expect(page1).toHaveLength(2);
       expect(typeof byText.body['next_cursor']).toBe('string');
-      const page2 = await h.get(
-        'OPS_MANAGER',
-        `${base}/applicants?q=${tag}&limit=2&cursor=${String(byText.body['next_cursor'])}`,
-      );
+      const page2 = await find('OPS_MANAGER', tag, { limit: 2, cursor: String(byText.body['next_cursor']) });
       const ids = [...page1, ...(page2.body['applicants'] as { applicant_id: string }[])].map(
         (x) => x.applicant_id,
       );
       expect(new Set(ids)).toEqual(new Set([a, b, c]));
       expect(page2.body['next_cursor']).toBeNull();
-      const active = await h.get('OPS_MANAGER', `${base}/applicants?q=${tag}&status=ACTIVE_APPLICANT`);
+      const active = await find('OPS_MANAGER', tag, { status: 'ACTIVE_APPLICANT' });
       expect((active.body['applicants'] as { applicant_id: string }[]).map((x) => x.applicant_id)).toEqual([
         b,
       ]);
       // a LIKE metacharacter is a character, not a wildcard
-      expect(
-        ((await h.get('OPS_MANAGER', `${base}/applicants?q=${tag}%25%25%25`)).body['applicants'] as unknown[])
-          .length,
-      ).toBe(0);
+      expect(((await find('OPS_MANAGER', `${tag}%%%`)).body['applicants'] as unknown[]).length).toBe(0);
       const audit = auditRows('APPLICANT_DIRECTORY_SEARCHED');
       for (const kind of ['ID', 'EMAIL', 'NAME_PREFIX']) expect(audit).toContain(`"query_kind": "${kind}"`);
       expect(audit).toMatch(/"query_sha256": "[0-9a-f]{64}"/);
@@ -101,8 +97,7 @@ describe('[T7-M-0.2b] back-office directory reads', () => {
     it('[R1 MEDIUM] the letter-by-letter oracle is gone: a fragment from the MIDDLE of a name or an address finds nothing, a partial address finds nothing, a prefix under 3 characters is 400; the old substring reading is the control', async () => {
       const mid = `zq${randomUUID().slice(0, 6)}`;
       const owner = student(`Prefix${mid} Rzayev`, `local.${mid}@example.test`);
-      const get = (query: string) =>
-        h.get('OPS_MANAGER', `${base}/applicants?q=${encodeURIComponent(query)}`);
+      const get = (query: string) => find('OPS_MANAGER', query);
       const idsOf = (res: { body: Record<string, unknown> }) =>
         (res.body['applicants'] as { applicant_id: string }[]).map((x) => x.applicant_id);
       // a fragment of the middle of the name / the address: nothing (the infix `%q%` of the old reader found the owner for each of these)
@@ -121,22 +116,38 @@ describe('[T7-M-0.2b] back-office directory reads', () => {
     it('[R1 MEDIUM] a search page is capped at 25 rows whatever limit asks for; an id or the empty list keep their own page size', async () => {
       const stem = `cap${randomUUID().slice(0, 6)}`;
       for (let i = 0; i < 27; i += 1) student(`${stem} N${i}`, `n${i}.${stem}@example.test`);
-      const res = await h.get('OPS_MANAGER', `${base}/applicants?q=${stem}&limit=100`);
+      const res = await find('OPS_MANAGER', stem, { limit: 100 });
       expect((res.body['applicants'] as unknown[]).length).toBe(25);
       expect(typeof res.body['next_cursor']).toBe('string');
     });
 
     it('CONTROLS: a short query, an unknown parameter, a forged cursor and an over-large page are 400; FINANCE_ANALYST and WIKI_EDITOR are 403; no session is 401', async () => {
       for (const bad of [
-        'q=ab',
-        'q=abc&surprise=1',
-        'cursor=not-a-cursor-at-all',
-        'limit=500',
-        'status=lower',
+        { q: 'ab' },
+        { q: 'abc', surprise: 1 },
+        { q: 'abc', cursor: 'not-a-cursor-at-all' },
+        { q: 'abc', limit: 500 },
+        { q: 'abc', status: 'lower' },
       ])
-        expect((await h.get('OPS_MANAGER', `${base}/applicants?${bad}`)).status, bad).toBe(400);
-      for (const role of ['FINANCE_ANALYST', 'WIKI_EDITOR'] as const)
+        expect(
+          (await h.post('OPS_MANAGER', `${base}/applicants/search`, bad)).status,
+          JSON.stringify(bad),
+        ).toBe(400);
+      // R7 H-2 control: the GET list accepts NO search term (a name or e-mail in a URL is logged), an unknown parameter is 400
+      expect((await h.get('OPS_MANAGER', `${base}/applicants?q=abcdef`)).status).toBe(400);
+      expect((await h.get('OPS_MANAGER', `${base}/applicants?limit=500`)).status).toBe(400);
+      expect((await h.get('OPS_MANAGER', `${base}/applicants?status=lower`)).status).toBe(400);
+      expect((await h.get('OPS_MANAGER', `${base}/applicants?limit=2`)).status).toBe(200);
+      expect((await h.post('STUDENT_SUPPORT', `${base}/applicants/search`, { q: 'abcdef' })).status).toBe(
+        200,
+      );
+      expect(
+        (await h.it$.request('POST', `${base}/applicants/search`, { body: { q: 'abcdef' } })).status,
+      ).toBe(401);
+      for (const role of ['FINANCE_ANALYST', 'WIKI_EDITOR'] as const) {
         expect((await h.get(role, `${base}/applicants`)).status, role).toBe(403);
+        expect((await h.post(role, `${base}/applicants/search`, { q: 'abcdef' })).status, role).toBe(403);
+      }
       expect((await h.it$.request('GET', `${base}/applicants`)).status).toBe(401);
     });
   });
@@ -203,6 +214,48 @@ describe('[T7-M-0.2b] back-office directory reads', () => {
       for (const role of ['STUDENT_SUPPORT', 'WIKI_EDITOR'] as const)
         expect((await h.get(role, `${base}/promos`)).status, role).toBe(403);
       expect((await h.get('OPS_MANAGER', `${base}/promos?limit=0`)).status).toBe(400);
+    });
+  });
+
+  describe('GET /orders [C-12]', () => {
+    it('finds an order by id, by reference, by applicant and by status, with its items; one selector only; the PII columns are never on the wire; Student Support is 403; the audit row holds the kind and the count', async () => {
+      const a = student(`${tag} Order`, `order.${tag}@example.test`);
+      const id = randomUUID();
+      q(
+        `INSERT INTO commerce."order" (id, order_ref, applicant_id, season_code, catalog_used, priced_inputs_json, priced_sha256, status, tax_jurisdiction,
+            az_vat_regime, list_subtotal_eur_cents, gross_eur_cents, net_eur_cents, payment_window_expires_at, payer_email, guardian_name, guardian_email)
+         VALUES ('${id}', 'PRM-C12-' || upper(substr(md5('${id}'), 1, 8)), '${a}', 'S2027', 'OPTION_C_VAT_INCLUSIVE', '{}'::jsonb, repeat('b', 64), 'PENDING_PAYMENT', 'AZ',
+                 'POST_STS_INCLUSIVE', 9900, 9900, 9900, now() + interval '1 hour', 'payer.${tag}@example.test', 'Guardian ${tag}', 'guardian.${tag}@example.test')`,
+      );
+      const ref = q(`SELECT order_ref FROM commerce."order" WHERE id = '${id}'`);
+      const byId = await h.get('FINANCE_ANALYST', `${base}/orders?id=${id}`);
+      expect(byId.status, JSON.stringify(byId.body)).toBe(200);
+      const [one] = byId.body['orders'] as Record<string, unknown>[];
+      expect(one).toMatchObject({
+        id,
+        order_ref: ref,
+        applicant_id: a,
+        status: 'PENDING_PAYMENT',
+        gross_eur_cents: 9900,
+        has_payment_intent: false,
+        items: [],
+      });
+      expect(JSON.stringify(byId.body)).not.toContain(tag); // no payer e-mail, no guardian name or e-mail
+      for (const url of [`ref=${ref}`, `applicant_id=${a}`, 'status=PENDING_PAYMENT&limit=100']) {
+        const r = await h.get('OPS_MANAGER', `${base}/orders?${url}`);
+        expect(r.status, url).toBe(200);
+        expect((r.body['orders'] as { id: string }[]).map((o) => o.id)).toContain(id);
+      }
+      // controls: no selector, two selectors, a malformed id and the wrong role are refused
+      expect((await h.get('FINANCE_ANALYST', `${base}/orders`)).status).toBe(400);
+      expect((await h.get('FINANCE_ANALYST', `${base}/orders?id=${id}&ref=${ref}`)).status).toBe(400);
+      expect((await h.get('FINANCE_ANALYST', `${base}/orders?id=nope`)).status).toBe(400);
+      expect((await h.get('STUDENT_SUPPORT', `${base}/orders?id=${id}`)).status).toBe(403);
+      expect((await h.get('FINANCE_ANALYST', `${base}/orders?id=${randomUUID()}`)).body['orders']).toEqual(
+        [],
+      );
+      expect(auditRows('ORDERS_LIST')).not.toContain(tag);
+      q(`DELETE FROM commerce."order" WHERE id = '${id}'`);
     });
   });
 

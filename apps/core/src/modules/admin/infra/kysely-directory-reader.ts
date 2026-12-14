@@ -5,6 +5,8 @@ import type {
   ApplicantListRow,
   DirectoryReadPort,
   PromoListRow,
+  OrderRow,
+  OrderSearch,
   SettlementListRow,
   SettlementListScope,
 } from '../app/directory-ports.js';
@@ -87,6 +89,95 @@ export class KyselyDirectoryReader implements DirectoryReadPort {
       active: r.active,
       createdAt: r.created_at,
       paidUses: r.paid_uses,
+    }));
+  }
+
+  async orders(tx: TxScope, search: OrderSearch, limit: number): Promise<readonly OrderRow[]> {
+    const id = search.kind === 'ID' ? search.id : null;
+    const ref = search.kind === 'REF' ? search.ref : null;
+    const applicant = search.kind === 'APPLICANT' ? search.applicantId : null;
+    const status = search.kind === 'STATUS' ? search.status : null;
+    const { rows } = await sql<{
+      id: string;
+      order_ref: string;
+      applicant_id: string | null;
+      status: string;
+      order_kind: string;
+      paid_by_role: string | null;
+      catalog_used: string;
+      promo_code: string | null;
+      list_subtotal_eur_cents: string;
+      promo_discount_eur_cents: string;
+      gross_eur_cents: string;
+      vat_eur_cents: string;
+      net_eur_cents: string;
+      has_intent: boolean;
+      close_reason: string | null;
+      created_at: Date;
+      paid_at: Date | null;
+      closed_at: Date | null;
+      payment_window_expires_at: Date;
+      items: ReadonlyArray<{
+        id: string;
+        program_id: string;
+        admission_season: string;
+        pricing_tier_code: string;
+        unit_price_eur_cents: string;
+        discount_eur_cents: string;
+        effective_cash_eur_cents: string;
+        refunded_eur_cents: string;
+        entitled_value_eur_cents: string;
+        item_status: string;
+      }>;
+    }>`
+      SELECT o.id, o.order_ref, o.applicant_id, o.status, o.order_kind, o.paid_by_role, o.catalog_used, o.promo_code,
+             o.list_subtotal_eur_cents, o.promo_discount_eur_cents, o.gross_eur_cents, o.vat_eur_cents, o.net_eur_cents,
+             (o.provider_payment_intent_id IS NOT NULL) AS has_intent, o.close_reason, o.created_at, o.paid_at, o.closed_at, o.payment_window_expires_at,
+             coalesce((SELECT json_agg(json_build_object(
+                         'id', i.id, 'program_id', i.program_id, 'admission_season', i.admission_season, 'pricing_tier_code', i.pricing_tier_code,
+                         'unit_price_eur_cents', i.unit_price_eur_cents, 'discount_eur_cents', i.discount_eur_cents,
+                         'effective_cash_eur_cents', i.effective_cash_eur_cents, 'refunded_eur_cents', i.refunded_eur_cents,
+                         'entitled_value_eur_cents', i.entitled_value_eur_cents, 'item_status', i.item_status) ORDER BY i.created_at, i.id)
+                         FROM commerce.order_item i WHERE i.order_id = o.id), '[]'::json) AS items
+        FROM commerce."order" o
+       WHERE (${id}::uuid IS NULL OR o.id = ${id}::uuid)
+         AND (${ref}::text IS NULL OR o.order_ref = ${ref}::text)
+         AND (${applicant}::uuid IS NULL OR o.applicant_id = ${applicant}::uuid)
+         AND (${status}::text IS NULL OR o.status = ${status}::text)
+       ORDER BY o.created_at DESC, o.id
+       LIMIT ${limit}`.execute(toKysely(tx));
+    return rows.map((r) => ({
+      id: r.id,
+      orderRef: r.order_ref,
+      applicantId: r.applicant_id,
+      status: r.status,
+      orderKind: r.order_kind,
+      paidByRole: r.paid_by_role,
+      catalogUsed: r.catalog_used,
+      promoCode: r.promo_code,
+      listSubtotalEurCents: Number(r.list_subtotal_eur_cents),
+      promoDiscountEurCents: Number(r.promo_discount_eur_cents),
+      grossEurCents: Number(r.gross_eur_cents),
+      vatEurCents: Number(r.vat_eur_cents),
+      netEurCents: Number(r.net_eur_cents),
+      hasPaymentIntent: r.has_intent,
+      closeReason: r.close_reason,
+      createdAt: r.created_at,
+      paidAt: r.paid_at,
+      closedAt: r.closed_at,
+      paymentWindowExpiresAt: r.payment_window_expires_at,
+      items: r.items.map((i) => ({
+        id: i.id,
+        programId: i.program_id,
+        admissionSeason: i.admission_season,
+        pricingTierCode: i.pricing_tier_code,
+        unitPriceEurCents: Number(i.unit_price_eur_cents),
+        discountEurCents: Number(i.discount_eur_cents),
+        effectiveCashEurCents: Number(i.effective_cash_eur_cents),
+        refundedEurCents: Number(i.refunded_eur_cents),
+        entitledValueEurCents: Number(i.entitled_value_eur_cents),
+        itemStatus: i.item_status,
+      })),
     }));
   }
 

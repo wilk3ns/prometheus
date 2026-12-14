@@ -237,6 +237,11 @@ describe('[T6-M-C1] ops-api', () => {
     // ENG-T7 M-0.2b: the directory reads (the node of a ghost key is 404 for every role the gate lets through)
     APPLICANTS_LIST: readProbe(200),
     PROMOS_LIST: readProbe(200),
+    ORDERS_LIST: readProbe(400),
+    APPLICANTS_SEARCH: {
+      call: (_a, token, path) => it$.request('POST', path, { token, body: { q: 'zzzz-no-such-name' } }),
+      ok: () => 200,
+    },
     SETTLEMENT_OBLIGATIONS_LIST: readProbe(200),
     FLAGS_LIST: readProbe(200),
     WIKI_NODES_LIST: readProbe(200),

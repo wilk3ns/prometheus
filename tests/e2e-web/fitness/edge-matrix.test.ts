@@ -110,6 +110,21 @@ describe('CSP matrix (ADR-S-T7-09)', () => {
       );
   });
 
+  it('[H-2] the log redaction drops the whole QUERY STRING of a back-office URI and leaves a path without a query as it is', () => {
+    const re = new RegExp(LOG_REDACT.pattern);
+    expect(
+      '/api/v1/admin/applicants?q=ada%40example.com&status=ACTIVE'.replace(re, LOG_REDACT.replacement),
+    ).toBe('/api/v1/admin/applicants?[REDACTED]');
+    expect('/api/v1/admin/orders?ref=PRM-1'.replace(re, LOG_REDACT.replacement)).toBe(
+      '/api/v1/admin/orders?[REDACTED]',
+    );
+    // controls: a query-less admin path and a public path are not touched
+    expect('/api/v1/admin/me'.replace(re, LOG_REDACT.replacement)).toBe('/api/v1/admin/me');
+    expect('/api/v1/applications?x=1'.replace(re, LOG_REDACT.replacement)).toBe('/api/v1/applications?x=1');
+    // the renderer writes the same pattern into every site's log filter
+    expect(renderCaddyfile({ profile: 'local' })).toContain('(?:/api/v1/admin/');
+  });
+
   it('[ADR-S-T7-24] the app. CSP carries exactly ONE residency set, and no jsdelivr / cdn. origin in either profile or region', () => {
     const base = { blobOrigin: 'https://blob.example.eu' };
     const global = cspFor('app', 'prod', { ...base, voiceRegion: 'GLOBAL' });
@@ -191,7 +206,9 @@ describe('rendered sites: isolation of the four origins (ADR-S-T7-10, -03)', () 
 
   it('every access log is redacted before it is written', () => {
     const file = renderCaddyfile({ profile: 'local' });
-    expect(file).toContain('request>uri regexp "^(/p/|/api/v1/public/unsubscribe/).*" "$1[REDACTED]"');
+    expect(file).toContain(
+      'request>uri regexp "^((?:/p/|/api/v1/public/unsubscribe/)|(?:/api/v1/admin/[^?]*[?])).*" "$1[REDACTED]"',
+    );
     for (const field of [
       'request>headers>Referer',
       'request>headers>Cookie',

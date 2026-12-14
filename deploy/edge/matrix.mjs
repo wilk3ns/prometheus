@@ -302,10 +302,14 @@ export const hostOf = (origin, profile) =>
   MATRIX[origin].subdomain === '' ? DOMAIN[profile] : `${MATRIX[origin].subdomain}.${DOMAIN[profile]}`;
 
 /**
- * The bytes that must never reach an access log: parent tokens in `/p/<token>` and mailbox tokens in `/public/unsubscribe/<token>`.
- * One regexp, applied to the logged request URI by the renderer.
+ * The bytes that must never reach an access log: parent tokens in `/p/<token>` and mailbox tokens in `/public/unsubscribe/<token>`, and the whole QUERY STRING of a back-office
+ * request (`/api/v1/admin/...?<query>`: a search term is a person; the back-office sends none in a URL, this is defence in depth for the day one does). One regexp, applied to the
+ * logged request URI by the renderer: the first group is what stays, everything after it is replaced.
  */
-export const LOG_REDACT = { pattern: '^(/p/|/api/v1/public/unsubscribe/).*', replacement: '$1[REDACTED]' };
+export const LOG_REDACT = {
+  pattern: '^((?:/p/|/api/v1/public/unsubscribe/)|(?:/api/v1/admin/[^?]*[?])).*',
+  replacement: '$1[REDACTED]',
+};
 
 /**
  * ADR-S-T7-22 localized entry: the bare apex `/` is answered by the EDGE with a 302 to `/az/`, `/ru/` or `/en/`; every other URL is never redirected (the URL locale is the state).
