@@ -12,7 +12,7 @@ import { assertOpsAdminSealedIn, connectAs, type Database } from '@prometheus/db
 import { createUuidV7Generator, systemClock, type ClockPort } from '@prometheus/kernel';
 import type { CoreAdapters } from './composition/adapters.js';
 import { wireApps } from './composition/apps.js';
-import { KyselyPurchaseHolds } from './modules/commerce/index.js';
+import { KyselyPurchaseHolds, KyselyTierListPrices } from './modules/commerce/index.js';
 import { wireCommerce, type CommerceWiring } from './composition/commerce.js';
 import { wireMsg, type MsgWiring } from './composition/msg.js';
 import { wireOps } from './composition/ops.js';
@@ -467,11 +467,13 @@ export async function openCoreRuntime(
   // a DBOS queue is a row in the system database: it exists only once DBOS has launched
   await vault.prepare();
 
+  const publicWiki = new PublicWikiService(new CachedCatalogueReader(new KyselyPublicWikiReader(db), clock));
+
   return {
     db,
     matching,
     programs: catalog,
-    publicWiki: new PublicWikiService(new CachedCatalogueReader(new KyselyPublicWikiReader(db), clock)),
+    publicWiki,
     publicReadThrottle: publicReadThrottle({
       rateLimit: adapters.rateLimit,
       ipRef: (ip) => crypto.opaqueRef('public-read-ip', ip),
@@ -489,6 +491,7 @@ export async function openCoreRuntime(
     matches: new PersistedMatchesService(
       new KyselyPersistedMatches(db),
       new KyselyPurchaseHolds(db),
+      { prices: new KyselyTierListPrices(db, config.commerce.catalog), sources: publicWiki, clock },
       telemetry.serverEvents,
     ),
     tokens,

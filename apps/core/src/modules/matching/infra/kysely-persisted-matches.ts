@@ -1,4 +1,4 @@
-import type { FitTier, ProgramMatch } from '@prometheus/contracts';
+import { MatchProfileSummary, type FitTier, type ProgramMatch } from '@prometheus/contracts';
 import type { Database, DB } from '@prometheus/db';
 import type { IdGen } from '@prometheus/kernel';
 import { sql, type Transaction } from 'kysely';
@@ -143,6 +143,49 @@ export class KyselyPersistedMatches implements PersistedMatchesPort {
       tuitionAnnualEur: r.tuition_annual_eur,
       appWindowCloseAt: r.app_window_close_at.toISOString(),
     }));
+  }
+
+  async profileSummary(applicantId: string): Promise<MatchProfileSummary | undefined> {
+    const r = await this.db
+      .selectFrom('intake.academic_profile')
+      .select([
+        'profile_version',
+        'diploma_type',
+        'years_of_schooling',
+        'diploma_status',
+        'expected_diploma_month',
+        'gpa_normalized_100',
+        'target_degree',
+        'target_season',
+        'target_fields_json',
+        'preferred_countries_json',
+        'instruction_languages_json',
+        'annual_budget_eur',
+        'open_to_scholarships',
+        'exams_json',
+        'unstructured_preferences_json',
+      ])
+      .where('applicant_id', '=', applicantId)
+      .executeTakeFirst();
+    if (r === undefined) return undefined;
+    // every column is read through the contract, so a stored value outside it never reaches the wire
+    return MatchProfileSummary.parse({
+      profile_version: r.profile_version,
+      diploma_type: r.diploma_type,
+      years_of_schooling: r.years_of_schooling,
+      diploma_status: r.diploma_status,
+      expected_diploma_month: r.expected_diploma_month,
+      gpa_normalized_100: Number(r.gpa_normalized_100),
+      target_degree: r.target_degree,
+      target_season: r.target_season,
+      target_fields: r.target_fields_json,
+      preferred_countries: r.preferred_countries_json,
+      instruction_languages: r.instruction_languages_json,
+      annual_budget_eur: r.annual_budget_eur,
+      open_to_scholarships: r.open_to_scholarships,
+      exams: r.exams_json,
+      unstructured_preferences: r.unstructured_preferences_json,
+    });
   }
 
   async programOf(

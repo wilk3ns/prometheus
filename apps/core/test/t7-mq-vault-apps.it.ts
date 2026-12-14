@@ -208,6 +208,37 @@ describe('[T7-M-Q][A/B/D] Art. 9 consent evidence, the applications read, the va
       ).toEqual([]);
       expect((await v.api(other, 'GET', `/applications/${app.id}`)).status).toBe(404);
     });
+
+    it("[R1b N-Z] a health slot shared by two applications is judged over EVERY line of the slot, by the read and by the upload gate alike: mixed phases are HEALTH (consent asked), all ON_ARRIVAL is IN_PERSON (refused); control: judged over one application's lines the two would disagree", async () => {
+      const { s, app } = await owner('mq-nz');
+      const second = await h.runtime.db
+        .selectFrom('apps.application')
+        .selectAll()
+        .where('applicant_id', '=', s.applicantId)
+        .where('program_id', '=', cat.t2.program_id)
+        .executeTakeFirstOrThrow();
+      const slot = await v.addSlot(s.applicantId, app.id, 'MEDICAL_CERTIFICATE', false, 'SUBMISSION');
+      expect(await v.addSlot(s.applicantId, second.id, 'MEDICAL_CERTIFICATE', false, 'ON_ARRIVAL')).toBe(
+        slot,
+      );
+      const handlingOf = async (appId: string): Promise<string | undefined> => {
+        const res = await v.api(s, 'GET', '/applications');
+        expect(res.status, JSON.stringify(res.body)).toBe(200);
+        return ApplicationsResponse.parse(res.body)
+          .applications.find((x) => x.id === appId)
+          ?.checklist.find((l) => l.requirement_code === 'MEDICAL_CERTIFICATE')?.handling;
+      };
+      // mixed phases: the second application's line alone is ON_ARRIVAL (a one-application read would say IN_PERSON), the slot is not in-person-only
+      expect(await handlingOf(app.id)).toBe('HEALTH');
+      expect(await handlingOf(second.id)).toBe('HEALTH');
+      const ask = await uploadUrl(s, slot);
+      expect([ask.status, ask.body['code']]).toEqual([422, 'ART9_CONSENT_REQUIRED']);
+      // every line ON_ARRIVAL: both reads agree with the gate
+      adminSql(`UPDATE apps.checklist_item SET phase = 'ON_ARRIVAL' WHERE slot_group_id = '${slot}'`);
+      expect(await handlingOf(app.id)).toBe('IN_PERSON');
+      expect(await handlingOf(second.id)).toBe('IN_PERSON');
+      expect((await uploadUrl(s, slot, { art9_consent: art9Consent('en') })).status).toBe(409);
+    });
   });
 
   describe('6b: mark-submitted records the legal checkbox', () => {

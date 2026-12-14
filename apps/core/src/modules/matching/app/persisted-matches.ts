@@ -1,5 +1,15 @@
-import { ApiError, type FitTier, type MatchFlag, type ProgramMatch } from '@prometheus/contracts';
+import {
+  ApiError,
+  checkoutLockOf,
+  MatchDetailResponse,
+  type MatchProfileSummary,
+  type FitTier,
+  type MatchFlag,
+  type ProgramMatch,
+} from '@prometheus/contracts';
 import type { ServerEventPort } from '@prometheus/infra-ports';
+import type { ClockPort } from '@prometheus/kernel';
+import type { ListPricePort, ProgramSourcesPort } from './ports.js';
 
 /**
  * Persisted matches (ENG-T3 §5). A `ProgramMatch` from the $0 engine maps onto one `eligibility_match` row:
@@ -66,7 +76,16 @@ export interface PurchaseStatePort {
 
 const holdKey = (programId: string, admissionSeason: string): string => `${programId}|${admissionSeason}`;
 
+/** The reads one match's list row needs beyond the match itself (ENG-T7 M-0.G2); commerce and the public wiki answer through structural ports. */
+export interface MatchReadDeps {
+  readonly prices: ListPricePort;
+  readonly sources: ProgramSourcesPort;
+  readonly clock: ClockPort;
+}
+
 export interface PersistedMatchesPort {
+  /** The applicant's confirmed profile as the matches strip shows it (undefined before intake completes). */
+  profileSummary(applicantId: string): Promise<MatchProfileSummary | undefined>;
   latestProfileVersion(applicantId: string): Promise<number | undefined>;
   list(applicantId: string, profileVersion: number, filter: MatchListFilter): Promise<PersistedMatchView[]>;
   setShortlisted(applicantId: string, matchId: string, on: boolean): Promise<boolean>;
@@ -82,6 +101,7 @@ export class PersistedMatchesService {
   constructor(
     private readonly port: PersistedMatchesPort,
     private readonly purchases: PurchaseStatePort,
+    private readonly reads: MatchReadDeps,
     private readonly events?: ServerEventPort,
   ) {}
 
@@ -90,6 +110,8 @@ export class PersistedMatchesService {
     if (version === undefined) throw new ApiError('NOT_FOUND', 'intake not completed yet');
     const rows = await this.port.list(applicantId, version, filter);
     const held = await this.heldMap(applicantId);
+    const tierPrices = await this.reads.prices.tierPrices();
+    const now = this.reads.clock.now();
     return {
       profile_version: version,
       matches: rows.map((r) => {
@@ -118,9 +140,26 @@ export class PersistedMatchesService {
           purchase_state: hold?.state ?? ('NONE' as const),
           purchase_order_id: hold?.orderId ?? null,
           cart_eligible: hold?.state !== 'PURCHASED',
+          unit_list_price_eur_cents: tierPrices[r.pricingTierCode] ?? null,
+          checkout_lock: checkoutLockOf(new Date(r.appWindowCloseAt), now),
         };
       }),
     };
+  }
+
+  /** The sources behind one of the applicant's matches (ENG-T7 M-0.G2); a foreign, unknown or no-longer-servable match is NOT_FOUND, indistinguishably. */
+  async detail(applicantId: string, matchId: string) {
+    const program = await this.port.programOf(applicantId, matchId);
+    if (program === undefined) throw new ApiError('NOT_FOUND');
+    const sources = await this.reads.sources.programSeason(program.programId, program.admissionSeason);
+    if (sources === undefined) throw new ApiError('NOT_FOUND');
+    return MatchDetailResponse.parse({ match_id: matchId, ...sources });
+  }
+
+  async profileSummary(applicantId: string) {
+    const summary = await this.port.profileSummary(applicantId);
+    if (summary === undefined) throw new ApiError('NOT_FOUND', 'intake not completed yet');
+    return summary;
   }
 
   /** One hold per programme + season; a purchase is the stronger fact. */

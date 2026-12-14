@@ -1,4 +1,9 @@
-import type { OrderStatus, PricingTier } from '@prometheus/contracts';
+import {
+  checkoutLockOf,
+  DEADLINE_BUFFER_MS,
+  type OrderStatus,
+  type PricingTier,
+} from '@prometheus/contracts';
 import { isEu27 } from '@prometheus/kernel';
 
 /**
@@ -8,8 +13,8 @@ import { isEu27 } from '@prometheus/kernel';
 export const SELLABLE_COUNTRIES: readonly string[] = ['IT', 'DE', 'PL', 'HU', 'TR'];
 export const SELLABLE_DEGREES: readonly string[] = ['BACHELOR', 'MASTER'];
 export const SELLABLE_DEPTHS: readonly string[] = ['BASELINE', 'DEEP_VERIFIED'];
-/** `app_window_close_at` must be more than 72 h away (ENG-T4 §3.1 DEADLINE_BUFFER). */
-export const DEADLINE_BUFFER_MS = 72 * 3_600_000;
+/** `app_window_close_at` must be more than 72 h away (ENG-T4 §3.1 DEADLINE_BUFFER); defined once in the contracts, where the match list's `checkout_lock` reads it too. */
+export { DEADLINE_BUFFER_MS };
 export const QUOTE_TTL_MS = 15 * 60_000;
 export const STUDENT_PAYMENT_WINDOW_MS = 3_600_000;
 export const PARENT_LINK_TTL_MS = 24 * 3_600_000;
@@ -56,7 +61,7 @@ export function checkCartItem(facts: CatalogFacts | undefined, nowUtc: Date): Ca
   ) {
     return 'OUT_OF_CATALOG';
   }
-  return facts.appWindowCloseAt.getTime() > nowUtc.getTime() + DEADLINE_BUFFER_MS ? 'OK' : 'DEADLINE_BUFFER';
+  return checkoutLockOf(facts.appWindowCloseAt, nowUtc) ?? 'OK';
 }
 
 export function isPricingTier(v: string): v is PricingTier {

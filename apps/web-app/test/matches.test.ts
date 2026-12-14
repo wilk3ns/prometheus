@@ -48,6 +48,8 @@ const row = (id: string) => ({
   purchase_state: 'NONE' as const,
   purchase_order_id: null,
   cart_eligible: true,
+  unit_list_price_eur_cents: 7200,
+  checkout_lock: null,
 });
 
 describe('matches API (server-authoritative)', () => {

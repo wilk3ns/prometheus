@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { type PublicCitation, PublicProgramSeason } from './public-wiki.js';
 import { AdmissionSeason, DegreeLevel, DiplomaType, ExamType, Iso2, IsoDate } from './wiki.js';
 
 /** ENG-T2 §5.1 applicant input to the $0 deterministic matcher. */
@@ -158,11 +159,67 @@ export const PersistedMatch = z.strictObject({
   purchase_state: PurchaseState,
   purchase_order_id: z.uuid().nullable(),
   cart_eligible: z.boolean(),
+  /** ENG-T7 M-0.G2: the catalogue tier's LIST price of one application, EUR cents, from the price set in force (null only for a tier this build does not price). A discount (bundle, campaign) is the cart quote's line, never this field. */
+  unit_list_price_eur_cents: z.int().nullable(),
+  /** ENG-T7 M-0.G2: `DEADLINE_BUFFER` when the programme closes within 72 h (the cart refuses it as OUT_OF_CATALOG-adjacent `DEADLINE_BUFFER`); null when checkout is open for it. */
+  checkout_lock: z.enum(['DEADLINE_BUFFER']).nullable(),
 });
 export type PersistedMatch = z.infer<typeof PersistedMatch>;
+
+/** `app_window_close_at` must be more than 72 h away for a programme to be bought (ENG-T4 §3.1 DEADLINE_BUFFER); the one definition the cart refusal and the match list's `checkout_lock` share. */
+export const DEADLINE_BUFFER_MS = 72 * 3_600_000;
+
+/** `DEADLINE_BUFFER` when the window closes within the buffer (or has closed), else null. */
+export function checkoutLockOf(appWindowCloseAt: Date, nowUtc: Date): 'DEADLINE_BUFFER' | null {
+  return appWindowCloseAt.getTime() > nowUtc.getTime() + DEADLINE_BUFFER_MS ? null : 'DEADLINE_BUFFER';
+}
 
 export const PersistedMatchesResponse = z.strictObject({
   profile_version: z.int(),
   matches: z.array(PersistedMatch),
 });
 export type PersistedMatchesResponse = z.infer<typeof PersistedMatchesResponse>;
+
+/**
+ * ENG-T7 M-0.G2 `GET /api/v1/matches/:id` (owner only; a foreign or unknown id is 404): the sources behind one match. The programme and the season are the PUBLIC wiki's allow-listed view (official
+ * https URLs, the season spec, citations as field_path + official source_url + retrieved_at; never a quote, a snapshot id or a score).
+ */
+export const MatchDetailResponse = z.strictObject({
+  match_id: z.uuid(),
+  program: z.strictObject({
+    key: z.string(),
+    name_en: z.string(),
+    official_program_url: z.url({ protocol: /^https$/ }),
+  }),
+  university: z.strictObject({
+    key: z.string(),
+    name_en: z.string(),
+    official_domain: z.string(),
+  }),
+  season: PublicProgramSeason,
+});
+export type MatchDetailResponse = z.infer<typeof MatchDetailResponse>;
+export type MatchCitation = PublicCitation;
+
+/**
+ * ENG-T7 M-0.G2 `GET /api/v1/matches/profile-summary` (owner only): what the matches strip shows of the applicant's own confirmed profile. No date of birth, no household income, no identity: the
+ * fields the strip needs, as the confirmed profile stores them. `unstructured_preferences` is the applicant's own free text.
+ */
+export const MatchProfileSummary = z.strictObject({
+  profile_version: z.int(),
+  diploma_type: DiplomaType,
+  years_of_schooling: z.int(),
+  diploma_status: z.enum(['ISSUED', 'IN_PROGRESS']),
+  expected_diploma_month: z.string().nullable(),
+  gpa_normalized_100: z.number(),
+  target_degree: DegreeLevel,
+  target_season: z.string(),
+  target_fields: z.array(z.string()),
+  preferred_countries: z.array(z.string()),
+  instruction_languages: z.array(z.string()),
+  annual_budget_eur: z.int(),
+  open_to_scholarships: z.boolean(),
+  exams: z.array(ApplicantExam),
+  unstructured_preferences: z.array(z.string()),
+});
+export type MatchProfileSummary = z.infer<typeof MatchProfileSummary>;

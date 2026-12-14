@@ -15,6 +15,9 @@ export type {
   TriagePort,
   ProgramListing,
   ProgramListingPort,
+  ProgramSourcesPort,
+  ListPricePort,
+  MatchSources,
 } from './app/ports.js';
 export {
   evaluateL1,
@@ -41,6 +44,7 @@ export {
   type PurchaseStatePort,
   type PersistedMatchView,
   type MatchListFilter,
+  type MatchReadDeps,
 } from './app/persisted-matches.js';
 export {
   clearShortlistedIn,

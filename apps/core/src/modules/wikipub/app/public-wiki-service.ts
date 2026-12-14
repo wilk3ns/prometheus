@@ -3,6 +3,7 @@ import {
   PublicCountriesResponse,
   PublicProgramDetail,
   PublicProgramIndexResponse,
+  PublicProgramSeason,
   PublicUniversitiesResponse,
   PublicUniversityDetail,
 } from '@prometheus/contracts';
@@ -160,6 +161,28 @@ export class PublicWikiService {
       },
       seasons: specs.map(specView),
     });
+  }
+
+  /**
+   * One servable programme-season, by key: the public view of the programme, its university and that season's spec (ENG-T7 M-0.G2: the sources behind a student's match). `undefined` when the programme,
+   * its university or that season is not servable, exactly as the public routes treat it.
+   */
+  async programSeason(programId: string, season: string) {
+    const program = await this.reader.program(programId);
+    if (program === undefined) return undefined;
+    const spec = (await this.reader.specsOf(programId)).find((s) => s.season === season);
+    if (spec === undefined) return undefined;
+    const [university] = await this.reader.universities([program.universityId]);
+    if (university === undefined) return undefined;
+    return {
+      program: { key: program.id, name_en: program.nameEn, official_program_url: program.officialProgramUrl },
+      university: {
+        key: university.id,
+        name_en: university.nameEn,
+        official_domain: university.officialDomain,
+      },
+      season: PublicProgramSeason.parse(specView(spec)),
+    };
   }
 
   private universityListView(r: UniversityRow, slug: string) {
