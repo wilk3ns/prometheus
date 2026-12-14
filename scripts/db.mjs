@@ -70,6 +70,14 @@ function migrationsBefore(version) {
 }
 
 /**
+ * The 0033 down re-adds `commerce.order.founding_beta_applied`, and a column cannot be re-inserted in its old place: after it, the table dump lists the column last instead of where 0005 put it. Every down-versus-reference
+ * comparison therefore ignores that one column line (its constraints, index and trigger are still compared); a fresh up always puts it in its original place.
+ */
+function withoutFoundingBetaColumn(dump) {
+  return dump.replace(/^ {4}founding_beta_applied boolean DEFAULT false NOT NULL,?\n/gm, '');
+}
+
+/**
  * Schema-only dump via the postgres container's own pg_dump (matches the server major version; no host
  * client required). Privileges are kept on purpose: the GRANT/REVOKE set IS the role-isolation contract.
  */
@@ -718,10 +726,10 @@ function assertT7IntentConfirmation(db) {
     fail('app_core cannot read and write commerce.intent_confirmation');
 }
 
-/** T7 M-R2 R2 / 0032: the campaign table holds exactly the seed under its fixed id, one campaign is in force, the orders carry the frozen terms and the core may read but not write them. */
+/** T7 M-R2 R2+R4 / 0032+0033: the campaign table holds exactly the seed under its fixed id, one campaign is in force, the orders carry the frozen terms (and no longer the old founding-beta flag) and the core may read but not write them. */
 function assertT7Campaigns(db) {
   const fail = (msg) => {
-    throw new Error(`0032 assertion failed: ${msg}`);
+    throw new Error(`0032/0033 assertion failed: ${msg}`);
   };
   if (
     psql(
@@ -749,10 +757,19 @@ function assertT7Campaigns(db) {
   if (
     psql(
       db,
-      `SELECT count(*) FROM pg_constraint WHERE conname IN ('chk_order_campaign_pair', 'chk_order_campaign_pct', 'chk_order_campaign_bridge', 'ex_pc_one_at_a_time')`,
-    ) !== '4'
+      `SELECT count(*) FROM pg_constraint WHERE conname IN ('chk_order_campaign_pair', 'chk_order_campaign_pct', 'ex_pc_one_at_a_time')`,
+    ) !== '3'
   )
     fail('a campaign constraint is missing');
+  if (
+    psql(
+      db,
+      `SELECT (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'commerce' AND table_name = 'order' AND column_name = 'founding_beta_applied') || '/' || (SELECT count(*) FROM pg_constraint WHERE conname = 'chk_order_campaign_bridge') || '/' || (SELECT count(*) FROM pg_indexes WHERE indexname = 'idx_order_beta_active') || '/' || (SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_order_campaign_freeze' AND NOT tgisinternal)`,
+    ) !== '0/0/0/1'
+  )
+    fail(
+      'the old founding-beta flag, its bridge or its index is still there, or the order freeze trigger is missing',
+    );
 }
 
 /** T7 M-Q / 0030: the Art. 9 consent evidence kind and its two columns exist, a document consent names its upload (and no other kind does), and the ledger stays append-only. */
@@ -977,6 +994,7 @@ if (command === 'migrate' || command === 'reset-local') {
     const first = dumpSchema(scratch);
     // each of the newest migrations in turn: its down alone must leave EXACTLY the schema of the migrations before it (compared with a database migrated only that far)
     for (const [label, before, previous] of [
+      ['0033', '2026121800033', '0032'],
       ['0032', '2026121800032', '0031'],
       ['0031', '2026121800031', '0030'],
       ['0030', '2026121700030', '0029'],
@@ -1003,7 +1021,9 @@ if (command === 'migrate' || command === 'reset-local') {
         } finally {
           rmSync(dir, { recursive: true, force: true });
         }
-        if (dumpSchema(reference) !== dumpSchema(scratch))
+        if (
+          withoutFoundingBetaColumn(dumpSchema(reference)) !== withoutFoundingBetaColumn(dumpSchema(scratch))
+        )
           throw new Error(`the ${label} down did not restore the schema of ${previous} byte-for-byte`);
       } finally {
         dbmate(reference, 'drop');
@@ -1019,7 +1039,7 @@ if (command === 'migrate' || command === 'reset-local') {
       throw new Error(
         'the 0017 down did not restore commerce.credit_before_insert_guard / identity.snapshot_quota_tombstone_before_delete byte-for-byte',
       );
-    for (let i = 16; i < migrationCount(); i += 1) rollbackOne(scratch); // 0032, 0031, 0030, 0029, 0028, 0027, 0026, 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
+    for (let i = 17; i < migrationCount(); i += 1) rollbackOne(scratch); // 0033, 0032, 0031, 0030, 0029, 0028, 0027, 0026, 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
     const leftover = psql(
       scratch,
       `SELECT count(*) FROM pg_namespace WHERE nspname IN (${APP_SCHEMAS_SQL}, 'dbos_core') AND nspname <> 'public'`,

@@ -395,7 +395,7 @@ path to CANCELLED / credit release) releases nothing before Stripe confirmed the
 re-reads the secret; tokens are SHA-256 at rest, body-only).
 
 T4 environment (local defaults in `packages/config`): `PRICING_CATALOG` (`BETA_PRE_VAT` | `OPTION_C_VAT_INCLUSIVE`),
-`AZ_VAT_REGIME` (`PRE_STS_BETA` | `POST_STS_INCLUSIVE`), `FOUNDING_BETA_ENABLED` (`true`), `VAT_REGISTRATIONS_JSON`
+`AZ_VAT_REGIME` (`PRE_STS_BETA` | `POST_STS_INCLUSIVE`), `CAMPAIGNS_ENABLED` (`true`), `VAT_REGISTRATIONS_JSON`
 (`{}`: KZ / GE / UZ refused with 422 VAT_REGISTRATION_PENDING), `PUBLIC_BASE_DOMAIN` (`prometheusedu.eu`; `PAY_PUBLIC_ORIGIN` defaults to `https://pay.${PUBLIC_BASE_DOMAIN}`),
 `STRIPE_WEBHOOK_AWAIT_MS` (5000), `VOICE_SWEEP_ESCALATE_AFTER_DEFERRALS` (10). New local secrets (`pnpm
 secrets:init-local`): `stripe_webhook_secret`, `compliance_digest_key`, `commerce_signal_pepper`; prod additionally

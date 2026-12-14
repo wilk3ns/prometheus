@@ -329,4 +329,34 @@ describe('[T7-M-0.2b] student and public gap routes', () => {
       expect([kz.status, kz.body['detail']]).toEqual([422, 'VAT_REGISTRATION_PENDING']);
     });
   });
+
+  describe('GET /api/v1/public/campaign (ADR-S-T7-23b R4)', () => {
+    it('is anonymous and cacheable, answers the seed while it has a free seat and null once full, and carries no id and no seat count', async () => {
+      const seed = '5eed0000-0000-4000-8000-00000000be7a';
+      const taken = Number(q(`SELECT commerce.campaign_seats_taken('${seed}'::uuid)`));
+      const res = await call(h, 'GET', '/api/v1/public/campaign');
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(res.headers.get('cache-control')).toMatch(/^public, max-age=\d+, s-maxage=\d+$/);
+      expect(Object.keys(res.body)).toEqual(['campaign']);
+      if (taken < 50)
+        expect(res.body['campaign'], 'a seat is free: the seed is on offer').toEqual({
+          code: 'FOUNDING_BETA',
+          label_key: 'campaign.founding_beta',
+          percent: 30,
+          ends_at: null,
+          seat_limited: true,
+        });
+      else expect(res.body['campaign'], 'every seat is taken: no card').toBeNull();
+      expect(JSON.stringify(res.body)).not.toContain(seed);
+      expect(JSON.stringify(res.body)).not.toMatch(/seat_cap|seats_taken|seats_left|seatsTaken/);
+    });
+
+    it('CONTROL: it has a per-address budget like the price quote (a flood from one address is a 429 with Retry-After)', async () => {
+      const ip = `203.0.113.${Math.floor(Math.random() * 100)}`;
+      const statuses: number[] = [];
+      for (let i = 0; i < 121; i += 1) statuses.push((await call(h, 'GET', '/api/v1/public/campaign', { ip })).status);
+      expect(statuses.slice(0, 120).every((s) => s === 200)).toBe(true);
+      expect(statuses[120]).toBe(429);
+    }, 60_000);
+  });
 });

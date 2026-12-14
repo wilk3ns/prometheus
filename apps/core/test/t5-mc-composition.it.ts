@@ -29,7 +29,7 @@ describe('[T5-M-C][Q6] no document pipeline composed', () => {
 
   beforeAll(async () => {
     h = await openHarness(
-      { PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', FOUNDING_BETA_ENABLED: 'false' },
+      { PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', CAMPAIGNS_ENABLED: 'false' },
       undefined,
       {
         blueprint: 'REAL',

@@ -54,7 +54,7 @@ describe('[ADR-S-T7-23b R3] one seat rule, the leaf lock, no refund inside the w
   let cat: Catalog;
   const SEED = '5eed0000-0000-4000-8000-00000000be7a';
   beforeAll(async () => {
-    h = await openHarness({ PRICING_CATALOG: 'BETA_PRE_VAT', FOUNDING_BETA_ENABLED: 'true' });
+    h = await openHarness({ PRICING_CATALOG: 'BETA_PRE_VAT', CAMPAIGNS_ENABLED: 'true' });
     cat = await seedCatalog(randomUUID().slice(0, 6));
   });
   afterAll(async () => {
@@ -159,8 +159,8 @@ describe('[ADR-S-T7-23b R3] one seat rule, the leaf lock, no refund inside the w
               ).rows[0]?.n ?? 0;
             if (taken >= cap) return;
             await sql`SELECT pg_sleep(0.15)`.execute(trx);
-            await sql`INSERT INTO commerce."order" (id, order_ref, season_code, catalog_used, priced_inputs_json, priced_sha256, status, founding_beta_applied, campaign_id, campaign_pct, tax_jurisdiction, az_vat_regime, list_subtotal_eur_cents, gross_eur_cents, net_eur_cents, payment_window_expires_at)
-              VALUES (${id}::uuid, ${`PRM-2027-RACE${String(i).padStart(6, '0')}`}, 's', 'BETA_PRE_VAT', '{}', ${'e'.repeat(64)}, 'PENDING_PAYMENT', true, ${SEED}::uuid, 30, 'AZ', 'PRE_STS_BETA', 1, 1, 1, now() + interval '1 hour')`.execute(
+            await sql`INSERT INTO commerce."order" (id, order_ref, season_code, catalog_used, priced_inputs_json, priced_sha256, status, campaign_id, campaign_pct, tax_jurisdiction, az_vat_regime, list_subtotal_eur_cents, gross_eur_cents, net_eur_cents, payment_window_expires_at)
+              VALUES (${id}::uuid, ${`PRM-2027-RACE${String(i).padStart(6, '0')}`}, 's', 'BETA_PRE_VAT', '{}', ${'e'.repeat(64)}, 'PENDING_PAYMENT', ${SEED}::uuid, 30, 'AZ', 'PRE_STS_BETA', 1, 1, 1, now() + interval '1 hour')`.execute(
               trx,
             );
           }),

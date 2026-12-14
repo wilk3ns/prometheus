@@ -182,7 +182,7 @@ describe('[ADR-S-T7-23b R2][0032] the campaign schema: backfill, bridge, seed, c
     seedOldOrders();
     const old = untouched();
     expect(old).toContain('pi_open');
-    const up = dbmate(MIGRATIONS, 'up');
+    const up = dbmate(through0032(), 'up');
     expect(up.status, up.out).toBe(0);
     expect(untouched(), 'hash, intent, receipt, quote and status are not touched by the migration').toBe(old);
     expect(
@@ -440,4 +440,80 @@ describe('[ADR-S-T7-23b R2][0032] the campaign schema: backfill, bridge, seed, c
       'the up backfills again',
     ).toBe('4');
   }, 600_000);
+
+  it('[ADR-S-T7-23b R4][0033] the contract: the flag, its bridge and its index are gone with the order bytes untouched; the freeze holds on the two columns; the down is REFUSED over another campaign and exact for the seed', () => {
+    dbmate(MIGRATIONS, 'drop');
+    expect(dbmate(through0031(), 'up').status).toBe(0);
+    seedOldOrders();
+    const bytes = (): string =>
+      psql(
+        `SELECT id || '|' || priced_sha256 || '|' || coalesce(provider_payment_intent_id, '-') || '|' || coalesce(receipt_snapshot_json::text, '-') || '|' || coalesce(quote_id::text, '-') || '|' || status
+           FROM commerce."order" WHERE id IN ('${PAID}', '${OPEN}', '${CANCELLED}', '${PLAIN}', '${REFUNDED}') ORDER BY id`,
+      );
+    const terms = (): string =>
+      psql(
+        `SELECT id || '|' || coalesce(campaign_id::text, '-') || '|' || coalesce(campaign_pct::text, '-') FROM commerce."order" WHERE id IN ('${PAID}', '${OPEN}', '${CANCELLED}', '${PLAIN}', '${REFUNDED}') ORDER BY id`,
+      );
+    const flag = (): string =>
+      psql(
+        `SELECT id || '|' || founding_beta_applied FROM commerce."order" WHERE id IN ('${PAID}', '${OPEN}', '${CANCELLED}', '${PLAIN}', '${REFUNDED}') ORDER BY id`,
+      );
+    const objects = (): string =>
+      psql(
+        `SELECT (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'commerce' AND table_name = 'order' AND column_name = 'founding_beta_applied') || '/' || (SELECT count(*) FROM pg_constraint WHERE conname = 'chk_order_campaign_bridge') || '/' || (SELECT count(*) FROM pg_indexes WHERE indexname = 'idx_order_beta_active')`,
+      );
+    const bytes0 = bytes();
+    expect(dbmate(through0032(), 'up').status).toBe(0);
+    const terms0 = terms();
+    expect(objects()).toBe('1/1/1');
+    const up = dbmate(MIGRATIONS, 'up');
+    expect(up.status, up.out).toBe(0);
+    expect(objects(), 'the column, the bridge and the index are gone').toBe('0/0/0');
+    expect(bytes(), 'hash, intent, receipt, quote and status are not touched by the contract').toBe(bytes0);
+    expect(terms(), 'the frozen terms are not touched either').toBe(terms0);
+    for (const rule of ['order_check1', 'chk_order_swap_delta_shape'])
+      expect(
+        psql(`SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = '${rule}'`),
+        `${rule} reads campaign_id`,
+      ).toContain('campaign_id IS NULL');
+    expect(refused(`UPDATE commerce."order" SET campaign_pct = 31 WHERE id = '${PAID}'`)).toContain(
+      'ORDER_CAMPAIGN_FROZEN',
+    );
+    expect(refused(`UPDATE commerce."order" SET campaign_id = NULL, campaign_pct = NULL WHERE id = '${PAID}'`)).toContain(
+      'ORDER_CAMPAIGN_FROZEN',
+    );
+    psql(`UPDATE commerce."order" SET promo_code = NULL WHERE id = '${PAID}'`);
+
+    // the down is refused over an order under another campaign (the down AND the preflight; counts only)
+    psql(`ALTER TABLE commerce.price_campaign DISABLE TRIGGER trg_price_campaign_guard`);
+    psql(
+      `INSERT INTO commerce.price_campaign (id, code, label_key, catalog, pct, starts_at, ends_at, status, source, reason_code, payload_sha256)
+       VALUES ('${OTHER}', 'SALE_LIVE', 'campaign.sale', 'OPTION_C_VAT_INCLUSIVE', 20, '2025-01-01', '2025-02-01', 'SCHEDULED', 'SEED', 'SEASONAL_SALE', repeat('0', 64))`,
+    );
+    psql(`ALTER TABLE commerce.price_campaign ENABLE TRIGGER trg_price_campaign_guard`);
+    psql(unfrozen(`UPDATE commerce."order" SET campaign_id = '${OTHER}', campaign_pct = 20 WHERE id = '${OPEN}'`));
+    const refusedDown = dbmate(MIGRATIONS, 'rollback');
+    expect(refusedDown.status, refusedDown.out).not.toBe(0);
+    expect(refusedDown.out).toMatch(/0033_DOWN_BLOCKED_CAMPAIGN_ORDERS/);
+    const check = preflight();
+    expect(check.status, check.out).toBe(1);
+    expect(check.out).toMatch(/ROLLBACK_PREFLIGHT_0033_CAMPAIGN_ORDERS_EXIST/);
+    expect(check.out).toMatch(/ORDERS_UNDER_OTHER_CAMPAIGNS=1/);
+    expect(check.out, 'counts only').not.toContain(OTHER);
+    expect(objects(), 'the refused down changed nothing').toBe('0/0/0');
+
+    // with only the seed on record the down restores the flag from the terms, and the up applies again to the same state
+    psql(unfrozen(`UPDATE commerce."order" SET campaign_id = '${SEED}', campaign_pct = 30 WHERE id = '${OPEN}'`));
+    expect(preflight().status).toBe(0);
+    const down = dbmate(MIGRATIONS, 'rollback');
+    expect(down.status, down.out).toBe(0);
+    expect(objects()).toBe('1/1/1');
+    expect(flag()).toBe(
+      [PAID, OPEN, CANCELLED, PLAIN, REFUNDED].map((id) => `${id}|${id === PLAIN ? 'false' : 'true'}`).join('\n'),
+    );
+    expect(bytes(), 'the down changed no order byte').toBe(bytes0);
+    expect(dbmate(MIGRATIONS, 'up').status).toBe(0);
+    expect(objects()).toBe('0/0/0');
+    expect(terms(), 'the up keeps the terms').toBe(terms0);
+  }, 900_000);
 });

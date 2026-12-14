@@ -358,7 +358,7 @@ async function main(): Promise<void> {
 
     core = await CoreProcess.start(CORE, '0', {
       // the referral journey runs on the ordinary Option C catalogue; the founding-beta discount blocks peer-referral codes by design
-      FOUNDING_BETA_ENABLED: 'false',
+      CAMPAIGNS_ENABLED: 'false',
       PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE',
       AI_CASSETTE_DIR: cassetteDir,
     });

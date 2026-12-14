@@ -18,7 +18,7 @@ describe('[T7 M-0.G2] matches: sources, list price, checkout lock, profile summa
       PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE',
       AZ_VAT_REGIME: 'POST_STS_INCLUSIVE',
       VAT_REGISTRATIONS_JSON: JSON.stringify({ AZ: 'AZ1234567890' }),
-      FOUNDING_BETA_ENABLED: 'false',
+      CAMPAIGNS_ENABLED: 'false',
     });
     cat = await seedCatalog(randomUUID().slice(0, 6));
     adminSql(

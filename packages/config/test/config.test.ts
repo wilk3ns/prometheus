@@ -305,6 +305,18 @@ describe('[T6-M-C3] PUBLIC_BASE_DOMAIN defaults only in the local profile', () =
     );
   });
 
+  it('[ADR-S-T7-23b] the campaign switch: CAMPAIGNS_ENABLED wins, the old FOUNDING_BETA_ENABLED still works while the new name is unset, both unset means on', () => {
+    const on = (env: Record<string, string>): boolean =>
+      loadCoreConfig({ ...coreLocal, ...env }).commerce.campaignsEnabled;
+    expect(on({})).toBe(true);
+    expect(on({ CAMPAIGNS_ENABLED: 'false' })).toBe(false);
+    expect(on({ CAMPAIGNS_ENABLED: 'true' })).toBe(true);
+    expect(on({ FOUNDING_BETA_ENABLED: 'false' }), 'the deprecated alias').toBe(false);
+    expect(on({ CAMPAIGNS_ENABLED: 'true', FOUNDING_BETA_ENABLED: 'false' }), 'the new name wins').toBe(true);
+    expect(on({ CAMPAIGNS_ENABLED: 'false', FOUNDING_BETA_ENABLED: 'true' }), 'the new name wins').toBe(false);
+    expect(() => loadCoreConfig({ ...coreLocal, CAMPAIGNS_ENABLED: 'maybe' })).toThrow(ConfigError);
+  });
+
   it('wiki-curator: azure without the domain refuses to boot (the rule it already had, now stated with the others)', () => {
     expect(() =>
       loadWikiCuratorConfig({

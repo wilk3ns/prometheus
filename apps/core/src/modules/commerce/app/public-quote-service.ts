@@ -64,8 +64,33 @@ export class PublicQuoteService {
         CommerceConfig,
         'catalog' | 'azVatRegime' | 'campaignsEnabled' | 'vatTin' | 'seasonCode'
       >;
+      /** The instant the cache lifetime of the campaign read is measured from (tests inject one). */
+      readonly now?: () => Date;
     },
   ) {}
+
+  /**
+   * `GET /api/v1/public/campaign` (the landing card): the campaign a first order would get now, or null. Same eligibility as a quote (`resolveCampaign` for an initial cart: catalogue, kill switch, free seat),
+   * so the card never promises what the cart would not give. It carries no id and no seat count (`publicCampaignView`). A cache may keep it a minute, and never past the campaign's own end.
+   */
+  async campaign(): Promise<{ readonly campaign: PublicCampaign | null; readonly maxAgeSeconds: number }> {
+    const standing = await this.d.pricing.campaignStanding();
+    const applies = resolveCampaign(standing.active, {
+      catalog: this.d.config.catalog,
+      isAddOn: false,
+      orderKind: 'CART',
+      campaignsEnabled: this.d.config.campaignsEnabled,
+      seatsTaken: standing.seatsTaken,
+    });
+    if (applies === null || standing.active === null) return { campaign: null, maxAgeSeconds: 60 };
+    const end = standing.active.endsAt;
+    const now = (this.d.now ?? (() => new Date()))();
+    const secondsToEnd = end === null ? 60 : Math.ceil((end.getTime() - now.getTime()) / 1000);
+    return {
+      campaign: publicCampaignView(standing.active),
+      maxAgeSeconds: Math.max(0, Math.min(60, secondsToEnd)),
+    };
+  }
 
   /** The quote and how long a cache may keep it: a minute at most, and never past the moment the next price list takes effect. */
   async quote(

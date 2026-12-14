@@ -68,7 +68,7 @@ describe('[T5-G3][H6] lock sets of credit-head transitions', () => {
   beforeAll(async () => {
     h = await openHarness({
       PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE',
-      FOUNDING_BETA_ENABLED: 'false',
+      CAMPAIGNS_ENABLED: 'false',
       STRIPE_WEBHOOK_AWAIT_MS: '15000',
     });
     cat = await seedCatalog(randomUUID().slice(0, 6));

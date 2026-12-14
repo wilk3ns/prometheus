@@ -74,7 +74,7 @@ describe('[T5-G3][S-3] SWAP_DELTA paid upgrades', () => {
       PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE',
       AZ_VAT_REGIME: 'POST_STS_INCLUSIVE',
       VAT_REGISTRATIONS_JSON: JSON.stringify({ AZ: 'AZ1234567890' }),
-      FOUNDING_BETA_ENABLED: 'false',
+      CAMPAIGNS_ENABLED: 'false',
       STRIPE_WEBHOOK_AWAIT_MS: '15000',
     });
     cat = await seedCatalog(randomUUID().slice(0, 6));
@@ -161,7 +161,7 @@ describe('[T5-G3][S-3] SWAP_DELTA paid upgrades', () => {
       swap_target_application_id: app.id,
       gross_eur_cents: delta.toString(),
       promo_code: null,
-      founding_beta_applied: false,
+      campaign_id: null,
     });
     // Q1: the quote body (swap_quote_inputs) carries admission_season, and T-CREATE froze it next to the target programme
     expect(SwapPaymentRequiredResponse.parse(r.body).swap_quote_inputs).toMatchObject({
@@ -263,7 +263,7 @@ describe('[T5-G3][S-3] SWAP_DELTA paid upgrades', () => {
       if (pct !== null)
         // the freeze trigger is switched off by name for this one setup statement (test database admin SQL; the roles keep it)
         adminSql(`ALTER TABLE commerce."order" DISABLE TRIGGER trg_order_campaign_freeze;
-          UPDATE commerce."order" SET founding_beta_applied = true, campaign_id = '${SEED}', campaign_pct = ${String(pct)} WHERE id = '${row.id}';
+          UPDATE commerce."order" SET campaign_id = '${SEED}', campaign_pct = ${String(pct)} WHERE id = '${row.id}';
           ALTER TABLE commerce."order" ENABLE TRIGGER trg_order_campaign_freeze`);
       const app = await db()
         .selectFrom('apps.application')

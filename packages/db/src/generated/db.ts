@@ -261,7 +261,6 @@ export interface CommerceOrder {
   closed_at: Timestamp | null;
   created_at: Generated<Timestamp>;
   currency: Generated<string>;
-  founding_beta_applied: Generated<boolean>;
   gross_eur_cents: Int8;
   guardian_email: string | null;
   guardian_name: string | null;

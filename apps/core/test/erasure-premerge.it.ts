@@ -30,7 +30,7 @@ describe('[T4-G6][U-2] erasure pre-merge rulings', () => {
   beforeAll(async () => {
     h = await openHarness({
       PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE',
-      FOUNDING_BETA_ENABLED: 'false',
+      CAMPAIGNS_ENABLED: 'false',
       VOICE_WEBHOOK_AWAIT_MS: '15000',
       STRIPE_WEBHOOK_AWAIT_MS: '15000',
     });

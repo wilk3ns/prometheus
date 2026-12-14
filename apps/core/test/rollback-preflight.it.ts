@@ -29,6 +29,7 @@ const V0028 = '2026121500028';
 const V0029 = '2026121700029';
 const V0030 = '2026121700030';
 const V0032 = '2026121800032';
+const V0033 = '2026121800033';
 
 import { adminUrl } from '../../../scripts/env.mjs';
 
@@ -77,6 +78,7 @@ function seedDuplicatePair(): void {
 describe('[T6-G2][F-23] 0016 rollback preflight', () => {
   it('(a) refuses to roll back 0016 over a referenced older compiler version, and 0016 stays applied; (b) the raw dbmate rollback fails 23505', () => {
     expect(db('reset').status).toBe(0);
+    expect(db('rollback').status).toBe(0); // 0033 (an empty database: its preflight counts no order under another campaign)
     expect(db('rollback').status).toBe(0); // 0032 (an empty database: its preflight counts no back-office campaign and no order under another campaign)
     expect(db('rollback').status).toBe(0); // 0031 (the unknown-create retry queue: transient, no state to protect)
     expect(db('rollback').status).toBe(0); // 0030 (an empty database: its preflight counts no Art. 9 consent evidence)
@@ -123,6 +125,7 @@ describe('[T6-G2][F-23] 0016 rollback preflight', () => {
     expect(db('rollback-check', '--version', V0029).status).toBe(0);
     expect(db('rollback-check', '--version', V0030).status).toBe(0);
     expect(db('rollback-check', '--version', V0032).status).toBe(0);
+    expect(db('rollback-check', '--version', V0033).status).toBe(0);
     const verify = db('verify');
     expect(verify.stderr + verify.stdout).toContain('db:verify OK');
   }, 600_000);
@@ -130,6 +133,7 @@ describe('[T6-G2][F-23] 0016 rollback preflight', () => {
   it('[T6-G2][TC-20 1.P] (e) the 0017 rollback is refused over an append-only audit row (counts only) and stays applied; the raw dbmate down destroys it (control); an empty database passes', () => {
     expect(db('reset').status).toBe(0);
     expect(db('rollback-check').status).toBe(0);
+    expect(db('rollback').status).toBe(0); // 0033 (an empty database: its preflight counts no order under another campaign)
     expect(db('rollback').status).toBe(0); // 0032 (an empty database: its preflight counts no back-office campaign and no order under another campaign)
     expect(db('rollback').status).toBe(0); // 0031 (the unknown-create retry queue: transient, no state to protect)
     expect(db('rollback').status).toBe(0); // 0030 (an empty database: its preflight counts no Art. 9 consent evidence)
@@ -162,6 +166,7 @@ describe('[T6-G2][F-23] 0016 rollback preflight', () => {
 
   it('[T6-M-A3][TC-20 1.P] (f) the 0018 rollback is refused over an approval request (counts only) and stays applied; the raw dbmate down destroys the approval record (control)', () => {
     expect(db('reset').status).toBe(0);
+    expect(db('rollback').status).toBe(0); // 0033 (an empty database: its preflight counts no order under another campaign)
     expect(db('rollback').status).toBe(0); // 0032 (an empty database: its preflight counts no back-office campaign and no order under another campaign)
     expect(db('rollback').status).toBe(0); // 0031 (the unknown-create retry queue: transient, no state to protect)
     expect(db('rollback').status).toBe(0); // 0030 (an empty database: its preflight counts no Art. 9 consent evidence)

@@ -55,7 +55,7 @@ describe('[T4-G5][CAP] season promo cap is owned by L0', () => {
   let h: Harness;
   let cat: Catalog;
   beforeAll(async () => {
-    h = await openHarness({ PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', FOUNDING_BETA_ENABLED: 'false' });
+    h = await openHarness({ PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', CAMPAIGNS_ENABLED: 'false' });
     cat = await seedCatalog(randomUUID().slice(0, 6));
   });
   afterAll(async () => {
@@ -242,7 +242,7 @@ describe('[T4-G5][owner table L3..L9] every deferred lock level has a named DB-s
 
   let h: Harness;
   beforeAll(async () => {
-    h = await openHarness({ PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', FOUNDING_BETA_ENABLED: 'false' });
+    h = await openHarness({ PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', CAMPAIGNS_ENABLED: 'false' });
   });
   afterAll(async () => {
     await h?.close();

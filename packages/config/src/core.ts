@@ -119,7 +119,10 @@ const CoreEnv = z.object({
   PRICING_CATALOG: z.enum(['BETA_PRE_VAT', 'OPTION_C_VAT_INCLUSIVE']).default('BETA_PRE_VAT'),
   /** AZ VAT regime: before the STS registration (0 VAT, bank-withholding notice) or 18% inclusive. */
   AZ_VAT_REGIME: z.enum(['PRE_STS_BETA', 'POST_STS_INCLUSIVE']).default('PRE_STS_BETA'),
-  FOUNDING_BETA_ENABLED: z.enum(['true', 'false']).default('true'),
+  /** The operator's campaign kill switch (ADR-S-T7-23b). Unset (and no deprecated alias): campaigns are on. */
+  CAMPAIGNS_ENABLED: z.enum(['true', 'false']).optional(),
+  /** DEPRECATED alias of `CAMPAIGNS_ENABLED` (its name before ADR-S-T7-23b); read only while `CAMPAIGNS_ENABLED` is unset. Remove once every environment carries the new name. */
+  FOUNDING_BETA_ENABLED: z.enum(['true', 'false']).optional(),
   /**
    * VAT registration numbers per jurisdiction, e.g. `{"AZ":"1234567890","KZ":"123456789012"}` (TIN strings only).
    * Absent KZ / GE / UZ: checkouts are refused with 422 VAT_REGISTRATION_PENDING (fail closed); AZ is mandatory
@@ -167,7 +170,7 @@ export type VatJurisdiction = 'AZ' | 'KZ' | 'GE' | 'UZ' | 'UA';
 export interface CommerceSettings {
   readonly catalog: 'BETA_PRE_VAT' | 'OPTION_C_VAT_INCLUSIVE';
   readonly azVatRegime: 'PRE_STS_BETA' | 'POST_STS_INCLUSIVE';
-  readonly foundingBetaEnabled: boolean;
+  readonly campaignsEnabled: boolean;
   /** VAT registration numbers (TIN strings only; the rates are code constants of the pricing domain). */
   readonly vatTin: Readonly<Partial<Record<VatJurisdiction, string>>>;
   readonly seasonCode: string;
@@ -342,7 +345,7 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
     commerce: {
       catalog: e.PRICING_CATALOG,
       azVatRegime: e.AZ_VAT_REGIME,
-      foundingBetaEnabled: e.FOUNDING_BETA_ENABLED === 'true',
+      campaignsEnabled: (e.CAMPAIGNS_ENABLED ?? e.FOUNDING_BETA_ENABLED ?? 'true') === 'true',
       vatTin: parseVatTin(e.VAT_REGISTRATIONS_JSON, e.AZ_VAT_REGIME),
       seasonCode: e.ACTIVE_SEASON,
       payPublicOrigin: (e.PAY_PUBLIC_ORIGIN ?? `https://pay.${domain.domain}`).replace(/\/$/, ''),

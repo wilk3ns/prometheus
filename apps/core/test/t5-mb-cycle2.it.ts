@@ -49,7 +49,7 @@ describe('[T5-M-B][cycle 2] WF-02 / WF-07 hardening', () => {
 
   beforeAll(async () => {
     h = await openHarness(
-      { PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', FOUNDING_BETA_ENABLED: 'false' },
+      { PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', CAMPAIGNS_ENABLED: 'false' },
       undefined,
       {
         blueprint: 'REAL',

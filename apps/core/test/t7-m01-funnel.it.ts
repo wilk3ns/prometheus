@@ -63,7 +63,7 @@ describe('[T7-M-0.1] server-authoritative funnel events', () => {
       return s;
     };
     h = await openHarness(
-      { PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', FOUNDING_BETA_ENABLED: 'false' },
+      { PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', CAMPAIGNS_ENABLED: 'false' },
       undefined,
       {
         blueprint: 'REAL',

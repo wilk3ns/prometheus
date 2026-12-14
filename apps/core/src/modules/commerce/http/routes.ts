@@ -6,6 +6,7 @@ import {
   PayDeclineHelpRequest,
   PayResolveRequest,
   PayStatusRequest,
+  PublicCampaignResponse,
   PublicPriceQuoteQuery,
   QuoteRequest,
   ScenarioAChoiceRequest,
@@ -63,6 +64,20 @@ export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
           `public, max-age=${String(maxAgeSeconds)}, s-maxage=${String(maxAgeSeconds)}`,
         );
         return c.json(quote);
+      },
+    },
+    {
+      method: 'GET',
+      path: '/api/v1/public/campaign',
+      audience: 'public',
+      handler: async (c) => {
+        await d.throttle.enforce(c, 'campaign');
+        const { campaign, maxAgeSeconds } = await d.publicQuote.campaign();
+        c.header(
+          'cache-control',
+          `public, max-age=${String(maxAgeSeconds)}, s-maxage=${String(maxAgeSeconds)}`,
+        );
+        return c.json(PublicCampaignResponse.parse({ campaign }));
       },
     },
     {

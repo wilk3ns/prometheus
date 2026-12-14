@@ -42,7 +42,7 @@ describe('[T5-M-C][TC-17] pre-merge fixes', () => {
     cat = await seedBlueprintCatalog(`pm${randomUUID().slice(0, 6)}`);
     filler = await seedBlueprintCatalog(`pmf${randomUUID().slice(0, 5)}`);
     h = await openHarness(
-      { PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', FOUNDING_BETA_ENABLED: 'false' },
+      { PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', CAMPAIGNS_ENABLED: 'false' },
       undefined,
       {
         blueprint: 'REAL',

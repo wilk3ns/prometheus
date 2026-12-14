@@ -42,7 +42,7 @@ describe('[T4-G6][U-2][I12][I13][R-9] the erasure is atomic with its payment pre
   let h: Harness;
   let cat: Catalog;
   beforeAll(async () => {
-    h = await openHarness({ PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', FOUNDING_BETA_ENABLED: 'false' });
+    h = await openHarness({ PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', CAMPAIGNS_ENABLED: 'false' });
     cat = await seedCatalog(randomUUID().slice(0, 6));
   });
   afterAll(async () => {

@@ -19,7 +19,7 @@ describe('[T5-M-C][gate 6] MRZ referral reconcile', () => {
   beforeAll(async () => {
     h = await openHarness({
       PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE',
-      FOUNDING_BETA_ENABLED: 'false',
+      CAMPAIGNS_ENABLED: 'false',
       STRIPE_WEBHOOK_AWAIT_MS: '15000',
     });
     cat = await seedCatalog(randomUUID().slice(0, 6));

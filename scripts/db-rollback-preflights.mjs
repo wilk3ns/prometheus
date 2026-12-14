@@ -334,6 +334,28 @@ function check0032(psql, database) {
   };
 }
 
+/**
+ * 0033 (`2026121800033`, T7 M-R2 R4): its `down` restores `founding_beta_applied` as "this order carries a campaign". The old shape cannot say WHICH campaign, so the down is refused while an order carries a campaign other than
+ * the founding-beta seed (the `down` raises the same condition). Counts only.
+ */
+export const CHECK_0033_QUERIES = [
+  [
+    'ORDERS_UNDER_OTHER_CAMPAIGNS',
+    'SELECT count(*) FROM commerce."order" WHERE campaign_id IS NOT NULL AND campaign_id <> \'5eed0000-0000-4000-8000-00000000be7a\'',
+  ],
+];
+
+function check0033(psql, database) {
+  const hits = CHECK_0033_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0033_CAMPAIGN_ORDERS_EXIST',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
 /** Migration version (the filename prefix) -> check. */
 export const PREFLIGHTS = {
   2026120700016: check0016,
@@ -349,6 +371,7 @@ export const PREFLIGHTS = {
   2026121700029: check0029,
   2026121700030: check0030,
   2026121800032: check0032,
+  2026121800033: check0033,
 };
 
 /** `undefined` when the rollback of `version` may proceed (no check registered, or the check passed). */

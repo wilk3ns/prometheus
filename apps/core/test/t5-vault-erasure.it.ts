@@ -22,7 +22,7 @@ describe('[T5-G3][H5][H11] blob-erasure outbox and vault residue', () => {
   let quarantine: S3BlobStoreAdapter;
   let cleanVault: S3BlobStoreAdapter;
   beforeAll(async () => {
-    h = await openHarness({ PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', FOUNDING_BETA_ENABLED: 'false' });
+    h = await openHarness({ PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', CAMPAIGNS_ENABLED: 'false' });
     cat = await seedCatalog(randomUUID().slice(0, 6));
     c = commerceIt(() => h);
     const secretAccessKey = await h.runtime.adapters.secrets.getSecret('s3_secret_access_key');

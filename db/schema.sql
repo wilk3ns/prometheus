@@ -1373,7 +1373,7 @@ CREATE FUNCTION commerce.order_campaign_freeze() RETURNS trigger
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 BEGIN
-  IF (NEW.campaign_id, NEW.campaign_pct, NEW.founding_beta_applied) IS DISTINCT FROM (OLD.campaign_id, OLD.campaign_pct, OLD.founding_beta_applied) THEN
+  IF (NEW.campaign_id, NEW.campaign_pct) IS DISTINCT FROM (OLD.campaign_id, OLD.campaign_pct) THEN
     RAISE EXCEPTION 'ORDER_CAMPAIGN_FROZEN' USING ERRCODE = '23514'; END IF;
   RETURN NEW;
 END $$;
@@ -3392,7 +3392,6 @@ CREATE TABLE commerce."order" (
     quote_id uuid,
     season_code character varying(32) NOT NULL,
     catalog_used text NOT NULL,
-    founding_beta_applied boolean DEFAULT false NOT NULL,
     promo_code character varying(64),
     priced_inputs_json jsonb NOT NULL,
     priced_sha256 character(64) NOT NULL,
@@ -3430,15 +3429,14 @@ CREATE TABLE commerce."order" (
     price_set_id uuid NOT NULL,
     campaign_id uuid,
     campaign_pct smallint,
-    CONSTRAINT chk_order_campaign_bridge CHECK ((founding_beta_applied = (campaign_id IS NOT NULL))),
     CONSTRAINT chk_order_campaign_pair CHECK (((campaign_id IS NULL) = (campaign_pct IS NULL))),
     CONSTRAINT chk_order_campaign_pct CHECK (((campaign_pct IS NULL) OR ((campaign_pct >= 1) AND (campaign_pct <= 90)))),
-    CONSTRAINT chk_order_swap_delta_shape CHECK ((((order_kind = 'CART'::text) AND (swap_from_order_item_id IS NULL) AND (swap_target_application_id IS NULL)) OR ((order_kind = 'SWAP_DELTA'::text) AND (swap_from_order_item_id IS NOT NULL) AND (NOT founding_beta_applied) AND (promo_code IS NULL)))),
+    CONSTRAINT chk_order_swap_delta_shape CHECK ((((order_kind = 'CART'::text) AND (swap_from_order_item_id IS NULL) AND (swap_target_application_id IS NULL)) OR ((order_kind = 'SWAP_DELTA'::text) AND (swap_from_order_item_id IS NOT NULL) AND (campaign_id IS NULL) AND (promo_code IS NULL)))),
     CONSTRAINT chk_order_vat_credit_note_le_vat CHECK ((vat_credit_note_eur_cents <= vat_eur_cents)),
     CONSTRAINT order_az_vat_regime_check CHECK ((az_vat_regime = ANY (ARRAY['PRE_STS_BETA'::text, 'POST_STS_INCLUSIVE'::text]))),
     CONSTRAINT order_catalog_used_check CHECK ((catalog_used = ANY (ARRAY['BETA_PRE_VAT'::text, 'OPTION_C_VAT_INCLUSIVE'::text]))),
     CONSTRAINT order_check CHECK ((gross_eur_cents = (vat_eur_cents + net_eur_cents))),
-    CONSTRAINT order_check1 CHECK (((NOT founding_beta_applied) OR (promo_discount_eur_cents = 0))),
+    CONSTRAINT order_check1 CHECK (((campaign_id IS NULL) OR (promo_discount_eur_cents = 0))),
     CONSTRAINT order_check2 CHECK (((status <> 'PAID'::text) OR (NOT requires_guardian) OR (applicant_id IS NULL) OR ((guardian_name IS NOT NULL) AND (guardian_email IS NOT NULL)))),
     CONSTRAINT order_close_reason_check CHECK ((close_reason = ANY (ARRAY['WINDOW_EXPIRED'::text, 'LINK_EXPIRED'::text, 'CART_EDIT'::text, 'PI_CANCELED'::text, 'OPS'::text, 'ATTEMPTS_EXHAUSTED'::text]))),
     CONSTRAINT order_currency_check CHECK ((currency = 'EUR'::bpchar)),
@@ -7558,13 +7556,6 @@ CREATE INDEX idx_order_applicant ON commerce."order" USING btree (applicant_id);
 
 
 --
--- Name: idx_order_beta_active; Type: INDEX; Schema: commerce; Owner: -
---
-
-CREATE INDEX idx_order_beta_active ON commerce."order" USING btree (status) WHERE (founding_beta_applied = true);
-
-
---
 -- Name: idx_order_campaign; Type: INDEX; Schema: commerce; Owner: -
 --
 
@@ -8422,7 +8413,7 @@ CREATE TRIGGER trg_obligation_ops_res_guard BEFORE UPDATE ON commerce.settlement
 -- Name: order trg_order_campaign_freeze; Type: TRIGGER; Schema: commerce; Owner: -
 --
 
-CREATE TRIGGER trg_order_campaign_freeze BEFORE UPDATE OF campaign_id, campaign_pct, founding_beta_applied ON commerce."order" FOR EACH ROW EXECUTE FUNCTION commerce.order_campaign_freeze();
+CREATE TRIGGER trg_order_campaign_freeze BEFORE UPDATE OF campaign_id, campaign_pct ON commerce."order" FOR EACH ROW EXECUTE FUNCTION commerce.order_campaign_freeze();
 
 
 --
@@ -12165,3 +12156,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026121700030
 -- 2026121800031
 -- 2026121800032
+-- 2026121800033

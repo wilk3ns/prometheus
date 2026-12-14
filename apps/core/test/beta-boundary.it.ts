@@ -26,7 +26,7 @@ describe('[T4-G5][P5] Founding Beta cap boundary', () => {
   let cat: Catalog;
   const SEED = '5eed0000-0000-4000-8000-00000000be7a';
   beforeAll(async () => {
-    h = await openHarness({ PRICING_CATALOG: 'BETA_PRE_VAT', FOUNDING_BETA_ENABLED: 'true' });
+    h = await openHarness({ PRICING_CATALOG: 'BETA_PRE_VAT', CAMPAIGNS_ENABLED: 'true' });
     cat = await seedCatalog(randomUUID().slice(0, 6));
   });
   afterAll(async () => {
@@ -108,7 +108,7 @@ describe('[T4-G5][P5] Founding Beta cap boundary', () => {
     // the freeze trigger refuses every role; a test database's admin SQL switches it off BY NAME for this one statement (it is back on when the statement ends, even if it fails)
     if (withCampaign.length === 0) return;
     adminSql(`ALTER TABLE commerce."order" DISABLE TRIGGER trg_order_campaign_freeze;
-      UPDATE commerce."order" SET founding_beta_applied = false, campaign_id = NULL, campaign_pct = NULL WHERE id IN (${withCampaign.map((id) => `'${id}'`).join(',')});
+      UPDATE commerce."order" SET campaign_id = NULL, campaign_pct = NULL WHERE id IN (${withCampaign.map((id) => `'${id}'`).join(',')});
       ALTER TABLE commerce."order" ENABLE TRIGGER trg_order_campaign_freeze`);
   };
 

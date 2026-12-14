@@ -185,7 +185,7 @@ describe('[T5-M-C cycle 2] WF-04 durability, essay spend and checklist integrity
       response: { kind: 'GENERATE', text: JSON.stringify(REVIEW_OK), inputTokens: 900, outputTokens: 420 },
     });
     h = await openHarness(
-      { PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', FOUNDING_BETA_ENABLED: 'false', AI_CASSETTE_DIR: dir },
+      { PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', CAMPAIGNS_ENABLED: 'false', AI_CASSETTE_DIR: dir },
       undefined,
       {
         blueprint: 'REAL',

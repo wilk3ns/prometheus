@@ -84,7 +84,7 @@ describe('[T6-M-A4][HUMAN-4] verdict reuse keeps the class the translation waive
       });
     }
     h = await openHarness(
-      { PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', FOUNDING_BETA_ENABLED: 'false', AI_CASSETTE_DIR: dir },
+      { PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', CAMPAIGNS_ENABLED: 'false', AI_CASSETTE_DIR: dir },
       undefined,
       {
         blueprint: 'REAL',

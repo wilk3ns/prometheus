@@ -14,7 +14,7 @@ describe('[T4-G6] AZ inclusive receipt: vat_tin_used and footer', () => {
       PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE',
       AZ_VAT_REGIME: 'POST_STS_INCLUSIVE',
       VAT_REGISTRATIONS_JSON: JSON.stringify({ AZ: 'AZ1234567890' }),
-      FOUNDING_BETA_ENABLED: 'false',
+      CAMPAIGNS_ENABLED: 'false',
     });
     cat = await seedCatalog(randomUUID().slice(0, 6));
   });

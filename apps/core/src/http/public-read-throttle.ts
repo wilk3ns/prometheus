@@ -16,6 +16,8 @@ export const PUBLIC_READ_BUDGETS = {
   wiki: { limit: 300, windowSeconds: 60 },
   /** `/api/v1/public/price-quote`: two database reads per call. */
   priceQuote: { limit: 120, windowSeconds: 60 },
+  /** `/api/v1/public/campaign`: one database read per call. */
+  campaign: { limit: 120, windowSeconds: 60 },
 } as const satisfies Readonly<Record<string, PublicReadBudget>>;
 
 /** How often the store-outage line may repeat. */
