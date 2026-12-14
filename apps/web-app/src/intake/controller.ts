@@ -14,7 +14,7 @@ import {
   type IntakeEvent,
   type IntakeState,
 } from './machine';
-import type { SlotMap } from './slots';
+import { isSlotKey, type SlotMap } from './slots';
 
 /**
  * The intake's side effects (T7 M-B2), around the pure machine (machine.ts): microphone check -> CaptchaPort -> `POST /intake/sessions`
@@ -296,10 +296,16 @@ export function createIntakeController(deps: IntakeDeps, channel: Channel): Inta
     if (disposed) return;
     send({ type: 'SESSION_STARTED', sessionId: started.session_id });
     trackOnce(started.session_id, 'voice');
+    // an idempotent replay answers without the single-use token: nothing to connect with, the call is over (never re-minted here)
+    if (!('conversation_token' in started)) {
+      onVoice({ type: 'ended', by: 'error' });
+      return;
+    }
     try {
       call = await port.start(started.conversation_token, onVoice, {
         locale: deps.locale(),
         greeting: deps.greeting(),
+        region: started.voice_region,
       });
       if (disposed) void call.end();
     } catch {
@@ -315,7 +321,7 @@ export function createIntakeController(deps: IntakeDeps, channel: Channel): Inta
       send({
         type: 'CHAT_REPLY',
         reply: answer.reply,
-        captured: answer.slot_patches.map((p) => deps.label(p.key)),
+        captured: answer.slot_patches.flatMap((p) => (isSlotKey(p.key) ? [deps.label(p.key)] : [])),
       });
     } catch (failure) {
       send({ type: 'CHAT_FAILED', problem: problemOf(failure) });

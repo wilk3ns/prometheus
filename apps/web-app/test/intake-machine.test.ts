@@ -211,12 +211,17 @@ describe('VoiceClientPort local stand-in (ADR-S-T7-12)', () => {
       const { VendorStepError } = await import('../src/adapters/types');
       // failing control: anything but the local fake's token shape is refused (no vendor token ever reaches it)
       await expect(
-        localVoice.start('eyJhbGciOi.real.vendor', () => undefined, { locale: 'en', greeting: 'Hi' }),
+        localVoice.start('eyJhbGciOi.real.vendor', () => undefined, {
+          locale: 'en',
+          greeting: 'Hi',
+          region: 'GLOBAL',
+        }),
       ).rejects.toBeInstanceOf(VendorStepError);
       const events: unknown[] = [];
       const call = await localVoice.start(`fake-token.${'a'.repeat(32)}`, (e) => events.push(e), {
         locale: 'en',
         greeting: 'Hi Aysel!',
+        region: 'GLOBAL',
       });
       await vi.advanceTimersByTimeAsync(200);
       expect(events).toEqual([

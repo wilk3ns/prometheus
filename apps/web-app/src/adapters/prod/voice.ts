@@ -1,6 +1,7 @@
 import { Conversation } from '@elevenlabs/client';
 import audioConcatProcessor from '@elevenlabs/client/worklets/audioConcatProcessor.js?url';
 import rawAudioProcessor from '@elevenlabs/client/worklets/rawAudioProcessor.js?url';
+import type { VoiceRegion } from '@prometheus/contracts';
 import { VendorStepError, type VoiceCall, type VoiceClientPort, type VoiceEvent } from '../types';
 
 /**
@@ -13,23 +14,38 @@ import { VendorStepError, type VoiceCall, type VoiceClientPort, type VoiceEvent 
  * Vendor origins the prod CSP must allow (reported to builder; deploy/edge/matrix.mjs is not this lane): connect-src
  * `wss://livekit.rtc.elevenlabs.io` and `https://livekit.rtc.elevenlabs.io` (LiveKit signalling + its validate fallback), alongside the
  * listed `https://api.elevenlabs.io` / `wss://api.elevenlabs.io`; the `*.eu.residency.elevenlabs.io` pair instead if the workspace is EU
- * residency (then `serverLocation` below must match the server's ELEVENLABS_BASE_URL; the start response does not say which: CONTRACT_GAP).
+ * residency. Which set is chosen by the server's `voice_region` (ADR-S-T7-24) through `VOICE_HOSTS` below.
  * [ASSUMPTION, not runnable in T7: needs a live agent and token; the local build uses adapters/local/voice.ts.]
  *
  * ADR-S-T7-24 (zero storage): livekit-client ships `loglevel` INLINED in its dist (no `import 'loglevel'`), so a resolve.alias to a RAM
  * shim cannot reach it; the M-B2 probe confirmed it (alias added -> identical chunk, `client-storage` still flagged). Wiring stays held
  * in adapters/prod/vendors.ts until builder's exact-signature exemption lands. This module never imports or calls `setLogLevel` (the
- * only path that writes `loglevel:*` to localStorage / document.cookie). `voice_region` (GLOBAL | EU, builder's next part) is not on the
- * branch yet: until it is, the SDK's default (global) LiveKit / API hosts apply; it will be mapped to constants here, never a URL from
- * the server.
+ * only path that writes `loglevel:*` to localStorage / document.cookie).
  *
  * T8 PROD-ADAPTER CHECKLIST (voice): (1) builder exemption or another route clears `client-storage`, then enable the one-line switch;
  * (2) runtime guard on the real app. origin with this adapter: localStorage / sessionStorage / cookies / IndexedDB unchanged after a call,
  * failing control with an injected `loglevel:livekit` key; (3) mic prompt -> connect -> speak -> end on Chrome, Safari iOS, Android;
  * (4) CSP: no violation with the connect-src set of the chosen voice_region; (5) NO_AUDIO calls leave no recording (post-call check).
  */
+/**
+ * ADR-S-T7-24: the server's `voice_region` selects one of two FIXED host pairs (the same sets deploy/edge/matrix.mjs `VOICE_CONNECT` puts
+ * in the app. CSP); a region the build does not know is refused, never turned into a URL. `origin` is the API host the SDK would use for
+ * a token fetch (unused with a server-minted conversation token, pinned anyway), `livekitUrl` the WebRTC signalling host.
+ */
+export const VOICE_HOSTS: Readonly<
+  Record<VoiceRegion, { readonly origin: string; readonly livekitUrl: string }>
+> = {
+  GLOBAL: { origin: 'wss://api.elevenlabs.io', livekitUrl: 'wss://livekit.rtc.elevenlabs.io' },
+  EU: {
+    origin: 'wss://api.eu.residency.elevenlabs.io',
+    livekitUrl: 'wss://livekit.rtc.eu.residency.elevenlabs.io',
+  },
+};
+
 export const prodVoice: VoiceClientPort = {
-  async start(conversationToken, onEvent) {
+  async start(conversationToken, onEvent, { region }) {
+    const hosts = Object.hasOwn(VOICE_HOSTS, region) ? VOICE_HOSTS[region] : undefined;
+    if (hosts === undefined) throw new VendorStepError('unavailable');
     let ended = false;
     let wasConnected = false;
     const emit = (event: VoiceEvent): void => {
@@ -42,6 +58,8 @@ export const prodVoice: VoiceClientPort = {
       session = await Conversation.startSession({
         conversationToken,
         connectionType: 'webrtc',
+        origin: hosts.origin,
+        livekitUrl: hosts.livekitUrl,
         workletPaths: { rawAudioProcessor, audioConcatProcessor },
         onConnect: () => {
           wasConnected = true;

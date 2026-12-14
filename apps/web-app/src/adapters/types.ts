@@ -3,6 +3,7 @@
  * the app. production CSP allows) and a local adapter (a stand-in for core's local fakes, only in a `VITE_VENDOR_ADAPTERS=local` build
  * the local edge serves). The build picks one set (`load()` below); the other is not in the bundle.
  */
+import type { VoiceRegion } from '@prometheus/contracts';
 import type { UiLocale } from '@prometheus/ui-tokens/primitives';
 
 export type OidcProviderName = 'GOOGLE' | 'APPLE';
@@ -69,10 +70,11 @@ export interface VoiceClientPort {
    * Connects to the conversation the server minted (`POST /intake/sessions` -> `conversation_token`). The client never holds an agent id
    * or an API key: the token is single-use and server-bound. Rejects with `VendorStepError('unavailable')` when no connection is possible.
    * `greeting` is what the server-configured agent opens with (COPY-U1 `intake.voice.opening_line`); only the local stand-in uses it.
+   * `region` is the server's `voice_region` (ADR-S-T7-24): the adapter maps it to its own fixed hosts, never to a URL from the server.
    */
   start(
     conversationToken: string,
     onEvent: (event: VoiceEvent) => void,
-    options: { readonly locale: UiLocale; readonly greeting: string },
+    options: { readonly locale: UiLocale; readonly greeting: string; readonly region: VoiceRegion },
   ): Promise<VoiceCall>;
 }

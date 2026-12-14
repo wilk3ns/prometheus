@@ -1,14 +1,26 @@
 import { apiPath } from '@prometheus/api-client';
-import type { SlotKey } from '@prometheus/contracts';
+import type {
+  ChatTurnResponse,
+  CompleteIntakeResponse,
+  IntakeSessionView,
+  PatchSlotsResponse,
+  SlotKey,
+  SlotView,
+  StartChatSessionResponse,
+  StartVoiceSessionReplay,
+  StartVoiceSessionResponse,
+} from '@prometheus/contracts';
 import { ENTRIES, type CopyKey } from '@prometheus/copy/strings';
 import type { UiLocale } from '@prometheus/ui-tokens/locale';
 import { session } from '../session/app-session';
+import type { z } from 'zod';
 import type { SlotMap } from './slots';
 
 /**
- * The `/api/v1/intake/*` calls of the intake (ENG-T3 §4, apps/core modules/intake/http/routes.ts). Types mirror the core's answers
- * (no contracts response schema exists for them: CONTRACT_GAP, hand-back). Every mutation carries an Idempotency-Key the server
- * deduplicates; the client never chooses a budget, a quota or a slot's validity.
+ * The `/api/v1/intake/*` calls of the intake (ENG-T3 §4, apps/core modules/intake/http/routes.ts). Answer types are the contracts response
+ * schemas the core's intake ITs parse (packages/contracts intake.ts): one definition, imported as types only (no schema code in the
+ * chunk). Every mutation carries an Idempotency-Key the server deduplicates; the client never chooses a budget, a quota or a slot's
+ * validity.
  */
 
 export type DisclosureKey =
@@ -21,38 +33,16 @@ export function disclosureSha(locale: UiLocale, key: DisclosureKey): string {
   return entry.sha256[locale];
 }
 
-export interface StartedVoice {
-  readonly session_id: string;
-  readonly conversation_token: string;
-  readonly voice_agent_profile: 'NO_AUDIO' | 'QA_AUDIO_30D';
-  readonly slot_expires_at: string;
-}
-export interface StartedChat {
-  readonly session_id: string;
-  readonly opening_line: string;
-}
-
-interface StoredSlot {
-  readonly key: SlotKey;
-  readonly value: unknown;
-  readonly source: string;
-}
-
-export interface SessionView {
-  readonly session_id: string;
-  readonly modality: 'WEBRTC_VOICE' | 'TEXT_CHAT';
-  readonly status: 'ACTIVE' | 'COMPLETED' | 'ABANDONED';
-  readonly current_slots: readonly StoredSlot[];
-  readonly completeness_pct: number;
-}
-
-export interface ChatTurn {
-  readonly reply: string | null;
-  readonly reply_withheld: string | null;
-  readonly slot_patches: readonly { readonly key: SlotKey; readonly value: unknown }[];
-  readonly current_slots: readonly StoredSlot[];
-  readonly completeness_pct: number;
-}
+/**
+ * A fresh mint carries the single-use `conversation_token`; an idempotent replay of the same request answers without it (the token is
+ * never re-issued), which the controller treats as "voice unavailable" rather than reconnecting with nothing.
+ */
+export type StartedVoice =
+  z.infer<typeof StartVoiceSessionResponse> | z.infer<typeof StartVoiceSessionReplay>;
+export type StartedChat = z.infer<typeof StartChatSessionResponse>;
+type StoredSlot = SlotView;
+export type SessionView = IntakeSessionView;
+export type ChatTurn = ChatTurnResponse;
 
 export interface MatchRow {
   readonly match_id: string;
@@ -117,14 +107,10 @@ export const chatTurn = (id: string, text: string): Promise<ChatTurn> =>
     { idempotencyKey: key() },
   );
 
-export const patchSlot = (
-  id: string,
-  slot: SlotKey,
-  value: unknown,
-): Promise<{ readonly current_slots: readonly StoredSlot[] }> =>
+export const patchSlot = (id: string, slot: SlotKey, value: unknown): Promise<PatchSlotsResponse> =>
   session.api.patch(apiPath`/api/v1/intake/sessions/${id}/slots`, { slots: [{ key: slot, value }] });
 
-export const complete = (id: string): Promise<{ readonly match_count: number }> =>
+export const complete = (id: string): Promise<CompleteIntakeResponse> =>
   session.api.post(apiPath`/api/v1/intake/sessions/${id}/complete`, undefined, { idempotencyKey: key() });
 
 export const listMatches = (): Promise<{ readonly matches: readonly MatchRow[] }> =>

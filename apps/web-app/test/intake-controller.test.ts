@@ -9,7 +9,7 @@ import { createIntakeController, type IntakeApi, type IntakeDeps } from '../src/
 // chat turns, polling, PATCH /slots, /complete + matches, telemetry once per session), each with a failing control.
 
 const GPA: SlotKey = 'gpa_normalized_100';
-type Slot = { key: SlotKey; value: unknown; source: string };
+type Slot = { key: SlotKey; value: unknown; source: 'STT' | 'CHAT' | 'USER_EDITED' };
 
 function harness(
   overrides: { mic?: 'granted' | 'blocked'; voice?: 'ok' | 'missing' | 'refuse-connect' } = {},
@@ -17,6 +17,7 @@ function harness(
   let emit: ((event: VoiceEvent) => void) | null = null;
   const order: string[] = [];
   const stored: Slot[] = [];
+  const regions: string[] = [];
   const call = {
     setMuted: vi.fn(),
     end: vi.fn(() => (emit?.({ type: 'ended', by: 'user' }), Promise.resolve())),
@@ -29,6 +30,9 @@ function harness(
         conversation_token: 'fake-token.0123456789abcdef0123456789abcdef',
         voice_agent_profile: 'NO_AUDIO' as const,
         slot_expires_at: '2026-12-14T10:00:00Z',
+        voice_region: 'EU' as const,
+        // builder's next contracts part adds the agent's cap; an extra field is harmless before it lands
+        max_duration_seconds: 480,
       };
     }),
     startChat: vi.fn(async () => {
@@ -38,7 +42,10 @@ function harness(
     readSession: vi.fn(async (id: string) => ({
       session_id: id,
       modality: 'WEBRTC_VOICE' as const,
+      language: 'en' as const,
       status: 'ACTIVE' as const,
+      voice_agent_profile: 'NO_AUDIO' as const,
+      store_audio: false,
       current_slots: [...stored],
       completeness_pct: stored.length * 10,
     })),
@@ -48,16 +55,22 @@ function harness(
       return {
         reply: 'Which exams?',
         reply_withheld: null,
+        turn: 1,
         slot_patches: [{ key: GPA, value: 91 }],
+        rejected_patches: [],
         current_slots: [...stored],
         completeness_pct: 40,
       };
     }),
     patchSlot: vi.fn(async (_id: string, key: SlotKey, value: unknown) => {
       stored.push({ key, value, source: 'USER_EDITED' });
-      return { current_slots: [...stored] };
+      return { current_slots: [...stored], completeness_pct: stored.length * 10 };
     }),
-    complete: vi.fn(async () => ({ match_count: 2 })),
+    complete: vi.fn(async () => ({
+      profile_status: 'PROFILE_READY' as const,
+      profile_version: 1,
+      match_count: 2,
+    })),
     listMatches: vi.fn(async () => ({
       matches: [
         {
@@ -84,8 +97,13 @@ function harness(
       order.push('voice-client');
       if (overrides.voice === 'missing') return Promise.reject(new VendorStepError('unavailable'));
       return Promise.resolve({
-        start: (_token: string, onEvent: (event: VoiceEvent) => void) => {
+        start: (
+          _token: string,
+          onEvent: (event: VoiceEvent) => void,
+          options: { readonly region: 'GLOBAL' | 'EU' },
+        ) => {
           order.push('connect');
+          regions.push(options.region);
           if (overrides.voice === 'refuse-connect') return Promise.reject(new VendorStepError('unavailable'));
           emit = onEvent;
           return Promise.resolve(call);
@@ -109,7 +127,7 @@ function harness(
     pollMs: 1000,
     reviewPollMs: 10_000,
   };
-  return { api, deps, order, stored, track, call, voice: (event: VoiceEvent) => emit?.(event) };
+  return { api, deps, order, stored, track, call, regions, voice: (event: VoiceEvent) => emit?.(event) };
 }
 
 const flush = async (): Promise<void> => {
@@ -134,6 +152,34 @@ describe('intake controller: voice', () => {
     h.voice({ type: 'message', source: 'user', text: 'My GPA is 91' });
     expect(c.state.value.caption?.text).toBe('My GPA is 91');
     expect(JSON.stringify(h.track.mock.calls)).not.toContain('91');
+    c.dispose();
+  });
+
+  it("connects to the server's voice_region (ADR-S-T7-24), never a default", async () => {
+    const h = harness();
+    const c = createIntakeController(h.deps, 'voice');
+    await c.start();
+    expect(h.regions).toEqual(['EU']);
+    c.dispose();
+  });
+
+  it('an idempotent replay without a conversation token never connects (the call ends; nothing is re-minted)', async () => {
+    const h = harness();
+    h.api.startVoice.mockImplementationOnce(
+      async () =>
+        ({
+          session_id: 'voice-1',
+          voice_agent_profile: 'NO_AUDIO' as const,
+          slot_expires_at: '2026-12-14T10:00:00Z',
+          voice_region: 'GLOBAL' as const,
+          max_duration_seconds: 480,
+        }) as never,
+    );
+    const c = createIntakeController(h.deps, 'voice');
+    await c.start();
+    expect(h.order).not.toContain('connect');
+    expect(h.api.startVoice).toHaveBeenCalledTimes(1);
+    expect(c.state.value.phase).not.toBe('live');
     c.dispose();
   });
 

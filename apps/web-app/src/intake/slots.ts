@@ -105,6 +105,9 @@ const scalar = (v: unknown): string =>
 const eur = (n: number): string => `€${new Intl.NumberFormat('en-US').format(n)}`;
 
 /** A slot value as the ledger shows it (display only). */
+/** A key the server reported (`slot_patches` carries plain strings) that is one of the catalog's slots. */
+export const isSlotKey = (key: string): key is SlotKey => Object.hasOwn(EDITORS, key);
+
 export function formatSlot(locale: UiLocale, key: SlotKey, value: unknown): string {
   const copy = INTAKE_COPY[locale];
   const word = (v: unknown): string => copy.values[scalar(v)] ?? scalar(v);
