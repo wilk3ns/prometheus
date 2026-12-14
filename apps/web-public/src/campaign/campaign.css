@@ -1,0 +1,23 @@
+/* The generic campaign landing card (CampaignCard.astro): layout only; the card grammar is the pricing band's (mockup/landing.css). */
+.campaign-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.campaign-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.campaign-card-offer {
+  margin: 0;
+  color: var(--color-ink-secondary);
+  overflow-wrap: anywhere;
+}
+.campaign-card-ends {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--color-ink-secondary);
+}
