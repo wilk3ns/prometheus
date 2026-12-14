@@ -477,6 +477,8 @@ export function IntakeScreen(props: { readonly channel: Channel }) {
                   class="chat-transcript"
                   ref={transcript}
                   role="log"
+                  // a11y: a scrollable log is reachable by keyboard (WCAG 2.1.1; axe scrollable-region-focusable)
+                  tabIndex={0}
                   aria-live="polite"
                   aria-label={intake.aria.transcript}
                   aria-busy={state.phase === 'thinking' ? true : undefined}

@@ -25,5 +25,16 @@ export default defineConfig({
     //   4. JOURNEY_PG_DATABASE=<the scratch database> [PROMETHEUS_VAULT_DIR=<vault>] playwright test -c playwright.journey.config.ts
     //      --project app-journey
     { name: 'app-journey', testMatch: /app\.spec\.ts$/ },
+    // T7 M-B2: the Stage 1 intake (/intake) on the same stack, plus the catalogue `pnpm e2e:seed` imports (matches) and the core's
+    // committed replay cassettes (AI_MODE=replay); CORE_HTTP_PORT = the scratch core (the voice post-call goes to it on loopback)
+    // (Chromium's fake microphone: the local voice stand-in needs a granted getUserMedia, never a real device)
+    {
+      name: 'intake-journey',
+      testMatch: /intake\.spec\.ts$/,
+      use: {
+        ...devices['Desktop Chrome'],
+        launchOptions: { args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] },
+      },
+    },
   ],
 });

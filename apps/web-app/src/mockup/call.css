@@ -2782,6 +2782,48 @@
     color: var(--color-crimson-600);
   }
 
+  /* a11y contrast (WCAG 1.4.3): the whisper footer now carries the COPY-U1 AI disclosure; the mockup's 72% alpha of --color-dark-muted
+     measures 4.46:1 on obsidian at 11.5 px, so the line takes the token at full strength */
+  .live-meta-whisper {
+    color: var(--color-dark-muted);
+  }
+
+  /* real copy: the whisper slot holds the verbatim COPY-U1 disclosure (two lines at 640 px instead of the mockup's short label), so it
+     takes its own centred line above the audio-save switch and the inline separator (meaningless once wrapped) is not drawn */
+  .meta-art50 {
+    flex-basis: 100%;
+    max-width: 62ch;
+    margin-inline: auto;
+    text-align: center;
+  }
+  .live-meta-whisper .meta-sep {
+    display: none;
+  }
+
+  /* a11y contrast (WCAG 1.4.3): --color-ink-muted (#7A736B) on parchment measures 4.41:1 (the token's note says 4.6:1; flagged to
+     design), so the mockup's muted text on the light summary page takes --color-ink-secondary; on obsidian the live rules apply */
+  :scope[data-phase='summary']
+    :is(
+      .lang-btn,
+      .rail-kicker,
+      .rail-counter,
+      .check-num,
+      .check-whisper-val,
+      .popover-kicker,
+      .slot-chip-key,
+      .popover-hint,
+      .mobile-rail-sep,
+      .mobile-rail-chevron,
+      .ledger-num,
+      .ledger-edit-btn,
+      .ledger-field-label,
+      .match-ready-meta,
+      .match-uni-sub,
+      .fw-char-counter
+    ) {
+    color: var(--color-ink-secondary);
+  }
+
   /* the Turnstile host of the intake (CaptchaPort): an interaction-only challenge renders here, centred under the stage */
   .intake-vendor-host:empty {
     display: none;
@@ -2791,4 +2833,11 @@
     display: flex;
     justify-content: center;
   }
+}
+
+/* the document behind the intake follows its phase (the mockup's page IS the body: obsidian live, parchment summary); the portal sheet
+   paints html/body obsidian, which otherwise shows through the summary's translucent bars and skews their contrast (axe) */
+html:has(.pm-call[data-phase='summary']),
+html:has(.pm-call[data-phase='summary']) body {
+  background-color: var(--color-parchment);
 }
