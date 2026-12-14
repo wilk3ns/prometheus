@@ -31,7 +31,7 @@ const line = (
 const OPTION_C: LandingQuotes = {
   units: {
     tier1_kind: 'BUNDLE_10',
-    founding_beta_applied: false,
+    campaign: null,
     lines: [line('T1', 4900, 4410), line('T2', 7200, 6480), line('T3', 9500, 8550)],
     list_subtotal_eur_cents: 21600,
     tier1_discount_eur_cents: 2160,
@@ -40,7 +40,7 @@ const OPTION_C: LandingQuotes = {
   },
   bundle: {
     tier1_kind: 'BUNDLE_10',
-    founding_beta_applied: false,
+    campaign: null,
     lines: [line('T2', 7200, 6480), line('T2', 7200, 6480), line('T3', 9500, 8550)],
     list_subtotal_eur_cents: 23900,
     tier1_discount_eur_cents: 2390,
@@ -49,7 +49,7 @@ const OPTION_C: LandingQuotes = {
   },
   pair: {
     tier1_kind: 'NONE',
-    founding_beta_applied: false,
+    campaign: null,
     lines: [line('T2', 7200, 7200), line('T2', 7200, 7200)],
     list_subtotal_eur_cents: 14400,
     tier1_discount_eur_cents: 0,
@@ -142,38 +142,31 @@ describe('landing price slots and offer labels (GET /public/price-quote)', () =>
     );
   });
 
-  it('ADR-S-T7-23b: a server that sends `campaign` is read by it (new kinds), an older one by the legacy fields; a campaign the page cannot word keeps it prerendered', () => {
+  it('ADR-S-T7-23b: a campaign is applied iff campaign !== null; a campaign the page cannot word keeps it prerendered (controls)', () => {
     const withCampaign = (
       q: LandingQuotes,
-      campaign: { readonly label_key: string; readonly percent: number } | null,
+      campaign: PublicPriceQuote['campaign'],
       tier1_kind?: string,
     ): LandingQuotes => {
       const add = (x: PublicPriceQuote | null) =>
         x === null ? null : { ...x, campaign, ...(tier1_kind === undefined ? {} : { tier1_kind }) };
       return { units: add(q.units), bundle: add(q.bundle), pair: add(q.pair) };
     };
-    const beta = { label_key: 'campaign.founding_beta', percent: 30 };
-    // new server: CAMPAIGN + the Founding Beta campaign (founding_beta_applied still sent until R4)
-    expect(offerOf(withCampaign(SEED_BETA_QUOTES, beta, 'CAMPAIGN'))).toBe('FOUNDING_BETA');
-    // new server: no campaign, the bundle
-    expect(offerOf(withCampaign(OPTION_C, null))).toBe('BUNDLE_10');
-    // controls: the page has no wording for a sale, nor for a beta at another percent; the legacy beta flag does not override campaign:null
-    expect(
-      offerOf(withCampaign(SEED_BETA_QUOTES, { label_key: 'campaign.sale', percent: 20 }, 'CAMPAIGN')),
-    ).toBeNull();
-    expect(
-      offerOf(
-        withCampaign(SEED_BETA_QUOTES, { label_key: 'campaign.founding_beta', percent: 25 }, 'CAMPAIGN'),
-      ),
-    ).toBeNull();
+    const campaign = (label_key: 'campaign.founding_beta' | 'campaign.sale', percent: number) => ({
+      code: label_key === 'campaign.sale' ? 'SPRING_27' : 'FOUNDING_BETA',
+      label_key,
+      percent,
+      ends_at: null,
+      seat_limited: label_key !== 'campaign.sale',
+    });
+    expect(offerOf(SEED_BETA_QUOTES)).toBe('FOUNDING_BETA');
+    expect(offerOf(OPTION_C)).toBe('BUNDLE_10');
+    // controls: no wording for a sale, nor for a beta at another percent; CAMPAIGN kind with campaign null is no campaign
+    expect(offerOf(withCampaign(SEED_BETA_QUOTES, campaign('campaign.sale', 20)))).toBeNull();
+    expect(offerOf(withCampaign(SEED_BETA_QUOTES, campaign('campaign.founding_beta', 25)))).toBeNull();
     expect(offerOf(withCampaign(SEED_BETA_QUOTES, null))).toBeNull();
     mountPage();
-    expect(
-      applyPrices(
-        document,
-        withCampaign(SEED_BETA_QUOTES, { label_key: 'campaign.sale', percent: 20 }, 'CAMPAIGN'),
-      ),
-    ).toBe(0);
+    expect(applyPrices(document, withCampaign(SEED_BETA_QUOTES, campaign('campaign.sale', 20)))).toBe(0);
   });
 
   it('mixed or unknown answers rewrite NOTHING (never two catalogues on one page) — failing controls', () => {
@@ -187,12 +180,12 @@ describe('landing price slots and offer labels (GET /public/price-quote)', () =>
       bundle: { ...(OPTION_C.bundle as PublicPriceQuote), tier1_kind: 'BUNDLE_15' },
     };
     expect(applyPrices(document, unknown)).toBe(0);
-    // beta kind without the server's founding_beta_applied flag is not the beta
-    const unflagged: LandingQuotes = {
+    // one cart without the campaign is not the beta (never two catalogues on one page)
+    const partial: LandingQuotes = {
       ...SEED_BETA_QUOTES,
-      pair: { ...(SEED_BETA_QUOTES.pair as PublicPriceQuote), founding_beta_applied: false },
+      pair: { ...(SEED_BETA_QUOTES.pair as PublicPriceQuote), campaign: null },
     };
-    expect(applyPrices(document, unflagged)).toBe(0);
+    expect(applyPrices(document, partial)).toBe(0);
     expect(applyPrices(document, { units: null, bundle: null, pair: null })).toBe(0);
     expect(document.body.innerHTML).toBe(before);
   });
