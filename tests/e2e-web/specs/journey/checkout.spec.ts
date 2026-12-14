@@ -310,6 +310,11 @@ test('AZ bank soft-decline: the verbatim drawer, keyboard trap + Escape, another
   await expect(modal).toHaveCount(0);
   await expect(page.locator('#paySecurelyBtn')).toBeFocused();
 
+  // a third decline (the same order again: M-Q decline x N stays one order)
+  await page.locator('#paySecurelyBtn').click();
+  await expect(modal).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(modal).toHaveCount(0);
   // again, then "Use another card": the fields are cleared and the next card pays. R4c H-1 / M-21: every retry confirms the SAME order's
   // PaymentIntent — one POST /orders for the whole attempt, so a retry can never open a second charge
   await page.locator('#paySecurelyBtn').click();
@@ -442,6 +447,78 @@ test('the 9:16 story: modal from real counts, a 1080x1920 PNG drawn client-side,
   await page.keyboard.press('Escape');
   await expect(modal).toHaveCount(0);
   await expect(page.locator('#openStoryModalBtn')).toBeFocused();
+});
+
+// ---- ENG-T7 M-Q close-out (R4c H-1 / R-1 / M-22, builder M-Q items 1-4) -------------------------------------------------------------
+async function paySelf(
+  page: Page,
+  card = '4242 4242 4242 4242',
+): Promise<{ order_ref: string; payment_intent_client_secret: string }> {
+  await page.locator(SERVICE_SCOPE).check();
+  await page.locator(IMMEDIATE).check();
+  await fillCard(page, card);
+  const ordered = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/orders');
+  await page.locator('#paySecurelyBtn').click();
+  return (await (await ordered).json()) as { order_ref: string; payment_intent_client_secret: string };
+}
+
+test('M-Q: a reload after PAID restores the paid panel from GET /orders; the paid programmes are never offered again', async ({
+  page,
+  expectHttpError,
+}) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await signIn(page, seedStudent(), 'en');
+  await toCheckout(page, 'en', 2, expectHttpError);
+  const created = await paySelf(page);
+  await settlePaid(created.payment_intent_client_secret);
+  await expect(page.locator('#orderPaidPanel')).toBeVisible({ timeout: 30_000 });
+  // the tab's memory is gone after a reload: the panel comes back from the server's order list
+  await page.reload();
+  await expect(page.locator('#orderPaidPanel')).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('#paidReceiptSummary')).toContainText(created.order_ref);
+  // re-buy: the matches view shows both programmes as purchased and offers no shortlist star for them
+  await page.goto(app('/matches'));
+  await expect(page.locator('[data-purchase="PURCHASED"]')).toHaveCount(2);
+  for (const card of await page
+    .locator('.match-card', { has: page.locator('[data-purchase="PURCHASED"]') })
+    .all())
+    await expect(card.locator('.shortlist-btn')).toHaveCount(0);
+});
+
+test('M-Q R-1 (mirror) + link restore: the cart’s link is restored hidden after a reload (Replace mints a new one); the parent pays while the student is on Pay Myself and the paid panel shows', async ({
+  page,
+  browser,
+  expectHttpError,
+}) => {
+  test.setTimeout(240_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await signIn(page, seedStudent(), 'en');
+  await toCheckout(page, 'en', 2, expectHttpError);
+  await page.locator('#payerParentBtn').click();
+  const minted = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/orders/parent-link');
+  await page.locator('#createParentLinkBtn').click();
+  const first = (await (await minted).json()) as { share_url: string; link_state: string };
+  expect(first.link_state).toBe('CREATED');
+  // a reload loses the shown token: the view restores the cart's open parent order from GET /orders (payer Parent, link hidden:
+  // it exists but its token is never shown again) and offers Replace; nothing is minted on the way
+  const mints: string[] = [];
+  page.on('request', (r) => {
+    if (new URL(r.url()).pathname === '/api/v1/orders/parent-link') mints.push(r.method());
+  });
+  await page.reload();
+  await expect(page.locator('#payerParentBtn')).toHaveAttribute('aria-pressed', 'true', { timeout: 15_000 });
+  await expect(page.locator('#parentLinkHidden')).toBeVisible();
+  await page.locator('#replaceParentLinkBtn').first().click();
+  await expect(page.locator('#parentLinkDisplay')).toHaveText(/\/p\/#[A-Za-z0-9_-]{43}$/);
+  const shareUrl = (await page.locator('#parentLinkDisplay').innerText()).trim();
+  expect(shareUrl).not.toBe(first.share_url);
+  expect(mints).toEqual([]);
+  // the student sits on Pay Myself while the parent pays: the view still watches the parent order and shows PAID
+  await page.locator('#payerSelfBtn').click();
+  await expect(page.locator('#paySecurelyBtn')).toBeVisible();
+  await parentPays(browser, shareUrl);
+  await expect(page.locator('#orderPaidPanel')).toBeVisible({ timeout: 45_000 });
 });
 
 const MOCKUP_AVAILABLE = VAULT !== undefined && existsSync(join(VAULT, 'mockup', 'dashboard.html'));
