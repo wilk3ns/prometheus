@@ -27,13 +27,16 @@ const [dirArg, portArg, profileArg, spaArg, appArg] = process.argv.slice(2);
 // probe answers what core answers a browser without a session cookie: `{ "signed_in": false }` (contracts SessionProbeResponse). Every
 // other API path stays a 404 the guard fails on.
 const appSignedOut = appArg === 'app-signed-out';
+// T7 M-C1: the back-office boots with `GET /api/v1/admin/me`; without an ops-api the probe answers what it answers a browser without the
+// `__Host-ops_session` cookie: 401 UNAUTHENTICATED (an RFC 9457 problem).
+const opsSignedOut = appArg === 'ops-signed-out';
 if (
   dirArg === undefined ||
   portArg === undefined ||
   (profileArg !== 'strict' && profileArg !== 'astro-hashed' && profileArg !== 'pay-prod')
 )
   throw new Error(
-    'usage: static-server.ts <dir> <port> <strict|astro-hashed|pay-prod> [spa] [app-signed-out]',
+    'usage: static-server.ts <dir> <port> <strict|astro-hashed|pay-prod> [spa] [app-signed-out|ops-signed-out]',
   );
 
 // files are read per request: the P-2 negative-control server may start while the probe build is still being written
@@ -94,6 +97,20 @@ createServer((request, response) => {
   // T7 M-B1: the landing's price slots read `GET /api/v1/public/price-quote` (same origin). The public build is served here without a
   // core, so the three carts it asks for are answered from responses recorded from a real core (support/fixtures/price-quote.json,
   // `node --import tsx support/price-quote-record.ts`); any other cart is the core's own 422.
+  if (opsSignedOut && path === '/api/v1/admin/me') {
+    response
+      .writeHead(401, { ...headers, 'Content-Type': 'application/problem+json' })
+      .end(
+        JSON.stringify({
+          type: 'urn:prometheus:problem:unauthenticated',
+          title: 'Authentication required',
+          status: 401,
+          code: 'UNAUTHENTICATED',
+          trace_id: 'probe',
+        }),
+      );
+    return;
+  }
   if (appSignedOut && path === '/api/v1/auth/session') {
     response
       .writeHead(200, { ...headers, 'Content-Type': 'application/json' })

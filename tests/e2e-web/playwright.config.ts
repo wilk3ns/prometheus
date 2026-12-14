@@ -39,7 +39,8 @@ export default defineConfig({
       reuseExistingServer: false,
     },
     {
-      command: serve('../../apps/web-ops/dist', PORT.ops, 'strict', true),
+      // T7 M-C1: the back-office's first GET /api/v1/admin/me is answered as the ops-api answers a browser without its cookie (401)
+      command: `${serve('../../apps/web-ops/dist', PORT.ops, 'strict', true)} ops-signed-out`,
       port: PORT.ops,
       reuseExistingServer: false,
     },

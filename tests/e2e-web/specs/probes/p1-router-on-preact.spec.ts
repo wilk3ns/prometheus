@@ -8,33 +8,53 @@ import { installStorageTrap, unloadAndReadClientState } from '../../support/clie
 import { expect, test } from '../../support/guard.ts';
 import { PORT, url } from '../../support/ports.ts';
 
+// T7 M-C1: the back-office's front door is the passkey sign-in card: without a session (the probe answers GET /admin/me 401, as the ops-api
+// does without the cookie) every address renders it, inside the code-split route tree.
 test.describe('P-1 web-ops', () => {
   const port = PORT.ops;
-  test('loads the code-split home route under the strict CSP', async ({ page, axe }) => {
+  const signIn = (page: Page) => page.locator('main[data-route="sign-in"]');
+  const ME = /\/api\/v1\/admin\/me$/;
+
+  test('boots signed-out into the passkey sign-in card under the strict CSP', async ({
+    page,
+    axe,
+    expectHttpError,
+  }) => {
+    expectHttpError(401, ME);
     const chunks: string[] = [];
     page.on('request', (request) => {
       if (request.resourceType() === 'script') chunks.push(new URL(request.url()).pathname);
     });
     await page.goto(url(port));
-    await expect(page.locator('main[data-route="home"]')).toBeVisible();
+    await expect(signIn(page)).toBeVisible();
     expect(chunks.some((path) => /\/assets\/home\.lazy-[\w-]+\.js$/.test(path))).toBe(true);
     expect(chunks.some((path) => /\/assets\/index-[\w-]+\.js$/.test(path))).toBe(true);
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en');
     await axe(page);
   });
 
-  test('serves deep links through the SPA shell and navigates back client-side', async ({ page }) => {
+  test('serves deep links through the SPA shell; the public enrolment page needs no session', async ({
+    page,
+    expectHttpError,
+  }) => {
+    expectHttpError(401, ME);
     await page.goto(url(port, '/no-such-page'));
-    await expect(page.getByRole('img', { name: 'Prometheus' })).toBeVisible();
-    await page.getByRole('link', { name: 'Prometheus' }).click();
-    await expect(page).toHaveURL(url(port, '/'));
-    await expect(page.locator('main[data-route="home"]')).toBeVisible();
+    await expect(signIn(page)).toBeVisible();
+    await page.goto(url(port, '/enrol'));
+    await expect(page.locator('main[data-route="enrol"]')).toBeVisible();
   });
 
-  test('reaches the wordmark link by keyboard with a visible focus ring', async ({ page }) => {
+  test('reaches the skip link, then the wordmark link, by keyboard with a visible focus ring', async ({
+    page,
+    expectHttpError,
+  }) => {
+    expectHttpError(401, ME);
     await page.goto(url(port));
-    const link = page.getByRole('link', { name: 'Prometheus' });
-    // the SPA renders after `load`: a Tab pressed before the link exists lands on nothing (was a 1-in-10 flake)
+    const link = page.getByRole('link', { name: 'Prometheus back-office cockpit' });
+    // the SPA renders after `load`: a Tab pressed before the link exists lands on nothing
     await expect(link).toBeVisible();
+    await page.keyboard.press('Tab');
+    await expect(page.getByRole('link', { name: 'Skip to main workspace' })).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(link).toBeFocused();
     expect(await link.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe('solid');
