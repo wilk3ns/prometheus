@@ -413,7 +413,74 @@ describe('M-11: price refusals are matched by the server’s stable codes, both 
 });
 
 describe('R5a cycle-3 batch', () => {
-  it('M-10 interim: an order action stays disabled until the last 4 characters of the typed id are typed again (control: a wrong tail keeps it disabled)', async () => {
+  it("C-12 (closes M-10): with the order read, an action is offered only on the order the server SHOWS; it signs that order's id (controls: typed only, unknown reference, edited after lookup)", async () => {
+    const shown = {
+      id: ORDER,
+      order_ref: 'PRM-7Q2K',
+      applicant_id: '0190a0a0-0000-7000-8000-00000000aaaa',
+      status: 'PAID',
+      order_kind: 'STUDENT',
+      paid_by_role: 'STUDENT',
+      catalog_used: 'PRIMARY',
+      promo_code: null,
+      list_subtotal_eur_cents: 23000,
+      promo_discount_eur_cents: 0,
+      gross_eur_cents: 23000,
+      vat_eur_cents: 0,
+      net_eur_cents: 23000,
+      has_payment_intent: true,
+      close_reason: null,
+      created_at: '2026-12-10T10:00:00.000Z',
+      paid_at: '2026-12-10T10:05:00.000Z',
+      closed_at: null,
+      payment_window_expires_at: '2026-12-10T10:30:00.000Z',
+      items: [],
+    };
+    const calls = stubApi(
+      { role: 'SUPER_ADMIN', capabilities: ['REFUND_LEDGER_READ', 'ORDER_PII_REDACT'] },
+      (path, method) => {
+        if (method === 'GET' && path.startsWith('/api/v1/admin/orders?'))
+          return Response.json({ orders: path.includes('ref=PRM-7Q2K') ? [shown] : [] });
+        if (method === 'POST' && path.endsWith('/pii-redact'))
+          return Response.json({ order_id: ORDER, redacted: 1 });
+        return undefined;
+      },
+    );
+    mount('/m6/orders');
+    const input = await screen.findByLabelText('ORDER ID OR REFERENCE');
+    const redact = screen.getByRole<HTMLButtonElement>('button', { name: 'Redact order PII…' });
+    expect(screen.queryByLabelText(/RETYPE THE LAST 4/)).toBeNull(); // the interim guard is gone for a role that reads orders
+    fireEvent.input(input, { target: { value: 'PRM-0000' } });
+    expect(redact.disabled).toBe(true); // control: typed, not shown
+    fireEvent.click(screen.getByRole('button', { name: 'Look up order' }));
+    expect(await screen.findByText('No order has this reference.')).toBeTruthy();
+    expect(redact.disabled).toBe(true); // control: nothing answered
+    fireEvent.input(input, { target: { value: 'PRM-7Q2K' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Look up order' }));
+    const card = await screen.findByTestId('order-shown');
+    expect(card.textContent).toContain('PRM-7Q2K');
+    expect(card.textContent).toContain(ORDER);
+    expect(card.textContent).toContain('PAID');
+    expect(redact.disabled).toBe(false);
+    expect(calls.some((c) => c.path === apiPath`/api/v1/admin/orders?ref=${'PRM-7Q2K'}&limit=${2}`)).toBe(
+      true,
+    );
+    fireEvent.input(input, { target: { value: 'PRM-7Q2L' } });
+    expect(redact.disabled).toBe(true); // control: an edited reference is a different order until looked up
+    fireEvent.input(input, { target: { value: 'PRM-7Q2K' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Look up order' }));
+    await screen.findByTestId('order-shown');
+    fireEvent.click(screen.getByRole('button', { name: 'Redact order PII…' }));
+    await fill(/MANDATORY AUDIT REASON/, 'erasure request');
+    fireEvent.click(screen.getByRole('button', { name: 'Review payload →' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Sign with passkey & redact/ }));
+    await waitFor(() => expect(calls.some((c) => c.path.endsWith('/pii-redact'))).toBe(true));
+    expect(calls.find((c) => c.path.endsWith('/pii-redact'))?.path).toBe(
+      apiPath`/api/v1/admin/orders/${ORDER}/pii-redact`,
+    );
+  });
+
+  it('M-10 fallback: a role WITHOUT the order read keeps the interim guard (control: a wrong tail keeps it disabled)', async () => {
     stubApi({ role: 'SUPER_ADMIN', capabilities: ['ORDER_PII_REDACT'] }, () => undefined);
     mount('/m6/orders');
     fireEvent.input(await screen.findByLabelText('ORDER ID'), { target: { value: ORDER } });

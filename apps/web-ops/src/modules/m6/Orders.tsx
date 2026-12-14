@@ -1,5 +1,6 @@
 import { apiPath } from '@prometheus/api-client';
-import { useQueryClient } from '@tanstack/preact-query';
+import type { AdminOrdersResponse } from '@prometheus/contracts';
+import { useQuery, useQueryClient } from '@tanstack/preact-query';
 import { useRef, useState } from 'preact/hooks';
 import { api } from '../../api';
 import { useMe } from '../../caps';
@@ -7,7 +8,7 @@ import { showToast } from '../../toast';
 import { Field, StepUpModal, describedBy, useDialogSubject } from '../../ui/actions';
 import { eur, isUuid, newId, parseEurToCents, shortId } from '../../ui/format';
 import styles from '../../ui/ops.module.css';
-import { Note, TableScroll } from '../../ui/states';
+import { Loading, Note, ProblemNote, TableScroll } from '../../ui/states';
 import { staffReasonError } from '../m2/data';
 import {
   MANUAL_REFUND_REASON_CODES,
@@ -18,27 +19,67 @@ import {
   type ManualRefundResult,
 } from './money';
 
+/** One order of the C-12 read. */
+type AdminOrder = AdminOrdersResponse['orders'][number];
+
 type OrderAction = 'refund' | 'sibling' | 'redact';
+
+const ORDER_REF = /^[A-Za-z0-9-]{4,32}$/;
+
+/** What the operator typed: an order id (UUID) or an order reference; `null` when it is neither. */
+export function orderLookupOf(text: string): { readonly by: 'id' | 'ref'; readonly value: string } | null {
+  const t = text.trim();
+  if (isUuid(t.toLowerCase())) return { by: 'id', value: t.toLowerCase() };
+  return ORDER_REF.test(t) ? { by: 'ref', value: t } : null;
+}
+
+/** C-12 `GET /api/v1/admin/orders` (exactly one of id | ref | applicant_id | status; REFUND_LEDGER_READ). */
+const orderQuery = (lookup: { readonly by: 'id' | 'ref'; readonly value: string }) => ({
+  queryKey: ['m6', 'order', lookup.by, lookup.value] as const,
+  queryFn: ({ signal }: { readonly signal: AbortSignal }) =>
+    api.get<AdminOrdersResponse>(
+      lookup.by === 'id'
+        ? apiPath`/api/v1/admin/orders?id=${lookup.value}&limit=${2}`
+        : apiPath`/api/v1/admin/orders?ref=${lookup.value}&limit=${2}`,
+      { signal },
+    ),
+  staleTime: 0,
+});
 
 /**
  * Order actions (docs/08 Modules 2 and 6): a manual refund request (`MANUAL_REFUND_REQUEST`), the Baku sibling-card hold release
- * (`SIBLING_CARD_OVERRIDE`, security/01 §3.2) and the order PII redaction (`ORDER_PII_REDACT`), each a step-up bound to ONE order. The ops-api
- * has no order read yet (CONTRACT_GAP): the operator names the order by its id (from a ticket, a refund group or the support thread); the
- * server answers 404 for an unknown one.
+ * (`SIBLING_CARD_OVERRIDE`, security/01 §3.2) and the order PII redaction (`ORDER_PII_REDACT`), each a step-up bound to ONE order.
+ * R6 M-10 / C-12: the operator looks the order up by its id or reference and the server's order is SHOWN (reference, status, amounts,
+ * student, items); every action is bound to that shown order, never to a typed id. A role without the order read (REFUND_LEDGER_READ;
+ * by default STUDENT_SUPPORT holds the refund request without it) keeps the interim guard: the id typed in full and its last four
+ * characters typed again (UPSTREAM: the order read for the refund role).
  */
 export function Orders() {
   const { caps } = useMe();
+  const canRead = caps.has('REFUND_LEDGER_READ');
   const [orderText, setOrderText] = useState('');
   const [touched, setTouched] = useState(false);
+  const [lookup, setLookup] = useState<{ readonly by: 'id' | 'ref'; readonly value: string } | null>(null);
   const action = useDialogSubject<{ readonly order: string; readonly kind: OrderAction }>();
   const [last, setLast] = useState<ManualRefundResult | null>(null);
-  const orderId = orderText.trim().toLowerCase();
   const [tail, setTail] = useState('');
-  const valid = isUuid(orderId);
-  // R5a/R6 M-10 interim guard (until the builder's order read, C-12, shows the order itself): an action on a TYPED order id needs its last
-  // four characters typed again, so an id pasted from the wrong ticket is caught before anything is reviewed
-  const confirmed = valid && tail.trim().toLowerCase() === orderId.slice(-4);
-  const orderError = touched && !valid ? 'An order id is a UUID (8-4-4-4-12 hexadecimal).' : null;
+  const typed = orderLookupOf(orderText);
+  const found = useQuery({
+    ...orderQuery(lookup ?? { by: 'id', value: '' }),
+    enabled: canRead && lookup !== null,
+  });
+  const orders = lookup === null ? null : (found.data?.orders ?? null);
+  const shown = orders !== null && orders.length === 1 ? (orders[0] ?? null) : null;
+  // the interim guard of a role without the order read: a full UUID, its last four characters typed again
+  const blindId = !canRead && typed?.by === 'id' ? typed.value : null;
+  const blindOk = blindId !== null && tail.trim().toLowerCase() === blindId.slice(-4);
+  const target = canRead ? (shown?.id ?? null) : blindOk ? blindId : null;
+  const orderError =
+    touched && typed === null
+      ? canRead
+        ? 'An order id (UUID) or an order reference (4–32 letters, digits or hyphens).'
+        : 'An order id is a UUID (8-4-4-4-12 hexadecimal).'
+      : null;
   const offers: readonly {
     readonly kind: OrderAction;
     readonly cap: string;
@@ -65,6 +106,11 @@ export function Orders() {
     },
   ];
   const mine = offers.filter((o) => caps.has(o.cap));
+  const submit = (event: Event): void => {
+    event.preventDefault();
+    setTouched(true);
+    if (canRead && typed !== null) setLookup(typed);
+  };
   return (
     <section class="editorial-slab" aria-labelledby="m6OrdersTitle">
       <div class="slab-header">
@@ -75,45 +121,79 @@ export function Orders() {
           </h2>
         </div>
       </div>
-      <div class={styles.form}>
-        <Field id="orderId" label="ORDER ID" error={orderError}>
+      <form class={styles.form} onSubmit={submit} aria-label="Find the order">
+        <Field id="orderId" label={canRead ? 'ORDER ID OR REFERENCE' : 'ORDER ID'} error={orderError}>
           <input
             id="orderId"
             class={`filter-select ${styles.input}`}
             value={orderText}
             autoComplete="off"
             spellcheck={false}
-            placeholder="0190a0a0-0000-7000-8000-000000000000"
-            onInput={(e) => setOrderText(e.currentTarget.value)}
+            placeholder={canRead ? 'PRM-7Q2K or 0190a0a0-…' : '0190a0a0-0000-7000-8000-000000000000'}
+            onInput={(e) => {
+              setOrderText(e.currentTarget.value);
+              // a changed id is a different order: nothing shown stays actionable
+              setLookup(null);
+            }}
             onBlur={() => setTouched(true)}
             {...describedBy('orderId', orderError)}
           />
         </Field>
-        <Field id="orderTail" label="RETYPE THE LAST 4 CHARACTERS OF THE ORDER ID">
-          <input
-            id="orderTail"
-            class={`filter-select ${styles.input}`}
-            autoComplete="off"
-            spellcheck={false}
-            maxLength={4}
-            value={tail}
-            onInput={(e) => setTail(e.currentTarget.value)}
-          />
-        </Field>
-        <div class="form-field">
-          <span class="mono form-label">ORDER LOOKUP</span>
-          <span class="slab-hint">
-            Not available yet: the ops-api has no order read. Paste the id from the ticket or the refund
-            group.
-          </span>
-        </div>
-      </div>
+        {canRead ? (
+          <div class="form-field">
+            <span class="mono form-label" aria-hidden="true">
+              &nbsp;
+            </span>
+            <button type="submit" class="btn-neutral btn-xs" disabled={typed === null}>
+              Look up order
+            </button>
+          </div>
+        ) : (
+          <>
+            <Field id="orderTail" label="RETYPE THE LAST 4 CHARACTERS OF THE ORDER ID">
+              <input
+                id="orderTail"
+                class={`filter-select ${styles.input}`}
+                autoComplete="off"
+                spellcheck={false}
+                maxLength={4}
+                value={tail}
+                onInput={(e) => setTail(e.currentTarget.value)}
+              />
+            </Field>
+            <div class="form-field">
+              <span class="mono form-label">ORDER LOOKUP</span>
+              <span class="slab-hint">
+                Your role cannot read orders (REFUND_LEDGER_READ), so the order cannot be shown here. Paste
+                the id from the ticket or the refund group and retype its last four characters.
+              </span>
+            </div>
+          </>
+        )}
+      </form>
+      {canRead && lookup !== null ? (
+        found.isPending ? (
+          <Loading what="the order" />
+        ) : found.isError ? (
+          <ProblemNote error={found.error} onRetry={() => void found.refetch()} />
+        ) : orders === null || orders.length === 0 ? (
+          <Note>No order has this {lookup.by === 'id' ? 'id' : 'reference'}.</Note>
+        ) : orders.length > 1 ? (
+          <Note>More than one order answers this reference: look it up by its id.</Note>
+        ) : shown === null ? null : (
+          <OrderCard order={shown} />
+        )
+      ) : null}
       {mine.length === 0 ? (
         <Note>No order action is part of your role.</Note>
       ) : (
         <TableScroll label="Actions on the order">
           <table class="swiss-table">
-            <caption class={styles.srOnly}>Actions on the order</caption>
+            <caption class={styles.srOnly}>
+              {target === null
+                ? 'Actions on the order (look an order up first)'
+                : `Actions on order ${shortId(target)}`}
+            </caption>
             <tbody>
               {mine.map((o) => (
                 <tr key={o.kind}>
@@ -121,8 +201,10 @@ export function Orders() {
                     <button
                       type="button"
                       class="btn-neutral btn-xs"
-                      disabled={!confirmed}
-                      onClick={() => action.show({ order: orderId, kind: o.kind })}
+                      disabled={target === null}
+                      onClick={() => {
+                        if (target !== null) action.show({ order: target, kind: o.kind });
+                      }}
                     >
                       {o.label}
                     </button>
@@ -168,6 +250,46 @@ export function Orders() {
         />
       )}
     </section>
+  );
+}
+
+/** The server's order (C-12), shown before any action on it: what the operator is about to act on. */
+function OrderCard({ order }: { readonly order: AdminOrder }) {
+  const refunded = order.items.reduce((sum, item) => sum + item.refunded_eur_cents, 0);
+  const facts: readonly (readonly [string, string])[] = [
+    ['Reference', order.order_ref],
+    ['Order id', order.id],
+    ['Status', order.close_reason === null ? order.status : `${order.status} (${order.close_reason})`],
+    [
+      'Kind',
+      order.paid_by_role === null ? order.order_kind : `${order.order_kind} · paid by ${order.paid_by_role}`,
+    ],
+    ['Student', order.applicant_id === null ? '—' : shortId(order.applicant_id)],
+    ['Gross (VAT incl.)', `${eur(order.gross_eur_cents)} (VAT ${eur(order.vat_eur_cents)})`],
+    ['Refunded', eur(refunded)],
+    ['Programmes', String(order.items.length)],
+    ['Created', order.created_at.slice(0, 16).replace('T', ' ')],
+    ['Paid', order.paid_at === null ? 'not paid' : order.paid_at.slice(0, 16).replace('T', ' ')],
+  ];
+  return (
+    <div
+      class="locked-surfaces-box"
+      data-testid="order-shown"
+      role="region"
+      aria-label={`Order ${order.order_ref}`}
+    >
+      <div class="locked-box-head mono">
+        <span>THE ORDER THE ACTIONS BELOW APPLY TO</span>
+      </div>
+      <dl class={styles.payload}>
+        {facts.map(([key, value]) => (
+          <div key={key}>
+            <dt class={styles.factKey}>{key}</dt>
+            <dd class="mono">{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
   );
 }
 

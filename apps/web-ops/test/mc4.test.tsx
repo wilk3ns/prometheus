@@ -78,6 +78,9 @@ const view = (over: Record<string, unknown> = {}) => ({
     preferred_language: 'en',
     preferred_channel: 'EMAIL',
     profile_version: 3,
+    minor_notice_ack_at: '2026-12-01T09:00:00.000Z',
+    minor_notice_copy_sha256: 'c'.repeat(64),
+    telegram_linked: false,
     created_at: '2026-12-01T00:00:00Z',
   },
   applications: [
@@ -480,7 +483,7 @@ describe('M3 steering', () => {
     expect(post?.key).toMatch(/^[0-9a-f-]{36}$/);
   });
 
-  it('a document decision signs {document_id, decision, reason}; the profile correction signs null minor-notice fields', async () => {
+  it("a document decision signs {document_id, decision, reason}; the profile correction carries the student's own minor-notice acknowledgement unchanged (never minted)", async () => {
     const calls = stubApi(SUPER, (path, method) => {
       if (path.endsWith('/360')) return Response.json(view());
       if (method === 'POST' && path.endsWith('/override'))
@@ -525,8 +528,8 @@ describe('M3 steering', () => {
       dob: '2000-02-28',
       citizenship_country: 'AZ',
       residence_country: 'AZ',
-      minor_notice_ack_at: null,
-      minor_notice_copy_sha256: null,
+      minor_notice_ack_at: '2026-12-01T09:00:00.000Z',
+      minor_notice_copy_sha256: 'c'.repeat(64),
       reason: 'typo in dob',
     });
     expect(STEP_UP_ACTIONS.PROFILE_CORRECTION.payload.safeParse(payload).success).toBe(true);
@@ -660,6 +663,35 @@ describe('R7 cycle 1 fixes (M3)', () => {
     stubApi(SUPER, (path) => (path.endsWith('/360') ? Response.json(unmaskedFor(120_000)) : undefined));
     mount(`/m3/${STUDENT}`);
     await waitFor(() => expect(screen.getByTestId('identity').dataset['pii']).toBe('revealed'));
+  });
+
+  it('R7 M-2 the reply review states the channel from telegram_linked (control: unlinked says web thread only)', async () => {
+    for (const linked of [true, false]) {
+      stubApi(SUPER, (path) =>
+        path.endsWith('/360')
+          ? Response.json(
+              view({
+                profile: { ...view().profile, telegram_linked: linked },
+                thread: {
+                  human_takeover_active: true,
+                  takeover_reason_code: 'STUDENT_REQUEST',
+                  messages: [],
+                },
+              }),
+            )
+          : undefined,
+      );
+      mount(`/m3/${STUDENT}`);
+      fireEvent.click(await screen.findByRole('button', { name: 'Conversation' }));
+      fireEvent.input(screen.getByLabelText(/STAFF REPLY/), { target: { value: 'Hello.' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Review & send…' }));
+      const channel = (await screen.findByTestId('reply-channel')).textContent ?? '';
+      if (linked) {
+        expect(channel).toContain('linked Telegram chat');
+        expect(channel).not.toContain('no linked Telegram');
+      } else expect(channel).toContain('no linked Telegram');
+      cleanup();
+    }
   });
 
   it('H-3 a lost reply answer: Close and reopen sends the SAME client_message_id; a changed text gets a new one (control)', async () => {

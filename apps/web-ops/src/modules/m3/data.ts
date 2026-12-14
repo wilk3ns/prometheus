@@ -136,6 +136,11 @@ export interface Applicant360 {
     readonly preferred_language: string;
     readonly preferred_channel: string;
     readonly profile_version: number;
+    /** The student's own acknowledgement of the COPY-U1 minor notice (when and of which text), or null: carried, never minted. */
+    readonly minor_notice_ack_at: string | null;
+    readonly minor_notice_copy_sha256: string | null;
+    /** Is a Telegram chat linked (R7 M-2): where a staff reply goes. */
+    readonly telegram_linked: boolean;
     readonly created_at: string;
   };
   readonly applications: readonly Application360[];

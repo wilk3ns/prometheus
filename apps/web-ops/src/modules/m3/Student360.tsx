@@ -110,7 +110,8 @@ export function Student360({ applicantId }: { readonly applicantId: string }) {
   const waive = useDialogSubject<{ readonly app: Application360; readonly item: ChecklistItem }>();
   const openDoc = useDialogSubject<Document360>();
   const override = useDialogSubject<Document360>();
-  const message = useDialogSubject<string>();
+  // the reviewed reply and the channel the 360 read stated when it was reviewed (R7 M-2)
+  const message = useDialogSubject<{ readonly content: string; readonly telegramLinked: boolean }>();
   const [docGrant, setDocGrant] = useState<{ readonly doc: Document360; readonly expiresAt: string } | null>(
     null,
   );
@@ -232,7 +233,9 @@ export function Student360({ applicantId }: { readonly applicantId: string }) {
                 canSend={caps.has('APPLICANT_MESSAGE_SEND')}
                 draft={draft}
                 onDraft={editDraft}
-                onSend={() => message.show(draft.trim())}
+                onSend={() =>
+                  message.show({ content: draft.trim(), telegramLinked: data.profile.telegram_linked })
+                }
               />
             )}
           </>
@@ -314,8 +317,9 @@ export function Student360({ applicantId }: { readonly applicantId: string }) {
           key={message.key}
           open={message.open}
           applicantId={applicantId}
-          content={message.subject}
+          content={message.subject.content}
           clientId={draftId}
+          telegramLinked={message.subject.telegramLinked}
           onClose={message.hide}
           onDone={async () => {
             setDraft('');

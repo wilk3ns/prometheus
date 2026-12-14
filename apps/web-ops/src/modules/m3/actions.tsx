@@ -225,9 +225,9 @@ export function TakeoverModal({
 }
 
 /**
- * PROFILE_CORRECTION: the 0020 definer rewrites date of birth, citizenship and residence. The 360 view does not carry the minor-notice
- * acknowledgement (CONTRACT_GAP), so the correction signs it as `null`: a correction that leaves the student a minor is refused by the
- * profile's own constraint rather than faking an acknowledgement the student never gave.
+ * PROFILE_CORRECTION: the 0020 definer rewrites date of birth, citizenship and residence. The minor-notice acknowledgement is the
+ * STUDENT's (when they acknowledged which COPY-U1 text, from the 360 read): the correction carries it unchanged, and `null` when none is on
+ * file. Staff never mint one: a correction that makes the student a minor without an acknowledgement is refused by the profile's constraint.
  */
 export function ProfileCorrectionModal({
   open,
@@ -303,9 +303,9 @@ export function ProfileCorrectionModal({
             />
           </div>
           <p class={`slab-hint ${styles.wide}`}>
-            The date of birth is typed in full (the view shows it masked). The minor-notice acknowledgement is
-            not part of this view, so the correction carries none: a profile that stays a minor&rsquo;s is
-            refused by the server.
+            The date of birth is typed in full (the view shows it masked). The student&rsquo;s minor-notice
+            acknowledgement is carried unchanged ({ackLine(data.profile)}); staff never create one, so a
+            correction that makes the student a minor without it is refused by the server.
           </p>
         </div>
       }
@@ -324,8 +324,8 @@ export function ProfileCorrectionModal({
           dob: dob.trim(),
           citizenship_country: citizenship,
           residence_country: residence,
-          minor_notice_ack_at: null,
-          minor_notice_copy_sha256: null,
+          minor_notice_ack_at: data.profile.minor_notice_ack_at,
+          minor_notice_copy_sha256: data.profile.minor_notice_copy_sha256,
           reason: t,
         };
       }}
@@ -334,7 +334,7 @@ export function ProfileCorrectionModal({
           The profile of student {idTail(p.applicant_id)} (version {String(data.profile.profile_version)}) is
           rewritten and its version goes up by one. Written to admin_audit_log.
           <span class={styles.diff} data-testid="correction-diff">
-            {`date of birth: (masked) → ${p.dob}\ncitizenship: ${data.profile.citizenship_country ?? '—'} → ${p.citizenship_country}\nresidence: ${data.profile.residence_country ?? '—'} → ${p.residence_country}`}
+            {`date of birth: (masked) → ${p.dob}\ncitizenship: ${data.profile.citizenship_country ?? '—'} → ${p.citizenship_country}\nresidence: ${data.profile.residence_country ?? '—'} → ${p.residence_country}\nminor-notice acknowledgement: ${ackLine(data.profile)} → unchanged`}
           </span>
         </>
       )}
@@ -624,18 +624,30 @@ export function WaiveModal({
   );
 }
 
+/** The student's minor-notice acknowledgement in words (from the 360 read). */
+function ackLine(
+  profile: Pick<Applicant360['profile'], 'minor_notice_ack_at' | 'minor_notice_copy_sha256'>,
+): string {
+  return profile.minor_notice_ack_at === null || profile.minor_notice_copy_sha256 === null
+    ? 'none on file'
+    : `given ${profile.minor_notice_ack_at.slice(0, 10)}, text ${profile.minor_notice_copy_sha256.slice(0, 12)}…`;
+}
+
 /** A staff reply inside a takeover; its `client_message_id` is minted once per review, so a retry is the same message (200 replay). */
 export function MessageModal({
   open,
   applicantId,
   content,
   clientId,
+  telegramLinked,
   onClose,
   onDone,
 }: {
   readonly open: boolean;
   readonly applicantId: string;
   readonly content: string;
+  /** From the 360 read (R7 M-2): where the reply will be delivered. */
+  readonly telegramLinked: boolean;
   /** The draft's id (owned by the view, R7 H-3). */
   readonly clientId: string;
   readonly onClose: () => void;
@@ -662,10 +674,11 @@ export function MessageModal({
         );
       }}
     >
-      {/* R7 M-2: the 360 read does not say whether a Telegram chat is linked (C-18): the channel is not guessed */}
+      {/* R7 M-2: the channel from the 360 read's telegram_linked; the server still decides, and the toast says what it did */}
       <p class="slab-hint" data-testid="reply-channel">
-        The server decides the channel (the student&rsquo;s linked Telegram chat, or the web thread only); it
-        is shown after sending.
+        {telegramLinked
+          ? 'Delivered to the student’s linked Telegram chat and shown in their web thread.'
+          : 'The student has no linked Telegram: the reply is shown in their web thread only (they see it when they open the counselor).'}
       </p>
       <div class="locked-surfaces-box">
         <div class="locked-box-head mono">
