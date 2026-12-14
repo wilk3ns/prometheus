@@ -28,6 +28,10 @@ export interface MatchRow {
   readonly admission_season: string;
   readonly tuition_annual_eur: number;
   readonly app_window_close_at: string;
+  /** ENG-T7 M-Q: the programme is already paid (`PURCHASED`) or in an open order (`IN_OPEN_ORDER`); a purchased one is never cart-eligible. */
+  readonly purchase_state?: 'NONE' | 'IN_OPEN_ORDER' | 'PURCHASED';
+  readonly purchase_order_id?: string | null;
+  readonly cart_eligible?: boolean;
 }
 
 export interface MatchList {

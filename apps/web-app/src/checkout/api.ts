@@ -1,5 +1,14 @@
 import { apiPath } from '@prometheus/api-client';
-import type { Attestation, Guardian, OrderStatus, OrderTotals } from '@prometheus/contracts';
+import type {
+  Attestation,
+  Guardian,
+  OrderListResponse,
+  OrderStatus,
+  OrderTotals,
+  PaymentSessionResponse,
+} from '@prometheus/contracts';
+
+export type { OrderListResponse };
 import type { UiLocale } from '@prometheus/ui-tokens/locale';
 import type { CartQuote, MatchRow } from '../matches/api';
 import { session } from '../session/app-session';
@@ -94,3 +103,14 @@ export const readOrder = (orderId: string, signal?: AbortSignal): Promise<OrderR
 
 export const readReferrals = (signal?: AbortSignal): Promise<ReferralLedger> =>
   session.api.get<ReferralLedger>(apiPath`/api/v1/account/referrals`, signal === undefined ? {} : { signal });
+
+/**
+ * ENG-T7 M-Q `GET /orders`: the applicant's open orders first, then recent settled ones; `current_open_order_id` is the one open CART order
+ * a reload restores (types only, from the contracts).
+ */
+export const listOrders = (signal?: AbortSignal): Promise<OrderListResponse> =>
+  session.api.get<OrderListResponse>(apiPath`/api/v1/orders`, signal === undefined ? {} : { signal });
+
+/** `POST /orders/:id/payment-session`: the SAME PaymentIntent's secret again (after a reload or a 3DS return); never a second order. */
+export const paymentSession = (orderId: string): Promise<PaymentSessionResponse> =>
+  session.api.post<PaymentSessionResponse>(apiPath`/api/v1/orders/${orderId}/payment-session`, undefined);

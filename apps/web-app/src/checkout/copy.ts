@@ -66,6 +66,13 @@ export interface CheckoutCopy {
   readonly linkCreate: string;
   readonly linkCreateNote: string;
   readonly linkClosed: string;
+  readonly alreadyPurchased: string;
+  readonly inOpenOrder: string;
+  readonly attemptsExhausted: string;
+  readonly purchasedTag: string;
+  readonly openOrderTag: string;
+  readonly resumeTitle: string;
+  readonly resumeBody: string;
   readonly linkBlockedBySelf: string;
   readonly payClosesLink: string;
   readonly payClosesLinkAck: string;
@@ -141,6 +148,15 @@ export const CHECKOUT_COPY: Readonly<Record<UiLocale, CheckoutCopy>> = {
     linkReplaced: 'New link ready ✓ — the old one no longer works',
     linkExpired: 'This payment link has expired. Make a new one to send to your parent.',
     linkCreate: 'Create payment link',
+    alreadyPurchased:
+      'You have already paid for one of these programs. It is in your Applications; remove it from the shortlist to continue.',
+    inOpenOrder: 'One of these programs is in another open payment. Finish or replace that payment first.',
+    attemptsExhausted:
+      'Too many card attempts in the last 24 hours. Your card was not charged again; please try later or ask your parent to pay.',
+    purchasedTag: 'PAID',
+    openOrderTag: 'IN AN OPEN PAYMENT',
+    resumeTitle: 'Your payment for this shortlist is still open.',
+    resumeBody: 'Paying now continues that same payment; nothing is charged twice.',
     linkClosed:
       'The payment link you created no longer works: the order behind it was closed. Create a new link if your parent should pay.',
     linkBlockedBySelf:
@@ -218,6 +234,15 @@ export const CHECKOUT_COPY: Readonly<Record<UiLocale, CheckoutCopy>> = {
     linkReplaced: 'Yeni link hazırdır ✓ — köhnəsi artıq işləmir',
     linkExpired: 'Bu ödəniş linkinin vaxtı bitib. Valideyninə göndərmək üçün yenisini yarat.',
     linkCreate: 'Ödəniş linki yarat',
+    alreadyPurchased:
+      'Bu proqramlardan biri üçün artıq ödəmisən. O, Müraciətlər bölməsindədir; davam etmək üçün onu siyahıdan çıxar.',
+    inOpenOrder: 'Bu proqramlardan biri başqa açıq ödənişdədir. Əvvəlcə həmin ödənişi tamamla və ya əvəz et.',
+    attemptsExhausted:
+      'Son 24 saatda kartla çox cəhd olub. Kartından yenidən pul çıxılmayıb; sonra yenidən cəhd et və ya valideyninə ödət.',
+    purchasedTag: 'ÖDƏNİLİB',
+    openOrderTag: 'AÇIQ ÖDƏNİŞDƏ',
+    resumeTitle: 'Bu siyahı üçün ödənişin hələ açıqdır.',
+    resumeBody: 'İndi ödəsən, həmin ödəniş davam edir; heç nə iki dəfə çıxılmır.',
     linkClosed:
       'Yaratdığın ödəniş linki artıq işləmir: onun sifarişi bağlanıb. Valideynin ödəməlidirsə, yeni link yarat.',
     linkBlockedBySelf:
@@ -296,6 +321,15 @@ export const CHECKOUT_COPY: Readonly<Record<UiLocale, CheckoutCopy>> = {
     linkReplaced: 'Новая ссылка готова ✓ — старая больше не работает',
     linkExpired: 'Срок действия ссылки истёк. Создай новую, чтобы отправить родителю.',
     linkCreate: 'Создать платёжную ссылку',
+    alreadyPurchased:
+      'Одна из этих программ уже оплачена. Она в разделе «Заявки»; убери её из списка, чтобы продолжить.',
+    inOpenOrder: 'Одна из этих программ уже в другой открытой оплате. Сначала заверши или замени её.',
+    attemptsExhausted:
+      'Слишком много попыток оплаты картой за 24 часа. Карта повторно не списана; попробуй позже или попроси родителя оплатить.',
+    purchasedTag: 'ОПЛАЧЕНО',
+    openOrderTag: 'В ОТКРЫТОЙ ОПЛАТЕ',
+    resumeTitle: 'Оплата этого списка ещё открыта.',
+    resumeBody: 'Оплата сейчас продолжит ту же оплату; ничего не будет списано дважды.',
     linkClosed:
       'Созданная ссылка на оплату больше не работает: её заказ закрыт. Если платить будет родитель, создай новую ссылку.',
     linkBlockedBySelf:

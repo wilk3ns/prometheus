@@ -22,6 +22,8 @@ import {
   type MatchList,
   type MatchRow,
 } from './api';
+import { purchaseRefusal } from '../checkout/CheckoutView';
+import { CHECKOUT_COPY } from '../checkout/copy';
 import { StoryModal } from '../checkout/StoryModal';
 import { MATCHES_COPY } from './copy';
 import { eur, initials, longDate, wholeEur } from './format';
@@ -171,25 +173,37 @@ function MatchCard(props: {
         >
           {mock['matches.askAi']}
         </button>
-        <button
-          type="button"
-          class={`shortlist-btn${row.is_shortlisted ? ' is-in' : ''}`}
-          aria-pressed={row.is_shortlisted}
-          aria-busy={props.busy ? true : undefined}
-          disabled={props.busy}
-          onClick={() => props.onToggle(row)}
-        >
-          {row.is_shortlisted ? (
-            <>
-              <span class="shortlist-check" aria-hidden="true">
-                ✓
-              </span>
-              <span>{mock['matches.inShortlist']}</span>
-            </>
-          ) : (
-            mock['matches.addShortlist']
-          )}
-        </button>
+        {/* ENG-T7 M-Q: a paid programme is not offered again (the server refuses its star: PROGRAM_ALREADY_PURCHASED) */}
+        {row.purchase_state === 'PURCHASED' ? (
+          <span class="mono-tag-emerald" data-copy-pending="checkout-state" data-purchase="PURCHASED">
+            {CHECKOUT_COPY[locale.value].purchasedTag}
+          </span>
+        ) : (
+          <button
+            type="button"
+            class={`shortlist-btn${row.is_shortlisted ? ' is-in' : ''}`}
+            aria-pressed={row.is_shortlisted}
+            aria-busy={props.busy ? true : undefined}
+            disabled={props.busy}
+            onClick={() => props.onToggle(row)}
+          >
+            {row.is_shortlisted ? (
+              <>
+                <span class="shortlist-check" aria-hidden="true">
+                  ✓
+                </span>
+                <span>{mock['matches.inShortlist']}</span>
+              </>
+            ) : (
+              mock['matches.addShortlist']
+            )}
+          </button>
+        )}
+        {row.purchase_state === 'IN_OPEN_ORDER' && (
+          <span class="mono-tag-amber" data-copy-pending="checkout-state" data-purchase="IN_OPEN_ORDER">
+            {CHECKOUT_COPY[locale.value].openOrderTag}
+          </span>
+        )}
       </div>
     </article>
   );
@@ -313,8 +327,10 @@ export function MatchesView() {
         : copy.removed(row.university_name_en);
       showToast(message, undoable && !answer.is_shortlisted ? () => void toggle(after, false) : undefined);
     } catch (failure) {
+      const purchase = purchaseRefusal(failure, locale.value);
       const text = failureText(failureView(failure));
-      if (text !== null) showToast(text.body);
+      if (purchase !== null) showToast(purchase);
+      else if (text !== null) showToast(text.body);
       void queryClient.invalidateQueries({ queryKey: MATCHES_KEY });
     } finally {
       setBusy((s) => {

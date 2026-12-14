@@ -32,6 +32,8 @@ import { showToast } from '../toast';
 import {
   createOrder,
   createParentLink,
+  listOrders,
+  paymentSession,
   quoteFor,
   readOrder,
   readReferrals,
@@ -93,6 +95,8 @@ interface OpenOrder {
    * for the quote until the server says how it ended (R4c R-1). An order never confirmed carries no money: the server may close it.
    */
   readonly confirmed: boolean;
+  /** Restored from `GET /orders` after a reload or a 3DS return: its secret is asked again (`payment-session`) on the next Pay. */
+  readonly restored?: true;
 }
 
 /** What the parent path knows of the link of a quote: shown (a validated share URL) or existing but not displayable (R4c H-2). */
@@ -155,6 +159,22 @@ export function requoteNotice(error: unknown): Notice | null {
   if (error instanceof ApiProblemError && error.code === 'QUOTE_EXPIRED') return 'expired';
   return priceChangeOf(error) !== null ? 'changed' : null;
 }
+
+/**
+ * ENG-T7 M-Q refusals the checkout states in its own words (STUDIO, data-copy-pending): a programme already paid or held by another open
+ * order (409 PROGRAM_ALREADY_PURCHASED / PROGRAM_IN_OPEN_ORDER), the failed-confirmation cap (429 PAYMENT_ATTEMPTS_EXHAUSTED).
+ */
+export function purchaseRefusal(error: unknown, shown: UiLocale): string | null {
+  if (!(error instanceof ApiProblemError)) return null;
+  const copy = CHECKOUT_COPY[shown];
+  if (error.code === 'PROGRAM_ALREADY_PURCHASED') return copy.alreadyPurchased;
+  if (error.code === 'PROGRAM_IN_OPEN_ORDER') return copy.inOpenOrder;
+  if (error.code === 'PAYMENT_ATTEMPTS_EXHAUSTED') return copy.attemptsExhausted;
+  return null;
+}
+
+/** A paid order a reload (or the 3DS full-page return) lands after: its paid panel is shown again for this long. [ASSUMPTION] 1 h. */
+const PAID_RECALL_MS = 60 * 60 * 1000;
 
 /** The mockup's `formatTtl`. */
 export function formatTtl(seconds: number): string {
@@ -262,7 +282,9 @@ export function CheckoutView() {
     refetchOnWindowFocus: false,
   });
   const q = quote.data;
-  const refusal = quote.error === null ? null : failureText(failureView(quote.error));
+  const refusalText = quote.error === null ? null : failureText(failureView(quote.error));
+  const purchaseLine = quote.error === null ? null : purchaseRefusal(quote.error, shown);
+  const refusal = purchaseLine !== null ? { title: '', body: purchaseLine } : refusalText;
   const dob = profile.data?.dob ?? null;
   const age = dob === null ? null : ageOn(dob);
   const minor = age !== null && age < 18;
@@ -315,6 +337,53 @@ export function CheckoutView() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reacts to the server's status only
   }, [parentStatus, parentOrderId]);
+  // ENG-T7 M-Q restore (R4c H-1): after a reload, a 3DS full-page return or a way back from Matches, the server's open order of this cart is
+  // resumed (the same order and PaymentIntent, or the same parent link), and a payment that has just settled shows its paid panel again
+  const orders = useQuery({
+    queryKey: [owner(), 'orders'],
+    queryFn: ({ signal }) => listOrders(signal),
+    retry: false,
+    enabled: paid === null,
+    staleTime: Infinity,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+  });
+  useEffect(() => {
+    const list = orders.data;
+    if (list === undefined || paid !== null) return;
+    const open = list.orders.find((o) => o.order_id === list.current_open_order_id);
+    if (open === undefined) {
+      const recent = list.orders.find((o) => o.kind === 'CART' && o.payment_state === 'PAID');
+      if (
+        matches.isSuccess &&
+        shortlisted.length === 0 &&
+        recent?.paid_at != null &&
+        Date.now() - Date.parse(recent.paid_at) < PAID_RECALL_MS
+      )
+        paidBy(recent.order_id, recent.paid_by_role === 'PARENT' ? 'parent' : 'self');
+      return;
+    }
+    if (memo === null || open.kind !== 'CART') return;
+    const items = open.items.map((i) => i.program_id).sort();
+    if (items.join('|') !== cartKey.join('|')) return;
+    if (open.payment_state === 'AWAITING_PARENT') {
+      if (!parentLinks.has(memo)) {
+        parentLinks.set(memo, { kind: 'hidden', orderId: open.order_id });
+        setPayer('parent');
+        memoChanged();
+      }
+    } else if (!openOrders.has(memo) && open.payment_state !== 'PAID') {
+      openOrders.set(memo, {
+        orderId: open.order_id,
+        secret: null,
+        confirmed: open.payment_state !== 'NOT_STARTED',
+        restored: true,
+      });
+      memoChanged();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per answer and quote
+  }, [orders.data, memo, matches.isSuccess]);
+
   /** A parent link whose order is open: paying here would close it, so Pay asks first (R4c R-1 / M-22). */
   const parentOpen = parentOrderId !== null && (parentStatus === undefined || !SETTLED.has(parentStatus));
 
@@ -713,6 +782,8 @@ export function SelfPay(props: {
   const [decline, setDecline] = useState(false);
   const [paymentUiState, setPaymentUiState] = useState<'mounting' | 'ready' | 'unavailable'>('mounting');
   const [settling, setSettling] = useState(false);
+  const [purchase, setPurchase] = useState<string | null>(null);
+  const resumed = openOrders.get(memo)?.restored === true;
   const slot = useRef<HTMLDivElement>(null);
   const payButton = useRef<HTMLButtonElement>(null);
   const payment = useRef<PaymentUiSession | null>(null);
@@ -835,6 +906,12 @@ export function SelfPay(props: {
         openOrders.set(memo, open);
         props.onOrderChanged();
       }
+      if (open.restored === true && open.secret === null && form !== null) {
+        // a resumed order: the SAME PaymentIntent's secret, asked again (409 PAYMENT_IN_PROGRESS: it is already being paid)
+        const again = await paymentSession(open.orderId);
+        open = { ...open, secret: again.payment_intent_client_secret };
+        openOrders.set(memo, open);
+      }
       if (!open.confirmed) {
         // from here money may move (a confirmation, or a credit order settling server-side): no parent link until the server answers
         open = { ...open, confirmed: true };
@@ -867,12 +944,19 @@ export function SelfPay(props: {
         return;
       }
       if (error instanceof ApiProblemError && error.code === 'GUARDIAN_REQUIRED') setNeedGuardian(true);
+      if (error instanceof ApiProblemError && error.code === 'PAYMENT_IN_PROGRESS') {
+        setSettling(true);
+        return;
+      }
+      setPurchase(purchaseRefusal(error, shown));
       setFailure(failureView(error));
     }
   };
 
-  const text = failure === null ? null : failureText(failure);
+  const text = failure === null || purchase !== null ? null : failureText(failure);
   const lines: readonly (readonly [string, string])[] = [
+    ...(purchase !== null ? [['', purchase] as const] : []),
+    ...(resumed && phase === 'idle' && !settling ? [[copy.resumeTitle, copy.resumeBody] as const] : []),
     ...(props.notice === 'failed' ? [[copy.payFailedTitle, copy.payFailedBody] as const] : []),
     ...(props.notice === 'refused' ? [[copy.cardRefusedTitle, copy.cardRefusedBody] as const] : []),
     ...(props.notice === 'unconfirmed'
@@ -1111,12 +1195,14 @@ export function ParentPath(props: {
     props.onChanged();
   };
 
+  const failureRaw = useRef<unknown>(null);
   const fail = (error: unknown): void => {
     const why = requoteNotice(error);
     if (why !== null) {
       props.onRequote(why);
       return;
     }
+    failureRaw.current = error;
     setFailure(failureView(error));
   };
 
@@ -1149,7 +1235,13 @@ export function ParentPath(props: {
   const link = state?.kind === 'shown' ? state.link : null;
   const left = link === null ? 0 : Math.floor((Date.parse(link.expires_at) - now) / 1000);
   const expired = link !== null && left <= 0;
-  const text = failure === null ? null : failureText(failure);
+  const purchaseLine = failure === null ? null : purchaseRefusal(failureRaw.current, shown);
+  const text =
+    purchaseLine !== null
+      ? { title: '', body: purchaseLine }
+      : failure === null
+        ? null
+        : failureText(failure);
   const host = new URL(PAY_ORIGIN).host.toUpperCase();
 
   const copyLink = (): void => {

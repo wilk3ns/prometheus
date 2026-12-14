@@ -13,6 +13,7 @@ type Responder = (method: string, path: string, body: unknown) => unknown;
 const calls: { method: string; path: string; body: unknown }[] = [];
 let respond: Responder = () => ({});
 let orderStatus: Record<string, string> = {};
+let ordersList: unknown = { current_open_order_id: null, orders: [] };
 
 vi.mock('../src/session/app-session', () => ({
   session: {
@@ -97,6 +98,15 @@ function server(method: string, path: string): unknown {
         },
       ],
     };
+  if (method === 'GET' && path === '/api/v1/orders') return ordersList;
+  if (method === 'POST' && path.endsWith('/payment-session'))
+    return {
+      order_id: 'o-open',
+      status: 'PENDING_PAYMENT',
+      gross_eur_cents: 13_000,
+      payment_intent_client_secret: 'pi_secret_resumed',
+      attempts: { failed_confirms_24h: 1, max_failed_confirms_24h: 5, remaining: 4 },
+    };
   if (method === 'POST' && path === '/api/v1/cart/quote') return QUOTE;
   if (method === 'POST' && path === '/api/v1/orders')
     return {
@@ -129,6 +139,7 @@ beforeEach(async () => {
   calls.length = 0;
   confirms.length = 0;
   orderStatus = {};
+  ordersList = { current_open_order_id: null, orders: [] };
   outcome = { kind: 'unconfirmed' };
   respond = server;
   PAY_ORIGIN_REF.value = (await import('../src/config')).PAY_ORIGIN;
@@ -282,5 +293,95 @@ describe('N-S / N-T', () => {
     expect(typeof scrub.dropCaptured).toBe('function');
     scrub.dropCaptured();
     expect(scrub.holdsCaptured('vaultToken')).toBe(false);
+  });
+});
+
+const openOrder = (payment_state: string, extra: Record<string, unknown> = {}) => ({
+  order_id: 'o-open',
+  order_ref: 'PRM-2027-ABCDEFGHJK',
+  kind: 'CART',
+  status: payment_state === 'AWAITING_PARENT' ? 'PENDING_PARENT' : 'PENDING_PAYMENT',
+  is_open: true,
+  payment_state,
+  paid_by_role: null,
+  paid_at: null,
+  items: [{ program_id: 'p-1', admission_season: '2027-FALL' }],
+  parent_link: null,
+  ...extra,
+});
+
+describe('H-1 restore after a reload / 3DS return (ENG-T7 M-Q GET /orders)', () => {
+  it('an open self-pay order is resumed: Pay asks the SAME intent again (payment-session), never a second POST /orders', async () => {
+    ordersList = { current_open_order_id: 'o-open', orders: [openOrder('DECLINED')] };
+    const view = await mountCheckout();
+    await waitFor(() => expect(view.container.textContent).toContain('still open'));
+    for (const box of view.container.querySelectorAll<HTMLInputElement>(
+      '#checkoutLegalStack input[type="checkbox"]',
+    ))
+      fireEvent.click(box);
+    const pay = q(view.container, '#paySecurelyBtn') as HTMLElement;
+    await waitFor(() => expect(pay.getAttribute('aria-disabled')).toBeNull());
+    await act(async () => {
+      fireEvent.click(pay);
+    });
+    await waitFor(() => expect(confirms).toEqual(['pi_secret_resumed']));
+    expect(posts('/api/v1/orders')).toHaveLength(0);
+    expect(posts('/api/v1/orders/o-open/payment-session')).toHaveLength(1);
+    // a confirmed restored order blocks a parent link (R-1 holds after a reload too)
+    fireEvent.click(q(view.container, '#payerParentBtn') as HTMLElement);
+    expect((q(view.container, '#createParentLinkBtn') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('an open parent order is resumed on the parent card as "link exists" with Replace; nothing is minted', async () => {
+    ordersList = { current_open_order_id: 'o-open', orders: [openOrder('AWAITING_PARENT')] };
+    const { CheckoutView } = await import('../src/checkout/CheckoutView');
+    const view = render(wrap(<CheckoutView />));
+    await waitFor(() => expect(q(view.container, '#parentLinkHidden')).not.toBeNull());
+    expect(q(view.container, '#replaceParentLinkBtn')).not.toBeNull();
+    expect(posts('/api/v1/orders/parent-link')).toHaveLength(0);
+  });
+
+  it('control: an open order for ANOTHER cart is not resumed here', async () => {
+    ordersList = {
+      current_open_order_id: 'o-open',
+      orders: [openOrder('DECLINED', { items: [{ program_id: 'p-other', admission_season: '2027-FALL' }] })],
+    };
+    const view = await mountCheckout();
+    await act(async () => Promise.resolve());
+    expect(view.container.textContent).not.toContain('still open');
+  });
+
+  it('a payment that just settled (reload after paid, shortlist cleared by the server) shows its paid panel again', async () => {
+    ordersList = {
+      current_open_order_id: null,
+      orders: [
+        openOrder('PAID', {
+          is_open: false,
+          status: 'PAID',
+          paid_by_role: 'STUDENT',
+          paid_at: new Date(Date.now() - 60_000).toISOString(),
+        }),
+      ],
+    };
+    const base = respond;
+    respond = (method, path, body) =>
+      method === 'GET' && path === '/api/v1/matches'
+        ? { profile_version: 1, matches: [] }
+        : base(method, path, body);
+    const { CheckoutView } = await import('../src/checkout/CheckoutView');
+    const view = render(wrap(<CheckoutView />));
+    await waitFor(() => expect(q(view.container, '#orderPaidPanel')).not.toBeNull());
+  });
+
+  it('the M-Q refusal codes are said in the checkout words; others are left to the presenter', async () => {
+    const { ApiProblemError } = await import('@prometheus/api-client');
+    const { purchaseRefusal } = await import('../src/checkout/CheckoutView');
+    const problem = (code: string, status = 409) =>
+      new ApiProblemError({ status, code, type: 'x', title: code } as never);
+    expect(purchaseRefusal(problem('PROGRAM_ALREADY_PURCHASED'), 'en')).toMatch(/already paid/);
+    expect(purchaseRefusal(problem('PROGRAM_IN_OPEN_ORDER'), 'en')).toMatch(/open payment/);
+    expect(purchaseRefusal(problem('PAYMENT_ATTEMPTS_EXHAUSTED', 429), 'en')).toMatch(/24 hours/);
+    expect(purchaseRefusal(problem('STATE_CONFLICT'), 'en')).toBeNull();
+    expect(purchaseRefusal(new Error('x'), 'en')).toBeNull();
   });
 });
