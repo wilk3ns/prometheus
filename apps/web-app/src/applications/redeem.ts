@@ -1,7 +1,7 @@
 import { ApiProblemError } from '@prometheus/api-client';
 import { signal } from '@preact/signals';
 import { takeCaptured } from '../boot/scrub';
-import { onForget } from '../forget';
+import { onForget, sessionEpoch, stillCurrent } from '../forget';
 import { redeemUploadLink } from './api';
 
 /**
@@ -30,13 +30,15 @@ export function startRedeem(
   const token = takeCaptured('vaultToken');
   if (token === null) return Promise.resolve(false);
   redeemNotice.value = 'working';
+  // M-B5 N-AI: the outcome belongs to the session that redeemed (a sign-out meanwhile drops it)
+  const epoch = sessionEpoch();
   return redeem(token).then(
     () => {
-      redeemNotice.value = 'done';
+      if (stillCurrent(epoch)) redeemNotice.value = 'done';
       return true;
     },
     (error: unknown) => {
-      redeemNotice.value = outcomeOf(error);
+      if (stillCurrent(epoch)) redeemNotice.value = outcomeOf(error);
       return true;
     },
   );

@@ -27,6 +27,7 @@ import { CHECKOUT_COPY } from '../checkout/copy';
 import { StoryModal } from '../checkout/StoryModal';
 import { MATCHES_COPY } from './copy';
 import { eur, initials, longDate, wholeEur } from './format';
+import { sessionEpoch, stillCurrent } from '../forget';
 
 /**
  * Stage 2 (route `/`, T7 M-B3): PORT of vault mockup/dashboard.html `#viewMatches` + dashboard.js `renderProfileStrip`, `buildMatchCard`,
@@ -307,9 +308,12 @@ export function MatchesView() {
 
   async function toggle(row: MatchRow, undoable = true): Promise<void> {
     if (busy.has(row.match_id)) return;
+    const epoch = sessionEpoch();
     setBusy((s) => new Set(s).add(row.match_id));
     try {
       const answer = await setShortlisted(row.match_id, !row.is_shortlisted);
+      // M-B5 H-7: the answer of a session that has ended is dropped (no cache write, no toast naming its choice)
+      if (!stillCurrent(epoch)) return;
       // the server's stored state, never the click's
       queryClient.setQueryData<MatchList>(MATCHES_KEY, (list) =>
         list === undefined
@@ -327,6 +331,7 @@ export function MatchesView() {
         : copy.removed(row.university_name_en);
       showToast(message, undoable && !answer.is_shortlisted ? () => void toggle(after, false) : undefined);
     } catch (failure) {
+      if (!stillCurrent(epoch)) return;
       const purchase = purchaseRefusal(failure, locale.value);
       const text = failureText(failureView(failure));
       if (purchase !== null) showToast(purchase);

@@ -1,4 +1,5 @@
 import { signal } from '@preact/signals';
+import { onForget } from './forget';
 
 /**
  * PORT of the mockup's `showToast(msg, undoCallback)` (vault mockup/dashboard.js): one calm confirmation at a time in `.portal-toast`,
@@ -49,6 +50,14 @@ export function undoToast(): void {
   toastUndo.value = null;
   undo?.();
 }
+
+// M-B5 H-7: a message (or an Undo acting on its account) never outlives the session it was about; the sign-in `flash` below is kept on purpose
+onForget(() => {
+  clearTimeout(timer);
+  held = false;
+  toast.value = null;
+  toastUndo.value = null;
+});
 
 /**
  * A one-shot notice for the next sign-in screen (an erased account, a session that ended elsewhere): held in memory only and taken once.

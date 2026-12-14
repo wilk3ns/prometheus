@@ -10,6 +10,7 @@ import {
   MAX_QUESTION_CHARS,
   TAKEOVER_POLL_MS,
   ask,
+  conversation,
   history,
   refreshHistory,
   takeoverActive,
@@ -158,12 +159,14 @@ export function CounselorPanel() {
           aria-live="polite"
           hidden={turns.length === 0 && past.length === 0}
         >
-          {past.map((message) => (
-            <HistoryView key={message.id} message={message} />
-          ))}
-          {turns.map((turn) => (
-            <TurnView key={turn.id} turn={turn} onTelegram={setTelegram} />
-          ))}
+          {/* M-37: one list in the server's order (a polled staff reply lands after the question it answers) */}
+          {conversation(past, turns).map((entry) =>
+            entry.kind === 'history' ? (
+              <HistoryView key={entry.key} message={entry.message} />
+            ) : (
+              <TurnView key={entry.key} turn={entry.turn} onTelegram={setTelegram} />
+            ),
+          )}
           {busy && (
             <p class="counselor-state" role="status" data-copy-pending="mb5-state">
               {copy.counselor.sending}

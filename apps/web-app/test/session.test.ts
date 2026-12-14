@@ -158,6 +158,50 @@ describe('session (ADR-S-T7-07)', () => {
   });
 });
 
+describe('M-B5 H-7 sweep: a token rotation that outlives the session', () => {
+  const free = { request: <T>(_name: string, work: () => Promise<T>) => work() };
+  beforeAll(() => {
+    Object.defineProperty(navigator, 'locks', { value: free, configurable: true });
+  });
+  afterAll(() => {
+    Object.defineProperty(navigator, 'locks', { value: undefined, configurable: true });
+  });
+
+  it('a refresh answered after sign-out is not adopted (control: without the sign-out it is)', async () => {
+    const pending: ((r: Response) => void)[] = [];
+    const fetch = vi.fn<typeof globalThis.fetch>((target) =>
+      new URL(urlOf(target)).pathname === '/api/v1/auth/refresh'
+        ? new Promise<Response>((resolve) => pending.push(resolve))
+        : Promise.resolve(new Response(null, { status: 204 })),
+    );
+    // control
+    const kept = createSession({ fetch, channel: false });
+    const first = kept.refresh();
+    pending.shift()?.(json(200, TOKENS));
+    expect(await first).toBe('signed_in');
+    expect(kept.token.get()).toBe('access-1');
+    kept.forget();
+    // A signs out while a rotation is in flight; its late answer must not sign A back in
+    const s = createSession({ fetch, channel: false });
+    s.signedIn({ ...TOKENS });
+    const late = s.refresh();
+    await s.logout();
+    pending.shift()?.(json(200, { ...TOKENS, access_token: 'access-late' }));
+    expect(await late).toBe('signed_out');
+    expect(s.status.value).toBe('signed_out');
+    expect(s.token.get()).toBeNull();
+    // and B signing in meanwhile keeps B (a rotation of A's session cannot replace B's tokens)
+    const t = createSession({ fetch, channel: false });
+    t.signedIn({ ...TOKENS });
+    const stale = t.refresh();
+    t.signedIn({ ...TOKENS, access_token: 'access-B', applicant_id: '00000000-0000-4000-8000-00000000000b' });
+    pending.shift()?.(json(200, { ...TOKENS, access_token: 'access-A-rotated' }));
+    expect(await stale).toBe('signed_in');
+    expect(t.token.get()).toBe('access-B');
+    t.forget();
+  });
+});
+
 describe('dictionaries (ADR-S-T7-17 parity)', () => {
   const shape = (value: unknown): unknown =>
     typeof value === 'object' && value !== null

@@ -5,6 +5,7 @@ import { failureText } from '../regulated';
 import { meQuery, profileQuery, sessionsQuery } from '../data';
 import { t } from '../i18n';
 import { setLocale, type Locale } from '../locale';
+import { sessionEpoch, stillCurrent } from '../forget';
 import { session } from '../session/app-session';
 import { applyPrivacy } from '../telemetry';
 import { flash, showToast } from '../toast';
@@ -22,12 +23,14 @@ function report(failure: unknown): void {
 /** Display language and the account's `preferred_language` (`PUT /profile`): the rail switch and the Settings row are the same act. */
 export async function changeLanguage(queryClient: QueryClient, next: Locale): Promise<void> {
   setLocale(next);
+  const epoch = sessionEpoch();
   try {
     const profile = await session.api.put(apiPath`/api/v1/profile`, { preferred_language: next });
+    if (!stillCurrent(epoch)) return; // M-B5 H-7: never another account's profile in the cache
     queryClient.setQueryData(profileQuery().queryKey, profile as never);
     showToast(t.value.settings.saved);
   } catch (failure) {
-    report(failure);
+    if (stillCurrent(epoch)) report(failure);
   }
 }
 

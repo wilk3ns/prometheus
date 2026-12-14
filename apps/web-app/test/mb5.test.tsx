@@ -599,6 +599,37 @@ describe('M-B5 NITs', () => {
     expect(redeemNotice.value).toBeNull();
   });
 
+  it('N-AI: a redeem outcome that resolves after sign-out is dropped (control: before sign-out it is shown)', async () => {
+    const { forgetAll } = await import('../src/forget');
+    const { redeemNotice, startRedeem } = await import('../src/applications/redeem');
+    const scrub = await import('../src/boot/scrub');
+    const take = vi.spyOn(scrub, 'takeCaptured');
+    take.mockReturnValue('T'.repeat(43));
+    forgetAll();
+    await startRedeem(() => Promise.resolve({}));
+    expect(redeemNotice.value).toBe('done'); // control
+    forgetAll();
+    let finish: () => void = () => undefined;
+    const pending = startRedeem(() => new Promise<void>((r) => (finish = r)));
+    forgetAll();
+    finish();
+    await pending;
+    expect(redeemNotice.value).toBeNull();
+    take.mockRestore();
+  });
+
+  it('H-7 sweep: a toast and its Undo never outlive the session (control: shown before sign-out)', async () => {
+    const { forgetAll } = await import('../src/forget');
+    const { showToast, toast, toastUndo } = await import('../src/toast');
+    const undo = vi.fn();
+    showToast('Added Warsaw University of Technology', undo);
+    expect(toast.value).not.toBeNull(); // control
+    forgetAll();
+    expect(toast.value).toBeNull();
+    expect(toastUndo.value).toBeNull();
+    expect(undo).not.toHaveBeenCalled();
+  });
+
   it('N-AC: an unknown handling asks for the Art. 9 consent (controls: NORMAL is open, IN_PERSON has no upload)', async () => {
     const { uploadGateOf } = await import('../src/applications/checklist');
     expect(uploadGateOf({ handling: 'SOMETHING_NEW' } as never)).toBe('ART9_CONSENT');
@@ -709,6 +740,168 @@ describe('counselor history (M-B5 H-6)', () => {
         expect(view.container.textContent).toContain('We checked: your attestat is accepted.'),
       );
       expect(view.container.querySelector('.chat-bubble-staff [data-role="STAFF"]')).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('M-B5 H-7 / M-37 / M-38 (counselor across sessions, order, takeover flag)', () => {
+  const msg = (id: string, role: string, text: string, at: string, channel = 'WEB') => ({
+    id: `00000000-0000-4000-8000-${id.padStart(12, '0')}`,
+    role,
+    channel,
+    text,
+    is_ai_generated: role === 'AI',
+    claim_validator_result: 'PASS',
+    sources: [],
+    created_at: at,
+  });
+  const deferred = <T,>() => {
+    let resolve: (v: T) => void = () => undefined;
+    const promise = new Promise<T>((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  };
+  const PAGE_A = {
+    messages: [msg('1', 'STUDENT', 'A: my grades are 4.1', '2026-12-14T10:00:00.000Z')],
+    next_before: null,
+  };
+  const PAGE_B = {
+    messages: [msg('2', 'STUDENT', 'B: hello', '2026-12-14T11:00:00.000Z')],
+    next_before: null,
+  };
+
+  it('H-7 (a): a history page that resolves AFTER sign-out is dropped; the next account loads only its own (control: before sign-out it is kept)', async () => {
+    const { forgetAll } = await import('../src/forget');
+    const t = await import('../src/counselor/thread');
+    forgetAll();
+    // control: resolved while the same session is signed in
+    respond = () => PAGE_A;
+    await t.refreshHistory();
+    expect(t.history.value.map((m) => m.text)).toEqual(['A: my grades are 4.1']);
+    forgetAll();
+    const late = deferred<unknown>();
+    respond = () => late.promise;
+    const pending = t.refreshHistory();
+    const signal = (calls.at(-1)?.options as { signal?: AbortSignal } | undefined)?.signal;
+    forgetAll(); // A signs out while the request is in flight
+    expect(signal?.aborted).toBe(true); // the request is cancelled where the client can
+    respond = () => PAGE_B; // B signs in in the same tab
+    late.resolve(PAGE_A);
+    await pending;
+    expect(t.history.value).toEqual([]);
+    expect(t.historyState.value).toBe('idle');
+    await t.refreshHistory(); // B's first load
+    expect(t.history.value.map((m) => m.text)).toEqual(['B: hello']);
+  });
+
+  it('H-7 (b): an ask() answer that resolves after sign-out never reaches the next thread (control: before sign-out it is drawn)', async () => {
+    const { forgetAll } = await import('../src/forget');
+    const t = await import('../src/counselor/thread');
+    forgetAll();
+    const reply = {
+      reply: 'A, your budget is 3000',
+      is_ai_generated: true,
+      claim_validator_result: 'PASS',
+      ai_disclosure: null,
+      human_takeover: false,
+    };
+    respond = () => reply;
+    await t.ask('control question');
+    expect(t.thread.value.some((x) => x.role === 'ai' && x.text === reply.reply)).toBe(true);
+    forgetAll();
+    const late = deferred<unknown>();
+    respond = () => late.promise;
+    const pending = t.ask('A asks about money');
+    forgetAll();
+    late.resolve(reply);
+    await pending;
+    expect(t.thread.value).toEqual([]);
+    expect(t.sending.value).toBe(false);
+  });
+
+  it('M-37: a polled staff reply is drawn AFTER the live question it answers (server order)', async () => {
+    (await import('../src/forget')).forgetAll();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let polled = false;
+      respond = (method, path) => {
+        if (method === 'GET' && path.startsWith('/api/v1/counselor/messages'))
+          return polled
+            ? {
+                messages: [
+                  msg('22', 'STAFF', 'Team: yes, accepted.', '2026-12-14T12:00:05.000Z', 'OPS_CONSOLE'),
+                  msg('21', 'STUDENT', 'Is it accepted?', '2026-12-14T12:00:00.000Z'),
+                ],
+                next_before: null,
+              }
+            : {
+                messages: [msg('9', 'AI', 'Earlier answer.', '2026-12-14T09:00:00.000Z')],
+                next_before: null,
+              };
+        if (method === 'POST')
+          return {
+            reply: null,
+            is_ai_generated: false,
+            claim_validator_result: 'PASS',
+            ai_disclosure: null,
+            human_takeover: true,
+          };
+        return {};
+      };
+      const { CounselorPanel } = await import('../src/counselor/CounselorPanel');
+      const view = render(wrap(<CounselorPanel />));
+      await waitFor(() => expect(view.container.querySelectorAll('[data-message]')).toHaveLength(1));
+      fireEvent.input($(view.container, '#counselorInput') as HTMLInputElement, {
+        target: { value: 'Is it accepted?' },
+      });
+      fireEvent.submit($(view.container, '#counselorForm') as HTMLElement);
+      await waitFor(() =>
+        expect(view.container.textContent).toContain(
+          copyString('en', 'counselor.human_takeover_active_banner'),
+        ),
+      );
+      polled = true;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(9000);
+      });
+      await waitFor(() => expect(view.container.textContent).toContain('Team: yes, accepted.'));
+      const text = view.container.querySelector('#counselorThread')?.textContent ?? '';
+      expect(text.indexOf('Earlier answer.')).toBeLessThan(text.indexOf('Is it accepted?'));
+      expect(text.indexOf('Is it accepted?')).toBeLessThan(text.indexOf('Team: yes, accepted.'));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('M-38: after a reload, the page flag takeover.active keeps the thread polling (control: without the field, an AI-only thread is not polled)', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      for (const withFlag of [false, true]) {
+        (await import('../src/forget')).forgetAll();
+        calls.length = 0;
+        respond = (method, path) =>
+          method === 'GET' && path.startsWith('/api/v1/counselor/messages')
+            ? {
+                messages: [msg('31', 'STUDENT', 'Please, a person.', '2026-12-14T12:00:00.000Z')],
+                next_before: null,
+                ...(withFlag ? { takeover: { active: true } } : {}),
+              }
+            : {};
+        const gets = () =>
+          calls.filter((c) => c.method === 'GET' && c.path.startsWith('/api/v1/counselor/messages')).length;
+        const { CounselorPanel } = await import('../src/counselor/CounselorPanel');
+        const view = render(wrap(<CounselorPanel />));
+        await waitFor(() => expect(gets()).toBe(1));
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(17_000);
+        });
+        if (withFlag) expect(gets()).toBeGreaterThanOrEqual(3);
+        else expect(gets()).toBe(1);
+        view.unmount();
+      }
     } finally {
       vi.useRealTimers();
     }

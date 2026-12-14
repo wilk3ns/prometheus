@@ -106,6 +106,9 @@ export function createSession(
   const tell = (message: Message): void => bus?.postMessage(message);
 
   let inFlight: Promise<RefreshOutcome> | null = null;
+  // M-B5 H-7 sweep: a rotation answered after a sign-out (or after another account signed in here) belongs to a session that has ended:
+  // its tokens are never adopted (the sign-out would be silently undone on a shared device)
+  let generation = 0;
   let booting: Promise<RefreshOutcome> | null = null;
 
   const adopt = (tokens: SessionTokens): void => {
@@ -115,28 +118,35 @@ export function createSession(
   };
 
   const clear = (): void => {
+    generation += 1;
     token.set(null);
     account.value = null;
     status.value = 'signed_out';
   };
 
   /** The one POST /auth/refresh of this tab (called only while this tab holds the cross-tab lock, or in the fallback). */
-  const rotate = (): Promise<RefreshOutcome> =>
-    auth
-      // keepalive: a reload while the rotation is in flight still lets the browser store the rotated cookie
-      .post<SessionTokens>(apiPath`/api/v1/auth/refresh`, undefined, { keepalive: true })
-      .then((tokens): RefreshOutcome => {
-        adopt(tokens);
-        return 'signed_in';
-      })
-      .catch((error: unknown): RefreshOutcome => {
-        // 401 (no / expired / revoked cookie) or 403 (origin refused): there is no session. Anything else is a failure to retry.
-        if (error instanceof ApiProblemError && (error.status === 401 || error.status === 403)) {
-          clear();
-          return 'signed_out';
-        }
-        return 'failed';
-      });
+  const rotate = (): Promise<RefreshOutcome> => {
+    const started = generation;
+    return (
+      auth
+        // keepalive: a reload while the rotation is in flight still lets the browser store the rotated cookie
+        .post<SessionTokens>(apiPath`/api/v1/auth/refresh`, undefined, { keepalive: true })
+        .then((tokens): RefreshOutcome => {
+          if (started !== generation) return status.value === 'signed_in' ? 'signed_in' : 'signed_out';
+          adopt(tokens);
+          return 'signed_in';
+        })
+        .catch((error: unknown): RefreshOutcome => {
+          if (started !== generation) return status.value === 'signed_in' ? 'signed_in' : 'signed_out';
+          // 401 (no / expired / revoked cookie) or 403 (origin refused): there is no session. Anything else is a failure to retry.
+          if (error instanceof ApiProblemError && (error.status === 401 || error.status === 403)) {
+            clear();
+            return 'signed_out';
+          }
+          return 'failed';
+        })
+    );
+  };
 
   /** Side-effect free: does the cookie name a live session? `null` when the probe itself failed. */
   const probe = (): Promise<boolean | null> =>
@@ -202,6 +212,7 @@ export function createSession(
       return booting;
     },
     signedIn(tokens) {
+      generation += 1;
       adopt(tokens);
       tell({ kind: 'signed_in' });
     },

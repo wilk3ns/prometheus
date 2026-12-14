@@ -7,7 +7,7 @@ import type { PaymentOutcome, PaymentUiPort, PaymentUiSession } from '@prometheu
 import { useQuery, useQueryClient } from '@tanstack/preact-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { onForget } from '../forget';
+import { onForget, sessionEpoch, stillCurrent } from '../forget';
 import { paymentUi } from '../adapters/payment';
 import { ageOn } from '../age';
 import { PAY_ORIGIN, SITE_ORIGIN } from '../config';
@@ -450,9 +450,11 @@ export function CheckoutView() {
 
   async function remove(row: MatchRow, undoable = true): Promise<void> {
     if (busy.has(row.match_id)) return;
+    const epoch = sessionEpoch();
     setBusy((s) => new Set(s).add(row.match_id));
     try {
       const answer = await setShortlisted(row.match_id, !row.is_shortlisted);
+      if (!stillCurrent(epoch)) return; // M-B5 H-7
       queryClient.setQueryData<MatchList>(MATCHES_KEY, (list) =>
         list === undefined
           ? list
@@ -929,6 +931,8 @@ export function SelfPay(props: {
   };
 
   const pay = async (): Promise<void> => {
+    // M-B5 H-7: the order memory belongs to the session that paid; an answer that outlives its sign-out is never written
+    const epoch = sessionEpoch();
     if (phase !== 'idle' || settling || linkGate) return;
     setHelper(null);
     const missing = firstMissing();
@@ -969,6 +973,7 @@ export function SelfPay(props: {
           confirmed: false,
           ...(order.intent_state === 'CONFIRMING' ? { confirming: true as const } : {}),
         };
+        if (!stillCurrent(epoch)) return;
         openOrders.set(memo, open);
         props.onOrderChanged();
       }
@@ -987,11 +992,14 @@ export function SelfPay(props: {
           confirmed: open.confirmed,
           ...(open.restored === true ? { restored: true as const } : {}),
         };
+        if (!stillCurrent(epoch)) return;
         openOrders.set(memo, open);
       }
+      if (!stillCurrent(epoch)) return;
       if (!open.confirmed) {
         // from here money may move (a confirmation, or a credit order settling server-side): no parent link until the server answers
         open = { ...open, confirmed: true };
+        if (!stillCurrent(epoch)) return;
         openOrders.set(memo, open);
         props.onOrderChanged();
       }
@@ -1282,7 +1290,10 @@ export function ParentPath(props: {
   const [copied, setCopied] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
+  // M-B5 H-7: this card's answers belong to the session it was drawn in
+  const epoch = useRef(sessionEpoch()).current;
   const setState = (next: LinkState): void => {
+    if (!stillCurrent(epoch)) return;
     parentLinks.set(memo, next);
     rerender((n) => n + 1);
     props.onChanged();
