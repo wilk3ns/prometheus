@@ -95,19 +95,22 @@ describe('display helpers over server values', () => {
     expect(formatTtl(-5)).toBe('⏱ 00:00:00');
   });
 
-  it('the discount label is chosen by the server offer kind (no client percentage maths)', async () => {
+  it('the discount label is chosen by the server offer (no client percentage maths)', async () => {
     const { offerPct } = await import('../src/checkout/CheckoutView');
-    const legacy = (tier1_kind: 'BUNDLE_10' | 'BUNDLE_15' | 'FOUNDING_BETA' | 'NONE') => ({
-      tier1_kind,
-      founding_beta_applied: tier1_kind === 'FOUNDING_BETA',
-    });
-    expect(offerPct(legacy('BUNDLE_10'))).toBe(10);
-    expect(offerPct(legacy('BUNDLE_15'))).toBe(15);
-    expect(offerPct(legacy('FOUNDING_BETA'))).toBeNull();
-    expect(offerPct(legacy('NONE'))).toBeNull();
+    const beta = {
+      code: 'FOUNDING_BETA',
+      label_key: 'campaign.founding_beta' as const,
+      percent: 30,
+      ends_at: null,
+      seat_limited: true,
+    };
+    expect(offerPct({ tier1_kind: 'BUNDLE_10', campaign: null })).toBe(10);
+    expect(offerPct({ tier1_kind: 'BUNDLE_15', campaign: null })).toBe(15);
+    expect(offerPct({ tier1_kind: 'CAMPAIGN', campaign: beta })).toBeNull();
+    expect(offerPct({ tier1_kind: 'NONE', campaign: null })).toBeNull();
   });
 
-  it('ADR-S-T7-23b: the offer is read from the server campaign (new server) or the legacy fields (old server), never a seat count', async () => {
+  it('ADR-S-T7-23b: a campaign is applied iff campaign !== null; its words come from label_key and percent, never a seat count', async () => {
     const { campaignWords, quoteOffer } = await import('../src/checkout/offer');
     const sale = {
       code: 'SPRING_27',
@@ -123,34 +126,19 @@ describe('display helpers over server values', () => {
       ends_at: null,
       seat_limited: true,
     };
-    expect(quoteOffer({ tier1_kind: 'CAMPAIGN', founding_beta_applied: false, campaign: sale })).toEqual({
+    expect(quoteOffer({ tier1_kind: 'CAMPAIGN', campaign: sale })).toEqual({
       kind: 'campaign',
       labelKey: 'campaign.sale',
       percent: 20,
     });
-    expect(quoteOffer({ tier1_kind: 'CAMPAIGN', founding_beta_applied: true, campaign: beta })).toMatchObject(
-      {
-        labelKey: 'campaign.founding_beta',
-        percent: 30,
-      },
-    );
-    expect(quoteOffer({ tier1_kind: 'BUNDLE_10', founding_beta_applied: false, campaign: null })).toEqual({
-      kind: 'bundle',
-      pct: 10,
-    });
-    expect(quoteOffer({ tier1_kind: 'NONE', founding_beta_applied: false, campaign: null })).toEqual({
-      kind: 'none',
-    });
-    // an old server (no campaign field): the legacy fields
-    expect(quoteOffer({ tier1_kind: 'FOUNDING_BETA', founding_beta_applied: true })).toEqual({
+    expect(quoteOffer({ tier1_kind: 'CAMPAIGN', campaign: beta })).toEqual({
       kind: 'campaign',
       labelKey: 'campaign.founding_beta',
-      percent: null,
+      percent: 30,
     });
-    expect(quoteOffer({ tier1_kind: 'BUNDLE_15', founding_beta_applied: false })).toEqual({
-      kind: 'bundle',
-      pct: 15,
-    });
+    expect(quoteOffer({ tier1_kind: 'BUNDLE_10', campaign: null })).toEqual({ kind: 'bundle', pct: 10 });
+    expect(quoteOffer({ tier1_kind: 'BUNDLE_15', campaign: null })).toEqual({ kind: 'bundle', pct: 15 });
+    expect(quoteOffer({ tier1_kind: 'NONE', campaign: null })).toEqual({ kind: 'none' });
     // the words: the Founding Beta keeps its label; a sale has no marketing label yet, so only its server percent
     expect(
       campaignWords({ kind: 'campaign', labelKey: 'campaign.founding_beta', percent: 30 }, 'FOUNDING BETA'),
@@ -164,7 +152,45 @@ describe('display helpers over server values', () => {
       text: '−20%',
       pending: 'offer-campaign',
     });
-    expect(campaignWords({ kind: 'campaign', labelKey: null, percent: null }, 'FOUNDING BETA')).toBeNull();
+  });
+
+  it('review F-3: a discount line always carries its offer words; a discount with no named offer is not drawn with an empty label (controls: campaign and bundle lines)', async () => {
+    const { Ledger } = await import('../src/checkout/CheckoutView');
+    const base = {
+      quote_id: 'q-f3',
+      gross_eur_cents: 10_000,
+      approx_azn: 200,
+      lines: [],
+      list_subtotal_eur_cents: 13_000,
+      tier1_discount_eur_cents: 3_000,
+      promo_discount_eur_cents: 0,
+      swap_credit_used_eur_cents: 0,
+      promo_credit_used_eur_cents: 0,
+      vat_eur_cents: 0,
+      net_eur_cents: 10_000,
+      vat_block_state: null,
+      official_portal_fees: { paid_separately: true, known_total_eur_cents: 0, programs_without_fee_data: 0 },
+      priced_sha256: 'x'.repeat(64),
+      expires_at: '2099-01-01T00:00:00.000Z',
+    };
+    const line = (over: Record<string, unknown>) => {
+      const { container, unmount } = render(<Ledger quote={{ ...base, ...over } as never} />);
+      const row = container.querySelector('[data-testid="ledger-offer-line"]');
+      const out = row === null ? null : (row.firstElementChild?.textContent ?? '');
+      unmount();
+      return out;
+    };
+    const sale = {
+      code: 'SPRING_27',
+      label_key: 'campaign.sale',
+      percent: 20,
+      ends_at: null,
+      seat_limited: false,
+    };
+    expect(line({ tier1_kind: 'CAMPAIGN', campaign: sale })).toBe('−20%');
+    expect(line({ tier1_kind: 'BUNDLE_10', campaign: null })).toContain('10%');
+    // no named offer: no money line with an empty label
+    expect(line({ tier1_kind: 'NONE', campaign: null })).toBeNull();
   });
 
   it('a payment that did not go through: card errors are "not accepted", the rest "not completed", unknown stays unconfirmed', async () => {

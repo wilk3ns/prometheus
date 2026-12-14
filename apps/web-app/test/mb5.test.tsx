@@ -489,6 +489,7 @@ describe('program change', () => {
           approx_azn: 38,
           lines: [],
           tier1_kind: 'NONE',
+          campaign: null,
           list_subtotal_eur_cents: 2000,
           tier1_discount_eur_cents: 0,
           promo_discount_eur_cents: 0,

@@ -673,16 +673,15 @@ export function CheckoutView() {
 function OfferPill(props: { readonly quote: CartQuote | undefined }) {
   const mock = m.value;
   const offer = props.quote === undefined ? { kind: 'none' as const } : quoteOffer(props.quote);
-  const words =
-    offer.kind === 'campaign' ? campaignWords(offer, MATCHES_COPY[locale.value].foundingBeta) : null;
-  if (offer.kind === 'none' || (offer.kind === 'campaign' && words === null))
-    return <span class="bundle-pill-mono" id="checkoutBundlePill" hidden />;
-  if (words !== null)
+  if (offer.kind === 'none') return <span class="bundle-pill-mono" id="checkoutBundlePill" hidden />;
+  if (offer.kind === 'campaign') {
+    const words = campaignWords(offer, MATCHES_COPY[locale.value].betaCampaign);
     return (
       <span class="bundle-pill-mono" id="checkoutBundlePill" data-copy-pending={words.pending}>
         {words.text}
       </span>
     );
+  }
   return (
     <span class="bundle-pill-mono" id="checkoutBundlePill">
       {offer.kind === 'bundle' && offer.pct === 15 ? mock['cart.bundle15'] : mock['cart.bundle10']}
@@ -696,7 +695,7 @@ export function Ledger(props: { readonly quote: CartQuote }) {
   const copy = CHECKOUT_COPY[locale.value];
   const q = props.quote;
   const offer = quoteOffer(q);
-  const campaign = offer.kind === 'campaign' ? campaignWords(offer, copy.foundingBeta) : null;
+  const campaign = offer.kind === 'campaign' ? campaignWords(offer, copy.betaCampaign) : null;
   const minus = (cents: number): string => `-${eur(cents)}`;
   return (
     <div class="ledger-recessed" id="checkoutFeeLedger">
@@ -704,12 +703,14 @@ export function Ledger(props: { readonly quote: CartQuote }) {
         <span>{`${mock['checkout.subtotal']} (${String(q.lines.length)})`}</span>
         <span class="mono-num">{eur(q.list_subtotal_eur_cents)}</span>
       </div>
-      {q.tier1_discount_eur_cents > 0 && (
-        <div class="ledger-line">
+      {/* review F-3: a discount line always carries its offer's words; a discount the server names no offer for is not drawn
+          with an empty label (the totals below are the server's in any case) */}
+      {q.tier1_discount_eur_cents > 0 && offer.kind !== 'none' && (
+        <div class="ledger-line" data-testid="ledger-offer-line">
           {offer.kind === 'bundle' ? (
             <span>{copy.bundleDiscount(offer.pct)}</span>
           ) : (
-            <span data-copy-pending={campaign?.pending ?? 'offer-campaign'}>{campaign?.text ?? ''}</span>
+            <span data-copy-pending={campaign?.pending}>{campaign?.text}</span>
           )}
           <strong class="mono-num">{minus(q.tier1_discount_eur_cents)}</strong>
         </div>

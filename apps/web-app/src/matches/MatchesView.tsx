@@ -225,7 +225,7 @@ function CartBar(props: {
   const refused = props.refusal === null ? null : failureText(props.refusal);
   // ADR-S-T7-23b: the offer the server applied (its campaign, a bundle, or none), old and new servers alike
   const offer = q === undefined ? null : quoteOffer(q);
-  const campaign = offer?.kind === 'campaign' ? campaignWords(offer, copy.foundingBeta) : null;
+  const campaign = offer?.kind === 'campaign' ? campaignWords(offer, copy.betaCampaign) : null;
   const pill =
     offer === null
       ? null

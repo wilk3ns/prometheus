@@ -65,6 +65,7 @@ const QUOTE = {
   approx_azn: 260,
   lines: [],
   tier1_kind: 'NONE',
+  campaign: null,
   list_subtotal_eur_cents: 13_000,
   tier1_discount_eur_cents: 0,
   promo_discount_eur_cents: 0,
@@ -510,6 +511,46 @@ describe('M-R: an unknown PaymentIntent create outcome keeps the SAME order open
     expect(isUnknownCreate(p(409, 'STATE_CONFLICT'))).toBe(false);
     expect(isUnknownCreate(p(422, 'VALIDATION_FAILED'))).toBe(false);
     expect(isUnknownCreate(new TypeError('Failed to fetch'))).toBe(true);
+  });
+
+  it('review F-4: the first Pay answered 409 IDEMPOTENCY_IN_PROGRESS -> the second Pay sends the SAME Idempotency-Key (control: after a definite 409 STATE_CONFLICT the next create is a new request)', async () => {
+    const { ApiProblemError } = await import('@prometheus/api-client');
+    let creates = 0;
+    let first: 'IDEMPOTENCY_IN_PROGRESS' | 'STATE_CONFLICT' = 'IDEMPOTENCY_IN_PROGRESS';
+    respond = (method, path) => {
+      if (method === 'POST' && path === '/api/v1/orders') {
+        creates += 1;
+        if (creates === 1 || creates === 3)
+          throw new ApiProblemError({ status: 409, code: first, type: 'x', title: 'x' } as never);
+        throw new ApiProblemError({ status: 409, code: 'STATE_CONFLICT', type: 'x', title: 'x' } as never);
+      }
+      return server(method, path);
+    };
+    const keyOf = (i: number) =>
+      (posts('/api/v1/orders')[i]?.options as { idempotencyKey?: string } | undefined)?.idempotencyKey;
+    const view = await mountCheckout();
+    for (const box of view.container.querySelectorAll<HTMLInputElement>(
+      '#checkoutLegalStack input[type="checkbox"]',
+    ))
+      fireEvent.click(box);
+    const pay = q(view.container, '#paySecurelyBtn') as HTMLElement;
+    await waitFor(() => expect(pay.getAttribute('aria-disabled')).toBeNull());
+    await act(async () => {
+      fireEvent.click(pay);
+    });
+    await waitFor(() => expect(posts('/api/v1/orders')).toHaveLength(1));
+    await act(async () => {
+      fireEvent.click(pay);
+    });
+    await waitFor(() => expect(posts('/api/v1/orders')).toHaveLength(2));
+    expect(keyOf(1)).toBe(keyOf(0)); // still being processed: the same create, never a second order
+    // control: the second answer was a definite STATE_CONFLICT, so the next create is a new request
+    first = 'STATE_CONFLICT';
+    await act(async () => {
+      fireEvent.click(pay);
+    });
+    await waitFor(() => expect(posts('/api/v1/orders')).toHaveLength(3));
+    expect(keyOf(2)).not.toBe(keyOf(1));
   });
 
   it('N-AJ: an order create with no definite answer (503 + Retry-After) is retried with the SAME key; a definite 4xx ends it (control)', async () => {
