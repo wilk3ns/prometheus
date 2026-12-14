@@ -11,11 +11,14 @@ export type Role = 'SUPER_ADMIN' | 'OPS_MANAGER' | 'WIKI_EDITOR' | 'STUDENT_SUPP
 export const ops = (path: string): string => originUrl('ops', path);
 export const RUN = Date.now().toString(36);
 
-/** A CDP virtual authenticator (internal, resident keys, user verification): the operator's platform passkey. */
-export async function addAuthenticator(page: Page): Promise<void> {
+/**
+ * A CDP virtual authenticator (internal, resident keys, user verification): the operator's platform passkey. Returns its remover: a test
+ * that signs in as several roles gives each its own authenticator, so a discoverable-credential sign-in cannot pick another role's passkey.
+ */
+export async function addAuthenticator(page: Page): Promise<() => Promise<void>> {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('WebAuthn.enable');
-  await cdp.send('WebAuthn.addVirtualAuthenticator', {
+  const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', {
     options: {
       protocol: 'ctap2',
       transport: 'internal',
@@ -25,6 +28,9 @@ export async function addAuthenticator(page: Page): Promise<void> {
       automaticPresenceSimulation: true,
     },
   });
+  return async () => {
+    await cdp.send('WebAuthn.removeVirtualAuthenticator', { authenticatorId });
+  };
 }
 
 /** Seeds an admin of `role` with the CLI and enrols its passkey through the app's /enrol page; returns its e-mail. */

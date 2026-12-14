@@ -172,7 +172,7 @@ test('per role: Student Support masked only; Wiki Editor and Finance refused M3 
   axe,
   expectHttpError,
 }) => {
-  await addAuthenticator(page);
+  const removeSupport = await addAuthenticator(page);
   await enrolAdmin(page, 'STUDENT_SUPPORT', 'm3');
   await signIn(page, expectHttpError);
   await page.goto(ops(`/m3/${applicantId}`));
@@ -183,10 +183,13 @@ test('per role: Student Support masked only; Wiki Editor and Finance refused M3 
   await page.getByRole('button', { name: 'Sign out' }).click();
   await expect(page.getByRole('button', { name: 'Sign in with passkey →' })).toBeVisible();
 
+  await removeSupport();
   for (const [role, path, api] of [
     ['WIKI_EDITOR', '/m3', '/api/v1/admin/applicants'],
     ['FINANCE_ANALYST', '/m5', '/api/v1/admin/portals/health'],
   ] as const) {
+    // each role its own authenticator: a discoverable sign-in must not pick the previous role's passkey
+    const remove = await addAuthenticator(page);
     await enrolAdmin(page, role, 'm3');
     await signIn(page, expectHttpError);
     await page.goto(ops(path));
@@ -195,5 +198,6 @@ test('per role: Student Support masked only; Wiki Editor and Finance refused M3 
     expect((await page.request.get(ops(api))).status()).toBe(403);
     await page.getByRole('button', { name: 'Sign out' }).click();
     await expect(page.getByRole('button', { name: 'Sign in with passkey →' })).toBeVisible();
+    await remove();
   }
 });

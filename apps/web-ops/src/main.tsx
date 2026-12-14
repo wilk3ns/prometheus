@@ -5,6 +5,7 @@ import './mockup/intelligence.css';
 import { QueryClientProvider } from '@tanstack/preact-query';
 import { RouterProvider } from '@tanstack/react-router';
 import { render } from 'preact';
+import { resetM4 } from './modules/m4/data';
 import { resetCockpitState } from './modules/state';
 import { createAppRouter, createQueryClient } from './router';
 import { joinPeers, onSessionEnd } from './session';
@@ -20,6 +21,7 @@ const router = createAppRouter(queryClient);
 onSessionEnd(() => {
   queryClient.clear();
   resetCockpitState();
+  resetM4();
 });
 // the other tabs of this back-office: their activity, sign-out and expiry reach this one (R5a M-2)
 joinPeers();

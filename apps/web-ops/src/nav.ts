@@ -48,7 +48,7 @@ export const MODULES: readonly ModuleEntry[] = [
     label: 'Wiki Studio',
     group: 'operations',
     opensWith: ['WIKI_STUDIO_READ', 'WIKI_CRAWLER_READ'],
-    built: false,
+    built: true,
   },
   {
     id: 'm5',
@@ -98,6 +98,7 @@ export const MODULE_PATH = {
   m1: '/m1',
   m2: '/m2',
   m3: '/m3',
+  m4: '/m4',
   m5: '/m5',
   m6: '/m6',
   m7: '/m7',
