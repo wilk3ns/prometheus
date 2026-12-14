@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { Database } from '@prometheus/db';
 import { ApiError } from '@prometheus/contracts';
 import { signedMailEvent, type StripeFake, type TelegramFake } from '@prometheus/infra-adapters/local';
 import { WebhookSignatureError, type EmailWebhooks } from '../modules/msg/index.js';
@@ -79,6 +80,33 @@ export function clockDevRoutes(runtime: DevClockRuntime): RouteSpec[] {
       path: '/api/v1/dev/sweep',
       audience: 'public',
       handler: async (c) => c.json({ report: await runtime.sweep() }),
+    },
+  ];
+}
+
+/**
+ * LOCAL ONLY (same registration gate): the quote lives 15 minutes (`QUOTE_TTL_MS`, a constant of the pricing rules), which a browser journey cannot wait for and time-travel does not
+ * reach (it fires timers). `POST /api/v1/dev/quotes/:id/expire` moves ONE quote's `expires_at` into the past; the ordinary checkout then refuses it with `QUOTE_EXPIRED` through the
+ * real clock comparison (nothing is skipped, no TTL is configurable, no clock is faked). The route lives in this file, which only `server.ts` imports (fitness: `t7-mr-quote-expiry.it.ts`),
+ * so the production composition does not contain it.
+ */
+export function quoteDevRoutes(db: Database): RouteSpec[] {
+  return [
+    {
+      method: 'POST',
+      path: '/api/v1/dev/quotes/:id/expire',
+      audience: 'public',
+      handler: async (c) => {
+        const id = c.req.param('id');
+        if (id === undefined || !z.uuid().safeParse(id).success) throw new ApiError('NOT_FOUND');
+        const res = await db
+          .updateTable('commerce.quote')
+          .set({ expires_at: new Date(0) })
+          .where('id', '=', id)
+          .executeTakeFirst();
+        if (res.numUpdatedRows === 0n) throw new ApiError('NOT_FOUND');
+        return c.json({ expired: true });
+      },
     },
   ];
 }
