@@ -32,6 +32,7 @@ interface AppCopy {
     readonly offlineTitle: string;
     readonly offlineBody: string;
     readonly offlineRetry: string;
+    readonly cancelProvider: string;
   };
   readonly gate: {
     readonly step: (current: number, total: number) => string;
@@ -136,6 +137,7 @@ export const APP_COPY = {
       offlineTitle: 'We could not reach Prometheus',
       offlineBody: 'Check your connection and try again.',
       offlineRetry: 'Try again',
+      cancelProvider: 'Cancel',
     },
     gate: {
       step: (current, total) => `${String(current).padStart(2, '0')} / ${String(total).padStart(2, '0')}`,
@@ -238,6 +240,7 @@ export const APP_COPY = {
       offlineTitle: 'Prometheus-a qoşulmaq alınmadı',
       offlineBody: 'İnternet bağlantını yoxla və yenidən cəhd et.',
       offlineRetry: 'Yenidən cəhd et',
+      cancelProvider: 'Ləğv et',
     },
     gate: {
       step: (current, total) => `${String(current).padStart(2, '0')} / ${String(total).padStart(2, '0')}`,
@@ -340,6 +343,7 @@ export const APP_COPY = {
       offlineTitle: 'Не удалось связаться с Prometheus',
       offlineBody: 'Проверь подключение и попробуй снова.',
       offlineRetry: 'Повторить',
+      cancelProvider: 'Отмена',
     },
     gate: {
       step: (current, total) => `${String(current).padStart(2, '0')} / ${String(total).padStart(2, '0')}`,

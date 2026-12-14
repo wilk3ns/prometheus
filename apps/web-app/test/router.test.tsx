@@ -17,10 +17,15 @@ import type * as ScrubModule from '../src/boot/scrub';
 // text it shows (hash cross-check, EU-27 stop, <18 notice) and the portal shell + Settings against a stubbed same-origin API.
 
 // the vendor ports (ADR-S-T7-12) are browser SDKs: a unit test supplies a captcha token and an ID token itself
+// R4a c2 M-9: a test may hold the provider step open (a popup the person never answers)
+const oidc = vi.hoisted(() => ({ hang: false }));
 vi.mock('../src/adapters/ports', () => ({
   vendorAdapters: () =>
     Promise.resolve({
-      oidc: { idToken: () => Promise.resolve('id-token-from-the-provider') },
+      oidc: {
+        idToken: () =>
+          oidc.hang ? new Promise<string>(() => undefined) : Promise.resolve('id-token-from-the-provider'),
+      },
       captcha: { token: () => Promise.resolve('turnstile-token') },
     }),
 }));
@@ -552,7 +557,9 @@ describe('R4a M-2 / N-C: magic link and an unreachable boot', () => {
     });
     const router = renderAt('/auth/magic');
     const button = await screen.findByRole('button', { name: new RegExp(APP_COPY.en.signIn.magicSwitch) });
-    expect(screen.getByText(APP_COPY.en.signIn.magicSignedInMeta)).toBeTruthy();
+    expect(
+      screen.getByText(`${APP_COPY.en.signIn.magicSignedInMeta} ${APP_COPY.en.signIn.magicConfirmMeta}`),
+    ).toBeTruthy();
     expect(calls.some((c) => c.path === '/api/v1/auth/email/verify')).toBe(false);
     fireEvent.click(button);
     await waitFor(() => expect(router.state.location.pathname).toBe('/'));
@@ -581,5 +588,34 @@ describe('R4a M-2 / N-C: magic link and an unreachable boot', () => {
     online = true;
     fireEvent.click(screen.getByRole('button', { name: APP_COPY.en.signIn.offlineRetry }));
     expect(await screen.findByLabelText(APP_COPY.en.signIn.emailLabel)).toBeTruthy();
+  });
+
+  it('R4a c2 M-9: during a provider step only its button is busy; the e-mail form stays usable; Cancel settles it', async () => {
+    oidc.hang = true;
+    try {
+      stubApi({
+        'POST /api/v1/auth/refresh': () => problem(401, 'UNAUTHENTICATED'),
+        'POST /api/v1/auth/nonce': () => json(200, { nonce: 'n'.repeat(43) }),
+      });
+      renderAt('/sign-in');
+      const google = await screen.findByRole('button', { name: MOCKUP_SIGNIN.en.authGoogle });
+      fireEvent.click(google);
+      const cancel = await screen.findByRole('button', { name: APP_COPY.en.signIn.cancelProvider });
+      expect((google as HTMLButtonElement).disabled).toBe(true);
+      const send = screen.getByRole('button', { name: new RegExp(APP_COPY.en.signIn.emailSend) });
+      expect((send as HTMLButtonElement).disabled).toBe(false);
+      expect(screen.getByLabelText<HTMLInputElement>(APP_COPY.en.signIn.emailLabel).disabled).toBe(false);
+      fireEvent.click(cancel);
+      await waitFor(() =>
+        expect(screen.queryByRole('button', { name: APP_COPY.en.signIn.cancelProvider })).toBeNull(),
+      );
+      expect(
+        screen.getByRole<HTMLButtonElement>('button', { name: MOCKUP_SIGNIN.en.authGoogle }).disabled,
+      ).toBe(false);
+      // the person's own cancel shows no error
+      expect(document.querySelector('.pm-error, [role="alert"]')).toBeNull();
+    } finally {
+      oidc.hang = false;
+    }
   });
 });

@@ -47,13 +47,9 @@ export function MagicLinkScreen() {
   const redeem = async (): Promise<void> => {
     setPhase('checking');
     if (session.status.value === 'signed_in') {
+      // logout always ends this tab's session (its `finally` clears it), whether or not the server answered
       await session.logout().catch(() => undefined);
       queryClient.clear();
-      // a logout that did not complete leaves the old session: never redeem on top of it
-      if (session.status.value === 'signed_in') {
-        setPhase('confirm');
-        return;
-      }
     }
     const pending = redeemOnce();
     if (pending === null) {
@@ -75,7 +71,11 @@ export function MagicLinkScreen() {
           {copy.magicTitle}
         </h1>
         <p class="pm-subtitle">
-          {phase === 'checking' ? copy.magicMeta : signedIn ? copy.magicSignedInMeta : copy.magicConfirmMeta}
+          {phase === 'checking'
+            ? copy.magicMeta
+            : signedIn
+              ? `${copy.magicSignedInMeta} ${copy.magicConfirmMeta}`
+              : copy.magicConfirmMeta}
         </p>
       </div>
       {phase === 'confirm' && (

@@ -13,7 +13,7 @@ import { EMAIL_SHAPE, OTP_SHAPE, signInWithProvider, startEmail, verifyEmailCode
 
 export type SignInVariant = 'login' | 'voice' | 'chat';
 
-type Busy = OidcProviderName | 'email' | 'code' | null;
+type Busy = 'email' | 'code' | null;
 type Text = { readonly title: string; readonly body: string } | null;
 
 /** Where a fresh session goes: the Profile Gate until it is passed, then the portal. */
@@ -39,6 +39,9 @@ export function SignInScreen(props: { readonly variant: SignInVariant; readonly 
   const afterSignIn = useAfterSignIn();
   const host = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState<Busy>(null);
+  // R4a c2 M-9: a provider step only marks its own button busy; the e-mail form stays usable and Cancel settles the step
+  const [vendor, setVendor] = useState<OidcProviderName | null>(null);
+  const cancelVendor = useRef<(() => void) | null>(null);
   const [stage, setStage] = useState<'email' | 'code'>('email');
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
@@ -79,10 +82,32 @@ export function SignInScreen(props: { readonly variant: SignInVariant; readonly 
   }
 
   const provider = (name: OidcProviderName) => (): void => {
-    void attempt(name, async () => {
-      if (host.current === null) return;
-      afterSignIn(await signInWithProvider(name, host.current, locale.value));
+    if (vendor !== null || host.current === null) return;
+    const vendorHost = host.current;
+    setVendor(name);
+    setError(null);
+    const cancelled = new Promise<never>((_, reject) => {
+      cancelVendor.current = () => {
+        vendorHost.replaceChildren();
+        reject(new VendorStepError('cancelled'));
+      };
     });
+    void (async () => {
+      try {
+        afterSignIn(await Promise.race([signInWithProvider(name, vendorHost, locale.value), cancelled]));
+      } catch (failure) {
+        // the person's own cancel (here or in the provider's window) shows nothing
+        if (!(failure instanceof VendorStepError && failure.reason === 'cancelled'))
+          setError(
+            await signInFailureText(
+              failure instanceof VendorStepError ? { kind: 'network' } : failureView(failure),
+            ),
+          );
+      } finally {
+        cancelVendor.current = null;
+        setVendor(null);
+      }
+    })();
   };
 
   const sendCode = (event: Event) => {
@@ -133,28 +158,33 @@ export function SignInScreen(props: { readonly variant: SignInVariant; readonly 
         <div class="pm-oauth-stack">
           <button
             type="button"
-            class={`pm-oauth-btn pm-oauth-google${busy === 'GOOGLE' ? ' is-loading' : ''}`}
-            disabled={busy !== null}
+            class={`pm-oauth-btn pm-oauth-google${vendor === 'GOOGLE' ? ' is-loading' : ''}`}
+            disabled={vendor !== null || busy !== null}
             onClick={provider('GOOGLE')}
           >
             <span class="pm-oauth-icon" aria-hidden="true">
               <GoogleIcon />
             </span>
             <span class="pm-oauth-spinner" aria-hidden="true" />
-            <span class="pm-oauth-label">{busy === 'GOOGLE' ? s.authConnectingGoogle : s.authGoogle}</span>
+            <span class="pm-oauth-label">{vendor === 'GOOGLE' ? s.authConnectingGoogle : s.authGoogle}</span>
           </button>
           <button
             type="button"
-            class={`pm-oauth-btn pm-oauth-apple${busy === 'APPLE' ? ' is-loading' : ''}`}
-            disabled={busy !== null}
+            class={`pm-oauth-btn pm-oauth-apple${vendor === 'APPLE' ? ' is-loading' : ''}`}
+            disabled={vendor !== null || busy !== null}
             onClick={provider('APPLE')}
           >
             <span class="pm-oauth-icon pm-oauth-icon-apple" aria-hidden="true">
               <AppleIcon />
             </span>
             <span class="pm-oauth-spinner" aria-hidden="true" />
-            <span class="pm-oauth-label">{busy === 'APPLE' ? s.authConnectingApple : s.authApple}</span>
+            <span class="pm-oauth-label">{vendor === 'APPLE' ? s.authConnectingApple : s.authApple}</span>
           </button>
+          {vendor !== null && (
+            <button type="button" class="pm-text-btn" onClick={() => cancelVendor.current?.()}>
+              {copy.cancelProvider}
+            </button>
+          )}
         </div>
 
         <p class="pm-or">

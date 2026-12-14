@@ -159,7 +159,9 @@ describe('release gate: release-pending markers', () => {
         m.startsWith('apps/web-public/dist/client/en/index.html'),
       );
       // R4a M-4: the price slots and offer labels are release-pending until marketing / finance confirm the pricing copy
+      // R4a c2 H-2: the non-price figures (agency comparisons, examples, grant) are release-pending as a whole
       expect(markers.map((m) => m.split(' ')[1])).toEqual([
+        'data-copy-pending=figures',
         'data-copy-pending=pricing',
         'data-copy-pending=refund',
         'data-copy-pending=testimonials',

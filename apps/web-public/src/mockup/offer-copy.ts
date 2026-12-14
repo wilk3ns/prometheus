@@ -6,7 +6,8 @@
 // Placeholders: {azn} = the 3-university cart's `approx_azn`; {t1} {t2} {t3} = `effective_cash_eur_cents` and {u1} {u2} {u3} =
 // `unit_price_eur_cents` of each tier in the 1-of-each cart (formatted). Bundle wording = the mockup's own text (mockup/copy.ts), with its sample AZN figure made a placeholder.
 // Founding Beta wording = studio drafts (no marketing/04 or finance/02 text exists for these slots), FLAGGED for marketing + finance
-// review; the 30% is finance/02 §3.2's approved rate. No seat count, no deadline (the quote returns neither).
+// review; the 30% is finance/02 §3.2's approved rate; "limited places" because the offer is seat-limited (finance/02: first 50 paid
+// students) without naming a count. No seat count, no deadline (the quote returns neither).
 import type { UiLocale } from '@prometheus/ui-tokens/locale';
 import type { OfferKind } from '../scripts/prices';
 import { landingText } from './content';
@@ -44,16 +45,17 @@ function bundle(locale: UiLocale): OfferLabels {
     c2Title: p.c2Title,
     c2Azn: p.c2Azn.replace(MOCKUP_AZN_SAMPLE, '{azn}'),
     c2R3: p.c2R3,
-    // the mockup's per-university AZN figures (Option C list prices); the quote has no per-line AZN (CONTRACT_GAP, M-B1)
-    c1FootR: p.c1FootR,
-    c3FootR: p.c3FootR,
+    // R4a c2 M-7: the mockup's per-university AZN figures are not server figures and the quote has no per-line AZN yet (builder adds
+    // it): the line stays empty rather than show an unbacked figure
+    c1FootR: '',
+    c3FootR: '',
     footnote: footnote(locale),
   };
 }
 
 const BETA: Readonly<Record<UiLocale, OfferLabels>> = {
   en: {
-    sub: 'Founding Beta: 30% off every application — or send a 1-tap checkout link straight to your parent.',
+    sub: 'Founding Beta, limited places: 30% off every application — or send a 1-tap checkout link to your parent.',
     c2Title: 'Founding Beta',
     c2Azn: '≈ {azn} AZN · 3-uni example (30% off)',
     c2R3: '30% Founding Beta discount',
@@ -62,7 +64,7 @@ const BETA: Readonly<Record<UiLocale, OfferLabels>> = {
     footnote: '',
   },
   az: {
-    sub: 'Founding Beta: hər müraciətə 30% endirim — ya da valideyninə 1 toxunuşla ödəniş linki göndər.',
+    sub: 'Founding Beta, yerlər məhduddur: hər müraciətə 30% endirim — ya da valideyninə ödəniş linki göndər.',
     c2Title: 'Founding Beta',
     c2Azn: '≈ {azn} AZN · 3 uni nümunəsi (30% endirim)',
     c2R3: '30% Founding Beta endirimi',
@@ -71,7 +73,7 @@ const BETA: Readonly<Record<UiLocale, OfferLabels>> = {
     footnote: '',
   },
   ru: {
-    sub: 'Founding Beta: скидка 30% на каждую заявку — или отправь родителю ссылку на оплату в один клик.',
+    sub: 'Founding Beta, мест ограниченно: скидка 30% на каждую заявку — или отправь родителю ссылку на оплату.',
     c2Title: 'Founding Beta',
     c2Azn: '≈ {azn} AZN · пример на 3 вуза (−30%)',
     c2R3: 'Скидка 30% Founding Beta',

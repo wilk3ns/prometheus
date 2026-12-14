@@ -157,6 +157,20 @@ export function priceTexts(quotes: LandingQuotes): LandingTexts {
 
 const PLACEHOLDER = /\{(azn|t1|t2|t3|u1|u2|u3)\}/g;
 
+/** The mockup's Option C list prices as they appear in running text, and the server value each one is (R4a c2 H-2). */
+export const LIST_PRICE_TOKENS: readonly (readonly [string, 'u1' | 'u2' | 'u3'])[] = [
+  ['€49', 'u1'],
+  ['€72', 'u2'],
+  ['€95', 'u3'],
+];
+
+/** A text's product price figures as placeholders (`€49` -> `{u1}` ...), for a `data-price-tpl` template. */
+export function priceTemplate(text: string): string {
+  let out = text;
+  for (const [token, slot] of LIST_PRICE_TOKENS) out = out.split(token).join(`{${slot}}`);
+  return out;
+}
+
 /** Fills an offer template from server-derived values; a missing value leaves the label untouched (`null`). */
 export function fillOffer(
   template: string,
@@ -184,6 +198,20 @@ export function applyPrices(root: ParentNode, quotes: LandingQuotes): number {
     if (text === null || text === undefined) return 0;
     writes.push([slot, text]);
   }
+  // R4a c2 H-2: product price figures OUTSIDE the band (hero match fee, control line, FAQ) carry a template over the same server
+  // values; a hero dual field keeps both of its texts as attributes, so both are rewritten
+  for (const element of root.querySelectorAll<HTMLElement>('[data-price-tpl]')) {
+    const text = fillOffer(element.dataset['priceTpl'] ?? '', texts.values);
+    if (text === null) return 0;
+    writes.push([element, text]);
+  }
+  const dual: [HTMLElement, string, string][] = [];
+  for (const element of root.querySelectorAll<HTMLElement>('[data-price-tpl-exploring]')) {
+    const exploring = fillOffer(element.dataset['priceTplExploring'] ?? '', texts.values);
+    const ready = fillOffer(element.dataset['priceTplReady'] ?? '', texts.values);
+    if (exploring === null || ready === null) return 0;
+    dual.push([element, exploring, ready]);
+  }
   const key = texts.offer === 'FOUNDING_BETA' ? 'offerBeta' : 'offerBundle';
   for (const label of root.querySelectorAll<HTMLElement>('[data-offer]')) {
     const template = label.dataset[key];
@@ -195,7 +223,14 @@ export function applyPrices(root: ParentNode, quotes: LandingQuotes): number {
     element.textContent = text;
     element.dataset['priceSource'] = 'server';
   }
-  return writes.length;
+  for (const [element, exploring, ready] of dual) {
+    const showingReady = element.textContent === element.dataset['ready'];
+    element.dataset['exploring'] = exploring;
+    element.dataset['ready'] = ready;
+    element.textContent = showingReady ? ready : exploring;
+    element.dataset['priceSource'] = 'server';
+  }
+  return writes.length + dual.length;
 }
 
 /**
@@ -203,6 +238,27 @@ export function applyPrices(root: ParentNode, quotes: LandingQuotes): number {
  * the migration 0005 seed: €45 / €65 / €85 list, 30% Founding Beta), recorded from a local core on 2026-12-16 (`GET
  * /api/v1/public/price-quote`). Read at build time only, so a visitor without JavaScript, or a failed quote, sees one consistent catalogue.
  */
+export const SEED_RECORDED_AT = '2026-12-16';
+/** How long a recorded fallback may be built into the page before it must be re-recorded (T8 runbook: `price-quote-record.ts`). */
+export const SEED_MAX_AGE_DAYS = 30;
+
+/**
+ * R4a c2 M-8: the prerendered fallback may not outlive the offer it shows. The build fails when the recorded quotes are older than
+ * SEED_MAX_AGE_DAYS, or when `PUBLIC_OFFER_FALLBACK=ended` says the campaign is over (T8 runbook: set it at campaign end, re-record the
+ * quotes, rebuild). ADR-S-T7-23a's generic campaign card replaces this.
+ */
+export function assertSeedFresh(now: Date, fallback: string | undefined): void {
+  if (fallback === 'ended')
+    throw new Error(
+      'PUBLIC_OFFER_FALLBACK=ended: re-record the landing quotes (price-quote-record.ts) before building',
+    );
+  const age = (now.getTime() - Date.parse(`${SEED_RECORDED_AT}T00:00:00Z`)) / 86_400_000;
+  if (age > SEED_MAX_AGE_DAYS)
+    throw new Error(
+      `SEED_BETA_QUOTES recorded ${SEED_RECORDED_AT} is older than ${String(SEED_MAX_AGE_DAYS)} days: re-record`,
+    );
+}
+
 export const SEED_BETA_QUOTES: LandingQuotes = {
   units: {
     tier1_kind: 'FOUNDING_BETA',

@@ -287,9 +287,10 @@ test('landing price slots come from GET /public/price-quote through the apex edg
   });
   await expect(page.locator('[data-offer="c2Title"]')).toHaveText('Founding Beta');
   await expect(page.locator('[data-offer="c2R3"]')).toHaveText('30% Founding Beta discount');
-  // no figure of another catalogue anywhere on the page
-  await expect(page.locator('#pricing')).not.toContainText('€49');
-  await expect(page.locator('#pricing')).not.toContainText('€95');
+  // R4a c2 H-2: no figure of another catalogue anywhere in the DOCUMENT (text and the hero's dual-field attributes)
+  const html = await page.content();
+  for (const stale of ['€49', '€72', '€95', '€215', '€144']) expect(html, stale).not.toContain(stale);
+  await expect(page.locator('.control-desc[data-price-source="server"]')).toHaveCount(1);
   expect(asked.sort()).toEqual(['?tiers=T1,T2,T3', '?tiers=T2,T2', '?tiers=T2,T2,T3']);
 });
 

@@ -14,8 +14,9 @@ import { VendorStepError, type OidcProviderName, type VendorAdapters } from '../
  * settle it too.
  *
  * T8 PROD-ADAPTER CHECKLIST (execute on the real origin before the live gate):
- *  1. Google: the rendered button appears in the card, the ID token carries the server nonce, FedCM on Chrome, a closed popup times out
- *     to `unavailable` and the e-mail form stays usable.
+ *  1. Google: the rendered button appears in the card, the ID token carries the server nonce, FedCM on Chrome; while the step runs only
+ *     the Google button is busy, the e-mail form stays usable, and the card's Cancel settles the step at once (a closed popup that never
+ *     answers times out to `unavailable` after VENDOR_STEP_MS).
  *  2. Apple: popup sign-in on Safari/iOS, cancel -> `cancelled`, the nonce round-trip.
  *  3. Turnstile: interaction-only challenge, `expired-callback` and `timeout-callback` reached, a fresh token per sign-in request.
  *  4. The CSP of app. (deploy/edge/matrix.mjs) allows exactly these SDK origins; no console CSP violation.

@@ -33,14 +33,14 @@ export async function changeLanguage(queryClient: QueryClient, next: Locale): Pr
 
 /** The analytics switch (`PATCH /me/privacy`, GDPR Art. 21): the stored flag is negative (`analytics_opt_out`), the switch shows it on. */
 export async function setAnalytics(queryClient: QueryClient, on: boolean): Promise<void> {
+  // R4a c2 N-F: the answer belongs to the account that asked; applyPrivacy ignores it if another account is signed in by then
+  const sender = session.account.value?.applicantId ?? '';
   try {
     const answer = await session.api.patch<{ analytics_opt_out: boolean }>(apiPath`/api/v1/me/privacy`, {
       analytics_opt_out: !on,
     });
-    applyPrivacy({
-      applicant_id: session.account.value?.applicantId ?? '',
-      analytics_opt_out: answer.analytics_opt_out,
-    });
+    applyPrivacy({ applicant_id: sender, analytics_opt_out: answer.analytics_opt_out });
+    if (session.account.value?.applicantId !== sender) return;
     queryClient.setQueryData<MeView>(meQuery().queryKey, (me) =>
       me === undefined ? me : { ...me, analytics_opt_out: answer.analytics_opt_out },
     );

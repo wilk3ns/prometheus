@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { offerLabels } from '../src/mockup/offer-copy';
 import {
   SEED_BETA_QUOTES,
+  assertSeedFresh,
+  priceTemplate,
   applyPrices,
   fillOffer,
   formatEur,
@@ -215,5 +217,48 @@ describe('landing price slots and offer labels (GET /public/price-quote)', () =>
       expect(beta.c2Azn).toContain('{azn}');
       for (const text of Object.values(beta)) expect(text).not.toMatch(/WhatsApp/i);
     }
+  });
+
+  it('R4a c2 H-2: product figures in running text and hero dual fields follow the same all-or-nothing swap', () => {
+    mountPage();
+    const control = document.createElement('p');
+    const tpl = priceTemplate('Pay a simple flat fee per university, starting at €49.');
+    expect(tpl).toBe('Pay a simple flat fee per university, starting at {u1}.');
+    control.dataset['priceTpl'] = tpl;
+    control.textContent = fillOffer(tpl, priceTexts(SEED_BETA_QUOTES).values);
+    const dual = document.createElement('span');
+    dual.dataset['priceTplExploring'] = priceTemplate('€95 flat fee');
+    dual.dataset['priceTplReady'] = priceTemplate('€72 flat fee');
+    dual.dataset['exploring'] = '€85 flat fee';
+    dual.dataset['ready'] = '€65 flat fee';
+    dual.textContent = '€65 flat fee';
+    document.body.append(control, dual);
+    expect(control.textContent).toBe('Pay a simple flat fee per university, starting at €45.');
+    expect(applyPrices(document, OPTION_C)).toBe(16);
+    expect(control.textContent).toBe('Pay a simple flat fee per university, starting at €49.');
+    expect([dual.dataset['exploring'], dual.dataset['ready'], dual.textContent]).toEqual([
+      '€95 flat fee',
+      '€72 flat fee',
+      '€72 flat fee',
+    ]);
+    // failing control: a mixed answer leaves the running text as prerendered too
+    mountPage();
+    document.body.append(control);
+    control.textContent = 'starting at €45.';
+    expect(applyPrices(document, { ...OPTION_C, bundle: SEED_BETA_QUOTES.bundle })).toBe(0);
+    expect(control.textContent).toBe('starting at €45.');
+  });
+
+  it('R4a c2 M-7: in bundle mode the side feet are empty (no unbacked Option C AZN figure)', () => {
+    mountPage();
+    applyPrices(document, OPTION_C);
+    expect(text('[data-offer="c1FootR"]')).toBe('');
+    expect(text('[data-offer="c3FootR"]')).toBe('');
+  });
+
+  it('R4a c2 M-8: the build refuses a stale or ended fallback (failing controls)', () => {
+    expect(() => assertSeedFresh(new Date('2026-12-20T00:00:00Z'), undefined)).not.toThrow();
+    expect(() => assertSeedFresh(new Date('2027-02-01T00:00:00Z'), undefined)).toThrow(/older than/);
+    expect(() => assertSeedFresh(new Date('2026-12-20T00:00:00Z'), 'ended')).toThrow(/PUBLIC_OFFER_FALLBACK/);
   });
 });

@@ -16,7 +16,7 @@ import Beacon from '../../mockup/Beacon.astro';
 import { landingChat, landingDemo, landingText } from '../../mockup/content';
 import { DEMO_RAIL_TITLE } from '../../mockup/founder-copy';
 import { offerLabels, type OfferLabels } from '../../mockup/offer-copy';
-import { SEED_BETA_QUOTES, fillOffer, priceTexts } from '../../scripts/prices';
+import { SEED_BETA_QUOTES, assertSeedFresh, fillOffer, priceTemplate, priceTexts } from '../../scripts/prices';
 import StepDemo from '../../mockup/StepDemo.astro';
 import LandingDrawer from '../../mockup/LandingDrawer.astro';
 import LandingFooter from '../../mockup/LandingFooter.astro';
@@ -99,11 +99,22 @@ const PENDING_SLOTS: Readonly<Record<string, string>> = {
 };
 const pendingFor = (slot: string): string | undefined => PENDING_SLOTS[slot];
 
+assertSeedFresh(new Date(), process.env['PUBLIC_OFFER_FALLBACK']);
 const seedPrices = priceTexts(SEED_BETA_QUOTES);
 const figure = (slot: string): string => seedPrices.figures[slot] ?? '';
 const betaLabels = offerLabels(locale, 'FOUNDING_BETA');
 const bundleLabels = offerLabels(locale, 'BUNDLE_10');
 /** An offer label: the prerendered Founding Beta text plus both templates the price script picks from. */
+/** R4a c2 H-2: a running text that names a product price: prerendered from the recorded quote, rewritten from the server's answer. */
+const priced = (text: string) => {
+  const tpl = priceTemplate(text);
+  return tpl === text
+    ? { text, attrs: {} }
+    : {
+        text: fillOffer(tpl, seedPrices.values) ?? '',
+        attrs: { 'data-price-tpl': tpl, 'data-copy-pending': COPY_PENDING.pricing },
+      };
+};
 const offer = (key: keyof OfferLabels) => ({
   text: fillOffer(betaLabels[key], seedPrices.values) ?? '',
   attrs: { 'data-offer': key, 'data-offer-beta': betaLabels[key], 'data-offer-bundle': bundleLabels[key] },
@@ -147,7 +158,7 @@ const faqs = [
     {/* BAND 1 — INTEGRATED HEADER + HERO + UNIVERSITY BAR. PORT: the header sits before <main> (a banner landmark; the mockup nested it in the hero section) and paints the hero ground itself. */}
     <LandingHeader locale={locale} page="home" />
 
-    <main id="main" tabindex="-1">
+    <main id="main" tabindex="-1" data-copy-pending="figures">
       <section class="band band-hero">
         <div class="container hero-grid">
           <div class="hero-copy">
@@ -339,7 +350,16 @@ const faqs = [
                   {exploring.intake}
                 </span>
                 <span class="match-fee">
-                  <span data-dual-field data-exploring={exploring.fee} data-ready={ready.fee}>{exploring.fee}</span>
+                  <span
+                    data-dual-field
+                    data-exploring={fillOffer(priceTemplate(exploring.fee), seedPrices.values)}
+                    data-ready={fillOffer(priceTemplate(ready.fee), seedPrices.values)}
+                    data-price-tpl-exploring={priceTemplate(exploring.fee)}
+                    data-price-tpl-ready={priceTemplate(ready.fee)}
+                    data-copy-pending={COPY_PENDING.pricing}
+                  >
+                    {fillOffer(priceTemplate(exploring.fee), seedPrices.values)}
+                  </span>
                   <span class="match-fee-arrow" aria-hidden="true">→</span>
                 </span>
               </div>
@@ -615,7 +635,9 @@ const faqs = [
                   </div>
                   <div>
                     <h3 class="control-title">{card.title}</h3>
-                    <p class="control-desc" data-copy-pending={card.pending}>{card.desc}</p>
+                    <p class="control-desc" data-copy-pending={card.pending} {...priced(card.desc).attrs}>
+                      {priced(card.desc).text}
+                    </p>
                   </div>
                 </article>
               ))
@@ -693,7 +715,7 @@ const faqs = [
             <span class="pricing-line-1">{t.pricing.line1}</span>
             <span class="pricing-line-2">{t.pricing.line2}</span>
           </h2>
-          <p class="pricing-sub" {...offer('sub').attrs}>{offer('sub').text}</p>
+          <p class="pricing-sub" {...offer('sub').attrs} data-copy-pending={COPY_PENDING.pricing}>{offer('sub').text}</p>
 
           <div class="pricing-cluster" id="pricingCluster">
             <article class="price-card price-card-left">
@@ -745,7 +767,7 @@ const faqs = [
                     <span class="mini-beacon" aria-hidden="true">
                       <Beacon size={18} />
                     </span>
-                    <h3 class="price-bundle-title" {...offer('c2Title').attrs}>{offer('c2Title').text}</h3>
+                    <h3 class="price-bundle-title" {...offer('c2Title').attrs} data-copy-pending={COPY_PENDING.pricing}>{offer('c2Title').text}</h3>
                   </div>
                   <span class="price-pill-mint">{t.pricing.c2Badge}</span>
                 </div>
@@ -768,7 +790,7 @@ const faqs = [
                     <strong data-price="pair:list" data-copy-pending={COPY_PENDING.pricing}>{figure('pair:list')}</strong>
                   </div>
                   <div class="price-row is-discount">
-                    <span {...offer('c2R3').attrs}>{offer('c2R3').text}</span>
+                    <span {...offer('c2R3').attrs} data-copy-pending={COPY_PENDING.pricing}>{offer('c2R3').text}</span>
                     <strong data-price="bundle:discount" data-copy-pending={COPY_PENDING.pricing}>{figure('bundle:discount')}</strong>
                   </div>
                 </div>
@@ -878,7 +900,9 @@ const faqs = [
                       </svg>
                     </span>
                   </summary>
-                  <p class="faq-answer" data-copy-pending={pending}>{answer}</p>
+                  <p class="faq-answer" data-copy-pending={pending} {...priced(answer).attrs}>
+                    {priced(answer).text}
+                  </p>
                 </details>
               ))
             }

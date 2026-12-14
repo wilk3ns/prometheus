@@ -85,13 +85,14 @@ describe('app telemetry consent follows the current account (R4a M-1)', () => {
     expect(sent[0]?.body).not.toContain('token-a');
   });
 
-  it('failing control: without the account subscription an A event would have gone out under B', () => {
-    // the same sequence with the guard bypassed (collection re-enabled by hand) shows what the subscription prevents
+  it('failing control: the account subscription is what turns collection off (an account change alone, no sign-out call)', () => {
     session.signedIn(tokens(A, 'token-a'));
-    telemetry.setOptOut(false);
+    applyPrivacy({ applicant_id: A, analytics_opt_out: false });
     expect(trackIntakeStarted('voice')).toBe(true);
-    session.token.set('token-b');
+    // only the account signal changes (as a refresh adopting another account would): the subscription must react
+    session.account.value = { applicantId: B, profileCompleted: true };
+    expect(trackIntakeStarted('voice')).toBe(false);
     telemetry.flush();
-    expect(sent.map((s) => s.authorization)).toEqual(['Bearer token-b']);
+    expect(sent).toEqual([]);
   });
 });
