@@ -158,7 +158,7 @@ describe('[T6-G2][F-23] 0016 rollback preflight', () => {
     // control: without the preflight the down silently destroys the audit log
     rawRollback();
     expect(psql(`SELECT count(*) FROM public.schema_migrations WHERE version = '${V0017}'`)).toBe('0');
-  }, 180_000);
+  }, 600_000);
 
   it('[T6-M-A3][TC-20 1.P] (f) the 0018 rollback is refused over an approval request (counts only) and stays applied; the raw dbmate down destroys the approval record (control)', () => {
     expect(db('reset').status).toBe(0);

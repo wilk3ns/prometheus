@@ -244,14 +244,21 @@ describe('[ADR-S-T7-23b R3] one seat rule, the leaf lock, no refund inside the w
     expect(await withCampaign(b.orderId)).toBe(true);
   }, 300_000);
 
+  /** A close that never reached Stripe (ops / crash): the order is CANCELLED but its intent can still succeed. A real window close cancels the intent first, so no late success can follow it. */
+  const forceCancelled = async (orderId: string) => {
+    await db()
+      .updateTable('commerce.order')
+      .set({ status: 'CANCELLED', close_reason: 'OPS' })
+      .where('id', '=', orderId)
+      .execute();
+  };
+
   it('late payment: the seat its expiry released is still free -> PAID with its campaign; retaken meanwhile -> FAILED with a FULL_REFUND, and the seats never pass the cap', async () => {
     // free seat
     await openSeats(1);
     const early = await place(await c.buyer(`late-a-${randomUUID().slice(0, 6)}`));
     const earlyRow = await c.orderRow(early.orderId);
-    const id1 = await h.runtime.commerce.orders.requestClose(early.orderId, 'WINDOW_EXPIRED');
-    if (id1 !== undefined) await h.runtime.commerce.driver.kick(id1);
-    await c.settle();
+    await forceCancelled(early.orderId);
     expect((await c.orderRow(early.orderId)).status).toBe('CANCELLED');
     expect(
       await c.payStatus(earlyRow.provider_payment_intent_id ?? ''),
@@ -263,9 +270,7 @@ describe('[ADR-S-T7-23b R3] one seat rule, the leaf lock, no refund inside the w
     await openSeats(1);
     const first = await place(await c.buyer(`late-b-${randomUUID().slice(0, 6)}`));
     const firstRow = await c.orderRow(first.orderId);
-    const id2 = await h.runtime.commerce.orders.requestClose(first.orderId, 'WINDOW_EXPIRED');
-    if (id2 !== undefined) await h.runtime.commerce.driver.kick(id2);
-    await c.settle();
+    await forceCancelled(first.orderId);
     const taker = await place(await c.buyer(`late-c-${randomUUID().slice(0, 6)}`));
     expect(await withCampaign(taker.orderId), 'another buyer took the released seat').toBe(true);
     const cap = await seatsTaken();
