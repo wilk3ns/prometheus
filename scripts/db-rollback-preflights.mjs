@@ -290,7 +290,10 @@ function check0029(psql, database) {
  * (that evidence would be destroyed with its columns; the `down` raises the same condition). Counts only.
  */
 export const CHECK_0030_QUERIES = [
-  ['ART9_CONSENT_ROWS', "SELECT count(*) FROM identity.consent_record WHERE consent_kind = 'ART9_HEALTH_UPLOAD'"],
+  [
+    'ART9_CONSENT_ROWS',
+    "SELECT count(*) FROM identity.consent_record WHERE consent_kind = 'ART9_HEALTH_UPLOAD'",
+  ],
 ];
 
 function check0030(psql, database) {
