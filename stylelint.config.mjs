@@ -54,7 +54,12 @@ export default {
       // radii. Only here. tests/e2e-web/fitness/mockup-port.test.ts proves each colour equals a brand/tokens.css value or is on its
       // reported off-token list; fonts stay var(--font-*), URLs self-hosted, no backdrop-filter.
       // T7 M-B1: the same exemption for the portal's ported sheets (mockup/dashboard.css, the sign-in block of mockup/styles.css)
-      files: ['apps/web-public/src/mockup/**/*.css', 'apps/web-app/src/mockup/**/*.css'],
+      // T7 M-C1: and the back-office's ported sheet (mockup/intelligence.css)
+      files: [
+        'apps/web-public/src/mockup/**/*.css',
+        'apps/web-app/src/mockup/**/*.css',
+        'apps/web-ops/src/mockup/**/*.css',
+      ],
       rules: {
         'color-no-hex': null,
         'color-named': null,

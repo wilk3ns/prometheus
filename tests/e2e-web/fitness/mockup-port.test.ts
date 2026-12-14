@@ -438,3 +438,46 @@ describe('web-app: ported intake sheet and text (T7 M-B2)', () => {
     },
   );
 });
+
+// T7 M-C1: the back-office's ported sheet (vault mockup/intelligence.css minus the customer Lab blocks, vault lines 2420-3468)
+const OPS_SHEET = join(ROOT, 'apps/web-ops/src/mockup/intelligence.css');
+/** The intelligence sheet's Lab blocks (1-based, inclusive): the only part not ported. */
+const OPS_LAB_LINES = [2420, 3468] as const;
+/** intelligence.css colours that are not a brand token (reported in the M-C1 hand-back; kept because the design is binding). */
+const OPS_OFF_TOKEN = ['#6EE7B7'];
+
+describe('web-ops: ported intelligence sheet (T7 M-C1)', () => {
+  const tokens = new Set(colours(readFileSync(TOKENS, 'utf8')).map(([value]) => value));
+  const found = colours(readFileSync(OPS_SHEET, 'utf8'));
+
+  it('finds the mockup palette (the parser is not blind)', () => {
+    expect(found.length).toBeGreaterThan(30);
+    expect(found.map(([value]) => value)).toContain('#C94408');
+  });
+
+  it('every colour equals a brand/tokens.css value, except the reported off-token list', () => {
+    const off = [
+      ...new Set(found.filter(([value]) => !tokens.has(value)).map(([, reported]) => reported)),
+    ].sort();
+    expect(off).toEqual(OPS_OFF_TOKEN);
+  });
+
+  it.skipIf(VAULT === undefined)(
+    'is the vault mockup/intelligence.css minus the Lab blocks, rule for rule (needs PROMETHEUS_VAULT_DIR)',
+    async () => {
+      const vault = vaultFile('intelligence.css').split('\n');
+      expect(vault[OPS_LAB_LINES[0] - 1]).toMatch(/^\/\* =+$/);
+      expect(vault[OPS_LAB_LINES[0]]).toContain('MODE 2 — CUSTOMER <FeedbackWhisper /> LAB');
+      expect(vault[OPS_LAB_LINES[1]]).toMatch(/^\/\* =+$/);
+      expect(vault[OPS_LAB_LINES[1] + 1]).toContain('TOAST STACK');
+      const ported = [...vault.slice(0, OPS_LAB_LINES[0] - 1), ...vault.slice(OPS_LAB_LINES[1])].join('\n');
+      const expected = await format(ported, { ...(await resolveConfig(OPS_SHEET)), filepath: OPS_SHEET });
+      expect(portedBody(readFileSync(OPS_SHEET, 'utf8'))).toBe(expected.trim());
+    },
+  );
+
+  it.skipIf(VAULT === undefined)('the wordmark path is the one mockup/intelligence.html draws', async () => {
+    const { WORDMARK_PATH } = await import('../../../apps/web-ops/src/mockup/icons.tsx');
+    expect(vaultFile('intelligence.html')).toContain(`<path d="${WORDMARK_PATH}" fill="#161412"/>`);
+  });
+});
