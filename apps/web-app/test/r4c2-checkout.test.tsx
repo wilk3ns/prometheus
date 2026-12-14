@@ -385,3 +385,82 @@ describe('H-1 restore after a reload / 3DS return (ENG-T7 M-Q GET /orders)', () 
     expect(purchaseRefusal(new Error('x'), 'en')).toBeNull();
   });
 });
+
+describe('M-R: an unknown PaymentIntent create outcome keeps the SAME order open (intent_state CONFIRMING)', () => {
+  const confirming = (secret: string | null, state: string) => ({
+    order_id: 'o-self',
+    status: 'PENDING_PAYMENT',
+    gross_eur_cents: 13_000,
+    payment_intent_client_secret: secret,
+    intent_state: state,
+    attempts: { failed_confirms_24h: 0, max_failed_confirms_24h: 5, remaining: 5 },
+  });
+
+  it('awaitIntent asks payment-session of the same order until a secret arrives, and gives up after its waits', async () => {
+    const { awaitIntent, INTENT_WAITS_MS } = await import('../src/checkout/CheckoutView');
+    let asks = 0;
+    respond = (method, path) => {
+      if (method === 'POST' && path === '/api/v1/orders/o-self/payment-session') {
+        asks += 1;
+        return asks < 3 ? confirming(null, 'CONFIRMING') : confirming('pi_secret_late', 'READY');
+      }
+      return server(method, path);
+    };
+    const paused: number[] = [];
+    expect(await awaitIntent('o-self', async (ms) => void paused.push(ms))).toEqual({
+      secret: 'pi_secret_late',
+      state: 'READY',
+    });
+    expect(paused).toEqual([INTENT_WAITS_MS[0], INTENT_WAITS_MS[1]]);
+    // control: a server that never has the secret leaves the order CONFIRMING after every wait, nothing else is asked
+    asks = -100;
+    paused.length = 0;
+    expect((await awaitIntent('o-self', async (ms) => void paused.push(ms))).state).toBe('CONFIRMING');
+    expect(paused).toEqual([...INTENT_WAITS_MS]);
+    expect(posts('/api/v1/orders')).toHaveLength(0);
+  });
+
+  it('Pay: a CONFIRMING create shows "being confirmed"; the next Pay re-asks the same order and confirms its secret; one POST /orders only', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let ready = false;
+      respond = (method, path) => {
+        if (method === 'POST' && path === '/api/v1/orders')
+          return {
+            ...confirming(null, 'CONFIRMING'),
+            order_ref: 'PRM-1',
+            priced_sha256: 'x',
+            replaced_order_ids: [],
+          };
+        if (method === 'POST' && path === '/api/v1/orders/o-self/payment-session')
+          return ready ? confirming('pi_secret_late', 'READY') : confirming(null, 'CONFIRMING');
+        return server(method, path);
+      };
+      const view = await mountCheckout();
+      for (const box of view.container.querySelectorAll<HTMLInputElement>(
+        '#checkoutLegalStack input[type="checkbox"]',
+      ))
+        fireEvent.click(box);
+      const pay = q(view.container, '#paySecurelyBtn') as HTMLElement;
+      await waitFor(() => expect(pay.getAttribute('aria-disabled')).toBeNull());
+      await act(async () => {
+        fireEvent.click(pay);
+        await vi.advanceTimersByTimeAsync(12_000);
+      });
+      await waitFor(() => expect(view.container.textContent).toContain('Your payment is being confirmed'));
+      expect(confirms).toHaveLength(0); // nothing confirmed without a secret
+      expect(posts('/api/v1/orders/o-self/payment-session')).toHaveLength(4);
+      // control: the credit-order path (settled server-side) is NOT taken for a card order without a secret
+      expect(q(view.container, '#openStage4Btn')).toBeNull();
+      ready = true;
+      await act(async () => {
+        fireEvent.click(pay);
+      });
+      await waitFor(() => expect(confirms).toEqual(['pi_secret_late']));
+      expect(posts('/api/v1/orders')).toHaveLength(1);
+      expect(posts('/api/v1/orders/o-self/payment-session')).toHaveLength(5);
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 20_000);
+});

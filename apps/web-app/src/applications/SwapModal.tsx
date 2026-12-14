@@ -260,13 +260,15 @@ function SwapPay(props: {
   readonly quote: CartQuote;
   readonly delta: number;
   readonly onPaid: () => void;
-  readonly onRestart: (why: 'changed' | 'expired' | 'failed' | 'refused' | 'unconfirmed') => void;
+  readonly onRestart: (
+    why: 'changed' | 'expired' | 'failed' | 'refused' | 'unconfirmed' | 'confirming',
+  ) => void;
 }) {
   const copy = STUDIO_COPY[locale.value];
   const profile = useQuery(profileQuery());
-  const [notice, setNotice] = useState<'changed' | 'expired' | 'failed' | 'refused' | 'unconfirmed' | null>(
-    null,
-  );
+  const [notice, setNotice] = useState<
+    'changed' | 'expired' | 'failed' | 'refused' | 'unconfirmed' | 'confirming' | null
+  >(null);
   const order = useSelfPayOrder(props.quote.quote_id, () => props.onPaid());
   const dob = profile.data?.dob ?? null;
   const age = dob === null ? null : ageOn(dob);

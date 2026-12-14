@@ -67,7 +67,7 @@ import { DeclineModal } from './DeclineModal';
 
 type Payer = 'self' | 'parent';
 type Phase = 'idle' | 'working' | 'confirming';
-type Notice = 'changed' | 'expired' | 'failed' | 'refused' | 'unconfirmed';
+type Notice = 'changed' | 'expired' | 'failed' | 'refused' | 'unconfirmed' | 'confirming';
 
 const WAIVERS = ['checkout.waiver.service_scope', 'checkout.waiver.immediate_delivery'] as const;
 const GUARDIAN: CopyKey = 'checkout.guardian.checkbox';
@@ -97,6 +97,30 @@ interface OpenOrder {
   readonly confirmed: boolean;
   /** Restored from `GET /orders` after a reload or a 3DS return: its secret is asked again (`payment-session`) on the next Pay. */
   readonly restored?: true;
+  /**
+   * M-R (founder directive 2026-12-17): the payment provider did not answer the PaymentIntent create (`intent_state` CONFIRMING). The order
+   * is STILL OPEN with no secret; the server retries the same create. The next Pay asks `payment-session` of THIS order again: never a
+   * second `POST /orders`.
+   */
+  readonly confirming?: true;
+}
+
+/** The waits between `payment-session` asks while the server is still confirming the PaymentIntent (then the operator's next Pay asks again). */
+export const INTENT_WAITS_MS = [1500, 3000, 6000] as const;
+const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+/** Asks the SAME order's PaymentIntent secret until the server has one (READY), needs none (NOT_REQUIRED) or the waits run out (CONFIRMING). */
+export async function awaitIntent(
+  orderId: string,
+  pause: (ms: number) => Promise<void> = wait,
+): Promise<{ readonly secret: string | null; readonly state: 'READY' | 'CONFIRMING' | 'NOT_REQUIRED' }> {
+  let s = await paymentSession(orderId);
+  for (const ms of INTENT_WAITS_MS) {
+    if (s.intent_state !== 'CONFIRMING') break;
+    await pause(ms);
+    s = await paymentSession(orderId);
+  }
+  return { secret: s.payment_intent_client_secret, state: s.intent_state };
 }
 
 /** What the parent path knows of the link of a quote: shown (a validated share URL) or existing but not displayable (R4c H-2). */
@@ -910,14 +934,30 @@ export function SelfPay(props: {
           },
           crypto.randomUUID(),
         );
-        open = { orderId: order.order_id, secret: order.payment_intent_client_secret, confirmed: false };
+        open = {
+          orderId: order.order_id,
+          secret: order.payment_intent_client_secret,
+          confirmed: false,
+          ...(order.intent_state === 'CONFIRMING' ? { confirming: true as const } : {}),
+        };
         openOrders.set(memo, open);
         props.onOrderChanged();
       }
-      if (open.restored === true && open.secret === null && form !== null) {
-        // a resumed order: the SAME PaymentIntent's secret, asked again (409 PAYMENT_IN_PROGRESS: it is already being paid)
-        const again = await paymentSession(open.orderId);
-        open = { ...open, secret: again.payment_intent_client_secret };
+      if ((open.restored === true || open.confirming === true) && open.secret === null && form !== null) {
+        // a resumed order, or one whose PaymentIntent the server is still confirming (M-R): the SAME order's secret, asked again
+        // (409 PAYMENT_IN_PROGRESS: it is already being paid); never a second order
+        const again = await awaitIntent(open.orderId);
+        if (again.state === 'CONFIRMING') {
+          setPhase('idle');
+          props.onNotice('confirming');
+          return;
+        }
+        open = {
+          orderId: open.orderId,
+          secret: again.secret,
+          confirmed: open.confirmed,
+          ...(open.restored === true ? { restored: true as const } : {}),
+        };
         openOrders.set(memo, open);
       }
       if (!open.confirmed) {
@@ -967,6 +1007,7 @@ export function SelfPay(props: {
     ...(resumed && phase === 'idle' && !settling ? [[copy.resumeTitle, copy.resumeBody] as const] : []),
     ...(props.notice === 'failed' ? [[copy.payFailedTitle, copy.payFailedBody] as const] : []),
     ...(props.notice === 'refused' ? [[copy.cardRefusedTitle, copy.cardRefusedBody] as const] : []),
+    ...(props.notice === 'confirming' ? [[copy.settlingTitle, copy.unconfirmedRetry] as const] : []),
     ...(props.notice === 'unconfirmed'
       ? [[copy.unconfirmedTitle, `${copy.unconfirmedBody} ${copy.unconfirmedRetry}`] as const]
       : []),
