@@ -134,8 +134,8 @@ export function conversation(past: readonly HistoryMessage[], turns: readonly Tu
 }
 
 /**
- * Is a human takeover active? The server's flag when the route sends one (M-38); otherwise this tab's latest live answer said so, or the
- * newest message of the conversation is the team's.
+ * Is a human takeover active? The server's newest word when the route sends the flag (M-38: the last page read, or the last answer,
+ * whichever came later: M-39); otherwise this tab's latest live answer said so, or the newest message of the conversation is the team's.
  */
 export function takeoverActive(): boolean {
   if (serverTakeover.value !== null) return serverTakeover.value;
@@ -235,6 +235,8 @@ export async function ask(
     );
     // H-7: the answer of a session that has ended is never written into the next one's thread
     if (!stillCurrent(epoch)) return;
+    // M-39: the newest word on the takeover is this answer: a takeover that started after the page was read starts the polling
+    if (serverTakeover.value !== null) serverTakeover.value = answer.human_takeover;
     const prompt = answer._feedback_prompt?.token;
     thread.value = [
       ...thread.value,
