@@ -19,7 +19,7 @@ export interface MatchesCopy {
   readonly retry: string;
   readonly noMatchesTitle: string;
   readonly noMatchesBody: string;
-  /** the cart pill when the server applies the Founding Beta (tier1_kind FOUNDING_BETA) */
+  /** the cart pill when the server applies the Founding Beta campaign (`campaign.label_key` campaign.founding_beta) */
   readonly foundingBeta: string;
   /** the cart bar while the server prices the shortlist */
   readonly pricing: string;

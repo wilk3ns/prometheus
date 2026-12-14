@@ -97,10 +97,74 @@ describe('display helpers over server values', () => {
 
   it('the discount label is chosen by the server offer kind (no client percentage maths)', async () => {
     const { offerPct } = await import('../src/checkout/CheckoutView');
-    expect(offerPct('BUNDLE_10')).toBe(10);
-    expect(offerPct('BUNDLE_15')).toBe(15);
-    expect(offerPct('FOUNDING_BETA')).toBeNull();
-    expect(offerPct('NONE')).toBeNull();
+    const legacy = (tier1_kind: 'BUNDLE_10' | 'BUNDLE_15' | 'FOUNDING_BETA' | 'NONE') => ({
+      tier1_kind,
+      founding_beta_applied: tier1_kind === 'FOUNDING_BETA',
+    });
+    expect(offerPct(legacy('BUNDLE_10'))).toBe(10);
+    expect(offerPct(legacy('BUNDLE_15'))).toBe(15);
+    expect(offerPct(legacy('FOUNDING_BETA'))).toBeNull();
+    expect(offerPct(legacy('NONE'))).toBeNull();
+  });
+
+  it('ADR-S-T7-23b: the offer is read from the server campaign (new server) or the legacy fields (old server), never a seat count', async () => {
+    const { campaignWords, quoteOffer } = await import('../src/checkout/offer');
+    const sale = {
+      code: 'SPRING_27',
+      label_key: 'campaign.sale' as const,
+      percent: 20,
+      ends_at: null,
+      seat_limited: false,
+    };
+    const beta = {
+      code: 'FOUNDING_BETA',
+      label_key: 'campaign.founding_beta' as const,
+      percent: 30,
+      ends_at: null,
+      seat_limited: true,
+    };
+    expect(quoteOffer({ tier1_kind: 'CAMPAIGN', founding_beta_applied: false, campaign: sale })).toEqual({
+      kind: 'campaign',
+      labelKey: 'campaign.sale',
+      percent: 20,
+    });
+    expect(quoteOffer({ tier1_kind: 'CAMPAIGN', founding_beta_applied: true, campaign: beta })).toMatchObject(
+      {
+        labelKey: 'campaign.founding_beta',
+        percent: 30,
+      },
+    );
+    expect(quoteOffer({ tier1_kind: 'BUNDLE_10', founding_beta_applied: false, campaign: null })).toEqual({
+      kind: 'bundle',
+      pct: 10,
+    });
+    expect(quoteOffer({ tier1_kind: 'NONE', founding_beta_applied: false, campaign: null })).toEqual({
+      kind: 'none',
+    });
+    // an old server (no campaign field): the legacy fields
+    expect(quoteOffer({ tier1_kind: 'FOUNDING_BETA', founding_beta_applied: true })).toEqual({
+      kind: 'campaign',
+      labelKey: 'campaign.founding_beta',
+      percent: null,
+    });
+    expect(quoteOffer({ tier1_kind: 'BUNDLE_15', founding_beta_applied: false })).toEqual({
+      kind: 'bundle',
+      pct: 15,
+    });
+    // the words: the Founding Beta keeps its label; a sale has no marketing label yet, so only its server percent
+    expect(
+      campaignWords({ kind: 'campaign', labelKey: 'campaign.founding_beta', percent: 30 }, 'FOUNDING BETA'),
+    ).toEqual({
+      text: 'FOUNDING BETA',
+      pending: 'offer-founding-beta',
+    });
+    expect(
+      campaignWords({ kind: 'campaign', labelKey: 'campaign.sale', percent: 20 }, 'FOUNDING BETA'),
+    ).toEqual({
+      text: '−20%',
+      pending: 'offer-campaign',
+    });
+    expect(campaignWords({ kind: 'campaign', labelKey: null, percent: null }, 'FOUNDING BETA')).toBeNull();
   });
 
   it('a payment that did not go through: card errors are "not accepted", the rest "not completed", unknown stays unconfirmed', async () => {

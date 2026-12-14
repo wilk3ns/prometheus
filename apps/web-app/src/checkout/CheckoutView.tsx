@@ -45,6 +45,7 @@ import {
 import { attestationsFor, ConsentRow } from './ConsentRow';
 import { CHECKOUT_COPY } from './copy';
 import { DeclineModal } from './DeclineModal';
+import { campaignWords, quoteOffer } from './offer';
 
 /**
  * Stage 3 Shortlist & Pay (`/checkout`), a PORT of vault mockup/dashboard.html `#viewCheckout` + its dashboard.js `renderCheckout`,
@@ -244,9 +245,10 @@ export function formatTtl(seconds: number): string {
   return `⏱ ${pad(Math.floor(s / 3600))}:${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}`;
 }
 
-/** The bundle-pill / discount-row label of the server's offer kind (a label per kind, never a computed percentage). */
-export function offerPct(kind: CartQuote['tier1_kind']): 10 | 15 | null {
-  return kind === 'BUNDLE_10' ? 10 : kind === 'BUNDLE_15' ? 15 : null;
+/** The bundle percentage of the server's offer (a label per offer, never a computed percentage); null for a campaign or none. */
+export function offerPct(q: Parameters<typeof quoteOffer>[0]): 10 | 15 | null {
+  const offer = quoteOffer(q);
+  return offer.kind === 'bundle' ? offer.pct : null;
 }
 
 /** Order reads for one order id, while it is open (`enabled`). */
@@ -670,18 +672,20 @@ export function CheckoutView() {
 
 function OfferPill(props: { readonly quote: CartQuote | undefined }) {
   const mock = m.value;
-  const kind = props.quote?.tier1_kind;
-  if (kind === undefined || kind === 'NONE')
+  const offer = props.quote === undefined ? { kind: 'none' as const } : quoteOffer(props.quote);
+  const words =
+    offer.kind === 'campaign' ? campaignWords(offer, MATCHES_COPY[locale.value].foundingBeta) : null;
+  if (offer.kind === 'none' || (offer.kind === 'campaign' && words === null))
     return <span class="bundle-pill-mono" id="checkoutBundlePill" hidden />;
-  if (kind === 'FOUNDING_BETA')
+  if (words !== null)
     return (
-      <span class="bundle-pill-mono" id="checkoutBundlePill" data-copy-pending="offer-founding-beta">
-        {MATCHES_COPY[locale.value].foundingBeta}
+      <span class="bundle-pill-mono" id="checkoutBundlePill" data-copy-pending={words.pending}>
+        {words.text}
       </span>
     );
   return (
     <span class="bundle-pill-mono" id="checkoutBundlePill">
-      {kind === 'BUNDLE_15' ? mock['cart.bundle15'] : mock['cart.bundle10']}
+      {offer.kind === 'bundle' && offer.pct === 15 ? mock['cart.bundle15'] : mock['cart.bundle10']}
     </span>
   );
 }
@@ -691,7 +695,8 @@ export function Ledger(props: { readonly quote: CartQuote }) {
   const mock = m.value;
   const copy = CHECKOUT_COPY[locale.value];
   const q = props.quote;
-  const pct = offerPct(q.tier1_kind);
+  const offer = quoteOffer(q);
+  const campaign = offer.kind === 'campaign' ? campaignWords(offer, copy.foundingBeta) : null;
   const minus = (cents: number): string => `-${eur(cents)}`;
   return (
     <div class="ledger-recessed" id="checkoutFeeLedger">
@@ -701,10 +706,10 @@ export function Ledger(props: { readonly quote: CartQuote }) {
       </div>
       {q.tier1_discount_eur_cents > 0 && (
         <div class="ledger-line">
-          {pct === null ? (
-            <span data-copy-pending="offer-founding-beta">{copy.foundingBeta}</span>
+          {offer.kind === 'bundle' ? (
+            <span>{copy.bundleDiscount(offer.pct)}</span>
           ) : (
-            <span>{copy.bundleDiscount(pct)}</span>
+            <span data-copy-pending={campaign?.pending ?? 'offer-campaign'}>{campaign?.text ?? ''}</span>
           )}
           <strong class="mono-num">{minus(q.tier1_discount_eur_cents)}</strong>
         </div>

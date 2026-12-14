@@ -28,6 +28,7 @@ import { StoryModal } from '../checkout/StoryModal';
 import { MATCHES_COPY } from './copy';
 import { eur, initials, longDate, wholeEur } from './format';
 import { sessionEpoch, stillCurrent } from '../forget';
+import { campaignWords, quoteOffer } from '../checkout/offer';
 
 /**
  * Stage 2 (route `/`, T7 M-B3): PORT of vault mockup/dashboard.html `#viewMatches` + dashboard.js `renderProfileStrip`, `buildMatchCard`,
@@ -222,16 +223,19 @@ function CartBar(props: {
   const navigate = useNavigate();
   const q = props.quote;
   const refused = props.refusal === null ? null : failureText(props.refusal);
+  // ADR-S-T7-23b: the offer the server applied (its campaign, a bundle, or none), old and new servers alike
+  const offer = q === undefined ? null : quoteOffer(q);
+  const campaign = offer?.kind === 'campaign' ? campaignWords(offer, copy.foundingBeta) : null;
   const pill =
-    q === undefined
+    offer === null
       ? null
-      : q.tier1_kind === 'FOUNDING_BETA'
-        ? copy.foundingBeta
-        : q.tier1_kind === 'BUNDLE_15'
-          ? mock['cart.bundle15']
-          : q.tier1_kind === 'BUNDLE_10'
-            ? mock['cart.bundle10']
-            : mock['cart.standard'];
+      : offer.kind === 'campaign'
+        ? (campaign?.text ?? null)
+        : offer.kind === 'bundle'
+          ? offer.pct === 15
+            ? mock['cart.bundle15']
+            : mock['cart.bundle10']
+          : mock['cart.standard'];
   return (
     <div class="cart-bar-wrap" id="cartBarWrap">
       <div class="cart-bar-obsidian" role="region" aria-label={copy.aria.cart}>
@@ -241,7 +245,7 @@ function CartBar(props: {
             {pill !== null && (
               <span
                 class="cart-bar-bundle"
-                {...(q?.tier1_kind === 'FOUNDING_BETA' ? { 'data-copy-pending': 'offer-founding-beta' } : {})}
+                {...(campaign === null ? {} : { 'data-copy-pending': campaign.pending })}
               >
                 {pill}
               </span>
