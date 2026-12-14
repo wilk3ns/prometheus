@@ -36,5 +36,8 @@ export default defineConfig({
         launchOptions: { args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] },
       },
     },
+    // T7 M-B3: the matches view (and next the checkout) on the same stack; each locale seeds its own `student-matched` applicant through
+    // `pnpm e2e:seed` (INFRA_PROFILE=local, PG_DATABASE = the scratch database, CORE_HTTP_PORT, PROMETHEUS_VAULT_DIR in the environment)
+    { name: 'matches-journey', testMatch: /matches\.spec\.ts$/ },
   ],
 });

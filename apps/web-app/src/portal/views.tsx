@@ -47,15 +47,6 @@ function Interim(props: { readonly intake?: boolean }) {
   );
 }
 
-export function MatchesView() {
-  const mock = m.value;
-  return (
-    <Pane id="viewMatches" kicker={mock['matches.kicker']} title={mock['matches.title']}>
-      <Interim intake />
-    </Pane>
-  );
-}
-
 export function CheckoutView() {
   const mock = m.value;
   return (

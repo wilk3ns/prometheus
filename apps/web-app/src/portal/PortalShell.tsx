@@ -21,7 +21,7 @@ import {
   WordmarkDark,
 } from '../shell/icons';
 import { applyPrivacy } from '../telemetry';
-import { toast } from '../toast';
+import { toast, toastUndo, undoToast } from '../toast';
 import { cancelDeletion, changeLanguage } from './account';
 import { NO_ACTIVE, PORTAL_LOCALES } from './link';
 
@@ -429,8 +429,13 @@ export function PortalShell() {
       <div class="sr-only" role="status" aria-live="polite">
         {toast.value ?? ''}
       </div>
-      <div class="portal-toast" aria-hidden="true" hidden={toast.value === null}>
-        <span>{toast.value}</span>
+      <div class="portal-toast" hidden={toast.value === null}>
+        <span aria-hidden="true">{toast.value}</span>
+        {toastUndo.value !== null && (
+          <button type="button" class="toast-undo-btn" onClick={undoToast}>
+            {m.value['toast.undo']}
+          </button>
+        )}
       </div>
     </>
   );

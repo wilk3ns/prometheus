@@ -1,7 +1,8 @@
 import { createLazyRoute } from '@tanstack/react-router';
 import { PortalShell } from '../portal/PortalShell';
 import { SettingsView } from '../portal/SettingsView';
-import { ApplicationsView, CheckoutView, MatchesView, ProfileView, ReferView } from '../portal/views';
+import { MatchesView } from '../matches/MatchesView';
+import { ApplicationsView, CheckoutView, ProfileView, ReferView } from '../portal/views';
 
 // The portal shell and its views: one chunk (they always load together after the gate). Route code-splitting goes through the router's
 // `.lazy()` API, never `lazyRouteComponent` (its chunk-error recovery writes a sessionStorage flag; the web-surfaces fitness refuses it).
