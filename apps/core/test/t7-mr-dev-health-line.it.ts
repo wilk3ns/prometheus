@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { healthLineDevRoutes } from '../src/composition/dev-routes.js';
+import { requirementLineDevRoutes } from '../src/composition/dev-routes.js';
 import { buildApp } from '../src/http/app.js';
 import { openHarness, type Harness, type Session } from './support/core-it.js';
 import { adminSql, commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
@@ -32,7 +32,7 @@ describe('[T7-M-R] dev seed: an uploadable pre-arrival HEALTH line', () => {
     await h?.close();
   });
   const app = (dev: boolean) =>
-    buildApp({ ...h.runtime, devEndpoints: dev, devRoutes: healthLineDevRoutes(h.runtime.db) }).app;
+    buildApp({ ...h.runtime, devEndpoints: dev, devRoutes: requirementLineDevRoutes(h.runtime.db) }).app;
   const seed = (dev: boolean, id: string) =>
     app(dev).request(`/api/v1/dev/applications/${id}/health-line`, { method: 'POST' });
   const uploadUrl = (s: Session, slot: string, extra: Record<string, unknown> = {}) =>
@@ -75,6 +75,32 @@ describe('[T7-M-R] dev seed: an uploadable pre-arrival HEALTH line', () => {
     expect(ok.status, JSON.stringify(ok.body)).toBe(201);
   });
 
+  it('the essay line: a MOTIVATION_LETTER (TEXT) slot is seeded on the same application, idempotently, and is not a health slot (no consent asked)', async () => {
+    const s = await c.buyer('dev-essay');
+    const placed = await c.placeOrder(s, [cat.t1, cat.t2]);
+    expect(await c.payStatus(placed.intentId)).toBe('PAID');
+    adminSql(
+      `UPDATE apps.application SET status = 'COLLECTING_DOCS' WHERE applicant_id = '${s.applicantId}'`,
+    );
+    const application = adminSql(
+      `SELECT id FROM apps.application WHERE applicant_id = '${s.applicantId}' ORDER BY created_at LIMIT 1`,
+    );
+    const post = () =>
+      app(true).request(`/api/v1/dev/applications/${application}/essay-line`, { method: 'POST' });
+    const first = (await (await post()).json()) as Record<string, string>;
+    expect(first).toMatchObject({
+      requirement_code: 'MOTIVATION_LETTER',
+      phase: 'SUBMISSION',
+      status: 'MISSING',
+    });
+    expect(((await (await post()).json()) as Record<string, string>)['checklist_item_id']).toBe(
+      first['checklist_item_id'],
+    );
+    // CONTROL: unlike the health line this slot takes an upload without the Art. 9 consent
+    const ok = await uploadUrl(s, String(first['slot_group_id']));
+    expect(ok.status, JSON.stringify(ok.body)).toBe(201);
+  });
+
   it('an unknown or malformed application is 404; absent without devEndpoints (404, no row) and from the production composition', async () => {
     expect((await seed(true, randomUUID())).status).toBe(404);
     expect((await seed(true, 'not-a-uuid')).status).toBe(404);
@@ -82,6 +108,6 @@ describe('[T7-M-R] dev seed: an uploadable pre-arrival HEALTH line', () => {
     const read = (f: string): string => readFileSync(new URL(f, import.meta.url), 'utf8');
     for (const file of ['../src/composition/prod.ts', '../src/bootstrap.ts', '../src/http/app.ts'])
       expect(read(file), file).not.toContain('dev-routes');
-    expect(read('../src/server.ts')).toContain('healthLineDevRoutes(');
+    expect(read('../src/server.ts')).toContain('requirementLineDevRoutes(');
   });
 });

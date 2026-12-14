@@ -112,8 +112,8 @@ export function quoteDevRoutes(db: Database): RouteSpec[] {
   ];
 }
 
-/** A HEALTH_ART9 slot of the requirement registry that a local journey can upload to (pre-arrival). */
-const HEALTH_LINE_CODE = 'MEDICAL_CERTIFICATE';
+/** The lines a local journey can have seeded, by route segment: a HEALTH_ART9 slot (pre-arrival) and a TEXT slot (the essay review), both of the requirement registry. */
+const SEEDED_LINES = { 'health-line': 'MEDICAL_CERTIFICATE', 'essay-line': 'MOTIVATION_LETTER' } as const;
 
 const FailNextCreates = z.strictObject({
   count: z.number().int().min(1).max(10),
@@ -145,60 +145,58 @@ export function stripeFaultDevRoutes(fake: StripeFake): RouteSpec[] {
 /**
  * LOCAL ONLY (same registration gate): no golden fixture has a PRE-ARRIVAL health line (WUT's `OCCUPATIONAL_MEDICAL_EXAM` is presented on arrival, so it is IN_PERSON and takes no upload), so
  * the GDPR Art. 9 consent upload could not be walked in a browser. `POST /api/v1/dev/applications/:id/health-line` adds a `MEDICAL_CERTIFICATE` line (a HEALTH_ART9 slot of the requirement
- * registry, phase SUBMISSION, mandatory) to ONE application of a local database, through the ordinary tables the blueprint writes: the upload gate, the consent binding and the
+ * registry, phase SUBMISSION, mandatory) and `.../essay-line` a `MOTIVATION_LETTER` line (a TEXT slot: the VALIDATED verdict and the essay review; only one golden programme has one, and a master persona buys no 2-programme cart there) to ONE application of a local database, through the ordinary tables the blueprint writes: the upload gate, the consent binding and the
  * health handling then run unchanged. It is idempotent (a second call returns the same line) and touches no vault fixture.
  */
-export function healthLineDevRoutes(db: Database): RouteSpec[] {
-  return [
-    {
-      method: 'POST',
-      path: '/api/v1/dev/applications/:id/health-line',
-      audience: 'public',
-      handler: async (c) => {
-        const id = c.req.param('id');
-        if (id === undefined || !z.uuid().safeParse(id).success) throw new ApiError('NOT_FOUND');
-        const line = await db.transaction().execute(async (trx) => {
-          const app = await trx
-            .selectFrom('apps.application')
-            .select(['applicant_id'])
-            .where('id', '=', id)
-            .executeTakeFirst();
-          if (app === undefined) throw new ApiError('NOT_FOUND');
-          const group = await trx
-            .insertInto('apps.slot_group')
-            .values({ id: randomUUID(), applicant_id: app.applicant_id, requirement_code: HEALTH_LINE_CODE })
-            .onConflict((oc) =>
-              oc.columns(['applicant_id', 'requirement_code']).doUpdateSet({ updated_at: new Date() }),
-            )
-            .returning(['id'])
-            .executeTakeFirstOrThrow();
-          const item = await trx
-            .insertInto('apps.checklist_item')
-            .values({
-              id: randomUUID(),
-              application_id: id,
-              slot_group_id: group.id,
-              requirement_code: HEALTH_LINE_CODE,
-              is_mandatory: true,
-              phase: 'SUBMISSION',
-            })
-            .onConflict((oc) =>
-              oc.columns(['application_id', 'requirement_code']).doUpdateSet({ updated_at: new Date() }),
-            )
-            .returning(['id', 'requirement_code', 'phase', 'status'])
-            .executeTakeFirstOrThrow();
-          return { ...item, slot_group_id: group.id };
-        });
-        return c.json({
-          checklist_item_id: line.id,
-          slot_group_id: line.slot_group_id,
-          requirement_code: line.requirement_code,
-          phase: line.phase,
-          status: line.status,
-        });
-      },
+export function requirementLineDevRoutes(db: Database): RouteSpec[] {
+  return Object.entries(SEEDED_LINES).map(([segment, code]) => ({
+    method: 'POST',
+    path: `/api/v1/dev/applications/:id/${segment}`,
+    audience: 'public',
+    handler: async (c) => {
+      const id = c.req.param('id');
+      if (id === undefined || !z.uuid().safeParse(id).success) throw new ApiError('NOT_FOUND');
+      const line = await db.transaction().execute(async (trx) => {
+        const app = await trx
+          .selectFrom('apps.application')
+          .select(['applicant_id'])
+          .where('id', '=', id)
+          .executeTakeFirst();
+        if (app === undefined) throw new ApiError('NOT_FOUND');
+        const group = await trx
+          .insertInto('apps.slot_group')
+          .values({ id: randomUUID(), applicant_id: app.applicant_id, requirement_code: code })
+          .onConflict((oc) =>
+            oc.columns(['applicant_id', 'requirement_code']).doUpdateSet({ updated_at: new Date() }),
+          )
+          .returning(['id'])
+          .executeTakeFirstOrThrow();
+        const item = await trx
+          .insertInto('apps.checklist_item')
+          .values({
+            id: randomUUID(),
+            application_id: id,
+            slot_group_id: group.id,
+            requirement_code: code,
+            is_mandatory: true,
+            phase: 'SUBMISSION',
+          })
+          .onConflict((oc) =>
+            oc.columns(['application_id', 'requirement_code']).doUpdateSet({ updated_at: new Date() }),
+          )
+          .returning(['id', 'requirement_code', 'phase', 'status'])
+          .executeTakeFirstOrThrow();
+        return { ...item, slot_group_id: group.id };
+      });
+      return c.json({
+        checklist_item_id: line.id,
+        slot_group_id: line.slot_group_id,
+        requirement_code: line.requirement_code,
+        phase: line.phase,
+        status: line.status,
+      });
     },
-  ];
+  }));
 }
 
 export function stripeFakeDevRoutes(fake: StripeFake): RouteSpec[] {
