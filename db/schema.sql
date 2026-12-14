@@ -4044,7 +4044,10 @@ CREATE TABLE identity.consent_record (
     copy_sha256 character(64) NOT NULL,
     locale character(2) NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT consent_record_consent_kind_check CHECK ((consent_kind = ANY (ARRAY['TERMS_PRIVACY'::text, 'NON_EU_CONFIRM'::text, 'MINOR_NOTICE'::text, 'AI_VOICE_DISCLOSURE'::text, 'AI_CHAT_DISCLOSURE'::text, 'VOICE_QA_AUDIO_30D'::text, 'MARKETING_TELEGRAM'::text, 'MARKETING_WHATSAPP'::text, 'MARKETING_EMAIL'::text]))),
+    document_id uuid,
+    slot_group_id uuid,
+    CONSTRAINT chk_consent_upload_subject CHECK ((((consent_kind = 'ART9_HEALTH_UPLOAD'::text) = ((document_id IS NOT NULL) AND (slot_group_id IS NOT NULL))) AND ((consent_kind = 'ART9_HEALTH_UPLOAD'::text) OR ((document_id IS NULL) AND (slot_group_id IS NULL))))),
+    CONSTRAINT consent_record_consent_kind_check CHECK ((consent_kind = ANY (ARRAY['TERMS_PRIVACY'::text, 'NON_EU_CONFIRM'::text, 'MINOR_NOTICE'::text, 'AI_VOICE_DISCLOSURE'::text, 'AI_CHAT_DISCLOSURE'::text, 'VOICE_QA_AUDIO_30D'::text, 'MARKETING_TELEGRAM'::text, 'MARKETING_WHATSAPP'::text, 'MARKETING_EMAIL'::text, 'ART9_HEALTH_UPLOAD'::text]))),
     CONSTRAINT consent_record_locale_check CHECK ((locale = ANY (ARRAY['az'::bpchar, 'ru'::bpchar, 'en'::bpchar])))
 );
 
@@ -11867,3 +11870,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026121500027
 -- 2026121500028
 -- 2026121700029
+-- 2026121700030

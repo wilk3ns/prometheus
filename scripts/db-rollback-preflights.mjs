@@ -285,6 +285,25 @@ function check0029(psql, database) {
   };
 }
 
+/**
+ * 0030 (`2026121700030`, T7 M-Q): its `down` drops the `document_id` / `slot_group_id` columns of `identity.consent_record` and narrows its kind CHECK. It is refused while an Art. 9 health-upload consent exists
+ * (that evidence would be destroyed with its columns; the `down` raises the same condition). Counts only.
+ */
+export const CHECK_0030_QUERIES = [
+  ['ART9_CONSENT_ROWS', "SELECT count(*) FROM identity.consent_record WHERE consent_kind = 'ART9_HEALTH_UPLOAD'"],
+];
+
+function check0030(psql, database) {
+  const hits = CHECK_0030_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0030_ART9_CONSENT_EVIDENCE_EXISTS',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
 /** Migration version (the filename prefix) -> check. */
 export const PREFLIGHTS = {
   2026120700016: check0016,
@@ -298,6 +317,7 @@ export const PREFLIGHTS = {
   2026121400026: check0026,
   2026121500028: check0028,
   2026121700029: check0029,
+  2026121700030: check0030,
 };
 
 /** `undefined` when the rollback of `version` may proceed (no check registered, or the check passed). */

@@ -697,6 +697,34 @@ function assertT7Holds(db) {
     );
 }
 
+/** T7 M-Q / 0030: the Art. 9 consent evidence kind and its two columns exist, a document consent names its upload (and no other kind does), and the ledger stays append-only. */
+function assertT7Art9Consent(db) {
+  const fail = (msg) => {
+    throw new Error(`0030 assertion failed: ${msg}`);
+  };
+  if (
+    psql(
+      db,
+      `SELECT count(*) FROM information_schema.columns WHERE table_schema = 'identity' AND table_name = 'consent_record' AND column_name IN ('document_id', 'slot_group_id')`,
+    ) !== '2'
+  )
+    fail('identity.consent_record lacks document_id / slot_group_id');
+  if (
+    psql(
+      db,
+      `SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND tgname = 'trg_consent_append_only' AND tgrelid = 'identity.consent_record'::regclass`,
+    ) !== '1'
+  )
+    fail('the consent ledger is no longer append-only');
+  if (
+    psql(
+      db,
+      `SELECT pg_get_constraintdef(oid) LIKE '%ART9_HEALTH_UPLOAD%' FROM pg_constraint WHERE conname = 'consent_record_consent_kind_check'`,
+    ) !== 't'
+  )
+    fail('the consent kind CHECK does not admit ART9_HEALTH_UPLOAD');
+}
+
 /** T7 M-0.2 / 0026: the curator inbox admits the system re-audit kind only from the breaker, the two route capabilities are seeded, and re-resolve has its instant column. */
 function assertT7M02(db) {
   const fail = (msg) => {
@@ -885,9 +913,11 @@ if (command === 'migrate' || command === 'reset-local') {
     assertT7Deltas(scratch);
     assertT7M02(scratch);
     assertT7Holds(scratch);
+    assertT7Art9Consent(scratch);
     const first = dumpSchema(scratch);
     // each of the newest migrations in turn: its down alone must leave EXACTLY the schema of the migrations before it (compared with a database migrated only that far)
     for (const [label, before, previous] of [
+      ['0030', '2026121700030', '0029'],
       ['0029', '2026121700029', '0028'],
       ['0028', '2026121500028', '0027'],
       ['0027', '2026121500027', '0026'],
@@ -927,7 +957,7 @@ if (command === 'migrate' || command === 'reset-local') {
       throw new Error(
         'the 0017 down did not restore commerce.credit_before_insert_guard / identity.snapshot_quota_tombstone_before_delete byte-for-byte',
       );
-    for (let i = 13; i < migrationCount(); i += 1) rollbackOne(scratch); // 0029, 0028, 0027, 0026, 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
+    for (let i = 14; i < migrationCount(); i += 1) rollbackOne(scratch); // 0030, 0029, 0028, 0027, 0026, 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
     const leftover = psql(
       scratch,
       `SELECT count(*) FROM pg_namespace WHERE nspname IN (${APP_SCHEMAS_SQL}, 'dbos_core') AND nspname <> 'public'`,

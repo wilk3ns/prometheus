@@ -10,4 +10,10 @@ export {
   type RegisteredRequirementCode,
   type RegistryHandling,
 } from './registry.js';
+export {
+  isHealthHandling,
+  isInPersonOnlySlot,
+  lineHandlingClass,
+  type LineHandlingClass,
+} from './handling-class.js';
 export { PRIOR_DEGREE_DIPLOMA_CODES, TRANSLATION_OF_PRIOR_DEGREE_CODES } from './prior-degree.js';

@@ -6,6 +6,7 @@ import { call, openHarness, type Harness, type Session } from './support/core-it
 import { commerceIt } from './support/commerce-it.js';
 import { seedBlueprintCatalog, seedBuyerProfile, waitFor } from './support/blueprint-it.js';
 import { captureEvents } from './support/voice-it.js';
+import { submitConfirmation } from './support/submit-confirmation.js';
 
 /**
  * [T5-M-C][TC-14 Q6] the composition WITHOUT a document pipeline (what production is until T8 ships the Azure object store and the
@@ -136,7 +137,10 @@ describe('[T5-M-C][Q6] no document pipeline composed', () => {
     const manifest = pack.body['manifest'] as Array<Record<string, unknown>>;
     expect(manifest.length).toBeGreaterThanOrEqual(1);
     expect(manifest.every((m) => m['download_url'] === null && m['download_expires_at'] === null)).toBe(true);
-    expect((await api(s, 'POST', `/applications/${app.id}/mark-submitted`, {})).body).toMatchObject({
+    expect(
+      (await api(s, 'POST', `/applications/${app.id}/mark-submitted`, { confirmation: submitConfirmation() }))
+        .body,
+    ).toMatchObject({
       status: 'SUBMITTED',
     });
     expect(

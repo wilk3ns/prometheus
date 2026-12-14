@@ -1,6 +1,7 @@
 import { ApiError } from '@prometheus/contracts';
 import { describe, expect, it } from 'vitest';
 import { isLinkable, isSlotGroupFrozen } from '../src/modules/apps/domain/linkability.js';
+import { art9Consent } from './support/vault-it.js';
 import { DocumentService, type DocumentStore } from '../src/modules/vault/app/document-service.js';
 
 const app = (status: string, locked = false) => ({ status, swap_locked_at: locked ? new Date() : null });
@@ -75,8 +76,13 @@ describe('[T6-G3][6.4] frozen slot group (409 STATE_CONFLICT)', () => {
   });
 
   describe('[T6-G3][TC-18 7] health data presented in person is never uploaded', () => {
-    const upload = (svc: DocumentService) =>
-      svc.uploadUrl('a', { slot_group_id: 'g', mime: 'application/pdf', size_bytes: 1 } as never);
+    const upload = (svc: DocumentService, health = false) =>
+      svc.uploadUrl('a', {
+        slot_group_id: 'g',
+        mime: 'application/pdf',
+        size_bytes: 1,
+        ...(health ? { art9_consent: art9Consent() } : {}),
+      } as never);
 
     it('a health slot whose every bound item is ON_ARRIVAL answers 409 STATE_CONFLICT before any row exists: the registered codes and a health-like UNKNOWN code', async () => {
       for (const code of ['OCCUPATIONAL_MEDICAL_EXAM', 'MEDICAL_CERTIFICATE', 'ZZ_MEDICAL_SAMPLE']) {
@@ -97,7 +103,8 @@ describe('[T6-G3][6.4] frozen slot group (409 STATE_CONFLICT)', () => {
         { requirementCode: 'ZZ_UNREGISTERED_SAMPLE', phases: ['ON_ARRIVAL'] },
       ]) {
         const open = service(false, profile);
-        await upload(open.svc);
+        // a health slot takes its upload under the Art. 9 consent (refused without it: t7-mq-vault-apps.it)
+        await upload(open.svc, profile.requirementCode === 'MEDICAL_CERTIFICATE');
         expect(open.calls, profile.requirementCode).toEqual(['createUpload']);
       }
     });

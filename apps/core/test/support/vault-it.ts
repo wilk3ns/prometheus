@@ -1,9 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { expect } from 'vitest';
+import { ART9_CONSENT_COPY_KEY } from '@prometheus/contracts';
+import { copySha256 } from '@prometheus/copy';
 import { sha } from './scripted-sandbox.js';
 import { waitFor } from './blueprint-it.js';
 import { call, type Harness, type Session } from './core-it.js';
+
+/** The explicit Art. 9 consent a health slot's upload-url request carries (the verbatim COPY-U1 text's hash, recomputed from the registry). */
+export const art9Consent = (locale: 'az' | 'ru' | 'en' = 'en') => ({
+  copy_key: ART9_CONSENT_COPY_KEY,
+  copy_sha256: copySha256(locale, ART9_CONSENT_COPY_KEY),
+  locale,
+});
 
 export const FINAL = ['VALIDATED', 'REJECTED', 'NEEDS_HUMAN_GLANCE'];
 
@@ -51,11 +60,18 @@ export function vaultIt(harness: () => Harness) {
         .executeTakeFirstOrThrow()
     ).id;
 
-  async function upload(s: Session, slotId: string, bytes = Buffer.from(`doc-${randomUUID()}`)) {
+  /** `health`: the slot is a health slot (GDPR Art. 9), so the request carries the consent it is refused without. */
+  async function upload(
+    s: Session,
+    slotId: string,
+    bytes = Buffer.from(`doc-${randomUUID()}`),
+    opts: { readonly health?: boolean } = {},
+  ) {
     const r = await api(s, 'POST', '/documents/upload-url', {
       slot_group_id: slotId,
       size_bytes: bytes.length,
       mime: 'application/pdf',
+      ...(opts.health === true ? { art9_consent: art9Consent() } : {}),
     });
     if (r.status !== 201) throw new Error(`upload-url answered ${r.status}: ${JSON.stringify(r.body)}`);
     const put = await fetch(String(r.body['upload_url']), {

@@ -20,6 +20,7 @@ import { copySha256 } from '@prometheus/copy';
 import { commerceIt } from './support/commerce-it.js';
 import { seedBlueprintCatalog, seedBuyerProfile, waitFor } from './support/blueprint-it.js';
 import { fileClock, retireStateSince } from './support/it-isolation.js';
+import { submitConfirmation } from './support/submit-confirmation.js';
 
 /**
  * [T7 M-0.1][COMM-ARCH-T7-RULINGS section 2][guardrails: docs/12 Zone 2 nine-step waterfall, G7 server authority, U-1 zero-PII events] the six server-authoritative funnel steps are stated by the SERVER, after the
@@ -192,7 +193,10 @@ describe('[T7-M-0.1] server-authoritative funnel events', () => {
     expect(namesOf(await funnelOf(s.applicantId)).filter((n) => n === 'stage6_pack_ready')).toHaveLength(1);
     expect(namesOf(await funnelOf(s.applicantId))).not.toContain('portal_submitted');
 
-    expect((await api(s, 'POST', `/applications/${app.id}/mark-submitted`, {})).status).toBe(200);
+    expect(
+      (await api(s, 'POST', `/applications/${app.id}/mark-submitted`, { confirmation: submitConfirmation() }))
+        .status,
+    ).toBe(200);
     expect(namesOf(await funnelOf(s.applicantId, ['portal_submitted']))).toEqual([
       'account_registered',
       'order_paid',

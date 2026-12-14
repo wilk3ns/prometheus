@@ -1,4 +1,5 @@
-import { ApiError } from '@prometheus/contracts';
+import { ApiError, SUBMIT_CONFIRMATION_COPY_KEY, type MarkSubmittedRequest } from '@prometheus/contracts';
+import { copySha256 } from '@prometheus/copy';
 import type { ServerEventPort, VaultBlobStorePort } from '@prometheus/infra-ports';
 import type {
   ApplicationRecord,
@@ -74,18 +75,24 @@ export class Stage6Service {
   async markSubmitted(
     applicantId: string,
     id: string,
-    input: {
-      readonly external_application_ref?: string | undefined;
-      readonly receipt_document_id?: string | undefined;
-    },
+    input: MarkSubmittedRequest,
     evidence: SubmitEvidence,
   ): Promise<Record<string, unknown>> {
+    // the legal checkbox: refused without it, and the hash must be the text of that key in that locale (recomputed from the registry)
+    const c = input.confirmation;
+    if (c === undefined) throw new ApiError('SUBMISSION_CONFIRMATION_REQUIRED');
+    if (c.copy_key !== SUBMIT_CONFIRMATION_COPY_KEY || c.copy_sha256 !== copySha256(c.locale, c.copy_key))
+      throw new ApiError(
+        'CONSENT_INVALID',
+        `${SUBMIT_CONFIRMATION_COPY_KEY} must be sent with the hash of the text shown`,
+      );
     const r = await this.d.store.markSubmitted(
       applicantId,
       id,
       {
         externalApplicationRef: input.external_application_ref,
         receiptDocumentId: input.receipt_document_id,
+        confirmation: { copyKey: c.copy_key, copySha256: c.copy_sha256, locale: c.locale },
       },
       evidence,
     );

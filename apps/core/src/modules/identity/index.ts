@@ -29,6 +29,7 @@ export {
   ALL_MARKETING_KINDS,
   type MarketingKind,
 } from './infra/consent-withdrawal.js';
+export { appendHealthUploadConsentIn } from './infra/upload-consent.js';
 export { markActiveApplicantIn } from './infra/applicant-status.js';
 export { Es256AccessTokens, ACCESS_TOKEN_TTL_SECONDS } from './infra/jwt-es256.js';
 export { identityRoutes, REFRESH_COOKIE, type SignedInHook } from './http/routes.js';

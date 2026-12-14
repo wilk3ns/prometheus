@@ -713,9 +713,11 @@ export interface IdentityConsentRecord {
   copy_key: string;
   copy_sha256: string;
   created_at: Generated<Timestamp>;
+  document_id: string | null;
   granted: boolean;
   id: string;
   locale: string;
+  slot_group_id: string | null;
 }
 
 export interface IdentityEmailOtpChallenge {

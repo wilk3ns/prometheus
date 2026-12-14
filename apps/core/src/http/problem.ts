@@ -61,6 +61,9 @@ const TITLES: Readonly<Record<ErrorCode, string>> = {
   PROGRAM_ALREADY_PURCHASED: 'A programme of the order is already purchased',
   PROGRAM_IN_OPEN_ORDER: 'A programme of the order is already in an open order',
   PAYMENT_ATTEMPTS_EXHAUSTED: 'Too many failed payment attempts; try again later',
+  SUBMISSION_CONFIRMATION_REQUIRED:
+    'Confirm that you submitted the application on the official portal yourself',
+  ART9_CONSENT_REQUIRED: 'Explicit consent is required to upload a health document',
 };
 
 export function problemBody(error: ApiError, traceId: string): ProblemDetails {
