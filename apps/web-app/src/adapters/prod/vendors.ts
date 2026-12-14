@@ -190,5 +190,12 @@ export function prodVendors(): VendorAdapters {
         });
       },
     },
+    // WIRING HELD (M-B2 hand-back, UPSTREAM): ./voice.ts wraps @elevenlabs/client, whose bundled livekit-client inlines `loglevel` with
+    // localStorage / document.cookie persistence code. At runtime the SDK only READS it (the write path needs setLogLevel, which the
+    // ElevenLabs SDK never calls), but the zero-storage gate (scripts/fitness/web-surfaces.mjs `client-storage`, builder's lane) refuses
+    // the code in a production bundle. Until that is ruled (allow-list the vendor chunk by signature, or another route), a production
+    // build has no voice: the intake treats it as voice unavailable and offers silent chat (the designed fallback). Once ruled:
+    //   voice: () => import('./voice').then((m) => m.prodVoice),
+    voice: () => Promise.reject(new VendorStepError('unavailable')),
   };
 }

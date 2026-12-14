@@ -105,5 +105,6 @@ export function localVendors(): VendorAdapters {
         }),
     },
     captcha: { token: () => Promise.resolve(TURNSTILE_TEST_PASS_TOKEN) },
+    voice: () => import('./voice').then((m) => m.localVoice),
   };
 }

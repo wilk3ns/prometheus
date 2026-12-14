@@ -355,3 +355,86 @@ describe('web-app: Profile Gate country lists (T7 M-B1)', () => {
     expect(isEu27('AZ')).toBe(false);
   });
 });
+
+// T7 M-B2: the Stage 1 intake page's ported sheet (mockup/call.css) and text (mockup/call-copy.ts), the same proofs as the portal's
+/** call.css colours that are not a brand token (reported in the M-B2 hand-back; kept because the design is binding). */
+const CALL_OFF_TOKEN = [
+  '#6EE7B7',
+  '#F87171',
+  '#FCA5A5',
+  'rgb(0, 0, 0)',
+  'rgb(110, 231, 183)',
+  'rgb(248, 113, 113)',
+];
+
+/**
+ * The documented assembly of vault mockup/call.css (its PORT header): `^body` selectors -> `:scope`, the four backdrop-filter lines
+ * removed (ENG-T7 1.1), the whole inside `@scope (.pm-call)`. Exported shape for the failing control below.
+ */
+const callAssembly = (vault: string): string =>
+  `@scope (.pm-call) {\n${vault
+    .split('\n')
+    .filter((line) => !/backdrop-filter/.test(line))
+    .map((line) => line.replace(/^body/, ':scope'))
+    .join('\n')}\n}\n`;
+
+describe('web-app: ported intake sheet and text (T7 M-B2)', () => {
+  const tokens = new Set(colours(readFileSync(TOKENS, 'utf8')).map(([value]) => value));
+  const sheetPath = join(APP_MOCKUP, 'call.css');
+
+  it('every colour is a brand token except the reported off-token list; no backdrop-filter survives', () => {
+    const sheet = readFileSync(sheetPath, 'utf8');
+    const found = colours(sheet);
+    expect(found.length).toBeGreaterThan(60);
+    expect(
+      [...new Set(found.filter(([value]) => !tokens.has(value)).map(([, reported]) => reported))].sort(),
+    ).toEqual(CALL_OFF_TOKEN);
+    expect(sheet.replace(/\/\*[\s\S]*?\*\//g, '')).not.toMatch(/backdrop-filter/);
+  });
+
+  it('the assembly only renames body and drops backdrop-filter (failing control: a changed value is visible)', () => {
+    const sample =
+      'body {\n  margin: 0;\n}\n\nbody[data-phase="live"] .x {\n  backdrop-filter: blur(1px);\n  color: red;\n}\n';
+    expect(callAssembly(sample)).toBe(
+      '@scope (.pm-call) {\nbody {\n  margin: 0;\n}\n\nbody[data-phase="live"] .x {\n  color: red;\n}\n\n}\n'.replace(
+        /\nbody/g,
+        '\n:scope',
+      ),
+    );
+    expect(callAssembly('.check-body { padding: 0; }')).toContain('.check-body');
+  });
+
+  it.skipIf(VAULT === undefined)(
+    'call.css is the documented assembly of vault mockup/call.css, rule for rule',
+    async () => {
+      const expected = await format(callAssembly(vaultFile('call.css')), {
+        ...(await resolveConfig(sheetPath)),
+        filepath: sheetPath,
+      });
+      expect(portedBody(readFileSync(sheetPath, 'utf8'))).toBe(expected.trim());
+    },
+  );
+
+  it.skipIf(VAULT === undefined)(
+    "the intake text is the mockup's own, byte for byte; no WhatsApp line ported",
+    async () => {
+      const source = vaultFile('call.js');
+      const start = source.indexOf('const COPY = {');
+      // the mockup's dictionary is a plain object literal (read from the pinned vault commit)
+      // eslint-disable-next-line @typescript-eslint/no-implied-eval
+      const read = new Function(
+        `${source.slice(start, source.indexOf('/* ====', start))}; return COPY;`,
+      ) as () => Record<string, Record<string, unknown>>;
+      const copy = read();
+      const at = (value: unknown, path: string): unknown =>
+        path.split('.').reduce<unknown>((node, key) => (node as Record<string, unknown>)[key], value);
+      const { MOCKUP_CALL, MOCKUP_CALL_KEYS } = await import('../../../apps/web-app/src/mockup/call-copy.ts');
+      expect(MOCKUP_CALL_KEYS.length).toBeGreaterThan(90);
+      for (const locale of ['az', 'ru', 'en'] as const)
+        for (const key of MOCKUP_CALL_KEYS) {
+          expect(MOCKUP_CALL[locale][key], `${locale}.${key}`).toBe(at(copy[locale], key));
+          expect(MOCKUP_CALL[locale][key], `${locale}.${key}`).not.toMatch(/whatsapp/i);
+        }
+    },
+  );
+});

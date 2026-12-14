@@ -1,5 +1,5 @@
 /**
- * ADR-S-T7-12 browser vendor ports of the student app. Each has a prod adapter (the real vendor SDK, loaded on demand from the origins
+ * ADR-S-T7-12 browser vendor ports of the student app (OidcPort, CaptchaPort, VoiceClientPort). Each has a prod adapter (the real vendor SDK, loaded on demand from the origins
  * the app. production CSP allows) and a local adapter (a stand-in for core's local fakes, only in a `VITE_VENDOR_ADAPTERS=local` build
  * the local edge serves). The build picks one set (`load()` below); the other is not in the bundle.
  */
@@ -31,4 +31,36 @@ export interface CaptchaPort {
 export interface VendorAdapters {
   readonly oidc: OidcPort;
   readonly captcha: CaptchaPort;
+  /** Loaded on first use (the vendor SDK is its own chunk). */
+  readonly voice: () => Promise<VoiceClientPort>;
+}
+
+/** ADR-S-T7-12 VoiceClientPort: what a live voice conversation reports to the intake (vendor-neutral). */
+export type VoiceEvent =
+  | { readonly type: 'connected' }
+  | { readonly type: 'mode'; readonly mode: 'speaking' | 'listening' }
+  | { readonly type: 'message'; readonly source: 'ai' | 'user'; readonly text: string }
+  /** the media connection was lost and is being re-established */
+  | { readonly type: 'reconnecting' }
+  | { readonly type: 'reconnected' }
+  /** the conversation is over: the person ended it, the agent ended it (time limit, goodbye), or it failed */
+  | { readonly type: 'ended'; readonly by: 'user' | 'agent' | 'error' };
+
+export interface VoiceCall {
+  setMuted(muted: boolean): void;
+  /** Ends the conversation (idempotent); resolves once the vendor session is closed. */
+  end(): Promise<void>;
+}
+
+export interface VoiceClientPort {
+  /**
+   * Connects to the conversation the server minted (`POST /intake/sessions` -> `conversation_token`). The client never holds an agent id
+   * or an API key: the token is single-use and server-bound. Rejects with `VendorStepError('unavailable')` when no connection is possible.
+   * `greeting` is what the server-configured agent opens with (COPY-U1 `intake.voice.opening_line`); only the local stand-in uses it.
+   */
+  start(
+    conversationToken: string,
+    onEvent: (event: VoiceEvent) => void,
+    options: { readonly locale: UiLocale; readonly greeting: string },
+  ): Promise<VoiceCall>;
 }
