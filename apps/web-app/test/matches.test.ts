@@ -45,6 +45,9 @@ const row = (id: string) => ({
   admission_season: '2027-FALL',
   tuition_annual_eur: 4000,
   app_window_close_at: '2027-07-15T21:59:00Z',
+  purchase_state: 'NONE' as const,
+  purchase_order_id: null,
+  cart_eligible: true,
 });
 
 describe('matches API (server-authoritative)', () => {

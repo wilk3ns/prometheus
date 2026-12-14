@@ -1,10 +1,11 @@
 import { apiPath } from '@prometheus/api-client';
 import type {
   Attestation,
+  CreateOrderResponse,
   Guardian,
   OrderListResponse,
-  OrderStatus,
-  OrderTotals,
+  OrderRead as ContractOrderRead,
+  ParentLinkResponse,
   PaymentSessionResponse,
 } from '@prometheus/contracts';
 
@@ -23,45 +24,11 @@ import { session } from '../session/app-session';
 export type { CartQuote };
 
 /** `POST /orders` (201): the order and, for a chargeable order, the PaymentIntent client secret (never stored, never logged). */
-export interface CreatedOrder {
-  readonly order_id: string;
-  readonly order_ref: string;
-  readonly status: OrderStatus;
-  readonly priced_sha256: string;
-  readonly gross_eur_cents: number;
-  /** `null` for a 100% credit order (gross 0), settled server-side at once. */
-  readonly payment_intent_client_secret: string | null;
-}
+/** The order answers are the contracts' own response types (ENG-T7 M-Q item 8), types only. */
+export type CreatedOrder = CreateOrderResponse;
+export type ParentLink = ParentLinkResponse;
+export type OrderRead = ContractOrderRead;
 
-/** `POST /orders/parent-link` and `POST /orders/:id/share-link/regenerate` (201): the capability is in the share URL's fragment. */
-export interface ParentLink {
-  readonly order_id: string;
-  readonly order_ref?: string;
-  readonly share_url: string;
-  readonly expires_at: string;
-}
-
-/** `GET /orders/:id`: the stored order (status, the server's totals, its items). */
-export interface OrderRead extends OrderTotals {
-  readonly order_id: string;
-  readonly order_ref: string;
-  readonly status: OrderStatus;
-  readonly paid_by_role: string | null;
-  readonly requires_guardian: boolean;
-  readonly payment_window_expires_at: string;
-  readonly paid_at: string | null;
-  readonly close_reason: string | null;
-  readonly items: readonly {
-    readonly item_id: string;
-    readonly program_id: string;
-    readonly admission_season: string;
-    readonly pricing_tier: string;
-    readonly unit_price_eur_cents: number;
-    readonly effective_cash_eur_cents: number;
-  }[];
-}
-
-/** `GET /account/referrals`: the student's own `PRM-` code (no referee is ever named). */
 export interface ReferralLedger {
   readonly code: string | null;
 }

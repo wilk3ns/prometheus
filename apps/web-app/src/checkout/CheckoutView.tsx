@@ -101,7 +101,7 @@ interface OpenOrder {
 
 /** What the parent path knows of the link of a quote: shown (a validated share URL) or existing but not displayable (R4c H-2). */
 export type LinkState =
-  | { readonly kind: 'shown'; readonly link: ParentLink }
+  | { readonly kind: 'shown'; readonly link: ShownLink }
   | { readonly kind: 'hidden'; readonly orderId: string };
 
 /**
@@ -126,6 +126,14 @@ const linkOrderId = (state: LinkState): string =>
 const CLOSED: ReadonlySet<string> = new Set(['FAILED', 'CANCELLED']);
 
 const SHARE_TOKEN = /^[A-Za-z0-9_-]{43}$/;
+
+/** A link the student can see and share: the server's answer with a share URL that passed `safeShareUrl`. */
+export interface ShownLink {
+  readonly order_id: string;
+  readonly order_ref?: string;
+  readonly share_url: string;
+  readonly expires_at: string;
+}
 
 /** A parent share URL is used (shown, copied, shared, linked) only when it is exactly `{PAY_ORIGIN}/p/#<43-char token>`. */
 export function safeShareUrl(value: unknown): string | null {

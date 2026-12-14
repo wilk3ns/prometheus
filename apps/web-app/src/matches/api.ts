@@ -1,5 +1,5 @@
 import { apiPath } from '@prometheus/api-client';
-import type { FitTier, MatchFlag, OrderTotals, PricingTier } from '@prometheus/contracts';
+import type { CartQuoteResponse, PersistedMatch, PersistedMatchesResponse } from '@prometheus/contracts';
 import { session } from '../session/app-session';
 
 /**
@@ -8,67 +8,12 @@ import { session } from '../session/app-session';
  * head. The client never computes a price, a discount or a tier: every figure it shows is a field of the server's quote.
  */
 
-export interface MatchRow {
-  readonly match_id: string;
-  readonly fit_tier: FitTier;
-  readonly match_score: number;
-  readonly l3_boost: number;
-  readonly reasons: readonly MatchFlag[];
-  readonly action_flags: readonly MatchFlag[];
-  readonly is_shortlisted: boolean;
-  readonly program_id: string;
-  readonly program_name_en: string;
-  readonly degree_level: string;
-  readonly instruction_language: string;
-  readonly university_id: string;
-  readonly university_name_en: string;
-  readonly country_iso2: string;
-  readonly city_name_en: string | null;
-  readonly pricing_tier_code: string;
-  readonly admission_season: string;
-  readonly tuition_annual_eur: number;
-  readonly app_window_close_at: string;
-  /** ENG-T7 M-Q: the programme is already paid (`PURCHASED`) or in an open order (`IN_OPEN_ORDER`); a purchased one is never cart-eligible. */
-  readonly purchase_state?: 'NONE' | 'IN_OPEN_ORDER' | 'PURCHASED';
-  readonly purchase_order_id?: string | null;
-  readonly cart_eligible?: boolean;
-}
-
-export interface MatchList {
-  readonly profile_version: number;
-  readonly matches: readonly MatchRow[];
-}
-
-export interface QuoteLine {
-  readonly program_id: string;
-  readonly admission_season: string;
-  readonly program_name: string;
-  readonly university_name: string;
-  readonly pricing_tier: PricingTier;
-  readonly unit_price_eur_cents: number;
-  readonly tier1_discount_eur_cents: number;
-  readonly promo_discount_eur_cents: number;
-  readonly effective_cash_eur_cents: number;
-  readonly official_portal_fee_eur_cents: number | null;
-}
-
-export type Tier1Kind = 'FOUNDING_BETA' | 'BUNDLE_10' | 'BUNDLE_15' | 'NONE';
-
-export interface CartQuote extends OrderTotals {
-  readonly quote_id: string;
-  readonly lines: readonly QuoteLine[];
-  readonly tier1_kind: Tier1Kind;
-  readonly founding_beta_applied: boolean;
-  readonly promo_code: string | null;
-  readonly promo_status: string;
-  readonly official_portal_fees: {
-    readonly paid_separately: boolean;
-    readonly known_total_eur_cents: number;
-    readonly programs_without_fee_data: number;
-  };
-  readonly priced_sha256: string;
-  readonly expires_at: string;
-}
+/** The persisted matches (ENG-T7 M-Q item 8): the contracts' own response types, types only (no zod in the bundle). */
+export type MatchRow = PersistedMatch;
+export type MatchList = PersistedMatchesResponse;
+export type CartQuote = CartQuoteResponse;
+export type QuoteLine = CartQuoteResponse['lines'][number];
+export type Tier1Kind = CartQuoteResponse['tier1_kind'];
 
 export const MATCHES_KEY = ['matches'] as const;
 
