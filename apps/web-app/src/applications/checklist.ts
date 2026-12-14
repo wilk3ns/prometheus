@@ -31,7 +31,9 @@ export type UploadGate =
  */
 export function uploadGateOf(line: Pick<ChecklistLine, 'handling'>): UploadGate {
   if (line.handling === 'IN_PERSON') return 'IN_PERSON';
-  return line.handling === 'HEALTH' ? 'ART9_CONSENT' : 'OPEN';
+  if (line.handling === 'NORMAL') return 'OPEN';
+  // N-AC: HEALTH, or a handling this build does not know yet, asks for the Art. 9 consent (fail closed on the client too)
+  return 'ART9_CONSENT';
 }
 
 /** The distinct COPY-U1 issue texts of a verdict, in the server's order. */

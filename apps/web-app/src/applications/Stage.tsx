@@ -4,7 +4,8 @@ import { useQuery, useQueryClient } from '@tanstack/preact-query';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { ConsentRow } from '../checkout/ConsentRow';
 import { onForget } from '../forget';
-import { safeHttpsHref } from '../links';
+import { VAULT_UPLOAD_ORIGIN } from '../config';
+import { safeHttpsHref, storageHref } from '../links';
 import { locale } from '../locale';
 import { longDate } from '../matches/format';
 import { STUDIO_COPY } from '../portal/studio-copy';
@@ -173,6 +174,8 @@ function Ready(props: { readonly app: Application; readonly onSwap: (() => void)
       (failure: unknown) => {
         setError(problemLine(failure, copy.failed));
         setMarking(false);
+        // N-AG: a lost 2xx may have recorded the submission: re-read, so the server's SUBMITTED shows instead of a later key conflict
+        void queryClient.invalidateQueries({ queryKey: APPS() });
       },
     );
   };
@@ -206,7 +209,7 @@ function Ready(props: { readonly app: Application; readonly onSwap: (() => void)
         <>
           <ul class="stage-pack-list" aria-label={copy.stage.packTitle}>
             {pack.manifest.map((entry) => {
-              const href = safeHttpsHref(entry.download_url);
+              const href = storageHref(entry.download_url, VAULT_UPLOAD_ORIGIN);
               const live =
                 href !== null &&
                 entry.download_expires_at !== null &&
@@ -654,7 +657,7 @@ export function HandoverCard() {
   };
 
   const left = archive === null ? 0 : Math.floor((archive.until - now) / 1000);
-  const href = archive === null ? null : safeHttpsHref(archive.data.download_url);
+  const href = archive === null ? null : storageHref(archive.data.download_url, VAULT_UPLOAD_ORIGIN);
   const live = href !== null && left > 0;
   return (
     <section class="surface-card handover-card" id="handoverCard" aria-labelledby="handoverTitle">

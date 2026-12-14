@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/preact-query';
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/preact';
 import type { ComponentChildren } from 'preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as Config from '../src/config';
 
 // T7 M-B5: Refer & Earn, Profile, the Scenario A preview, Stage 6 (pack, lock warning, COPY-U1 confirmation, mark submitted), reminders
 // and outcome (COPY-U1 mute prompt), Stage 8 archive by user action, the program change (server pricing, verbatim swap_quote_inputs), the
@@ -34,6 +35,11 @@ vi.mock('../src/session/app-session', () => ({
 vi.mock('@tanstack/react-router', () => ({
   Link: (props: { readonly children?: ComponentChildren }) => <a>{props.children}</a>,
   useNavigate: () => vi.fn(),
+}));
+// N-AD: the configured document store (the build's VITE_VAULT_UPLOAD_ORIGIN): download links are drawn only on this origin
+vi.mock('../src/config', async (importOriginal) => ({
+  ...(await importOriginal<typeof Config>()),
+  VAULT_UPLOAD_ORIGIN: 'https://blob.example',
 }));
 vi.mock('../src/telemetry', () => ({ trackCheckoutStarted: () => undefined, applyPrivacy: () => undefined }));
 vi.mock('../src/adapters/payment', () => ({
@@ -287,6 +293,30 @@ describe('Applications: Scenario A preview, Stage 6, outcome, Stage 8', () => {
     expect((posts(/mark-submitted$/)[0]?.options as { idempotencyKey?: string }).idempotencyKey).toMatch(
       /^[0-9a-f-]{36}$/,
     );
+  });
+
+  it('N-AG: a failed mark-submitted re-reads GET /applications, so a lost 2xx shows the server state (control: no re-read before)', async () => {
+    const view = await renderApps([application('READY_TO_SUBMIT')], (method, path) => {
+      if (method === 'POST' && path.endsWith('/submission-pack'))
+        return { application_id: 'app-1', swap_locked_at: '2027-01-01T00:00:00.000Z', manifest: [] };
+      if (method === 'POST' && path.endsWith('/mark-submitted'))
+        throw new ApiProblemError({
+          status: 503,
+          code: 'SERVICE_UNAVAILABLE',
+          type: 'x',
+          title: 'x',
+        } as never);
+      return undefined;
+    });
+    const reads = () => calls.filter((c) => c.method === 'GET' && c.path === '/api/v1/applications').length;
+    fireEvent.click($(view.container, '#stage-app-1-pack') as HTMLElement);
+    await waitFor(() => expect($(view.container, '#stage-app-1-confirm-box')).not.toBeNull());
+    const before = reads();
+    fireEvent.click($(view.container, '#stage-app-1-confirm-box') as HTMLElement);
+    expect(reads()).toBe(before); // control: a tick reads nothing
+    fireEvent.click($(view.container, '#stage-app-1-submitted') as HTMLElement);
+    await waitFor(() => expect(posts(/mark-submitted$/)).toHaveLength(1));
+    await waitFor(() => expect(reads()).toBe(before + 1));
   });
 
   it('H-5 Stage 6 language round trip: ticked in en -> az -> en, the box is unticked and Mark sends nothing (control: a fresh tick sends)', async () => {
@@ -544,6 +574,37 @@ describe('counselor', () => {
     expect(keys).toHaveLength(2);
     expect(keys[0]).toBe(keys[1]);
     expect(thread.value.some((t) => t.role === 'error')).toBe(false);
+  });
+});
+
+describe('M-B5 NITs', () => {
+  it('N-AD: a download link is drawn only on the configured store origin (control: any other https host, no store configured)', async () => {
+    const { storageHref } = await import('../src/links');
+    const store = 'https://blob.example';
+    expect(storageHref('https://blob.example/clean/k?sig=1', store)).toBe(
+      'https://blob.example/clean/k?sig=1',
+    );
+    expect(storageHref('https://evil.example/clean/k?sig=1', store)).toBeNull();
+    expect(storageHref('https://blob.example.evil/k', store)).toBeNull();
+    expect(storageHref('http://blob.example/k', store)).toBeNull();
+    expect(storageHref('https://u:p@blob.example/k', store)).toBeNull();
+    expect(storageHref('https://blob.example/k', null)).toBeNull();
+  });
+
+  it('N-AA: the upload-link notice is forgotten on sign-out (control: it is there before)', async () => {
+    const { redeemNotice } = await import('../src/applications/redeem');
+    redeemNotice.value = 'done';
+    expect(redeemNotice.value).toBe('done');
+    (await import('../src/forget')).forgetAll();
+    expect(redeemNotice.value).toBeNull();
+  });
+
+  it('N-AC: an unknown handling asks for the Art. 9 consent (controls: NORMAL is open, IN_PERSON has no upload)', async () => {
+    const { uploadGateOf } = await import('../src/applications/checklist');
+    expect(uploadGateOf({ handling: 'SOMETHING_NEW' } as never)).toBe('ART9_CONSENT');
+    expect(uploadGateOf({ handling: 'HEALTH' })).toBe('ART9_CONSENT');
+    expect(uploadGateOf({ handling: 'NORMAL' })).toBe('OPEN');
+    expect(uploadGateOf({ handling: 'IN_PERSON' })).toBe('IN_PERSON');
   });
 });
 

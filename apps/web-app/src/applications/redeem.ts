@@ -1,6 +1,7 @@
 import { ApiProblemError } from '@prometheus/api-client';
 import { signal } from '@preact/signals';
 import { takeCaptured } from '../boot/scrub';
+import { onForget } from '../forget';
 import { redeemUploadLink } from './api';
 
 /**
@@ -11,6 +12,10 @@ import { redeemUploadLink } from './api';
  */
 export type RedeemNotice = 'working' | 'done' | 'gone' | 'unknown' | 'failed';
 export const redeemNotice = signal<RedeemNotice | null>(null);
+// N-AA: the next account in this tab never sees the previous person's link notice
+onForget(() => {
+  redeemNotice.value = null;
+});
 
 export function outcomeOf(error: unknown): RedeemNotice {
   if (error instanceof ApiProblemError && error.code === 'LINK_GONE') return 'gone';

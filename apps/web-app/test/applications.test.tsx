@@ -4,6 +4,7 @@ import { ENTRIES, copyString } from '@prometheus/copy/strings';
 import { QueryClient, QueryClientProvider } from '@tanstack/preact-query';
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { APPS_COPY } from '../src/applications/copy';
 
 // T7 M-B4: the application workspace. Pure rules (phase, Art. 9 gate, issue texts, the courtesy file check), the upload protocol over
 // injected ports (upload-url -> hash -> PUT -> confirm -> reads; cancel; each failing step), the `#t=` redeem (once, outcomes), and the
@@ -399,6 +400,40 @@ describe('rendered workspace', () => {
     expect(pick()?.disabled).toBe(true);
     fireEvent.click(boxNow() as HTMLInputElement);
     await waitFor(() => expect(pick()?.disabled).toBe(false));
+  });
+
+  it('N-AB: Retry after a pre-PUT failure on a HEALTH line sends nothing and takes the person to the consent box (control: a fresh tick retries)', async () => {
+    respond = (method, path) => {
+      if (method === 'POST' && path === '/api/v1/documents/upload-url')
+        throw new ApiProblemError({ status: 429, code: 'RATE_LIMITED', type: 'x', title: 'x' } as never);
+      return {};
+    };
+    const view = await renderView(
+      application([line('MEDICAL_CERTIFICATE')], { MEDICAL_CERTIFICATE: 'SUBMISSION' }),
+    );
+    const box = () => view.container.querySelector<HTMLInputElement>('input[data-consent]');
+    const fileInput = () =>
+      view.container.querySelector<HTMLInputElement>('input[type="file"]') as HTMLInputElement;
+    const file = new File(['%PDF'], 'scan.pdf', { type: 'application/pdf' });
+    fireEvent.click(box() as HTMLInputElement);
+    Object.defineProperty(fileInput(), 'files', { value: [file], configurable: true });
+    fireEvent.change(fileInput());
+    await waitFor(() => expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1));
+    const retry = await waitFor(() => {
+      const button = [...view.container.querySelectorAll('button')].find(
+        (b) => b.textContent === APPS_COPY.en.retry,
+      );
+      expect(button).toBeDefined();
+      return button as HTMLButtonElement;
+    });
+    fireEvent.click(retry);
+    await act(async () => Promise.resolve());
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1); // the spent consent is not reused
+    expect(document.activeElement).toBe(box());
+    expect(box()?.checked).toBe(false);
+    fireEvent.click(box() as HTMLInputElement);
+    fireEvent.click(retry);
+    await waitFor(() => expect(calls.filter((c) => c.method === 'POST')).toHaveLength(2));
   });
 
   it('Art. 9: the COPY-U1 consent is unticked on first paint, the picker is disabled until it is ticked, nothing is sent before', async () => {

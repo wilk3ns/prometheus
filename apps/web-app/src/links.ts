@@ -23,6 +23,16 @@ export function safeHttpsHref(value: unknown): string | null {
 
 const LOCAL_HOSTS: ReadonlySet<string> = new Set(['localhost', '127.0.0.1']);
 
+/**
+ * M-B5 N-AD: a presigned DOWNLOAD link (Stage 6 pack, Stage 8 archive) must be on the document store's origin (the configured
+ * `VAULT_UPLOAD_ORIGIN`, the same store the uploads go to), not any https host; `null` otherwise.
+ */
+export function storageHref(value: unknown, storageOrigin: string | null): string | null {
+  const href = safeHttpsHref(value);
+  if (href === null || storageOrigin === null) return null;
+  return new URL(href).origin === storageOrigin ? href : null;
+}
+
 /** The Telegram deep link of `POST /account/telegram-link`: only `https://t.me/<bot>?start=<token>` is opened. */
 export function telegramDeepLink(value: unknown): string | null {
   const href = safeHttpsHref(value);

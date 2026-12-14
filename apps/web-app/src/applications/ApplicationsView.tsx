@@ -504,6 +504,11 @@ function ChecklistItem(props: {
       follow((signal) => resumeUpload(resume, uploadDeps, setUpload, signal));
       return;
     }
+    // N-AB: a health upload's consent was spent by the failed run: Retry says so by taking the person to the consent box (fail closed)
+    if (gated) {
+      document.getElementById(`${baseId}-art9-box`)?.focus();
+      return;
+    }
     if (lastFile.current !== null) start(lastFile.current);
   };
 
