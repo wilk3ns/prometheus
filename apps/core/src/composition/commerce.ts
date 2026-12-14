@@ -138,7 +138,7 @@ export async function wireCommerce(deps: {
   const config: CommerceConfig = {
     catalog: settings.catalog,
     azVatRegime: settings.azVatRegime,
-    foundingBetaEnabled: settings.foundingBetaEnabled,
+    campaignsEnabled: settings.foundingBetaEnabled,
     vatTin: settings.vatTin,
     seasonCode: settings.seasonCode,
     payPublicOrigin: settings.payPublicOrigin,

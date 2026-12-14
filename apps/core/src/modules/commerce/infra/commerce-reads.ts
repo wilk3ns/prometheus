@@ -1,6 +1,7 @@
 import type { CartItem, CreditType, PricingCatalog } from '@prometheus/contracts';
 import type { Database, DB } from '@prometheus/db';
 import { sql, type Transaction } from 'kysely';
+import { FOUNDING_BETA_SEED, type CampaignStanding } from '../domain/campaign.js';
 import { catalogKey, type CatalogEntry, type PricingState } from '../domain/cart-pricing.js';
 import type { PriceTable, PromoKind } from '../domain/pricing.js';
 
@@ -135,6 +136,14 @@ export async function loadPromo(ex: Executor, code: string): Promise<PromoRow | 
       };
 }
 
+/**
+ * The campaign in force and the seats it holds. R1 (ADR-S-T7-23b): the only campaign is the Founding Beta, in code, counted by the existing paid-order count; migration 0032 (R2) reads
+ * `commerce.active_campaign()` here and R3 swaps the count for `campaign_seats_taken()`, with no other caller changing.
+ */
+export async function loadCampaignStanding(ex: Executor): Promise<CampaignStanding> {
+  return { active: FOUNDING_BETA_SEED, seatsTaken: await countPaidFoundingBeta(ex) };
+}
+
 /** Founding Beta seats taken: orders that were ever paid with the 30% beta discount. */
 export async function countPaidFoundingBeta(ex: Executor): Promise<number> {
   const r = await ex
@@ -245,7 +254,7 @@ export async function loadPricingState(
             ownerApplicantId: promo.ownerApplicantId,
           },
     promoUnknown: args.promoCode !== null && promo === undefined,
-    paidBetaOrdersCount: await countPaidFoundingBeta(ex),
+    campaign: await loadCampaignStanding(ex),
     credits: await loadUsableHeads(ex, args.applicantId, args.reservedFor),
     eligibility: await loadEligibility(ex, args.applicantId, args.items),
   };

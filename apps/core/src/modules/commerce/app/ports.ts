@@ -69,7 +69,8 @@ export type OpenOrderScope =
 export interface CommerceConfig {
   readonly catalog: PricingCatalog;
   readonly azVatRegime: AzVatRegime;
-  readonly foundingBetaEnabled: boolean;
+  /** `FOUNDING_BETA_ENABLED` until the env flag is renamed (ADR-S-T7-23b R4): the operator's campaign kill switch. */
+  readonly campaignsEnabled: boolean;
   readonly vatTin: Readonly<Partial<Record<'AZ' | 'KZ' | 'GE' | 'UZ' | 'UA', string>>>;
   readonly seasonCode: string;
   /** `https://pay.prometheusedu.eu` (share links: `${origin}/p/#${token}`). */

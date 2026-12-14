@@ -27,6 +27,7 @@ import {
 } from '../domain/rules.js';
 import { holdConflicts, purchaseRefusalCode, type HoldConflict } from '../domain/purchase-holds.js';
 import type { PricedOrder } from '../domain/pricing.js';
+import { publicCampaignView } from './campaign-view.js';
 import { assertAttestations, renderParentInvite } from './copy-bound.js';
 import { assertNotDeleting } from './checkout-guards.js';
 import type { IntentMinter, MintOutcome } from './intent-minter.js';
@@ -281,7 +282,8 @@ export class CheckoutService {
       catalog: cart.priced.catalog,
       lines: linesView(cart),
       tier1_kind: cart.priced.tier1Kind,
-      founding_beta_applied: cart.priced.foundingBetaApplied,
+      founding_beta_applied: cart.priced.campaign !== null,
+      campaign: cart.appliedCampaign === null ? null : publicCampaignView(cart.appliedCampaign),
       promo_code: inputs.promoCode,
       promo_status: cart.priced.promoStatus,
       credits_preview: {

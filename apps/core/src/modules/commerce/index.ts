@@ -13,7 +13,6 @@ export {
   approxAzn,
   largestRemainderSplit,
   pctHalfUp,
-  FOUNDING_BETA_ORDER_LIMIT,
   VAT_RATE_BPS,
   type VatJurisdiction,
   PROMO_CODE_DISCOUNT_CENTS,

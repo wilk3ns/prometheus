@@ -2,9 +2,9 @@ import type { Database } from '@prometheus/db';
 import type { PricingCatalog } from '@prometheus/contracts';
 import { sql } from 'kysely';
 import type { PublicPricingPort } from '../app/public-quote-service.js';
-import { countPaidFoundingBeta, loadActivePriceList } from './commerce-reads.js';
+import { loadActivePriceList, loadCampaignStanding } from './commerce-reads.js';
 
-/** The aggregate reads of the anonymous price card, on the `app_core` pool (the list in force, when the next one starts, a count of paid Founding Beta orders; no row names a person). */
+/** The aggregate reads of the anonymous price card, on the `app_core` pool (the list in force, when the next one starts, the campaign in force and a count of its seats; no row names a person). */
 export class KyselyPublicPricing implements PublicPricingPort {
   constructor(private readonly db: Database) {}
 
@@ -19,7 +19,7 @@ export class KyselyPublicPricing implements PublicPricingPort {
     return { ...list, secondsToNextChange: seconds === null ? null : Math.ceil(seconds) };
   }
 
-  paidFoundingBetaOrders(): Promise<number> {
-    return countPaidFoundingBeta(this.db);
+  campaignStanding() {
+    return loadCampaignStanding(this.db);
   }
 }

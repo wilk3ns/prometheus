@@ -296,6 +296,7 @@ describe('[T7-M-0.2b] student and public gap routes', () => {
       expect(body['official_portal_fees']).toEqual({ paid_separately: true });
       expect(Object.keys(body).sort()).toEqual([
         'approx_azn',
+        'campaign',
         'catalog',
         'founding_beta_applied',
         'gross_eur_cents',

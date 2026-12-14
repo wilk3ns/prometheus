@@ -1,8 +1,9 @@
-// Generator of the price-parity golden (ADR-S-T7-23b R0). Run ONLY against the PRE-campaign pricing code (priceCart with the Founding Beta constants): its output
+// Generator of the price-parity golden (ADR-S-T7-23b R0). Run ONLY against the PRE-campaign pricing code (priceCart with the Founding Beta constants; at that commit `priceCart` takes `foundingBetaEnabled` and `paidBetaOrdersCount` where this file passes `campaign`): its output
 // (price-parity-golden.json, header `generated_from_commit`) is what `price-parity.test.ts` compares the campaign-driven waterfall against. A change that is meant to
 // alter a price must change the golden in its own reviewed commit. Not part of any suite.
 //   GENERATED_FROM_COMMIT=$(git rev-parse HEAD) node --conditions=@prometheus/source --import tsx apps/core/test/fixtures/gen-price-parity-golden.mts
 import { writeFileSync } from 'node:fs';
+import { FOUNDING_BETA_SEED, resolveCampaign } from '../../src/modules/commerce/domain/campaign.js';
 import { priceCart, pricedView } from '../../src/modules/commerce/domain/pricing.js';
 import { parityForm } from './price-parity-normal.js';
 import { PRICES, SCENARIOS, cartMultisets } from './price-parity-scenarios.js';
@@ -16,8 +17,13 @@ for (const s of SCENARIOS) {
       lines: ts.map((tier, i) => ({ programId: `p${i}`, admissionSeason: '2027-FALL', tier })),
       applicantId: 'a',
       isAddOn: s.isAddOn,
-      foundingBetaEnabled: s.campaignEnabled,
-      paidBetaOrdersCount: s.paidSeats,
+      campaign: resolveCampaign(FOUNDING_BETA_SEED, {
+        catalog: s.catalog,
+        isAddOn: s.isAddOn,
+        orderKind: 'CART',
+        campaignsEnabled: s.campaignEnabled,
+        seatsTaken: s.paidSeats,
+      }),
       promo: s.promo
         ? { code: 'PEER-X', kind: 'PEER_REFERRAL', active: true, ownerApplicantId: null }
         : undefined,

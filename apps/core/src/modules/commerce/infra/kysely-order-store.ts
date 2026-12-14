@@ -107,7 +107,7 @@ export class KyselyOrderStore implements OrderStore {
       nowUtc: this.clock.now(),
       catalog: this.config.catalog,
       azVatRegime: this.config.azVatRegime,
-      foundingBetaEnabled: this.config.foundingBetaEnabled,
+      campaignsEnabled: this.config.campaignsEnabled,
       vatTin: this.config.vatTin,
     };
   }
@@ -293,7 +293,7 @@ export class KyselyOrderStore implements OrderStore {
     const t = cart.priced.totals;
     return {
       catalog_used: cart.priced.catalog,
-      founding_beta_applied: cart.priced.foundingBetaApplied,
+      founding_beta_applied: cart.priced.campaign !== null,
       promo_code: cart.priced.promoCode,
       priced_sha256: cart.pricedSha256,
       tax_jurisdiction: cart.priced.taxJurisdiction,

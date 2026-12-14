@@ -2,13 +2,17 @@ import {
   ApiError,
   type PricingCatalog,
   type PricingTier,
+  type PublicCampaign,
   type PublicPriceQuoteQuery,
 } from '@prometheus/contracts';
 import { approxAzn, priceCart, type PriceTable } from '../domain/pricing.js';
+import type { CampaignStanding } from '../domain/campaign.js';
+import { resolveCampaign } from '../domain/campaign.js';
+import { publicCampaignView } from './campaign-view.js';
 import type { CommerceConfig } from './ports.js';
 import { totalsView } from './checkout-service.js';
 
-/** What the anonymous quote reads: the catalog's price table and how many Founding Beta orders are paid (a count, never a person). */
+/** What the anonymous quote reads: the catalog's price table and the campaign in force with a count of its seats (never a person). */
 export interface PublicPricingPort {
   /** The list in force (ADR-S-T7-23) and the seconds until the next SCHEDULED list takes effect (`null`: none is scheduled). */
   priceList(catalog: PricingCatalog): Promise<{
@@ -16,7 +20,7 @@ export interface PublicPricingPort {
     readonly prices: PriceTable;
     readonly secondsToNextChange: number | null;
   }>;
-  paidFoundingBetaOrders(): Promise<number>;
+  campaignStanding(): Promise<CampaignStanding>;
 }
 
 export interface PublicPriceQuote {
@@ -26,6 +30,7 @@ export interface PublicPriceQuote {
   readonly price_set_id: string;
   readonly tier1_kind: string;
   readonly founding_beta_applied: boolean;
+  readonly campaign: PublicCampaign | null;
   readonly lines: readonly {
     readonly pricing_tier: PricingTier;
     readonly unit_price_eur_cents: number;
@@ -58,7 +63,7 @@ export class PublicQuoteService {
       readonly pricing: PublicPricingPort;
       readonly config: Pick<
         CommerceConfig,
-        'catalog' | 'azVatRegime' | 'foundingBetaEnabled' | 'vatTin' | 'seasonCode'
+        'catalog' | 'azVatRegime' | 'campaignsEnabled' | 'vatTin' | 'seasonCode'
       >;
     },
   ) {}
@@ -71,6 +76,14 @@ export class PublicQuoteService {
     const residence = query.residence ?? DEFAULT_RESIDENCE;
     const { catalog } = this.d.config;
     const list = await this.d.pricing.priceList(catalog);
+    const standing = await this.d.pricing.campaignStanding();
+    const campaign = resolveCampaign(standing.active, {
+      catalog,
+      isAddOn: false,
+      orderKind: 'CART',
+      campaignsEnabled: this.d.config.campaignsEnabled,
+      seatsTaken: standing.seatsTaken,
+    });
     const result = priceCart({
       catalog,
       prices: list.prices,
@@ -81,8 +94,7 @@ export class PublicQuoteService {
       })),
       applicantId: 'public',
       isAddOn: false,
-      foundingBetaEnabled: this.d.config.foundingBetaEnabled,
-      paidBetaOrdersCount: await this.d.pricing.paidFoundingBetaOrders(),
+      campaign,
       promo: undefined,
       promoUnknown: false,
       credits: [],
@@ -101,7 +113,8 @@ export class PublicQuoteService {
       price_set_id: list.priceSetId,
       jurisdiction: p.taxJurisdiction,
       tier1_kind: p.tier1Kind,
-      founding_beta_applied: p.foundingBetaApplied,
+      founding_beta_applied: p.campaign !== null,
+      campaign: campaign === null || standing.active === null ? null : publicCampaignView(standing.active),
       lines: p.lines.map((l) => ({
         pricing_tier: l.tier,
         unit_price_eur_cents: Number(l.unitPrice),

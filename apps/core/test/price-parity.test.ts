@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { FOUNDING_BETA_SEED, resolveCampaign } from '../src/modules/commerce/domain/campaign.js';
 import { priceCart, pricedView } from '../src/modules/commerce/domain/pricing.js';
 import { parityForm } from './fixtures/price-parity-normal.js';
 import { PRICES, SCENARIOS, cartMultisets, type ParityScenario } from './fixtures/price-parity-scenarios.js';
@@ -21,7 +22,7 @@ const golden = JSON.parse(
   readFileSync(new URL('./fixtures/price-parity-golden.json', import.meta.url), 'utf8'),
 ) as { generated_from_commit: string; rows: GoldenRow[] };
 
-function priced(s: ParityScenario, ts: readonly string[]) {
+function priced(s: ParityScenario, ts: readonly string[], pctOverride?: number) {
   const r = priceCart({
     catalog: s.catalog,
     prices: PRICES[s.catalog],
@@ -32,8 +33,16 @@ function priced(s: ParityScenario, ts: readonly string[]) {
     })),
     applicantId: 'a',
     isAddOn: s.isAddOn,
-    foundingBetaEnabled: s.campaignEnabled,
-    paidBetaOrdersCount: s.paidSeats,
+    campaign: resolveCampaign(
+      pctOverride === undefined ? FOUNDING_BETA_SEED : { ...FOUNDING_BETA_SEED, pct: pctOverride },
+      {
+        catalog: s.catalog,
+        isAddOn: s.isAddOn,
+        orderKind: 'CART',
+        campaignsEnabled: s.campaignEnabled,
+        seatsTaken: s.paidSeats,
+      },
+    ),
     promo: s.promo
       ? { code: 'PEER-X', kind: 'PEER_REFERRAL', active: true, ownerApplicantId: null }
       : undefined,
@@ -83,6 +92,28 @@ describe('[ADR-S-T7-23b R0] price-parity golden', () => {
     expect(at('BETA_SEATS_FULL', 'T2,T3')?.tier1Discount).toBe('0');
     expect(at('BETA_CAMPAIGN', 'T2,T3')?.sha256).not.toBe(at('BETA_DISABLED', 'T2,T3')?.sha256);
     expect(at('BETA_CAMPAIGN_PROMO', 'T2,T3')?.sha256).not.toBe(at('BETA_SEATS_FULL_PROMO', 'T2,T3')?.sha256);
+  });
+
+  it('CONTROL [R1 exit]: campaign terms of 29 % instead of 30 % fail the golden on exactly the carts the campaign touches and on no other', () => {
+    let touched = 0;
+    for (const s of SCENARIOS) {
+      const applies =
+        resolveCampaign(FOUNDING_BETA_SEED, {
+          catalog: s.catalog,
+          isAddOn: s.isAddOn,
+          orderKind: 'CART',
+          campaignsEnabled: s.campaignEnabled,
+          seatsTaken: s.paidSeats,
+        }) !== null;
+      for (const row of rowsOf(s)) {
+        const { scenario: _scenario, tiers, ...expected } = row;
+        const matches = JSON.stringify(priced(s, tiers.split(','), 29)) === JSON.stringify(expected);
+        const priceable = row.error === undefined;
+        expect(matches, `${s.name} ${tiers}`).toBe(!(applies && priceable));
+        if (applies && priceable) touched += 1;
+      }
+    }
+    expect(touched).toBeGreaterThan(0);
   });
 
   it('CONTROL: a different scenario does not satisfy a row (the comparison is not vacuous)', () => {
