@@ -57,14 +57,18 @@ describe('[T7-M-0.2] growth route inputs', () => {
   });
 
   it('a patch names a status or a traffic share and nothing else', () => {
-    expect(ExperimentPatchInput.safeParse({ status: 'RUNNING' }).success).toBe(true);
-    expect(ExperimentPatchInput.safeParse({ traffic_pct: 0 }).success).toBe(true);
+    const reason = 'a justification of enough length';
+    expect(ExperimentPatchInput.safeParse({ status: 'RUNNING', reason }).success).toBe(true);
+    expect(ExperimentPatchInput.safeParse({ traffic_pct: 0, reason }).success).toBe(true);
     for (const bad of [
       {},
-      { status: 'DRAFT' },
-      { status: 'PAUSED' },
-      { traffic_pct: 1.5 },
-      { slot_key: 'landing.x' },
+      { reason },
+      { status: 'RUNNING' },
+      { status: 'RUNNING', reason: 'short' },
+      { status: 'DRAFT', reason },
+      { status: 'PAUSED', reason },
+      { traffic_pct: 1.5, reason },
+      { slot_key: 'landing.x', reason },
     ])
       expect(ExperimentPatchInput.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
   });

@@ -22,8 +22,9 @@ describe('[T7-M-0.2][U-4] /observatory/experiments: safe slots only, 422 on a pr
     traffic_pct: 10,
     ...over,
   });
-  const patch = (role: AdminRole, id: string, b: unknown) =>
-    h.it$.request('PATCH', `${base}/${id}`, { token: h.token(role), body: b });
+  const REASON = 'raising traffic after the SRM check';
+  const patch = (role: AdminRole, id: string, b: Record<string, unknown>) =>
+    h.it$.request('PATCH', `${base}/${id}`, { token: h.token(role), body: { reason: REASON, ...b } });
   const row = (id: string): string =>
     adminSql(
       `SELECT status || ',' || traffic_pct || ',' || (started_at IS NOT NULL)::text || ',' || (stopped_at IS NOT NULL)::text FROM tel.product_experiment WHERE experiment_key = '${id}'`,
@@ -149,6 +150,32 @@ describe('[T7-M-0.2][U-4] /observatory/experiments: safe slots only, 422 on a pr
     const audit = auditText('EXPERIMENT_UPDATED', `EXPERIMENT:${id}`);
     expect(audit).toContain('"experiment_status": "RUNNING"');
     expect(audit).toContain('"experiment_status": "STOPPED"');
+  });
+
+  it("[C-4] a PATCH needs a justification of at least 12 characters, stored in the admin audit log as the row's reason; without it nothing changes", async () => {
+    const b = body();
+    await h.post('OPS_MANAGER', base, b);
+    const id = b.experiment_key;
+    const raw = (payload: Record<string, unknown>) =>
+      h.it$.request('PATCH', `${base}/${id}`, { token: h.token('OPS_MANAGER'), body: payload });
+    for (const bad of [
+      { traffic_pct: 40 },
+      { traffic_pct: 40, reason: '' },
+      { traffic_pct: 40, reason: 'too short' },
+      { traffic_pct: 40, reason: '   padded    ' },
+      { traffic_pct: 40, reason: 'x'.repeat(501) },
+    ])
+      expect((await raw(bad)).status, JSON.stringify(bad)).toBe(400);
+    expect(row(id)).toBe('DRAFT,10,false,false');
+    expect(auditCountOf('EXPERIMENT_UPDATED', `EXPERIMENT:${id}`)).toBe(0);
+    // control: exactly 12 characters passes and is the audit reason
+    const ok = await raw({ traffic_pct: 40, reason: 'twelve chars' });
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    expect(
+      adminSql(
+        `SELECT reason FROM ops.admin_audit_log WHERE action = 'EXPERIMENT_UPDATED' AND target_id = 'EXPERIMENT:${id}'`,
+      ),
+    ).toBe('twelve chars');
   });
 
   it('a PATCH naming nothing is 400, an unknown experiment 404, a key that cannot name one 404; the slot and the variants are not patchable', async () => {

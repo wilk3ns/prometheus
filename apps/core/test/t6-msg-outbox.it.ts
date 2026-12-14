@@ -95,6 +95,7 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
   let store: KyselyOutboxStore;
   let enqueuer: OutboxEnqueuer;
   let dispatcher: OutboxDispatcher;
+  let dispatcherDeps: ConstructorParameters<typeof OutboxDispatcher>[0];
   let webhooks: EmailWebhooks;
   let webhookDeps: WebhookDeps;
 
@@ -106,7 +107,7 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
       fallbacks.push(g.groupKey),
       Promise.resolve()
     );
-    dispatcher = new OutboxDispatcher({
+    dispatcherDeps = {
       store,
       templates,
       hasher,
@@ -136,7 +137,8 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
       log: (e) => void logged.push(e),
       onHardBounceFallback,
       onIncident: (i) => (incidents.push(i), Promise.resolve()),
-    });
+    };
+    dispatcher = new OutboxDispatcher(dispatcherDeps);
     webhookDeps = {
       store,
       hasher,
@@ -232,6 +234,23 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
     sent.length = 0;
     for (let i = 0; i < 5; i += 1) if ((await dispatcher.runOnce()).length === 0) break;
   };
+
+  it('[clock] a fresh row is due whatever the application clock says: a dispatcher whose clock runs 10 minutes BEHIND the database still claims it (rows were stamped by the database clock and claimed against the application clock: a drift of a few ms made the first drain find nothing)', async () => {
+    const a = applicant('clock-skew@example.test');
+    const req = request(a, 'clock-skew@example.test');
+    expect(await enqueue(req)).toBe('ENQUEUED');
+    const behind = new OutboxDispatcher({
+      ...dispatcherDeps,
+      clock: { now: () => new Date(Date.now() - 10 * 60_000) },
+    });
+    sent.length = 0;
+    const out = await behind.runOnce();
+    expect(out.length).toBeGreaterThanOrEqual(1);
+    expect(status(req.idempotencyKey)).toBe('SENT');
+    expect(
+      sent.some((m) => m.idempotencyKey.includes(req.idempotencyKey) || m.to === 'clock-skew@example.test'),
+    ).toBe(true);
+  });
 
   it('[idempotent] a replayed enqueue inserts nothing; the row stores the template key and variables, never an address', async () => {
     const a = applicant('idem@example.test');

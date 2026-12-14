@@ -102,7 +102,7 @@ export class ExperimentService {
         targetId: `EXPERIMENT:${experimentKey}`,
         before: auditState({ experiment_status: before.status, traffic_pct: before.trafficPct }),
         after: auditState({ experiment_status: after.status, traffic_pct: after.trafficPct }),
-        reason: `experiment ${before.status === after.status ? 'traffic changed' : `moved to ${after.status}`}`,
+        reason: input.reason,
       },
     };
   }

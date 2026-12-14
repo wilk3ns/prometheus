@@ -61,10 +61,15 @@ export const ExperimentCreateInput = z.strictObject({
 });
 export type ExperimentCreateInput = z.infer<typeof ExperimentCreateInput>;
 
+/** The audit `reason` of an experiment change (ENG-T7 C-4): mandatory, 12-500 characters after trimming (the audit table's own bound is 3-500; a change to live traffic says why). */
+export const EXPERIMENT_REASON_MIN = 12;
+export const EXPERIMENT_REASON_MAX = 500;
+
 export const ExperimentPatchInput = z
   .strictObject({
     status: z.enum(['RUNNING', 'STOPPED']).optional(),
     traffic_pct: z.number().int().min(0).max(100).optional(),
+    reason: z.string().trim().min(EXPERIMENT_REASON_MIN).max(EXPERIMENT_REASON_MAX),
   })
   .refine(
     (v) => v.status !== undefined || v.traffic_pct !== undefined,

@@ -9,6 +9,7 @@ import {
   telegramRecipientRef,
   type StaffDelivery,
 } from '../domain/staff-message.js';
+import { FRESH_ROW_DUE } from './outbox-due.js';
 
 /**
  * Queues the Telegram push of one staff message INSIDE the admin's transaction, so the push exists exactly when the message committed (a rolled-back request leaves neither).
@@ -33,7 +34,7 @@ export async function enqueueStaffMessageIn(
     INSERT INTO msg.outbox (id, idempotency_key, applicant_id, recipient_role, channel, purpose, recipient_hmac, template_key, locale, payload_json, next_attempt_at)
     VALUES (${d.ids.next()}::uuid, ${staffMessageIdempotencyKey(input.conversationMessageId)}, ${input.applicantId}::uuid, 'APPLICANT', 'TELEGRAM',
             'TRANSACTIONAL', ${d.hasher.hash(telegramRecipientRef(chat.chat))}, ${STAFF_MESSAGE_TEMPLATE}, ${locale},
-            ${JSON.stringify({ [STAFF_MESSAGE_PAYLOAD_KEY]: input.conversationMessageId })}::jsonb, now())
+            ${JSON.stringify({ [STAFF_MESSAGE_PAYLOAD_KEY]: input.conversationMessageId })}::jsonb, ${FRESH_ROW_DUE})
     ON CONFLICT (idempotency_key) DO NOTHING`.execute(trx);
   return 'TELEGRAM_QUEUED';
 }
