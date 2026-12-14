@@ -42,5 +42,7 @@ export default defineConfig({
     // T7 M-B3 part 2: Shortlist & Pay on the same stack, plus the local-adapter web-public build (pay.) for the parent path:
     //   EDGE_WEB_PUBLIC_DIST=<abs>/apps/web-public/dist/local-edge/client and core PAY_PUBLIC_ORIGIN=http://pay.prometheusedu.localhost:7080
     { name: 'checkout-journey', testMatch: /checkout\.spec\.ts$/ },
+    // T7 M-B4: Applications + the Telegram upload deep link on the same stack (seeds PAID applications through the real checkout routes)
+    { name: 'applications-journey', testMatch: /applications\.spec\.ts$/ },
   ],
 });

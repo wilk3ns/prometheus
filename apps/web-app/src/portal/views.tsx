@@ -7,7 +7,8 @@ import { NO_ACTIVE } from './link';
 
 /**
  * The portal's view panes (vault mockup/dashboard.html `.view-pane` + `.view-header`), each with its mockup kicker, title and sub-line.
- * The data-driven bodies arrive with their parts (Matches, Shortlist & Pay: M-B3; Applications: M-B4; Refer & Earn, Profile: M-B5).
+ * The data-driven bodies arrive with their parts (Matches, Shortlist & Pay: M-B3; Applications: M-B4, applications/; Refer & Earn,
+ * Profile: M-B5).
  * Until then each pane shows a designed empty state from the real absence of data: the mockup's own where it draws one (the empty
  * shortlist, the pre-checkout Applications card), otherwise the studio's interim card in the mockup's `.empty-surface` language.
  */
@@ -44,23 +45,6 @@ function Interim(props: { readonly intake?: boolean }) {
         </Link>
       )}
     </div>
-  );
-}
-
-export function ApplicationsView() {
-  const mock = m.value;
-  return (
-    <Pane id="viewApplications" kicker={mock['apps.kicker']} title={mock['apps.title']}>
-      <div class="surface-card apps-locked-card">
-        <h2 class="section-heading">{mock['apps.prePayTitle']}</h2>
-        <p class="view-sub">{mock['apps.prePayDesc']}</p>
-        <div class="apps-locked-actions">
-          <Link to="/checkout" className="btn-charcoal-md" activeProps={NO_ACTIVE}>
-            {mock['apps.goCheckout']}
-          </Link>
-        </div>
-      </div>
-    </Pane>
   );
 }
 

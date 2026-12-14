@@ -1,0 +1,118 @@
+import type { CopyKey } from '@prometheus/copy/strings';
+import type { Application, ChecklistLine, DocumentMime, DocumentPhase } from './api';
+import { isHealthLike, issueKeyOf } from './rules';
+
+export { HEALTH_TOKENS, isHealthLike, issueKeyOf } from './rules';
+
+/**
+ * Pure rules of the workspace (no I/O): which phase a checklist line belongs to, which lines are health data (the Art. 9 gate), how a
+ * reason code of the vault reads (COPY-U1 `doc.issue.*`), and the client's courtesy check of a picked file. The server stays the
+ * authority on every one of them: a file the client lets through can still be refused, and an upload the client blocks never reaches it.
+ */
+
+/** Hard ceiling of one upload (contracts `MAX_UPLOAD_BYTES`, the presign and the `vault.document.size_bytes` CHECK). */
+export const MAX_UPLOAD_BYTES = 15_728_640;
+export const UPLOAD_MIMES: readonly DocumentMime[] = ['application/pdf', 'image/jpeg', 'image/png'];
+
+export const PHASES: readonly DocumentPhase[] = ['SUBMISSION', 'POST_ADMISSION', 'ON_ARRIVAL'];
+
+/**
+ * The phase of a line, from the compiled blueprint the server returned with the application: the program's documents first, then the
+ * minor consent forms (the order `checklistFor` builds the checklist in). A code the blueprint does not name is SUBMISSION (it fails
+ * closed: shown with the documents that gate submission). CONTRACT_GAP: the line's own `phase` column is not in the answer.
+ */
+export function phaseOf(app: Pick<Application, 'blueprint'>, code: string): DocumentPhase {
+  const doc = app.blueprint?.documents?.find((d) => d.requirement_code === code);
+  if (doc !== undefined) return doc.phase;
+  return app.blueprint?.minor_consents?.find((c) => c.code === code)?.phase ?? 'SUBMISSION';
+}
+
+/** How a line's upload is offered. */
+export type UploadGate =
+  /** health data presented in person on arrival: never uploaded (`vault.health.on_arrival_no_upload`, the server refuses it too) */
+  | 'IN_PERSON'
+  /** health data before arrival: the un-prechecked COPY-U1 Art. 9 consent comes first */
+  | 'ART9_CONSENT'
+  | 'OPEN';
+
+export function uploadGateOf(
+  app: Pick<Application, 'blueprint'>,
+  line: Pick<ChecklistLine, 'requirement_code'>,
+): UploadGate {
+  if (!isHealthLike(line.requirement_code)) return 'OPEN';
+  return phaseOf(app, line.requirement_code) === 'ON_ARRIVAL' ? 'IN_PERSON' : 'ART9_CONSENT';
+}
+
+/** The distinct COPY-U1 issue texts of a verdict, in the server's order. */
+export function issueKeys(reasons: readonly string[]): {
+  readonly keys: readonly CopyKey[];
+  readonly unnamed: boolean;
+} {
+  const keys: CopyKey[] = [];
+  let unnamed = false;
+  for (const reason of reasons) {
+    const key = issueKeyOf(reason);
+    if (key === null) unnamed = true;
+    else if (!keys.includes(key)) keys.push(key);
+  }
+  return { keys, unnamed };
+}
+
+export type FileCheck =
+  | { readonly ok: true; readonly mime: DocumentMime }
+  | { readonly ok: false; readonly why: 'TYPE' | 'SIZE' | 'EMPTY' };
+
+/** The courtesy check before anything is sent: type from the browser's own MIME of the pick, size from the File. Content is not read. */
+export function checkFile(file: Pick<File, 'type' | 'size'>): FileCheck {
+  if (!(UPLOAD_MIMES as readonly string[]).includes(file.type)) return { ok: false, why: 'TYPE' };
+  if (file.size === 0) return { ok: false, why: 'EMPTY' };
+  if (file.size > MAX_UPLOAD_BYTES) return { ok: false, why: 'SIZE' };
+  return { ok: true, mime: file.type as DocumentMime };
+}
+
+/** The lines of an application grouped by phase, each group in the server's order. */
+export function byPhase(
+  app: Application,
+): ReadonlyArray<{ readonly phase: DocumentPhase; readonly lines: readonly ChecklistLine[] }> {
+  return PHASES.map((phase) => ({
+    phase,
+    lines: app.checklist.filter((l) => phaseOf(app, l.requirement_code) === phase),
+  })).filter((g) => g.lines.length > 0);
+}
+
+/** Counts the header states: how many mandatory SUBMISSION lines are done (validated or waived) of how many. */
+export function submissionProgress(app: Application): { readonly done: number; readonly total: number } {
+  const gating = app.checklist.filter(
+    (l) => l.is_mandatory && phaseOf(app, l.requirement_code) === 'SUBMISSION',
+  );
+  return {
+    done: gating.filter((l) => l.status === 'VALIDATED' || l.status === 'WAIVED').length,
+    total: gating.length,
+  };
+}
+
+/** The essay-like codes the vault reads as text (apps/core registry TEXT rows): their validated document can be reviewed. */
+const ESSAY_CODES: ReadonlySet<string> = new Set(['MOTIVATION_LETTER', 'SOP', 'CV_RESUME']);
+export const isEssay = (code: string): boolean => ESSAY_CODES.has(code);
+
+/** The ordered timeline of an application (ENG-T7 M-B item 4); a status outside it (swap/closed) shows no step as current. */
+export const TIMELINE: readonly string[] = [
+  'PAID_RESOLVING_REQ',
+  'COLLECTING_DOCS',
+  'READY_TO_SUBMIT',
+  'SUBMITTED',
+  'DECISION_RECEIVED',
+  'HANDED_OVER',
+];
+
+/** The index of the timeline step a status sits on (OPS_REVIEW_REQ sits on the first: the requirements are still being resolved). */
+export function timelineIndex(status: string): number {
+  if (status === 'OPS_REVIEW_REQ') return 0;
+  return TIMELINE.indexOf(status);
+}
+
+/** SHA-256 of the picked file's bytes, lower-case hex (the confirm body); the bytes are read for this and for the upload only. */
+export async function sha256Hex(file: Blob): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}

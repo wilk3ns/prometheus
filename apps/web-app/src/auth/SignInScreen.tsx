@@ -4,6 +4,7 @@ import { useQueryClient } from '@tanstack/preact-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useRef, useState } from 'preact/hooks';
 import { VendorStepError, type OidcProviderName } from '../adapters/types';
+import { holdsCaptured } from '../boot/scrub';
 import { entryIntake, intakeSearch } from '../intake/entry';
 import { ms, t } from '../i18n';
 import { locale } from '../locale';
@@ -18,8 +19,8 @@ type Busy = 'email' | 'code' | null;
 type Text = { readonly title: string; readonly body: string } | null;
 
 /**
- * Where a fresh session goes: the Profile Gate until it is passed; then the intake the landing's entry asked for (`/start`), or the
- * portal (`/sign-in`).
+ * Where a fresh session goes: the Profile Gate until it is passed; then the intake the landing's entry asked for (`/start`), the upload
+ * page of a held Telegram upload link (`/vault/upload#t=`), or the portal (`/sign-in`).
  */
 export function useAfterSignIn(): (tokens: SessionTokens) => void {
   const navigate = useNavigate();
@@ -29,6 +30,8 @@ export function useAfterSignIn(): (tokens: SessionTokens) => void {
     if (!tokens.profile_completed) void navigate({ to: '/welcome', replace: true });
     else if (entryIntake.value !== null)
       void navigate({ to: '/intake', search: intakeSearch(), replace: true });
+    // a Telegram upload link opened while signed out: its token is still held (boot/scrub.ts); its page redeems it
+    else if (holdsCaptured('vaultToken')) void navigate({ to: '/vault/upload', replace: true });
     else void navigate({ to: '/', replace: true });
   };
 }

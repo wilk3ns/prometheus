@@ -151,6 +151,10 @@ const checkoutRoute = createRoute({ getParentRoute: () => portalRoute, path: '/c
 const applicationsRoute = createRoute({ getParentRoute: () => portalRoute, path: '/applications' }).lazy(() =>
   portal().then((m) => m.ApplicationsRoute),
 );
+/** The Telegram upload deep link (`/vault/upload#t=`, T7 M-B4): redeems the held token once, then shows the Applications view. */
+const vaultUploadRoute = createRoute({ getParentRoute: () => portalRoute, path: '/vault/upload' }).lazy(() =>
+  portal().then((m) => m.VaultUploadRoute),
+);
 const referRoute = createRoute({ getParentRoute: () => portalRoute, path: '/refer' }).lazy(() =>
   portal().then((m) => m.ReferRoute),
 );
@@ -171,6 +175,7 @@ export const routeTree = rootRoute.addChildren([
     matchesRoute,
     checkoutRoute,
     applicationsRoute,
+    vaultUploadRoute,
     referRoute,
     profileRoute,
     settingsRoute,

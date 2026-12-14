@@ -10,8 +10,10 @@ import { locale } from '../locale';
 import { NO_ACTIVE } from '../portal/link';
 import { failureText } from '../regulated';
 import { showToast } from '../toast';
+import { profileQuery } from '../data';
 import {
   MATCHES_KEY,
+  hasMatches,
   listMatches,
   quoteCart,
   setShortlisted,
@@ -261,7 +263,14 @@ export function MatchesView() {
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [story, setStory] = useState(false);
 
-  const matches = useQuery({ queryKey: MATCHES_KEY, queryFn: listMatches, retry: false });
+  const profile = useQuery(profileQuery());
+  const intakeDone = hasMatches(profile.data?.status);
+  const matches = useQuery({
+    queryKey: MATCHES_KEY,
+    queryFn: listMatches,
+    retry: false,
+    enabled: intakeDone,
+  });
   const rows = matches.data?.matches ?? [];
   const shortlisted = rows.filter((r) => r.is_shortlisted);
   const cartKey = shortlisted.map((r) => r.program_id).sort();
@@ -318,7 +327,10 @@ export function MatchesView() {
       (tier === 'ALL' || r.fit_tier === tier) &&
       (!scholarshipOnly || [...r.reasons, ...r.action_flags].some((f) => f.code === SCHOLARSHIP)),
   );
-  const notFound = matches.error !== null && failureView(matches.error).code === 'NOT_FOUND';
+  const notFound =
+    // a cached profile from before the intake is re-read on mount: only a fresh answer says "no intake yet"
+    (profile.isSuccess && !profile.isFetching && !intakeDone) ||
+    (matches.error !== null && failureView(matches.error).code === 'NOT_FOUND');
   const tiers: readonly [Tier, string][] = [
     ['ALL', mock['matches.tierAll']],
     ['ELIGIBLE_NOW', mock['matches.tierEligible']],
@@ -367,7 +379,7 @@ export function MatchesView() {
       </header>
       {story && <StoryModal rows={rows} onClose={() => setStory(false)} />}
 
-      {matches.isPending && (
+      {matches.isPending && !notFound && (
         <div class="empty-surface" role="status" data-copy-pending="matches-state">
           <p>{copy.loading}</p>
         </div>

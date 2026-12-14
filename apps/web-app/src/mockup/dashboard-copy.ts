@@ -71,6 +71,8 @@ export const MOCKUP_DASHBOARD_KEYS = [
   'apps.prePayTitle',
   'apps.prePayDesc',
   'apps.goCheckout',
+  'apps.scenarioABtn',
+  'apps.unlockedBadge',
   'refer.kicker',
   'refer.title',
   'refer.sub',
@@ -195,6 +197,8 @@ export const MOCKUP_DASHBOARD: Readonly<Record<UiLocale, Readonly<Record<MockupD
     'apps.prePayDesc':
       'Once you complete checkout, each university in your shortlist unlocks a live DEEP VERIFIED document checklist, legalization order (Apostille / CIMEA / NAWA), and direct official portal walkthrough.',
     'apps.goCheckout': 'Go to Shortlist & Pay',
+    'apps.scenarioABtn': 'Preview Scenario A Policy',
+    'apps.unlockedBadge': 'DEEP VERIFIED · UNLOCKED',
     'refer.kicker': 'APPLICANT CREDIT LEDGER',
     'refer.title': 'Refer & Earn €20 / €25',
     'refer.sub':
@@ -323,6 +327,8 @@ export const MOCKUP_DASHBOARD: Readonly<Record<UiLocale, Readonly<Record<MockupD
     'apps.prePayDesc':
       'Ödəniş tamamlanan kimi seçdiyin hər universitet üçün DEEP VERIFIED sənəd siyahısı, leqallaşdırma ardıcıllığı (Apostil / CIMEA / NAWA) və rəsmi portal təlimatı açılır.',
     'apps.goCheckout': 'Siyahı və Ödənişə keç',
+    'apps.scenarioABtn': 'Ssenari A Qaydasına bax',
+    'apps.unlockedBadge': 'DEEP VERIFIED · AÇILDI',
     'refer.kicker': 'TƏLƏBƏ KREDİT BALANSI',
     'refer.title': 'Dəvət et və €20 / €25 qazan',
     'refer.sub':
@@ -451,6 +457,8 @@ export const MOCKUP_DASHBOARD: Readonly<Record<UiLocale, Readonly<Record<MockupD
     'apps.prePayDesc':
       'Сразу после оплаты каждый выбранный вуз откроет проверенный список документов (DEEP VERIFIED), порядок легализации (Апостиль / CIMEA / NAWA) и инструкцию по официальному порталу.',
     'apps.goCheckout': 'Перейти к Выбору и Оплате',
+    'apps.scenarioABtn': 'Политика Сценария A',
+    'apps.unlockedBadge': 'DEEP VERIFIED · ОТКРЫТО',
     'refer.kicker': 'БОНУСНЫЙ БАЛАНС АБИТУРИЕНТА',
     'refer.title': 'Пригласи и получи €20 / €25',
     'refer.sub':

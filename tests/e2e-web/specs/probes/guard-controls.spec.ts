@@ -119,6 +119,37 @@ test.describe('auto-guard controls', () => {
     await page.waitForTimeout(100);
   });
 
+  // T7 M-B4: a declared connect-src refusal (the local edge has no upload origin) is consumed, console line included ...
+  test('accepts exactly the declared CSP refusal (no false positive)', async ({
+    page,
+    expectCspViolation,
+  }) => {
+    expectCspViolation('connect-src', /^http:\/\/127\.0\.0\.1:9\/upload/);
+    await page.goto(url(PORT.app));
+    await page.evaluate(async () => {
+      await fetch('http://127.0.0.1:9/upload', { method: 'PUT' }).catch(() => undefined);
+    });
+    await page.waitForTimeout(100);
+  });
+
+  // ... an undeclared one still fails, and so does a declaration the page never produced
+  test('fails on a CSP refusal other than the declared one', async ({ page, expectCspViolation }) => {
+    test.fail();
+    expectCspViolation('connect-src', /^http:\/\/127\.0\.0\.1:9\/upload/);
+    await page.goto(url(PORT.app));
+    await page.evaluate(async () => {
+      await fetch('http://127.0.0.1:9/upload', { method: 'PUT' }).catch(() => undefined);
+      await fetch('http://127.0.0.1:9/elsewhere').catch(() => undefined);
+    });
+    await page.waitForTimeout(100);
+  });
+
+  test('fails on a declared CSP refusal that never happened', async ({ page, expectCspViolation }) => {
+    test.fail();
+    expectCspViolation('connect-src', /^http:\/\/127\.0\.0\.1:9\/upload/);
+    await page.goto(url(PORT.app));
+  });
+
   test('fails on a CSP violation', async ({ page }) => {
     test.fail();
     await page.goto(url(PORT.app));

@@ -25,6 +25,13 @@ interface Guard {
    * With `target` (R3a NIT) only a failure of that resource matches, so an unrelated same-status failure is still a problem.
    */
   readonly expectHttpError: (status: number, target?: HttpErrorTarget) => void;
+  /**
+   * Declares ONE expected CSP refusal of the test's own scenario (T7 M-B4: the local edge's app. CSP has no presigned-upload origin, so
+   * the browser's PUT to the object store is refused at the boundary — the production matrix carries that origin, the local one cannot).
+   * `directive` is the effective directive (`connect-src`), `blocked` matches the blocked URL. Consumed once (its console line with it);
+   * an unused declaration fails. Every other violation still fails the test.
+   */
+  readonly expectCspViolation: (directive: string, blocked: RegExp) => void;
 }
 
 interface GuardOptions {
@@ -125,7 +132,25 @@ export function watchRequests(
 
 const HTTP_ERROR = /^Failed to load resource: the server responded with a status of (\d{3})\b/;
 
-export const test = base.extend<Guard & GuardOptions & { readonly expectedHttpErrors: ExpectedHttpError[] }>({
+interface ExpectedCspViolation {
+  readonly directive: string;
+  readonly blocked: RegExp;
+}
+
+/** Chromium's console lines for a connect-src refusal (the wording differs between the CSP report and the API that was refused). */
+const CSP_CONSOLE: readonly RegExp[] = [
+  /^Connecting to '([^']+)' violates the following Content Security Policy directive: "connect-src /,
+  /^Refused to connect to '([^']+)' because it violates the following Content Security Policy directive: "connect-src /,
+  /^Fetch API cannot load (\S+)\. Refused to connect because it violates the document's Content Security Policy\.$/,
+];
+
+export const test = base.extend<
+  Guard &
+    GuardOptions & {
+      readonly expectedHttpErrors: ExpectedHttpError[];
+      readonly expectedCspViolations: ExpectedCspViolation[];
+    }
+>({
   vendorProfile: ['none', { option: true }],
   appSession: [null, { option: true }],
   // eslint-disable-next-line no-empty-pattern
@@ -137,10 +162,28 @@ export const test = base.extend<Guard & GuardOptions & { readonly expectedHttpEr
       expectedHttpErrors.push({ status, target });
     });
   },
-  page: async ({ page, expectedHttpErrors, vendorProfile, appSession }, use) => {
+  // eslint-disable-next-line no-empty-pattern
+  expectedCspViolations: async ({}, use) => {
+    await use([]);
+  },
+  expectCspViolation: async ({ expectedCspViolations }, use) => {
+    await use((directive, blocked) => {
+      expectedCspViolations.push({ directive, blocked });
+    });
+  },
+  page: async ({ page, expectedHttpErrors, expectedCspViolations, vendorProfile, appSession }, use) => {
     const problems: string[] = [];
+    const declaredCsp = (line: string): boolean => {
+      const url = CSP_CONSOLE.map((pattern) => pattern.exec(line)?.[1]).find((u) => u !== undefined);
+      return (
+        url !== undefined &&
+        expectedCspViolations.some((e) => e.directive === 'connect-src' && e.blocked.test(url))
+      );
+    };
     page.on('console', (message) => {
       if (message.type() !== 'error') return;
+      // the console line of a declared CSP refusal (the violation itself is matched, and consumed, below)
+      if (declaredCsp(message.text())) return;
       const status = Number(HTTP_ERROR.exec(message.text())?.[1]);
       const resource = message.location().url;
       const at = expectedHttpErrors.findIndex(
@@ -162,7 +205,7 @@ export const test = base.extend<Guard & GuardOptions & { readonly expectedHttpEr
     await page.addInitScript(() => {
       window.__cspViolations = [];
       document.addEventListener('securitypolicyviolation', (event) => {
-        window.__cspViolations?.push(`${event.violatedDirective} ${event.blockedURI || 'inline'}`);
+        window.__cspViolations?.push(`${event.effectiveDirective} ${event.blockedURI || 'inline'}`);
       });
     });
 
@@ -172,7 +215,20 @@ export const test = base.extend<Guard & GuardOptions & { readonly expectedHttpEr
 
     if (page.url() !== 'about:blank' && !page.isClosed()) {
       const csp = await page.evaluate(() => window.__cspViolations ?? []);
-      problems.push(...csp.map((v) => `CSP violation: ${v}`));
+      const refused: RegExp[] = [];
+      for (const violation of csp) {
+        const [directive = '', blocked = ''] = violation.split(' ');
+        const at = expectedCspViolations.findIndex(
+          (e) => e.directive === directive && e.blocked.test(blocked),
+        );
+        if (at === -1) problems.push(`CSP violation: ${violation}`);
+        else refused.push(...expectedCspViolations.splice(at, 1).map((e) => e.blocked));
+      }
+      // the request event of a declared, observed refusal: the browser refused it (the violation above proves it), it never left
+      for (let i = problems.length - 1; i >= 0; i -= 1) {
+        const url = /^off-origin request: (\S+)$/.exec(problems[i] ?? '')?.[1];
+        if (url !== undefined && refused.some((pattern) => pattern.test(url))) problems.splice(i, 1);
+      }
       // NIT-A: every origin the test committed a document on is read back, not only the last one
       const visited = requests.visitedOrigins();
       const state = await unloadAndReadClientState(page, reported, visited);
@@ -199,6 +255,7 @@ export const test = base.extend<Guard & GuardOptions & { readonly expectedHttpEr
     }
     expect(problems, 'guarded page events').toEqual([]);
     expect(expectedHttpErrors, 'declared HTTP errors the page never produced').toEqual([]);
+    expect(expectedCspViolations, 'declared CSP refusals the page never produced').toEqual([]);
   },
   // Playwright requires an object pattern for the fixture argument, even when the fixture depends on nothing
   // eslint-disable-next-line no-empty-pattern

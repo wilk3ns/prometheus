@@ -1,0 +1,350 @@
+// ENG-T7 M-B4: Stage 4 Applications (`/applications`, port of vault mockup/dashboard.html #viewApplications) and the Telegram upload deep
+// link (`/vault/upload#t=`) through the REAL local stack: the Caddy edge serving the local-adapter build of apps/web-app, and a real
+// apps/core on a scratch database. Each test seeds its own student with PAID applications through the real surfaces only
+// (support/apps-seed.ts: e-mail OTP, Profile Gate, signed voice post-call, /cart/quote, a self-paid /orders with the COPY-U1 waivers, the
+// stripe-fake + signed webhook), then signs in in the browser by the Mailpit code.
+//   - workspace, az/ru/en x 390/768/1440: a resolved application (timeline, phase groups, COPY-U1 in-person health line, live checklist
+//     states) next to one still resolving (its studio waiting state, polled); axe, no overflow, no Ember, under the auto-guard (zero storage,
+//     only the session cookie, nothing off-origin, no undeclared CSP report);
+//   - keyboard-only upload: Tab to a row's picker, Enter opens the chooser; a wrong type is refused client-side with the COPY-U1 text and
+//     nothing is sent; a synthetic PDF takes the real `POST /documents/upload-url` (201, slot / size / mime asserted); the PUT to the
+//     presigned object-store URL is refused by the LOCAL edge CSP (its app. matrix has no upload origin: declared, the builder flag), the
+//     row says so and offers Retry (keyboard);
+//   - `#t=` deep link: the fragment is gone from the address bar on load, the token is redeemed exactly once with the real route (an unknown
+//     token -> NOT_FOUND -> the studio notice), a signed-out entry keeps the token through the e-mail sign-in and lands on its page;
+//   - mockup comparison (1440 / 390): bands, pixel diff and interaction parity of the Applications view, kept as app-applications-* pairs.
+//   needs: the playwright.journey.config.ts header stack, plus INFRA_PROFILE=local PG_DATABASE=<scratch> CORE_HTTP_PORT=<core> and
+//   PROMETHEUS_VAULT_DIR (the seed's catalogue fixtures and the mockup).
+import type { Page } from '@playwright/test';
+import { copyString } from '@prometheus/copy/strings';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { seedPaidStudent, type AppsLocale } from '../../support/apps-seed.ts';
+import { HOST, originUrl } from '../../support/edge.ts';
+import { expect, test } from '../../support/guard.ts';
+import { countPrimaryCtasPerViewport, overflowX } from '../../support/layout.ts';
+import {
+  KEEP,
+  OUT,
+  keep,
+  mockupPage,
+  pixelDiff,
+  serveMockup,
+  settle,
+  unionBox,
+} from '../../support/mockup-compare.ts';
+
+const LOCALES: readonly AppsLocale[] = ['az', 'ru', 'en'];
+const WIDTHS = [390, 768, 1440] as const;
+const MAILPIT = process.env['MAILPIT_HTTP_URL'] ?? 'http://localhost:8025';
+const VAULT = process.env['PROMETHEUS_VAULT_DIR'];
+const HERE = import.meta.dirname;
+const ROOT = join(HERE, '../../../..');
+const FONT_ASSETS = join(ROOT, 'apps/web-public/dist/client/_astro');
+const SHOTS = 'test-results/applications-journey';
+/** The local object store the presigned URLs name (scripts/env.mjs S3_ENDPOINT); never reached from the browser here. */
+const BLOB = /^http:\/\/localhost:9000\//;
+
+test.use({ appSession: HOST.app });
+test.beforeEach(async ({ context }) => {
+  const octet = (): string => String(1 + Math.floor(Math.random() * 254));
+  await context.setExtraHTTPHeaders({
+    'cf-connecting-ip': `10.${octet()}.${octet()}.${octet()}`,
+    'x-test-ip-country': 'AZ',
+  });
+});
+
+const app = (path: string): string => originUrl('app', path);
+
+async function otpFor(email: string, after: number): Promise<string> {
+  for (let i = 0; i < 100; i += 1) {
+    const found = (await (
+      await fetch(`${MAILPIT}/api/v1/search?query=${encodeURIComponent(`to:"${email}"`)}`)
+    ).json()) as { messages: { Subject: string; Created: string }[] };
+    const otp = found.messages
+      .filter((m) => Date.parse(m.Created) >= after)
+      .map((m) => /(\d{6})/.exec(m.Subject)?.[1])
+      .find((x) => x !== undefined);
+    if (otp !== undefined) return otp;
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  throw new Error(`no sign-in code for ${email} in Mailpit`);
+}
+
+/** The e-mail code sign-in on the page the browser is on (the sign-in screen), ending wherever the app sends the session. */
+async function codeSignIn(page: Page, email: string): Promise<void> {
+  const after = Date.now() - 1000;
+  await page.locator('#signInEmail').fill(email);
+  await page.locator('.pm-email-form button[type="submit"]').click();
+  await expect(page.locator('#signInCode')).toBeVisible();
+  await page.locator('#signInCode').fill(await otpFor(email, after));
+  await page.locator('.pm-email-form button[type="submit"]').click();
+}
+
+async function signIn(page: Page, email: string, locale: AppsLocale): Promise<void> {
+  await page.goto(app(`/sign-in?lang=${locale}`));
+  await codeSignIn(page, email);
+  await expect(page.locator('#viewMatches, #viewApplications').first()).toBeVisible({ timeout: 15_000 });
+  const narrow = (page.viewportSize()?.width ?? 1440) <= 820;
+  if (narrow) await page.locator('.mobile-topbar .icon-btn-dark').click();
+  await page.locator(`.rail-lang-btn[lang="${locale}"]`).click();
+  if (narrow) await page.keyboard.press('Escape');
+  await expect(page.locator('html')).toHaveAttribute('lang', locale);
+}
+
+async function openApplications(page: Page): Promise<void> {
+  const narrow = (page.viewportSize()?.width ?? 1440) <= 820;
+  if (narrow) await page.locator('.mobile-topbar .icon-btn-dark').click();
+  await page.locator('a.nav-item[href="/applications"]').click();
+  if (narrow) await page.keyboard.press('Escape');
+  await expect(page).toHaveURL(app('/applications'));
+  await expect(page.locator('.app-unlocked-card').first()).toBeVisible({ timeout: 15_000 });
+}
+
+async function expectLayout(page: Page): Promise<void> {
+  await page.evaluate(() => document.fonts.ready);
+  expect(await overflowX(page), 'horizontal overflow').toBeLessThanOrEqual(0);
+  const perViewport = await countPrimaryCtasPerViewport(page);
+  expect(
+    Math.max(0, ...perViewport),
+    `Ember CTAs per viewport ${JSON.stringify(perViewport)}`,
+  ).toBeLessThanOrEqual(1);
+}
+
+/** Presses Tab until `selector` has focus (keyboard reachability in document order). */
+async function tabTo(page: Page, selector: string, limit = 160): Promise<void> {
+  for (let i = 0; i < limit; i += 1) {
+    if (await page.locator(selector).evaluate((el) => el === document.activeElement)) return;
+    await page.keyboard.press('Tab');
+  }
+  throw new Error(`${selector} not reachable with Tab`);
+}
+
+/** A tiny synthetic PDF (no real document, no personal data). */
+const SYNTHETIC_PDF = Buffer.from(
+  '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[]/Count 0>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n',
+);
+
+for (const locale of LOCALES) {
+  for (const width of WIDTHS) {
+    test(`workspace ${locale} @ ${String(width)}: timeline, phases, COPY-U1 health line, resolving card, keyboard upload to the boundary`, async ({
+      page,
+      axe,
+      expectCspViolation,
+    }) => {
+      test.setTimeout(180_000);
+      await page.setViewportSize({ width, height: 900 });
+      const student = await seedPaidStudent({ locale, programs: 2, resolved: 1 });
+      const resolved = student.applications.find((a) => a['status'] === 'COLLECTING_DOCS');
+      expect(resolved, 'one application resolved by WF-02').toBeDefined();
+      await signIn(page, student.email, locale);
+      await openApplications(page);
+
+      const card = page.locator(`#app-${String(resolved?.['id'])}`);
+      await expect(card.locator('.mono-tag-emerald').first()).toBeVisible();
+      await expect(card.locator('.app-timeline li[aria-current="step"]')).toHaveCount(1);
+      // every server line is a row; health data presented on arrival says so in COPY-U1 words and offers no upload
+      const lines = resolved?.['checklist'] as readonly { requirement_code: string }[];
+      await expect(card.locator('li.app-check-item')).toHaveCount(lines.length);
+      if (lines.some((l) => l.requirement_code === 'OCCUPATIONAL_MEDICAL_EXAM'))
+        await expect(card).toContainText(copyString(locale, 'vault.health.on_arrival_no_upload'));
+      // the second program is still being resolved: its waiting state, no checklist
+      const waiting = page
+        .locator('.app-unlocked-card')
+        .filter({ has: page.locator('.app-status-note .app-spinner') });
+      if (student.applications.some((a) => a['status'] === 'PAID_RESOLVING_REQ'))
+        await expect(waiting).toHaveCount(1);
+      await expect(page.locator('#viewApplications')).not.toContainText(/whatsapp|co-?pilot|auto-?fill/i);
+      await expectLayout(page);
+      await axe(page);
+      await page.screenshot({ path: `${SHOTS}/workspace-${locale}-${String(width)}.png`, fullPage: true });
+
+      // keyboard only: the PASSPORT row's picker
+      const row = card
+        .locator('li.app-check-item')
+        .filter({ has: page.locator('button[id$="-pick"]') })
+        .first();
+      const pickId = await row.locator('button[id$="-pick"]').getAttribute('id');
+      await tabTo(page, `#${pickId ?? ''}`);
+      let chooser = page.waitForEvent('filechooser');
+      await page.keyboard.press('Enter');
+      await (
+        await chooser
+      ).setFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('synthetic') });
+      await expect(row.locator('.app-issue')).toContainText(
+        copyString(locale, 'doc.issue.invalid_format_or_corrupt'),
+      );
+
+      // a synthetic PDF: the real upload-url, then the PUT refused at the LOCAL edge's CSP (declared: no upload origin in its matrix)
+      expectCspViolation('connect-src', BLOB);
+      const slotted = page.waitForResponse(
+        (r) => new URL(r.url()).pathname === '/api/v1/documents/upload-url',
+      );
+      chooser = page.waitForEvent('filechooser');
+      await page.locator(`#${pickId ?? ''}`).focus();
+      await page.keyboard.press('Enter');
+      await (
+        await chooser
+      ).setFiles({ name: 'scan.pdf', mimeType: 'application/pdf', buffer: SYNTHETIC_PDF });
+      const answer = await slotted;
+      expect(answer.status()).toBe(201);
+      const sent = JSON.parse(answer.request().postData() ?? '{}') as Record<string, unknown>;
+      expect(sent['size_bytes']).toBe(SYNTHETIC_PDF.length);
+      expect(sent['mime']).toBe('application/pdf');
+      expect(JSON.stringify(Object.keys(sent).sort())).toBe('["mime","size_bytes","slot_group_id"]');
+      const slot = (await answer.json()) as { upload_url: string; method: string };
+      expect(slot.method).toBe('PUT');
+      expect(slot.upload_url).toMatch(BLOB);
+      await expect(row.locator('.app-issue.is-crimson')).toBeVisible({ timeout: 15_000 });
+      await expect(row.locator('.app-issue .text-action-btn')).toBeVisible();
+      await page.screenshot({ path: `${SHOTS}/upload-boundary-${locale}-${String(width)}.png` });
+    });
+  }
+}
+
+test('#t= deep link: scrubbed on load, redeemed once with the real route, the notice; signed out keeps it through sign-in', async ({
+  page,
+  axe,
+  expectHttpError,
+}) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const student = await seedPaidStudent({ locale: 'en', programs: 2, resolved: 1 });
+  // a well-formed token that is not this student's (minting a real one needs a linked Telegram chat): the server answers NOT_FOUND,
+  // uniformly, so a token cannot be probed (msg/app/upload-links.ts)
+  const token = 'Q'.repeat(43);
+  const redeems: string[] = [];
+  const leaked: string[] = [];
+  page.on('request', (r) => {
+    if (new URL(r.url()).pathname === '/api/v1/vault/upload-links/redeem') redeems.push(r.postData() ?? '');
+    // the fragment never travels in a URL or a header (the page load itself carries no fragment on the wire)
+    else if (r.url().includes(token) || Object.values(r.headers()).some((v) => v.includes(token)))
+      leaked.push(r.url());
+  });
+  expectHttpError(404, '/api/v1/vault/upload-links/redeem');
+  // signed out: the guard sends the page to sign-in; the token stays held in memory only
+  await page.goto(app(`/vault/upload#t=${token}`));
+  await expect(page.locator('#signInEmail')).toBeVisible({ timeout: 15_000 });
+  expect(new URL(page.url()).hash).toBe('');
+  await codeSignIn(page, student.email);
+  await expect(page).toHaveURL(app('/applications'), { timeout: 15_000 });
+  const notice = page.locator('#vaultLinkNotice');
+  await expect(notice).toBeVisible();
+  await expect(notice).toBeFocused();
+  await expect(page.locator('.app-unlocked-card').first()).toBeVisible();
+  expect(redeems).toEqual([JSON.stringify({ token })]);
+  expect(leaked).toEqual([]);
+  await axe(page);
+  // a second visit of the page redeems nothing (single hand-over)
+  await page.locator('a.nav-item[href="/"]').click();
+  await page.locator('a.nav-item[href="/applications"]').click();
+  await expect(page.locator('.app-unlocked-card').first()).toBeVisible();
+  await expect(notice).toHaveCount(0);
+  expect(redeems).toHaveLength(1);
+});
+
+const MOCKUP_AVAILABLE = VAULT !== undefined && existsSync(join(VAULT, 'mockup', 'dashboard.html'));
+const MOCKUP_PORT = 7198;
+const BANDS = [
+  ['view-header', '#viewApplications .view-header'],
+  ['card', '#viewApplications .app-unlocked-card'],
+  ['card-head', '#viewApplications .app-unlocked-card .card-section-head'],
+  ['first-row', '#viewApplications .apps-checklist-ul li'],
+] as const;
+
+async function bands(page: Page, list: readonly (readonly [string, string])[]) {
+  const out: Record<string, { y: number; height: number } | null> = {};
+  for (const [name, selector] of list) {
+    const box = await unionBox(page, [selector]);
+    out[name] = box === null ? null : { y: Math.round(box.y), height: Math.round(box.height) };
+  }
+  return out;
+}
+
+test.describe('applications vs founder mockup', () => {
+  test.skip(!MOCKUP_AVAILABLE, 'needs PROMETHEUS_VAULT_DIR (the vault holds mockup/)');
+  let server: Awaited<ReturnType<typeof serveMockup>> | undefined;
+  test.beforeAll(async () => {
+    mkdirSync(OUT, { recursive: true });
+    server = await serveMockup(MOCKUP_PORT, FONT_ASSETS, [
+      ['/mockup/', join(VAULT ?? '', 'mockup')],
+      ['/brand/', join(VAULT ?? '', 'brand')],
+    ]);
+  });
+  test.afterAll(async () => {
+    await new Promise<void>((done) => (server ? server.close(() => done()) : done()));
+  });
+
+  for (const width of [1440, 390] as const) {
+    test(`applications @ ${String(width)}: bands, pixel diff, card + row grammar`, async ({
+      page,
+      browser,
+    }) => {
+      test.setTimeout(180_000);
+      await page.setViewportSize({ width, height: 900 });
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      const student = await seedPaidStudent({ locale: 'en', programs: 2, resolved: 1 });
+      await signIn(page, student.email, 'en');
+      await openApplications(page);
+      await settle(page);
+
+      // the mockup: its own sample checkout (two boxes ticked, Pay) unlocks its Applications cards
+      const mock = await mockupPage(browser, width, `http://127.0.0.1:${String(MOCKUP_PORT)}/__fonts.css`);
+      await mock.emulateMedia({ reducedMotion: 'reduce' });
+      // the mockup's sample profile is under 18 by default; the seeded student is an adult (the mockup's own `?minor=0` switch)
+      await mock.goto(`http://127.0.0.1:${String(MOCKUP_PORT)}/mockup/dashboard.html?minor=0`);
+      const tap = (id: string) => mock.evaluate((target) => document.getElementById(target)?.click(), id);
+      await tap('navCheckout');
+      await tap('consentTerms');
+      await tap('consentWaiver');
+      await tap('paySecurelyBtn');
+      await expect(mock.locator('#orderPaidPanel')).toBeVisible();
+      await tap('navApplications');
+      await expect(mock.locator('#viewApplications .app-unlocked-card').first()).toBeVisible();
+      await settle(mock);
+
+      const summary: Record<string, unknown> = { width };
+      summary['build'] = await bands(page, BANDS);
+      summary['mockup'] = await bands(mock, BANDS);
+      const files = {
+        build: `app-applications-view-${String(width)}-build.png`,
+        mockup: `app-applications-view-${String(width)}-mockup.png`,
+      };
+      const [a, b] = [
+        await page.screenshot({ path: join(OUT, files.build) }),
+        await mock.screenshot({ path: join(OUT, files.mockup) }),
+      ];
+      summary['diff-view'] = await pixelDiff(browser, a, b);
+      keep('app', files.build, files.mockup);
+
+      // interaction parity: the same grammar in both — card head (name + sub + emerald badge), numbered rows with a mono tag
+      const grammar = async (p: Page) =>
+        p.evaluate(() => {
+          const card = document.querySelector('#viewApplications .app-unlocked-card');
+          const row = card?.querySelector('.apps-checklist-ul li');
+          return {
+            headStrong: card?.querySelector('.card-section-head strong') !== null,
+            sub: card?.querySelector('.card-section-head .match-uni-sub') !== null,
+            badge: card?.querySelector('.card-section-head .mono-tag-emerald') !== null,
+            rowNumbered: /^1\. /.test(row?.textContent?.trim() ?? ''),
+            rowTag: row?.querySelector('[class^="mono-tag-"]') !== null,
+          };
+        });
+      summary['grammar'] = { build: await grammar(page), mockup: await grammar(mock) };
+      const file = `app-applications-${String(width)}-summary.json`;
+      writeFileSync(join(OUT, file), `${JSON.stringify(summary, null, 2)}\n`);
+      keep('app', file);
+      mkdirSync(KEEP, { recursive: true });
+      await mock.context().close();
+
+      const g = summary['grammar'] as { build: unknown; mockup: unknown };
+      expect(g.build).toEqual(g.mockup);
+      const build = summary['build'] as Record<string, { height: number } | null>;
+      const mockup = summary['mockup'] as Record<string, { height: number } | null>;
+      for (const band of ['view-header', 'card', 'card-head', 'first-row'])
+        expect(build[band] === null, `${band} presence`).toBe(mockup[band] === null);
+      // the view header carries the same slots (kicker, title, the Scenario A button): same height
+      expect(build['view-header']?.height).toBe(mockup['view-header']?.height);
+    });
+  }
+});

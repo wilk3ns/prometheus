@@ -12,7 +12,14 @@ import { PAY_ORIGIN, SITE_ORIGIN } from '../config';
 import { profileQuery } from '../data';
 import { m } from '../i18n';
 import { locale } from '../locale';
-import { MATCHES_KEY, listMatches, setShortlisted, type MatchList, type MatchRow } from '../matches/api';
+import {
+  MATCHES_KEY,
+  hasMatches,
+  listMatches,
+  setShortlisted,
+  type MatchList,
+  type MatchRow,
+} from '../matches/api';
 import { MATCHES_COPY } from '../matches/copy';
 import { eur } from '../matches/format';
 import { NO_ACTIVE } from '../portal/link';
@@ -174,8 +181,13 @@ export function CheckoutView() {
     trackCheckoutStarted();
   };
 
-  const matches = useQuery({ queryKey: MATCHES_KEY, queryFn: listMatches, retry: false });
   const profile = useQuery(profileQuery());
+  const matches = useQuery({
+    queryKey: MATCHES_KEY,
+    queryFn: listMatches,
+    retry: false,
+    enabled: hasMatches(profile.data?.status),
+  });
   const rows = matches.data?.matches ?? [];
   const shortlisted = rows.filter((r) => r.is_shortlisted);
   const cartKey = shortlisted.map((r) => r.program_id).sort();
@@ -253,12 +265,14 @@ export function CheckoutView() {
       </section>
     );
 
-  const empty = matches.isSuccess && shortlisted.length === 0;
+  const noIntake = profile.isSuccess && !profile.isFetching && !hasMatches(profile.data.status);
+  const empty = (matches.isSuccess && shortlisted.length === 0) || noIntake;
+  const loadingMatches = matches.isPending && !noIntake;
   return (
     <section class="view-pane view-checkout" id="viewCheckout" aria-labelledby="viewCheckoutTitle">
       {header}
 
-      {(matches.isPending || (shortlisted.length > 0 && quote.isPending)) && (
+      {(loadingMatches || (shortlisted.length > 0 && quote.isPending)) && (
         <div class="empty-surface" role="status" data-copy-pending="checkout-state">
           <p>{copy.loading}</p>
         </div>

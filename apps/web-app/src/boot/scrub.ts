@@ -57,3 +57,8 @@ export function takeCaptured(key: keyof Captured): string | null {
   held[key] = null;
   return value;
 }
+
+/** Whether a capability is still held (it is not handed over): the sign-in screen routes a held `#t=` back to its upload page. */
+export function holdsCaptured(key: keyof Captured): boolean {
+  return held[key] !== null;
+}

@@ -37,7 +37,7 @@ const NAMES = [
  * Email OTP sign-in (Mailpit), as smoke-kit's `signIn`, from a fresh client IP each time: core reads `cf-connecting-ip` in this stack, and
  * one shared bucket would hit the sign-up rate limit after a dozen journeys.
  */
-async function signIn(email: string): Promise<Student> {
+export async function signIn(email: string): Promise<Student> {
   const octet = (): string => String(1 + Math.floor(Math.random() * 254));
   const ip = `10.${octet()}.${octet()}.${octet()}`;
   const headers = { 'cf-connecting-ip': ip };

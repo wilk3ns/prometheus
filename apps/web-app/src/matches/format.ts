@@ -21,12 +21,31 @@ export function initials(name: string): string {
   return `${(parts[0] ?? '').charAt(0)}${(parts[parts.length - 1] ?? '').charAt(0)}`.toUpperCase();
 }
 
+/** Azerbaijani month names (lower case, as written mid-sentence): Chromium's ICU has no az month data and prints "2027 M07 15". */
+const AZ_MONTHS = [
+  'yanvar',
+  'fevral',
+  'mart',
+  'aprel',
+  'may',
+  'iyun',
+  'iyul',
+  'avqust',
+  'sentyabr',
+  'oktyabr',
+  'noyabr',
+  'dekabr',
+] as const;
+
 /** An instant as a calendar date in UTC (the server's deadlines are UTC instants; the wiki stores no university time zone). */
 export function longDate(locale: UiLocale, iso: string): string {
+  const at = new Date(iso);
+  if (locale === 'az')
+    return `${String(at.getUTCDate())} ${AZ_MONTHS[at.getUTCMonth()] ?? ''} ${String(at.getUTCFullYear())}`;
   return new Intl.DateTimeFormat(locale, {
     day: 'numeric',
     month: 'long',
     year: 'numeric',
     timeZone: 'UTC',
-  }).format(new Date(iso));
+  }).format(at);
 }
