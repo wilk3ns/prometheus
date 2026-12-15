@@ -5,6 +5,7 @@
 //   node --import tsx support/scratch-db.ts <database> pause-deletion <journey e-mail address>
 // T7 M-B5 M-34: `ready-to-submit <application id>` puts a journey student's application at Stage 6 (READY_TO_SUBMIT) the way apps/core's
 // smoke-t6 s3.5 does; the pack, the confirmation and the mark-submitted then run through the real student routes.
+// G5 smoke: `ops-review <application id>` puts a journey student's application in OPS_REVIEW_REQ, where ops is offered the re-resolve.
 import { createRequire } from 'node:module';
 import { adminUrl, applyLocalDefaults } from '../../../scripts/env.mjs';
 
@@ -17,11 +18,11 @@ if (
   subject === undefined ||
   !(
     (action === 'pause-deletion' && /^journey\.[a-z0-9.-]+@example\.test$/.test(subject)) ||
-    (action === 'ready-to-submit' && UUID.test(subject))
+    ((action === 'ready-to-submit' || action === 'ops-review') && UUID.test(subject))
   )
 )
   throw new Error(
-    'usage: scratch-db.ts <prometheus_<scratch>_it> pause-deletion <journey.*@example.test> | ready-to-submit <application id> (scratch databases only)',
+    'usage: scratch-db.ts <prometheus_<scratch>_it> pause-deletion <journey.*@example.test> | ready-to-submit <application id> | ops-review <application id> (scratch databases only)',
   );
 
 applyLocalDefaults();
@@ -42,6 +43,15 @@ try {
     );
     if (result.rowCount !== 1) throw new Error(`no applicant for ${subject}`);
     console.log('paused');
+  } else if (action === 'ops-review') {
+    // G5 smoke (ops re-resolve): one journey application in OPS_REVIEW_REQ, the state in which ops is offered the re-resolve (as a stuck
+    // resolution leaves it); only for an application of a journey-seeded student
+    const res = await client.query(
+      "UPDATE apps.application SET status = 'OPS_REVIEW_REQ' WHERE id = $1 AND applicant_id IN (SELECT id FROM identity.applicant WHERE personal_email LIKE 'apps.%@example.test')",
+      [subject],
+    );
+    if (res.rowCount !== 1) throw new Error(`no journey application ${subject}`);
+    console.log('ops-review');
   } else {
     // M-B5 M-34 (the seeding apps/core's smoke-t6 s3.5 uses): every mandatory SUBMISSION line VALIDATED, the application READY_TO_SUBMIT; only
     // for an application of a journey-seeded student (support/apps-seed.ts addresses), so nothing else on the scratch database is touched

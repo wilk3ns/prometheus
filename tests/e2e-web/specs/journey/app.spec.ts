@@ -354,6 +354,15 @@ test('landing price slots come from GET /public/price-quote through the apex edg
   expect(await page.locator('body').innerText()).not.toMatch(/\b\d+\s*(seats?|places?|spots?|мест|yer)\b/i);
 });
 
+test('G5: /api/v1/admin/* is unreachable off ops. (404 on the apex, app. and pay. origins of the real edge)', async ({
+  page,
+}) => {
+  for (const origin of ['public', 'app', 'pay'] as const) {
+    const answer = await page.request.get(originUrl(origin, '/api/v1/admin/me'));
+    expect(answer.status(), origin).toBe(404);
+  }
+});
+
 test('fresh database (the Founding Beta seats unsold): the landing shows the Founding Beta catalogue figures and wording', async ({
   page,
 }) => {

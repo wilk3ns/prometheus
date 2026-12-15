@@ -10,6 +10,7 @@
 //   per role: Student Support masked only (no reveal), Wiki Editor and Finance refused M3/M5 by the page and by the server.
 //   needs: the playwright.journey.config.ts header stack for ops-journey PLUS a public core on the same scratch database
 //   (CORE_HTTP_PORT, PG_DATABASE, INFRA_PROFILE=local, `pnpm e2e:seed` done) and PROMETHEUS_VAULT_DIR.
+import { execFileSync } from 'node:child_process';
 import { seedPaidStudent, type PaidStudent } from '../../support/apps-seed.ts';
 import { HOST } from '../../support/edge.ts';
 import { expect, test } from '../../support/guard.ts';
@@ -328,4 +329,47 @@ test('M-15 a second Escape while a request is in flight keeps the dialog: Confir
   await expect(send).toBeHidden();
   expect(replyNet.keys[1]).toBe(replyNet.keys[0]);
   await expect(page.getByTestId('thread')).toContainText('Journey reply after the second Escape.');
+});
+
+test('G5 ops re-resolve: an application in OPS_REVIEW_REQ is re-resolved from the 360 (a note code, confirmed; the server answers it back to PAID_RESOLVING_REQ, audit-logged)', async ({
+  page,
+  axe,
+  expectHttpError,
+}) => {
+  const target = student.applications.at(-1)?.['id'];
+  expect(typeof target).toBe('string');
+  // the state a stuck requirement resolution leaves (scratch database, journey student only: support/scratch-db.ts ops-review)
+  execFileSync(
+    process.execPath,
+    [
+      '--import',
+      'tsx',
+      'support/scratch-db.ts',
+      process.env['JOURNEY_PG_DATABASE'] ?? '',
+      'ops-review',
+      String(target),
+    ],
+    { stdio: 'pipe' },
+  );
+  await addAuthenticator(page);
+  await enrolAdmin(page, 'OPS_MANAGER', 'reresolve');
+  await signIn(page, expectHttpError);
+  await page.goto(ops(`/m3/${student.applicantId}`));
+  await page.getByRole('button', { name: 'Applications', exact: true }).click();
+  // the row of the application in review: the only one offered "Close as ineligible…"
+  const row = page
+    .locator('div, td, li')
+    .filter({ has: page.getByRole('button', { name: 'Close as ineligible…' }) })
+    .last();
+  await row.getByRole('button', { name: 'Re-resolve requirements…' }).click();
+  const modal = page.getByRole('dialog', { name: 'Re-resolve the requirements' });
+  await page.getByLabel('NOTE CODE').selectOption('OTHER_SEE_TICKET');
+  await axe(page);
+  const answered = page.waitForResponse(
+    (r) => r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith('/re-resolve'),
+  );
+  await modal.getByRole('button', { name: 'Re-resolve →' }).click();
+  expect((await answered).status()).toBe(200);
+  await expect(modal).toBeHidden();
+  await expect(page.locator('.toast-item').last()).toContainText('is now PAID_RESOLVING_REQ');
 });
