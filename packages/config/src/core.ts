@@ -121,7 +121,7 @@ const CoreEnv = z.object({
   AZ_VAT_REGIME: z.enum(['PRE_STS_BETA', 'POST_STS_INCLUSIVE']).default('PRE_STS_BETA'),
   /** The operator's campaign kill switch (ADR-S-T7-23b). Unset (and no deprecated alias): campaigns are on. */
   CAMPAIGNS_ENABLED: z.enum(['true', 'false']).optional(),
-  /** DEPRECATED alias of `CAMPAIGNS_ENABLED` (its name before ADR-S-T7-23b); read only while `CAMPAIGNS_ENABLED` is unset. Remove once every environment carries the new name. */
+  /** DEPRECATED alias of `CAMPAIGNS_ENABLED` (its name before ADR-S-T7-23b). Either name set to `false` turns campaigns off (fail closed). Remove once every environment carries the new name. */
   FOUNDING_BETA_ENABLED: z.enum(['true', 'false']).optional(),
   /**
    * VAT registration numbers per jurisdiction, e.g. `{"AZ":"1234567890","KZ":"123456789012"}` (TIN strings only).
@@ -345,7 +345,8 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
     commerce: {
       catalog: e.PRICING_CATALOG,
       azVatRegime: e.AZ_VAT_REGIME,
-      campaignsEnabled: (e.CAMPAIGNS_ENABLED ?? e.FOUNDING_BETA_ENABLED ?? 'true') === 'true',
+      // fail closed: the switch is off when EITHER name says so (an operator following an old runbook must still be able to stop a discount)
+      campaignsEnabled: e.CAMPAIGNS_ENABLED !== 'false' && e.FOUNDING_BETA_ENABLED !== 'false',
       vatTin: parseVatTin(e.VAT_REGISTRATIONS_JSON, e.AZ_VAT_REGIME),
       seasonCode: e.ACTIVE_SEASON,
       payPublicOrigin: (e.PAY_PUBLIC_ORIGIN ?? `https://pay.${domain.domain}`).replace(/\/$/, ''),

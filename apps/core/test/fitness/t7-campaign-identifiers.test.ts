@@ -42,12 +42,12 @@ const ALLOWED = new Set([
   'apps/core/test/fitness/t7-campaign-identifiers.test.ts',
 ]);
 
-const walk = (dir: string, out: string[] = []): string[] => {
+const walk = (dir: string, out: string[] = [], ext = /\.(ts|tsx|mts|mjs|js|json|astro)$/): string[] => {
   for (const name of readdirSync(dir)) {
     if (SKIP_DIRS.has(name)) continue;
     const p = join(dir, name);
-    if (statSync(p).isDirectory()) walk(p, out);
-    else if (/\.(ts|tsx|mts|mjs|js|json|astro)$/.test(name)) out.push(p);
+    if (statSync(p).isDirectory()) walk(p, out, ext);
+    else if (ext.test(name)) out.push(p);
   }
   return out;
 };
@@ -58,7 +58,27 @@ const files = ROOTS.flatMap((r) => walk(join(REPO, r))).map((p) => ({
 
 describe('[ADR-S-T7-23b][R4] the old founding-beta identifiers are gone', () => {
   it('no server file outside the migrations (and the tests and tooling that prove the drop) names the old flag, constant or index', () => {
-    expect(files.filter((f) => !ALLOWED.has(f.path) && FORBIDDEN.test(f.text)).map((f) => f.path)).toEqual([]);
+    expect(files.filter((f) => !ALLOWED.has(f.path) && FORBIDDEN.test(f.text)).map((f) => f.path)).toEqual(
+      [],
+    );
+  });
+
+  it('CONTROL: every scanned root really contributes files (a renamed root or a changed extension filter must not leave one silently unscanned)', () => {
+    for (const root of [...ROOTS, 'apps/web-app/src', 'apps/web-public/src'])
+      expect(
+        files.filter((f) => f.path.startsWith(`${root}/`)).length,
+        `no file scanned under ${root}`,
+      ).toBeGreaterThan(0);
+  });
+
+  it('the deploy files (compose, edge) never carry the deprecated env name FOUNDING_BETA_ENABLED (env templates are outside the studio and are renamed by the operator)', () => {
+    const deploy = walk(join(REPO, 'deploy'), [], /\.(ya?ml|mjs|js|json|local|sh|env)$|Caddyfile/);
+    expect(deploy.length, 'deploy/ is scanned').toBeGreaterThan(0);
+    expect(
+      deploy
+        .filter((p) => readFileSync(p, 'utf8').includes('FOUNDING_BETA_ENABLED'))
+        .map((p) => relative(REPO, p).split(sep).join('/')),
+    ).toEqual([]);
   });
 
   it('CONTROL: the rule sees the real thing (the tooling that proves the drop does name it)', () => {
@@ -68,7 +88,10 @@ describe('[ADR-S-T7-23b][R4] the old founding-beta identifiers are gone', () => 
   it('no production code reads commerce.quote.result_json (it is written once for audit and never mapped)', () => {
     const readers = files
       .filter((f) => f.path.startsWith('apps/core/src/') && /['"`.]result_json['"`]?/.test(f.text))
-      .filter((f) => /select\w*\([^)]*result_json|result_json['"][^:]/.test(f.text) || /\.result_json\b/.test(f.text));
+      .filter(
+        (f) =>
+          /select\w*\([^)]*result_json|result_json['"][^:]/.test(f.text) || /\.result_json\b/.test(f.text),
+      );
     expect(readers.map((f) => f.path)).toEqual([]);
   });
 });

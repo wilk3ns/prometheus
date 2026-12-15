@@ -299,20 +299,28 @@ describe('[T6-M-A2] Telegram bot channel', () => {
       const chatA = 5_000_000_000 + newChat();
       // a probe index that only rows of THIS test can violate: the second redemption collides on IT, not on telegram_chat_id. Its predicate is the exact range this test draws from (5e9 + newChat(), so [6e9, 7e9)); other files
       // link chats from 7e9 up (t6-mc3-p4-resolution) and 8e9 up (t6-msg-outbox) and leave their rows in the shared database, which a bare `>= 5e9` predicate would have swept in
-      adminSql(
-        `CREATE UNIQUE INDEX probe_tg_other_unique ON identity.applicant ((telegram_link_token_sha256 IS NULL)) WHERE telegram_chat_id >= 6000000000 AND telegram_chat_id < 7000000000`,
-      );
       try {
-        expect(await accounts.redeemLinkToken(sha(ta), BigInt(chatA))).toMatchObject({
-          applicantId: a.applicantId,
-        });
-        await expect(accounts.redeemLinkToken(sha(tb), BigInt(5_000_000_000 + newChat()))).rejects.toSatisfy(
-          (e: unknown) => pgErrorCode(e) === '23505' && pgErrorConstraint(e) === 'probe_tg_other_unique',
+        adminSql(
+          `CREATE UNIQUE INDEX probe_tg_other_unique ON identity.applicant ((telegram_link_token_sha256 IS NULL)) WHERE telegram_chat_id >= 6000000000 AND telegram_chat_id < 7000000000`,
         );
+        try {
+          expect(await accounts.redeemLinkToken(sha(ta), BigInt(chatA))).toMatchObject({
+            applicantId: a.applicantId,
+          });
+          await expect(accounts.redeemLinkToken(sha(tb), BigInt(5_000_000_000 + newChat()))).rejects.toSatisfy(
+            (e: unknown) => pgErrorCode(e) === '23505' && pgErrorConstraint(e) === 'probe_tg_other_unique',
+          );
+        } finally {
+          adminSql('DROP INDEX identity.probe_tg_other_unique');
+        }
+        expect(await accounts.redeemLinkToken(sha(tc), BigInt(chatA))).toBe('CHAT_TAKEN'); // the chat of `a`
       } finally {
-        adminSql('DROP INDEX identity.probe_tg_other_unique');
+        // a rerun on a persistent database must not meet this run's linked chats (the probe index is keyed on them)
+        adminSql('DROP INDEX IF EXISTS identity.probe_tg_other_unique');
+        adminSql(
+          `UPDATE identity.applicant SET telegram_chat_id = NULL, telegram_linked_at = NULL WHERE id IN ('${a.applicantId}', '${b.applicantId}', '${c.applicantId}')`,
+        );
       }
-      expect(await accounts.redeemLinkToken(sha(tc), BigInt(chatA))).toBe('CHAT_TAKEN'); // the chat of `a`
     });
 
     it('an expired token is refused and an unknown one too (the static text, 0 rows changed)', async () => {
