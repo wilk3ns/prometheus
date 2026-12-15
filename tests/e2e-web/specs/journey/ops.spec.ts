@@ -160,6 +160,20 @@ test('SUPER_ADMIN: the experiment audit modal (justification, change held), keyb
   await addAuthenticator(page);
   const email = await enrolAdmin(page, 'SUPER_ADMIN', 'exp');
   await signIn(page, expectHttpError);
+  // G5 Zone 5 422 (the create path; the experiment CHANGE stays disabled by founder ruling): a safe-prefix slot that names a protected
+  // concern (pricing) is refused with 422, and no experiment exists under its key
+  const unsafeKey = `journey_unsafe_${RUN}`;
+  const refused = await page.request.post(ops('/api/v1/admin/observatory/experiments'), {
+    headers: { origin: ops('').replace(/\/$/, '') },
+    data: {
+      experiment_key: unsafeKey,
+      slot_key: 'landing.pricing_hero',
+      variants: ['control', 'b'],
+      traffic_pct: 0,
+    },
+  });
+  expect(refused.status()).toBe(422);
+  expect(((await refused.json()) as { code: string }).code).toBe('VALIDATION_FAILED');
   // a DRAFT experiment through the real route (the mockup draws no create form; its Zone 5 card and audit modal start it)
   const key = `journey_${RUN}`;
   const created = await page.request.post(ops('/api/v1/admin/observatory/experiments'), {
@@ -175,6 +189,7 @@ test('SUPER_ADMIN: the experiment audit modal (justification, change held), keyb
   await page.getByRole('link', { name: /Attention Observatory/ }).click();
   const card = page.locator('.exp-card', { hasText: key });
   await expect(card).toContainText('DRAFT');
+  await expect(page.locator('.exp-card', { hasText: unsafeKey })).toHaveCount(0);
   const start = card.getByRole('button', { name: 'Start…' });
   await start.click();
   const modal = page.getByRole('dialog', { name: `Start ${key}` });
