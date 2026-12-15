@@ -372,4 +372,12 @@ test('G5 ops re-resolve: an application in OPS_REVIEW_REQ is re-resolved from th
   expect((await answered).status()).toBe(200);
   await expect(modal).toBeHidden();
   await expect(page.locator('.toast-item').last()).toContainText('is now PAID_RESOLVING_REQ');
+  // audit-logged: the row in the ops audit view (M6; OPS_MANAGER reads the whole log), this action on this application
+  await page.goto(ops('/m6/audit'));
+  await expect(
+    page
+      .getByTestId('audit-table')
+      .locator('tr', { hasText: 'APPLICATION_RE_RESOLVED' })
+      .filter({ hasText: String(target) }),
+  ).toHaveCount(1);
 });
