@@ -276,7 +276,7 @@ const eurText = (cents: number): string =>
   cents % 100 === 0 ? `€${String(cents / 100)}` : `€${(cents / 100).toFixed(2)}`;
 
 /** The landing as the server prices it right now: the three carts the page asks for, captured as the page receives them. */
-async function landingWithQuotes(page: Page): Promise<Record<string, LandingQuote>> {
+async function landingWithQuotes(page: Page, path = '/en/'): Promise<Record<string, LandingQuote>> {
   const quotes: Record<string, LandingQuote> = {};
   const asked: Promise<void>[] = [];
   page.on('response', (r) => {
@@ -288,7 +288,7 @@ async function landingWithQuotes(page: Page): Promise<Record<string, LandingQuot
         }),
       );
   });
-  await page.goto(originUrl('public', '/en/'));
+  await page.goto(originUrl('public', path));
   await expect(page.locator('[data-price]')).toHaveCount(7);
   await expect.poll(() => Object.keys(quotes).length).toBe(3);
   await Promise.all(asked);
@@ -343,6 +343,8 @@ test('landing price slots come from GET /public/price-quote through the apex edg
   const campaign = await page.request.get(originUrl('public', '/api/v1/public/campaign'));
   expect(campaign.status()).toBe(200);
   const answer = (await campaign.json()) as { campaign: Record<string, unknown> | null };
+  // the Founding Beta the quotes applied is the campaign the public route names: never a silently skipped key check
+  if (beta) expect(answer.campaign, 'the Founding Beta quotes have a public campaign').not.toBeNull();
   if (answer.campaign !== null)
     expect(Object.keys(answer.campaign).sort()).toEqual([
       'code',
@@ -351,7 +353,18 @@ test('landing price slots come from GET /public/price-quote through the apex edg
       'percent',
       'seat_limited',
     ]);
-  expect(await page.locator('body').innerText()).not.toMatch(/\b\d+\s*(seats?|places?|spots?|мест|yer)\b/i);
+  // Unicode-aware (JS `\b` is ASCII-only, so "12 мест" never matched it): a number, then a seat word not continued by another letter
+  const SEAT_COUNT =
+    /(?<![\p{L}\p{N}])\d+\s*(?:seats?|places?|spots?|мест[аоу]?|yer(?:l[əe]r)?(?:i)?|qalıb)(?![\p{L}])/iu;
+  for (const control of ['12 seats', '12 мест', 'Осталось 12 мест', '12 yer qalıb'])
+    expect(control).toMatch(SEAT_COUNT);
+  expect(await page.locator('body').innerText(), '/en/').not.toMatch(SEAT_COUNT);
+  for (const path of ['/', '/ru/', '/az/']) {
+    await landingWithQuotes(page, path);
+    if (beta || smartBundle)
+      await expect(page.locator('[data-price][data-price-source="server"]')).toHaveCount(7);
+    expect(await page.locator('body').innerText(), path).not.toMatch(SEAT_COUNT);
+  }
 });
 
 test('G5: /api/v1/admin/* is unreachable off ops. (404 on the apex, app. and pay. origins of the real edge)', async ({
