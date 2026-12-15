@@ -481,7 +481,25 @@ test.describe('intake vs founder mockup (call.html)', () => {
       await expect(page.locator('.pm-call')).toHaveAttribute('data-channel', 'chat');
       await page.locator('#chatInput').fill(firstTurn('en'));
       await page.locator('#chatInput').press('Enter');
-      await expect(page.locator('.chat-msg.is-agent')).toHaveCount(2, { timeout: 15_000 });
+      // the steady state, not a transient count (asserting "2 agent messages" matched only the moment between the chat opening and the
+      // reply, and missed it when a fast reply landed at once): the call's spoken greeting and the chat session's opening line
+      // (intake.chat.opening_line) precede the student's one turn, and exactly ONE answer follows it: no duplicate, no double-send
+      const turns = () =>
+        page.locator('.chat-msg').evaluateAll((all) => {
+          const roles = all.map((el) => (el.classList.contains('is-student') ? 'student' : 'agent'));
+          return {
+            agentsBefore: roles.slice(0, Math.max(0, roles.lastIndexOf('student'))).length,
+            students: roles.filter((r) => r === 'student').length,
+            repliesAfter:
+              roles.lastIndexOf('student') < 0 ? 0 : roles.length - 1 - roles.lastIndexOf('student'),
+          };
+        });
+      await expect
+        .poll(turns, { timeout: 15_000 })
+        .toEqual({ agentsBefore: 2, students: 1, repliesAfter: 1 });
+      // and it stays so (a late second answer to the one turn would be a double-send)
+      await page.waitForTimeout(1500);
+      expect(await turns()).toEqual({ agentsBefore: 2, students: 1, repliesAfter: 1 });
       await pair('chat');
       // summary
       await page.locator('.chat-footer-bar .dock-btn-end').click();

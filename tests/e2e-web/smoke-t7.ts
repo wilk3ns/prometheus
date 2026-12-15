@@ -1,6 +1,7 @@
 // ENG-T7 M-D item 3 / gate G5: `smoke:t7`, the multi-origin browser smoke on the BUILT stack (core + ops-api from apps/core/dist, the
 // Caddy edge serving the four origins, real Chromium). It does not build the server: like smoke:t1..t6 it runs after `pnpm build`.
 // One ordered pass, on a FRESH scratch database it owns (dropped at the end):
+//   0. `pnpm test:e2e-web` over the production builds (landing, SEO wiki, pay. shell; no server);
 //   1. the local-adapter web builds the edge serves (web-app, web-public, web-ops; tests/e2e-web/dist/*, git-ignored);
 //   2. db reset + dev roles on PG_DATABASE (must be a prometheus_*_it scratch name), the core and the ops-api on loopback ports,
 //      `pnpm e2e:seed` (catalogue), the edge (`pnpm edge:up`);
@@ -122,6 +123,10 @@ function journeys(projects: readonly string[]): number {
 let failed: string[] = [];
 let edgeUp = false;
 try {
+  // 0. the production builds under their own CSP, no server: the landing (az/ru/en switch, landing_engaged_10s, zero storage), the SEO wiki
+  //    pages, the pay. shell, every route's axe / CSP / storage auto-guard (`pnpm test:e2e-web`; the root script builds first)
+  if (run('production builds: pnpm test:e2e-web', 'pnpm', ['--filter', '@prometheus/e2e-web', 'test']) !== 0)
+    failed.push('static');
   // 1. the local-adapter web builds
   must(
     'web-app build (local adapters)',
