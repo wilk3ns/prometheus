@@ -243,3 +243,8 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+
+/* a heading made of server codes (VOICE_MISHEARD_AZ_RU · …): an unbreakable code breaks inside its column instead of widening the page */
+.codeTitle {
+  overflow-wrap: anywhere;
+}

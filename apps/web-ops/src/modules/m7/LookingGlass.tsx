@@ -334,7 +334,7 @@ function TriageCard({
         </div>
         <span class="mono muted-xs">— paid affected (not measured)</span>
       </div>
-      <h3 class="triage-title">
+      <h3 class={`triage-title ${styles.codeTitle}`}>
         {event.reason_codes.length === 0 ? 'No reason code given' : event.reason_codes.join(' · ')}
       </h3>
       {event.comment === null ? null : (
