@@ -26,6 +26,8 @@ if (!/^prometheus_[a-z0-9_]+_it$/.test(DB) || DB === 'prometheus_it')
   throw new Error(
     'smoke:t7 needs PG_DATABASE = a scratch prometheus_<name>_it database (never prometheus / prometheus_it)',
   );
+// the journeys' helpers (support/ops-stack.ts opsApiEnv, the scratch-db seeds) read the scratch database from here
+process.env['JOURNEY_PG_DATABASE'] = DB;
 if (process.env['PROMETHEUS_VAULT_DIR'] === undefined)
   throw new Error('smoke:t7 needs PROMETHEUS_VAULT_DIR (catalogue + mockups)');
 
@@ -55,7 +57,8 @@ function run(
     cwd,
     env: { ...process.env, ...env },
     stdio: 'inherit',
-    shell: process.platform === 'win32',
+    // only pnpm needs the shell on Windows (a .cmd); node and docker get their arguments unsplit (paths with spaces, the SQL)
+    shell: process.platform === 'win32' && cmd === 'pnpm',
   });
   return res.status ?? 1;
 }
