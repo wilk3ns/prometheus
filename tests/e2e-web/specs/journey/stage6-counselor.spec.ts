@@ -197,6 +197,56 @@ test.describe('student, Stage 6 and the counselor', () => {
   });
 });
 
+test.describe('student, the swap lock (G5)', () => {
+  test.use({ appSession: HOST.app });
+
+  test('G5 swap lock: a program change confirmed in a sheet opened BEFORE the pack is refused by the server once the pack locked the application (the refusal shown, the program unchanged)', async ({
+    page,
+    axe,
+    expectHttpError,
+  }) => {
+    test.setTimeout(180_000);
+    const owner = await seedPaidStudent({ locale: 'en', programs: 2, resolved: 1 });
+    const app = owner.applications.find((a) => a['status'] !== 'PAID_RESOLVING_REQ');
+    const appId = typeof app?.['id'] === 'string' ? app['id'] : '';
+    const programBefore = app?.['program_id'];
+    execFileSync(
+      process.execPath,
+      ['--import', 'tsx', 'support/scratch-db.ts', SCRATCH_DB ?? '', 'ready-to-submit', appId],
+      { stdio: 'pipe' },
+    );
+    await studentSignIn(page, owner.email);
+    await page.locator('a.nav-item[href="/applications"]').click();
+    const card = page.locator('.app-unlocked-card').filter({ has: page.locator(`#stage-${appId}-lock`) });
+    // the sheet is opened while the application can still change program
+    await card.locator('[data-swap]').first().click();
+    const sheet = page.locator(`#swapModal-${appId}`);
+    await expect(sheet).toBeVisible();
+    await sheet.locator('input[type="radio"]').first().check();
+    // meanwhile the submission pack is opened (the student's own route, e.g. in another tab): it locks the application
+    expect(
+      (await api('POST', `/api/v1/applications/${appId}/submission-pack`, { token: owner.token, idem: true }))
+        .status,
+    ).toBe(200);
+    // the stale sheet's confirmation: the server's refusal, in words, and nothing changes
+    expectHttpError(409, /\/api\/v1\/applications\/[^/]+\/swap$/);
+    const refused = page.waitForResponse(
+      (r) => r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith('/swap'),
+    );
+    await sheet.locator(`#swap-${appId}-title-confirm`).click();
+    const answer = await refused;
+    expect(answer.status()).toBe(409);
+    expect(((await answer.json()) as { code: string }).code).toBe('SWAP_LOCKED');
+    await expect(sheet.locator(`#swap-${appId}-title-error`)).toBeVisible();
+    await expect(sheet.locator(`#swap-${appId}-title-error`)).not.toHaveText('');
+    await axe(page);
+    const after = (await api('GET', '/api/v1/applications', { token: owner.token })).body[
+      'applications'
+    ] as Record<string, unknown>[];
+    expect(after.find((a) => a['id'] === appId)?.['program_id']).toBe(programBefore);
+  });
+});
+
 test.describe('ops., the human takeover', () => {
   test.use({ appSession: HOST.ops });
 
