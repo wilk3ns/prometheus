@@ -11,6 +11,7 @@
 // brackets the live-core wiki specs with the two, so the journeys after them match against the catalogue exactly as seeded.
 import { createRequire } from 'node:module';
 import { adminUrl, applyLocalDefaults } from '../../../scripts/env.mjs';
+import { assertLocalScratch } from './local-scratch.ts';
 
 const [database, action, subject] = process.argv.slice(2);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -55,6 +56,7 @@ if (
   );
 
 applyLocalDefaults();
+assertLocalScratch(database);
 const pg = createRequire(new URL('../../../packages/db/package.json', import.meta.url))('pg') as {
   Client: new (options: { connectionString: string }) => {
     connect(): Promise<void>;

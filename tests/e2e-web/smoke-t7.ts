@@ -9,12 +9,15 @@
 //   3. the journey projects of playwright.journey.config.ts in a fixed order: app first (its fresh-database Founding Beta case runs
 //      before any journey sells the 50 seats), then every student project (incl. pay.), then every ops. project. Each journey runs
 //      under the auto-guard (0 uncaught page / console errors, 0 pre-consent storage, nothing off-origin, axe WCAG 2.1 AA);
-//   4. everything it started is stopped and the scratch database dropped, pass or fail; the exit code is the pass/fail.
+//   4. everything it started is stopped and the scratch database dropped, pass, fail or interrupt (SIGINT / SIGTERM); the exit code is the
+//      pass/fail. The core's and the ops-api's output go to tests/e2e-web/smoke-t7-logs/test-results/ (git-ignored).
 // Usage (from src/): node scripts/init-local-secrets.mjs && PG_DATABASE=prometheus_<name>_it PROMETHEUS_VAULT_DIR=<vault>
 //   node scripts/with-local-env.mjs node --import tsx tests/e2e-web/smoke-t7.ts
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { mkdirSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { assertLocalScratch } from './support/local-scratch.ts';
 import { opsApiEnv } from './support/ops-stack.ts';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -24,10 +27,8 @@ const OPS_PORT = process.env['SMOKE_T7_OPS_PORT'] ?? '18788';
 const EDGE = 'http://prometheusedu.localhost:7080';
 const origin = (sub: string): string => `http://${sub}.prometheusedu.localhost:7080`;
 
-if (!/^prometheus_[a-z0-9_]+_it$/.test(DB) || DB === 'prometheus_it')
-  throw new Error(
-    'smoke:t7 needs PG_DATABASE = a scratch prometheus_<name>_it database (never prometheus / prometheus_it)',
-  );
+// a scratch name on a LOCAL Postgres under the local profile, or nothing runs (support/local-scratch.ts)
+assertLocalScratch(DB);
 // the journeys' helpers (support/ops-stack.ts opsApiEnv, the scratch-db seeds) read the scratch database from here
 process.env['JOURNEY_PG_DATABASE'] = DB;
 if (process.env['PROMETHEUS_VAULT_DIR'] === undefined)
@@ -74,6 +75,9 @@ function must(
 ): void {
   if (run(label, cmd, args, env, cwd) !== 0) throw new Error(`${label} failed`);
 }
+
+/** core and ops-api output. Not Playwright's own test-results/ (each project run empties it; Windows refuses to delete an open log). */
+const SERVER_LOGS = join(ROOT, 'tests/e2e-web/smoke-t7-logs/test-results');
 
 /** the programme wiki.spec.ts expects QUARANTINED (its slug `wut-bsc-power-eng`) */
 const QUARANTINED_PROGRAM = 'wut:bsc-power-eng';
@@ -139,6 +143,35 @@ function journeys(projects: readonly string[]): number {
 
 let failed: string[] = [];
 let edgeUp = false;
+let tornDown = false;
+/** 4. clean stop: everything started here, then the scratch database (once: from `finally` or from an interrupt) */
+function teardown(): void {
+  if (tornDown) return;
+  tornDown = true;
+  if (edgeUp) run('edge down', 'pnpm', ['edge:down']);
+  for (const child of children) child.kill();
+  run('drop scratch database', 'docker', [
+    'compose',
+    '-f',
+    'deploy/compose/compose.yaml',
+    'exec',
+    '-T',
+    'postgres',
+    'psql',
+    '-U',
+    'postgres',
+    '-c',
+    `DROP DATABASE IF EXISTS ${DB} WITH (FORCE);`,
+  ]);
+}
+// an interrupted run (Ctrl+C, a CI cancel) stops the same things and drops the same database
+for (const signal of ['SIGINT', 'SIGTERM'] as const)
+  process.on(signal, () => {
+    log(`${signal}: stopping`);
+    teardown();
+    log('INTERRUPTED');
+    process.exit(130);
+  });
 try {
   // 0. the production builds under their own CSP, no server: the landing (az/ru/en switch, landing_engaged_10s, zero storage), the SEO wiki
   //    pages, the pay. shell, every route's axe / CSP / storage auto-guard (`pnpm test:e2e-web`; the root script builds first)
@@ -169,19 +202,24 @@ try {
   // 2. a fresh scratch database, the servers, the catalogue, the edge
   must('db reset', process.execPath, ['scripts/db.mjs', 'reset'], { PG_DATABASE: DB });
   must('db dev roles', process.execPath, ['scripts/db.mjs', 'dev-roles'], { PG_DATABASE: DB });
-  log('START core + ops-api');
+  log(`START core + ops-api (output: ${SERVER_LOGS})`);
+  mkdirSync(SERVER_LOGS, { recursive: true });
+  const serverLog = (name: string): ['ignore', number, number] => {
+    const fd = openSync(join(SERVER_LOGS, name), 'w');
+    return ['ignore', fd, fd];
+  };
   children.push(
     spawn(process.execPath, ['apps/core/dist/server.js'], {
       cwd: ROOT,
       env: { ...process.env, ...CORE_ENV },
-      stdio: 'ignore',
+      stdio: serverLog('core.log'),
     }),
   );
   children.push(
     spawn(process.execPath, ['apps/core/dist/ops-server.js'], {
       cwd: ROOT,
       env: { ...process.env, JOURNEY_PG_DATABASE: DB, ...opsApiEnv(OPS_PORT) },
-      stdio: 'ignore',
+      stdio: serverLog('ops-api.log'),
     }),
   );
   await healthy(CORE_PORT);
@@ -218,22 +256,7 @@ try {
 } catch (error) {
   failed = [...failed, error instanceof Error ? error.message : String(error)];
 } finally {
-  // 4. clean stop: everything started here, then the scratch database
-  if (edgeUp) run('edge down', 'pnpm', ['edge:down']);
-  for (const child of children) child.kill();
-  run('drop scratch database', 'docker', [
-    'compose',
-    '-f',
-    'deploy/compose/compose.yaml',
-    'exec',
-    '-T',
-    'postgres',
-    'psql',
-    '-U',
-    'postgres',
-    '-c',
-    `DROP DATABASE IF EXISTS ${DB} WITH (FORCE);`,
-  ]);
+  teardown();
 }
 log(failed.length === 0 ? 'PASS' : `FAIL: ${failed.join('; ')}`);
 process.exit(failed.length === 0 ? 0 : 1);
